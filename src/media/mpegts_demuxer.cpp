@@ -155,6 +155,11 @@ struct StreamWalk {
   // bytes before the first boundary are the tail of an unseen unit.
   std::optional<std::uint32_t> anchorSkip;
   bool synced{false};
+  // Synced, but the first PES's ES bytes are not yet in view (its header is
+  // longer than the packet that opened it).
+  bool opening{false};
+  // Bytes of the current PES header still to skip in the following packets.
+  std::uint32_t pesHeaderRemaining{0};
   std::uint64_t anchorEs{0};
   bool awaitingAnchor{false};
   // A unit whose start was found by guessing what came before it is dropped
@@ -979,6 +984,36 @@ void appendAccessUnitBytes(StreamWalk& walk,
       static_cast<std::uint64_t>(walk.rawBytes) + bytes.size()));
 }
 
+// decodePesHeader needs the whole header in view, but PES_header_data_length
+// may exceed what one TS packet carries. PTS and DTS come first among the
+// optional fields, so they decode from the packet that opens the PES; the
+// returned headerBytes may then exceed that payload, and the caller skips the
+// rest in the packets that follow. Ceiling: an opening payload too short to
+// hold the timestamp fields stays Incomplete.
+[[nodiscard]] PesStatus decodeOpeningPesHeader(
+    std::span<const std::byte> payload, PesHeader& header) noexcept {
+  const PesStatus status = decodePesHeader(payload, header);
+  if (status != PesStatus::Incomplete || payload.size() < 9) {
+    return status;
+  }
+  std::array<std::byte, 19> prefix{};  // fixed fields + PTS + DTS
+  const std::size_t kept = std::min(payload.size(), prefix.size());
+  std::copy_n(payload.begin(), kept, prefix.begin());
+  const std::size_t total =
+      9U + std::to_integer<std::size_t>(payload[8]);
+  if (total > std::numeric_limits<decltype(header.headerBytes)>::max()) {
+    return PesStatus::Malformed;
+  }
+  prefix[8] = static_cast<std::byte>(kept - 9U);
+  const PesStatus truncated =
+      decodePesHeader(std::span<const std::byte>(prefix.data(), kept), header);
+  if (truncated != PesStatus::Ok) {
+    return kept == prefix.size() ? truncated : PesStatus::Incomplete;
+  }
+  header.headerBytes = static_cast<decltype(header.headerBytes)>(total);
+  return PesStatus::Ok;
+}
+
 // One PID packet in access-unit mode. At most one unit completes per packet:
 // a second boundary inside the same packet is a second unit commencing in the
 // same PES, which has no timestamp of its own (13818-1 2.4.3.7).
@@ -988,15 +1023,16 @@ void appendAccessUnitBytes(StreamWalk& walk,
     std::optional<MpegTsCompressedSample>& out, MpegTsCursorFailure& failure) {
   std::span<const std::byte> payload =
       packet.subspan(header.payloadOffset, header.payloadSize);
-  std::uint32_t payloadSkip = 0;
+  std::uint32_t payloadSkip = walk.pesHeaderRemaining;
   if (header.payloadUnitStart) {
     PesHeader pesHeader{};
-    if (decodePesHeader(payload, pesHeader) != PesStatus::Ok) {
+    if (decodeOpeningPesHeader(payload, pesHeader) != PesStatus::Ok) {
       // Unlocatable ES bytes: drop what is open and take the stream up again
       // at the next PES as if the walk had just started.
       walk.discardUnit();
       walk.synced = false;
       walk.anchorSkip.reset();
+      walk.pesHeaderRemaining = 0;
       return FeedStatus::None;
     }
     payloadSkip = pesHeader.headerBytes;
@@ -1019,40 +1055,45 @@ void appendAccessUnitBytes(StreamWalk& walk,
       walk.zeros = 0;
       walk.inNalHeader = false;
       walk.discardUnit();
-      const std::span<const std::byte> es = payload.subspan(
-          std::min<std::size_t>(payloadSkip, payload.size()));
-      const auto byteAt = [&](std::size_t i) {
-        return std::to_integer<std::uint8_t>(es[i]);
-      };
-      const bool opensWithStartCode =
-          (es.size() >= 3 && byteAt(0) == 0 && byteAt(1) == 0 &&
-           byteAt(2) == 1) ||
-          (es.size() >= 4 && byteAt(0) == 0 && byteAt(1) == 0 &&
-           byteAt(2) == 0 && byteAt(3) == 1);
-      walk.awaitingAnchor = false;
-      if (walk.anchorSkip) {
-        walk.awaitingAnchor = true;
-        walk.anchorEs = walk.esPosition + *walk.anchorSkip;
-        walk.anchorSkip.reset();
-      } else if (opensWithStartCode) {
-        walk.awaitingAnchor = true;
-        walk.anchorEs = walk.esPosition;
-      } else {
-        // The bytes before the first boundary finish a unit this walk never
-        // saw begin; assume it held a picture so its successor's prefix
-        // NAL units are recognized, and distrust the first cut.
-        walk.seenVcl = true;
-        walk.unitTrusted = false;
-      }
+      walk.opening = true;
     }
   }
   if (!walk.synced) {
     return FeedStatus::None;
   }
-  if (payloadSkip > payload.size()) {
-    walk.discardUnit();
-    walk.synced = false;
-    return FeedStatus::None;
+  // A PES header longer than this packet's payload continues into the next.
+  walk.pesHeaderRemaining =
+      payloadSkip > payload.size()
+          ? payloadSkip - static_cast<std::uint32_t>(payload.size())
+          : 0U;
+  payloadSkip = std::min(payloadSkip,
+                         static_cast<std::uint32_t>(payload.size()));
+  if (walk.opening && walk.pesHeaderRemaining == 0) {
+    walk.opening = false;
+    const std::span<const std::byte> es = payload.subspan(payloadSkip);
+    const auto byteAt = [&](std::size_t i) {
+      return std::to_integer<std::uint8_t>(es[i]);
+    };
+    const bool opensWithStartCode =
+        (es.size() >= 3 && byteAt(0) == 0 && byteAt(1) == 0 &&
+         byteAt(2) == 1) ||
+        (es.size() >= 4 && byteAt(0) == 0 && byteAt(1) == 0 &&
+         byteAt(2) == 0 && byteAt(3) == 1);
+    walk.awaitingAnchor = false;
+    if (walk.anchorSkip) {
+      walk.awaitingAnchor = true;
+      walk.anchorEs = walk.esPosition + *walk.anchorSkip;
+      walk.anchorSkip.reset();
+    } else if (opensWithStartCode) {
+      walk.awaitingAnchor = true;
+      walk.anchorEs = walk.esPosition;
+    } else {
+      // The bytes before the first boundary finish a unit this walk never
+      // saw begin; assume it held a picture so its successor's prefix
+      // NAL units are recognized, and distrust the first cut.
+      walk.seenVcl = true;
+      walk.unitTrusted = false;
+    }
   }
   const std::span<const std::byte> es = payload.subspan(payloadSkip);
   if (walk.spanCount < walk.spans.size()) {
@@ -1444,10 +1485,16 @@ bool MpegTsPreparedAsset::copyAccessUnit(const MpegTsCompressedSample& sample,
           break;
         }
         PesHeader pesHeader{};
-        if (decodePesHeader(payload, pesHeader) != PesStatus::Ok) {
+        if (decodeOpeningPesHeader(payload, pesHeader) != PesStatus::Ok) {
           break;
         }
-        payload = payload.subspan(pesHeader.headerBytes);
+        // A header longer than this payload ends in a later packet; the skip
+        // below carries the rest.
+        const std::size_t headerHere =
+            std::min<std::size_t>(pesHeader.headerBytes, payload.size());
+        skipRemaining = static_cast<std::uint32_t>(pesHeader.headerBytes -
+                                                   headerHere);
+        payload = payload.subspan(headerHere);
         if (payload.empty()) {
           continue;
         }
@@ -2405,9 +2452,9 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
         continue;
       }
       PesHeader pes{};
-      if (decodePesHeader(packet.subspan(header.payloadOffset,
-                                         header.payloadSize),
-                          pes) != PesStatus::Ok ||
+      if (decodeOpeningPesHeader(packet.subspan(header.payloadOffset,
+                                                header.payloadSize),
+                                 pes) != PesStatus::Ok ||
           !pes.hasPts) {
         continue;
       }

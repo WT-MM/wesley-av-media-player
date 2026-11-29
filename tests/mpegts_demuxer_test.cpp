@@ -278,7 +278,8 @@ struct PmtStreamSpec {
 [[nodiscard]] Bytes makePesPacket(std::uint8_t streamId,
                                   std::optional<std::uint64_t> pts,
                                   std::optional<std::uint64_t> dts,
-                                  const Bytes& payload) {
+                                  const Bytes& payload,
+                                  std::size_t stuffing = 0) {
   Bytes optional;
   unsigned flags = 0;
   if (pts && dts) {
@@ -292,6 +293,7 @@ struct PmtStreamSpec {
     const Bytes p = encodeTimestampField(0x02U, *pts);
     optional.insert(optional.end(), p.begin(), p.end());
   }
+  optional.insert(optional.end(), stuffing, octet(0xFF));
   Bytes pes;
   append(pes, {0x00U, 0x00U, 0x01U, streamId});
   const std::size_t packetLength = 3 + optional.size() + payload.size();
@@ -2169,6 +2171,103 @@ void testSeekLandsOnFinalAccessUnit() {
          "a keyframe seek nearest the previous keyframe still lands there");
 }
 
+// A video-only H.264 stream of 30 one-packet-or-more IDR PES packets, 3000
+// ticks apart, whose PES headers carry `stuffing` extra bytes. 191 makes each
+// header 205 bytes: longer than the payload of the packet that opens it.
+MpegTsPrepareOutcome prepareStuffedHeaderStream(std::size_t stuffing) {
+  Bytes bytes;
+  std::uint8_t continuity = 0;
+  const auto packet = [&](PacketSpec spec) {
+    const Bytes encoded = makePacket(spec);
+    bytes.insert(bytes.end(), encoded.begin(), encoded.end());
+  };
+  const auto section = [&](std::uint16_t pid, Bytes payload) {
+    payload.insert(payload.begin(), octet(0));
+    PacketSpec spec;
+    spec.pid = pid;
+    spec.payloadUnitStart = true;
+    spec.payload = std::move(payload);
+    packet(std::move(spec));
+  };
+  section(0, makePatSection(1, {{1, 0x1000}}));
+  section(0x1000, makePmtSection(1, 0x100, {{0x1b, 0x100, {}}}));
+  Bytes video;
+  append(video, {0,0,0,1,9,0xf0, 0,0,0,1,
+      0x67,0x64,0,0x1f,0xac,0xd9,0x40,0x50,0x05,0xbb,0x01,0x10,
+      0,0,3,0,0x10,0,0,3,3,0xc0,0xf1,0x83,0x19,0x60,
+      0,0,0,1,0x68,0xef,0x8f,0xcb, 0,0,0,1,0x65,0x88,0x80,0x10});
+  for (std::uint64_t i = 0; i < 30; ++i) {
+    const std::uint64_t pcr = 90'000 + i * 3'000;
+    const Bytes pes = makePesPacket(0xe0, pcr + 63'000, std::nullopt, video,
+                                    stuffing);
+    std::size_t at = 0;
+    while (at < pes.size()) {
+      PacketSpec spec;
+      spec.pid = 0x100;
+      spec.continuityCounter = continuity++;
+      spec.payloadUnitStart = at == 0;
+      spec.randomAccess = at == 0;
+      spec.withPcr = at == 0;
+      spec.pcrBase = pcr;
+      // 176 bytes fit beside a PCR, 184 beside nothing; a short final chunk
+      // needs two adaptation bytes, so it holds at most 182.
+      std::size_t take = std::min<std::size_t>(pes.size() - at,
+                                               at == 0 ? 176 : 184);
+      if (take < 184 && take > 182) take = 182;
+      spec.payload.assign(pes.begin() + static_cast<std::ptrdiff_t>(at),
+                          pes.begin() + static_cast<std::ptrdiff_t>(at + take));
+      packet(std::move(spec));
+      at += take;
+    }
+  }
+  return prepareMpegTs(std::make_shared<MemoryReader>(std::move(bytes)),
+                       "stuffed-header.ts", {});
+}
+
+// PES_header_data_length up to 255 is legal, so a PES header can be longer
+// than one TS packet's payload. The access-unit walk, the payload gather and
+// the end-of-file timestamp probe must all read past it.
+void testPesHeaderLongerThanAPacket() {
+  const MpegTsPrepareOutcome plain = prepareStuffedHeaderStream(0);
+  const MpegTsPrepareOutcome stuffed = prepareStuffedHeaderStream(191);
+  expect(plain.asset != nullptr && stuffed.asset != nullptr,
+         "a stream whose PES headers outgrow a packet prepares");
+  if (!plain.asset || !stuffed.asset) {
+    std::cerr << "  " << stuffed.message << '\n';
+    return;
+  }
+  expect(stuffed.asset->descriptor()->duration ==
+             plain.asset->descriptor()->duration,
+         "the duration probe reads the last PTS past a long header");
+  const auto read = [](const MpegTsPreparedAsset& asset, std::int64_t frame) {
+    std::vector<std::pair<std::int64_t, Bytes>> units;
+    const MpegTsPlanOutcome plan = asset.planGeneration(
+        MediaTime{frame * 3'000, kTimestampHz}, MediaSeekMode::Accurate);
+    std::unique_ptr<MpegTsCursor> cursor =
+        plan.plan ? asset.makeVideoCursor(*plan.plan) : nullptr;
+    while (cursor != nullptr) {
+      MpegTsCursorReadResult result = cursor->readNext();
+      const auto* sample = std::get_if<MpegTsCompressedSample>(&result);
+      if (sample == nullptr) break;
+      Bytes payload(sample->payloadBytes);
+      const auto ticks = mediaTimeToTicks(sample->presentationTime);
+      if (!asset.copyAccessUnit(*sample, payload) || !ticks ||
+          !sample->decodableFromCold) {
+        payload.clear();
+      }
+      units.emplace_back(ticks.value_or(-1), std::move(payload));
+    }
+    return units;
+  };
+  for (const std::int64_t frame : {0, 20}) {
+    const auto want = read(*plain.asset, frame);
+    const auto got = read(*stuffed.asset, frame);
+    expect(want.size() == static_cast<std::size_t>(30 - frame) && got == want,
+           "every unit after a long PES header walks, times and copies "
+           "exactly as with a short one");
+  }
+}
+
 void testSeekAccuracy() {
   for (const char* file : {"seek.ts", "hevc-aac.ts", "hevc-main10.ts", "hevc-ac3.m2ts"}) {
     const auto outcome = prepareMpegTsLocalFile(fixtureRoot() / file, {});
@@ -2662,6 +2761,7 @@ int main(int argc, char** argv) {
     testPreparationRequestValidation();
     testAudioSelectionRefusals();
     testSeekLandsOnFinalAccessUnit();
+    testPesHeaderLongerThanAPacket();
   } else {
     testRealMuxes();
     testGroundTruthAgainstFfmpeg();
