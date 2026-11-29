@@ -4,6 +4,7 @@
 
 #include "media/native_media_clock.hpp"
 #include "media/native_pcm_ring.hpp"
+#include "media/native_seek_progress.hpp"
 
 #include "support/fake_host_clock.hpp"
 #include "support/property.hpp"
@@ -536,6 +537,97 @@ void hostTickEvaluationIsExactOnTheGrid() {
   });
 }
 
+
+// W-01 (B395, 9afa2fb): a seek whose settle never produced its proofs parked
+// the route forever (no watchdog bounded NativeSeeking). Rule: for any
+// pattern of decode progress during a seek that the backend never commits,
+// polling the seek deadline every pollMilliseconds expires it exactly
+// inactivity/poll polls after the last progress -- never earlier, and the
+// elapsed seek duration never extends it -- and expiring the router phase
+// then retires the seek, so the route comes to rest in compatibility
+// playback of the same source.
+//
+// Scope: the pure deadline and the router; the owner's dispatch_after
+// polling loop (native_playback_owner.mm) that joins them is not driven.
+void stalledSeekSettleTerminates() {
+  namespace router = wam::media::playback_router;
+  constexpr unsigned kIdlePolls = SeekProgressDeadline::inactivityMilliseconds /
+                                  SeekProgressDeadline::pollMilliseconds;
+  static_assert(kIdlePolls * SeekProgressDeadline::pollMilliseconds ==
+                SeekProgressDeadline::inactivityMilliseconds);
+  forAll("W-01 a stalled seek settle expires and retires", 0xB4701, 1000,
+         [](Random& random, std::ostream& describe) {
+    router::PlaybackRouter machine;
+    wam::test::RouterEnvironment backend(machine);
+    const auto source = static_cast<std::uint64_t>(random.range(1, 9));
+    backend.take(machine.open(
+        {{source}, router::Route::NativeEligibleLocal, 0.0, false},
+        backend.tick()));
+    if (!backend.settle()) {
+      return false;
+    }
+    backend.take(machine.commitSeek(
+        {native_playback::GestureId{1}, native_playback::RequestId{1},
+         MediaTime{random.range(0, 100), 1}, 0},
+        backend.tick()));
+    if (machine.snapshot().state != router::State::NativeSeeking) {
+      describe << "seek did not reach NativeSeeking";
+      return false;
+    }
+    SeekProgressDeadline deadline;
+    std::uint64_t frames = 0;
+    unsigned idle = 0;
+    std::uint64_t polls = 0;
+    const auto bursts = random.range(0, 30);
+    describe << bursts << " progress bursts:";
+    for (std::int64_t burst = 0;; ++burst) {
+      // Progress for a while, then (on the last burst) stall for good.
+      const bool progressing = burst < bursts && random.chance(1, 2);
+      const unsigned gap = burst < bursts ? static_cast<unsigned>(random.range(
+                                                0, kIdlePolls + 3))
+                                          : 4 * kIdlePolls;
+      describe << ' ' << (progressing ? '+' : '.') << gap;
+      bool expired = false;
+      for (unsigned poll = 0; poll < gap && !expired; ++poll) {
+        if (progressing && poll % 2 == 0) {
+          frames += static_cast<std::uint64_t>(random.range(1, 4));
+          idle = 0;
+        } else {
+          ++idle;
+        }
+        ++polls;
+        expired = deadline.expired(frames);
+        if (expired != (idle >= kIdlePolls)) {
+          describe << " -> poll " << polls << " expired " << expired
+                   << " after " << idle << " idle polls";
+          return false;
+        }
+      }
+      if (expired) {
+        break;
+      }
+      if (burst >= bursts) {
+        describe << " -> never expired";
+        return false;
+      }
+    }
+    const router::Transition retired = machine.expirePhase(backend.tick());
+    if (retired.status != router::Status::Applied || !retired.action ||
+        retired.action->kind != router::ActionKind::NativeStop) {
+      describe << " -> expirePhase did not retire the seek";
+      return false;
+    }
+    backend.take(retired);
+    if (!backend.settle()) {
+      return false;
+    }
+    const router::Snapshot rest = machine.snapshot();
+    describe << "; rests in " << static_cast<int>(rest.state);
+    return rest.state == router::State::FallbackActive &&
+           rest.sourceKey.value == source;
+  });
+}
+
 }  // namespace
 
 int main() {
@@ -546,6 +638,7 @@ int main() {
   quantizedAudioIntervalsAreAdmitted();
   runAheadQuantizedIntervalsCoalesce();
   hostTickEvaluationIsExactOnTheGrid();
+  stalledSeekSettleTerminates();
   if (failures != 0) {
     std::cerr << failures << " state-machine bug propert(ies) failed\n";
     return EXIT_FAILURE;
