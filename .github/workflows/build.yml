@@ -32,7 +32,12 @@ jobs:
       - uses: ./.github/actions/macos-setup
         with:
           qt: "true"
-      - run: brew install cmake ninja pkg-config mpv ffmpeg
+      - name: Install build tools, mpv and ffmpeg
+        # mpv 0.42's pkg-config file requires libarchive, which Homebrew keeps
+        # keg-only; without its path the mpv headers are not found.
+        run: |
+          brew install cmake ninja pkg-config mpv ffmpeg
+          echo "PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
       - name: Install test-proof Python modules
         run: python3 -m pip install --quiet numpy
       - name: Generate deterministic native decoder fixture
@@ -165,7 +170,12 @@ jobs:
       - uses: ./.github/actions/macos-setup
         with:
           qt: "true"
-      - run: brew install cmake ninja pkg-config mpv ffmpeg
+      - name: Install build tools, mpv and ffmpeg
+        # mpv 0.42's pkg-config file requires libarchive, which Homebrew keeps
+        # keg-only; without its path the mpv headers are not found.
+        run: |
+          brew install cmake ninja pkg-config mpv ffmpeg
+          echo "PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
       - name: Install test-proof Python modules
         run: python3 -m pip install --quiet numpy
       - uses: ./.github/actions/macos-setup
