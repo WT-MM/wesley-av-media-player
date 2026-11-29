@@ -249,6 +249,9 @@ if(TARGET wam_native_core)
   add_executable(wam_bug_properties_mpegts_test bug_properties_mpegts_test.cpp)
   target_link_libraries(wam_bug_properties_mpegts_test PRIVATE wam_native_core)
   add_test(NAME bug_properties_mpegts COMMAND wam_bug_properties_mpegts_test)
+  add_executable(wam_bug_properties_time_test bug_properties_time_test.cpp)
+  target_link_libraries(wam_bug_properties_time_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_time COMMAND wam_bug_properties_time_test)
   set(WAM_MPEGTS_FIXTURE_DIR "${PROJECT_BINARY_DIR}/mpegts-fixtures-v1")
   add_test(NAME mpegts_fixture_setup
     COMMAND "${Python3_EXECUTABLE}"
