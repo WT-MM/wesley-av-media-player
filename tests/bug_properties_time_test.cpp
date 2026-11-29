@@ -6,6 +6,7 @@
 #include "media/media_time.hpp"
 #include "media/native_display_geometry.hpp"
 #include "media/native_exact_playback.hpp"
+#include "platform/macos/native_video_limits.hpp"
 
 #include "support/property.hpp"
 
@@ -423,9 +424,49 @@ void tilingFramesCoverEachTargetOnce() {
   });
 }
 
+// T-11 (9afa2fb): a file whose audio ends slightly before its video -- every
+// MP4 with an AAC priming edit -- was refused. Rule: audio that falls short of
+// video by no more than the stated five seconds is accepted, anything shorter
+// is not, the boundary is exact, and the verdict does not depend on the
+// timescales the two durations happen to be written in.
+void audioMayEndSlightlyBeforeVideo() {
+  forAll("T-11 a bounded audio shortfall is admitted exactly", 0x1101, 4000,
+         [](Random& random, std::ostream& describe) {
+    // Durations in whole nanoseconds, restated in arbitrary equivalent forms.
+    const std::int64_t video = random.range(0, INT64_C(4) * 3600 * 1'000'000'000);
+    const std::int64_t limit = INT64_C(5'000'000'000);
+    std::int64_t shortfall = 0;
+    switch (random.range(0, 4)) {
+      case 0: shortfall = random.range(0, 70'000'000); break;  // priming edits
+      case 1: shortfall = limit + random.range(-2, 2); break;  // the boundary
+      case 2: shortfall = random.range(0, 2 * limit); break;
+      case 3: shortfall = -random.range(0, limit); break;      // audio longer
+      default: shortfall = random.range(limit + 1, 100 * limit); break;
+    }
+    const std::int64_t audio = video - shortfall;
+    if (audio < 0) {
+      return true;
+    }
+    const auto restate = [&](std::int64_t nanoseconds) {
+      const MediaTime exact =
+          *mediaTimeFromTicks(nanoseconds, 1'000'000'000U);
+      const std::int64_t scale = random.range(1, INT32_MAX / exact.timescale);
+      return MediaTime{exact.value * scale,
+                       static_cast<std::int32_t>(exact.timescale * scale)};
+    };
+    const MediaTime a = restate(audio);
+    const MediaTime v = restate(video);
+    describe << "audio " << a << ", video " << v << " (short by " << shortfall
+             << " ns)";
+    return wam::macos::native_video_limits::acceptsSelectedTrackDurations(a, v) ==
+           (shortfall <= limit);
+  });
+}
+
 }  // namespace
 
 int main() {
+  audioMayEndSlightlyBeforeVideo();
   ticksAreTheMathematicalFloor();
   audioFrameAtOrAfterIsTheCeiling();
   sampleRatesAreExactTimescales();
