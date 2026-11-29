@@ -1185,6 +1185,19 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 endif()
 
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
+  # The accessibility tree through Qt's own QAccessible interfaces (no
+  # Accessibility grant needed), and chrome contrast on the window's captured
+  # scene over white and black pictures. docs/ACCESSIBILITY.md.
+  foreach(a11y_case tree contrast captions)
+    add_test(NAME accessibility_${a11y_case}
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/accessibility_test.py"
+        --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${a11y_case}"
+        --output "${PROJECT_BINARY_DIR}/ui-evidence/accessibility_${a11y_case}")
+    set_tests_properties(accessibility_${a11y_case} PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE LABELS gui)
+  endforeach()
+endif()
+
+if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
   add_test(NAME macos_video_service_lifetime
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/video_service_lifetime_test.py"
       "$<TARGET_BUNDLE_DIR:wam>" --ffmpeg "${WAM_TEST_FFMPEG}")
