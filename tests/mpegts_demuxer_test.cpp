@@ -2144,6 +2144,31 @@ std::optional<std::int64_t> mediaTimeToTicks(MediaTime time) {
   return static_cast<std::int64_t>(scaled / time.timescale);
 }
 
+// The seek refine scan completes a unit only when the next one begins, so the
+// file's last access unit must be finished at end of stream or it can never be
+// a landing point. Every unit of this synthetic stream is a cold-decodable IDR
+// one frame (3000 ticks) apart; unit 29 is the last.
+void testSeekLandsOnFinalAccessUnit() {
+  const MpegTsPrepareOutcome outcome = prepareAudioSelection(0);
+  expect(outcome.asset != nullptr, "the all-IDR synthetic stream prepares");
+  if (!outcome.asset) return;
+  const auto landedFrame = [&](std::int64_t ticks, MediaSeekMode mode) {
+    const MpegTsPlanOutcome plan =
+        outcome.asset->planGeneration(MediaTime{ticks, kTimestampHz}, mode);
+    const auto landed =
+        plan.plan ? mediaTimeToTicks(plan.plan->actualDecodeStart) : std::nullopt;
+    return landed ? *landed / 3'000 : -1;
+  };
+  expect(landedFrame(29 * 3'000, MediaSeekMode::Accurate) == 29,
+         "an accurate seek to the last keyframe lands on it");
+  expect(landedFrame(40 * 3'000, MediaSeekMode::Accurate) == 29,
+         "an accurate seek past the end lands on the last keyframe");
+  expect(landedFrame(28 * 3'000 + 2'500, MediaSeekMode::KeyFrame) == 29,
+         "a keyframe seek nearest the last keyframe lands on it");
+  expect(landedFrame(28 * 3'000 + 500, MediaSeekMode::KeyFrame) == 28,
+         "a keyframe seek nearest the previous keyframe still lands there");
+}
+
 void testSeekAccuracy() {
   for (const char* file : {"seek.ts", "hevc-aac.ts", "hevc-main10.ts", "hevc-ac3.m2ts"}) {
     const auto outcome = prepareMpegTsLocalFile(fixtureRoot() / file, {});
@@ -2636,6 +2661,7 @@ int main(int argc, char** argv) {
     testFramingDetection();
     testPreparationRequestValidation();
     testAudioSelectionRefusals();
+    testSeekLandsOnFinalAccessUnit();
   } else {
     testRealMuxes();
     testGroundTruthAgainstFfmpeg();

@@ -1643,6 +1643,28 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
         const std::uint64_t scanLimit = std::min<std::uint64_t>(
             state.readerSize, position + kMpegTsSeekScanBytes);
 
+        // Returns true once nothing later in this round can improve on the
+        // candidates.
+        const auto consider = [&](const MpegTsCompressedSample& unit) {
+          const auto unitTicks = mediaTimeToTicks(
+              unit.presentationTime, kTimestampHz, 1, TickRounding::Floor);
+          if (!unit.decodableFromCold || !unitTicks) {
+            return false;
+          }
+          const std::int64_t unitTick = state.originTick + *unitTicks;
+          if (unitTick <= targetTick) {
+            atOrBefore = unit;
+            atOrBeforeTick = unitTick;
+            return false;
+          }
+          if (!firstAfter || unitTick < firstAfterTick) {
+            firstAfter = unit;
+            firstAfterTick = unitTick;
+          }
+          return true;  // nothing later is a better at-or-before candidate
+        };
+        bool passedTarget = false;
+        bool reachedEnd = false;
         while (position < scanLimit) {
           if ((++refinePackets & 0x3FFU) == 0 && cancellation.cancelled()) {
             result.status = MediaSourceOpenStatus::Cancelled;
@@ -1653,6 +1675,7 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
           std::span<const std::byte> packet;
           const WalkStatus status = walker.next(position, packet);
           if (status == WalkStatus::End) {
+            reachedEnd = true;
             break;
           }
           if (status == WalkStatus::Io) {
@@ -1675,25 +1698,18 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
             result.message = std::move(failure.message);
             return result;
           }
-          if (fed != FeedStatus::Unit) {
-            continue;
+          if (fed == FeedStatus::Unit && consider(*unit)) {
+            passedTarget = true;
+            break;
           }
-          const auto unitTicks =
-              mediaTimeToTicks(unit->presentationTime, kTimestampHz, 1,
-                               TickRounding::Floor);
-          if (unit->decodableFromCold && unitTicks) {
-            const std::int64_t unitTick = state.originTick + *unitTicks;
-            if (unitTick <= targetTick) {
-              atOrBefore = *unit;
-              atOrBeforeTick = unitTick;
-            } else {
-              if (!firstAfter || unitTick < firstAfterTick) {
-                firstAfter = *unit;
-                firstAfterTick = unitTick;
-              }
-              // Nothing later can be a better at-or-before candidate.
-              break;
-            }
+        }
+        // A unit completes only when its successor begins, so the file's last
+        // access unit is still open at end of stream; finish it like the
+        // cursor does, or the final keyframe is never a landing point.
+        if (!passedTarget && (reachedEnd || position >= state.readerSize)) {
+          if (const std::optional<MpegTsCompressedSample> tail =
+                  finishTail(state, walk, position)) {
+            (void)consider(*tail);
           }
         }
         probeEndedBeforeSlice =
