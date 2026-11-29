@@ -1107,7 +1107,7 @@ add_test(NAME mpv_frame_counters COMMAND wam_mpv_frame_counters_test)
 find_program(WAM_QMLTESTRUNNER qmltestrunner
   HINTS "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_BINS}" NO_DEFAULT_PATH)
 if(WAM_QMLTESTRUNNER)
-  foreach(qml_case IN ITEMS scrubber title_reveal_caret)
+  foreach(qml_case IN ITEMS scrubber title_reveal_caret bug_properties_scrubber)
     add_test(NAME qml_${qml_case} COMMAND "${WAM_QMLTESTRUNNER}"
       -input "${PROJECT_SOURCE_DIR}/tests/tst_${qml_case}.qml")
     # Basic is the style main.cpp pins.
