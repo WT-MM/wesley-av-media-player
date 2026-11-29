@@ -3,6 +3,7 @@ proving the distributable directory alone is enough for a consumer."""
 import argparse
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 
@@ -21,6 +22,8 @@ assert checksum in (dist / 'Package.swift').read_text()
 env = {k: v for k, v in os.environ.items() if not k.startswith('WAM')}
 env.update(WAMKIT_PACKAGE=str(dist), CLANG_MODULE_CACHE_PATH=str(build / 'quickstart-modules'))
 scratch = build / 'quickstart-dist'
+# A fresh scratch: SwiftPM keeps an extracted binary artifact across rebuilds.
+shutil.rmtree(scratch, ignore_errors=True)
 subprocess.run(['swift', 'build', '--package-path', str(a.source / 'examples/WAMKitQuickStart'),
                 '--scratch-path', str(scratch)], env=env, check=True)
 products = scratch / 'debug'

@@ -562,8 +562,7 @@ bool NativePlaybackOwner::beginNetworkProbe(macos::NativeOpenPreflightResult &re
       if (ok) {
         // Native, like a local file the preflight cleared; the URL stays the
         // source identity, the hint path only names the container.
-        const auto exact = media::exactNonnegativeMediaTime(pending->initialPositionSeconds);
-        pending->initialPosition = exact ? macos::NativeMediaSession::preflightInitialPosition(*exact) : std::nullopt;
+        pending->initialPosition = macos::nativeInitialPosition(pending->initialPositionSeconds);
         if (pending->initialPosition) {
           pending->absoluteLocalPath = "/wam-network/" + reader->name();
           pending->sourceClass = PlaybackSourceClass::FastLocal;

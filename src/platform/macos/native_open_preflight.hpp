@@ -61,6 +61,11 @@ struct NativeOpenPreflightResult final {
 // one GUI-owner thread; only immutable request values and shared State cross
 // the worker edge. This keeps invalidation non-blocking while a filesystem
 // call remains blocked and prevents a completion from racing its owner.
+// The exact initial position the preflight would admit for `seconds`, for a
+// host that admits a source itself (the app's network route).
+[[nodiscard]] std::optional<NativeMediaSessionInitialPosition>
+nativeInitialPosition(double seconds) noexcept;
+
 class NativeOpenPreflight final {
 public:
   using RequestId = std::uint64_t;

@@ -341,3 +341,10 @@ void NativeOpenPreflight::stop() noexcept {
 }
 
 } // namespace wam::macos
+
+namespace wam::macos {
+std::optional<NativeMediaSessionInitialPosition> nativeInitialPosition(double seconds) noexcept {
+  const auto exact = media::exactNonnegativeMediaTime(seconds);
+  return exact ? NativeMediaSession::preflightInitialPosition(*exact) : std::nullopt;
+}
+}  // namespace wam::macos

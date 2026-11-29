@@ -5,7 +5,9 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-SHARED = {'native_playback_owner.hpp', 'native_open_preflight.hpp', 'native_embedding_support.hpp'}
+# native_http_reader.hpp is the network byte source the app hands the owner.
+SHARED = {'native_playback_owner.hpp', 'native_open_preflight.hpp', 'native_embedding_support.hpp',
+          'native_http_reader.hpp'}
 # src/qt/macos holds the Qt presentation adapters over the native video
 # outputs; they own no native session, so they may include the output headers.
 PRESENTATION = 'src/qt/macos'
