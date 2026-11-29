@@ -13,12 +13,15 @@
 
 #include <cmath>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <iostream>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <unistd.h>
 
 namespace {
 
@@ -597,6 +600,207 @@ void metricsPublishIffAReasonIsArmed() {
          });
 }
 
+// B224 (7d8900e): a long-GOP seek refused by the source left a dead clock
+// behind a window claiming to be playing. Rule: whatever the run state
+// before it and wherever its target, a commit the source refuses publishes a
+// Failed fact naming CommitSeek with the commit's own stamp, latches the live
+// failure (the owner's fallback trigger), and a Stop still retires.
+void refusedCommitSeekIsANamedFailure() {
+  forAll("SS-05 a commit the source refuses is a named CommitSeek failure",
+         0xB5B00, 12, [](Random& random, std::ostream& describe) {
+           auto state = std::make_shared<GraphState>();
+           state->descriptor = descriptor();
+           state->blockCapacity.store(true);
+           std::shared_ptr<NativeMediaSessionWake> wake;
+           auto session = sessionFor(&state, &wake);
+           startPaused(*session);
+           std::uint64_t serial = 3;
+           const bool playing = random.chance(1, 2);
+           const double rates[] = {0.5, 1.0, 2.0};
+           const double rate = random.pick(rates);
+           describe << (playing ? "playing" : "paused") << '@' << rate;
+           if (session->setRunState({{{1}, {serial++}}, {7}, !playing, rate}) !=
+               NativeMediaSessionCommandStatus::Accepted) {
+             describe << " run state refused";
+             return false;
+           }
+           const double seconds =
+               static_cast<double>(random.range(0, 9 * 8)) / 8.0;
+           describe << " target " << seconds;
+           const auto target = session->preflightCommitTarget(secondsTime(seconds));
+           if (!target) {
+             describe << " target refused";
+             return false;
+           }
+           state->refuseSeek.store(true);
+           const protocol::Stamp stamp{{1}, {serial++}};
+           if (session->commitSeek({stamp, {7}, {8}, {1}, {1}, seconds},
+                                   *target) !=
+               NativeMediaSessionCommandStatus::Accepted) {
+             describe << " commit refused at admission";
+             return false;
+           }
+           std::optional<protocol::Failed> failed;
+           const bool published = within([&] {
+             wake->video().signal(wake->video().context);
+             if (!NativeMediaSessionTestAccess::facts(*session).factPending) {
+               return false;
+             }
+             const auto observations = session->takeObservations();
+             if (observations.lifecycle) {
+               if (const auto* f =
+                       std::get_if<protocol::Failed>(&*observations.lifecycle)) {
+                 failed = *f;
+               }
+             }
+             return failed.has_value();
+           });
+           if (!published) {
+             describe << " no Failed published";
+             return false;
+           }
+           describe << " reason " << static_cast<int>(failed->reason);
+           return failed->reason == protocol::FailureReason::CommitSeek &&
+                  failed->stamp == stamp &&
+                  NativeMediaSessionTestAccess::facts(*session).liveFailed &&
+                  stopRetires(*session, serial++);
+         });
+}
+
+// Captures this process's stderr (fd 2) into an anonymous file while alive.
+class StderrCapture {
+ public:
+  StderrCapture() : file_(std::tmpfile()) {
+    std::fflush(stderr);
+    saved_ = ::dup(2);
+    if (file_ != nullptr) ::dup2(::fileno(file_), 2);
+  }
+  ~StderrCapture() { restore(); if (file_ != nullptr) std::fclose(file_); }
+  std::string take() {
+    restore();
+    std::string text;
+    if (file_ == nullptr) return text;
+    std::rewind(file_);
+    char buffer[512];
+    while (std::fgets(buffer, sizeof buffer, file_) != nullptr) text += buffer;
+    return text;
+  }
+
+ private:
+  void restore() {
+    if (saved_ < 0) return;
+    std::fflush(stderr);
+    ::dup2(saved_, 2);
+    ::close(saved_);
+    saved_ = -1;
+  }
+  std::FILE* file_;
+  int saved_{-1};
+};
+
+// Waits for the Failed lifecycle fact (non-fatal).
+std::optional<protocol::Failed> awaitFailed(NativeMediaSession& session,
+                                            NativeMediaSessionWake& wake) {
+  std::optional<protocol::Failed> failed;
+  static_cast<void>(within([&] {
+    wake.video().signal(wake.video().context);
+    if (!NativeMediaSessionTestAccess::facts(session).factPending) return false;
+    const auto observations = session.takeObservations();
+    if (observations.lifecycle) {
+      if (const auto* f = std::get_if<protocol::Failed>(&*observations.lifecycle)) {
+        failed = *f;
+      }
+    }
+    return failed.has_value();
+  }));
+  return failed;
+}
+
+// B103 (f1d9f0b): clock, audio output, stop and silent-timebase activation
+// failures were published without any stderr record. Rule: whichever stage
+// fails (start, the decode path, a commit's source seek, a run-state pause),
+// the terminal failure leaves exactly one "WAM: native failure" stderr line,
+// and it names a stage and the published reason.
+void everyTerminalFailureLogsOneLine() {
+  forAll("SS-06 every terminal failure logs exactly one stderr line", 0xB5C00,
+         16, [](Random& random, std::ostream& describe) {
+           auto state = std::make_shared<GraphState>();
+           state->descriptor = descriptor();
+           state->blockCapacity.store(true);
+           const auto kind = random.range(0, 3);
+           const char* kinds[] = {"start", "decode", "commit-seek", "pause"};
+           describe << kinds[kind];
+           std::shared_ptr<NativeMediaSessionWake> wake;
+           std::optional<protocol::Failed> failed;
+           std::string log;
+           {
+             StderrCapture capture;
+             auto session = sessionFor(&state, &wake);
+             if (kind == 0) state->failStart.store(true);
+             require(prepare(*session, prepareCommand()) ==
+                         NativeMediaSessionCommandStatus::Accepted,
+                     "SS-06 Prepare accepted");
+             if (kind == 1) {
+               state->failCapacity.store(true);
+               state->blockCapacity.store(false);
+               failed = awaitFailed(*session, *wake);
+             } else {
+               static_cast<void>(
+                   waitFact<protocol::Prepared>(*session, "SS-06 Prepared"));
+               require(session->start({{{1}, {2}}, {7}, true}) ==
+                           NativeMediaSessionCommandStatus::Accepted,
+                       "SS-06 Start accepted");
+               if (kind != 0) {
+                 static_cast<void>(
+                     waitFact<protocol::Started>(*session, "SS-06 Started"));
+               }
+               if (kind == 2) {
+                 const double seconds =
+                     static_cast<double>(random.range(1, 72)) / 8.0;
+                 const auto target =
+                     session->preflightCommitTarget(secondsTime(seconds));
+                 state->refuseSeek.store(true);
+                 if (target) {
+                   static_cast<void>(session->commitSeek(
+                       {{{1}, {3}}, {7}, {8}, {1}, {1}, seconds}, *target));
+                 }
+               } else if (kind == 3) {
+                 state->failPause.store(true);
+                 static_cast<void>(
+                     session->setRunState({{{1}, {3}}, {7}, random.chance(1, 2),
+                                           1.0}));
+               }
+               failed = awaitFailed(*session, *wake);
+             }
+             if (failed) {
+               static_cast<void>(stopRetires(*session, 9));
+             }
+             session.reset();
+             log = capture.take();
+           }
+           if (!failed) {
+             describe << " no Failed published";
+             return false;
+           }
+           const std::string reason =
+               protocol::failureReasonName(failed->reason);
+           std::size_t lines = 0;
+           bool named = false;
+           for (std::size_t at = log.find("WAM: native failure");
+                at != std::string::npos;
+                at = log.find("WAM: native failure", at + 1)) {
+             ++lines;
+             const auto end = log.find('\n', at);
+             const std::string line = log.substr(at, end - at);
+             named = line.find("stage= ") == std::string::npos &&
+                     line.find("reason=" + reason + ' ') != std::string::npos;
+           }
+           describe << " reason " << reason << " lines " << lines
+                    << " log: " << log;
+           return lines == 1 && named;
+         });
+}
+
 }  // namespace
 
 namespace wam::test {
@@ -616,6 +820,8 @@ int main(int argc, char** argv) {
   previewLaneFailureNeverBlocksTheTransport();
   nearEndCommitHoldsEndingForItsRunCommand();
   metricsPublishIffAReasonIsArmed();
+  refusedCommitSeekIsANamedFailure();
+  everyTerminalFailureLogsOneLine();
   wam::test::audioOutputBugProperties();
   if (failures != 0) {
     std::cerr << failures << " session bug propert(ies) failed\n";

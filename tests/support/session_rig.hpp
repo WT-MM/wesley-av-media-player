@@ -122,6 +122,9 @@ struct GraphState {
   std::atomic<bool> interruptRead{false}, readEntered{false};
   std::atomic<unsigned> consumerCancels{0};
   std::atomic<bool> blockCapacity{true};
+  // The source refuses every seek, as a long-GOP seek whose random-access
+  // point is out of reach does.
+  std::atomic<bool> refuseSeek{false};
   std::atomic<bool> failCapacity{false};
   std::atomic<float> lastGain{1.0F};
   std::atomic<bool> lastMuted{false};
@@ -324,6 +327,11 @@ class FakeSource final : public media::MediaSource {
   media::MediaSourceSeekOutcome seek(
       const media::MediaSourceSeekRequest& request) override {
     state_->sourceSeeks.fetch_add(1, std::memory_order_relaxed);
+    if (state_->refuseSeek.load(std::memory_order_acquire)) {
+      media::MediaSourceSeekOutcome refused{};
+      refused.error = "fake source refuses the seek";
+      return refused;
+    }
     state_->recordCommitLifecycle(CommitLifecycleEvent::SourceSeek,
                                   request.generation);
     operation_.store(0, std::memory_order_release);
