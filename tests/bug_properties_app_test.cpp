@@ -2,6 +2,7 @@
 // Ledger: docs/bug-properties.md.
 
 #include "jobs.hpp"
+#include "media/environment_truth.hpp"
 #include "state_store.hpp"
 
 #include "support/property.hpp"
@@ -186,9 +187,36 @@ void stagingFilesKeepTheDestinationExtension() {
   std::filesystem::remove_all(directory);
 }
 
+// A-04 (4ca0360, #38): WAM_NATIVE_BENCHMARK_TELEMETRY=true switched the Qt
+// stream on but left three other opt-in readers off, because those accepted
+// only "1". Rule: every opt-in variable reads through one function, which
+// answers the same for every spelling of yes -- 1, true, yes, on -- whatever
+// the variable is called, and no for anything else.
+void optInVariablesAgreeOnTruth() {
+  forAll("A-04 every opt-in variable accepts the same spellings of yes", 0xA401,
+         500, [](Random& random, std::ostream& describe) {
+    constexpr const char* kNames[] = {"WAM_NATIVE_BENCHMARK_TELEMETRY",
+                                      "WAM_LATE_FRAME_TRACE",
+                                      "WAM_BUG_PROPERTY_PROBE"};
+    constexpr const char* kYes[] = {"1", "true", "TRUE", "yes", "YES", "on",
+                                    "ON"};
+    constexpr const char* kNo[] = {"",    "0",  "false", "no",   "off", "2",
+                                   "11",  " 1", "1 ",    "tru",  "y",   "enable"};
+    const char* name = random.pick(kNames);
+    const bool yes = random.chance(1, 2);
+    const char* value = yes ? random.pick(kYes) : random.pick(kNo);
+    describe << name << "=\"" << value << '"';
+    setenv(name, value, 1);
+    const bool read = wam::wamEnvironmentTruth(name);
+    unsetenv(name);
+    return read == yes && !wam::wamEnvironmentTruth(name);
+  });
+}
+
 }  // namespace
 
 int main() {
+  optInVariablesAgreeOnTruth();
   resumeCacheEvictsLeastRecentlyUsed();
   toolsResolveWithoutThePath();
   stagingFilesKeepTheDestinationExtension();
