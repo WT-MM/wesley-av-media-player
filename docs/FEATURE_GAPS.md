@@ -13,17 +13,17 @@ records what branch feat/player-features did about it.
 
 | # | Feature | Before | Value | Effort / risk | This branch |
 |---|---------|--------|-------|---------------|-------------|
-| 1 | Play queue: auto-advance to the next sibling file (natural sort), Next/Previous File, drop several files to queue them, repeat | missing (every open is its own window; EOF just stops) | high | M / low (route-agnostic: drives `open`) | |
+| 1 | Play queue: auto-advance to the next sibling file (natural sort), Next/Previous File, drop several files to queue them, repeat | missing (every open is its own window; EOF just stops) | high | M / low (route-agnostic: drives `open`) | done: per-window queue, natural-sorted folder siblings (off-thread listing), Next/Previous File `>` `<`, Up Next menu, Repeat Off/One/All, multi-file drop, preference |
 | 2 | Chapters: menu, next/previous chapter, marks on the scrubber, chapter title OSD | missing (the Matroska parser only *notices* chapters, to refuse ordered editions) | high | M / low (read on a side lane like subtitles; navigation is `seekTo`) | done: MKV/WebM, MP4/MOV (chapter track, chpl) read natively, mpv `chapter-list` otherwise; menu, ⌘⇧→/⌘⇧←, scrubber ticks, OSD |
-| 3 | Now Playing / media keys / Control Center (MPNowPlayingInfoCenter, MPRemoteCommandCenter) | missing | high | M / medium (must not hijack media keys during tests) | |
+| 3 | Now Playing / media keys / Control Center (MPNowPlayingInfoCenter, MPRemoteCommandCenter) | missing | high | M / medium (must not hijack media keys during tests) | done: MP centres behind a C++ adapter (recording fake in test launches), follows the last focused-or-started window, media keys drive play/pause/seek/skip/next/previous |
 | 4 | External subtitles: drag-drop a subtitle file onto the video, auto-load a same-named sidecar | partial (Load Subtitle File… only; dropping an .srt tries to open it as media) | med-high | S / low | done: drop attaches .srt/.vtt/.ass/.ssa; `<stem>[.<tag>].<ext>` sidecars auto-attached (≤8), exact stem selected |
 | 5 | Go to time | missing | med | S / low | done: Playback > Go to Time… (⌘J), h:m:s / m:s / seconds, clamped |
-| 6 | Loop file and A–B loop | missing | med | S–M / low (`seekTo` on both routes) | A–B loop done (L, Playback menu, scrubber band, OSD); loop file is the queue branch's |
+| 6 | Loop file and A–B loop | missing | med | S–M / low (`seekTo` on both routes) | done: A–B loop (L, Playback menu, scrubber band, OSD); loop file is Repeat One (row 1) |
 | 7 | Subtitle delay | missing | med | S–M / low (native cues are looked up by the controller; mpv has `sub-delay`) | done: Z/X ±100 ms, reset, ±60 s, OSD, per window |
-| 8 | Screenshot to file / clipboard | missing | med | M / medium (the native route presents outside the Qt scene) | |
-| 9 | Media info inspector (codecs, size, bitrate, colour, HDR, audio layout, container, route and why) | missing (refusal reasons only reach the log/notice) | med | M / low | |
-| 10 | Always on top (float window) | missing | med | S / low | |
-| 11 | Open Recent | missing | med | S–M / low | |
+| 8 | Screenshot to file / clipboard | missing | med | M / medium (the native route presents outside the Qt scene) | done: File > Save / Copy Screenshot (⌥⌘S / ⌥⌘C), no subtitles, display size, never overwrites; native from the layer's newest admitted frame (exact when paused), mpv via screenshot-to-file |
+| 9 | Media info inspector (codecs, size, bitrate, colour, HDR, audio layout, container, route and why) | missing (refusal reasons only reach the log/notice) | med | M / low | done: View > Media Info (⌘I), selectable card with Copy, rows from the playing engine, compatibility route names the native refusal |
+| 10 | Always on top (float window) | missing | med | S / low | done: View > Float on Top, per window (NSFloatingWindowLevel), normal level in full screen |
+| 11 | Open Recent | missing | med | S–M / low | done: File > Open Recent (10, newest first, missing files greyed, Clear Menu), persisted in the state store, also noted with macOS outside tests |
 | 12 | Audio track selection | missing | high | L / high on native (the native pipeline admits one audio track at open; switching needs a re-open with a track preference through the dispatcher) | |
 | 13 | Remember per-file audio/subtitle track and volume | missing (resume position only) | low-med | M / low | |
 | 14 | Queue panel with drag-to-reorder, shuffle | missing | low-med | M–L / low | |

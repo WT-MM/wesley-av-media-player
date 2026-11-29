@@ -1073,6 +1073,18 @@ qreal appliedVividBoost(QWindow *window) {
 
 namespace wam::macos_window_chrome {
 
+void noteRecentDocument(const QString &path) {
+  if (path.isEmpty())
+    return;
+  [[NSDocumentController sharedDocumentController]
+      noteNewRecentDocumentURL:[NSURL fileURLWithPath:path.toNSString()]];
+}
+
+int windowLevel(QWindow *window) {
+  NSWindow *nsWindow = nsWindowFor(window);
+  return nsWindow == nil ? -1 : static_cast<int>(nsWindow.level);
+}
+
 int theaterDimOverlayCount() {
   int count = 0;
   for (NSWindow *window in NSApp.windows) {
@@ -1201,6 +1213,12 @@ void MacWindowChrome::reclampVividBoost() {
 }
 
 // ------------------------------------------------------------- theater dim
+
+void MacWindowChrome::setFloatOnTop(bool floating) {
+  NSWindow *nsWindow = wam::macos_window_chrome::nsWindowFor(window_);
+  if (nsWindow != nil)
+    nsWindow.level = floating ? NSFloatingWindowLevel : NSNormalWindowLevel;
+}
 
 void MacWindowChrome::setTheaterDim(bool enabled, qreal opacity) {
   if (theaterDim_ == nullptr) {

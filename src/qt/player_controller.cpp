@@ -299,6 +299,7 @@ bool PlayerController::open(const QUrl &source) {
   // A live scroll sweep belongs to the media being replaced; its settle must
   // not seek the next file to the old target.
   cancelScrollGesture();
+  play_intent_ = true;
   if (native_) {
     // Burn pointer/preview completion ownership before the owner drains any
     // observations from the retiring source. A late exact presentation from
@@ -398,6 +399,7 @@ bool PlayerController::resetRoutedFallbackCoreAfterRelease(
 }
 
 void PlayerController::play() {
+  play_intent_ = true;
   if (native_) {
     if (nativeRouteActive()) {
       if (std::holds_alternative<NativeScrubbing>(native_gesture_)) {
@@ -431,6 +433,7 @@ void PlayerController::play() {
 }
 
 void PlayerController::pause() {
+  play_intent_ = false;
   if (native_) {
     if (nativeRouteActive()) {
       if (std::holds_alternative<NativeScrubbing>(native_gesture_)) {
@@ -2751,8 +2754,10 @@ PlayerController::assignTransport(const MpvTransport &transport) {
                                   playing()};
   paused_ = transport.paused;
   idle_ = transport.idle;
+  const bool was_reached = eof_reached_;
   eof_reached_ = transport.eof_reached;
   position_ = transport.position;
+  noteEofEdge(was_reached);
   return change;
 }
 
@@ -2825,6 +2830,18 @@ void PlayerController::updateEof(bool eof_reached) {
   eof_reached_ = eof_reached;
   if (was_playing != playing())
     emit playingChanged();
+  noteEofEdge(!eof_reached);
+}
+
+void PlayerController::noteEofEdge(bool was_reached) {
+  if (was_reached || !eof_reached_ || !play_intent_ || source_.isEmpty())
+    return;
+  // The engine paused itself at the end: from here a drag to the end while
+  // paused is not a play-through, until play() or an open says otherwise.
+  play_intent_ = false;
+  QMetaObject::invokeMethod(
+      this, [this, source = source_] { emit endReached(source); },
+      Qt::QueuedConnection);
 }
 
 void PlayerController::updateLoading(bool loading) {

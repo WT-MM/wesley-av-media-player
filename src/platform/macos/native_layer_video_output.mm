@@ -668,6 +668,16 @@ NativeTrackedVideoSubmitStatus NativeLayerVideoOutput::submit(
   return result;
 }
 
+std::optional<FrameLease> NativeLayerVideoOutput::retainNewestFrame()
+    const noexcept {
+  const std::shared_ptr<State> state = state_;
+  std::lock_guard lock(state->mutex);
+  if (!state->admittedLease || !state->usableLocked()) {
+    return std::nullopt;
+  }
+  return state->admittedLease.tryClone();
+}
+
 std::optional<NativeTrackedVideoEvent>
 NativeLayerVideoOutput::takeEvent() noexcept {
   const std::shared_ptr<State> state = state_;

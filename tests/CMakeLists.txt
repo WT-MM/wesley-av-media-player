@@ -413,6 +413,27 @@ target_link_libraries(wam_transport_math_test PRIVATE wam_app_core)
 target_compile_options(wam_transport_math_test PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME transport_math COMMAND wam_transport_math_test)
 
+# The play queue and natural filename order, Qt-free (src/play_queue.hpp).
+add_executable(wam_play_queue_test play_queue_test.cpp)
+target_link_libraries(wam_play_queue_test PRIVATE wam_app_core)
+target_compile_options(wam_play_queue_test PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME play_queue COMMAND wam_play_queue_test)
+
+# Save Screenshot naming and its never-overwrite writer; Media Info rows.
+add_executable(wam_screenshot_test screenshot_test.cpp)
+target_link_libraries(wam_screenshot_test PRIVATE wam_app_test_seams)
+add_test(NAME screenshot COMMAND wam_screenshot_test)
+set_tests_properties(screenshot PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+add_executable(wam_media_info_test media_info_test.cpp)
+target_link_libraries(wam_media_info_test PRIVATE wam_app_test_seams)
+add_test(NAME media_info COMMAND wam_media_info_test)
+
+# The play queue's Unicode-form dedupe and Open Recent's network-path rule.
+add_executable(wam_queue_recent_test queue_recent_test.cpp)
+target_link_libraries(wam_queue_recent_test PRIVATE wam_app_test_seams)
+add_test(NAME queue_recent COMMAND wam_queue_recent_test)
+set_tests_properties(queue_recent PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+
 # The app's sources once, with the Qt-side test seams (WAM_QT_TEST_SEAMS) and
 # without the macOS native playback owner, which these controller and core
 # tests replace with injected mpv and preview seams. The window manager needs
@@ -1196,6 +1217,30 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
     # The harness bounds every launch (and samples a hung one), so a hang
     # fails there with evidence well before this backstop.
     set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE LABELS gui)
+  endforeach()
+endif()
+
+# Play queue: folder auto-advance across routes, repeat, next/previous/Up Next
+# and multi-file drops (src/qt/play_queue_controller.hpp).
+if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
+  foreach(ui_case queue repeat queuenav nowplaying float recent)
+    add_test(NAME ui_${ui_case}
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
+        --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
+        --output "${PROJECT_BINARY_DIR}/ui-evidence/${ui_case}")
+    set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE LABELS gui)
+  endforeach()
+endif()
+
+# Save/Copy Screenshot and Media Info on both routes (src/qt/screenshot.hpp,
+# src/qt/media_info.hpp).
+if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
+  foreach(ui_case screenshot mediainfo)
+    add_test(NAME ui_${ui_case}
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
+        --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
+        --output "${PROJECT_BINARY_DIR}/ui-evidence/${ui_case}")
+    set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE LABELS gui)
   endforeach()
 endif()
 

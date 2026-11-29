@@ -76,6 +76,70 @@ Platform.MenuBar {
             // player's own click.
             onTriggered: root.host.openMedia()
         }
+        // Newest first, a fixed pool like the Subtitles menu. A file that is
+        // gone is greyed; a click opens like File > Open (a new window
+        // unless an empty one claims it). App-level, so it works with no
+        // window open.
+        Platform.Menu {
+            id: recentMenu
+            title: "Open Recent"
+
+            readonly property var recentSlots: [
+                recent0, recent1, recent2, recent3, recent4, recent5, recent6, recent7, recent8, recent9
+            ]
+
+            function rebuild() {
+                const files = appSettings.recentFiles;
+                for (let i = 0; i < recentSlots.length; ++i) {
+                    const item = recentSlots[i];
+                    const path = i < files.length ? files[i] : "";
+                    item.visible = path.length > 0;
+                    item.text = path.length > 0 ? path.substring(path.lastIndexOf("/") + 1) : "";
+                    item.enabled = path.length > 0 && appSettings.recentFileAvailable(path);
+                }
+                clearRecentItem.enabled = files.length > 0;
+            }
+
+            onAboutToShow: rebuild()
+            Component.onCompleted: rebuild()
+
+            Platform.MenuItem { id: recent0; visible: false; onTriggered: root.host.openRecent(0) }
+            Platform.MenuItem { id: recent1; visible: false; onTriggered: root.host.openRecent(1) }
+            Platform.MenuItem { id: recent2; visible: false; onTriggered: root.host.openRecent(2) }
+            Platform.MenuItem { id: recent3; visible: false; onTriggered: root.host.openRecent(3) }
+            Platform.MenuItem { id: recent4; visible: false; onTriggered: root.host.openRecent(4) }
+            Platform.MenuItem { id: recent5; visible: false; onTriggered: root.host.openRecent(5) }
+            Platform.MenuItem { id: recent6; visible: false; onTriggered: root.host.openRecent(6) }
+            Platform.MenuItem { id: recent7; visible: false; onTriggered: root.host.openRecent(7) }
+            Platform.MenuItem { id: recent8; visible: false; onTriggered: root.host.openRecent(8) }
+            Platform.MenuItem { id: recent9; visible: false; onTriggered: root.host.openRecent(9) }
+            Platform.MenuSeparator {}
+            Platform.MenuItem {
+                id: clearRecentItem
+                text: "Clear Menu"
+                onTriggered: {
+                    appSettings.clearRecentFiles();
+                    recentMenu.rebuild();
+                }
+            }
+
+            readonly property Connections watcher: Connections {
+                target: appSettings
+                function onRecentFilesChanged() {
+                    recentMenu.rebuild();
+                }
+            }
+        }
+        Platform.MenuSeparator {}
+        // Cmd-Option-S is VLC's snapshot key; nothing else binds Cmd-Option.
+        ActionMenuItem {
+            command: root.commands.saveScreenshot
+            shortcut: "Ctrl+Alt+S"
+        }
+        ActionMenuItem {
+            command: root.commands.copyScreenshot
+            shortcut: "Ctrl+Alt+C"
+        }
         Platform.MenuSeparator {}
         ActionMenuItem {
             command: root.commands.closeWindow
@@ -164,6 +228,67 @@ Platform.MenuBar {
                     : ""
             }
         }
+
+        Platform.MenuSeparator {}
+        ActionMenuItem { command: root.commands.nextFile }
+        ActionMenuItem { command: root.commands.previousFile }
+
+        // The focused window's queue, as a fixed pool of rows for the same
+        // reasons as the Subtitles menu below: a window of slotCount entries
+        // around the playing one, the playing one checked, and a row saying
+        // how many are not listed. A click plays that entry.
+        Platform.Menu {
+            id: upNextMenu
+            title: "Up Next"
+            enabled: root.queue !== null && root.queue.count > 0
+
+            readonly property int slotCount: 20
+            property int firstIndex: 0
+            readonly property var upNextSlots: [
+                upNext0, upNext1, upNext2, upNext3, upNext4, upNext5, upNext6, upNext7, upNext8, upNext9,
+                upNext10, upNext11, upNext12, upNext13, upNext14, upNext15, upNext16, upNext17, upNext18, upNext19
+            ]
+
+            function select(slot) {
+                const queue = root.queue;
+                if (queue !== null)
+                    queue.jumpTo(upNextMenu.firstIndex + slot);
+                root.rebuildUpNextItems();
+            }
+
+            Platform.MenuItem { id: upNext0; checkable: true; visible: false; onTriggered: upNextMenu.select(0) }
+            Platform.MenuItem { id: upNext1; checkable: true; visible: false; onTriggered: upNextMenu.select(1) }
+            Platform.MenuItem { id: upNext2; checkable: true; visible: false; onTriggered: upNextMenu.select(2) }
+            Platform.MenuItem { id: upNext3; checkable: true; visible: false; onTriggered: upNextMenu.select(3) }
+            Platform.MenuItem { id: upNext4; checkable: true; visible: false; onTriggered: upNextMenu.select(4) }
+            Platform.MenuItem { id: upNext5; checkable: true; visible: false; onTriggered: upNextMenu.select(5) }
+            Platform.MenuItem { id: upNext6; checkable: true; visible: false; onTriggered: upNextMenu.select(6) }
+            Platform.MenuItem { id: upNext7; checkable: true; visible: false; onTriggered: upNextMenu.select(7) }
+            Platform.MenuItem { id: upNext8; checkable: true; visible: false; onTriggered: upNextMenu.select(8) }
+            Platform.MenuItem { id: upNext9; checkable: true; visible: false; onTriggered: upNextMenu.select(9) }
+            Platform.MenuItem { id: upNext10; checkable: true; visible: false; onTriggered: upNextMenu.select(10) }
+            Platform.MenuItem { id: upNext11; checkable: true; visible: false; onTriggered: upNextMenu.select(11) }
+            Platform.MenuItem { id: upNext12; checkable: true; visible: false; onTriggered: upNextMenu.select(12) }
+            Platform.MenuItem { id: upNext13; checkable: true; visible: false; onTriggered: upNextMenu.select(13) }
+            Platform.MenuItem { id: upNext14; checkable: true; visible: false; onTriggered: upNextMenu.select(14) }
+            Platform.MenuItem { id: upNext15; checkable: true; visible: false; onTriggered: upNextMenu.select(15) }
+            Platform.MenuItem { id: upNext16; checkable: true; visible: false; onTriggered: upNextMenu.select(16) }
+            Platform.MenuItem { id: upNext17; checkable: true; visible: false; onTriggered: upNextMenu.select(17) }
+            Platform.MenuItem { id: upNext18; checkable: true; visible: false; onTriggered: upNextMenu.select(18) }
+            Platform.MenuItem { id: upNext19; checkable: true; visible: false; onTriggered: upNextMenu.select(19) }
+
+            Platform.MenuItem {
+                id: upNextOverflowItem
+                enabled: false
+                visible: false
+            }
+        }
+
+        Platform.MenuSeparator {}
+        ActionMenuItem { command: root.commands.repeatOff }
+        ActionMenuItem { command: root.commands.repeatOne }
+        ActionMenuItem { command: root.commands.repeatAll }
+
     }
 
     // The Chapters submenu's labels and radio mark, from the focused
@@ -195,6 +320,48 @@ Platform.MenuBar {
 
         function onCurrentChapterChanged() {
             root.rebuildChapterItems();
+        }
+    }
+
+    // The focused window's queue, or null.
+    readonly property var queue: root.hasWindow ? root.appRoot.queue : null
+
+    // Re-writes the Up Next rows from the queue: labels, visibility and the
+    // check mark (which a click flips on its own, see ActionMenuItem.qml).
+    // Reads appRoot directly for the ordering reason rebuildSubtitleItems
+    // gives.
+    function rebuildUpNextItems() {
+        const queue = root.appRoot ? root.appRoot.queue : null;
+        const count = queue ? queue.count : 0;
+        const current = queue ? queue.currentIndex : -1;
+        const slots = upNextMenu.upNextSlots;
+        // Two rows of context before the playing entry, then what follows.
+        const first = Math.max(0, Math.min(current - 2, count - slots.length));
+        upNextMenu.firstIndex = first;
+        for (let i = 0; i < slots.length; ++i) {
+            const index = first + i;
+            const item = slots[i];
+            if (index >= count) {
+                item.visible = false;
+                item.text = "";
+                item.checked = false;
+                continue;
+            }
+            item.visible = true;
+            item.text = queue.titleAt(index);
+            item.checked = index === current;
+        }
+        const hidden = count - Math.min(count, slots.length);
+        upNextOverflowItem.visible = hidden > 0;
+        upNextOverflowItem.text = hidden > 0
+            ? (hidden === 1 ? "1 more file is not listed" : hidden + " more files are not listed")
+            : "";
+    }
+
+    Connections {
+        target: root.queue
+        function onChanged() {
+            root.rebuildUpNextItems();
         }
     }
 
@@ -395,6 +562,7 @@ Platform.MenuBar {
         // QuickTime-style floating window: the windowed frame hugs the
         // video's aspect ratio (no letterbox bars).
         ActionMenuItem { command: root.commands.windowHugsVideo }
+        ActionMenuItem { command: root.commands.floatOnTop }
         Platform.MenuSeparator {}
         // Two independent viewing modes, useful apart: one is about the
         // picture, the other about everything that is not the picture.
@@ -402,6 +570,12 @@ Platform.MenuBar {
         ActionMenuItem { command: root.commands.theater }
         Platform.MenuSeparator {}
         ActionMenuItem { command: root.commands.hideAndPauseAll }
+        Platform.MenuSeparator {}
+        // QuickTime's inspector key.
+        ActionMenuItem {
+            command: root.commands.mediaInfo
+            shortcut: "Ctrl+I"
+        }
     }
 
     onControllerChanged: {
@@ -410,6 +584,7 @@ Platform.MenuBar {
         root.rebuildSubtitleItems();
         root.rebuildChapterItems();
     }
+    onAppRootChanged: root.rebuildUpNextItems()
 
     Platform.MessageDialog {
         id: aboutDialog

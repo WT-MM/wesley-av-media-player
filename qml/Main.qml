@@ -10,6 +10,9 @@ ApplicationWindow {
 
     // `player` is supplied as a QML context property by the application host.
     readonly property var controller: player
+    // This window's play queue (src/qt/play_queue_controller.hpp), also a
+    // context property.
+    readonly property var queue: playQueue
     // Every command this window offers; see PlayerActions.qml.
     readonly property PlayerActions actions: PlayerActions { window: root }
 
@@ -101,6 +104,29 @@ ApplicationWindow {
     // Theater alone; a film at night wants both.
     property bool vividEnabled: false
     property bool theaterDimEnabled: false
+    // View > Float on Top, per window. Full screen always runs at the normal
+    // level; the float comes back on leaving it.
+    // The Media Info card (MediaInfoPanel.qml), per window.
+    property bool mediaInfoOpen: false
+    function toggleMediaInfo() {
+        if (root.mediaInfoOpen)
+            root.closeMediaInfo();
+        else
+            root.mediaInfoOpen = true;
+    }
+    function closeMediaInfo() {
+        root.mediaInfoOpen = false;
+        stage.forceActiveFocus();
+    }
+    property bool floatOnTop: false
+    function toggleFloatOnTop() {
+        root.floatOnTop = !root.floatOnTop;
+        root.applyFloatOnTop();
+    }
+    function applyFloatOnTop() {
+        if (root.windowChrome)
+            root.windowChrome.setFloatOnTop(root.floatOnTop && root.visibility !== Window.FullScreen);
+    }
     // Stated by the engine that demuxed the file (PlayerController::videoHdr).
     // HDR material already occupies the display's extended range, so the
     // boost is gated off for it rather than silently doing nothing: the
@@ -813,6 +839,23 @@ ApplicationWindow {
         }
     }
 
+    // Several media files dropped at once become this window's queue, in drop
+    // order, and the first plays. False for anything else, which the drop
+    // handler then treats as before. Also the test seam's `drop` verb.
+    function dropMediaUrls(urls) {
+        return urls.length > 1 && root.queue.openUrls(urls);
+    }
+
+    // What a drop on the window does (the DropArea and the `drop:` test verb).
+    // Two or more media files queue (subtitles among them are not attached
+    // then); otherwise the first media file opens and subtitle files attach
+    // to it, or to what is playing -- see PlayerController::openDropped.
+    function acceptDrop(urls) {
+        if (root.dropMediaUrls(urls))
+            return true;
+        return urls.length > 0 && root.controller.openDropped(urls);
+    }
+
     // Up/Down: one wheel notch, with the scroll gesture's OSD and flash.
     function nudgeVolume(delta) {
         // setVolume clamps to [0, the configured maximum].
@@ -1468,10 +1511,7 @@ ApplicationWindow {
             keys: ["text/uri-list"]
             onEntered: drag => drag.acceptProposedAction()
             onDropped: drop => {
-                // A subtitle file attaches to what is playing; see
-                // PlayerController::openDropped.
-                if (drop.urls.length > 0)
-                    root.controller.openDropped(drop.urls);
+                root.acceptDrop(drop.urls);
                 root.revealControls();
             }
         }
@@ -1793,6 +1833,25 @@ ApplicationWindow {
             sourceComponent: quickEditComponent
         }
 
+        MediaInfoPanel {
+            id: mediaInfoPanel
+            objectName: "mediaInfoPanel"
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.topMargin: Math.max(16, root.titlebarInteractionHeight + 8)
+            anchors.leftMargin: 16
+            height: Math.min(fitHeight, parent.height - anchors.topMargin - 16)
+            z: 3
+            player: root.controller
+            shown: root.mediaInfoOpen && root.controller.hasMedia
+            dark: root.darkAppearance
+            onShownChanged: {
+                if (shown)
+                    forceActiveFocus();
+            }
+            onCloseRequested: root.closeMediaInfo()
+        }
+
         // The "stage" scope commands' keys (PlayerActions.qml). This filter
         // only runs while no text field holds focus, so typing those letters
         // into Quick Edit or Preferences is unaffected.
@@ -2007,6 +2066,7 @@ ApplicationWindow {
         // One deferred re-assert after it has settled, so the final word on
         // the buttons' alpha is ours and not a state observed mid-transition.
         fullscreenSettleTimer.restart();
+        root.applyFloatOnTop();
     }
 
     // Always the window's REAL revealed state, never a fullscreen special

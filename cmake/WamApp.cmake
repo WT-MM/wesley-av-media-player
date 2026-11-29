@@ -70,6 +70,16 @@ set(WAM_APP_SOURCES
   src/qt/window_manager.hpp
   src/qt/media_url.cpp
   src/qt/media_url.hpp
+  src/qt/play_queue_controller.cpp
+  src/qt/play_queue_controller.hpp
+  src/qt/now_playing.cpp
+  src/qt/now_playing.hpp
+  src/qt/screenshot.cpp
+  src/qt/screenshot.hpp
+  src/qt/player_controller_screenshot.cpp
+  src/qt/media_info.cpp
+  src/qt/media_info.hpp
+  src/qt/player_controller_media_info.cpp
 )
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
@@ -95,7 +105,9 @@ qt_add_qml_module(wam
     qml/PlayerActions.qml
     qml/ActionMenuItem.qml
     qml/RateSlider.qml
-    qml/GoToTimeSheet.qml)
+    qml/GoToTimeSheet.qml
+
+    qml/MediaInfoPanel.qml)
 
 target_include_directories(wam PRIVATE src)
 target_compile_definitions(wam PRIVATE WAM_VERSION="${PROJECT_VERSION}")
@@ -272,6 +284,12 @@ if(APPLE)
   # ARC-agnostic by design and pay per-frame retain/release costs under ARC.
   set_source_files_properties(src/qt/macos_window_chrome.mm PROPERTIES
     COMPILE_OPTIONS "-fobjc-arc")
+  # Now Playing and media keys (src/qt/now_playing.hpp).
+  find_library(WAM_MEDIAPLAYER_FRAMEWORK MediaPlayer REQUIRED)
+  target_sources(wam PRIVATE src/qt/macos/now_playing_center.mm)
+  set_source_files_properties(src/qt/macos/now_playing_center.mm PROPERTIES
+    COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(wam PRIVATE "${WAM_MEDIAPLAYER_FRAMEWORK}")
   target_link_libraries(wam PRIVATE
     "${WAM_APPKIT_FRAMEWORK}"
     "${WAM_QUARTZCORE_FRAMEWORK}"
@@ -306,8 +324,11 @@ if(APPLE)
     endif()
     target_compile_options(wam PRIVATE
       "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+    # CoreImage: Save/Copy Screenshot converts the newest native frame on
+    # demand (src/qt/native_playback_owner.mm).
     target_link_libraries(wam PRIVATE
-      wam_macos_native_session_system)
+      wam_macos_native_session_system
+      "-framework CoreImage")
     set_target_properties(wam PROPERTIES LINKER_LANGUAGE OBJCXX)
   endif()
 endif()

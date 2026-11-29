@@ -72,9 +72,12 @@ Apple silicon only. To build from source, see
 | Speed | The `1×` control, presets or slider |
 | Fit window to screen | Double-click the video or title bar |
 | Fullscreen | F |
+| Next / previous file in the folder or queue | > / < (Previous File more than 3 s in restarts the file) |
 | Vivid mode | V |
 | Theater mode | T |
 | Quick Edit | E |
+| Save / copy a screenshot of the frame (to the Desktop) | ⌥⌘S / ⌥⌘C |
+| Media Info (codecs, size, colour, route) | ⌘I, Escape closes |
 | Close window | ⌘W |
 | Next / previous chapter | ⇧⌘→ / ⇧⌘← (Playback > Chapters) |
 | Go to time | ⌘J (`1:02:03`, `2:03`, `93`) |

@@ -25,6 +25,8 @@ QtObject {
     readonly property var controller: hasWindow ? window.controller : null
     readonly property bool mediaLoaded: hasWindow && controller.hasMedia
     readonly property bool fullScreen: hasWindow && window.visibility === Window.FullScreen
+    // The window's play queue (src/qt/play_queue_controller.hpp).
+    readonly property var queue: hasWindow ? window.queue : null
 
     component Command: QtObject {
         property string text
@@ -284,7 +286,7 @@ QtObject {
     // Cmd-Shift-Left/Right select to the line's start/end: stand down while
     // one of the window's fields can have focus.
     readonly property bool chapterKeysFree: actions.hasChapters && !actions.window.goToTimeOpen
-        && !actions.window.quickEditOpen
+        && !actions.window.quickEditOpen && !actions.window.mediaInfoOpen
     readonly property Command nextChapter: Command {
         text: "Next Chapter"
         enabled: actions.chapterKeysFree
@@ -363,6 +365,95 @@ QtObject {
             actions.window.showSubtitleDelayOsd();
         }
     }
+    // Next File / Previous File: ">" and "<", mpv's playlist keys, beside the
+    // "." / "," frame step. Both are disabled at the queue's ends unless
+    // Repeat All wraps. Previous File more than three seconds into a file
+    // restarts it instead (PlayQueueController::kRestartThresholdSeconds).
+    readonly property Command nextFile: Command {
+        text: "Next File"
+        key: ">"
+        keyInMenu: true
+        scope: "window"
+        autoRepeat: false
+        enabled: actions.hasWindow && actions.queue.canNext
+        onActivated: {
+            actions.queue.next();
+            actions.window.revealControls();
+        }
+    }
+    readonly property Command previousFile: Command {
+        text: "Previous File"
+        key: "<"
+        keyInMenu: true
+        scope: "window"
+        autoRepeat: false
+        enabled: actions.hasWindow && actions.queue.canPrevious
+        onActivated: {
+            actions.queue.previous();
+            actions.window.revealControls();
+        }
+    }
+    // Per window, radio items in the Playback menu.
+    readonly property Command repeatOff: Command {
+        text: "Repeat Off"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.queue.repeatMode === 0
+        onActivated: actions.queue.repeatMode = 0
+    }
+    readonly property Command repeatOne: Command {
+        text: "Repeat One"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.queue.repeatMode === 1
+        onActivated: actions.queue.repeatMode = 1
+    }
+    readonly property Command repeatAll: Command {
+        text: "Repeat All"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.queue.repeatMode === 2
+        onActivated: actions.queue.repeatMode = 2
+    }
+
+    readonly property Command floatOnTop: Command {
+        text: "Float on Top"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.window.floatOnTop
+        onActivated: actions.window.toggleFloatOnTop()
+    }
+
+    // The frame on screen, without subtitles or controls. Menu key
+    // equivalents (AppMenuBar.qml): Cmd-Option-S, VLC's, and Cmd-Option-C.
+    readonly property bool hasVideo: actions.mediaLoaded && !actions.controller.loading
+        && actions.controller.videoDisplaySize.width > 0
+    readonly property Command saveScreenshot: Command {
+        text: "Save Screenshot"
+        enabled: actions.hasVideo
+        onActivated: actions.controller.saveScreenshot()
+    }
+    readonly property Command copyScreenshot: Command {
+        text: "Copy Screenshot"
+        enabled: actions.hasVideo
+        onActivated: actions.controller.copyScreenshot()
+    }
+
+    // The Media Info card (MediaInfoPanel.qml); Cmd-I in the menu.
+    readonly property Command mediaInfo: Command {
+        text: "Media Info"
+        enabled: actions.mediaLoaded
+        checkable: true
+        checked: actions.hasWindow && actions.window.mediaInfoOpen
+        onActivated: actions.window.toggleMediaInfo()
+    }
+    readonly property Command closeMediaInfo: Command {
+        key: "Escape"
+        keyCode: Qt.Key_Escape
+        scope: "stage"
+        enabled: actions.hasWindow && actions.window.mediaInfoOpen
+        onActivated: actions.window.closeMediaInfo()
+    }
 
     readonly property var all: [
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
@@ -370,7 +461,10 @@ QtObject {
         leaveFullScreen, actualSize, fitToScreen, fillScreenPadded, windowHugsVideo, vivid,
         theater, hideAndPauseAll, closeWindow,
         nextChapter, previousChapter, goToTime, setLoopPoint, clearLoop,
-        subtitleDelayLater, subtitleDelayEarlier, subtitleDelayReset
+        subtitleDelayLater, subtitleDelayEarlier, subtitleDelayReset,
+        nextFile, previousFile, repeatOff, repeatOne, repeatAll,
+        floatOnTop,
+        saveScreenshot, copyScreenshot, mediaInfo, closeMediaInfo
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

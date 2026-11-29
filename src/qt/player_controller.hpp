@@ -410,6 +410,20 @@ public:
   // and to a workable minimum size on the way in.
   Q_INVOKABLE void setCrop(double x, double y, double width, double height);
 
+  // Save Screenshot / Copy Screenshot: the video frame on screen, without
+  // subtitles or controls, at the display size. Saved as "<title>
+  // <hh-mm-ss.mmm>.png" on the Desktop (screenshot.hpp), never overwriting;
+  // the outcome is a notice either way. Native route: the newest frame the
+  // video output admitted (exact while paused). Compatibility route: mpv's
+  // screenshot-to-file of its current frame.
+  Q_INVOKABLE void saveScreenshot();
+  Q_INVOKABLE void copyScreenshot();
+  // The last screenshot written by Save Screenshot, empty until one is.
+  [[nodiscard]] QString lastScreenshotPath() const { return last_screenshot_path_; }
+  // Media Info: rows of {label, value} describing the file and how it is
+  // playing, read from whichever engine plays it (media_info.hpp).
+  Q_INVOKABLE QVariantList mediaInfo() const;
+
   // The live closed-caption tap this window's native session feeds.
   [[nodiscard]] const std::shared_ptr<media::captions::LiveCaptionFeed> &
   captionFeed() const noexcept {
@@ -483,6 +497,11 @@ signals:
   void currentChapterChanged();
   void abLoopChanged();
   void subtitleDelayChanged();
+  // `source` played to its end: the end arrived while the user's intent was
+  // to play. Reaching the end by seeking there while paused does not count
+  // (Play at the last frame restarts the file instead). Queued, so a handler
+  // may open the next file without re-entering the engine that reported it.
+  void endReached(const QUrl &source);
 
   // The QML shell owns platform dialogs/window state. These requests keep the
   // playback core independent of Qt Widgets and native-window assumptions.
@@ -782,6 +801,10 @@ private:
   void applyObservedRate(double rate) override;
   void applyObservedPreservePitch(bool preserve) override { preserve_pitch_ = preserve; }
   void applyObservedSubtitleText(const QString &text) override;
+  void mpvScreenshotFinished(std::uint64_t id, int error) override;
+  void captureScreenshot(bool copy);
+  void deliverScreenshot(const QImage &image, bool copy, const QString &title,
+                         double position);
   void setRequestedSource(const QUrl &source) override {
     requested_source_ = source;
   }
@@ -806,6 +829,7 @@ private:
   void updateIdle(bool idle) override;
   void updateLoading(bool loading) override;
   void updateEof(bool eof_reached) override;
+  void noteEofEdge(bool was_reached);
   void updateDuration(double duration) override;
   // The native route's presentable ceiling (NativeMediaSession::
   // seekCeilingSeconds); 0 while no native session is prepared. Read only by
@@ -936,6 +960,10 @@ private:
   bool paused_ = true;
   bool idle_ = true;
   bool eof_reached_ = false;
+  // The user's last transport intent: true after open/play, false after
+  // pause. Engines report paused at the end on both routes, so this, not
+  // paused_, says whether an end was a play-through (endReached).
+  bool play_intent_ = true;
   bool muted_ = false;
   bool captions_visible_ = true;
   bool preserve_pitch_ = true;
@@ -972,6 +1000,16 @@ private:
     bool download_prompted = false;
   };
   std::optional<CaptionJob> caption_job_;
+  // A compatibility-route screenshot mpv is writing to `staging`.
+  struct PendingScreenshot {
+    std::uint64_t id = 0;
+    QString staging;
+    bool copy = false;
+    QString title;
+    double position = 0.0;
+  };
+  std::optional<PendingScreenshot> pending_screenshot_;
+  QString last_screenshot_path_;
   // See beginTeardown(): silences user-facing errors once this controller's
   // window is on its way out.
   bool tearing_down_ = false;

@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace wam {
 
@@ -69,6 +70,13 @@ struct PersistentState {
   // 100 disables amplification entirely and 400 is the native gain stage's
   // own kMaximumGain (+12 dB), which nothing may exceed.
   int maximum_volume = 200;
+  // At the end of a file opened on its own, play the next media file in its
+  // folder (natural order). Default on. Off still lists the folder for Next
+  // File / Previous File; only the automatic advance stops.
+  bool auto_advance = true;
+  // File > Open Recent: absolute local paths, newest first, at most
+  // StateStore::kMaxRecentFiles, each within kMaxSourceBytes.
+  std::vector<std::string> recent_files;
   std::unordered_map<std::string, ResumePosition> positions;
 
   bool operator==(const PersistentState&) const = default;
@@ -157,6 +165,7 @@ class StateStore {
  public:
   static constexpr std::size_t kMaxPositions = 200;
   static constexpr std::size_t kMaxSourceBytes = 4096;
+  static constexpr std::size_t kMaxRecentFiles = 10;
   static constexpr std::uintmax_t kMaxFileBytes = 2U * 1024U * 1024U;
 
   explicit StateStore(std::filesystem::path path = defaultPath());
@@ -168,6 +177,11 @@ class StateStore {
   double positionFor(const std::string& source) const;
   void remember(const std::string& source, double seconds);
   void forget(const std::string& source);
+  // Moves `source` to the front of the recent files (adding it, dropping the
+  // oldest past the cap). Network URLs and unstorable paths are ignored.
+  void noteRecent(const std::string& source);
+  void forgetRecent(const std::string& source);
+  void clearRecent() { state_.recent_files.clear(); }
 
   PersistentState& state() { return state_; }
   const PersistentState& state() const { return state_; }

@@ -4,6 +4,8 @@
 #include "native_benchmark_telemetry.hpp"
 #include "qt/native_playback_owner.hpp"
 #include "platform/macos/native_embedding_support.hpp"
+#include "now_playing.hpp"
+#include "play_queue_controller.hpp"
 #include "player_controller.hpp"
 #include "window_manager.hpp"
 
@@ -193,6 +195,7 @@ void reportMenus(const WindowManager &windows) {
     }
     Report(QLatin1StringView("MENU"))
         .add("title", title)
+        .add("enabled", menu->property("enabled").toBool())
         .add("items", QLatin1Char('[') + items.join(QStringLiteral(" | ")) + QLatin1Char(']'),
              QJsonArray::fromStringList(items));
   }
@@ -250,10 +253,31 @@ void reportWindows(const WindowManager &windows) {
         .add("edr", quick != nullptr ? macos_window_chrome::screenEdrHeadroom(quick) : -1.0, 3)
         .add("theater", rootFlag(window, "theaterDimEnabled"))
         .add("dims", macos_window_chrome::theaterDimOverlayCount())
+        .add("float", rootFlag(window, "floatOnTop"))
+        .add("level", quick != nullptr ? macos_window_chrome::windowLevel(quick) : -1)
         .add("source", QFileInfo(player->source().toLocalFile()).fileName());
 
     Report(QLatin1StringView("DIALOG"))
         .add("idx", index).add("visible", rootFlag(window, "nativeDialogVisible"));
+
+    // The window's play queue: entry file names, the playing index, repeat
+    // mode (0 off, 1 one, 2 all), whether it is an explicit (dropped) queue
+    // and whether its folder listing is still running.
+    if (const PlayQueueController *queue = window->queue()) {
+      QStringList names;
+      for (int entry = 0; entry < queue->count(); ++entry)
+        names.append(queue->titleAt(entry));
+      Report(QLatin1StringView("QUEUE"))
+          .add("idx", index)
+          .add("count", queue->count())
+          .add("current", queue->currentIndex())
+          .add("repeat", queue->repeatMode())
+          .add("explicit", queue->isExplicit())
+          .add("scanning", queue->scanning())
+          .add("autoadvance", windows.settings().autoAdvance())
+          .add("entries", QLatin1Char('[') + names.join(QLatin1Char('|')) + QLatin1Char(']'),
+               QJsonArray::fromStringList(names));
+    }
 
     // Subtitles get their own line: track labels are free text. `text` is the
     // line on screen, read from the property the overlay binds.
@@ -385,12 +409,15 @@ constexpr Verb kVerbs[] = {
     // drop:<i>:<path>[;<path>...]: what the window's DropArea does with the
     // dropped files, in drop order.
     {QLatin1StringView("drop"), [](const VerbContext &c) {
-       if (PlayerWindow *window = c.window()) {
-         QList<QUrl> targets;
-         for (const QString &path : c.tail(2).split(QLatin1Char(';'), Qt::SkipEmptyParts))
-           if (const QUrl target = c.resolve(path); target.isValid()) targets.append(target);
-         static_cast<void>(window->controller()->openDropped(targets));
-       }
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       // Paths separated by ';' or '|', through Main.qml's acceptDrop.
+       QVariantList urls;
+       for (const QString &path : c.tail(2).split(QRegularExpression(QStringLiteral("[;|]")), Qt::SkipEmptyParts))
+         if (const QUrl target = c.resolve(path); target.isValid()) urls.append(QVariant::fromValue(target));
+       QVariant taken;
+       QMetaObject::invokeMethod(window->qmlRoot(), "acceptDrop", Q_RETURN_ARG(QVariant, taken),
+                                 Q_ARG(QVariant, QVariant(urls)));
      }},
     // close:<i>: the user close path, including playback teardown.
     {QLatin1StringView("close"), [](const VerbContext &c) {
@@ -537,20 +564,41 @@ constexpr Verb kVerbs[] = {
     // menu: one WAM_TEST_MENU line per top-level menu, read off the real
     // Qt.labs.platform menu bar (a screenshot cannot see an auto-hidden bar).
     {QLatin1StringView("menu"), [](const VerbContext &c) { reportMenus(c.windows); }},
-    // menuclick:<label>: activate the first menu item whose title starts
+    // menuclick:[<submenu>>]<label>: activate the first menu item whose title starts
     // with <label>, as a click does (a checkable item flips its own check
     // mark before it triggers).
     {QLatin1StringView("menuclick"), [](const VerbContext &c) {
        QObject *bar = c.windows.menuBarObject();
        const QQmlListReference menus(bar, "menus");
-       const QString label = c.tail(1);
+       QString label = c.tail(1);
+       // <submenu>><label> looks only inside that submenu (two submenus can
+       // hold the same file name: Up Next and Open Recent).
+       QString only;
+       if (const qsizetype split = label.indexOf(QLatin1Char('>')); split > 0) {
+         only = label.first(split);
+         label = label.sliced(split + 1);
+       }
        for (qsizetype m = 0; menus.isValid() && m < menus.count(); ++m) {
          const QQmlListReference items(menus.at(m), "items");
          for (qsizetype i = 0; items.isValid() && i < items.count(); ++i) {
            QObject *item = items.at(i);
-           if (item->property("text").toString().startsWith(label)) {
+           if (only.isEmpty() && item->property("text").toString().startsWith(label)) {
              QMetaObject::invokeMethod(item, "activate");
              return;
+           }
+           // One level of submenus (Up Next, Open Recent), visible rows only.
+           QObject *submenu = item->property("subMenu").value<QObject *>();
+           if (submenu != nullptr && !only.isEmpty() && submenu->property("title").toString() != only)
+             submenu = nullptr;
+           if (submenu != nullptr) {
+             const QQmlListReference rows(submenu, "items");
+             for (qsizetype r = 0; rows.isValid() && r < rows.count(); ++r) {
+               QObject *row = rows.at(r);
+               if (row->property("visible").toBool() && row->property("text").toString().startsWith(label)) {
+                 QMetaObject::invokeMethod(row, "activate");
+                 return;
+               }
+             }
            }
          }
        }
@@ -570,6 +618,76 @@ constexpr Verb kVerbs[] = {
            .add("idx", c.index()).add("went", went.toBool())
            .add("open", sheet != nullptr && sheet->property("shown").toBool())
            .add("message", sheet != nullptr ? sheet->property("message").toString() : QString());
+     }},
+    // prefs: show Preferences (without activating, under the background
+    // seam). prefsgrab:<path>: its QML scene to a PNG.
+    {QLatin1StringView("prefs"), [](const VerbContext &c) { c.windows.showPreferences(); }},
+    {QLatin1StringView("prefsgrab"), [](const VerbContext &c) {
+       auto *quick = qobject_cast<QQuickWindow *>(c.windows.preferencesWindow());
+       if (quick == nullptr) return;
+       const QImage image = quick->grabWindow();
+       const QString path = c.tail(1);
+       Report(QLatin1StringView("GRAB"))
+           .add("idx", -1).add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
+           .add("saved", !image.isNull() && image.save(path)).add("path", path);
+     }},
+    // remote:<command>[:<arg>]: a system remote command (media key, Control
+    // Center) through the Now Playing fake: play, pause, toggle, next,
+    // previous, position:<seconds>, skipforward, skipbackward.
+    {QLatin1StringView("remote"), [](const VerbContext &c) {
+       auto *fake = dynamic_cast<RecordingNowPlayingCenter *>(c.windows.nowPlaying()->center());
+       const auto command = remoteCommandNamed(c.fields.value(1));
+       if (fake == nullptr || !command) {
+         qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no remote command" << c.fields.value(1);
+         return;
+       }
+       Report(QLatin1StringView("REMOTE"))
+           .add("command", c.fields.value(1)).add("handled", fake->inject(*command, c.number(2)));
+     }},
+    // nowplaying: what the Now Playing fake was last told, and which window
+    // it follows (-1 none).
+    {QLatin1StringView("nowplaying"), [](const VerbContext &c) {
+       auto *fake = dynamic_cast<RecordingNowPlayingCenter *>(c.windows.nowPlaying()->center());
+       if (fake == nullptr) return;
+       int target = -1;
+       for (qsizetype i = 0; i < c.windows.windows().size(); ++i)
+         if (c.windows.windows().at(i)->controller() == c.windows.nowPlaying()->target())
+           target = int(i);
+       const NowPlayingState state = fake->current.value_or(NowPlayingState{});
+       Report(QLatin1StringView("NOWPLAYING"))
+           .add("active", fake->current.has_value())
+           .add("target", target)
+           .add("publishes", fake->publishes)
+           .add("clears", fake->clears)
+           .add("duration", state.duration, 3)
+           .add("elapsed", state.elapsed, 3)
+           .add("rate", state.rate, 3)
+           .add("playing", state.playing)
+           .add("next", state.canNext)
+           .add("previous", state.canPrevious)
+           .add("skip", state.skipInterval)
+           .add("title", state.title);
+     }},
+    // autoadvance:<0|1>: the "Play next file in folder automatically" preference.
+    {QLatin1StringView("autoadvance"), [](const VerbContext &c) {
+       c.windows.settings().setAutoAdvance(c.fields.value(1).toInt() != 0);
+     }},
+    // mediainfo:<i>: the Media Info rows the window would show, and whether
+    // its card is open.
+    {QLatin1StringView("mediainfo"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       QJsonArray rows;
+       QStringList text;
+       for (const QVariant &entry : window->controller()->mediaInfo()) {
+         const QVariantMap row = entry.toMap();
+         rows.append(QJsonObject::fromVariantMap(row));
+         text.append(row.value(QStringLiteral("label")).toString() + QLatin1Char('=') +
+                     row.value(QStringLiteral("value")).toString());
+       }
+       Report(QLatin1StringView("MEDIAINFO"))
+           .add("idx", c.index()).add("open", rootFlag(window, "mediaInfoOpen"))
+           .add("rows", QLatin1Char('[') + text.join(QLatin1Char('|')) + QLatin1Char(']'), rows);
      }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},
@@ -818,6 +936,7 @@ bool loadTestSeams() {
   seams.captionMetrics = qEnvironmentVariableIsSet("WAM_TEST_CAPTION_METRICS");
   seams.captionEngineWhisper = qgetenv("WAM_TEST_CAPTION_ENGINE") == "whisper";
   seams.captionOutput = qEnvironmentVariable("WAM_TEST_CAPTION_OUTPUT");
+  seams.screenshotDirectory = qEnvironmentVariable("WAM_TEST_SCREENSHOT_DIR");
   seams.capturePhysical = qEnvironmentVariableIntValue("WAM_TEST_CAPTURE_PHYSICAL") == 1;
   seams.openDelayMilliseconds = std::min(qEnvironmentVariableIntValue("WAM_TEST_OPEN_DELAY_MS"), 15000);
   seams.quitAfterMilliseconds = std::max(qEnvironmentVariableIntValue("WAM_TEST_QUIT_AFTER_MS"), 0);

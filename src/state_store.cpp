@@ -187,6 +187,12 @@ bool parseRecord(std::string_view line, PersistentState& state,
     state.preserve_pitch = value != 0;
     return true;
   }
+  if (key == "auto_advance") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.auto_advance = value != 0;
+    return true;
+  }
   if (key == "scroll_gestures") {
     int value = 0;
     if (!parseNumber(line, value)) return false;
@@ -200,6 +206,20 @@ bool parseRecord(std::string_view line, PersistentState& state,
     if (value.empty() || !line.empty() || !parseTheme(value, parsed))
       return false;
     state.appearance_theme = parsed;
+    return true;
+  }
+  if (key == "recent") {
+    // Stored newest first; past the cap the file is not one WAM wrote.
+    if (state.recent_files.size() == StateStore::kMaxRecentFiles) return false;
+    std::string source;
+    if (!parseQuotedSource(line, source) || source.empty() ||
+        !lineSafeSource(source))
+      return false;
+    trim(line);
+    if (!line.empty()) return false;
+    if (std::find(state.recent_files.begin(), state.recent_files.end(), source) ==
+        state.recent_files.end())
+      state.recent_files.push_back(std::move(source));
     return true;
   }
   if (key != "position") {
@@ -293,8 +313,12 @@ bool StateStore::load() {
 
   // Resume positions are expendable cache data. A partially parsed cache can
   // seek to the wrong place, so retain valid core preferences but discard all
-  // positions if any record or size limit failed.
-  if (!valid) loaded.positions.clear();
+  // positions (and the recent files, the same kind of data) if any record or
+  // size limit failed.
+  if (!valid) {
+    loaded.positions.clear();
+    loaded.recent_files.clear();
+  }
   state_ = std::move(loaded);
   next_use_ = position_records + 1;
   rewrite_required_ = !valid;
@@ -308,6 +332,10 @@ bool StateStore::save() const {
   // therefore remains true and the checkpoint gate will schedule it again.
   const PersistentState snapshot = state_;
   if (snapshot.positions.size() > kMaxPositions) return false;
+  if (snapshot.recent_files.size() > kMaxRecentFiles) return false;
+  for (const std::string& source : snapshot.recent_files)
+    if (source.empty() || source.size() > kMaxSourceBytes || !lineSafeSource(source))
+      return false;
   std::vector<const std::pair<const std::string, ResumePosition>*> oldest_first;
   oldest_first.reserve(snapshot.positions.size());
   for (const auto& entry : snapshot.positions) {
@@ -341,6 +369,9 @@ bool StateStore::save() const {
     output << "scroll_gestures " << (snapshot.scroll_gestures ? 1 : 0)
            << '\n';
     output << "max_volume " << snapshot.maximum_volume << '\n';
+    output << "auto_advance " << (snapshot.auto_advance ? 1 : 0) << '\n';
+    for (const std::string& source : snapshot.recent_files)
+      output << "recent " << std::quoted(source) << '\n';
     for (const auto* entry : oldest_first)
       output << "position " << std::quoted(entry->first) << ' '
              << entry->second.seconds << '\n';
@@ -392,5 +423,22 @@ void StateStore::remember(const std::string& source, double seconds) {
 }
 
 void StateStore::forget(const std::string& source) { state_.positions.erase(source); }
+
+void StateStore::noteRecent(const std::string& source) {
+  if (source.empty() || source.size() > kMaxSourceBytes ||
+      !lineSafeSource(source) || source.find("://") != std::string::npos)
+    return;
+  auto& recent = state_.recent_files;
+  const auto found = std::find(recent.begin(), recent.end(), source);
+  if (found == recent.begin() && found != recent.end()) return;
+  if (found != recent.end()) recent.erase(found);
+  recent.insert(recent.begin(), source);
+  if (recent.size() > kMaxRecentFiles) recent.resize(kMaxRecentFiles);
+}
+
+void StateStore::forgetRecent(const std::string& source) {
+  auto& recent = state_.recent_files;
+  recent.erase(std::remove(recent.begin(), recent.end(), source), recent.end());
+}
 
 }  // namespace wam

@@ -1,8 +1,10 @@
 #pragma once
 
+#include "media/native_media_source.hpp"
 #include "media/playback_router.hpp"
 #include "qt/playback_policy.hpp"
 
+#include <QImage>
 #include <QString>
 #include <QUrl>
 
@@ -59,6 +61,18 @@ public:
   [[nodiscard]] virtual bool acceptsFallbackPlaybackEvents() const noexcept = 0;
   [[nodiscard]] virtual QString
   playbackFailureText(const QString &fallback) const = 0;
+  // Save/Copy Screenshot, on demand only: the newest frame the native video
+  // output admitted for display (exactly the frame on screen while paused),
+  // as an sRGB image at the display size. Null, with `why` set, when there is
+  // none to give.
+  [[nodiscard]] virtual QImage captureVideoFrame(QString *why) = 0;
+  // Media Info: the native session's descriptor while native owns transport,
+  // else null.
+  [[nodiscard]] virtual std::shared_ptr<const media::MediaSourceDescriptor>
+  mediaDescriptor() const = 0;
+  // Why this window's current file is on the compatibility route, as the
+  // native route stated it before handing over; empty when it said nothing.
+  [[nodiscard]] virtual QString fallbackReason() const = 0;
   virtual void attachSurface(MpvVideoItem *item) noexcept = 0;
   virtual void detachSurface(MpvVideoItem *item) noexcept = 0;
 

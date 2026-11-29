@@ -3,6 +3,7 @@
 #include "state_store.hpp"
 
 #include <QObject>
+#include <QStringList>
 
 namespace wam::qt {
 
@@ -38,6 +39,11 @@ class AppSettings final : public QObject {
   // 100% (no amplification) and 4.0 is the engines' own gain ceiling.
   Q_PROPERTY(double maximumVolume READ maximumVolume WRITE setMaximumVolume
                  NOTIFY maximumVolumeChanged)
+  // At the end of a file opened on its own, play the next file in its folder.
+  Q_PROPERTY(bool autoAdvance READ autoAdvance WRITE setAutoAdvance NOTIFY
+                 autoAdvanceChanged)
+  // File > Open Recent: absolute local paths, newest first.
+  Q_PROPERTY(QStringList recentFiles READ recentFiles NOTIFY recentFilesChanged)
 
 public:
   explicit AppSettings(::wam::StateStore &store, QObject *parent = nullptr);
@@ -54,6 +60,19 @@ public:
   [[nodiscard]] bool preservePitch() const;
   [[nodiscard]] bool scrollGesturesEnabled() const;
   [[nodiscard]] double maximumVolume() const;
+  [[nodiscard]] bool autoAdvance() const;
+  [[nodiscard]] QStringList recentFiles() const;
+  void noteRecentFile(const QString &path);
+  Q_INVOKABLE void clearRecentFiles();
+  // Whether an Open Recent row is worth enabling. Paths under /Volumes
+  // (external and network mounts) are assumed present rather than stat()ed
+  // on the GUI thread, where an unreachable server would freeze the menu.
+  Q_INVOKABLE bool recentFileAvailable(const QString &path) const;
+  // Whether `path` may be stat()ed on the GUI thread: not under a mount
+  // point or automounter (/Volumes, /net, /Network, /System/Volumes, autofs),
+  // and not under a home directory that is itself on a network volume.
+  [[nodiscard]] static bool recentPathCheapToCheck(const QString &path, const QString &home,
+                                                   bool homeIsLocal);
 
   void setAppearance(int appearance);
   void setSeekStepSeconds(int seconds);
@@ -61,6 +80,7 @@ public:
   void setPreservePitch(bool preserve);
   void setScrollGesturesEnabled(bool enabled);
   void setMaximumVolume(double maximum);
+  void setAutoAdvance(bool enabled);
 
   // Volume is per window and deliberately not a live setting: each window
   // keeps its own level, and the store records whichever window set one
@@ -76,6 +96,8 @@ signals:
   void preservePitchChanged();
   void scrollGesturesEnabledChanged();
   void maximumVolumeChanged();
+  void autoAdvanceChanged();
+  void recentFilesChanged();
   // Any persisted value changed; the store needs a checkpoint.
   void edited();
 

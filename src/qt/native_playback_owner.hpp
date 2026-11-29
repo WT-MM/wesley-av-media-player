@@ -128,12 +128,27 @@ public:
                            double target,
                            bool fallbackInitialized) noexcept override;
 
+  [[nodiscard]] QImage captureVideoFrame(QString *why) override;
+  [[nodiscard]] std::shared_ptr<const media::MediaSourceDescriptor>
+  mediaDescriptor() const override;
+  [[nodiscard]] QString fallbackReason() const override {
+    return fallbackReason_;
+  }
   void attachSurface(MpvVideoItem *item) noexcept override;
   void detachSurface(MpvVideoItem *item) noexcept override;
 
 private:
   void publishDiagnostic(const ::wam::macos::NativeMediaSessionDiagnostic &) override;
   QString sourceFailureDetail_;
+  // Why the current open went to the compatibility route (Media Info).
+  QString fallbackReason_;
+  // The video output of the latest native session's presentation, kept weak
+  // so a screenshot can ask it for its newest frame without owning it.
+  std::weak_ptr<::wam::macos::NativeTrackedVideoOutput> presentedOutput_;
+  static ::wam::macos::NativeMediaSessionPresentation
+  createPresentation(void *context,
+                     ::wam::macos::NativeTrackedVideoOutputWakeSeam wake,
+                     std::string *error) noexcept;
 
   struct SourceRecord {
     QUrl url;
