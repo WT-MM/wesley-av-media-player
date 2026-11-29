@@ -219,6 +219,7 @@ std::string copyRefusal(const Timeline& timeline, const Track& main, const Facts
   for (const Track& track : timeline.tracks)
     if (&track != &main && !track.clips.empty()) return "more than one track has clips";
   if (main.clips.empty()) return "the video track is empty";
+  if (!main.transitions.empty()) return "a dissolve needs new pixels";
   Ticks at = 0;
   const SourceFacts* first = nullptr;
   for (const Clip& clip : main.clips) {
@@ -262,16 +263,18 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
     plan.error = "The timeline is empty.";
     return plan;
   }
+  // The first video track is the base sequence (dissolves live there); every
+  // later video track is overlaid on it in order, the last on top.
   const Track* main = nullptr;
+  std::vector<const Track*> overlays;
   for (const Track& track : timeline.tracks) {
-    if (track.kind != TrackKind::Video || track.clips.empty()) continue;
-    if (main != nullptr) {
-      plan.error = "Only one video track can be exported; compositing several is not supported yet.";
-      return plan;
-    }
-    main = &track;
+    if (track.kind != TrackKind::Video) continue;
+    if (main == nullptr)
+      main = &track;
+    else if (!track.clips.empty())
+      overlays.push_back(&track);
   }
-  static const Track kNoVideo{TrackKind::Video, {}};
+  static const Track kNoVideo{TrackKind::Video, {}, {}};
   if (main == nullptr) main = &kNoVideo;
 
   ProcessCommand& command = plan.command;
@@ -323,73 +326,165 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
 
   std::ostringstream graph;
   int inputs = 0;
-  // One seeked input per clip. The seek lands a quarter frame early (rounded
-  // down), so the frame AT the in point survives FFmpeg's accurate seek even
-  // when the source's timestamps are rounded (Matroska's milliseconds); the
-  // audio then drops exactly that lead.
-  const auto addInput = [&](const Clip& clip, Ticks* lead) {
+  // One seeked input per clip, `lead` frames before its in point (a
+  // dissolve's handle). The seek lands a quarter frame early (rounded down),
+  // so the frame AT that point survives FFmpeg's accurate seek even when the
+  // source's timestamps are rounded (Matroska's milliseconds); the audio
+  // then drops exactly that lead.
+  const auto addInput = [&](const Clip& clip, Ticks before, Ticks after, Ticks* lead) {
     const Media& media = *timeline.findMedia(clip.media);
-    const Ticks seek = std::max<Ticks>(0, clip.in - frame / 4);
+    const Ticks from = clip.in - before;
+    const Ticks seek = std::max<Ticks>(0, from - frame / 4);
     const Ticks seek_us = static_cast<Ticks>(Wide{seek} * 1'000'000 / kTicksPerSecond);
     const Ticks seek_floor = static_cast<Ticks>(Wide{seek_us} * kTicksPerSecond / 1'000'000);
-    *lead = clip.in - seek_floor;
+    *lead = from - seek_floor;
     if (seek_floor > 0) args.insert(args.end(), {"-ss", micros(seek_floor, false)});
-    args.insert(args.end(), {"-t", micros(*lead + clip.duration() + kTicksPerSecond, true), "-i",
+    args.insert(args.end(), {"-t", micros(*lead + before + clip.duration() + after + kTicksPerSecond, true), "-i",
                              detail::pathArgument(media.path)});
     return inputs++;
   };
 
-  int segments = 0;
-  std::int64_t frames_done = 0;
-  const auto addSegment = [&](const Clip* clip, std::int64_t end_frame) {
-    const std::int64_t count = end_frame - frames_done;
-    const std::int64_t samples = sampleAtFrame(end_frame) - sampleAtFrame(frames_done);
-    frames_done = end_frame;
-    if (count <= 0) return;
-    const std::string n = std::to_string(count);
-    const std::string m = std::to_string(samples);
-    const std::string k = std::to_string(segments++);
+  // The base sequence as segments over frame ranges. A clip's range grows
+  // by half a dissolve at each side that has one; neighbours then overlap
+  // by exactly the dissolve, which xfade/acrossfade consume.
+  struct Segment {
+    const Clip* clip;        // null: black and silence
+    std::int64_t first, last;  // frames [first, last)
+    std::int64_t before = 0;   // handle frames before the clip's in point
+    std::int64_t after = 0;    // and after its out point
+    std::int64_t dissolve = 0; // frames of dissolve INTO this segment
+  };
+  std::vector<Segment> segments;
+  std::int64_t cursor = 0;
+  for (std::size_t i = 0; i < main->clips.size(); ++i) {
+    const Clip& clip = main->clips[i];
+    const std::int64_t a = frameAt(clip.start);
+    const std::int64_t b = frameAt(clip.end());
+    if (a > cursor) segments.push_back({nullptr, cursor, a});
+    if (b > a) segments.push_back({&clip, a, b});
+    cursor = std::max(cursor, b);
+  }
+  const std::int64_t total = std::max(cursor, frameAt(plan.duration));
+  if (total > cursor) segments.push_back({nullptr, cursor, total});
+  for (std::size_t k = 1; k < segments.size(); ++k) {
+    Segment& left = segments[k - 1];
+    Segment& right = segments[k];
+    if (left.clip == nullptr || right.clip == nullptr) continue;
+    const Transition* t = main->transitionAfter(left.clip->id);
+    if (t == nullptr) continue;
+    const std::int64_t half = std::max<std::int64_t>(1, t->duration / 2 / frame);
+    left.after = half;
+    left.last += half;
+    right.before = half;
+    right.first -= half;
+    right.dissolve = 2 * half;
+  }
+  plan.video_frames = total;
+  plan.duration = total * frame;
+  if (segments.empty()) {
+    plan.error = "The timeline is shorter than one frame.";
+    return plan;
+  }
+
+  const auto emit = [&](const Segment& seg, const std::string& k) {
+    const std::string n = std::to_string(seg.last - seg.first);
+    const std::string m = std::to_string(sampleAtFrame(seg.last) - sampleAtFrame(seg.first));
     const std::string silence = "anullsrc=r=" + std::to_string(kExportSampleRate) + ":cl=stereo,atrim=end_sample=" + m;
-    if (clip == nullptr) {
+    if (seg.clip == nullptr) {
       graph << "color=c=black:s=" << timeline.width << 'x' << timeline.height << ":r=" << formatRate(rate)
             << ",trim=end_frame=" << n << ',' << conform << "[v" << k << "];" << silence << "[a" << k << "];";
       return;
     }
     Ticks lead = 0;
-    const std::string in = std::to_string(addInput(*clip, &lead));
+    const std::string in = std::to_string(addInput(*seg.clip, seg.before * frame, seg.after * frame, &lead));
     // tpad/apad then trim: exactly N frames and M samples even if the source
     // runs a frame short at its end.
     graph << '[' << in << ":v:0]setpts=PTS-STARTPTS,fps=" << formatRate(rate)
           << ",tpad=stop_mode=clone:stop=-1,trim=end_frame=" << n << ",setpts=PTS-STARTPTS," << conform << "[v" << k
           << "];";
-    if (timeline.findMedia(clip->media)->has_audio)
+    if (timeline.findMedia(seg.clip->media)->has_audio)
       graph << '[' << in << ":a:0]atrim=start=" << micros(lead, false) << ",asetpts=PTS-STARTPTS," << audio_format
             << ",apad,atrim=end_sample=" << m << ",asetpts=PTS-STARTPTS[a" << k << "];";
     else
       graph << silence << "[a" << k << "];";
   };
+  for (std::size_t k = 0; k < segments.size(); ++k) emit(segments[k], std::to_string(k));
 
-  for (const Clip& clip : main->clips) {
-    addSegment(nullptr, frameAt(clip.start));  // the gap before it, if any
-    addSegment(&clip, frameAt(clip.end()));
+  // Runs without a dissolve are concatenated in one filter; dissolves then
+  // fold the runs together. xfade's offset is where the outgoing run's
+  // fade starts, in seconds of that run.
+  std::string vcur, acur;
+  std::int64_t length = 0;  // frames of the folded result so far
+  int fold = 0;
+  for (std::size_t k = 0; k < segments.size();) {
+    std::size_t end = k + 1;
+    while (end < segments.size() && segments[end].dissolve == 0) ++end;
+    std::string v = "v" + std::to_string(k), a = "a" + std::to_string(k);
+    std::int64_t run = 0;
+    for (std::size_t j = k; j < end; ++j) run += segments[j].last - segments[j].first;
+    if (end - k > 1) {
+      for (std::size_t j = k; j < end; ++j) graph << "[v" << j << "][a" << j << ']';
+      v = "rv" + std::to_string(k);
+      a = "ra" + std::to_string(k);
+      graph << "concat=n=" << (end - k) << ":v=1:a=1[" << v << "][" << a << "];";
+    }
+    if (vcur.empty()) {
+      vcur = v;
+      acur = a;
+      length = run;
+    } else {
+      const std::int64_t d = segments[k].dissolve;
+      const std::string fv = "fv" + std::to_string(fold), fa = "fa" + std::to_string(fold);
+      ++fold;
+      graph << '[' << vcur << "][" << v << "]xfade=transition=fade:duration=" << micros(d * frame, false)
+            << ":offset=" << micros((length - d) * frame, false) << '[' << fv << "];";
+      graph << '[' << acur << "][" << a << "]acrossfade=ns="
+            << (sampleAtFrame(length) - sampleAtFrame(length - d)) << ":c1=tri:c2=tri[" << fa << "];";
+      vcur = fv;
+      acur = fa;
+      length += run - d;
+    }
+    k = end;
   }
-  addSegment(nullptr, frameAt(plan.duration));  // the tail, if audio runs longer
-  plan.video_frames = frames_done;
-  plan.duration = frames_done * frame;
-  if (segments == 0) {
-    plan.error = "The timeline is shorter than one frame.";
-    return plan;
-  }
 
-  for (int k = 0; k < segments; ++k) graph << "[v" << k << "][a" << k << ']';
-  graph << "concat=n=" << segments << ":v=1:a=1[vout][amain]";
-
+  // Upper video tracks, in order: each clip conformed with a transparent
+  // letterbox, held back to its start by transparent frames, and laid over.
   int mixed = 0;
+  std::vector<std::string> mixes;
+  int layer = 0;
+  for (const Track* track : overlays) {
+    if (!track->transitions.empty()) {
+      plan.error = "Dissolves are only exported on the first video track.";
+      return plan;
+    }
+    for (const Clip& clip : track->clips) {
+      const std::int64_t a = frameAt(clip.start), b = frameAt(clip.end());
+      if (b <= a) continue;
+      Ticks lead = 0;
+      const std::string in = std::to_string(addInput(clip, 0, 0, &lead));
+      const std::string o = "o" + std::to_string(layer), out = "ov" + std::to_string(layer);
+      ++layer;
+      graph << '[' << in << ":v:0]setpts=PTS-STARTPTS,fps=" << formatRate(rate)
+            << ",tpad=stop_mode=clone:stop=-1,trim=end_frame=" << (b - a) << ",setpts=PTS-STARTPTS,scale=" << size
+            << ":force_original_aspect_ratio=decrease,format=yuva420p,pad=" << size
+            << ":(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,tpad=start=" << a << ":color=black@0[" << o << "];";
+      graph << '[' << vcur << "][" << o << "]overlay=eof_action=pass:format=yuv420[" << out << "];";
+      vcur = out;
+      if (timeline.findMedia(clip.media)->has_audio) {
+        const std::string mk = "m" + std::to_string(mixed++);
+        graph << '[' << in << ":a:0]atrim=start=" << micros(lead, false) << ",asetpts=PTS-STARTPTS," << audio_format
+              << ",apad,atrim=end_sample=" << (sampleAtFrame(b) - sampleAtFrame(a)) << ",adelay=delays="
+              << sampleAtFrame(a) << "S:all=1[" << mk << "];";
+      }
+    }
+  }
+  graph << '[' << vcur << "]format=yuv420p[vout];[" << acur << "]anull[amain]";
+
   for (const Track& track : timeline.tracks) {
     if (track.kind != TrackKind::Audio) continue;
     for (const Clip& clip : track.clips) {
       Ticks lead = 0;
-      const std::string in = std::to_string(addInput(clip, &lead));
+      const std::string in = std::to_string(addInput(clip, 0, 0, &lead));
       graph << ";[" << in << ":a:0]atrim=start=" << micros(lead, false) << ",asetpts=PTS-STARTPTS," << audio_format
             << ",apad,atrim=end_sample=" << sampleAt(clip.duration()) << ",adelay=delays=" << sampleAt(clip.start)
             << "S:all=1[m" << mixed++ << ']';

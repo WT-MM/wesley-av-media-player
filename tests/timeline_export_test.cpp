@@ -9,6 +9,7 @@
 #include "support/expect.hpp"
 #include "support/property.hpp"
 
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -149,16 +150,26 @@ void pure() {
     EXPECT(g.find("concat=n=3") != std::string::npos);  // gap, clip, tail
   }
   {
-    // Two video tracks with clips are refused by name, not silently dropped.
-    Project p;
-    Timeline t = p.timeline();
-    t.tracks.push_back(Track{TrackKind::Video, {}});
-    p.reset(t);
-    const auto m = *p.addMedia(mediaFromFacts("/m/a.mp4", copyable(2 * kSecond)));
-    p.appendClip(0, m, 0, kSecond);
-    p.appendClip(2, m, 0, kSecond);
-    EXPECT(planExport(p.timeline(), {}, wam::ExportFormat::Mp4H264, "f", "o", "l").error.find("one video track") !=
-           std::string::npos);
+    // A dissolve folds two clips with xfade/acrossfade; an upper video
+    // track is overlaid; neither changes the frame count.
+    Fixture f;
+    f.project.appendClip(0, f.a, kSecond, 3 * kSecond);
+    const auto second = f.project.appendClip(0, f.b, kSecond, 3 * kSecond);
+    f.project.appendClip(0, f.a, kSecond, 2 * kSecond);
+    REQUIRE(f.project.addTransition(f.project.timeline().tracks[0].clips[0].id, kSecond));
+    REQUIRE(second.has_value());
+    const auto upper = f.project.addTrack(TrackKind::Video);
+    REQUIRE(upper == 1u);
+    f.project.insertClip(1, f.silent, 0, kSecond, 2 * kSecond);
+    const ExportPlan p = f.plan(wam::ExportFormat::Mp4H264);
+    REQUIRE_DETAIL(p.error.empty(), p.error);
+    EXPECT(p.video_frames == 150);
+    const std::string g = graphOf(p);
+    EXPECT(g.find("xfade=transition=fade:duration=1.000000:offset=1.500000") != std::string::npos);
+    EXPECT(g.find("acrossfade=ns=48000") != std::string::npos);
+    EXPECT(g.find("tpad=start=60:color=black@0") != std::string::npos);
+    EXPECT(g.find("overlay=eof_action=pass") != std::string::npos);
+    EXPECT(f.plan(wam::ExportFormat::MkvCopy).copy_refusal.find("more than one track") != std::string::npos);
   }
 
   // Frame accounting: the output is exactly round(duration / frame) frames,
@@ -174,6 +185,10 @@ void pure() {
       if (r.chance(1, 3)) f.project.appendClip(1, f.a, in, out);
       else f.project.insertClip(0, m, in, out, r.range(0, 200) * frame);
     }
+    // Dissolves wherever they fit: still exactly the timeline's frames.
+    const std::vector<Clip> base = f.project.timeline().tracks[0].clips;  // a copy: the edits replace it
+    for (const Clip& c : base)
+      if (r.chance(1, 2)) f.project.addTransition(c.id, r.range(2, 40) * frame);
     const ExportPlan p = f.plan(wam::ExportFormat::Mp4H264);
     const std::int64_t want = (f.project.timeline().duration() + frame / 2) / frame;
     describe << "frames " << p.video_frames << " want " << want << ' ' << p.error;
@@ -255,6 +270,14 @@ bool measure(const fs::path& ffprobe, const fs::path& file, const fs::path& dir,
   return true;
 }
 
+bool make2(const fs::path& ffmpeg, const fs::path& dir, const std::string& name, const std::string& video) {
+  return run("fixture", wam::ProcessCommand{ffmpeg,
+                                            {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i",
+                                             video, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "4",
+                                             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a",
+                                             "aac", (dir / name).string()}});
+}
+
 int endToEnd(const fs::path& fixture_ffmpeg, const fs::path& ffmpeg, const fs::path& ffprobe,
              const fs::path& dir) {
   fs::remove_all(dir);
@@ -327,6 +350,66 @@ int endToEnd(const fs::path& fixture_ffmpeg, const fs::path& ffmpeg, const fs::p
   project.insertClip(1, ids[0], 0, kSecond, kSecond);
   expect(project.timeline().duration() == 5 * kSecond, "re-encode timeline is 5 s");
   exportAndMeasure("encoded.mp4", wam::ExportFormat::Mp4H264, false, 150);
+
+  // A red-to-blue dissolve with a green picture-in-picture on V2: frame
+  // count, and the colours the composite must have at three instants.
+  require(make2(fixture_ffmpeg, dir, "red.mp4", "color=c=red:size=320x180:rate=30") &&
+              make2(fixture_ffmpeg, dir, "blue.mp4", "color=c=blue:size=320x180:rate=30") &&
+              make2(fixture_ffmpeg, dir, "green.mp4", "color=c=green:size=160x180:rate=30"),
+          "colour fixtures");
+  Project mixed;
+  {
+    Timeline t = mixed.timeline();
+    t.width = 320;
+    t.height = 180;
+    mixed.reset(t);
+  }
+  FactsByMedia colour_facts;
+  std::vector<std::uint32_t> colour;
+  for (const char* name : {"red.mp4", "blue.mp4", "green.mp4"}) {
+    const auto f = probe(ffprobe, dir / name, dir);
+    require(f.has_value(), "probe colour");
+    const auto id = mixed.addMedia(mediaFromFacts(fs::absolute(dir / name).string(), *f));
+    colour_facts[*id] = *f;
+    colour.push_back(*id);
+  }
+  const auto r = mixed.appendClip(0, colour[0], kSecond, 3 * kSecond);  // 0-2 s, handles both sides
+  mixed.appendClip(0, colour[1], kSecond, 3 * kSecond);                  // 2-4 s
+  require(r && mixed.addTransition(*r, kSecond), "dissolve");             // 1.5-2.5 s
+  require(mixed.addTrack(TrackKind::Video) == 1u, "V2");
+  mixed.insertClip(1, colour[2], 0, kSecond, 3 * kSecond);               // 3-4 s, left half
+  const fs::path composite = dir / "composite.mp4";
+  const ExportPlan plan = planExport(mixed.timeline(), colour_facts, wam::ExportFormat::Mp4H264, ffmpeg, composite, dir / "x");
+  require(plan.error.empty(), plan.error);
+  require(run("composite", plan.command), "composite export");
+  long frames = 0;
+  double seconds = 0;
+  bool audio = false;
+  require(measure(ffprobe, composite, dir, &frames, &seconds, &audio), "measure composite");
+  std::cout << "composite.mp4: " << frames << " frames, " << seconds << " s\n";
+  expect(frames == 120, "composite: exact frame count");
+  const auto pixel = [&](double at, int x, int y) {
+    const fs::path raw = dir / "pixel.rgb";
+    run("pixel", wam::ProcessCommand{fixture_ffmpeg, {"-v", "error", "-y", "-ss", std::to_string(at), "-i",
+                                                       composite.string(), "-frames:v", "1", "-vf",
+                                                       "crop=2:2:" + std::to_string(x) + ':' + std::to_string(y),
+                                                       "-f", "rawvideo", "-pix_fmt", "rgb24", raw.string()}});
+    const std::string bytes = slurp(raw);
+    return bytes.size() >= 3 ? std::array<int, 3>{(unsigned char)bytes[0], (unsigned char)bytes[1], (unsigned char)bytes[2]}
+                             : std::array<int, 3>{-1, -1, -1};
+  };
+  const auto near = [](std::array<int, 3> c, int r, int g, int b) {
+    return std::abs(c[0] - r) < 45 && std::abs(c[1] - g) < 45 && std::abs(c[2] - b) < 45;
+  };
+  const auto red = pixel(1.0, 160, 90), mid = pixel(2.0, 160, 90), blue = pixel(2.8, 160, 90);
+  const auto pip = pixel(3.5, 120, 90), beside = pixel(3.5, 20, 90);
+  std::cout << "pixels: red " << red[0] << ',' << red[1] << ',' << red[2] << "  mid " << mid[0] << ',' << mid[1] << ','
+            << mid[2] << "  blue " << blue[2] << "  pip " << pip[1] << "  beside " << beside[2] << '\n';
+  expect(near(red, 255, 0, 0), "before the dissolve: red");
+  expect(mid[0] > 70 && mid[0] < 190 && mid[2] > 70 && mid[2] < 190, "mid-dissolve: half red, half blue");
+  expect(near(blue, 0, 0, 255), "after the dissolve: blue");
+  expect(pip[1] > 90 && pip[0] < 60 && pip[2] < 60, "V2 overlay covers the centre");
+  expect(near(beside, 0, 0, 255), "V2's transparent letterbox shows V1 beside it");
   return failures == 0 ? 0 : 1;
 }
 
