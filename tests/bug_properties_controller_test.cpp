@@ -370,6 +370,112 @@ void newLineageEndsTheScrub() {
   });
 }
 
+// K-06 (B034, 03cfadb): a pending frame step stayed armed after a refused or
+// failed settle; the next drawn frame (the first after Play) fired it and
+// paused playback by itself.
+// Rule: for any sequence of frame steps (each settle accepted, refused,
+// handed to compatibility, failing or landing during submission), frame
+// proofs, failures (of the armed commit or a stale one) and invalidations, a
+// step is armed exactly while the settle it was armed with is the live,
+// accepted commit.
+void frameStepArmedOnlyByItsLiveSettle() {
+  forAll("K-06 a frame step stays armed only by its own live settle", 0xB7501,
+         600, [](Random& random, std::ostream& describe) {
+    PlayerController controller;
+    Access::setDuration(controller, 600.0);
+    Access::NativeSeekProbe probe;
+    bool armed = false;
+    std::uint64_t armedGesture = 0;
+    std::uint64_t armedRequest = 0;
+    // The last frame proof, as the controller keeps it; a step settles first
+    // unless the position lies inside it.
+    bool known = false;
+    double frameStart = 0.0;
+    const auto provenNow = [&] {
+      const double position = controller.position();
+      return known && position >= frameStart && position - frameStart < 0.04;
+    };
+    const int steps = static_cast<int>(random.range(2, 25));
+    for (int step = 0; step < steps; ++step) {
+      switch (random.range(0, 5)) {
+        case 0:
+        case 1: {
+          probe = {};
+          const int outcome = static_cast<int>(random.range(0, 4));
+          switch (outcome) {
+            case 0: Access::acceptNativeSubmission(probe); break;
+            case 1: Access::rejectNativeSubmission(probe); break;
+            case 2: Access::useCompatibilitySubmission(probe); break;
+            case 3: Access::failNativeSubmissionSynchronously(probe, controller); break;
+            default: Access::completeNativeSubmissionSynchronously(probe, controller); break;
+          }
+          const bool forward = random.chance(1, 2);
+          const bool proven = provenNow();
+          describe << " step" << (forward ? '+' : '-') << "/o" << outcome
+                   << (proven ? "/proven" : "");
+          Access::stepNativeFrame(controller, forward, probe);
+          // An unproven frame settles first and arms the step for that
+          // settle; a proven one dispatches the neighbour directly.
+          armed = !proven && outcome == 0 && probe.submissions == 1;
+          armedGesture = probe.gesture;
+          armedRequest = probe.request;
+          break;
+        }
+        case 2: {
+          const double position =
+              static_cast<double>(random.range(0, 5000)) / 10.0;
+          const bool inside = random.chance(2, 3);
+          const double start = inside ? position - 0.01 : position + 1.0;
+          describe << " proof(" << position << (inside ? ",in)" : ",out)");
+          Access::setCachedPlaybackState(controller, position, true);
+          Access::publishFrameGeometry(controller, start, 0.04);
+          known = true;
+          frameStart = start;
+          break;
+        }
+        case 3: {
+          const bool stale = random.chance(1, 2);
+          describe << (stale ? " fail(stale)" : " fail(armed)");
+          Access::failNativeSeek(controller, armedGesture,
+                                 armedRequest + (stale ? 7 : 0));
+          if (!stale) {
+            armed = false;
+          }
+          break;
+        }
+        case 4: {
+          describe << " fail(live)";
+          const std::uint64_t gesture = Access::nativeSeekGesture(controller);
+          const std::uint64_t request = Access::nativeSeekRequest(controller);
+          Access::failNativeSeek(controller, gesture, request);
+          if (gesture == armedGesture && request == armedRequest) {
+            armed = false;
+          }
+          break;
+        }
+        default:
+          describe << " invalidate";
+          Access::invalidateNativeSeek(controller);
+          armed = false;
+          known = false;
+          break;
+      }
+      if (Access::frameStepArmed(controller) != armed) {
+        describe << ": armed " << Access::frameStepArmed(controller)
+                 << ", model " << armed;
+        return false;
+      }
+      if (armed && (!Access::hasNativeSeek(controller) ||
+                    Access::nativeSeekGesture(controller) != armedGesture ||
+                    Access::nativeSeekRequest(controller) != armedRequest)) {
+        describe << ": armed without its own live settle";
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -393,6 +499,7 @@ int main(int argc, char** argv) {
   everyOpenGetsItsOwnWindow();
   sweepNeverOutlivesItsMedia(settings, dir.path());
   newLineageEndsTheScrub();
+  frameStepArmedOnlyByItsLiveSettle();
   if (failures != 0) {
     std::cerr << failures << " controller bug propert(ies) failed\n";
     return EXIT_FAILURE;

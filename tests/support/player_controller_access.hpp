@@ -966,6 +966,16 @@ class PlayerControllerTestAccess final {
           capture.request = request.request;
           capture.target = request.target;
           capture.intended_paused = request.intended_paused;
+          // As submitNativeSeek: a settle may land or fail inside its own
+          // submission.
+          if (capture.complete_during_submit && capture.controller) {
+            static_cast<void>(capture.controller->acceptNativeCommitReady(
+                request.gesture, request.request, request.target));
+          }
+          if (capture.fail_during_submit && capture.controller) {
+            capture.controller->nativeCommitFailed(request.gesture,
+                                                   request.request);
+          }
           return capture.result;
         });
   }
