@@ -575,6 +575,133 @@ bool audioSeekKeepsTheTimeline(Random& random, std::ostream& describe,
 }
 
 
+// TS-11 (B202 7b301e3, B235 92d35b7): a program whose only audio was
+// unsupported (DTS, registered Opus) or refused by its configuration opened as
+// video-only and played silently, with nothing named. Rule: for any PMT of
+// one H.264 stream and up to three others -- ADTS AAC with an admitted or a
+// refused configuration, DTS, registered Opus, unidentified private data --
+// the first AAC stream is the selection; an admitted one opens with exactly
+// that stream selected, a refused one refuses as CodecConfiguration naming
+// 0x0F; with no AAC, any audio-kind stream refuses as UnsupportedStreamType
+// naming the first one's type; and only a program with no audio-kind stream at
+// all opens as video-only.
+void everyDroppedSoundtrackIsNamed() {
+  forAll("TS-11 no admissible soundtrack refuses by name; no soundtrack opens",
+         0xB2700, 400, [](Random& random, std::ostream& describe) {
+    enum Kind { GoodAac, BadAac, Dts, Opus, Data };
+    constexpr const char* kNames[] = {"AAC", "refused AAC", "DTS", "Opus", "data"};
+    std::vector<Kind> kinds(static_cast<std::size_t>(random.range(0, 3)));
+    std::vector<ts::Mux::PmtStream> streams{{0x1B, kVideoPid, {}}};
+    describe << "streams:";
+    for (std::size_t i = 0; i < kinds.size(); ++i) {
+      kinds[i] = static_cast<Kind>(random.range(0, 4));
+      describe << ' ' << kNames[kinds[i]];
+      const unsigned pid = kAudioPid + static_cast<unsigned>(i);
+      Bytes descriptors;
+      if (kinds[i] == Opus) ts::put(descriptors, {0x05, 4, 'O', 'p', 'u', 's'});
+      streams.push_back({kinds[i] == GoodAac || kinds[i] == BadAac ? 0x0FU
+                         : kinds[i] == Dts                        ? 0x82U
+                                                                  : 0x06U,
+                         pid, descriptors});
+    }
+    ts::Mux out;
+    out.tables(kVideoPid, streams);
+    const AccessUnit key = makeAccessUnit(random, true, true);
+    for (std::uint64_t k = 0; k < 20; ++k) {
+      const std::uint64_t pts = 153'000 + k * kFrameTicks;
+      out.write(kVideoPid, ts::pes(0xE0, pts, std::nullopt, key.bytes), pts - 63'000, true);
+      for (std::size_t i = 0; i < kinds.size(); ++i) {
+        Bytes frame = adtsFrame(random, 200);
+        if (kinds[i] == BadAac) frame[2] = std::byte{0x0C};  // AAC Main, 48 kHz
+        if (kinds[i] == Dts) ts::put(frame, {0x7F, 0xFE, 0x80, 0x01});
+        out.write(static_cast<std::uint16_t>(kAudioPid + i),
+                  ts::pes(0xC0, pts, std::nullopt, frame));
+      }
+    }
+    const MpegTsPrepareOutcome got = prepareMpegTs(
+        std::make_shared<ts::MemoryReader>(out.take()), "soundtrack.ts", {});
+    describe << " -> " << static_cast<int>(got.status) << '/'
+             << static_cast<int>(got.error) << " \"" << got.message << '"';
+    const auto aac = std::find_if(kinds.begin(), kinds.end(), [](Kind kind) {
+      return kind == GoodAac || kind == BadAac;
+    });
+    const auto audio = std::find_if(kinds.begin(), kinds.end(),
+                                    [](Kind kind) { return kind != Data; });
+    if (aac != kinds.end() && *aac == GoodAac) {
+      return got.asset != nullptr &&
+             got.asset->descriptor()->selectedAudio ==
+                 kAudioPid + static_cast<unsigned>(aac - kinds.begin());
+    }
+    const auto refused = [&](MediaRefusalClass error, const char* type) {
+      return got.asset == nullptr && got.status == MediaSourceOpenStatus::Unsupported &&
+             got.error == error && got.message.find(type) != std::string::npos;
+    };
+    if (aac != kinds.end()) return refused(MediaRefusalClass::CodecConfiguration, "0x0F");
+    if (audio != kinds.end()) {
+      return refused(MediaRefusalClass::UnsupportedStreamType, *audio == Dts ? "0x82" : "0x06");
+    }
+    return got.asset != nullptr && !got.asset->descriptor()->selectedAudio;
+  });
+}
+
+// One MPEG-2 picture: a sequence header (and GOP) only when `sequence`, an I
+// or P picture_header, and slice data.
+Bytes mpeg2Picture(Random& random, bool sequence, bool intra) {
+  Bytes unit;
+  if (sequence) {
+    ts::put(unit, {0, 0, 1, 0xB3, 0x2D, 0x02, 0x40, 0x33, 0xFF, 0xFF, 0xE0, 0x18,
+                   0, 0, 1, 0xB8, 0x00, 0x08, 0x00, 0x00});
+  }
+  ts::put(unit, {0, 0, 1, 0x00, 0x00, intra ? 0x0FU : 0x17U, 0xFF, 0xF8, 0, 0, 1, 0x01});
+  putBody(random, unit, static_cast<std::size_t>(random.range(100, 900)));
+  return unit;
+}
+
+// TS-12 (B312 4ebfd7a, f98734b): broadcast muxes set random_access_indicator
+// on pictures a cold decoder cannot start from (and leave it off ones it can);
+// MPEG-2's cold-start predicate must be the in-band sequence header. Rule: for
+// any MPEG-2 stream of I pictures with and without a sequence header and P
+// pictures, with the RAI flag set or clear on each independently, an accurate
+// seek to any target starts on the last picture at or before it that carries
+// a sequence header and is intra -- and that first sample says it decodes
+// from cold.
+void mpeg2SeeksStartOnASequenceHeader() {
+  forAll("TS-12 an MPEG-2 seek starts on a sequence header whatever the RAI says",
+         0xB2800, 200, [](Random& random, std::ostream& describe) {
+    const std::size_t count = static_cast<std::size_t>(random.range(12, 40));
+    std::vector<bool> cold(count);
+    ts::Mux out;
+    out.tables(kVideoPid, {{0x02, kVideoPid}});
+    describe << count << " pictures (C cold, I intra only, P; * RAI):";
+    for (std::size_t k = 0; k < count; ++k) {
+      const bool intra = k == 0 || random.chance(1, 3);
+      const bool sequence = k == 0 || (intra && random.chance(1, 2));
+      const bool rai = random.chance(1, 2);
+      cold[k] = sequence && intra;
+      describe << ' ' << (cold[k] ? 'C' : intra ? 'I' : 'P') << (rai ? "*" : "");
+      const std::uint64_t pts = 153'000 + k * 3'600;
+      out.write(kVideoPid, ts::pes(0xE0, pts, std::nullopt, mpeg2Picture(random, sequence, intra)),
+                pts - 63'000, rai);
+    }
+    const std::size_t unit = static_cast<std::size_t>(
+        random.range(0, static_cast<std::int64_t>(count) - 2));
+    std::size_t want = unit;
+    while (!cold[want]) --want;
+    describe << "; seek into picture " << unit;
+    const Walk got = walk(out.take(),
+                          MediaTime{static_cast<std::int64_t>(unit * 3'600) + random.range(0, 3'599),
+                                    kTimestampHz},
+                          1);
+    if (got.units.size() != 1) {
+      describe << ", nothing read " << got.failure;
+      return false;
+    }
+    const auto first = static_cast<std::size_t>((got.units[0].pts - 153'000) / 3'600);
+    describe << ", starts on " << first << " cold " << got.units[0].cold;
+    return first == want && got.units[0].cold;
+  });
+}
+
 // TS-08 (B131): the routing probe used its own three-sync check, so a file
 // whose first bytes repeated 0x47 at three strides routed to the TS demuxer
 // that then disagreed, and sync runs at a non-zero start were missed. Rule:
@@ -698,6 +825,8 @@ int main(int argc, char** argv) {
   seeksStartOnTheTargetKeyframeUnlessItIsTheLastUnit();
   tsFramingIsOneRuleForRoutingAndDemux();
   everyTransportSuffixRoutesToTheDemuxer();
+  everyDroppedSoundtrackIsNamed();
+  mpeg2SeeksStartOnASequenceHeader();
   if (failures != 0) {
     std::cerr << failures << " MPEG-TS bug propert(ies) failed\n";
     return EXIT_FAILURE;
