@@ -331,9 +331,10 @@ the open's own start as `SetRunState{generation 1, paused=false, rate=1}`
 commit is pending; `NativeMediaSession::setRunState` returns `Invalid`
 (`commitPendingLocked()`), and `NativePlaybackOwner::rejectNativeCommand`
 raises `InternalProtocolViolation` → `onNativeFailed(Protocol)`. Reproduce
-with the seam verb `openseek:0:2.5:<file>`. The editor avoids it (cues open
-at the frame); the player itself is unchanged and should either defer that
-start's run command past the commit or apply the pause to it.
+with the seam verb `openseek:0:2.5:<file>`. **Fixed on main by #57** (the
+pause made during an open now reaches its start, and the start no longer
+races a seek; `ui_openseek` covers both routes). The editor still cues by
+opening at the frame, which is one request instead of two either way.
 
 ## Measured
 
@@ -397,9 +398,7 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
 2. **One clock for preview sound**: mix audio lanes in the native session
    (or slave them to the picture's clock), to bring unlinked sound inside
    a frame.
-3. **Fix the player's open/seek race** (another agent has it); then
-   any caller can open and seek freely.
-4. More transitions (dip to black, wipes) and transitions on upper tracks;
+3. More transitions (dip to black, wipes) and transitions on upper tracks;
    per-clip crop (Quick Edit's rectangle exists).
-5. Proxy media for heavy sources, transcoded in the background.
-6. Port the model and planner to the Rust core.
+4. Proxy media for heavy sources, transcoded in the background.
+5. Port the model and planner to the Rust core.

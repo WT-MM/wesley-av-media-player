@@ -35,6 +35,7 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <vector>
 #include <utility>
 
 namespace wam::qt {
@@ -481,8 +482,9 @@ constexpr Verb kVerbs[] = {
      }},
     // openseek:<i>:<seconds>:<path>: open, pause in the same turn, and seek to
     // <seconds> once the open has landed (duration known, not loading, has
-    // media) -- the public-API sequence behind docs/EDITOR.md's open/seek
-    // race. Reports WAM_TEST_OPENSEEK when the seek is issued.
+    // media): the public-API sequence where the pause made during the open was
+    // lost and the open's own start run state raced the seek. Reports
+    // WAM_TEST_OPENSEEK when the seek is issued.
     {QLatin1StringView("openseek"), [](const VerbContext &c) {
        PlayerWindow *window = c.window();
        const QUrl target = c.resolve(c.tail(3));
