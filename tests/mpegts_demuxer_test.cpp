@@ -122,14 +122,11 @@ class MemoryReader final : public SeekableByteReader {
     std::memcpy(destination.data(),
                 bytes_.data() + static_cast<std::size_t>(offset),
                 destination.size());
-    ++reads_;
     return true;
   }
-  [[nodiscard]] std::uint64_t reads() const noexcept { return reads_; }
 
  private:
   Bytes bytes_;
-  std::uint64_t reads_{0};
 };
 
 bool atomicCancellation(const void* context) noexcept {
