@@ -8,7 +8,9 @@
 #include "video_codec_configuration_test.cpp"  // NOLINT(bugprone-suspicious-include)
 #undef main
 
+#include "media/mpegts_demuxer.hpp"
 #include "support/property.hpp"
+#include "support/ts_builder.hpp"
 
 namespace {
 
@@ -605,6 +607,107 @@ void hevcRecordFactsAreTheSps() {
            facts.color == wantColour;
   });
 }
+// One keyframe access unit of `codec` stating a coded size of width x height,
+// in Annex B (H.264, HEVC) or as MPEG-2 video headers.
+std::vector<std::uint8_t> sizedKeyframe(MediaCodec codec, std::uint32_t width,
+                                        std::uint32_t height) {
+  std::vector<std::uint8_t> unit;
+  const auto nal = [&](const std::vector<std::uint8_t>& body) {
+    unit.insert(unit.end(), {0, 0, 0, 1});
+    unit.insert(unit.end(), body.begin(), body.end());
+  };
+  if (codec == MediaCodec::H264) {
+    H264SpsSpec spec;
+    spec.profile = 100;
+    spec.level = 51;
+    spec.width = width;
+    spec.height = height;
+    spec.reorderFrames = 0;
+    nal(makeH264Sps(spec));
+    nal(makeH264Pps(0));
+    nal({0x65, 0x88, 0x80});
+  } else if (codec == MediaCodec::Hevc) {
+    HevcSpsSpec spec;
+    spec.width = width;
+    spec.height = height;
+    spec.reorderFrames = 0;
+    nal(makeHevcVps(1));
+    nal(makeHevcSps(spec));
+    nal(makeHevcPps(0, 0));
+    nal({0x26, 0x01, 0xAF});  // IDR_W_RADL, first_slice_segment_in_pic_flag
+  } else {
+    // sequence_header (25 fps), group_of_pictures, an I picture_header.
+    unit = {0, 0, 1, 0xB3, static_cast<std::uint8_t>(width >> 4),
+            static_cast<std::uint8_t>(((width & 0xF) << 4) | (height >> 8)),
+            static_cast<std::uint8_t>(height & 0xFF), 0x13, 0xFF, 0xFF, 0xE0, 0x18,
+            0, 0, 1, 0xB8, 0x00, 0x08, 0x00, 0x00,
+            0, 0, 1, 0x00, 0x00, 0x0F, 0xFF, 0xF8, 0, 0, 1, 0x01};
+  }
+  unit.insert(unit.end(), 200, 0xAA);
+  return unit;
+}
+
+// TS-10 (B128 7cd954f, B228 7d8900e): an over-ceiling H.264/HEVC picture in
+// MPEG-TS was refused as CodecConfiguration (Matroska and AVFoundation say
+// CodedDimensionLimit), and MPEG-2 in TS checked its own orientation-bound
+// ceiling instead of the amendment-8 predicate. Rule: for every codec the
+// route carries and any coded size, the TS demuxer admits the stream exactly
+// when the size is inside the one orientation-agnostic ceiling (longer side
+// <= 4096, shorter <= 2320, area <= 9,502,720), reports that coded size, and
+// refuses everything else as CodedDimensionLimit -- the same class the shared
+// inspector's DimensionLimitExceeded maps to on every route.
+void transportStreamDimensionCeilingIsTheSharedOne() {
+  forAll("TS-10 one coded-dimension ceiling and refusal class in MPEG-TS",
+         0xB2600, 600, [](Random& random, std::ostream& describe) {
+    constexpr MediaCodec kCodecs[] = {MediaCodec::H264, MediaCodec::Hevc,
+                                      MediaCodec::Mpeg2Video};
+    const MediaCodec codec = random.pick(kCodecs);
+    // Sizes around each edge of the ceiling, in both orientations. MPEG-2's
+    // sequence header holds 12 bits per axis.
+    const std::uint32_t cap = codec == MediaCodec::Mpeg2Video ? 4095 : 4600;
+    std::uint32_t longer = static_cast<std::uint32_t>(
+        random.chance(1, 2) ? random.range(3600, cap) : random.range(64, 3600));
+    std::uint32_t shorter = static_cast<std::uint32_t>(random.range(
+        64, std::min<std::int64_t>(longer, random.chance(1, 2) ? 2600 : 2320)));
+    const std::uint32_t align = codec == MediaCodec::Hevc ? 8 : codec == MediaCodec::H264 ? 2 : 1;
+    longer -= longer % align;
+    shorter -= shorter % align;
+    const bool portrait = random.chance(1, 2);
+    const std::uint32_t width = portrait ? shorter : longer;
+    const std::uint32_t height = portrait ? longer : shorter;
+    const bool inside = std::max(width, height) <= 4096 &&
+                        std::min(width, height) <= 2320 &&
+                        std::uint64_t{width} * height <= 9'502'720;
+    const auto unit = sizedKeyframe(codec, width, height);
+    const std::span<const std::byte> payload(
+        reinterpret_cast<const std::byte*>(unit.data()), unit.size());
+    namespace ts = wam::test::ts;
+    ts::Mux out;
+    const unsigned streamType = codec == MediaCodec::H264   ? 0x1B
+                                : codec == MediaCodec::Hevc ? 0x24
+                                                            : 0x02;
+    out.tables(0x100, {{streamType, 0x100}});
+    for (std::uint64_t k = 0; k < 8; ++k) {
+      const std::uint64_t pts = 126'000 + k * 3'600;
+      out.write(0x100, ts::pes(0xE0, pts, std::nullopt, payload), pts - 63'000, true);
+    }
+    const auto prepared = wam::media::mpegts::prepareMpegTs(
+        std::make_shared<ts::MemoryReader>(out.take()), "ceiling.ts", {});
+    describe << static_cast<int>(codec) << ' ' << width << 'x' << height
+             << (inside ? " inside" : " outside") << " -> "
+             << static_cast<int>(prepared.error) << ' ' << prepared.message;
+    if (!inside) {
+      return prepared.asset == nullptr &&
+             prepared.status == MediaSourceOpenStatus::Unsupported &&
+             prepared.error == MediaRefusalClass::CodedDimensionLimit;
+    }
+    if (prepared.asset == nullptr) return false;
+    const auto& descriptor = *prepared.asset->descriptor();
+    const MediaTrackDescriptor* video = findMediaTrack(descriptor, *descriptor.selectedVideo);
+    return video != nullptr && video->video && video->video->codedWidth == width &&
+           video->video->codedHeight == height;
+  });
+}
 }  // namespace
 
 int main() {
@@ -616,6 +719,7 @@ int main() {
   mpeg4ProfileComesFromTheHeaders();
   av1RecordFactsAreTheSequenceHeaders();
   hevcRecordFactsAreTheSps();
+  transportStreamDimensionCeilingIsTheSharedOne();
   if (failures != 0) {
     std::cerr << failures << " codec configuration bug propert(ies) failed\n";
     return EXIT_FAILURE;
