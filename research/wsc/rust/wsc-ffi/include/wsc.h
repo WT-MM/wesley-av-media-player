@@ -1,5 +1,5 @@
 /* WSC (WAM Screen Codec) research codec, C ABI. Implemented in Rust (crate wsc-ffi);
- * link libwsc_ffi.a (static) or libwsc_ffi.dylib. Bitstream v1, see research/wsc/DESIGN.md.
+ * link libwsc_ffi.a (static) or libwsc_ffi.dylib. Decodes bitstream v1 and v2 (research/wsc/DESIGN.md).
  *
  * Threading: an encoder/decoder object must not be used from two threads at once; distinct
  * objects are independent. Buffers returned by wsc_encoder_* are owned by the encoder and are
@@ -19,6 +19,8 @@ extern "C" {
 
 typedef struct {
   uint32_t width, height, channels, fps_num, fps_den, keyint, tile_log2;
+  uint32_t version;    /* bitstream 1 or 2; 0 = default (2) */
+  uint32_t near_delta; /* v2: 0 = lossless; d > 0 allows near-lossless tiles (error <= d) */
 } wsc_stream_info;
 
 typedef struct {

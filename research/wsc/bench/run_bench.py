@@ -33,6 +33,15 @@ SEQS = {  # name: (class, W, H, fps, frames)
     "terminal-4k30": ("terminal", 3840, 2160, 30, 180),
     "drag-4k30": ("drag", 3840, 2160, 30, 180),
     "video-4k30": ("video", 3840, 2160, 30, 180),
+    # Corpus 2: real browser text rasterisation (headless Chrome, gen_browser.py); 2x = Retina.
+    "web-article-1080p60": ("web:article", 1920, 1080, 60, 300),
+    "web-editor-1080p60": ("web:editor", 1920, 1080, 60, 300),
+    "web-sheet-1080p60": ("web:sheet", 1920, 1080, 60, 300),
+    "web-chat-1080p60": ("web:chat", 1920, 1080, 60, 300),
+    "web-switch-1080p60": ("web:switch", 1920, 1080, 60, 300),
+    "web-article-2x30": ("web:article", 3840, 2160, 30, 180),
+    "web-editor-2x30": ("web:editor", 3840, 2160, 30, 180),
+    "web-chat-2x30": ("web:chat", 3840, 2160, 30, 180),
 }
 
 # name: (ffmpeg output args, extension, lossless). Input is rawvideo rgb24.
@@ -154,8 +163,12 @@ def bench(a):
             SEQS[seq] = (cls, W, H, fps, n)
         raw = os.path.join(work, f"{seq}.raw")
         print(f"[{time.strftime('%H:%M:%S')}] generating {seq}", flush=True)
-        subprocess.run([sys.executable, os.path.join(HERE, "gen_content.py"), cls, str(W), str(H), str(fps), str(n), raw],
-                       check=True)
+        if cls.startswith("web:"):
+            gen = [os.path.join(HERE, "gen_browser.py"), cls[4:], str(W), str(H), str(fps), str(n), raw,
+                   "--dsf", "2" if W >= 3000 else "1"]
+        else:
+            gen = [os.path.join(HERE, "gen_content.py"), cls, str(W), str(H), str(fps), str(n), raw]
+        subprocess.run([sys.executable] + gen, check=True)
         raw_md5 = md5_file(raw)
         for c in todo:
             print(f"[{time.strftime('%H:%M:%S')}]   {seq} {c}", flush=True)

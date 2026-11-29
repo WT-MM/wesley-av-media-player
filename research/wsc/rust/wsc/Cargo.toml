@@ -13,4 +13,8 @@ path = "src/lib.rs"
 name = "wsc"
 path = "src/bin/wsc.rs"
 
+[[bin]]
+name = "wsc-rt"
+path = "src/bin/wsc_rt.rs"
+
 [dependencies]

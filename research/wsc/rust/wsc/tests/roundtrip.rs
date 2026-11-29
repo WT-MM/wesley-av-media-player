@@ -38,6 +38,78 @@ fn roundtrip_property() {
 }
 
 #[test]
+fn v2_modes_and_references_are_exercised() {
+    let (mut modes, mut refs, mut saves) = ([0u64; 8], [0u64; 3], 0);
+    for i in 0..300 * scale() {
+        let mut q = make_seq(30_000 + i, i % 7 == 0);
+        if i % 3 == 0 {
+            q.info.near_delta = 1 + (i % 4) as u32;
+        }
+        let mut e = Encoder::new(q.info, q.cfg).unwrap();
+        let mut enc = e.header();
+        for f in &q.frames {
+            let st = e.encode(f, &mut enc, false).unwrap();
+            for (m, &c) in modes.iter_mut().zip(&st.modes_v2) {
+                *m += u64::from(c);
+            }
+            for (r, &c) in refs.iter_mut().zip(&st.ref_uses) {
+                *r += u64::from(c);
+            }
+            saves += u32::from(st.ltr_saved);
+        }
+        enc.extend_from_slice(&e.finish());
+        let mut dec = Vec::new();
+        decode_all(&enc, 2, &mut dec).unwrap_or_else(|err| panic!("seed {i}: {err}"));
+        let d = q.info.near_delta as i32;
+        for (k, (a, b)) in dec.iter().zip(&q.frames).enumerate() {
+            if d == 0 {
+                assert!(a == b, "seed {i}: lossless v2 mismatch at frame {k}");
+            } else {
+                let worst = a.iter().zip(b).map(|(&x, &y)| (i32::from(x) - i32::from(y)).abs()).max().unwrap_or(0);
+                assert!(worst <= d, "seed {i}: near-lossless error {worst} > {d} at frame {k}");
+            }
+        }
+    }
+    eprintln!("v2 modes {modes:?} refs {refs:?} ltr saves {saves}");
+    for (m, &c) in modes.iter().enumerate() {
+        assert!(c > 0, "v2 tile mode {m} never exercised");
+    }
+    for (k, &c) in refs.iter().enumerate() {
+        assert!(c > 0, "vector reference {k} never used");
+    }
+    assert!(saves > 0, "long-term reference never saved");
+}
+
+#[test]
+fn reference_and_threaded_decoders_agree() {
+    // Differential test: the single-threaded reference path and the threaded path must agree on
+    // every stream, including mutated ones (same success/failure, same pixels).
+    for i in 0..60 * scale() {
+        let mut q = make_seq(40_000 + i, i % 5 == 0);
+        if i % 4 == 1 {
+            q.info.near_delta = 2;
+        }
+        let e = encode_all(q.info, q.cfg, &q.frames).unwrap();
+        let mut r = Rng(i + 99);
+        for k in 0..20 {
+            let mut c = e.clone();
+            if k > 0 {
+                for _ in 0..r.range(1, 4) {
+                    let at = wsc::HEADER_SIZE + r.below((c.len() - wsc::HEADER_SIZE) as u32) as usize;
+                    c[at] ^= 1 << r.below(8);
+                }
+                fix_crcs(&mut c);
+            }
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            let ra = wsc::decode_all_with(&c, 1, true, &mut a);
+            let rb = wsc::decode_all_with(&c, 4, false, &mut b);
+            assert_eq!(ra.is_ok(), rb.is_ok(), "seed {i}/{k}: reference and threaded decoders disagree");
+            assert!(a == b, "seed {i}/{k}: reference and threaded decoders produced different pixels");
+        }
+    }
+}
+
+#[test]
 fn edge_cases() {
     for ch in [3u32, 4] {
         let info = StreamInfo { width: 1, height: 1, channels: ch, ..Default::default() };

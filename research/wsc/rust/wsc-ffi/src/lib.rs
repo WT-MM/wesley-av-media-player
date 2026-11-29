@@ -24,6 +24,10 @@ pub struct WscStreamInfo {
     pub fps_den: u32,
     pub keyint: u32,
     pub tile_log2: u32,
+    /// 1 or 2 (0 = default, currently 2)
+    pub version: u32,
+    /// v2 only: 0 = lossless; d > 0 allows near-lossless tiles with error <= d
+    pub near_delta: u32,
 }
 
 #[repr(C)]
@@ -54,6 +58,8 @@ fn to_info(i: &WscStreamInfo) -> StreamInfo {
         fps_den: i.fps_den,
         keyint: i.keyint,
         tile_log2: i.tile_log2,
+        version: if i.version == 0 { wsc::VERSION } else { i.version as u16 },
+        near_delta: i.near_delta,
     }
 }
 
@@ -79,6 +85,8 @@ pub unsafe extern "C" fn wsc_stream_info_default(info: *mut WscStreamInfo) {
             fps_den: d.fps_den,
             keyint: d.keyint,
             tile_log2: d.tile_log2,
+            version: u32::from(d.version),
+            near_delta: d.near_delta,
         };
     }
 }
@@ -109,6 +117,7 @@ pub unsafe extern "C" fn wsc_encoder_new(info: *const WscStreamInfo, cfg: *const
             threads: cfg.threads,
             palette_max: cfg.palette_max,
             motion_search: cfg.motion_search != 0,
+            ..EncoderConfig::default()
         };
         Encoder::new(info, c).ok()
     });
@@ -213,6 +222,8 @@ pub unsafe extern "C" fn wsc_decoder_open(
                     fps_den: s.fps_den,
                     keyint: s.keyint,
                     tile_log2: s.tile_log2,
+                    version: u32::from(s.version),
+                    near_delta: s.near_delta,
                 };
             }
             0

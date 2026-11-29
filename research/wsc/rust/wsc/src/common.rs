@@ -3,7 +3,10 @@
 
 use std::fmt;
 
-pub const VERSION: u16 = 1;
+/// Newest bitstream version written by default. The decoder reads 1 and 2.
+pub const VERSION: u16 = 2;
+/// Largest near-lossless error bound a v2 stream may declare.
+pub const MAX_NEAR: u32 = 31;
 pub const MAX_DIM: u32 = 16384;
 pub const MAX_PIXELS: u64 = 1 << 26;
 pub const HEADER_SIZE: usize = 32;
@@ -38,11 +41,25 @@ pub struct StreamInfo {
     pub keyint: u32,
     /// 4 = 16x16 tiles (default), 5 = 32x32, 6 = 64x64.
     pub tile_log2: u32,
+    /// Bitstream version: 1 (frozen, matches the C++ reference) or 2 (default).
+    pub version: u16,
+    /// v2 only: 0 = lossless stream; d > 0 allows NEAR tiles with per-channel error <= d.
+    pub near_delta: u32,
 }
 
 impl Default for StreamInfo {
     fn default() -> Self {
-        StreamInfo { width: 0, height: 0, channels: 3, fps_num: 30, fps_den: 1, keyint: 120, tile_log2: 4 }
+        StreamInfo {
+            width: 0,
+            height: 0,
+            channels: 3,
+            fps_num: 30,
+            fps_den: 1,
+            keyint: 120,
+            tile_log2: 4,
+            version: VERSION,
+            near_delta: 0,
+        }
     }
 }
 
@@ -60,6 +77,9 @@ impl StreamInfo {
             && (4..=6).contains(&self.tile_log2)
             && self.fps_num != 0
             && self.fps_den != 0
+            && (self.version == 1 || self.version == 2)
+            && (self.version == 2 || self.near_delta == 0)
+            && self.near_delta <= MAX_NEAR
     }
 }
 
@@ -166,7 +186,17 @@ pub(crate) const C_PALC: usize = 12; // 4
 pub(crate) const C_PIDX: usize = 16; // 4
 pub(crate) const C_INTRA: usize = 20; // 48
 pub(crate) const C_INTER: usize = 68; // 48 (MIX residuals)
-pub(crate) const NCTX: usize = 116;
+pub(crate) const NCTX: usize = 116; // v1 context count
+                                    // v2 appends contexts after the v1 ones, so every v1 offset (and kernel) is unchanged.
+pub(crate) const C_MODE67: usize = 116; // 2: previous mode 6/7 (BLEND/NEAR)
+pub(crate) const C_VEC: usize = 118; // 6: per-slice vector list (count, dx lo/hi, dy lo/hi, ref)
+pub(crate) const C_CC: usize = 124; // 1: colour cache symbol (0 = explicit, k = MRU slot k-1)
+pub(crate) const C_BALPHA: usize = 125; // 8: BLEND alpha residual by activity
+pub(crate) const C_BRES: usize = 133; // 12: BLEND colour residual by (channel, alpha class)
+pub(crate) const C_NEAR: usize = 145; // 48: NEAR quantised residuals (plane bases as INTRA)
+pub(crate) const NCTX2: usize = 193; // v2 context count
+pub(crate) const NCTX_MAX: usize = NCTX2;
+pub(crate) const CC_SIZE: usize = 63;
 pub(crate) const PLANE_BASE: [usize; 4] = [0, 8, 24, 40];
 pub(crate) const MAX_PALETTE: usize = 254;
 
@@ -176,7 +206,25 @@ pub(crate) const SOLID: usize = 2;
 pub(crate) const PAL: usize = 3;
 pub(crate) const INTRA: usize = 4;
 pub(crate) const MIX: usize = 5;
-pub(crate) const NMODES: usize = 6;
+pub(crate) const NMODES: usize = 6; // v1
+pub(crate) const BLEND: usize = 6;
+pub(crate) const NEAR: usize = 7;
+pub(crate) const NMODES2: usize = 8;
+
+/// Context for the tile-mode symbol given the previous tile's mode (v1 offsets kept for 0..5).
+#[inline]
+pub(crate) fn mode_ctx(prev: usize) -> usize {
+    if prev < 6 {
+        C_MODE + prev
+    } else {
+        C_MODE67 + prev - 6
+    }
+}
+
+/// Vector reference frames (v2).
+pub(crate) const REF_PREV: u8 = 0;
+pub(crate) const REF_LTR: u8 = 1;
+pub(crate) const REF_CUR: u8 = 2;
 
 #[inline(always)]
 pub(crate) fn bucket(g: i32) -> usize {
@@ -430,12 +478,11 @@ pub(crate) struct DecIo<'a> {
     d: &'a [u8],
     p: usize,
     luts: &'a [Vec<u32>],
-    /// Decoded symbol counts (ctx*256+sym), feeding the table history.
-    pub hist: Vec<u32>,
+    /// Decoded symbol counts (ctx*256+sym), feeding the table history. Caller zeroes it.
+    pub hist: &'a mut [u32],
 }
 impl<'a> DecIo<'a> {
-    pub fn new(d: &'a [u8], luts: &'a [Vec<u32>]) -> Result<Self> {
-        let hist = vec![0u32; NCTX * 256];
+    pub fn new(d: &'a [u8], luts: &'a [Vec<u32>], hist: &'a mut [u32]) -> Result<Self> {
         if d.is_empty() {
             return Ok(DecIo { x: RANS_L, d, p: 0, luts, hist });
         }
@@ -559,28 +606,6 @@ pub(crate) fn store_planes(
                 q[3] = pl[3 * ps + i];
             }
         }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn copy_block(
-    g: &Geo,
-    dst: &mut [u8],
-    ybase: usize,
-    src: &[u8],
-    x0: usize,
-    y0: usize,
-    tw: usize,
-    th: usize,
-    v: Mv,
-) {
-    let c = g.c;
-    let sx = (x0 as i64 + i64::from(v.dx)) as usize;
-    for y in 0..th {
-        let sy = ((y0 + y) as i64 + i64::from(v.dy)) as usize;
-        let d = ((y0 + y - ybase) * g.w + x0) * c;
-        let s = (sy * g.w + sx) * c;
-        dst[d..d + tw * c].copy_from_slice(&src[s..s + tw * c]);
     }
 }
 
@@ -816,8 +841,8 @@ fn hist_cost(h: &[u32; 256], n: u32) -> i64 {
 /// Order-0 cost estimate (1/256 bit) of a candidate buffer, histogram per plane.
 pub(crate) fn est_cost(v: &[u16], nplanes: usize) -> i64 {
     let np = nplanes.max(1);
-    let mut h = [[0u32; 256]; 4];
-    let mut n = [0u32; 4];
+    let mut h = [[0u32; 256]; 5]; // up to 5 interleaved planes (BLEND: alpha + RGBA)
+    let mut n = [0u32; 5];
     for (i, &s) in v.iter().enumerate() {
         let p = if nplanes > 1 { i % nplanes } else { 0 };
         h[p][usize::from(s & 255)] += 1;
@@ -858,4 +883,171 @@ pub(crate) fn par_map<T: Send, R: Send>(items: Vec<T>, threads: usize, f: impl F
     });
     all.sort_by_key(|(i, _)| *i);
     all.into_iter().map(|(_, r)| r).collect()
+}
+
+// ------------------------------------------------------------------ v2 kernels and helpers
+
+/// IBC (REF_CUR) source validity: the block must lie entirely in tiles already decoded in this
+/// slice — rows above the current tile row, or the current tile row strictly left of the tile.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ibc_valid(g: &Geo, band_y0: usize, x0: usize, y0: usize, tw: usize, th: usize, v: Mv) -> bool {
+    let rx = x0 as i64 + i64::from(v.dx);
+    let ry = y0 as i64 + i64::from(v.dy);
+    if rx < 0 || rx + tw as i64 > g.w as i64 || ry < band_y0 as i64 {
+        return false;
+    }
+    let row_h = (g.h - y0).min(g.t) as i64;
+    ry + th as i64 <= y0 as i64 || (rx + tw as i64 <= x0 as i64 && ry + th as i64 <= y0 as i64 + row_h)
+}
+
+/// Per-slice move-to-front colour cache for palette/BLEND colours (v2).
+pub(crate) struct ColourCache {
+    pub c: Vec<u32>,
+}
+impl ColourCache {
+    pub fn new() -> Self {
+        ColourCache { c: Vec::with_capacity(CC_SIZE) }
+    }
+    pub fn clear(&mut self) {
+        self.c.clear();
+    }
+    pub fn find(&self, col: u32) -> Option<usize> {
+        self.c.iter().position(|&x| x == col)
+    }
+    pub fn touch(&mut self, k: Option<usize>, col: u32) {
+        if let Some(k) = k {
+            self.c.remove(k);
+        } else if self.c.len() == CC_SIZE {
+            self.c.pop();
+        }
+        self.c.insert(0, col);
+    }
+}
+
+/// Code one colour (C channels, packed little-endian) through the colour cache.
+pub(crate) fn code_colour<IO: Coder>(io: &mut IO, cc: &mut ColourCache, col: u32, ch: usize) -> Result<u32> {
+    let hit = if IO::DEC { None } else { cc.find(col) };
+    let s = io.code(C_CC, hit.map_or(0, |k| k as u32 + 1))?;
+    let (k, col) = if s == 0 {
+        let mut v = 0u32;
+        for c in 0..ch {
+            v |= io.code(C_PALC + c, (col >> (8 * c)) & 255)? << (8 * c);
+        }
+        (None, v)
+    } else {
+        let k = s as usize - 1;
+        let Some(&v) = cc.c.get(k) else { return Err(Error("colour cache index out of range")) };
+        (Some(k), v)
+    };
+    cc.touch(k, col);
+    Ok(col)
+}
+
+#[inline(always)]
+fn blend_pred(bg: i32, fg: i32, a: i32) -> i32 {
+    (bg * (255 - a) + fg * a + 127) / 255
+}
+
+/// BLEND: anti-aliased two-colour content. Each pixel = bg + alpha*(fg-bg) (+ small residual).
+/// `px` holds interleaved pixels of the tile (tw*th*ch), `alpha` the alpha plane (tw*th).
+/// Encoder: `alpha` must be filled (any values; residuals make it lossless).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn blend_tile<IO: Coder>(
+    io: &mut IO,
+    px: &mut [u8],
+    alpha: &mut [u8],
+    bg: u32,
+    fg: u32,
+    tw: usize,
+    th: usize,
+    ch: usize,
+) -> Result<()> {
+    for y in 0..th {
+        for x in 0..tw {
+            let i = y * tw + x;
+            let (a, b, c) = neighbours(alpha, i, x, y, tw, 0);
+            let pred = med(a, b, c);
+            let act = bucket((a - c).abs() + (b - c).abs());
+            let al = if IO::DEC {
+                let s = io.code(C_BALPHA + act, 0)?;
+                let v = (pred + unzz(s)) as u8;
+                alpha[i] = v;
+                i32::from(v)
+            } else {
+                io.code(C_BALPHA + act, zz(i32::from(alpha[i]) - pred))?;
+                i32::from(alpha[i])
+            };
+            let cls = if al == 0 {
+                0
+            } else if al == 255 {
+                1
+            } else {
+                2
+            };
+            for c in 0..ch {
+                let p = blend_pred(((bg >> (8 * c)) & 255) as i32, ((fg >> (8 * c)) & 255) as i32, al);
+                let ctx = C_BRES + c * 3 + cls;
+                let o = i * ch + c;
+                if IO::DEC {
+                    let s = io.code(ctx, 0)?;
+                    px[o] = (p + unzz(s)) as u8;
+                } else {
+                    io.code(ctx, zz(i32::from(px[o]) - p))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// NEAR: near-lossless MED per RGB(A) channel with error bound `delta` (closed loop: predictions
+/// use reconstructed values, written back into `px`). Lossy; only used when the stream allows it.
+pub(crate) fn near_tile<IO: Coder>(
+    io: &mut IO,
+    px: &mut [u8],
+    delta: i32,
+    tw: usize,
+    th: usize,
+    ch: usize,
+) -> Result<()> {
+    let step = 2 * delta + 1;
+    for y in 0..th {
+        for x in 0..tw {
+            let i = y * tw + x;
+            let mut flag = 0u32;
+            for p in 0..ch {
+                let at = |j: usize| i32::from(px[j * ch + p]);
+                let (a, b, c) = if x > 0 && y > 0 {
+                    (at(i - 1), at(i - tw), at(i - tw - 1))
+                } else if x > 0 {
+                    let a = at(i - 1);
+                    (a, a, a)
+                } else if y > 0 {
+                    let b = at(i - tw);
+                    (b, b, b)
+                } else {
+                    (128, 128, 128)
+                };
+                let pred = med(a, b, c);
+                let ctx = C_NEAR
+                    + PLANE_BASE[p]
+                    + bucket((a - c).abs() + (b - c).abs())
+                    + if (p == 1 || p == 2) && flag != 0 { 8 } else { 0 };
+                let q = if IO::DEC {
+                    unzz(io.code(ctx, 0)?)
+                } else {
+                    let r = i32::from(px[i * ch + p]) - pred;
+                    let q = if r >= 0 { (r + delta) / step } else { -((-r + delta) / step) };
+                    io.code(ctx, zz(q))?;
+                    q
+                };
+                if q.unsigned_abs() > 255 / step as u32 + 1 {
+                    return Err(Error("NEAR residual out of range"));
+                }
+                px[i * ch + p] = (pred + q * step).clamp(0, 255) as u8;
+                flag |= u32::from(q != 0);
+            }
+        }
+    }
+    Ok(())
 }

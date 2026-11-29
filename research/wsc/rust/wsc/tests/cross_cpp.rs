@@ -45,10 +45,12 @@ fn rust_and_cpp_are_bit_exact() {
             args.push("--no-search".into());
         }
         assert!(Command::new(&cli).args(&args).status().unwrap().success(), "seed {i}: C++ encode failed");
+        // also: a v2 stream of the same content must round-trip in Rust (C++ cannot read v2)
         let cpp_bytes = std::fs::read(&cpp).unwrap();
         let mut info = q.info;
         info.fps_num = 30;
         info.fps_den = 1;
+        info.version = 1; // the C++ reference implements v1 only
         let rust_bytes = wsc::encode_all(info, q.cfg, &q.frames).unwrap();
         assert!(
             rust_bytes == cpp_bytes,

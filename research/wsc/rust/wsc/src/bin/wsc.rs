@@ -1,6 +1,8 @@
 //! `wsc` CLI (Rust). Same options and `--stats` output as the C++ reference CLI.
 //!   wsc encode -s WxH [-c 3|4] [-r N/D] [-g keyint] [--tile 16|32|64] [--slices N] [-t threads]
 //!              [--palette N] [--no-search] [--y4m] [--stats] -i in.raw|- -o out.wsc
+//!              [--format 1|2] [--no-ibc] [--no-ltr] [--no-blend] [--no-ccache] [--no-fast] [--near D]
+//!   (--format 1 writes the frozen v1 bitstream, byte-identical to the C++ reference encoder)
 //!   wsc decode [-t threads] [--y4m] [--stats] -i in.wsc -o out.raw|-
 //!   wsc info in.wsc
 #![forbid(unsafe_code)]
@@ -116,6 +118,14 @@ fn encode(args: &[String]) {
             "-t" => cfg.threads = num(val()),
             "--palette" => cfg.palette_max = num(val()),
             "--no-search" => cfg.motion_search = false,
+            "--format" => s.version = num(val()) as u16,
+            "--no-ibc" => cfg.ibc = false,
+            "--no-ltr" => cfg.ltr = false,
+            "--no-blend" => cfg.blend = false,
+            "--no-ccache" => cfg.ccache = false,
+            "--no-fast" => cfg.fast_natural = false,
+            "--scalar-kernels" => cfg.fast_kernels = false,
+            "--near" => s.near_delta = num(val()),
             "--y4m" => y4m = true,
             "--stats" => stats = true,
             "-i" => input = val(),

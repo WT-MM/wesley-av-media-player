@@ -10,9 +10,13 @@
 mod common;
 mod decoder;
 mod encoder;
+mod encoder_v2;
+mod fastenc;
 
-pub use common::{crc32, Error, Result, StreamInfo, FRAME_HEADER_SIZE, HEADER_SIZE, MAX_DIM, MAX_PIXELS, VERSION};
-pub use decoder::{decode_all, frame_header, read_index, Decoder, FrameHeader};
+pub use common::{
+    crc32, Error, Result, StreamInfo, FRAME_HEADER_SIZE, HEADER_SIZE, MAX_DIM, MAX_NEAR, MAX_PIXELS, VERSION,
+};
+pub use decoder::{decode_all, decode_all_with, frame_header, read_index, Decoder, FrameHeader};
 pub use encoder::{Encoder, EncoderConfig, FrameStats};
 
 /// Encode a whole sequence in memory (header + frames + index).
