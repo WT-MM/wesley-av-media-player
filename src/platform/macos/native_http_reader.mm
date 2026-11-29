@@ -63,6 +63,7 @@ struct HttpReader::Core {
   // One Range request for [offset, offset + length). Blocking, bounded by the
   // session timeouts and by cancel(). Validates and caches the body.
   bool fetch(std::uint64_t offset, std::uint64_t length, bool probing);
+  bool fetchInPool(std::uint64_t offset, std::uint64_t length, bool probing);
 };
 
 }  // namespace wam::macos
@@ -168,6 +169,15 @@ struct HttpReader::Core {
 namespace wam::macos {
 
 bool HttpReader::Core::fetch(std::uint64_t offset, std::uint64_t length, bool probing) {
+  // Demux workers read through here and have no autorelease pool of their
+  // own; without one each request's Foundation objects would pile up until
+  // the thread exits.
+  @autoreleasepool {
+    return fetchInPool(offset, length, probing);
+  }
+}
+
+bool HttpReader::Core::fetchInPool(std::uint64_t offset, std::uint64_t length, bool probing) {
   NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:url
                                                          cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                      timeoutInterval:options.timeoutSeconds];

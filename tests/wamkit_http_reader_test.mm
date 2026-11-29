@@ -60,7 +60,7 @@ int main(int argc, char** argv) {
                 (long long)(peakResident - baseline));
     if (status.fetchedBytes < 2 * size) fail("the cache never had to evict");
     // Bounded: well under the file size, which an unbounded cache would hold.
-    if (peakResident > baseline + size / 2) fail("resident memory grew with the bytes read");
+    if (peakResident > baseline + size / 4) fail("resident memory grew with the bytes read");
     std::printf("http reader stress passed\n");
   }
   return 0;
