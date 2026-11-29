@@ -98,8 +98,6 @@ static_assert(kMaximumMpegTsAccessUnitPackets * 184U >
                   kMaximumMpegTsAccessUnitBytes,
               "the packet walk must be able to reach the byte cap");
 
-inline constexpr std::size_t kMaximumMpegTsTracks{8};
-
 // ---------------------------------------------------------------------------
 // Index
 // ---------------------------------------------------------------------------

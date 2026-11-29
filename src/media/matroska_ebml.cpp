@@ -649,7 +649,6 @@ namespace {
 
 struct BlockPrefix {
   BlockHeader header;
-  std::uint64_t frameDataOffset{0};
 };
 
 // Reads only the bounded Block prefix: TrackNumber, signed relative timestamp,
@@ -720,7 +719,6 @@ struct BlockPrefix {
   if (cursor >= blockEnd) {
     return access.fail(ParseError::Truncated, cursor);
   }
-  prefix.frameDataOffset = cursor;
   return true;
 }
 

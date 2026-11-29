@@ -121,14 +121,12 @@ inline constexpr std::size_t kFramingConfirmations{10};
 
 inline constexpr std::uint16_t kPatPid{0x0000};
 inline constexpr std::uint16_t kNullPid{0x1FFF};
-inline constexpr std::uint16_t kMaximumPid{0x1FFF};
 
 // ---------------------------------------------------------------------------
 // Timestamps
 // ---------------------------------------------------------------------------
 
 inline constexpr std::int32_t kTimestampHz{90'000};
-inline constexpr std::int64_t kPcrHz{27'000'000};
 inline constexpr std::int64_t kTimestampModulus{INT64_C(1) << 33};
 // Half the modulus. A gap larger than this in either direction is read as a
 // wrap rather than as a jump, which is correct because no legal reordering or
@@ -172,9 +170,6 @@ class TimestampUnwrapper {
   // the next timestamp reseeds `last_` without being read as a wrap.
   constexpr void resynchronize() noexcept { primed_ = false; }
   [[nodiscard]] constexpr bool primed() const noexcept { return primed_; }
-  [[nodiscard]] constexpr std::int64_t epoch() const noexcept {
-    return epoch_;
-  }
   [[nodiscard]] constexpr std::uint32_t forwardWraps() const noexcept {
     return forwardWraps_;
   }

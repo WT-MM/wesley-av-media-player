@@ -100,7 +100,6 @@ struct PresentationComposition {
   std::uint16_t height{0};
   std::uint16_t compositionNumber{0};
   CompositionState state{CompositionState::Normal};
-  bool paletteUpdate{false};
   std::uint8_t paletteId{0};
   std::vector<CompositionObject> objects;
 };

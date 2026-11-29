@@ -25,10 +25,8 @@ namespace wam::media::subtitles {
 struct Tx3gStyleRecord {
   std::uint16_t startChar{0};
   std::uint16_t endChar{0};
-  std::uint16_t fontId{0};
   std::uint8_t faceStyleFlags{0};
   std::uint8_t fontSize{0};
-  std::uint32_t textColorRgba{0};
 
   static constexpr std::uint8_t kBold{0x01};
   static constexpr std::uint8_t kItalic{0x02};
@@ -46,7 +44,7 @@ struct Tx3gStyleRecord {
 };
 
 // A style range restated in UTF-8 byte offsets, which is the form the overlay
-// needs. Only the three face-style bits survive; see kDroppedTx3gFeatures.
+// needs. Only the three face-style bits survive; see the list at the end of this file.
 struct Tx3gStyleSpan {
   std::size_t startByte{0};
   std::size_t endByte{0};
@@ -99,9 +97,4 @@ inline constexpr std::size_t kMaximumStyleRecords{64};
 //   - right-to-left and vertical text layout.
 // The three face-style bits are carried because they are the only part of the
 // format that changes what a word means rather than where it sits.
-inline constexpr std::string_view kDroppedTx3gFeatures{
-    "tx3g: colour, font, size, position/tbox, highlight, karaoke, links, "
-    "scroll flags and RTL/vertical layout are not carried; bold/italic/"
-    "underline are"};
-
 }  // namespace wam::media::subtitles

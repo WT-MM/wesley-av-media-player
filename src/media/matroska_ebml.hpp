@@ -121,12 +121,6 @@ struct ParseOptions {
   static constexpr std::size_t kHardMaximumReferenceBlocks{16};
   static constexpr std::size_t kHardMaximumCueTrackPositionsPerPoint{64};
   static constexpr std::size_t kHardMaximumCues{65'536};
-  // Cues validation uses three bounded, temporary arrays (file order,
-  // validation order, and sorted values) and releases them before return.
-  // This byte ceiling is charged from conservative per-entry storage rather
-  // than an ABI-dependent sizeof(CueTrackPosition).
-  static constexpr std::size_t kHardMaximumCueValidationBytes{
-      kHardMaximumCues * 256U};
   static constexpr std::size_t kHardMaximumSeekEntries{4'096};
   static constexpr std::size_t kHardMaximumElements{1'000'000};
   static constexpr std::uint64_t kHardMaximumEncodedBlockBytes{

@@ -159,7 +159,6 @@ bool parsePresentationComposition(std::span<const std::uint8_t> payload,
       setError(error, "invalid PGS composition state");
       return false;
   }
-  out->paletteUpdate = (payload[8] & 0x80) != 0;
   out->paletteId = payload[9];
   const std::uint8_t count = payload[10];
 

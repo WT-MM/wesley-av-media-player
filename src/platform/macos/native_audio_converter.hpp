@@ -226,9 +226,6 @@ struct NativeAudioConverterStats {
   std::uint32_t sampleRate{0};
   std::uint32_t sourceChannels{0};
   std::uint64_t acceptedSamples{0};
-  std::uint64_t rejectedSamples{0};
-  std::uint64_t staleSamples{0};
-  std::uint64_t backpressuredSamples{0};
   // Successfully prepared ingress work, including a preparation later
   // abandoned by its dispatcher owner. These saturating counters distinguish
   // stable lease-backed borrowing from the bounded fragmented-payload copy
@@ -250,16 +247,7 @@ struct NativeAudioConverterStats {
   std::int64_t firstPublishedFrame{0};
   bool firstPublishedFrameKnown{false};
   std::uint64_t publishedSlabs{0};
-  std::uint64_t ringBackpressure{0};
   std::uint64_t failures{0};
-  // Multichannel folding. downmixApplied is false for every mono and stereo
-  // generation -- those bypass the stage entirely -- so a test can ASSERT the
-  // bypass rather than infer it. downmixedFrames counts decoded frames that
-  // passed through the matrix, which is exactly decodedPcmFrames when the
-  // stage is active and zero when it is not; the downmix changes sample WIDTH
-  // only and can never change a frame count.
-  bool downmixApplied{false};
-  std::uint64_t downmixedFrames{0};
 };
 
 // Serialized, off-real-time AudioConverter owner. The AudioUnit callback only
