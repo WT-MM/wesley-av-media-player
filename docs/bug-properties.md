@@ -13,8 +13,8 @@ commits, so one commit can contribute many rows.
 | | Rows |
 |---|---|
 | Fixed bugs in the ledger | 398 |
-| Covered by a property test, mutation-checked | 154 |
-| Covered in part (each row says which half) | 59 |
+| Covered by a property test, mutation-checked | 155 |
+| Covered in part (each row says which half) | 58 |
 | Duplicate of another row | 2 |
 | Superseded (the fixed code was later deleted; its successor's rule is covered) | 3 |
 | Not expressible as a property (GUI, hardware, device, timing, process, packaging) | 90 |
@@ -112,7 +112,11 @@ check restored fails from seed 742160), so B357 is claimed.
   first). A silent-timebase route depends on these deadlines alone.
 
 **NEW-6: a whole-tick Matroska Duration past 2^63 ns comes out inexact.**
-`bug_properties_matroska_known_failure_duration` (seed base 0xB2380).
+**Fixed** (branch fix/property-findings): `trackDuration` refuses a Duration
+whose nanoseconds do not fit int64 instead of taking the seconds fallback
+(which is not fail-closed: a double that large is dyadic, so it "converts
+exactly" to its own binary value). The past-2^63 half now runs in M-23's main
+run; the fallback restored fails it.
 
 - Rule: a whole-tick Duration is exactly that many TimestampScale units, or
   refused.
@@ -357,7 +361,7 @@ this way and the worktree restored.
 | M-20 | The Segment-directory open equals the whole-document open, a trailing byte is refused, and each unselected-track Cue costs bounded reads. | `tests/bug_properties_matroska_test.cpp` | Unselected Cues proved: 150/150. Fast path off: 150/150 fail. |
 | M-21 | Open reads and verdict do not depend on Blocks per Cluster, past a million in total. | `tests/bug_properties_matroska_test.cpp` | Whole-file cluster walk: 40/40 fail. |
 | M-22 | The fixture writer's size VINTs are the shortest width and round-trip. | `tests/bug_properties_matroska_test.cpp` | `- 2U` as `- 1U` in the writer: 666/3000 fail. |
-| M-23 | A whole-tick Duration is exactly that many ticks while its nanoseconds fit int64. | `tests/bug_properties_matroska_test.cpp` | Exact path disabled: 189/200 fail. |
+| M-23 | A whole-tick Duration is exactly that many ticks while its nanoseconds fit int64, and exact or refused past that. | `tests/bug_properties_matroska_test.cpp` | Exact path disabled: 189/200 fail. Seconds fallback past 2^63 ns restored (NEW-6): the past-range half fails. |
 | M-24 | AC-3 with no CodecDelay or up to 256 frames is admitted and publishes from exactly 256 - d frames. | `tests/bug_properties_matroska_test.cpp` | CodecDelay must be 256: 105/200 fail. |
 | M-25 | Opus packet k presents at exactly (960k - preSkip)/48000. | `tests/bug_properties_matroska_test.cpp` | Grid on presentation time: 159/200 fail. |
 | M-26 | Variable-block Vorbis through the demuxer: packet i lasts (prev+cur)/4 frames, starts tile, and seeks prime on the same timeline. | `tests/bug_properties_matroska_test.cpp` | frames = cur/2: 200/200 fail. |
@@ -792,7 +796,7 @@ and the diff stat.
 | B360 | e56a6f5 | Reorder cap 8 exceeded what surface-ownership arithmetic could cover; cap 8->4, deeper streams fail configure to fallback | src/platform/macos/native_video_limits.hpp | reorder depth + leases + in-flight <= owned surface count; streams over the cap refuse at configure | Not written; drivable (static arithmetic / config parser). Example tests today: tests/native_video_consumer_test.mm, tests/video_codec_configuration_test.cpp (pass 4: the arithmetic is already a static_assert beside kMaximumPresentationReorderFrames; the refusal is in the ObjC++ consumer) |
 | B361 | e56a6f5 | planGeneration cue lookup was a linear scan with a gcd per step (545us at 65k cues, now 2.0us) | src/media/matroska_demuxer.cpp:planGeneration | Binary-search result equals the linear-scan result for every target and sorted cue list | **Property M-16** (teeth shown) |
 | B362 | 43e605d | DisplayUnit=4 (unspecified) with absent display dims was rejected, refusing every OBS recording | src/media/matroska_ebml.cpp (kDisplayUnit handling, ~line 1916) | Unit 4 with no DisplayWidth/Height admits and equals the pixel-unit default; units 1-3 reject | **Property M-07** (teeth shown) |
-| B363 | 638f91b | Matroska duration double-rounding | src/media/matroska_demuxer.cpp (duration) | Duration is computed once as an exact rational, never rounded through double twice | **Property M-23**, in part: exact up to 2^63 ns; past it the value is inexact (NEW-6) |
+| B363 | 638f91b | Matroska duration double-rounding | src/media/matroska_demuxer.cpp (duration) | Duration is computed once as an exact rational, never rounded through double twice | **Property M-23** (teeth shown; past 2^63 ns it is refused, NEW-6) |
 | B364 | 638f91b | AAC track with BitDepth=32 (as FFmpeg writes) rejected | src/media/matroska_demuxer.cpp (audio admission) | BitDepth is not an admission criterion for compressed AAC | **Property M-09** (teeth shown) |
 | B365 | 638f91b | Demuxer required a cue at the origin | src/media/matroska_demuxer.cpp:planGeneration | A seek before the first cue plans from the first cluster; files without a t=0 cue admit | **Property M-16** (teeth shown) |
 | B366 | 638f91b | Exact AAC grid check rejected cluster-relative rounded timestamps (ticks 0,21,42,64,85,106 vs exact 0,21,43,64...) | src/media/matroska_demuxer.cpp (~line 349; audioPacketGridTime) | A block time within one tick of the exact packet-grid time maps to that ordinal | **Property T-05** (teeth shown) |
