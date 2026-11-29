@@ -103,12 +103,15 @@ void testRoundTrip(const std::filesystem::path& directory) {
     CHECK(!reloaded.dirty());
     CHECK(samePreferences(reloaded.state(), store.state()));
     CHECK(byRecency(reloaded.state()) == byRecency(store.state()));
-    // Idempotence: a second save writes the same bytes.
-    std::ifstream first(path, std::ios::binary);
-    const std::string before((std::istreambuf_iterator<char>(first)), {});
+    // Idempotence: a second save writes the same bytes. Each read closes its
+    // stream first: Windows cannot replace a file that is still open.
+    const auto contents = [&path] {
+      std::ifstream input(path, std::ios::binary);
+      return std::string((std::istreambuf_iterator<char>(input)), {});
+    };
+    const std::string before = contents();
     REQUIRE(reloaded.save());
-    std::ifstream second(path, std::ios::binary);
-    const std::string after((std::istreambuf_iterator<char>(second)), {});
+    const std::string after = contents();
     CHECK(before == after);
     CHECK(before.size() <= StateStore::kMaxFileBytes);
   }
@@ -170,8 +173,10 @@ void testHostileFiles(const std::filesystem::path& directory) {
   seed.remember("/a \"quoted\" \\ path.mkv", 61.5);
   seed.remember("/second", 9.25);
   REQUIRE(seed.save());
-  std::ifstream input(path, std::ios::binary);
-  const std::string valid((std::istreambuf_iterator<char>(input)), {});
+  const std::string valid = [&path] {
+    std::ifstream input(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(input)), {});
+  }();
   Random random{12};
   const std::string tokens[] = {"position ", "\"",  "\\", "\n",  " ",  "1e999",
                                 "-1",        "nan", "inf", "\r", "\t", "volume "};
