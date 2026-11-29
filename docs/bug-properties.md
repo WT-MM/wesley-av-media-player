@@ -13,15 +13,15 @@ commits, so one commit can contribute many rows.
 | | Rows |
 |---|---|
 | Fixed bugs in the ledger | 398 |
-| Covered by a property test, mutation-checked | 150 |
-| Covered in part (each row says which half) | 54 |
+| Covered by a property test, mutation-checked | 151 |
+| Covered in part (each row says which half) | 56 |
 | Duplicate of another row | 2 |
 | Superseded (the fixed code was later deleted; its successor's rule is covered) | 3 |
 | Not expressible as a property (GUI, hardware, device, timing, process, packaging) | 90 |
 | Needs a seam or fake before it can be driven | 86 |
-| Drivable today, property not written yet | 13 |
+| Drivable today, property not written yet | 10 |
 
-161 properties cover those 204 rows (pass 4 added 93 properties and 106 rows);
+164 properties cover those 207 rows (pass 4 added 96 properties and 109 rows);
 one property often restates several fixes of the same rule, and two (TS-05,
 TS-06) are controls keyed to no row. Deduplication was a reading pass plus a
 lexical one and found only the 2 duplicates marked; a bug fixed in stages
@@ -43,7 +43,7 @@ WAM_PROPERTY_SEED=<seed> ./wam_bug_properties_<area>_test   # replay one case
 Each run is deterministic (fixed seeds, SplitMix64 in
 `tests/support/property.hpp`; the QML properties use a seeded 32-bit
 generator and replay by setting `onlySeed` in the test file). A failure
-prints the seed and the generated input. The 15 executables and the QML test executables take a few
+prints the seed and the generated input. The 16 executables and the QML test executables take a few
 seconds together.
 
 ## Open bugs the properties found
@@ -214,9 +214,9 @@ for the remaining MpvEngine rows; the AVFoundation group mostly needs an
 Objective-C++ property executable over the inline helpers in
 `avfoundation_media_support.hpp`, not media.
 
-### Drivable but not written (13)
+### Drivable but not written (10)
 
-B001 B002 B023 B067 B076 B084 B111 B160 B190 B208 B279 B333 B360. Each row's status says what stopped pass 4 where it tried.
+B023 B067 B076 B084 B111 B160 B190 B208 B333 B360. Each row's status says what stopped pass 4 where it tried.
 
 ## The properties
 
@@ -387,6 +387,9 @@ this way and the worktree restored.
 | AO-02 | A device-format reconcile is fatal iff the re-read rate moved. | `tests/bug_properties_session_audio_test.mm` | Latched without re-read: 37/60 fail. |
 | AO-03 | A notification overtaking a start fails it iff the rate moved. | `tests/bug_properties_session_audio_test.mm` | Always fatal: 17/40 fail. |
 | AO-04 | Activation after a seek reconciles pending device changes. | `tests/bug_properties_session_audio_test.mm` | Reconcile removed: 40/40 fail. |
+| X-01 | An all-skipped WMV3 P picture with a raw skip plane, ending exactly on its last skip bit, decodes, reads every bit and repeats the reference. | `third_party/wam-wmcodecs/wmv3/wmv3_property_test.c` | The removed `left() <= 1` guard put back: 1433/1500 fail; `<= 0` after the MB: 1500/1500 fail. |
+| X-02 | For any byte string (bit-flipped, truncated or random packets over random sequences), the decoder reads only inside the packet plus padding and never indexes a table with a negative symbol. Run under ASan/UBSan. | `third_party/wam-wmcodecs/wmv3/wmv3_property_test.c` | show() clamp reverted: ASan overflow at seed 754061. AC index guard removed: UBSan at seed 753920. (TTBLK guard deletion survives: unreachable.) |
+| C-17 | A shuffled channel-role list folds to stereo as L + 0.7071 C + 0.7071 sum(Ls) + 0.5 Cs (mirrored), LFE excluded, unnormalised, whatever the order; admission is order-free. | `tests/bug_properties_codec_test.cpp` | Coefficients by index: 3049/4000. C dropped: 1579/4000. Lt/Rt matrix: 2055/4000 fail. |
 
 Two generator limits are deliberate and stated in the tests:
 
@@ -405,8 +408,8 @@ and the diff stat.
 
 | Id | Commit | Bug | Code | Rule it violated | Status |
 |---|---|---|---|---|---|
-| B001 | ced4d98 / 470c116 | WMV3: last macroblock's raw-plane skip flag was not decoded when <= 1 bit remained before it (FFmpeg treats that as an error and conceals); on a 150k-frame stream every such frame ends with that bit set and 0 bits left | third_party/wam-wmcodecs/wmv3/wmv3dec.c: P-picture MB loop (raw `skip_is_raw` path; exact function not pinned) | A raw-plane flag is data whenever at least 1 bit remains; decode must consume the packet's final bit, not treat it as underrun | Not written; drivable (byte packet into wmv3_* C entry points; hand-assembled Simple-profile packets ending exactly on a set skip bit). Example tests today: third_party/wam-wmcodecs/wmv3/wmv3_test.c; tests/software_wmv3_test.mm (packet fixtures; direct coverage of this bit not checked) |
-| B002 | ced4d98 / 470c116 | WMV3: malformed packets could read past the padded buffer within one MB, and an invalid TTBLK VLC indexed the TTBLK table with -1 | third_party/wam-wmcodecs/wmv3/wmv3dec.c: Bits reader (`left()`, `getvlc`) and the block-transform-type decode near line 1074 | For any byte string, the decoder never reads outside [buffer, buffer+size+padding) and never indexes a table with a negative/invalid VLC symbol; it returns an error instead | Not written; drivable (bit-flip/truncation fuzz of valid packets under ASan/UBSan). Example tests today: wmv3_test.c (VLC round-trip, transform); the log says fuzzing was run, no fuzz test file found |
+| B001 | ced4d98 / 470c116 | WMV3: last macroblock's raw-plane skip flag was not decoded when <= 1 bit remained before it (FFmpeg treats that as an error and conceals); on a 150k-frame stream every such frame ends with that bit set and 0 bits left | third_party/wam-wmcodecs/wmv3/wmv3dec.c: P-picture MB loop (raw `skip_is_raw` path; exact function not pinned) | A raw-plane flag is data whenever at least 1 bit remains; decode must consume the packet's final bit, not treat it as underrun | **Property X-01** (teeth shown) |
+| B002 | ced4d98 / 470c116 | WMV3: malformed packets could read past the padded buffer within one MB, and an invalid TTBLK VLC indexed the TTBLK table with -1 | third_party/wam-wmcodecs/wmv3/wmv3dec.c: Bits reader (`left()`, `getvlc`) and the block-transform-type decode near line 1074 | For any byte string, the decoder never reads outside [buffer, buffer+size+padding) and never indexes a table with a negative/invalid VLC symbol; it returns an error instead | **Property X-02**, in part: reads stay inside the padded packet and no negative VLC symbol indexes a table (checked at the AC tables); the TTBLK -1 guard is unreachable today -- all three TTBLK tables are complete prefix codes, so deleting it survives |
 | B003 | ced4d98 | ASF video packets took libavformat's frame-rate estimate as duration, which is absent on the first packets, so early packets had no or wrong duration | src/platform/macos/libavformat_media_source.mm: NextPacketDuration / `videoDurationFromNextPacket` (line ~626) | For a container stating presentation times only, duration[i] = pts[i+1] - pts[i], and the last = stated stream end - pts[last]; durations are positive and tile the timeline with no gap or overlap | Not written; needs a seam or fake first (needs libavformat runtime and an ASF mux; the duration rule itself is pure over a pts list). Example tests today: tests/software_wmv3_test.mm, tests/libavformat_source_test.mm (not checked for this rule) |
 | B004 | 470c116 | libavformat route refused every ASF WMA v2 audio track (LibavformatAudioTimingUnproven: wmav2) because rounded-millisecond send times and variable frames per reservoir payload gave no exact PCM placement | src/platform/macos/libavformat_media_source.mm: WMA timeline scan (~lines 556-811); src/platform/macos/wma_decoder_library.cpp (`wam_wma_superframe_frames`) | Sum of per-payload stated frame counts equals decoded frames; ASF times agree with the payload timeline within one frame across the file; decode from any payload is bit-identical to the continuous decode after the reset lead | Not written; needs a seam or fake first (wam_wma_superframe_frames is a pure byte parser = YES; the full timeline needs libavformat plus an ASF fixture). Example tests today: tests/wma2_decoder_test.cpp, tests/libavformat_wma_timing_proof.py (pass 4: wam_wma_superframe_frames is in a dynamically loaded library) |
 | B005 | 26d8432 | Matroska demuxer refused every Vorbis track with unequal block sizes (256/2048 blocks give packets of 128, 576 or 1024 frames) because it only knew a constant frames-per-packet grid | src/media/matroska_vorbis.cpp (per-packet mode read against the setup header's mode table); src/media/matroska_demuxer.cpp | Frames of packet i = (prev_blocksize + cur_blocksize)/4; every Block timestamp equals the running sum (start-stamped or granule-stamped); seek priming and durations derive from the same timeline | **Property C-08**, **M-26** (teeth shown) |
@@ -683,7 +686,7 @@ and the diff stat.
 | B276 | 55b2c3d | videoNaturalSize came only from AVURLAsset, so it was (0,0) for every Matroska/WebM/TS file and window-hugs-video was dead | src/media/native_display_geometry.hpp; matroska_demuxer.cpp (Display/Pixel dims, DisplayUnit); mpegts_demuxer.cpp | every admitted video track states a non-zero display size derived from its container or bitstream | **Property M-07**, in part: Matroska only; the MPEG-TS display size is not checked |
 | B277 | 55b2c3d | mpv's single dwidth/dheight announcement arrived while the observation gate was closed and was discarded | src/qt/mpv_engine.cpp | a size announcement for the committed media path is published even if it arrives before the gate opens | Not written; needs a seam or fake first (mpv fake). Example tests today: tests/fakes (not confirmed) |
 | B278 | 55b2c3d | codesign --deep stripped nested entitlements right after applying them (appex lost its sandbox entitlement) | scripts/bundle_macos.zsh / sign_release.sh | nested containers keep their entitlements after outer signing | Not expressible (packaging/codesign). Example tests today: tests/bundle_macos_lazy_mpv_seed_test.zsh, tests/release_macos_notarize_test.zsh |
-| B279 | 4594f82 | Apple's built-in multichannel downmix was 10.7 dB low (Lt/Rt) and silently dropped C/LFE/surround for FLAC | src/media/audio_downmix.cpp; src/platform/macos/native_audio_channel_map.hpp | L' = L + 0.7071C + 0.7071Ls (mirrored), LFE excluded, rear-center 0.5/0.5, no normalization; mapping by channel LABEL, never index | Not written; drivable (generate label permutations and per-channel impulses; fold must be invariant under channel order). Example tests today: tests/audio_downmix_test.cpp, tests/native_audio_channel_map_test.mm |
+| B279 | 4594f82 | Apple's built-in multichannel downmix was 10.7 dB low (Lt/Rt) and silently dropped C/LFE/surround for FLAC | src/media/audio_downmix.cpp; src/platform/macos/native_audio_channel_map.hpp | L' = L + 0.7071C + 0.7071Ls (mirrored), LFE excluded, rear-center 0.5/0.5, no normalization; mapping by channel LABEL, never index | **Property C-17**, in part: the role fold and admission; the CoreAudio label-to-role table in native_audio_channel_map.hpp is not driven |
 | B280 | 4594f82 | SubRip inline tags were never stripped, so cues would show literal markup on the native overlay | src/media/subtitle_text.cpp:stripSubRipInlineTags (~line 366) | recognized tags removed; any other text including a bare "<" survives byte-for-byte; idempotent | **Property C-04** (teeth shown) |
 | B281 | bf94f3d | Whisper-generated captions were invisible on the native route (every subtitle pixel had been mpv/libass) | qml/Main.qml overlay + src/qt/subtitle_sources.cpp | caption cues render on both engines through one overlay | Not expressible (GUI). Example tests today: tests/ui_regression_test.py (not confirmed) |
 | B282 | bf94f3d | A sub-added file was listed twice in the Subtitles menu | src/qt/mpv_engine.cpp (track-list handling, ~line 2515); subtitle_sources.cpp | each source appears exactly once | **Property K-08** (teeth shown) |
