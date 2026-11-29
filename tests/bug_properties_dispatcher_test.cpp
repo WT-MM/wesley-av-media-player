@@ -2,6 +2,8 @@
 // the shared fake source and consumers in support/dispatcher_rig.hpp. Ledger:
 // docs/bug-properties.md (D-xx).
 
+#include "media/media_codec_facts.hpp"
+
 #include "support/dispatcher_rig.hpp"
 #include "support/property.hpp"
 
@@ -618,6 +620,56 @@ void scriptedNeverReadsPastItsScript() {
   });
 }
 
+
+// D-08 (B264, B306 in part): the neutral validator enumerated only mono and
+// stereo layout tags, refusing multichannel from routes that publish a real
+// layout tag, and audio-only descriptors were refused without a reason. Rule:
+// for any channel count and layout tag, an audio track's format is valid
+// exactly when mono and stereo carry their one canonical tag and a wider
+// layout's tag states that channel count in its low half under a nonzero
+// family (or no layout is stated at all); a descriptor with that audio and no
+// video is valid; and every refused descriptor says why.
+void audioLayoutsAndAudioOnlyDescriptors() {
+  forAll("D-08 layout tags state their channel count; audio-only is valid",
+         0xD801, 6000, [](Random& random, std::ostream& describe) {
+    auto value = std::make_shared<MediaSourceDescriptor>(*descriptor());
+    const bool audioOnly = random.chance(1, 2);
+    MediaTrackDescriptor& audio = value->tracks[1];
+    MediaAudioFormat& format = *audio.audio;
+    format.channels = static_cast<std::uint32_t>(random.range(1, 8));
+    format.channelLayoutPresent = random.chance(7, 8);
+    const auto family = static_cast<std::uint32_t>(
+        random.chance(1, 6) ? 0 : random.range(1, 0xB0));
+    const auto count = static_cast<std::uint32_t>(
+        random.chance(3, 4) ? format.channels : random.range(0, 9));
+    std::uint32_t tag = (family << 16U) | count;
+    if (format.channels <= 2 && random.chance(1, 2)) {
+      tag = format.channels == 1 ? kCoreAudioMonoLayoutTag : kCoreAudioStereoLayoutTag;
+    }
+    format.channelLayoutTag = format.channelLayoutPresent ? tag : 0U;
+    if (audioOnly) {
+      value->tracks.erase(value->tracks.begin());
+      value->inventory.video = 0;
+      value->inventory.total = 1;
+      value->selectedVideo.reset();
+    }
+    const std::uint32_t t = format.channelLayoutTag;
+    const bool layoutOk =
+        !format.channelLayoutPresent ||
+        (format.channels == 1 ? t == kCoreAudioMonoLayoutTag
+         : format.channels == 2
+             ? t == kCoreAudioStereoLayoutTag
+             : (t >> 16U) != 0U && (t & 0xFFFFU) == format.channels);
+    std::string error;
+    const bool valid =
+        validateMediaSourceDescriptor(*value, MediaSourceLimits{}, &error);
+    describe << format.channels << " ch, layout "
+             << (format.channelLayoutPresent ? "0x" : "none ") << std::hex << t
+             << std::dec << (audioOnly ? ", audio only" : "") << " -> "
+             << valid << " \"" << error << "\", model " << layoutOk;
+    return valid == layoutOk && (valid || !error.empty());
+  });
+}
 }  // namespace
 
 int main() {
@@ -628,6 +680,7 @@ int main() {
   timelineRefusalsNameTheirCause();
   seekCeilingIsTheLastPresentableFrame();
   scriptedNeverReadsPastItsScript();
+  audioLayoutsAndAudioOnlyDescriptors();
   if (failures != 0) {
     std::cerr << failures << " dispatcher bug propert(ies) failed\n";
     return EXIT_FAILURE;
