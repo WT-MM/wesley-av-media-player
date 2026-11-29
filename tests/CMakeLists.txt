@@ -294,6 +294,10 @@ if(TARGET wam_native_core)
       -Wall -Wextra -Wpedantic)
   endif()
 
+  add_executable(wam_bug_properties_config_test bug_properties_config_test.cpp)
+  target_link_libraries(wam_bug_properties_config_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_config COMMAND wam_bug_properties_config_test)
+
   add_executable(wam_video_codec_configuration_test
     video_codec_configuration_test.cpp)
   target_link_libraries(
