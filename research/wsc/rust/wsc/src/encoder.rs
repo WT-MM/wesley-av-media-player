@@ -129,6 +129,27 @@ impl Encoder {
         }
     }
 
+    /// Streaming, zero-copy form of [`Encoder::encode`]: the frame is moved in and (for v2)
+    /// becomes the next reference without a copy. Returns a retired buffer of the same size, when
+    /// one is free, so the caller can capture the next frame into it.
+    pub fn encode_owned(
+        &mut self,
+        frame: Vec<u8>,
+        out: &mut Vec<u8>,
+        force_key: bool,
+    ) -> Result<(FrameStats, Option<Vec<u8>>)> {
+        if frame.len() != self.info.frame_bytes() {
+            return Err(Error("frame has the wrong size"));
+        }
+        match &mut self.inner {
+            Inner::V1(e) => {
+                let st = e.encode(&frame, out, force_key)?;
+                Ok((st, Some(frame)))
+            }
+            Inner::V2(e) => e.encode_owned(frame, out, force_key),
+        }
+    }
+
     /// Seek index + trailer; append after the last frame.
     pub fn finish(&self) -> Vec<u8> {
         match &self.inner {

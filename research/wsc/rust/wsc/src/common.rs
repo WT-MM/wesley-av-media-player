@@ -1074,3 +1074,89 @@ pub(crate) fn near_tile<IO: Coder>(
     }
     Ok(())
 }
+
+// ------------------------------------------------------------------ persistent worker pool
+/// A persistent pool of worker threads (safe Rust: jobs are `'static`, data is shared through
+/// `Arc`). Spawning scoped threads per parallel section cost ~0.13 ms per section with 8
+/// threads on the test machine, i.e. ~17% of a 1080p screen-content frame with 5 sections.
+pub(crate) struct Pool {
+    tx: Option<std::sync::mpsc::Sender<Job>>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+impl Pool {
+    pub fn new(threads: usize) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        let workers = (0..threads)
+            .map(|_| {
+                let rx = rx.clone();
+                std::thread::spawn(move || loop {
+                    let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    match job {
+                        Ok(job) => job(),
+                        Err(_) => return,
+                    }
+                })
+            })
+            .collect();
+        Pool { tx: Some(tx), workers }
+    }
+
+    /// Map `f` over `items` on the pool; results in item order. A panic in a job is re-raised
+    /// on the caller's thread (never a hang).
+    pub fn map<T, R, F>(&self, items: Vec<T>, f: std::sync::Arc<F>) -> Vec<R>
+    where
+        T: Send + 'static,
+        R: Send + 'static,
+        F: Fn(usize, T) -> R + Send + Sync + 'static,
+    {
+        let n = items.len();
+        let (rtx, rrx) = std::sync::mpsc::channel();
+        let Some(tx) = &self.tx else { return Vec::new() };
+        for (i, it) in items.into_iter().enumerate() {
+            let (f, rtx) = (f.clone(), rtx.clone());
+            let job: Job = Box::new(move || {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(i, it)));
+                drop(f); // release shared frame data before reporting, so the caller can reuse it
+                let _ = rtx.send((i, r));
+            });
+            if tx.send(job).is_err() {
+                panic!("worker pool is gone");
+            }
+        }
+        drop(rtx);
+        let mut out: Vec<Option<R>> = (0..n).map(|_| None).collect();
+        for _ in 0..n {
+            match rrx.recv() {
+                Ok((i, Ok(r))) => out[i] = Some(r),
+                Ok((_, Err(p))) => std::panic::resume_unwind(p),
+                Err(_) => panic!("worker pool lost a job"),
+            }
+        }
+        out.into_iter().map(|r| r.expect("every job reported")).collect()
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.tx = None; // workers see a closed channel and exit
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+    }
+}
+
+/// Run on the pool if there is one, else inline (single-threaded encoders spawn nothing).
+pub(crate) fn pmap<T, R, F>(pool: Option<&Pool>, items: Vec<T>, f: F) -> Vec<R>
+where
+    T: Send + 'static,
+    R: Send + 'static,
+    F: Fn(usize, T) -> R + Send + Sync + 'static,
+{
+    match pool {
+        Some(p) if items.len() > 1 => p.map(items, std::sync::Arc::new(f)),
+        _ => items.into_iter().enumerate().map(|(i, t)| f(i, t)).collect(),
+    }
+}

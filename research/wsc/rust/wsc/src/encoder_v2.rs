@@ -7,6 +7,7 @@
 //! * NEAR tiles (optional, lossy, error bound delta) for natural-image regions;
 //! * an encoder fast path for natural tiles; persistent per-slice state (no per-frame allocation).
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::common::*;
@@ -140,6 +141,7 @@ pub(crate) struct SliceState {
     vuse: Vec<(V3, u32)>,
     refs: [u32; 3],
     tilevec: Vec<Option<V3>>,
+    upvec: Vec<Option<V3>>,
     fast: crate::fastenc::Scratch,
 }
 
@@ -147,10 +149,9 @@ pub(crate) struct EncV2 {
     info: StreamInfo,
     cfg: EncoderConfig,
     g: Geo,
-    cur: Vec<u8>,
-    prev: Vec<u8>,
-    prev_src: Vec<u8>,
-    ltr: Vec<u8>,
+    prev: Arc<Vec<u8>>,
+    prev_src: Arc<Vec<u8>>,
+    ltr: Arc<Vec<u8>>,
     have_prev: bool,
     ltr_valid: bool,
     frame_no: u32,
@@ -158,11 +159,28 @@ pub(crate) struct EncV2 {
     pos: u64,
     index: Vec<u64>,
     acc: Vec<u32>,
-    prev_table: AnchorTable,
+    prev_table: Arc<AnchorTable>,
     /// Anchor table of the long-term reference (kept when it is saved), so a window that has
     /// scrolled a little since it was last in front is still found by motion search.
-    ltr_table: AnchorTable,
+    ltr_table: Arc<AnchorTable>,
     slices: Vec<SliceState>,
+    pool: Option<Pool>,
+    spare: Vec<u8>,
+}
+
+/// Per-frame data shared by the pool jobs.
+struct Shared {
+    g: Geo,
+    cfg: EncoderConfig,
+    key: bool,
+    near: i32,
+    cur: Arc<Vec<u8>>,
+    prev: Arc<Vec<u8>>,
+    ltr: Option<Arc<Vec<u8>>>,
+    changed: Arc<Vec<u8>>,
+    ltr_eq: Vec<u8>,
+    hits_prev: Vec<Hits>,
+    popular: Vec<V3>,
 }
 
 /// Read-only per-frame data shared by the slice jobs.
@@ -185,10 +203,9 @@ impl EncV2 {
             info,
             cfg,
             g: Geo::new(&info),
-            cur: Vec::new(),
-            prev: Vec::new(),
-            prev_src: Vec::new(),
-            ltr: Vec::new(),
+            prev: Arc::new(Vec::new()),
+            prev_src: Arc::new(Vec::new()),
+            ltr: Arc::new(Vec::new()),
             have_prev: false,
             ltr_valid: false,
             frame_no: 0,
@@ -196,18 +213,40 @@ impl EncV2 {
             pos: HEADER_SIZE as u64,
             index: Vec::new(),
             acc: vec![0; NCTX2 * 256],
-            prev_table: AnchorTable::default(),
-            ltr_table: AnchorTable::default(),
+            prev_table: Arc::new(AnchorTable::default()),
+            ltr_table: Arc::new(AnchorTable::default()),
             slices: Vec::new(),
+            pool: if cfg.threads > 1 { Some(Pool::new(cfg.threads as usize)) } else { None },
+            spare: Vec::new(),
         }
     }
 
+    /// Copying convenience wrapper around [`EncV2::encode_owned`].
     pub fn encode(&mut self, pixels: &[u8], out: &mut Vec<u8>, force_key: bool) -> Result<FrameStats> {
+        let mut buf = std::mem::take(&mut self.spare);
+        buf.clear();
+        buf.extend_from_slice(pixels);
+        let (st, recycled) = self.encode_owned(buf, out, force_key)?;
+        if let Some(r) = recycled {
+            self.spare = r;
+        }
+        Ok(st)
+    }
+
+    /// Encode a frame that is moved in (no copy: it becomes the next reference). Returns the
+    /// retired reference buffer, if any, so the caller can reuse it for the next frame.
+    pub fn encode_owned(
+        &mut self,
+        frame: Vec<u8>,
+        out: &mut Vec<u8>,
+        force_key: bool,
+    ) -> Result<(FrameStats, Option<Vec<u8>>)> {
         let g = self.g;
         let key = force_key || !self.have_prev || (self.info.keyint != 0 && self.since_key >= self.info.keyint);
         let ns = (self.cfg.slices as usize).min(g.th);
-        let threads = self.cfg.threads as usize;
         let near = self.info.near_delta as i32;
+        let cfg = self.cfg;
+        let pool = self.pool.as_ref();
         let mut tsec = [0f64; 5];
         let mut t0 = Instant::now();
         let mut lap = |k: usize, t0: &mut Instant| {
@@ -215,14 +254,12 @@ impl EncV2 {
             tsec[k] += (t - *t0).as_secs_f64();
             *t0 = t;
         };
-        if near > 0 {
-            self.cur.clear();
-            self.cur.extend_from_slice(pixels); // closed-loop reconstruction buffer
-        }
+        let cur = Arc::new(frame);
         if key {
             self.ltr_valid = false;
-            self.ltr_table.reset(0);
+            self.ltr_table = Arc::new(AnchorTable::default());
         }
+        let ltr_a = if self.ltr_valid && cfg.ltr && !key { Some(self.ltr.clone()) } else { None };
         // Phase A (parallel per tile row): change detection, long-term-reference equality and the
         // previous-frame hash lookups (with propagation along the row). Votes give this frame's
         // popular vectors, which every changed tile then tries (a scroll moves everything alike).
@@ -230,20 +267,18 @@ impl EncV2 {
         let (changed, ltr_eq, hits_prev, popular, scene) = if key {
             (vec![1u8; ntiles], vec![0u8; ntiles], vec![[None; 2]; ntiles], Vec::new(), false)
         } else {
-            let refp: &[u8] = if near > 0 { &self.prev_src } else { &self.prev };
-            let ltr = if self.ltr_valid && self.cfg.ltr { Some(&self.ltr[..]) } else { None };
-            let (cur, prev) = (pixels, &self.prev);
-            let z = Mv { dx: 0, dy: 0 };
-            let rows = par_map((0..g.th).collect(), threads, |_, ty| {
-                let mut c = Vec::with_capacity(g.tw);
-                let mut l = Vec::with_capacity(g.tw);
+            let refp = if near > 0 { self.prev_src.clone() } else { self.prev.clone() };
+            let (c2, l2) = (cur.clone(), ltr_a.clone());
+            let rows = pmap(pool, (0..g.th).collect(), move |_, ty| {
+                let z = Mv { dx: 0, dy: 0 };
+                let mut v = Vec::with_capacity(g.tw);
                 for tx in 0..g.tw {
                     let (tw, th) = g.tile_dims(tx, ty);
-                    let ch = !block_eq(&g, cur, refp, tx * g.t, ty * g.t, tw, th, z);
-                    c.push(u8::from(ch));
-                    l.push(u8::from(ch && ltr.is_some_and(|lt| block_eq(&g, cur, lt, tx * g.t, ty * g.t, tw, th, z))));
+                    let ch = !block_eq(&g, &c2, &refp, tx * g.t, ty * g.t, tw, th, z);
+                    let le = ch && l2.as_ref().is_some_and(|lt| block_eq(&g, &c2, lt, tx * g.t, ty * g.t, tw, th, z));
+                    v.push((u8::from(ch), u8::from(le)));
                 }
-                c.iter().zip(&l).map(|(&a, &b)| (a, b)).collect::<Vec<_>>()
+                v
             });
             let flags: Vec<(u8, u8)> = rows.concat();
             let changed: Vec<u8> = flags.iter().map(|f| f.0).collect();
@@ -252,19 +287,29 @@ impl EncV2 {
             let mut hits = vec![[None; 2]; ntiles];
             let mut popular = Vec::new();
             let mut scene = false;
-            if self.cfg.motion_search && nch >= 4 && g.w >= L {
+            if cfg.motion_search && nch >= 4 && g.w >= L {
                 // Lazy, row-parallel anchor table of the previous frame (only when needed).
-                let rows = par_map((0..g.h.div_ceil(S)).collect(), threads, |_, ri| anchors_row(&g, prev, ri * S));
-                self.prev_table.reset(rows.iter().map(Vec::len).sum());
-                for row in &rows {
-                    for &(k, at) in row {
-                        self.prev_table.insert(k, at);
+                let p2 = self.prev.clone();
+                let rows = pmap(pool, (0..g.h.div_ceil(S)).collect(), move |_, ri| anchors_row(&g, &p2, ri * S));
+                if Arc::get_mut(&mut self.prev_table).is_none() {
+                    self.prev_table = Arc::new(AnchorTable::default());
+                }
+                if let Some(t) = Arc::get_mut(&mut self.prev_table) {
+                    t.reset(rows.iter().map(Vec::len).sum());
+                    for row in &rows {
+                        for &(k, at) in row {
+                            t.insert(k, at);
+                        }
                     }
                 }
-                let chg = &changed;
-                let table = &self.prev_table;
-                let lt = if ltr.is_some() { Some((&self.ltr[..], &self.ltr_table)) } else { None };
-                let rows = par_map((0..g.th).collect(), threads, |_, ty| lookup_row(&g, cur, prev, table, lt, chg, ty));
+                let chg = Arc::new(changed);
+                let (c2, p2, t2, ch2) = (cur.clone(), self.prev.clone(), self.prev_table.clone(), chg.clone());
+                let lt = ltr_a.clone().map(|l| (l, self.ltr_table.clone()));
+                let rows = pmap(pool, (0..g.th).collect(), move |_, ty| {
+                    let lt = lt.as_ref().map(|(a, b)| (&a[..], &**b));
+                    lookup_row(&g, &c2, &p2, &t2, lt, &ch2, ty)
+                });
+                let changed = Arc::try_unwrap(chg).unwrap_or_else(|a| (*a).clone());
                 let mut votes: Vec<(V3, u32)> = Vec::new();
                 for (ty, (rh, rv)) in rows.into_iter().enumerate() {
                     hits[ty * g.tw..(ty + 1) * g.tw].copy_from_slice(&rh);
@@ -280,37 +325,84 @@ impl EncV2 {
                 // Scene change = most tiles changed and few are explained by motion (a scroll is not).
                 let moved = hits.iter().filter(|h| h[0].is_some_and(|v| v.r == REF_PREV)).count();
                 scene = nch * 2 > ntiles && moved * 4 < nch;
-            } else if nch * 2 > ntiles {
-                scene = true;
+                (changed, ltr_eq, hits, popular, scene)
+            } else {
+                scene = scene || nch * 2 > ntiles;
+                (changed, ltr_eq, hits, popular, scene)
             }
-            (changed, ltr_eq, hits, popular, scene)
         };
         // Long-term reference: on a scene change (window/app switch), keep the outgoing frame.
-        let ltr_save = self.cfg.ltr && !key && scene;
+        let ltr_save = cfg.ltr && !key && scene;
         lap(0, &mut t0);
 
         // Phase B (parallel): everything per slice, on the slice's own band of the frame.
-        if self.slices.len() < ns {
-            self.slices.resize_with(ns, SliceState::default);
+        let mut slices = std::mem::take(&mut self.slices);
+        if slices.len() < ns {
+            slices.resize_with(ns, SliceState::default);
         }
-        let fr = FrameV2 {
+        let rest = slices.split_off(ns);
+        let sh = Arc::new(Shared {
             g,
-            cfg: self.cfg,
+            cfg,
             key,
-            prev: &self.prev,
-            ltr: if self.ltr_valid && self.cfg.ltr && !key { Some(&self.ltr) } else { None },
-            changed: &changed,
-            ltr_eq: &ltr_eq,
-            hits_prev: &hits_prev,
             near,
-            popular: &popular,
-        };
-        let fref = &fr;
-        if near > 0 {
-            run_slices(fref, &mut self.slices, split_bands_mut(&g, &mut self.cur, ns), threads, ns);
-        } else {
-            run_slices(fref, &mut self.slices, split_bands(&g, pixels, ns), threads, ns);
+            cur: cur.clone(),
+            prev: self.prev.clone(),
+            ltr: ltr_a,
+            changed: Arc::new(changed),
+            ltr_eq,
+            hits_prev,
+            popular,
+        });
+        let rb = g.w * g.c;
+        let items: Vec<(SliceState, usize, usize, Option<Vec<u8>>)> = slices
+            .into_iter()
+            .enumerate()
+            .map(|(s, st)| {
+                let ya = slice_row(s, ns, g.th) * g.t;
+                let yb = (slice_row(s + 1, ns, g.th) * g.t).min(g.h);
+                let band = if near > 0 { Some(cur[ya * rb..yb * rb].to_vec()) } else { None };
+                (st, ya, yb, band)
+            })
+            .collect();
+        let sh2 = sh.clone();
+        let done = pmap(pool, items, move |s, (mut st, ya, yb, band)| {
+            let fr = FrameV2 {
+                g: sh2.g,
+                cfg: sh2.cfg,
+                key: sh2.key,
+                prev: &sh2.prev,
+                ltr: sh2.ltr.as_deref().map(|v| &v[..]),
+                changed: &sh2.changed,
+                ltr_eq: &sh2.ltr_eq,
+                hits_prev: &sh2.hits_prev,
+                near: sh2.near,
+                popular: &sh2.popular,
+            };
+            match band {
+                Some(mut b) => {
+                    let mut bm: &mut [u8] = &mut b;
+                    model_slice(&fr, &mut st, &mut bm, ya, s, ns);
+                    (st, Some(b))
+                }
+                None => {
+                    let mut br: &[u8] = &sh2.cur[ya * rb..yb * rb];
+                    model_slice(&fr, &mut st, &mut br, ya, s, ns);
+                    (st, None)
+                }
+            }
+        });
+        drop(sh);
+        let mut recon: Option<Vec<u8>> = None;
+        let mut slices = Vec::with_capacity(ns + rest.len());
+        for (st, band) in done {
+            slices.push(st);
+            if let Some(b) = band {
+                recon.get_or_insert_with(|| Vec::with_capacity(cur.len())).extend_from_slice(&b);
+            }
         }
+        slices.extend(rest);
+        self.slices = slices;
         lap(2, &mut t0);
 
         // Tables (serial, cheap): backward-adaptive defaults unless an explicit table pays off.
@@ -355,10 +447,16 @@ impl EncV2 {
         lap(3, &mut t0);
 
         // Phase C (parallel): rANS per slice.
-        let tref = &tabs;
-        par_map(self.slices.iter_mut().take(ns).collect(), threads, |_, st| {
-            rans_encode2(&st.syms, &st.tsyms, tref, &mut st.out);
+        let tabs = Arc::new(tabs);
+        let t2 = tabs.clone();
+        let mut slices = std::mem::take(&mut self.slices);
+        let rest = slices.split_off(ns);
+        let mut slices = pmap(pool, slices, move |_, mut st: SliceState| {
+            rans_encode2(&st.syms, &st.tsyms, &t2, &mut st.out);
+            st
         });
+        slices.extend(rest);
+        self.slices = slices;
 
         let mut pay = Vec::new();
         let mut bm = [0u8; NCTX2.div_ceil(8)];
@@ -432,26 +530,27 @@ impl EncV2 {
         st.seconds = tsec;
         self.index.push(self.pos | if key { 1 << 63 } else { 0 });
         self.pos += u64::from(st.bytes);
-        if ltr_save {
-            std::mem::swap(&mut self.ltr, &mut self.prev); // LTR := the frame this one referenced
-            std::mem::swap(&mut self.ltr_table, &mut self.prev_table); // and its anchors
+        // References: the coded frame (or its near-lossless reconstruction) becomes `prev`.
+        let new_prev = match recon {
+            Some(r) => {
+                self.prev_src = cur.clone();
+                Arc::new(r)
+            }
+            None => cur,
+        };
+        let old_prev = std::mem::replace(&mut self.prev, new_prev);
+        let retired = if ltr_save {
             self.ltr_valid = true;
-        }
-        if near > 0 {
-            std::mem::swap(&mut self.prev, &mut self.cur);
+            std::mem::swap(&mut self.ltr_table, &mut self.prev_table); // and its anchors
+            std::mem::replace(&mut self.ltr, old_prev) // LTR := the frame this one referenced
         } else {
-            // the reference is the source itself (lossless): one copy, in place (as v1)
-            self.prev.clear();
-            self.prev.extend_from_slice(pixels);
-        }
-        if near > 0 {
-            self.prev_src.clear();
-            self.prev_src.extend_from_slice(pixels);
-        }
+            old_prev
+        };
+        let recycled = Arc::try_unwrap(retired).ok().filter(|v| v.capacity() > 0);
         self.have_prev = true;
         self.since_key = if key { 1 } else { self.since_key + 1 };
         self.frame_no += 1;
-        Ok(st)
+        Ok((st, recycled))
     }
 
     pub fn finish(&self) -> Vec<u8> {
@@ -608,7 +707,9 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
     }
     let mut prevmode = SKIP;
     let hslot = |col: u32| (col.wrapping_mul(0x9E37_79B1) >> 22) as usize & (HS - 1);
-    let mut upvec: Vec<Option<V3>> = vec![None; g.tw];
+    let mut upvec = std::mem::take(&mut st.upvec);
+    upvec.clear();
+    upvec.resize(g.tw, None);
     for ty in r0..r1 {
         let mut leftvec: Option<V3> = None;
         for tx in 0..g.tw {
@@ -696,18 +797,23 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
                     }
                 }
                 // exact copy?
-                let mut cands: Vec<V3> = hits.iter().flatten().copied().collect();
-                for v in [leftvec, upvec[tx]]
-                    .into_iter()
+                // at most 4 hits + 2 neighbours + 4 MRU + 4 popular: fixed array, no allocation
+                let mut cands = [ZERO_PREV; 14];
+                let mut ncand = 0;
+                for v in hits
+                    .iter()
                     .flatten()
+                    .copied()
+                    .chain([leftvec, upvec[tx]].into_iter().flatten())
                     .chain(st.mru.iter().copied())
                     .chain(fr.popular.iter().copied())
                 {
-                    if !cands.contains(&v) {
-                        cands.push(v);
+                    if ncand < cands.len() && !cands[..ncand].contains(&v) {
+                        cands[ncand] = v;
+                        ncand += 1;
                     }
                 }
-                for &v in &cands {
+                for &v in &cands[..ncand] {
                     if vec_ok(fr, ya, x0, y0, tw, th, v) && exact(fr, band, ya, x0, y0, tw, th, v) {
                         mode = MOVE;
                         vsel = Some(v);
@@ -859,7 +965,8 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
                 }
                 // MIX candidates
                 let have_prev = !fr.key;
-                let mut mixc: Vec<V3> = Vec::with_capacity(3);
+                let mut mixc = [ZERO_PREV; 2];
+                let mut nmix = 0;
                 if have_prev {
                     let cheap_zero = !natural || {
                         // natural tiles: only try the zero vector if it is already close
@@ -876,20 +983,21 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
                         sad < 3 * n
                     };
                     if cheap_zero {
-                        mixc.push(ZERO_PREV);
+                        nmix = 1; // mixc[0] = ZERO_PREV
                     }
                 }
                 let second =
                     hits[0].or(leftvec).or(upvec[tx]).or(st.mru.first().copied()).or(fr.popular.first().copied());
                 if let Some(v) = second {
                     if v != ZERO_PREV && vec_ok(fr, ya, x0, y0, tw, th, v) {
-                        mixc.push(v);
+                        mixc[nmix] = v;
+                        nmix += 1;
                     }
                 }
                 if have_prev {
                     load_planes(&g, fr.prev, x0, y0, tw, th, &mut st.zp, tt);
                 }
-                for (k, &v) in mixc.iter().enumerate() {
+                for (k, &v) in mixc[..nmix].iter().enumerate() {
                     let with_zero = have_prev && v != ZERO_PREV;
                     let (src, off) = ref_buf(fr, band, ya, v.r);
                     let rx = (x0 as i64 + i64::from(v.dx)) as usize;
@@ -974,9 +1082,9 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
                     if mode == PAL {
                         push(st, C_PALN, (ncol - 2) as u32);
                     }
-                    let cols: Vec<u32> = st.pal.iter().map(|p| p.1).collect();
                     let mut cc = st.cc.take();
-                    for col in cols {
+                    let pal = std::mem::take(&mut st.pal);
+                    for &(_, col) in &pal {
                         match cc.as_mut() {
                             Some(cc) => {
                                 let _ = code_colour(&mut EncIo(&mut st.tsyms), cc, col, ch);
@@ -991,6 +1099,7 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
                         }
                     }
                     st.cc = cc;
+                    st.pal = pal;
                     let b = std::mem::take(if mode == PAL { &mut st.b_pal } else { &mut st.b_blend });
                     st.tsyms.extend_from_slice(&b);
                     if mode == PAL {
@@ -1043,6 +1152,7 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
         push(C_VEC + 4, u32::from(dy >> 8));
         push(C_VEC + 5, u32::from(v.r));
     }
+    st.upvec = upvec;
     // `syms` holds only the short vector-list prefix; the tile symbols stay in `tsyms` and the
     // rANS coder walks both (no concatenated copy of a slice's symbols).
     for &v in syms.iter().chain(&st.tsyms) {
@@ -1149,43 +1259,4 @@ fn anchors_row(g: &Geo, f: &[u8], y: usize) -> Vec<(u64, u32)> {
         }
     }
     out
-}
-
-fn split_bands<'a>(g: &Geo, f: &'a [u8], ns: usize) -> Vec<(&'a [u8], usize)> {
-    let row_bytes = g.w * g.c;
-    let mut out = Vec::with_capacity(ns);
-    let mut rest = f;
-    for s in 0..ns {
-        let ya = slice_row(s, ns, g.th) * g.t;
-        let yb = (slice_row(s + 1, ns, g.th) * g.t).min(g.h);
-        let (a, b) = rest.split_at((yb - ya) * row_bytes);
-        out.push((a, ya));
-        rest = b;
-    }
-    out
-}
-
-fn split_bands_mut<'a>(g: &Geo, f: &'a mut [u8], ns: usize) -> Vec<(&'a mut [u8], usize)> {
-    let row_bytes = g.w * g.c;
-    let mut out = Vec::with_capacity(ns);
-    let mut rest = f;
-    for s in 0..ns {
-        let ya = slice_row(s, ns, g.th) * g.t;
-        let yb = (slice_row(s + 1, ns, g.th) * g.t).min(g.h);
-        let (a, b) = rest.split_at_mut((yb - ya) * row_bytes);
-        out.push((a, ya));
-        rest = b;
-    }
-    out
-}
-
-fn run_slices<B: BandBuf + Send>(
-    fr: &FrameV2<'_>,
-    slices: &mut [SliceState],
-    bands: Vec<(B, usize)>,
-    threads: usize,
-    ns: usize,
-) {
-    let items: Vec<_> = slices.iter_mut().zip(bands).collect();
-    par_map(items, threads, |s, (st, (mut band, ya))| model_slice(fr, st, &mut band, ya, s, ns));
 }

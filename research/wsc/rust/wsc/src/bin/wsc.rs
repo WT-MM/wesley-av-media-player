@@ -149,10 +149,11 @@ fn encode(args: &[String]) {
     let fb = s.frame_bytes();
     // Reader thread: file I/O overlaps encoding (like ffmpeg's demuxer thread).
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(0); // rendezvous: one frame read ahead, like the C++ CLI
+    let (back_tx, back_rx) = mpsc::channel::<Vec<u8>>(); // retired buffers go back to the reader
     let reader = std::thread::spawn(move || {
         let mut planar = vec![0u8; if y4m { px * 3 } else { 0 }];
         loop {
-            let mut f = vec![0u8; fb];
+            let mut f = back_rx.try_recv().unwrap_or_else(|_| vec![0u8; fb]);
             if y4m {
                 let mut line = String::new();
                 match rd.read_line(&mut line) {
@@ -186,7 +187,10 @@ fn encode(args: &[String]) {
     for frame in rx {
         buf.clear();
         let t0 = Instant::now();
-        let st = enc.encode(&frame, &mut buf, false).unwrap_or_else(|e| die(&e.to_string()));
+        let (st, recycled) = enc.encode_owned(frame, &mut buf, false).unwrap_or_else(|e| die(&e.to_string()));
+        if let Some(r) = recycled {
+            let _ = back_tx.send(r);
+        }
         t_codec += t0.elapsed().as_secs_f64();
         for (m, &t) in modes.iter_mut().zip(&st.tiles) {
             *m += u64::from(t);
