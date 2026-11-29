@@ -415,6 +415,7 @@ void reportEditor(const EditorController &editor) {
       }())
       .add("missing", int(editor.missingMedia().size()))
       .add("recovery", editor.recoveryAvailable())
+      .add("markers", int(editor.markers().size()))
       .add("markin", editor.markIn(), 4)
       .add("markout", editor.markOut(), 4)
       .add("status", editor.status());
@@ -730,6 +731,23 @@ constexpr Verb kVerbs[] = {
     {QLatin1StringView("editorexport"), [](const VerbContext &c) {
        if (EditorController *e = editorOf(c)) e->exportTo(QUrl::fromLocalFile(c.tail(1)));
      }},
+    // editorplace:<track>:<seconds>:<file>: the Finder drop onto a track.
+    {QLatin1StringView("editorplace"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c))
+         e->importAndPlace({QUrl::fromLocalFile(c.tail(3))}, c.fields.value(1).toInt(), c.number(2));
+     }},
+    // editortrack:move:<from>:<to> | editortrack:remove:<index>
+    {QLatin1StringView("editortrack"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) {
+         if (c.fields.value(1) == QLatin1String("move")) e->moveTrack(c.fields.value(2).toInt(), c.fields.value(3).toInt());
+         else e->removeTrack(c.fields.value(2).toInt());
+       }
+     }},
+    // editorsnap:<seconds>: report the snapped time (WAM_TEST_EDITOR_SNAP).
+    {QLatin1StringView("editorsnap"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c))
+         Report(QLatin1StringView("EDITOR_SNAP")).add("at", e->snapTime(c.number(1), 0.2, -1), 4);
+     }},
     // editorcancel:<index>: cancel a queued (or the running) export.
     {QLatin1StringView("editorcancel"), [](const VerbContext &c) {
        if (EditorController *e = editorOf(c)) e->cancelQueued(c.fields.value(1).toInt());
@@ -907,6 +925,12 @@ constexpr Verb kVerbs[] = {
        if (what == QLatin1String("sound")) e->setClipSound(id, c.number(4), c.number(5), c.number(6));
        else if (what == QLatin1String("speed")) e->setClipSpeed(id, c.number(4));
        else if (what == QLatin1String("place")) e->setClipPlacement(id, c.number(4), c.number(5), c.number(6), c.number(7));
+       else if (what == QLatin1String("label")) e->setClipLabel(id, c.fields.value(4).toInt());
+       else if (what == QLatin1String("slip")) e->slipClip(id, c.number(4));
+       else if (what == QLatin1String("slide")) e->slideClip(id, c.number(4));
+       else if (what == QLatin1String("roll")) e->rollEdit(id, c.number(4));
+       else if (what == QLatin1String("ripplehead")) e->rippleTrim(id, true, c.number(4));
+       else if (what == QLatin1String("rippletail")) e->rippleTrim(id, false, c.number(4));
        // fx:<key>:<value>[:<key>:<value>...] -- setClipEffects's keys.
        else if (what == QLatin1String("fx")) {
          QVariantMap map;

@@ -224,7 +224,21 @@ Rectangle {
             pressX = mapToItem(block.lane, mouse.x, 0).x;
             dragged = false;
         }
+        property real toolBy: 0  // slip/slide drag, seconds
         onPositionChanged: mouse => {
+            const tool = block.timeline.tool;
+            if ((tool === "slip" || tool === "slide") && (pressedButtons & Qt.LeftButton)) {
+                const frame = block.editor.frameDuration;
+                const dx = (mapToItem(block.lane, mouse.x, 0).x - pressX) / block.timeline.pixelsPerSecond;
+                toolBy = Math.round(dx / frame) * frame;
+                dragged = Math.abs(dx * block.timeline.pixelsPerSecond) > 2;
+                if (tool === "slide")
+                    block.moveBy = toolBy;
+                block.timeline.showGesture((tool === "slip" ? "Slip " : "Slide ") + block.timeline.signedTimecode(toolBy)
+                                           + (tool === "slip" ? "  ·  in " + block.theme.timecode(block.modelData.inPoint - toolBy * block.rate, block.timeline.fps) : ""),
+                                           block, mouse.x, 0);
+                return;
+            }
             if (block.timeline.tool !== "select" || !(pressedButtons & Qt.LeftButton) || !block.selected)
                 return;
             const dx = mapToItem(block.lane, mouse.x, 0).x - pressX;
@@ -249,6 +263,20 @@ Rectangle {
                                       block, mouse.x, 0);
         }
         onReleased: {
+            const tool = block.timeline.tool;
+            if ((tool === "slip" || tool === "slide") && dragged && toolBy !== 0) {
+                // Slip: dragging right shows earlier source (the content moves with the pointer).
+                if (tool === "slip")
+                    block.editor.slipClip(block.modelData.id, -toolBy * block.rate);
+                else
+                    block.editor.slideClip(block.modelData.id, toolBy);
+                toolBy = 0;
+                block.moveBy = 0;
+                block.timeline.endGesture();
+                dragged = false;
+                return;
+            }
+            toolBy = 0;
             if (dragged) {
                 const delta = block.editor.selection.length > 1 ? block.timeline.groupDrag : block.moveBy;
                 if (block.editor.selection.length > 1)
@@ -275,7 +303,7 @@ Rectangle {
             id: handle
             required property string modelData
             readonly property bool leading: modelData === "start"
-            visible: block.timeline.tool === "select"
+            visible: block.timeline.tool === "select" || block.timeline.tool === "roll"
             width: 8
             height: block.height
             x: leading ? 0 : block.width - width
@@ -285,6 +313,7 @@ Rectangle {
             property real pressX: 0
             onPressed: mouse => {
                 pressX = mapToItem(block.lane, mouse.x, 0).x;
+                ripple = (mouse.modifiers & Qt.ControlModifier) !== 0 || (mouse.modifiers & Qt.MetaModifier) !== 0;
                 block.focusByPointer();
                 block.editor.selectClip(block.modelData.id, 0);
             }
@@ -307,9 +336,28 @@ Rectangle {
                                               handle, mouse.x, 0);
                 }
             }
+            property bool ripple: false
             onReleased: {
                 const m = block.modelData;
-                if (leading && block.trimStartBy !== 0)
+                if (block.timeline.tool === "roll") {
+                    // The cut at this edge moves: this clip and its neighbour.
+                    const by = leading ? block.trimStartBy : block.trimEndBy;
+                    if (by !== 0) {
+                        if (!leading)
+                            block.editor.rollEdit(m.id, by);
+                        else {
+                            const before = block.lane.modelData.clips.find(c => Math.abs(c.start + c.duration - m.start) < 1e-6);
+                            if (before)
+                                block.editor.rollEdit(before.id, by);
+                        }
+                    }
+                } else if (ripple) {
+                    // ⌘-drag: a ripple trim -- what follows moves with the edge.
+                    if (leading && block.trimStartBy !== 0)
+                        block.editor.rippleTrim(m.id, true, block.trimStartBy);
+                    else if (!leading && block.trimEndBy !== 0)
+                        block.editor.rippleTrim(m.id, false, block.trimEndBy);
+                } else if (leading && block.trimStartBy !== 0)
                     block.editor.trimClipStart(m.id, m.start + block.trimStartBy);
                 else if (!leading && block.trimEndBy !== 0)
                     block.editor.trimClipEnd(m.id, m.start + m.duration + block.trimEndBy);
@@ -332,6 +380,29 @@ Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    // ---- Colour label and clip markers -----------------------------------------
+    readonly property var labelColours: ["transparent", "#e5484d", "#f5a524", "#ffd60a", "#30a46c", "#0a84ff", "#8e4ec6", "#e93d82"]
+    Rectangle {
+        visible: block.modelData.label > 0
+        x: 0
+        y: 0
+        width: parent.width
+        height: 3
+        color: block.labelColours[block.modelData.label] || "transparent"
+    }
+    Repeater {
+        model: block.modelData.markers
+        Rectangle {
+            required property var modelData
+            x: modelData.at * block.timeline.pixelsPerSecond - 1
+            y: 2
+            width: 2
+            height: block.bandHeight - 2
+            color: block.labelColours[Math.max(1, modelData.colour)] || "#f5a524"
+            Accessible.ignored: true
         }
     }
 
@@ -519,6 +590,25 @@ Rectangle {
         MenuSeparator {}
         MenuItem { text: "Move Earlier"; enabled: block.timeline.actions.moveEarlier.enabled; onTriggered: block.timeline.actions.moveEarlier.trigger() }
         MenuItem { text: "Move Later"; enabled: block.timeline.actions.moveLater.enabled; onTriggered: block.timeline.actions.moveLater.trigger() }
+        MenuSeparator {}
+        Menu {
+            id: labelMenu
+            title: "Label"
+            Instantiator {
+                model: ["None", "Red", "Orange", "Yellow", "Green", "Blue", "Violet", "Pink"]
+                delegate: MenuItem {
+                    required property string modelData
+                    required property int index
+                    text: modelData
+                    checkable: true
+                    checked: block.modelData.label === index
+                    onTriggered: block.editor.setClipLabel(block.modelData.id, index)
+                }
+                onObjectAdded: (index, object) => labelMenu.insertItem(index, object)
+                onObjectRemoved: (index, object) => labelMenu.removeItem(object)
+            }
+        }
+        MenuItem { text: block.timeline.actions.addClipMarker.text; enabled: block.timeline.actions.addClipMarker.enabled; onTriggered: block.timeline.actions.addClipMarker.trigger() }
         MenuSeparator {}
         MenuItem { text: "Select All"; onTriggered: block.timeline.actions.selectAll.trigger() }
     }

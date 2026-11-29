@@ -7,6 +7,7 @@
 #include "player_controller.hpp"
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -99,6 +100,8 @@ class EditorController final : public QObject {
   Q_PROPERTY(double exportProgress READ exportProgress NOTIFY exportProgressChanged)
   Q_PROPERTY(QString formatText READ formatText NOTIFY timelineChanged)
   Q_PROPERTY(QVariantList exportQueue READ exportQueue NOTIFY exportQueueChanged)
+  // [{"at", "colour", "name", "clip" (0 = timeline)}] by time: the marker list.
+  Q_PROPERTY(QVariantList markers READ markers NOTIFY timelineChanged)
 
 public:
   explicit EditorController(WindowManager &windows, QObject *parent = nullptr);
@@ -241,6 +244,23 @@ public:
   Q_INVOKABLE bool setKeyedValue(int clipId, const QString &param, double value);
   Q_INVOKABLE double keyedValue(int clipId, const QString &param) const;
   Q_INVOKABLE bool hasKeyAtPlayhead(int clipId, const QString &param) const;
+  // Trim tools (seconds of timeline; slip in seconds of source).
+  Q_INVOKABLE bool slipClip(int clipId, double deltaSeconds);
+  Q_INVOKABLE bool slideClip(int clipId, double deltaSeconds);
+  Q_INVOKABLE bool rollEdit(int leftClipId, double deltaSeconds);
+  Q_INVOKABLE bool rippleTrim(int clipId, bool head, double deltaSeconds);
+  // Markers: at the playhead on the timeline (or, `onClip`, on the selected
+  // clip); toggling removes one already there.
+  Q_INVOKABLE bool toggleMarker(bool onClip);
+  Q_INVOKABLE bool setMarker(double atSeconds, int colour, const QString &name);
+  Q_INVOKABLE bool removeMarker(double atSeconds);
+  Q_INVOKABLE void goToMarker(int direction);
+  Q_INVOKABLE bool setClipLabel(int clipId, int label);
+  Q_INVOKABLE bool removeTrack(int track);
+  Q_INVOKABLE bool moveTrack(int from, int to);
+  // Files dropped from Finder onto a track at a time: imported, then placed
+  // there (in order, end to end) once probed.
+  Q_INVOKABLE void importAndPlace(const QList<QUrl> &files, int track, double seconds);
   // Links the selected picture and sound clip, or unlinks the selection.
   Q_INVOKABLE bool linkSelection();
   Q_INVOKABLE bool unlinkSelection();
@@ -263,6 +283,7 @@ public:
   Q_INVOKABLE void cancelQueued(int index);
   Q_INVOKABLE void clearFinishedExports();
   [[nodiscard]] QVariantList exportQueue() const;
+  [[nodiscard]] QVariantList markers() const;
 
 signals:
   void timelineChanged();
@@ -450,6 +471,8 @@ private:
     QString message;
   };
   std::vector<QueuedExport> queue_;
+  // Finder drops waiting for their probes: path -> (track, start).
+  QHash<QString, std::pair<int, Ticks>> pending_places_;
   int queue_running_ = -1;
   void startQueued();
   bool startExport(QueuedExport &job);

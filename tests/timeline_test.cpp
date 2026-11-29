@@ -227,7 +227,7 @@ void unitVersion3() {
   EXPECT(card.has_value());
   EXPECT(!q.appendClip(q.timeline().tracks.size() - 1, *title, 0, kSecond));  // a title has no sound
   const std::string text = serialize(q.timeline());
-  EXPECT(text.rfind("wam-timeline 5\n", 0) == 0);
+  EXPECT(text.rfind("wam-timeline 6\n", 0) == 0);
   const auto back = parse(text);
   EXPECT(back && *back == q.timeline());
 
@@ -244,7 +244,7 @@ void unitVersion3() {
     REQUIRE_DETAIL(loaded.has_value(), error);
     EXPECT(loaded->tracks[0].id == 9 && loaded->tracks[1].id == 10 && loaded->next_id == 11);
     const std::string upgraded = serialize(*loaded);
-    EXPECT(upgraded.rfind("wam-timeline 5\n", 0) == 0);
+    EXPECT(upgraded.rfind("wam-timeline 6\n", 0) == 0);
     EXPECT(parse(upgraded) == loaded);
   }
   // Effects (version 4): set, saved, refused on sound, refused out of range;
@@ -268,10 +268,52 @@ void unitVersion3() {
     const auto migrated = parse(v3);
     REQUIRE(migrated.has_value());
     EXPECT(migrated->tracks[0].clips[0].effects == ClipEffects{});
-    EXPECT(serialize(*migrated).rfind("wam-timeline 5\n", 0) == 0);
+    EXPECT(serialize(*migrated).rfind("wam-timeline 6\n", 0) == 0);
     EXPECT(!parse("wam-timeline 3\nrate 30 1\nsize 1920 1080\nnext 9\nmedia 1 3528000000 1 1 320 180 /a.mp4\n"
                   "track video 5 -\nclip 2 1 0 705600000 0 sat=0\ntrack audio 6 -\nend\n"));
   }
+  // Editing depth (version 6): slip, slide, roll, ripple trims, markers,
+  // labels, track remove/reorder.
+  {
+    Project e;
+    const auto m = e.addMedia(media("/m/e.mp4", 20 * kSecond));
+    const auto a = e.appendClip(0, *m, 2 * kSecond, 5 * kSecond);  // 0-3
+    const auto b = e.appendClip(0, *m, 8 * kSecond, 10 * kSecond); // 3-5
+    const auto c = e.appendClip(0, *m, 12 * kSecond, 14 * kSecond);// 5-7
+    REQUIRE(a && b && c);
+    const auto at = [&e](std::uint32_t id) {
+      const auto ref = e.timeline().findClip(id);
+      return e.timeline().tracks[ref->track].clips[ref->index];
+    };
+    EXPECT(e.slip(*b, kSecond) && at(*b).in == 9 * kSecond && at(*b).start == 3 * kSecond && at(*b).duration() == 2 * kSecond);
+    EXPECT(!e.slip(*b, 20 * kSecond));  // past the source
+    EXPECT(e.slide(*b, kSecond / 2));
+    EXPECT(at(*a).end() == at(*b).start && at(*b).end() == at(*c).start && at(*c).end() == 7 * kSecond &&
+           at(*b).duration() == 2 * kSecond);
+    EXPECT(e.roll(*a, -kSecond / 2) && at(*a).end() == 3 * kSecond && at(*b).start == 3 * kSecond &&
+           at(*b).end() == 5 * kSecond + kSecond / 2);
+    EXPECT(e.rippleTrimEnd(*a, -kSecond) && at(*a).end() == 2 * kSecond && at(*b).start == 2 * kSecond &&
+           at(*c).end() == 6 * kSecond);
+    EXPECT(e.rippleTrimStart(*b, kSecond / 2) && at(*b).start == 2 * kSecond && at(*c).start == at(*b).end());
+    EXPECT(validate(e.timeline()).empty());
+    EXPECT(e.setMarker({kSecond, 2, "Beat"}) && e.setMarker({3 * kSecond, 0, ""}) && e.timeline().markers.size() == 2);
+    EXPECT(e.setClipMarker(*c, {kSecond / 2, 4, "cue"}) && e.setClipLabel(*c, 3));
+    EXPECT(!e.setClipLabel(*c, 9));
+    const auto right = e.split(*c, at(*c).start + kSecond / 4);
+    EXPECT(right && at(*c).markers.empty() && at(*right).markers.size() == 1);
+    const auto v2 = e.addTrack(TrackKind::Video);
+    const auto a2 = e.addTrack(TrackKind::Audio);
+    REQUIRE(v2 && a2);
+    EXPECT(e.moveTrack(*v2, 0));            // V2 below V1 (no placements/dissolves to break)
+    EXPECT(!e.moveTrack(0, *a2));           // across kinds: refused
+    EXPECT(e.removeTrack(0) && e.timeline().tracks[0].clips.size() == 4);  // the empty one went
+    EXPECT(!e.removeTrack(0));              // the last video track stays
+    const auto saved = parse(serialize(e.timeline()));
+    EXPECT(saved && *saved == e.timeline());
+    EXPECT(!parse("wam-timeline 5\nrate 30 1\nsize 1920 1080\nnext 9\nmedia 1 3528000000 1 1 320 180 /a.mp4\n"
+                  "track video 5 -\ntrack audio 6 -\nmarker 0 1 -\nend\n"));
+  }
+
   // Keyframes (version 5): kept on their content by split and trim, saved.
   {
     Project kp;
@@ -341,7 +383,7 @@ void unitFormat() {
   const std::string head2 = "wam-timeline 2\nrate 30 1\nsize 1920 1080\nnext 9\n";
   const std::string m = "media 1 3528000000 1 1 320 180 /a.mp4\n";
   rejects("", "empty");
-  rejects("wam-timeline 6\nrate 30 1\nsize 1920 1080\nnext 9\nend\n", "future version");
+  rejects("wam-timeline 7\nrate 30 1\nsize 1920 1080\nnext 9\nend\n", "future version");
   const std::string two = "clip 2 1 705600000 1411200000 0\nclip 3 1 1411200000 2116800000 705600000\n";
   EXPECT(parse(head2 + m + "track video\n" + two + "dissolve 2 23520000\ntrack audio\nend\n").has_value());
   rejects(head + m + "track video\n" + two + "dissolve 2 23520000\nend\n", "dissolve in a version-1 file");
@@ -378,10 +420,19 @@ void unitFormat() {
 
 // A random project built through Project's operations, checking the
 // accounting rule of each operation as it goes.
+// Rounding room for edits that cut retimed clips: two ticks per clip off
+// unity speed (each cut piece is rounded to a whole tick).
+Ticks retimedSlack(const Track& track) {
+  Ticks n = 0;
+  for (const Clip& c : track.clips) n += c.speed != kSpeedUnity ? 2 : 0;
+  return n;
+}
+
 struct Walk {
   Project project;
   std::vector<std::uint32_t> media;
   bool accounting_held = true;
+  int first_failed_op = -1;  // the op that first broke the accounting
   std::string trace;
 
   Ticks frameTime(Random& r, Ticks limit) {
@@ -398,10 +449,19 @@ struct Walk {
   void step(Random& r) {
     const Timeline before = project.timeline();
     const Ticks horizon = before.duration() + 4 * kSecond;
-    const auto op = r.range(0, 24);
+    const auto op = r.range(0, 28);
     const std::size_t track = static_cast<std::size_t>(r.range(0, static_cast<std::int64_t>(before.tracks.size()) - 1));
     const std::uint32_t clip = someClip(r);
     trace += std::to_string(op) + ' ';
+    const bool held_before = accounting_held;
+    struct Note {
+      Walk& w;
+      bool held;
+      std::int64_t op;
+      ~Note() {
+        if (held && !w.accounting_held && w.first_failed_op < 0) w.first_failed_op = int(op);
+      }
+    } note{*this, held_before, op};
     switch (op) {
       case 0:
       case 1: {  // insert (or append)
@@ -423,7 +483,8 @@ struct Walk {
         if (const auto ref = before.findClip(clip)) {
           const Clip& c = before.tracks[ref->track].clips[ref->index];
           if (project.split(clip, c.start + frameTime(r, c.duration()))) {
-            accounting_held &= contentOf(project.timeline().tracks[ref->track]) == contentOf(before.tracks[ref->track]);
+            accounting_held &= std::abs(contentOf(project.timeline().tracks[ref->track]) -
+                                        contentOf(before.tracks[ref->track])) <= retimedSlack(before.tracks[ref->track]);
             accounting_held &= project.timeline().duration() == before.duration();
           }
         }
@@ -502,7 +563,10 @@ struct Walk {
           for (const Clip& c : before.tracks[track].clips)
             covered += std::max<Ticks>(0, std::min(end, c.end()) - std::max(at, c.start));
           const Track& now = project.timeline().tracks[track];
-          accounting_held &= contentOf(now) == contentOf(before.tracks[track]) - covered + (out - in);
+          // (Splitting a clip off unity speed rounds each piece to whole
+          // ticks: allow two per clip that is not at 64/64.)
+          accounting_held &= std::abs(contentOf(now) - (contentOf(before.tracks[track]) - covered + (out - in))) <=
+                             retimedSlack(before.tracks[track]);
           for (const Clip& c : now.clips)
             if (c.id != *id) accounting_held &= c.end() <= at || c.start >= end;
         }
@@ -565,6 +629,32 @@ struct Walk {
         project.setKeyframe(clip, param, {r.range(0, length), value, r.chance(1, 2)});
         break;
       }
+      case 24:  // slip / slide / roll by a few frames
+        if (clip != 0) {
+          const Ticks d = r.range(-10, 10) * kFrame;
+          switch (r.range(0, 2)) {
+            case 0: project.slip(clip, d); break;
+            case 1: project.slide(clip, d); break;
+            default: project.roll(clip, d);
+          }
+        }
+        break;
+      case 25:  // ripple trims
+        if (clip != 0) {
+          if (r.chance(1, 2)) project.rippleTrimEnd(clip, r.range(-10, 10) * kFrame);
+          else project.rippleTrimStart(clip, r.range(-10, 10) * kFrame);
+        }
+        break;
+      case 26:  // markers and labels
+        project.setMarker({r.range(0, 300) * kFrame, std::uint8_t(r.range(0, 7)), r.chance(1, 2) ? "m" : ""});
+        if (clip != 0) project.setClipMarker(clip, {r.range(0, 30) * kFrame, std::uint8_t(r.range(0, 7)), "c d"});
+        if (clip != 0) project.setClipLabel(clip, std::uint8_t(r.range(0, 7)));
+        break;
+      case 27:  // track remove / reorder
+        if (r.chance(1, 2)) project.removeTrack(std::size_t(r.range(0, std::int64_t(before.tracks.size()) - 1)));
+        else project.moveTrack(std::size_t(r.range(0, std::int64_t(before.tracks.size()) - 1)),
+                               std::size_t(r.range(0, std::int64_t(before.tracks.size()) - 1)));
+        break;
       case 21: {  // track switches: survive the next undo
         const std::size_t t = static_cast<std::size_t>(r.range(0, static_cast<std::int64_t>(before.tracks.size()) - 1));
         TrackFlags f;
@@ -629,7 +719,7 @@ void properties() {
     for (int i = 0; i < steps; ++i) {
       walk.step(r);
       if (const std::string why = validate(walk.project.timeline()); !why.empty() || !walk.accounting_held) {
-        describe << "ops " << walk.trace << "-> " << (why.empty() ? "accounting" : why);
+        describe << "ops " << walk.trace << "-> " << (why.empty() ? "accounting (op " + std::to_string(walk.first_failed_op) + ")" : why);
         return false;
       }
     }

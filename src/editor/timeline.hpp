@@ -120,6 +120,16 @@ struct Keyframe {
   bool operator==(const Keyframe&) const = default;
 };
 
+// A named point in time with one of eight colours: on the timeline
+// (absolute), or on a clip (clip-relative, travelling with it).
+struct Marker {
+  Ticks at = 0;
+  std::uint8_t colour = 0;  // 0..7
+  std::string name;         // UTF-8, may be empty
+  bool operator==(const Marker&) const = default;
+};
+inline constexpr std::size_t kMaximumMarkers = 1000;
+
 // A clip plays source range [in, out) of `media` from timeline time
 // `start`, at `speed`/64 of real time, so it lasts (out - in) * 64 / speed
 // on the timeline (rounded down to a tick).
@@ -145,6 +155,8 @@ struct Clip {
   ClipEffects effects;  // pictures only
   // Per KeyParam, sorted by `at`, distinct times; empty = the static field.
   std::array<std::vector<Keyframe>, kKeyParams> keys;
+  std::vector<Marker> markers;  // clip-relative, sorted
+  std::uint8_t label = 0;       // colour label, 0 = none, 1..7
   [[nodiscard]] Ticks toTimeline(Ticks source) const { return source * kSpeedUnity / speed; }
   [[nodiscard]] Ticks toSource(Ticks timeline) const { return timeline * speed / kSpeedUnity; }
   [[nodiscard]] Ticks duration() const { return toTimeline(out - in); }
@@ -202,6 +214,7 @@ struct Timeline {
   int height = 1080;
   std::vector<Media> media;
   std::vector<Track> tracks;
+  std::vector<Marker> markers;  // sorted by time, distinct times
   // The next id handed to a media entry or clip; ids are never reused.
   std::uint32_t next_id = 1;
 
@@ -233,8 +246,8 @@ inline constexpr std::size_t kMaximumClips = 10000;
 inline constexpr std::size_t kMaximumPathBytes = 4096;
 inline constexpr Ticks kMaximumTransitionTicks = Ticks{10} * kTicksPerSecond;
 
-// The project file: a small line-oriented text format, version 5 (versions
-// 1 to 4 still load and migrate). See docs/EDITOR.md for the grammar.
+// The project file: a small line-oriented text format, version 6 (versions
+// 1 to 5 still load and migrate). See docs/EDITOR.md for the grammar.
 // serialize() and parse() round-trip exactly.
 [[nodiscard]] std::string serialize(const Timeline& timeline);
 // Never throws. nullopt, with `error` set, for anything malformed, over a
@@ -314,6 +327,28 @@ class Project {
                         std::int32_t opacity);
   // A picture's effect stack (validated: ranges, crop leaving at least 10 %).
   bool setClipEffects(std::uint32_t clip, ClipEffects effects);
+  // Trims that keep the timeline's other edges: slip moves the source
+  // under a clip (in and out by `delta`, source ticks); slide moves a clip
+  // between its touching neighbours, which give and take the time; roll
+  // moves the cut after `left` (its end and the next clip's start); ripple
+  // trims change a clip's length and shift every later clip on its track.
+  bool slip(std::uint32_t clip, Ticks delta);
+  bool slide(std::uint32_t clip, Ticks delta);
+  bool roll(std::uint32_t left, Ticks delta);
+  bool rippleTrimStart(std::uint32_t clip, Ticks delta);
+  bool rippleTrimEnd(std::uint32_t clip, Ticks delta);
+  // Markers (edits, so undoable). A timeline marker at an existing time
+  // replaces it; removeMarker takes the marker at `at`.
+  bool setMarker(Marker marker);
+  bool removeMarker(Ticks at);
+  bool setClipMarker(std::uint32_t clip, Marker marker);
+  bool removeClipMarker(std::uint32_t clip, Ticks at);
+  bool setClipLabel(std::uint32_t clip, std::uint8_t label);
+  // Removes a track and its clips (not the last of its kind); moves a
+  // track to another position among the tracks of its kind.
+  bool removeTrack(std::size_t track);
+  bool moveTrack(std::size_t from, std::size_t to);
+
   // Sets (adds or replaces at `at`) or removes one keyframe; values in the
   // property's units, validated like the static field.
   bool setKeyframe(std::uint32_t clip, KeyParam param, Keyframe key);

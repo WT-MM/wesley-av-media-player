@@ -163,6 +163,57 @@ QtObject {
         checked: actions.view.tool === "blade"
         onActivated: actions.view.tool = "blade"
     }
+    readonly property PlayerActions.Command slipTool: PlayerActions.Command {
+        text: "Slip Tool (drag a clip to change its content, not its place)"
+        key: "Y"
+        checkable: true
+        checked: actions.view.tool === "slip"
+        onActivated: actions.view.tool = "slip"
+    }
+    readonly property PlayerActions.Command slideTool: PlayerActions.Command {
+        text: "Slide Tool (drag a clip between its neighbours)"
+        key: "U"
+        checkable: true
+        checked: actions.view.tool === "slide"
+        onActivated: actions.view.tool = "slide"
+    }
+    readonly property PlayerActions.Command rollTool: PlayerActions.Command {
+        text: "Rolling Edit Tool (drag a cut)"
+        key: "N"
+        checkable: true
+        checked: actions.view.tool === "roll"
+        onActivated: actions.view.tool = "roll"
+    }
+    readonly property PlayerActions.Command addMarker: PlayerActions.Command {
+        text: "Add Marker"
+        key: "M"
+        enabled: actions.hasClips
+        onActivated: actions.editor.toggleMarker(false)
+    }
+    readonly property PlayerActions.Command addClipMarker: PlayerActions.Command {
+        text: "Add Clip Marker"
+        key: "Shift+M"
+        keyName: "⇧M"
+        enabled: actions.editor.selectedClip > 0
+        onActivated: actions.editor.toggleMarker(true)
+    }
+    readonly property PlayerActions.Command nextMarker: PlayerActions.Command {
+        text: "Go to Next Marker"
+        key: "Ctrl+Shift+Right"
+        keyName: "⇧⌘→"
+        onActivated: actions.editor.goToMarker(1)
+    }
+    readonly property PlayerActions.Command previousMarker: PlayerActions.Command {
+        text: "Go to Previous Marker"
+        key: "Ctrl+Shift+Left"
+        keyName: "⇧⌘←"
+        onActivated: actions.editor.goToMarker(-1)
+    }
+    readonly property PlayerActions.Command markerList: PlayerActions.Command {
+        text: "Markers…"
+        enabled: actions.editor.markers.length > 0
+        onActivated: actions.view.showMarkerList()
+    }
     readonly property PlayerActions.Command snapping: PlayerActions.Command {
         text: "Snapping"
         key: "S"

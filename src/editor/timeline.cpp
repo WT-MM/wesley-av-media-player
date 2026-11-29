@@ -132,6 +132,14 @@ std::string validate(const Timeline& timeline) {
           if (key.value < lo || key.value > hi) return "keyframe value out of range";
         }
       }
+      if (clip.label > 7) return "clip label out of range";
+      if (clip.markers.size() > kMaximumMarkers) return "too many clip markers";
+      for (std::size_t i = 0; i < clip.markers.size(); ++i) {
+        const Marker& m = clip.markers[i];
+        if (m.at < 0 || m.at > clip.duration() || (i > 0 && m.at <= clip.markers[i - 1].at) || m.colour > 7 ||
+            m.name.size() > 256 || m.name.find_first_of(std::string_view("\0\n\r", 3)) != std::string::npos)
+          return "clip marker invalid";
+      }
       const ClipEffects& fx = clip.effects;
       if (fx.any() && track.kind != TrackKind::Video) return "effects are only for pictures";
       if (fx.exposure_cev < -400 || fx.exposure_cev > 400 || fx.contrast < 0 || fx.contrast > 200 ||
@@ -178,6 +186,13 @@ std::string validate(const Timeline& timeline) {
         return "a transition has no handles";
     }
   }
+  if (timeline.markers.size() > kMaximumMarkers) return "too many markers";
+  for (std::size_t i = 0; i < timeline.markers.size(); ++i) {
+    const Marker& m = timeline.markers[i];
+    if (m.at < 0 || m.at > kMaximumTicks || (i > 0 && m.at <= timeline.markers[i - 1].at) || m.colour > 7 ||
+        m.name.size() > 256 || m.name.find_first_of(std::string_view("\0\n\r", 3)) != std::string::npos)
+      return "marker invalid";
+  }
   // A link joins a picture and its sound, of one source, exactly aligned,
   // each naming the other.
   for (const auto& [id, entry] : all) {
@@ -200,7 +215,7 @@ std::string validate(const Timeline& timeline) {
 namespace {
 
 constexpr std::string_view kMagic = "wam-timeline";
-constexpr int kVersion = 5;
+constexpr int kVersion = 6;
 constexpr std::string_view kKeyNames[kKeyParams] = {"opacity", "x", "y", "scale", "gain"};
 // A title source's length: long enough that a title clip can be any length.
 constexpr Ticks kTitleSourceTicks = Ticks{3600} * kTicksPerSecond;
@@ -355,7 +370,11 @@ std::string serialize(const Timeline& timeline) {
       field("rot", fx.rotation_cdeg, 0);
       field("fliph", fx.flip_h ? 1 : 0, 0);
       field("flipv", fx.flip_v ? 1 : 0, 0);
+      field("label", c.label, 0);
       line(text);
+      for (const Marker& m : c.markers)
+        line("cmarker " + std::to_string(c.id) + ' ' + std::to_string(m.at) + ' ' + std::to_string(m.colour) + ' ' +
+             (m.name.empty() ? std::string("-") : encodePath(m.name)));
       for (std::size_t k = 0; k < kKeyParams; ++k)
         for (const Keyframe& key : c.keys[k])
           line("key " + std::to_string(c.id) + ' ' + std::string(kKeyNames[k]) + ' ' + std::to_string(key.at) + ' ' +
@@ -364,6 +383,9 @@ std::string serialize(const Timeline& timeline) {
     for (const Transition& t : track.transitions)
       line("dissolve " + std::to_string(t.after) + ' ' + std::to_string(t.duration));
   }
+  for (const Marker& m : timeline.markers)
+    line("marker " + std::to_string(m.at) + ' ' + std::to_string(m.colour) + ' ' +
+         (m.name.empty() ? std::string("-") : encodePath(m.name)));
   line("end");
   return out;
 }
@@ -510,6 +532,7 @@ std::optional<Timeline> parse(std::string_view text, std::string* error) {
         else if (key == "scale") c.scale = std::int32_t(std::clamp<long long>(v, INT32_MIN, INT32_MAX));
         else if (key == "opacity") c.opacity = std::int32_t(std::clamp<long long>(v, INT32_MIN, INT32_MAX));
         else if (file_version >= 4 && effectField(key, v, c.effects)) {}
+        else if (file_version >= 6 && key == "label") c.label = std::uint8_t(std::clamp<long long>(v, 0, 255));
         else return refuse("unknown clip field");
       }
       // Bounded before validate() computes end() from them.
@@ -517,6 +540,28 @@ std::optional<Timeline> parse(std::string_view text, std::string* error) {
           std::abs(c.start) > kMaximumTicks)
         return refuse("clip time out of range");
       timeline.tracks.back().clips.push_back(c);
+    } else if ((f[0] == "marker" || f[0] == "cmarker") && file_version >= 6) {
+      const bool onClip = f[0] == "cmarker";
+      Marker m;
+      int colour = 0;
+      std::uint32_t id = 0;
+      const std::size_t base = onClip ? 2 : 1;
+      if (f.size() != base + 3 || (onClip && !number(f[1], &id)) || !number(f[base], &m.at) ||
+          !number(f[base + 1], &colour) || colour < 0 || colour > 255)
+        return refuse(onClip ? "expected: cmarker <clip> <at> <colour> <name>" : "expected: marker <at> <colour> <name>");
+      m.colour = std::uint8_t(colour);
+      auto name = f[base + 2] == "-" ? std::optional<std::string>("") : decodePath(f[base + 2]);
+      if (!name) return refuse("malformed marker name");
+      m.name = std::move(*name);
+      if (onClip) {
+        if (!saw_track || timeline.tracks.back().clips.empty() || timeline.tracks.back().clips.back().id != id)
+          return refuse("a clip marker must follow its clip");
+        if (timeline.tracks.back().clips.back().markers.size() >= kMaximumMarkers) return refuse("too many clip markers");
+        timeline.tracks.back().clips.back().markers.push_back(std::move(m));
+      } else {
+        if (timeline.markers.size() >= kMaximumMarkers) return refuse("too many markers");
+        timeline.markers.push_back(std::move(m));
+      }
     } else if (f[0] == "key" && file_version >= 5) {
       // A keyframe of the clip on the line(s) above, on this track.
       if (!saw_track || timeline.tracks.back().clips.empty()) return refuse("keyframe before any clip");
@@ -592,8 +637,14 @@ std::uint32_t splitClip(Timeline& timeline, Track& track, std::size_t i, Ticks a
   right.start = at;
   right.link = 0;
   clip.out = right.in;
-  // Keyframes go with the content: each piece keeps those on it.
+  // Keyframes and markers go with the content: each piece keeps its own.
   const Ticks offset = at - clip.start;
+  right.markers.clear();
+  for (const Marker& m : clip.markers)
+    if (m.at >= offset) right.markers.push_back({m.at - offset, m.colour, m.name});
+  clip.markers.erase(std::remove_if(clip.markers.begin(), clip.markers.end(),
+                                    [offset](const Marker& m) { return m.at >= offset; }),
+                     clip.markers.end());
   for (std::size_t k = 0; k < kKeyParams; ++k) {
     auto& left = clip.keys[k];
     auto& rk = right.keys[k];
@@ -729,6 +780,10 @@ static void fitKeys(const Timeline& before, Timeline& after) {
                                   [&clip](const Keyframe& key) { return key.at < 0 || key.at > clip.duration(); }),
                    keys.end());
       }
+      for (Marker& m : clip.markers) m.at += shift;
+      clip.markers.erase(std::remove_if(clip.markers.begin(), clip.markers.end(),
+                                        [&clip](const Marker& m) { return m.at < 0 || m.at > clip.duration(); }),
+                         clip.markers.end());
     }
 }
 
@@ -1068,6 +1123,168 @@ bool Project::setClipEffects(std::uint32_t clip, ClipEffects effects) {
   });
 }
 
+bool Project::slip(std::uint32_t clip, Ticks delta) {
+  return apply([&](Timeline& t) {
+    Clip* c = clipById(t, clip);
+    if (c == nullptr || delta == 0) return false;
+    c->in += delta;
+    c->out += delta;  // validate(): still within the source
+    return true;
+  });
+}
+
+// The clips touching `c` before and after on its track (null where none).
+static std::pair<Clip*, Clip*> neighbours(Track& track, const Clip& c) {
+  Clip* before = nullptr;
+  Clip* after = nullptr;
+  for (Clip& other : track.clips) {
+    if (other.id != c.id && other.end() == c.start) before = &other;
+    if (other.id != c.id && other.start == c.end()) after = &other;
+  }
+  return {before, after};
+}
+
+bool Project::slide(std::uint32_t clip, Ticks delta) {
+  return apply([&](Timeline& t) {
+    std::size_t track = 0;
+    Clip* c = clipById(t, clip, &track);
+    if (c == nullptr || delta == 0) return false;
+    auto [before, after] = neighbours(t.tracks[track], *c);
+    // The neighbours give and take the time; their far edges stay.
+    if (before != nullptr) before->out += before->toSource(delta);
+    if (after != nullptr) {  // its end stays: start and in point move
+      after->in += after->toSource(delta);
+      after->start += delta;
+    }
+    c->start += delta;
+    sortTrack(t.tracks[track]);
+    return true;  // validate(): handles exist, nothing overlaps
+  });
+}
+
+bool Project::roll(std::uint32_t left, Ticks delta) {
+  return apply([&](Timeline& t) {
+    std::size_t track = 0;
+    Clip* a = clipById(t, left, &track);
+    if (a == nullptr || delta == 0) return false;
+    Clip* b = neighbours(t.tracks[track], *a).second;
+    if (b == nullptr) return false;
+    a->out += a->toSource(delta);
+    b->in += b->toSource(delta);
+    b->start += delta;
+    return true;
+  });
+}
+
+bool Project::rippleTrimEnd(std::uint32_t clip, Ticks delta) {
+  return apply([&](Timeline& t) {
+    std::size_t track = 0;
+    Clip* c = clipById(t, clip, &track);
+    if (c == nullptr || delta == 0) return false;
+    const Ticks old_end = c->end();
+    c->out += c->toSource(delta);
+    for (Clip& other : t.tracks[track].clips)
+      if (other.id != clip && other.start >= old_end) other.start += c->end() - old_end;
+    return true;
+  });
+}
+
+bool Project::rippleTrimStart(std::uint32_t clip, Ticks delta) {
+  return apply([&](Timeline& t) {
+    std::size_t track = 0;
+    Clip* c = clipById(t, clip, &track);
+    if (c == nullptr || delta == 0) return false;
+    // The clip keeps its start; its head is trimmed (delta > 0) or extended
+    // into the handle, and everything after it follows.
+    const Ticks old_end = c->end();
+    c->in += c->toSource(delta);
+    for (Clip& other : t.tracks[track].clips)
+      if (other.id != clip && other.start >= old_end) other.start += c->end() - old_end;
+    return true;
+  });
+}
+
+bool Project::setMarker(Marker marker) {
+  return apply([&](Timeline& t) {
+    auto& ms = t.markers;
+    const auto at = std::lower_bound(ms.begin(), ms.end(), marker.at, [](const Marker& m, Ticks w) { return m.at < w; });
+    if (at != ms.end() && at->at == marker.at)
+      *at = marker;
+    else
+      ms.insert(at, marker);
+    return true;
+  });
+}
+
+bool Project::removeMarker(Ticks at) {
+  return apply([&](Timeline& t) {
+    const auto it = std::find_if(t.markers.begin(), t.markers.end(), [at](const Marker& m) { return m.at == at; });
+    if (it == t.markers.end()) return false;
+    t.markers.erase(it);
+    return true;
+  });
+}
+
+bool Project::setClipMarker(std::uint32_t clip, Marker marker) {
+  return apply([&](Timeline& t) {
+    Clip* c = clipById(t, clip);
+    if (c == nullptr) return false;
+    auto& ms = c->markers;
+    const auto at = std::lower_bound(ms.begin(), ms.end(), marker.at, [](const Marker& m, Ticks w) { return m.at < w; });
+    if (at != ms.end() && at->at == marker.at)
+      *at = marker;
+    else
+      ms.insert(at, marker);
+    return true;
+  });
+}
+
+bool Project::removeClipMarker(std::uint32_t clip, Ticks at) {
+  return apply([&](Timeline& t) {
+    Clip* c = clipById(t, clip);
+    if (c == nullptr) return false;
+    const auto it = std::find_if(c->markers.begin(), c->markers.end(), [at](const Marker& m) { return m.at == at; });
+    if (it == c->markers.end()) return false;
+    c->markers.erase(it);
+    return true;
+  });
+}
+
+bool Project::setClipLabel(std::uint32_t clip, std::uint8_t label) {
+  return apply([&](Timeline& t) {
+    Clip* c = clipById(t, clip);
+    if (c == nullptr) return false;
+    c->label = label;
+    return true;
+  });
+}
+
+bool Project::removeTrack(std::size_t track) {
+  return apply([&](Timeline& t) {
+    if (track >= t.tracks.size()) return false;
+    const TrackKind kind = t.tracks[track].kind;
+    if (std::count_if(t.tracks.begin(), t.tracks.end(), [kind](const Track& tr) { return tr.kind == kind; }) < 2)
+      return false;
+    t.tracks.erase(t.tracks.begin() + static_cast<std::ptrdiff_t>(track));
+    return true;  // links to its clips are dropped by repairLinks
+  });
+}
+
+bool Project::moveTrack(std::size_t from, std::size_t to) {
+  return apply([&](Timeline& t) {
+    if (from >= t.tracks.size() || to >= t.tracks.size() || from == to) return false;
+    if (t.tracks[from].kind != t.tracks[to].kind) return false;
+    // Only among tracks of the same kind, so kinds stay grouped.
+    const std::size_t lo = std::min(from, to), hi = std::max(from, to);
+    for (std::size_t i = lo; i <= hi; ++i)
+      if (t.tracks[i].kind != t.tracks[from].kind) return false;
+    Track moved = std::move(t.tracks[from]);
+    t.tracks.erase(t.tracks.begin() + static_cast<std::ptrdiff_t>(from));
+    t.tracks.insert(t.tracks.begin() + static_cast<std::ptrdiff_t>(to), std::move(moved));
+    return true;  // validate(): dissolves and placements still on allowed tracks
+  });
+}
+
 bool Project::setKeyframe(std::uint32_t clip, KeyParam param, Keyframe key) {
   return apply([&](Timeline& t) {
     Clip* c = clipById(t, clip);
@@ -1172,6 +1389,10 @@ Timeline extractRange(const Timeline& timeline, Ticks from, Ticks to) {
       const Ticks end = std::min(clip.end(), to);
       if (start >= end) continue;
       const Ticks cut = start - clip.start;  // timeline ticks trimmed off the front
+      for (Marker& m : clip.markers) m.at -= cut;
+      clip.markers.erase(std::remove_if(clip.markers.begin(), clip.markers.end(),
+                                        [&](const Marker& m) { return m.at < 0 || m.at > end - start; }),
+                         clip.markers.end());
       for (auto& keys : clip.keys) {
         for (Keyframe& key : keys) key.at -= cut;
         keys.erase(std::remove_if(keys.begin(), keys.end(),

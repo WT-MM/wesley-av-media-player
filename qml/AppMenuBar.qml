@@ -143,6 +143,11 @@ Platform.MenuBar {
         EditorMenuItem { name: "addDissolve" }
         EditorMenuItem { name: "removeDissolve" }
         EditorMenuItem { name: "addTitle" }
+        EditorMenuItem { name: "addMarker" }
+        EditorMenuItem { name: "addClipMarker" }
+        EditorMenuItem { name: "nextMarker" }
+        EditorMenuItem { name: "previousMarker" }
+        EditorMenuItem { name: "markerList" }
         EditorMenuItem { name: "linkClips" }
         EditorMenuItem { name: "unlinkClips" }
         Platform.MenuSeparator {}
@@ -151,6 +156,9 @@ Platform.MenuBar {
         Platform.MenuSeparator {}
         EditorMenuItem { name: "selectTool" }
         EditorMenuItem { name: "bladeTool" }
+        EditorMenuItem { name: "slipTool" }
+        EditorMenuItem { name: "slideTool" }
+        EditorMenuItem { name: "rollTool" }
     }
     Platform.Menu {
         title: "Sequence"

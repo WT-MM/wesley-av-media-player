@@ -59,6 +59,9 @@ Window {
     function showExportSheet() {
         exportSheet.open();
     }
+    function showMarkerList() {
+        markerList.open();
+    }
     function showRelinkDialog() {
         relinkDialog.open();
     }
@@ -442,11 +445,104 @@ Window {
         nameFilters: ["WAM projects (*.wamedit)", "All files (*)"]
         onAccepted: root.model.openProject(selectedFile)
     }
+    // The marker list: every timeline and clip marker by time; pick one to go
+    // there, rename a timeline marker, or delete it.
+    Dialog {
+        id: markerList
+        // The editor's own surfaces, not the default style's.
+        palette.window: root.theme.raised
+        palette.windowText: root.theme.text
+        palette.base: root.theme.field
+        palette.text: root.theme.text
+        palette.button: root.theme.panel
+        palette.buttonText: root.theme.text
+        palette.highlight: root.theme.accent
+        background: Rectangle {
+            radius: 10
+            color: root.theme.raised
+            border.color: root.theme.hairlineStrong
+        }
+        objectName: "markerList"
+        title: "Markers"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(460, root.width - 40)
+        height: Math.min(420, root.height - 80)
+        standardButtons: Dialog.Close
+        property Item opener: null
+        onAboutToShow: opener = root.activeFocusItem
+        onClosed: if (opener) opener.forceActiveFocus(Qt.TabFocusReason)
+        contentItem: ListView {
+            clip: true
+            model: root.model.markers
+            spacing: 2
+            delegate: Item {
+                id: row
+                required property var modelData
+                width: ListView.view.width
+                height: 38
+                Rectangle {
+                    x: 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 10
+                    height: 10
+                    radius: 2
+                    color: ["#f5a524", "#e5484d", "#f5a524", "#ffd60a", "#30a46c", "#0a84ff", "#8e4ec6", "#e93d82"][row.modelData.colour] || "#f5a524"
+                }
+                EditorButton {
+                    id: when
+                    x: 18
+                    anchors.verticalCenter: parent.verticalCenter
+                    theme: root.theme
+                    label: root.theme.timecode(row.modelData.at, 1 / Math.max(1e-6, root.model.frameDuration))
+                    tip: "Go to " + (row.modelData.name || "marker") + " at " + label
+                    onClicked: root.model.setPlayhead(row.modelData.at)
+                }
+                TextField {
+                    x: when.x + when.width + 8
+                    width: parent.width - x - (remove.visible ? remove.width + 8 : 0)
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 30
+                    text: row.modelData.name
+                    readOnly: row.modelData.clip !== 0
+                    font.pixelSize: root.theme.small
+                    Accessible.name: "Marker name"
+                    onEditingFinished: if (row.modelData.clip === 0 && text !== row.modelData.name)
+                        root.model.setMarker(row.modelData.at, row.modelData.colour, text)
+                    Keys.onShortcutOverride: event => event.accepted = true
+                }
+                EditorButton {
+                    id: remove
+                    visible: row.modelData.clip === 0
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    theme: root.theme
+                    label: "Delete"
+                    tip: "Delete marker at " + when.label
+                    onClicked: root.model.removeMarker(row.modelData.at)
+                }
+            }
+        }
+    }
+
     // ---- Robustness -----------------------------------------------------------
     // Sources that are gone, each with a Locate… button; it opens by itself
     // when a project opens with missing files.
     Dialog {
         id: relinkDialog
+        // The editor's own surfaces, not the default style's.
+        palette.window: root.theme.raised
+        palette.windowText: root.theme.text
+        palette.base: root.theme.field
+        palette.text: root.theme.text
+        palette.button: root.theme.panel
+        palette.buttonText: root.theme.text
+        palette.highlight: root.theme.accent
+        background: Rectangle {
+            radius: 10
+            color: root.theme.raised
+            border.color: root.theme.hairlineStrong
+        }
         objectName: "relinkDialog"
         title: "Relink Missing Media"
         modal: true
@@ -523,6 +619,19 @@ Window {
     // An autosave from a session that did not end cleanly.
     Dialog {
         id: recoveryDialog
+        // The editor's own surfaces, not the default style's.
+        palette.window: root.theme.raised
+        palette.windowText: root.theme.text
+        palette.base: root.theme.field
+        palette.text: root.theme.text
+        palette.button: root.theme.panel
+        palette.buttonText: root.theme.text
+        palette.highlight: root.theme.accent
+        background: Rectangle {
+            radius: 10
+            color: root.theme.raised
+            border.color: root.theme.hairlineStrong
+        }
         objectName: "recoveryDialog"
         title: "Recover Unsaved Changes?"
         modal: true

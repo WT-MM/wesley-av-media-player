@@ -262,7 +262,7 @@ elif case == 'editor':
     check(len(rows[3]['tracks'][0]) == 3 and rows[3]['redo'] == 1, 'Undo restores the clip')
     done = of(reports, 'test_editor_export')
     check(done and done[0]['ok'] == 1, 'The export finishes: ' + str(done))
-    check(project.read_text().startswith('wam-timeline 5\n'), 'The project saves')
+    check(project.read_text().startswith('wam-timeline 6\n'), 'The project saves')
     ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
     probe = subprocess.run([ffprobe, '-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries',
                             'stream=nb_read_frames', '-of', 'csv=p=0', str(exported)],
@@ -554,8 +554,8 @@ elif case in ('editorv3', 'editora11y'):
         check([c['title'] for c in v2] == [False, True] and v2[0]['scale'] == 0.5, f'V2: placed overlay, then a title: {v2}')
         check(re.search(r'tracks=V1\[\S+\] V2\[[^]]*\] A1m\[', log), 'a track switch survives undo, which undid the title')
         text = project.read_text()
-        check(text.startswith('wam-timeline 5\n') and 'speed=32' in text and 'gain=-600' in text and 'link=' in text
-              and '\ntitle ' in text and 'scale=5000' in text, 'the project saves format 5: ' + text)
+        check(text.startswith('wam-timeline 6\n') and 'speed=32' in text and 'gain=-600' in text and 'link=' in text
+              and '\ntitle ' in text and 'scale=5000' in text, 'the project saves format 6: ' + text)
         done = of(reports, 'test_editor_export')
         check(done and done[0]['ok'] == 1, f'export finishes: {done}')
         ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
@@ -700,6 +700,55 @@ elif case == 'editorkeyboard':
     check(len(focus) == 3 and focus[0]['name'] == 'Export the timeline', f'Tab reaches the Export button: {focus}')
     check(focus[1]['name'] != 'Export the timeline', f'Return opened the sheet, which took focus: {focus[1]}')
     check(focus[2]['name'] == 'Export the timeline', f'Escape closes it and returns focus to Export: {focus[2]}')
+elif case == 'editoredit':
+    # Editing depth through the same controller calls the gestures make:
+    # slip, slide, roll and ripple trims, markers (and snapping to them),
+    # colour labels, track reorder/removal, a Finder drop onto a track, and
+    # the lot saved and reopened.
+    clip = root / 'edit-src.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30', '-t', '12',
+                    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', str(clip)], check=True, timeout=60)
+    project = root / 'edit.wamedit'
+    script = ','.join(['action:0:openEditor@1500', f'editorimport:{clip}@1500', 'editordrop:0:0:0@1200',
+                       'editortrim:0:0:start:2@200', 'editortrim:0:0:end:5@200',      # 2-5 s of the timeline? (in 2)
+                       'editorreport@200',
+                       'editorclip:0:0:slip:1@200', 'editorreport@200',
+                       f'editorplace:0:5:{clip}@1500', 'editorreport@200',              # Finder drop at 5 s
+                       'editortrim:0:1:end:8@200', 'editorclip:0:0:roll:0.5@200', 'editorreport@200',
+                       'editorclip:0:0:rippletail:-0.5@200', 'editorreport@200',
+                       'editorplayhead:1@200', 'editoraction:addMarker@200', 'editorsnap:1.1@200',
+                       'editorselect:0:0@200', 'editorplayhead:3@200', 'editoraction:addClipMarker@200', 'editorclip:0:0:label:5@200',
+                       'editoraction:addVideoTrack@200', 'editortrack:move:1:0@200', 'editorreport@200',
+                       'editortrack:remove:0@200', f'editorsave:{project}@300', f'editoropen:{project}@1500',
+                       'editorreport@300'])
+    log, reports, _ = run(case, [], script, ms=20000)
+    rows = [r for r in of(reports, 'test_editor')]
+    spans = lambda r: [(round(c['start'], 2), round(c['dur'], 2), round(c['in'], 2)) for c in r['tracks'][0]]
+    check(len(rows) >= 7, f'reports arrived: {len(rows)}')
+    first = spans(rows[-7])
+    slipped = spans(rows[-6])
+    check(len(first) == 1 and slipped[0][0] == first[0][0] and slipped[0][1] == first[0][1]
+          and abs(slipped[0][2] - first[0][2] - 1) < 0.01, f'slip moves the source, not the clip: {first} -> {slipped}')
+    placed = spans(rows[-5])
+    check(len(placed) == 2 and placed[1][0] == 5, f'the Finder drop lands at 5 s: {placed}')
+    rolled = spans(rows[-4])
+    # (Rolled later: the next clip starts at its source's first frame.)
+    check(abs(rolled[0][0] + rolled[0][1] - (placed[0][0] + placed[0][1] + 0.5)) < 0.01 and abs(rolled[1][0] - (placed[1][0] + 0.5)) < 0.01,
+          f'a roll moves the cut, both sides: {placed} -> {rolled}')
+    rippled = spans(rows[-3])
+    check(abs((rippled[1][0] - rippled[0][0] - rippled[0][1]) - (rolled[1][0] - rolled[0][0] - rolled[0][1])) < 0.01,
+          f'a ripple trim keeps the gap after the clip: {rolled} -> {rippled}')
+    snap = of(reports, 'test_editor_snap')
+    check(snap and abs(snap[0]['at'] - 1.0) < 0.001, f'snapping catches the marker at 1 s: {snap}')
+    moved = rows[-2]
+    check(moved['markers'] == 2, f'a timeline and a clip marker: {moved["markers"]}')
+    check(len(moved['tracks'][0]) == 0 and len(moved['tracks'][1]) == 2, 'the new video track moved below V1')
+    clips = [c for c in moved['tracks'][1]]
+    check(clips[0]['label'] == 5, f'the colour label: {clips[0]["label"]}')
+    reopened = rows[-1]
+    check(len(reopened['tracks']) == 2 and reopened['markers'] == 2 and reopened['tracks'][0][0]['label'] == 5,
+          f'removed track gone, markers and label survive save and open: {reopened}')
+    check(project.read_text().startswith('wam-timeline 6\n') and '\nmarker ' in project.read_text(), 'format 6 on disk')
 elif case == 'editorcuts':
     # Gap-free preview: four 2 s clips from three sources play through; every
     # cut must be taken by the pre-cued second session (WAM_TEST_EDITOR_CUT

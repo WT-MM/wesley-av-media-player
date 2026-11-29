@@ -305,7 +305,16 @@ QVariantList EditorController::tracks() const {
                                {QStringLiteral("flipH"), clip.effects.flip_h},
                                {QStringLiteral("flipV"), clip.effects.flip_v},
                                {QStringLiteral("effects"), clip.effects.any()},
-                               {QStringLiteral("keys"), keyMaps(clip)}});
+                               {QStringLiteral("keys"), keyMaps(clip)},
+                               {QStringLiteral("label"), int(clip.label)},
+                               {QStringLiteral("markers"), [&clip] {
+                                  QVariantList list;
+                                  for (const ed::Marker &m : clip.markers)
+                                    list.append(QVariantMap{{QStringLiteral("at"), ed::toSeconds(m.at)},
+                                                            {QStringLiteral("colour"), int(m.colour)},
+                                                            {QStringLiteral("name"), fromUtf8(m.name)}});
+                                  return list;
+                                }()}});
     }
     const ed::TrackFlags flags = track.flags;
     QVariantList dissolves;
@@ -500,6 +509,11 @@ void EditorController::importMedia(const QUrl &file, bool append) {
       self->requestArt(*m);
     self->edited();
     self->setStatus(QStringLiteral("Imported %1.").arg(name));
+    // A Finder drop onto the timeline: placed where it was dropped.
+    if (self->pending_places_.contains(path)) {
+      const auto place = self->pending_places_.take(path);
+      self->dropMedia(int(*id), place.first, ed::toSeconds(place.second));
+    }
     if (append)
       self->appendToTimeline(int(*id));
     if (facts->has_video)
@@ -957,11 +971,15 @@ double EditorController::snapTime(double seconds, double tolerance, int excludeC
   };
   consider(0);
   consider(playhead_);
+  for (const ed::Marker &m : t.markers)
+    consider(m.at);
   for (const ed::Track &track : t.tracks)
     for (const ed::Clip &clip : track.clips)
       if (int(clip.id) != excludeClip) {
         consider(clip.start);
         consider(clip.end());
+        for (const ed::Marker &m : clip.markers)
+          consider(clip.start + m.at);
       }
   return ed::toSeconds(best);
 }
@@ -2352,6 +2370,178 @@ bool EditorController::hasKeyAtPlayhead(int clipId, const QString &param) const 
     if (key.at == at)
       return true;
   return false;
+}
+
+bool EditorController::slipClip(int clipId, double deltaSeconds) {
+  if (!editable(std::uint32_t(clipId)))
+    return false;
+  const Ticks d = ed::snapToFrame(deltaSeconds, project_.timeline().rate);
+  if (d == 0 || !project_.slip(std::uint32_t(clipId), d)) {
+    setStatus(QStringLiteral("The source has no more media that way."));
+    return false;
+  }
+  edited();
+  setPlayheadTicks(playhead_, !playing_);
+  return true;
+}
+
+bool EditorController::slideClip(int clipId, double deltaSeconds) {
+  if (!editable(std::uint32_t(clipId)))
+    return false;
+  const Ticks d = ed::snapToFrame(deltaSeconds, project_.timeline().rate);
+  if (d == 0 || !project_.slide(std::uint32_t(clipId), d)) {
+    setStatus(QStringLiteral("A neighbour has no more media to give."));
+    return false;
+  }
+  edited();
+  return true;
+}
+
+bool EditorController::rollEdit(int leftClipId, double deltaSeconds) {
+  if (!editable(std::uint32_t(leftClipId)))
+    return false;
+  const Ticks d = ed::snapToFrame(deltaSeconds, project_.timeline().rate);
+  if (d == 0 || !project_.roll(std::uint32_t(leftClipId), d)) {
+    setStatus(QStringLiteral("Rolling needs two touching clips with media to spare."));
+    return false;
+  }
+  edited();
+  return true;
+}
+
+bool EditorController::rippleTrim(int clipId, bool head, double deltaSeconds) {
+  if (!editable(std::uint32_t(clipId)))
+    return false;
+  const Ticks d = ed::snapToFrame(deltaSeconds, project_.timeline().rate);
+  const bool ok = d != 0 && (head ? project_.rippleTrimStart(std::uint32_t(clipId), d)
+                                  : project_.rippleTrimEnd(std::uint32_t(clipId), d));
+  if (!ok)
+    return false;
+  edited();
+  return true;
+}
+
+bool EditorController::toggleMarker(bool onClip) {
+  const ed::Timeline &t = project_.timeline();
+  const Ticks at = ed::snapToFrame(ed::toSeconds(playhead_), t.rate);
+  if (onClip) {
+    const auto ref = t.findClip(selected_);
+    if (!ref)
+      return false;
+    const ed::Clip &clip = t.tracks[ref->track].clips[ref->index];
+    if (at < clip.start || at > clip.end())
+      return false;
+    const bool ok = project_.removeClipMarker(clip.id, at - clip.start) ||
+                    project_.setClipMarker(clip.id, {at - clip.start, 3, std::string()});
+    if (ok)
+      edited();
+    return ok;
+  }
+  const bool ok = project_.removeMarker(at) ||
+                  project_.setMarker({at, 0, "Marker " + std::to_string(t.markers.size() + 1)});
+  if (ok)
+    edited();
+  return ok;
+}
+
+bool EditorController::setMarker(double atSeconds, int colour, const QString &name) {
+  const bool ok = project_.setMarker({ed::snapToFrame(atSeconds, project_.timeline().rate),
+                                      std::uint8_t(std::clamp(colour, 0, 7)), name.left(256).toStdString()});
+  if (ok)
+    edited();
+  return ok;
+}
+
+bool EditorController::removeMarker(double atSeconds) {
+  const bool ok = project_.removeMarker(ed::snapToFrame(atSeconds, project_.timeline().rate));
+  if (ok)
+    edited();
+  return ok;
+}
+
+QVariantList EditorController::markers() const {
+  const ed::Timeline &t = project_.timeline();
+  std::vector<std::pair<Ticks, QVariantMap>> all;
+  for (const ed::Marker &m : t.markers)
+    all.push_back({m.at, QVariantMap{{QStringLiteral("at"), ed::toSeconds(m.at)}, {QStringLiteral("colour"), int(m.colour)},
+                                     {QStringLiteral("name"), fromUtf8(m.name)}, {QStringLiteral("clip"), 0}}});
+  for (const ed::Track &track : t.tracks)
+    for (const ed::Clip &clip : track.clips)
+      for (const ed::Marker &m : clip.markers)
+        all.push_back({clip.start + m.at,
+                       QVariantMap{{QStringLiteral("at"), ed::toSeconds(clip.start + m.at)},
+                                   {QStringLiteral("colour"), int(m.colour)},
+                                   {QStringLiteral("name"), m.name.empty() ? displayName(*t.findMedia(clip.media))
+                                                                           : fromUtf8(m.name)},
+                                   {QStringLiteral("clip"), int(clip.id)}}});
+  std::stable_sort(all.begin(), all.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+  QVariantList out;
+  for (auto &[at, map] : all)
+    out.append(map);
+  return out;
+}
+
+void EditorController::goToMarker(int direction) {
+  std::optional<Ticks> target;
+  for (const QVariant &m : markers()) {
+    const Ticks at = ed::snapToFrame(m.toMap().value(QStringLiteral("at")).toDouble(), project_.timeline().rate);
+    if (direction > 0 && at > playhead_ && (!target || at < *target))
+      target = at;
+    if (direction < 0 && at < playhead_ && (!target || at > *target))
+      target = at;
+  }
+  if (!target)
+    return;
+  if (playing_)
+    pause();
+  setPlayheadTicks(*target, true);
+}
+
+bool EditorController::setClipLabel(int clipId, int label) {
+  if (!editable(std::uint32_t(clipId)) || !project_.setClipLabel(std::uint32_t(clipId), std::uint8_t(std::clamp(label, 0, 7))))
+    return false;
+  edited();
+  return true;
+}
+
+bool EditorController::removeTrack(int track) {
+  if (track < 0 || !trackEditable(std::size_t(track)) || !project_.removeTrack(std::size_t(track))) {
+    setStatus(QStringLiteral("The last track of a kind stays."));
+    return false;
+  }
+  edited();
+  return true;
+}
+
+bool EditorController::moveTrack(int from, int to) {
+  if (from < 0 || to < 0 || !project_.moveTrack(std::size_t(from), std::size_t(to))) {
+    setStatus(QStringLiteral("That track cannot move there."));
+    return false;
+  }
+  edited();
+  return true;
+}
+
+void EditorController::importAndPlace(const QList<QUrl> &files, int track, double seconds) {
+  Ticks at = ed::snapToFrame(seconds, project_.timeline().rate);
+  for (const QUrl &file : files) {
+    if (!file.isLocalFile())
+      continue;
+    const QString path = QFileInfo(file.toLocalFile()).absoluteFilePath();
+    // Already in the bin: placed at once; otherwise once its probe lands.
+    const std::string utf8 = path.toUtf8().toStdString();
+    bool known = false;
+    for (const ed::Media &m : project_.timeline().media)
+      if (m.path == utf8) {
+        known = true;
+        dropMedia(int(m.id), track, ed::toSeconds(at));
+        at += m.duration;
+      }
+    if (!known) {
+      pending_places_.insert(path, {track, at});
+      importMedia(file, false);
+    }
+  }
 }
 
 bool EditorController::effectsUnpreviewed() const {

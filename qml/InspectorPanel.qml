@@ -434,7 +434,7 @@ Item {
             objectName: "inspector" + number.label.replace(/ /g, "")
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            width: number.keyParam !== "" ? 112 : 140
+            width: number.keyParam !== "" ? 124 : 140
             height: 24
             editable: true
             from: Math.round(number.from * number.scale)

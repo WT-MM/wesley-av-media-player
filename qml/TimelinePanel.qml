@@ -19,7 +19,7 @@ Item {
     required property var theme
     required property var editor
     required property var actions
-    required property string tool        // "select" | "blade"
+    required property string tool        // "select" | "blade" | "slip" | "slide" | "roll"
     required property bool snapping
     // Per-track lane heights by track index; the window persists them.
     property var laneHeights: ({})
@@ -167,6 +167,9 @@ Item {
             spacing: 2
             EditorButton { theme: view.theme; command: view.actions.selectTool; glyph: "select" }
             EditorButton { theme: view.theme; command: view.actions.bladeTool; glyph: "blade" }
+            EditorButton { theme: view.theme; command: view.actions.slipTool; label: "Slip" }
+            EditorButton { theme: view.theme; command: view.actions.slideTool; label: "Slide" }
+            EditorButton { theme: view.theme; command: view.actions.rollTool; label: "Roll" }
             Sep {}
             EditorButton { theme: view.theme; command: view.actions.snapping; glyph: "snap" }
             // Ripple / Overwrite: what a drop from the bin does.
@@ -340,7 +343,11 @@ Item {
                     }
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        onTapped: trackMenu.popup()
+                        onTapped: {
+                            trackMenu.track = header.modelData.index;
+                            trackMenu.video = header.modelData.kind === "video";
+                            trackMenu.popup();
+                        }
                     }
                     // Drag the bottom edge to resize the track.
                     MouseArea {
@@ -363,8 +370,16 @@ Item {
     }
     Menu {
         id: trackMenu
+        property int track: -1
+        property bool video: true
         MenuItem { text: view.actions.addVideoTrack.text; enabled: view.actions.addVideoTrack.enabled; onTriggered: view.actions.addVideoTrack.trigger() }
         MenuItem { text: view.actions.addAudioTrack.text; enabled: view.actions.addAudioTrack.enabled; onTriggered: view.actions.addAudioTrack.trigger() }
+        MenuSeparator {}
+        // Up and down as drawn: video tracks stack upwards (V2 over V1),
+        // audio tracks downwards.
+        MenuItem { text: "Move Track Up"; enabled: trackMenu.track >= 0; onTriggered: view.editor.moveTrack(trackMenu.track, trackMenu.track + (trackMenu.video ? 1 : -1)) }
+        MenuItem { text: "Move Track Down"; enabled: trackMenu.track >= 0; onTriggered: view.editor.moveTrack(trackMenu.track, trackMenu.track + (trackMenu.video ? -1 : 1)) }
+        MenuItem { text: "Delete Track"; enabled: trackMenu.track >= 0; onTriggered: view.editor.removeTrack(trackMenu.track) }
     }
     component TrackToggle: AbstractButton {
         id: toggle
@@ -438,6 +453,35 @@ Item {
         Rectangle {
             anchors.fill: parent
             color: view.theme.raised
+        }
+        // Timeline markers: a coloured flag each; click to go to it.
+        Repeater {
+            model: view.editor.markers.filter(m => m.clip === 0)
+            Item {
+                required property var modelData
+                readonly property var colours: ["#f5a524", "#e5484d", "#f5a524", "#ffd60a", "#30a46c", "#0a84ff", "#8e4ec6", "#e93d82"]
+                x: modelData.at * view.pixelsPerSecond - lanes.contentX - 5
+                y: ruler.height - 12
+                width: 10
+                height: 12
+                z: 2
+                Canvas {
+                    anchors.fill: parent
+                    onPaint: {
+                        const g = getContext("2d");
+                        g.reset();
+                        g.fillStyle = parent.colours[parent.modelData.colour] || "#f5a524";
+                        g.beginPath();
+                        g.moveTo(0, 0); g.lineTo(10, 0); g.lineTo(10, 7); g.lineTo(5, 12); g.lineTo(0, 7);
+                        g.closePath();
+                        g.fill();
+                    }
+                }
+                TapHandler { onTapped: view.editor.setPlayhead(parent.modelData.at) }
+                HoverHandler { id: markerHover }
+                ToolTip.visible: markerHover.hovered
+                ToolTip.text: modelData.name + "  " + view.theme.timecode(modelData.at, view.fps)
+            }
         }
         // The In/Out range.
         Rectangle {
@@ -605,9 +649,26 @@ Item {
             }
         }
 
+        // Files dragged from Finder land where they are dropped (the
+        // window's own drop area only imports them to the bin).
+        DropArea {
+            x: 0
+            y: 0
+            width: laneColumn.width
+            height: laneColumn.height
+            keys: ["text/uri-list"]
+            onDropped: drop => {
+                const lane = laneColumn.childAt(10, drop.y);
+                if (lane === null || lane.trackIndex === undefined)
+                    return;
+                view.editor.importAndPlace(drop.urls, lane.trackIndex, view.snapped(drop.x / view.pixelsPerSecond, -1));
+                drop.accept();
+            }
+        }
         Column {
             id: laneColumn
             width: lanes.contentWidth
+
             Repeater {
                 model: view.displayTracks
                 Item {
