@@ -266,9 +266,10 @@ public final class WAMKitPlayer: ObservableObject {
     /// One decoded frame of a file.
     public struct FrameImage: @unchecked Sendable {
         public let image: CGImage
-        /// The presented frame's exact time; nil when only the keyframe at or
-        /// before the request could be decoded (Matroska, MPEG-TS).
+        /// The returned frame's presentation time, when known.
         public let actualTime: WAMTime?
+        /// The frame presented at the requested time, not a preceding keyframe.
+        public let isExact: Bool
         public let displaySize: CGSize
     }
 
@@ -426,21 +427,23 @@ public final class WAMKitPlayer: ObservableObject {
         _ = try await submit { wam_player_select_track(handle, UInt32(WAM_TRACK_SUBTITLE), item, 0, $0, $1) }
     }
 
-    /// Decodes the frame of a local file at `time`, off the main actor. Exact
-    /// for AVFoundation-readable files; the keyframe at or before `time` for
-    /// Matroska and MPEG-TS.
-    public nonisolated static func frameImage(of url: URL, at time: WAMTime) async throws -> FrameImage {
+    /// Decodes the frame of a local file presented at `time`, off the main
+    /// actor. `keyframeOnly` returns the keyframe at or before `time` instead,
+    /// which skips decoding forward (faster, for coarse thumbnails).
+    public nonisolated static func frameImage(of url: URL, at time: WAMTime,
+                                              keyframeOnly: Bool = false) async throws -> FrameImage {
         try await Task.detached(priority: .userInitiated) {
+            let flags = keyframeOnly ? UInt32(WAM_FRAME_KEYFRAME) : 0
             var image: UnsafeMutableRawPointer?
             var info = wam_frame_info_t()
             info.struct_size = UInt32(MemoryLayout<wam_frame_info_t>.size)
             var error = wam_error_t()
             let status = url.isFileURL
-                ? url.withUnsafeFileSystemRepresentation { wam_copy_frame_image($0, time.raw, &image, &info, &error) }
-                : wam_copy_frame_image(nil, time.raw, &image, &info, &error)
+                ? url.withUnsafeFileSystemRepresentation { wam_copy_frame_image($0, time.raw, flags, &image, &info, &error) }
+                : wam_copy_frame_image(nil, time.raw, flags, &image, &info, &error)
             guard status == WAM_OK, let image else { throw WAMKitError(status: status, error) }
             return FrameImage(image: Unmanaged<CGImage>.fromOpaque(image).takeRetainedValue(),
-                              actualTime: info.exact != 0 ? WAMTime(info.actual) : nil,
+                              actualTime: WAMTime(info.actual), isExact: info.exact != 0,
                               displaySize: CGSize(width: info.display_width, height: info.display_height))
         }.value
     }

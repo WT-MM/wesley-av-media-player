@@ -150,12 +150,15 @@ typedef struct {
   wam_time_t actual;
   double display_width; double display_height;
 } wam_frame_info_t;
+enum { WAM_FRAME_KEYFRAME = 1 };
 /* Decodes one frame of a local file, independent of any player. Any thread;
-   blocking and bounded, so call it off main. exact=1: the frame presented at
-   `at` (actual is its time). exact=0: the keyframe at or before `at`
-   (Matroska, MPEG-TS; actual unknown). On success *image is a +1 CGImageRef
-   the caller releases. Fails FrameUnavailable with a detail. */
-WAM_EXPORT wam_status_t wam_copy_frame_image(const char *absolute_utf8_path, wam_time_t at, void **image, wam_frame_info_t *info, wam_error_t *error);
+   blocking and bounded, so call it off main. By default the frame presented
+   at `at` (exact=1; Matroska and MPEG-TS decode forward from the preceding
+   keyframe). WAM_FRAME_KEYFRAME instead returns the keyframe at or before
+   `at` without decoding forward (exact=0). `actual` is the returned frame's
+   presentation time when known. On success *image is a +1 CGImageRef the
+   caller releases. Fails FrameUnavailable with a detail. */
+WAM_EXPORT wam_status_t wam_copy_frame_image(const char *absolute_utf8_path, wam_time_t at, uint32_t flags, void **image, wam_frame_info_t *info, wam_error_t *error);
 #ifdef __cplusplus
 }
 #endif

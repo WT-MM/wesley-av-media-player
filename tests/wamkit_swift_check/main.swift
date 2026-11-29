@@ -128,6 +128,22 @@ func fail(_ message: String) -> Never {
     expect(states.first == .preparing && states.last == .closed, "ordered states \(states)")
 }
 
+// Mean absolute per-channel difference of two images drawn at 320x180.
+func difference(_ a: CGImage, _ b: CGImage) -> Double {
+    func pixels(_ image: CGImage) -> [UInt8] {
+        var data = [UInt8](repeating: 0, count: 320 * 180 * 4)
+        data.withUnsafeMutableBytes { bytes in
+            let context = CGContext(data: bytes.baseAddress, width: 320, height: 180, bitsPerComponent: 8,
+                                    bytesPerRow: 320 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 320, height: 180))
+        }
+        return data
+    }
+    let x = pixels(a), y = pixels(b)
+    return Double(zip(x, y).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(x.count)
+}
+
 @MainActor func subtitleText(_ player: WAMKitPlayer, at seconds: Int64) async throws -> String? {
     try await player.seek(to: WAMTime(value: seconds, timescale: 10))
     return player.subtitle?.text
@@ -236,10 +252,29 @@ func fail(_ message: String) -> Never {
     _ = try await player.close()
 
     let exact = try await WAMKitPlayer.frameImage(of: media, at: WAMTime(value: 1001, timescale: 30000))
-    expect(exact.image.width == 320 && exact.image.height == 180, "MP4 frame size")
+    expect(exact.image.width == 320 && exact.image.height == 180 && exact.isExact, "MP4 frame size")
     expect(exact.actualTime.map { $0.seconds < 0.05 } == true, "MP4 frame time \(String(describing: exact.actualTime))")
-    let keyframe = try await WAMKitPlayer.frameImage(of: mkv, at: WAMTime(value: 2, timescale: 1))
-    expect(keyframe.image.width == 320 && keyframe.actualTime == nil, "MKV keyframe")
+    // tracks.mkv and tracks.ts carry tracks.mp4's video bitstream. The exact
+    // frame at 2.1 s is the latest one presented at or before 2.1 s on the
+    // file's own timeline (the MPEG-TS timeline sits 21.3 ms after the MP4's),
+    // pixel-identical to one of AVFoundation's frames, and not the keyframe.
+    let at = WAMTime(value: 21, timescale: 10)
+    var references: [CGImage] = []
+    for hundredths in [200, 204, 208] {
+        references.append(try await WAMKitPlayer.frameImage(of: mp4, at: WAMTime(value: Int64(hundredths), timescale: 100)).image)
+    }
+    for file in [mkv, mkv.deletingPathExtension().appendingPathExtension("ts")] {
+        let forward = try await WAMKitPlayer.frameImage(of: file, at: at)
+        let keyframe = try await WAMKitPlayer.frameImage(of: file, at: at, keyframeOnly: true)
+        let time = forward.actualTime?.seconds ?? -1
+        expect(forward.isExact && time <= 2.1 && time > 2.06, "\(file.lastPathComponent) exact time \(time)")
+        let keytime = keyframe.actualTime?.seconds ?? 9
+        expect(!keyframe.isExact && keytime < time - 0.03, "\(file.lastPathComponent) keyframe time \(keytime)")
+        let matches = references.map { difference(forward.image, $0) }
+        expect(matches.min()! < 0.5, "\(file.lastPathComponent) exact frame is a decoded frame: \(matches)")
+        expect(difference(keyframe.image, references[0]) < 0.5 && difference(forward.image, keyframe.image) > 2,
+               "\(file.lastPathComponent) keyframe is the 2.0 s frame and differs from the exact one")
+    }
     await rejects(.refused, .frameUnavailable) {
         _ = try await WAMKitPlayer.frameImage(of: mkv.appendingPathExtension("missing"), at: .zero)
     }

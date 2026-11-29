@@ -116,7 +116,7 @@ The rest of the overlay:
 | `close() -> CloseOutcome` | `.completed` (everything retired) or `.quarantined` (deadline passed, retirement pending); later commands throw `.closed` |
 | `tracks`, `audioTracks`, `subtitleTracks`; `select(_:)`, `selectDefaultAudio()`, `turnOffSubtitles()` | tracks are complete when `open` returns; an audio selection reopens at the current position and completes once the session reports that track; a subtitle selection completes once its cues are loaded |
 | `subtitle` (`.subtitle` event) | the text, or the bitmap `CGImage` with its frame and canvas size, that should be on screen now; nil when nothing is |
-| `WAMKitPlayer.frameImage(of:at:)` | a decoded frame of any local file, off the main actor; `actualTime` is exact for AVFoundation files and nil for the Matroska/MPEG-TS keyframe path |
+| `WAMKitPlayer.frameImage(of:at:keyframeOnly:)` | the frame of a local file presented at a time, off the main actor; `isExact` and `actualTime` say which frame it is |
 | `events()`, `wait(until:)`, `snapshot`, `lastRefusal`, `metricsEnabled` | observation; the stream finishes once the player has closed and retired |
 
 Cancelling the Swift task awaiting a command does not cancel the command. A newer command of the same kind supersedes an outstanding one (`.superseded`); open, stop and close cancel outstanding seeks (`.cancelled`). `WAMKitError.kind` distinguishes synchronous rejections (`invalidArgument`, `wrongThread`, `closed`, `backpressure`, `refused`) from asynchronous outcomes (`failed`, `superseded`, `cancelled`); `code` is the stable `wam_refusal_t`; match unlisted native refusals (`.nativeDetail`) by `name`. `wamkit_swift_check` exercises every call above against synthetic MP4 and HE-AAC media.
@@ -207,7 +207,7 @@ The authoritative declarations are [WAMKit.h](../../src/wamkit/include/WAMKit/WA
 | `wam_player_presentation_view` | Borrowed `NSView *` through `void *`; valid while its owning player is retained. |
 | `wam_player_copy_tracks`, `wam_player_select_track` (1.1) | The item's audio and subtitle tracks; select an audio track (reopen at the current position) or a subtitle track (cue load), each with one terminal result. |
 | `wam_player_copy_subtitle`, `wam_player_copy_subtitle_bitmap` (1.1) | What the selected subtitle shows now, after each `WAM_EVENT_SUBTITLE`: UTF-8 text, or a bitmap with canvas geometry and BGRA pixels. |
-| `wam_copy_frame_image` (1.1) | One decoded frame of a local file at a time, as a +1 `CGImageRef`. Any thread, blocking and bounded. |
+| `wam_copy_frame_image` (1.1) | The frame of a local file presented at a time (or, with `WAM_FRAME_KEYFRAME`, the preceding keyframe), as a +1 `CGImageRef`. Any thread, blocking and bounded. |
 
 Public types: `wam_player_t`, `wam_request_id_t`, `wam_status_t`, `wam_state_t`, `wam_result_t`, `wam_event_kind_t`, `wam_refusal_t`, `wam_time_t`, `wam_error_t`, `wam_snapshot_t`, `wam_event_t`, `wam_capabilities_t`, `wam_event_callback_t`, `WAMPlayer`, `WAMPresentationView`.
 
@@ -225,10 +225,10 @@ Initialize snapshot/capability `struct_size` to `sizeof` before copying. Initial
 
 These reuse what the WAM app already does, beside playback rather than through it:
 
-- **Listing** runs once per opened item on a background queue and completes before the open's result: AVFoundation enumerates MP4/MOV-family audio tracks (`track_ID`, language, title, enabled flag), the WAM Matroska EBML reader enumerates Matroska/WebM audio `TrackEntry`s, and the app's own subtitle inventories list MP4 tx3g and Matroska text, PGS and VobSub tracks. Other containers (MPEG-TS, AVI, …) list no tracks yet. Ids are the container identities the native sources accept as their preferred audio track.
+- **Listing** runs once per opened item on a background queue and completes before the open's result: AVFoundation enumerates MP4/MOV-family audio tracks (`track_ID`, language, title, enabled flag), the WAM Matroska EBML reader enumerates Matroska/WebM audio `TrackEntry`s, and the app's own subtitle inventories list MP4 tx3g and Matroska text, PGS and VobSub tracks. MPEG-TS audio streams come from the repo's PAT/PMT parser (the program the demuxer would choose; ids are PIDs), and files the libavformat stage plays (including MP4 needing an exact demux timeline) list libavformat's audio streams (ids are stream index + 1). Ids are the identities each native source accepts as its preferred audio track. Subtitle cues are loaded for MP4 tx3g and Matroska tracks only.
 - **Audio selection** is a reopen at the current position with that preference, the transaction DESIGN.md calls for instead of live switching. It completes only when the new session's descriptor reports the requested track; otherwise it fails `TrackUnavailable` and plays the container default. `item` guards against selecting a track of a replaced item.
 - **Subtitles** use the app's native-route cue lane: the selected track's cues load on a worker with the same `src/media` readers, and are looked up against the same two position observations the app's overlay uses (each drawn frame's start, and the audio clock when there is no video or the transport is paused, plus every seek commit). WAMKit delivers cues; the host draws them, so it controls font, placement and accessibility. Bitmap cues are composited and placed in the track's canvas pixels; scale that canvas to the video rectangle.
-- **Frames** come from `AVAssetImageGenerator` with zero tolerance for AVFoundation-readable files (exact) and from the QuickLook extension's bounded keyframe pipeline for Matroska and MPEG-TS (keyframe at or before the time).
+- **Frames** are exact by default: `AVAssetImageGenerator` with zero tolerance for AVFoundation-readable files, and for Matroska and MPEG-TS the QuickLook extension's bounded pipeline decodes forward from the preceding keyframe to the frame presented at the time (on the file's own timeline). `WAM_FRAME_KEYFRAME` (Swift `keyframeOnly: true`) returns the preceding keyframe without decoding forward.
 
 ## Ordering, threads and time
 

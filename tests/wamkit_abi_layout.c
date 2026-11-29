@@ -187,4 +187,5 @@ static wam_status_t (*const copy_tracks)(wam_player_t, wam_track_t *, uint32_t, 
 static wam_status_t (*const select_track)(wam_player_t, wam_track_kind_t, uint64_t, uint64_t, wam_request_id_t *, wam_error_t *) = wam_player_select_track;
 static wam_status_t (*const copy_subtitle)(wam_player_t, wam_subtitle_t *) = wam_player_copy_subtitle;
 static wam_status_t (*const copy_subtitle_bitmap)(wam_player_t, uint32_t *, size_t) = wam_player_copy_subtitle_bitmap;
-static wam_status_t (*const copy_frame_image)(const char *, wam_time_t, void **, wam_frame_info_t *, wam_error_t *) = wam_copy_frame_image;
+FROZEN(WAM_FRAME_KEYFRAME == 1);
+static wam_status_t (*const copy_frame_image)(const char *, wam_time_t, uint32_t, void **, wam_frame_info_t *, wam_error_t *) = wam_copy_frame_image;

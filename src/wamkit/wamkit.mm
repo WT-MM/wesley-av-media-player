@@ -790,7 +790,7 @@ wam_status_t wam_player_copy_subtitle_bitmap(wam_player_t player,uint32_t* bgra,
   if(!bgra || !engine.subtitle.visible || !engine.subtitle.bitmap || pixels.empty() || capacity<pixels.size())return WAM_INVALID_ARGUMENT;
   std::memcpy(bgra,pixels.data(),pixels.size()*sizeof(uint32_t));return WAM_OK;
 }
-wam_status_t wam_copy_frame_image(const char* path,wam_time_t at,void** image,wam_frame_info_t* info,wam_error_t* error){
+wam_status_t wam_copy_frame_image(const char* path,wam_time_t at,uint32_t flags,void** image,wam_frame_info_t* info,wam_error_t* error){
   if(!image || !info || info->struct_size<sizeof(*info))return WAM_INVALID_ARGUMENT;
   *image=nullptr;
   if(!path || path[0]!='/' || strnlen(path,4096)>=4096)return failure(error,"UnsupportedSourceScheme");
@@ -798,19 +798,25 @@ wam_status_t wam_copy_frame_image(const char* path,wam_time_t at,void** image,wa
   const auto refuse=[&](const std::string& detail){if(error)*error=errorValue("FrameUnavailable",detail.c_str());return WAM_REFUSED;};
   *info={};info->struct_size=sizeof(*info);
   const std::string file(path);
-  if(containerOf(file)!=Container::AVFoundation){
-    // Matroska and MPEG-TS: the QuickLook extension's bounded keyframe pipeline.
+  if(flags & ~uint32_t(WAM_FRAME_KEYFRAME))return failure(error,"FrameUnavailable");
+  const bool keyframe=flags & WAM_FRAME_KEYFRAME;
+  const auto container=containerOf(file);
+  if(container==Container::Matroska || container==Container::MpegTs){
+    // The QuickLook extension's bounded pipeline: the keyframe, or forward
+    // from it to the frame presented at `at`.
     wam::quicklook::ThumbnailFrame frame;std::string detail;
-    if(!wam::quicklook::copyKeyframeImageAt(file,timeValue(at),&frame,&detail))return refuse(detail);
+    if(!wam::quicklook::copyKeyframeImageAt(file,timeValue(at),&frame,&detail,!keyframe))return refuse(detail);
     *image=frame.image;info->width=uint32_t(CGImageGetWidth(frame.image));info->height=uint32_t(CGImageGetHeight(frame.image));
     info->display_width=frame.displaySize.width;info->display_height=frame.displaySize.height;
+    info->exact=frame.exact;if(frame.presentationTime.valid())info->actual=timeValue(frame.presentationTime);
     if(error)*error={};return WAM_OK;
   }
   @autoreleasepool{
     AVURLAsset* asset=[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(path)] options:@{AVURLAssetPreferPreciseDurationAndTimingKey:@YES}];
     AVAssetImageGenerator* generator=[AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
     generator.appliesPreferredTrackTransform=YES;
-    generator.requestedTimeToleranceBefore=kCMTimeZero;generator.requestedTimeToleranceAfter=kCMTimeZero;
+    if(!keyframe){generator.requestedTimeToleranceBefore=kCMTimeZero;generator.requestedTimeToleranceAfter=kCMTimeZero;}
+    else{generator.requestedTimeToleranceBefore=kCMTimePositiveInfinity;generator.requestedTimeToleranceAfter=kCMTimeZero;}
     generator.maximumSize=CGSizeMake(3840,2160);
     NSError* failure=nil;CMTime actual=kCMTimeInvalid;
 #pragma clang diagnostic push
@@ -818,8 +824,8 @@ wam_status_t wam_copy_frame_image(const char* path,wam_time_t at,void** image,wa
     CGImageRef frame=[generator copyCGImageAtTime:CMTimeMake(at.value,at.timescale) actualTime:&actual error:&failure];
 #pragma clang diagnostic pop
     if(!frame)return refuse(failure?failure.localizedDescription.UTF8String:"no frame at that time");
-    *image=frame;info->exact=CMTIME_IS_NUMERIC(actual);
-    if(info->exact)info->actual={actual.value,actual.timescale,0};
+    *image=frame;info->exact=!keyframe && CMTIME_IS_NUMERIC(actual);
+    if(CMTIME_IS_NUMERIC(actual))info->actual={actual.value,actual.timescale,0};
     info->width=uint32_t(CGImageGetWidth(frame));info->height=uint32_t(CGImageGetHeight(frame));
     info->display_width=info->width;info->display_height=info->height;
   }

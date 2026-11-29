@@ -28,6 +28,11 @@ struct ThumbnailFrame {
   // Display size after pixel aspect and rotation, for aspect-correct drawing.
   // Falls back to the CGImage's own size when the container says nothing.
   CGSize displaySize{0, 0};
+  // The decoded frame's presentation time; timescale 0 when unknown.
+  media::MediaTime presentationTime{};
+  // True when the frame is the one presented at the requested time rather
+  // than the keyframe at or before it.
+  bool exact{false};
 };
 
 // Decodes one keyframe roughly a tenth of the way into `path`.
@@ -41,10 +46,12 @@ struct ThumbnailFrame {
                                      ThumbnailFrame* out, std::string* error);
 
 // The same pipeline decoding the keyframe at or before `target` (clamped
-// before the end); nullopt means the default position above. WAMKit's
-// wam_copy_frame_image uses this for Matroska and MPEG-TS.
+// before the end); nullopt means the default position above. With `exact`,
+// decodes forward from that keyframe to the frame presented at `target`
+// instead. WAMKit's wam_copy_frame_image uses this for Matroska and MPEG-TS.
 [[nodiscard]] bool copyKeyframeImageAt(const std::filesystem::path& path,
                                        std::optional<media::MediaTime> target,
-                                       ThumbnailFrame* out, std::string* error);
+                                       ThumbnailFrame* out, std::string* error,
+                                       bool exact = false);
 
 }  // namespace wam::quicklook

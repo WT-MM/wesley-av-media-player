@@ -354,12 +354,128 @@ CGImageRef DecodeOneAccessUnit(CMSampleBufferRef sample,
   return image;
 }
 
+// Exact frame-at-time: decodes forward from the planned keyframe and keeps the
+// frame whose presentation time is the latest at or before `target`. Samples
+// arrive in decode order; once one's decode time passes the target no later
+// sample can present at or before it (PTS >= DTS), so reading stops there.
+// Matroska carries no decode time: there reading stops at the next keyframe,
+// or after kReorderWindow consecutive samples presenting past the target
+// (ceiling: a stream reordering deeper than that could lose its frame;
+// H.264/HEVC allow at most 16).
+struct ForwardSink {
+  CVPixelBufferRef best{nullptr};
+  MediaTime bestTime{};
+  MediaTime target{};
+  OSStatus status{noErr};
+};
+void ForwardOutputCallback(void* context, void* sourceFrameRefCon, OSStatus status,
+                           VTDecodeInfoFlags, CVImageBufferRef imageBuffer, CMTime, CMTime) {
+  auto* sink = static_cast<ForwardSink*>(context);
+  if (status != noErr) { sink->status = status; return; }
+  if (imageBuffer == nullptr || sourceFrameRefCon == nullptr) return;
+  const MediaTime time = *static_cast<const MediaTime*>(sourceFrameRefCon);
+  using wam::media::MediaTimeOrder;
+  const auto atOrBefore = wam::media::compareMediaTime(time, sink->target);
+  const bool usable = atOrBefore && *atOrBefore != MediaTimeOrder::Greater;
+  // Keep the latest frame at or before the target; before any such frame,
+  // keep the earliest one (a target ahead of the first presented frame).
+  bool better = sink->best == nullptr;
+  if (!better && usable) {
+    const auto versus = wam::media::compareMediaTime(time, sink->bestTime);
+    const auto bestUsable = wam::media::compareMediaTime(sink->bestTime, sink->target);
+    better = !(bestUsable && *bestUsable != MediaTimeOrder::Greater) ||
+             (versus && *versus == MediaTimeOrder::Greater);
+  }
+  if (!better) return;
+  CVPixelBufferRelease(sink->best);
+  sink->best = CVPixelBufferRetain(imageBuffer);
+  sink->bestTime = time;
+}
+
+struct ForwardSample {
+  wam::macos::ScopedSampleBuffer built;
+  MediaTime presentation{};
+  MediaTime decode{};
+  bool keyFrame{false};
+};
+constexpr std::size_t kReorderWindow{16};
+// Bounded: at most this many access units after the keyframe.
+constexpr std::size_t kMaximumForwardSamples{1024};
+
+template <class Next>
+CGImageRef DecodeForwardTo(CMVideoFormatDescriptionRef format, MediaTime target,
+                           Next&& next, const Deadline& deadline,
+                           std::string* error, MediaTime* actual) {
+  const CMVideoDimensions dimensions = CMVideoFormatDescriptionGetDimensions(format);
+  if (dimensions.width <= 0 || dimensions.height <= 0 ||
+      dimensions.width > kMaximumCodedDimension || dimensions.height > kMaximumCodedDimension) {
+    if (error) *error = "format dimensions outside the thumbnail ceiling";
+    return nullptr;
+  }
+  NSDictionary* attributes = @{
+    (__bridge NSString*)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
+    (__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey : @{},
+  };
+  ForwardSink sink{};
+  sink.target = target;
+  VTDecompressionOutputCallbackRecord callback{&ForwardOutputCallback, &sink};
+  VTDecompressionSessionRef session = nullptr;
+  if (VTDecompressionSessionCreate(kCFAllocatorDefault, format, nullptr,
+                                   (__bridge CFDictionaryRef)attributes, &callback,
+                                   &session) != noErr || session == nullptr) {
+    if (error) *error = "VTDecompressionSessionCreate failed";
+    return nullptr;
+  }
+  std::vector<MediaTime> times;
+  times.reserve(kMaximumForwardSamples);  // refcons point into it: never reallocates
+  std::string reason;
+  std::size_t afterTarget = 0;
+  while (times.size() < kMaximumForwardSamples && sink.status == noErr) {
+    if (deadline.remaining() < kMinimumDecodeHeadroom) { reason = "budget exhausted while decoding forward"; break; }
+    ForwardSample sample;
+    if (!next(&sample, &reason)) break;
+    if (!times.empty()) {
+      if (sample.decode.valid()) {
+        const auto past = wam::media::compareMediaTime(sample.decode, target);
+        if (past && *past == wam::media::MediaTimeOrder::Greater) break;
+      } else if (sample.keyFrame || afterTarget >= kReorderWindow) {
+        break;
+      }
+    }
+    const auto presents = wam::media::compareMediaTime(sample.presentation, target);
+    afterTarget = presents && *presents == wam::media::MediaTimeOrder::Greater ? afterTarget + 1 : 0;
+    times.push_back(sample.presentation);
+    VTDecodeInfoFlags flags = 0;
+    if (VTDecompressionSessionDecodeFrame(session, sample.built.get(), 0, &times.back(), &flags) != noErr) {
+      reason = "VideoToolbox decode failed";
+      break;
+    }
+    VTDecompressionSessionWaitForAsynchronousFrames(session);
+  }
+  VTDecompressionSessionWaitForAsynchronousFrames(session);
+  VTDecompressionSessionInvalidate(session);
+  CFRelease(session);
+  if (sink.best == nullptr) {
+    if (error) *error = reason.empty() ? "decoder produced no frame" : reason;
+    return nullptr;
+  }
+  CGImageRef image = nullptr;
+  VTCreateCGImageFromCVPixelBuffer(sink.best, nullptr, &image);
+  CVPixelBufferRelease(sink.best);
+  if (image == nullptr) {
+    if (error) *error = "VTCreateCGImageFromCVPixelBuffer failed";
+    return nullptr;
+  }
+  if (actual) *actual = sink.bestTime;
+  return image;
+}
+
 // ---------------------------------------------------------------------------
 // Matroska
 // ---------------------------------------------------------------------------
 
 bool CopyMatroskaKeyframe(const std::filesystem::path& path,
-                          std::optional<MediaTime> target,
+                          std::optional<MediaTime> target, bool exact,
                           const Deadline& deadline,
                           wam::quicklook::ThumbnailFrame* out,
                           std::string* error) {
@@ -455,7 +571,32 @@ bool CopyMatroskaKeyframe(const std::filesystem::path& path,
     return false;
   }
 
-  out->image = DecodeOneAccessUnit(built.get(), format, deadline, error);
+  if (exact && target) {
+    bool first = true;
+    out->image = DecodeForwardTo(format, TargetWithin(target, descriptor->duration),
+        [&](ForwardSample* sample, std::string* reason) {
+          if (first) {
+            first = false;
+            sample->built = std::move(built);
+            sample->presentation = keyframe.presentationTime;
+            sample->decode = keyframe.decodeTime;
+            return true;
+          }
+          auto read = cursor->readNext(token);
+          auto* next = std::get_if<mkv::MatroskaCompressedSample>(&read);
+          if (next == nullptr) return false;
+          if (wam::macos::buildMatroskaCompressedSampleBuffer(inputs, *next, &sample->built, reason) !=
+              wam::macos::CompressedSampleBuildStatus::Built) return false;
+          sample->presentation = next->presentationTime;
+          sample->decode = next->decodeTime;
+          sample->keyFrame = next->keyFrame;
+          return true;
+        }, deadline, error, &out->presentationTime);
+    out->exact = out->image != nullptr;
+  } else {
+    out->presentationTime = keyframe.presentationTime;
+    out->image = DecodeOneAccessUnit(built.get(), format, deadline, error);
+  }
   CFRelease(format);
   if (out->image == nullptr) {
     return false;
@@ -469,7 +610,7 @@ bool CopyMatroskaKeyframe(const std::filesystem::path& path,
 // ---------------------------------------------------------------------------
 
 bool CopyMpegTsKeyframe(const std::filesystem::path& path,
-                        std::optional<MediaTime> target,
+                        std::optional<MediaTime> target, bool exact,
                         const Deadline& deadline,
                           wam::quicklook::ThumbnailFrame* out,
                         std::string* error) {
@@ -567,7 +708,32 @@ bool CopyMpegTsKeyframe(const std::filesystem::path& path,
     return false;
   }
 
-  out->image = DecodeOneAccessUnit(built.get(), format, deadline, error);
+  if (exact && target) {
+    bool first = true;
+    out->image = DecodeForwardTo(format, TargetWithin(target, descriptor->duration),
+        [&](ForwardSample* sample, std::string* reason) {
+          if (first) {
+            first = false;
+            sample->built = std::move(built);
+            sample->presentation = keyframe.presentationTime;
+            sample->decode = keyframe.decodeTime;
+            return true;
+          }
+          auto read = cursor->readNext(token);
+          auto* next = std::get_if<ts::MpegTsCompressedSample>(&read);
+          if (next == nullptr) return false;
+          if (wam::macos::buildMpegTsCompressedSampleBuffer(inputs, *next, &sample->built, reason) !=
+              wam::macos::CompressedSampleBuildStatus::Built) return false;
+          sample->presentation = next->presentationTime;
+          sample->decode = next->decodeTime;
+          sample->keyFrame = next->keyFrame;
+          return true;
+        }, deadline, error, &out->presentationTime);
+    out->exact = out->image != nullptr;
+  } else {
+    out->presentationTime = keyframe.presentationTime;
+    out->image = DecodeOneAccessUnit(built.get(), format, deadline, error);
+  }
   CFRelease(format);
   if (out->image == nullptr) {
     return false;
@@ -589,16 +755,16 @@ bool copyKeyframeImage(const std::filesystem::path& path, ThumbnailFrame* out,
 
 bool copyKeyframeImageAt(const std::filesystem::path& path,
                          std::optional<media::MediaTime> target,
-                         ThumbnailFrame* out, std::string* error) {
+                         ThumbnailFrame* out, std::string* error, bool exact) {
   const Deadline deadline{SteadyClock::now() + kThumbnailBudget};
 
   if (const std::optional<media::MediaSourceBackendKind> backend =
           media::containerBackendForExtension(path)) {
     switch (*backend) {
       case media::MediaSourceBackendKind::Matroska:
-        return CopyMatroskaKeyframe(path, target, deadline, out, error);
+        return CopyMatroskaKeyframe(path, target, exact, deadline, out, error);
       case media::MediaSourceBackendKind::MpegTs:
-        return CopyMpegTsKeyframe(path, target, deadline, out, error);
+        return CopyMpegTsKeyframe(path, target, exact, deadline, out, error);
       case media::MediaSourceBackendKind::Libavformat:
       case media::MediaSourceBackendKind::AVFoundation:
         // This provider claims only the two types AVFoundation does not
@@ -610,10 +776,10 @@ bool copyKeyframeImageAt(const std::filesystem::path& path,
   // LaunchServices routed a UTI this provider claims but whose extension it
   // does not recognise. Try Matroska then transport stream rather than
   // guessing: both refuse a foreign container from its header alone.
-  if (CopyMatroskaKeyframe(path, target, deadline, out, error)) {
+  if (CopyMatroskaKeyframe(path, target, exact, deadline, out, error)) {
     return true;
   }
-  return CopyMpegTsKeyframe(path, target, deadline, out, error);
+  return CopyMpegTsKeyframe(path, target, exact, deadline, out, error);
 }
 
 }  // namespace wam::quicklook
