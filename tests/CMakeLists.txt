@@ -262,6 +262,10 @@ if(TARGET wam_native_core)
   add_executable(wam_bug_properties_codec_test bug_properties_codec_test.cpp)
   target_link_libraries(wam_bug_properties_codec_test PRIVATE wam_native_core)
   add_test(NAME bug_properties_codec COMMAND wam_bug_properties_codec_test)
+  add_executable(wam_bug_properties_matroska_test
+    bug_properties_matroska_test.cpp)
+  target_link_libraries(wam_bug_properties_matroska_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_matroska COMMAND wam_bug_properties_matroska_test)
   set(WAM_MPEGTS_FIXTURE_DIR "${PROJECT_BINARY_DIR}/mpegts-fixtures-v1")
   add_test(NAME mpegts_fixture_setup
     COMMAND "${Python3_EXECUTABLE}"
