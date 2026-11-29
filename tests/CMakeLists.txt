@@ -321,6 +321,12 @@ if(TARGET wam_native_core)
     wam_native_media_dispatcher_test PRIVATE wam_native_core)
   add_test(NAME native_media_dispatcher
     COMMAND wam_native_media_dispatcher_test)
+  add_executable(wam_bug_properties_dispatcher_test
+    bug_properties_dispatcher_test.cpp)
+  target_link_libraries(
+    wam_bug_properties_dispatcher_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_dispatcher
+    COMMAND wam_bug_properties_dispatcher_test)
 
   add_executable(wam_playback_router_test
     playback_router_test.cpp)

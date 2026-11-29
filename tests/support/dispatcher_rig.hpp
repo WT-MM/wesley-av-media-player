@@ -226,6 +226,10 @@ class FakeSource final : public MediaSource {
     result.status = openStatus;
     result.generation = generation;
     result.actualDecodeStart = openActualDecodeStart;
+    if (!open) {
+      result.error = openError;
+      result.refusal = openRefusal;
+    }
     lastOpenOptions = options;
     lastOpenPath = path;
     if (open) {
@@ -387,6 +391,8 @@ class FakeSource final : public MediaSource {
   }
 
   MediaSourceOpenStatus openStatus{MediaSourceOpenStatus::Ready};
+  std::string openError;  // returned with a non-Ready openStatus
+  MediaRefusalClass openRefusal{MediaRefusalClass::None};
   bool seekAccepted{true};
   MediaTime openActualDecodeStart{0, 1000};
   std::optional<MediaTime> seekActualDecodeStart;
@@ -539,12 +545,27 @@ struct FakeConsumerState {
   // peer port is configured concurrently, so a test can land an owner-visible
   // event in the middle of the parallel configure window.
   std::function<void()> configureHook;
+  // Written to the error out-parameter of a configure() or trySample() that
+  // refuses (anything but Accepted or Backpressure), when non-empty.
+  std::string refusalText;
+  // What the port's failureText() reports (its own latched gate text).
+  std::string latchedFailureText;
 };
+
+void reportRefusal(const FakeConsumerState& state,
+                   NativeMediaConsumeResult result, std::string* error) {
+  if (error != nullptr && !state.refusalText.empty() &&
+      result != NativeMediaConsumeResult::Accepted &&
+      result != NativeMediaConsumeResult::Backpressure) {
+    *error = state.refusalText;
+  }
+}
 
 NativeMediaConsumeResult configureConsumer(
     FakeConsumerState& state, const MediaTrackDescriptor& track,
     MediaGeneration generation,
-    const NativeMediaGenerationTimeline& timeline) {
+    const NativeMediaGenerationTimeline& timeline,
+    std::string* error = nullptr) {
   ++state.configureCalls;
   state.configuredTrack = track.id;
   state.configuredGeneration = generation;
@@ -552,6 +573,7 @@ NativeMediaConsumeResult configureConsumer(
   if (state.configureHook) {
     state.configureHook();
   }
+  reportRefusal(state, state.configureResult, error);
   return state.configureResult;
 }
 
@@ -561,11 +583,13 @@ NativeMediaConsumeResult capacityConsumer(FakeConsumerState& state) {
 }
 
 NativeMediaConsumeResult sampleConsumer(
-    FakeConsumerState& state, NativeMediaSampleDelivery& delivery) {
+    FakeConsumerState& state, NativeMediaSampleDelivery& delivery,
+    std::string* error = nullptr) {
   ++state.sampleCalls;
   const NativeMediaConsumeResult result =
       scripted(state.sampleResults, state.sampleCursor,
                NativeMediaConsumeResult::Accepted);
+  reportRefusal(state, result, error);
   if (result == NativeMediaConsumeResult::Backpressure &&
       state.takeOnBackpressure) {
     static_cast<void>(delivery.take());
@@ -640,15 +664,15 @@ class FakeVideoConsumer final : public NativeVideoConsumer {
                                      MediaGeneration generation,
                                      const NativeMediaGenerationTimeline&
                                          timeline,
-                                     std::string*) override {
-    return configureConsumer(*state_, track, generation, timeline);
+                                     std::string* error) override {
+    return configureConsumer(*state_, track, generation, timeline, error);
   }
   NativeMediaConsumeResult capacity(MediaGeneration) override {
     return capacityConsumer(*state_);
   }
   NativeMediaConsumeResult trySample(NativeMediaSampleDelivery& delivery,
-                                     std::string*) override {
-    return sampleConsumer(*state_, delivery);
+                                     std::string* error) override {
+    return sampleConsumer(*state_, delivery, error);
   }
   NativeMediaConsumeResult discontinuity(const MediaDiscontinuity&,
                                           std::string*) override {
@@ -680,6 +704,9 @@ class FakeVideoConsumer final : public NativeVideoConsumer {
   }
   NativeMediaConsumerProgress close() noexcept override {
     return closeConsumer(*state_);
+  }
+  [[nodiscard]] const std::string& failureText() const noexcept override {
+    return state_->latchedFailureText;
   }
 
  private:
@@ -695,8 +722,8 @@ class FakeAudioConsumer final : public NativeAudioConsumer {
                                      MediaGeneration generation,
                                      const NativeMediaGenerationTimeline&
                                          timeline,
-                                     std::string*) override {
-    return configureConsumer(*state_, track, generation, timeline);
+                                     std::string* error) override {
+    return configureConsumer(*state_, track, generation, timeline, error);
   }
   bool resetRejectedConfiguration(MediaGeneration generation) noexcept override {
     expect(state_->configuredGeneration == generation, "retry retires exact configured generation");
@@ -708,8 +735,8 @@ class FakeAudioConsumer final : public NativeAudioConsumer {
     return capacityConsumer(*state_);
   }
   NativeMediaConsumeResult trySample(NativeMediaSampleDelivery& delivery,
-                                     std::string*) override {
-    return sampleConsumer(*state_, delivery);
+                                     std::string* error) override {
+    return sampleConsumer(*state_, delivery, error);
   }
   NativeMediaConsumeResult discontinuity(const MediaDiscontinuity&,
                                           std::string*) override {
@@ -741,6 +768,9 @@ class FakeAudioConsumer final : public NativeAudioConsumer {
   }
   NativeMediaConsumerProgress close() noexcept override {
     return closeConsumer(*state_);
+  }
+  [[nodiscard]] const std::string& failureText() const noexcept override {
+    return state_->latchedFailureText;
   }
 
  private:
