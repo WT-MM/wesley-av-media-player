@@ -1556,6 +1556,7 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
     MpegTsGenerationPlan plan{};
     plan.requestedTarget = target;
     plan.mode = mode;
+    plan.landedTick = landed.tick;
 
     // Refine forward from the bracket to the first video access unit that is
     // decodable from a cold decoder. Transport Stream has no index, so this is
@@ -1775,6 +1776,23 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
   }
 }
 
+namespace {
+
+// A cursor starts wherever the plan landed, so its walk has not seen the
+// timestamp wraps before that point. Seed both unwrappers with where the
+// landing sits on the origin walk's timeline: the stream origin plus the PCR
+// time elapsed since the first index entry.
+void seedWalkEpoch(StreamWalk& walk, const AssetState& state,
+                   const MpegTsGenerationPlan& plan) noexcept {
+  const std::int64_t first =
+      state.index.empty() ? plan.landedTick : state.index.front().tick;
+  const std::int64_t expected = state.originTick + (plan.landedTick - first);
+  walk.pts.seedNear(expected);
+  walk.dts.seedNear(expected);
+}
+
+}  // namespace
+
 std::unique_ptr<MpegTsCursor>
 MpegTsPreparedAsset::makeVideoCursor(const MpegTsGenerationPlan& plan) const
     noexcept {
@@ -1792,6 +1810,7 @@ MpegTsPreparedAsset::makeVideoCursor(const MpegTsGenerationPlan& plan) const
     impl->walk.video = true;
     impl->walk.splitsAccessUnits = splitsAccessUnits(state.video.codec);
     impl->walk.anchorSkip = plan.videoUnitSkipBytes;
+    seedWalkEpoch(impl->walk, state, plan);
     impl->position =
         alignPacketOffset(state.framing, plan.videoPacketOffset);
     return std::unique_ptr<MpegTsCursor>(new MpegTsCursor(std::move(impl)));
@@ -1815,6 +1834,7 @@ MpegTsPreparedAsset::makeAudioCursor(const MpegTsGenerationPlan& plan) const
     impl->walk.pid = state.audio.pid;
     impl->walk.codec = state.audio.codec;
     impl->walk.video = false;
+    seedWalkEpoch(impl->walk, state, plan);
     impl->position =
         alignPacketOffset(state.framing, plan.audioPacketOffset);
     return std::unique_ptr<MpegTsCursor>(new MpegTsCursor(std::move(impl)));

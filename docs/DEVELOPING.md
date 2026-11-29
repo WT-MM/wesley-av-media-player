@@ -62,6 +62,8 @@ workflow pins Qt 6.11.1.
 
 ```sh
 brew install cmake ninja qt mpv ffmpeg pkg-config
+# mpv 0.42's pkg-config file requires libarchive, which Homebrew keeps keg-only.
+export PKG_CONFIG_PATH="$(brew --prefix libarchive)/lib/pkgconfig"
 cmake -S . -B build -G Ninja \
   -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/qt \
   -DCMAKE_BUILD_TYPE=Release \

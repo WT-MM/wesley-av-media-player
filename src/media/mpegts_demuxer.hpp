@@ -185,6 +185,9 @@ struct MpegTsGenerationPlan {
   // H.264/HEVC: payload bytes of the PES at videoPacketOffset that precede the
   // first access unit (a unit may begin mid-PES).
   std::uint32_t videoUnitSkipBytes{0};
+  // The exact index entry the bisection landed on; cursors seed their
+  // timestamp unwrappers from it (seedWalkEpoch).
+  std::int64_t landedTick{0};
   MediaSeekMode mode{MediaSeekMode::Accurate};
 };
 
