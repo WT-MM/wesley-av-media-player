@@ -82,6 +82,12 @@ wrap.
 
 ## Findings that are not failures
 
+The first three below have since been fixed on main by fix/findings-sweep
+("Let MPEG-TS seek planning land on the file's last access unit", "Keep an
+ADTS frame whose header straddles the opening audio PES", "Write
+otherDataLenBits as a LatmGetValue in the LOAS fixture"); TS-06 and P-01
+accept the fixed behaviour, so they still pass. The text is kept as found.
+
 - **A seek to a keyframe that is the file's last access unit starts one
   keyframe early.** The plan's refine scan (`planGeneration`) completes a unit
   only when the next one begins, and at end of stream never finishes the open
@@ -102,12 +108,12 @@ wrap.
   form (9 bits) where 14496-3 and the parser use LatmGetValue (10 bits). A test
   instrument defect, not a player one; TS-07 does not combine the two.
 - **CoreVideo names the BT.2020 transfers (ISO 14 and 15) `ITU_R_709_2`, but
-  `mediaTransferFunctionFromIso` refuses them** (P-02 states this as its one
-  exception). The header says this is deliberate: the MP4 route does not model
-  them and no fixture proves how they present. Whether an MP4 whose `colr`
-  states transfer 14 reaches the AVFoundation route as the 709 string -- and
-  so is admitted there while the same stream in .ts or .mkv is refused -- was
-  not checked; it needs a real or synthetic MP4, not a pure property.
+  `mediaTransferFunctionFromIso` refused them.** P-02 first stated this as its
+  one exception. Since fixed on main by "Read BT.2020 transfers 14 and 15 as
+  the BT.709 curve" (fix/findings-sweep): CoreMedia was measured to read an MP4
+  `colr` transfer of 14 as the 709 string, so the AVFoundation route admitted
+  what .ts and .mkv refused. The ISO mapping and the bitstream colour gate now
+  admit both, and P-02 checks them with no exception; V-03's model follows.
 - **DocType padding is bounded**: "matroska" plus at most two NULs. Beyond
   that the header is refused by a stated ten-byte limit.
 
@@ -202,7 +208,7 @@ this way and the worktree restored.
 | C-11 | For any WAVEFORMATEX record near the valid shape, the Matroska A_MS/ACM route admits it exactly when the shared parser does, exactly when its geometry is standard (headers, stereo IMA 8-byte groups, frame count, MS coefficient table), and an admitted geometry decodes a well-formed block. | `tests/bug_properties_codec_test.cpp` | Stereo IMA group rule removed (the B060 gap): 890/6000 fail. Parser returns without the shared validation: 2318/6000 fail. |
 | C-12 | For every depth 0..64, channel count and rate, A_PCM/INT/LIT is admitted at exactly 8/16/24/32 bits and FLOAT at 32; the format is packed, float only for FLOAT, signed exactly when integer and wider than 8 bits, with channels x depth / 8 bytes per frame. Exhaustive. | `tests/bug_properties_codec_test.cpp` | 8-bit integer PCM flagged signed (the B187 defect): 8 cases fail. |
 | C-13 | For every colour triple, range and chroma siting, a 4:2:0 track's colour verdict at 10 bits is its verdict at 8 bits. Exhaustive. | `tests/bug_properties_codec_test.cpp` | 10-bit requires explicit BT.709 primaries and transfer (the B370 defect): 360 cases fail. |
-| P-02 | For every ISO/IEC 23091-2 code 0..255 on each axis, code 2 alone reads as Unknown; every named value the decoder route spells round-trips through its CoreMedia extension; and wherever CoreVideo names a code point, the decoder route reads that name as the ISO mapping's value. Exhaustive; transfers 14 and 15 are a stated exception (see findings). | `tests/bug_properties_platform_test.cpp` | Primaries 2 mapped to OtherExplicit (B368): fails. Primaries 5 (EBU 3213) admitted as BT.601 (B242's too-wide mapping): fails. Primaries 9 mapped to BT.709: fails. |
+| P-02 | For every ISO/IEC 23091-2 code 0..255 on each axis, code 2 alone reads as Unknown; every named value the decoder route spells round-trips through its CoreMedia extension; and wherever CoreVideo names a code point, the decoder route reads that name as the ISO mapping's value. Exhaustive, transfers 14 and 15 included (they were a stated exception until the findings-sweep fix admitted them). | `tests/bug_properties_platform_test.cpp` | Primaries 2 mapped to OtherExplicit (B368): fails. Primaries 5 (EBU 3213) admitted as BT.601 (B242's too-wide mapping): fails. Primaries 9 mapped to BT.709: fails. |
 | P-03 | For every size, the untagged default is BT.601 matrix with SMPTE-C primaries exactly when the surface fits 1024x576, BT.709 otherwise, BT.709 transfer either way. | `tests/bug_properties_platform_test.cpp` | SD bound back to width <= 704 (the libavcodec route's rule, B088): 765/6000 fail. |
 | P-04 | For any track and output, an output that does not convert transfer and gamut refuses every transfer and primaries other than unknown/BT.709, and the verdict at rotation r is the verdict at r + 360k. A static_assert pins that the codec has no default. | `tests/bug_properties_platform_test.cpp` | PQ/HLG let through the scene-graph route (B203): 90/6000 fail. Primaries check removed: 162/6000. Rotation not normalised (B098): 747/6000. Codec defaulted to Unknown again (B068): the test no longer compiles. |
 | V-03 | For any 12-byte vpcC, the parser admits it exactly when it is version 1 with no flags or init data, profile 0 at 8 bits or 2 at 10, 4:2:0, with a supported SDR (or admitted HDR) colour description; it then reports exactly the record's profile, depth, range and colour, and the record built for the decoder reads back to the same facts. | `tests/bug_properties_config_test.cpp` | Range bit not read: 351/6000 fail. Range bit not written into the decoder's record: 351/6000. Description-present rule inverted: 1175/6000. |
