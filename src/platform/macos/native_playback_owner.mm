@@ -745,6 +745,25 @@ void NativePlaybackOwner::consumeLifecycle(const NativeMediaSessionFact& fact, b
       auto transition = router_.onNativeStarted(event, nextTick());
       if (!applied(transition)) return;
       publishLifecycle(event, admissionRouteChoice);
+      // The host hears Started before the start's run state is sent, and its
+      // handlers may reenter: a seek or pause issued as the open lands
+      // reserves a newer serial (a CommitSeek, or a newer SetRunState) and
+      // has already been sent. This run state is then stale -- the session
+      // rejects a run state for the old generation while a commit is pending
+      // -- and the newer command, or CommitReady's run state, carries the
+      // current intent. Send it only if it is still the router's latest.
+      if (transition.action &&
+          transition.action->kind ==
+              playback_router::ActionKind::NativeSetRunState) {
+        const playback_router::Snapshot now = router_.snapshot();
+        const native_protocol::SetRunState& command =
+            transition.action->runState;
+        if (now.state != playback_router::State::NativeActive ||
+            now.serial != command.stamp.serial ||
+            now.generation != command.generation) {
+          return;
+        }
+      }
       execute(std::move(transition));
     } else if constexpr (std::is_same_v<Event, native_protocol::Ended>) {
       auto transition = router_.onNativeEnded(event, nextTick());
