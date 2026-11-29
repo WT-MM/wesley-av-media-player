@@ -29,9 +29,7 @@
 //   END (0x80)  end of display set
 //
 // In Matroska each Block payload holds the segments of one display set with no
-// further framing, and the Block timestamp supplies the time. In a standalone
-// .sup file every segment is additionally prefixed by a 10-byte header
-// ("PG", PTS u32, DTS u32) at 90 kHz; parseSupStream reads that form.
+// further framing, and the Block timestamp supplies the time.
 //
 // Qt-free and Apple-free by the same argument as subtitle_text.hpp.
 namespace wam::media::subtitles::pgs {
@@ -50,9 +48,6 @@ struct Segment {
   SegmentType type{SegmentType::End};
   // Points into the caller's buffer; valid only as long as that buffer is.
   std::span<const std::uint8_t> payload;
-  // 90 kHz presentation timestamp. Meaningful only for .sup input; a Matroska
-  // Block carries its own timestamp and leaves this zero.
-  std::uint32_t presentationTimestamp90k{0};
 };
 
 // Splits one un-prefixed segment run (a Matroska Block payload). A trailing
@@ -60,12 +55,6 @@ struct Segment {
 [[nodiscard]] bool parseSegments(std::span<const std::uint8_t> bytes,
                                  std::vector<Segment>* out,
                                  std::string* error);
-
-// Splits a standalone .sup elementary stream, honouring the 10-byte
-// "PG" + PTS + DTS header on every segment.
-[[nodiscard]] bool parseSupStream(std::span<const std::uint8_t> bytes,
-                                  std::vector<Segment>* out,
-                                  std::string* error);
 
 // ---------------------------------------------------------------------------
 // Segment payload parsers. Each is total: it either fills its output and
@@ -195,9 +184,6 @@ class TrackDecoder {
   // `error()` without failing the track.
   bool appendBlock(std::span<const std::uint8_t> payload,
                    std::int64_t timestampNanoseconds);
-
-  // Feeds a whole standalone .sup stream, using its own 90 kHz timestamps.
-  bool appendSupStream(std::span<const std::uint8_t> bytes);
 
   // Closes any cue still open at `endNanoseconds` and returns the track. The
   // decoder must not be used afterwards.
