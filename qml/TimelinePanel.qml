@@ -89,6 +89,12 @@ Item {
     function zoomBy(factor) {
         zoomAt(factor, -1);
     }
+    // Zooms so [from, to] fills the view (a tenth of margin each side).
+    function zoomToSpan(from, to) {
+        const span = Math.max(editor.frameDuration, to - from);
+        pixelsPerSecond = clampZoom(lanes.width / (span * 1.2));
+        lanes.contentX = Math.max(0, Math.min(Math.max(0, lanes.contentWidth - lanes.width), (from - span * 0.1) * pixelsPerSecond));
+    }
     function zoomToFit() {
         pixelsPerSecond = clampZoom((lanes.width - 24) / Math.max(1, editor.duration));
         lanes.contentX = 0;
@@ -734,6 +740,7 @@ Item {
                     id: lane
                     required property var modelData
                     required property int index
+                    objectName: "lane" + modelData.index
                     readonly property int trackIndex: modelData.index
                     readonly property bool video: modelData.kind === "video"
                     width: lanes.contentWidth
@@ -829,20 +836,97 @@ Item {
                             target: view.theme
                             function onDarkChanged() { if (lane.overview) overviewCanvas.requestPaint(); }
                         }
+                        Connections {
+                            target: view.editor
+                            function onSelectionChanged() { if (lane.overview) overviewCanvas.requestPaint(); }
+                        }
+                        // How many of this lane's clips are selected (for the
+                        // badge and assistive tech alike).
+                        property int selectedCount: 0
                         onPaint: {
                             const g = getContext("2d");
                             g.reset();
-                            g.fillStyle = lane.video ? view.theme.videoFill : view.theme.audioFill;
-                            g.strokeStyle = lane.video ? view.theme.videoEdge : view.theme.audioEdge;
                             const b = lane.clipModel ? lane.clipModel.blocks : [];
-                            for (let i = 0; i + 1 < b.length; i += 2) {
+                            const chosen = {};
+                            for (const id of view.editor.selection)
+                                chosen[id] = true;
+                            let count = 0;
+                            const selected = [];
+                            g.fillStyle = lane.video ? view.theme.videoFill : view.theme.audioFill;
+                            for (let i = 0; i + 2 < b.length; i += 3) {
                                 const x0 = (b[i] - view.visibleStart) * view.pixelsPerSecond;
                                 const w = Math.max(1, b[i + 1] * view.pixelsPerSecond - 1);
-                                g.fillRect(x0, 3, w, height - 6);
+                                if (chosen[b[i + 2]]) {
+                                    selected.push(x0, w);
+                                    ++count;
+                                } else {
+                                    g.fillRect(x0, 3, w, height - 6);
+                                }
                             }
+                            // Selected blocks on top, in the accent, at least
+                            // 3 px wide with a tick above, so one picked out of
+                            // hundreds is seen.
+                            g.fillStyle = view.theme.accent;
+                            for (let k = 0; k < selected.length; k += 2) {
+                                const w = Math.max(3, selected[k + 1]);
+                                const x0 = selected[k] - (w - selected[k + 1]) / 2;
+                                g.fillRect(x0, 3, w, height - 6);
+                                g.fillRect(x0 - 2, 0, w + 4, 3);
+                            }
+                            selectedCount = count;
                         }
                         Accessible.role: Accessible.StaticText
-                        Accessible.name: lane.modelData.name + ", " + (lane.clipModel ? lane.clipModel.spanCount : 0) + " clips; zoom in to edit them"
+                        Accessible.name: lane.modelData.name + " overview, " + (lane.clipModel ? lane.clipModel.spanCount : 0)
+                            + " clips, " + selectedCount + " selected; click a block to select it, double-click to zoom to it"
+                        // Hit-tested against the model, not delegates: the
+                        // block under the pointer (or within 2 px).
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            function hit(mouse) {
+                                const seconds = view.visibleStart + mouse.x / view.pixelsPerSecond;
+                                return view.editor.clipAt(lane.modelData.index, seconds, 2 / view.pixelsPerSecond);
+                            }
+                            onPressed: mouse => {
+                                const id = hit(mouse);
+                                if (id <= 0) {
+                                    mouse.accepted = false;  // empty space: the rubber band
+                                    return;
+                                }
+                                view.clipFocusWanted = false;
+                                view.forceActiveFocus();
+                                const cmd = (mouse.modifiers & Qt.ControlModifier) !== 0 || (mouse.modifiers & Qt.MetaModifier) !== 0;
+                                view.editor.selectClip(id, cmd ? 1 : (mouse.modifiers & Qt.ShiftModifier) !== 0 ? 2 : 0);
+                            }
+                            onDoubleClicked: mouse => {
+                                const span = view.editor.clipSpan(hit(mouse));
+                                if (span.length === 2)
+                                    view.zoomToSpan(span[0], span[1]);
+                            }
+                        }
+                    }
+                    // The overview's state, for sighted users too: a badge
+                    // at the lane's visible left edge.
+                    Rectangle {
+                        visible: lane.overview
+                        x: lanes.contentX + 6
+                        y: 5
+                        z: 5
+                        width: badge.implicitWidth + 12
+                        height: badge.implicitHeight + 4
+                        radius: 4
+                        color: view.theme.raised
+                        border.color: view.theme.hairlineStrong
+                        Accessible.ignored: true
+                        Text {
+                            id: badge
+                            anchors.centerIn: parent
+                            text: "Overview · " + (lane.clipModel ? lane.clipModel.spanCount : 0) + " clips"
+                                + (overviewCanvas.selectedCount > 0 ? " · " + overviewCanvas.selectedCount + " selected" : "")
+                                + " — double-click to zoom in"
+                            color: view.theme.text2
+                            font.pixelSize: view.theme.small
+                        }
                     }
                     Repeater {
                         model: lane.clipModel

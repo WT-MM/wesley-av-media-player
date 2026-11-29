@@ -18,11 +18,20 @@ Read against the captures `editor-scratch/final-{1440,1920}-{light,dark}.png`
   with a search field. Drag an item onto a track to place it; double-click
   or Return appends it; right-click for Append / Insert at Playhead. Empty,
   it says *Drop media here*.
-- **Program monitor** (top centre). The timeline's picture, embedded in the
-  panel (see *The embedded viewer*), black and letterboxed, with optional
-  action/title-safe guides. Under it: the playhead timecode (accent), Mark
-  In/Out, Start, step back, play/pause, step forward, End, Loop, and the
-  duration and In/Out readouts, all in a tabular monospaced face.
+- **Monitor** (top centre), two tabs. **Program** is the timeline's
+  picture, embedded in the panel (see *The embedded viewer*), black and
+  letterboxed, with optional action/title-safe guides. **Source** shows a
+  bin item opened by double-clicking it (or Open in Source Monitor): its
+  own player, a scrub bar with the source's In–Out shaded, and, beside the
+  transport, **V** / **A** (take the picture, the sound), **Insert**,
+  **Overwrite** and **Fit to Fill**. One tab plays at a time, and the
+  transport keys (Space, J/K/L, arrows, Home/End) and I/O drive whichever
+  shows. Under the picture: the position timecode (accent), Mark In/Out,
+  Start, step back, play/pause, step forward, End, Loop (Program), and the
+  duration (Program) or marked length (Source) and In/Out readouts, in a
+  tabular monospaced face. While a roll or ripple trim is dragged, Program
+  shows the cut **two-up**: the outgoing clip's last frame beside the
+  incoming clip's first, labelled, live.
 - **Inspector** (top right). The selected clip's track, start, end,
   duration, source in/out, format, codec and sound; with several selected,
   their count and total length. Then its effects, each an undoable edit
@@ -34,8 +43,8 @@ Read against the captures `editor-scratch/final-{1440,1920}-{light,dark}.png`
 - **Timeline** (bottom ~45%). A tool strip — Selection (V), Blade (B/C),
   Snapping (S), Ripple/Overwrite (what a drop from the bin does), Split,
   Ripple Delete, Undo, Redo; timecode, zoom out/in, a zoom slider, Fit (\).
-  Track headers (V2 above V1, then A1…) with lock, visibility (video) or
-  mute/solo (audio), and a drag-to-resize bottom edge; right-click a header
+  Track headers (V2 above V1, then A1…) with target (T), lock, sync lock,
+  visibility (video) or mute/solo (audio), and a drag-to-resize bottom edge; right-click a header
   to add a track. A ruler with ticks that adapt to the zoom (only the
   visible span is drawn), the In/Out range shaded, and a playhead with a
   draggable head. Clips are rounded blocks — video in blue with a filmstrip,
@@ -53,7 +62,11 @@ Read against the captures `editor-scratch/final-{1440,1920}-{light,dark}.png`
 
 | | |
 | --- | --- |
-| Place media | drag from the bin to a track (ripple insert, or overwrite in Overwrite mode); Return / double-click appends |
+| Place media | drag from the bin to a track (ripple insert, or overwrite in Overwrite mode); Return appends; double-click opens it in the Source monitor |
+| Three-point edits | in the Source monitor mark In/Out (I, O); on the timeline mark In and/or Out (or not: the playhead); `,` inserts, `.` overwrites onto the targeted tracks (T). Any three of the four points decide the fourth (a timeline Out alone backtimes); four points that disagree are refused with a message, or ⇧F fits the source to the range by retiming it; V / A take only the picture or the sound; drag the Source picture to a track to place its marked range there. The playhead then waits after the edit and the timeline marks are used up |
+| Sync lock | the sync switch in a track header: ripple edits elsewhere (insert, ripple delete, ripple trim) open or close the same time on that track too, splitting through a clip to open time and refusing to close time over one |
+| Two-up trim | drag a cut with the Roll tool (N), or ⌘-drag an edge (ripple): Program shows outgoing last frame / incoming first frame |
+| Zoomed out | past 300 clips in view a lane is an overview: click a block to select it (⇧ adds, ⌘ toggles), double-click to zoom to it; selected blocks are drawn in the accent, and a badge names the overview and the selection |
 | Select | click; ⇧-click adds; ⌘-click toggles; drag on empty track space for a rubber band (⇧ adds); ⌘A / ⇧⌘A |
 | Move | drag a clip (every selected clip moves together); ⌥← ⌥→ swaps it with its neighbour |
 | Trim | drag a clip's edge |
@@ -67,7 +80,7 @@ Read against the captures `editor-scratch/final-{1440,1920}-{light,dark}.png`
 | Keyframes | the diamond beside Gain, Position, Scale or Opacity adds or removes a key at the playhead; Ease shapes it; diamonds on the clip drag in time |
 | Finder | drop files on a track to import and place them there (anywhere else: into the bin) |
 | Layout | drag the splitters (remembered); \` maximises the panel under the pointer; View > Small / Medium / Large Tracks; fold inspector groups by their headers |
-| Targets | the T switch in a track header: Insert, Append and a picture's sound go there |
+| Targets | the T switch in a track header: Insert, Overwrite, Append and a picture's sound go there |
 | Interchange | File > Export / Import Edit List… (CMX3600 `.edl` or `.fcpxml`); File > Archive Project…; whatever the format cannot carry is named in the status line, and after an import also in a list |
 | Linked sound | a source with picture and sound lands with its sound on the first unlocked audio track, linked: they select, move, trim, split, retime and delete together. Clip > Unlink / Link |
 | Fades, gain, speed, placement | the inspector, or drag a fade handle on the clip |
@@ -105,7 +118,8 @@ steps; it goes away once there is a clip, and **Help > Getting Started**
 1. Import media: ⌘I, or drop files on the window. Drop them on a track to
    place them there.
 2. Put clips on the timeline: drag from the bin, or select a bin item and
-   press Return.
+   press Return; or double-click it to open it in the Source monitor, mark
+   In and Out (I, O) and press `,` to insert it at the playhead.
 3. Play with Space. Cut with ⌘K at the playhead or the Blade tool. Trim by
    dragging a clip's edges.
 4. Shape clips in the inspector: sound, speed, picture, colour and
@@ -136,6 +150,11 @@ steps; it goes away once there is a clip, and **Help > Getting Started**
 | ⇧I | Go to In |
 | ⇧O | Go to Out |
 | ⌥X | Clear In and Out |
+| ⌘1 | Source Monitor |
+| ⌘2 | Program Monitor |
+| , | Insert (source In–Out at the timeline In or playhead) |
+| . | Overwrite |
+| ⇧F | Fit to Fill (retime the source In–Out onto the timeline In–Out) |
 | V | Selection Tool |
 | B or C | Blade Tool |
 | Y | Slip Tool (drag a clip to change its content, not its place) |
@@ -501,20 +520,20 @@ one FFmpeg argument list, never a shell string.
   `round(duration / frame)` frames (a property); the end-to-end test also
   checks the colours of a red-to-blue dissolve and a picture-in-picture.
 
-## Project file format (version 6)
+## Project file format (version 7)
 
 UTF-8 text, one record per line, `\n`-terminated, single spaces. Times are
 integer **ticks** of 1/705,600,000 s.
 
 ```
-wam-timeline 6                   (1-5 are still read, then migrate)
+wam-timeline 7                   (1-6 are still read, then migrate)
 rate <num> <den>                 project frame rate, e.g. 30000 1001
 size <width> <height>            output size, even, 16..8192
 next <id>                        next unused id
 media <id> <duration> <video 0|1> <audio 0|1> <width> <height> <path>
 title <id> <size> <rrggbbaa> <l|c|r> <t|m|b> <font|-> <text|->     (v3)
 ...
-track video|audio <id> <switches>   switches: any of l m s h, or -   (v3)
+track video|audio <id> <switches>   switches: any of l m s h y, or -  (v3; y v7)
 clip <id> <media> <in> <out> <start> [key=value ...]
 key <clip> <opacity|x|y|scale|gain> <at> <value> <linear|ease>       (v5)
 cmarker <clip> <at> <colour> <name|->                                (v6)
@@ -533,6 +552,7 @@ end
     `cropt=` / `cropr=` / `cropb=` (1/10000), `rot=` (centi-degrees),
     `fliph=` / `flipv=`;
   - **v6:** `label=` (0…7).
+  - **v7:** the track switch `y` (sync lock).
 
   A clip lasts `(out − in) · 64 / speed`. A key or clip marker follows its
   clip; key and marker times are clip-relative.
@@ -581,11 +601,14 @@ opening at the frame, which is one request instead of two either way.
   - autosave write 1.4 ms;
   - undo: all 200 steps in about 230 KB (it was about 0.5 MB per step,
     trimmed to about 120 steps by a 64 MB bound);
-  - scroll/zoom over the zoomed-out view: mean 20 ms, p95 about 95 ms.
+  - scroll/zoom over the zoomed-out view: mean 20 ms, p95 about 95 ms;
+  - a click on an overview lane selects the clip under it, hit-tested
+    against the model (`EditorController::clipAt`, a binary search), not
+    against delegates, which the overview does not build; ⇧-click adds.
 
   The fixes: lanes build delegates only for the clips in the loaded span;
-  past 300 in view a lane draws an overview canvas instead (zoom in to
-  edit); one shared clip context menu instead of one per clip; the track
+  past 300 in view a lane draws an overview canvas instead (selectable;
+  zoom in to trim); one shared clip context menu instead of one per clip; the track
   list built once per change; and small computed properties (selected clip,
   selection length, counts) instead of bindings that walked every clip.
 - **An edit at that size takes 4.8 ms** (500 scripted edits; it was about
@@ -621,13 +644,19 @@ opening at the frame, which is one request instead of two either way.
 
 ## The acceptance test
 
-`ui_editoracceptance` builds a short edit through the editor's own seams:
+`ui_editoracceptance` builds a short edit through the editor's own seams,
+the way an editor cuts — each source opened in the Source monitor, marked,
+and placed by a three-point edit:
 - four sources (dialogue with a 440 Hz tone, blue b-roll, 220 Hz music, a
   green cutaway);
-- dialogue trimmed with its linked sound;
-- b-roll trimmed to leave a handle and dissolved in;
-- the cutaway graded to grey;
-- a placed picture-in-picture on V2;
+- dialogue: source In 0 / Out 15, inserted at the playhead with its
+  linked sound;
+- b-roll: source In 1 / Out 10 (leaving a handle), inserted where the
+  playhead waits after the first edit, and dissolved in;
+- the cutaway: source In/Out and a timeline In, overwritten, then graded
+  to grey;
+- a picture-in-picture dragged from the Source monitor onto V2 with its
+  marked range, then placed;
 - a title with fades;
 - music on A2 with a 3 s fade-out, ducked 18 dB under the dialogue by gain
   keyframes.
@@ -637,8 +666,9 @@ It is exported with the YouTube 1080p preset, then checked: H.264 at
 picture-in-picture top right at 10 s; the dialogue picture before the
 dissolve and the b-roll after it; the cutaway grey; and, band-filtered, the
 music 16 dB lower under the dialogue than without it, fading at the end,
-with the dialogue heard. Three-point editing is not in it, because the
-source monitor is not built yet.
+with the dialogue heard. Before the export it checks the edits themselves:
+the clips' places, lengths and source In points, the linked dialogue
+sound and no sound under the b-roll, and the playhead after the edit.
 
 ## Accessibility
 
@@ -669,14 +699,22 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
 ## Known limits
 
 - **Not built:**
-  - the source monitor with three-point editing, and a two-up trim
-    monitor;
   - compound clips;
-  - sync-lock;
   - one clock for preview sound: unlinked sound stays 35–80 ms behind; see
     the design.
 - **Preview:** at most two layers live; the native route's effect and
-  composite pixels are checked only while the screen is unlocked.
+  composite pixels are checked only while the screen is unlocked. The
+  two-up trim view shows frames as cut, without their effects.
+- **Source monitor:** a tab, not a second monitor beside Program (at
+  1440×900 two monitors would leave neither a usable picture); titles do
+  not open in it; its marks are remembered per source for the session,
+  not saved with the project; like Program it has no reverse play (J
+  steps back a second).
+- **Sync lock:** off by default; a reorder (⌥←/→) and slide do not ripple
+  locked tracks; closing time on a locked track is refused, never cut,
+  when a clip lies in the span.
+- **Overview lanes:** select only; trims, moves and fades need the clip's
+  delegate, so zoom in (double-click a block).
 - **Interchange:** EDL carries V1/A1 cuts and V1 dissolves only. FCPXML
   carries every track with speed, placement, opacity, gain, fades,
   keyframes and titles, but not effects (colour, crop, rotation, flip),
@@ -696,12 +734,11 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
 
 ## Next steps
 
-1. **A source monitor** with In/Out and insert/overwrite to the target
-   tracks (the target selectors exist), three-point edits, and a two-up
-   trim monitor.
+1. **Source monitor depth**: source marks saved with the project, a
+   match frame, and replace/fit edits from the timeline's clip.
 2. **One clock for preview sound**: the slave start in the design.
 3. **Interchange breadth**: FCPXML dissolves (`<transition>` with handles),
    markers, crop and rotation (`adjust-crop`, `adjust-transform
    rotation`), an A/V spine clip read as a linked picture and sound, and
    EDL `M2` speed lines.
-4. Compound clips, sync-lock, more transitions, proxies.
+4. Compound clips, more transitions, proxies.

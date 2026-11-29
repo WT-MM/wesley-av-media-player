@@ -1247,6 +1247,32 @@ constexpr Verb kVerbs[] = {
        if (kind == QLatin1String("release") || kind == QLatin1String("click"))
          send(QEvent::MouseButtonRelease, Qt::NoButton);
      }},
+    // editorclicklane:<track>:<seconds>[:shift|cmd] -- a left click on that
+    // track's lane at that time, through the window (as the pointer would:
+    // delegates, or the overview's model hit-test, take it).
+    {QLatin1StringView("editorclicklane"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       QQuickWindow *quick = e != nullptr ? e->window() : nullptr;
+       if (quick == nullptr) return;
+       const auto *timeline = quick->findChild<QQuickItem *>(QStringLiteral("timeline"));
+       auto *lane = findItem(quick->contentItem(), QStringLiteral("lane%1").arg(c.fields.value(1).toInt()));
+       if (timeline == nullptr || lane == nullptr) return;
+       const double pps = timeline->property("pixelsPerSecond").toDouble();
+       const QPointF at = lane->mapToScene(QPointF(c.number(2) * pps, lane->height() / 2));
+       const QString mods = c.fields.value(3);
+       const Qt::KeyboardModifiers modifiers = mods == QLatin1String("shift") ? Qt::ShiftModifier
+                                              : mods == QLatin1String("cmd") ? Qt::ControlModifier : Qt::NoModifier;
+       for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+         QMouseEvent event(type, at, at, quick->mapToGlobal(at), Qt::LeftButton,
+                           type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, modifiers,
+                           Qt::MouseEventSynthesizedByApplication);
+         QCoreApplication::sendEvent(quick, &event);
+       }
+       Report(QLatin1StringView("EDITOR_CLICK"))
+           .add("x", at.x(), 1).add("y", at.y(), 1)
+           .add("hit", e->clipAt(c.fields.value(1).toInt(), c.number(2), 2 / std::max(1e-9, pps)))
+           .add("selected", e->selectedClip());
+     }},
     // editorresize:<w>:<h>: resize the editor window.
     {QLatin1StringView("editorresize"), [](const VerbContext &c) {
        EditorController *e = editorOf(c);

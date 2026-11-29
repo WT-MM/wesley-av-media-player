@@ -16,8 +16,9 @@ namespace wam::qt {
 // id against the rows -- a changed clip is one dataChanged, an added or
 // removed one is one insert or remove -- so an edit touches the delegates it
 // changed instead of rebuilding the lane. Past kOverview clips in the span
-// the rows are empty and `blocks` carries [start, duration, ...] for the
-// lane's overview drawing.
+// the rows are empty and `blocks` carries [start, duration, id, ...] for
+// the lane's overview drawing (clicks on it hit-test the model:
+// EditorController::clipAt).
 class ClipLaneModel final : public QAbstractListModel {
   Q_OBJECT
   Q_PROPERTY(bool overview READ overview NOTIFY overviewChanged)

@@ -45,7 +45,7 @@ void ClipLaneModel::apply() {
     const double duration = c.value(QStringLiteral("duration")).toDouble();
     if (start + duration < from_ || start > to_) continue;
     next.emplace_back(std::uint32_t(c.value(QStringLiteral("id")).toUInt()), c);
-    blocks << start << duration;
+    blocks << start << duration << next.back().first;
   }
   const bool overview = next.size() > std::size_t(kOverview);
   span_count_ = int(next.size());

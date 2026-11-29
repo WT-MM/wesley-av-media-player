@@ -161,6 +161,13 @@ public:
   // The incremental clip model of the track at `index` (stable per track id).
   Q_INVOKABLE QObject *clipModel(int index);
   Q_INVOKABLE bool isEdge(double seconds, int excludeClip) const;
+  // The clip on track `track` under `seconds`, or the nearest within
+  // `tolerance` seconds (a block narrower than a pixel), or 0: hit-testing
+  // against the model, for the zoomed-out overview where clips have no
+  // delegates.
+  Q_INVOKABLE int clipAt(int track, double seconds, double tolerance) const;
+  // [start, end] in seconds of a clip, for zooming to it; empty if none.
+  Q_INVOKABLE QVariantList clipSpan(int clipId) const;
   [[nodiscard]] QVariantList media() const;
   [[nodiscard]] double duration() const;
   [[nodiscard]] double frameDuration() const;

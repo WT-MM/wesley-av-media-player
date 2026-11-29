@@ -433,8 +433,15 @@ elif case == 'editortracks':
         'editorselect:0:0@200', 'editoraction:addDissolve@200', 'editorreport@300',
         'editorplayhead:1@300', 'editoraction:playPause@300', 'editorreport@1600',
         'editoraction:playPause@100', f'editorsave:{root}/tracks.wamedit@100', 'editorformat:0@100',
-        f'editorexport:{exported}@300'])
-    log, reports, _ = run(case, [], script, ms=20000)
+        f'editorexport:{exported}@2500',
+        # Sync lock: A2 (the bed) locked, then a ripple trim of a's tail by
+        # +1 s -- b and its sound move to 5 s, the bed opens 1 s at 4 s,
+        # the unlocked V2 overlay stays.
+        'editorflag:3:synclock:1@100', 'editorclip:0:0:rippletail:1@300', 'editorreport@200',
+        # The two-up trim view of a roll of that cut by +0.5 s: a's last
+        # frame (5.5 s - 1 frame) beside b's first (1.5 s).
+        'editortrimview:0:0:end:0.5:roll@900', 'editorreport@100', 'editortrimview:end@300'])
+    log, reports, _ = run(case, [], script, ms=24000)
     rows = of(reports, 'test_editor')
     check(len(rows) >= 2, 'reports arrived')
     first = rows[0]['tracks']
@@ -456,6 +463,20 @@ elif case == 'editortracks':
                             'stream=nb_read_frames', '-of', 'csv=p=0', str(exported)], capture_output=True, text=True, timeout=60)
     check(probe.stdout.strip() == '375', f'12.5 s of frames (the bed runs longest): {probe.stdout}')
     check('rejected an internal lifecycle command' not in log, 'no native route failure')
+    spans = lambda t: [(round(c['start'], 2), round(c['dur'], 2)) for c in t]
+    check(len(rows) >= 4, f'four reports: {len(rows)}')
+    if len(rows) >= 4:
+        locked = rows[2]['tracks']
+        check(spans(locked[0]) == [(0, 5), (5, 5)] and spans(locked[2]) == [(0, 5), (5, 5)],
+              f'a ripple trim moves V1 and its linked sound: {spans(locked[0])} {spans(locked[2])}')
+        check(spans(locked[3]) == [(0.5, 3.5), (5, 8.5)], f'the sync-locked bed opens the same second at 4 s: {spans(locked[3])}')
+        check(spans(locked[1]) == [(6, 3)], f'the unlocked V2 overlay stays: {spans(locked[1])}')
+        trim = of(reports, 'test_editor_trimview')
+        check(trim and trim[0]['active'] == 1 and trim[0]['left'] == 'a.mp4' and trim[0]['right'] == 'b.mp4' and
+              abs(trim[0]['leftat'] - (5.5 - 1 / 30)) < 0.002 and abs(trim[0]['rightat'] - 1.5) < 0.002,
+              f'the two-up view: a\'s last frame beside b\'s first: {trim}')
+        check(rows[3]['vsource'] == 'a.mp4' and abs(rows[3]['vpos'] - (5.5 - 1 / 30)) < 0.05,
+              f'the program session shows the outgoing frame: {rows[3]["vsource"]} {rows[3]["vpos"]}')
 elif case in ('editorv3', 'editora11y'):
     # Project format 3 end to end: a picture with linked sound at half
     # speed, its sound's gain and fades, a placed overlay, a title; the saved
@@ -889,7 +910,12 @@ elif case == 'editorscale':
     project = root / 'scale.wamedit'
     project.write_text('\n'.join(lines + [f'next {nid}', f'media 1 {7300 * T} 1 1 320 180 {src}'] + body + ['end']) + '\n')
     log, reports, _ = run(case, [], ','.join(['action:0:openEditor@1500', f'editorperf:open:{project}@3000',
-                                               'editoraction:zoomToFit@1000', 'editorperf:autosave@300',
+                                               'editoraction:zoomToFit@1000',
+                                               # Zoomed out, the lanes are overviews: a click
+                                               # still selects the block under it (the model's
+                                               # hit-test), and shift-click adds another.
+                                               'editorclicklane:0:1800.5@400', 'editorclicklane:0:2406:shift@400',
+                                               'editorperf:autosave@300',
                                                'editorbench:3000@4500', 'editorperf:edits:1@2000', 'editorreport@200',
                                                'editorperf:edits:100@3000', 'editorperf:edits:500@9000']), ms=32000)
     runs = of(reports, 'test_editor_perf')
@@ -903,6 +929,13 @@ elif case == 'editorscale':
     check(perf['open']['rss_mb'] < 800, f'memory after open under 800 MB: {perf["open"]["rss_mb"]}')
     check(perf['autosave']['ms'] < 100, f'an autosave write under 100 ms: {perf["autosave"]["ms"]}')
     check(bench and bench[0]['frames'] > 0, 'the bench ran')
+    clicks = of(reports, 'test_editor_click')
+    # V1 holds 600 clips 12 s apart from id 101: 1800.5 s is in clip 251,
+    # 2406 s in clip 301.
+    check(len(clicks) == 2 and clicks[0]['hit'] == 251 and clicks[0]['selected'] == 251,
+          f'a click on the overview selects the clip under it: {clicks}')
+    check(len(clicks) == 2 and clicks[1]['selected'] == 301 and loaded and
+          {251, 301} <= set(loaded[-1]['selection']), f'shift-click adds the next: {clicks}')
     check(len(edits) == 3, f'all edit runs reported: {len(edits)}')
     if len(edits) == 3:
         single, warm, steady = edits

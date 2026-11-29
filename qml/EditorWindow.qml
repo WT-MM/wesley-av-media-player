@@ -494,7 +494,7 @@ Window {
             }
             Repeater {
                 model: ["Import media: ⌘I, or drop files on the window (on a track to place them there).",
-                        "Put clips on the timeline: drag from the bin, or select one and press Return.",
+                        "Put clips on the timeline: drag from the bin, press Return on one, or double-click it, mark In and Out (I, O) and press , to insert.",
                         "Play with Space; cut with ⌘K or the Blade tool (B); trim by dragging a clip's edges.",
                         "Shape clips in the inspector: sound, speed, picture, colour, keyframes.",
                         "Export with ⌘E. Exports queue, so you can add more while one renders."]

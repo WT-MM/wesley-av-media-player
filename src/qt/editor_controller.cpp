@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <limits>
 
 namespace wam::qt {
 namespace {
@@ -45,6 +46,7 @@ namespace ed = ::wam::editor;
 // dropped (copy export then re-encodes) past this many bytes.
 constexpr int kProbeTimeoutMs = 60'000;
 constexpr qint64 kKeyframeProbeLimitBytes = 64 << 20;
+constexpr ::wam::editor::Ticks kMaximumSlack = std::numeric_limits<::wam::editor::Ticks>::max();
 
 std::filesystem::path filesystemPath(const QString &path) {
   return std::filesystem::path(path.toUtf8().toStdString());
@@ -3214,6 +3216,34 @@ void EditorController::discardAutosave() {
   recovery_available_ = false;
   emit recoveryChanged();
   clearAutosave();
+}
+
+int EditorController::clipAt(int track, double seconds, double tolerance) const {
+  const auto &tracks = project_.timeline().tracks;
+  if (track < 0 || std::size_t(track) >= tracks.size() || !std::isfinite(seconds) || !std::isfinite(tolerance))
+    return 0;
+  const auto &clips = tracks[std::size_t(track)].clips;
+  const Ticks at = Ticks(std::llround(seconds * double(ed::kTicksPerSecond)));
+  const Ticks slack = Ticks(std::llround(std::clamp(tolerance, 0.0, 3600.0) * double(ed::kTicksPerSecond)));
+  // Clips are sorted and disjoint: the first ending after `at` is under it
+  // or the nearest one after; the one before it the nearest before.
+  const auto it = std::upper_bound(clips.begin(), clips.end(), at,
+                                   [](Ticks t, const ed::Clip &c) { return t < c.end(); });
+  if (it != clips.end() && it->start <= at)
+    return int(it->id);
+  const Ticks after = it != clips.end() ? it->start - at : kMaximumSlack;
+  const Ticks before = it != clips.begin() ? at - std::prev(it)->end() : kMaximumSlack;
+  if (std::min(after, before) > slack)
+    return 0;
+  return int(after <= before ? it->id : std::prev(it)->id);
+}
+
+QVariantList EditorController::clipSpan(int clipId) const {
+  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  if (!ref)
+    return {};
+  const ed::Clip &c = project_.timeline().tracks[ref->track].clips[ref->index];
+  return {ed::toSeconds(c.start), ed::toSeconds(c.end())};
 }
 
 // ---------------------------------------------------------------------------

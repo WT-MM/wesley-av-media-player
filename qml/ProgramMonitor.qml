@@ -54,7 +54,7 @@ Item {
                     focusPolicy: Qt.TabFocus
                     hoverEnabled: true
                     Accessible.role: Accessible.PageTab
-                    Accessible.name: modelData.name + " monitor"
+                    Accessible.name: modelData.name + " tab"
                     Accessible.checkable: true
                     Accessible.checked: current
                     Accessible.onPressAction: clicked()
