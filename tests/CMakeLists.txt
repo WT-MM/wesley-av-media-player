@@ -1561,6 +1561,7 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
     "${WAM_TEST_FFMPEG}" "${PROJECT_BINARY_DIR}/wmv3-fixtures")
   set_tests_properties(macos_software_wmv3 PROPERTIES TIMEOUT 60)
 
+
   set(WAM_AVFORMAT_PREVIEW_SPECIMENS fragmented.mp4)
   if(WAM_ENABLE_AVCODEC_STAGE)
     list(APPEND WAM_AVFORMAT_PREVIEW_SPECIMENS asp.avi)
@@ -1636,6 +1637,27 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
     --direct-probe "$<TARGET_FILE:wam_libavformat_mixed_audio_probe>"
     --ffmpeg "${WAM_TEST_FFMPEG}" --scratch "${PROJECT_BINARY_DIR}")
   set_tests_properties(libavformat_seek_preroll PROPERTIES TIMEOUT 180)
+endif()
+
+if(WAM_ENABLE_WSC AND WAM_ENABLE_MACOS_NATIVE_VIDEO)
+  # WSC playback on generated streams: raw .wsc and V_WSC Matroska (+PCM)
+  # through the Matroska source and the software WSC stage, bit-exact
+  # against the encoded frames; seeks; damaged files; the export pipe into
+  # ffmpeg. It leaves wsc-av.mkv and wsc-clip.wsc for the QuickLook check.
+  add_executable(wam_wsc_playback_test wsc_playback_test.mm)
+  target_link_libraries(wam_wsc_playback_test PRIVATE wam_macos_native_backend wam_app_core)
+  set(WAM_WSC_FIXTURE_DIR "${PROJECT_BINARY_DIR}/wsc-fixtures")
+  add_test(NAME macos_wsc_playback COMMAND wam_wsc_playback_test
+    "${WAM_TEST_FFMPEG}" "${WAM_TEST_FFPROBE}" "${WAM_WSC_FIXTURE_DIR}")
+  set_tests_properties(macos_wsc_playback PROPERTIES TIMEOUT 120
+    FIXTURES_SETUP wsc_media)
+  if(WAM_BUILD_QUICKLOOK_APPEX)
+    add_test(NAME macos_quicklook_thumbnail_wsc
+      COMMAND wam_quicklook_thumbnail_frame_test
+        "${WAM_WSC_FIXTURE_DIR}/wsc-av.mkv" "${WAM_WSC_FIXTURE_DIR}/wsc-clip.wsc")
+    set_tests_properties(macos_quicklook_thumbnail_wsc PROPERTIES TIMEOUT 30
+      FIXTURES_REQUIRED wsc_media)
+  endif()
 endif()
 
 # Labels name what a test needs from its environment, so each runner can
