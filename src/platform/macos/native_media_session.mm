@@ -3009,10 +3009,13 @@ if (result != NativeAudioSessionProgress::Done) {
     if (!clock.valid || clock.generation != runGeneration.value) {
       return;
     }
+    // The proof states the transport rate, as a paused proof does. A running
+    // snapshot's `rate` is the measured slope of a whole-tick host span, which
+    // can land just outside the admitted window at exactly 0.25x or 4x.
     const protocol::AudioClockProof proof{
         runStamp, runGeneration,
         protocol::AudioClockAnchorId{clock.publicationSerial},
-        clock.mediaSeconds, false, clock.rate};
+        clock.mediaSeconds, false, clock.requestedRate};
     if (!protocol::valid(proof)) {
       return;
     }

@@ -32,8 +32,8 @@ run.
 | PROVED-EXHAUSTIVE | 11 |
 | PROVED-BY-ARGUMENT | 41 |
 | TESTED | 14 |
-| COUNTEREXAMPLE | 8 |
-| FIXED | 7 |
+| COUNTEREXAMPLE | 7 |
+| FIXED | 8 |
 | UNKNOWN | 26 |
 
 ## Counterexamples
@@ -115,7 +115,7 @@ entry (`invariants_counterexample_<name>`).
 
 ### M9. A running clock snapshot is a valid position proof
 - Relied on at `native_media_session.mm` (`publishRunningPositionForVideoLessGeneration`), which drops a proof that fails `valid(AudioClockProof)` (`src/media/native_playback_contract.hpp:586`).
-- Verdict: **COUNTEREXAMPLE** (`running-clock-rate-fails-its-own-proof`).
+- Verdict: **FIXED** (was COUNTEREXAMPLE `running-clock-rate-fails-its-own-proof`; fixed by "State the transport rate in running audio-clock proofs": `publishRunningPositionForVideoLessGeneration` now puts the snapshot's `requestedRate` (the declared transport rate, which is what a paused proof already carries) in the proof instead of the measured slope; the slope stays in `snapshot.rate` for the video consumer, which schedules against it. The test now builds the proof the way the session does; the session half is by reading and by macos_native_media_session staying green).
 - A running snapshot's `rate` is the measured slope of a segment whose host span is whole ticks (`src/media/native_media_clock.cpp:354`); `valid` requires the rate inside [0.25, 4.0] with no tolerance. 2048 frames at 48 kHz and 4x over 10 666 666 ns reads as 4.00000025.
 - Reachability: ordinary — an audio-only file at exactly the maximum or minimum speed. Effect: running position proofs are dropped intermittently, so the playhead updates thin out. Position is never wrong.
 

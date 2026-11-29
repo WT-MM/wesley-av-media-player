@@ -317,7 +317,8 @@ void routerSwallowsOpenAfterFailedStop() {
 // routeForRate(rate) == NativeVersion1 with no tolerance, but a running
 // snapshot's rate is the measured slope of a segment whose host span is
 // quantised to whole ticks, so at exactly 4.0x it can read 4.00000025 and
-// the session drops the position proof.
+// the session dropped the position proof. The proof is built here exactly as
+// publishRunningPositionForVideoLessGeneration builds it.
 void runningClockRateFailsItsOwnProof() {
   FakeHostClock host;
   NativeMediaClock clock(host.seam(1'000'000'000));
@@ -334,7 +335,11 @@ void runningClockRateFailsItsOwnProof() {
   host.ticks.store(5'001'000);
   const auto snapshot = clock.sample();
   REQUIRE(snapshot.valid && snapshot.running);
-  CHECK(native::routeForRate(snapshot.rate) == native::RateRoute::NativeVersion1);
+  const native::AudioClockProof proof{
+      {native::AttemptId{1}, native::Serial{2}}, native::Generation{1},
+      native::AudioClockAnchorId{snapshot.publicationSerial},
+      snapshot.mediaSeconds, false, snapshot.requestedRate};
+  CHECK(native::valid(proof));
 }
 
 using namespace wam::media::mpegts;

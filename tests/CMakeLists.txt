@@ -334,7 +334,6 @@ if(TARGET wam_native_core)
   foreach(WAM_COUNTEREXAMPLE IN ITEMS
       router-drops-ended-after-rate-change
       router-swallows-open-after-failed-stop
-      running-clock-rate-fails-its-own-proof
       annexb-keeps-trailing-zeros
       annexb-zero-length-nal-drops-slice
       pes-header-length-above-246-refused)
@@ -352,7 +351,8 @@ if(TARGET wam_native_core)
       cue-lookup-depends-on-hint
       cue-lookup-misses-covering-cue
       tx3g-spans-ignore-trimmed-prefix
-      tx3g-style-cap-is-per-box)
+      tx3g-style-cap-is-per-box
+      running-clock-rate-fails-its-own-proof)
     add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
       COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
   endforeach()
