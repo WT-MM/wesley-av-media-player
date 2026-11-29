@@ -57,7 +57,14 @@ bool renderWave(const std::vector<std::uint8_t> &pairs, std::size_t buckets, std
 } // namespace
 
 EditorMediaArt::EditorMediaArt(QObject *parent) : QObject(parent) {
+#if defined(Q_OS_MACOS)
+  // From $HOME rather than QStandardPaths (which asks AppKit for the real
+  // user's directory): the same place for a user, and a test launch with
+  // its own HOME keeps its own cache.
+  directory_ = QDir::homePath() + QStringLiteral("/Library/Caches/WAM/editor");
+#else
   directory_ = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/editor");
+#endif
   QDir().mkpath(directory_);
 }
 

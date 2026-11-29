@@ -7,7 +7,7 @@
 /// version, so a change to either never reads a stale entry.
 pub const KIND_FILMSTRIP: u32 = 1;
 pub const KIND_PEAKS: u32 = 2;
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// 64-bit FNV-1a over the path, size, modification time, kind and format
 /// version. Not cryptographic: a collision costs a wrong thumbnail, and the
