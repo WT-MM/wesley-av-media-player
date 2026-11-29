@@ -1,0 +1,15 @@
+[Script Info]
+ScriptTt
+Style: Default,Arial,16,&Hffffff,0,0,2
+
+[Events]
+πêçíã≈ﬂLayer, Start, End, Style, Nald
+Dialogue:0,0,2
+
+[Events]
+πêçíã≈ﬂLayer, Start, End, Style, Nald
+Dialogue: 1,0:0nR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.10,0:00: 288
+
+[V4+ Styles]
+Format: Name, Fontname, Format: Layething

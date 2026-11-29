@@ -321,6 +321,11 @@ if(TARGET wam_native_core)
       COMMAND wam_invariants_${WAM_INVARIANT_AREA}_test)
   endforeach()
 
+  # Replays the committed fuzz corpus through every harness (docs/FUZZING.md).
+  if(NOT WAM_BUILD_FUZZERS)
+    add_subdirectory(fuzz)
+  endif()
+
   add_executable(wam_invariants_counterexamples_test
     invariants_counterexamples_test.cpp)
   target_link_libraries(wam_invariants_counterexamples_test PRIVATE

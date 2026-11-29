@@ -1,0 +1,5 @@
+volume 0.8
+promax_volumetore 1
+them5
+position "/a/b.mkv" 12.5
+position "/c \"d\".mp4" 3

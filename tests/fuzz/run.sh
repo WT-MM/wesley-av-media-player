@@ -1,0 +1,52 @@
+#!/bin/zsh
+# Runs one harness for a wall-clock budget, one fuzzing process at a time.
+#   tests/fuzz/run.sh <harness> <seconds> [build-dir]
+# Corpus:    <build>/corpus/<harness>   (seeded from <build>/seeds/<harness>
+#                                        and the committed tests/fuzz/corpus)
+# Findings:  <build>/artifacts/<harness>/{crash,timeout,oom,leak}-*
+# Log:       <build>/logs/<harness>.log  (the final "stat::" lines are the
+#                                         exec count and coverage reached)
+# -fork=1 with -ignore_* keeps one child fuzzing after a finding, so a long
+# run collects every distinct crash instead of stopping at the first.
+set -euo pipefail
+here=${0:A:h}
+harness=$1
+seconds=$2
+build=${3:-${here:h:h}-fuzz-build}
+binary=$build/tests/fuzz/wam_fuzz_$harness
+[[ -x $binary ]] || { print -u2 "missing $binary (run tests/fuzz/build.sh)"; exit 1; }
+corpus=$build/corpus/$harness
+artifacts=$build/artifacts/$harness
+mkdir -p $corpus $artifacts $build/logs
+dict=()
+case $harness in
+  matroska|matroska_subtitles|quicklook) dict=(-dict=$here/dict/matroska.dict) ;;
+  mpegts|ts_packet)                      dict=(-dict=$here/dict/mpegts.dict) ;;
+  mp4_subtitles)                         dict=(-dict=$here/dict/mp4.dict) ;;
+  text_subtitles|vobsub)                 dict=(-dict=$here/dict/subtitles.dict) ;;
+esac
+case $harness in
+  matroska|mpegts|quicklook|matroska_subtitles|mp4_subtitles) max_len=262144 ;;
+  *) max_len=16384 ;;
+esac
+# Siblings that parse the same container read each other's corpora (inputs
+# only; new finds land in this harness's own corpus).
+case $harness in
+  matroska|quicklook|matroska_subtitles) siblings=(matroska quicklook matroska_subtitles) ;;
+  mpegts) siblings=(quicklook) ;;
+  *) siblings=() ;;
+esac
+extra=()
+for directory in $build/seeds/$harness $here/corpus/$harness ${siblings/#/$build/corpus/}; do
+  [[ -d $directory && $directory != $corpus ]] && extra+=($directory)
+done
+cd $build   # the path-only loaders stage inputs in the working directory
+# halt_on_error/abort_on_error make UBSan and ASan reports fatal (a recorded
+# crash). Leak detection is off: libxpc initializers leak at every launch on
+# macOS, and memory growth is caught by -rss_limit_mb/-malloc_limit_mb instead.
+export ASAN_OPTIONS=${ASAN_OPTIONS:-abort_on_error=1:detect_leaks=0:allocator_may_return_null=1}
+export UBSAN_OPTIONS=${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}
+exec $binary $corpus $extra $dict -fork=1 -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1 \
+  -max_total_time=$seconds -timeout=10 -rss_limit_mb=2048 -malloc_limit_mb=1024 \
+  -max_len=$max_len -use_value_profile=1 -artifact_prefix=$artifacts/ -print_final_stats=1 -detect_leaks=0 \
+  > $build/logs/$harness.log 2>&1

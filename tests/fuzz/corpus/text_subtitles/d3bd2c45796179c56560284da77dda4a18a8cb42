@@ -1,0 +1,11 @@
+[Script Info]
+ScriptType: v4ÿÿÿÿ
+PlayResX: 384
+PlayResY: 288
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, Bold, Italic, custom cf,0,0,2
+
+[Events]
+Formgue:rld
+Dialogue: 1,0:00:00.=,20)\i1}second\hthing

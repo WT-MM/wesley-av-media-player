@@ -1,0 +1,13 @@
+# , v4
+size: 720x+80
+org: 0, 0?scale: &0x480
+00, 0008000#Vo# VobVobQfile, v4
+size: 720x+80
+org: 0, 0
+scale: &0x480
+00, 00
+langidx: 0
+id: en, ind0# VobSub index file, v4
+size: 720x+80
+org: 0,  808ng000# VobSub iFormat:ndex STYLE v4
+size: 720x+80b[

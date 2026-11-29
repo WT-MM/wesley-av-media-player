@@ -1,0 +1,7 @@
+# VobSub index file, v, v4
+si4
+size: 720x480
+org: 0, 0
+scale: 100%, 100%
+alpha: 100%
+palette: 0000<c.x>¦fffff, ff0000, 00ff00, 0000ff, ffff00, 00ffff, ff00ff, {\an8}808080, 4F04040, c0c0c0, 800000, 008000, 0

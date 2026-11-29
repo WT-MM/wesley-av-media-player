@@ -1,0 +1,10 @@
+volume 0.8
+pro
+seek_step £5
+hugs_video 0
+file 1
+restore 1
+theme +ark
+seek_step £5
+hugs_video 0
+preservc \"d

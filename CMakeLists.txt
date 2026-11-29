@@ -158,6 +158,12 @@ endif()
 if(BUILD_TESTING)
   add_subdirectory(tests)
 endif()
+# libFuzzer harnesses (docs/FUZZING.md). Needs a clang with libFuzzer and the
+# sanitizer flags tests/fuzz/build.sh passes; normal builds never see it.
+option(WAM_BUILD_FUZZERS "Build the libFuzzer harnesses in tests/fuzz" OFF)
+if(WAM_BUILD_FUZZERS)
+  add_subdirectory(tests/fuzz)
+endif()
 if(APPLE AND WAM_BUILD_WAMKIT)
   add_subdirectory(src/wamkit)
 endif()

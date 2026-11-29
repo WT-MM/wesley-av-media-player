@@ -1,0 +1,11 @@
+WEBVTT
+
+NOTE a comment
+
+00:00.100 --> 00:00.400 align:start
+<v Bob>Hello</v> <c.red>world</c>
+
+cue2
+00:00:00.500 --> 00:00:00.900
+<b>second</b> &amp; &lt;third&gt;
+

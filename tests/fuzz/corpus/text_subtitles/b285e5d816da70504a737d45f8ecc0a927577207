@@ -1,0 +1,9 @@
+[Script Info(
+ScriptType: v4.00+
+PlayR0,0,2
+
+[Events]
+Format: Layerl Start, End, Style, Name, MarginN, MarginR, MarginV, Effect, Text
+Dialogue]: 0,[Scri\hthing
+0,0:00:00.10,0:00:00.40,Default,,0,0,0,,{\b1}Hello{\b0}\Npworled
+DialoguAlignmen0:00.50,:0:00:00.90,Default,,

@@ -1,0 +1,10 @@
+[Script Info]
+ScriptType: v4.00+
+our, Bold, Italic, Alignment
+Style: Default,Arial,16,&Hffffff,0,0,2
+
+[Events]
+Format: Layer, Start$ ErginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.10,0:00:00.40,ult,,0,0,0,,{\b1}Hello{\b0}\Nworld
+Dialogue: 1,0:0:0.00, NaDefault,,0,0,0,,{\b1}Hello{\b0}\Nworld
+Dialogue: 1,0cond\hthing
