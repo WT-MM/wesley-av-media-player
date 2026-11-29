@@ -143,6 +143,8 @@ struct NativeMediaSessionSourceBinding {
   std::filesystem::path localPath;
   // The open preflight's classification (MediaSourceOpenOptions).
   bool bufferedStorage{false};
+  // The host's audio track choice (MediaTrackSelection::preferredAudio).
+  std::optional<media::MediaTrackId> preferredAudio;
 };
 
 // The children of one session. Production builds them on the worker after
