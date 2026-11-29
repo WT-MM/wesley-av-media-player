@@ -96,19 +96,16 @@ elif case == 'multiopen':
 elif case == 'resume':
     # A remembered position must not override a seek the user made before
     # playback started (pause during the open, seek, then play).
-    # The pause has to land after preflight and before playback starts; under
-    # load it can miss that window, so the whole sequence is retried.
-    for attempt in range(3):
-        home = root / f'resume-home-{attempt}'
-        shutil.rmtree(home, ignore_errors=True)
-        _, reports, _ = run(f'resume-first-{attempt}', fallback, 'skip:0:9@1800,pause:0@100,report@500',
-                            ms=4000, home=home)
-        check(9 < windows(reports)[-1]['pos'] < 14, 'First run leaves a resume point')
-        _, reports, _ = run(f'resume-second-{attempt}', fallback,
-                            'pause:0@80,report@1700,skip:0:2@1,report@600,play:0@1,report@1200', home=home)
-        rows = windows(reports)
-        if rows[0]['playing'] == 0:
-            break
+    home = root / 'resume-home'
+    shutil.rmtree(home, ignore_errors=True)
+    # openseek seeks once the open has landed, not after a fixed delay, so the
+    # resume point does not depend on how fast the machine opens the file.
+    _, reports, _ = run('resume-first', fallback, f'openseek:0:10:{fallback}@100,report@2500',
+                        ms=4000, home=home)
+    check(9 < windows(reports)[-1]['pos'] < 14, 'First run leaves a resume point')
+    _, reports, _ = run('resume-second', fallback,
+                        'pause:0@80,report@1700,skip:0:2@1,report@600,play:0@1,report@1200', home=home)
+    rows = windows(reports)
     check(rows[0]['playing'] == 0, 'Exercise a paused open')
     check(rows[-1]['playing'] == 1 and rows[-1]['pos'] < 6, "The user's seek wins over the resume point")
 elif case == 'failed':
@@ -1096,5 +1093,19 @@ elif case == 'openseek':
         last = windows(reports)[-1]
         check(last['source'] == source.name and last['playing'] == 0,
               f'{name}: a pause during the open is carried into its start')
+elif case == 'playseek':
+    # A seek 1 ms after play() or pause() -- before the engine reports the
+    # change back -- must land in the state just requested, on both routes.
+    for name, source in [('native', media), ('fallback', fallback)]:
+        _, reports, samples = run('playseek-' + name, source,
+                                  'pause:0@2000,report@500,play:0@1,skip:0:5@1,report@1500,'
+                                  'pause:0@1,skip:0:2@1,report@1500')
+        rows = windows(reports)
+        check(any(s['backend'] == ('mpv' if name == 'fallback' else 'native') for s in samples),
+              f'{name}: exercise its own route')
+        check(rows[0]['playing'] == 0, f'{name}: starts from a paused window')
+        check(rows[1]['playing'] == 1 and rows[1]['pos'] > rows[0]['pos'] + 4,
+              f'{name}: play then an immediate seek keeps playing')
+        check(rows[2]['playing'] == 0, f'{name}: pause then an immediate seek stays paused')
 else:
     raise AssertionError(case)
