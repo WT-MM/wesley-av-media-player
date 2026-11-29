@@ -1,0 +1,313 @@
+// Property tests for fixed PlayerController bugs, over the controller the
+// lazy-controller test drives (tests/support/player_controller_access.hpp,
+// fake mpv runtime, no window, no engine started). Ledger:
+// docs/bug-properties.md.
+
+#include "support/player_controller_access.hpp"
+
+#include "media/media_time.hpp"
+#include "qt/app_settings.hpp"
+#include "state_store.hpp"
+
+#include "support/property.hpp"
+
+#include <QCoreApplication>
+#include <QTemporaryDir>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <memory>
+#include <string_view>
+#include <filesystem>
+#include <limits>
+#include <vector>
+
+namespace {
+
+using wam::qt::PlayerController;
+using Access = wam::qt::PlayerControllerTestAccess;
+using wam::test::Random;
+using wam::test::forAll;
+
+// Durations as a container states them: whole milliseconds, a 90 kHz tick
+// count, or an exact frame count at a common rate.
+double randomDuration(Random& random) {
+  switch (random.range(0, 2)) {
+    case 0:
+      return static_cast<double>(random.range(1, 20'000'000)) / 1000.0;
+    case 1:
+      return static_cast<double>(random.range(1, 1'800'000'000)) / 90000.0;
+    default:
+      return static_cast<double>(random.range(1, 500'000)) * 1001.0 / 30000.0;
+  }
+}
+
+bool onGrid(double value, double grid) {
+  const double scaled = value * grid;
+  return std::floor(scaled) == scaled;
+}
+
+// K-01 (B328, B330): a 1/8 s end guard made the last 1/8 s of every
+// clip unreachable, and unsnapped targets failed the native preflight with
+// "cannot represent this exact target".
+// Rule: for any duration, presentable ceiling and requested time, the native
+// target is the largest point of the 1/64 s grid that is at or below the
+// (clamped) request and strictly below the seek limit -- so it is always an
+// exactly representable media time, and a request at or past the end lands
+// on the last grid point before the limit.
+void nativeTargetIsLargestGridPointBelowLimit(PlayerController& controller,
+                                              bool exactOnly) {
+  forAll(exactOnly ? "NEW-3 native seek target is exactly the last 1/64 s "
+                     "point inside the limit"
+                   : "K-01 native seek target is the last 1/64 s point "
+                     "inside the limit",
+         0xB7001, 4000, [&](Random& random, std::ostream& describe) {
+    const double duration = randomDuration(random);
+    const double ceiling =
+        random.chance(1, 3) ? duration * random.unit() : 0.0;
+    double request = 0.0;
+    switch (random.range(0, 3)) {
+      case 0: request = duration * random.unit(); break;
+      case 1: request = duration - random.unit() * 0.25; break;
+      case 2: request = duration + random.unit() * 10.0; break;
+      default: request = -random.unit(); break;
+    }
+    Access::setDuration(controller, duration);
+    Access::setNativeSeekCeiling(controller, ceiling);
+    const double target = Access::exactNativeSeekTarget(controller, request);
+    describe.precision(17);
+    describe << "duration " << duration << " ceiling " << ceiling
+             << " request " << request << " -> " << target;
+    const double limit =
+        ceiling > 0.0 && ceiling < duration ? ceiling : duration;
+    // Largest k/64 with k/64 <= clamp(request) and k/64 < limit, else 0.
+    const double clamped = std::clamp(request, 0.0, duration);
+    long double best = std::floor(static_cast<long double>(clamped) * 64.0L);
+    while (best > 0 && best / 64.0L >= static_cast<long double>(limit)) {
+      best -= 1.0L;
+    }
+    const double wanted = best > 0 ? static_cast<double>(best / 64.0L) : 0.0;
+    // The documented rule is exactly `wanted`; the snap below an off-grid
+    // limit steps one grid point further (NEW-3, a known failure below), so
+    // the ordinary property allows that one step and no more.
+    const bool exact = target == wanted;
+    if (exactOnly ? !exact
+                  : !(target <= wanted && target >= wanted - 1.0 / 64.0)) {
+      describe << ", wanted " << wanted;
+      return false;
+    }
+    if (target != 0.0 &&
+        (!wam::media::exactNonnegativeMediaTime(target) || target >= limit)) {
+      describe << ", not an admissible exact target";
+      return false;
+    }
+    return true;
+  });
+}
+
+// K-02 (B265, 3aab57e): the backward frame step floored onto its grid, so
+// whenever a frame's start was itself dyadic (every 15th frame at 30 fps)
+// it returned the same instant and the step did nothing.
+// Rule: at any frame rate below 4096 fps and any frame of the clip, a
+// backward step from a frame's start lands strictly inside the previous
+// frame, and a forward step from it inside the next one; both on the 2^-12 s
+// grid.
+void frameStepsLandInTheNeighbouringFrame(PlayerController& controller) {
+  struct Rate { std::int64_t numerator, denominator; };
+  constexpr Rate kRates[] = {{24000, 1001}, {24, 1},  {25, 1},
+                             {30000, 1001}, {30, 1},  {50, 1},
+                             {60000, 1001}, {60, 1},  {120, 1},
+                             {240, 1},      {1000, 1}};
+  forAll("K-02 a frame step lands inside the neighbouring frame", 0xB7101,
+         4000, [&](Random& random, std::ostream& describe) {
+    const Rate rate = random.pick(kRates);
+    const std::int64_t frames = random.range(3, 400'000);
+    const double duration = static_cast<double>(frames) *
+                            static_cast<double>(rate.denominator) /
+                            static_cast<double>(rate.numerator);
+    // Frame i starts at i * den / num (exactly as a container stamps it,
+    // rounded once to double).
+    const std::int64_t index = random.chance(1, 3)
+                                   ? 15 * random.range(1, frames / 15 - 1 > 1
+                                                                ? frames / 15 - 1
+                                                                : 1)
+                                   : random.range(1, frames - 2);
+    const auto start = [&](std::int64_t i) {
+      return static_cast<double>(i) * static_cast<double>(rate.denominator) /
+             static_cast<double>(rate.numerator);
+    };
+    Access::setDuration(controller, duration);
+    Access::setNativeSeekCeiling(controller, 0.0);
+    const double here = start(index);
+    // stepFrame passes this frame's start backward and the next frame's
+    // start (this start + duration) forward.
+    const double back = Access::frameStepTarget(controller, here, false);
+    const double ahead =
+        Access::frameStepTarget(controller, start(index + 1), true);
+    describe.precision(17);
+    describe << rate.numerator << '/' << rate.denominator << " fps, frame "
+             << index << " at " << here << ": back " << back << ", ahead "
+             << ahead;
+    const bool backInside = back >= start(index - 1) && back < here;
+    const bool aheadInside = ahead >= start(index + 1) &&
+                             ahead < start(index + 2);
+    return backInside && aheadInside && onGrid(back, 4096.0) &&
+           onGrid(ahead, 4096.0);
+  });
+}
+
+// K-03 (B038, 03cfadb): any window in the Opening state was claimable, so a
+// multi-file open superseded each pending open with the next file and only
+// the last one stayed open.
+// Rule: dispatching any sequence of opens (with repeats, stops and
+// completions in between) the way WindowManager::openUrl does -- the first
+// claimable window, else a new one -- a window is claimable for u exactly
+// when it is empty or already opening u, so every distinct file in flight
+// has its own window and a repeat claims the window already opening it.
+void everyOpenGetsItsOwnWindow() {
+  forAll("K-03 a multi-file open gives each file its own window", 0xB7201,
+         300, [](Random& random, std::ostream& describe) {
+    std::vector<std::unique_ptr<PlayerController>> windows;
+    // Model: per window, empty / opening(url) / loaded.
+    struct Model { int phase{0}; int file{-1}; };
+    std::vector<Model> model;
+    const int steps = static_cast<int>(random.range(2, 14));
+    for (int step = 0; step < steps; ++step) {
+      const int action = static_cast<int>(random.range(0, 5));
+      if (action <= 3 || windows.empty()) {
+        const int file = static_cast<int>(random.range(0, 5));
+        const QUrl url =
+            QUrl::fromLocalFile(QStringLiteral("/media/u%1.mkv").arg(file));
+        describe << " open u" << file;
+        std::size_t claim = windows.size();
+        for (std::size_t i = 0; i < windows.size(); ++i) {
+          const bool wanted =
+              model[i].phase == 0 || (model[i].phase == 1 && model[i].file == file);
+          if (windows[i]->claimableFor(url) != wanted) {
+            describe << ": window " << i << " claimable "
+                     << windows[i]->claimableFor(url) << ", model " << wanted;
+            return false;
+          }
+          if (wanted && claim == windows.size()) {
+            claim = i;
+          }
+        }
+        // A pending open of another file is never superseded.
+        if (claim != windows.size() && model[claim].phase == 1 &&
+            model[claim].file != file) {
+          describe << ": superseded the open of u" << model[claim].file;
+          return false;
+        }
+        if (claim == windows.size()) {
+          windows.push_back(std::make_unique<PlayerController>());
+          model.push_back({});
+        }
+        Access::setPhaseOpening(*windows[claim], url);
+        model[claim] = {1, file};
+      } else if (action == 4) {
+        const auto i = static_cast<std::size_t>(
+            random.range(0, static_cast<std::int64_t>(windows.size()) - 1));
+        describe << " loaded#" << i;
+        if (model[i].phase == 1) {
+          Access::setPhaseLoaded(*windows[i]);
+          model[i].phase = 2;
+        }
+      } else {
+        const auto i = static_cast<std::size_t>(
+            random.range(0, static_cast<std::int64_t>(windows.size()) - 1));
+        describe << " stop#" << i;
+        Access::setPhaseEmpty(*windows[i]);
+        model[i] = {};
+      }
+    }
+    return true;
+  });
+}
+
+// K-04 (B046, 03cfadb): a file opened during a horizontal scroll sweep got
+// the previous file's sweep target as a seek when the gesture settled.
+// Rule: for any sequence of wheel deltas, opens and stops, a sweep never
+// outlives the media it was computed for: after an open or a stop no
+// gesture is live, and settling then requests no seek.
+void sweepNeverOutlivesItsMedia(wam::qt::AppSettings& settings,
+                                const QString& folder) {
+  forAll("K-04 a scroll sweep ends with its media", 0xB7301, 300,
+         [&](Random& random, std::ostream& describe) {
+    PlayerController controller;
+    controller.bindSettings(settings);
+    int seeks = 0;
+    QObject::connect(&controller, &PlayerController::seekRequested,
+                     [&seeks] { ++seeks; });
+    Access::setSource(controller,
+                      QUrl::fromLocalFile(folder + QStringLiteral("/a.mp4")));
+    Access::setDuration(controller, 600.0);
+    const int steps = static_cast<int>(random.range(2, 20));
+    for (int step = 0; step < steps; ++step) {
+      const int action = static_cast<int>(random.range(0, 5));
+      if (action <= 3) {
+        const double dx = static_cast<double>(random.range(-400, 400));
+        const double dy = random.chance(1, 5)
+                              ? static_cast<double>(random.range(-400, 400))
+                              : 0.0;
+        const int phase = static_cast<int>(random.range(0, 4));
+        describe << " wheel(" << dx << ',' << dy << ",p" << phase << ')';
+        static_cast<void>(
+            controller.scrollGesture(dx, dy, 0.0, 0.0, false, phase));
+        continue;
+      }
+      const bool stop = action == 5;
+      describe << (stop ? " stop" : " open");
+      if (stop) {
+        controller.stop();
+      } else {
+        static_cast<void>(controller.open(QUrl::fromLocalFile(
+            folder + QStringLiteral("/b%1.mp4").arg(step))));
+      }
+      if (controller.scrollGestureActive()) {
+        describe << ": a gesture is still live";
+        return false;
+      }
+      const int before = seeks;
+      controller.settleScrollGesture();
+      if (seeks != before) {
+        describe << ": settling sought the new media";
+        return false;
+      }
+      // Continue on media again.
+      Access::setSource(controller, QUrl::fromLocalFile(
+          folder + QStringLiteral("/c%1.mp4").arg(step)));
+      Access::setDuration(controller, 600.0);
+    }
+    return true;
+  });
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  QCoreApplication app(argc, argv);
+  QTemporaryDir dir;
+  wam::StateStore store(std::filesystem::path(dir.path().toStdString()) /
+                        "state.tsv");
+  wam::qt::AppSettings settings(store);
+  if (argc > 1 && std::string_view(argv[1]) == "--known-failure-seek-limit") {
+    PlayerController controller;
+    nativeTargetIsLargestGridPointBelowLimit(controller, true);
+    return failures != 0 ? EXIT_FAILURE : EXIT_SUCCESS;
+  }
+  {
+    PlayerController controller;
+    nativeTargetIsLargestGridPointBelowLimit(controller, false);
+    frameStepsLandInTheNeighbouringFrame(controller);
+  }
+  everyOpenGetsItsOwnWindow();
+  sweepNeverOutlivesItsMedia(settings, dir.path());
+  if (failures != 0) {
+    std::cerr << failures << " controller bug propert(ies) failed\n";
+    return EXIT_FAILURE;
+  }
+  std::cout << "controller bug properties hold\n";
+  return EXIT_SUCCESS;
+}

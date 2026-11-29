@@ -479,6 +479,17 @@ target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME player_controller_lazy COMMAND wam_player_controller_lazy_test)
 set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 20)
+add_executable(wam_bug_properties_controller_test
+  bug_properties_controller_test.cpp)
+target_link_libraries(wam_bug_properties_controller_test PRIVATE
+  wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+add_test(NAME bug_properties_controller
+  COMMAND wam_bug_properties_controller_test)
+add_test(NAME bug_properties_controller_known_failure_seek_limit
+  COMMAND wam_bug_properties_controller_test --known-failure-seek-limit)
+set_tests_properties(bug_properties_controller PROPERTIES TIMEOUT 30)
+set_tests_properties(bug_properties_controller_known_failure_seek_limit
+  PROPERTIES TIMEOUT 30 WILL_FAIL TRUE)
 
 add_executable(wam_player_core_render_context_permission_test
   player_core_render_context_permission_test.cpp)
@@ -489,7 +500,8 @@ add_test(NAME player_core_render_context_permission
 set_tests_properties(player_core_render_context_permission PROPERTIES
   TIMEOUT 30 SKIP_RETURN_CODE 77)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  set_tests_properties(player_controller_lazy player_core_render_context_permission PROPERTIES
+  set_tests_properties(player_controller_lazy player_core_render_context_permission
+    bug_properties_controller PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
