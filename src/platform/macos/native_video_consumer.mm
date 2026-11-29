@@ -1400,6 +1400,26 @@ std::unique_ptr<NativeVideoConsumer> NativeVideoConsumer::create(
     gRejectedCreates.fetch_add(1, std::memory_order_relaxed);
     return {};
   }
+  // A graph is quarantined because its owner could not prove a Done close (a
+  // callback was still inside it). Nothing else would ever finish that close,
+  // and the graph would hold its envelope slot for the life of the process.
+  // So, exactly as NativeAudioSession::create() does, each create() gives
+  // every quarantined graph one close attempt as a fresh owner; one still
+  // quiescing goes straight back (the registry is empty meanwhile, so it
+  // always fits). The envelope charge stays until a graph proves Done.
+  {
+    std::array<std::unique_ptr<Impl>, kMaximumConcurrentPlayerWindows> held;
+    {
+      std::lock_guard lock(gQuarantineMutex);
+      held.swap(quarantineSlots());
+    }
+    for (std::unique_ptr<Impl>& graph : held) {
+      if (graph != nullptr) {
+        gQuarantineRecoveries.fetch_add(1, std::memory_order_relaxed);
+        NativeVideoConsumer owner(std::move(graph));
+      }
+    }
+  }
   {
     std::lock_guard lock(gQuarantineMutex);
     // The envelope is full when N graphs are already charged against it,
