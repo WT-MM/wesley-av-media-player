@@ -247,5 +247,19 @@ elif case == 'openseek':
         last = windows(reports)[-1]
         check(last['source'] == source.name and last['playing'] == 0,
               f'{name}: a pause during the open is carried into its start')
+elif case == 'playseek':
+    # A seek 1 ms after play() or pause() -- before the engine reports the
+    # change back -- must land in the state just requested, on both routes.
+    for name, source in [('native', media), ('fallback', fallback)]:
+        _, reports, samples = run('playseek-' + name, source,
+                                  'pause:0@2000,report@500,play:0@1,skip:0:5@1,report@1500,'
+                                  'pause:0@1,skip:0:2@1,report@1500')
+        rows = windows(reports)
+        check(any(s['backend'] == ('mpv' if name == 'fallback' else 'native') for s in samples),
+              f'{name}: exercise its own route')
+        check(rows[0]['playing'] == 0, f'{name}: starts from a paused window')
+        check(rows[1]['playing'] == 1 and rows[1]['pos'] > rows[0]['pos'] + 4,
+              f'{name}: play then an immediate seek keeps playing')
+        check(rows[2]['playing'] == 0, f'{name}: pause then an immediate seek stays paused')
 else:
     raise AssertionError(case)
