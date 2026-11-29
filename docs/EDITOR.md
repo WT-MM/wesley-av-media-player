@@ -60,6 +60,12 @@ Read against the captures `editor-scratch/final-{1440,1920}-{light,dark}.png`
 | Cut | Blade tool and click, or ⌘K at the playhead |
 | Delete | ⌫ ripple delete, ⇧⌫ delete leaving a gap |
 | Dissolve | ⌘D at the cut after the selected V1 clip (1 s, clamped to the handles); right-click a marker to remove |
+| Slip / Slide / Roll | Y, U, N tools: drag a clip's content under it, a clip between its neighbours, or a cut; ⌘-drag an edge with the Selection tool for a ripple trim |
+| Markers | M at the playhead, ⇧M on the selected clip, ⇧⌘← ⇧⌘→ between them, Sequence > Markers… to list, rename, delete; snapping catches them |
+| Labels, tracks | right-click a clip for a colour Label; right-click a track header to move it up or down or delete it |
+| Effects | the inspector's Colour (exposure, contrast, saturation, temperature) and Transform (crop, rotation, flip) |
+| Keyframes | the diamond beside Gain, Position, Scale or Opacity adds or removes a key at the playhead; Ease shapes it; diamonds on the clip drag in time |
+| Finder | drop files on a track to import and place them there (anywhere else: into the bin) |
 | Linked sound | a source with picture and sound lands with its sound on the first unlocked audio track, linked: they select, move, trim, split, retime and delete together. Clip > Unlink / Link |
 | Fades, gain, speed, placement | the inspector, or drag a fade handle on the clip |
 | Title | ⌘T: a 3 s title (½ s fades) at the playhead on the top video track (one is added over V1 if needed); edit its look in the inspector |
@@ -176,10 +182,10 @@ session). Linked sound, the common case, is already exact. Export mixes
 sample-exactly.
 
 **Titles** are drawn over the viewer from the export's own PNGs, at the
-export's fade opacity. **Placement**: an upper-track clip with a position
-or scale shows at its place in the frame on black (the Rust `place`, the
-export's arithmetic). What lies beneath it, its opacity, and dissolves
-preview as hard cuts; see *Compositing* for why and how.
+export's fade opacity. **Placement**: an upper-track clip with a position,
+scale or opacity is composited live over the clip beneath it at its place
+(the Rust `place`, the export's arithmetic), and dissolves play as
+dissolves; see *Compositing*.
 
 **Meter.** The bar right of the program reads the cached 100-per-second
 peaks of every clip heard at the playhead, at its gain and fades, summed
@@ -188,33 +194,123 @@ quieter where sources cancel. It has instant attack and a 20 dB/s fall
 (Rust). It is not the output signal, which the native engine does not
 expose.
 
-### Compositing (design; not built)
+### Compositing
 
-Live dissolves, opacity and an overlay over V1 need two video layers on
-screen at once, blended. The parts exist: two sessions, each with its own
-`NativeLayerHostView` confined by `setFrameInQtView`. What the layer-host
-API lacks:
+Two live layers in the program monitor: a cross-dissolve, and an upper-track
+clip that does not cover the frame (placed, translucent or keyed) over the
+clip beneath it. The two sessions that make cuts gap-free make this too:
+- **The base** plays in the program session and drives the playhead. Through
+  a dissolve it plays on into its handle until the dissolve ends.
+- **The top** plays in the second session. It is usually pre-cued on that
+  very frame, and is raised above the base at its place and opacity. Both
+  sessions hold the same instant while paused.
+- **At the end**, a dissolve swaps the sessions (the incoming clip is
+  already playing) and an overlay parks its session.
+- **Sound** crossfades linearly through a dissolve, as the export's
+  `acrossfade` does.
 
-1. **Opacity**: a `setOpacity(float)` on the host view, applied to its
-   `AVSampleBufferDisplayLayer`'s `opacity`. Core Animation then blends it
-   in the window server, with no copies and no shader.
-2. **Order**: a new host view is inserted on top of the others, so which
-   session draws above is an accident of creation order. It needs
-   `orderAbove(other)` (re-inserting the view with
-   `addSubview:positioned:NSWindowAbove relativeTo:`), or a z index.
-3. **Timing**: both sessions must present the same timeline instant. Two
-   independently clocked sessions drift by a few ms. For a dissolve's
-   0.5–2 s that is invisible; for a long overlay a slave session should
-   follow the master's clock (rate nudges on the 1/64 grid, as measured for
-   sound).
+**Platform additions** (authorised; additive, and defaults leave every host
+exactly as before, so player windows are unchanged):
+`NativeLayerHostView::setOpacity` sets the display layer's opacity with no
+implicit animation; Core Animation blends it in WindowServer's pass.
+`bringToFront` re-inserts a host directly beneath Qt, above the window's
+other hosts. `QtGlVideoItem` carries both to later hosts, and `MpvVideoItem`
+exposes them as `layerOpacity` and `layerOnTop`. On the libmpv route a
+confined picture below full opacity is drawn as a premultiplied textured
+quad instead of the blit, and its z order is QML's.
 
-With those, a dissolve is session B pre-cued at the dissolve's start, the
-two layers stacked and B's opacity ramped by the Rust fade curve at every
-displayed frame. An overlay is V1 in A and V2 in B at its placement, at its
-opacity. This is two small `src/platform` additions beyond the one allowed
-here, so hard-cut preview stays until they are agreed. On the libmpv route
-both FBOs are already in Qt's scene, so compositing there is a QML
-`opacity` and z order with no platform change.
+**Checked** by `ui_editorlayers`. On libmpv, half-opacity blue over red reads
+(128, 0, 128); the export's mid-dissolve reads (125, 0, 125). The
+composite's state is checked on both routes. Playing through the dissolve
+and the overlay counted **0 late frames, 0–13 discarded late frames** per
+run on a machine with load average in the tens. The native route's pixels
+need a window-server capture, which a locked screen does not give; that leg
+reports itself skipped then, and `ui_editorviewer` does the same.
+
+**Ceilings:**
+- Two layers at most: a third visible track is not previewed.
+- The top session runs on its own clock and is re-seeked past a 120 ms
+  slip.
+- A libmpv base under a native-route top would composite in the wrong
+  order, because native layers sit beneath Qt. It does not occur with one
+  route per project's sources.
+
+### Preview audio on one clock (design; not built)
+
+A sound clip unlinked from the picture plays in its own native session, on
+its own audio clock, and holds a steady 35–38 ms behind it. Linked sound is
+exact, because it plays through the picture's own session. Two ways to put
+every lane on one clock:
+- **Mix in the picture's session.** Add a secondary sound input to the
+  native session: decoded PCM from another source, scheduled in the same
+  render callback against the same host-time clock. Seeks and rate changes
+  are already that session's. This needs a second demux/decode pipeline
+  inside the session and a mixer stage before `NativeAudioOutput`.
+- **A slave start.** A second session's `NativeAudioOutput` starts its unit
+  at an explicit host time: the master's clock mapping of the media instant
+  it should play, from the published latency. A rate servo then holds it.
+  This needs a "start at host time" entry in the audio output and the
+  session interface.
+
+Neither fits behind the existing session interfaces as a small additive
+change: the first is a new pipeline, the second a new lifecycle state. So
+the measured floor and this design stand, and the second is the smaller
+next step.
+
+### Effects
+
+A picture's effect stack: exposure, contrast, saturation, temperature, crop,
+rotation and flips. It is applied in a fixed order, transform then colour.
+Colour is defined once, in the Rust core (`color.rs`): exposure and warmth
+in linear light, then contrast about mid-grey and saturation about Rec.709
+luma in the encoded values. The export samples it as a 33³ LUT applied with
+`lut3d`. Transforms are `crop`, `hflip`/`vflip` and `rotate`.
+
+**The preview does not show effects.** Showing them on the native layer
+needs a CoreImage colour cube (the same LUT) and a CATransform3D plus mask
+on the host view, beyond the platform additions authorised. Rather than a
+picture that differs from the file, the program monitor says *Effects
+preview unavailable · shown in export*, the inspector says why, and clips
+with effects carry an *fx* mark. The LUT is ready for that preview: one
+`CIColorCubeWithColorSpace` on the layer, no new maths.
+
+### Keyframes
+
+Keyframes animate opacity, position, scale and gain: keys at clip-relative
+times, moving linearly or easing (smoothstep) into the next, and holding
+outside. One definition serves both sides. The Rust core's `keys.rs`
+evaluates them for the preview every frame, and writes the export's FFmpeg
+expression from the same segments; a unit test evaluates that text against
+the evaluator at 121 instants. In the export:
+- `overlay` x/y and `scale` w/h use `eval=frame`;
+- alpha goes through `geq`;
+- gain is a per-frame `volume` in dB.
+
+The end-to-end test checks a keyed fade and a keyed slide on pixels.
+Expressions were chosen over `sendcmd` or pre-rendered parameter tracks:
+they are evaluated at exactly the export's frame times, with nothing to keep
+in step.
+
+### Export presets and the render queue
+
+Besides the player's four (H.264, HEVC, VP9, MKV copy):
+- **YouTube 1080p and 4K**: H.264 High through VideoToolbox, 12 / 45 Mbps,
+  a half-second GOP, AAC 384 k, conformed to the output size (placements are
+  fractions, so the composition scales).
+- **ProRes 422 HQ**: `prores_ks`, 10-bit 4:2:2, PCM, `.mov`.
+- **Audio only**: AAC (`.m4a`) or WAV.
+- **GIF**: 15 fps, 640 wide, `palettegen`/`paletteuse`, refused past 30 s.
+
+`timeline_export_e2e` exports a 2 s, 30 fps project with every preset and
+probes each one: codec, frame size, exact frame count (60, or 30 for the
+GIF), duration within one audio packet, and no picture for the audio
+presets.
+
+Every export joins a queue: a snapshot of the project, its preset and its
+range, run one at a time. The export sheet lists the queue with progress,
+per-job Cancel and Clear Finished, and offers *Add to Queue* while one
+renders. `ui_editorqueue` checks the order, a cancelled waiting job, and the
+containers written.
 
 ### Titles
 
@@ -229,7 +325,8 @@ FFmpeg's `drawtext` was rejected for three reasons:
   kerning, fallback fonts and antialiasing would differ from anything Qt
   can show;
 - its font lookup is not Qt's;
-- the bundled LGPL FFmpeg is built without it.
+- the FFmpeg the app ships (the build machine's, e.g. Homebrew's) has no
+  `drawtext` at all.
 
 Text is laid out inside the title-safe area (the central 80 %), with
 wrapping, the chosen alignment and placement, and a soft shadow. PNGs are
@@ -268,54 +365,58 @@ one FFmpeg argument list, never a shell string.
   `round(duration / frame)` frames (a property); the end-to-end test also
   checks the colours of a red-to-blue dissolve and a picture-in-picture.
 
-## Project file format (version 3)
+## Project file format (version 6)
 
 UTF-8 text, one record per line, `\n`-terminated, single spaces. Times are
 integer **ticks** of 1/705,600,000 s.
 
 ```
-wam-timeline 3                   (1 and 2 are still read, then migrate)
+wam-timeline 6                   (1-5 are still read, then migrate)
 rate <num> <den>                 project frame rate, e.g. 30000 1001
 size <width> <height>            output size, even, 16..8192
 next <id>                        next unused id
 media <id> <duration> <video 0|1> <audio 0|1> <width> <height> <path>
-title <id> <size> <rrggbbaa> <l|c|r> <t|m|b> <font|-> <text|->
+title <id> <size> <rrggbbaa> <l|c|r> <t|m|b> <font|-> <text|->     (v3)
 ...
-track video|audio <id> <switches>   switches: any of l m s h (lock,
-                                    mute, solo, hide), or -
+track video|audio <id> <switches>   switches: any of l m s h, or -   (v3)
 clip <id> <media> <in> <out> <start> [key=value ...]
+key <clip> <opacity|x|y|scale|gain> <at> <value> <linear|ease>       (v5)
+cmarker <clip> <at> <colour> <name|->                                (v6)
 ...
 dissolve <clip> <duration>       at the cut after <clip>
 ...
+marker <at> <colour> <name|->    timeline markers                    (v6)
 end
 ```
 
-- Clip fields, each at most once, only where not the default: `gain=`
-  (centi-dB, −6000…1200), `fin=` / `fout=` (fade ticks), `link=` (partner
-  clip id), `speed=` (64ths, 16…256), `x=` / `y=` (centre offset, 1/10000
-  of the frame, ±10000), `scale=` (1/10000, 500…40000), `opacity=`
-  (0…10000). A clip lasts `(out − in) · 64 / speed`.
-- Paths, title fonts and title text are written with bytes `<= 0x20`,
+- Clip fields, each at most once, only where not the default:
+  - **v3:** `gain=` (centi-dB, −6000…1200), `fin=` / `fout=` (fade ticks),
+    `link=` (partner clip id), `speed=` (64ths, 16…256), `x=` / `y=` (centre
+    offset, 1/10000 of the frame), `scale=` (1/10000), `opacity=` (0…10000);
+  - **v4:** `exp=` (centi-EV), `con=` / `sat=` (percent), `temp=`, `cropl=` /
+    `cropt=` / `cropr=` / `cropb=` (1/10000), `rot=` (centi-degrees),
+    `fliph=` / `flipv=`;
+  - **v6:** `label=` (0…7).
+
+  A clip lasts `(out − in) · 64 / speed`. A key or clip marker follows its
+  clip; key and marker times are clip-relative.
+- Names, paths, fonts and title text are written with bytes `<= 0x20`,
   `0x7F` and `%` as `%XX`.
-- **Migration**: version 1 and 2 files have no track ids; they are
-  assigned from `next` on load, and the file saves as version 3. Version-3
-  syntax in an older file is refused. `timeline` tests both migrations and
-  the round trip.
-- **The loader is a trust boundary.** It refuses files over 4 MiB, NUL
-  bytes, over 16 tracks / 1000 media / 10000 clips, paths over 4096 bytes,
-  unknown or repeated fields and any non-strict integer, then runs the
-  `validate()` every edit must pass: unique ids below `next` (tracks
-  included), clips of their track's kind, `0 <= in < out <= duration`, no
-  overlaps, times under a week, speed/gain/placement in range, fades within
-  the clip, placement only on upper video tracks, links mutual, of opposite
-  kinds, same media and exactly aligned, dissolves only on the first video
-  track with their handles. A property test feeds it thousands of damaged
-  files: each is refused or loads as a valid, round-tripping timeline.
-- **Links are kept by the model.** After every edit, a partner the edit
-  moved, trimmed or retimed takes its clip along (`repairLinks`); a split
-  splits both and links the right-hand pieces; deleting one deletes both.
-- **Track switches are workspace state**: saved, never undo steps, and
-  carried across undo/redo by track id.
+- **Migration**: each version's lines and fields are refused in older
+  files, and older files load unchanged. Versions 1 and 2 get track ids from
+  `next`. `timeline` tests every migration, the round trip and the
+  refusals.
+- **The loader is a trust boundary.** It refuses oversized files, NUL
+  bytes, too many of anything, unknown or repeated fields and non-strict
+  integers, then runs the `validate()` every edit must pass. That covers ids,
+  kinds, ranges, overlaps, fades, placements and keys only where they apply,
+  effects only on pictures, links mutual and aligned, markers sorted and in
+  range, and dissolves with their handles. A property test feeds it
+  thousands of damaged files.
+- **Kept by the model**: links (a partner follows a move, trim or retime;
+  splits and deletes take both); keyframes and clip markers on their content
+  through split, trim-from-start and range extraction; track switches, which
+  are workspace state carried across undo/redo.
 
 **Why ticks.** 705,600,000 = 2⁹·3²·5⁵·7² divides by every common frame rate
 (including the x/1001 rates) and sample rate: exact times with one fixed
@@ -338,19 +439,18 @@ opening at the frame, which is one request instead of two either way.
 
 ## Measured
 
-- **Smoothness**, `editorbench` on a generated 600-clip project (500 on V1,
-  100 on A1), scrolling every 16 ms and zooming twice a second, art cached,
-  on a 120 Hz display: mean frame 8.4–8.9 ms, p95 8.9–10.3 ms, worst 15–49
-  ms. Delegates load pictures only within a quantized visible span, which
-  took scrolling from p95 25 ms to 9 ms.
+- **Smoothness**, `editorbench`, 600-clip project, 120 Hz: mean frame 8.4–8.9
+  ms, p95 8.9–10.3 ms.
 - **Cuts while playing**: 34–45 ms from the cut to the new picture moving
-  with the pre-cued session, 75–156 ms without; 0–1 late frames per run
-  (above).
-- **Audio lane offset**: a steady 35–38 ms behind the picture, 78 ms under
-  heavy load; rate servo and start lead both measured worse (above).
-- All measured on a heavily shared machine (load average often in the
-  hundreds); GUI timings are load-sensitive, so tests assert behaviour
-  (frames, positions, which session took a cut), not latency.
+  with the pre-cued session, 75–156 ms without; 0–1 late frames per run.
+- **Live composites**: 0 late frames and 0–13 discarded late frames per run
+  through a dissolve and an overlay (`ui_editorlayers`).
+- **Audio lane offset**: a steady 35–38 ms behind the picture (78 ms under
+  heavy load); see the one-clock design.
+- All on a heavily shared machine (load average often in the hundreds, the
+  screen locked overnight). Tests assert behaviour, not latency, and the
+  pixel legs that need a window-server capture report themselves skipped
+  while the screen is locked.
 
 ## Accessibility
 
@@ -366,6 +466,13 @@ buttons. The test also checks:
 - every text token against every surface at 4.5:1, light and dark;
 - no `Accessible` attached to a popup.
 
+`ui_editorkeyboard` covers the keyboard. With full keyboard navigation on,
+Tab must wrap, visit each control once per cycle under a unique name, and
+reach the bin, transport, tools, zoom, track switches and the clip. Return on
+the focused Export button must open the export sheet, and Escape must close
+it with focus back on Export. The export sheet, the relink dialog and the
+marker list return focus to their opener.
+
 Focused buttons own Space and Return; macOS Increase Contrast (through
 `appHost`, when present) steps text and separators up. Once the branches
 meet, the editor's row in `tests/accessibility_test.py` (`WAM Editor`,
@@ -373,32 +480,31 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
 
 ## Known limits
 
-- Preview: dissolves are hard cuts; an overlay shows alone at its place
-  (nothing beneath, no opacity). See *Compositing*.
-- Unlinked sound previews 35–80 ms behind the picture (the floor above).
-  Linked sound is exact. Four audio lanes at most in preview; export mixes
-  every track.
-- The meter is a peak-cache estimate, not the output signal.
-- In preview, clip gain above about +6 dB is clamped by the players'
-  volume ceiling (Preferences' maximum, 200 % by default). Export applies
-  the full gain.
-- Dissolves only on V1; constant speed only, and no reverse.
-- Titles: one style (DemiBold with a shadow), no per-character styling and
-  no animation beyond fades.
-- Undo keeps whole-timeline snapshots (200 deep).
-- Re-encode opens one decoder per clip; hundreds would want chunked renders.
-- Collect Files copies on the UI thread (fine for a handful of sources).
-- Tab order and Escape-returns-focus are designed in but not yet checked by
-  a test (the accessibility branch's `focusreport` will do it).
+- **Preview:** effects (colour and transform) are export-only, with a
+  badge; at most two layers live; a third visible track is not previewed.
+- **Sound:** unlinked sound previews 35–80 ms behind the picture; linked
+  sound is exact. At most four audio lanes in preview; export mixes every
+  track.
+- **Meter:** a peak-cache estimate, not the output signal.
+- **Editing:**
+  - no two-up trim monitor, no source monitor with three-point editing, no
+    compound clips;
+  - a ripple trim of a clip's head leaves its keyframes where they were in
+    clip time.
+- **Retiming:** constant speed only, no reverse. Cutting a retimed clip can
+  round its pieces by a tick.
+- **Undo** keeps whole-timeline snapshots (200 deep).
+- **Re-encode** opens one decoder per clip; hundreds would want chunked
+  renders.
+- **Collect Files** copies on the UI thread.
 
 ## Next steps
 
-1. **Compositing** (above): host-view opacity and ordering, then live
-   dissolves and overlays in preview.
-2. **One clock for preview sound**: mix audio lanes in the native session
-   (or slave them to the picture's clock), to bring unlinked sound inside
-   a frame.
-3. More transitions (dip to black, wipes) and transitions on upper tracks;
-   per-clip crop (Quick Edit's rectangle exists).
-4. Proxy media for heavy sources, transcoded in the background.
-5. Port the model and planner to the Rust core.
+1. **Effects in preview**: the colour LUT through a CoreImage colour cube on
+   the layer host, and the transforms as a layer transform and mask (two
+   more small platform additions).
+2. **One clock for preview sound**: the slave start above.
+3. **A source monitor** with In/Out, insert and overwrite, and three-point
+   edits; a two-up trim monitor for roll and ripple.
+4. Compound clips; more transitions; transitions on upper tracks.
+5. Proxy media; porting the model and planner to the Rust core.
