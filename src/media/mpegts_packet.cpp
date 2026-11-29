@@ -497,6 +497,12 @@ bool parseProgramMapSection(std::span<const std::byte> section,
         case 0x7A:  // DVB enhanced_AC-3_descriptor
           stream.eac3Descriptor = true;
           break;
+        case 0x0A:  // ISO_639_language_descriptor: 3 letters + audio type
+          if (length >= 4 && stream.language[0] == 0) {
+            for (std::size_t i = 0; i < 3; ++i)
+              stream.language[i] = static_cast<char>(byteAt(section, d + 2 + i));
+          }
+          break;
         case 0x05:  // registration_descriptor
           if (length >= 4) {
             const std::uint32_t identifier = readBigEndian32(section, d + 2);

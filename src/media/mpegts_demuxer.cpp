@@ -2525,7 +2525,10 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
         if (inventory.audio < std::numeric_limits<std::uint8_t>::max()) {
           ++inventory.audio;
         }
-        if (audioStream == nullptr && stream.codec != MediaCodec::Unknown) {
+        // The first routable audio stream, unless the caller prefers a PID.
+        const bool preferred = requested.selection.preferredAudio &&
+                               stream.elementaryPid == *requested.selection.preferredAudio;
+        if (stream.codec != MediaCodec::Unknown && (audioStream == nullptr || preferred)) {
           audioStream = &stream;
         } else if (audioStream == nullptr && rejectedAudioType == 0) {
           rejectedAudioType = stream.streamType;

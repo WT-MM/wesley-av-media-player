@@ -33,7 +33,7 @@ struct FormatApi {
       X(av_read_frame) X(av_seek_frame) X(avio_alloc_context)                  \
           X(avio_context_free) X(av_demuxer_iterate) X(avio_enum_protocols)    \
               X(avformat_version) X(avformat_configuration)                    \
-                  X(avformat_license) X(av_find_input_format)
+                  X(avformat_license) X(av_find_input_format) X(av_dict_get)
 #define DECLARE(name) decltype(&::name) name{};
   WAM_AVFORMAT_API(DECLARE)
 #undef DECLARE
@@ -517,6 +517,7 @@ LibavformatCursor::Stream LibavformatCursor::stream(unsigned i) const noexcept {
   out.video = p.codec_type == AVMEDIA_TYPE_VIDEO;
   out.audio = p.codec_type == AVMEDIA_TYPE_AUDIO;
   out.attached = s.disposition & AV_DISPOSITION_ATTACHED_PIC;
+  out.defaultTrack = s.disposition & AV_DISPOSITION_DEFAULT;
   out.unsupportedMetadata =
       (p.sample_aspect_ratio.num > 0 && p.sample_aspect_ratio.den > 0 &&
        p.sample_aspect_ratio.num != p.sample_aspect_ratio.den) ||
@@ -550,6 +551,13 @@ LibavformatCursor::Stream LibavformatCursor::stream(unsigned i) const noexcept {
     out.extradata = {reinterpret_cast<const std::byte *>(p.extradata),
                      std::size_t(p.extradata_size)};
   return out;
+}
+std::string LibavformatCursor::streamTag(unsigned i, const char *key) const {
+  if (i >= streamCount())
+    return {};
+  const AVDictionaryEntry *entry =
+      impl_->api.av_dict_get(impl_->format->streams[i]->metadata, key, nullptr, 0);
+  return entry && entry->value ? std::string(entry->value) : std::string();
 }
 const char *LibavformatCursor::codecName(unsigned i) const noexcept {
   const auto id = stream(i).codecId;
