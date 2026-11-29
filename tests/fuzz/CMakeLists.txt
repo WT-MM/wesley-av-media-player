@@ -85,4 +85,14 @@ else()
   set_tests_properties(fuzz_regression PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 300)
 
+  # One test per fuzz finding, each embedding its minimized input.
+  add_executable(wam_fuzz_findings_test "${WAM_FUZZ_DIR}/findings_test.cpp")
+  target_link_libraries(wam_fuzz_findings_test PRIVATE wam_native_core)
+  target_compile_features(wam_fuzz_findings_test PRIVATE cxx_std_20)
+  set(findings mp4-stco-reserve)
+  foreach(finding IN LISTS findings)
+    add_test(NAME fuzz_finding_${finding} COMMAND wam_fuzz_findings_test ${finding})
+    set_tests_properties(fuzz_finding_${finding} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 60)
+  endforeach()
 endif()

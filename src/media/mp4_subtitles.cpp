@@ -146,7 +146,9 @@ struct SampleEntry {
   if (stco.begin + 8 > stco.end) return false;
   const std::uint32_t chunkCount = readU32(d, stco.begin + 4);
   std::vector<std::uint64_t> chunks;
-  chunks.reserve(chunkCount);
+  // The stated count is untrusted: reserve only what the box can hold.
+  chunks.reserve(std::min<std::size_t>(
+      chunkCount, (stco.end - stco.begin - 8) / (haveCo64 ? 8U : 4U)));
   for (std::uint32_t i = 0; i < chunkCount; ++i) {
     const std::size_t entry = stco.begin + 8 + (haveCo64 ? 8ULL : 4ULL) * i;
     if (entry + (haveCo64 ? 8U : 4U) > stco.end) break;
