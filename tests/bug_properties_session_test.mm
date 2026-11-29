@@ -307,6 +307,67 @@ bool blockedFrameLeavesADeadline(Random& random, std::ostream& describe) {
 }
 
 
+// B212 (622eb30): the video port's seek flush decided before exposing its
+// target, so a flush refused at its own timeline gate left the port's highest
+// exposed generation behind the one the dispatcher hands retire(); the exact
+// retirement pair could never match and the route died unretired. Rule: after
+// any number of completed flushes, a flush refused for a target past the
+// track still exposes its target: retire(target, invalidation) completes with
+// the exact invalidation generation published on consumer and output, and the
+// pre-flush generation is stale for retirement.
+void refusedFlushStillRetiresExactly() {
+  forAll("VC-04 a refused seek flush still exposes its target for retirement",
+         0xB6100, 150, [](Random& random, std::ostream& describe) {
+           Fixture fixture;
+           if (fixture.consumer->armFirstGeneration(7) !=
+                   NativeVideoConsumerArmProgress::Done ||
+               !NativeVideoConsumerTestAccess::installSchedulerGeneration(
+                   *fixture.consumer, timeline(7, {0, 1}))) {
+             describe << "fixture did not install";
+             return false;
+           }
+           std::uint64_t generation = 7;
+           for (auto n = random.range(0, 4); n != 0; --n) {
+             const std::uint64_t next = generation + 1 + static_cast<std::uint64_t>(random.range(0, 3));
+             if (fixture.consumer->flush(
+                     generation, next,
+                     timeline(next, {random.range(0, 59'000), 1000})) !=
+                 media::NativeMediaConsumerProgress::Done) {
+               describe << "completed flush refused";
+               return false;
+             }
+             describe << " flush(" << generation << ',' << next << ')';
+             generation = next;
+           }
+           const std::uint64_t target = generation + 1 + static_cast<std::uint64_t>(random.range(0, 3));
+           const media::MediaTime past{random.range(60'001, 600'000), 1000};
+           const auto refused =
+               fixture.consumer->flush(generation, target, timeline(target, past));
+           describe << " refused flush(" << generation << ',' << target
+                    << ") at " << past.value << "ms=" << static_cast<int>(refused);
+           if (refused == media::NativeMediaConsumerProgress::Done) return false;
+           const std::uint64_t invalidation =
+               target + 1 + static_cast<std::uint64_t>(random.range(0, 40));
+           if (fixture.consumer->retire(generation, invalidation) !=
+               media::NativeMediaConsumerProgress::StaleGeneration) {
+             describe << " pre-flush generation retired";
+             return false;
+           }
+           auto retired = media::NativeMediaConsumerProgress::Quiescing;
+           for (int attempt = 0;
+                attempt != 4 && retired == media::NativeMediaConsumerProgress::Quiescing;
+                ++attempt) {
+             retired = fixture.consumer->retire(target, invalidation);
+           }
+           const auto facts = fixture.consumer->facts();
+           describe << " retire(" << target << ',' << invalidation
+                    << ")=" << static_cast<int>(retired);
+           return retired == media::NativeMediaConsumerProgress::Done &&
+                  facts.closed && facts.generation == invalidation &&
+                  facts.output.closed && facts.output.generation == invalidation;
+         });
+}
+
 // ---- media session ------------------------------------------------------
 
 // Bounded, non-fatal wait for the property bodies; the rig's waitUntil is
@@ -1001,6 +1062,7 @@ int main(int argc, char** argv) {
   pausedTargetBeforeFirstPictureDraws();
   pausedTargetInsideTheStreamDrawsTheCoveringFrame();
   noFlushIsDoneAfterTermination();
+  refusedFlushStillRetiresExactly();
   playIsRefusedWhileThePreviewLaneHoldsVideo();
   previewLaneFailureNeverBlocksTheTransport();
   nearEndCommitHoldsEndingForItsRunCommand();
