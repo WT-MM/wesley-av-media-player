@@ -35,6 +35,7 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <vector>
 #include <utility>
 
 namespace wam::qt {
@@ -449,6 +450,33 @@ constexpr Verb kVerbs[] = {
        QVariant taken;
        QMetaObject::invokeMethod(window->qmlRoot(), "acceptDrop", Q_RETURN_ARG(QVariant, taken),
                                  Q_ARG(QVariant, QVariant(urls)));
+     }},
+    // openseek:<i>:<seconds>:<path>: open, pause in the same turn, and seek to
+    // <seconds> once the open has landed (duration known, not loading, has
+    // media): the public-API sequence where the pause made during the open was
+    // lost and the open's own start run state raced the seek. Reports
+    // WAM_TEST_OPENSEEK when the seek is issued.
+    {QLatin1StringView("openseek"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       const QUrl target = c.resolve(c.tail(3));
+       if (window == nullptr || !target.isValid()) return;
+       PlayerController *player = window->controller();
+       const double seconds = c.number(2);
+       auto issued = std::make_shared<bool>(false);
+       auto connections = std::make_shared<std::vector<QMetaObject::Connection>>();
+       const auto attempt = [player, seconds, issued, connections] {
+         if (*issued || player->duration() <= 0.0 || player->loading() || !player->hasMedia()) return;
+         *issued = true;
+         for (const auto &connection : *connections) QObject::disconnect(connection);
+         player->pause();
+         player->seekTo(seconds);
+         Report(QLatin1StringView("OPENSEEK")).add("seconds", seconds);
+       };
+       connections->push_back(QObject::connect(player, &PlayerController::durationChanged, player, attempt));
+       connections->push_back(QObject::connect(player, &PlayerController::loadingChanged, player, attempt));
+       connections->push_back(QObject::connect(player, &PlayerController::hasMediaChanged, player, attempt));
+       static_cast<void>(player->open(target));
+       player->pause();
      }},
     // close:<i>: the user close path, including playback teardown.
     {QLatin1StringView("close"), [](const VerbContext &c) {

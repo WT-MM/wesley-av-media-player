@@ -298,6 +298,7 @@ bool NativePlaybackOwner::open(const QUrl &source,
   sourceFailureDetail_.clear();
   latestOpenPreflightRequest_ = *request;
   openPreferredAudio_ = preferredAudio;
+  preflightPausedIntent_.reset();  // a fresh open carries its own intent
   if (telemetry_ != nullptr) {
     telemetry_->openRequested(*sourceKey, host_.engineReady());
   }
@@ -352,9 +353,18 @@ void NativePlaybackOwner::completeOpenPreflight(
         QStringLiteral("Unable to retain the playback request."));
     return;
   }
+  const bool paused = preflightPausedIntent_.value_or(result.paused);
+  preflightPausedIntent_.reset();
+  // A speed or pitch change made during the preflight reached only the
+  // controller's cache while no route owned transport; reseed the router from
+  // it exactly as open() did. A live route already retained it itself.
+  if (routeSnapshot().state == playback_router::State::Idle) {
+    static_cast<void>(routeSetRate(controller_.rate()));
+    static_cast<void>(routeSetPreservePitch(controller_.preservePitch()));
+  }
   const playback_router::Transition transition =
       routeOpen({result.sourceKey, result.route,
-                    result.initialPositionSeconds, result.paused});
+                    result.initialPositionSeconds, paused});
   if (!applied(transition)) {
     sources_.erase(result.sourceKey.value);
     host_.setLastError(
@@ -368,6 +378,7 @@ bool NativePlaybackOwner::stop() {
   Q_ASSERT(QThread::currentThread() == controller_.thread());
   openPreflight_.cancel();
   latestOpenPreflightRequest_ = 0;
+  preflightPausedIntent_.reset();
   if (deferOwnerCommand([this] { static_cast<void>(stop()); }))
     return true;
   drainCurrentObservations();
@@ -387,6 +398,11 @@ NativePlaybackOwner::setPaused(bool paused) {
   Q_ASSERT(QThread::currentThread() == controller_.thread());
   drainCurrentObservations();
 
+  // An open still in its preflight is not routed yet: the router would copy
+  // the stale paused flag the preflight captured over whatever it is told
+  // now. Retain the intent for the routed open (native start or fallback).
+  if (latestOpenPreflightRequest_ != 0)
+    preflightPausedIntent_ = paused;
   const playback_router::State before = routeSnapshot().state;
   if (before == playback_router::State::Idle) {
     return PauseDisposition::NotOwned;
