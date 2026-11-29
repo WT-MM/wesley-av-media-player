@@ -22,6 +22,13 @@ FocusScope {
     property real vividBoost: 1.6
     property bool theaterActive: false
     property bool pictureInPictureActive: false
+    // Picture in Picture's mini layout: one thin strip along the window's
+    // bottom edge holding only play/pause, the scrubber and Exit Picture in
+    // Picture (the window's own close button is the traffic light in the top
+    // corner). Main.qml gives the panel the strip's geometry; the "mini"
+    // state below only re-lays the same controls, so every command still
+    // goes through the one `actions` registry.
+    readonly property bool mini: pictureInPictureActive
     property bool compact: width < 560
     // When the inline slider can't fit, the speaker icon stays in place and
     // a small glass flyout with a vertical slider takes over -- QuickTime-
@@ -33,7 +40,7 @@ FocusScope {
     // slider, and counts as transport interaction so the chrome does not fade
     // out from under the feedback it was asked to show.
     property bool volumeFeedback: false
-    readonly property bool volumePopupWanted: compact
+    readonly property bool volumePopupWanted: compact && !mini
         && (muteButton.hovered || volumePopupHover.hovered
             || popupVolumeSlider.pressed || root.volumeFeedback)
     // Volume runs to the window's configured "Maximum volume" (Preferences;
@@ -183,8 +190,8 @@ FocusScope {
     Rectangle {
         id: glass
         anchors.fill: parent
-        radius: root.compact ? 14 : 15
-        color: "#d51b1b1e"
+        radius: root.mini ? 0 : root.compact ? 14 : 15
+        color: root.mini ? "#b31b1b1e" : "#d51b1b1e"
     }
 
     // The transport is not the video surface: a wheel over the bar must never
@@ -213,6 +220,8 @@ FocusScope {
     MouseArea {
         id: panelDrag
         anchors.fill: parent
+        // The mini strip is pinned to the window edge: nothing to drag.
+        enabled: !root.mini
         acceptedButtons: Qt.LeftButton
         hoverEnabled: true
         preventStealing: true
@@ -280,6 +289,7 @@ FocusScope {
     }
 
     Text {
+        id: elapsedLabel
         anchors.left: timeline.left
         anchors.top: timeline.bottom
         anchors.topMargin: -2
@@ -291,6 +301,7 @@ FocusScope {
     }
 
     Text {
+        id: durationLabel
         anchors.right: timeline.right
         anchors.top: timeline.bottom
         anchors.topMargin: -2
@@ -899,5 +910,37 @@ FocusScope {
                 root.interaction();
             }
         }
+    }
+
+    states: State {
+        name: "mini"
+        when: root.mini
+        AnchorChanges {
+            target: transport
+            anchors.horizontalCenter: undefined
+            anchors.bottom: undefined
+            anchors.left: root.left
+            anchors.verticalCenter: root.verticalCenter
+        }
+        AnchorChanges {
+            target: timeline
+            anchors.top: undefined
+            anchors.left: transport.right
+            anchors.right: utilityCluster.left
+            anchors.verticalCenter: root.verticalCenter
+        }
+        PropertyChanges { target: transport; anchors.leftMargin: 4 }
+        PropertyChanges { target: utilityCluster; anchors.rightMargin: 4 }
+        PropertyChanges { target: timeline; anchors.topMargin: 0; anchors.leftMargin: 6; anchors.rightMargin: 6 }
+        // The emphasized 42pt play disc would overflow the strip.
+        PropertyChanges { target: playButton; emphasized: false }
+        PropertyChanges { target: backButton; visible: false }
+        PropertyChanges { target: forwardButton; visible: false }
+        PropertyChanges { target: volumeCluster; visible: false }
+        PropertyChanges { target: elapsedLabel; visible: false }
+        PropertyChanges { target: durationLabel; visible: false }
+        PropertyChanges { target: rateButton; visible: false }
+        PropertyChanges { target: captionsButton; visible: false }
+        PropertyChanges { target: fullscreenButton; visible: false }
     }
 }

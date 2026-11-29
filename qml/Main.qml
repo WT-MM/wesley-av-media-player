@@ -1139,7 +1139,10 @@ ApplicationWindow {
             // than a picture: a lighter scrim lets bright content (colour
             // bars, a white shot) wash the band out and swallow both the
             // filename and the traffic lights.
-            color: "#d5121215"
+            // In Picture in Picture the mini player shows no band and no
+            // title: only the traffic lights (its close affordance) over the
+            // picture, so the bottom strip is the only chrome covering it.
+            color: root.pictureInPicture ? "transparent" : "#d5121215"
             // Deliberately never `visible: false`: a hidden item takes no
             // hover or clicks, and this band still has to notice the pointer
             // arriving while the chrome is faded out -- that is what brings
@@ -1163,6 +1166,7 @@ ApplicationWindow {
 
             Text {
                 id: titleLabel
+                visible: !root.pictureInPicture
                 anchors.centerIn: parent
                 // The traffic lights occupy the leftmost ~71pt of the band;
                 // reserving that much on both sides keeps the title centred
@@ -1219,7 +1223,7 @@ ApplicationWindow {
                 // around ~9x4pt of ink.
                 width: 22
                 height: 22
-                visible: root.titleRevealable
+                visible: root.titleRevealable && !root.pictureInPicture
                 // The band is deliberately never `visible: false` (see the
                 // note on its opacity above) so it can still catch the
                 // pointer arriving while the chrome is faded out. Without
@@ -1651,10 +1655,14 @@ ApplicationWindow {
             // round can prove the scroll gesture actually revealed the volume
             // feedback rather than infer it.
             objectName: "transport"
-            x: root.transportUserPositioned ? root.clampTransportX(root.transportPosition.x) : root.defaultTransportX()
-            y: root.transportUserPositioned ? root.clampTransportY(root.transportPosition.y) : root.defaultTransportY()
-            width: root.quickEditOpen && !transport.suppressed ? Math.min(540, parent.width - root.quickEditWidth - root.quickEditRightMargin - SafeArea.margins.left - 24) : Math.min(680, parent.width - SafeArea.margins.left - SafeArea.margins.right - 24)
-            height: width < 560 ? 98 : 90
+            // In Picture in Picture the panel is the mini strip along the
+            // bottom edge: at most ~18% of the picture (37pt of the default
+            // 203pt mini player, never taller than 44pt) -- see
+            // FloatingControls' "mini" state.
+            x: root.pictureInPicture ? 0 : root.transportUserPositioned ? root.clampTransportX(root.transportPosition.x) : root.defaultTransportX()
+            y: root.pictureInPicture ? stage.height - height : root.transportUserPositioned ? root.clampTransportY(root.transportPosition.y) : root.defaultTransportY()
+            width: root.pictureInPicture ? stage.width : root.quickEditOpen && !transport.suppressed ? Math.min(540, parent.width - root.quickEditWidth - root.quickEditRightMargin - SafeArea.margins.left - 24) : Math.min(680, parent.width - SafeArea.margins.left - SafeArea.margins.right - 24)
+            height: root.pictureInPicture ? Math.max(34, Math.min(44, Math.round(stage.height * 0.18))) : width < 560 ? 98 : 90
             player: root.controller
             actions: root.actions
             revealed: root.controlsRevealed && !root.controller.loading

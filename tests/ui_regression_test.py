@@ -225,5 +225,27 @@ elif case == 'playlisttitle':
     check(any(s['backend']=='mpv' for s in samples), 'Playlist must use fallback')
     check(of(reports, 'test_loading')[-1]['title'] == 'Synthetic Entry Title',
           'A redirected entry must show its own title')
+elif case == 'pip':
+    # Picture in Picture collapses the transport to a thin strip on the bottom
+    # edge (play/pause, scrubber, Exit PiP) covering at most ~20% of the
+    # picture, captions above it; leaving PiP restores the full layout.
+    held = 'controls:0:1@100,layout:0@150,report@50'
+    _, reports, _ = run(case, media, f'subsload:0:{root}/cue.srt@1600,{held},pip:0@100,{held.replace("@100", "@1200", 1)},'
+                        f'resize:0:640:360@100,{held.replace("@100", "@800", 1)},pip:0@100,{held.replace("@100", "@1500", 1)}',
+                        ms=9000, WAM_TEST_GEOMETRY='800x450+120+160')
+    rows, bars, plays, subs = (windows(reports), layout(reports, 'transport'), layout(reports, 'playCluster'),
+                               layout(reports, 'subtitleLayer'))
+    check(len(rows) == 4 and [r['pip'] for r in rows] == [0, 1, 1, 0], f'PiP toggled in and out: {rows}')
+    size = lambda row: tuple(int(v) for v in row['geom'].split('+')[0].split('x'))
+    for i in (1, 2):
+        w, h = size(rows[i])
+        check(bars[i]['h'] / h <= 0.2 and bars[i]['y'] + bars[i]['h'] >= h - 1 and bars[i]['w'] >= w - 1,
+              f'PiP controls are a bottom strip within 20% of the picture: {bars[i]} in {w}x{h}')
+        check(plays[i]['w'] < 40 and plays[i]['y'] >= bars[i]['y'] and plays[i]['y'] + plays[i]['h'] <= h,
+              f'PiP keeps play/pause only, inside the strip: {plays[i]} {bars[i]}')
+        check(subs[i]['y'] + subs[i]['h'] <= bars[i]['y'], f'Captions sit above the PiP strip: {subs[i]} {bars[i]}')
+    check(size(rows[2])[0] > size(rows[1])[0], f'The PiP window was made larger: {rows[1]} -> {rows[2]}')
+    check(bars[3]['h'] == bars[0]['h'] and bars[3]['w'] == bars[0]['w'] and plays[3]['w'] == plays[0]['w'],
+          f'Leaving PiP restores the normal layout: {bars[0]} vs {bars[3]}')
 else:
     raise AssertionError(case)

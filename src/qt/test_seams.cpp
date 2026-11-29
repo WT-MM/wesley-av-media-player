@@ -482,6 +482,13 @@ constexpr Verb kVerbs[] = {
                     phaseField >= 0 && phaseField <= 4 ? static_cast<Qt::ScrollPhase>(phaseField) : Qt::NoScrollPhase,
                     std::max(1, c.fields.value(4).toInt()));
      }},
+    // resize:<i>:<w>:<h>: a user resize of that window's content to w x h pt
+    // (keeps its position), e.g. a Picture in Picture mini player made larger.
+    {QLatin1StringView("resize"), [](const VerbContext &c) {
+       if (PlayerWindow *window = c.window())
+         if (QQuickWindow *quick = window->window())
+           quick->resize(static_cast<int>(c.number(2)), static_cast<int>(c.number(3)));
+     }},
     // subsload:<i>:<path>: Load Subtitle File without the native open panel.
     {QLatin1StringView("subsload"), [](const VerbContext &c) {
        if (PlayerWindow *window = c.window()) {
