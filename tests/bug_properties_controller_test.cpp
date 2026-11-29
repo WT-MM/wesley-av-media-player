@@ -639,6 +639,66 @@ void everySubtitleFileListedOnce() {
   });
 }
 
+// K-09 (B039, 03cfadb): user-action errors (a subtitle file, an export, a
+// caption request) raised while a native open was in flight went through
+// setLastError and emptied the player as if the open had failed.
+// Rule: in any media phase, every refused user action reports an error and
+// leaves the source and the media phase -- an open in flight stays in
+// flight -- exactly as they were.
+void userActionErrorsNeverFailTheOpen(const QString& folder) {
+  forAll("K-09 a refused user action never fails the open in flight",
+         0xB7801, 600, [&](Random& random, std::ostream& describe) {
+    PlayerController controller;
+    const QUrl media = QUrl::fromLocalFile(
+        folder + QStringLiteral("/absent-%1.mkv").arg(random.range(0, 99)));
+    Access::setSource(controller, media);
+    const int phase = static_cast<int>(random.range(0, 2));
+    if (phase == 0) {
+      Access::setPhaseOpening(controller, media);
+    } else if (phase == 1) {
+      Access::setPhaseLoaded(controller);
+    }
+    describe << "phase " << phase;
+    const QUrl remote(QStringLiteral("https://example.invalid/x.srt"));
+    const int steps = static_cast<int>(random.range(1, 6));
+    for (int step = 0; step < steps; ++step) {
+      const bool wasLoading = controller.loading();
+      const QUrl before = controller.source();
+      int errors = 0;
+      const auto connection = QObject::connect(
+          &controller, &PlayerController::lastErrorChanged,
+          [&errors] { ++errors; });
+      switch (random.range(0, 4)) {
+        case 0: describe << " subtitle(remote)";
+          static_cast<void>(controller.loadSubtitleFile(remote)); break;
+        case 1: describe << " export(no folder)";
+          controller.exportSelectionTo(QUrl::fromLocalFile(
+              folder + QStringLiteral("/none/out.mp4"))); break;
+        case 2: describe << " export(remote)";
+          controller.exportSelectionTo(remote); break;
+        case 3: describe << " export(local)";
+          controller.exportSelectionTo(QUrl::fromLocalFile(
+              folder + QStringLiteral("/out.mp4"))); break;
+        default: describe << " captions(remote)";
+          controller.generateCaptionsTo(remote); break;
+      }
+      QObject::disconnect(connection);
+      if (errors == 0 || controller.lastError().isEmpty()) {
+        describe << ": no error reported";
+        return false;
+      }
+      if (controller.source() != before || controller.loading() != wasLoading ||
+          (phase == 0 && !controller.claimableFor(media))) {
+        describe << ": the open was failed (source "
+                 << controller.source().toString().toStdString()
+                 << ", loading " << controller.loading() << ')';
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -670,6 +730,7 @@ int main(int argc, char** argv) {
   frameStepArmedOnlyByItsLiveSettle();
   subtitleLabelsAreDistinct(false);
   everySubtitleFileListedOnce();
+  userActionErrorsNeverFailTheOpen(dir.path());
   if (failures != 0) {
     std::cerr << failures << " controller bug propert(ies) failed\n";
     return EXIT_FAILURE;
