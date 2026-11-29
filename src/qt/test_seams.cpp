@@ -518,7 +518,7 @@ constexpr Verb kVerbs[] = {
        }
        qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no menu item" << label;
      }},
-    // prefs: show Preferences (without activating under the background seam)
+    // prefs[:<path>]: show Preferences (without activating under the background seam)
     // and report its height against the screen's, then scroll to the end and
     // report whether the last YouTube control is inside the visible area.
     {QLatin1StringView("prefs"), [](const VerbContext &c) {
@@ -541,6 +541,16 @@ constexpr Verb kVerbs[] = {
            .add("scrolled", flick->property("contentY").toDouble(), 0)
            .add("combo", comboY, 0)
            .add("reachable", comboY >= 0 && comboY + combo->height() <= flick->height());
+       // prefs:<path>: also open the cookies combo's list and write the window
+       // as composited to <path> (needs Screen Recording), as `videograb` does.
+       if (const QString path = c.tail(1); !path.isEmpty()) {
+         if (auto *popup = combo->property("popup").value<QObject *>())
+           QMetaObject::invokeMethod(popup, "open");
+         QTimer::singleShot(500, prefs, [prefs, path] {
+           Report(QLatin1StringView("PREFSGRAB"))
+               .add("saved", macos_window_chrome::captureWindowToFile(prefs, path)).add("path", path);
+         });
+       }
      }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},

@@ -36,7 +36,9 @@ namespace {
 
 using namespace std::chrono_literals;
 
-constexpr int kResolveTimeoutMs = 45'000;
+// Generous: with browser cookies the first resolve waits on macOS's keychain
+// prompt for the browser's cookie key, which the user has to answer.
+constexpr int kResolveTimeoutMs = 120'000;
 constexpr int kEvictionIntervalMs = 60 * 60 * 1000;
 constexpr int kMaximumStreamHeight = 2160;
 const QString kTitleSuffix = QStringLiteral(".title");
@@ -273,7 +275,7 @@ void YouTubeService::startResolve(PlayerWindow &window,
                   manager_.settings().youtubeCookiesBrowser().isEmpty())
                 message = QStringLiteral(
                     "YouTube wants to confirm you\u2019re not a bot. Turn on "
-                    "Use cookies from browser in Preferences \u203A YouTube.");
+                    "Browser cookies in Preferences \u203A YouTube.");
               target->controller()->postError(message);
               return;
             }

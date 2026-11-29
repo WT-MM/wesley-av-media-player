@@ -499,9 +499,11 @@ Window {
                 }
 
                 Text {
-                    text: "Use cookies from browser"
+                    // Short enough for the label column beside a 170pt combo.
+                    text: "Browser cookies"
                     color: prefs.foreground
                     font.pixelSize: 13
+                    elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
                 ComboBox {
@@ -513,6 +515,26 @@ Window {
                     model: values.map(name => name.length === 0 ? "Off" : name.charAt(0).toUpperCase() + name.slice(1))
                     Accessible.name: "Use YouTube cookies from this browser"
                     onActivated: index => appSettings.youtubeCookiesBrowser = values[index]
+                    // The Basic popup paints its background from a palette this
+                    // window does not set, so the list showed the controls under
+                    // it; an opaque, theme-coloured one covers its full height.
+                    popup.background: Rectangle {
+                        color: prefs.dark ? "#2a2b30" : "#ffffff"
+                        border.color: prefs.dark ? "#3a3b41" : "#d0d0cc"
+                        radius: 6
+                    }
+                    delegate: ItemDelegate {
+                        required property int index
+                        required property string modelData
+                        width: ListView.view.width
+                        text: modelData
+                        highlighted: cookiesBrowserCombo.highlightedIndex === index
+                        palette.text: prefs.foreground
+                        palette.highlightedText: prefs.foreground
+                        background: Rectangle {
+                            color: parent.highlighted ? prefs.quietSurface : "transparent"
+                        }
+                    }
                     // Same binding hazard as the check boxes: a selection detaches
                     // a plain binding, so the Binding below keeps it honest.
                     Binding {
@@ -526,7 +548,7 @@ Window {
 
             Text {
                 width: parent.width
-                text: "Lets yt-dlp use your YouTube sign-in when YouTube asks to confirm you’re not a bot."
+                text: "Lets yt-dlp use your YouTube sign-in when YouTube asks to confirm you’re not a bot. The first time, macOS asks for your keychain password: choose Always Allow, or it asks again for every video."
                 color: prefs.secondary
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap
