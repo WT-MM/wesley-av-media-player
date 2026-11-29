@@ -458,19 +458,10 @@ target_compile_options(wam_invariants_state_test PRIVATE
   -Wall -Wextra -Wpedantic)
 add_test(NAME invariants_state
   COMMAND wam_invariants_state_test ${CMAKE_CURRENT_BINARY_DIR})
-# A counterexample is a test that FAILS today. WILL_FAIL keeps the suite green
-# and turns the entry red the day the defect is fixed, which is the cue to
-# move it into the passing set and update docs/invariants.md.
+# Fixed state counterexamples (docs/invariants.md S1b, S5b), kept as ordinary
+# regression tests.
 foreach(WAM_STATE_COUNTEREXAMPLE IN ITEMS
-    position-precision)
-  add_test(NAME invariants_counterexample_state-${WAM_STATE_COUNTEREXAMPLE}
-    COMMAND wam_invariants_state_test ${CMAKE_CURRENT_BINARY_DIR}
-            ${WAM_STATE_COUNTEREXAMPLE})
-  set_tests_properties(invariants_counterexample_state-${WAM_STATE_COUNTEREXAMPLE}
-    PROPERTIES WILL_FAIL TRUE)
-endforeach()
-# Fixed state counterexamples, kept as ordinary regression tests.
-foreach(WAM_STATE_COUNTEREXAMPLE IN ITEMS
+    position-precision
     gate-exception-leaves-phantom-timer)
   add_test(NAME invariants_counterexample_state-${WAM_STATE_COUNTEREXAMPLE}
     COMMAND wam_invariants_state_test ${CMAKE_CURRENT_BINARY_DIR}

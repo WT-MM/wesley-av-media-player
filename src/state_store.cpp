@@ -352,6 +352,10 @@ bool StateStore::save() const {
     output << "scroll_gestures " << (snapshot.scroll_gestures ? 1 : 0)
            << '\n';
     output << "max_volume " << snapshot.maximum_volume << '\n';
+    // Enough digits to read back the same double. The number keeps the
+    // stream's general notation, which every earlier build's `>> double`
+    // reader parses, and at most 24 characters fits kMaxLineBytes.
+    output << std::setprecision(std::numeric_limits<double>::max_digits10);
     for (const auto* entry : oldest_first)
       output << "position " << std::quoted(entry->first) << ' '
              << entry->second.seconds << '\n';

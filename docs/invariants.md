@@ -32,8 +32,8 @@ run.
 | PROVED-EXHAUSTIVE | 11 |
 | PROVED-BY-ARGUMENT | 41 |
 | TESTED | 14 |
-| COUNTEREXAMPLE | 3 |
-| FIXED | 12 |
+| COUNTEREXAMPLE | 2 |
+| FIXED | 13 |
 | UNKNOWN | 26 |
 
 ## Counterexamples
@@ -121,7 +121,7 @@ entry (`invariants_counterexample_<name>`).
 
 ### S1b. Resume positions survive a save and load unchanged
 - Relied on by `PersistentState::operator==` across restarts.
-- Verdict: **COUNTEREXAMPLE** (`state-position-precision`).
+- Verdict: **FIXED** (was COUNTEREXAMPLE `state-position-precision`; fixed by "Write resume positions with round-trip precision": `StateStore::save` now writes positions with `max_digits10` (17) significant digits in the same general notation, so `load(save(x))` returns the same double; the line format and the reader are unchanged, so older builds read new files and new builds read old ones (an old six-digit value just stays six-digit)).
 - `src/state_store.cpp:357` writes `seconds` with the stream's default six significant digits: 3723.456 comes back as 3723.46.
 - Reachability: ordinary use. Error is at most 0.5 ms for positions below 1000 s, 5 ms below 10 000 s and 50 ms below 100 000 s. A second save and load is stable.
 
