@@ -801,6 +801,191 @@ void everyTerminalFailureLogsOneLine() {
          });
 }
 
+// B056 (0e4a901): a pending run command was applied only before a
+// handoff-requested preview quiesce, not before one already in progress, so
+// main video could release its surfaces while the audio clock still ran.
+// Rule: whether the scrub's pause is published before the handoff or while
+// the lane's quiesce is in progress, the quiesce that completes runs only
+// after that pause has reached the audio port.
+void pendingRunPrecedesAnyPreviewQuiesce() {
+  forAll("SS-07 a pending run command precedes any preview quiesce", 0xB5D00,
+         16, [](Random& random, std::ostream& describe) {
+           auto state = std::make_shared<GraphState>();
+           state->descriptor = descriptor();
+           state->blockCapacity.store(true);
+           const bool duringQuiesce = random.chance(2, 3);
+           state->quiesceFirstPreview.store(duringQuiesce);
+           describe << (duringQuiesce ? "pause during quiesce"
+                                      : "pause before handoff");
+           std::shared_ptr<NativeMediaSessionWake> wake;
+           auto session = sessionFor(&state, &wake);
+           startPaused(*session);
+           std::uint64_t serial = 3;
+           const double rates[] = {0.5, 1.0, 2.0};
+           const double rate = random.pick(rates);
+           describe << " rate " << rate;
+           if (session->setRunState({{{1}, {serial++}}, {7}, false, rate}) !=
+               NativeMediaSessionCommandStatus::Accepted) {
+             describe << " play refused";
+             return false;
+           }
+           static_cast<void>(waitFact<NativeMediaSessionRunStateApplied>(
+               *session, "SS-07 play applied"));
+           const auto pausesBefore = state->pauseCalls.load();
+           const auto pause = [&] {
+             return session->setRunState(
+                        {{{1}, {serial++}}, {7}, true, rate}) ==
+                    NativeMediaSessionCommandStatus::Accepted;
+           };
+           if (!duringQuiesce && !pause()) {
+             describe << " pause refused";
+             return false;
+           }
+           if (session->preparePreviewHandoff() !=
+               NativeMediaSessionCommandStatus::Accepted) {
+             describe << " handoff refused";
+             return false;
+           }
+           if (duringQuiesce) {
+             if (!within([&] { return state->previewQuiesceEntered.load(); })) {
+               describe << " quiesce never entered";
+               return false;
+             }
+             for (auto n = random.range(0, 3); n != 0; --n) {
+               std::this_thread::sleep_for(std::chrono::milliseconds(1));
+             }
+             if (!pause()) {
+               describe << " pause refused";
+               return false;
+             }
+             state->releasePreviewQuiesce.store(true);
+             wake->video().signal(wake->video().context);
+           }
+           if (!within([&] {
+                 wake->video().signal(wake->video().context);
+                 return NativeMediaSessionTestAccess::facts(*session)
+                     .previewHandoffReady;
+               })) {
+             describe << " handoff never ready";
+             return false;
+           }
+           const auto atQuiesce = state->pauseCallsAtPreviewQuiesceDone.load();
+           describe << " pauses before " << pausesBefore << " at quiesce "
+                    << atQuiesce;
+           return atQuiesce > pausesBefore && stopRetires(*session, serial++);
+         });
+}
+
+// B158 (f0996cc): after a seek, pause suspension stopped the output the
+// commit had just primed, so it started twice and audio lagged the picture.
+// Rule: between CommitReady and the promised run command the primed output is
+// never suspended, however many worker passes run, and the seek starts the
+// output exactly once; a paused run command may then suspend it.
+void primedOutputIsNotSuspendedBeforeItsRunCommand() {
+  forAll("SS-08 a commit's primed output is not suspended before its run state",
+         0xB5E00, 12, [](Random& random, std::ostream& describe) {
+           auto state = std::make_shared<GraphState>();
+           state->descriptor = descriptor();
+           state->blockCapacity.store(true);
+           state->observePauseSuspend = true;
+           std::shared_ptr<NativeMediaSessionWake> wake;
+           auto session = sessionFor(&state, &wake);
+           startPaused(*session);
+           const double seconds = static_cast<double>(random.range(1, 72)) / 8.0;
+           const auto passes = random.range(0, 20);
+           const bool paused = random.chance(1, 2);
+           describe << "target " << seconds << " passes " << passes
+                    << (paused ? " pause" : " play");
+           const auto startsBefore = state->audioStartCalls.load();
+           if (!commitLands(*session, *state, *wake, 3, seconds)) {
+             describe << " commit did not land";
+             return false;
+           }
+           const auto suspendsAtReady = state->audioSuspendCalls.load();
+           for (auto n = passes; n != 0; --n) {
+             wake->video().signal(wake->video().context);
+             wake->audio().signal(wake->audio().context);
+             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+           }
+           const auto suspendsInHandshake =
+               state->audioSuspendCalls.load() - suspendsAtReady;
+           const auto run = session->setRunState({{{1}, {4}}, {8}, paused, 1.0});
+           for (int n = 0; n != 5; ++n) {
+             wake->video().signal(wake->video().context);
+             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+           }
+           const auto starts = state->audioStartCalls.load() - startsBefore;
+           describe << " suspends in handshake " << suspendsInHandshake
+                    << " starts " << starts << " run "
+                    << static_cast<int>(run);
+           return suspendsInHandshake == 0 && starts == 1 &&
+                  run == NativeMediaSessionCommandStatus::Accepted &&
+                  stopRetires(*session, 5);
+         });
+}
+
+std::shared_ptr<const media::MediaSourceDescriptor> audioOnlyDescriptor() {
+  auto value = std::make_shared<media::MediaSourceDescriptor>();
+  value->duration = {10, 1};
+  value->inventory.audio = 1;
+  value->inventory.total = 1;
+  value->tracks.push_back(audioTrack());
+  value->tracks.back().id = 1;
+  value->selectedAudio = 1;
+  return value;
+}
+
+// B252 (f3a756c): audio-only scrubbing failed once per gesture instead of
+// refusing preview at bind time. Rule: on a source with no video, every
+// preview handoff answers the typed Unsupported status, every preview frame
+// request is refused, no preview failure is ever published, and the
+// transport stays live (play and pause admitted) across any number of
+// gestures.
+void audioOnlyPreviewIsRefusedAtBind() {
+  forAll("SS-09 audio-only preview is refused at bind, typed, every gesture",
+         0xB5F00, 12, [](Random& random, std::ostream& describe) {
+           auto state = std::make_shared<GraphState>();
+           state->descriptor = audioOnlyDescriptor();
+           state->blockCapacity.store(true);
+           std::shared_ptr<NativeMediaSessionWake> wake;
+           auto session = sessionFor(&state, &wake);
+           startPaused(*session);
+           std::uint64_t serial = 3;
+           for (auto gesture = random.range(1, 5); gesture != 0; --gesture) {
+             const auto handoff = session->preparePreviewHandoff();
+             describe << " handoff=" << static_cast<int>(handoff);
+             if (handoff != NativeMediaSessionCommandStatus::Unsupported) {
+               return false;
+             }
+             const double seconds =
+                 static_cast<double>(random.range(0, 72)) / 8.0;
+             if (const auto target =
+                     NativePreviewFrameLane::preflightTarget(seconds)) {
+               const auto request = session->previewFrame(
+                   {{{1}, {serial++}}, {7}, {1}, {1}, seconds}, *target);
+               describe << " frame=" << static_cast<int>(request);
+               if (request == NativePreviewFrameRequestStatus::Accepted ||
+                   request == NativePreviewFrameRequestStatus::Replaced) {
+                 return false;
+               }
+             }
+             const bool paused = random.chance(1, 2);
+             const auto run =
+                 session->setRunState({{{1}, {serial++}}, {7}, paused, 1.0});
+             describe << (paused ? " pause=" : " play=") << static_cast<int>(run);
+             if (run != NativeMediaSessionCommandStatus::Accepted) return false;
+             wake->video().signal(wake->video().context);
+           }
+           std::this_thread::sleep_for(std::chrono::milliseconds(3));
+           const auto facts = NativeMediaSessionTestAccess::facts(*session);
+           if (facts.previewFailedPending || facts.liveFailed) {
+             describe << " preview failure or live failure";
+             return false;
+           }
+           return stopRetires(*session, serial++);
+         });
+}
+
 }  // namespace
 
 namespace wam::test {
@@ -822,6 +1007,9 @@ int main(int argc, char** argv) {
   metricsPublishIffAReasonIsArmed();
   refusedCommitSeekIsANamedFailure();
   everyTerminalFailureLogsOneLine();
+  pendingRunPrecedesAnyPreviewQuiesce();
+  primedOutputIsNotSuspendedBeforeItsRunCommand();
+  audioOnlyPreviewIsRefusedAtBind();
   wam::test::audioOutputBugProperties();
   if (failures != 0) {
     std::cerr << failures << " session bug propert(ies) failed\n";

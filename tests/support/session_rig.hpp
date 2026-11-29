@@ -159,6 +159,8 @@ struct GraphState {
   std::atomic<std::uint64_t> previewOrder{0};
   std::atomic<std::uint64_t> firstPreviewPauseOrder{0};
   std::atomic<std::uint64_t> firstPreviewQuiesceOrder{0};
+  // pauseCalls as seen by the preview quiesce that answered Done.
+  std::atomic<std::uint64_t> pauseCallsAtPreviewQuiesceDone{0};
   std::atomic<std::uint64_t> firstPreviewRequestOrder{0};
   // The prepared context the fake source handed to the session at Ready.
   std::shared_ptr<const media::MediaSourcePreparedContext> assetContext;
@@ -691,9 +693,13 @@ NativeVideoConsumerPreviewProgress quiesceForPreview(
   if (state.failPreviewQuiesce.load(std::memory_order_acquire)) {
     return NativeVideoConsumerPreviewProgress::Failed;
   }
-  return generation == state.videoExposed
-             ? NativeVideoConsumerPreviewProgress::Done
-             : NativeVideoConsumerPreviewProgress::StaleGeneration;
+  if (generation != state.videoExposed) {
+    return NativeVideoConsumerPreviewProgress::StaleGeneration;
+  }
+  state.pauseCallsAtPreviewQuiesceDone.store(
+      state.pauseCalls.load(std::memory_order_acquire),
+      std::memory_order_release);
+  return NativeVideoConsumerPreviewProgress::Done;
 }
 
 NativePreviewFrameRequestStatus previewRequest(
