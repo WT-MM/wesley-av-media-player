@@ -62,7 +62,6 @@ public:
   [[nodiscard]] bool setRate(double);
   [[nodiscard]] bool setPreservePitch(bool);
   [[nodiscard]] bool nativeOwnsTransport() const noexcept;
-  [[nodiscard]] bool fallbackOwnsTransport() const noexcept;
   [[nodiscard]] bool needsFallbackRenderContext() const noexcept;
   [[nodiscard]] bool acceptsFallbackPlaybackEvents() const noexcept;
 protected:

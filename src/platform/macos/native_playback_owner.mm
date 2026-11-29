@@ -404,10 +404,6 @@ bool NativePlaybackOwner::nativeOwnsTransport() const noexcept {
   return playback_router::ownsNativeTransport(router_.snapshot().state);
 }
 
-bool NativePlaybackOwner::fallbackOwnsTransport() const noexcept {
-  return playback_router::ownsFallbackTransport(router_.snapshot().state);
-}
-
 bool NativePlaybackOwner::needsFallbackRenderContext() const noexcept {
   return playback_router::fallbackPlaying(router_.snapshot().state);
 }
