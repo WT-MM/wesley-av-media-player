@@ -374,6 +374,26 @@ void properties() {
     return true;
   });
 
+  // A range of a timeline is a valid timeline holding exactly what lay in
+  // that range, starting at zero.
+  wam::test::forAll("extracted ranges hold what lay in them", 0x7600, 300, [](Random& r, std::ostream& describe) {
+    Walk walk;
+    walk.seed(r);
+    for (int i = 0, n = static_cast<int>(r.range(1, 40)); i < n; ++i) walk.step(r);
+    const Timeline& t = walk.project.timeline();
+    const Ticks from = r.range(0, 200) * kFrame;
+    const Ticks to = from + r.range(1, 200) * kFrame;
+    const Timeline cut = extractRange(t, from, to);
+    bool ok = validate(cut).empty() && cut.duration() <= to - from;
+    for (std::size_t i = 0; i < t.tracks.size(); ++i) {
+      Ticks inside = 0;
+      for (const Clip& c : t.tracks[i].clips) inside += std::max<Ticks>(0, std::min(to, c.end()) - std::max(from, c.start));
+      ok &= contentOf(cut.tracks[i]) == inside;
+    }
+    if (!ok) describe << "range " << from << ".." << to << " after " << walk.trace;
+    return ok;
+  });
+
   // save -> load is exact.
   wam::test::forAll("project file round-trips", 0x7300, 300, [](Random& r, std::ostream& describe) {
     Walk walk;

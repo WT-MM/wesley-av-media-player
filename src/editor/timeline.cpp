@@ -559,6 +559,24 @@ void Project::reset(Timeline timeline) {
   future_.clear();
 }
 
+Timeline extractRange(const Timeline& timeline, Ticks from, Ticks to) {
+  Timeline result = timeline;
+  for (Track& track : result.tracks) {
+    std::vector<Clip> kept;
+    for (Clip clip : track.clips) {
+      const Ticks start = std::max(clip.start, from);
+      const Ticks end = std::min(clip.end(), to);
+      if (start >= end) continue;
+      clip.in += start - clip.start;
+      clip.out = clip.in + (end - start);
+      clip.start = start - from;
+      kept.push_back(clip);
+    }
+    track.clips = std::move(kept);
+  }
+  return result;
+}
+
 Ticks snapToFrame(double seconds, FrameRate rate) {
   const Ticks frame = rate.frameTicks();
   if (!std::isfinite(seconds) || seconds <= 0.0 || frame <= 0) return 0;

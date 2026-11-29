@@ -194,6 +194,11 @@ class Project {
   std::vector<Timeline> future_;
 };
 
+// The part of `timeline` between `from` and `to`, moved to start at zero:
+// clips are trimmed to the range and those outside it dropped; media, ids
+// and tracks are kept. For exporting between the In and Out marks.
+[[nodiscard]] Timeline extractRange(const Timeline& timeline, Ticks from, Ticks to);
+
 // Seconds <-> ticks for the UI boundary. snapToFrame rounds to the nearest
 // frame of `rate` and clamps to [0, kMaximumTicks]; non-finite input is 0.
 [[nodiscard]] Ticks snapToFrame(double seconds, FrameRate rate);
