@@ -133,6 +133,63 @@ func fail(_ message: String) -> Never {
     return player.subtitle?.text
 }
 
+// Suspends until the subtitle satisfies `predicate`; returns the position then.
+@MainActor func waitSubtitle(_ player: WAMKitPlayer, _ label: String,
+                             _ predicate: @escaping (WAMKitPlayer.Subtitle?) -> Bool) async throws -> Double {
+    if predicate(player.subtitle) { return player.snapshot.displaySeconds }
+    for await event in player.events() {
+        if case .subtitle(let shown) = event {
+            print("trace \(label) subtitle=\(String(describing: shown?.text)) at \(player.snapshot.displaySeconds)")
+            if predicate(shown) { return player.snapshot.displaySeconds }
+        }
+    }
+    fail("\(label): the player closed first")
+}
+
+// The second-pass routes: MPEG-TS and libavformat audio, VobSub, and cues
+// arriving while playing rather than at seek targets.
+@MainActor func runRoutes(fixtures: URL) async throws {
+    let player = try WAMKitPlayer()
+    try await player.open(fixtures.appendingPathComponent("tracks.ts"), paused: true)
+    let ts = player.audioTracks
+    expect(ts.map(\.trackID) == [0x101, 0x102] && ts.map(\.language) == ["eng", "fre"], "TS audio PIDs \(ts)")
+    expect(ts.map(\.isSelected) == [true, false], "TS default selection \(ts)")
+    try await player.select(ts[1])
+    expect(player.audioTracks.map(\.isSelected) == [false, true], "TS PID 0x102 selected \(player.audioTracks)")
+
+    // Fragmented MP4 is routed through libavformat: ids are stream index + 1.
+    try await player.open(fixtures.appendingPathComponent("tracks-fragmented.mp4"), paused: true)
+    let libav = player.audioTracks
+    expect(libav.map(\.language) == ["eng", "fre"] && libav.map(\.trackID) == [2, 3], "libavformat audio \(libav)")
+    try await player.select(libav[1])
+    expect(player.audioTracks.map(\.isSelected) == [false, true], "libavformat French selected \(player.audioTracks)")
+
+    try await player.open(fixtures.appendingPathComponent("vobsub.mkv"), paused: true)
+    let vobsub = player.subtitleTracks
+    expect(vobsub.count == 1 && vobsub[0].isBitmap && vobsub[0].codec == "VobSub", "VobSub track \(vobsub)")
+    try await player.select(vobsub[0])
+    try await player.seek(to: WAMTime(value: 15, timescale: 10))
+    if let shown = player.subtitle, let image = shown.image {
+        expect(shown.frame == CGRect(x: 40, y: 150, width: 16, height: 8), "VobSub frame \(shown.frame)")
+        expect(image.width == 16 && image.height == 8, "VobSub image")
+    } else { expect(false, "no VobSub cue at 1.5 s: \(String(describing: player.subtitle))") }
+
+    // Unpaused: cues follow the drawn frames, entering and leaving on time.
+    // displaySeconds is the 250 ms metrics sample, so it may lag the frame
+    // that changed the cue by up to one sample; the windows allow 0.3 s.
+    try await player.open(fixtures.appendingPathComponent("tracks.mp4"), paused: true)
+    try await player.select(player.subtitleTracks[0])
+    player.metricsEnabled = true
+    try await player.play()
+    let shownAt = try await waitSubtitle(player, "first") { $0?.text == "First cue" }
+    expect(shownAt >= 0.7 && shownAt < 2.5, "first cue shown while playing at \(shownAt)")
+    let clearedAt = try await waitSubtitle(player, "clear") { $0 == nil }
+    expect(clearedAt >= 2.2 && clearedAt < 3.0, "first cue cleared at \(clearedAt)")
+    let secondAt = try await waitSubtitle(player, "second") { $0?.text == "Second cue" }
+    expect(secondAt >= 2.7 && secondAt < 4.5, "second cue shown at \(secondAt)")
+    _ = try await player.close()
+}
+
 // Tracks, subtitles and frames against the generated two-audio fixtures.
 @MainActor func runTracks(mp4: URL, mkv: URL, media: URL) async throws {
     let player = try WAMKitPlayer()
@@ -199,6 +256,7 @@ Task { @MainActor in
         try await run(media: URL(fileURLWithPath: arguments[1]), refused: URL(fileURLWithPath: arguments[2]))
         try await runTracks(mp4: URL(fileURLWithPath: arguments[3]), mkv: URL(fileURLWithPath: arguments[4]),
                             media: URL(fileURLWithPath: arguments[1]))
+        try await runRoutes(fixtures: URL(fileURLWithPath: arguments[3]).deletingLastPathComponent())
         print("WAMKitSwift checks passed: \(checks)")
         exit(0)
     } catch { fail("\(error)") }

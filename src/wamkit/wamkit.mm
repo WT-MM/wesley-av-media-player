@@ -11,6 +11,8 @@
 #include "media/matroska_subtitles.hpp"
 #include "media/media_container_probe.hpp"
 #include "media/mp4_subtitles.hpp"
+#include "media/mpegts_packet.hpp"
+#include "media/libavformat_cursor.hpp"
 #include "media/subtitle_bitmap.hpp"
 #include "wam_thumbnail_frame.hpp"
 #import <AVFoundation/AVFoundation.h>
@@ -94,17 +96,25 @@ wam_error_t errorValue(const char* name, const char* detail = "") {
 // the playback graph. Track ids are the container identities the native
 // sources take as MediaTrackSelection::preferredAudio.
 namespace subs = media::subtitles;
-enum class Container { AVFoundation, Matroska, Other };
+// The backend the router will choose, so listed ids are the ones that
+// backend takes as its preferred audio track: MP4 track_ID (AVFoundation),
+// TrackNumber (Matroska), elementary PID (MPEG-TS), stream index + 1
+// (libavformat).
+enum class Container { AVFoundation, Matroska, MpegTs, Libavformat };
 Container containerOf(const std::string& path){
   std::array<std::byte,1024> bytes{};
   const int fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC);
   const ssize_t count=fd<0 ? -1 : ::pread(fd,bytes.data(),bytes.size(),0);
   if(fd>=0)::close(fd);
   switch(media::containerBackendForBytes(std::span<const std::byte>(bytes).first(count>0?std::size_t(count):0),path)){
-  case media::MediaSourceBackendKind::AVFoundation: return Container::AVFoundation;
+  case media::MediaSourceBackendKind::AVFoundation:
+    // Same test routed_media_source.mm applies before choosing AVFoundation.
+    return media::LibavformatCursor::requiresExactDemuxTimeline(path,{})?Container::Libavformat:Container::AVFoundation;
   case media::MediaSourceBackendKind::Matroska: return Container::Matroska;
-  default: return Container::Other;
+  case media::MediaSourceBackendKind::MpegTs: return Container::MpegTs;
+  case media::MediaSourceBackendKind::Libavformat: return Container::Libavformat;
   }
+  return Container::Libavformat;
 }
 void copyText(char* destination,std::size_t size,std::string_view text){
   // Truncate on a UTF-8 boundary.
@@ -114,7 +124,7 @@ void copyText(char* destination,std::size_t size,std::string_view text){
 }
 struct TrackSource {
   wam_track_t track{};
-  Container container{Container::Other};
+  Container container{Container::Libavformat};
   subs::TextCodec text{subs::TextCodec::Unknown};
   subs::BitmapCodec bitmap{subs::BitmapCodec::Unknown};
 };
@@ -155,6 +165,84 @@ public:
 private:
   media::SeekableByteReader& reader_;
 };
+std::string_view tsCodecName(media::MediaCodec codec){
+  switch(codec){case media::MediaCodec::Aac:return "aac";case media::MediaCodec::Mp3:return "mp3";
+  case media::MediaCodec::Ac3:return "ac3";case media::MediaCodec::Eac3:return "eac3";case media::MediaCodec::Opus:return "opus";
+  default:return "";}
+}
+// MPEG-TS audio streams of the program the demuxer would choose, from the
+// repo's own PAT/PMT parser over the first few megabytes.
+std::vector<TrackSource> probeTransportStream(const std::string& path,std::uint64_t item){
+  namespace ts=media::mpegts;
+  std::vector<TrackSource> result;
+  auto reader=media::StableFileReader::open(path);
+  if(!reader)return result;
+  constexpr std::size_t kProbeBytes=8u<<20;
+  std::vector<std::byte> bytes(std::size_t(std::min<std::uint64_t>(reader->size(),kProbeBytes)));
+  if(bytes.empty() || !reader->readAt(0,bytes))return result;
+  ts::MpegTsFraming framing;
+  if(!ts::detectMpegTsFraming(bytes,reader->size(),framing))return result;
+  const std::size_t prefix=framing.timestampedPackets?4:0;
+  ts::SectionAssembler pat;std::optional<ts::ProgramAssociationTable> programs;
+  std::vector<std::pair<std::uint16_t,ts::SectionAssembler>> pmts;
+  std::vector<std::pair<std::uint16_t,ts::ProgramMapTable>> parsed;
+  for(std::size_t at=framing.firstSyncOffset;at+prefix+ts::kTsPacketBytes<=bytes.size();at+=framing.packetStride){
+    const auto packet=std::span<const std::byte>(bytes).subspan(at+prefix,ts::kTsPacketBytes);
+    ts::TsPacketHeader header;
+    if(ts::decodeTsPacket(packet,header)!=ts::TsPacketStatus::Ok || !header.hasPayload)continue;
+    const auto payload=packet.subspan(header.payloadOffset,header.payloadSize);
+    if(header.pid==ts::kPatPid && !programs){
+      if(pat.feed(payload,header.payloadUnitStart)==ts::SectionStatus::Ready){
+        ts::ProgramAssociationTable table;
+        if(ts::parseProgramAssociationSection(pat.section(),pat.header(),table)){
+          programs=table;
+          for(std::uint8_t i=0;i<table.programCount;++i)pmts.emplace_back(table.programs[i].pmtPid,ts::SectionAssembler{});
+        }
+      }
+      continue;
+    }
+    for(auto& [pid,assembler]:pmts){
+      if(pid!=header.pid || std::any_of(parsed.begin(),parsed.end(),[&](const auto& p){return p.first==pid;}))continue;
+      if(assembler.feed(payload,header.payloadUnitStart)==ts::SectionStatus::Ready && assembler.header().tableId==ts::kTableIdPmt){
+        ts::ProgramMapTable table;
+        if(ts::parseProgramMapSection(assembler.section(),assembler.header(),table))parsed.emplace_back(pid,table);
+      }
+    }
+    if(programs && parsed.size()==pmts.size())break;
+  }
+  if(!programs)return result;
+  // The demuxer's rule: the first program graded Complete, else VideoOnly.
+  const ts::ProgramMapTable* chosen=nullptr;
+  for(auto grade:{ts::ProgramGrade::Complete,ts::ProgramGrade::VideoOnly}){
+    for(std::uint8_t i=0;i<programs->programCount && !chosen;++i)
+      for(const auto& [pid,table]:parsed)
+        if(pid==programs->programs[i].pmtPid && ts::gradeProgram(table)==grade){chosen=&table;break;}
+    if(chosen)break;
+  }
+  if(!chosen)return result;
+  bool first=true;
+  for(std::uint8_t i=0;i<chosen->streamCount;++i){
+    const auto& stream=chosen->streams[i];
+    if(stream.kind!=media::MediaTrackKind::Audio || stream.codec==media::MediaCodec::Unknown)continue;
+    char label[32];std::snprintf(label,sizeof(label),"PID 0x%04X",stream.elementaryPid);
+    result.push_back(trackValue(WAM_TRACK_AUDIO,stream.elementaryPid,item,stream.language.data(),label,tsCodecName(stream.codec),first,false));
+    result.back().container=Container::MpegTs;first=false;
+  }
+  return result;
+}
+// Audio streams as the libavformat stage reports them.
+std::vector<TrackSource> probeLibavformat(const std::string& path,std::uint64_t item){
+  std::vector<TrackSource> result;
+  media::LibavformatCursor cursor;std::string error;
+  if(!cursor.open(path,media::CancellationToken{},error))return result;
+  for(unsigned i=0;i<cursor.streamCount();++i){
+    const auto stream=cursor.stream(i);
+    if(!stream.audio)continue;
+    result.push_back(trackValue(WAM_TRACK_AUDIO,i+1,item,cursor.streamTag(i,"language"),cursor.streamTag(i,"title"),
+                                cursor.codecName(i),stream.defaultTrack,false));
+  }
+  return result;
+}
 std::vector<TrackSource> probeTracks(const std::string& path,std::uint64_t item){
   std::vector<TrackSource> result;
   const auto container=containerOf(path);
@@ -183,6 +271,10 @@ std::vector<TrackSource> probeTracks(const std::string& path,std::uint64_t item)
       result.push_back(trackValue(WAM_TRACK_SUBTITLE,info.trackId,item,info.language,info.name,"tx3g",info.enabled,false));
       result.back().container=container;
     }
+  }else if(container==Container::MpegTs){
+    result=probeTransportStream(path,item);
+  }else if(container==Container::Libavformat){
+    result=probeLibavformat(path,item);
   }else if(container==Container::Matroska){
     if(auto reader=media::StableFileReader::open(path)){
       AudioTrackVisitor visitor(*reader);visitor.item=item;
