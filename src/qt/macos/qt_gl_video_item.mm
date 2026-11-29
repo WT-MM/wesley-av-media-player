@@ -3130,6 +3130,15 @@ void QtGlVideoItem::withRawGlStateForTesting(
 
 QSGNode* QtGlVideoItem::updatePaintNode(QSGNode* oldNode,
                                         UpdatePaintNodeData*) {
+  // Under WAM_SCENEGRAPH_API=metal this OpenGL presenter is never routed
+  // (main.cpp selects Metal only with the layer route); without a node it
+  // stays dormant instead of latching UnsupportedGraphicsApi on every pass.
+  if (window() != nullptr && window()->rendererInterface() != nullptr &&
+      window()->rendererInterface()->graphicsApi() ==
+          QSGRendererInterface::Metal) {
+    delete oldNode;
+    return nullptr;
+  }
   try {
 #if defined(WAM_NATIVE_TEST_SEAMS)
     if (state_->failNextUpdatePaintNode.exchange(

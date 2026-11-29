@@ -228,7 +228,9 @@ if(APPLE)
     src/qt/macos/native_qt_gl_output.hpp
     src/qt/macos/native_qt_gl_output.mm
     src/qt/macos/qt_gl_video_item.hpp
-    src/qt/macos/qt_gl_video_item.mm)
+    src/qt/macos/qt_gl_video_item.mm
+    src/qt/macos/mpv_metal_texture_node.hpp
+    src/qt/macos/mpv_metal_texture_node.mm)
   target_include_directories(wam_macos_native_qt_tracked PUBLIC src)
   target_compile_features(wam_macos_native_qt_tracked PUBLIC cxx_std_20)
   target_compile_definitions(wam_macos_native_qt_tracked PRIVATE
@@ -244,7 +246,11 @@ if(APPLE)
       Qt6::Gui
       Qt6::Quick
     PRIVATE
+      # mpv_metal_texture_node.mm drives PlayerCore's render API.
+      wam_mpv_headers
       "${WAM_OPENGL_FRAMEWORK}"
+      "${WAM_METAL_FRAMEWORK}"
+      "${WAM_IOSURFACE_FRAMEWORK}"
       "-framework AVFoundation"
       "-framework QuartzCore"
       # CIFilter, for the Vivid boost's exposure filter on the display layer

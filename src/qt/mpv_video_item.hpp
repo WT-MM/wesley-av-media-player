@@ -3,6 +3,10 @@
 #include <QPointer>
 #include <QQuickItem>
 
+#include <memory>
+
+class QOffscreenSurface;
+
 #include "player_controller.hpp"
 
 #if defined(Q_OS_MACOS)
@@ -49,6 +53,7 @@ class MpvVideoItem : public QQuickItem {
 #if defined(Q_OS_MACOS)
   void geometryChange(const QRectF& new_geometry,
                       const QRectF& old_geometry) override;
+  void itemChange(ItemChange change, const ItemChangeData& value) override;
 #endif
 
  private:
@@ -59,6 +64,8 @@ class MpvVideoItem : public QQuickItem {
   // lifecycle bridge. The stage destructor deletes it before QQuickItem's
   // base teardown so no native session can outlive the C++ accessor contract.
   macos::QtGlVideoItem* const native_video_item_;
+  // Only under WAM_SCENEGRAPH_API=metal; see mpv_metal_texture_node.hpp.
+  std::shared_ptr<QOffscreenSurface> metal_gl_surface_;
 #endif
 };
 

@@ -225,7 +225,20 @@ static int runApplication(int argc, char *argv[]) {
   // libmpv's public high-performance render API is OpenGL. Keep Qt Quick on
   // the same device so video can render directly into the scene graph target,
   // without a full-frame intermediate texture or CPU readback.
-  QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+  //
+  // WAM_SCENEGRAPH_API=metal (default off) instead runs the scene graph on
+  // Metal: the native layer route draws no video in the scene graph at all,
+  // and the libmpv fallback renders through an IOSurface shared between a
+  // private OpenGL context and a Metal texture (qt/macos/mpv_metal_texture_node).
+  // It is honoured only with the layer route, since the native scene-graph
+  // presenter (WAM_PRESENTATION=scenegraph) is OpenGL-only.
+  QSGRendererInterface::GraphicsApi graphics_api = QSGRendererInterface::OpenGL;
+#if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
+  if (qgetenv("WAM_SCENEGRAPH_API") == "metal" &&
+      wam::macos::NativeEmbeddingSupport::layerRouteSelected())
+    graphics_api = QSGRendererInterface::Metal;
+#endif
+  QQuickWindow::setGraphicsApi(graphics_api);
 
   // Qt Quick sizes its texture atlas from the *screen*, not from what the
   // scene actually contains: on a 16" M3 Max that is a 4096x2048 RGBA8 atlas,

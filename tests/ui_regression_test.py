@@ -225,5 +225,23 @@ elif case == 'playlisttitle':
     check(any(s['backend']=='mpv' for s in samples), 'Playlist must use fallback')
     check(of(reports, 'test_loading')[-1]['title'] == 'Synthetic Entry Title',
           'A redirected entry must show its own title')
+elif case == 'metal':
+    # WAM_SCENEGRAPH_API=metal: libmpv draws into an IOSurface shared by its
+    # private OpenGL context and the Metal texture the scene graph samples.
+    # A white-over-black clip proves the fallback picture arrives, upright.
+    halves = root / 'halves.wmv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=white:size=320x180:rate=30',
+                    '-vf', 'drawbox=y=ih/2:h=ih/2:color=black:t=fill', '-t', '6', '-an', '-c:v', 'wmv2',
+                    str(halves)], check=True, timeout=60)
+    _, _, samples = run(case, halves, f'grab:0:{root}/metal.png@2200', ms=3000, WAM_SCENEGRAPH_API='metal')
+    check(any(s['backend'] == 'mpv' for s in samples), 'Fixture must use fallback')
+    def luma(crop):
+        return subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(root / 'metal.png'), '-vf', f'crop={crop},scale=1:1',
+                               '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], check=True, capture_output=True).stdout[0]
+    top, bottom = luma('iw/2:ih/4:iw/4:ih/8'), luma('iw/2:ih/4:iw/4:5*ih/8')
+    check(top > 200 and bottom < 50, f'Metal fallback frame must be upright (top {top}, bottom {bottom})')
+    _, reports, samples = run(case + '-native', media, 'report@1800', ms=2500, WAM_SCENEGRAPH_API='metal')
+    check(samples and not any(s['backend'] == 'mpv' for s in samples) and windows(reports)[-1]['playing'] == 1,
+          'Native playback must stay native under Metal')
 else:
     raise AssertionError(case)
