@@ -1774,7 +1774,6 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
 
     plan.videoPacketOffset = videoStart;
     plan.audioPacketOffset = videoStart;
-    plan.refineScanPackets = refinePackets;
     const std::optional<MediaTime> decodeStart =
         rebasedTime(videoStartTick, state.originTick);
     if (!decodeStart) {
@@ -2075,7 +2074,6 @@ struct FirstUnitFacts {
   // emission (decode) order. StreamWalk always populates a decode tick, using
   // the presentation timestamp for streams that carry no explicit DTS.
   std::array<std::int64_t, kMpegTsTimingUnits> videoDecodeTicks{};
-  std::uint64_t firstVideoPacket{0};
   std::int64_t firstVideoPts{0};
   std::int64_t firstAudioPts{0};
   std::uint32_t audioHeaderSize{0};
@@ -2194,7 +2192,6 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
           if (!facts.hasVideoPts && walk->ptsTick) {
             facts.firstVideoPts = *walk->ptsTick;
             facts.hasVideoPts = true;
-            facts.firstVideoPacket = walk->firstPacketOffset;
           }
           if (walk->ptsTick &&
               facts.videoDecodeTickCount < kMpegTsTimingUnits) {
