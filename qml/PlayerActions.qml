@@ -352,6 +352,22 @@ QtObject {
         onActivated: actions.controller.copyScreenshot()
     }
 
+    // The Media Info card (MediaInfoPanel.qml); Cmd-I in the menu.
+    readonly property Command mediaInfo: Command {
+        text: "Media Info"
+        enabled: actions.mediaLoaded
+        checkable: true
+        checked: actions.hasWindow && actions.window.mediaInfoOpen
+        onActivated: actions.window.toggleMediaInfo()
+    }
+    readonly property Command closeMediaInfo: Command {
+        key: "Escape"
+        keyCode: Qt.Key_Escape
+        scope: "stage"
+        enabled: actions.hasWindow && actions.window.mediaInfoOpen
+        onActivated: actions.window.closeMediaInfo()
+    }
+
     readonly property var all: [
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
@@ -359,7 +375,7 @@ QtObject {
         theater, hideAndPauseAll, closeWindow,
         nextFile, previousFile, repeatOff, repeatOne, repeatAll,
         floatOnTop,
-        saveScreenshot, copyScreenshot
+        saveScreenshot, copyScreenshot, mediaInfo, closeMediaInfo
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

@@ -414,5 +414,37 @@ elif case == 'screenshot':
             diffs.append(sum(abs(x - y) for x, y in zip(shot[::7], reference[::7])) / len(shot[::7]))
         print(route, 'position', position, 'mean abs diff', [round(d, 1) for d in diffs], flush=True)
         check(min(diffs) < 12, f'{route}: the pixels are the testsrc2 frame at {position}: {diffs}')
+elif case == 'mediainfo':
+    # Media Info on both routes: the rows come from the engine that plays the
+    # file, and the compatibility route names why it is not native. The card
+    # is captured in light and dark appearance.
+    shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'media-info'
+    shots.mkdir(parents=True, exist_ok=True)
+    found = {}
+    for route, source in (('native', media), ('mpv', fallback)):
+        for theme in ('light', 'dark'):
+            home = root / f'mediainfo-home-{route}-{theme}'
+            shutil.rmtree(home, ignore_errors=True)
+            state_dir = home / 'Library' / 'Application Support' / 'WAM'
+            state_dir.mkdir(parents=True)
+            (state_dir / 'state.tsv').write_text(f'theme {theme}\n')
+            _, reports, _ = run(f'{case}-{route}-{theme}', source,
+                                f'pause:0@2200,action:0:mediaInfo@300,mediainfo:0@500,'
+                                f'grab:0:{shots}/{route}-{theme}.png@1,action:0:closeMediaInfo@100,mediainfo:0@200',
+                                home=home, WAM_TEST_GEOMETRY='640x640+2400+300')
+            info = of(reports, 'test_mediainfo')
+            found[route] = {r['label']: r['value'] for r in info[0]['rows']}
+            check(info[0]['open'] == 1 and info[-1]['open'] == 0, f'{route}: the card opens and Escape closes it')
+    native, mpv = found['native'], found['mpv']
+    print('native rows', native, '\nmpv rows', mpv, flush=True)
+    check(native.get('Route', '').startswith('Native') and native.get('Codec', '').startswith('H.264'),
+          'Native rows come from the native descriptor: ' + str(native))
+    check(native.get('Display size') == '320 × 180' and native.get('Container') == 'MPEG-4 (mp4)' and
+          native.get('Dynamic range') == 'SDR' and 'Overall bitrate' in native and 'Why not native' not in native,
+          'Native rows: size, container, colour, bitrate: ' + str(native))
+    check(mpv.get('Route', '').startswith('Compatibility (mpv') and 'wmv2' in mpv.get('Codec', '') and
+          mpv.get('Display size') == '320 × 180', 'mpv rows come from mpv: ' + str(mpv))
+    check(mpv.get('Why not native', 'not stated') != 'not stated',
+          'The compatibility route names the native refusal: ' + str(mpv))
 else:
     raise AssertionError(case)

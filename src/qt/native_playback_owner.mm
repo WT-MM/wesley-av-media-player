@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <type_traits>
@@ -320,6 +321,18 @@ void NativePlaybackOwner::completeOpenPreflight(
   record.initialPosition = std::move(result.initialPosition);
   record.sourceClass = result.sourceClass;
   sourceFailureDetail_.clear();
+  fallbackReason_.clear();
+  if (result.route == playback_router::Route::FallbackOnly) {
+    if (result.preflightFailed)
+      fallbackReason_ = QStringLiteral("The native route could not inspect the file.");
+    else if (result.absoluteLocalPath.empty() ||
+             result.sourceClass == PlaybackSourceClass::Network)
+      fallbackReason_ = QStringLiteral("Not a local file: network sources play through mpv.");
+    else if (!host_.nativeRouteAdmissionAllowed())
+      fallbackReason_ = QStringLiteral("Native playback is turned off for this window.");
+    else
+      fallbackReason_ = QStringLiteral("The file is not on a volume the native route reads.");
+  }
   const QUrl routedSource = record.url;
   WAM_STARTUP_STAMP(RouteIntentBegin);
   host_.prepareRoutedOpenIntent(routedSource);
@@ -509,6 +522,18 @@ void NativePlaybackOwner::publishDiagnostic(
     const macos::NativeMediaSessionDiagnostic &diagnostic) {
   // Keep low-level diagnostics in the log; retain actionable file damage
   // separately so a generic fallback decoder error cannot erase it.
+  // The refusal that is about to hand this open to mpv, as the native route
+  // named it (Media Info). Bounded and NUL-terminated by construction; invalid
+  // UTF-8 becomes U+FFFD.
+  const QString detail = QString::fromUtf8(diagnostic.detail.data(),
+      static_cast<qsizetype>(::strnlen(diagnostic.detail.data(), diagnostic.detail.size())));
+  const QString name = QString::fromUtf8(diagnostic.name.data(),
+      static_cast<qsizetype>(::strnlen(diagnostic.name.data(), diagnostic.name.size())));
+  // A bare refusal name reads as code; say what it is.
+  const QString said = detail.isEmpty() ? name : detail;
+  fallbackReason_ = said.contains(QLatin1Char(' '))
+                        ? said
+                        : QStringLiteral("The native route refused the file (%1).").arg(said);
   if (diagnostic.refusal == media::MediaRefusalClass::MissingInitialization)
     sourceFailureDetail_ = QStringLiteral("This recording is incomplete: information needed to open it is missing.");
 }
@@ -569,6 +594,10 @@ void NativePlaybackOwner::publishLifecycle(
           // The router owns recovery. A native refusal is not a user error:
           // only failure of the final playback route is surfaced.
           Q_UNUSED(admissionRouteChoice);
+          if (fallbackReason_.isEmpty())
+            fallbackReason_ = QStringLiteral("Native playback stopped (%1).")
+                                  .arg(QLatin1StringView(
+                                      native_protocol::failureReasonName(event.reason)));
 
         }
       },
@@ -816,6 +845,11 @@ namespace wam::qt {
   auto presentation = factory.create(factory.context, wake, error);
   self->presentedOutput_ = presentation.output;
   return presentation;
+}
+
+std::shared_ptr<const media::MediaSourceDescriptor>
+NativePlaybackOwner::mediaDescriptor() const {
+  return nativeOwnsTransport() && hasNativeSession() ? nativeDescriptor() : nullptr;
 }
 
 // On demand only. The newest admitted frame is cloned under the output's lock

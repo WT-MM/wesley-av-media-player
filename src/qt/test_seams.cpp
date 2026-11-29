@@ -657,6 +657,23 @@ constexpr Verb kVerbs[] = {
     {QLatin1StringView("autoadvance"), [](const VerbContext &c) {
        c.windows.settings().setAutoAdvance(c.fields.value(1).toInt() != 0);
      }},
+    // mediainfo:<i>: the Media Info rows the window would show, and whether
+    // its card is open.
+    {QLatin1StringView("mediainfo"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       QJsonArray rows;
+       QStringList text;
+       for (const QVariant &entry : window->controller()->mediaInfo()) {
+         const QVariantMap row = entry.toMap();
+         rows.append(QJsonObject::fromVariantMap(row));
+         text.append(row.value(QStringLiteral("label")).toString() + QLatin1Char('=') +
+                     row.value(QStringLiteral("value")).toString());
+       }
+       Report(QLatin1StringView("MEDIAINFO"))
+           .add("idx", c.index()).add("open", rootFlag(window, "mediaInfoOpen"))
+           .add("rows", QLatin1Char('[') + text.join(QLatin1Char('|')) + QLatin1Char(']'), rows);
+     }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},
 };

@@ -75,6 +75,9 @@ set(WAM_APP_SOURCES
   src/qt/screenshot.cpp
   src/qt/screenshot.hpp
   src/qt/player_controller_screenshot.cpp
+  src/qt/media_info.cpp
+  src/qt/media_info.hpp
+  src/qt/player_controller_media_info.cpp
 )
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
@@ -99,7 +102,8 @@ qt_add_qml_module(wam
     qml/AppMenu.qml
     qml/PlayerActions.qml
     qml/ActionMenuItem.qml
-    qml/RateSlider.qml)
+    qml/RateSlider.qml
+    qml/MediaInfoPanel.qml)
 
 target_include_directories(wam PRIVATE src)
 target_compile_definitions(wam PRIVATE WAM_VERSION="${PROJECT_VERSION}")

@@ -106,6 +106,18 @@ ApplicationWindow {
     property bool theaterDimEnabled: false
     // View > Float on Top, per window. Full screen always runs at the normal
     // level; the float comes back on leaving it.
+    // The Media Info card (MediaInfoPanel.qml), per window.
+    property bool mediaInfoOpen: false
+    function toggleMediaInfo() {
+        if (root.mediaInfoOpen)
+            root.closeMediaInfo();
+        else
+            root.mediaInfoOpen = true;
+    }
+    function closeMediaInfo() {
+        root.mediaInfoOpen = false;
+        stage.forceActiveFocus();
+    }
     property bool floatOnTop: false
     function toggleFloatOnTop() {
         root.floatOnTop = !root.floatOnTop;
@@ -1752,6 +1764,25 @@ ApplicationWindow {
             width: root.quickEditWidth
             active: root.quickEditInstantiated
             sourceComponent: quickEditComponent
+        }
+
+        MediaInfoPanel {
+            id: mediaInfoPanel
+            objectName: "mediaInfoPanel"
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.topMargin: Math.max(16, root.titlebarInteractionHeight + 8)
+            anchors.leftMargin: 16
+            height: Math.min(fitHeight, parent.height - anchors.topMargin - 16)
+            z: 3
+            player: root.controller
+            shown: root.mediaInfoOpen && root.controller.hasMedia
+            dark: root.darkAppearance
+            onShownChanged: {
+                if (shown)
+                    forceActiveFocus();
+            }
+            onCloseRequested: root.closeMediaInfo()
         }
 
         // The "stage" scope commands' keys (PlayerActions.qml). This filter

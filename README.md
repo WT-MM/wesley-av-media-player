@@ -77,6 +77,7 @@ Apple silicon only. To build from source, see
 | Theater mode | T |
 | Quick Edit | E |
 | Save / copy a screenshot of the frame (to the Desktop) | ⌥⌘S / ⌥⌘C |
+| Media Info (codecs, size, colour, route) | ⌘I, Escape closes |
 | Close window | ⌘W |
 
 ## Embedding (WAMKit)

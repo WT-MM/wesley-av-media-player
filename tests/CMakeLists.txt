@@ -404,11 +404,14 @@ target_link_libraries(wam_play_queue_test PRIVATE wam_app_core)
 target_compile_options(wam_play_queue_test PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME play_queue COMMAND wam_play_queue_test)
 
-# Save Screenshot naming and its never-overwrite writer.
+# Save Screenshot naming and its never-overwrite writer; Media Info rows.
 add_executable(wam_screenshot_test screenshot_test.cpp)
 target_link_libraries(wam_screenshot_test PRIVATE wam_app_test_seams)
 add_test(NAME screenshot COMMAND wam_screenshot_test)
 set_tests_properties(screenshot PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+add_executable(wam_media_info_test media_info_test.cpp)
+target_link_libraries(wam_media_info_test PRIVATE wam_app_test_seams)
+add_test(NAME media_info COMMAND wam_media_info_test)
 
 # The app's sources once, with the Qt-side test seams (WAM_QT_TEST_SEAMS) and
 # without the macOS native playback owner, which these controller and core
@@ -1208,9 +1211,10 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
   endforeach()
 endif()
 
-# Save/Copy Screenshot on both routes (src/qt/screenshot.hpp).
+# Save/Copy Screenshot and Media Info on both routes (src/qt/screenshot.hpp,
+# src/qt/media_info.hpp).
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
-  foreach(ui_case screenshot)
+  foreach(ui_case screenshot mediainfo)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

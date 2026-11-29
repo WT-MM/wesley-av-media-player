@@ -459,6 +459,12 @@ Platform.MenuBar {
         ActionMenuItem { command: root.commands.theater }
         Platform.MenuSeparator {}
         ActionMenuItem { command: root.commands.hideAndPauseAll }
+        Platform.MenuSeparator {}
+        // QuickTime's inspector key.
+        ActionMenuItem {
+            command: root.commands.mediaInfo
+            shortcut: "Ctrl+I"
+        }
     }
 
     onControllerChanged: {
