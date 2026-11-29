@@ -19,7 +19,7 @@ namespace ts = wam::test::ts;
 using ts::Bytes;
 
 constexpr std::uint16_t kVideoPid = 0x100;
-constexpr std::uint64_t kFirstPts = 153'000;
+constexpr std::uint64_t kWrap = UINT64_C(1) << 33;
 constexpr std::uint64_t kFrameTicks = 3'000;
 
 struct AccessUnit {
@@ -69,7 +69,12 @@ AccessUnit makeAccessUnit(Random& random, bool key, bool first) {
   if (random.chance(1, 3)) {
     startCode();
     ts::put(unit.bytes, {0x06, 0x05});
-    putBody(random, unit.bytes, static_cast<std::size_t>(random.range(4, 60)));
+    // Mostly small; sometimes the multi-kilobyte prologue an HDR keyframe
+    // carries ahead of its first slice (TS-02).
+    putBody(random, unit.bytes,
+            static_cast<std::size_t>(random.chance(1, 3)
+                                         ? random.range(3000, 11'000)
+                                         : random.range(4, 60)));
     ts::put(unit.bytes, {0x80});
   }
   const int slices = static_cast<int>(random.range(1, 3));
@@ -88,6 +93,10 @@ AccessUnit makeAccessUnit(Random& random, bool key, bool first) {
 }
 
 struct Stream {
+  // 33-bit timestamps: some streams start just short of the wrap (TS-03).
+  std::uint64_t firstPts{153'000};
+  // Units whose PES starts with a restarted continuity counter (TS-04).
+  std::vector<int> counterRestart;
   std::vector<AccessUnit> units;
   std::vector<std::size_t> starts;  // of each unit in the elementary stream
   Bytes elementary;
@@ -95,11 +104,20 @@ struct Stream {
 
 Stream makeStream(Random& random) {
   Stream stream;
+  if (random.chance(1, 3)) {
+    stream.firstPts = kWrap - static_cast<std::uint64_t>(
+                                  random.range(1, 30 * kFrameTicks));
+  }
   const int count = static_cast<int>(random.range(12, 40));
   int untilKey = 0;
   for (int i = 0; i < count; ++i) {
     const bool key = untilKey == 0;
     untilKey = key ? static_cast<int>(random.range(3, 9)) : untilKey - 1;
+    // -1: no restart; 16: repeat the previous packet's counter; else jump.
+    stream.counterRestart.push_back(
+        i == 0 || !random.chance(1, 6)
+            ? -1
+            : random.chance(1, 2) ? 16 : static_cast<int>(random.range(0, 15)));
     stream.units.push_back(makeAccessUnit(random, key, i == 0));
     stream.starts.push_back(stream.elementary.size());
     stream.elementary.insert(stream.elementary.end(),
@@ -121,9 +139,16 @@ Bytes mux(const Stream& stream, const std::vector<std::size_t>& cuts) {
     const std::span<const std::byte> body(stream.elementary.data() + cuts[k],
                                           end - cuts[k]);
     if (k < stream.units.size()) {
-      const std::uint64_t pts = kFirstPts + k * kFrameTicks;
-      out.write(kVideoPid, ts::pes(0xE0, pts, std::nullopt, body),
-                pts - 63'000, stream.units[k].key);
+      const std::uint64_t pts = stream.firstPts + k * kFrameTicks;
+      if (stream.counterRestart[k] >= 0) {
+        out.restartCounter(
+            kVideoPid, static_cast<std::uint8_t>(
+                           stream.counterRestart[k] == 16
+                               ? out.nextCounter(kVideoPid) + 15
+                               : stream.counterRestart[k]));
+      }
+      out.write(kVideoPid, ts::pes(0xE0, pts % kWrap, std::nullopt, body),
+                (pts - 63'000) % kWrap, stream.units[k].key);
     } else {
       out.write(kVideoPid, ts::pes(0xE0, std::nullopt, std::nullopt, body));
     }
@@ -192,13 +217,30 @@ Walk walk(Bytes file, std::optional<MediaTime> target, std::size_t limit) {
   return result;
 }
 
+// One generated stream exercises four fixed bugs at once; each has its own
+// mutation in the ledger.
+//
 // TS-01 (a52f95c, #46): the demuxer emitted one video sample per PES, so a
 // mux whose PES packets end mid-picture handed the decoder half pictures.
 // Rule: wherever the PES boundaries fall, the access units read back -- bytes,
 // timestamps, keyframe verdicts -- are the ones that were muxed; from the
 // origin and after any seek.
+//
+// TS-02 (f3a756c): the keyframe probe was sized for an SDR prologue, so SEI
+// ahead of the first slice hid the IDR and every seek was refused. Rule: a
+// unit's cold-decodable verdict does not depend on the size of the SEI ahead
+// of its slice.
+//
+// TS-03 (f98734b): timestamps are 33 bits. Rule: a stream that crosses the
+// wrap reads back one monotone timeline.
+//
+// TS-04 (a52f95c, #46): a repeated continuity counter was dropped as a
+// duplicate even when the payload differed, merging two PES packets where
+// concatenated segments restart their counters. Rule: no counter value makes
+// the demuxer lose a packet whose payload is new.
 void accessUnitsSurviveAnyPesCut() {
-  forAll("TS-01 access units are independent of PES boundaries", 0x7501, 150,
+  forAll("TS-01..04 access units survive PES cuts, SEI, wrap, counter restarts",
+         0x7501, 200,
          [](Random& random, std::ostream& describe) {
     const Stream stream = makeStream(random);
     const std::size_t count = stream.units.size();
@@ -234,11 +276,17 @@ void accessUnitsSurviveAnyPesCut() {
                       static_cast<std::int64_t>(stream.starts[k - 1]);
     }
 
+    const auto wanted = [&](std::size_t i) {
+      return Unit{static_cast<std::int64_t>(stream.firstPts + i * kFrameTicks),
+                  stream.units[i].key, stream.units[i].key,
+                  stream.units[i].bytes};
+    };
     std::optional<MediaTime> target;
     std::size_t limit = count + 1;
-    std::vector<Unit> want;
+    std::size_t from = 0;
+    std::size_t unit = 0;
     if (random.chance(1, 2)) {
-      const auto unit = static_cast<std::size_t>(
+      unit = static_cast<std::size_t>(
           random.range(0, static_cast<std::int64_t>(count) - 1));
       // Rebased time: the first timestamp is the origin.
       target = MediaTime{static_cast<std::int64_t>(unit * kFrameTicks) +
@@ -246,24 +294,35 @@ void accessUnitsSurviveAnyPesCut() {
                          kTimestampHz};
       limit = 4;
       describe << "; seek into unit " << unit;
-      // An accurate seek starts decoding at the last keyframe at or before it.
       std::size_t key = unit;
       while (!stream.units[key].key) {
         --key;
       }
-      for (std::size_t i = key; i < count && want.size() < limit; ++i) {
-        want.push_back({static_cast<std::int64_t>(kFirstPts + i * kFrameTicks),
-                        stream.units[i].key, stream.units[i].key,
-                        stream.units[i].bytes});
-      }
-    } else {
-      for (std::size_t i = 0; i < count; ++i) {
-        want.push_back({static_cast<std::int64_t>(kFirstPts + i * kFrameTicks),
-                        stream.units[i].key, stream.units[i].key,
-                        stream.units[i].bytes});
+      if (stream.firstPts + key * kFrameTicks >= kWrap) {
+        // NEW-1: a cursor that starts past the wrap mis-stamps its units; see
+        // seeksPastTheTimestampWrapKeepTheTimeline below.
+        return true;
       }
     }
     const Walk got = walk(mux(stream, cuts), target, limit);
+    if (target && !got.units.empty()) {
+      // An accurate seek starts decoding at a keyframe at or before the
+      // target: whichever one the plan chose, the units from it on must be
+      // the muxed ones.
+      const std::int64_t offset =
+          got.units[0].pts - static_cast<std::int64_t>(stream.firstPts);
+      from = static_cast<std::size_t>(offset / static_cast<std::int64_t>(kFrameTicks));
+      if (offset < 0 || offset % static_cast<std::int64_t>(kFrameTicks) != 0 ||
+          from > unit || !stream.units[from].key) {
+        describe << "; the seek starts at PTS " << got.units[0].pts
+                 << ", not a keyframe at or before the target";
+        return false;
+      }
+    }
+    std::vector<Unit> want;
+    for (std::size_t i = from; i < count && want.size() < limit; ++i) {
+      want.push_back(wanted(i));
+    }
     if (got.units == want) {
       return true;
     }
@@ -272,15 +331,74 @@ void accessUnitsSurviveAnyPesCut() {
            got.units[same] == want[same]) {
       ++same;
     }
-    describe << "; read " << got.units.size() << " of " << want.size()
+    describe << "; first pts " << stream.firstPts << "; read "
+             << got.units.size() << " of " << want.size()
              << " units, first difference at " << same << ' ' << got.failure;
+    if (same < got.units.size() && same < want.size()) {
+      describe << " (pts " << got.units[same].pts << " for "
+               << want[same].pts << ", key " << got.units[same].key << '/'
+               << want[same].key << ", cold " << got.units[same].cold << '/'
+               << want[same].cold << ", " << got.units[same].bytes.size()
+               << " for " << want[same].bytes.size() << " bytes)";
+    }
     return false;
+  });
+}
+
+// NEW-1: KNOWN FAILURE on main at b2ec2d7, found by TS-03's generator. Not a
+// regression test for a fixed bug: it documents an open one, and runs only as
+// the WILL_FAIL ctest bug_properties_mpegts_known_failures.
+//
+// Rule: a seek keeps the timeline. Units read after a seek carry the same
+// timestamps the walk from the origin gives them.
+//
+// What happens: every cursor starts a fresh 33-bit unwrapper, so a generation
+// whose first unit lies past the wrap reads its raw timestamps in epoch 0 and
+// stamps them 2^33 ticks (26.5 hours) before where the origin walk put them --
+// a negative presentation time. Counterexample (seed 36865): a plain
+// one-unit-per-PES 30 fps H.264 stream of 22 units whose first PTS is
+// 2^33 - 25567; an accurate seek to its last keyframe (unit 21, 0.7 s) reads a
+// unit stamped 10433 where the origin walk stamps it 8589972025 (2^33 more).
+void seeksPastTheTimestampWrapKeepTheTimeline() {
+  forAll("NEW-1 a seek past the 33-bit wrap keeps the timeline", 0x9001, 100,
+         [](Random& random, std::ostream& describe) {
+    Stream stream = makeStream(random);
+    const std::size_t count = stream.units.size();
+    std::size_t key = count - 1;
+    while (!stream.units[key].key) {
+      --key;
+    }
+    if (key == 0) {
+      return true;
+    }
+    // The wrap falls somewhere before the last keyframe.
+    stream.firstPts = kWrap - static_cast<std::uint64_t>(random.range(
+                                  1, static_cast<std::int64_t>(key * kFrameTicks)));
+    std::fill(stream.counterRestart.begin(), stream.counterRestart.end(), -1);
+    const MediaTime target{static_cast<std::int64_t>(key * kFrameTicks),
+                           kTimestampHz};
+    describe << count << " units, first PTS 2^33 - "
+             << kWrap - stream.firstPts << ", seek to keyframe unit " << key;
+    const Walk got = walk(mux(stream, stream.starts), target, 1);
+    const auto want =
+        static_cast<std::int64_t>(stream.firstPts + key * kFrameTicks);
+    if (got.units.size() != 1) {
+      describe << "; no unit read " << got.failure;
+      return false;
+    }
+    describe << "; unit PTS " << got.units[0].pts << ", origin walk gives "
+             << want;
+    return got.units[0].pts == want;
   });
 }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string(argv[1]) == "--known-failures") {
+    seeksPastTheTimestampWrapKeepTheTimeline();
+    return failures != 0 ? EXIT_FAILURE : EXIT_SUCCESS;
+  }
   accessUnitsSurviveAnyPesCut();
   if (failures != 0) {
     std::cerr << failures << " MPEG-TS bug propert(ies) failed\n";

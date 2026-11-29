@@ -131,6 +131,15 @@ class Mux {
     section(0x1000, std::move(pmt));
   }
 
+  // The next packet of `pid` carries this continuity counter, as when
+  // independently muxed segments are concatenated.
+  void restartCounter(std::uint16_t pid, std::uint8_t value) {
+    counters_[pid & 0x1FFFU] = value & 0x0F;
+  }
+  [[nodiscard]] std::uint8_t nextCounter(std::uint16_t pid) const {
+    return counters_[pid & 0x1FFFU];
+  }
+
   [[nodiscard]] Bytes take() { return std::move(bytes_); }
 
  private:
