@@ -332,6 +332,33 @@ change: the first is a new pipeline, the second a new lifecycle state. So
 the measured floor and this design stand, and the second is the smaller
 next step.
 
+**Slave start, prototyped and measured (2026-11-29; not merged).** Built
+additively: a resume hold in `NativeAudioRenderCore` (a resume from pause
+renders silence, as a paused callback does, until the callback whose
+midpoint reaches a host tick, then anchors the clock there), forwarded by
+`NativeAudioSession`, `SessionClockAuthority`, `NativeMediaSession`
+(`setResumeHostTicks`, plus `clockMapping()`: its latest clock point and
+the host clock's tick) and the owners to `PlayerController::playAtHostTicks`
+/ `nativeClock()`. The editor opened lanes paused, cued them 250 ms ahead
+of the playhead and started them at the picture clock's host tick for that
+instant; a lane off by more than 15 ms on the two clocks was cued again.
+`editorsync` gained a two-clock offset (both sessions' clocks read at one
+host tick), free of the picture's one-frame position quantization.
+Measured (V1 video-only picture, A1 unlinked 330 Hz bed; 2 windows of 3 s
+and 4 s per run):
+- **Free-running today:** the lag is set at the lane's start and then
+  constant: quiet 30–123 ms (two-clock 133–144 ms), loaded (8 ffmpeg) 28–36
+  ms, heavy load (16 ffmpeg, load average about 80) 97–116 ms. The 35–38 ms
+  above was one draw of this random start lag, not a floor.
+- **Slaved:** two-clock offset quiet 5.3–6.1 ms, loaded 2.7–13.3 ms, heavy
+  1.6–21.2 ms (11 runs); the old position probe reads mean −5 to −20 ms,
+  max 24–37 ms, which is its frame quantization. A start injected 60 ms
+  late was re-cued to 1.5–6.9 ms.
+- **Unfinished:** a re-cue did not fire on one 21 ms heavy-load run, and
+  some slaved runs had far fewer samples than others (possible re-cue
+  stutter). Stopped before those were diagnosed; the patch is not in the
+  tree. It meets the one-frame bar and is the next step.
+
 ### Effects
 
 A picture's effect stack is applied in a fixed order: crop, flips,
@@ -673,8 +700,9 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
     monitor;
   - compound clips;
   - sync-lock;
-  - one clock for preview sound: unlinked sound stays 35–80 ms behind; see
-    the design.
+  - one clock for preview sound: unlinked sound stays 30–120 ms behind (a
+    random start lag, constant after the start); a slave start measured
+    2–21 ms, see the design.
 - **Preview:** at most two layers live; the native route's effect and
   composite pixels are checked only while the screen is unlocked.
 - **Interchange:** EDL carries V1/A1 cuts and V1 dissolves only. FCPXML
