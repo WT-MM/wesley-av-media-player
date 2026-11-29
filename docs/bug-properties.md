@@ -77,7 +77,12 @@ old expression restored fails it from seed 749571, and the separate
   cases fail (seed 749571 first).
 
 **NEW-4: subtitle label disambiguation can create the duplicate it removes.**
-`bug_properties_controller_known_failure_subtitle_labels`.
+**Fixed** (branch fix/property-findings): the positional pass now repeats until
+nothing collides, and only ever rewrites labels that collided as given, so an
+already-unique label (including a track named "English (Track 1)") is never
+changed. The positional property runs in the controller executable's main run
+beside K-07; the one-pass version fails it. The audio track list has no menu
+of its own (mpv's `aid` only), so it neither shares the code nor the bug.
 
 - Rule: every Subtitles menu label is distinct.
 - What happens: `disambiguateSourceLabels` appends " (Track n)" to colliding
@@ -309,7 +314,7 @@ this way and the worktree restored.
 | K-04 | For any wheel deltas, opens and stops, no scroll sweep is live after an open or stop, and settling then requests no seek. | `tests/bug_properties_controller_test.cpp` | `open()` keeps the sweep: 200/300 fail. `stop()` keeps it: 204/300 fail. |
 | K-05 | Over the real MpvEngine and a linked libmpv client, any interleaving of drag, preview, release, seek progress, replies, restarts and timeouts cut by new lineages leaves no scrub or watchdog behind, and old-lineage command ids move nothing. | `tests/bug_properties_controller_test.cpp` | `startNewLineage` without `invalidateScrubGesture`: 91/150 fail. |
 | K-06 | For any frame steps (settle accepted, refused, handed to compatibility, failing or landing during submission), proofs, failures and invalidations, a step is armed exactly while its own settle is the live commit. | `tests/bug_properties_controller_test.cpp` | Refused settle keeps the step: 487/600 fail. Failure keeps it: 106/600 fail. |
-| K-07 | For colliding track names and loaded files, every subtitle menu label is distinct and a lone plain label is untouched. | `tests/bug_properties_controller_test.cpp` | Positional pass removed: 1236/2000 fail. Every label suffixed: 1172/2000 fail. (Dropping only the Forced/Default pass survives: it is a preference, not the distinctness rule.) |
+| K-07 | For colliding track names and loaded files, every subtitle menu label is distinct and a lone plain label is untouched. | `tests/bug_properties_controller_test.cpp` | Positional pass removed: 1236/2000 fail. Every label suffixed: 1172/2000 fail. One positional round only (NEW-4): the positional run fails. (Dropping only the Forced/Default pass survives: it is a preference, not the distinctness rule.) |
 | K-08 | Across file adds and mpv track-list rebuilds reporting the sub-added files, each file is listed exactly once with its origin. | `tests/bug_properties_controller_test.cpp` | Rebuild keeps the sidecar copy: 1294/2000 fail. Same file added twice: 670/2000 fail. |
 | K-09 | In any media phase, a refused subtitle, export or caption request reports an error and leaves the source and an in-flight open untouched. | `tests/bug_properties_controller_test.cpp` | `setLastError` instead of `showError` on the subtitle path: 100/600; export: 91/600; captions: 112/600 fail. |
 | RC-04 | For any stream rate, grid rate and output block sizes, the media frames consumed after N blocks are exactly floor(totalOutput x g / 64), through the lifted fake stretch stage. | `tests/bug_properties_render_test.cpp` | Rate remainder not carried: 298/300 fail. |

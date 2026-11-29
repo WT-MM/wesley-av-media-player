@@ -703,11 +703,6 @@ int main(int argc, char** argv) {
   wam::StateStore store(std::filesystem::path(dir.path().toStdString()) /
                         "state.tsv");
   wam::qt::AppSettings settings(store);
-  if (argc > 1 &&
-      std::string_view(argv[1]) == "--known-failure-subtitle-labels") {
-    subtitleLabelsAreDistinct(true);
-    return failures != 0 ? EXIT_FAILURE : EXIT_SUCCESS;
-  }
   {
     PlayerController controller;
     nativeTargetIsLargestGridPointBelowLimit(controller);
@@ -718,6 +713,7 @@ int main(int argc, char** argv) {
   newLineageEndsTheScrub();
   frameStepArmedOnlyByItsLiveSettle();
   subtitleLabelsAreDistinct(false);
+  subtitleLabelsAreDistinct(true);
   everySubtitleFileListedOnce();
   userActionErrorsNeverFailTheOpen(dir.path());
   if (failures != 0) {

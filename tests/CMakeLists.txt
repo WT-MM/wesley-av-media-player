@@ -499,11 +499,7 @@ target_link_libraries(wam_bug_properties_controller_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME bug_properties_controller
   COMMAND wam_bug_properties_controller_test)
-add_test(NAME bug_properties_controller_known_failure_subtitle_labels
-  COMMAND wam_bug_properties_controller_test --known-failure-subtitle-labels)
 set_tests_properties(bug_properties_controller PROPERTIES TIMEOUT 30)
-set_tests_properties(bug_properties_controller_known_failure_subtitle_labels
-  PROPERTIES TIMEOUT 30 WILL_FAIL TRUE)
 
 add_executable(wam_player_core_render_context_permission_test
   player_core_render_context_permission_test.cpp)
