@@ -36,6 +36,8 @@ AbstractButton {
     Accessible.name: accessibleName
     Accessible.description: toolTip
     Accessible.onPressAction: control.clicked()
+    // Toggle would flip `checked` behind the binding; it is a press here.
+    Accessible.onToggleAction: control.clicked()
 
     // See IconButton: the focused button owns Space and Return.
     Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Space

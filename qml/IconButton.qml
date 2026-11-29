@@ -280,6 +280,13 @@ AbstractButton {
                 ctx.stroke();
                 ctx.fillRect(width * 0.28, height * 0.36, width * 0.44,
                              height * 0.28);
+            } else if (control.iconName === "more") {
+                // Three dots on the centre line, the macOS overflow glyph.
+                for (let i = -1; i <= 1; ++i) {
+                    ctx.beginPath();
+                    ctx.arc(width * (0.5 + i * 0.2), height * 0.5, width * 0.055, 0, Math.PI * 2);
+                    ctx.fill();
+                }
             } else if (control.iconName === "open") {
                 ctx.beginPath();
                 ctx.moveTo(width * 0.13, height * 0.37);

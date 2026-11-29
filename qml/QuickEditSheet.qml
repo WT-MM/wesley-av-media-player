@@ -159,6 +159,10 @@ FocusScope {
         contentWidth: width
         contentHeight: editColumn.implicitHeight
         clip: true
+        // Below-the-fold sections stay in the accessibility tree
+        // (window_manager.cpp, keepScrolledChildren).
+        readonly property bool accessibleKeepsChildren: true
+        Component.onCompleted: Qt.callLater(() => appHost.keepInAccessibilityTree(scroller))
         boundsBehavior: Flickable.StopAtBounds
 
         ScrollBar.vertical: ScrollBar {
@@ -193,6 +197,8 @@ FocusScope {
 
             Text {
                 text: "TRIM & EXPORT"
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
                 color: sheet.secondary
                 font.pixelSize: 11
                 font.weight: Font.DemiBold
@@ -357,7 +363,13 @@ FocusScope {
                     implicitHeight: 24
                     focusPolicy: Qt.TabFocus
                     Accessible.name: "Preserve audio pitch in the export"
-                    onToggled: sheet.player.setExportPreservePitch(checked)
+                    Accessible.onPressAction: toggle()
+                    Accessible.onToggleAction: toggle()
+                    // Not onToggled: VoiceOver's press emits no toggled().
+                    onCheckedChanged: {
+                        if (checked !== sheet.player.exportPreservePitch)
+                            sheet.player.setExportPreservePitch(checked);
+                    }
 
                     Binding {
                         target: pitchSwitch
@@ -479,6 +491,8 @@ FocusScope {
             Text {
                 width: parent.width
                 text: sheet.formatNote()
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
                 color: sheet.secondary
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap
@@ -519,6 +533,8 @@ FocusScope {
                 id: exportFeedback
                 width: parent.width
                 text: sheet.player.exportStatus
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
                 visible: text.length > 0
                 height: visible ? implicitHeight : 0
                 color: sheet.secondary
@@ -542,6 +558,8 @@ FocusScope {
 
             Text {
                 text: "CROP"
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
                 color: sheet.secondary
                 font.pixelSize: 11
                 font.weight: Font.DemiBold
@@ -650,6 +668,8 @@ FocusScope {
                 // otherwise get wrong: the picture keeps playing uncropped,
                 // and the rectangle is what the exported file will contain.
                 text: sheet.player.cropActive ? "The bright region is what the export will contain. Playback stays uncropped — the rectangle is the preview." : "Crop the exported file without re-framing playback. Drag the edges or corners of the rectangle over the video."
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
                 color: sheet.secondary
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap
@@ -671,6 +691,8 @@ FocusScope {
 
             Text {
                 text: "CAPTIONS"
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
                 color: sheet.secondary
                 font.pixelSize: 11
                 font.weight: Font.DemiBold
@@ -685,6 +707,8 @@ FocusScope {
             Text {
                 width: parent.width
                 text: sheet.player.captionStatus.length > 0 ? sheet.player.captionStatus : "Create private, on-device subtitles."
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
                 color: sheet.secondary
                 font.pixelSize: 13
                 wrapMode: Text.WordWrap
@@ -728,6 +752,8 @@ FocusScope {
 
             Text {
                 text: "APPEARANCE"
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
                 color: sheet.secondary
                 font.pixelSize: 11
                 font.weight: Font.DemiBold

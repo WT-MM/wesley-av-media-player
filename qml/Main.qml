@@ -287,8 +287,68 @@ ApplicationWindow {
     // the pointer is on this window (video surface or titlebar band) and
     // stays hidden otherwise, so background playback and property changes
     // cannot flash it onto an idle screen.
+    // ---------------------------------------------------------------------
+    // Subtitles for assistive technology.
+    //
+    // Each new line is spoken (a polite announcement) while an assistive
+    // client is running and Preferences > Speak subtitles is on. A seek or
+    // scrub lands on cues the listener did not watch arrive, so the first
+    // line after any jump -- media time moving more than a second away from
+    // wall time -- is skipped rather than read out, and so is every line
+    // passed over during a scrub.
+    readonly property bool speakingSubtitles: appHost.accessibilityActive && appSettings.speakSubtitles
+    property real cueMediaTime: -1
+    property real cueWallTime: 0
+
+    function speakSubtitleLine() {
+        const text = root.controller.subtitleText;
+        const media = root.controller.position;
+        const wall = Date.now() / 1000;
+        const expected = root.cueMediaTime + (wall - root.cueWallTime) * (root.controller.playing ? root.controller.rate : 0);
+        const jumped = root.cueMediaTime < 0 || Math.abs(media - expected) > 1;
+        root.cueMediaTime = media;
+        root.cueWallTime = wall;
+        if (text.length === 0 || jumped || !root.controller.playing)
+            return;
+        subtitleText.Accessible.announce(text);
+    }
+
+    Connections {
+        target: root.controller
+        enabled: root.speakingSubtitles
+        function onSubtitleTextChanged() {
+            root.speakSubtitleLine();
+        }
+    }
+
+    // "Prefer closed captions and SDH" (Accessibility > Captions): the
+    // controller's default-track policy reads it (PlayerController).
+    Binding {
+        target: root.controller
+        property: "preferAccessibleCaptions"
+        value: appHost.captionAppearance.alwaysOn === true
+    }
+
+    Connections {
+        target: root.controller
+        function onSourceChanged() {
+            root.cueMediaTime = -1;
+        }
+    }
+
+    // Keyboard focus on the titlebar's Show in Finder holds the chrome the
+    // way focus inside the transport does. A function, not a property: the
+    // change handlers that ask must not read a binding not yet re-evaluated.
+    function chromeHeld() {
+        return transport.interactionActive || revealCaret.activeFocus;
+    }
+
+    function revealInFinder() {
+        revealCaret.reveal();
+    }
+
     function revealControls() {
-        if (transport.interactionActive)
+        if (root.chromeHeld())
             setChromeState("held");
         else if (!root.active)
             setChromeState("hidden");
@@ -319,14 +379,14 @@ ApplicationWindow {
     // there is the pointer crossing from the QML scene onto the native strip
     // above it, not leaving -- and the timer then re-checks rather than pins.
     function hideControls() {
-        if (transport.interactionActive)
+        if (root.chromeHeld())
             setChromeState("held");
         else
             setChromeState(root.active && pointerInTitlebar() ? "pinned" : "hidden");
     }
 
     function transportInteractionChanged() {
-        if (transport.interactionActive)
+        if (root.chromeHeld())
             setChromeState("held");
         else
             revealControls();
@@ -954,9 +1014,25 @@ ApplicationWindow {
             // depend back on the width the Dialog just handed it) and Qt
             // reports it as a binding loop every time the dialog opens.
             implicitWidth: 360
+            // VoiceOver: the message is spoken at once (it interrupts:
+            // playback did not continue) and is the dialog's static text;
+            // the keyboard starts on OK, and Return or Escape dismisses it.
+            onOpened: {
+                errorMessage.Accessible.announce(errorMessage.text, Accessible.Assertive);
+                const ok = standardButton(Dialog.Ok);
+                if (ok)
+                    ok.forceActiveFocus(Qt.PopupFocusReason);
+            }
+            Shortcut {
+                sequences: ["Return", "Enter"]
+                enabled: errorDialog.visible
+                onActivated: errorDialog.accept()
+            }
 
             contentItem: Label {
                 id: errorMessage
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
                 width: errorDialog.availableWidth
                 wrapMode: Text.WordWrap
                 // The Basic style's default Label color can end up too close
@@ -1082,6 +1158,22 @@ ApplicationWindow {
                 y: bitmapSubtitleLayer.videoY + root.controller.subtitleBitmapY * bitmapSubtitleLayer.videoHeight
                 width: root.controller.subtitleBitmapWidth * bitmapSubtitleLayer.videoWidth
                 height: root.controller.subtitleBitmapHeight * bitmapSubtitleLayer.videoHeight
+                // Of the system caption style only size and text opacity
+                // mean anything for a picture: colour, edges and font are
+                // baked into the pixels. Scaled about the cue's own bottom
+                // centre, so a bottom caption grows upward and stays inside
+                // the frame.
+                readonly property var captionStyle: appHost.captionAppearance
+                opacity: captionStyle.color !== undefined ? captionStyle.color.a : 1
+                transform: Scale {
+                    origin.x: bitmapSubtitleImage.width / 2
+                    origin.y: bitmapSubtitleImage.height
+                    xScale: bitmapSubtitleImage.captionStyle.scale !== undefined ? bitmapSubtitleImage.captionStyle.scale : 1
+                    yScale: xScale
+                }
+                Accessible.role: Accessible.Graphic
+                Accessible.name: "Subtitle picture"
+                Accessible.ignored: !bitmapSubtitleLayer.visible
             }
         }
 
@@ -1198,7 +1290,16 @@ ApplicationWindow {
                 // this the caret would inherit that and take clicks while
                 // invisible. Entering the band reveals the chrome first, so
                 // this costs the user nothing.
-                enabled: root.controlsRevealed
+                enabled: root.controlsRevealed || activeFocus
+                // In the Tab chain like the transport's buttons (with Full
+                // Keyboard Access); keyboard focus here holds the chrome up.
+                activeFocusOnTab: true
+                Keys.onSpacePressed: revealCaret.reveal()
+                Keys.onReturnPressed: revealCaret.reveal()
+                Keys.onEnterPressed: revealCaret.reveal()
+                Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Space
+                onActiveFocusChanged: root.transportInteractionChanged()
+                Keys.onEscapePressed: stage.forceActiveFocus(Qt.OtherFocusReason)
 
                 Accessible.role: Accessible.Button
                 Accessible.name: "Show in Finder"
@@ -1232,6 +1333,16 @@ ApplicationWindow {
                             duration: 100
                         }
                     }
+                }
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 20
+                    height: 20
+                    radius: width / 2
+                    color: "transparent"
+                    border.width: revealCaret.activeFocus ? (appHost.increaseContrast ? 3 : 2) : 0
+                    border.color: "#ffffff"
                 }
 
                 Canvas {

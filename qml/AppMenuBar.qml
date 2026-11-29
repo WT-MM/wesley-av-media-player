@@ -76,6 +76,7 @@ Platform.MenuBar {
             // player's own click.
             onTriggered: root.host.openMedia()
         }
+        ActionMenuItem { command: root.commands.showInFinder }
         Platform.MenuSeparator {}
         ActionMenuItem {
             command: root.commands.closeWindow

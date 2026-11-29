@@ -103,6 +103,7 @@ FocusScope {
         // activity is what stops Main.qml's idle timer fading the chrome out
         // from under an open panel.
         || speedPopup.visible
+        || moreMenu.visible
         || panelDrag.pressed
         || timeline.scrubbing
         || volumeSlider.pressed
@@ -745,7 +746,6 @@ FocusScope {
             // explicitly whenever the chrome is taken away underneath it.
             Popup {
                 id: speedPopup
-                Accessible.name: "Playback speed"
 
                 readonly property real anchorLeft: utilityCluster.x + rateButton.x
 
@@ -809,6 +809,10 @@ FocusScope {
 
                 contentItem: Column {
                     spacing: 9
+                    // Popup itself takes no Accessible properties; its
+                    // content is the group VoiceOver names.
+                    Accessible.role: Accessible.Grouping
+                    Accessible.name: "Playback speed"
 
                     Item {
                         width: parent.width
@@ -975,6 +979,72 @@ FocusScope {
             onClicked: {
                 root.actions.theater.trigger();
                 root.interaction();
+            }
+        }
+
+        // Narrow windows drop the speed button and Theater Dim (and, narrower
+        // still, Vivid Boost). "More" keeps them reachable -- by pointer, Tab
+        // and VoiceOver alike -- instead of letting them vanish.
+        IconButton {
+            id: moreButton
+            visible: root.width < 480
+            anchors.verticalCenter: parent.verticalCenter
+            compact: true
+            toolTipClearItem: glass
+            iconName: "more"
+            accessibleName: "More"
+            toolTip: moreMenu.visible ? "" : "Speed, Vivid Boost and Theater Dim"
+            onClicked: {
+                if (moreMenu.visible)
+                    moreMenu.close();
+                else
+                    moreMenu.popup(moreButton, 0, -moreMenu.implicitHeight - 6);
+                root.interaction();
+            }
+
+            Menu {
+                id: moreMenu
+                title: "More"
+                onClosed: {
+                    if (root.keyboardFocusInside || moreMenu.activeFocus)
+                        moreButton.forceActiveFocus(Qt.TabFocusReason);
+                }
+
+                Menu {
+                    title: "Speed " + root.formatRate(root.player.rate)
+                    Repeater {
+                        model: [0.5, 1, 1.25, 1.5, 2, 4]
+                        MenuItem {
+                            required property real modelData
+                            text: root.formatRate(modelData)
+                            checkable: true
+                            checked: Math.abs(root.player.rate - modelData) < 1e-9
+                            // A click toggles `checked` itself; put the
+                            // binding back so the mark is the real rate.
+                            onToggled: checked = Qt.binding(() => Math.abs(root.player.rate - modelData) < 1e-9)
+                            onTriggered: {
+                                root.player.setRate(modelData);
+                                root.interaction();
+                            }
+                        }
+                    }
+                }
+                MenuItem {
+                    text: root.actions.vivid.text
+                    checkable: true
+                    checked: root.actions.vivid.checked
+                    onToggled: checked = Qt.binding(() => root.actions.vivid.checked)
+                    enabled: root.actions.vivid.enabled
+                    onTriggered: root.actions.vivid.trigger()
+                }
+                MenuItem {
+                    text: root.actions.theater.text
+                    checkable: true
+                    checked: root.actions.theater.checked
+                    onToggled: checked = Qt.binding(() => root.actions.theater.checked)
+                    enabled: root.actions.theater.enabled
+                    onTriggered: root.actions.theater.trigger()
+                }
             }
         }
 

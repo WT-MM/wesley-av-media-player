@@ -270,6 +270,13 @@ QtObject {
         enabled: actions.hasWindow
         onActivated: appHost.hideAndPauseAll()
     }
+    // The titlebar's reveal chevron, as a command so it has a menu item and
+    // keyboard route too (the chevron itself is in the Tab chain).
+    readonly property Command showInFinder: Command {
+        text: "Show in Finder"
+        enabled: actions.mediaLoaded && actions.window.titleRevealable
+        onActivated: actions.window.revealInFinder()
+    }
     readonly property Command closeWindow: Command {
         text: "Close Window"
         enabled: actions.hasWindow
@@ -280,7 +287,7 @@ QtObject {
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
         leaveFullScreen, actualSize, fitToScreen, fillScreenPadded, windowHugsVideo, vivid,
-        theater, hideAndPauseAll, closeWindow
+        theater, hideAndPauseAll, showInFinder, closeWindow
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 
