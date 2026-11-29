@@ -311,8 +311,10 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
   const FrameRate rate = timeline.rate;
   const Ticks frame = rate.frameTicks();
   const std::string size = std::to_string(timeline.width) + ':' + std::to_string(timeline.height);
+  // settb=AVTB: every branch in one time base -- xfade refuses to join a
+  // clip (1/fps) to a concatenated run (concat's own base) otherwise.
   const std::string conform = "scale=" + size + ":force_original_aspect_ratio=decrease,pad=" + size +
-                              ":(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p";
+                              ":(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,settb=AVTB";
   const std::string audio_format =
       "aresample=" + std::to_string(kExportSampleRate) + ",aformat=sample_fmts=fltp:channel_layouts=stereo";
   // Timeline times land on whole frames and whole samples through these, so
@@ -467,7 +469,7 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
       graph << '[' << in << ":v:0]setpts=PTS-STARTPTS,fps=" << formatRate(rate)
             << ",tpad=stop_mode=clone:stop=-1,trim=end_frame=" << (b - a) << ",setpts=PTS-STARTPTS,scale=" << size
             << ":force_original_aspect_ratio=decrease,format=yuva420p,pad=" << size
-            << ":(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,tpad=start=" << a << ":color=black@0[" << o << "];";
+            << ":(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,tpad=start=" << a << ":color=black@0,settb=AVTB[" << o << "];";
       graph << '[' << vcur << "][" << o << "]overlay=eof_action=pass:format=yuv420[" << out << "];";
       vcur = out;
       if (timeline.findMedia(clip.media)->has_audio) {

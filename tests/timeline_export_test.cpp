@@ -375,6 +375,9 @@ int endToEnd(const fs::path& fixture_ffmpeg, const fs::path& ffmpeg, const fs::p
   }
   const auto r = mixed.appendClip(0, colour[0], kSecond, 3 * kSecond);  // 0-2 s, handles both sides
   mixed.appendClip(0, colour[1], kSecond, 3 * kSecond);                  // 2-4 s
+  // A third clip makes the incoming side of the dissolve a concatenated run
+  // (whose time base differs from a single clip's: xfade needs them equal).
+  mixed.appendClip(0, colour[0], 0, kSecond);                            // 4-5 s
   require(r && mixed.addTransition(*r, kSecond), "dissolve");             // 1.5-2.5 s
   require(mixed.addTrack(TrackKind::Video) == 1u, "V2");
   mixed.insertClip(1, colour[2], 0, kSecond, 3 * kSecond);               // 3-4 s, left half
@@ -387,7 +390,7 @@ int endToEnd(const fs::path& fixture_ffmpeg, const fs::path& ffmpeg, const fs::p
   bool audio = false;
   require(measure(ffprobe, composite, dir, &frames, &seconds, &audio), "measure composite");
   std::cout << "composite.mp4: " << frames << " frames, " << seconds << " s\n";
-  expect(frames == 120, "composite: exact frame count");
+  expect(frames == 150, "composite: exact frame count");
   const auto pixel = [&](double at, int x, int y) {
     const fs::path raw = dir / "pixel.rgb";
     run("pixel", wam::ProcessCommand{fixture_ffmpeg, {"-v", "error", "-y", "-ss", std::to_string(at), "-i",
@@ -416,6 +419,20 @@ int endToEnd(const fs::path& fixture_ffmpeg, const fs::path& ffmpeg, const fs::p
 }  // namespace
 
 int main(int argc, char** argv) {
+  // --plan <project.wamedit>: print the re-encode plan's arguments, one per
+  // line (for diagnosing an export from a saved project).
+  if (argc == 3 && std::string(argv[1]) == "--plan") {
+    std::string error;
+    const auto timeline = parse(slurp(argv[2]), &error);
+    if (!timeline) {
+      std::cerr << error << '\n';
+      return 1;
+    }
+    const ExportPlan plan = planExport(*timeline, {}, wam::ExportFormat::Mp4H264, "ffmpeg", "out.mp4", "list");
+    if (!plan.error.empty()) std::cerr << plan.error << '\n';
+    for (const auto& argument : plan.command.arguments) std::cout << argument << '\n';
+    return plan.error.empty() ? 0 : 1;
+  }
   if (argc == 6 && std::string(argv[1]) == "--e2e") return endToEnd(argv[2], argv[3], argv[4], argv[5]);
   if (argc != 1) {
     std::cerr << "usage: wam_timeline_export_test [--e2e <fixture-ffmpeg> <ffmpeg> <ffprobe> <dir>]\n";
