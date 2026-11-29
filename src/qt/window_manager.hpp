@@ -130,7 +130,6 @@ public:
 
   [[nodiscard]] bool open(const QUrl &source);
   void raiseWindow();
-  void placeAt(int x, int y, int width, int height);
   void cascadeFrom(const PlayerWindow &previous);
 
   // Flushes this window's tracked playback position into the shared state
@@ -170,7 +169,6 @@ class WindowManager final : public QObject {
   Q_PROPERTY(QObject *focusedController READ focusedControllerObject NOTIFY
                  focusChanged)
   Q_PROPERTY(QObject *focusedWindow READ focusedWindowObject NOTIFY focusChanged)
-  Q_PROPERTY(int windowCount READ windowCount NOTIFY windowCountChanged)
   Q_PROPERTY(
       bool darkAppearance READ darkAppearance NOTIFY darkAppearanceChanged)
 
@@ -245,7 +243,6 @@ public:
 
 signals:
   void focusChanged();
-  void windowCountChanged();
   void darkAppearanceChanged();
 
 private:

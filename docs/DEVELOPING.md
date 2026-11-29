@@ -28,7 +28,6 @@ provides playback on other platforms, broad container/subtitle/network-stream
 support, background exports, and — via whisper.cpp — private, on-device
 captions. Deeper reading:
 [ARCHITECTURE.md](ARCHITECTURE.md), [PRODUCT.md](PRODUCT.md),
-[QT_QUICK_MIGRATION.md](QT_QUICK_MIGRATION.md),
 [AGENT_PERFORMANCE_PRINCIPLES.md](AGENT_PERFORMANCE_PRINCIPLES.md).
 
 The presentation route is runtime-selectable: the CALayer presenter is the
@@ -48,12 +47,10 @@ the VideoToolbox rungs refuse and the stream's colour is qualified for
 software decode. The `macos-avcodec` job in `.github/workflows/build.yml`
 builds the stage and runs its non-GUI suite; it stays off in anything bundled
 and released. See
-[docs/native-coverage/phase2/REPORT.md](native-coverage/phase2/REPORT.md) for
-the current state and remaining gaps, and
-[docs/native-coverage/README.md](native-coverage/README.md) for the rest of
-the native-coverage evidence (per-format specimens, CPU/energy comparisons
-against software decode, and the corpus regression results each phase is
-checked against).
+[docs/native-coverage/README.md](native-coverage/README.md) for the
+native-coverage reports (per-format results and CPU/energy comparisons against
+software decode); the raw evidence they cite now lives only in git history, as
+that file explains.
 
 ## Build on macOS
 
