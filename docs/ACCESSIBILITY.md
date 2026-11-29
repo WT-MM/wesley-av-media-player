@@ -104,7 +104,34 @@ command as a click.
 Announcements: a notice toast and the frame-step position readout
 (`.` / `,`) are sent through `Accessible.announce`, which the bridge posts as
 `NSAccessibilityAnnouncementRequestedNotification`. The volume OSD is not
-announced: the slider already carries the value.
+announced: the slider already carries the value. The error dialog's message
+is announced assertively (playback did not continue).
+
+### Narrow windows
+
+Below 480 pt the bar drops the speed button and Theater Dim (below 420 pt,
+Vivid Boost too). A **More** button takes their place: its menu carries
+Speed (six presets, the current one checked), Vivid Boost and Theater Dim,
+from the same registry commands, and is reachable by pointer, Tab and
+VoiceOver alike. Escape closes it and returns focus to More.
+
+### Panels taller than the window
+
+Qt marks an item outside the window `offscreen` and the Cocoa bridge drops
+it, so the lower half of Quick Edit in a short window (and of Preferences on
+a short screen) did not exist for VoiceOver -- and VoiceOver can only scroll
+to what it can see. A container that declares `accessibleKeepsChildren:
+true` now keeps every descendant in the tree: `window_manager.cpp` installs
+an accessible factory that builds a `QAccessibleQuickItem` reporting itself
+on-screen for such items (Qt's own `QAccessibleQuickItem`, private header,
+`Qt6::QuickPrivate`). Two Qt behaviours had to be met: Qt consults the most
+recently installed factory first and Qt Quick re-installs its own with every
+window, so ours is re-installed after each window WAM creates; and items
+built while accessibility is already active get their interface during
+construction, before their parent chain exists, so the container calls
+`appHost.keepInAccessibilityTree(self)` once built and those interfaces are
+rebuilt. VoiceOver's cursor moves keyboard focus, and the panel scrolls the
+focused control into view itself.
 
 ## Keyboard
 
@@ -118,6 +145,8 @@ key and a menu item.
 
 * The focused button owns Space and Return (it used to lose Space to the
   window's Play/Pause shortcut); a focused slider owns the arrows.
+* Show in Finder (the titlebar chevron) is in the Tab chain and holds the
+  chrome up while focused; it is also File > Show in Finder.
 * Escape in the transport hands focus back to the picture; Escape in Quick
   Edit closes it and returns focus to whatever opened it; Escape in the speed
   panel closes it and returns focus to the speed button; Escape in
@@ -187,13 +216,31 @@ the "video's" styling, so a user on the default style sees no change.
 `accessibility_captions` forces a style through the seam and checks the
 rendered cue's colour, box and size.
 
-Not covered: bitmap subtitles (PGS, VobSub) are pictures and keep their own
-look; the caption *display type* ("always show captions") does not turn
-captions on.
+Bitmap subtitles (PGS, VobSub) take the two attributes that mean anything
+for a picture: relative size (scaled about the cue's bottom centre) and text
+opacity. Colour, edge and font are baked into the pixels and cannot be
+changed.
+
+**Prefer closed captions and SDH** (`MACaptionAppearanceGetDisplayType` ==
+AlwaysOn): when a file asserts no default subtitle track, the open turns on
+one labelled SDH / CC / for the hard of hearing, or failing that one in the
+user's language (first two letters of the track language against the
+system locale, so `eng`/`en` match but `spa`/`es` do not). Without a
+matching track nothing changes. This lives in the controller's default-track
+policy (`PlayerController::applySubtitleDefaultPolicy`), which also no longer
+leaves `captionsVisible` true with no track selected.
+
+**Speaking subtitles.** While an assistive client is active and Preferences >
+Accessibility > "Speak subtitles with VoiceOver" is on (the default; it does
+nothing without a client), each new line is a polite announcement. A seek or
+scrub lands on lines nobody watched arrive: the first line after any jump
+(media time more than a second away from wall time at the current rate) and
+every line passed over in a scrub are skipped, and nothing is spoken while
+paused.
 
 ## How this was checked
 
-* `ctest -R accessibility_` (label `gui`), all three through
+* `ctest -R accessibility_` (label `gui`), all through
   `WAM_TEST_WINDOW_SCRIPT` with no Accessibility or Screen Recording grant:
   * `accessibility_tree`: the reachable tree, pruned and flattened by the
     bridge's own rules (`axtree`), faded vs held; role + name on every
@@ -209,7 +256,24 @@ captions on.
     Reduce Transparency, the last two forced through
     `WAM_TEST_ACCESSIBILITY_DISPLAY` -- the machine's System Settings are
     never written.
-  * `accessibility_captions`: above.
+  * `accessibility_captions`: above, plus the SDH preference on an
+    SDH-labelled Matroska track, on and off.
+  * `accessibility_windows`: the generic rules over every window in the
+    test's `WINDOWS` table (player, Preferences), each window's Tab walk and
+    Escape; Preferences' named groups and headings.
+  * `accessibility_narrow`: the More menu at 460 pt.
+  * `accessibility_error`: the error dialog (message present and announced,
+    focus on OK, Escape dismisses).
+  * `accessibility_speech`: lines spoken while playing, the line a seek lands
+    on skipped, nothing spoken with the preference turned off -- through the
+    Preferences checkbox's own accessibility action.
+  * `accessibility_transcript`: a screen-reader walk. The main window's tree
+    in reading order, one line per element as "name, value, role, state",
+    in three states (idle and paused, playing with captions, Quick Edit
+    open), diffed against `tests/accessibility/main_window.transcript`. A
+    label change shows up as a diff; positions are masked. Rewrite it with
+    `tests/accessibility_test.py --case transcript --update` when the change
+    is intended.
 * By hand, a read-only `AXUIElementCopyAttributeValue` walk of a renamed,
   ad-hoc-signed copy (`WAMAx`, `com.wesleymaa.wam.axtest`), launched
   backgrounded and parked off screen: the before/after counts above,
@@ -220,17 +284,68 @@ captions on.
 * **Nobody has listened to it with VoiceOver.** Everything above was checked
   through the AX API and Qt's accessibility interfaces, not by ear; speech
   order, verbosity and the announcements' timing are unverified.
-* The window zoom honours Reduce Motion straight from `NSWorkspace`, so the
-  seam cannot force it and no test covers it.
-* Show in Finder lives in the titlebar band, outside the Tab chain: reachable
-  by VoiceOver and the AX API, not by Tab, and it has no menu item.
-* Width-gated controls: below 480 pt the speed button and Theater Dim leave
-  the bar (below 420 pt, Vivid Boost too). Vivid and Theater stay in the View
-  menu; playback speed then has no keyboard or VoiceOver route at all.
-* In a short window the lower Quick Edit sections are beyond the window's
-  edge, where AppKit's tree leaves them out; a VoiceOver user scrolls them in
-  with the sheet's named scroll bar (Tab scrolls by itself).
-* The `AXValueDescription` hook depends on Qt internals (guarded; it degrades
-  to numbers, not to a crash).
-* Subtitle cues are exposed as static text but not announced as they change.
-* The QML error dialog and the native open/save panels were not inspected.
+* The window zoom reads Reduce Motion through the same seam as everything
+  else (`zoomAnimationSeconds()`, asserted by `accessibility_contrast`), but
+  the animated move itself is not run in a test: every zoom recentres the
+  window on screen, and a test window must stay parked off it.
+* Bitmap subtitle scale and opacity follow the caption style but no test
+  renders a PGS/VobSub cue (no synthetic encoder for them here).
+* The kept-in-tree factory and the `AXValueDescription` hook both depend on
+  Qt internals (private header; Cocoa bridge class and ivar names). The hook
+  checks and stands down; the factory is compiled against the Qt it ships
+  with.
+* Kept-in-tree items scrolled out of view report their real (off-panel)
+  frame, so VoiceOver's highlight can sit outside the panel until focus
+  scrolls it in; static text there is read but not scrolled to.
+* The native open/save panels are AppKit's and carry no accessory views;
+  there are no context menus. Neither needed work.
+
+## Checking a new window
+
+Two branches add windows tonight: `feat/timeline-editor` (the Editor window,
+a light-theme NLE with its own `Accessible.*` usage and `EditorActions`
+registry) and `feat/pip-youtube-v2` (the PiP control strip, the Open URL
+sheet and the YouTube section of Preferences). After they merge, each is
+checked by adding a row to `WINDOWS` in `tests/accessibility_test.py` -- the
+window's title fragment (the `ax*`, `press`, `focusreport` and `grab` verbs
+accept a player index or any part of a visible window's title, e.g.
+`WAM Editor`) and the script steps that open it -- and, for a player-window
+state such as PiP, a state in the transcript. What each must satisfy:
+
+* **Every control** (tests/support/wam_accessibility.py `window_problems`):
+  a role and a non-empty name; names unique within their group; buttons
+  offer Press; checkboxes and radio buttons are checkable (bind
+  `AbstractButton.checkable`/`checked`, put the binding back in `onToggled`
+  -- `Accessible.checked` alone is overwritten by Qt); a slider has a value,
+  an `accessibleValueText` in words, and Increase/Decrease wired to the same
+  command its keys run. Qt Quick Controls' CheckBox/Switch ignore AppKit's
+  AXPress: add `Accessible.onPressAction: toggle()` and write settings from
+  `onCheckedChanged`, not `onToggled`.
+* **Names from the registry**: a control that runs a command (`PlayerActions`
+  or `EditorActions`) takes the command's `text`, and every command with a
+  label is reachable as a window control or a menu item.
+* **Keyboard**: with keyboard navigation on, Tab reaches every interactive
+  element and wraps; Escape closes a sheet or popup and returns focus to the
+  control that opened it; a focused button owns Space and Return
+  (`Keys.onShortcutOverride`) and a focused slider owns the arrows, so a
+  window shortcut cannot steal them. Focus rings use the control's own
+  glyph/label colour.
+* **Presence**: nothing the user can operate is pruned. An item at opacity 0
+  is invisible to Qt's bridge; auto-hiding chrome (the PiP strip) must stay
+  in the tree while `appHost.accessibilityActive`, the way the transport does
+  (`fadedOpacity`). A scrolling panel sets `accessibleKeepsChildren: true`,
+  calls `appHost.keepInAccessibilityTree()` once built, scrolls the focused
+  control into view, and a new window type calls
+  `installKeptInTreeFactory(window)` after creating its window.
+* **Popups and dialogs**: `Popup`, `Menu` and `Dialog` take no `Accessible`
+  attached properties (Qt warns and ignores them); name their content item,
+  or use `Menu.title` / `Dialog.title`. The Open URL sheet's text field needs
+  its name and Return/Escape; a dialog's message is announced if it reports a
+  failure.
+* **Settings**: colours from `appHost.reduceTransparency` /
+  `increaseContrast` / `differentiateWithoutColor`, motion from
+  `appHost.reduceMotion`; the Editor's light theme must pass
+  `accessibility_contrast`'s 4.5:1 text / 3:1 glyph floors (add its window
+  to the contrast arms the same way).
+* **Transcript**: add the window's states to `transcript_case` and check in
+  the regenerated transcript, so a later label change is a reviewed diff.

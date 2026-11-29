@@ -1188,7 +1188,7 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
   # The accessibility tree through Qt's own QAccessible interfaces (no
   # Accessibility grant needed), and chrome contrast on the window's captured
   # scene over white and black pictures. docs/ACCESSIBILITY.md.
-  foreach(a11y_case tree contrast captions)
+  foreach(a11y_case tree contrast captions windows narrow error speech transcript)
     add_test(NAME accessibility_${a11y_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/accessibility_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${a11y_case}"

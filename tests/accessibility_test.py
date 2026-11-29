@@ -5,7 +5,19 @@
                  QAccessible interfaces, pruned and flattened the way the Cocoa
                  bridge does), its actions, keyboard focus order and focus
                  return, and coverage of the command registry.
---case captions  the system caption style reaching the subtitle renderer.
+--case captions  the system caption style reaching the subtitle renderer,
+                 text and bitmap, and "prefer closed captions and SDH".
+--case windows   the generic rules (tests/support/wam_accessibility.py) over
+                 every window in WINDOWS -- the player and Preferences today;
+                 a new window joins by adding one row -- plus each window's
+                 Tab walk and Escape.
+--case narrow    a 460 pt window: the overflow "More" menu carries the
+                 controls the bar drops.
+--case error     the error dialog: named, message announced, keyboard on OK.
+--case speech    subtitle lines spoken while playing, the line a seek lands
+                 on skipped, nothing spoken with the preference off.
+--case transcript the main window read aloud in three states, diffed against
+                 tests/accessibility/main_window.transcript (--update rewrites).
 --case contrast  text and glyph contrast of the chrome, measured on the
                  window's own QML scene composited over a white and a black
                  picture, with and without Increase Contrast / Reduce
@@ -28,9 +40,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'support'))
 import wam_launch  # noqa: E402
+from wam_accessibility import (by_name, interactive, read_png, region_contrast,  # noqa: E402
+                               transcript, window_problems)
 
-INTERACTIVE = {'Button', 'CheckBox', 'RadioButton', 'Slider', 'SpinBox', 'ComboBox',
-               'EditableText', 'PageTab', 'Link', 'MenuItem', 'ButtonMenu'}
 # Big enough that no width-gated transport control (speed, Vivid, Theater)
 # is dropped; parked off the visible screen like every seam launch.
 GEOMETRY = '900x506+2400+1000'
@@ -38,7 +50,9 @@ GEOMETRY = '900x506+2400+1000'
 p = argparse.ArgumentParser()
 p.add_argument('--app', required=True, type=Path)
 p.add_argument('--ffmpeg', required=True)
-p.add_argument('--case', required=True, choices=['tree', 'contrast', 'captions'])
+CASES = ['tree', 'contrast', 'captions', 'windows', 'narrow', 'error', 'speech', 'transcript']
+p.add_argument('--case', required=True, choices=CASES)
+p.add_argument('--update', action='store_true', help='transcript: rewrite the expected file')
 p.add_argument('--output', type=Path)
 a = p.parse_args()
 root = a.output or Path(tempfile.mkdtemp(prefix='wam-accessibility-'))
@@ -58,28 +72,21 @@ def check(condition, why):
         print('FAIL:', why, flush=True)
 
 
-def run(name, script, ms, **extra):
+def run(name, script, ms, sources=None, geometry=GEOMETRY, **extra):
     out = root / name
     out.mkdir(exist_ok=True)
     home = out / ('home-' + uuid.uuid4().hex)
     home.mkdir()
     env = wam_launch.seam_env(home, WAM_TEST_QUIT_AFTER_MS=ms, WAM_TEST_WINDOW_SCRIPT=','.join(script),
-                              WAM_TEST_GEOMETRY=GEOMETRY, QT_QPA_PLATFORM='cocoa', **extra)
-    rc, log = wam_launch.run(a.app.resolve(), [media], env, out / 'stderr.log', ms / 1000 + 30)
+                              WAM_TEST_GEOMETRY=geometry, QT_QPA_PLATFORM='cocoa', **extra)
+    rc, log = wam_launch.run(a.app.resolve(), [media] if sources is None else sources, env,
+                             out / 'stderr.log', ms / 1000 + 30)
     assert rc == 0, (rc, str(out), log[-2000:])
     return wam_launch.records(log), out
 
 
 def of(records, kind):
     return [r for r in records if r.get('record') == kind]
-
-
-def interactive(nodes):
-    return [n for n in nodes if n['role'] in INTERACTIVE]
-
-
-def by_name(nodes, name):
-    return next((n for n in nodes if n['name'] == name), None)
 
 
 # ---------------------------------------------------------------------------
@@ -129,15 +136,10 @@ def tree_case():
     check({n['name'] for n in interactive(faded)} == {n['name'] for n in interactive(held)},
           'faded chrome must expose the same controls as held chrome: '
           + str(sorted({n['name'] for n in interactive(held)} ^ {n['name'] for n in interactive(faded)})))
-    # Role + name, unique within a container.
-    for tree, label in ((held, 'held'), (sheet, 'quick edit')):
-        for n in interactive(tree):
-            check(n['name'].strip() != '', f'{label}: unnamed {n["role"]} {n.get("type")} at {n["rect"]}')
-        seen = {}
-        for n in interactive(tree):
-            key = (n['container'], n['name'])
-            check(key not in seen, f'{label}: duplicate name {n["name"]!r} in {n["container"]!r}')
-            seen[key] = n
+    # The rules every window must satisfy (tests/support/wam_accessibility.py).
+    for tree, label in ((held, 'held'), (sheet, 'quick edit'), (speed_panel, 'speed panel')):
+        for problem in window_problems(tree, label):
+            check(False, problem)
     # Sliders: value, words for it, and increase/decrease.
     for name, pattern in (('Playback position', r'^\d+:\d\d of \d+:\d\d$'), ('Volume', r'^\d+%')):
         n = by_name(held, name)
@@ -156,11 +158,6 @@ def tree_case():
     # Toggles report their state.
     mute_before, mute_after = by_name(held, 'Mute'), by_name(muted, 'Mute')
     check(mute_before and mute_before['role'] == 'CheckBox' and not mute_before['checked'], f'mute {mute_before}')
-    # AppKit publishes a toggle's or a radio's value only when it is checkable.
-    for tree in (held, sheet):
-        for n in tree:
-            if n['role'] in ('CheckBox', 'RadioButton'):
-                check(n['checkable'], f'{n["name"]!r} ({n["role"]}) is not checkable, so it has no value for VoiceOver')
     check(sum(1 for n in sheet if n['role'] == 'RadioButton' and n['checked']) >= 2,
           'the selected export speed and format are reported as checked')
     check(mute_after and mute_after['checked'], f'mute after press {mute_after}')
@@ -205,11 +202,14 @@ def tree_case():
     expected = {'Play' if n['name'] == 'Pause' else n['name'] for n in interactive(held)
                 if n.get('focusable') and n['container'].endswith('Playback controls')}
     check(expected <= set(order), f'Tab never reached {sorted(expected - set(order))}')
+    check('Show in Finder' in order, 'Tab reaches Show in Finder in the titlebar')
     check(len(set(order)) < len(order), 'Tab order wraps instead of trapping or running off')
     check(back['name'] == order[-2] if len(order) > 1 else False, f'Shift-Tab goes back: {back["name"]} vs {order[-2:]}')
     check(escaped['objectName'] == 'videoStage', f'Escape in the transport returns to the picture: {escaped}')
     check(sheet_from['name'] == 'Quick Edit', f'focus on Quick Edit button: {sheet_from}')
     check(by_name(sheet, 'Close Quick Edit') is not None, 'sheet exposes its close button')
+    check(by_name(sheet, 'Use dark appearance') is not None,
+          'below-the-fold Quick Edit sections stay in the tree (Appearance)')
     check(sheet_closed['name'] == 'Quick Edit', f'Escape returns focus to the button that opened the sheet: {sheet_closed}')
     panel_open, panel_closed = focus[22], focus[23]
     slider = by_name(speed_panel, 'Speed')
@@ -228,75 +228,9 @@ def tree_case():
 
 
 # ---------------------------------------------------------------------------
-def read_png(path):
-    """8-bit RGBA/RGB PNG -> (w, h, rows of (r, g, b, a)); Qt writes these."""
-    data = Path(path).read_bytes()
-    pos, idat, w = 8, b'', 0
-    while pos < len(data):
-        length, kind = struct.unpack('>I4s', data[pos:pos + 8])
-        chunk = data[pos + 8:pos + 8 + length]
-        if kind == b'IHDR':
-            w, h, depth, colour = struct.unpack('>IIBB', chunk[:10])
-            assert depth == 8 and colour in (2, 6), (depth, colour)
-            channels = 4 if colour == 6 else 3
-        elif kind == b'IDAT':
-            idat += chunk
-        pos += 12 + length
-    raw, stride, prev, rows = zlib.decompress(idat), w * channels, bytearray(w * channels), []
-    for y in range(h):
-        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
-        for i in range(stride):
-            left = line[i - channels] if i >= channels else 0
-            up, ul = prev[i], prev[i - channels] if i >= channels else 0
-            if f == 1: line[i] = (line[i] + left) & 255
-            elif f == 2: line[i] = (line[i] + up) & 255
-            elif f == 3: line[i] = (line[i] + (left + up) // 2) & 255
-            elif f == 4:
-                pp = left + up - ul
-                pa, pb, pc = abs(pp - left), abs(pp - up), abs(pp - ul)
-                line[i] = (line[i] + (left if pa <= pb and pa <= pc else up if pb <= pc else ul)) & 255
-        rows.append([tuple(line[x * channels:(x + 1) * channels]) + ((255,) if channels == 3 else ())
-                     for x in range(w)])
-        prev = line
-    return w, h, rows
-
-
-def luminance(rgb):
-    def lin(c):
-        c /= 255
-        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-    r, g, b = (lin(c) for c in rgb)
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b
-
-
-def contrast(l1, l2):
-    hi, lo = max(l1, l2), min(l1, l2)
-    return (hi + 0.05) / (lo + 0.05)
-
-
-def region_contrast(rows, box, under):
-    """Contrast of a control's ink against its own background, with the
-    window composited over a flat `under` picture. The background is the
-    region's most common colour; the ink is the fifth most distant pixel
-    from it, so a glyph has to put real ink down (a few stray antialiasing
-    pixels cannot pass for it) while a 10pt label still counts."""
-    x0, y0, x1, y1 = box
-    lums = []
-    for y in range(max(0, y0), min(len(rows), y1)):
-        for x in range(max(0, x0), min(len(rows[0]), x1)):
-            r, g, b, alpha = rows[y][x]
-            k = alpha / 255
-            lums.append(round(luminance(tuple(c * k + u * (1 - k) for c, u in zip((r, g, b), under))), 4))
-    if not lums:
-        return None
-    bg = max(set(lums), key=lums.count)
-    far = sorted(lums, key=lambda v: abs(v - bg))
-    return contrast(bg, far[max(0, len(far) - 5)])
-
-
 def contrast_case():
     arms = [('default', ''), ('dark', ''), ('increase_contrast', 'increaseContrast'),
-            ('reduce_transparency', 'reduceTransparency')]
+            ('reduce_transparency', 'reduceTransparency,reduceMotion')]
     for arm, display in arms:
         script = ['axon@1500', 'controls:0:1@300', 'pause:0@100']
         if arm == 'dark':
@@ -314,11 +248,18 @@ def contrast_case():
         check(all(r['offered'] for r in of(records, 'test_axaction')), f'{arm}: accessibility actions not taken')
         window = of(records, 'test_window')[0]
         gw, gh, gx, gy = map(int, re.match(r'(\d+)x(\d+)\+(-?\d+)\+(-?\d+)', window['geom']).groups())
+        # The window zoom reads Reduce Motion through the same seam.
+        check(window['zoomms'] == (0 if 'reduceMotion' in display else 240),
+              f'{arm}: window zoom takes {window["zoomms"]} ms')
         for tree, image in zip(of(records, 'test_axtree'), (f'{arm}.png', f'{arm}-sheet.png')):
             w, h, rows = read_png(root / image)
             scale = w / gw
+            # Wholly inside the window: scrolled-away panel content is kept
+            # in the tree on purpose and has nothing on screen to measure.
             regions = [(n['name'] or n['role'], n['rect'], 3.0) for n in interactive(tree['nodes'])
-                       if n['role'] in ('Button', 'CheckBox', 'RadioButton')]
+                       if n['role'] in ('Button', 'CheckBox', 'RadioButton')
+                       and gx <= n['rect'][0] and n['rect'][0] + n['rect'][2] <= gx + gw
+                       and gy <= n['rect'][1] and n['rect'][1] + n['rect'][3] <= gy + gh - 20]
             for item in of(records, 'test_layout'):
                 if item['name'] in ('elapsedLabel', 'durationLabel', 'titleLabel') and item['visible'] and image == f'{arm}.png':
                     regions.append((item['name'], [item['x'] + gx, item['y'] + gy, item['w'], item['h']], 4.5))
@@ -335,7 +276,7 @@ def contrast_case():
             print(arm, image, 'lowest:', [(round(r, 2), l, p) for r, l, p in worst[:4]], flush=True)
 
 
-def caption_case():
+def captions_case():
     """A system caption style with "allow video to override" off reaches the
     text subtitle renderer: yellow on an opaque black box, half again as big."""
     cue = root / 'cue.srt'
@@ -359,8 +300,164 @@ def caption_case():
             check(box > 500, f'caption background not applied ({box} black pixels)')
     check(sizes['styled'] > sizes['plain'] * 1.3, f'caption size not applied: {sizes}')
 
+    # "Prefer closed captions and SDH": an SDH-labelled embedded track comes
+    # on by itself; without the preference the same file opens with none.
+    sdh = root / 'sdh.mkv'
+    if not sdh.exists():
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-i', str(cue), '-map', '0:v', '-map', '1:s',
+                        '-c:v', 'copy', '-c:s', 'srt', '-metadata:s:s:0', 'title=English SDH',
+                        '-metadata:s:s:0', 'language=eng', str(sdh)], check=True, timeout=60)
+    for arm, style in (('sdh-preferred', 'alwaysOn=1'), ('sdh-default', '')):
+        extra = {'WAM_TEST_CAPTION_APPEARANCE': style} if style else {}
+        records, _ = run('captions-' + arm, ['report@3000'], 4500, sources=[sdh], **extra)
+        subs = of(records, 'test_subtitles')[0]
+        print(arm, 'tracks', subs['count'], 'active', subs['active'], 'visible', subs['visible'], flush=True)
+        check(subs['count'] >= 1, f'{arm}: the SDH track is listed')
+        check(bool(subs['visible']) == (arm == 'sdh-preferred'),
+              f'{arm}: captions {"on" if subs["visible"] else "off"} at open')
 
-{'tree': tree_case, 'contrast': contrast_case, 'captions': caption_case}[a.case]()
+
+# ---------------------------------------------------------------------------
+# Every window the app shows, by title prefix ("0" is the first player
+# window) and the script steps that bring it up. A window another branch
+# adds joins with one row; docs/ACCESSIBILITY.md lists what it must satisfy.
+WINDOWS = [
+    ('0', ['controls:0:1@300']),
+    ('Preferences', ['menuclick:Preferences@300']),
+]
+
+
+def windows_case():
+    script = ['axon@1500']
+    for target, opener in WINDOWS:
+        script += opener + [f'axtree:{target}@800', f'focusreport:{target}@100']
+        script += [f'press:{target}:Tab@120', f'focusreport:{target}@60'] * 24
+        script += [f'press:{target}:Escape@200', f'axtree:{target}@400']
+    records, _ = run('windows', script, 4000 + 4500 * len(WINDOWS), WAM_TEST_FULL_KEYBOARD_ACCESS=1)
+    trees = {t['target']: t for t in of(records, 'test_axtree')}
+    focus = of(records, 'test_focus')
+    for i, (target, _) in enumerate(WINDOWS):
+        tree = trees.get(target)
+        check(tree is not None, f'{target}: no tree')
+        if tree is None:
+            continue
+        nodes = tree['nodes']
+        print(target, len(nodes), 'nodes,', len(interactive(nodes)), 'interactive', flush=True)
+        for problem in window_problems(nodes, target):
+            check(False, problem)
+        walk = focus[i * 25:(i + 1) * 25]
+        reached = {f['name'] for f in walk}
+        focusable = {n['name'] for n in interactive(nodes) if n.get('focusable') and n['role'] != 'ScrollBar'}
+        missing = focusable - reached - {'Pause', 'Play'}
+        check(not missing, f'{target}: Tab never reached {sorted(missing)}')
+    prefs = trees.get('Preferences')
+    if prefs:
+        groups = [n['name'] for n in prefs['nodes'] if n['role'] == 'Grouping']
+        check(len(groups) >= 6 and all(groups), f'Preferences sections are named groups: {groups}')
+        check(sum(1 for n in prefs['nodes'] if n['role'] == 'Heading') >= 6, 'Preferences section headers are headings')
+        check(by_name(prefs['nodes'], 'Speak subtitles with VoiceOver') is not None, 'speak-subtitles toggle')
+    # Escape closed Preferences: the second dump of it found no window.
+    check(sum(1 for t in of(records, 'test_axtree') if t['target'] == 'Preferences') == 1,
+          'Escape closes Preferences')
+
+
+def narrow_case():
+    script = ['axon@1500', 'controls:0:1@300', 'axtree:0@400', 'axaction:0:Press:More@100', 'axtree:0@500',
+              'axaction:0:Press:Theater Dim@100', 'report@400',
+              'axaction:0:SetFocus:More@200', 'press:0:Space@100', 'focusreport:0@400',
+              'press:0:Escape@100', 'focusreport:0@400']
+    records, _ = run('narrow', script, 7000, geometry='460x259+2400+1000', WAM_TEST_FULL_KEYBOARD_ACCESS=1)
+    closed, opened = (t['nodes'] for t in of(records, 'test_axtree')[:2])
+    names = {n['name'] for n in closed}
+    check('Playback speed 1×' not in names and 'More' in names, 'narrow bar drops the speed button for More')
+    items = [n['name'] for n in opened if n['role'] in ('MenuItem', 'CheckBox')]
+    print('More menu:', items)
+    for wanted in ('Speed 1×', 'Vivid Boost', 'Theater Dim'):
+        check(any(i.startswith(wanted) for i in items), f'More menu offers {wanted!r}: {items}')
+    for problem in window_problems(opened, 'narrow + More'):
+        check(False, problem)
+    check(of(records, 'test_window')[0]['theater'] == 1, 'Theater Dim from the More menu works')
+    focus = of(records, 'test_focus')
+    check(focus[0]['role'] in ('PopupMenu', 'MenuItem'), f'Space on More moves focus into its menu: {focus[0]}')
+    check(focus[1]['name'] == 'More', f'Escape returns focus to More: {focus[1]}')
+
+
+def error_case():
+    garbage = root / 'garbage.mp4'
+    garbage.write_bytes(b'not a media container\x00' * 100)
+    script = ['axon@1', 'axtree:0@3500', 'focusreport:0@50', 'press:0:Escape@200', 'axtree:0@500']
+    records, _ = run('error', script, 7000, sources=[garbage])
+    shown, closed = (t['nodes'] for t in of(records, 'test_axtree')[:2])
+    dialog = next((n for n in shown if n['role'] == 'Dialog'), None)
+    message = next((n for n in shown if n['role'] == 'StaticText' and 'Could not open' in n['name']), None)
+    check(dialog is not None and message is not None and message['container'].startswith('/' + dialog['name']),
+          f'error dialog and its message: {dialog} {message}')
+    check(by_name(shown, 'OK') is not None, 'error dialog OK button')
+    focus = of(records, 'test_focus')[0]
+    check(focus['name'] == 'OK', f'the keyboard starts on OK: {focus}')
+    spoken_now = [r for r in of(records, 'test_ax_announcement') if r['assertive']]
+    check(spoken_now and message and spoken_now[0]['message'] == message['name'],
+          f'the message is announced assertively: {spoken_now}')
+    check(not any(n['role'] == 'Dialog' for n in closed), 'Escape dismisses the error dialog')
+
+
+def speech_case():
+    cues = root / 'lines.srt'
+    cues.write_text(''.join(f'{i}\n00:00:{i - 1:02d},000 --> 00:00:{i - 1:02d},900\nLine {i}\n\n' for i in range(1, 30)))
+    for arm, extra in (('on', {}), ('off', {})):
+        script = ['axon@800', f'subsload:0:{cues}@200', 'play:0@100', 'report@4500', 'skip:0:8@0', 'report@50', 'report@3500']
+        if arm == 'off':
+            # Through the real control: Preferences, as a VoiceOver user would.
+            script = ['axon@800', 'menuclick:Preferences@200',
+                      'axaction:Preferences:Press:Speak subtitles with VoiceOver@600'] + script[1:]
+        records, _ = run('speech-' + arm, script, 11000, **extra)
+        said = [r['message'] for r in of(records, 'test_ax_announcement') if r['message'].startswith('Line ')]
+        print(arm, 'spoken:', said, flush=True)
+        if arm == 'off':
+            check(not said, f'nothing is spoken with the preference off: {said}')
+            continue
+        before, after = of(records, 'test_window')[0], of(records, 'test_window')[1]
+        check(len([m for m in said if int(m.split()[1]) <= int(before['pos']) + 1]) >= 3,
+              f'lines are spoken as they arrive: {said}')
+        landed = int(after['pos']) + 1  # the cue showing when the seek lands
+        check(f'Line {landed}' not in said, f'the line a seek lands on ({landed}) is not read out: {said}')
+        check(f'Line {landed + 2}' in said, f'speech resumes after the seek: {said}')
+        check(len(said) == len(set(said)), f'no line is spoken twice: {said}')
+
+
+TRANSCRIPT = Path(__file__).resolve().parent / 'accessibility' / 'main_window.transcript'
+# Positions move with time and the machine; everything else is a label.
+MASK = ((r'^\d+:\d\d of', '<position> of'),)
+
+
+def transcript_case():
+    cue = root / 'still.srt'
+    cue.write_text('1\n00:00:00,000 --> 00:00:29,500\nA line of dialogue\n')
+    script = ['axon@1500', 'pause:0@100', 'controls:0:1@300', 'axtree:0@500',
+              f'subsload:0:{cue}@200', 'play:0@100', 'controls:0:1@300', 'axtree:0@800',
+              'pause:0@100', 'edit:0@200', 'controls:0:1@100', 'axtree:0@900']
+    records, _ = run('transcript', script, 8000)
+    states = ['idle (paused)', 'playing with captions', 'Quick Edit open']
+    lines = []
+    for state, tree in zip(states, of(records, 'test_axtree')):
+        lines += [f'== {state}'] + transcript(tree['nodes'], MASK) + ['']
+    text = '\n'.join(lines)
+    if a.update:
+        TRANSCRIPT.parent.mkdir(exist_ok=True)
+        TRANSCRIPT.write_text(text)
+        print('wrote', TRANSCRIPT)
+        return
+    expected = TRANSCRIPT.read_text() if TRANSCRIPT.exists() else ''
+    if text != expected:
+        import difflib
+        diff = '\n'.join(difflib.unified_diff(expected.splitlines(), text.splitlines(),
+                                               'expected', 'spoken', lineterm=''))
+        (root / 'transcript.diff').write_text(diff)
+        print(diff)
+        check(False, f'the spoken transcript changed (rerun with --update if intended): {root / "transcript.diff"}')
+
+
+{name: globals()[name + '_case'] for name in CASES}[a.case]()
 if failures:
     print(f'{len(failures)} accessibility failure(s); evidence in {root}')
     sys.exit(1)
