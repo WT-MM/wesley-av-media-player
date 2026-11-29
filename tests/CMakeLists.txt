@@ -846,6 +846,18 @@ if(APPLE)
       COMMAND wam_bug_properties_session_test --known-failures-due-hint)
     set_tests_properties(bug_properties_session_known_failure_due_hint
       PROPERTIES WILL_FAIL TRUE)
+    # Owner bug properties: the owner rig (tests/support/owner_rig.hpp) over
+    # the session rig's fake graph, and WAMKit's Engine compiled from
+    # src/wamkit/wamkit.mm by the second source.
+    add_executable(wam_bug_properties_owner_test
+      bug_properties_owner_test.mm bug_properties_owner_wamkit_test.mm)
+    target_include_directories(wam_bug_properties_owner_test PRIVATE
+      ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/wamkit/include)
+    target_link_libraries(wam_bug_properties_owner_test PRIVATE
+      wam_macos_native_session_system_test_seams
+      wam_macos_native_layer_test_seams)
+    add_test(NAME bug_properties_owner COMMAND wam_bug_properties_owner_test)
+    set_tests_properties(bug_properties_owner PROPERTIES TIMEOUT 60)
 
     add_executable(wam_mpegts_media_source_test mpegts_media_source_test.mm)
     target_link_libraries(wam_mpegts_media_source_test PRIVATE wam_macos_native_backend)
@@ -953,6 +965,7 @@ if(APPLE)
         wam_native_preview_frame_lane_test
         wam_native_media_session_test
         wam_bug_properties_session_test
+        wam_bug_properties_owner_test
         wam_native_playback_owner_contract_test
         wam_native_open_preflight_test)
       target_compile_features(${WAM_HEADLESS_NATIVE_TEST_TARGET} PRIVATE
