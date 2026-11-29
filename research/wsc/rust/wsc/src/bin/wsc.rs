@@ -1,5 +1,5 @@
 //! `wsc` CLI (Rust). Same options and `--stats` output as the C++ reference CLI.
-//!   wsc encode -s WxH [-c 3|4] [-r N/D] [-g keyint] [--tile 16|32|64] [--slices N] [-t threads]
+//!   wsc encode -s WxH [-c 3|4] [-r N/D] [-g keyint] [--tile 16|32|64] [--low-power] [--slices N] [-t threads]
 //!              [--palette N] [--no-search] [--y4m] [--stats] -i in.raw|- -o out.wsc
 //!              [--format 1|2] [--no-ibc] [--no-ltr] [--no-blend] [--no-ccache] [--no-fast] [--near D]
 //!   (--format 1 writes the frozen v1 bitstream, byte-identical to the C++ reference encoder)
@@ -119,6 +119,11 @@ fn encode(args: &[String]) {
             "--palette" => cfg.palette_max = num(val()),
             "--no-search" => cfg.motion_search = false,
             "--format" => s.version = num(val()) as u16,
+            "--low-power" => {
+                cfg = cfg.low_power();
+                s.tile_log2 = 5;
+            }
+            "--mix" => cfg.mix_candidates = num(val()),
             "--no-ibc" => cfg.ibc = false,
             "--no-ltr" => cfg.ltr = false,
             "--no-blend" => cfg.blend = false,

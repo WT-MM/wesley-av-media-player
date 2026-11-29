@@ -99,10 +99,6 @@ fn pix(g: &Geo, f: &[u8], x: usize, y: usize) -> u32 {
 fn anchor(h: u64) -> bool {
     h.wrapping_mul(0xD6E8_FEB8_6659_FD93) >> 61 == 0
 }
-fn flat(g: &Geo, f: &[u8], x: usize, y: usize) -> bool {
-    let p0 = pix(g, f, x, y);
-    (1..L).all(|i| pix(g, f, x + i, y) == p0)
-}
 fn bl() -> u64 {
     (0..L - 1).fold(1u64, |a, _| a.wrapping_mul(HB))
 }
@@ -170,9 +166,82 @@ pub(crate) struct EncV2 {
     hy: Option<Hybrid>,
 }
 
+type Coded = std::result::Result<Vec<(RegionRect, RegionAu)>, ()>;
+enum Msg {
+    End(usize),
+    Encode(Vec<Plan>, usize, u32),
+}
+
+/// The platform region codec on its own persistent thread. Jobs run in submission order. The
+/// coded AUs are collected after this frame's WSC slices (synchronous mode) or while coding the
+/// next frame (asynchronous mode), so HEVC latency leaves the frame's critical path.
+pub(crate) struct RegionWorker {
+    tx: Option<std::sync::mpsc::Sender<Msg>>,
+    rx: std::sync::mpsc::Receiver<Coded>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    inflight: usize,
+}
+impl RegionWorker {
+    fn new(mut codec: Box<dyn RegionEncoder>) -> Self {
+        let (tx, wrx) = std::sync::mpsc::channel::<Msg>();
+        let (wtx, rx) = std::sync::mpsc::channel::<Coded>();
+        let handle = std::thread::spawn(move || {
+            for m in wrx {
+                match m {
+                    Msg::End(slot) => codec.end(slot),
+                    Msg::Encode(plan, ch, f) => {
+                        if wtx.send(encode_plan(&mut *codec, &plan, ch, f)).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        RegionWorker { tx: Some(tx), rx, handle: Some(handle), inflight: 0 }
+    }
+    fn end(&self, slot: usize) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Msg::End(slot));
+        }
+    }
+    fn submit(&mut self, plan: Vec<Plan>, ch: usize, frame_no: u32) {
+        if self.tx.as_ref().is_some_and(|tx| tx.send(Msg::Encode(plan, ch, frame_no)).is_ok()) {
+            self.inflight += 1;
+        }
+    }
+    /// Result of the oldest job in flight (None if nothing is in flight). A dead worker
+    /// (the codec panicked) reads as a codec failure.
+    fn wait(&mut self) -> Option<Coded> {
+        if self.inflight == 0 {
+            return None;
+        }
+        self.inflight -= 1;
+        Some(self.rx.recv().unwrap_or(Err(())))
+    }
+}
+impl Drop for RegionWorker {
+    fn drop(&mut self) {
+        self.tx = None; // closes the channel; the worker drains and exits
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// A frame whose WSC part is coded but whose region AUs are still in flight (async mode).
+struct Pending {
+    frame_no: u32,
+    key: bool,
+    ns: usize,
+    ltr_save: bool,
+    rects: Vec<RegionRect>,
+    wsc_part: Vec<u8>,
+}
+
 /// v3 hybrid state: a platform region codec plus the region tracker.
 pub(crate) struct Hybrid {
-    codec: Box<dyn RegionEncoder>,
+    worker: RegionWorker,
+    pending: Option<Pending>,
     /// per-tile "natural content" heat with hysteresis (on >= 100, off < 32)
     heat: Vec<u8>,
     active: Vec<u8>,
@@ -181,6 +250,16 @@ pub(crate) struct Hybrid {
     prev_mask: Vec<u8>,
     ltr_mask: Vec<u8>,
     failed: bool,
+}
+
+impl Hybrid {
+    /// The platform codec failed: pure WSC from the next plan on (masks still protect references).
+    fn fail(&mut self) {
+        self.failed = true;
+        for (r, _) in self.rects.drain(..) {
+            self.worker.end(usize::from(r.slot));
+        }
+    }
 }
 
 /// Per-frame data shared by the pool jobs.
@@ -249,7 +328,8 @@ impl EncV2 {
     pub fn set_region_encoder(&mut self, codec: Box<dyn RegionEncoder>) {
         let n = self.g.tw * self.g.th;
         self.hy = Some(Hybrid {
-            codec,
+            worker: RegionWorker::new(codec),
+            pending: None,
             heat: vec![0; n],
             active: vec![0; n],
             rects: Vec::new(),
@@ -329,7 +409,8 @@ impl EncV2 {
             if cfg.motion_search && nch >= 4 && g.w >= L {
                 // Lazy, row-parallel anchor table of the previous frame (only when needed).
                 let p2 = self.prev.clone();
-                let rows = pmap(pool, (0..g.h.div_ceil(S)).collect(), move |_, ri| anchors_row(&g, &p2, ri * S));
+                let pm = self.hy.as_ref().map(|h| h.prev_mask.clone()).unwrap_or_default();
+                let rows = pmap(pool, (0..g.h.div_ceil(S)).collect(), move |_, ri| anchors_row(&g, &p2, ri * S, &pm));
                 if Arc::get_mut(&mut self.prev_table).is_none() {
                     self.prev_table = Arc::new(AnchorTable::default());
                 }
@@ -344,9 +425,10 @@ impl EncV2 {
                 let chg = Arc::new(changed);
                 let (c2, p2, t2, ch2) = (cur.clone(), self.prev.clone(), self.prev_table.clone(), chg.clone());
                 let lt = ltr_a.clone().map(|l| (l, self.ltr_table.clone()));
+                let pm2 = self.hy.as_ref().map(|h| h.prev_mask.clone()).unwrap_or_default();
                 let rows = pmap(pool, (0..g.th).collect(), move |_, ty| {
                     let lt = lt.as_ref().map(|(a, b)| (&a[..], &**b));
-                    lookup_row(&g, &c2, &p2, &t2, lt, &ch2, ty)
+                    lookup_row(&g, &c2, &p2, &t2, lt, &ch2, &pm2, ty)
                 });
                 let changed = Arc::try_unwrap(chg).unwrap_or_else(|a| (*a).clone());
                 let mut votes: Vec<(V3, u32)> = Vec::new();
@@ -407,14 +489,18 @@ impl EncV2 {
         });
         // Phase B on the pool while the platform codec encodes the regions on its own thread.
         let frame_no = self.frame_no;
-        let (mut done, coded) = std::thread::scope(|sc| {
-            let h = hy.as_mut().filter(|_| !plan.is_empty()).map(|hy| {
-                let plan = &plan;
-                sc.spawn(move || encode_plan(hy, plan, g.c, frame_no))
-            });
-            let done = phase_b(pool, &sh, slices, ns);
-            (done, h.map(|h| h.join().unwrap_or(Err(()))))
-        });
+        let async_mode = cfg.async_regions;
+        let plan_rects: Vec<RegionRect> = plan.iter().map(|p| p.rect).collect();
+        let submitted = match hy.as_mut() {
+            Some(h) if !plan.is_empty() => {
+                h.worker.submit(plan, g.c, frame_no);
+                true
+            }
+            _ => false,
+        };
+        let mut done = phase_b(pool, &sh, slices, ns);
+        // sync: this frame's AUs now. async: the previous frame's job is collected below instead.
+        let coded = if submitted && !async_mode { hy.as_mut().and_then(|h| h.worker.wait()) } else { None };
         let mut regions = Vec::new();
         let mut sh = sh;
         match coded {
@@ -422,11 +508,7 @@ impl EncV2 {
             Some(Err(())) => {
                 // the platform codec failed: redo the slices without regions, pure WSC from now on
                 if let Some(hy) = hy.as_mut() {
-                    hy.failed = true;
-                    for p in &plan {
-                        hy.codec.end(usize::from(p.rect.slot));
-                    }
-                    hy.rects.clear();
+                    hy.fail();
                 }
                 let states: Vec<SliceState> = done.into_iter().map(|(st, _)| st).collect();
                 let mut s2 = Arc::try_unwrap(sh).unwrap_or_else(|a| (*a).clone());
@@ -504,26 +586,6 @@ impl EncV2 {
         self.slices = slices;
 
         let mut pay = Vec::new();
-        if self.info.version >= 3 {
-            pay.push(regions.len() as u8);
-            for (r, au) in &regions {
-                pay.push(r.slot);
-                for v in [r.x, r.y, r.w, r.h] {
-                    put16(&mut pay, v);
-                }
-                pay.push(u8::from(au.idr));
-                if au.idr {
-                    pay.push(au.params.len() as u8);
-                    for p in &au.params {
-                        put16(&mut pay, p.len() as u16);
-                        pay.extend_from_slice(p);
-                    }
-                }
-                put32(&mut pay, au.data.len() as u32);
-                pay.extend_from_slice(&au.data);
-            }
-        }
-        let region_bytes = pay.len();
         let mut bm = [0u8; NCTX2.div_ceil(8)];
         for c in 0..NCTX2 {
             if newtab[c] {
@@ -545,14 +607,22 @@ impl EncV2 {
             pay.extend_from_slice(&st.out);
         }
         let start = out.len();
-        out.extend_from_slice(FRAME_MAGIC);
-        put32(out, pay.len() as u32);
-        put32(out, self.frame_no);
-        out.push(if key { 0 } else { 1 });
-        out.push(ns as u8);
-        put16(out, u16::from(ltr_save));
-        put32(out, crc32(&pay));
-        out.extend_from_slice(&pay);
+        // async: complete and emit the previous frame's record first (stream order = frame order)
+        let (mut region_bytes, mut nregions) = (0u32, 0u32);
+        if let Some(p) = self.hy.as_mut().and_then(|h| h.pending.take()) {
+            let (rb, nr) = self.emit_pending(out, p);
+            (region_bytes, nregions) = (rb, nr);
+        }
+        if submitted && async_mode {
+            if let Some(h) = self.hy.as_mut() {
+                h.pending =
+                    Some(Pending { frame_no: self.frame_no, key, ns, ltr_save, rects: plan_rects, wsc_part: pay });
+            }
+        } else {
+            let (rb, nr) = self.emit_record(out, self.frame_no, key, ns, ltr_save, &regions, &pay);
+            region_bytes += rb;
+            nregions += nr;
+        }
 
         let mut st = FrameStats { key, table_bytes, ..Default::default() };
         for c in 0..NCTX2 {
@@ -576,8 +646,9 @@ impl EncV2 {
         }
         st.bytes = (out.len() - start) as u32;
         st.ltr_saved = ltr_save;
-        st.region_bytes = region_bytes.saturating_sub(usize::from(self.info.version >= 3)) as u32;
-        st.regions = regions.len() as u32;
+        // async mode: bytes and region stats are of the record(s) emitted by this call
+        st.region_bytes = region_bytes;
+        st.regions = nregions;
         for sl in self.slices.iter().take(ns) {
             for k in 0..3 {
                 st.ref_uses[k] += sl.refs[k];
@@ -595,8 +666,6 @@ impl EncV2 {
         }
         lap(4, &mut t0);
         st.seconds = tsec;
-        self.index.push(self.pos | if key { 1 << 63 } else { 0 });
-        self.pos += u64::from(st.bytes);
         // References: the coded frame (or its near-lossless reconstruction) becomes `prev`.
         let new_prev = match recon {
             Some(r) => {
@@ -629,8 +698,77 @@ impl EncV2 {
         Ok((st, recycled))
     }
 
-    pub fn finish(&self) -> Vec<u8> {
-        let mut o = INDEX_MAGIC.to_vec();
+    /// Write one frame record (region record, then the WSC part) and index it.
+    /// Returns (region bytes excluding the count byte, region count).
+    #[allow(clippy::too_many_arguments)]
+    fn emit_record(
+        &mut self,
+        out: &mut Vec<u8>,
+        frame_no: u32,
+        key: bool,
+        ns: usize,
+        ltr_save: bool,
+        regions: &[(RegionRect, RegionAu)],
+        wsc_part: &[u8],
+    ) -> (u32, u32) {
+        let mut pay = Vec::with_capacity(wsc_part.len() + 64 + regions.iter().map(|r| r.1.data.len()).sum::<usize>());
+        if self.info.version >= 3 {
+            pay.push(regions.len() as u8);
+            for (r, au) in regions {
+                pay.push(r.slot);
+                for v in [r.x, r.y, r.w, r.h] {
+                    put16(&mut pay, v);
+                }
+                pay.push(u8::from(au.idr));
+                if au.idr {
+                    pay.push(au.params.len() as u8);
+                    for p in &au.params {
+                        put16(&mut pay, p.len() as u16);
+                        pay.extend_from_slice(p);
+                    }
+                }
+                put32(&mut pay, au.data.len() as u32);
+                pay.extend_from_slice(&au.data);
+            }
+        }
+        let region_bytes = pay.len().saturating_sub(usize::from(self.info.version >= 3)) as u32;
+        pay.extend_from_slice(wsc_part);
+        let start = out.len();
+        out.extend_from_slice(FRAME_MAGIC);
+        put32(out, pay.len() as u32);
+        put32(out, frame_no);
+        out.push(if key { 0 } else { 1 });
+        out.push(ns as u8);
+        put16(out, u16::from(ltr_save));
+        put32(out, crc32(&pay));
+        out.extend_from_slice(&pay);
+        self.index.push(self.pos | if key { 1 << 63 } else { 0 });
+        self.pos += (out.len() - start) as u64;
+        (region_bytes, regions.len() as u32)
+    }
+
+    /// Collect a pending frame's region AUs and emit its record. If the platform codec failed,
+    /// its regions carry an empty IDR (the decoder shows them blank; the WSC part is unaffected,
+    /// it never coded or referenced region pixels) and hybrid mode is off from the next plan on.
+    fn emit_pending(&mut self, out: &mut Vec<u8>, p: Pending) -> (u32, u32) {
+        let coded = self.hy.as_mut().and_then(|h| h.worker.wait()).unwrap_or(Err(()));
+        let regions = coded.unwrap_or_else(|()| {
+            if let Some(h) = self.hy.as_mut() {
+                h.fail();
+            }
+            let blank = RegionAu { idr: true, params: vec![Vec::new()], data: Vec::new() };
+            p.rects.iter().map(|&r| (r, blank.clone())).collect()
+        });
+        self.emit_record(out, p.frame_no, p.key, p.ns, p.ltr_save, &regions, &p.wsc_part)
+    }
+
+    /// End of stream: emits a pending (async) frame, then the seek index.
+    pub fn finish(&mut self) -> Vec<u8> {
+        let mut o = Vec::new();
+        if let Some(p) = self.hy.as_mut().and_then(|h| h.pending.take()) {
+            self.emit_pending(&mut o, p);
+        }
+        o.extend_from_slice(INDEX_MAGIC);
         put32(&mut o, self.index.len() as u32);
         let mut ent = Vec::with_capacity(self.index.len() * 8);
         for &e in &self.index {
@@ -763,8 +901,12 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
             let mut y = ya.div_ceil(S) * S;
             while y < ya + band.len() / (g.w * ch) {
                 let mut h = 0u64;
+                let (mut run, mut last) = (0usize, u32::MAX);
                 for x in 0..g.w {
-                    let p = u64::from(pix(&g, band, x, y - ya));
+                    let pv = pix(&g, band, x, y - ya);
+                    run = if x > 0 && pv == last { run + 1 } else { 1 }; // O(1) flatness
+                    last = pv;
+                    let p = u64::from(pv);
                     h = if x >= L {
                         h.wrapping_sub(u64::from(pix(&g, band, x - L, y - ya)).wrapping_mul(bl))
                             .wrapping_mul(HB)
@@ -772,7 +914,7 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
                     } else {
                         h.wrapping_mul(HB).wrapping_add(p)
                     };
-                    if x + 1 >= L && anchor(h) && !flat(&g, band, x + 1 - L, y - ya) {
+                    if x + 1 >= L && run < L && anchor(h) {
                         st.anchors.push((h | 1, ((y as u32) << 16) | (x + 1 - L) as u32));
                     }
                 }
@@ -854,17 +996,24 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
                         let y = y0 + r;
                         let yl = y - ya;
                         let mut h = 0u64;
+                        let (mut run, mut last) = (0usize, u32::MAX);
                         for i in 0..L {
-                            h = h.wrapping_mul(HB).wrapping_add(u64::from(pix(&g, band, x0 + i, yl)));
+                            let pv = pix(&g, band, x0 + i, yl);
+                            run = if i > 0 && pv == last { run + 1 } else { 1 };
+                            last = pv;
+                            h = h.wrapping_mul(HB).wrapping_add(u64::from(pv));
                         }
                         for x in x0..xend {
                             if x > x0 {
+                                let pv = pix(&g, band, x - 1 + L, yl);
+                                run = if pv == last { run + 1 } else { 1 };
+                                last = pv;
                                 h = h
                                     .wrapping_sub(u64::from(pix(&g, band, x - 1, yl)).wrapping_mul(bl))
                                     .wrapping_mul(HB)
-                                    .wrapping_add(u64::from(pix(&g, band, x - 1 + L, yl)));
+                                    .wrapping_add(u64::from(pv));
                             }
-                            if !anchor(h) || flat(&g, band, x, yl) {
+                            if !anchor(h) || run >= L {
                                 continue;
                             }
                             if let Some(at) = st.ibc.get(h | 1) {
@@ -1082,6 +1231,10 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
                         nmix += 1;
                     }
                 }
+                if nmix > cfg.mix_candidates.max(1) as usize && hits[0].is_some() {
+                    mixc[0] = mixc[1]; // one candidate: a motion hit beats the zero vector
+                }
+                let nmix = nmix.min(cfg.mix_candidates.max(1) as usize);
                 if have_prev {
                     load_planes(&g, fr.prev, x0, y0, tw, th, &mut st.zp, tt);
                 }
@@ -1251,6 +1404,7 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
 
 /// Previous-frame hash lookups for one tile row (same scheme as v1's search, run per row in
 /// parallel; propagation follows the row from the left).
+#[allow(clippy::too_many_arguments)]
 fn lookup_row(
     g: &Geo,
     cur: &[u8],
@@ -1258,6 +1412,7 @@ fn lookup_row(
     table: &AnchorTable,
     ltr: Option<(&[u8], &AnchorTable)>,
     changed: &[u8],
+    prev_region: &[u8],
     ty: usize,
 ) -> (Vec<Hits>, Vec<(V3, u32)>) {
     let bl = bl();
@@ -1270,7 +1425,7 @@ fn lookup_row(
     for tx in 0..g.tw {
         let t = ty * g.tw + tx;
         let (x0, y0) = (tx * g.t, ty * g.t);
-        if changed[t] == 0 || x0 + L > g.w {
+        if changed[t] == 0 || x0 + L > g.w || mask_at(prev_region, t) {
             continue;
         }
         let (tw, th) = g.tile_dims(tx, ty);
@@ -1293,17 +1448,24 @@ fn lookup_row(
                 break;
             }
             let mut h = 0u64;
+            let (mut run, mut last) = (0usize, u32::MAX);
             for i in 0..L {
-                h = h.wrapping_mul(HB).wrapping_add(u64::from(pix(g, cur, x0 + i, y)));
+                let pv = pix(g, cur, x0 + i, y);
+                run = if i > 0 && pv == last { run + 1 } else { 1 };
+                last = pv;
+                h = h.wrapping_mul(HB).wrapping_add(u64::from(pv));
             }
             for x in x0..xend {
                 if x > x0 {
+                    let pv = pix(g, cur, x - 1 + L, y);
+                    run = if pv == last { run + 1 } else { 1 };
+                    last = pv;
                     h = h
                         .wrapping_sub(u64::from(pix(g, cur, x - 1, y)).wrapping_mul(bl))
                         .wrapping_mul(HB)
-                        .wrapping_add(u64::from(pix(g, cur, x - 1 + L, y)));
+                        .wrapping_add(u64::from(pv));
                 }
-                if !anchor(h) || flat(g, cur, x, y) {
+                if !anchor(h) || run >= L {
                     continue;
                 }
                 let found = [
@@ -1328,21 +1490,30 @@ fn lookup_row(
 }
 
 /// Anchors of one frame row (every S-th row), for the lazily built motion-search tables.
-fn anchors_row(g: &Geo, f: &[u8], y: usize) -> Vec<(u64, u32)> {
+fn anchors_row(g: &Geo, f: &[u8], y: usize, region: &[u8]) -> Vec<(u64, u32)> {
     let mut out = Vec::new();
     if y >= g.h || g.w < L {
         return out;
     }
     let bl = bl();
     let mut h = 0u64;
+    let (mut run, mut last) = (0usize, u32::MAX);
+    let ty = y / g.t;
     for x in 0..g.w {
-        let p = u64::from(pix(g, f, x, y));
+        let pv = pix(g, f, x, y);
+        run = if x > 0 && pv == last { run + 1 } else { 1 }; // O(1) flatness (was a 32-px scan)
+        last = pv;
+        let p = u64::from(pv);
         h = if x >= L {
             h.wrapping_sub(u64::from(pix(g, f, x - L, y)).wrapping_mul(bl)).wrapping_mul(HB).wrapping_add(p)
         } else {
             h.wrapping_mul(HB).wrapping_add(p)
         };
-        if x + 1 >= L && anchor(h) && !flat(g, f, x + 1 - L, y) {
+        // windows touching a video region of this (reference) frame can never be referenced
+        let in_region = !region.is_empty()
+            && x + 1 >= L
+            && (region[ty * g.tw + (x + 1 - L) / g.t] != 0 || region[ty * g.tw + x / g.t] != 0);
+        if x + 1 >= L && run < L && !in_region && anchor(h) {
             out.push((h | 1, ((y as u32) << 16) | (x + 1 - L) as u32));
         }
     }
@@ -1450,7 +1621,7 @@ fn hybrid_regions(
         let ltr_mask = if key { Vec::new() } else { hy.ltr_mask.clone() };
         if hy.failed {
             for (r, _) in hy.rects.drain(..) {
-                hy.codec.end(usize::from(r.slot));
+                hy.worker.end(usize::from(r.slot));
             }
             return (Vec::new(), Vec::new(), prev_mask, ltr_mask);
         }
@@ -1545,7 +1716,7 @@ fn hybrid_regions(
             let rb = as_box(r);
             let mine: Vec<usize> = (0..boxes.len()).filter(|&i| touch(&boxes[i], &rb)).collect();
             if mine.is_empty() {
-                hy.codec.end(usize::from(r.slot));
+                hy.worker.end(usize::from(r.slot));
                 continue;
             }
             let mut b = boxes[mine[0]];
@@ -1585,7 +1756,7 @@ fn hybrid_regions(
                     let (a, b) = (as_box(&next[i].0), as_box(&next[j].0));
                     if a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3 {
                         let gone = next.remove(j);
-                        hy.codec.end(usize::from(gone.0.slot));
+                        hy.worker.end(usize::from(gone.0.slot));
                         let slot = next[i].0.slot;
                         next[i] = (mk(slot, union(a, b)), 0, true);
                         merged = true;
@@ -1627,15 +1798,10 @@ pub(crate) struct Plan {
 }
 
 /// Run the platform encoder over the planned regions. Err = the codec failed (caller falls back).
-fn encode_plan(
-    hy: &mut Hybrid,
-    plan: &[Plan],
-    channels: usize,
-    frame_no: u32,
-) -> std::result::Result<Vec<(RegionRect, RegionAu)>, ()> {
+fn encode_plan(codec: &mut dyn RegionEncoder, plan: &[Plan], channels: usize, frame_no: u32) -> Coded {
     let mut out = Vec::with_capacity(plan.len());
     for p in plan {
-        match hy.codec.encode(usize::from(p.rect.slot), p.w, p.h, channels, &p.pixels, p.idr, u64::from(frame_no)) {
+        match codec.encode(usize::from(p.rect.slot), p.w, p.h, channels, &p.pixels, p.idr, u64::from(frame_no)) {
             Ok(au) => out.push((p.rect, au)),
             Err(_) => return Err(()),
         }

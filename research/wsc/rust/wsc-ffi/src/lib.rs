@@ -37,6 +37,8 @@ pub struct WscEncoderConfig {
     pub threads: u32,
     pub palette_max: u32,
     pub motion_search: u32,
+    /// bit 0: WSC_ASYNC_REGIONS, bit 1: WSC_LOW_POWER
+    pub flags: u32,
 }
 
 pub struct WscEncoder {
@@ -100,6 +102,7 @@ pub unsafe extern "C" fn wsc_encoder_config_default(cfg: *mut WscEncoderConfig) 
             threads: d.threads,
             palette_max: d.palette_max,
             motion_search: u32::from(d.motion_search),
+            flags: 0,
         };
     }
 }
@@ -117,8 +120,10 @@ pub unsafe extern "C" fn wsc_encoder_new(info: *const WscStreamInfo, cfg: *const
             threads: cfg.threads,
             palette_max: cfg.palette_max,
             motion_search: cfg.motion_search != 0,
+            async_regions: cfg.flags & 1 != 0,
             ..EncoderConfig::default()
         };
+        let c = if cfg.flags & 2 != 0 { c.low_power() } else { c };
         Encoder::new(info, c).ok()
     });
     match r {
@@ -171,11 +176,16 @@ pub unsafe extern "C" fn wsc_encoder_encode(
     e.out.as_ptr()
 }
 
-/// Seek index + trailer (append after the last frame).
+/// Seek index + trailer (append after the last frame); with WSC_ASYNC_REGIONS, preceded by
+/// the last frame's record. Null if the encoder panicked.
 #[no_mangle]
 pub unsafe extern "C" fn wsc_encoder_finish(e: *mut WscEncoder, out_len: *mut usize) -> *const u8 {
     let Some(e) = (unsafe { e.as_mut() }) else { return ptr::null() };
-    e.out = e.enc.finish();
+    let enc = &mut e.enc;
+    match catch_unwind(std::panic::AssertUnwindSafe(|| enc.finish())) {
+        Ok(t) => e.out = t,
+        Err(_) => return ptr::null(),
+    }
     if let Some(l) = unsafe { out_len.as_mut() } {
         *l = e.out.len();
     }

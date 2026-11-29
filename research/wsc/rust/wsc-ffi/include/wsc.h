@@ -28,7 +28,16 @@ typedef struct {
   uint32_t threads;       /* worker threads; never changes the output */
   uint32_t palette_max;   /* 2..254 */
   uint32_t motion_search; /* 0/1 */
+  uint32_t flags;         /* WSC_ASYNC_REGIONS | WSC_LOW_POWER; default 0 */
 } wsc_encoder_config;
+
+/* v3: collect each frame's region AUs while the next frame is coded. wsc_encoder_encode then
+ * returns the PREVIOUS frame's record (zero, one or two records per call; wsc_frame_header splits
+ * them) and wsc_encoder_finish returns the last frame's record before the index. */
+#define WSC_ASYNC_REGIONS 1u
+/* Low-power profile: fewer mode trials (no intra block copy, long-term reference or BLEND, one
+ * MIX candidate). Combine with tile_log2 = 5 (32 px tiles). */
+#define WSC_LOW_POWER 2u
 
 typedef struct WscEncoder wsc_encoder;
 typedef struct WscDecoder wsc_decoder;

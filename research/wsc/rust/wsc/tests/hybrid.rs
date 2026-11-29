@@ -229,3 +229,172 @@ fn without_a_region_codec_v3_is_pure_wsc() {
     wsc::decode_all(&e, 2, &mut d).unwrap();
     assert!(d == q.frames, "a v3 stream without regions must be exact everywhere");
 }
+
+/// A region codec that fails from its `ok`-th encode on (models a VideoToolbox session error).
+struct FailAfter {
+    inner: Fake,
+    ok: usize,
+}
+impl RegionEncoder for FailAfter {
+    fn encode(
+        &mut self,
+        slot: usize,
+        w: usize,
+        h: usize,
+        c: usize,
+        px: &[u8],
+        idr: bool,
+        f: u64,
+    ) -> Result<RegionAu, String> {
+        if self.ok == 0 {
+            return Err("session lost".into());
+        }
+        self.ok -= 1;
+        RegionEncoder::encode(&mut self.inner, slot, w, h, c, px, idr, f)
+    }
+    fn end(&mut self, slot: usize) {
+        RegionEncoder::end(&mut self.inner, slot);
+    }
+}
+
+fn encode_with(q: &HSeq, cfg: EncoderConfig, codec: Box<dyn RegionEncoder>) -> Vec<u8> {
+    let mut e = Encoder::new(q.info, cfg).unwrap();
+    e.set_region_encoder(codec).unwrap();
+    let mut o = e.header();
+    for f in &q.frames {
+        e.encode(f, &mut o, false).unwrap();
+    }
+    o.extend_from_slice(&e.finish());
+    o
+}
+
+fn assert_exact_outside(q: &HSeq, enc: &[u8], tag: &str) {
+    let (dec, rects) = decode_hybrid(enc, true).unwrap_or_else(|e| panic!("{tag}: {e}"));
+    assert_eq!(dec.len(), q.frames.len(), "{tag}: frame count");
+    let (w, c) = (q.info.width as usize, q.info.channels as usize);
+    for (k, ((a, b), rs)) in dec.iter().zip(&q.frames).zip(&rects).enumerate() {
+        for (p, (&x, &y)) in a.iter().zip(b.iter()).enumerate() {
+            let (px, py) = ((p / c) % w, (p / c) / w);
+            if !rs.iter().any(|&(rx, ry, rw, rh)| px >= rx && px < rx + rw && py >= ry && py < ry + rh) {
+                assert_eq!(x, y, "{tag} frame {k}: pixel ({px},{py}) outside regions not exact");
+            }
+        }
+    }
+}
+
+#[test]
+fn async_regions_same_stream_as_sync() {
+    for i in 0..20 {
+        let q = make_hseq(95_000 + i);
+        let sync = encode_with(&q, q.cfg, Box::new(Fake::default()));
+        let asy = encode_with(&q, EncoderConfig { async_regions: true, ..q.cfg }, Box::new(Fake::default()));
+        assert!(sync == asy, "seed {i}: async (one-frame-late) region collection changed the stream");
+    }
+}
+
+#[test]
+fn region_codec_failure_is_contained() {
+    for i in 0..20 {
+        let q = make_hseq(96_000 + i);
+        for async_regions in [false, true] {
+            let cfg = EncoderConfig { async_regions, ..q.cfg };
+            let enc = encode_with(&q, cfg, Box::new(FailAfter { inner: Fake::default(), ok: (i % 7) as usize }));
+            assert_exact_outside(&q, &enc, &format!("seed {i} async {async_regions}"));
+        }
+    }
+}
+
+/// A region decoder whose `fail_at`-th call fails (a corrupt AU).
+struct FailOnce {
+    inner: Fake,
+    calls: usize,
+    fail_at: usize,
+}
+impl RegionDecoder for FailOnce {
+    fn decode(
+        &mut self,
+        slot: usize,
+        w: usize,
+        h: usize,
+        c: usize,
+        au: &RegionAu,
+        out: &mut [u8],
+    ) -> Result<(), String> {
+        self.calls += 1;
+        if self.calls == self.fail_at {
+            return Err("corrupt AU".into());
+        }
+        RegionDecoder::decode(&mut self.inner, slot, w, h, c, au, out)
+    }
+    fn end(&mut self, slot: usize) {
+        RegionDecoder::end(&mut self.inner, slot);
+    }
+}
+
+#[test]
+fn bad_region_au_freezes_slot_until_idr() {
+    let mut checked = 0;
+    for i in 0..20 {
+        let q = make_hseq(97_000 + i);
+        let (enc, nreg) = encode_hybrid(&q);
+        if nreg < 4 {
+            continue;
+        }
+        for fail_at in [2usize, 3] {
+            let mut dec = Decoder::new();
+            dec.set_region_decoder(Box::new(FailOnce { inner: Fake::default(), calls: 0, fail_at }));
+            dec.open(&enc).unwrap();
+            let s = *dec.info();
+            let (t, c, w) = (1usize << s.tile_log2, s.channels as usize, s.width as usize);
+            let (mut pos, mut k, mut calls) = (wsc::HEADER_SIZE, 0usize, 0usize);
+            let mut prev: Vec<u8> = Vec::new();
+            let mut frozen = false;
+            while pos + 4 <= enc.len() && &enc[pos..pos + 4] == b"WSCF" {
+                let fh = wsc::frame_header(&enc[pos..]).unwrap();
+                let len = wsc::FRAME_HEADER_SIZE + fh.payload as usize;
+                let mut f = vec![0u8; s.frame_bytes()];
+                dec.decode(&enc[pos..pos + len], &mut f, 2).expect("a bad region AU must not fail the frame");
+                let regs: Vec<_> = dec.last_regions().to_vec();
+                for (r, au) in &regs {
+                    calls += 1;
+                    if au.idr {
+                        frozen = false;
+                    }
+                    if calls == fail_at && !au.idr {
+                        frozen = true;
+                    }
+                    if frozen && !prev.is_empty() {
+                        let (x0, y0) = (usize::from(r.x) * t, usize::from(r.y) * t);
+                        let rw = (usize::from(r.w) * t).min(w - x0);
+                        let rh = (usize::from(r.h) * t).min(s.height as usize - y0);
+                        for y in y0..y0 + rh {
+                            let o = (y * w + x0) * c;
+                            assert_eq!(
+                                &f[o..o + rw * c],
+                                &prev[o..o + rw * c],
+                                "seed {i} frame {k}: region not frozen"
+                            );
+                        }
+                        checked += 1;
+                    }
+                }
+                // text exact regardless
+                for (p, (&x, &y)) in f.iter().zip(&q.frames[k]).enumerate() {
+                    let (px, py) = ((p / c) % w, (p / c) / w);
+                    let inside = regs.iter().any(|(r, _)| {
+                        let (x0, y0) = (usize::from(r.x) * t, usize::from(r.y) * t);
+                        px >= x0 && px < x0 + usize::from(r.w) * t && py >= y0 && py < y0 + usize::from(r.h) * t
+                    });
+                    if !inside {
+                        assert_eq!(x, y, "seed {i} frame {k}: text not exact after a bad region AU");
+                    }
+                }
+                prev = f;
+                pos += len;
+                k += 1;
+            }
+            assert_eq!(k, q.frames.len(), "decoding must continue");
+        }
+    }
+    assert!(checked > 0, "no frozen region was exercised");
+}

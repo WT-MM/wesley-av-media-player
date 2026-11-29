@@ -47,6 +47,8 @@ pub struct Decoder {
     prev_regions: Vec<RegionRect>,
     last_regions: Vec<(RegionRect, RegionAu)>,
     region_errors: u32,
+    /// per slot: an AU failed; the slot is frozen (not decoded) until its next IDR
+    region_broken: [bool; 8],
 }
 
 impl Default for Decoder {
@@ -109,6 +111,7 @@ impl Decoder {
             prev_regions: Vec::new(),
             last_regions: Vec::new(),
             region_errors: 0,
+            region_broken: [false; 8],
         }
     }
 
@@ -123,8 +126,8 @@ impl Decoder {
         &self.last_regions
     }
 
-    /// v3: region AUs that could not be decoded so far (they were filled with grey; the WSC part
-    /// of those frames is unaffected).
+    /// v3: region AUs not shown so far: failed, or skipped because their slot is latched after a
+    /// failure until its next IDR (shown frozen or grey; the WSC part is unaffected).
     pub fn region_errors(&self) -> u32 {
         self.region_errors
     }
@@ -185,6 +188,7 @@ impl Decoder {
         self.have_prev = false;
         self.ltr_valid = false;
         self.prev_regions.clear();
+        self.region_broken = [false; 8];
     }
 
     /// Decode one complete frame record into `out` (`width*height*channels` bytes).
@@ -437,22 +441,40 @@ impl Decoder {
 
     /// Fill region pixels from the platform decoder (or grey). Region pixels are never used as
     /// a WSC reference, so the WSC part is exact whatever happens here.
+    /// Decode and composite the regions. Error containment: a failed AU latches its slot; until
+    /// the slot's next IDR it is not decoded (a P-frame chain after a bad AU would only spread the
+    /// damage) and shows its last good pixels (grey if the region is new). WSC pixels never depend
+    /// on region pixels, so text stays exact either way.
     fn composite_regions(&mut self) {
         let Some(g) = self.g else { return };
         let mut buf = Vec::new();
         for (r, au) in &self.last_regions {
             let (x0, y0, w, h) = rect_pixels(&g, r);
+            let slot = usize::from(r.slot);
             buf.clear();
             buf.resize(w * h * g.c, 128);
-            let ok = match self.region_dec.as_mut() {
-                Some(d) => d.decode(usize::from(r.slot), w, h, g.c, au, &mut buf).is_ok(),
-                None => false,
-            };
-            if !ok {
-                buf.fill(128);
-                if self.region_dec.is_some() {
-                    self.region_errors += 1;
+            if au.idr {
+                self.region_broken[slot] = false;
+            }
+            let ok = !self.region_broken[slot]
+                && match self.region_dec.as_mut() {
+                    Some(d) => d.decode(slot, w, h, g.c, au, &mut buf).is_ok(),
+                    None => false,
+                };
+            if !ok && self.region_dec.is_some() {
+                self.region_errors += 1;
+                self.region_broken[slot] = true;
+                // continuing region (same rect, no IDR): freeze on the previous frame's pixels
+                if !au.idr && self.prev_regions.contains(r) && self.prev.bands.iter().map(Vec::len).sum::<usize>() > 0 {
+                    for y in 0..h {
+                        buf[y * w * g.c..(y + 1) * w * g.c]
+                            .copy_from_slice(&self.prev.row(y0 + y)[x0 * g.c..(x0 + w) * g.c]);
+                    }
+                } else {
+                    buf.fill(128);
                 }
+            } else if !ok {
+                buf.fill(128);
             }
             for y in 0..h {
                 self.cur.row_mut(y0 + y)[x0 * g.c..(x0 + w) * g.c]

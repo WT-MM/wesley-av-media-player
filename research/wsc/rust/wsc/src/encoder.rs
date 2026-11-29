@@ -25,7 +25,21 @@ pub struct EncoderConfig {
     pub fast_natural: bool,
     /// v2: use the vectorisable encoder kernels (output identical; off = generic scalar kernels).
     pub fast_kernels: bool,
+    /// v2: MIX vectors tried per tile (2 = zero vector and best motion guess; 1 = one of them).
+    pub mix_candidates: u32,
+    /// v3: emit each frame's record one frame late, so the platform region encode overlaps the
+    /// next frame instead of the frame's own deadline. Same bytes as synchronous mode (except
+    /// after a codec failure); `finish` emits the last frame. Off by default.
+    pub async_regions: bool,
 }
+impl EncoderConfig {
+    /// Low-power profile: fewer mode trials (no intra block copy, long-term reference or BLEND,
+    /// one MIX candidate). Pair with 32 px tiles (`StreamInfo::tile_log2 = 5`).
+    pub fn low_power(self) -> Self {
+        EncoderConfig { ibc: false, ltr: false, blend: false, mix_candidates: 1, ..self }
+    }
+}
+
 impl Default for EncoderConfig {
     fn default() -> Self {
         EncoderConfig {
@@ -39,6 +53,8 @@ impl Default for EncoderConfig {
             ccache: true,
             fast_natural: true,
             fast_kernels: true,
+            async_regions: false,
+            mix_candidates: 2,
         }
     }
 }
@@ -171,8 +187,8 @@ impl Encoder {
     }
 
     /// Seek index + trailer; append after the last frame.
-    pub fn finish(&self) -> Vec<u8> {
-        match &self.inner {
+    pub fn finish(&mut self) -> Vec<u8> {
+        match &mut self.inner {
             Inner::V1(e) => e.finish(),
             Inner::V2(e) => e.finish(),
         }
