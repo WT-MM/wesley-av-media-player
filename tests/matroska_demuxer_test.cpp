@@ -585,6 +585,7 @@ struct FixtureSpec {
   std::optional<std::uint64_t> audioSeekPreRollNanoseconds;
   std::uint64_t videoTrackNumber{1};
   std::uint64_t audioTrackNumber{2};
+  std::uint64_t audioTrackUid{0xAB22};
   std::size_t largeVideoFrameBytes{0};
   // Real muxers reserve Void padding at Segment and Cluster level; a nonzero
   // value writes one Void before every Cluster and one after every Timestamp.
@@ -604,6 +605,12 @@ struct FixtureSpec {
   // on the 2.2 GB file this was measured against.
   std::size_t subtitleBlocksPerCluster{0};
   bool subtitleCues{false};
+  // Explicit audio Blocks (tick, one unlaced frame each) in place of the
+  // AAC-sized grid, for codecs whose packets have a shape of their own.
+  std::vector<std::pair<std::int64_t, Bytes>> audioBlocks;
+  std::optional<double> audioOutputSamplingFrequency;
+  // Raw TrackEntry elements appended after the ones above.
+  Bytes extraTrackEntries;
 };
 
 // subtitleTrackEntry() writes this number; the cue shape above has to agree.
@@ -735,13 +742,17 @@ Bytes audioTrackEntry(const FixtureSpec& spec) {
   append(audioPayload,
          doubleElement(kSamplingFrequencyId, spec.audioSamplingFrequency));
   append(audioPayload, uintElement(kChannelsId, spec.audioChannels));
+  if (spec.audioOutputSamplingFrequency) {
+    append(audioPayload,
+           doubleElement(0x78B5, *spec.audioOutputSamplingFrequency));
+  }
   if (spec.audioBitDepth) {
     append(audioPayload, uintElement(kBitDepthId, *spec.audioBitDepth));
   }
 
   Bytes payload;
   append(payload, uintElement(kTrackNumberId, spec.audioTrackNumber));
-  append(payload, uintElement(kTrackUidId, 0xAB22));
+  append(payload, uintElement(kTrackUidId, spec.audioTrackUid));
   append(payload, uintElement(kTrackTypeId, 2));
   append(payload, asciiElement(kCodecIdId, spec.audioCodecId));
   append(payload, asciiElement(kLanguageId, "eng"));
@@ -869,6 +880,7 @@ Fixture buildFixture(const FixtureSpec& spec) {
   if (spec.includeSubtitleTrack) {
     append(trackEntries, subtitleTrackEntry());
   }
+  append(trackEntries, spec.extraTrackEntries);
 
   std::vector<std::vector<BuiltBlock>> clusterBlocks(
       spec.clusterTimestamps.size());
@@ -909,7 +921,32 @@ Fixture buildFixture(const FixtureSpec& spec) {
       }
     }
   }
-  if (spec.includeAudioTrack) {
+  const auto clusterAt = [&spec](std::int64_t tick) {
+    std::size_t cluster = 0;
+    for (std::size_t index = 0; index < spec.clusterTimestamps.size();
+         ++index) {
+      if (static_cast<std::int64_t>(spec.clusterTimestamps[index]) <= tick) {
+        cluster = index;
+      }
+    }
+    return cluster;
+  };
+  if (spec.includeAudioTrack && !spec.audioBlocks.empty()) {
+    for (const auto& [tick, payload] : spec.audioBlocks) {
+      const std::size_t cluster = clusterAt(tick);
+      const std::array<std::size_t, 1> sizes{payload.size()};
+      BuiltBlock block = buildSimpleBlock(
+          spec.audioTrackNumber, tick,
+          static_cast<std::int16_t>(
+              tick - static_cast<std::int64_t>(spec.clusterTimestamps[cluster])),
+          true, false, false, Lacing::None, sizes, fill);
+      std::copy(payload.begin(), payload.end(),
+                block.bytes.begin() +
+                    static_cast<std::ptrdiff_t>(block.frames[0].offset));
+      block.video = false;
+      clusterBlocks[cluster].push_back(std::move(block));
+    }
+  } else if (spec.includeAudioTrack) {
     const auto cycle = audioLacingCycle();
     std::uint64_t ordinal = spec.audioFirstOrdinal;
     std::size_t patternIndex = 0;

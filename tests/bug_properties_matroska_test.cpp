@@ -9,6 +9,7 @@
 #include "matroska_demuxer_test.cpp"  // NOLINT(bugprone-suspicious-include)
 #undef main
 
+#include "media/media_iso_color.hpp"
 #include "support/property.hpp"
 
 namespace {
@@ -392,6 +393,511 @@ void bitDepthDoesNotGateCompressedAudio() {
   });
 }
 
+
+// ---------------------------------------------------------------------------
+// Pass 4: M-10 onward.
+// ---------------------------------------------------------------------------
+
+bool refused(const PreparedFixture& prepared) {
+  return prepared.outcome.asset == nullptr;
+}
+
+// Byte length of the EBML header buildFixture writes in front of the Segment.
+std::size_t headerBytes(const FixtureSpec& spec) {
+  return ebmlHeader(1, 1, 8, 4, 2, spec.docType).size();
+}
+
+PreparedFixture prepareBytes(Bytes bytes) {
+  PreparedFixture prepared;
+  prepared.reader = std::make_shared<ProbeReader>(std::move(bytes));
+  prepared.outcome = prepareMatroska(prepared.reader, kFixturePath, {});
+  return prepared;
+}
+
+// M-10 (7cd954f, B127): a file holding more than one Segment was refused as
+// an unsupported container, so the router's libavformat fallback, which keys
+// on SegmentLayout, never ran. Rule: a document followed by any number of
+// further EBML documents (each a header and a Segment, of any layout) is
+// refused SegmentLayout, and the same document alone is admitted. (A bare
+// second Segment with no EBML header of its own is malformed EBML and is an
+// InvalidContainer, which is not this rule.)
+void secondSegmentIsASegmentLayoutRefusal() {
+  forAll("M-10 a second Segment is refused SegmentLayout", 0xB1000, 150,
+         [](Random& random, std::ostream& describe) {
+    const Fixture first = buildFixture(videoOnly(random, describe));
+    Bytes bytes = first.bytes;
+    const int extra = static_cast<int>(random.range(1, 3));
+    for (int i = 0; i < extra; ++i) {
+      describe << "; then ";
+      append(bytes, buildFixture(videoOnly(random, describe)).bytes);
+    }
+    const PreparedFixture alone = prepareBytes(first.bytes);
+    const PreparedFixture all = prepareBytes(std::move(bytes));
+    describe << " -> " << mediaRefusalClassName(all.outcome.error) << ": "
+             << all.outcome.message;
+    return !refused(alone) && refused(all) &&
+           all.outcome.error == MediaRefusalClass::SegmentLayout;
+  });
+}
+
+// M-11 (5f94b39, B331): the EBML DocType gate accepted only the literal
+// "matroska", so every WebM fell back. Rule: DocType "matroska" or "webm" is
+// admitted; any other name -- a near miss, a prefix, an extension, another
+// case -- is refused.
+void docTypeIsMatroskaOrWebm() {
+  forAll("M-11 DocType admits matroska and webm only", 0xB1100, 200,
+         [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    // No AAC in WebM's codec set; Opus is not needed for the gate.
+    spec.includeAudioTrack = false;
+    constexpr const char* kNames[] = {"matroska", "webm"};
+    std::string name = random.pick(kNames);
+    const bool admitted = random.chance(1, 2);
+    if (!admitted) {
+      switch (random.range(0, 4)) {
+        case 0: name.pop_back(); break;
+        case 1: name.push_back(static_cast<char>('a' + random.range(0, 25))); break;
+        case 2: name[static_cast<std::size_t>(random.range(0, static_cast<std::int64_t>(name.size()) - 1))] ^= 0x20; break;
+        case 3: name = name == "webm" ? "webm2" : "matroskaX"; break;
+        default: name = "mkv"; break;
+      }
+    }
+    spec.docType = name;
+    describe << "DocType \"" << name << "\"";
+    const PreparedFixture prepared = prepareFixture(spec);
+    describe << " -> " << prepared.outcome.message;
+    return refused(prepared) != admitted;
+  });
+}
+
+// The audio TrackEntry shapes a selection can meet that this player refuses,
+// each with the reason preparation names for it. `specific` reasons name a
+// precise cause; `header` ones are decided from the header alone.
+struct RefusedAudio {
+  const char* name;
+  const char* reason;
+  bool specific;
+  bool header;
+};
+constexpr RefusedAudio kRefusedAudio[] = {
+    {"HE-AAC", "HeAac", true, true},
+    {"Opus at 44.1 kHz output", "OpusOutputSampleRateUnsupported", true, true},
+    {"front-wide 7.1 AAC", "selected AAC-LC or Opus track was not admitted",
+     false, true},
+    {"Opus whose CodecDelay is not its pre-skip",
+     "AudioCodecConfigurationRefused", false, false},
+};
+
+void shapeRefusedAudio(FixtureSpec& spec, std::size_t kind) {
+  spec.audioCodecId = "A_AAC";
+  spec.audioCodecPrivate = fromOctets(kAacStereo48Asc);
+  spec.audioChannels = 2;
+  spec.audioOutputSamplingFrequency.reset();
+  spec.audioCodecDelayNanoseconds.reset();
+  switch (kind) {
+    case 0:  // audioObjectType 5 (SBR)
+      spec.audioCodecPrivate = fromOctets(std::array<std::uint8_t, 2>{0x29, 0x90});
+      break;
+    case 1:
+      spec.audioCodecId = "A_OPUS";
+      spec.audioCodecPrivate = fromOctets(kOpusHeadStereo312);
+      spec.audioCodecDelayNanoseconds = 6'500'000;
+      spec.audioOutputSamplingFrequency = 44'100.0;
+      break;
+    case 2:
+      spec.audioCodecPrivate = fromOctets(kAac71FrontWide_48Asc);
+      spec.audioChannels = 8;
+      break;
+    default:
+      spec.audioCodecId = "A_OPUS";
+      spec.audioCodecPrivate = fromOctets(kOpusHeadStereo312);
+      spec.audioCodecDelayNanoseconds = 1'000'000;
+      break;
+  }
+}
+
+// M-12 (bce41ae, B353): a file whose enabled audio track was inadmissible
+// played its video natively with no sound. Rule: if an enabled audio track
+// exists and none is admitted, the whole file is refused; the same file with
+// no audio track at all is admitted as silent video.
+void inadmissibleAudioRefusesTheWholeFile() {
+  forAll("M-12 inadmissible audio refuses the whole file", 0xB1200, 200,
+         [](Random& random, std::ostream& describe) {
+    FixtureSpec spec = videoOnly(random, describe);
+    const PreparedFixture silent = prepareFixture(spec);
+    spec.includeAudioTrack = true;
+    const auto kind = static_cast<std::size_t>(random.range(0, 3));
+    shapeRefusedAudio(spec, kind);
+    describe << "; audio " << kRefusedAudio[kind].name;
+    const PreparedFixture prepared = prepareFixture(spec);
+    if (refused(silent)) {
+      describe << "; silent video refused: " << silent.outcome.message;
+      return false;
+    }
+    describe << " -> " << (refused(prepared) ? prepared.outcome.message
+                                              : std::string("admitted"));
+    return refused(prepared) &&
+           prepared.outcome.status == MediaSourceOpenStatus::Unsupported;
+  });
+}
+
+// M-13 (7cd954f, B134): audio refusals were ranked by comparing their
+// message strings, so which reason a multi-track file reported depended on
+// the text and the track order. Rule: when every audio candidate is refused,
+// the reason reported is a specific one if any candidate has one; failing
+// that a header reason if any candidate has one; otherwise the generic one.
+void mostSpecificAudioRefusalIsReported() {
+  forAll("M-13 the most specific audio refusal is reported", 0xB1300, 300,
+         [](Random& random, std::ostream& describe) {
+    FixtureSpec spec = videoOnly(random, describe);
+    spec.includeAudioTrack = true;
+    const int count = static_cast<int>(random.range(2, 4));
+    std::vector<std::size_t> kinds;
+    describe << "; audio";
+    for (int i = 0; i < count; ++i) {
+      kinds.push_back(static_cast<std::size_t>(random.range(0, 3)));
+      describe << " [" << kRefusedAudio[kinds.back()].name << "]";
+    }
+    shapeRefusedAudio(spec, kinds[0]);
+    for (std::size_t i = 1; i < kinds.size(); ++i) {
+      FixtureSpec extra;
+      shapeRefusedAudio(extra, kinds[i]);
+      extra.audioTrackNumber = 3 + i;
+      extra.audioTrackUid = 0xAC00 + i;
+      spec.extraTrackEntries = [&] {
+        Bytes bytes = spec.extraTrackEntries;
+        append(bytes, audioTrackEntry(extra));
+        return bytes;
+      }();
+    }
+    const PreparedFixture prepared = prepareFixture(spec);
+    const std::string& message = prepared.outcome.message;
+    const std::string reported = message.substr(0, message.find("; candidates"));
+    describe << " -> \"" << reported << "\"";
+    bool anySpecific = false;
+    bool anyHeader = false;
+    for (const std::size_t kind : kinds) {
+      anySpecific = anySpecific || kRefusedAudio[kind].specific;
+      anyHeader = anyHeader || kRefusedAudio[kind].header;
+    }
+    if (!refused(prepared)) return false;
+    for (const std::size_t kind : kinds) {
+      const RefusedAudio& row = kRefusedAudio[kind];
+      if (reported.find(row.reason) == std::string::npos) continue;
+      if (row.specific == anySpecific &&
+          (anySpecific || row.header == anyHeader)) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
+// M-14 (1d6b0f5, B285): an inadmissible Matroska ran the whole-file Cluster
+// scan before its Tracks were judged. Rule: a refusal decidable from the
+// track headers is issued without reading any byte inside a Cluster, for any
+// Cluster layout; and it is the verdict the authoritative pass reaches on the
+// same file (forced by a second, identical audio track): same status, class
+// and reason.
+void headerRefusalReadsNoCluster() {
+  forAll("M-14 a header refusal reads no Cluster and agrees with the full pass",
+         0xB1400, 200, [](Random& random, std::ostream& describe) {
+    FixtureSpec spec = videoOnly(random, describe);
+    spec.includeAudioTrack = true;
+    spec.includeSubtitleTrack = random.chance(1, 2);
+    const auto kind = static_cast<std::size_t>(random.range(0, 2));
+    shapeRefusedAudio(spec, kind);
+    describe << "; audio " << kRefusedAudio[kind].name;
+    const PreparedFixture cheap = prepareFixture(spec);
+    FixtureSpec twice = spec;
+    FixtureSpec extra = spec;
+    extra.audioTrackNumber = 4;
+    extra.audioTrackUid = 0xAC00;
+    twice.extraTrackEntries = audioTrackEntry(extra);
+    const PreparedFixture full = prepareFixture(twice);
+    std::uint64_t furthest = 0;
+    for (const std::uint64_t offset : cheap.reader->readOffsets) {
+      furthest = std::max(furthest, offset);
+    }
+    const std::uint64_t firstClusterData =
+        cheap.fixture.clusterDataOffsets.front();
+    const auto reason = [](const std::string& message) {
+      return message.substr(0, message.find("; candidates"));
+    };
+    describe << "; furthest read " << furthest << ", first Cluster data at "
+             << firstClusterData << "; cheap \"" << cheap.outcome.message
+             << "\", full \"" << full.outcome.message << "\"";
+    return refused(cheap) && refused(full) && furthest < firstClusterData &&
+           cheap.outcome.status == full.outcome.status &&
+           cheap.outcome.error == full.outcome.error &&
+           reason(cheap.outcome.message) == reason(full.outcome.message);
+  });
+}
+
+// M-15 (cc698f0, B149 display half): DisplayWidth/DisplayHeight were not
+// applied. Rule: with pixel-unit display dimensions stated, the track's
+// sample aspect ratio is exactly (DW * H) : (DH * W) in lowest terms and its
+// display rectangle has exactly the aspect DW : DH.
+void displayFieldsSetTheAspectExactly() {
+  forAll("M-15 DisplayWidth/Height set the display aspect exactly", 0xB1500,
+         300, [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    spec.includeAudioTrack = false;
+    const auto dw = static_cast<std::uint64_t>(random.range(64, 3840));
+    const auto dh = static_cast<std::uint64_t>(random.range(64, 2160));
+    spec.videoDisplayWidth = dw;
+    spec.videoDisplayHeight = dh;
+    if (random.chance(1, 3)) spec.videoDisplayUnit = 0;
+    describe << "display " << dw << "x" << dh;
+    const PreparedFixture prepared = prepareFixture(spec);
+    const auto* track = trackOf(prepared, 1);
+    if (track == nullptr || !track->video) {
+      describe << "; refused: " << prepared.outcome.message;
+      return false;
+    }
+    const std::uint64_t w = kSampleAvcWidth;
+    const std::uint64_t h = kSampleAvcHeight;
+    const std::uint64_t g = std::gcd(dw * h, dh * w);
+    const auto size = wam::media::mediaVideoDisplaySize(*track->video);
+    describe << "; SAR " << track->video->pixelAspectNumerator << ":"
+             << track->video->pixelAspectDenominator;
+    return track->video->pixelAspectNumerator == dw * h / g &&
+           track->video->pixelAspectDenominator == dh * w / g &&
+           !size.empty() &&
+           static_cast<__int128>(size.width.numerator) *
+                   static_cast<__int128>(size.height.denominator) *
+                   static_cast<__int128>(dh) ==
+               static_cast<__int128>(size.height.numerator) *
+                   static_cast<__int128>(size.width.denominator) *
+                   static_cast<__int128>(dw);
+  });
+}
+
+// M-16 (e56a6f5 B361, 638f91b B365, 6097fda B194, cc698f0 B149 seek half):
+// the Cue lookup became a binary search; a file needed a Cue at tick zero;
+// a keyframe more than the 12 s preroll bound before a target refused the
+// seek. Rule: for any ordered Cue index -- first keyframe at zero or later,
+// keyframes any distance apart -- the file is admitted and every seek, in
+// either mode, decodes from the last keyframe at or before the target
+// (brute-force reference over the Cues), or from the first keyframe when the
+// target precedes it.
+void seekStartsAtTheLastKeyframeAtOrBefore() {
+  forAll("M-16 a seek decodes from the last keyframe at or before it", 0xB1600,
+         300, [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    spec.includeAudioTrack = false;
+    spec.includeSubtitleTrack = false;
+    const bool sparse = random.chance(1, 3);
+    std::uint64_t at = random.chance(1, 2)
+                           ? 0
+                           : static_cast<std::uint64_t>(random.range(1, 200));
+    spec.clusterTimestamps.clear();
+    const int count = static_cast<int>(random.range(1, 12));
+    for (int i = 0; i < count; ++i) {
+      spec.clusterTimestamps.push_back(at);
+      at += static_cast<std::uint64_t>(
+          sparse ? random.range(201, 40'000) : random.range(201, 1'500));
+    }
+    spec.durationTicks = static_cast<double>(spec.clusterTimestamps.back() +
+                                             random.range(201, 700));
+    describe << "keyframes at";
+    for (const std::uint64_t tick : spec.clusterTimestamps) describe << ' ' << tick;
+    const PreparedFixture prepared = prepareFixture(spec);
+    if (refused(prepared)) {
+      describe << "; refused: " << prepared.outcome.message;
+      return false;
+    }
+    for (int i = 0; i < 8; ++i) {
+      const std::int64_t target =
+          random.chance(1, 3)
+              ? static_cast<std::int64_t>(
+                    spec.clusterTimestamps[static_cast<std::size_t>(
+                        random.range(0, count - 1))])
+              : random.range(0, static_cast<std::int64_t>(spec.durationTicks) - 1);
+      std::size_t expected = 0;
+      for (std::size_t k = 0; k < spec.clusterTimestamps.size(); ++k) {
+        if (static_cast<std::int64_t>(spec.clusterTimestamps[k]) <= target) {
+          expected = k;
+        }
+      }
+      const MediaSeekMode mode = random.chance(1, 2) ? MediaSeekMode::Accurate
+                                                     : MediaSeekMode::KeyFrame;
+      const auto planned =
+          prepared.asset().planGeneration(MediaTime{target, 1000}, mode);
+      if (!planned.plan ||
+          planned.plan->actualDecodeStart !=
+              tickTime(static_cast<std::int64_t>(
+                  spec.clusterTimestamps[expected])) ||
+          planned.plan->videoClusterIndex != expected) {
+        describe << "; target " << target << " ms: "
+                 << (planned.plan ? "decodes from cluster " +
+                                        std::to_string(planned.plan->videoClusterIndex)
+                                  : "refused " + planned.message)
+                 << ", want cluster " << expected;
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+// M-17 (f3a756c, B250): a plain SDR VP9 WebM was refused on its matrix tag.
+// Rule: any Colour element whose fields are each SDR BT.709-family or
+// unspecified (primaries 1/2, transfer 1/2/6, matrix 1/2/5/6) is admitted on
+// AVC or VP9, with the matrix it names.
+void sdrColourIsAdmitted() {
+  forAll("M-17 an SDR Colour element is admitted", 0xB1700, 200,
+         [](Random& random, std::ostream& describe) {
+    const bool vp9 = random.chance(1, 2);
+    FixtureSpec spec = vp9 ? vp9FixtureSpec() : FixtureSpec{};
+    spec.includeAudioTrack = false;
+    if (vp9) spec.docType = "webm";
+    const auto matrix = static_cast<std::uint64_t>(random.pick((const int[]){1, 2, 5, 6}));
+    const auto transfer = static_cast<std::uint64_t>(random.pick((const int[]){1, 2, 6}));
+    const auto primaries = static_cast<std::uint64_t>(random.pick((const int[]){1, 2}));
+    spec.videoColour = std::array<std::uint64_t, 3>{matrix, transfer, primaries};
+    describe << (vp9 ? "VP9" : "AVC") << " colour matrix " << matrix
+             << " transfer " << transfer << " primaries " << primaries;
+    const PreparedFixture prepared = prepareFixture(spec);
+    const auto* track = trackOf(prepared, 1);
+    if (track == nullptr || !track->video) {
+      describe << "; refused: " << prepared.outcome.message;
+      return false;
+    }
+    return track->video->matrixCoefficients ==
+           wam::media::mediaMatrixCoefficientsFromIso(matrix);
+  });
+}
+
+// M-18 (6a6c893, B205): a Dolby Vision BlockAdditionMapping refused every
+// profile-8 file. Rule: a single mapping is admitted iff it is a dvcC/dvvC
+// record of exactly 24 bytes, version 1, profile 8, base layer present, no
+// enhancement layer, compatibility id 1, 2 or 4, with no BlockAddIDValue;
+// every other mapping is refused.
+void dolbyVisionMappingAdmitsOnlyAStandaloneBaseLayer() {
+  forAll("M-18 a DV mapping is admitted iff its base layer stands alone",
+         0xB1800, 400, [](Random& random, std::ostream& describe) {
+    constexpr std::uint64_t kDvvC{0x64767643};
+    constexpr std::uint64_t kDvcC{0x64766343};
+    FixtureSpec spec;
+    spec.includeAudioTrack = false;
+    FixtureSpec::BlockAdditionMapping mapping;
+    const int typeChoice = static_cast<int>(random.range(0, 5));
+    mapping.type = typeChoice < 3 ? kDvvC : typeChoice < 5 ? kDvcC
+                                  : static_cast<std::uint64_t>(random.range(0, 4));
+    const auto version = static_cast<std::uint8_t>(random.chance(7, 8) ? 1 : random.range(0, 3));
+    const auto profile = static_cast<std::uint8_t>(random.chance(1, 2) ? 8 : random.range(0, 10));
+    const auto level = static_cast<std::uint8_t>(random.range(1, 13));
+    const bool rpu = random.chance(1, 2);
+    const bool el = random.chance(1, 4);
+    const bool bl = random.chance(5, 6);
+    const auto compat = static_cast<std::uint8_t>(
+        random.chance(1, 2) ? random.pick((const int[]){1, 2, 4}) : random.range(0, 7));
+    std::size_t size = random.chance(9, 10) ? 24 : static_cast<std::size_t>(random.range(5, 30));
+    Bytes record(size, std::byte{0});
+    record[0] = std::byte{version};
+    record[2] = static_cast<std::byte>((profile << 1U) | (level >> 5U));
+    record[3] = static_cast<std::byte>(((level & 0x1FU) << 3U) | (rpu ? 4U : 0U) |
+                                       (el ? 2U : 0U) | (bl ? 1U : 0U));
+    record[4] = static_cast<std::byte>(compat << 4U);
+    mapping.extraData = record;
+    if (random.chance(1, 10)) mapping.value = static_cast<std::uint64_t>(random.range(1, 4));
+    spec.videoBlockAdditionMapping = mapping;
+    const bool want = (mapping.type == kDvvC || mapping.type == kDvcC) &&
+                      !mapping.value && size == 24 && version == 1 &&
+                      profile == 8 && bl && !el &&
+                      (compat == 1 || compat == 2 || compat == 4);
+    describe << "type " << mapping.type << ", " << size << " bytes, v" << int{version}
+             << " profile " << int{profile} << " bl " << bl << " el " << el
+             << " compat " << int{compat} << (mapping.value ? " with value" : "");
+    const PreparedFixture prepared = prepareFixture(spec);
+    describe << " -> " << (refused(prepared) ? prepared.outcome.message : "admitted");
+    return refused(prepared) != want;
+  });
+}
+
+// M-19 (c20d26d, B137; B138 in part): an AAC track whose first Block is not
+// access unit zero planned its seeks from ordinal 0, which the file does not
+// contain, so the scan for it walked toward the file's end (the 10 s startup
+// stall). Rule: for any first present access unit k and any target, the
+// plan's audio starts at an ordinal >= k, its decode start is no earlier than
+// unit k and no later than the target (or unit k, for a target before it),
+// and planning issues a bounded number of reads however many Clusters
+// follow.
+void aacSeeksPlanFromTheFirstPresentUnit() {
+  forAll("M-19 AAC seeks plan from the first present access unit", 0xB1900,
+         200, [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    spec.includeSubtitleTrack = false;
+    spec.audioFirstOrdinal = static_cast<std::uint64_t>(random.range(1, 40));
+    spec.clusterTimestamps.clear();
+    const int count = static_cast<int>(random.range(2, 80));
+    for (int i = 0; i < count; ++i) spec.clusterTimestamps.push_back(500ULL * i);
+    spec.durationTicks = 500.0 * count;
+    describe << "first AU " << spec.audioFirstOrdinal << ", " << count
+             << " Clusters";
+    // A missing interior Block: plans that need it must fail fast rather
+    // than walk on to the end of the file.
+    if (random.chance(1, 2)) {
+      constexpr std::uint64_t kSteps[] = {4, 4, 3, 1};  // audioLacingCycle
+      std::uint64_t ordinal = spec.audioFirstOrdinal;
+      const auto blocks = static_cast<std::size_t>(random.range(1, 60));
+      for (std::size_t j = 0; j < blocks; ++j) ordinal += kSteps[j % 4];
+      spec.audioOmitOrdinal = ordinal;
+      describe << ", Block at AU " << ordinal << " missing";
+    }
+    const PreparedFixture prepared = prepareFixture(spec);
+    if (refused(prepared)) {
+      describe << "; refused: " << prepared.outcome.message;
+      return false;
+    }
+    // The first Block's own stamp: a residual against the 1024-frame grid is
+    // kept, not snapped away.
+    const MediaTime first = tickTime(prepared.fixture.audioBlocks.front().tick);
+    for (int i = 0; i < 6; ++i) {
+      // Half the targets of a file with a hole land just past it, where the
+      // plan needs the missing Block.
+      const std::int64_t hole =
+          spec.audioOmitOrdinal
+              ? static_cast<std::int64_t>(*spec.audioOmitOrdinal * 1024 / 48)
+              : -1;  // ms
+      const MediaTime target{
+          hole >= 0 && random.chance(1, 2)
+              ? std::min<std::int64_t>(hole + random.range(0, 150),
+                                       500LL * count - 1)
+              : random.range(0, 500LL * count - 1),
+          1000};
+      const std::size_t before = prepared.reader->reads;
+      const auto planned =
+          prepared.asset().planGeneration(target, MediaSeekMode::Accurate);
+      const std::size_t reads = prepared.reader->reads - before;
+      if (!planned.plan && hole >= 0 && target.value >= hole - 150 &&
+          target.value <= hole + 250 && reads <= 400) {
+        continue;  // failing fast on the hole is the rule
+      }
+      if (!planned.plan) {
+        describe << "; target " << target.value << " ms refused: " << planned.message;
+        return false;
+      }
+      const MediaTime start = planned.plan->audioWindow.decodeStart;
+      const MediaTime ceiling =
+          compareMediaTime(target, first) == wam::media::MediaTimeOrder::Less
+              ? first : target;
+      if (planned.plan->audioAccessUnitOrdinal < spec.audioFirstOrdinal ||
+          compareMediaTime(start, first) == wam::media::MediaTimeOrder::Less ||
+          compareMediaTime(start, ceiling) == wam::media::MediaTimeOrder::Greater ||
+          reads > 400) {
+        describe << "; target " << target.value << " ms: ordinal "
+                 << planned.plan->audioAccessUnitOrdinal << ", decode start "
+                 << start.value << '/' << start.timescale << ", " << reads
+                 << " reads";
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
 }  // namespace
 
 int main() {
@@ -403,6 +909,16 @@ int main() {
   anyCueShapeSeeks();
   trailingNulsAreNotPartOfAString();
   fractionalDurationsAreExactNanoseconds();
+  secondSegmentIsASegmentLayoutRefusal();
+  docTypeIsMatroskaOrWebm();
+  inadmissibleAudioRefusesTheWholeFile();
+  mostSpecificAudioRefusalIsReported();
+  headerRefusalReadsNoCluster();
+  displayFieldsSetTheAspectExactly();
+  seekStartsAtTheLastKeyframeAtOrBefore();
+  sdrColourIsAdmitted();
+  dolbyVisionMappingAdmitsOnlyAStandaloneBaseLayer();
+  aacSeeksPlanFromTheFirstPresentUnit();
   if (failures != 0) {
     std::cerr << failures << " Matroska bug propert(ies) failed\n";
     return EXIT_FAILURE;
