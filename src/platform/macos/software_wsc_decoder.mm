@@ -4,12 +4,17 @@
 #include "native_primitives.hpp"
 #include "native_video_limits.hpp"
 #include "software_presentation_pool.hpp"
+#include "video_toolbox_decoder.hpp"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreVideo/CoreVideo.h>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <utility>
 #include <vector>
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
@@ -101,6 +106,277 @@ CFDictionaryRef createColorAttachments(OSType format) {
                             &kCFTypeDictionaryValueCallBacks);
 }
 
+// ---------------------------------------------------------------------------
+// v3 video regions through WAM's own VideoToolbox decode stage.
+//
+// Each region slot is an HEVC sub-stream. A slot owns one VideoToolboxDecoder
+// (the playback decoder, OpenGL interop so the output is a validated,
+// CPU-readable NV12/420f surface) configured from the hvcC CoreMedia builds
+// from the IDR's VPS/SPS/PPS. Every access unit is decoded synchronously --
+// submitted, then drained until its frame reaches the slot's sink -- and the
+// region is converted to RGB(A) with the BT.709 matrix the encoder tags and
+// written into the decoded WSC frame before presentation conversion, so both
+// presentation routes see the composited frame. A new or resized region, and
+// every WSC key frame, carries an IDR; a slot absent from a frame has ended.
+// ---------------------------------------------------------------------------
+
+struct RegionSink final : DecodedFrameSink {
+  std::mutex mutex;
+  std::condition_variable changed;
+  std::optional<FrameLease> frame;
+  FrameEnqueueResult enqueue(FrameLease lease, std::string *) override {
+    {
+      std::lock_guard lock(mutex);
+      frame.emplace(std::move(lease));
+    }
+    changed.notify_all();
+    return FrameEnqueueResult::Accepted;
+  }
+  void endOfStream(std::uint64_t) override {}
+  void flush(std::uint64_t) noexcept override {
+    std::lock_guard lock(mutex);
+    frame.reset();
+  }
+  static void wake(void *context) noexcept {
+    static_cast<RegionSink *>(context)->changed.notify_all();
+  }
+};
+
+struct RegionSlot {
+  RegionSink sink;
+  std::unique_ptr<VideoToolboxDecoder> decoder;
+  CMVideoFormatDescriptionRef format{nullptr};
+  std::vector<std::vector<std::byte>> parameterSets;
+  std::vector<std::byte> hvcC;
+  CMVideoDimensions coded{0, 0};
+  std::uint64_t generation{0};
+  std::int64_t accessUnits{0};
+
+  ~RegionSlot() { close(); }
+  void close() noexcept {
+    if (decoder) decoder->close();
+    decoder.reset();
+    if (format != nullptr) CFRelease(format);
+    format = nullptr;
+  }
+};
+
+// BT.709 NV12/420f -> packed RGB(A) for one region rectangle.
+void compositeNv12(CVPixelBufferRef surface, const media::wsc::Region &region,
+                   std::uint8_t *frame, unsigned frameWidth, unsigned channels) noexcept {
+  const bool full = CVPixelBufferGetPixelFormatType(surface) ==
+                    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+  const auto *luma = static_cast<const std::uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(surface, 0));
+  const auto *chroma = static_cast<const std::uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(surface, 1));
+  const std::size_t lumaStride = CVPixelBufferGetBytesPerRowOfPlane(surface, 0);
+  const std::size_t chromaStride = CVPixelBufferGetBytesPerRowOfPlane(surface, 1);
+  const auto clamp = [](int v) { return static_cast<std::uint8_t>(std::clamp(v, 0, 255)); };
+  // Bilinear chroma, sited as HEVC's default (horizontally co-sited with the
+  // even luma column, vertically between rows): nearest-sample chroma costs
+  // about a dB against VideoToolbox's own conversion.
+  const int chromaWidth = static_cast<int>((CVPixelBufferGetWidth(surface) + 1) / 2);
+  const int chromaHeight = static_cast<int>((CVPixelBufferGetHeight(surface) + 1) / 2);
+  const auto sample = [&](int cx, int cy, int c) {
+    cx = std::clamp(cx, 0, chromaWidth - 1);
+    cy = std::clamp(cy, 0, chromaHeight - 1);
+    return int(chroma[std::size_t(cy) * chromaStride + std::size_t(cx) * 2 + c]);
+  };
+  // Returns 4x the interpolated sample (two taps per axis, weights in 1/4s).
+  const auto interpolated = [&](unsigned x, unsigned y, int c) {
+    const int cx = int(x / 2), cy = int(y / 2);
+    const int ny = (y & 1U) ? cy + 1 : cy - 1;
+    const auto column = [&](int at) { return 3 * sample(at, cy, c) + sample(at, ny, c); };
+    return (x & 1U) ? (column(cx) + column(cx + 1)) / 2 : column(cx);
+  };
+  for (unsigned y = 0; y < region.height; ++y) {
+    std::uint8_t *out = frame + ((std::size_t{region.y} + y) * frameWidth + region.x) * channels;
+    for (unsigned x = 0; x < region.width; ++x, out += channels) {
+      const int l = luma[y * lumaStride + x];
+      const int cb = (interpolated(x, y, 0) + 2) / 4 - 128;
+      const int cr = (interpolated(x, y, 1) + 2) / 4 - 128;
+      if (full) {
+        const int c = 256 * l;
+        out[0] = clamp((c + 403 * cr + 128) >> 8);
+        out[1] = clamp((c - 48 * cb - 120 * cr + 128) >> 8);
+        out[2] = clamp((c + 475 * cb + 128) >> 8);
+      } else {
+        const int c = 298 * (l - 16);
+        out[0] = clamp((c + 459 * cr + 128) >> 8);
+        out[1] = clamp((c - 55 * cb - 136 * cr + 128) >> 8);
+        out[2] = clamp((c + 541 * cb + 128) >> 8);
+      }
+      if (channels == 4) out[3] = 0xFF;
+    }
+  }
+}
+
+class RegionCompositor {
+public:
+  void reset() noexcept {
+    for (auto &slot : slots_) slot.reset();
+  }
+
+  // Decodes every region of the frame just decoded into `frame`.
+  bool composite(const std::vector<media::wsc::Region> &regions, std::uint8_t *frame,
+                 unsigned width, unsigned height, unsigned channels, std::string *error) {
+    std::array<bool, kSlots> live{};
+    for (const auto &region : regions) {
+      if (region.slot >= kSlots || region.width == 0 || region.height == 0 ||
+          region.x + region.width > width || region.y + region.height > height) {
+        *error = "WSC region lies outside the frame";
+        return false;
+      }
+      live[region.slot] = true;
+      if (!decode(region, frame, width, channels, error)) return false;
+    }
+    for (std::size_t slot = 0; slot < kSlots; ++slot)
+      if (!live[slot]) slots_[slot].reset();
+    return true;
+  }
+
+private:
+  static constexpr std::size_t kSlots = 8;
+
+  bool configure(RegionSlot &slot, const media::wsc::Region &region, std::string *error) {
+    slot.close();
+    std::vector<const std::uint8_t *> pointers;
+    std::vector<std::size_t> sizes;
+    slot.parameterSets.clear();
+    for (const auto set : region.parameterSets) {
+      slot.parameterSets.emplace_back(set.begin(), set.end());
+      pointers.push_back(reinterpret_cast<const std::uint8_t *>(set.data()));
+      sizes.push_back(set.size());
+    }
+    if (pointers.empty() ||
+        CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+            kCFAllocatorDefault, pointers.size(), pointers.data(), sizes.data(), 4, nullptr,
+            &slot.format) != noErr ||
+        slot.format == nullptr) {
+      *error = "WSC region parameter sets do not describe an HEVC stream";
+      return false;
+    }
+    const auto atoms = static_cast<CFDictionaryRef>(CMFormatDescriptionGetExtension(
+        slot.format, kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms));
+    const auto record = atoms != nullptr
+                            ? static_cast<CFDataRef>(CFDictionaryGetValue(atoms, CFSTR("hvcC")))
+                            : nullptr;
+    slot.coded = CMVideoFormatDescriptionGetDimensions(slot.format);
+    if (record == nullptr || slot.coded.width < static_cast<std::int32_t>(region.width) ||
+        slot.coded.height < static_cast<std::int32_t>(region.height)) {
+      *error = "WSC region HEVC configuration is unusable";
+      return false;
+    }
+    const auto *bytes = reinterpret_cast<const std::byte *>(CFDataGetBytePtr(record));
+    slot.hvcC.assign(bytes, bytes + CFDataGetLength(record));
+    slot.decoder = std::make_unique<VideoToolboxDecoder>(VideoDecoderOptions{
+        .outputInterop = VideoDecoderOutputInterop::OpenGL,
+        .progressHandler = {&RegionSink::wake, &slot.sink}});
+    VideoStreamConfiguration configuration;
+    configuration.codec = kCMVideoCodecType_HEVC;
+    configuration.codedSize = slot.coded;
+    configuration.codecConfiguration = slot.hvcC;
+    configuration.generation = ++slot.generation;
+    if (!slot.decoder->configure(configuration, slot.sink, error)) {
+      slot.close();
+      return false;
+    }
+    return true;
+  }
+
+  bool decode(const media::wsc::Region &region, std::uint8_t *frame, unsigned width,
+              unsigned channels, std::string *error) {
+    auto &held = slots_[region.slot];
+    if (!held) held = std::make_unique<RegionSlot>();
+    RegionSlot &slot = *held;
+    if (region.idr) {
+      bool same = slot.decoder != nullptr && slot.parameterSets.size() == region.parameterSets.size();
+      for (std::size_t i = 0; same && i < region.parameterSets.size(); ++i)
+        same = std::equal(region.parameterSets[i].begin(), region.parameterSets[i].end(),
+                          slot.parameterSets[i].begin(), slot.parameterSets[i].end());
+      if (!same && !configure(slot, region, error)) return false;
+    } else if (!slot.decoder) {
+      *error = "WSC region access unit precedes its IDR";
+      return false;
+    }
+    CMSampleBufferRef sample = makeSample(slot, region);
+    if (sample == nullptr) {
+      *error = "WSC region access unit could not be wrapped";
+      return false;
+    }
+    {
+      std::lock_guard lock(slot.sink.mutex);
+      slot.sink.frame.reset();
+    }
+    const auto submitted = slot.decoder->submitCMSampleBuffer(sample, slot.generation, error);
+    CFRelease(sample);
+    if (submitted != VideoDecodeSubmitResult::Accepted) {
+      if (error != nullptr && error->empty()) *error = "WSC region access unit was not accepted";
+      return false;
+    }
+    // Bounded: a region frame normally lands within a millisecond or two.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    std::unique_lock lock(slot.sink.mutex);
+    while (!slot.sink.frame) {
+      lock.unlock();
+      const auto progress = slot.decoder->drainPresentation(slot.generation, error);
+      lock.lock();
+      if (slot.sink.frame) break;
+      if (progress == VideoDecodeDrainProgress::Failed ||
+          progress == VideoDecodeDrainProgress::StaleGeneration ||
+          std::chrono::steady_clock::now() > deadline) {
+        if (error != nullptr && error->empty()) *error = "WSC region frame did not decode";
+        return false;
+      }
+      if (progress != VideoDecodeDrainProgress::Progress)
+        slot.sink.changed.wait_for(lock, std::chrono::milliseconds(2));
+    }
+    const FrameLease lease = std::move(*slot.sink.frame);
+    slot.sink.frame.reset();
+    lock.unlock();
+    CVPixelBufferRef surface = lease.pixelBuffer();
+    const OSType format = surface ? CVPixelBufferGetPixelFormatType(surface) : 0;
+    if ((format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
+         format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) ||
+        CVPixelBufferGetWidth(surface) < region.width ||
+        CVPixelBufferGetHeight(surface) < region.height ||
+        CVPixelBufferLockBaseAddress(surface, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+      *error = "WSC region decoded to an unexpected surface";
+      return false;
+    }
+    compositeNv12(surface, region, frame, width, channels);
+    CVPixelBufferUnlockBaseAddress(surface, kCVPixelBufferLock_ReadOnly);
+    return true;
+  }
+
+  static CMSampleBufferRef makeSample(RegionSlot &slot, const media::wsc::Region &region) {
+    const std::size_t size = region.accessUnit.size();
+    CMBlockBufferRef block = nullptr;
+    if (size == 0 ||
+        CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, nullptr, size, kCFAllocatorDefault,
+                                           nullptr, 0, size, kCMBlockBufferAssureMemoryNowFlag,
+                                           &block) != kCMBlockBufferNoErr ||
+        CMBlockBufferReplaceDataBytes(region.accessUnit.data(), block, 0, size) !=
+            kCMBlockBufferNoErr) {
+      if (block != nullptr) CFRelease(block);
+      return nullptr;
+    }
+    // The region clock is the slot's own access-unit count; only order matters.
+    CMSampleTimingInfo timing{CMTimeMake(1, 30), CMTimeMake(slot.accessUnits++, 30), kCMTimeInvalid};
+    CMSampleBufferRef sample = nullptr;
+    const OSStatus status = CMSampleBufferCreateReady(kCFAllocatorDefault, block, slot.format, 1, 1,
+                                                      &timing, 1, &size, &sample);
+    CFRelease(block);
+    if (status != noErr || sample == nullptr) return nullptr;
+    auto entry = static_cast<CFMutableDictionaryRef>(const_cast<void *>(
+        CFArrayGetValueAtIndex(CMSampleBufferGetSampleAttachmentsArray(sample, true), 0)));
+    CFDictionarySetValue(entry, kCMSampleAttachmentKey_NotSync,
+                         region.idr ? kCFBooleanFalse : kCFBooleanTrue);
+    return sample;
+  }
+
+  std::array<std::unique_ptr<RegionSlot>, kSlots> slots_;
+};
+
 } // namespace
 
 bool copyWscPixels(CVPixelBufferRef destination, const std::uint8_t *pixels,
@@ -145,6 +421,7 @@ struct SoftwareWscDecoder::Impl {
 
   VideoDecoderOptions options;
   std::unique_ptr<media::wsc::Decoder> codec;
+  RegionCompositor regions;
   DecodedFrameSink *sink{nullptr};
   SoftwarePresentationPool pool;
   OSType pixelFormat{0};
@@ -199,6 +476,7 @@ struct SoftwareWscDecoder::Impl {
     }
     generation = next;
     codec.reset();
+    regions.reset();
     releasePool();
     configured = false;
     awaitingKeyFrame = true;
@@ -361,6 +639,21 @@ VideoDecodeSubmitResult SoftwareWscDecoder::submitCMSampleBuffer(CMSampleBufferR
                error);
     return VideoDecodeSubmitResult::Rejected;
   }
+  // v3: the region pixels are grey until WAM's VideoToolbox stage fills them.
+  std::string regionError;
+  if (const auto regions = impl.codec->regions();
+      !regions.empty() &&
+      !impl.regions.composite(regions, impl.pixels.data(), static_cast<unsigned>(impl.width),
+                              static_cast<unsigned>(impl.height), impl.codec->info().channels,
+                              &regionError)) {
+    CVPixelBufferRelease(destination);
+    // The WSC reference is intact, but a region needs its next IDR, which
+    // only a key frame guarantees.
+    impl.regions.reset();
+    impl.awaitingKeyFrame = true;
+    impl.latch("WSC video region could not be decoded: " + regionError, error);
+    return VideoDecodeSubmitResult::Rejected;
+  }
   ++impl.submittedFrames;
   ++impl.directSubmissions;
   impl.directBytes += total;
@@ -477,6 +770,7 @@ void SoftwareWscDecoder::flush(std::uint64_t nextGeneration) noexcept {
   if (impl.codec) {
     impl.codec->reset();
   }
+  impl.regions.reset();
   if (impl.sink != nullptr) {
     impl.sink->flush(nextGeneration);
   }

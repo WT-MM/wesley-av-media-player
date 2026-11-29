@@ -358,6 +358,25 @@ bool Decoder::decode(std::span<const std::byte> record, std::span<std::uint8_t> 
                             record.size(), out.data(), out.size(), kThreads) == 0;
 }
 
+std::vector<Region> Decoder::regions() const {
+  std::vector<Region> result;
+  const std::uint32_t count = decoder_ == nullptr ? 0 : wsc_decoder_region_count(decoder_);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    wsc_region r{};
+    if (wsc_decoder_region(decoder_, i, &r) != 0) break;
+    Region region{r.slot, r.x, r.y, r.width, r.height, r.idr != 0,
+                  std::as_bytes(std::span(r.data, r.data_len)), {}};
+    for (std::uint32_t p = 0; p < r.param_count && p < 8; ++p)
+      region.parameterSets.push_back(std::as_bytes(std::span(r.params[p], r.param_len[p])));
+    result.push_back(std::move(region));
+  }
+  return result;
+}
+
+bool Decoder::compositeRegionsInCodec() noexcept {
+  return decoder_ != nullptr && wsc_decoder_enable_videotoolbox(decoder_) == 0;
+}
+
 void Decoder::reset() noexcept {
   if (decoder_ != nullptr) wsc_decoder_reset(decoder_);
 }
@@ -533,6 +552,9 @@ int writeRawFrames(const std::filesystem::path& path, int fd,
       if (error) *error = decoder.error();
       return EIO;
     }
+    // v3 regions: this neutral layer has no access to the platform decode
+    // stage, so the codec's own VideoToolbox client composites them.
+    (void)decoder.compositeRegionsInCodec();
     auto plan = prepared->asset->planGeneration(MediaTime{0, 1}, MediaSeekMode::Accurate, token);
     if (!plan.plan) {
       if (error) *error = plan.message.empty() ? "WSC export could not plan a decode" : plan.message;

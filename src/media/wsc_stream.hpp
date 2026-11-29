@@ -22,6 +22,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 struct WscDecoder;
 
@@ -50,6 +51,16 @@ struct StreamInfo {
 [[nodiscard]] std::optional<StreamInfo> parseStreamHeader(
     std::span<const std::byte> header) noexcept;
 
+// A v3 "video region" of the last decoded frame: a rectangle whose pixels are
+// an HEVC sub-stream (one slot per region; 4-byte length-prefixed NAL units,
+// parameter sets on IDR). The spans are valid until the next decoder call.
+struct Region {
+  std::uint32_t slot{0}, x{0}, y{0}, width{0}, height{0};
+  bool idr{false};
+  std::span<const std::byte> accessUnit;
+  std::vector<std::span<const std::byte>> parameterSets;
+};
+
 // One decoder instance. Decoding an inter record needs the previous record's
 // output; reset() forgets it, after which only a key record decodes. A failed
 // decode also forgets it (the codec never decodes against a wrong reference).
@@ -67,6 +78,11 @@ class Decoder final {
                             std::span<std::uint8_t> out) noexcept;
   void reset() noexcept;
   [[nodiscard]] const StreamInfo& info() const noexcept { return info_; }
+  // v3: the regions of the last decoded frame. Their pixels in the output are
+  // grey unless compositeRegionsInCodec() was called, in which case the
+  // codec's own VideoToolbox client decodes and composites them.
+  [[nodiscard]] std::vector<Region> regions() const;
+  [[nodiscard]] bool compositeRegionsInCodec() noexcept;
   // Never null; valid until the next call on this decoder.
   [[nodiscard]] const char* error() const noexcept;
 

@@ -361,6 +361,10 @@ CGImageRef DecodeWscKeyframe(
     if (error) *error = std::string("WSC header refused: ") + decoder.error();
     return nullptr;
   }
+  // v3 regions: the appex links no platform decode stage (see the target's
+  // comment in WamApp.cmake), so the codec's own VideoToolbox client
+  // composites them; a key record carries every region's IDR.
+  (void)decoder.compositeRegionsInCodec();
   std::vector<std::byte> record(keyframe.aggregateBytes);
   if (!asset.copyRanges({keyframe.frames.data(), keyframe.frameCount}, record,
                         token)) {
@@ -396,8 +400,8 @@ CGImageRef DecodeWscKeyframe(
   if (image == nullptr && error) *error = "WSC CGImage creation failed";
   return image;
 }
-#endif
 
+#endif
 bool CopyMatroskaKeyframe(const std::filesystem::path& path,
                           const Deadline& deadline,
                           wam::quicklook::ThumbnailFrame* out,
@@ -479,8 +483,8 @@ bool CopyMatroskaKeyframe(const std::filesystem::path& path,
     out->displaySize = DisplaySize(*track);
     return true;
   }
-#endif
 
+#endif
   CMVideoFormatDescriptionRef format =
       wam::macos::createVideoFormatDescription(*track);
   if (format == nullptr) {
