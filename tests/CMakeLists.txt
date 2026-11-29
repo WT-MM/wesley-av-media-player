@@ -249,15 +249,12 @@ if(TARGET wam_native_core)
   add_executable(wam_bug_properties_mpegts_test bug_properties_mpegts_test.cpp)
   target_link_libraries(wam_bug_properties_mpegts_test PRIVATE wam_native_core)
   add_test(NAME bug_properties_mpegts COMMAND wam_bug_properties_mpegts_test)
-  # An open bug the properties found (docs/bug-properties.md, NEW-1). The test
-  # is expected to fail; when the bug is fixed, move the property into the main
-  # run and delete this registration.
+  # NEW-1 and NEW-2 (docs/bug-properties.md), fixed on main by #52: ordinary
+  # tests now.
   add_test(NAME bug_properties_mpegts_known_failures
     COMMAND wam_bug_properties_mpegts_test --known-failures)
   add_test(NAME bug_properties_mpegts_known_failure_audio
     COMMAND wam_bug_properties_mpegts_test --known-failure-audio)
-  set_tests_properties(bug_properties_mpegts_known_failures
-    bug_properties_mpegts_known_failure_audio PROPERTIES WILL_FAIL TRUE)
   add_executable(wam_bug_properties_latm_test bug_properties_latm_test.cpp)
   target_link_libraries(wam_bug_properties_latm_test PRIVATE wam_native_core)
   add_test(NAME bug_properties_latm COMMAND wam_bug_properties_latm_test)

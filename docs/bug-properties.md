@@ -49,10 +49,8 @@ seconds together.
 ## Open bugs the properties found
 
 **NEW-1 and NEW-2 (MPEG-TS seeks past the 33-bit wrap) are fixed on main**
-(#52, f8fc179, cursors seed their unwrappers from the plan). This branch
-predates that merge, so their `WILL_FAIL` tests still fail here as intended;
-after `git merge origin/main` they pass and their `WILL_FAIL` registrations
-in `tests/CMakeLists.txt` must be deleted.
+(#52, f8fc179, cursors seed their unwrappers from the plan). Since main was
+merged here their two tests run as ordinary tests (no `WILL_FAIL`) and pass.
 
 Pass 4 found four more. Each was a `WILL_FAIL` test; a fixed one has moved
 into its executable's main run and says so below.
