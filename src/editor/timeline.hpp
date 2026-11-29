@@ -157,6 +157,18 @@ class Project {
   // Treats the track as a sequence: lifts the clip out (rippling), then
   // ripple-inserts it before the clip now at `index` (or at the end).
   bool reorder(std::uint32_t clip, std::size_t index);
+  // Moves every listed clip by `delta` on its own track, as one edit.
+  // Refused if any would start before zero or overlap a clip not moved.
+  bool moveMany(const std::vector<std::uint32_t>& clips, Ticks delta);
+  // Overwrite edit: clears [at, at + out - in) on the track -- trimming,
+  // splitting or removing whatever is there -- and places the clip there.
+  // Nothing else moves.
+  std::optional<std::uint32_t> overwriteClip(std::size_t track,
+                                             std::uint32_t media, Ticks in,
+                                             Ticks out, Ticks at);
+  // Removes the listed clips as one edit; with `ripple`, each one's span on
+  // its track is closed (as rippleDelete), otherwise a gap is left (lift).
+  bool removeClips(const std::vector<std::uint32_t>& clips, bool ripple);
 
   [[nodiscard]] bool canUndo() const { return !past_.empty(); }
   [[nodiscard]] bool canRedo() const { return !future_.empty(); }

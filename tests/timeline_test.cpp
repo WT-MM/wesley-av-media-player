@@ -182,7 +182,7 @@ struct Walk {
   void step(Random& r) {
     const Timeline before = project.timeline();
     const Ticks horizon = before.duration() + 4 * kSecond;
-    const auto op = r.range(0, 10);
+    const auto op = r.range(0, 13);
     const std::size_t track = static_cast<std::size_t>(r.range(0, 1));
     const std::uint32_t clip = someClip(r);
     trace += std::to_string(op) + ' ';
@@ -255,9 +255,64 @@ struct Walk {
       case 9:
         project.undo();
         break;
-      default:
+      case 10:
         project.redo();
         break;
+      case 11: {  // move a random subset together
+        std::vector<std::uint32_t> ids;
+        for (const Track& t : before.tracks)
+          for (const Clip& c : t.clips)
+            if (r.chance(1, 2)) ids.push_back(c.id);
+        if (project.moveMany(ids, r.range(-40, 40) * kFrame)) {
+          for (std::size_t i = 0; i < before.tracks.size(); ++i)
+            accounting_held &= contentOf(project.timeline().tracks[i]) == contentOf(before.tracks[i]);
+        }
+        break;
+      }
+      case 12: {  // overwrite
+        const std::uint32_t m = media[static_cast<std::size_t>(r.range(0, static_cast<std::int64_t>(media.size()) - 1))];
+        const Media* source = before.findMedia(m);
+        if (source == nullptr) break;
+        const Ticks in = frameTime(r, source->duration - kFrame);
+        const Ticks out = std::min(source->duration, in + kFrame + frameTime(r, source->duration));
+        const Ticks at = frameTime(r, horizon);
+        const bool fits = before.tracks[track].kind == TrackKind::Video ? source->has_video : source->has_audio;
+        const auto id = project.overwriteClip(track, m, in, out, at);
+        accounting_held &= id.has_value() == fits;  // overwrite never collides
+        if (id) {
+          // What lay inside [at, at + len) is gone, everything outside stays.
+          const Ticks end = at + (out - in);
+          Ticks covered = 0;
+          for (const Clip& c : before.tracks[track].clips)
+            covered += std::max<Ticks>(0, std::min(end, c.end()) - std::max(at, c.start));
+          const Track& now = project.timeline().tracks[track];
+          accounting_held &= contentOf(now) == contentOf(before.tracks[track]) - covered + (out - in);
+          for (const Clip& c : now.clips)
+            if (c.id != *id) accounting_held &= c.end() <= at || c.start >= end;
+        }
+        break;
+      }
+      default: {  // remove a random subset, rippling or lifting
+        std::vector<std::uint32_t> ids;
+        Ticks removed = 0;
+        for (const Track& t : before.tracks)
+          for (const Clip& c : t.clips)
+            if (r.chance(1, 3)) {
+              ids.push_back(c.id);
+              removed += c.duration();
+            }
+        const bool ripple = r.chance(1, 2);
+        if (project.removeClips(ids, ripple)) {
+          Ticks was = 0, now = 0;
+          for (std::size_t i = 0; i < before.tracks.size(); ++i) {
+            was += contentOf(before.tracks[i]);
+            now += contentOf(project.timeline().tracks[i]);
+            if (ripple && gapFree(before.tracks[i])) accounting_held &= gapFree(project.timeline().tracks[i]);
+          }
+          accounting_held &= now == was - removed;
+        }
+        break;
+      }
     }
   }
 

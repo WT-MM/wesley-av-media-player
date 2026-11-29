@@ -469,6 +469,74 @@ bool Project::reorder(std::uint32_t clip, std::size_t index) {
   });
 }
 
+namespace {
+std::vector<std::uint32_t> distinct(std::vector<std::uint32_t> ids) {
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  return ids;
+}
+}  // namespace
+
+bool Project::moveMany(const std::vector<std::uint32_t>& requested, Ticks delta) {
+  const auto clips = distinct(requested);
+  return apply([&](Timeline& t) {
+    if (clips.empty() || delta == 0 || delta < -kMaximumTicks || delta > kMaximumTicks) return false;
+    for (const std::uint32_t id : clips) {
+      Clip* c = clipById(t, id);
+      if (c == nullptr) return false;
+      c->start += delta;
+      if (!inRange(c->start)) return false;
+    }
+    for (Track& track : t.tracks) sortTrack(track);
+    return true;
+  });
+}
+
+std::optional<std::uint32_t> Project::overwriteClip(std::size_t track, std::uint32_t media,
+                                                    Ticks in, Ticks out, Ticks at) {
+  std::uint32_t id = 0;
+  const bool ok = apply([&](Timeline& t) {
+    if (track >= t.tracks.size() || !inRange(in) || !inRange(out) || in >= out || !inRange(at) ||
+        at + (out - in) > kMaximumTicks)
+      return false;
+    const Ticks end = at + (out - in);
+    Track& target = t.tracks[track];
+    // A clip spanning the whole range becomes two; then every clip is cut
+    // back to whatever of it lies outside [at, end).
+    splitInPlace(t, target, at);
+    splitInPlace(t, target, end);
+    std::erase_if(target.clips, [&](const Clip& c) { return c.start >= at && c.end() <= end; });
+    id = t.next_id++;
+    target.clips.push_back(Clip{id, media, in, out, at});
+    sortTrack(target);
+    return true;
+  });
+  return ok ? std::optional(id) : std::nullopt;
+}
+
+bool Project::removeClips(const std::vector<std::uint32_t>& requested, bool ripple) {
+  const auto clips = distinct(requested);
+  return apply([&](Timeline& t) {
+    if (clips.empty()) return false;
+    std::vector<Clip> doomed;
+    for (const std::uint32_t id : clips) {
+      const Clip* c = clipById(t, id);
+      if (c == nullptr) return false;
+      doomed.push_back(*c);
+    }
+    // Latest first, so each ripple's shift is measured on clips not yet moved.
+    std::sort(doomed.begin(), doomed.end(), [](const Clip& a, const Clip& b) { return a.start > b.start; });
+    for (const Clip& c : doomed) {
+      std::size_t index = 0;
+      clipById(t, c.id, &index);
+      Track& track = t.tracks[index];
+      std::erase_if(track.clips, [&](const Clip& x) { return x.id == c.id; });
+      if (ripple) shiftFrom(track, c.end(), -c.duration());
+    }
+    return true;
+  });
+}
+
 bool Project::undo() {
   if (past_.empty()) return false;
   future_.push_back(std::move(timeline_));
