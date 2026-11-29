@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <string_view>
 #include <tuple>
@@ -1167,8 +1168,11 @@ class Parser final {
     ElementHeader header;
   };
   static constexpr std::size_t kSegmentChildCacheCapacity = 256;
-  std::array<SegmentChildCacheEntry, kSegmentChildCacheCapacity>
-      segment_child_cache_{};
+  // Allocated by the first Segment child proof. A Parser is also built for
+  // every Cluster child the cursors and admission walks read, which never
+  // prove one and must not zero 14 KiB of cache per Block.
+  std::unique_ptr<std::array<SegmentChildCacheEntry, kSegmentChildCacheCapacity>>
+      segment_child_cache_;
   std::size_t segment_child_cache_count_{0};
   struct CueClusterDirectoryEntry {
     std::uint64_t offset{0};
@@ -2478,8 +2482,8 @@ bool Parser::proveSegmentChild(std::uint64_t segmentDataOffset,
     return access_.fail(ParseError::ParentBoundary, requestedOffset);
   }
   for (std::size_t index = 0; index < segment_child_cache_count_; ++index) {
-    if (segment_child_cache_[index].offset == requestedOffset) {
-      child = segment_child_cache_[index].header;
+    if ((*segment_child_cache_)[index].offset == requestedOffset) {
+      child = (*segment_child_cache_)[index].header;
       return true;
     }
   }
@@ -2505,8 +2509,15 @@ bool Parser::proveSegmentChild(std::uint64_t segmentDataOffset,
     if (!account(candidate, 1)) {
       return false;
     }
-    if (segment_child_cache_count_ < segment_child_cache_.size()) {
-      segment_child_cache_[segment_child_cache_count_++] = {cursor, candidate};
+    if (!segment_child_cache_) {
+      // The cache only saves rescans, so a failed allocation is not an error.
+      segment_child_cache_.reset(new (std::nothrow) std::array<
+          SegmentChildCacheEntry, kSegmentChildCacheCapacity>);
+    }
+    if (segment_child_cache_ &&
+        segment_child_cache_count_ < kSegmentChildCacheCapacity) {
+      (*segment_child_cache_)[segment_child_cache_count_++] = {cursor,
+                                                               candidate};
     }
     if (cursor == requestedOffset) {
       child = candidate;
