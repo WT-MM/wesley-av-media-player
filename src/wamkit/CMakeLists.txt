@@ -111,6 +111,12 @@ if(WAMKIT_SWIFT AND WAMKIT_XCODEBUILD AND WAMKIT_XCODE_STATUS EQUAL 0 AND WAMKIT
           --asset "${asset}" --output "${PROJECT_BINARY_DIR}/wamkit-test-scratch/swift-${kind}" --unique ${arguments})
         set_tests_properties(wamkit_swift_${kind} PROPERTIES RUN_SERIAL TRUE TIMEOUT 30 FIXTURES_REQUIRED "wamkit_swift;wamkit_media" LABELS gui)
       endforeach()
+      add_test(NAME wamkit_swift_check COMMAND "${Python3_EXECUTABLE}"
+        "${PROJECT_SOURCE_DIR}/tests/wamkit_swift_check_test.py"
+        --check "${PROJECT_BINARY_DIR}/swift-package/arm64-apple-macosx/release/WAMKitSwiftCheck"
+        --media "${WAMKIT_TEST_FIXTURE_DIR}/av.mp4" --refused "${WAMKIT_TEST_FIXTURE_DIR}/refused.m4a"
+        --output "${PROJECT_BINARY_DIR}/wamkit-test-scratch/swift-check")
+      set_tests_properties(wamkit_swift_check PROPERTIES RUN_SERIAL TRUE TIMEOUT 90 FIXTURES_REQUIRED "wamkit_swift;wamkit_media" LABELS gui)
     endif()
   endif()
 endif()

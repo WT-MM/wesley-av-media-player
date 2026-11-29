@@ -20,7 +20,10 @@ if a.stage_package:
     package = a.stage_package.resolve()
     package.mkdir(parents=True, exist_ok=True)
     shutil.copy2(repo / 'Package.swift', package / 'Package.swift')
-    shutil.copytree(repo / 'examples/WAMKitSwiftHost', package / 'examples/WAMKitSwiftHost', dirs_exist_ok=True)
+    for source in ('examples/WAMKitSwiftHost', 'src/wamkit/swift', 'tests/wamkit_swift_check'):
+        # Replace, not merge, so a file deleted from the checkout leaves the stage.
+        shutil.rmtree(package / source, ignore_errors=True)
+        shutil.copytree(repo / source, package / source)
 xc = package / 'build/WAMKit.xcframework'
 xc.parent.mkdir(parents=True, exist_ok=True)
 if xc.exists(): shutil.rmtree(xc)
@@ -30,11 +33,12 @@ scratch = Path(os.environ.get('TMPDIR', '/private/tmp/wam-wamkit-scratch')) / 's
 scratch.mkdir(parents=True, exist_ok=True)
 env = os.environ.copy()
 env['CLANG_MODULE_CACHE_PATH'] = str(scratch / 'modules')
-subprocess.run(['swift', 'build', '--package-path', str(package), '--jobs', '4', '--scratch-path',
-                str(build / 'swift-package'), '--cache-path', str(scratch / 'cache'),
-                '--manifest-cache', 'local', '--disable-sandbox', '--skip-update',
-                '-c', 'release', '--arch', 'arm64', '--product', 'WAMKitSwiftHost'],
-               env=env, check=True)
+for product in ('WAMKitSwiftHost', 'WAMKitSwiftCheck'):
+    subprocess.run(['swift', 'build', '--package-path', str(package), '--jobs', '4', '--scratch-path',
+                    str(build / 'swift-package'), '--cache-path', str(scratch / 'cache'),
+                    '--manifest-cache', 'local', '--disable-sandbox', '--skip-update',
+                    '-c', 'release', '--arch', 'arm64', '--product', product],
+                   env=env, check=True)
 app = build / 'examples/WAMKitSwiftHost/WAMKitSwiftHost.app'
 contents = app / 'Contents'
 (contents / 'MacOS').mkdir(parents=True, exist_ok=True)
