@@ -332,8 +332,6 @@ if(TARGET wam_native_core)
   target_compile_options(wam_invariants_counterexamples_test PRIVATE
     -Wall -Wextra -Wpedantic)
   foreach(WAM_COUNTEREXAMPLE IN ITEMS
-      cue-lookup-depends-on-hint
-      cue-lookup-misses-covering-cue
       tx3g-spans-ignore-trimmed-prefix
       tx3g-style-cap-is-per-box
       router-drops-ended-after-rate-change
@@ -352,7 +350,9 @@ if(TARGET wam_native_core)
   foreach(WAM_COUNTEREXAMPLE IN ITEMS
       vorbis-lacing-reads-past-span
       mp4-largesize-wrap-never-terminates
-      matroska-subtitle-time-overflows)
+      matroska-subtitle-time-overflows
+      cue-lookup-depends-on-hint
+      cue-lookup-misses-covering-cue)
     add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
       COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
   endforeach()

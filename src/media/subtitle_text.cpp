@@ -623,8 +623,12 @@ std::ptrdiff_t cueIndexAt(const std::vector<Cue>& cues, std::int64_t t,
   const std::ptrdiff_t count = static_cast<std::ptrdiff_t>(cues.size());
   if (count == 0)
     return -1;
-  // Sequential playback: the hint is usually still current.
-  if (hint >= 0 && hint < count && cues[static_cast<std::size_t>(hint)].covers(t))
+  // Sequential playback: the hint is usually still current. It is the answer
+  // only if no later-starting cue has begun, or the result would depend on it.
+  if (hint >= 0 && hint < count &&
+      cues[static_cast<std::size_t>(hint)].covers(t) &&
+      (hint + 1 == count ||
+       cues[static_cast<std::size_t>(hint + 1)].startNanoseconds > t))
     return hint;
 
   // Last cue starting at or before t, then a coverage check. Overlapping cues
@@ -638,11 +642,12 @@ std::ptrdiff_t cueIndexAt(const std::vector<Cue>& cues, std::int64_t t,
   if (upper == cues.begin())
     return -1;
   std::ptrdiff_t index = (upper - cues.begin()) - 1;
-  // Walk back over cues that already ended, bounded by a small window so a
-  // pathological stack of expired overlaps cannot make this a linear scan.
-  constexpr std::ptrdiff_t kOverlapWindow = 8;
-  for (std::ptrdiff_t step = 0; step < kOverlapWindow && index >= 0;
-       ++step, --index) {
+  // Walk back over cues that already ended. Unbounded, so a long cue under
+  // any number of short ones is still found. Ceiling: a lookup that finds
+  // nothing scans every earlier cue, at most kMaximumCues comparisons; if that
+  // ever matters, keep a running maximum end per index in finalizeCues and
+  // stop where it falls to t.
+  for (; index >= 0; --index) {
     if (cues[static_cast<std::size_t>(index)].covers(t))
       return index;
   }

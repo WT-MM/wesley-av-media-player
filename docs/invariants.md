@@ -32,8 +32,8 @@ run.
 | PROVED-EXHAUSTIVE | 11 |
 | PROVED-BY-ARGUMENT | 41 |
 | TESTED | 14 |
-| COUNTEREXAMPLE | 12 |
-| FIXED | 3 |
+| COUNTEREXAMPLE | 10 |
+| FIXED | 5 |
 | UNKNOWN | 26 |
 
 ## Counterexamples
@@ -57,13 +57,13 @@ entry (`invariants_counterexample_<name>`).
 
 ### P3. Cue lookup does not depend on the hint
 - Relied on at `src/qt/subtitle_sources.cpp:495`; the header documents the hint as an accelerator ("any value is safe").
-- Verdict: **COUNTEREXAMPLE** (`cue-lookup-depends-on-hint`).
+- Verdict: **FIXED** (was COUNTEREXAMPLE `cue-lookup-depends-on-hint`; fixed by "Make cue lookup independent of its hint and window": the intended answer is the latest-starting covering cue (the existing subtitle_text test 'the later-starting cue wins an overlap', and every caller renders exactly one cue); the hint is now returned only when the next cue has not started, which is exactly when the search would return it).
 - `src/media/subtitle_text.cpp:627` returns a still-covering hint before the search that prefers the latest-starting cue. With `{1 s..6 s "long"}` and `{2 s..3 s "short"}`, `cueIndexAt(t = 2.5 s, hint = -1)` is 1 and `cueIndexAt(t = 2.5 s, hint = 0)` is 0.
 - Reachability: ordinary files with overlapping cues (ASS signs over dialogue, two-speaker SRT). During straight playback the overlapping later line is not shown; after a seek it is.
 
 ### P4. Cue lookup finds a covering cue whenever one exists
 - Same callers as P3.
-- Verdict: **COUNTEREXAMPLE** (`cue-lookup-misses-covering-cue`).
+- Verdict: **FIXED** (was COUNTEREXAMPLE `cue-lookup-misses-covering-cue`; fixed by "Make cue lookup independent of its hint and window": the eight-cue backward window is gone, so the walk finds a covering cue however many expired cues lie above it; known ceiling, commented in the code: a lookup that finds nothing scans every earlier cue, at most kMaximumCues (65 536) comparisons).
 - The backward walk is capped at `kOverlapWindow = 8` (`subtitle_text.cpp:643`). One cue `[0 s, 100 s)` followed by eight one-second cues: at 50 s the lookup returns -1.
 - Reachability: ordinary ASS files with a long sign under eight or more short lines, on the no-hint path (after a seek or track switch). The cap is deliberate; the consequence is not stated.
 
