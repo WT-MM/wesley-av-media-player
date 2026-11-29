@@ -3,13 +3,16 @@
 
 #include "media/adpcm_decoder.hpp"
 #include "media/codec/ac3.hpp"
+#include "media/codec/mpeg_audio.hpp"
 #include "media/codec/opus.hpp"
 #include "media/native_video_admission.hpp"
 #include "media/mjpeg_admission.hpp"
 #include "media/subtitle_text.hpp"
 
 #include "support/property.hpp"
+#include "support/vorbis_builder.hpp"
 
+#include <bit>
 #include <string>
 #include <vector>
 
@@ -395,6 +398,245 @@ void stereoAdpcmIsTwoMonoStreams() {
   });
 }
 
+
+// C-08 (26d8432, B005 in part): the Matroska demuxer refused every Vorbis
+// track with unequal block sizes because it knew only a constant frames-per-
+// packet grid. Rule: for any pair of block sizes and any setup-header mode
+// table (1..64 modes, at any bit offset after any filler), the CodecPrivate is
+// admitted with exactly that mode table, and every audio packet's block size
+// is the size of the mode its first byte names; a header packet or an
+// undeclared mode has none.
+void vorbisPacketsFollowTheirMode() {
+  using namespace wam::media::matroska;
+  forAll("C-08 a Vorbis packet's block size is its mode's", 0xC801, 3000,
+         [](Random& random, std::ostream& describe) {
+    const auto shortLog = static_cast<unsigned>(random.range(6, 13));
+    const auto longLog = random.chance(1, 5)
+                             ? shortLog
+                             : static_cast<unsigned>(random.range(shortLog, 13));
+    const std::uint32_t blockSize0 = 1U << shortLog;
+    const std::uint32_t blockSize1 = 1U << longLog;
+    const auto modes = static_cast<unsigned>(random.range(1, 64));
+    std::uint64_t longModes = 0;
+    std::vector<bool> bits;
+    const auto push = [&bits](std::uint64_t value, unsigned width) {
+      for (unsigned index = 0; index < width; ++index) {
+        bits.push_back(((value >> index) & 1U) != 0U);
+      }
+    };
+    // Filler: whatever codebooks, floors and mappings precede the table.
+    const auto fillerBits = random.range(0, 600);
+    for (std::int64_t index = 0; index < fillerBits; ++index) {
+      bits.push_back(random.chance(1, 2));
+    }
+    push(modes - 1U, 6U);
+    for (unsigned mode = 0; mode < modes; ++mode) {
+      const bool isLong = random.chance(1, 2);
+      longModes |= static_cast<std::uint64_t>(isLong) << mode;
+      push(isLong ? 1U : 0U, 1U);
+      push(0U, 32U);  // windowtype, transformtype
+      push(static_cast<std::uint64_t>(random.range(0, 63)), 8U);
+    }
+    push(1U, 1U);  // framing
+    std::vector<std::byte> setup = namedHeader(5U, 7U);
+    std::vector<std::byte> tail((bits.size() + 7U) / 8U, std::byte{0});
+    for (std::size_t index = 0; index < bits.size(); ++index) {
+      if (bits[index]) {
+        tail[index / 8U] |= static_cast<std::byte>(1U << (index % 8U));
+      }
+    }
+    setup.insert(setup.end(), tail.begin(), tail.end());
+    const auto packed =
+        static_cast<std::uint8_t>((longLog << 4U) | shortLog);
+    const std::vector<std::byte> blob =
+        codecPrivate(identificationHeader(2U, 48'000U, packed),
+                     namedHeader(3U, 16U), setup);
+    describe << "blocks " << blockSize0 << "/" << blockSize1 << ", " << modes
+             << " modes (long mask " << longModes << ") after " << fillerBits
+             << " filler bits";
+    const VorbisAdmission admission = parseVorbisCodecPrivate(blob);
+    if (!admission.admitted()) {
+      describe << " -> refused " << static_cast<int>(admission.error);
+      return false;
+    }
+    const VorbisConfiguration& configuration = *admission.configuration;
+    const bool variable = blockSize0 != blockSize1;
+    if (configuration.blockSize0 != blockSize0 ||
+        configuration.blockSize1 != blockSize1 ||
+        (variable && (configuration.modeCount != modes ||
+                      configuration.longModes != longModes))) {
+      describe << " -> read " << configuration.blockSize0 << "/"
+               << configuration.blockSize1 << ", "
+               << static_cast<int>(configuration.modeCount) << " modes, mask "
+               << configuration.longModes;
+      return false;
+    }
+    const unsigned modeBits =
+        static_cast<unsigned>(std::bit_width(modes - 1U));
+    for (int packet = 0; packet < 64; ++packet) {
+      const auto mode = static_cast<unsigned>(random.range(0, (1 << modeBits) - 1));
+      const auto high = static_cast<unsigned>(random.range(0, 255));
+      const bool header = random.chance(1, 8);
+      const auto first = static_cast<std::uint8_t>(
+          ((high << (modeBits + 1U)) | (mode << 1U) | (header ? 1U : 0U)) & 0xFFU);
+      const auto size = vorbisPacketBlockSize(configuration, std::byte{first});
+      std::optional<std::uint32_t> want;
+      if (!header && (!variable || mode < modes)) {
+        want = !variable || ((longModes >> mode) & 1U) == 0U ? blockSize0
+                                                             : blockSize1;
+      }
+      if (size != want) {
+        describe << "; packet byte " << static_cast<int>(first) << " gives "
+                 << size.value_or(0) << ", want " << want.value_or(0);
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+// MPEG audio frame model, from ISO/IEC 11172-3 and 13818-3: bit rates in
+// kbit/s by version (1, or 2 for both LSF versions) and layer.
+std::uint32_t mpegKbps(unsigned version, unsigned layer, unsigned index) {
+  static constexpr std::uint16_t kRates[2][3][15] = {
+      {{0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448},
+       {0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384},
+       {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320}},
+      {{0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256},
+       {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160},
+       {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160}}};
+  return kRates[version == 1 ? 0 : 1][layer - 1][index];
+}
+
+// C-10 (B124): MPEG audio header tables existed in three copies with
+// differing rules. Rule: over every possible four-byte header after the sync,
+// the one reader accepts exactly the headers with a defined version, layer,
+// stated bit rate and sample rate, and reads the version, layer, rate,
+// channels, samples per frame and frame length the standards give.
+void everyMpegAudioHeaderReadsByTheStandard() {
+  int failed = 0;
+  for (unsigned byte1 = 0xE0; byte1 <= 0xFF; ++byte1) {
+    for (unsigned byte2 = 0; byte2 <= 0xFF; ++byte2) {
+      for (unsigned byte3 = 0; byte3 <= 0xFF; byte3 += 0x40) {
+        const std::byte header[] = {std::byte{0xFF}, std::byte(byte1),
+                                    std::byte(byte2), std::byte(byte3)};
+        MpegAudioFrame frame;
+        const MpegAudioAdmissionError error =
+            readMpegAudioFrameHeader(header, frame);
+        const unsigned versionBits = (byte1 >> 3U) & 3U;
+        const unsigned layerBits = (byte1 >> 1U) & 3U;
+        const unsigned rateIndex = (byte2 >> 4U) & 15U;
+        const unsigned frequency = (byte2 >> 2U) & 3U;
+        const unsigned padding = (byte2 >> 1U) & 1U;
+        const bool valid = versionBits != 1U && layerBits != 0U &&
+                           rateIndex != 0U && rateIndex != 15U &&
+                           frequency != 3U;
+        bool ok = (error == MpegAudioAdmissionError::None) == valid;
+        if (ok && valid) {
+          const unsigned version = versionBits == 3U ? 1U : versionBits == 2U ? 2U : 3U;
+          const unsigned layer = 4U - layerBits;
+          constexpr std::uint32_t kBase[] = {44'100, 48'000, 32'000};
+          const std::uint32_t rate = kBase[frequency] / (version == 1U ? 1U : version == 2U ? 2U : 4U);
+          const std::uint32_t samples =
+              layer == 1U ? 384U : (layer == 2U || version == 1U ? 1152U : 576U);
+          const std::uint64_t bitsPerSecond = mpegKbps(version, layer, rateIndex) * 1000ULL;
+          const std::uint64_t length =
+              layer == 1U ? (12U * bitsPerSecond / rate + padding) * 4U
+                          : samples / 8U * bitsPerSecond / rate + padding;
+          ok = frame.version == version && frame.layer == layer &&
+               frame.sampleRate == rate && frame.samplesPerFrame == samples &&
+               frame.channels == ((byte3 >> 6U) == 3U ? 1U : 2U) &&
+               frame.frameBytes == length;
+        }
+        if (!ok && ++failed <= 3) {
+          std::cerr << "FAIL: C-10 header FF " << std::hex << byte1 << " "
+                    << byte2 << " " << byte3 << std::dec << " -> error "
+                    << static_cast<int>(error) << " version "
+                    << static_cast<int>(frame.version) << " layer "
+                    << static_cast<int>(frame.layer) << " rate "
+                    << frame.sampleRate << " samples " << frame.samplesPerFrame
+                    << " bytes " << frame.frameBytes << '\n';
+        }
+      }
+    }
+  }
+  expect(failed == 0, "C-10 every MPEG audio header reads by the standard: " +
+                          std::to_string(failed) + " failing header(s)");
+}
+
+// C-09 (B200): MP3 MPEG-2/2.5 (LSF) LAME gapless accounting was inexact at
+// 8/22.05/24 kHz. Rule: for any LSF Layer III frame carrying a Xing or Info
+// tag with any optional fields and a LAME or Lavc tag, the gapless facts are
+// the stated delay and frames x 576 - delay - padding at the frame's own rate
+// -- or nothing when the tag does not fit the frame, states no frames or no
+// delay, or trims everything; an MPEG-1 frame never yields LSF facts.
+void lsfGaplessIsExact() {
+  forAll("C-09 MP3 LSF gapless retains frames x 576 - delay - padding", 0xC901,
+         4000, [](Random& random, std::ostream& describe) {
+    const bool mpeg1 = random.chance(1, 8);
+    const unsigned versionBits = mpeg1 ? 3U : (random.chance(1, 2) ? 2U : 0U);
+    const auto rateIndex = static_cast<unsigned>(random.range(1, 14));
+    const auto frequency = static_cast<unsigned>(random.range(0, 2));
+    const bool crc = random.chance(1, 4);
+    const auto padding = static_cast<unsigned>(random.range(0, 1));
+    const auto mode = static_cast<unsigned>(random.range(0, 3));
+    const unsigned version = versionBits == 3U ? 1U : versionBits == 2U ? 2U : 3U;
+    constexpr std::uint32_t kBase[] = {44'100, 48'000, 32'000};
+    const std::uint32_t rate = kBase[frequency] >> (version - 1U);
+    const std::uint32_t samples = version == 1U ? 1152U : 576U;
+    const std::size_t length = samples / 8U *
+                                   (mpegKbps(version, 3, rateIndex) * 1000ULL) /
+                                   rate + padding;
+    Bytes frame(length, std::byte{0});
+    frame[0] = std::byte{0xFF};
+    frame[1] = std::byte(0xE0U | (versionBits << 3U) | (1U << 1U) | (crc ? 0U : 1U));
+    frame[2] = std::byte((rateIndex << 4U) | (frequency << 2U) | (padding << 1U));
+    frame[3] = std::byte(mode << 6U);
+    const bool mono = mode == 3U;
+    std::size_t at = 4U + (version == 1U ? (mono ? 17U : 32U) : (mono ? 9U : 17U)) +
+                     (crc ? 2U : 0U);
+    // The LSF reader locates the tag by the LSF side-information size.
+    const std::size_t lsfAt = 4U + (mono ? 9U : 17U) + (crc ? 2U : 0U);
+    if (version == 1U) at = lsfAt;
+    const auto frames = static_cast<std::uint32_t>(
+        random.chance(1, 10) ? 0 : random.range(1, 2'000'000));
+    const auto flags = static_cast<std::uint32_t>(1U | (random.range(0, 7) << 1U));
+    const auto delay = static_cast<std::uint32_t>(
+        random.chance(1, 10) ? 0 : random.range(1, 4095));
+    const auto pad = static_cast<std::uint32_t>(random.range(0, 4095));
+    const bool lavc = random.chance(1, 3);
+    std::size_t need = at + 12U + ((flags & 2U) ? 4U : 0U) +
+                       ((flags & 4U) ? 100U : 0U) + ((flags & 8U) ? 4U : 0U) + 24U;
+    const auto put32 = [&](std::size_t offset, std::uint32_t value) {
+      for (std::size_t index = 0; index < 4U && offset + index < frame.size(); ++index) {
+        frame[offset + index] = std::byte((value >> (24U - 8U * index)) & 0xFFU);
+      }
+    };
+    put32(at, random.chance(1, 2) ? 0x58696e67U : 0x496e666fU);  // Xing / Info
+    put32(at + 4U, flags);
+    put32(at + 8U, frames);
+    const std::size_t lame = need - 24U;
+    put32(lame, lavc ? 0x4c617663U : 0x4c414d45U);  // Lavc / LAME
+    if (lame + 23U < frame.size()) {
+      frame[lame + 21U] = std::byte(delay >> 4U);
+      frame[lame + 22U] = std::byte(((delay & 15U) << 4U) | (pad >> 8U));
+      frame[lame + 23U] = std::byte(pad & 0xFFU);
+    }
+    describe << "MPEG-" << version << " " << rate << " Hz, " << length
+             << "-byte frame, flags " << flags << ", frames " << frames
+             << ", delay " << delay << ", padding " << pad;
+    const auto got = inspectMp3LsfGapless(frame);
+    const std::uint64_t total = static_cast<std::uint64_t>(frames) * 576U;
+    const bool expected = version != 1U && need <= length && frames != 0 &&
+                          delay != 0 && total > delay + pad;
+    describe << " -> " << (got ? "facts" : "none");
+    if (!expected) {
+      return !got;
+    }
+    return got && got->sampleRate == rate && got->encoderDelay == delay &&
+           got->retainedFrames == total - delay - pad;
+  });
+}
 }  // namespace
 
 int main() {
@@ -405,6 +647,9 @@ int main() {
   enhancedAc3HeadersUseTheirOwnSyntax();
   motionJpegAdmitsOnlyYuv420();
   subRipTagsAreInvisible();
+  vorbisPacketsFollowTheirMode();
+  everyMpegAudioHeaderReadsByTheStandard();
+  lsfGaplessIsExact();
   if (failures != 0) {
     std::cerr << failures << " codec bug propert(ies) failed\n";
     return EXIT_FAILURE;
