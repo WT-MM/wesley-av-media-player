@@ -113,13 +113,15 @@ relabeled as a warm open.
 ## Report the matrix
 
 Create human-readable Markdown and machine-readable CSV from a completed or
-still-running manifest:
+still-running manifest. `run_matrix.py` writes each suite to
+`benchmarks/results/<suite-id>/` (created on first run and ignored by Git;
+the id is `--suite-id` or a generated UTC timestamp):
 
 ```sh
 python3 benchmarks/macos/report_matrix.py \
-  benchmarks/results/development-2026-08-10/manifest.json \
-  --markdown benchmarks/results/development-2026-08-10/report.md \
-  --csv benchmarks/results/development-2026-08-10/report.csv
+  benchmarks/results/<suite-id>/manifest.json \
+  --markdown benchmarks/results/<suite-id>/report.md \
+  --csv benchmarks/results/<suite-id>/report.csv
 ```
 
 The reporter groups trials by case and player. It reports measured versus

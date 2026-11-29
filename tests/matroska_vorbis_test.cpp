@@ -288,9 +288,9 @@ void testBlockSizeGate() {
 [[nodiscard]] std::vector<std::byte> twoModeSetupHeader() {
   std::vector<std::byte> header = namedHeader(5U, 32U);
   std::vector<bool> bits;
-  const auto push = [&bits](std::uint32_t value, unsigned width) {
+  const auto push = [&bits](std::uint64_t value, unsigned width) {
     for (unsigned index = 0; index < width; ++index) {
-      bits.push_back(((value >> index) & 1U) != 0U);
+      bits.push_back(((value >> index) & 1U) != 0U);  // width <= 64
     }
   };
   push(1U, 6U);
