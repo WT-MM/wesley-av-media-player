@@ -226,6 +226,7 @@ ApplicationWindow {
         || (captionDialogLoader.item && captionDialogLoader.item.visible)
         || (subtitleDialogLoader.item && subtitleDialogLoader.item.visible)
         || (errorDialogLoader.item && errorDialogLoader.item.visible)
+        || (openUrlLoader.item && openUrlLoader.item.visible)
 
     visible: true
     width: 1180
@@ -363,6 +364,15 @@ ApplicationWindow {
             mediaDialogLoader.item.open();
         else
             mediaDialogLoader.active = true;
+    }
+
+    // File > Open URL… (Cmd-U), routed here by WindowManager::openUrlDialog().
+    function showOpenUrlDialog() {
+        rememberDialogFocus();
+        if (openUrlLoader.item)
+            openUrlLoader.item.present();
+        else
+            openUrlLoader.active = true;
     }
 
     // ".mp4" / ".webm" / ".mkv" / ".gif" for the current preset. Defensive
@@ -999,6 +1009,16 @@ ApplicationWindow {
             item.text = pendingText;
             item.open();
         }
+    }
+
+    Loader {
+        id: openUrlLoader
+        active: false
+        sourceComponent: OpenUrlSheet {
+            onSubmitted: text => appHost.openUrlText(text)
+            onClosed: root.restoreDialogFocusAfterClose()
+        }
+        onLoaded: item.present()
     }
 
     // Belt and suspenders alongside the non-native Dialog above: an orderly
@@ -1767,6 +1787,18 @@ ApplicationWindow {
         // only runs while no text field holds focus, so typing those letters
         // into Quick Edit or Preferences is unaffected.
         Keys.onPressed: event => {
+            if (event.matches(StandardKey.Paste)) {
+                // A copied link pastes into THIS window, like a drop. Only
+                // http(s) URLs qualify; YouTube pages are resolved on open.
+                // A stage key, so pasting into a text field is unaffected.
+                const pasted = youtube.clipboardUrl();
+                if (pasted.length > 0) {
+                    root.controller.open(pasted);
+                    root.revealControls();
+                }
+                event.accepted = true;
+                return;
+            }
             if (root.actions.triggerStageKey(event.key))
                 event.accepted = true;
         }

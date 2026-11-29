@@ -193,6 +193,32 @@ bool parseRecord(std::string_view line, PersistentState& state,
     state.scroll_gestures = value != 0;
     return true;
   }
+  if (key == "youtube_cache") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.youtube_cache = value != 0;
+    return true;
+  }
+  if (key == "youtube_keep_days") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.youtube_keep_days =
+        std::clamp(value, kMinimumYouTubeKeepDays, kMaximumYouTubeKeepDays);
+    return true;
+  }
+  if (key == "youtube_cache_mb") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.youtube_cache_limit_mb =
+        std::clamp(value, kMinimumYouTubeCacheMb, kMaximumYouTubeCacheMb);
+    return true;
+  }
+  if (key == "youtube_ytdlp") {
+    std::string path;
+    if (!parseQuotedSource(line, path) || !lineSafeSource(path)) return false;
+    state.youtube_ytdlp_path = std::move(path);
+    return true;
+  }
   if (key == "theme") {
     const std::string_view value = takeToken(line);
     trim(line);
@@ -341,6 +367,14 @@ bool StateStore::save() const {
     output << "scroll_gestures " << (snapshot.scroll_gestures ? 1 : 0)
            << '\n';
     output << "max_volume " << snapshot.maximum_volume << '\n';
+    output << "youtube_cache " << (snapshot.youtube_cache ? 1 : 0) << '\n';
+    output << "youtube_keep_days " << snapshot.youtube_keep_days << '\n';
+    output << "youtube_cache_mb " << snapshot.youtube_cache_limit_mb << '\n';
+    if (!snapshot.youtube_ytdlp_path.empty() &&
+        snapshot.youtube_ytdlp_path.size() <= kMaxSourceBytes &&
+        lineSafeSource(snapshot.youtube_ytdlp_path))
+      output << "youtube_ytdlp " << std::quoted(snapshot.youtube_ytdlp_path)
+             << '\n';
     for (const auto* entry : oldest_first)
       output << "position " << std::quoted(entry->first) << ' '
              << entry->second.seconds << '\n';
@@ -373,7 +407,11 @@ double StateStore::positionFor(const std::string& source) const {
 
 void StateStore::remember(const std::string& source, double seconds) {
   if (source.empty() || source.size() > kMaxSourceBytes ||
-      !lineSafeSource(source) || source.find("://") != std::string::npos ||
+      !lineSafeSource(source) ||
+      // Network streams are not resumable, except a canonical YouTube watch
+      // URL (kYouTubeWatchPrefix).
+      (source.find("://") != std::string::npos &&
+       source.rfind(kYouTubeWatchPrefix, 0) != 0) ||
       !std::isfinite(seconds) || seconds < 5.0)
     return;
   const auto [found, inserted] = state_.positions.try_emplace(source);

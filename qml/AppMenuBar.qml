@@ -76,6 +76,15 @@ Platform.MenuBar {
             // player's own click.
             onTriggered: root.host.openMedia()
         }
+        Platform.MenuItem {
+            text: "Open URL…"
+            // Cmd-U: free in this app, and Cmd-modified, so it cannot collide
+            // with typed text (see PlayerActions.qml). App-level like Open…,
+            // so it works with no window open; YouTube links are resolved
+            // with yt-dlp.
+            shortcut: "Ctrl+U"
+            onTriggered: root.host.openUrlDialog()
+        }
         Platform.MenuSeparator {}
         ActionMenuItem {
             command: root.commands.closeWindow

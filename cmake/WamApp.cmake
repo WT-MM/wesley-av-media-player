@@ -68,6 +68,10 @@ set(WAM_APP_SOURCES
   src/qt/window_manager.hpp
   src/qt/media_url.cpp
   src/qt/media_url.hpp
+  src/qt/youtube_policy.cpp
+  src/qt/youtube_policy.hpp
+  src/qt/youtube_service.cpp
+  src/qt/youtube_service.hpp
 )
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
@@ -92,7 +96,8 @@ qt_add_qml_module(wam
     qml/AppMenu.qml
     qml/PlayerActions.qml
     qml/ActionMenuItem.qml
-    qml/RateSlider.qml)
+    qml/RateSlider.qml
+    qml/OpenUrlSheet.qml)
 
 target_include_directories(wam PRIVATE src)
 target_compile_definitions(wam PRIVATE WAM_VERSION="${PROJECT_VERSION}")

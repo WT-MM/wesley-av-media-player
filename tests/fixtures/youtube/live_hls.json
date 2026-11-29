@@ -1,0 +1,55 @@
+{
+ "id": "LiveLiveLiv",
+ "title": "Fixture: live",
+ "is_live": true,
+ "formats": [
+  {
+   "format_id": "91",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=91&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "m3u8_native",
+   "ext": "mp4",
+   "vcodec": "avc1.42c00b",
+   "acodec": "mp4a.40.5",
+   "height": 144,
+   "fps": 30,
+   "tbr": 500.0,
+   "language_preference": -1
+  },
+  {
+   "format_id": "93",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=93&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "m3u8_native",
+   "ext": "mp4",
+   "vcodec": "avc1.4d401e",
+   "acodec": "mp4a.40.2",
+   "height": 360,
+   "fps": 30,
+   "tbr": 500.0,
+   "language_preference": -1
+  },
+  {
+   "format_id": "95",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=95&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "m3u8_native",
+   "ext": "mp4",
+   "vcodec": "avc1.4d401f",
+   "acodec": "mp4a.40.2",
+   "height": 720,
+   "fps": 30,
+   "tbr": 500.0,
+   "language_preference": -1
+  },
+  {
+   "format_id": "96",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=96&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "m3u8_native",
+   "ext": "mp4",
+   "vcodec": "avc1.640028",
+   "acodec": "mp4a.40.2",
+   "height": 1080,
+   "fps": 30,
+   "tbr": 500.0,
+   "language_preference": -1
+  }
+ ]
+}

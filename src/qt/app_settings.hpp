@@ -3,6 +3,7 @@
 #include "state_store.hpp"
 
 #include <QObject>
+#include <QString>
 
 namespace wam::qt {
 
@@ -38,6 +39,18 @@ class AppSettings final : public QObject {
   // 100% (no amplification) and 4.0 is the engines' own gain ceiling.
   Q_PROPERTY(double maximumVolume READ maximumVolume WRITE setMaximumVolume
                  NOTIFY maximumVolumeChanged)
+  // YouTube links (youtube_service.hpp): whether a background copy is cached
+  // for offline replay, how many days an unwatched copy is kept, the cache's
+  // size ceiling in decimal gigabytes, and an explicit yt-dlp path (empty =
+  // search the usual places).
+  Q_PROPERTY(bool youtubeCacheEnabled READ youtubeCacheEnabled WRITE
+                 setYoutubeCacheEnabled NOTIFY youtubeCacheEnabledChanged)
+  Q_PROPERTY(int youtubeKeepDays READ youtubeKeepDays WRITE setYoutubeKeepDays
+                 NOTIFY youtubeKeepDaysChanged)
+  Q_PROPERTY(double youtubeCacheLimitGb READ youtubeCacheLimitGb WRITE
+                 setYoutubeCacheLimitGb NOTIFY youtubeCacheLimitGbChanged)
+  Q_PROPERTY(QString youtubeYtDlpPath READ youtubeYtDlpPath WRITE
+                 setYoutubeYtDlpPath NOTIFY youtubeYtDlpPathChanged)
 
 public:
   explicit AppSettings(::wam::StateStore &store, QObject *parent = nullptr);
@@ -54,6 +67,10 @@ public:
   [[nodiscard]] bool preservePitch() const;
   [[nodiscard]] bool scrollGesturesEnabled() const;
   [[nodiscard]] double maximumVolume() const;
+  [[nodiscard]] bool youtubeCacheEnabled() const;
+  [[nodiscard]] int youtubeKeepDays() const;
+  [[nodiscard]] double youtubeCacheLimitGb() const;
+  [[nodiscard]] QString youtubeYtDlpPath() const;
 
   void setAppearance(int appearance);
   void setSeekStepSeconds(int seconds);
@@ -61,6 +78,10 @@ public:
   void setPreservePitch(bool preserve);
   void setScrollGesturesEnabled(bool enabled);
   void setMaximumVolume(double maximum);
+  void setYoutubeCacheEnabled(bool enabled);
+  void setYoutubeKeepDays(int days);
+  void setYoutubeCacheLimitGb(double gigabytes);
+  void setYoutubeYtDlpPath(const QString &path);
 
   // Volume is per window and deliberately not a live setting: each window
   // keeps its own level, and the store records whichever window set one
@@ -76,6 +97,10 @@ signals:
   void preservePitchChanged();
   void scrollGesturesEnabledChanged();
   void maximumVolumeChanged();
+  void youtubeCacheEnabledChanged();
+  void youtubeKeepDaysChanged();
+  void youtubeCacheLimitGbChanged();
+  void youtubeYtDlpPathChanged();
   // Any persisted value changed; the store needs a checkpoint.
   void edited();
 

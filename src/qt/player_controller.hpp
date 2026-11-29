@@ -19,6 +19,7 @@
 #include <QVariantList>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -387,6 +388,20 @@ public:
   // setLastError is a no-op -- the teardown itself is unchanged, only the
   // announcement of it stops.
   void beginTeardown() noexcept { tearing_down_ = true; }
+
+  // Lets the owning window claim an open before any engine sees it (a YouTube
+  // page is resolved to playable streams first). Every open() -- drop, dialog,
+  // argv, menu -- consults it; returning true means "handled".
+  void setOpenInterceptor(std::function<bool(const QUrl &)> interceptor) {
+    open_interceptor_ = std::move(interceptor);
+  }
+  // mediaTitle reads `title` for as long as `source` is the current source: a
+  // resolved stream's own file name is not a title anyone wants to see.
+  void setMediaTitleOverride(const QUrl &source, const QString &title);
+  // Window-level adapters (YouTube resolution) report through the same
+  // toast/dialog channels the engines use.
+  void postNotice(const QString &notice) { setLastNotice(notice); }
+  void postError(const QString &error) { setLastError(error); }
 
   void setCaptionStatus(const QString &status);
 
@@ -858,6 +873,9 @@ private:
   // observed path and can briefly clear during asynchronous replacement.
   QUrl requested_source_;
   QString media_title_;
+  std::function<bool(const QUrl &)> open_interceptor_;
+  QUrl media_title_override_source_;
+  QString media_title_override_;
   QString last_error_;
   QString last_notice_;
   QString export_status_;

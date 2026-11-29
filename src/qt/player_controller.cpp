@@ -284,6 +284,8 @@ void PlayerController::setSource(const QUrl &source) {
 bool PlayerController::open(const QUrl &source) {
   if (source.isEmpty())
     return false;
+  if (open_interceptor_ && open_interceptor_(source))
+    return true;
   // A live scroll sweep belongs to the media being replaced; its settle must
   // not seek the next file to the old target.
   cancelScrollGesture();
@@ -2660,10 +2662,24 @@ void PlayerController::updateSource(const QUrl &source) {
   }
 }
 
+void PlayerController::setMediaTitleOverride(const QUrl &source,
+                                             const QString &title) {
+  media_title_override_source_ = source;
+  media_title_override_ = title;
+  if (!source_.isEmpty() && sourceIdentity(source_) == sourceIdentity(source))
+    updateMediaTitle(media_title_);
+}
+
 void PlayerController::updateMediaTitle(const QString &title) {
-  if (media_title_ == title)
+  const QString &effective =
+      !media_title_override_.isEmpty() && !source_.isEmpty() &&
+              sourceIdentity(source_) ==
+                  sourceIdentity(media_title_override_source_)
+          ? media_title_override_
+          : title;
+  if (media_title_ == effective)
     return;
-  media_title_ = title;
+  media_title_ = effective;
   emit mediaTitleChanged();
 }
 

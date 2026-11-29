@@ -205,6 +205,11 @@ int main() {
   first.state().maximum_volume = 400;
   first.remember("/tmp/a file.mp4", 42.5);
   first.remember("https://example.com/live", 30.0);
+  first.remember("https://www.youtube.com/watch?v=dQw4w9WgXcQ", 61.5);
+  first.state().youtube_cache = false;
+  first.state().youtube_keep_days = 9;
+  first.state().youtube_cache_limit_mb = 2500;
+  first.state().youtube_ytdlp_path = "/opt/my tools/yt-dlp";
   expect(first.dirty(), "state mutation becomes dirty");
   expect(first.save(), "state saves");
   expect(!first.dirty(), "successful save clears dirty state");
@@ -228,6 +233,22 @@ int main() {
   expect(second.positionFor("/tmp/a file.mp4") == 42.5, "position round trips");
   expect(second.positionFor("https://example.com/live") == 0.0,
          "network positions are not persisted");
+  expect(second.positionFor("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == 61.5,
+         "canonical YouTube positions are persisted");
+  expect(!second.state().youtube_cache, "YouTube cache toggle round trips");
+  expect(second.state().youtube_keep_days == 9, "YouTube keep days round trips");
+  expect(second.state().youtube_cache_limit_mb == 2500,
+         "YouTube cache limit round trips");
+  expect(second.state().youtube_ytdlp_path == "/opt/my tools/yt-dlp",
+         "yt-dlp path round trips");
+  {
+    wam::StateStore defaults(path.string() + ".absent");
+    expect(defaults.state().youtube_cache &&
+               defaults.state().youtube_keep_days == 2 &&
+               defaults.state().youtube_cache_limit_mb == 7500 &&
+               defaults.state().youtube_ytdlp_path.empty(),
+           "YouTube defaults: cache on, 2 days, 7.5 GB, automatic yt-dlp");
+  }
 
   {
     std::ofstream legacy(path, std::ios::trunc);

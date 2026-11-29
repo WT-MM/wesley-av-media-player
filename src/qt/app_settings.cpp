@@ -142,6 +142,69 @@ void AppSettings::setMaximumVolume(double maximum) {
   emit edited();
 }
 
+bool AppSettings::youtubeCacheEnabled() const {
+  return store_.state().youtube_cache;
+}
+
+int AppSettings::youtubeKeepDays() const {
+  return store_.state().youtube_keep_days;
+}
+
+double AppSettings::youtubeCacheLimitGb() const {
+  return store_.state().youtube_cache_limit_mb / 1000.0;
+}
+
+QString AppSettings::youtubeYtDlpPath() const {
+  return QString::fromStdString(store_.state().youtube_ytdlp_path);
+}
+
+void AppSettings::setYoutubeCacheEnabled(bool enabled) {
+  if (store_.state().youtube_cache == enabled)
+    return;
+  store_.state().youtube_cache = enabled;
+  emit youtubeCacheEnabledChanged();
+  emit edited();
+}
+
+void AppSettings::setYoutubeKeepDays(int days) {
+  const int bounded = std::clamp(days, ::wam::kMinimumYouTubeKeepDays,
+                                 ::wam::kMaximumYouTubeKeepDays);
+  if (store_.state().youtube_keep_days == bounded)
+    return;
+  store_.state().youtube_keep_days = bounded;
+  emit youtubeKeepDaysChanged();
+  emit edited();
+}
+
+void AppSettings::setYoutubeCacheLimitGb(double gigabytes) {
+  if (!std::isfinite(gigabytes))
+    return;
+  const int bounded = static_cast<int>(
+      std::clamp(std::llround(gigabytes * 1000.0),
+                 static_cast<long long>(::wam::kMinimumYouTubeCacheMb),
+                 static_cast<long long>(::wam::kMaximumYouTubeCacheMb)));
+  if (store_.state().youtube_cache_limit_mb == bounded)
+    return;
+  store_.state().youtube_cache_limit_mb = bounded;
+  emit youtubeCacheLimitGbChanged();
+  emit edited();
+}
+
+void AppSettings::setYoutubeYtDlpPath(const QString &path) {
+  const QString trimmed = path.trimmed();
+  // The state file is line-oriented; a path that cannot be a line is not one.
+  if (trimmed.contains(QLatin1Char('\n')) || trimmed.contains(QLatin1Char('\r')) ||
+      trimmed.contains(QChar(0)) ||
+      trimmed.size() > static_cast<qsizetype>(::wam::StateStore::kMaxSourceBytes))
+    return;
+  const std::string value = trimmed.toStdString();
+  if (store_.state().youtube_ytdlp_path == value)
+    return;
+  store_.state().youtube_ytdlp_path = value;
+  emit youtubeYtDlpPathChanged();
+  emit edited();
+}
+
 double AppSettings::initialVolume() const {
   return std::clamp(store_.state().volume, 0, ::wam::kUnityVolumePercent) /
          100.0;

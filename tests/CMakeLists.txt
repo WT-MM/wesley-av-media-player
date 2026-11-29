@@ -382,6 +382,14 @@ target_include_directories(wam_launch_rules_test PRIVATE ${PROJECT_SOURCE_DIR}/s
 target_link_libraries(wam_launch_rules_test PRIVATE wam_app_test_seams)
 add_test(NAME launch_rules COMMAND wam_launch_rules_test)
 
+# YouTube link recognition, yt-dlp format selection (from fixture JSON, no
+# network) and the cache eviction policy: the pure half of youtube_*.
+add_executable(wam_youtube_policy_test youtube_policy_test.cpp)
+target_link_libraries(wam_youtube_policy_test PRIVATE wam_app_test_seams)
+target_compile_definitions(wam_youtube_policy_test PRIVATE
+  WAM_YOUTUBE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/youtube")
+add_test(NAME youtube_policy COMMAND wam_youtube_policy_test)
+
 add_executable(wam_jobs_test jobs_test.cpp)
 target_link_libraries(wam_jobs_test PRIVATE wam_app_core)
 add_test(NAME jobs COMMAND wam_jobs_test)
@@ -409,7 +417,7 @@ add_test(NAME picture_in_picture_geometry COMMAND wam_picture_in_picture_geometr
 # tests replace with injected mpv and preview seams. The window manager needs
 # the app's platform window chrome, which no test here drives.
 list(TRANSFORM WAM_APP_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/")
-list(FILTER WAM_APP_SOURCES EXCLUDE REGEX "/window_manager\\.(cpp|hpp)$")
+list(FILTER WAM_APP_SOURCES EXCLUDE REGEX "/(window_manager|youtube_service)\\.(cpp|hpp)$")
 add_library(wam_app_test_seams STATIC EXCLUDE_FROM_ALL ${WAM_APP_SOURCES})
 target_include_directories(wam_app_test_seams PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(wam_app_test_seams PUBLIC WAM_QT_TEST_SEAMS=1)

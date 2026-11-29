@@ -354,5 +354,151 @@ Window {
                 }
             }
         }
+
+        Item {
+            width: 1
+            height: 8
+        }
+
+        // The cache usage and Clear Cache live on the `youtube` context
+        // property (src/qt/youtube_service.hpp).
+        Text {
+            text: "YOUTUBE"
+            color: prefs.secondary
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+            font.letterSpacing: 0.8
+        }
+
+        Text {
+            width: parent.width
+            text: "YouTube links play at once and are saved in the background, so watching again needs no network. Needs yt-dlp (brew install yt-dlp)."
+            color: prefs.secondary
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
+        }
+
+        CheckBox {
+            id: youtubeCacheCheck
+            text: "Cache YouTube videos"
+            Accessible.name: "Cache YouTube videos"
+            // Same binding hazard, same guard as the boxes above.
+            checked: appSettings.youtubeCacheEnabled
+            onToggled: appSettings.youtubeCacheEnabled = checked
+            palette.text: prefs.foreground
+            palette.windowText: prefs.foreground
+
+            Connections {
+                target: appSettings
+                function onYoutubeCacheEnabledChanged() {
+                    youtubeCacheCheck.checked = appSettings.youtubeCacheEnabled;
+                }
+            }
+        }
+
+        GridLayout {
+            width: parent.width
+            columns: 2
+            rowSpacing: 6
+            columnSpacing: 10
+
+            Text {
+                text: "Keep downloads for"
+                color: prefs.foreground
+                font.pixelSize: 13
+                Layout.fillWidth: true
+            }
+            SpinBox {
+                id: keepDaysSpin
+                from: 1
+                to: 365
+                editable: true
+                Accessible.name: "Keep YouTube downloads for this many days"
+                textFromValue: (value, locale) => value + (value === 1 ? " day" : " days")
+                valueFromText: (text, locale) => {
+                    const parsed = parseInt(text, 10);
+                    return isNaN(parsed) ? keepDaysSpin.value : Math.max(1, Math.min(365, parsed));
+                }
+                onValueModified: appSettings.youtubeKeepDays = value
+                palette.text: prefs.foreground
+                palette.base: prefs.quietSurface
+                Binding {
+                    target: keepDaysSpin
+                    property: "value"
+                    value: appSettings.youtubeKeepDays
+                    when: !keepDaysSpin.activeFocus
+                    restoreMode: Binding.RestoreNone
+                }
+            }
+
+            Text {
+                text: "Cache size limit"
+                color: prefs.foreground
+                font.pixelSize: 13
+                Layout.fillWidth: true
+            }
+            // Half-gigabyte steps: the spin value counts halves (15 = 7.5 GB).
+            SpinBox {
+                id: cacheLimitSpin
+                from: 1
+                to: 2000
+                editable: true
+                Accessible.name: "YouTube cache size limit in gigabytes"
+                textFromValue: (value, locale) => (value / 2).toFixed(1) + " GB"
+                valueFromText: (text, locale) => {
+                    const parsed = parseFloat(text);
+                    return isNaN(parsed) ? cacheLimitSpin.value
+                                         : Math.max(1, Math.min(2000, Math.round(parsed * 2)));
+                }
+                onValueModified: appSettings.youtubeCacheLimitGb = value / 2
+                palette.text: prefs.foreground
+                palette.base: prefs.quietSurface
+                Binding {
+                    target: cacheLimitSpin
+                    property: "value"
+                    value: Math.round(appSettings.youtubeCacheLimitGb * 2)
+                    when: !cacheLimitSpin.activeFocus
+                    restoreMode: Binding.RestoreNone
+                }
+            }
+
+            Text {
+                text: "yt-dlp location"
+                color: prefs.foreground
+                font.pixelSize: 13
+                Layout.fillWidth: true
+            }
+            TextField {
+                id: ytDlpField
+                Layout.preferredWidth: 170
+                placeholderText: "Automatic"
+                text: appSettings.youtubeYtDlpPath
+                selectByMouse: true
+                Accessible.name: "Path to yt-dlp, empty to search automatically"
+                color: prefs.foreground
+                onEditingFinished: appSettings.youtubeYtDlpPath = text
+            }
+        }
+
+        RowLayout {
+            width: parent.width
+            spacing: 10
+
+            Text {
+                text: youtube.cacheUsage + " cached"
+                color: prefs.secondary
+                font.pixelSize: 12
+                Layout.fillWidth: true
+            }
+            QuietButton {
+                text: "Clear Cache"
+                accessibleName: "Clear the YouTube cache"
+                compact: true
+                foreground: prefs.foreground
+                hoverColor: prefs.quietSurface
+                pressedColor: prefs.dark ? "#38ffffff" : "#18000000"
+                onClicked: youtube.clearCache()
+            }
+        }
     }
 }

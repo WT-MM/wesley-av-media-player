@@ -1,0 +1,105 @@
+#pragma once
+
+// The pure half of WAM's YouTube support: which URLs are YouTube videos, which
+// of yt-dlp's formats to stream, how separate video and audio reach mpv, and
+// which cached downloads to evict. No process, no filesystem access, no GUI --
+// so tests/youtube_policy_test.cpp proves all of it from fixtures.
+// The QProcess/cache/settings half lives in youtube_service.*.
+
+#include <QByteArray>
+#include <QString>
+#include <QUrl>
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <vector>
+
+namespace wam::qt::youtube {
+
+// A recognised YouTube video link. `startSeconds` is the `t=`/`start=` offset
+// (0 when absent).
+struct Link {
+  QString videoId;
+  double startSeconds = 0.0;
+};
+
+// youtube.com/watch?v=ID, youtu.be/ID, /shorts/ID, /live/ID, /embed/ID on
+// youtube.com, www., m., music. and youtube-nocookie.com. Anything else --
+// including a playlist page with no video id -- is not a YouTube video.
+[[nodiscard]] std::optional<Link> parseLink(const QUrl &url);
+
+// The one key recents/resume state is stored under: never a stream URL, which
+// expires within hours.
+[[nodiscard]] QString canonicalUrl(const QString &videoId);
+
+// The canonical-URL prefix StateStore admits as a persistable resume key.
+inline constexpr const char *kCanonicalPrefix =
+    "https://www.youtube.com/watch?v=";
+
+// "90", "90s", "1m30s", "1h2m3s" -> seconds; nullopt when malformed.
+[[nodiscard]] std::optional<double> parseTimestamp(const QString &text);
+
+struct Selection {
+  QString videoId;
+  QString title;
+  double durationSeconds = 0.0;
+  bool live = false;
+  // The stream mpv opens: a video-only format (with `audio*` below), a
+  // combined format, or for audio-only content an audio format.
+  QString primaryFormatId;
+  QUrl primaryUrl;
+  int primaryHeight = 0;
+  // Empty when `primary` already carries audio.
+  QString audioFormatId;
+  QUrl audioUrl;
+  // Best combined (pre-merged) format within the height cap, or empty. The
+  // cache uses it when no FFmpeg is available to merge separate streams.
+  QString combinedFormatId;
+  // "video+audio" for the background download: the best H.264/HEVC video
+  // within the cap plus AAC in the same language, so the cached MP4 replays
+  // on the native engine -- even when the stream itself is taller VP9/AV1.
+  // Empty when YouTube offers no such pair.
+  QString nativeCacheFormat;
+
+  [[nodiscard]] bool separateAudio() const { return !audioFormatId.isEmpty(); }
+};
+
+// Picks formats from `yt-dlp -J` output. Video: the tallest stream no taller
+// than `maxHeight` (or the shortest above it when none fits), then higher fps,
+// then -- the quality being equal -- H.264 over HEVC over VP9 over AV1, then
+// bitrate. Audio: the original-language track, then, among tracks within 25%
+// of the best bitrate, AAC first. A combined format wins when it is as tall as
+// the separate video would be (or nothing separate exists).
+[[nodiscard]] std::optional<Selection>
+selectFormats(const QByteArray &json, int maxHeight, QString *error = nullptr);
+
+// An mpv EDL document muxing `video` and `audio` (empty for a single stream)
+// into one timeline. Each URL is length-prefixed (%N%) because googlevideo
+// URLs contain raw commas, which are EDL field separators.
+[[nodiscard]] QByteArray edlDocument(const QUrl &video, const QUrl &audio);
+
+// --- cache eviction ---------------------------------------------------------
+
+struct CacheEntry {
+  std::filesystem::path path;
+  std::uintmax_t size = 0;
+  std::chrono::system_clock::time_point lastAccess;
+  bool inUse = false;  // open in a window or being written: never evicted
+};
+
+struct CacheLimits {
+  std::chrono::seconds maxAge{0};
+  std::uintmax_t maxBytes = 0;
+};
+
+// Files to delete: everything not in use whose last access is older than
+// `maxAge`, then the least recently used of the rest until the total (in-use
+// files included) is within `maxBytes`. Ties break on path so the answer is
+// deterministic.
+[[nodiscard]] std::vector<std::filesystem::path>
+chooseEvictions(std::vector<CacheEntry> entries, const CacheLimits &limits,
+                std::chrono::system_clock::time_point now);
+
+} // namespace wam::qt::youtube

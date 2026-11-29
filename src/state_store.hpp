@@ -19,6 +19,15 @@ inline constexpr int kUnityVolumePercent = 100;
 // The engines' own gain ceiling (the native gain stage's kMaximumGain, mpv's
 // volume-max=400).
 inline constexpr int kMaximumVolumePercent = 400;
+// How long an unwatched YouTube download is kept, and the cache's size
+// ceiling in decimal megabytes.
+inline constexpr int kMinimumYouTubeKeepDays = 1;
+inline constexpr int kMaximumYouTubeKeepDays = 365;
+inline constexpr int kMinimumYouTubeCacheMb = 500;
+inline constexpr int kMaximumYouTubeCacheMb = 1000000;
+// The one network source whose resume position is kept: this key names the
+// video, never an expiring stream URL.
+inline constexpr const char* kYouTubeWatchPrefix = "https://www.youtube.com/watch?v=";
 
 enum class AppearanceTheme {
   Light = 0,
@@ -69,6 +78,13 @@ struct PersistentState {
   // 100 disables amplification entirely and 400 is the native gain stage's
   // own kMaximumGain (+12 dB), which nothing may exceed.
   int maximum_volume = 200;
+  // YouTube links: whether a background copy is cached for offline replay,
+  // how long an unwatched copy is kept, the cache's size ceiling (decimal
+  // MB; 7.5 GB by default), and an explicit yt-dlp path (empty = search).
+  bool youtube_cache = true;
+  int youtube_keep_days = 2;
+  int youtube_cache_limit_mb = 7500;
+  std::string youtube_ytdlp_path;
   std::unordered_map<std::string, ResumePosition> positions;
 
   bool operator==(const PersistentState&) const = default;

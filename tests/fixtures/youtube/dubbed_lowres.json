@@ -1,0 +1,107 @@
+{
+ "id": "aaaaaaaaaaa",
+ "title": "Fixture: dubbed, low-res",
+ "duration": 30,
+ "is_live": false,
+ "formats": [
+  {
+   "format_id": "18",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=18&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "https",
+   "ext": "mp4",
+   "vcodec": "avc1.42001E",
+   "acodec": "mp4a.40.2",
+   "height": 360,
+   "fps": 30,
+   "tbr": 500.0,
+   "language_preference": -1
+  },
+  {
+   "format_id": "134",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=134&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "https",
+   "ext": "mp4",
+   "vcodec": "avc1.4d401e",
+   "acodec": "none",
+   "height": 360,
+   "width": 640,
+   "fps": 30,
+   "tbr": 1000.0,
+   "language_preference": -1
+  },
+  {
+   "format_id": "243",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=243&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "https",
+   "ext": "mp4",
+   "vcodec": "vp9",
+   "acodec": "none",
+   "height": 360,
+   "width": 640,
+   "fps": 30,
+   "tbr": 1000.0,
+   "language_preference": -1
+  },
+  {
+   "format_id": "135",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=135&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "https",
+   "ext": "mp4",
+   "vcodec": "avc1.4d401f",
+   "acodec": "none",
+   "height": 480,
+   "width": 853,
+   "fps": 30,
+   "tbr": 1000.0,
+   "language_preference": -1
+  },
+  {
+   "format_id": "140-0",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=140-0&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "https",
+   "ext": "m4a",
+   "vcodec": "none",
+   "acodec": "mp4a.40.2",
+   "abr": 129.0,
+   "tbr": 129.0,
+   "audio_channels": 2,
+   "language_preference": -1
+  },
+  {
+   "format_id": "251-0",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=251-0&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "https",
+   "ext": "m4a",
+   "vcodec": "none",
+   "acodec": "opus",
+   "abr": 130.0,
+   "tbr": 130.0,
+   "audio_channels": 2,
+   "language_preference": -1
+  },
+  {
+   "format_id": "140-1",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=140-1&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "https",
+   "ext": "m4a",
+   "vcodec": "none",
+   "acodec": "mp4a.40.2",
+   "abr": 129.0,
+   "tbr": 129.0,
+   "audio_channels": 2,
+   "language_preference": 10
+  },
+  {
+   "format_id": "251-1",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=251-1&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "https",
+   "ext": "m4a",
+   "vcodec": "none",
+   "acodec": "opus",
+   "abr": 300.0,
+   "tbr": 300.0,
+   "audio_channels": 2,
+   "language_preference": 10
+  }
+ ]
+}

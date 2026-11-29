@@ -25,6 +25,7 @@ namespace wam::qt {
 class MacWindowChrome;
 class PlayerController;
 class WindowManager;
+class YouTubeService;
 
 // Process-wide cap on simultaneously open player windows.
 //
@@ -137,7 +138,15 @@ public:
   // store. Called for every window at each persistence checkpoint.
   void rememberTrackedPosition();
 
+  // Plays a source that stands in for another identity (a resolved YouTube
+  // stream or its cached download): resume state is keyed by `stateKey`
+  // (empty = not resumable), the title reads `title`, and a `startSeconds`
+  // past the resume margin (a link's t=) overrides any saved position.
+  void playResolved(const QUrl &playable, const QString &stateKey,
+                    const QString &title, double startSeconds);
+
 private:
+  [[nodiscard]] QString stateKeyFor(const QUrl &source) const;
   void wireResumeTracking();
   void applyPendingResume();
   void rememberPosition(const ResumeSnapshot &snapshot);
@@ -148,6 +157,10 @@ private:
   MacWindowChrome *chrome_ = nullptr;
   QObject *qml_root_ = nullptr;
   QQuickWindow *window_ = nullptr;
+
+  QUrl resolved_source_;
+  QString resolved_state_key_;
+  bool opening_resolved_ = false;
 
   ResumeTracker resume_tracker_;
   // The remembered position to resume this media at, until it applies or the
@@ -183,6 +196,7 @@ public:
   WindowManager &operator=(const WindowManager &) = delete;
 
   [[nodiscard]] ::wam::StateStore &stateStore() { return store_; }
+  [[nodiscard]] YouTubeService &youtube() { return *youtube_; }
 
   // Installs the one desktop menu bar (qml/AppMenu.qml). It belongs to the
   // application rather than to any window, so it survives the last window
@@ -234,6 +248,11 @@ public:
   // QML-facing, from qml/Main.qml and the desktop menu bar.
   Q_INVOKABLE void showPreferences();
   Q_INVOKABLE void openMedia();
+  // File > Open URL… (Cmd-U): asks the focused window to show its URL sheet,
+  // whose answer comes back through openUrlText().
+  Q_INVOKABLE void openUrlDialog();
+  // Typed or pasted text -> openUrl(), for anything that parses as a URL.
+  Q_INVOKABLE bool openUrlText(const QString &text);
   // The "h" macro and the View menu's Hide and Pause All: pause every window's
   // playback, then hide the whole application. Unhiding restores the windows
   // exactly as they were, still paused -- nothing ever resumes on its own.
@@ -256,6 +275,7 @@ private:
   QTimer *checkpoint_timer_ = nullptr;
   ::wam::StateCheckpointGate checkpoint_;
   QObject *menu_bar_ = nullptr;
+  YouTubeService *youtube_ = nullptr;
 
 public:
   // The app-level menu bar object, for the WAM_TEST_WINDOW_SCRIPT `menu` verb.
