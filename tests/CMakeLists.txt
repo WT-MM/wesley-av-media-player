@@ -801,7 +801,7 @@ if(APPLE)
     # Bug properties over the session's stateful pieces, driven through the
     # fakes lifted into tests/support/ (ObjC++, test-seams backend).
     add_executable(wam_bug_properties_session_test
-      bug_properties_session_test.mm)
+      bug_properties_session_test.mm bug_properties_session_audio_test.mm)
     target_link_libraries(wam_bug_properties_session_test PRIVATE
       wam_macos_native_backend_test_seams)
     add_test(NAME bug_properties_session

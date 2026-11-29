@@ -599,6 +599,10 @@ void metricsPublishIffAReasonIsArmed() {
 
 }  // namespace
 
+namespace wam::test {
+void audioOutputBugProperties();  // bug_properties_session_audio_test.mm
+}  // namespace wam::test
+
 int main(int argc, char** argv) {
   if (argc == 2 && std::string(argv[1]) == "--known-failures-due-hint") {
     forAll("NEW-VC a not-yet-due frame always leaves a due deadline", 0xB5300,
@@ -612,6 +616,7 @@ int main(int argc, char** argv) {
   previewLaneFailureNeverBlocksTheTransport();
   nearEndCommitHoldsEndingForItsRunCommand();
   metricsPublishIffAReasonIsArmed();
+  wam::test::audioOutputBugProperties();
   if (failures != 0) {
     std::cerr << failures << " session bug propert(ies) failed\n";
     return EXIT_FAILURE;
