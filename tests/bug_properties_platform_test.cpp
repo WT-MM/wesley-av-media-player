@@ -584,9 +584,66 @@ void quarterTurnsAreClassifiedOnTheLinearPart() {
   });
 }
 
+// F-15 (B246 counterpart half, 04d35bd): the display route's output-surface
+// contract rejected the full-range 4:2:0 formats an unpinned VideoToolbox
+// session returns, so the first frame failed to drain. Rule: for each pinned
+// video-range 4:2:0 and 4:2:2 family the full-range counterpart is that
+// family's full-range twin (same depth and subsampling), each 4:2:0 twin has
+// a lossless form of its own, and no format outside those families has a
+// counterpart -- so the widened set names both ranges of every family once.
+void fullRangeTwinsAreTheSameFamily() {
+  struct Family {
+    OSType video, full, losslessVideo, losslessFull;
+  };
+  const Family families[] = {
+      {kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+       kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+       kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarVideoRange,
+       kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarFullRange},
+      {kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+       kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
+       kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarVideoRange,
+       0x26786630},
+      {kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange,
+       kCVPixelFormatType_422YpCbCr8BiPlanarFullRange, 0, 0},
+      {kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+       kCVPixelFormatType_422YpCbCr10BiPlanarFullRange,
+       kCVPixelFormatType_Lossless_422YpCbCr10PackedBiPlanarVideoRange, 0},
+  };
+  int failed = 0;
+  const auto check = [&failed](bool ok, OSType format, const char* what) {
+    if (!ok && ++failed <= 3) {
+      std::cerr << "FAIL: F-15 format " << std::hex << format << std::dec
+                << ": " << what << '\n';
+    }
+  };
+  for (const Family& family : families) {
+    check(wam::macos::fullRangeCounterpartFormat(family.video) == family.full,
+          family.video, "full-range twin is not the same family");
+    check(wam::macos::fullRangeCounterpartFormat(family.full) == 0, family.full,
+          "a full-range format has a further counterpart");
+    check(wam::macos::losslessCounterpartFormat(family.video) ==
+              family.losslessVideo,
+          family.video, "lossless form of the video-range format");
+    check(wam::macos::losslessCounterpartFormat(family.full) == family.losslessFull,
+          family.full, "lossless form of the full-range twin");
+  }
+  for (const OSType other :
+       {OSType{kCVPixelFormatType_32BGRA}, OSType{kCVPixelFormatType_422YpCbCr8},
+        OSType{kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange},
+        OSType{kCVPixelFormatType_64RGBALE}, OSType{0}}) {
+    check(wam::macos::fullRangeCounterpartFormat(other) == 0 &&
+              wam::macos::losslessCounterpartFormat(other) == 0,
+          other, "a format outside the families has a counterpart");
+  }
+  expect(failed == 0, "F-15 full-range twins are the same family: " +
+                          std::to_string(failed) + " failing check(s)");
+}
+
 }  // namespace
 
 int main() {
+  fullRangeTwinsAreTheSameFamily();
   decodeStartNeverPassesTheTarget();
   admittedRatesAreTheProvenSet();
   everyAdmittedSurfaceFitsTheBudget();
