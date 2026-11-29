@@ -25,7 +25,7 @@ public:
   struct Stream {
     int codecId{};
     int containerTrackId{};
-    bool video{}, audio{}, attached{}, unsupportedMetadata{};
+    bool video{}, audio{}, attached{}, unsupportedMetadata{}, defaultTrack{};
     unsigned primaries{}, transfer{}, matrix{};
     bool fullRange{}, rangeSpecified{};
     unsigned width{}, height{}, rate{}, channels{}, frameSize{};
@@ -54,6 +54,8 @@ public:
   unsigned streamCount() const noexcept;
   Stream stream(unsigned) const noexcept;
   const char *codecName(unsigned) const noexcept;
+  // A stream metadata tag ("language", "title"), or empty.
+  std::string streamTag(unsigned, const char *key) const;
   const char *formatName() const noexcept;
 
 private:

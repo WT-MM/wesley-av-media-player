@@ -403,6 +403,8 @@ struct ElementaryStream {
   bool ac3Descriptor{false};
   bool eac3Descriptor{false};
   bool registrationAc3{false};
+  // ISO_639_language_descriptor (0x0A): the first code, NUL-terminated.
+  std::array<char, 4> language{};
 
   friend constexpr bool operator==(const ElementaryStream&,
                                    const ElementaryStream&) = default;
