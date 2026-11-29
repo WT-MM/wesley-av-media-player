@@ -394,6 +394,7 @@
 				<string>com.apple.coreaudio-format</string>
 			</array>
 		</dict>
+${WAM_WSC_PLIST_DOCUMENT_TYPE}
 	</array>
 
 	<!--
@@ -501,5 +502,6 @@
 			</dict>
 		</dict>
 	</array>
+${WAM_WSC_PLIST_EXPORTED_TYPE}
 </dict>
 </plist>

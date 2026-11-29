@@ -72,6 +72,7 @@
 				</array>
 			</dict>
 		</dict>
+@WAM_WSC_PLIST_TYPE_DECLARATION@
 	</array>
 
 	<key>NSExtension</key>
@@ -114,6 +115,7 @@
 				<string>org.webmproject.webm</string>
 				<string>public.mpeg-2-transport-stream</string>
 				<string>public.avchd-mpeg-2-transport-stream</string>
+@WAM_WSC_PLIST_QUICKLOOK_TYPE@
 			</array>
 
 			<!--

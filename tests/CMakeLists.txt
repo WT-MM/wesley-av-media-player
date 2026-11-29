@@ -1657,6 +1657,11 @@ if(WAM_ENABLE_WSC AND WAM_ENABLE_MACOS_NATIVE_VIDEO)
         "${WAM_WSC_FIXTURE_DIR}/wsc-av.mkv" "${WAM_WSC_FIXTURE_DIR}/wsc-clip.wsc")
     set_tests_properties(macos_quicklook_thumbnail_wsc PROPERTIES TIMEOUT 30
       FIXTURES_REQUIRED wsc_media)
+    # Raw .wsc is a declared document type: exported by the app, imported and
+    # claimed for thumbnails by the appex (packaging/*Info.plist*).
+    add_test(NAME macos_wsc_uti COMMAND /bin/sh -c
+      "plutil -lint \"$1\" \"$2\" >/dev/null && plutil -extract UTExportedTypeDeclarations.0.UTTypeIdentifier raw \"$1\" | grep -qx \"$3\" && plutil -extract CFBundleDocumentTypes xml1 -o - \"$1\" | grep -q \"<string>$3</string>\" && test \"$(plutil -convert xml1 -o - \"$2\" | grep -c \"<string>$3</string>\")\" -eq 2"
+      sh "$<TARGET_BUNDLE_CONTENT_DIR:wam>/Info.plist" "${WAM_QUICKLOOK_INFO_PLIST}" "${WAM_WSC_UTI}")
   endif()
 endif()
 

@@ -93,6 +93,49 @@ if(WAM_ENABLE_WSC)
   add_custom_command(
     OUTPUT "${PROJECT_BINARY_DIR}/cargo/wsc_ffi/release/libwsc_ffi.a"
     APPEND DEPENDS ${wam_wsc_workspace_sources})
+  # Raw .wsc as a document type WAM owns (exported by the app, imported by
+  # the QuickLook appex, which must declare it itself -- see its Info.plist),
+  # so Finder routes .wsc to WAM and asks WAMThumbnail.appex for thumbnails.
+  # An OFF build substitutes nothing.
+  set(WAM_WSC_UTI "com.wesleymaa.wam.wsc")
+  set(wam_wsc_type_body "			<key>UTTypeIdentifier</key>
+			<string>${WAM_WSC_UTI}</string>
+			<key>UTTypeDescription</key>
+			<string>WSC Screen Recording</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.movie</string>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>wsc</string>
+				</array>
+			</dict>")
+  set(WAM_WSC_PLIST_EXPORTED_TYPE "	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+${wam_wsc_type_body}
+		</dict>
+	</array>")
+  set(WAM_WSC_PLIST_TYPE_DECLARATION "		<dict>
+${wam_wsc_type_body}
+		</dict>")
+  set(WAM_WSC_PLIST_DOCUMENT_TYPE "		<dict>
+			<key>CFBundleTypeName</key>
+			<string>WSC Screen Recording</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>${WAM_WSC_UTI}</string>
+			</array>
+		</dict>")
+  set(WAM_WSC_PLIST_QUICKLOOK_TYPE "				<string>${WAM_WSC_UTI}</string>")
   # wsc-vt (v3 regions) calls VideoToolbox and CoreMedia directly.
   target_link_libraries(wam_rust_wsc_ffi INTERFACE
     "-framework VideoToolbox" "-framework CoreMedia"
