@@ -673,6 +673,107 @@ bool NativeLayerHostView::setOpacity(double opacity) noexcept {
   }
 }
 
+bool NativeLayerHostView::setColorCube(const float* rgb, int dimension) noexcept {
+  if (impl_ == nullptr || ![NSThread isMainThread] || dimension < 0 || dimension > 64 ||
+      (dimension > 0 && rgb == nullptr)) {
+    return false;
+  }
+  @autoreleasepool {
+    CALayer* container = impl_->hostView.layer;
+    if (container == nil) return false;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (dimension < 2) {
+      container.filters = nil;
+    } else {
+      // CoreImage wants RGBA floats; alpha passes through as 1.
+      const std::size_t count = std::size_t(dimension) * dimension * dimension;
+      NSMutableData* data = [NSMutableData dataWithLength:count * 4 * sizeof(float)];
+      float* out = static_cast<float*>(data.mutableBytes);
+      for (std::size_t i = 0; i < count; ++i) {
+        out[i * 4 + 0] = rgb[i * 3 + 0];
+        out[i * 4 + 1] = rgb[i * 3 + 1];
+        out[i * 4 + 2] = rgb[i * 3 + 2];
+        out[i * 4 + 3] = 1.0f;
+      }
+      CIFilter* cube = [CIFilter filterWithName:@"CIColorCubeWithColorSpace"];
+      if (cube != nil) {
+        [cube setValue:@(dimension) forKey:@"inputCubeDimension"];
+        [cube setValue:data forKey:@"inputCubeData"];
+        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        [cube setValue:(__bridge id)srgb forKey:@"inputColorSpace"];
+        CGColorSpaceRelease(srgb);
+        // On the container, so it grades the composited video (after any
+        // Vivid exposure on the video layer itself) and never fights the
+        // video layer's own filters.
+        container.filters = @[ cube ];
+      }
+    }
+    [CATransaction commit];
+    return true;
+  }
+}
+
+bool NativeLayerHostView::setContentTransform(const double* m, const double* mask) noexcept {
+  if (impl_ == nullptr || ![NSThread isMainThread]) {
+    return false;
+  }
+  @autoreleasepool {
+    CALayer* container = impl_->hostView.layer;
+    CALayer* video = impl_->layer;
+    if (container == nil || video == nil) return false;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    container.sublayerTransform = CATransform3DIdentity;
+    if (m == nullptr) {
+      video.mask = nil;
+      [CATransaction commit];
+      return true;
+    }
+    for (int i = 0; i < 6; ++i)
+      if (!std::isfinite(m[i])) {
+        [CATransaction commit];
+        return false;
+      }
+    const CGRect bounds = container.bounds;
+    const bool flipped = container.geometryFlipped || impl_->hostView.isFlipped;
+    // Top-left in, the container's own (bottom-left unless flipped) out.
+    const auto toLayer = [&](CGRect r) {
+      return flipped ? r : CGRectMake(r.origin.x, bounds.size.height - r.origin.y - r.size.height, r.size.width,
+                                      r.size.height);
+    };
+    if (mask != nullptr) {
+      // The mask lives in the video layer's coordinates, converted while the
+      // container carries no transform.
+      const CGRect inContainer = toLayer(CGRectMake(mask[0], mask[1], mask[2], mask[3]));
+      CAShapeLayer* shape = [CAShapeLayer layer];
+      shape.frame = video.bounds;
+      CGPathRef path = CGPathCreateWithRect([container convertRect:inContainer toLayer:video], nullptr);
+      shape.path = path;
+      CGPathRelease(path);
+      shape.fillColor = NSColor.blackColor.CGColor;
+      video.mask = shape;
+    } else {
+      video.mask = nil;
+    }
+    // The matrix in container coordinates: conjugate by the y flip when the
+    // container is not flipped, then express it about the container's anchor,
+    // which is what sublayerTransform is applied around.
+    CGAffineTransform a = CGAffineTransformMake(m[0], m[1], m[2], m[3], m[4], m[5]);
+    if (!flipped) {
+      const CGAffineTransform flip = CGAffineTransformMake(1, 0, 0, -1, 0, bounds.size.height);
+      a = CGAffineTransformConcat(CGAffineTransformConcat(flip, a), flip);
+    }
+    const CGPoint anchor = CGPointMake(bounds.origin.x + container.anchorPoint.x * bounds.size.width,
+                                       bounds.origin.y + container.anchorPoint.y * bounds.size.height);
+    a = CGAffineTransformConcat(CGAffineTransformConcat(CGAffineTransformMakeTranslation(anchor.x, anchor.y), a),
+                                CGAffineTransformMakeTranslation(-anchor.x, -anchor.y));
+    container.sublayerTransform = CATransform3DMakeAffineTransform(a);
+    [CATransaction commit];
+    return true;
+  }
+}
+
 bool NativeLayerHostView::bringToFront() noexcept {
   if (impl_ == nullptr || ![NSThread isMainThread]) {
     return false;

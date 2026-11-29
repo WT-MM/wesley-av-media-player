@@ -188,8 +188,8 @@ Item {
         }
 
         Item { width: 1; height: 8; visible: panel.source !== null && panel.source.title }
-        // Effects (pictures): colour, then transform. Export applies them; the
-        // preview shows a badge instead of a mismatched picture.
+        // Effects (pictures): colour, then transform -- shown live in the
+        // program monitor with the export's own maths.
         readonly property bool picture: panel.clip !== null && panel.clip.trackKind === "video"
         function fx(key, v) {
             const change = {};
@@ -285,14 +285,6 @@ Item {
                     onClicked: details.fx("flipV", !panel.clip.flipV)
                 }
             }
-        }
-        Text {
-            visible: details.picture && panel.clip.effects
-            width: parent.width
-            wrapMode: Text.WordWrap
-            text: "Colour and transform effects show in the export; the preview shows the clip without them."
-            color: panel.theme.text3
-            font.pixelSize: panel.theme.small
         }
         Item { width: 1; height: 8; visible: details.picture }
 

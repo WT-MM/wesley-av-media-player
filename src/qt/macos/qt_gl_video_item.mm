@@ -3229,7 +3229,26 @@ void QtGlVideoItem::setLayerHost(const std::shared_ptr<NativeLayerHostView>& hos
   if (host != nullptr) {
     if (layer_opacity_ != 1.0) static_cast<void>(host->setOpacity(layer_opacity_));
     if (layer_on_top_) static_cast<void>(host->bringToFront());
+    if (layer_cube_dimension_ > 0 || layer_transform_) applyLayerEffects();
   }
+}
+
+void QtGlVideoItem::setLayerEffects(std::vector<float> cube, int dimension,
+                                    std::optional<std::array<double, 10>> transform) {
+  if (layer_cube_ == cube && layer_cube_dimension_ == dimension && layer_transform_ == transform) return;
+  const bool had = layer_cube_dimension_ > 0 || layer_transform_;
+  layer_cube_ = std::move(cube);
+  layer_cube_dimension_ = dimension;
+  layer_transform_ = transform;
+  if (had || layer_cube_dimension_ > 0 || layer_transform_) applyLayerEffects();
+}
+
+void QtGlVideoItem::applyLayerEffects() {
+  const auto host = layer_host_.lock();
+  if (host == nullptr) return;
+  static_cast<void>(host->setColorCube(layer_cube_dimension_ > 0 ? layer_cube_.data() : nullptr, layer_cube_dimension_));
+  static_cast<void>(host->setContentTransform(layer_transform_ ? layer_transform_->data() : nullptr,
+                                              layer_transform_ ? layer_transform_->data() + 6 : nullptr));
 }
 
 void QtGlVideoItem::setLayerOpacity(double opacity) {

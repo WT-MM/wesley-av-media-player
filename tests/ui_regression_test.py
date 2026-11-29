@@ -749,6 +749,64 @@ elif case == 'editoredit':
     check(len(reopened['tracks']) == 2 and reopened['markers'] == 2 and reopened['tracks'][0][0]['label'] == 5,
           f'removed track gone, markers and label survive save and open: {reopened}')
     check(project.read_text().startswith('wam-timeline 6\n') and '\nmarker ' in project.read_text(), 'format 6 on disk')
+elif case == 'editorfxagree':
+    # Effects live in the program monitor must match the exported frame:
+    # the same Rust LUT and view transform drive both. A mid-tone split
+    # (128,96,64 | 64,96,128) graded and transformed four ways; at interior
+    # points of each half (away from the colour edge, whose blur differs
+    # between decoders) preview and export must agree within 8 levels per
+    # channel (LUT interpolation: trilinear on screen, tetrahedral in lut3d;
+    # one YUV->RGB rounding each way). libmpv (WMV) through Qt's grab;
+    # native (MP4) through a window-server capture, skipped with its reason
+    # while the screen is locked.
+    mid = root / 'fx-mid.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                    'color=c=0x806040:size=320x360:rate=30[l];color=c=0x406080:size=320x360:rate=30[r];[l][r]hstack',
+                    '-t', '4', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-x264-params', 'keyint=1',
+                    str(mid)], check=True, timeout=60)
+    midwmv = root / 'fx-mid.wmv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(mid), '-c:v', 'wmv2', '-q:v', '2', str(midwmv)],
+                   check=True, timeout=60)
+    def pixel(path, x, y, at=None):
+        args = [a.ffmpeg, '-v', 'error'] + (['-ss', str(at)] if at is not None else []) + [
+            '-i', str(path), '-frames:v', '1', '-vf', f'crop=2:2:{int(x)}:{int(y)}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
+        raw = subprocess.run(args, capture_output=True).stdout
+        return tuple(raw[:3]) if len(raw) >= 3 else None
+    sets = [('none', 'contrast:100'), ('grade-flip', 'temperature:60:contrast:130:flipH:true'),
+            ('grey', 'saturation:0:exposure:0.5'), ('crop-rotate', 'cropL:20:rotation:180')]
+    points = [(0.3, 0.5), (0.7, 0.5), (0.42, 0.8), (0.58, 0.25)]
+    for source, grab in ((midwmv, 'editorgrab'), (mid, 'editorvideograb')):
+        route = source.suffix[1:]
+        for name, fx in sets:
+            preview, exported = root / f'fx-{route}-{name}.png', root / f'fx-{route}-{name}.mp4'
+            preview.unlink(missing_ok=True)
+            exported.unlink(missing_ok=True)
+            script = ','.join(['action:0:openEditor@1500', f'editorimport:{source}@1500', 'editordrop:0:0:0@1500',
+                               f'editorclip:0:0:fx:{fx}@300', 'editorplayhead:1@2500', 'editorgeometry@200',
+                               f'{grab}:{preview}@800', 'editorformat:0@100', f'editorexport:{exported}@5000'])
+            log, reports, _ = run(f'fx-{route}-{name}', [], script, ms=16000)
+            check(exported.exists(), f'{route}/{name}: exported')
+            if not preview.exists():
+                if route == 'mp4' and screen_locked():
+                    print(f'fx-{route}-{name}: SKIPPED the preview comparison -- the screen is locked, so the window '
+                          'server gives no capture of the native layer', flush=True)
+                    continue
+                check(False, f'{route}/{name}: the preview was captured')
+                continue
+            g = of(reports, 'test_editor_geometry')[0]
+            vx, vy, vw, vh = [float(v) for v in (g['video'] if isinstance(g['video'], list) else g['video'].split(','))]
+            scale = float(g['scale'])
+            fw = min(vw, vh * 16 / 9)
+            fh = fw * 9 / 16
+            fx0, fy0 = vx + (vw - fw) / 2, vy + (vh - fh) / 2
+            worst = 0
+            for px, py in points:
+                p = pixel(preview, (fx0 + fw * px) * scale, (fy0 + fh * py) * scale)
+                e = pixel(exported, 1920 * px, 1080 * py, 1.0)
+                d = max(abs(u - v) for u, v in zip(p, e)) if p and e else 999
+                worst = max(worst, d)
+                check(d <= 8, f'{route}/{name} at {px},{py}: preview {p} vs export {e}')
+            print(f'fx-{route}-{name}: worst channel difference {worst}', flush=True)
 elif case == 'editorcuts':
     # Gap-free preview: four 2 s clips from three sources play through; every
     # cut must be taken by the pre-cued second session (WAM_TEST_EDITOR_CUT

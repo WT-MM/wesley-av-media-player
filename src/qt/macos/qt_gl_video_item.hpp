@@ -1,5 +1,9 @@
 #pragma once
 
+#include <vector>
+
+#include <array>
+
 #include "platform/macos/native_video_presenter.hpp"
 
 #include <QQuickItem>
@@ -178,6 +182,11 @@ class QtGlVideoItem final : public QQuickItem {
   // false) leave a host exactly as it always was.
   void setLayerOpacity(double opacity);
   void setLayerOnTop(bool on_top);
+  // Effects on the layer (the editor's preview): a colour cube (dimension
+  // cubed RGB floats; empty = none) and a transform + crop mask (see
+  // NativeLayerHostView::setContentTransform; nullopt = none). Carried to
+  // later hosts; none by default.
+  void setLayerEffects(std::vector<float> cube, int dimension, std::optional<std::array<double, 10>> transform);
 
   explicit QtGlVideoItem(QQuickItem* parent = nullptr);
   ~QtGlVideoItem() override;
@@ -270,6 +279,10 @@ class QtGlVideoItem final : public QQuickItem {
   std::optional<QRectF> layer_viewport_;
   double layer_opacity_ = 1.0;
   bool layer_on_top_ = false;
+  std::vector<float> layer_cube_;
+  int layer_cube_dimension_ = 0;
+  std::optional<std::array<double, 10>> layer_transform_;
+  void applyLayerEffects();
 };
 
 }  // namespace wam::macos

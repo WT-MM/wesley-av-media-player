@@ -4,7 +4,7 @@
 //! boundary (panic = "abort" in Cargo.toml in any case).
 #![allow(unsafe_code)]
 
-use crate::{cache, color, keys, mix, peaks, waveform};
+use crate::{cache, color, keys, mix, peaks, view, waveform};
 use std::slice;
 
 /// Opaque to C: an in-progress peak extraction.
@@ -344,6 +344,50 @@ pub unsafe extern "C" fn wam_keys_expression(
         dest[text.len()] = 0;
     }
     text.len()
+}
+
+/// See [`view::transform`]: crop fractions (1/10000), rotation in
+/// centi-degrees (the project file's units). Writes 6 matrix values and 4
+/// mask values; also the output size (2) when `size` is not null.
+///
+/// # Safety
+/// `matrix` valid for 6 writes, `mask` for 4, `size` null or for 2.
+#[no_mangle]
+pub unsafe extern "C" fn wam_effect_view(
+    src_w: f64,
+    src_h: f64,
+    view_w: f64,
+    view_h: f64,
+    crop: *const i32,
+    rotation_cdeg: i32,
+    flip_h: bool,
+    flip_v: bool,
+    matrix: *mut f64,
+    mask: *mut f64,
+    size: *mut f64,
+) -> bool {
+    if crop.is_null()
+        || matrix.is_null()
+        || mask.is_null()
+        || !(src_w > 0.0 && src_h > 0.0 && view_w > 0.0 && view_h > 0.0)
+    {
+        return false;
+    }
+    let c = unsafe { slice::from_raw_parts(crop, 4) };
+    let shape = view::Shape {
+        crop: [0, 1, 2, 3].map(|i| f64::from(c[i]) / 10000.0),
+        rotation_deg: f64::from(rotation_cdeg) / 100.0,
+        flip_h,
+        flip_v,
+    };
+    let (m, k) = view::transform(src_w, src_h, view_w, view_h, &shape);
+    unsafe { slice::from_raw_parts_mut(matrix, 6) }.copy_from_slice(&m);
+    unsafe { slice::from_raw_parts_mut(mask, 4) }.copy_from_slice(&k);
+    if !size.is_null() {
+        let (w, h) = view::output_size(src_w, src_h, &shape);
+        unsafe { slice::from_raw_parts_mut(size, 2) }.copy_from_slice(&[w, h]);
+    }
+    true
 }
 
 #[cfg(test)]

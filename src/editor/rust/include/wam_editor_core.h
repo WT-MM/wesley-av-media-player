@@ -46,6 +46,10 @@ double wam_keys_eval(const double *ats, const double *values, const uint8_t *eas
 size_t wam_keys_expression(const double *ats, const double *values, const uint8_t *eases, size_t count,
                            const char *var, double fallback, uint8_t *out, size_t capacity);
 
+/* The export's crop/flip/rotate/fit as a 2D transform of a player's default picture. */
+bool wam_effect_view(double src_w, double src_h, double view_w, double view_h, const int32_t *crop,
+                     int32_t rotation_cdeg, bool flip_h, bool flip_v, double *matrix, double *mask, double *size);
+
 #ifdef __cplusplus
 }
 #endif

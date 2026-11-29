@@ -111,6 +111,8 @@ Item {
                 height: place === null ? 0 : placed ? place.h * picture.height : viewer.height
                 z: upper ? 1 : 0
                 layerOnTop: upper
+                // The clip's effects, live (the export's LUT and transform).
+                effects: place === null ? ({}) : (monitor.editor.layerEffects[index] || ({}))
                 layerOpacity: upper ? comp.opacity : 1
                 controller: index === 0 ? monitor.editor.previewA : monitor.editor.previewB
                 followsItemRect: true
@@ -172,27 +174,6 @@ Item {
             text: monitor.editor.duration > 0 ? "Move the playhead over a clip" : "The program plays here"
             color: "#8a909b"
             font.pixelSize: monitor.theme.body
-        }
-    }
-
-    // Effects the preview does not show: said, not faked.
-    Rectangle {
-        objectName: "effectsBadge"
-        visible: monitor.editor.effectsUnpreviewed && viewer.showing
-        x: viewer.x + 8
-        y: viewer.y + 8
-        width: badgeText.implicitWidth + 16
-        height: 22
-        radius: 11
-        color: "#cc1d2026"
-        Accessible.role: Accessible.StaticText
-        Accessible.name: badgeText.text
-        Text {
-            id: badgeText
-            anchors.centerIn: parent
-            text: "Effects preview unavailable · shown in export"
-            color: "#ffffff"
-            font.pixelSize: monitor.theme.small
         }
     }
 

@@ -359,6 +359,20 @@ QVariantList EditorController::media() const {
   return result;
 }
 
+namespace {
+// The picture size the export fits into a box: the source after its crop
+// and rotation (the Rust core's output_size).
+std::pair<double, double> effectedSize(const ed::Clip &clip, const ed::Media &m) {
+  const ed::ClipEffects &fx = clip.effects;
+  if (!fx.transform() || m.width <= 0 || m.height <= 0)
+    return {double(m.width), double(m.height)};
+  const std::int32_t crop[4] = {fx.crop_l, fx.crop_t, fx.crop_r, fx.crop_b};
+  double matrix[6], mask[4], size[2] = {double(m.width), double(m.height)};
+  wam_effect_view(m.width, m.height, m.width, m.height, crop, fx.rotation_cdeg, fx.flip_h, fx.flip_v, matrix, mask, size);
+  return {size[0], size[1]};
+}
+} // namespace
+
 QVariantMap EditorController::previewPlacement() const {
   QVariantMap whole{{QStringLiteral("x"), 0.0}, {QStringLiteral("y"), 0.0}, {QStringLiteral("w"), 1.0},
                     {QStringLiteral("h"), 1.0}, {QStringLiteral("placed"), false}};
@@ -375,7 +389,8 @@ QVariantMap EditorController::previewPlacement() const {
   if (m == nullptr || (pos_x == 0 && pos_y == 0 && scale == ed::kPlacementUnity))
     return whole;
   double r[4] = {0, 0, 0, 0};
-  wam_place(t.width, t.height, m->width, m->height, scale, pos_x, pos_y, r);
+  const auto [ew, eh] = effectedSize(clip, *m);
+  wam_place(t.width, t.height, ew, eh, scale, pos_x, pos_y, r);
   return {{QStringLiteral("x"), r[0] / t.width}, {QStringLiteral("y"), r[1] / t.height},
           {QStringLiteral("w"), r[2] / t.width}, {QStringLiteral("h"), r[3] / t.height},
           {QStringLiteral("placed"), true}};
@@ -1617,8 +1632,8 @@ QVariantMap EditorController::composite() const {
   if (!composite_->dissolve) {
     const ed::Media *m = t.findMedia(top.media);
     double r[4] = {0, 0, 0, 0};
-    wam_place(t.width, t.height, m ? m->width : 0, m ? m->height : 0, composite_->scale, composite_->pos_x,
-              composite_->pos_y, r);
+    const auto [ew, eh] = m ? effectedSize(top, *m) : std::pair<double, double>{0, 0};
+    wam_place(t.width, t.height, ew, eh, composite_->scale, composite_->pos_x, composite_->pos_y, r);
     map.insert(QStringLiteral("placed"), true);
     map.insert(QStringLiteral("x"), r[0] / t.width);
     map.insert(QStringLiteral("y"), r[1] / t.height);
@@ -1676,6 +1691,7 @@ void EditorController::showComposite(const Composite &spec, bool play) {
   }
   composite_ = spec;
   emit compositeChanged();
+  emit placementChanged();
 }
 
 void EditorController::endComposite() {
@@ -2544,12 +2560,35 @@ void EditorController::importAndPlace(const QList<QUrl> &files, int track, doubl
   }
 }
 
-bool EditorController::effectsUnpreviewed() const {
+QVariantList EditorController::layerEffects() const {
   const ed::Timeline &t = project_.timeline();
-  for (const std::uint32_t id : {current_clip_, composite_ ? composite_->top.id : 0u})
-    if (const auto ref = t.findClip(id); ref && t.tracks[ref->track].clips[ref->index].effects.any())
-      return true;
-  return false;
+  QVariantList out;
+  for (PlayerController *session : sessions_) {
+    std::uint32_t id = 0;
+    if (session != nullptr && session == preview_)
+      id = current_clip_;
+    else if (session != nullptr && session == spare_ && composite_)
+      id = composite_->top.id;
+    const auto ref = t.findClip(id);
+    if (!ref) {
+      out.append(QVariantMap{});
+      continue;
+    }
+    const ed::Clip &clip = t.tracks[ref->track].clips[ref->index];
+    const ed::Media *m = t.findMedia(clip.media);
+    const ed::ClipEffects &fx = clip.effects;
+    if (!fx.any() || m == nullptr) {
+      out.append(QVariantMap{});
+      continue;
+    }
+    out.append(QVariantMap{{QStringLiteral("srcW"), m->width}, {QStringLiteral("srcH"), m->height},
+                           {QStringLiteral("exposure"), fx.exposure_cev}, {QStringLiteral("contrast"), fx.contrast},
+                           {QStringLiteral("saturation"), fx.saturation}, {QStringLiteral("temperature"), fx.temperature},
+                           {QStringLiteral("crop"), QVariantList{fx.crop_l, fx.crop_t, fx.crop_r, fx.crop_b}},
+                           {QStringLiteral("rotation"), fx.rotation_cdeg}, {QStringLiteral("flipH"), fx.flip_h},
+                           {QStringLiteral("flipV"), fx.flip_v}});
+  }
+  return out;
 }
 
 bool EditorController::linkSelection() {

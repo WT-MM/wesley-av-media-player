@@ -3,6 +3,7 @@
 #include "mpv_render_context_policy.hpp"
 #include "player_controller.hpp"
 #include "player_core_p.hpp"
+#include "wam_editor_core.h"
 
 #if defined(Q_OS_MACOS)
 #include "qt/macos/qt_gl_video_item.hpp"
@@ -31,7 +32,8 @@ class MpvRenderNode final : public QSGRenderNode {
 
   void synchronize(std::shared_ptr<PlayerCore> core, QQuickWindow* window,
                    const QRectF& rect, bool render_requested,
-                   std::optional<QRectF> confined = std::nullopt, qreal opacity = 1.0) {
+                   std::optional<QRectF> confined = std::nullopt, qreal opacity = 1.0,
+                   const MpvVideoItem::EffectState* effects = nullptr) {
     if (core_ != core) {
       releaseCore();
       core_ = std::move(core);
@@ -41,6 +43,13 @@ class MpvRenderNode final : public QSGRenderNode {
     render_requested_ = render_requested;
     confined_ = confined;
     opacity_ = opacity;
+    const MpvVideoItem::EffectState none;
+    const MpvVideoItem::EffectState& e = effects != nullptr ? *effects : none;
+    if (e.cube != cube_) {
+      cube_ = e.cube;
+      cube_dirty_ = true;
+    }
+    transform_ = e.transform;
   }
 
   QRectF rect() const override { return rect_; }
@@ -136,8 +145,8 @@ class MpvRenderNode final : public QSGRenderNode {
     // unchanged, so the orientation is the one direct rendering would give.
     core_->render(int(target_fbo_), device.width(), device.height(), true);
     const GLint bottom = height - device.y() - device.height();
-    if (opacity_ < 0.999 && drawBlended(gl, *extra, framebuffer, QRect(device.x(), bottom, device.width(),
-                                                                          device.height())))
+    if ((opacity_ < 0.999 || !cube_.empty() || transform_) &&
+        drawBlended(gl, *extra, framebuffer, QRect(device.x(), bottom, device.width(), device.height())))
       return;
     extra->glBindFramebuffer(GL_READ_FRAMEBUFFER, target_fbo_);
     extra->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(framebuffer));
@@ -157,9 +166,27 @@ class MpvRenderNode final : public QSGRenderNode {
       const QByteArray head = core ? "#version 150\n#define IN in\n#define OUTV out\n"
                                    : "#version 120\n#define IN attribute\n#define OUTV varying\n";
       const QByteArray vs = head + "IN vec2 p; OUTV vec2 t; void main() { t = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }";
-      const QByteArray fs = (core ? QByteArray("#version 150\nin vec2 t; out vec4 c;\n#define OUT c\n#define TEX texture\n")
-                                  : QByteArray("#version 120\nvarying vec2 t;\n#define OUT gl_FragColor\n#define TEX texture2D\n")) +
-                            "uniform sampler2D s; uniform float a; void main() { OUT = vec4(TEX(s, t).rgb * a, a); }";
+      // The editor's effects, with the export's maths (computed by the Rust
+      // core, passed in): q is this pixel in the item's top-left logical
+      // points; the picture shown there is the default picture's at
+      // inverse(M) q, if that lies in the crop mask; then the colour LUT.
+      const QByteArray fs =
+          (core ? QByteArray("#version 150\nin vec2 t; out vec4 c;\n#define OUT c\n#define TEX texture\n#define TEX3 texture\n")
+                : QByteArray("#version 120\nvarying vec2 t;\n#define OUT gl_FragColor\n#define TEX texture2D\n#define TEX3 texture3D\n")) +
+          "uniform sampler2D s; uniform sampler3D lut; uniform float a; uniform int useLut; uniform int useXf;"
+          "uniform vec2 size; uniform mat2 inv; uniform vec2 tr; uniform vec4 mask; uniform float lutN;"
+          "void main() {"
+          "  vec2 uv = t;"
+          "  if (useXf == 1) {"
+          "    vec2 q = vec2(t.x * size.x, (1.0 - t.y) * size.y);"
+          "    vec2 p = inv * (q - tr);"
+          "    if (p.x < mask.x || p.y < mask.y || p.x > mask.x + mask.z || p.y > mask.y + mask.w) { OUT = vec4(0.0); return; }"
+          "    uv = vec2(p.x / size.x, 1.0 - p.y / size.y);"
+          "  }"
+          "  vec3 rgb = TEX(s, uv).rgb;"
+          "  if (useLut == 1) rgb = TEX3(lut, rgb * ((lutN - 1.0) / lutN) + 0.5 / lutN).rgb;"
+          "  OUT = vec4(rgb * a, a);"
+          "}";
       const auto compile = [&gl](GLenum kind, const QByteArray& source) {
         const GLuint shader = gl.glCreateShader(kind);
         const char* text = source.constData();
@@ -203,6 +230,40 @@ class MpvRenderNode final : public QSGRenderNode {
     gl.glBindTexture(GL_TEXTURE_2D, target_color_);
     gl.glUniform1i(gl.glGetUniformLocation(program_, "s"), 0);
     gl.glUniform1f(gl.glGetUniformLocation(program_, "a"), GLfloat(std::clamp<qreal>(opacity_, 0, 1)));
+    // The LUT as a 3D texture (uploaded when it changes).
+    const int n = cube_.empty() ? 0 : int(std::lround(std::cbrt(double(cube_.size() / 3))));
+    if (cube_dirty_) {
+      if (lut_tex_ == 0)
+        gl.glGenTextures(1, &lut_tex_);
+      if (n > 1) {
+        gl.glBindTexture(GL_TEXTURE_3D, lut_tex_);
+        gl.glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gl.glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl.glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        gl.glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl.glTexParameteri(GL_TEXTURE_3D, 0x8072 /* GL_TEXTURE_WRAP_R */, GL_CLAMP_TO_EDGE);
+        extra.glTexImage3D(GL_TEXTURE_3D, 0, GL_RGB32F, n, n, n, 0, GL_RGB, GL_FLOAT, cube_.data());
+      }
+      cube_dirty_ = false;
+    }
+    gl.glUniform1i(gl.glGetUniformLocation(program_, "useLut"), n > 1 ? 1 : 0);
+    gl.glUniform1f(gl.glGetUniformLocation(program_, "lutN"), GLfloat(std::max(n, 2)));
+    gl.glUniform1i(gl.glGetUniformLocation(program_, "lut"), 1);
+    if (n > 1) {
+      gl.glActiveTexture(GL_TEXTURE1);
+      gl.glBindTexture(GL_TEXTURE_3D, lut_tex_);
+      gl.glActiveTexture(GL_TEXTURE0);
+    }
+    gl.glUniform1i(gl.glGetUniformLocation(program_, "useXf"), transform_ ? 1 : 0);
+    if (transform_) {
+      const auto& m = *transform_;
+      const double det = m[0] * m[3] - m[1] * m[2];
+      const GLfloat inv[4] = {GLfloat(m[3] / det), GLfloat(-m[1] / det), GLfloat(-m[2] / det), GLfloat(m[0] / det)};
+      gl.glUniformMatrix2fv(gl.glGetUniformLocation(program_, "inv"), 1, GL_FALSE, inv);
+      gl.glUniform2f(gl.glGetUniformLocation(program_, "tr"), GLfloat(m[4]), GLfloat(m[5]));
+      gl.glUniform4f(gl.glGetUniformLocation(program_, "mask"), GLfloat(m[6]), GLfloat(m[7]), GLfloat(m[8]), GLfloat(m[9]));
+      gl.glUniform2f(gl.glGetUniformLocation(program_, "size"), GLfloat(confined_->width()), GLfloat(confined_->height()));
+    }
     GLuint vao = 0;
     if (core) {
       extra.glGenVertexArrays(1, &vao);
@@ -231,6 +292,10 @@ class MpvRenderNode final : public QSGRenderNode {
       context->functions()->glDeleteProgram(program_);
       context->functions()->glDeleteBuffers(1, &quad_);
     }
+    if (context != nullptr && lut_tex_ != 0)
+      context->functions()->glDeleteTextures(1, &lut_tex_);
+    lut_tex_ = 0;
+    cube_dirty_ = !cube_.empty();
     program_ = 0;
     quad_ = 0;
     target_fbo_ = 0;
@@ -253,6 +318,10 @@ class MpvRenderNode final : public QSGRenderNode {
   GLuint program_ = 0;
   GLuint quad_ = 0;
   qreal opacity_ = 1.0;
+  std::vector<float> cube_;
+  bool cube_dirty_ = false;
+  GLuint lut_tex_ = 0;
+  std::optional<std::array<double, 10>> transform_;
   QSize target_size_;
 };
 
@@ -305,6 +374,7 @@ void MpvVideoItem::geometryChange(const QRectF& new_geometry,
   native_video_item_->setPosition(QPointF{});
   native_video_item_->setSize(new_geometry.size());
   if (follows_item_rect_) native_video_item_->setLayerViewport(confinedRect());
+  if (!effects_.isEmpty() && new_geometry.size() != old_geometry.size()) resolveEffects();
 }
 #endif
 
@@ -316,7 +386,7 @@ QSGNode* MpvVideoItem::updatePaintNode(QSGNode* old_node,
   node->synchronize(controller ? controller->coreForRendering() : nullptr,
                     window(), boundingRect(),
                     controller && controller->needsRenderContext(),
-                    follows_item_rect_ ? std::optional(confinedRect()) : std::nullopt, layer_opacity_);
+                    follows_item_rect_ ? std::optional(confinedRect()) : std::nullopt, layer_opacity_, &effect_state_);
   return node;
 }
 
@@ -332,6 +402,48 @@ void MpvVideoItem::setLayerOpacity(qreal opacity) {
   native_video_item_->setLayerOpacity(opacity);
 #endif
   emit layerOpacityChanged();
+  update();
+}
+
+void MpvVideoItem::setEffects(const QVariantMap& effects) {
+  if (effects_ == effects) return;
+  effects_ = effects;
+  resolveEffects();
+  emit effectsChanged();
+}
+
+// The export's own numbers for this item's size: the Rust LUT for the
+// colour fields, the Rust view transform for crop/rotate/flip.
+void MpvVideoItem::resolveEffects() {
+  EffectState state;
+  const auto num = [this](const char* key, double fallback) {
+    const QVariant v = effects_.value(QLatin1String(key));
+    return v.isValid() ? v.toDouble() : fallback;
+  };
+  const auto exposure = std::int32_t(num("exposure", 0)), contrast = std::int32_t(num("contrast", 100)),
+             saturation = std::int32_t(num("saturation", 100)), temperature = std::int32_t(num("temperature", 0));
+  if (exposure != 0 || contrast != 100 || saturation != 100 || temperature != 0) {
+    state.cube.resize(33 * 33 * 33 * 3);
+    if (!wam_color_lut(exposure, contrast, saturation, temperature, 33, state.cube.data(), state.cube.size()))
+      state.cube.clear();
+  }
+  const QVariantList crop = effects_.value(QStringLiteral("crop")).toList();
+  std::int32_t c[4] = {0, 0, 0, 0};
+  for (int i = 0; i < 4 && i < crop.size(); ++i) c[i] = std::int32_t(crop[i].toInt());
+  const auto rotation = std::int32_t(num("rotation", 0));
+  const bool flip_h = effects_.value(QStringLiteral("flipH")).toBool(), flip_v = effects_.value(QStringLiteral("flipV")).toBool();
+  if ((c[0] || c[1] || c[2] || c[3] || rotation || flip_h || flip_v) && width() > 0 && height() > 0) {
+    std::array<double, 10> t{};
+    if (wam_effect_view(num("srcW", 0), num("srcH", 0), width(), height(), c, rotation, flip_h, flip_v, t.data(),
+                        t.data() + 6, nullptr))
+      state.transform = t;
+  }
+  const bool changed = state.cube != effect_state_.cube || state.transform != effect_state_.transform;
+  effect_state_ = std::move(state);
+  if (!changed) return;
+#if defined(Q_OS_MACOS)
+  native_video_item_->setLayerEffects(effect_state_.cube, effect_state_.cube.empty() ? 0 : 33, effect_state_.transform);
+#endif
   update();
 }
 

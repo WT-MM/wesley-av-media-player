@@ -1,5 +1,13 @@
 #pragma once
 
+#include <vector>
+
+#include <optional>
+
+#include <array>
+
+#include <QVariantMap>
+
 #include <QPointer>
 #include <QQuickItem>
 
@@ -36,6 +44,12 @@ class MpvVideoItem : public QQuickItem {
   // Defaults (1, false) change nothing.
   Q_PROPERTY(qreal layerOpacity READ layerOpacity WRITE setLayerOpacity NOTIFY layerOpacityChanged)
   Q_PROPERTY(bool layerOnTop READ layerOnTop WRITE setLayerOnTop NOTIFY layerOnTopChanged)
+  // The editor's per-clip effects, shown live with the export's own maths
+  // (the Rust core's LUT and view transform): {"srcW", "srcH",
+  // "exposure", "contrast", "saturation", "temperature" (project units),
+  // "crop": [l, t, r, b] (1/10000), "rotation" (centi-degrees), "flipH",
+  // "flipV"}. Empty (the default) shows the picture untouched.
+  Q_PROPERTY(QVariantMap effects READ effects WRITE setEffects NOTIFY effectsChanged)
 
  public:
   explicit MpvVideoItem(QQuickItem* parent = nullptr);
@@ -51,6 +65,13 @@ class MpvVideoItem : public QQuickItem {
   void setLayerOpacity(qreal opacity);
   [[nodiscard]] bool layerOnTop() const { return layer_on_top_; }
   void setLayerOnTop(bool on_top);
+  [[nodiscard]] QVariantMap effects() const { return effects_; }
+  void setEffects(const QVariantMap& effects);
+  // What the effects resolve to for the current size (for the render node).
+  struct EffectState {
+    std::vector<float> cube;  // 33^3 RGB, empty = none
+    std::optional<std::array<double, 10>> transform;  // matrix (6) + mask (4), logical points
+  };
   // The rectangle the picture is confined to, in window coordinates, or null
   // when it is not confined. For the test seam.
   [[nodiscard]] QRectF confinedRect() const;
@@ -69,6 +90,7 @@ class MpvVideoItem : public QQuickItem {
   void followsItemRectChanged();
   void layerOpacityChanged();
   void layerOnTopChanged();
+  void effectsChanged();
 
  protected:
   void itemChange(ItemChange change, const ItemChangeData& value) override;
@@ -86,6 +108,9 @@ class MpvVideoItem : public QQuickItem {
   bool follows_item_rect_ = false;
   qreal layer_opacity_ = 1.0;
   bool layer_on_top_ = false;
+  QVariantMap effects_;
+  EffectState effect_state_;
+  void resolveEffects();
   QMetaObject::Connection follow_connection_;
 #if defined(Q_OS_MACOS)
   // The visual/QObject parent and exclusive owner are this stage. Qt

@@ -61,6 +61,21 @@ class NativeLayerHostView final {
   // main thread or for a detached view.
   bool bringToFront() noexcept;
 
+  // A colour grade for the whole picture: a 3D lookup table of `dimension`
+  // cubed RGB float triples (red varying fastest, values 0..1, sRGB-encoded),
+  // applied by CoreImage's colour cube in WindowServer's compositing pass.
+  // Null or dimension 0 removes it. A host never given one is unchanged.
+  // False (nothing changed) off the main thread or for a bad dimension.
+  bool setColorCube(const float* rgb, int dimension) noexcept;
+
+  // A 2D transform of the picture within the host's rectangle: the affine
+  // x' = m[0]x + m[2]y + m[4], y' = m[1]x + m[3]y + m[5] in the host's
+  // top-left-origin points (applied about nothing -- the caller's matrix is
+  // absolute), after the picture is clipped to `mask` (x, y, w, h, in the
+  // same untransformed coordinates). Null `m` removes both. A host never
+  // given one is unchanged. False off the main thread.
+  bool setContentTransform(const double* m, const double* mask) noexcept;
+
  private:
   struct Impl;
   explicit NativeLayerHostView(std::unique_ptr<Impl> impl) noexcept;

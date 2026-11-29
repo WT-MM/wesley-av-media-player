@@ -72,9 +72,9 @@ class EditorController final : public QObject {
   // Title cards over the program picture at the playhead, bottom first:
   // [{"source": url, "opacity": 0..1}], the export's own PNGs.
   Q_PROPERTY(QVariantList titleOverlays READ titleOverlays NOTIFY overlayChanged)
-  // Whether the picture in the viewer has effects the preview cannot show
-  // (colour and transform are export-only; docs/EDITOR.md, "Effects").
-  Q_PROPERTY(bool effectsUnpreviewed READ effectsUnpreviewed NOTIFY previewPlayerChanged)
+  // Per program session (0, 1): the effects of the clip it shows, for its
+  // video item's `effects` (MpvVideoItem) -- the export's own maths, live.
+  Q_PROPERTY(QVariantList layerEffects READ layerEffects NOTIFY placementChanged)
   // Where the clip in the viewer sits in the frame (fractions x, y, w, h):
   // the whole frame, or an upper-track clip's placement (Rust core's place).
   Q_PROPERTY(QVariantMap previewPlacement READ previewPlacement NOTIFY placementChanged)
@@ -134,7 +134,7 @@ public:
   [[nodiscard]] QVariantList titleOverlays() const { return title_overlays_; }
   [[nodiscard]] QVariantMap previewPlacement() const;
   [[nodiscard]] QVariantMap composite() const;
-  [[nodiscard]] bool effectsUnpreviewed() const;
+  [[nodiscard]] QVariantList layerEffects() const;
   [[nodiscard]] QVariantList missingMedia() const;
   [[nodiscard]] bool recoveryAvailable() const { return recovery_available_; }
   // Native sessions the editor holds (counted against the window cap).
