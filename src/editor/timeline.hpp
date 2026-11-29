@@ -64,10 +64,29 @@ struct Clip {
   bool operator==(const Clip&) const = default;
 };
 
-// Clips are kept sorted by start and never overlap.
+// A cross-dissolve at the cut after clip `after` (which must end exactly
+// where the next clip on its track starts). It is centred on the cut and
+// takes duration/2 of extra source from each side -- the "handles" -- so the
+// timeline's length never changes: the outgoing clip plays on past its out
+// point while the incoming one fades in from before its in point.
+struct Transition {
+  std::uint32_t after = 0;
+  Ticks duration = 0;
+  bool operator==(const Transition&) const = default;
+};
+
+// Clips are kept sorted by start and never overlap. Transitions are sorted
+// by the position of their clip and only on the first video track (the
+// export's base sequence; upper video tracks are overlaid whole).
 struct Track {
   TrackKind kind = TrackKind::Video;
   std::vector<Clip> clips;
+  std::vector<Transition> transitions;
+  [[nodiscard]] const Transition* transitionAfter(std::uint32_t clip) const {
+    for (const Transition& t : transitions)
+      if (t.after == clip) return &t;
+    return nullptr;
+  }
   [[nodiscard]] Ticks end() const {
     return clips.empty() ? 0 : clips.back().end();
   }
@@ -109,9 +128,11 @@ inline constexpr std::size_t kMaximumTracks = 16;
 inline constexpr std::size_t kMaximumMedia = 1000;
 inline constexpr std::size_t kMaximumClips = 10000;
 inline constexpr std::size_t kMaximumPathBytes = 4096;
+inline constexpr Ticks kMaximumTransitionTicks = Ticks{10} * kTicksPerSecond;
 
-// The project file: a small line-oriented text format, version 1. See
-// docs/EDITOR.md for the grammar. serialize() and parse() round-trip exactly.
+// The project file: a small line-oriented text format, version 2 (version 1,
+// without transitions, still loads). See docs/EDITOR.md for the grammar.
+// serialize() and parse() round-trip exactly.
 [[nodiscard]] std::string serialize(const Timeline& timeline);
 // Never throws. nullopt, with `error` set, for anything malformed, over a
 // limit, or failing validate().
@@ -169,6 +190,15 @@ class Project {
   // Removes the listed clips as one edit; with `ripple`, each one's span on
   // its track is closed (as rippleDelete), otherwise a gap is left (lift).
   bool removeClips(const std::vector<std::uint32_t>& clips, bool ripple);
+  // A cross-dissolve at the cut after `clip`, `duration` long (clamped to
+  // the handles and the two clips' lengths, a whole number of frames, even
+  // so it centres on a frame boundary). Refused when there is no adjacent
+  // next clip or no handle at all. Replaces one already there.
+  bool addTransition(std::uint32_t clip, Ticks duration);
+  bool removeTransition(std::uint32_t clip);
+  // A new empty track of `kind`: a video track goes above the others (after
+  // the last video track), an audio track after the last audio track.
+  std::optional<std::size_t> addTrack(TrackKind kind);
 
   [[nodiscard]] bool canUndo() const { return !past_.empty(); }
   [[nodiscard]] bool canRedo() const { return !future_.empty(); }
@@ -184,8 +214,9 @@ class Project {
   static constexpr std::size_t kHistoryDepth = 200;
 
  private:
-  // Runs `edit` on a copy; commits it (recording history) only when it
-  // returned true and the result still validates.
+  // Runs `edit` on a copy, prunes transitions the edit left without an
+  // adjacent pair or handles, and commits it (recording history) only when
+  // it returned true and the result validates.
   template <typename Edit>
   bool apply(Edit&& edit);
 

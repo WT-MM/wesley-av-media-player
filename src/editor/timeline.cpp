@@ -36,7 +36,7 @@ std::optional<Timeline::ClipRef> Timeline::findClip(std::uint32_t id) const {
 
 Timeline emptyTimeline() {
   Timeline timeline;
-  timeline.tracks = {Track{TrackKind::Video, {}}, Track{TrackKind::Audio, {}}};
+  timeline.tracks = {Track{TrackKind::Video, {}, {}}, Track{TrackKind::Audio, {}, {}}};
   return timeline;
 }
 
@@ -69,6 +69,14 @@ std::string validate(const Timeline& timeline) {
     media.emplace(entry.id, &entry);
   }
 
+  // Dissolves live on the first video track only (the export's base
+  // sequence; upper tracks are overlaid whole).
+  const Track* firstVideo = nullptr;
+  for (const Track& track : timeline.tracks)
+    if (track.kind == TrackKind::Video) {
+      firstVideo = &track;
+      break;
+    }
   std::size_t clips = 0;
   for (const Track& track : timeline.tracks) {
     clips += track.clips.size();
@@ -89,6 +97,27 @@ std::string validate(const Timeline& timeline) {
       if (clip.start < previous_end) return "clips overlap or are out of order";
       previous_end = clip.end();
     }
+    if (!track.transitions.empty() && &track != firstVideo) return "transitions off the first video track";
+    std::unordered_map<std::uint32_t, std::size_t> position;
+    for (std::size_t c = 0; c < track.clips.size(); ++c) position.emplace(track.clips[c].id, c);
+    std::optional<std::size_t> last;
+    for (const Transition& transition : track.transitions) {
+      const auto found = position.find(transition.after);
+      if (found == position.end() || found->second + 1 >= track.clips.size()) return "a transition has no next clip";
+      const std::size_t at = found->second;
+      if (last && at <= *last) return "transitions out of order or doubled";
+      last = at;
+      const Clip& a = track.clips[at];
+      const Clip& b = track.clips[at + 1];
+      const Ticks half = transition.duration / 2;
+      const Media& source_a = *media.at(a.media);
+      if (transition.duration <= 0 || transition.duration > kMaximumTransitionTicks || transition.duration % 2 != 0)
+        return "transition duration out of range";
+      if (a.end() != b.start) return "a transition joins clips that do not touch";
+      if (transition.duration > a.duration() || transition.duration > b.duration())
+        return "a transition is longer than a clip it joins";
+      if (a.out + half > source_a.duration || b.in - half < 0) return "a transition has no handles";
+    }
   }
   return {};
 }
@@ -100,7 +129,7 @@ std::string validate(const Timeline& timeline) {
 namespace {
 
 constexpr std::string_view kMagic = "wam-timeline";
-constexpr int kVersion = 1;
+constexpr int kVersion = 2;
 
 // Bytes that would break the space-separated, newline-terminated grammar --
 // and '%' itself -- are written as %XX.
@@ -192,6 +221,8 @@ std::string serialize(const Timeline& timeline) {
     for (const Clip& c : track.clips)
       line("clip " + std::to_string(c.id) + ' ' + std::to_string(c.media) + ' ' +
            std::to_string(c.in) + ' ' + std::to_string(c.out) + ' ' + std::to_string(c.start));
+    for (const Transition& t : track.transitions)
+      line("dissolve " + std::to_string(t.after) + ' ' + std::to_string(t.duration));
   }
   line("end");
   return out;
@@ -214,6 +245,7 @@ std::optional<Timeline> parse(std::string_view text, std::string* error) {
   enum class Stage { Magic, Rate, Size, Next, Body, Ended } stage = Stage::Magic;
   bool saw_track = false;
   std::size_t clip_count = 0;
+  int file_version = 0;
 
   std::size_t begin = 0;
   while (begin < text.size()) {
@@ -228,8 +260,9 @@ std::optional<Timeline> parse(std::string_view text, std::string* error) {
       case Stage::Magic: {
         int version = 0;
         if (f.size() != 2 || f[0] != kMagic) return refuse("not a WAM timeline project");
-        if (!number(f[1], &version) || version != kVersion)
+        if (!number(f[1], &version) || version < 1 || version > kVersion)
           return refuse("unsupported project version");
+        file_version = version;
         stage = Stage::Rate;
         continue;
       }
@@ -270,7 +303,7 @@ std::optional<Timeline> parse(std::string_view text, std::string* error) {
       if (f.size() != 2 || (f[1] != "video" && f[1] != "audio"))
         return refuse("expected: track video|audio");
       if (timeline.tracks.size() >= kMaximumTracks) return refuse("too many tracks");
-      timeline.tracks.push_back(Track{f[1] == "video" ? TrackKind::Video : TrackKind::Audio, {}});
+      timeline.tracks.push_back(Track{f[1] == "video" ? TrackKind::Video : TrackKind::Audio, {}, {}});
       saw_track = true;
     } else if (f[0] == "clip") {
       if (!saw_track) return refuse("clip before any track");
@@ -284,6 +317,14 @@ std::optional<Timeline> parse(std::string_view text, std::string* error) {
           std::abs(c.start) > kMaximumTicks)
         return refuse("clip time out of range");
       timeline.tracks.back().clips.push_back(c);
+    } else if (f[0] == "dissolve" && file_version >= 2) {
+      if (!saw_track) return refuse("dissolve before any track");
+      if (timeline.tracks.back().transitions.size() >= kMaximumClips) return refuse("too many transitions");
+      Transition t;
+      if (f.size() != 3 || !number(f[1], &t.after) || !number(f[2], &t.duration))
+        return refuse("expected: dissolve <clip> <duration>");
+      if (std::abs(t.duration) > kMaximumTicks) return refuse("dissolve duration out of range");
+      timeline.tracks.back().transitions.push_back(t);
     } else if (f[0] == "end" && f.size() == 1) {
       stage = Stage::Ended;
     } else {
@@ -330,6 +371,9 @@ bool splitInPlace(Timeline& timeline, Track& track, Ticks at) {
       right.in = clip.in + (at - clip.start);
       right.start = at;
       clip.out = right.in;
+      // The cut after this clip is now after its right-hand piece.
+      for (Transition& transition : track.transitions)
+        if (transition.after == clip.id) transition.after = right.id;
       track.clips.insert(track.clips.begin() + static_cast<std::ptrdiff_t>(i) + 1, right);
       return true;
     }
@@ -341,10 +385,41 @@ bool inRange(Ticks value) { return value >= 0 && value <= kMaximumTicks; }
 
 }  // namespace
 
+// Drops the transitions an edit left invalid (the pair no longer touches, a
+// handle is gone, a clip became shorter than the dissolve) and re-sorts the
+// rest, so editing around a dissolve never has to be refused for its sake.
+static void pruneTransitions(Timeline& timeline) {
+  const Track* firstVideo = nullptr;
+  for (const Track& track : timeline.tracks)
+    if (track.kind == TrackKind::Video) {
+      firstVideo = &track;
+      break;
+    }
+  for (Track& track : timeline.tracks) {
+    if (track.transitions.empty()) continue;
+    std::vector<Transition> kept;
+    for (std::size_t c = 0; c + 1 < track.clips.size(); ++c) {
+      const Transition* t = track.transitionAfter(track.clips[c].id);
+      if (t == nullptr) continue;
+      const Clip& a = track.clips[c];
+      const Clip& b = track.clips[c + 1];
+      const Media* source = timeline.findMedia(a.media);
+      const Ticks half = t->duration / 2;
+      if (&track == firstVideo && source != nullptr && a.end() == b.start && t->duration > 0 &&
+          t->duration % 2 == 0 && t->duration <= kMaximumTransitionTicks && t->duration <= a.duration() &&
+          t->duration <= b.duration() && a.out + half <= source->duration && b.in - half >= 0)
+        kept.push_back(*t);
+    }
+    track.transitions = std::move(kept);
+  }
+}
+
 template <typename Edit>
 bool Project::apply(Edit&& edit) {
   Timeline next = timeline_;
-  if (!edit(next) || next == timeline_ || !validate(next).empty()) return false;
+  if (!edit(next)) return false;
+  pruneTransitions(next);
+  if (next == timeline_ || !validate(next).empty()) return false;
   past_.push_back(std::move(timeline_));
   if (past_.size() > kHistoryDepth) past_.erase(past_.begin());
   future_.clear();
@@ -537,6 +612,50 @@ bool Project::removeClips(const std::vector<std::uint32_t>& requested, bool ripp
   });
 }
 
+bool Project::addTransition(std::uint32_t clip, Ticks duration) {
+  return apply([&](Timeline& t) {
+    const auto ref = t.findClip(clip);
+    const Ticks frame = t.rate.frameTicks();
+    if (!ref || frame <= 0 || duration <= 0) return false;
+    Track& track = t.tracks[ref->track];
+    if (track.kind != TrackKind::Video || ref->index + 1 >= track.clips.size()) return false;
+    const Clip& a = track.clips[ref->index];
+    const Clip& b = track.clips[ref->index + 1];
+    const Media* source = t.findMedia(a.media);
+    if (source == nullptr || a.end() != b.start) return false;
+    // Half the dissolve, in whole frames, limited by every constraint.
+    const Ticks half = std::min({std::min(duration, kMaximumTransitionTicks) / 2, source->duration - a.out, b.in,
+                                 a.duration() / 2, b.duration() / 2});
+    const Ticks frames = half / frame;
+    if (frames < 1) return false;
+    std::erase_if(track.transitions, [&](const Transition& x) { return x.after == clip; });
+    track.transitions.push_back(Transition{clip, 2 * frames * frame});
+    return true;  // pruneTransitions re-sorts
+  });
+}
+
+bool Project::removeTransition(std::uint32_t clip) {
+  return apply([&](Timeline& t) {
+    for (Track& track : t.tracks)
+      if (std::erase_if(track.transitions, [&](const Transition& x) { return x.after == clip; }) > 0) return true;
+    return false;
+  });
+}
+
+std::optional<std::size_t> Project::addTrack(TrackKind kind) {
+  std::size_t at = 0;
+  const bool ok = apply([&](Timeline& t) {
+    if (t.tracks.size() >= kMaximumTracks) return false;
+    at = 0;
+    for (std::size_t i = 0; i < t.tracks.size(); ++i)
+      if (t.tracks[i].kind == kind) at = i + 1;
+    if (at == 0) at = kind == TrackKind::Video ? 0 : t.tracks.size();
+    t.tracks.insert(t.tracks.begin() + static_cast<std::ptrdiff_t>(at), Track{kind, {}, {}});
+    return true;
+  });
+  return ok ? std::optional(at) : std::nullopt;
+}
+
 bool Project::undo() {
   if (past_.empty()) return false;
   future_.push_back(std::move(timeline_));
@@ -559,6 +678,8 @@ void Project::reset(Timeline timeline) {
   future_.clear();
 }
 
+static void pruneTransitions(Timeline& timeline);
+
 Timeline extractRange(const Timeline& timeline, Ticks from, Ticks to) {
   Timeline result = timeline;
   for (Track& track : result.tracks) {
@@ -574,6 +695,7 @@ Timeline extractRange(const Timeline& timeline, Ticks from, Ticks to) {
     }
     track.clips = std::move(kept);
   }
+  pruneTransitions(result);  // a dissolve whose pair the range cut goes
   return result;
 }
 

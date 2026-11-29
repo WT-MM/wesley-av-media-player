@@ -108,6 +108,47 @@ void unitOperations() {
   EXPECT(!q.rippleDelete(42) && !q.canUndo());
 }
 
+void unitTransitions() {
+  Project p;
+  const auto a = p.addMedia(media("/m/a.mp4", 10 * kSecond));
+  const auto b = p.addMedia(media("/m/b.mp4", 10 * kSecond));
+  REQUIRE(a && b);
+  const auto x = p.appendClip(0, *a, 0, 4 * kSecond);           // no handle after? a has 6 s after out
+  const auto y = p.appendClip(0, *b, 2 * kSecond, 6 * kSecond); // 2 s before in
+  REQUIRE(x && y);
+  // 1 s dissolve: half a second of handle each side.
+  EXPECT(p.addTransition(*x, kSecond));
+  const Track& v = p.timeline().tracks[0];
+  REQUIRE(v.transitions.size() == 1);
+  EXPECT(v.transitions[0].after == *x && v.transitions[0].duration == kSecond);
+  EXPECT(p.timeline().duration() == 8 * kSecond);  // a dissolve never changes the length
+  // Clamped to the incoming clip's handle (2 s => at most 4 s dissolve) and lengths.
+  EXPECT(p.addTransition(*x, 9 * kSecond));
+  EXPECT(p.timeline().tracks[0].transitions[0].duration == 4 * kSecond);
+  EXPECT(p.addTransition(*x, kSecond));  // back to 1 s (it replaces)
+  // A split of the outgoing clip moves the dissolve to its right-hand piece.
+  const auto right = p.split(*x, kSecond);
+  REQUIRE(right);
+  EXPECT(p.timeline().tracks[0].transitions.size() == 1 && p.timeline().tracks[0].transitions[0].after == *right);
+  // Pulling the outgoing clip's end back leaves a gap: the dissolve goes,
+  // the trim is not refused.
+  EXPECT(p.trimEnd(*right, 3 * kSecond));
+  EXPECT(p.timeline().tracks[0].transitions.empty());
+  EXPECT(validate(p.timeline()).empty());
+  // No neighbour, no dissolve; audio tracks take none.
+  Project q;
+  const auto m = q.addMedia(media("/m/c.mp4", 10 * kSecond));
+  const auto only = q.appendClip(0, *m, kSecond, 3 * kSecond);
+  EXPECT(!q.addTransition(*only, kSecond));
+  const auto s1 = q.appendClip(1, *m, kSecond, 3 * kSecond);
+  q.appendClip(1, *m, 4 * kSecond, 6 * kSecond);
+  EXPECT(!q.addTransition(*s1, kSecond));
+  // Tracks: a new video track goes above the video tracks, audio at the end.
+  const auto v2 = q.addTrack(TrackKind::Video);
+  const auto a2 = q.addTrack(TrackKind::Audio);
+  EXPECT(v2 == 1u && a2 == 3u && q.timeline().tracks[1].kind == TrackKind::Video);
+}
+
 void unitFormat() {
   EXPECT((FrameRate{30000, 1001}.frameTicks() * 30000 == kTicksPerSecond * 1001));
   EXPECT((FrameRate{30, 1}.frameTicks() == kFrame));
@@ -132,9 +173,19 @@ void unitFormat() {
     expect(refused && !error.empty(), std::string("parse must refuse: ") + why);
   };
   const std::string head = "wam-timeline 1\nrate 30 1\nsize 1920 1080\nnext 9\n";
+  const std::string head2 = "wam-timeline 2\nrate 30 1\nsize 1920 1080\nnext 9\n";
   const std::string m = "media 1 3528000000 1 1 320 180 /a.mp4\n";
   rejects("", "empty");
-  rejects("wam-timeline 2\nrate 30 1\nsize 1920 1080\nnext 9\nend\n", "future version");
+  rejects("wam-timeline 3\nrate 30 1\nsize 1920 1080\nnext 9\nend\n", "future version");
+  const std::string two = "clip 2 1 705600000 1411200000 0\nclip 3 1 1411200000 2116800000 705600000\n";
+  EXPECT(parse(head2 + m + "track video\n" + two + "dissolve 2 23520000\ntrack audio\nend\n").has_value());
+  rejects(head + m + "track video\n" + two + "dissolve 2 23520000\nend\n", "dissolve in a version-1 file");
+  rejects(head2 + m + "track video\n" + two + "dissolve 3 23520000\nend\n", "dissolve with no next clip");
+  rejects(head2 + m + "track video\n" + two + "dissolve 2 23520001\nend\n", "odd dissolve");
+  rejects(head2 + m + "track video\n" + two + "dissolve 2 23520000\ndissolve 2 23520000\nend\n", "two dissolves at a cut");
+  rejects(head2 + m + "track video\nclip 2 1 705600000 1411200000 0\nclip 3 1 0 705600000 705600000\ndissolve 2 23520000\nend\n",
+          "dissolve without a handle before the incoming clip");
+  rejects(head2 + m + "track video\ntrack audio\n" + two + "dissolve 2 23520000\nend\n", "dissolve on an audio track");
   rejects(head + m + "track video\nclip 2 1 0 705600000 0\n", "truncated");
   rejects(head + m + "track video\nclip 2 1 0 705600000 0\nend", "unterminated");
   rejects(head + "media 1 3528000000 1 1 320 180 a.mp4\ntrack video\nend\n", "relative path");
@@ -182,8 +233,8 @@ struct Walk {
   void step(Random& r) {
     const Timeline before = project.timeline();
     const Ticks horizon = before.duration() + 4 * kSecond;
-    const auto op = r.range(0, 13);
-    const std::size_t track = static_cast<std::size_t>(r.range(0, 1));
+    const auto op = r.range(0, 17);
+    const std::size_t track = static_cast<std::size_t>(r.range(0, static_cast<std::int64_t>(before.tracks.size()) - 1));
     const std::uint32_t clip = someClip(r);
     trace += std::to_string(op) + ' ';
     switch (op) {
@@ -292,6 +343,19 @@ struct Walk {
         }
         break;
       }
+      case 14:  // dissolve at a clip's cut
+        if (clip != 0) {
+          const Ticks total = before.duration();
+          if (project.addTransition(clip, r.range(1, 60) * kFrame))
+            accounting_held &= project.timeline().duration() == total;
+        }
+        break;
+      case 15:
+        if (clip != 0) project.removeTransition(clip);
+        break;
+      case 16:
+        if (before.tracks.size() < 6) project.addTrack(r.chance(1, 2) ? TrackKind::Video : TrackKind::Audio);
+        break;
       default: {  // remove a random subset, rippling or lifting
         std::vector<std::uint32_t> ids;
         Ticks removed = 0;
@@ -445,6 +509,7 @@ void properties() {
 
 int main() {
   unitOperations();
+  unitTransitions();
   unitFormat();
   properties();
   if (failures == 0) std::cout << "timeline: all checks passed\n";
