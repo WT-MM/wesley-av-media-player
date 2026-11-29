@@ -7,6 +7,7 @@
 
 #include "media/media_time.hpp"
 #include "qt/app_settings.hpp"
+#include "qt/subtitle_sources.hpp"
 #include "state_store.hpp"
 
 #include "support/property.hpp"
@@ -23,6 +24,8 @@
 #include <string_view>
 #include <filesystem>
 #include <limits>
+#include <map>
+#include <string>
 #include <vector>
 
 namespace {
@@ -476,6 +479,166 @@ void frameStepArmedOnlyByItsLiveSettle() {
   });
 }
 
+using wam::qt::SubtitleSources;
+
+// Names drawn to collide. With `positional`, also names that are exactly a
+// positional suffix the disambiguation writes ("English (Track 1)"), which
+// is NEW-4.
+SubtitleSources::Source embeddedTrack(Random& random, std::size_t ordinal,
+                                      bool positional = false) {
+  static const char* const kNames[] = {"English", "English", "French",
+                                       "English (SDH)", "Track 2", "Signs",
+                                       "English (Default)", "English (Forced)"};
+  static const char* const kPositional[] = {"English (Track 1)",
+                                            "English (Track 2)",
+                                            "English (1)", "English (2)"};
+  SubtitleSources::Source source;
+  source.label = QString::fromLatin1(positional && random.chance(1, 3)
+                                         ? random.pick(kPositional)
+                                         : random.pick(kNames));
+  source.origin = SubtitleSources::Origin::Embedded;
+  source.defaultFlag = random.chance(1, 3);
+  source.forcedFlag = random.chance(1, 4);
+  source.matroskaTrack = ordinal;
+  return source;
+}
+
+// K-07 (B275, b912289): same-language subtitle tracks had indistinguishable
+// menu labels.
+// Rule: for any embedded track list (names drawn to collide, including names
+// that already look like a disambiguating suffix) and any loaded or
+// generated files added before or after it, every menu label is distinct,
+// and a label that collided with nothing is left exactly as given.
+void subtitleLabelsAreDistinct(bool positional) {
+  forAll(positional ? "NEW-4 subtitle labels stay distinct even against "
+                      "positional-looking names"
+                    : "K-07 subtitle menu labels are pairwise distinct",
+         0xB7601, 2000, [&](Random& random, std::ostream& describe) {
+    SubtitleSources sources;
+    std::vector<QString> given;
+    std::vector<QString> fileLabels;
+    const auto addFile = [&](int index) {
+      static const char* const kFiles[] = {"English", "French", "movie.srt",
+                                           "English (Default)", "Signs",
+                                           "English (Track 1)"};
+      const QString label = QString::fromLatin1(
+          kFiles[random.range(0, positional ? 5 : 4)]);
+      const auto origin = random.chance(1, 3)
+                              ? SubtitleSources::Origin::Generated
+                              : SubtitleSources::Origin::External;
+      const std::filesystem::path path =
+          "/subs/file" + std::to_string(index) + ".srt";
+      describe << " file(" << label.toStdString() << ')';
+      fileLabels.push_back(label);
+      static_cast<void>(sources.addFileSource(path, origin, label, 0));
+    };
+    int files = 0;
+    for (int i = random.range(0, 2); i > 0; --i) addFile(files++);
+    std::vector<SubtitleSources::Source> tracks;
+    for (std::size_t n = random.range(0, 7), i = 1; i <= n; ++i) {
+      tracks.push_back(embeddedTrack(random, i, positional));
+      describe << " track(" << tracks.back().label.toStdString()
+               << (tracks.back().forcedFlag ? ",F" : "")
+               << (tracks.back().defaultFlag ? ",D" : "") << ')';
+    }
+    for (const auto& track : tracks) given.push_back(track.label);
+    sources.setEmbeddedTracks(tracks);
+    for (int i = random.range(0, 2); i > 0; --i) addFile(files++);
+    const auto& list = sources.sources();
+    for (std::size_t a = 0; a < list.size(); ++a) {
+      for (std::size_t b = a + 1; b < list.size(); ++b) {
+        if (list[a].label == list[b].label) {
+          describe << ": two rows read \"" << list[a].label.toStdString()
+                   << '"';
+          return false;
+        }
+      }
+    }
+    // A label no other source shares is untouched. (Names that look like a
+    // suffix -- "English (Default)" -- can legitimately collide with one the
+    // disambiguation wrote, so only plain names are held to this.)
+    for (const auto& source : list) {
+      if (source.origin != SubtitleSources::Origin::Embedded) continue;
+      const QString& original = given[source.matroskaTrack - 1];
+      const auto same = std::count(given.begin(), given.end(), original) +
+                        std::count(fileLabels.begin(), fileLabels.end(),
+                                   original);
+      if (same == 1 && !original.endsWith(QLatin1Char(')')) &&
+          source.label != original) {
+        describe << ": \"" << original.toStdString() << "\" became \""
+                 << source.label.toStdString() << '"';
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+// K-08 (B282, bf94f3d): on the compatibility route a sub-added file comes
+// back in mpv's track list, and the sidecar copy carried across the rebuild
+// listed it twice.
+// Rule: for any sequence of file adds (repeats included) and track-list
+// rebuilds whose external entries name any of those files, every file
+// appears exactly once, keeping its origin.
+void everySubtitleFileListedOnce() {
+  forAll("K-08 every subtitle file is listed exactly once", 0xB7701, 2000,
+         [](Random& random, std::ostream& describe) {
+    SubtitleSources sources;
+    std::map<std::string, SubtitleSources::Origin> added;
+    const int steps = static_cast<int>(random.range(1, 12));
+    for (int step = 0; step < steps; ++step) {
+      const std::string name = "/subs/s" + std::to_string(random.range(0, 4)) +
+                               ".srt";
+      if (random.chance(1, 2)) {
+        const auto origin = random.chance(1, 3)
+                                ? SubtitleSources::Origin::Generated
+                                : SubtitleSources::Origin::External;
+        describe << " add " << name;
+        static_cast<void>(sources.addFileSource(name, origin, {}, 0));
+        added.emplace(name, origin);
+        continue;
+      }
+      // An mpv track-list rebuild: some embedded tracks plus the external
+      // tracks mpv now reports, each a sub-added file.
+      std::vector<SubtitleSources::Source> tracks;
+      for (std::size_t n = random.range(0, 3), i = 1; i <= n; ++i) {
+        tracks.push_back(embeddedTrack(random, i));
+        tracks.back().mpvSid = static_cast<std::int64_t>(i);
+      }
+      describe << " rebuild[";
+      for (const auto& [path, origin] : added) {
+        if (!random.chance(1, 2)) continue;
+        SubtitleSources::Source external;
+        external.origin = origin;
+        external.filePath = path;
+        external.label = QString::fromStdString(path);
+        external.mpvSid = static_cast<std::int64_t>(tracks.size()) + 1;
+        tracks.push_back(external);
+        describe << ' ' << path;
+      }
+      describe << " ]";
+      sources.setEmbeddedTracks(std::move(tracks));
+    }
+    for (const auto& [path, origin] : added) {
+      int seen = 0;
+      for (const auto& source : sources.sources()) {
+        if (source.filePath == path) {
+          ++seen;
+          if (source.origin != origin) {
+            describe << ": " << path << " changed origin";
+            return false;
+          }
+        }
+      }
+      if (seen != 1) {
+        describe << ": " << path << " listed " << seen << " times";
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -486,6 +649,11 @@ int main(int argc, char** argv) {
   wam::StateStore store(std::filesystem::path(dir.path().toStdString()) /
                         "state.tsv");
   wam::qt::AppSettings settings(store);
+  if (argc > 1 &&
+      std::string_view(argv[1]) == "--known-failure-subtitle-labels") {
+    subtitleLabelsAreDistinct(true);
+    return failures != 0 ? EXIT_FAILURE : EXIT_SUCCESS;
+  }
   if (argc > 1 && std::string_view(argv[1]) == "--known-failure-seek-limit") {
     PlayerController controller;
     nativeTargetIsLargestGridPointBelowLimit(controller, true);
@@ -500,6 +668,8 @@ int main(int argc, char** argv) {
   sweepNeverOutlivesItsMedia(settings, dir.path());
   newLineageEndsTheScrub();
   frameStepArmedOnlyByItsLiveSettle();
+  subtitleLabelsAreDistinct(false);
+  everySubtitleFileListedOnce();
   if (failures != 0) {
     std::cerr << failures << " controller bug propert(ies) failed\n";
     return EXIT_FAILURE;
