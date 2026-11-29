@@ -58,6 +58,9 @@ struct Title {
   bool operator==(const Title&) const = default;
 };
 
+// A title source's length: long enough that a title clip can be any length.
+inline constexpr Ticks kTitleSourceTicks = Ticks{3600} * kTicksPerSecond;
+
 // One source in the media bin: a file (`path` absolute UTF-8), or a title
 // card (path empty, `title` set; it has a picture and no sound, and any
 // duration up to the limit).

@@ -68,7 +68,7 @@ Read against the captures `editor-scratch/final-{1440,1920}-{light,dark}.png`
 | Finder | drop files on a track to import and place them there (anywhere else: into the bin) |
 | Layout | drag the splitters (remembered); \` maximises the panel under the pointer; View > Small / Medium / Large Tracks; fold inspector groups by their headers |
 | Targets | the T switch in a track header: Insert, Append and a picture's sound go there |
-| Interchange | File > Export / Import Edit List… (CMX3600 `.edl` or `.fcpxml`); File > Archive Project… |
+| Interchange | File > Export / Import Edit List… (CMX3600 `.edl` or `.fcpxml`); File > Archive Project…; whatever the format cannot carry is named in the status line, and after an import also in a list |
 | Linked sound | a source with picture and sound lands with its sound on the first unlocked audio track, linked: they select, move, trim, split, retime and delete together. Clip > Unlink / Link |
 | Fades, gain, speed, placement | the inspector, or drag a fade handle on the clip |
 | Title | ⌘T: a 3 s title (½ s fades) at the playhead on the top video track (one is added over V1 if needed); edit its look in the inspector |
@@ -426,6 +426,48 @@ Text is laid out inside the title-safe area (the central 80 %), with
 wrapping, the chosen alignment and placement, and a soft shadow. PNGs are
 cached by a hash of the look and the output size.
 
+### Interchange
+
+`src/editor/interchange.cpp`, Qt-free. A **CMX3600 EDL** carries V1 and A1
+cuts and V1 dissolves (`D` events). **FCPXML 1.10** carries every track —
+V1 is the spine (with gaps), every other clip is anchored to the spine item
+under its start at that item's local time, upper video on lanes 1, 2…,
+sound on −1, −2… (`srcEnable` says which half of an A/V source a clip is) —
+and these, each in FCPXML's own element:
+
+| Model | FCPXML | Units |
+| --- | --- | --- |
+| speed (64ths) | `<timeMap>`, two `linear` `<timept>`s, (in, in) and (in + 64k, in + speed·k) | both on whole ticks, so every denominator fits FCPXML's 32 bits |
+| position (1/10000 of width, height; +y down) | `<adjust-transform position="x y">` | percent of the frame **height** on both axes, +y up (the DTD's animation example); x to 6 decimals |
+| scale (1/10000) | `adjust-transform scale="s s"` | factor; FCP's default conform is *fit*, as the model's |
+| opacity (0..10000) | `<adjust-blend amount>` | 0..1 |
+| gain (centi-dB), fades | `<adjust-volume amount="-3.5dB">`, `<param name="amount">` with `<fadeIn type="linear">` / `<fadeOut>` | a title's fades go on its `adjust-blend` instead |
+| keyframes (clip-relative ticks) | `<param><keyframeAnimation><keyframe>` on position, scale, amount | time = the clip's local start + `at`; `curve="linear"`, `interp="ease"` for an eased key |
+| title | `<title>` on the Basic Title effect: `<text><text-style>`, a `<text-style-def>` (font, fontSize, fontColor, alignment) and a `Position` param (±⅓ of the height for top / bottom) | fontSize = the model's pixels at the output height |
+
+Numbers are written with integer arithmetic (no locale) and read by hand,
+and every one written rounds back to itself: a round trip through
+`toFcpxml`/`fromFcpxml` is exact (`tests/timeline_test.cpp`) except that a
+sped-up clip's out point comes back as the least source tick giving the
+same timeline length (it differs only when (out − in)·64 is not a multiple
+of the speed, by under speed/64 ticks), position X and Y keyed at different
+times come back keyed at the union of their times (FCPXML's position is one
+2-D parameter; the same motion unless that splits an eased segment), and
+at a shared time they share one ease. Links are not written: an import
+links a picture and a sound of one source that line up exactly, which is
+what a link is.
+
+Everything else is **reported**: export and import each fill a list, one
+line per kind with a count and details — "1 clip(s) with effects (colour,
+crop)", "1 transition(s), read as cuts (Cross Dissolve)", "1 unknown
+element(s) (<foo>)", "2 event(s) with no matching source (a.mov)". The
+status line shows it after Export or Import Edit List; after an import that
+left something out the window also opens *Not Carried by the Edit List*
+with the whole list (`EditorController::interchangeDropped`).
+`ui_editorinterchange` checks that the editor's own EDL and FCPXML come back
+with nothing dropped and that a hand-written FCPXML lists its effect and
+unknown element.
+
 ### How export is planned
 
 `planExport()` is a pure function from (timeline, probe facts, preset) to
@@ -635,8 +677,15 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
     the design.
 - **Preview:** at most two layers live; the native route's effect and
   composite pixels are checked only while the screen is unlocked.
-- **Interchange:** EDL carries V1/A1 cuts and V1 dissolves; FCPXML carries
-  every track's cuts. Neither carries effects, keyframes, speed or titles.
+- **Interchange:** EDL carries V1/A1 cuts and V1 dissolves only. FCPXML
+  carries every track with speed, placement, opacity, gain, fades,
+  keyframes and titles, but not effects (colour, crop, rotation, flip),
+  dissolves, markers or labels; on import it reads asset-clips, titles and
+  gaps (not compound, synchronized or multicam clips, secondary
+  storylines, transitions or filters), reads an A/V clip in the spine as
+  picture only, approximates smooth keyframe curves and eased fades as
+  linear and a variable speed as constant, and title placement as top /
+  middle / bottom. All of it is listed, never silent (see Interchange).
 - **Meter:** a peak-cache estimate, not the output signal.
 - **Retiming:** constant speed only, no reverse; cutting a retimed clip can
   round a piece by a tick.
@@ -651,6 +700,8 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
    tracks (the target selectors exist), three-point edits, and a two-up
    trim monitor.
 2. **One clock for preview sound**: the slave start in the design.
-3. **FCPXML depth**: speed, opacity and transform keyframes and titles,
-   with import warnings listing what was dropped.
+3. **Interchange breadth**: FCPXML dissolves (`<transition>` with handles),
+   markers, crop and rotation (`adjust-crop`, `adjust-transform
+   rotation`), an A/V spine clip read as a linked picture and sound, and
+   EDL `M2` speed lines.
 4. Compound clips, sync-lock, more transitions, proxies.

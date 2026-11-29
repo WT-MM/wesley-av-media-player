@@ -53,6 +53,9 @@ class EditorController final : public QObject {
   Q_PROPERTY(QString projectName READ projectName NOTIFY projectChanged)
   Q_PROPERTY(bool hasProjectFile READ hasProjectFile NOTIFY projectChanged)
   Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+  // What the last Import Edit List could not carry, one line per kind
+  // ("2 video effect(s) (Gaussian Blur)"); empty when it carried everything.
+  Q_PROPERTY(QStringList interchangeDropped READ interchangeDropped NOTIFY interchangeDroppedChanged)
   Q_PROPERTY(int pendingImports READ pendingImports NOTIFY pendingImportsChanged)
   Q_PROPERTY(bool exporting READ exporting NOTIFY exportingChanged)
   Q_PROPERTY(int exportFormat READ exportFormat WRITE setExportFormat NOTIFY exportFormatChanged)
@@ -169,6 +172,7 @@ public:
   [[nodiscard]] QString projectName() const;
   [[nodiscard]] bool hasProjectFile() const { return !project_path_.isEmpty(); }
   [[nodiscard]] QString status() const { return status_; }
+  [[nodiscard]] QStringList interchangeDropped() const { return interchange_dropped_; }
   [[nodiscard]] int pendingImports() const { return pending_imports_; }
   [[nodiscard]] bool exporting() const { return export_.has_value(); }
   [[nodiscard]] int exportFormat() const { return static_cast<int>(export_format_); }
@@ -337,9 +341,11 @@ public:
   Q_INVOKABLE void relinkMedia(int mediaId, const QUrl &file);
   // Copies every source into `folder` and points the project at the copies.
   Q_INVOKABLE void collectFiles(const QUrl &folder);
-  // Interchange (src/editor/interchange): the cuts as a CMX3600 EDL or as
-  // FCPXML; an imported one replaces the timeline (its sources resolved
-  // against the bin, or added from FCPXML's file URLs).
+  // Interchange (src/editor/interchange): the timeline as a CMX3600 EDL or
+  // as FCPXML; an imported one replaces the timeline (its sources resolved
+  // against the bin, or added from FCPXML's file URLs). Both say in the
+  // status line what the format could not carry; an import also lists it
+  // in interchangeDropped, which the window shows.
   Q_INVOKABLE bool exportInterchange(const QUrl &file);
   Q_INVOKABLE bool importInterchange(const QUrl &file);
   // Collect Files into `folder`, then save the project there beside them.
@@ -413,6 +419,7 @@ signals:
   void selectionChanged();
   void projectChanged();
   void statusChanged();
+  void interchangeDroppedChanged();
   void pendingImportsChanged();
   void exportingChanged();
   void exportFormatChanged();
@@ -568,6 +575,7 @@ private:
   EditorMediaArt *art_ = nullptr;
   Ticks playhead_ = 0;
   QString status_;
+  QStringList interchange_dropped_;
   int pending_imports_ = 0;
 
   bool playing_ = false;

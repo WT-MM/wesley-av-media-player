@@ -219,8 +219,6 @@ namespace {
 constexpr std::string_view kMagic = "wam-timeline";
 constexpr int kVersion = 7;
 constexpr std::string_view kKeyNames[kKeyParams] = {"opacity", "x", "y", "scale", "gain"};
-// A title source's length: long enough that a title clip can be any length.
-constexpr Ticks kTitleSourceTicks = Ticks{3600} * kTicksPerSecond;
 
 // Bytes that would break the space-separated, newline-terminated grammar --
 // and '%' itself -- are written as %XX.
