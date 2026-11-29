@@ -63,6 +63,30 @@ enum {
 int32_t wam_three_point(int64_t source_in, int64_t source_out, int64_t timeline_in, int64_t timeline_out,
                         int64_t source_duration, int64_t playhead, bool fit_to_fill, int64_t *out);
 
+/* The timeline editor's undo history: undo (PAST) and redo (FUTURE) stacks of
+ * snapshots, each a list of opaque chunks stored once by content and
+ * reference counted. Chunk pointers are borrowed until the next call that
+ * changes the history. */
+typedef struct WamHistory WamHistory;
+enum { WAM_HISTORY_PAST = 0, WAM_HISTORY_FUTURE = 1 };
+WamHistory *wam_history_new(size_t depth, size_t max_bytes);
+WamHistory *wam_history_clone(const WamHistory *history);
+void wam_history_free(WamHistory *history);
+/* Chunk i is the next lens[i] bytes of data; false (nothing pushed) unless they add up to data_len. */
+bool wam_history_push(WamHistory *history, uint32_t stack, const uint8_t *data, size_t data_len, const size_t *lens,
+                      size_t count);
+size_t wam_history_top(const WamHistory *history, uint32_t stack);
+bool wam_history_chunk(const WamHistory *history, uint32_t stack, size_t index, const uint8_t **data, size_t *len);
+bool wam_history_pop(WamHistory *history, uint32_t stack);
+void wam_history_clear(WamHistory *history, uint32_t stack);
+/* Folds the newest `steps` undo steps into one, keeping the oldest. */
+bool wam_history_squash(WamHistory *history, size_t steps);
+/* Drops the oldest undo steps until depth and max_bytes hold. */
+void wam_history_trim(WamHistory *history);
+size_t wam_history_len(const WamHistory *history, uint32_t stack);
+/* Every distinct chunk counted once, plus each snapshot's id list. */
+size_t wam_history_bytes(const WamHistory *history);
+
 #ifdef __cplusplus
 }
 #endif

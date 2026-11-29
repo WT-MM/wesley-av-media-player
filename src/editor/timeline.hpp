@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+struct WamHistory;  // src/editor/rust/include/wam_editor_core.h
+
 // The timeline editor's project model. Pure C++ with no Qt and no I/O: the
 // Qt layer (src/qt/editor_controller.*) drives it, the export planner
 // (export_plan.hpp) compiles it, and tests/timeline_test.cpp property-tests
@@ -377,27 +379,33 @@ class Project {
   // Track switches: not an edit (no undo step) and kept across undo/redo.
   bool setTrackFlags(std::size_t track, TrackFlags flags);
 
-  [[nodiscard]] bool canUndo() const { return !past_.empty(); }
-  [[nodiscard]] bool canRedo() const { return !future_.empty(); }
+  [[nodiscard]] bool canUndo() const;
+  [[nodiscard]] bool canRedo() const;
   bool undo();
   bool redo();
   // Replaces the whole timeline (open / new) and clears history.
   void reset(Timeline timeline);
 
-  // Undo depth. KNOWN CEILING: history holds whole timeline snapshots, so
-  // memory is O(depth * project size) -- trivially small for hand-edited
-  // projects. A project with thousands of clips would want command-based
-  // (inverse-operation) history instead.
+  // Undo depth. History is snapshots with structural sharing: each is a
+  // list of chunks (the project header, each track's header, each run of
+  // 32 clips) in the Rust store (src/editor/rust/src/history.rs), which
+  // keeps equal chunks once. On a 2,000-clip project the first step costs
+  // the encoded project (about 97 KB) and each later one the runs it changed
+  // plus its id list: under 1 KB for a one-clip edit, about 2.3 KB for a
+  // ripple (clip starts are stored relative to their run, so a shift changes
+  // only the track header). 200 steps hold in about 230 KB.
+  // KNOWN CEILING: every edit and undo encodes the whole timeline (about
+  // 0.2 ms per edit, 0.3 ms per undo at 2,000 clips), and an edit that
+  // changes clip indices (an insert or a lift) changes every later run of
+  // its track. Command-based (inverse-operation) history would remove both.
   static constexpr std::size_t kHistoryDepth = 200;
-  // And at most this much memory of snapshots: a long project's history is
-  // the newest steps that fit. KNOWN CEILING: whole-timeline snapshots;
-  // structural sharing (copy-on-write tracks) would keep 200 steps of a
-  // 2,000-clip project in a few MB instead of trimming to ~120.
+  // And at most this much memory: a pathological history keeps the newest
+  // steps that fit.
   static constexpr std::size_t kHistoryBytes = std::size_t{64} << 20;
   // Bumped by every change (edits, undo/redo, track switches): a cheap
   // "something changed" for autosave.
   [[nodiscard]] std::uint64_t revision() const { return revision_; }
-  // An estimate of the memory the undo/redo snapshots hold.
+  // The memory the undo/redo store holds, each shared chunk counted once.
   [[nodiscard]] std::size_t historyBytes() const;
 
  private:
@@ -408,13 +416,27 @@ class Project {
   bool apply(Edit&& edit);
 
   void carryTrackFlags(const Timeline& from);
+  // Undo (from PAST to FUTURE) or redo (the reverse).
+  bool step(std::uint32_t from, std::uint32_t to);
+
+  // Owns the Rust store; copying a Project copies its history.
+  class History {
+   public:
+    History();
+    ~History();
+    History(const History& other);
+    History& operator=(const History& other);
+    History(History&& other) noexcept;
+    History& operator=(History&& other) noexcept;
+    [[nodiscard]] WamHistory* get() const { return h_; }
+
+   private:
+    WamHistory* h_;
+  };
 
   Timeline timeline_;
-  std::vector<Timeline> past_;
-  std::vector<Timeline> future_;
+  History history_;
   std::uint64_t revision_ = 0;
-  std::size_t history_bytes_ = 0;  // past_ + future_, kept as they change
-  void trimHistory();
 };
 
 // The part of `timeline` between `from` and `to`, moved to start at zero:

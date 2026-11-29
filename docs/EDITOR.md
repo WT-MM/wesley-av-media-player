@@ -171,10 +171,10 @@ steps; it goes away once there is a clip, and **Help > Getting Started**
 
 | Piece | Where | Tested by |
 | --- | --- | --- |
-| Project model: tracks, clips, ripple insert, overwrite, split, trim, ripple delete / lift (many), move (many), reorder, dissolves, add track, range extraction, undo/redo | `src/editor/timeline.{hpp,cpp}` (C++, no Qt) | `timeline` (unit + properties) |
+| Project model: tracks, clips, ripple insert, overwrite, split, trim, ripple delete / lift (many), move (many), reorder, dissolves, add track, range extraction, undo/redo | `src/editor/timeline.{hpp,cpp}` (C++, no Qt; undo snapshots stored in the Rust core) | `timeline` (unit + properties) |
 | Project file (`.wamedit`), validated on load | same | `timeline` |
 | Export planner and ffprobe parsing | `src/editor/export_plan.{hpp,cpp}` (C++, no Qt) | `timeline_export_plan`, `timeline_export_e2e` |
-| Audio peaks, waveform drawing, cache keys and LRU eviction; fade/gain curve, peak dBFS and meter ballistics, placement rectangles | `src/editor/rust` (Rust, std only, C ABI) | `wam_editor_core_rust`, `wam_editor_core_rust_lint` |
+| Audio peaks, waveform drawing, cache keys and LRU eviction; fade/gain curve, peak dBFS and meter ballistics, placement rectangles; the undo history's shared chunk store | `src/editor/rust` (Rust, std only, C ABI) | `wam_editor_core_rust`, `wam_editor_core_rust_lint` |
 | Filmstrips and waveforms (FFmpeg processes, Rust compute, disk cache) | `src/qt/editor_media_art.{hpp,cpp}` | `ui_editor*` (visually) |
 | Editor model for QML: imports, edits, selection, marks, tracks, preview, titles, meter, relink, autosave, export | `src/qt/editor_controller.{hpp,cpp}` | `ui_editor`, `ui_editorgestures`, `ui_editorviewer`, `ui_editortracks`, `ui_editorcuts`, `ui_editorv3`, `ui_editora11y` |
 | UI | `qml/Editor*.qml`, `MediaBin`, `ProgramMonitor`, `InspectorPanel`, `TimelinePanel`, `TimelineClip`, `ExportSheet` | same |
@@ -537,7 +537,8 @@ opening at the frame, which is one request instead of two either way.
   project):
   - open 48–80 ms and about 200 MB resident, down from 3.5 s and 2.3 GB;
   - autosave write 1.4 ms;
-  - undo snapshots about 0.5 MB each, so about 104 MB at the 200-step cap;
+  - undo: all 200 steps in about 230 KB (it was about 0.5 MB per step,
+    trimmed to about 120 steps by a 64 MB bound);
   - scroll/zoom over the zoomed-out view: mean 20 ms, p95 about 95 ms.
 
   The fixes: lanes build delegates only for the clips in the loaded span;
@@ -552,12 +553,23 @@ opening at the frame, which is one request instead of two either way.
   so an edit touches the delegates it changed. The lanes come from track
   summaries, re-announced only when the tracks themselves change. Memory
   grew 23 MB over 500 edits past a 100-edit warm-up, with the undo history
-  at its bound. `ui_editorscale` fails above 16 ms per edit or on unbounded
-  growth.
-- **Undo memory** is bounded at 64 MB as well as 200 steps, oldest first.
-  That is a deliberate ceiling: on a 2,000-clip project it keeps about 120
-  steps. Structural sharing (copy-on-write tracks) would keep all 200 in a
-  few MB.
+  at its old 64 MB bound. `ui_editorscale` fails above 16 ms per edit or
+  on unbounded growth.
+- **Undo memory**: the history shares structure. Each step is a snapshot
+  listing chunks -- the project header, each track's header, each run of
+  32 clips -- in a content-addressed store in the Rust core
+  (`src/editor/rust/src/history.rs`, `wam_history_*`), which keeps equal
+  chunks once and counts them once in `historyBytes`. Clip starts are
+  stored relative to their run, so a ripple changes the track header and
+  one run, not the whole track. On the 2,000-clip project (`timeline`
+  test, model only, Release):
+  - the first step costs the encoded project, about 97 KB; a one-clip edit
+    then costs under 1 KB, a ripple on the 600-clip track about 2.3 KB;
+  - 200 steps hold in about 230 KB (whole-timeline copies took about
+    0.5 MB each, so only about 120 fitted the 64 MB bound, which is kept as
+    a backstop);
+  - an edit takes 0.57 ms in the model (0.35 ms before: encoding the
+    snapshot adds about 0.2 ms), an undo 0.3 ms (0.013 ms: it now decodes).
 - **Smoothness** with a 600-clip project: mean frame 8.4–8.9 ms, p95
   8.9–10.3 ms.
 - **Cuts while playing**: 34–45 ms with the pre-cued session; **live
@@ -623,13 +635,15 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
     the design.
 - **Preview:** at most two layers live; the native route's effect and
   composite pixels are checked only while the screen is unlocked.
-- **Scale:** undo keeps about 120 steps at 2,000 clips (the 64 MB bound).
 - **Interchange:** EDL carries V1/A1 cuts and V1 dissolves; FCPXML carries
   every track's cuts. Neither carries effects, keyframes, speed or titles.
 - **Meter:** a peak-cache estimate, not the output signal.
 - **Retiming:** constant speed only, no reverse; cutting a retimed clip can
   round a piece by a tick.
-- **Undo:** whole-timeline snapshots, about 0.5 MB each at 2,000 clips.
+- **Undo:** each edit and undo encodes the whole timeline (about 0.2 ms
+  and 0.3 ms at 2,000 clips), and an insert or lift, which shifts clip
+  indices, re-stores every later run of its track. Command-based history
+  would remove both; neither matters at this scale.
 
 ## Next steps
 
@@ -639,5 +653,4 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
 2. **One clock for preview sound**: the slave start in the design.
 3. **FCPXML depth**: speed, opacity and transform keyframes and titles,
    with import warnings listing what was dropped.
-4. **Structural sharing in undo** (copy-on-write tracks).
-5. Compound clips, sync-lock, more transitions, proxies.
+4. Compound clips, sync-lock, more transitions, proxies.

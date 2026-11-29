@@ -4,7 +4,7 @@
 //! boundary (panic = "abort" in Cargo.toml in any case).
 #![allow(unsafe_code)]
 
-use crate::{cache, color, keys, mix, peaks, threepoint, view, waveform};
+use crate::{cache, color, history, keys, mix, peaks, threepoint, view, waveform};
 use std::slice;
 
 /// Opaque to C: an in-progress peak extraction.
@@ -432,6 +432,192 @@ pub unsafe extern "C" fn wam_three_point(
     }
 }
 
+/// Opaque to C: the undo history (history.rs).
+pub type WamHistory = history::History;
+
+fn stack(s: u32) -> Option<usize> {
+    match s {
+        0 => Some(history::PAST),
+        1 => Some(history::FUTURE),
+        _ => None,
+    }
+}
+
+/// A new, empty history. Free it with wam_history_free.
+#[no_mangle]
+pub extern "C" fn wam_history_new(depth: usize, max_bytes: usize) -> *mut WamHistory {
+    Box::into_raw(Box::new(history::History::new(depth, max_bytes)))
+}
+
+/// An independent copy (null for null).
+///
+/// # Safety
+/// `h` from wam_history_new or wam_history_clone, or null.
+#[no_mangle]
+pub unsafe extern "C" fn wam_history_clone(h: *const WamHistory) -> *mut WamHistory {
+    match unsafe { h.as_ref() } {
+        Some(h) => Box::into_raw(Box::new(h.clone())),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// # Safety
+/// `h` from wam_history_new or wam_history_clone, or null; not used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn wam_history_free(h: *mut WamHistory) {
+    if !h.is_null() {
+        drop(unsafe { Box::from_raw(h) });
+    }
+}
+
+/// Pushes a snapshot of `count` chunks on `stack`: chunk i is the next
+/// lens[i] bytes of `data`. False (nothing pushed) when the lengths do not
+/// add up to `data_len` or the stack is unknown.
+///
+/// # Safety
+/// `h` a live history; `data` valid for `data_len` reads; `lens` for `count`.
+#[no_mangle]
+pub unsafe extern "C" fn wam_history_push(
+    h: *mut WamHistory,
+    which: u32,
+    data: *const u8,
+    data_len: usize,
+    lens: *const usize,
+    count: usize,
+) -> bool {
+    let (Some(h), Some(which)) = (unsafe { h.as_mut() }, stack(which)) else {
+        return false;
+    };
+    if lens.is_null() && count != 0 {
+        return false;
+    }
+    let data = unsafe { bytes(data, data_len) };
+    let lens: &[usize] = if count == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(lens, count) }
+    };
+    let total = lens.iter().try_fold(0usize, |a, &l| a.checked_add(l));
+    if total != Some(data.len()) {
+        return false;
+    }
+    let mut at = 0;
+    h.push(
+        which,
+        lens.iter().map(|&l| {
+            let chunk = &data[at..at + l];
+            at += l;
+            chunk
+        }),
+    );
+    true
+}
+
+/// Chunks in the top snapshot of `stack` (0 when it is empty).
+///
+/// # Safety
+/// `h` a live history or null.
+#[no_mangle]
+pub unsafe extern "C" fn wam_history_top(h: *const WamHistory, which: u32) -> usize {
+    match (unsafe { h.as_ref() }, stack(which)) {
+        (Some(h), Some(which)) => h.top_len(which),
+        _ => 0,
+    }
+}
+
+/// Chunk `index` of the top snapshot of `stack`: its bytes, borrowed until
+/// the next call that changes the history. False when out of range.
+///
+/// # Safety
+/// `h` a live history; `data` and `len` valid for one write each.
+#[no_mangle]
+pub unsafe extern "C" fn wam_history_chunk(
+    h: *const WamHistory,
+    which: u32,
+    index: usize,
+    data: *mut *const u8,
+    len: *mut usize,
+) -> bool {
+    let (Some(h), Some(which), false, false) = (
+        unsafe { h.as_ref() },
+        stack(which),
+        data.is_null(),
+        len.is_null(),
+    ) else {
+        return false;
+    };
+    let Some(chunk) = h.top_chunk(which, index) else {
+        return false;
+    };
+    unsafe {
+        *data = chunk.as_ptr();
+        *len = chunk.len();
+    }
+    true
+}
+
+/// Drops the top snapshot of `stack`; false when it is empty.
+///
+/// # Safety
+/// `h` a live history or null.
+#[no_mangle]
+pub unsafe extern "C" fn wam_history_pop(h: *mut WamHistory, which: u32) -> bool {
+    match (unsafe { h.as_mut() }, stack(which)) {
+        (Some(h), Some(which)) => h.pop(which),
+        _ => false,
+    }
+}
+
+/// # Safety
+/// `h` a live history or null.
+#[no_mangle]
+pub unsafe extern "C" fn wam_history_clear(h: *mut WamHistory, which: u32) {
+    if let (Some(h), Some(which)) = (unsafe { h.as_mut() }, stack(which)) {
+        h.clear(which);
+    }
+}
+
+/// Folds the newest `steps` undo steps into one; false if fewer exist.
+///
+/// # Safety
+/// `h` a live history or null.
+#[no_mangle]
+pub unsafe extern "C" fn wam_history_squash(h: *mut WamHistory, steps: usize) -> bool {
+    unsafe { h.as_mut() }.is_some_and(|h| h.squash(steps))
+}
+
+/// Drops the oldest undo steps to fit the depth and byte bounds.
+///
+/// # Safety
+/// `h` a live history or null.
+#[no_mangle]
+pub unsafe extern "C" fn wam_history_trim(h: *mut WamHistory) {
+    if let Some(h) = unsafe { h.as_mut() } {
+        h.trim();
+    }
+}
+
+/// Snapshots on `stack`.
+///
+/// # Safety
+/// `h` a live history or null.
+#[no_mangle]
+pub unsafe extern "C" fn wam_history_len(h: *const WamHistory, which: u32) -> usize {
+    match (unsafe { h.as_ref() }, stack(which)) {
+        (Some(h), Some(which)) => h.len(which),
+        _ => 0,
+    }
+}
+
+/// The bytes the history holds, each shared chunk counted once.
+///
+/// # Safety
+/// `h` a live history or null.
+#[no_mangle]
+pub unsafe extern "C" fn wam_history_bytes(h: *const WamHistory) -> usize {
+    unsafe { h.as_ref() }.map_or(0, history::History::bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,6 +693,43 @@ mod tests {
             wam_peaks_free(p);
             wam_peaks_free(std::ptr::null_mut());
             assert_eq!(wam_peaks_copy(std::ptr::null(), out.as_mut_ptr(), 2), 0);
+        }
+    }
+    #[test]
+    fn history_through_the_abi() {
+        unsafe {
+            let h = wam_history_new(10, usize::MAX);
+            let data = b"headtrackA";
+            let lens = [4usize, 6];
+            assert!(wam_history_push(h, 0, data.as_ptr(), 10, lens.as_ptr(), 2));
+            assert!(!wam_history_push(h, 0, data.as_ptr(), 9, lens.as_ptr(), 2));
+            assert!(!wam_history_push(h, 2, data.as_ptr(), 10, lens.as_ptr(), 2));
+            assert!(wam_history_push(
+                h,
+                1,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0
+            ));
+            assert_eq!(wam_history_len(h, 0), 1);
+            assert_eq!(wam_history_top(h, 0), 2);
+            let (mut p, mut n) = (std::ptr::null(), 0usize);
+            assert!(wam_history_chunk(h, 0, 1, &mut p, &mut n));
+            assert_eq!(slice::from_raw_parts(p, n), b"trackA");
+            assert!(!wam_history_chunk(h, 0, 2, &mut p, &mut n));
+            let c = wam_history_clone(h);
+            assert!(wam_history_squash(h, 1) && !wam_history_squash(h, 2));
+            assert!(wam_history_pop(h, 0) && !wam_history_pop(h, 0));
+            wam_history_clear(h, 1);
+            wam_history_trim(h);
+            assert_eq!(wam_history_bytes(h), 0);
+            assert!(wam_history_bytes(c) > 0 && wam_history_len(c, 0) == 1);
+            wam_history_free(h);
+            wam_history_free(c);
+            wam_history_free(std::ptr::null_mut());
+            assert_eq!(wam_history_len(std::ptr::null(), 0), 0);
+            assert!(wam_history_clone(std::ptr::null()).is_null());
         }
     }
 }
