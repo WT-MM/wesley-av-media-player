@@ -44,19 +44,25 @@ constexpr std::array<State, 12> kStates{
     State::NativeStopping, State::NativeStopFailed, State::FallbackCreating,
     State::FallbackOpening, State::FallbackActive,  State::FallbackStopping};
 
+// main removed playback_router::ownsFallbackTransport as unused (#56); the
+// partition still needs the fallback range, stated here as it was there.
+constexpr bool ownsFallbackTransport(State state) noexcept {
+  return state >= State::FallbackCreating && state <= State::FallbackStopping;
+}
+
 // M1: the state predicates partition the enum. EXHAUSTIVE (12 states).
 void testStatePartition() {
   for (const auto state : kStates) {
     const int owners = (state == State::Idle ? 1 : 0) +
                        (router::ownsNativeTransport(state) ? 1 : 0) +
-                       (router::ownsFallbackTransport(state) ? 1 : 0);
+                       (ownsFallbackTransport(state) ? 1 : 0);
     CHECK(owners == 1);
     if (router::isBoundedNativePhase(state) ||
         router::nativeGenerationLive(state)) {
       CHECK(router::ownsNativeTransport(state));
     }
     if (router::fallbackPlaying(state)) {
-      CHECK(router::ownsFallbackTransport(state));
+      CHECK(ownsFallbackTransport(state));
     }
     // A live generation is never in a watchdog-bounded phase except Starting.
     if (router::nativeGenerationLive(state) && state != State::NativeStarting) {

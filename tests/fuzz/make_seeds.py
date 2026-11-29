@@ -138,17 +138,6 @@ def pgs_clear():
         segment(0x80, b"")
 
 
-def sup(blocks):
-    out = b""
-    for i, block in enumerate(blocks):
-        at = 0
-        while at < len(block):
-            n = struct.unpack(">H", block[at + 1:at + 3])[0]
-            out += b"PG" + struct.pack(">II", i * 90000, i * 90000) + block[at:at + 3 + n]
-            at += 3 + n
-    return out
-
-
 def vobsub_packet(stop_delay=50, forced=False, with_stop=True):
     p = bytearray(4)
     top = len(p)
@@ -463,7 +452,6 @@ def main():
 
     # Bitmap subtitle payloads.
     put("pgs", "show-clear", pgs_show() + FUZZ + pgs_clear() + FUZZ + pgs_show(True))
-    put("pgs", "sup", sup([pgs_show(), pgs_clear()]))
     put("vobsub", "idx-two-packets", IDX + FUZZ + vobsub_packet() + FUZZ +
         vobsub_packet(forced=True, with_stop=False) + FUZZ + vobsub_packet(0))
     put("vobsub", "no-idx", FUZZ + vobsub_packet())

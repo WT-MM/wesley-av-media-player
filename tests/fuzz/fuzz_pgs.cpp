@@ -1,6 +1,5 @@
-// PGS bitmap subtitles (.sup sidecar and Matroska S_HDMV/PGS Blocks), down
-// to RLE decode and palette expansion. The whole input is fed as a .sup
-// stream, then split on "FUZZ" into Blocks.
+// PGS bitmap subtitles (Matroska S_HDMV/PGS Blocks), down to RLE decode and
+// palette expansion. The input is split on "FUZZ" into Blocks.
 #include "fuzz_support.hpp"
 
 #include "media/subtitle_bitmap.hpp"
@@ -29,11 +28,6 @@ void checkContent(const wam::media::subtitles::BitmapSubtitleContent& content) {
 WAM_FUZZ_TARGET(pgs) {
   using namespace wam::media::subtitles::pgs;
   const std::span<const std::uint8_t> bytes(data, size);
-  {
-    TrackDecoder stream;
-    static_cast<void>(stream.appendSupStream(bytes));
-    checkContent(stream.finish(INT64_C(1) << 40));
-  }
   TrackDecoder blocks;
   std::int64_t time = 0;
   for (const auto piece : wam::fuzz::splitInput(bytes, 256)) {
