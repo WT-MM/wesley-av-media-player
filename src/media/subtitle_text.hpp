@@ -93,7 +93,11 @@ enum class TextCodec : std::uint8_t {
 // Normalizes line endings to '\n', strips a UTF-8 BOM and trailing blank
 // space, and truncates on a UTF-8 boundary at kMaximumCueTextBytes. Every
 // render path ends here, so no cue can carry CRs or an unbounded payload.
-[[nodiscard]] std::string normalizeCueText(std::string_view text);
+// When `offsets` is given it receives text.size() + 1 entries: entry i is the
+// offset in the result where input byte i lands (removed bytes map to the next
+// kept one, everything past the end to the result's size).
+[[nodiscard]] std::string normalizeCueText(
+    std::string_view text, std::vector<std::size_t>* offsets = nullptr);
 
 // ---------------------------------------------------------------------------
 // Whole-file parsers (sidecar sources: generated captions, user-loaded files).

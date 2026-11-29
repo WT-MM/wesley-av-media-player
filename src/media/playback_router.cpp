@@ -319,10 +319,13 @@ Transition PlaybackRouter::retireStoppingAfterSynchronousTeardown(
   if (!acceptTick(now)) {
     return invalid();
   }
-  // Only the armed stop deadline releases this state. Without an expiry the
-  // exact Stopped proof remains the single authority, so an unbounded policy
-  // and an early caller both keep the strict protocol.
-  if (state_ != State::NativeStopping || !deadlineExpired(now)) {
+  // Only the armed stop deadline releases NativeStopping. Without an expiry
+  // the exact Stopped proof remains the single authority, so an unbounded
+  // policy and an early caller both keep the strict protocol. A failed Stop
+  // needs no deadline: its Stopped proof can never arrive.
+  const bool stopFailed = state_ == State::NativeStopFailed;
+  if (!stopFailed &&
+      (state_ != State::NativeStopping || !deadlineExpired(now))) {
     return ignored();
   }
   return routeAfterStop(now);
