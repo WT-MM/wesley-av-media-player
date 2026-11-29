@@ -362,6 +362,17 @@ public:
   // and to a workable minimum size on the way in.
   Q_INVOKABLE void setCrop(double x, double y, double width, double height);
 
+  // Save Screenshot / Copy Screenshot: the video frame on screen, without
+  // subtitles or controls, at the display size. Saved as "<title>
+  // <hh-mm-ss.mmm>.png" on the Desktop (screenshot.hpp), never overwriting;
+  // the outcome is a notice either way. Native route: the newest frame the
+  // video output admitted (exact while paused). Compatibility route: mpv's
+  // screenshot-to-file of its current frame.
+  Q_INVOKABLE void saveScreenshot();
+  Q_INVOKABLE void copyScreenshot();
+  // The last screenshot written by Save Screenshot, empty until one is.
+  [[nodiscard]] QString lastScreenshotPath() const { return last_screenshot_path_; }
+
   // The live closed-caption tap this window's native session feeds.
   [[nodiscard]] const std::shared_ptr<media::captions::LiveCaptionFeed> &
   captionFeed() const noexcept {
@@ -724,6 +735,10 @@ private:
   void applyObservedRate(double rate) override;
   void applyObservedPreservePitch(bool preserve) override { preserve_pitch_ = preserve; }
   void applyObservedSubtitleText(const QString &text) override;
+  void mpvScreenshotFinished(std::uint64_t id, int error) override;
+  void captureScreenshot(bool copy);
+  void deliverScreenshot(const QImage &image, bool copy, const QString &title,
+                         double position);
   void setRequestedSource(const QUrl &source) override {
     requested_source_ = source;
   }
@@ -912,6 +927,16 @@ private:
     bool download_prompted = false;
   };
   std::optional<CaptionJob> caption_job_;
+  // A compatibility-route screenshot mpv is writing to `staging`.
+  struct PendingScreenshot {
+    std::uint64_t id = 0;
+    QString staging;
+    bool copy = false;
+    QString title;
+    double position = 0.0;
+  };
+  std::optional<PendingScreenshot> pending_screenshot_;
+  QString last_screenshot_path_;
   // See beginTeardown(): silences user-facing errors once this controller's
   // window is on its way out.
   bool tearing_down_ = false;

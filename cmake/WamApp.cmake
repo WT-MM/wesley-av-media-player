@@ -72,6 +72,9 @@ set(WAM_APP_SOURCES
   src/qt/play_queue_controller.hpp
   src/qt/now_playing.cpp
   src/qt/now_playing.hpp
+  src/qt/screenshot.cpp
+  src/qt/screenshot.hpp
+  src/qt/player_controller_screenshot.cpp
 )
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
@@ -313,8 +316,11 @@ if(APPLE)
     endif()
     target_compile_options(wam PRIVATE
       "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+    # CoreImage: Save/Copy Screenshot converts the newest native frame on
+    # demand (src/qt/native_playback_owner.mm).
     target_link_libraries(wam PRIVATE
-      wam_macos_native_session_system)
+      wam_macos_native_session_system
+      "-framework CoreImage")
     set_target_properties(wam PROPERTIES LINKER_LANGUAGE OBJCXX)
   endif()
 endif()

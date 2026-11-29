@@ -76,6 +76,7 @@ Apple silicon only. To build from source, see
 | Vivid mode | V |
 | Theater mode | T |
 | Quick Edit | E |
+| Save / copy a screenshot of the frame (to the Desktop) | ⌥⌘S / ⌥⌘C |
 | Close window | ⌘W |
 
 ## Embedding (WAMKit)

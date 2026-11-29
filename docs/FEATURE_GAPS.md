@@ -20,7 +20,7 @@ records what branch feat/player-features did about it.
 | 5 | Go to time | missing | med | S / low | |
 | 6 | Loop file and A–B loop | missing | med | S–M / low (`seekTo` on both routes) | |
 | 7 | Subtitle delay | missing | med | S–M / low (native cues are looked up by the controller; mpv has `sub-delay`) | |
-| 8 | Screenshot to file / clipboard | missing | med | M / medium (the native route presents outside the Qt scene) | |
+| 8 | Screenshot to file / clipboard | missing | med | M / medium (the native route presents outside the Qt scene) | done: File > Save / Copy Screenshot (⌥⌘S / ⌥⌘C), no subtitles, display size, never overwrites; native from the layer's newest admitted frame (exact when paused), mpv via screenshot-to-file |
 | 9 | Media info inspector (codecs, size, bitrate, colour, HDR, audio layout, container, route and why) | missing (refusal reasons only reach the log/notice) | med | M / low | |
 | 10 | Always on top (float window) | missing | med | S / low | done: View > Float on Top, per window (NSFloatingWindowLevel), normal level in full screen |
 | 11 | Open Recent | missing | med | S–M / low | done: File > Open Recent (10, newest first, missing files greyed, Clear Menu), persisted in the state store, also noted with macOS outside tests |

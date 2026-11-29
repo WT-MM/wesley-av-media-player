@@ -43,6 +43,7 @@ struct TestSeams {
   bool captionMetrics = false;          // WAM_TEST_CAPTION_METRICS
   bool captionEngineWhisper = false;    // WAM_TEST_CAPTION_ENGINE=whisper
   QString captionOutput;                // WAM_TEST_CAPTION_OUTPUT
+  QString screenshotDirectory;          // WAM_TEST_SCREENSHOT_DIR
   bool capturePhysical = false;         // WAM_TEST_CAPTURE_PHYSICAL=1
   int openDelayMilliseconds = 0;        // WAM_TEST_OPEN_DELAY_MS
   int quitAfterMilliseconds = 0;        // WAM_TEST_QUIT_AFTER_MS

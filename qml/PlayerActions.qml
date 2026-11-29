@@ -337,13 +337,29 @@ QtObject {
         onActivated: actions.window.toggleFloatOnTop()
     }
 
+    // The frame on screen, without subtitles or controls. Menu key
+    // equivalents (AppMenuBar.qml): Cmd-Option-S, VLC's, and Cmd-Option-C.
+    readonly property bool hasVideo: actions.mediaLoaded && !actions.controller.loading
+        && actions.controller.videoDisplaySize.width > 0
+    readonly property Command saveScreenshot: Command {
+        text: "Save Screenshot"
+        enabled: actions.hasVideo
+        onActivated: actions.controller.saveScreenshot()
+    }
+    readonly property Command copyScreenshot: Command {
+        text: "Copy Screenshot"
+        enabled: actions.hasVideo
+        onActivated: actions.controller.copyScreenshot()
+    }
+
     readonly property var all: [
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
         leaveFullScreen, actualSize, fitToScreen, fillScreenPadded, windowHugsVideo, vivid,
         theater, hideAndPauseAll, closeWindow,
         nextFile, previousFile, repeatOff, repeatOne, repeatAll,
-        floatOnTop
+        floatOnTop,
+        saveScreenshot, copyScreenshot
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

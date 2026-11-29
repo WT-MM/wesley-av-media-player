@@ -358,6 +358,14 @@ int MpvEngine::sendCommand(const std::initializer_list<QByteArray> &arguments,
                                        argv.data());
 }
 
+std::uint64_t MpvEngine::requestScreenshot(const QString &path) {
+  const std::uint64_t id = nextMpvReplyId(MpvReply::Screenshot, next_screenshot_reply_id_);
+  const int result = sendCommand({QByteArrayLiteral("screenshot-to-file"), path.toUtf8(),
+                                  QByteArrayLiteral("video")},
+                                 mpvReplyUserdata(MpvReply::Screenshot, id));
+  return result >= 0 ? id : 0;
+}
+
 bool MpvEngine::setCoreProperty(const char *name, mpv_format format,
                      void *value) {
   const ReadyMpvClient client = readyMpvClient(core.get());
@@ -2372,6 +2380,10 @@ void MpvEngine::drainMpvEvents() {
       }
       if (reply.kind == MpvReply::RenderRecovery) {
         handleRenderRecoveryCommandReply(reply.id, event->error);
+        continue;
+      }
+      if (reply.kind == MpvReply::Screenshot) {
+        host_.mpvScreenshotFinished(reply.id, event->error);
         continue;
       }
     }

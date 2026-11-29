@@ -97,6 +97,8 @@ public:
   virtual void applyObservedRate(double rate) = 0;
   virtual void applyObservedPreservePitch(bool preserve) = 0;
   virtual void applyObservedSubtitleText(const QString &text) = 0;
+  // The reply to MpvEngine::requestScreenshot `id`; error is mpv's (0 = done).
+  virtual void mpvScreenshotFinished(std::uint64_t id, int error) = 0;
 
 protected:
   ~MpvEngineHost() = default;
@@ -134,6 +136,9 @@ enum class MpvReply : std::uint8_t {
   Scrub,
   RenderRecovery,
   FallbackStop,
+  // Save/Copy Screenshot. Inside the untagged 00 prefix, which only ever
+  // carries 0, so no existing reply changes meaning.
+  Screenshot,
 };
 
 struct MpvReplyTag {
@@ -142,6 +147,8 @@ struct MpvReplyTag {
 };
 
 [[nodiscard]] constexpr std::uint64_t mpvReplyIdMask(MpvReply kind) noexcept {
+  if (kind == MpvReply::Screenshot)
+    return (1ULL << 60) - 1ULL;
   return kind == MpvReply::Open || kind == MpvReply::Scrub
              ? (1ULL << 61) - 1ULL
              : (1ULL << 62) - 1ULL;
@@ -157,6 +164,8 @@ struct MpvReplyTag {
     return 1ULL << 62;
   case MpvReply::FallbackStop:
     return 3ULL << 62;
+  case MpvReply::Screenshot:
+    return 1ULL << 60;
   case MpvReply::Untagged:
     break;
   }
@@ -170,7 +179,8 @@ struct MpvReplyTag {
 
 [[nodiscard]] constexpr MpvReplyTag parseMpvReply(std::uint64_t userdata) noexcept {
   for (const MpvReply kind : {MpvReply::Open, MpvReply::Scrub,
-                              MpvReply::RenderRecovery, MpvReply::FallbackStop}) {
+                              MpvReply::RenderRecovery, MpvReply::FallbackStop,
+                              MpvReply::Screenshot}) {
     const std::uint64_t mask = mpvReplyIdMask(kind);
     if ((userdata & ~mask) == mpvReplyTagBits(kind))
       return {kind, userdata & mask};
@@ -189,7 +199,8 @@ struct MpvReplyTag {
 
 static_assert([] {
   for (const MpvReply kind : {MpvReply::Open, MpvReply::Scrub,
-                              MpvReply::RenderRecovery, MpvReply::FallbackStop}) {
+                              MpvReply::RenderRecovery, MpvReply::FallbackStop,
+                              MpvReply::Screenshot}) {
     for (const std::uint64_t id : {std::uint64_t{1}, mpvReplyIdMask(kind)}) {
       const MpvReplyTag tag = parseMpvReply(mpvReplyUserdata(kind, id));
       if (tag.kind != kind || tag.id != id)
@@ -503,6 +514,12 @@ public:
   // Synchronous commands for the playback router.
   [[nodiscard]] bool setPausedNow(bool paused);
   [[nodiscard]] bool submitStop(std::uint64_t reply_userdata);
+  // Save/Copy Screenshot: mpv writes the current video frame (no OSD, no
+  // subtitles) to `path` as a PNG. Asynchronous on purpose: with the render
+  // API a screenshot waits for the render thread, whose next pass may wait on
+  // this GUI thread. Returns the id the reply arrives under
+  // (MpvEngineHost::mpvScreenshotFinished), 0 when it could not be sent.
+  [[nodiscard]] std::uint64_t requestScreenshot(const QString &path);
   [[nodiscard]] bool idle() const;
   // Revokes rendering permission (re-arming a failed generation so the
   // revocation can complete) ahead of a stop.
@@ -778,6 +795,7 @@ private:
   std::uint64_t next_scrub_command_id_ = 0;
   std::uint64_t next_open_attempt_id_ = 0;
   std::uint64_t next_render_recovery_attempt_id_ = 0;
+  std::uint64_t next_screenshot_reply_id_ = 0;
   // Tokens for queued recovery/startup retries and completions.
   std::uint64_t next_deferred_token_ = 0;
   QTimer *scrub_timeout_timer_ = nullptr;

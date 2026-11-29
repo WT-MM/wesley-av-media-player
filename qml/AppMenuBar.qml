@@ -131,6 +131,16 @@ Platform.MenuBar {
             }
         }
         Platform.MenuSeparator {}
+        // Cmd-Option-S is VLC's snapshot key; nothing else binds Cmd-Option.
+        ActionMenuItem {
+            command: root.commands.saveScreenshot
+            shortcut: "Ctrl+Alt+S"
+        }
+        ActionMenuItem {
+            command: root.commands.copyScreenshot
+            shortcut: "Ctrl+Alt+C"
+        }
+        Platform.MenuSeparator {}
         ActionMenuItem {
             command: root.commands.closeWindow
             shortcut: StandardKey.Close

@@ -367,5 +367,52 @@ elif case == 'recent':
     check(recent[-1] == ['-', 'Clear Menu (disabled)'], 'Clear Menu empties the list: ' + str(recent[-1]))
     saved = (state_dir / 'state.tsv').read_text()
     check('recent ' not in saved, 'The cleared list is what is saved')
+elif case == 'screenshot':
+    # Save Screenshot and Copy Screenshot on both routes: a PNG at the
+    # video's size whose pixels are the testsrc2 frame at the position its
+    # name records, written into the seam's folder (never the Desktop), and
+    # a clipboard image of the same size (the seam reports instead of
+    # touching the real pasteboard).
+    def rgb(path, seek=None):
+        args = [a.ffmpeg, '-v', 'error'] + (['-ss', f'{seek:.3f}'] if seek is not None else []) + \
+               ['-i', str(path), '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
+        return subprocess.run(args, check=True, capture_output=True, timeout=60).stdout
+    for route, source in (('native', media), ('mpv', fallback)):
+        shots = root / f'shots-{route}'
+        shutil.rmtree(shots, ignore_errors=True)
+        shots.mkdir(parents=True)
+        log, reports, samples = run(f'{case}-{route}', source,
+                                    'pause:0@2200,action:0:saveScreenshot@800,action:0:saveScreenshot@600,'
+                                    'action:0:copyScreenshot@600,report@1200,menu@1', WAM_TEST_SCREENSHOT_DIR=shots)
+        file_menu = [m['items'] for m in of(reports, 'test_menu') if m['title'] == 'File']
+        check(file_menu and 'Save Screenshot' in file_menu[0] and 'Copy Screenshot' in file_menu[0],
+              f'{route}: File menu offers both: {file_menu}')
+        check(any(s['backend'] == ('mpv' if route == 'mpv' else 'native') for s in samples),
+              f'{route}: the file plays on the {route} route')
+        files = sorted(shots.glob('*.png'), key=lambda f: len(f.name))
+        names = [f.name for f in files]
+        check(len(files) == 2 and names[0].startswith(source.stem + ' ') and names[1].endswith(' 2.png'),
+              f'{route}: two screenshots, the second never overwriting the first: {names}')
+        check(not list(shots.glob('.wam-screenshot-*')), f'{route}: no staging file left behind')
+        saved = [n['notice'] for n in notices(reports) if n['notice'].startswith('Screenshot')]
+        check(saved[:2] == ['Screenshot saved — ' + n for n in names] and saved[2] == 'Screenshot copied',
+              f'{route}: each outcome is a notice: {saved}')
+        clip = of(reports, 'test_clipboard')
+        check(clip and clip[0]['width'] == 320 and clip[0]['height'] == 180, f'{route}: clipboard image {clip}')
+        width_height = subprocess.run([a.ffmpeg.replace('ffmpeg', 'ffprobe'), '-v', 'error', '-select_streams', 'v',
+                                       '-show_entries', 'stream=width,height', '-of', 'csv=p=0', str(files[0])],
+                                      check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+        check(width_height == '320,180', f'{route}: PNG is the video size: {width_height}')
+        stamp = names[0][len(source.stem) + 1:-4].split('-')
+        position = int(stamp[0]) * 3600 + int(stamp[1]) * 60 + float(stamp[2])
+        shot = rgb(files[0])
+        check(sum(shot) / len(shot) > 40, f'{route}: the picture is not black')
+        # Closest reference frame within a frame either side of the position.
+        diffs = []
+        for offset in (-1 / 30, 0, 1 / 30):
+            reference = rgb(media, max(0.0, position + offset))
+            diffs.append(sum(abs(x - y) for x, y in zip(shot[::7], reference[::7])) / len(shot[::7]))
+        print(route, 'position', position, 'mean abs diff', [round(d, 1) for d in diffs], flush=True)
+        check(min(diffs) < 12, f'{route}: the pixels are the testsrc2 frame at {position}: {diffs}')
 else:
     raise AssertionError(case)

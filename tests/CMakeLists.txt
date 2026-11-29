@@ -404,6 +404,12 @@ target_link_libraries(wam_play_queue_test PRIVATE wam_app_core)
 target_compile_options(wam_play_queue_test PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME play_queue COMMAND wam_play_queue_test)
 
+# Save Screenshot naming and its never-overwrite writer.
+add_executable(wam_screenshot_test screenshot_test.cpp)
+target_link_libraries(wam_screenshot_test PRIVATE wam_app_test_seams)
+add_test(NAME screenshot COMMAND wam_screenshot_test)
+set_tests_properties(screenshot PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+
 # The app's sources once, with the Qt-side test seams (WAM_QT_TEST_SEAMS) and
 # without the macOS native playback owner, which these controller and core
 # tests replace with injected mpv and preview seams. The window manager needs
@@ -1199,6 +1205,17 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
         --output "${PROJECT_BINARY_DIR}/ui-evidence/${ui_case}")
     set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE LABELS gui)
+  endforeach()
+endif()
+
+# Save/Copy Screenshot on both routes (src/qt/screenshot.hpp).
+if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
+  foreach(ui_case screenshot)
+    add_test(NAME ui_${ui_case}
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
+        --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
+        --output "${PROJECT_BINARY_DIR}/ui-evidence/${ui_case}")
+    set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE LABELS gui)
   endforeach()
 endif()
 

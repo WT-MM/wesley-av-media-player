@@ -3,6 +3,7 @@
 #include "media/playback_router.hpp"
 #include "qt/playback_policy.hpp"
 
+#include <QImage>
 #include <QString>
 #include <QUrl>
 
@@ -59,6 +60,11 @@ public:
   [[nodiscard]] virtual bool acceptsFallbackPlaybackEvents() const noexcept = 0;
   [[nodiscard]] virtual QString
   playbackFailureText(const QString &fallback) const = 0;
+  // Save/Copy Screenshot, on demand only: the newest frame the native video
+  // output admitted for display (exactly the frame on screen while paused),
+  // as an sRGB image at the display size. Null, with `why` set, when there is
+  // none to give.
+  [[nodiscard]] virtual QImage captureVideoFrame(QString *why) = 0;
   virtual void attachSurface(MpvVideoItem *item) noexcept = 0;
   virtual void detachSurface(MpvVideoItem *item) noexcept = 0;
 
