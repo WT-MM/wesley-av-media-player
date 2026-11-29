@@ -29,6 +29,13 @@ uint64_t wam_cache_key(const uint8_t *path, size_t len, uint64_t size, int64_t m
 size_t wam_cache_evict(const uint64_t *sizes, const int64_t *last_used, size_t count, uint64_t budget,
                        uint8_t *marks);
 
+/* Mixing, metering, compositing (the export's curves). */
+double wam_clip_gain(double t, double length, double fade_in, double fade_out, int32_t gain_cdb);
+double wam_peak_dbfs(const uint8_t *pairs, size_t count, double gain);
+double wam_meter_step(double shown_db, double input_db, double dt, double fall_db_per_s);
+void wam_place(double frame_w, double frame_h, double src_w, double src_h, int32_t scale, int32_t pos_x,
+               int32_t pos_y, double *out);
+
 #ifdef __cplusplus
 }
 #endif

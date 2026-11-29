@@ -7,5 +7,6 @@
 
 pub mod cache;
 mod ffi;
+pub mod mix;
 pub mod peaks;
 pub mod waveform;

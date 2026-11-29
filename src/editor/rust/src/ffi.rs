@@ -4,7 +4,7 @@
 //! boundary (panic = "abort" in Cargo.toml in any case).
 #![allow(unsafe_code)]
 
-use crate::{cache, peaks, waveform};
+use crate::{cache, mix, peaks, waveform};
 use std::slice;
 
 /// Opaque to C: an in-progress peak extraction.
@@ -174,6 +174,66 @@ pub unsafe extern "C" fn wam_cache_evict(
         *m = u8::from(f);
     }
     n
+}
+
+/// See [`mix::clip_gain`].
+#[no_mangle]
+pub extern "C" fn wam_clip_gain(
+    t: f64,
+    length: f64,
+    fade_in: f64,
+    fade_out: f64,
+    gain_cdb: i32,
+) -> f64 {
+    mix::clip_gain(t, length, fade_in, fade_out, gain_cdb)
+}
+
+/// dBFS of `count` peak pairs (min, max bytes) at linear `gain`.
+///
+/// # Safety
+/// `pairs` valid for `2 * count` reads (or null).
+#[no_mangle]
+pub unsafe extern "C" fn wam_peak_dbfs(pairs: *const u8, count: usize, gain: f64) -> f64 {
+    let Some(len) = count.checked_mul(2) else {
+        return -90.0;
+    };
+    let raw = unsafe { bytes(pairs, len) };
+    let pairs: Vec<peaks::Peak> = raw
+        .chunks_exact(2)
+        .map(|p| peaks::Peak {
+            min: p[0],
+            max: p[1],
+        })
+        .collect();
+    mix::peak_dbfs(&pairs, gain)
+}
+
+/// See [`mix::meter_step`].
+#[no_mangle]
+pub extern "C" fn wam_meter_step(shown_db: f64, input_db: f64, dt: f64, fall_db_per_s: f64) -> f64 {
+    mix::meter_step(shown_db, input_db, dt, fall_db_per_s)
+}
+
+/// See [`mix::place`]; writes x, y, w, h to `out` (4 doubles).
+///
+/// # Safety
+/// `out` null or valid for 4 writes.
+#[no_mangle]
+pub unsafe extern "C" fn wam_place(
+    frame_w: f64,
+    frame_h: f64,
+    src_w: f64,
+    src_h: f64,
+    scale: i32,
+    pos_x: i32,
+    pos_y: i32,
+    out: *mut f64,
+) {
+    if out.is_null() {
+        return;
+    }
+    let r = mix::place(frame_w, frame_h, src_w, src_h, scale, pos_x, pos_y);
+    unsafe { slice::from_raw_parts_mut(out, 4) }.copy_from_slice(&r);
 }
 
 #[cfg(test)]
