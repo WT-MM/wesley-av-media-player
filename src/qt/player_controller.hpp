@@ -371,6 +371,13 @@ public:
   Q_INVOKABLE int cycleAbLoop();
   Q_INVOKABLE void clearAbLoop();
   Q_INVOKABLE void setSubtitleDelay(double seconds);
+  // Several videos dropped with subtitle files (PlayQueueController): the
+  // files matched to the entry just opened, attached like a single drop's.
+  void setDroppedSubtitles(std::vector<std::filesystem::path> files) {
+    pending_dropped_subtitles_ = std::move(files);
+  }
+  // A notice from a collaborator (the queue) in the window's notice toast.
+  void announce(const QString &notice) { setLastNotice(notice); }
   [[nodiscard]] int videoRotation() const { return video_rotation_; }
   [[nodiscard]] bool videoFlipHorizontal() const { return video_flip_h_; }
   [[nodiscard]] bool videoFlipVertical() const { return video_flip_v_; }

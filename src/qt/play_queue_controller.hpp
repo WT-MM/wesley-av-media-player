@@ -7,7 +7,9 @@
 #include <QString>
 #include <QUrl>
 
+#include <filesystem>
 #include <functional>
+#include <unordered_map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -76,7 +78,10 @@ public:
   Q_INVOKABLE bool jumpTo(int index);
   // Several dropped files: queue the media among them in drop order and play
   // the first. False (nothing done) for fewer than two media files, so the
-  // caller's single-file drop handling applies.
+  // caller's single-file drop handling applies. Subtitle files dropped with
+  // them attach to the video whose name they match (the sidecar rule,
+  // SubtitleSources::sidecarMatch) whenever that video plays; ones that
+  // match none are named in a notice.
   Q_INVOKABLE bool openUrls(const QList<QUrl> &urls);
 
   // The queue panel (qml/QueuePanel.qml). Each edit makes the queue
@@ -111,6 +116,7 @@ private:
   void followSource();
   void finishEntry(const QUrl &source);
   bool playIndex(int index);
+  bool openCurrent();
   void startScan(const std::string &path);
   void adoptScan(quint64 generation, const std::string &path,
                  std::vector<std::string> entries);
@@ -126,6 +132,8 @@ private:
   ::wam::PlayQueue queue_;
   bool explicit_ = false;
   int revision_ = 0;
+  // Subtitle files dropped with the queue's videos, by entry.
+  std::unordered_map<std::string, std::vector<std::filesystem::path>> dropped_subtitles_;
   // Listings run in parallel, one thread each, so a hung volume blocks only
   // its own listing; scan_generation_ discards every reply but the newest.
   int scans_in_flight_ = 0;

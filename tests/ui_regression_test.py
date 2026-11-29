@@ -851,5 +851,99 @@ elif case == 'pinch':
     _, reports, _ = run('pinch-off', media, 'pause:0@1800,pinch:0:1.6@100,report@1500', ms=4000, home=home)
     check(pinches(reports)[0]['enabled'] == 0 and pinches(reports)[0]['outcome'] == '' and
           windows(reports)[-1]['fullscreen'] == 0, 'The scroll-gesture preference turns pinch off too')
+elif case == 'shotformats':
+    # Screenshots of an HDR (HEVC 10-bit PQ BT.2020), a rotate-metadata and a
+    # non-square-pixel clip, on the native route and (through an injected
+    # refusal) on mpv. HDR is written as 8-bit SDR tagged sRGB on both routes:
+    # native tone-maps with Core Image (highlights compressed); mpv's 16-bit
+    # PQ PNG is converted by Qt's colour management (clips above SDR white).
+    probe = a.ffmpeg.replace('ffmpeg', 'ffprobe')
+    def shot(name, source, extra_script=''):
+        folder = root / f'shotformats-{name}'
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
+        log, reports, samples = run(f'shotformats-{name}', source,
+                                    f'{extra_script}pause:0@2600,action:0:saveScreenshot@700,report@1500,menu@1',
+                                    ms=8500, WAM_TEST_SCREENSHOT_DIR=folder)
+        files = list(folder.glob('*.png'))
+        check(len(files) == 1, f'{name}: one screenshot: {files} {[n["notice"] for n in notices(reports)]}')
+        if not files:
+            return None, None, reports
+        info = json.loads(subprocess.run([probe, '-v', 'error', '-select_streams', 'v', '-show_entries',
+                                          'stream=width,height,pix_fmt', '-of', 'json', str(files[0])],
+                                         check=True, capture_output=True, text=True, timeout=60).stdout)['streams'][0]
+        return files[0], info, reports
+    def mean_rgb(path):
+        raw = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(path), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                             check=True, capture_output=True, timeout=60).stdout
+        return [sum(raw[i::3]) / (len(raw) // 3) for i in range(3)]
+    def has_srgb_profile(path):
+        data = Path(path).read_bytes()
+        return b'iCCP' in data or b'sRGB' in data
+    # A flat field at PQ code 0.58 (about 200 nits, SDR reference white).
+    # Matrix-only (no tone map) that is ~148 in 8-bit; tone-mapped to SDR it
+    # lands near white.
+    hdr = root / 'pq-hevc10.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0x8f8f8f:s=320x180:r=30', '-t', '5',
+                    '-c:v', 'libx265', '-x265-params',
+                    'log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc', '-pix_fmt', 'yuv420p10le', '-tag:v', 'hvc1',
+                    '-color_primaries', 'bt2020', '-color_trc', 'smpte2084', '-colorspace', 'bt2020nc', str(hdr)],
+                   check=True, timeout=120)
+    turned = root / 'turned.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-display_rotation', '90', '-i', str(media), '-c', 'copy',
+                    str(turned)], check=True, timeout=60)
+    sar = root / 'anamorphic.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=720x480:rate=30', '-t', '5',
+                    '-vf', 'setsar=32/27', '-c:v', 'libx264', '-preset', 'ultrafast', str(sar)], check=True, timeout=60)
+    results = {}
+    for route, prefix in (('native', ''), ('mpv', 'nativefail:0@1800,')):
+        for name, source in (('hdr', hdr), ('turned', turned), ('sar', sar)):
+            path, info, reports = shot(f'{name}-{route}', source, prefix)
+            row = windows(reports)[-1]
+            results[(name, route)] = (info, path and mean_rgb(path), path and has_srgb_profile(path), row['vnat'])
+            print(name, route, results[(name, route)], flush=True)
+    for route in ('native', 'mpv'):
+        info, rgb, tagged, vnat = results[('hdr', route)]
+        check(info and info['pix_fmt'] in ('rgb24', 'rgba') and min(rgb) > 175,
+              f'{route}: HDR is tone-mapped to 8-bit SDR (mean {rgb}, {info})')
+        check(tagged, f'{route}: the HDR PNG carries an sRGB profile')
+        info, _, _, vnat = results[('turned', route)]
+        check(info and (info['width'], info['height']) == (180, 320), f'{route}: rotate metadata is honoured: {info}')
+        info, _, _, vnat = results[('sar', route)]
+        w, h = (int(x) for x in vnat.split('x'))
+        check(info and (info['width'], info['height']) == (w, h) and abs(w / h - 16 / 9) < 0.01,
+              f'{route}: SAR 32:27 is shown and saved at {vnat}: {info}')
+elif case == 'scenegraph':
+    # The native scene-graph presentation keeps no frame to read back and
+    # cannot turn its picture: those commands are disabled and say why.
+    _, reports, samples = run(case, media, 'report@2200,menu@1', ms=3500, WAM_PRESENTATION='scenegraph')
+    menus = {m['title']: m['items'] for m in of(reports, 'test_menu')}
+    print(menus.get('File'), menus.get('View'), flush=True)
+    check(windows(reports)[-1]['media'] == 1, 'The file plays on the scene-graph route')
+    check('Save Screenshot (unavailable with scene-graph presentation) (disabled)' in menus.get('File', []) and
+          'Copy Screenshot (unavailable with scene-graph presentation) (disabled)' in menus.get('File', []),
+          'Screenshots are disabled with the reason: ' + str(menus.get('File')))
+    check('Rotate Right (unavailable with scene-graph presentation) (disabled)' in menus.get('View', []),
+          'Rotate is disabled with the reason: ' + str(menus.get('View')))
+elif case == 'subdropmulti':
+    # Several videos dropped with subtitle files: each subtitle attaches to
+    # the video it is named for when that video plays (on either route); one
+    # that matches none is named in a notice.
+    folder = root / 'multidrop'
+    folder.mkdir(exist_ok=True)
+    shutil.copyfile(media, folder / 'alpha.mp4')
+    shutil.copyfile(fallback, folder / 'beta.wmv')
+    (folder / 'alpha.en.srt').write_text('1\n00:00:00,000 --> 00:00:19,900\nAlpha cue\n')
+    (folder / 'Beta.srt').write_text('1\n00:00:00,000 --> 00:00:19,900\nBeta cue\n')
+    (folder / 'orphan.srt').write_text('1\n00:00:00,000 --> 00:00:19,900\nOrphan cue\n')
+    _, reports, _ = run(case, [], f'drop:0:{folder}/orphan.srt;{folder}/alpha.mp4;{folder}/Beta.srt;'
+                        f'{folder}/alpha.en.srt;{folder}/beta.wmv@1500,report@2500,action:0:nextFile@1,report@3000',
+                        ms=8500)
+    subs, rows = of(reports, 'test_subtitles'), windows(reports)
+    check(rows[0]['source'] == 'alpha.mp4' and subs[0]['text'] == 'Alpha cue', f'alpha plays with its sidecar: {subs[0]}')
+    check(rows[1]['source'] == 'beta.wmv' and subs[1]['text'] == 'Beta cue', f'beta (mpv) gets its own: {subs[1]}')
+    check(not any('Orphan' in t['label'] for t in subs[0]['tracks'] + subs[1]['tracks']),
+          'The unmatched file is attached to neither')
+    check(any('orphan.srt' in n['notice'] for n in notices(reports)), 'The unmatched subtitle is named in a notice')
 else:
     raise AssertionError(case)

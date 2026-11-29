@@ -65,9 +65,10 @@ void PlayerController::applyMpvVideoTransform() {
   std::int64_t rotate = video_rotation_;
   mpv_.setPropertyAsync("video-rotate", MPV_FORMAT_INT64, &rotate);
   // The mirrors are in SCREEN axes (as on the native layer), but mpv's vf
-  // runs before video-rotate: under a quarter turn a screen left-right
+  // runs before the file's rotation and video-rotate: under a quarter turn a screen left-right
   // mirror is a top-bottom mirror of the source.
-  const bool quarter = video_rotation_ == 90 || video_rotation_ == 270;
+  const int metadata = static_cast<int>(mpv_.intProperty("video-dec-params/rotate").value_or(0));
+  const bool quarter = ((metadata + video_rotation_) % 180 + 180) % 180 == 90;
   const bool source_h = quarter ? video_flip_v_ : video_flip_h_;
   const bool source_v = quarter ? video_flip_h_ : video_flip_v_;
   QByteArray chain;

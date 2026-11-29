@@ -924,6 +924,9 @@ QImage NativePlaybackOwner::captureVideoFrame(QString *why) {
     result = QImage(width, height, QImage::Format_RGBA8888);
     if (result.isNull())
       return fail(QStringLiteral("not enough memory for the picture"));
+    // Tagged, so the PNG carries an sRGB profile: SDR is written as sRGB and
+    // HDR has just been tone-mapped into it.
+    result.setColorSpace(QColorSpace(QColorSpace::SRgb));
     // SDR: the YCbCr matrix only, no transfer conversion -- the same pixels
     // mpv's screenshot and ffmpeg produce, so one file gives one PNG on
     // either route. HDR: colour-managed, so the PQ/HLG tone map above lands

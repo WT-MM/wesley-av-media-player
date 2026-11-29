@@ -1235,7 +1235,7 @@ endif()
 # Save/Copy Screenshot and Media Info on both routes (src/qt/screenshot.hpp,
 # src/qt/media_info.hpp).
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
-  foreach(ui_case screenshot mediainfo)
+  foreach(ui_case screenshot mediainfo shotformats scenegraph subdropmulti)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

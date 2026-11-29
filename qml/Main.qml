@@ -865,8 +865,8 @@ ApplicationWindow {
     }
 
     // What a drop on the window does (the DropArea and the `drop:` test verb).
-    // Two or more media files queue (subtitles among them are not attached
-    // then); otherwise the first media file opens and subtitle files attach
+    // Two or more media files queue (subtitles among them attach to the video
+    // they are named for, PlayQueueController::openUrls); otherwise the first media file opens and subtitle files attach
     // to it, or to what is playing -- see PlayerController::openDropped.
     function acceptDrop(urls) {
         if (root.dropMediaUrls(urls))

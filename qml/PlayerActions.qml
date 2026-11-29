@@ -428,14 +428,20 @@ QtObject {
     // equivalents (AppMenuBar.qml): Cmd-Option-S, VLC's, and Cmd-Option-C.
     readonly property bool hasVideo: actions.mediaLoaded && !actions.controller.loading
         && actions.controller.videoDisplaySize.width > 0
+    // The native scene-graph presentation (WAM_PRESENTATION=scenegraph) keeps
+    // no frame to read back, so there the commands are disabled and say why.
+    readonly property bool screenshotUnavailable: actions.mediaLoaded && actions.controller.nativeRoute
+        && !layerPresentation
     readonly property Command saveScreenshot: Command {
-        text: "Save Screenshot"
-        enabled: actions.hasVideo
+        text: actions.screenshotUnavailable ? "Save Screenshot (unavailable with scene-graph presentation)"
+                                            : "Save Screenshot"
+        enabled: actions.hasVideo && !actions.screenshotUnavailable
         onActivated: actions.controller.saveScreenshot()
     }
     readonly property Command copyScreenshot: Command {
-        text: "Copy Screenshot"
-        enabled: actions.hasVideo
+        text: actions.screenshotUnavailable ? "Copy Screenshot (unavailable with scene-graph presentation)"
+                                            : "Copy Screenshot"
+        enabled: actions.hasVideo && !actions.screenshotUnavailable
         onActivated: actions.controller.copyScreenshot()
     }
 
@@ -542,8 +548,7 @@ QtObject {
     // set in AppMenuBar.qml). Per window, reset when another file opens.
     // The native scene-graph presentation (WAM_PRESENTATION=scenegraph)
     // cannot turn its picture, so the commands say so there.
-    readonly property bool transformUnavailable: actions.mediaLoaded && actions.controller.nativeRoute
-        && !layerPresentation
+    readonly property bool transformUnavailable: actions.screenshotUnavailable
     function transformText(label) {
         return actions.transformUnavailable ? label + " (unavailable with scene-graph presentation)" : label;
     }

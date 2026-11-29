@@ -2,6 +2,7 @@
 
 #include "app_settings.hpp"
 #include "player_controller.hpp"
+#include "subtitle_sources.hpp"
 #include "test_seams.hpp"
 
 #include <QFileInfo>
@@ -84,6 +85,7 @@ void PlayQueueController::followSource() {
   }
   // A file from outside the queue becomes the queue; its folder follows.
   explicit_ = false;
+  dropped_subtitles_.clear();
   ++scan_generation_;
   queue_.replace({entry}, 0);
   emit changed();
@@ -180,7 +182,16 @@ bool PlayQueueController::playIndex(int index) {
   emit changed();
   // The current index moves first, so a file that fails to open is still
   // the one Next File moves on from.
-  return player_.open(urlFor(*queue_.currentEntry()));
+  return openCurrent();
+}
+
+bool PlayQueueController::openCurrent() {
+  const std::string &entry = *queue_.currentEntry();
+  if (!player_.open(urlFor(entry)))
+    return false;
+  if (const auto found = dropped_subtitles_.find(entry); found != dropped_subtitles_.end())
+    player_.setDroppedSubtitles(found->second);
+  return true;
 }
 
 bool PlayQueueController::next() { return playIndex(queue_.nextIndex()); }
@@ -203,11 +214,19 @@ bool PlayQueueController::jumpTo(int index) {
 
 bool PlayQueueController::openUrls(const QList<QUrl> &urls) {
   std::vector<std::string> entries;
+  std::vector<std::filesystem::path> subtitles;
   QSet<QString> seen;
   for (const QUrl &url : urls) {
     if (!url.isLocalFile() || entries.size() >= ::wam::PlayQueue::kMaxEntries)
       continue;
     const QFileInfo info(url.toLocalFile());
+    const std::filesystem::path path = info.absoluteFilePath().toStdString();
+    if (SubtitleSources::isSubtitleFileName(path)) {
+      // Bounded like the sidecar scan: a drop is user-sized, not a folder.
+      if (subtitles.size() < SubtitleSources::kMaximumSidecarScanEntries)
+        subtitles.push_back(path);
+      continue;
+    }
     if (!::wam::isQueueableMediaName(info.fileName().toStdString()) ||
         seen.contains(info.absoluteFilePath()))
       continue;
@@ -216,10 +235,41 @@ bool PlayQueueController::openUrls(const QList<QUrl> &urls) {
   }
   if (entries.size() < 2)
     return false;
+  // Each subtitle goes to every video it is a sidecar of by name, the exact
+  // stem first; one that matches no video is reported, not dropped silently.
+  dropped_subtitles_.clear();
+  QStringList unmatched;
+  for (const std::filesystem::path &subtitle : subtitles) {
+    bool matched = false;
+    for (const std::string &entry : entries) {
+      const int match = SubtitleSources::sidecarMatch(subtitle, entry);
+      if (match == 0)
+        continue;
+      matched = true;
+      auto &files = dropped_subtitles_[entry];
+      if (files.size() >= SubtitleSources::kMaximumSidecars)
+        continue;
+      if (match == 1)
+        files.insert(files.begin(), subtitle);
+      else
+        files.push_back(subtitle);
+    }
+    if (!matched)
+      unmatched.append(QString::fromStdString(subtitle.filename().string()));
+  }
   explicit_ = true;
   ++scan_generation_;
   queue_.replace(std::move(entries), 0);
-  return playIndex(0);
+  const bool opened = playIndex(0);
+  if (!unmatched.isEmpty())
+    player_.announce(unmatched.size() == 1
+                         ? QStringLiteral("No dropped video is named like %1, so it was not attached")
+                               .arg(unmatched.first())
+                         : QStringLiteral("%1 dropped subtitle files match no dropped video (%2), so they "
+                                          "were not attached")
+                               .arg(unmatched.size())
+                               .arg(unmatched.join(QStringLiteral(", "))));
+  return opened;
 }
 
 } // namespace wam::qt
@@ -256,7 +306,7 @@ bool PlayQueueController::remove(int index) {
   // The entry that took the playing one's place plays, so what is on screen
   // is always the queue's current entry.
   if (playing)
-    player_.open(urlFor(*queue_.currentEntry()));
+    openCurrent();
   return true;
 }
 

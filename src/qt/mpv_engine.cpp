@@ -506,7 +506,7 @@ std::int64_t MpvEngine::currentTrackSelection(const char *name) const {
 }
 
 // mpv's display rectangle, read as one pair. dwidth/dheight are the picture
-// size after the container's aspect ratio and any rotation have been applied,
+// size after the container's aspect ratio (and, below, the file's rotation),
 // which is the size a window should be shaped to -- not the coded size, which
 // is wrong for anamorphic video and wrong for a portrait phone clip. An empty
 // QSize means mpv has no picture yet (no file, audio-only, or the video chain
@@ -529,6 +529,15 @@ QSize MpvEngine::currentVideoDisplaySize() const {
       height > kMaximumDisplayEdge) {
     return {};
   }
+  // dwidth/dheight are BEFORE the file's rotation metadata, which mpv
+  // applies only at output: a portrait phone clip is 1920x1080 here. The
+  // decoder's own rotation (metadata only, not the viewer's video-rotate)
+  // turns it to the shape on screen.
+  std::int64_t rotate = 0;
+  if (client.api->mpv_get_property(client.handle, "video-dec-params/rotate",
+                                   MPV_FORMAT_INT64, &rotate) >= 0 &&
+      (rotate % 180 + 180) % 180 == 90)
+    std::swap(width, height);
   return QSize(static_cast<int>(width), static_cast<int>(height));
 }
 
