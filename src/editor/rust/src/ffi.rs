@@ -4,7 +4,7 @@
 //! boundary (panic = "abort" in Cargo.toml in any case).
 #![allow(unsafe_code)]
 
-use crate::{cache, color, keys, mix, peaks, view, waveform};
+use crate::{cache, color, keys, mix, peaks, threepoint, view, waveform};
 use std::slice;
 
 /// Opaque to C: an in-progress peak extraction.
@@ -390,9 +390,77 @@ pub unsafe extern "C" fn wam_effect_view(
     true
 }
 
+/// See [`threepoint::resolve`]. Marks below zero are unset. Writes source
+/// in, source out, timeline at, duration and speed (64ths) to `out` (5
+/// values) and returns 0, or returns the refusal's code and writes nothing.
+///
+/// # Safety
+/// `out` null or valid for 5 writes.
+#[no_mangle]
+pub unsafe extern "C" fn wam_three_point(
+    source_in: i64,
+    source_out: i64,
+    timeline_in: i64,
+    timeline_out: i64,
+    source_duration: i64,
+    playhead: i64,
+    fit_to_fill: bool,
+    out: *mut i64,
+) -> i32 {
+    if out.is_null() {
+        return threepoint::Refusal::BadInput as i32;
+    }
+    let mark = |t: i64| (t >= 0).then_some(t);
+    let marks = threepoint::Marks {
+        source_in: mark(source_in),
+        source_out: mark(source_out),
+        timeline_in: mark(timeline_in),
+        timeline_out: mark(timeline_out),
+    };
+    match threepoint::resolve(marks, source_duration, playhead, fit_to_fill) {
+        Ok(e) => {
+            unsafe { slice::from_raw_parts_mut(out, 5) }.copy_from_slice(&[
+                e.source_in,
+                e.source_out,
+                e.at,
+                e.duration,
+                e.speed,
+            ]);
+            0
+        }
+        Err(r) => r as i32,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn three_point_through_the_abi() {
+        let mut out = [0i64; 5];
+        let f = 705_600_000 / 30;
+        let r = unsafe {
+            wam_three_point(
+                10 * f,
+                40 * f,
+                -1,
+                100 * f,
+                300 * f,
+                0,
+                false,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!((r, out), (0, [10 * f, 40 * f, 70 * f, 30 * f, 64]));
+        let r =
+            unsafe { wam_three_point(0, 60 * f, 0, 30 * f, 300 * f, 0, false, out.as_mut_ptr()) };
+        assert_eq!(r, 3);
+        assert_eq!(
+            unsafe { wam_three_point(-1, -1, -1, -1, 1, 0, false, std::ptr::null_mut()) },
+            1
+        );
+    }
 
     #[test]
     fn round_trip_through_the_abi() {

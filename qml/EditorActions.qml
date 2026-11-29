@@ -21,60 +21,63 @@ QtObject {
     readonly property bool hasSelection: editor.selection.length > 0
     readonly property bool idle: !editor.exporting
     readonly property int fps: Math.max(1, Math.round(1 / editor.frameDuration))
+    // The Source tab is showing a source: transport and marks drive it.
+    readonly property bool onSource: editor.sourceActive && editor.sourceMedia > 0
+    readonly property bool canMove: onSource || hasClips
 
     // ---- Transport -------------------------------------------------------
     readonly property PlayerActions.Command playPause: PlayerActions.Command {
-        text: actions.editor.playing ? "Pause" : "Play"
+        text: (actions.onSource ? actions.editor.sourcePlaying : actions.editor.playing) ? "Pause" : "Play"
         key: "Space"
         autoRepeat: false
-        enabled: actions.hasClips && actions.idle
-        onActivated: actions.editor.togglePlay()
+        enabled: actions.canMove && actions.idle
+        onActivated: actions.onSource ? actions.editor.sourceTogglePlay() : actions.editor.togglePlay()
     }
     readonly property PlayerActions.Command shuttleBack: PlayerActions.Command {
         text: "Shuttle Back (steps one second; reverse play is not supported)"
         key: "J"
-        enabled: actions.hasClips
-        onActivated: actions.editor.shuttle(-1)
+        enabled: actions.canMove
+        onActivated: actions.onSource ? actions.editor.sourceShuttle(-1) : actions.editor.shuttle(-1)
     }
     readonly property PlayerActions.Command shuttleStop: PlayerActions.Command {
         text: "Stop"
         key: "K"
-        enabled: actions.hasClips
-        onActivated: actions.editor.shuttle(0)
+        enabled: actions.canMove
+        onActivated: actions.onSource ? actions.editor.sourceShuttle(0) : actions.editor.shuttle(0)
     }
     readonly property PlayerActions.Command shuttleForward: PlayerActions.Command {
         text: "Shuttle Forward (again: faster)"
         key: "L"
-        enabled: actions.hasClips && actions.idle
-        onActivated: actions.editor.shuttle(1)
+        enabled: actions.canMove && actions.idle
+        onActivated: actions.onSource ? actions.editor.sourceShuttle(1) : actions.editor.shuttle(1)
     }
     readonly property PlayerActions.Command previousFrame: PlayerActions.Command {
         text: "Step Back One Frame"
         key: "Left"
         keyName: "←"
-        enabled: actions.hasClips
-        onActivated: actions.editor.stepFrames(-1)
+        enabled: actions.canMove
+        onActivated: actions.onSource ? actions.editor.sourceStep(-1) : actions.editor.stepFrames(-1)
     }
     readonly property PlayerActions.Command nextFrame: PlayerActions.Command {
         text: "Step Forward One Frame"
         key: "Right"
         keyName: "→"
-        enabled: actions.hasClips
-        onActivated: actions.editor.stepFrames(1)
+        enabled: actions.canMove
+        onActivated: actions.onSource ? actions.editor.sourceStep(1) : actions.editor.stepFrames(1)
     }
     readonly property PlayerActions.Command backSecond: PlayerActions.Command {
         text: "Back One Second"
         key: "Shift+Left"
         keyName: "⇧←"
-        enabled: actions.hasClips
-        onActivated: actions.editor.stepFrames(-actions.fps)
+        enabled: actions.canMove
+        onActivated: actions.onSource ? actions.editor.sourceStep(-actions.fps) : actions.editor.stepFrames(-actions.fps)
     }
     readonly property PlayerActions.Command forwardSecond: PlayerActions.Command {
         text: "Forward One Second"
         key: "Shift+Right"
         keyName: "⇧→"
-        enabled: actions.hasClips
-        onActivated: actions.editor.stepFrames(actions.fps)
+        enabled: actions.canMove
+        onActivated: actions.onSource ? actions.editor.sourceStep(actions.fps) : actions.editor.stepFrames(actions.fps)
     }
     readonly property PlayerActions.Command previousEdit: PlayerActions.Command {
         text: "Go to Previous Edit"
@@ -93,14 +96,14 @@ QtObject {
     readonly property PlayerActions.Command goToStart: PlayerActions.Command {
         text: "Go to Start"
         key: "Home"
-        enabled: actions.hasClips
-        onActivated: actions.editor.setPlayhead(0)
+        enabled: actions.canMove
+        onActivated: actions.onSource ? actions.editor.sourceSeek(0) : actions.editor.setPlayhead(0)
     }
     readonly property PlayerActions.Command goToEnd: PlayerActions.Command {
         text: "Go to End"
         key: "End"
-        enabled: actions.hasClips
-        onActivated: actions.editor.setPlayhead(actions.editor.duration)
+        enabled: actions.canMove
+        onActivated: actions.onSource ? actions.editor.sourceSeek(actions.editor.sourceDuration) : actions.editor.setPlayhead(actions.editor.duration)
     }
     readonly property PlayerActions.Command loop: PlayerActions.Command {
         text: "Loop Playback"
@@ -115,35 +118,88 @@ QtObject {
     readonly property PlayerActions.Command markIn: PlayerActions.Command {
         text: "Mark In"
         key: "I"
-        enabled: actions.hasClips
-        onActivated: actions.editor.setMarkIn()
+        enabled: actions.canMove
+        onActivated: actions.onSource ? actions.editor.sourceMarkIn() : actions.editor.setMarkIn()
     }
     readonly property PlayerActions.Command markOut: PlayerActions.Command {
         text: "Mark Out"
         key: "O"
-        enabled: actions.hasClips
-        onActivated: actions.editor.setMarkOut()
+        enabled: actions.canMove
+        onActivated: actions.onSource ? actions.editor.sourceMarkOut() : actions.editor.setMarkOut()
     }
     readonly property PlayerActions.Command goToIn: PlayerActions.Command {
         text: "Go to In"
         key: "Shift+I"
         keyName: "⇧I"
-        enabled: actions.editor.markIn >= 0
-        onActivated: actions.editor.goToMark(0)
+        enabled: actions.onSource ? actions.editor.sourceIn >= 0 : actions.editor.markIn >= 0
+        onActivated: actions.onSource ? actions.editor.sourceGoToMark(0) : actions.editor.goToMark(0)
     }
     readonly property PlayerActions.Command goToOut: PlayerActions.Command {
         text: "Go to Out"
         key: "Shift+O"
         keyName: "⇧O"
-        enabled: actions.editor.markOut >= 0
-        onActivated: actions.editor.goToMark(1)
+        enabled: actions.onSource ? actions.editor.sourceOut >= 0 : actions.editor.markOut >= 0
+        onActivated: actions.onSource ? actions.editor.sourceGoToMark(1) : actions.editor.goToMark(1)
     }
     readonly property PlayerActions.Command clearMarks: PlayerActions.Command {
         text: "Clear In and Out"
         key: "Alt+X"
         keyName: "⌥X"
-        enabled: actions.editor.markIn >= 0 || actions.editor.markOut >= 0
-        onActivated: actions.editor.clearMarks()
+        enabled: actions.onSource ? actions.editor.sourceIn >= 0 || actions.editor.sourceOut >= 0
+                                  : actions.editor.markIn >= 0 || actions.editor.markOut >= 0
+        onActivated: actions.onSource ? actions.editor.sourceClearMarks() : actions.editor.clearMarks()
+    }
+
+    // ---- Source monitor and three-point editing ------------------------------
+    readonly property PlayerActions.Command showSource: PlayerActions.Command {
+        text: "Source Monitor"
+        key: "Ctrl+1"
+        keyName: "⌘1"
+        checkable: true
+        checked: actions.onSource
+        enabled: actions.editor.sourceMedia > 0
+        onActivated: actions.editor.sourceActive = true
+    }
+    readonly property PlayerActions.Command showProgram: PlayerActions.Command {
+        text: "Program Monitor"
+        key: "Ctrl+2"
+        keyName: "⌘2"
+        checkable: true
+        checked: !actions.onSource
+        onActivated: actions.editor.sourceActive = false
+    }
+    readonly property PlayerActions.Command insertEdit: PlayerActions.Command {
+        text: "Insert (source In–Out at the timeline In or playhead)"
+        key: ","
+        enabled: actions.editor.sourceMedia > 0 && actions.idle
+        onActivated: actions.editor.sourceEdit(false, false)
+    }
+    readonly property PlayerActions.Command overwriteEdit: PlayerActions.Command {
+        text: "Overwrite"
+        key: "."
+        enabled: actions.editor.sourceMedia > 0 && actions.idle
+        onActivated: actions.editor.sourceEdit(true, false)
+    }
+    readonly property PlayerActions.Command fitToFill: PlayerActions.Command {
+        text: "Fit to Fill (retime the source In–Out onto the timeline In–Out)"
+        key: "Shift+F"
+        keyName: "⇧F"
+        enabled: actions.editor.sourceMedia > 0 && actions.editor.markIn >= 0 && actions.editor.markOut >= 0 && actions.idle
+        onActivated: actions.editor.sourceEdit(true, true)
+    }
+    readonly property PlayerActions.Command sourceVideo: PlayerActions.Command {
+        text: "Take the Source's Picture"
+        checkable: true
+        checked: actions.editor.sourceTakesVideo
+        enabled: actions.editor.sourceHasVideo
+        onActivated: actions.editor.sourceTakesVideo = !actions.editor.sourceTakesVideo
+    }
+    readonly property PlayerActions.Command sourceAudio: PlayerActions.Command {
+        text: "Take the Source's Sound"
+        checkable: true
+        checked: actions.editor.sourceTakesAudio
+        enabled: actions.editor.sourceHasAudio
+        onActivated: actions.editor.sourceTakesAudio = !actions.editor.sourceTakesAudio
     }
 
     // ---- Tools and modes ------------------------------------------------------
@@ -486,7 +542,7 @@ QtObject {
     readonly property var all: [
         playPause, shuttleBack, shuttleStop, shuttleForward, previousFrame, nextFrame, backSecond,
         forwardSecond, previousEdit, nextEdit, goToStart, goToEnd, loop, markIn, markOut, goToIn, goToOut,
-        clearMarks, selectTool, bladeTool, slipTool, slideTool, rollTool, addMarker, addClipMarker, nextMarker,
+        clearMarks, showSource, showProgram, insertEdit, overwriteEdit, fitToFill, sourceVideo, sourceAudio, selectTool, bladeTool, slipTool, slideTool, rollTool, addMarker, addClipMarker, nextMarker,
         previousMarker, markerList, snapping, rippleMode, overwriteMode, split, rippleDelete, lift, selectAll,
         deselect, moveEarlier, moveLater, addDissolve, removeDissolve, linkClips, unlinkClips, addTitle,
         addVideoTrack, addAudioTrack, undo, redo, importMedia, newProject, openProject, saveProject,

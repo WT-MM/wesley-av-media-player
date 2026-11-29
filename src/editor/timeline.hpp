@@ -267,10 +267,12 @@ class Project {
   // Adds a bin entry (its id is assigned here). Undoable like any edit.
   std::optional<std::uint32_t> addMedia(Media media);
   // Ripple insert: clips at or after `at` move right by the clip's length;
-  // a clip straddling `at` is split there first.
+  // a clip straddling `at` is split there first. `speed` (64ths) retimes the
+  // new clip (fit-to-fill).
   std::optional<std::uint32_t> insertClip(std::size_t track,
                                           std::uint32_t media, Ticks in,
-                                          Ticks out, Ticks at);
+                                          Ticks out, Ticks at,
+                                          std::int32_t speed = kSpeedUnity);
   // Insert at the track's end.
   std::optional<std::uint32_t> appendClip(std::size_t track,
                                           std::uint32_t media, Ticks in,
@@ -302,7 +304,8 @@ class Project {
   // Nothing else moves.
   std::optional<std::uint32_t> overwriteClip(std::size_t track,
                                              std::uint32_t media, Ticks in,
-                                             Ticks out, Ticks at);
+                                             Ticks out, Ticks at,
+                                             std::int32_t speed = kSpeedUnity);
   // Removes the listed clips as one edit; with `ripple`, each one's span on
   // its track is closed (as rippleDelete), otherwise a gap is left (lift).
   bool removeClips(const std::vector<std::uint32_t>& clips, bool ripple);

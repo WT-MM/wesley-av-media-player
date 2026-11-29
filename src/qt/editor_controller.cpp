@@ -189,7 +189,7 @@ EditorController::~EditorController() {
     autosave();
   else if (!recovery_available_)
     clearAutosave();
-  std::vector<PlayerController *> players{sessions_[0], sessions_[1]};
+  std::vector<PlayerController *> players{sessions_[0], sessions_[1], source_};
   for (const AudioLane &lane : lanes_)
     players.push_back(lane.player);
   for (PlayerController *player : players)
@@ -208,6 +208,8 @@ EditorController::~EditorController() {
     delete lane.player;
     lane.player = nullptr;
   }
+  delete source_;
+  source_ = nullptr;
 }
 
 void EditorController::show() {
@@ -576,6 +578,19 @@ void EditorController::edited() {
   emit selectionInfoChanged();
   if (current_clip_ != 0 && !t.findClip(current_clip_))
     current_clip_ = 0;
+  // A source that left the bin (undo, a new project) leaves the monitor.
+  std::erase_if(source_memory_, [&t](const auto &entry) { return t.findMedia(entry.first) == nullptr; });
+  if (source_media_ != 0 && t.findMedia(source_media_) == nullptr) {
+    source_media_ = 0;
+    source_in_.reset();
+    source_out_.reset();
+    source_seek_.reset();
+    if (source_ != nullptr)
+      source_->stop();
+    source_active_ = false;
+    emit sourceChanged();
+    emit sourceMarksChanged();
+  }
   // A target that no longer names a track of its kind falls back to the first.
   for (auto [target, kind] : {std::pair{&target_video_, ed::TrackKind::Video}, std::pair{&target_audio_, ed::TrackKind::Audio}})
     if (*target >= 0 && (std::size_t(*target) >= t.tracks.size() || t.tracks[std::size_t(*target)].kind != kind)) {
@@ -3189,6 +3204,347 @@ void EditorController::discardAutosave() {
   recovery_available_ = false;
   emit recoveryChanged();
   clearAutosave();
+}
+
+// ---------------------------------------------------------------------------
+// The Source monitor and three-point editing
+// ---------------------------------------------------------------------------
+
+QString EditorController::sourceName() const {
+  const ed::Media *m = project_.timeline().findMedia(source_media_);
+  return m != nullptr ? displayName(*m) : QString();
+}
+
+bool EditorController::sourceHasVideo() const {
+  const ed::Media *m = project_.timeline().findMedia(source_media_);
+  return m != nullptr && m->has_video;
+}
+
+bool EditorController::sourceHasAudio() const {
+  const ed::Media *m = project_.timeline().findMedia(source_media_);
+  return m != nullptr && m->has_audio;
+}
+
+double EditorController::sourceDuration() const {
+  const ed::Media *m = project_.timeline().findMedia(source_media_);
+  return m != nullptr ? ed::toSeconds(m->duration) : 0.0;
+}
+
+// The source position on the project's frame grid, in source ticks (a seek
+// still waiting for the open counts as where it is going).
+EditorController::Ticks EditorController::sourceTicks() const {
+  if (source_seek_)
+    return *source_seek_;
+  if (source_ == nullptr || source_media_ == 0)
+    return 0;
+  const ed::Media *m = project_.timeline().findMedia(source_media_);
+  const Ticks at = ed::snapToFrame(source_->position(), project_.timeline().rate);
+  return m != nullptr ? std::clamp<Ticks>(at, 0, m->duration) : at;
+}
+
+double EditorController::sourcePosition() const { return ed::toSeconds(sourceTicks()); }
+bool EditorController::sourcePlaying() const { return source_ != nullptr && source_->playing(); }
+double EditorController::sourceIn() const { return source_in_ ? ed::toSeconds(*source_in_) : -1.0; }
+double EditorController::sourceOut() const { return source_out_ ? ed::toSeconds(*source_out_) : -1.0; }
+
+void EditorController::setSourceTakesVideo(bool take) {
+  if (take == source_takes_video_)
+    return;
+  source_takes_video_ = take;
+  emit sourceMarksChanged();
+}
+
+void EditorController::setSourceTakesAudio(bool take) {
+  if (take == source_takes_audio_)
+    return;
+  source_takes_audio_ = take;
+  emit sourceMarksChanged();
+}
+
+void EditorController::setSourceActive(bool active) {
+  active = active && source_media_ != 0;
+  if (active == source_active_)
+    return;
+  source_active_ = active;
+  // One monitor plays at a time: showing one stops the other.
+  if (active && playing_)
+    pause();
+  if (!active && source_ != nullptr && source_->playing())
+    source_->pause();
+  emit sourceChanged();
+  // Back on the program: it shows the frame under the playhead again.
+  if (!active)
+    setPlayheadTicks(playhead_, true);
+}
+
+bool EditorController::loadSource(int mediaId) {
+  const ed::Media *m = project_.timeline().findMedia(std::uint32_t(mediaId));
+  if (m == nullptr)
+    return false;
+  if (m->isTitle()) {
+    setStatus(QStringLiteral("A title has no source to mark: place it, then edit its look in the inspector."));
+    return false;
+  }
+  if (source_ == nullptr) {
+    if (!windows_.reservePreviewSession()) {
+      setStatus(QStringLiteral("Close a player window to use the Source monitor: the session limit is reached."));
+      return false;
+    }
+    source_ = new PlayerController(this);
+    source_->bindSettings(windows_.settings());
+    source_->setVolume(windows_.settings().initialVolume());
+    connect(source_, &PlayerController::positionChanged, this, [this] {
+      if (!source_seek_)
+        emit sourcePositionChanged();
+    });
+    connect(source_, &PlayerController::playingChanged, this, &EditorController::sourcePositionChanged);
+    // The compatibility route ignores openAt's start: seek once it lands.
+    for (auto signal : {&PlayerController::durationChanged, &PlayerController::hasMediaChanged,
+                        &PlayerController::loadingChanged})
+      connect(source_, signal, this, [this] {
+        if (!source_seek_ || !source_->hasMedia() || source_->loading() || source_->duration() <= 0.0)
+          return;
+        const Ticks at = *source_seek_;
+        source_seek_.reset();
+        if (!source_->playingNatively())
+          source_->seekTo(ed::toSeconds(at));
+        emit sourcePositionChanged();
+      });
+  }
+  // Each source keeps its marks and position (as editors do).
+  if (source_media_ != 0)
+    source_memory_[source_media_] = SourceMemory{source_in_, source_out_, sourceTicks()};
+  const SourceMemory memory = source_memory_[m->id];
+  source_media_ = m->id;
+  source_in_ = memory.in;
+  source_out_ = memory.out;
+  const QUrl url = QUrl::fromLocalFile(fromUtf8(m->path));
+  source_seek_ = memory.position;
+  if (source_->source() == url && source_->hasMedia()) {
+    source_->pause();
+    source_->seekTo(ed::toSeconds(memory.position));
+    source_seek_.reset();
+  } else if (!source_->openAt(url, ed::toSeconds(memory.position), true)) {
+    static_cast<void>(source_->open(url));
+    source_->pause();
+  }
+  source_active_ = false;  // so setSourceActive pauses the program
+  emit sourceChanged();
+  emit sourceMarksChanged();
+  emit sourcePositionChanged();
+  setSourceActive(true);
+  setStatus(QStringLiteral("%1 in the Source monitor: mark In and Out (I, O), then Insert (,) or Overwrite (.).")
+                .arg(displayName(*m)));
+  return true;
+}
+
+void EditorController::sourceTogglePlay() {
+  if (source_ == nullptr || source_media_ == 0)
+    return;
+  if (source_->playing()) {
+    source_->pause();
+    return;
+  }
+  if (playing_)
+    pause();
+  if (source_->rate() != 1.0)
+    source_->setRate(1.0);
+  source_->play();
+}
+
+void EditorController::sourceShuttle(int direction) {
+  if (source_ == nullptr || source_media_ == 0)
+    return;
+  if (direction == 0) {
+    source_->pause();
+    source_->setRate(1.0);
+  } else if (direction < 0) {
+    source_->pause();
+    sourceSeek(sourcePosition() - 1.0);
+  } else if (!source_->playing()) {
+    sourceTogglePlay();
+  } else {
+    source_->setRate(std::min(4.0, source_->rate() * 2));
+  }
+}
+
+void EditorController::sourceStep(int frames) {
+  if (source_ == nullptr || source_media_ == 0)
+    return;
+  source_->pause();
+  sourceSeek(ed::toSeconds(sourceTicks() + Ticks(frames) * project_.timeline().rate.frameTicks()));
+}
+
+void EditorController::sourceSeek(double seconds) {
+  if (source_ == nullptr || source_media_ == 0)
+    return;
+  const Ticks at = std::clamp<Ticks>(ed::snapToFrame(seconds, project_.timeline().rate), 0,
+                                     ed::snapToFrame(sourceDuration(), project_.timeline().rate));
+  if (source_seek_) {
+    source_seek_ = at;  // still opening: lands there
+  } else {
+    source_->seekTo(ed::toSeconds(at));
+  }
+  emit sourcePositionChanged();
+}
+
+void EditorController::sourceMarkIn() {
+  if (source_media_ == 0)
+    return;
+  source_in_ = sourceTicks();
+  if (source_out_ && *source_out_ <= *source_in_)
+    source_out_.reset();
+  emit sourceMarksChanged();
+}
+
+void EditorController::sourceMarkOut() {
+  if (source_media_ == 0)
+    return;
+  source_out_ = sourceTicks();
+  if (source_in_ && *source_in_ >= *source_out_)
+    source_in_.reset();
+  emit sourceMarksChanged();
+}
+
+void EditorController::sourceClearMarks() {
+  source_in_.reset();
+  source_out_.reset();
+  emit sourceMarksChanged();
+}
+
+void EditorController::sourceGoToMark(int which) {
+  if (const auto &mark = which == 0 ? source_in_ : source_out_) {
+    if (source_ != nullptr)
+      source_->pause();
+    sourceSeek(ed::toSeconds(*mark));
+  }
+}
+
+std::optional<std::uint32_t> EditorController::placeSource(Ticks in, Ticks out, Ticks at, std::int32_t speed,
+                                                           bool overwrite, int video_track, int audio_track) {
+  const ed::Timeline &t = project_.timeline();
+  const ed::Media *m = t.findMedia(source_media_);
+  if (m == nullptr)
+    return std::nullopt;
+  // The targeted track of a kind (else its first unlocked one), or none.
+  const auto pick = [&](ed::TrackKind kind, int wanted) -> std::optional<std::size_t> {
+    if (wanted >= 0 && std::size_t(wanted) < t.tracks.size() && t.tracks[std::size_t(wanted)].kind == kind)
+      return std::size_t(wanted);
+    for (std::size_t i = 0; i < t.tracks.size(); ++i)
+      if (t.tracks[i].kind == kind && !t.tracks[i].flags.locked)
+        return i;
+    return std::nullopt;
+  };
+  const bool take_video = m->has_video && source_takes_video_;
+  const bool take_audio = m->has_audio && source_takes_audio_;
+  if (!take_video && !take_audio) {
+    setStatus(QStringLiteral("Nothing to place: turn on the source's picture (V) or sound (A)."));
+    return std::nullopt;
+  }
+  const auto video = take_video ? pick(ed::TrackKind::Video, video_track >= 0 ? video_track : target_video_) : std::nullopt;
+  const auto audio = take_audio ? pick(ed::TrackKind::Audio, audio_track >= 0 ? audio_track : target_audio_) : std::nullopt;
+  if ((take_video && !video) || (take_audio && !audio)) {
+    setStatus(QStringLiteral("There is no track for the source's %1.").arg(take_video && !video ? "picture" : "sound"));
+    return std::nullopt;
+  }
+  for (const auto &track : {video, audio})
+    if (track && !trackEditable(*track))
+      return std::nullopt;
+  const auto place = [&](std::size_t track) {
+    return overwrite ? project_.overwriteClip(track, m->id, in, out, at, speed)
+                     : project_.insertClip(track, m->id, in, out, at, speed);
+  };
+  std::size_t steps = 0;
+  std::optional<std::uint32_t> picture, sound;
+  if (video && (picture = place(*video)))
+    ++steps;
+  if (audio && (sound = place(*audio)))
+    ++steps;
+  if ((video && !picture) || (audio && !sound)) {
+    while (steps-- > 0)
+      project_.undo();
+    setStatus(QStringLiteral("That edit does not fit there."));
+    return std::nullopt;
+  }
+  if (picture && sound && project_.link(*picture, *sound))
+    ++steps;
+  if (steps > 1)
+    project_.squash(steps);
+  return picture ? picture : sound;
+}
+
+bool EditorController::sourceEdit(bool overwrite, bool fit) {
+  const ed::Media *m = project_.timeline().findMedia(source_media_);
+  if (m == nullptr) {
+    setStatus(QStringLiteral("Open a source first: double-click an item in the bin."));
+    return false;
+  }
+  const auto mark = [](const std::optional<Ticks> &t) { return t ? *t : Ticks{-1}; };
+  std::int64_t edit[5] = {};
+  const std::int32_t refused = wam_three_point(mark(source_in_), mark(source_out_), mark(mark_in_), mark(mark_out_),
+                                               m->duration, playhead_, fit, edit);
+  if (refused != 0) {
+    switch (refused) {
+    case WAM_THREE_POINT_FOUR_POINTS:
+      setStatus(QStringLiteral("Four points are marked and their lengths differ: clear one (⌥X on the timeline "
+                               "or the source), or use Fit to Fill (⇧F) to retime the source."));
+      break;
+    case WAM_THREE_POINT_SOURCE_TOO_SHORT:
+      setStatus(QStringLiteral("The source has too little media for that range."));
+      break;
+    case WAM_THREE_POINT_BEFORE_START:
+      setStatus(QStringLiteral("Backtimed from the timeline Out, the clip would start before zero."));
+      break;
+    case WAM_THREE_POINT_SPEED_OUT_OF_RANGE:
+      setStatus(QStringLiteral("Fit to Fill would need a speed outside 25–400 %."));
+      break;
+    default:
+      setStatus(QStringLiteral("Mark an In before the Out."));
+      break;
+    }
+    return false;
+  }
+  const auto id = placeSource(edit[0], edit[1], edit[2], std::int32_t(edit[4]), overwrite, -1, -1);
+  if (!id)
+    return false;
+  selection_.assign(1, *id);
+  selected_ = *id;
+  emit selectionChanged();
+  // The timeline range is used up; the playhead waits after the edit, so
+  // the next one follows it.
+  const bool had_marks = mark_in_ || mark_out_;
+  mark_in_.reset();
+  mark_out_.reset();
+  if (had_marks)
+    emit marksChanged();
+  edited();
+  setPlayheadTicks(edit[2] + edit[3], !source_active_);
+  setStatus(QStringLiteral("%1 %2 at %3%4.")
+                .arg(overwrite ? QStringLiteral("Overwrote") : QStringLiteral("Inserted"), displayName(*m))
+                .arg(ed::toSeconds(edit[2]), 0, 'f', 2)
+                .arg(edit[4] != ed::kSpeedUnity ? QStringLiteral(", fitted at %1 %").arg(edit[4] * 100 / 64) : QString()));
+  return true;
+}
+
+bool EditorController::dropSource(int track, double seconds) {
+  const ed::Timeline &t = project_.timeline();
+  const ed::Media *m = t.findMedia(source_media_);
+  if (m == nullptr || track < 0 || std::size_t(track) >= t.tracks.size())
+    return false;
+  const Ticks in = source_in_.value_or(0);
+  const Ticks out = source_out_.value_or(m->duration);
+  if (in >= out)
+    return false;
+  const bool video = t.tracks[std::size_t(track)].kind == ed::TrackKind::Video;
+  const auto id = placeSource(in, out, ed::snapToFrame(seconds, t.rate), ed::kSpeedUnity, overwrite_,
+                              video ? track : -1, video ? -1 : track);
+  if (!id)
+    return false;
+  selection_.assign(1, *id);
+  selected_ = *id;
+  emit selectionChanged();
+  edited();
+  return true;
 }
 
 } // namespace wam::qt

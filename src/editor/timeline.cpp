@@ -825,16 +825,19 @@ std::optional<std::uint32_t> Project::addMedia(Media media) {
 }
 
 std::optional<std::uint32_t> Project::insertClip(std::size_t track, std::uint32_t media,
-                                                 Ticks in, Ticks out, Ticks at) {
+                                                 Ticks in, Ticks out, Ticks at, std::int32_t speed) {
   std::uint32_t id = 0;
   const bool ok = apply([&](Timeline& t) {
-    if (track >= t.tracks.size() || !inRange(in) || !inRange(out) || in >= out || !inRange(at))
+    if (track >= t.tracks.size() || !inRange(in) || !inRange(out) || in >= out || !inRange(at) ||
+        speed < kMinimumSpeed || speed > kMaximumSpeed)
       return false;
     Track& target = t.tracks[track];
+    Clip clip{0, media, in, out, at};
+    clip.speed = speed;
     splitInPlace(t, target, at);
-    shiftFrom(target, at, out - in);
-    id = t.next_id++;
-    target.clips.push_back(Clip{id, media, in, out, at});
+    shiftFrom(target, at, clip.duration());
+    clip.id = id = t.next_id++;
+    target.clips.push_back(clip);
     sortTrack(target);
     return true;
   });
@@ -945,21 +948,24 @@ bool Project::moveMany(const std::vector<std::uint32_t>& requested, Ticks delta)
 }
 
 std::optional<std::uint32_t> Project::overwriteClip(std::size_t track, std::uint32_t media,
-                                                    Ticks in, Ticks out, Ticks at) {
+                                                    Ticks in, Ticks out, Ticks at, std::int32_t speed) {
   std::uint32_t id = 0;
   const bool ok = apply([&](Timeline& t) {
     if (track >= t.tracks.size() || !inRange(in) || !inRange(out) || in >= out || !inRange(at) ||
-        at + (out - in) > kMaximumTicks)
+        speed < kMinimumSpeed || speed > kMaximumSpeed)
       return false;
-    const Ticks end = at + (out - in);
+    Clip clip{0, media, in, out, at};
+    clip.speed = speed;
+    const Ticks end = at + clip.duration();
+    if (end > kMaximumTicks) return false;
     Track& target = t.tracks[track];
     // A clip spanning the whole range becomes two; then every clip is cut
     // back to whatever of it lies outside [at, end).
     splitInPlace(t, target, at);
     splitInPlace(t, target, end);
     std::erase_if(target.clips, [&](const Clip& c) { return c.start >= at && c.end() <= end; });
-    id = t.next_id++;
-    target.clips.push_back(Clip{id, media, in, out, at});
+    clip.id = id = t.next_id++;
+    target.clips.push_back(clip);
     sortTrack(target);
     return true;
   });

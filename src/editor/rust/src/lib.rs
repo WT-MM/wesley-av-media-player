@@ -11,5 +11,6 @@ mod ffi;
 pub mod keys;
 pub mod mix;
 pub mod peaks;
+pub mod threepoint;
 pub mod view;
 pub mod waveform;

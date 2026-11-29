@@ -757,7 +757,10 @@ Item {
                             view.endGesture();
                         }
                         onDropped: d => {
-                            view.editor.dropMedia(d.source.mediaId, lane.trackIndex, at);
+                            if (d.source.fromSource)
+                                view.editor.dropSource(lane.trackIndex, at);
+                            else
+                                view.editor.dropMedia(d.source.mediaId, lane.trackIndex, at);
                             at = -1;
                             view.endGesture();
                         }

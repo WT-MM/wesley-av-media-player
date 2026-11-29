@@ -355,6 +355,7 @@ Window {
                     editor: root.model
                     actions: root.actions
                     safeMargins: root.safeMargins
+                    dragProxy: dragProxy
                 }
             }
             Panel {
@@ -424,6 +425,8 @@ Window {
     Rectangle {
         id: dragProxy
         property int mediaId: 0
+        // From the Source monitor: its marked range, not the whole item.
+        property bool fromSource: false
         property string label: ""
         property real seconds: 0
         function carry(active) {
