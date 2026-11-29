@@ -225,5 +225,27 @@ elif case == 'playlisttitle':
     check(any(s['backend']=='mpv' for s in samples), 'Playlist must use fallback')
     check(of(reports, 'test_loading')[-1]['title'] == 'Synthetic Entry Title',
           'A redirected entry must show its own title')
+elif case == 'openseek':
+    # open(); pause(); then pause() and a seek as soon as the open lands. The
+    # pause made during the open must reach the open's start, and the start's
+    # own run state must not race the seek (which failed the native route
+    # with "rejected an internal lifecycle command"). Both routes.
+    for name, source in [('native', root/'last.mp4'), ('fallback', fallback)]:
+        log, reports, samples = run('openseek-' + name, media, f'openseek:0:2.5:{source}@1800,report@2500')
+        rows = windows(reports)
+        check(of(reports, 'test_openseek'), f'{name}: the seek was issued once the open landed')
+        check('rejected an internal lifecycle command' not in log, f'{name}: no lifecycle protocol rejection')
+        check(not any(n['error'] for n in notices(reports)), f'{name}: no error')
+        check(rows[-1]['playing'] == 0 and abs(rows[-1]['pos'] - 2.5) < 0.1,
+              f'{name}: paused at the seek target')
+        check(any(s['backend'] == ('mpv' if name == 'fallback' else 'native') for s in samples[-5:]),
+              f'{name}: stayed on its route')
+        # A pause made while the open is still in its preflight, and nothing
+        # after it, must still start the file paused.
+        _, reports, _ = run('openpause-' + name, media, f'load:0:{source}@1800,pause:0@1,report@2500',
+                            WAM_TEST_OPEN_DELAY_MS='600')
+        last = windows(reports)[-1]
+        check(last['source'] == source.name and last['playing'] == 0,
+              f'{name}: a pause during the open is carried into its start')
 else:
     raise AssertionError(case)
