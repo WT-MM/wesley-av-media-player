@@ -1,6 +1,7 @@
 #include "media/startup_benchmark.hpp"
 #include "window_manager.hpp"
 
+#include "now_playing.hpp"
 #include "play_queue_controller.hpp"
 #include "player_controller.hpp"
 #include "state_store.hpp"
@@ -133,6 +134,10 @@ PlayerWindow::PlayerWindow(WindowManager &manager, QQmlComponent &component,
 #endif
 
   wireResumeTracking();
+  connect(controller_, &PlayerController::playingChanged, this, [this] {
+    if (controller_->playing())
+      manager_.notePlaying(this);
+  });
   connect(controller_, &PlayerController::volumeChanged, this, [this] {
     manager_.settings().rememberVolume(controller_->volume());
   });
@@ -362,6 +367,12 @@ WindowManager::WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
   // setting changing.
   connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
           &WindowManager::darkAppearanceChanged);
+  // A test launch gets the recording fake: a scripted run must never take
+  // the owner's media keys or Now Playing.
+  now_playing_ = new NowPlayingBridge(
+      testSeams() != nullptr ? std::make_unique<RecordingNowPlayingCenter>()
+                             : makeSystemNowPlayingCenter(),
+      settings_, this);
   component_ = new QQmlComponent(&engine, QStringLiteral("Wam"),
                                  QStringLiteral("Main"), this);
   WAM_STARTUP_STAMP(QmlComponentLoaded);
@@ -479,7 +490,19 @@ bool WindowManager::openUrl(const QUrl &source) {
   return false;
 }
 
+void WindowManager::followNowPlaying(PlayerWindow *window) {
+  now_playing_->follow(window != nullptr ? window->controller() : nullptr,
+                       window != nullptr ? window->queue() : nullptr);
+}
+
+void WindowManager::notePlaying(PlayerWindow *window) { followNowPlaying(window); }
+
 void WindowManager::noteFocused(PlayerWindow *window) {
+  // A window with nothing in it does not take Now Playing from one that
+  // plays; it takes it when it starts playing (notePlaying).
+  if (window != nullptr && window->controller() != nullptr &&
+      window->controller()->hasMedia())
+    followNowPlaying(window);
   if (focused_.data() == window)
     return;
   focused_ = window;
@@ -500,6 +523,15 @@ void WindowManager::noteClosed(PlayerWindow *window) {
     requestCheckpoint();
 
   windows_.removeAt(index);
+  if (now_playing_->target() == window->controller()) {
+    // Hand Now Playing to the newest window still playing, else the newest
+    // window, else nothing (which clears it).
+    PlayerWindow *next = windows_.isEmpty() ? nullptr : windows_.constLast();
+    for (PlayerWindow *candidate : windows_)
+      if (candidate->controller() != nullptr && candidate->controller()->playing())
+        next = candidate;
+    followNowPlaying(next);
+  }
   if (last_created_ == window)
     last_created_ = windows_.isEmpty() ? nullptr : windows_.constLast();
   if (focused_.data() == window) {
@@ -516,6 +548,7 @@ void WindowManager::noteClosed(PlayerWindow *window) {
 
 void WindowManager::closeAllWindows() {
   tearing_down_ = true;
+  followNowPlaying(nullptr);
   const QList<PlayerWindow *> doomed = windows_;
   windows_.clear();
   focused_ = nullptr;

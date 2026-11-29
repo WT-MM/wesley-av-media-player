@@ -23,6 +23,7 @@ class QTimer;
 namespace wam::qt {
 
 class MacWindowChrome;
+class NowPlayingBridge;
 class PlayerController;
 class PlayQueueController;
 class WindowManager;
@@ -220,6 +221,12 @@ public:
 
   void noteFocused(PlayerWindow *window);
   void noteClosed(PlayerWindow *window);
+  // A window started playing. Now Playing (and the media keys) follow the
+  // window most recently focused OR started -- whichever happened last -- so
+  // playing a background window takes them, and clicking into another
+  // window takes them back.
+  void notePlaying(PlayerWindow *window);
+  [[nodiscard]] NowPlayingBridge *nowPlaying() const noexcept { return now_playing_; }
   void requestCheckpoint();
 
   [[nodiscard]] AppSettings &settings() { return settings_; }
@@ -259,6 +266,8 @@ private:
   QTimer *checkpoint_timer_ = nullptr;
   ::wam::StateCheckpointGate checkpoint_;
   QObject *menu_bar_ = nullptr;
+  NowPlayingBridge *now_playing_ = nullptr;
+  void followNowPlaying(PlayerWindow *window);
 
 public:
   // The app-level menu bar object, for the WAM_TEST_WINDOW_SCRIPT `menu` verb.

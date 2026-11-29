@@ -4,6 +4,7 @@
 #include "native_benchmark_telemetry.hpp"
 #include "qt/native_playback_owner.hpp"
 #include "platform/macos/native_embedding_support.hpp"
+#include "now_playing.hpp"
 #include "play_queue_controller.hpp"
 #include "player_controller.hpp"
 #include "window_manager.hpp"
@@ -602,6 +603,43 @@ constexpr Verb kVerbs[] = {
        Report(QLatin1StringView("GRAB"))
            .add("idx", -1).add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
            .add("saved", !image.isNull() && image.save(path)).add("path", path);
+     }},
+    // remote:<command>[:<arg>]: a system remote command (media key, Control
+    // Center) through the Now Playing fake: play, pause, toggle, next,
+    // previous, position:<seconds>, skipforward, skipbackward.
+    {QLatin1StringView("remote"), [](const VerbContext &c) {
+       auto *fake = dynamic_cast<RecordingNowPlayingCenter *>(c.windows.nowPlaying()->center());
+       const auto command = remoteCommandNamed(c.fields.value(1));
+       if (fake == nullptr || !command) {
+         qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no remote command" << c.fields.value(1);
+         return;
+       }
+       Report(QLatin1StringView("REMOTE"))
+           .add("command", c.fields.value(1)).add("handled", fake->inject(*command, c.number(2)));
+     }},
+    // nowplaying: what the Now Playing fake was last told, and which window
+    // it follows (-1 none).
+    {QLatin1StringView("nowplaying"), [](const VerbContext &c) {
+       auto *fake = dynamic_cast<RecordingNowPlayingCenter *>(c.windows.nowPlaying()->center());
+       if (fake == nullptr) return;
+       int target = -1;
+       for (qsizetype i = 0; i < c.windows.windows().size(); ++i)
+         if (c.windows.windows().at(i)->controller() == c.windows.nowPlaying()->target())
+           target = int(i);
+       const NowPlayingState state = fake->current.value_or(NowPlayingState{});
+       Report(QLatin1StringView("NOWPLAYING"))
+           .add("active", fake->current.has_value())
+           .add("target", target)
+           .add("publishes", fake->publishes)
+           .add("clears", fake->clears)
+           .add("duration", state.duration, 3)
+           .add("elapsed", state.elapsed, 3)
+           .add("rate", state.rate, 3)
+           .add("playing", state.playing)
+           .add("next", state.canNext)
+           .add("previous", state.canPrevious)
+           .add("skip", state.skipInterval)
+           .add("title", state.title);
      }},
     // autoadvance:<0|1>: the "Play next file in folder automatically" preference.
     {QLatin1StringView("autoadvance"), [](const VerbContext &c) {

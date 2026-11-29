@@ -70,6 +70,8 @@ set(WAM_APP_SOURCES
   src/qt/media_url.hpp
   src/qt/play_queue_controller.cpp
   src/qt/play_queue_controller.hpp
+  src/qt/now_playing.cpp
+  src/qt/now_playing.hpp
 )
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
@@ -271,6 +273,12 @@ if(APPLE)
   # ARC-agnostic by design and pay per-frame retain/release costs under ARC.
   set_source_files_properties(src/qt/macos_window_chrome.mm PROPERTIES
     COMPILE_OPTIONS "-fobjc-arc")
+  # Now Playing and media keys (src/qt/now_playing.hpp).
+  find_library(WAM_MEDIAPLAYER_FRAMEWORK MediaPlayer REQUIRED)
+  target_sources(wam PRIVATE src/qt/macos/now_playing_center.mm)
+  set_source_files_properties(src/qt/macos/now_playing_center.mm PROPERTIES
+    COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(wam PRIVATE "${WAM_MEDIAPLAYER_FRAMEWORK}")
   target_link_libraries(wam PRIVATE
     "${WAM_APPKIT_FRAMEWORK}"
     "${WAM_QUARTZCORE_FRAMEWORK}"

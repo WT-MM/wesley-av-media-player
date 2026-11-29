@@ -304,5 +304,35 @@ elif case in ('queue', 'repeat', 'queuenav'):
         check(dropped['entries'] == ['ep10.mp4', 'ep1.mp4'] and dropped['explicit'] == 1 and dropped['current'] == 0,
               'Dropped files queue in drop order, media only: ' + str(dropped))
         check(rows[-1]['source'] == 'ep10.mp4' and rows[-1]['playing'] == 1, 'The first dropped file plays')
+elif case == 'nowplaying':
+    # Now Playing and the remote commands, through the recording fake a test
+    # launch always gets (the real centres are never touched).
+    np = root / 'np'
+    np.mkdir(exist_ok=True)
+    for name in ('a1.mp4', 'a2.mp4'):
+        (np / name).write_bytes(media.read_bytes())
+    script = ('nowplaying@1800,nowplaying@2000,remote:pause@1,nowplaying@500,remote:position:12@1,nowplaying@900,'
+              'remote:play@1,remote:skipforward@400,report@700,nowplaying@1,remote:next@1,report@900,nowplaying@1,'
+              'remote:previous@1,report@900,'
+              f'open:{np}/a2.mp4@1,nowplaying@1500,focus:0:1@1,nowplaying@300,close:1@1,close:0@300,nowplaying@500')
+    _, reports, _ = run(case, np / 'a1.mp4', script, ms=13000)
+    published = of(reports, 'test_nowplaying')
+    first, idle = published[0], published[1]
+    check(first['active'] == 1 and first['title'] == 'a1.mp4' and abs(first['duration'] - 20) < 0.1
+          and first['playing'] == 1 and first['next'] == 1 and first['previous'] == 0 and first['skip'] == 5,
+          'Now Playing shows the file, its duration, playing state, queue and seek step: ' + str(first))
+    check(idle['publishes'] == first['publishes'], 'Steady playback publishes nothing (the system extrapolates)')
+    check(published[2]['playing'] == 0, 'A remote pause reaches the player and is published')
+    check(abs(published[3]['elapsed'] - 12) < 0.6, 'A remote position change seeks and republishes elapsed')
+    remote = of(reports, 'test_remote')
+    check(all(r['handled'] == 1 for r in remote), 'Every remote command is handled: ' + str(remote))
+    rows = windows(reports)
+    check(rows[0]['playing'] == 1 and 16 < rows[0]['pos'] < 19, 'Remote play and skip forward by the seek step')
+    check(rows[1]['source'] == 'a2.mp4' and published[5]['title'] == 'a2.mp4', 'Remote next opens the next file')
+    check(rows[2]['source'] == 'a1.mp4', 'Remote previous near the start goes to the previous file')
+    check(published[6]['target'] == 1, 'A newly opened, playing window takes Now Playing')
+    check(published[7]['target'] == 0, 'Focusing a window with media takes it back')
+    check(published[-1]['active'] == 0 and published[-1]['target'] == -1 and published[-1]['clears'] >= 1,
+          'Closing the last window clears Now Playing')
 else:
     raise AssertionError(case)
