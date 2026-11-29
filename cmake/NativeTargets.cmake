@@ -185,7 +185,9 @@ find_library(WAM_QUICKLOOKTHUMBNAILING_FRAMEWORK QuickLookThumbnailing REQUIRED)
   target_compile_options(wam_macos_native_layer PRIVATE
     "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>" -Wall -Wextra -Wpedantic)
   target_link_libraries(wam_macos_native_layer PUBLIC wam_macos_native_video_core
-    "-framework AppKit" "-framework AVFoundation" "-framework QuartzCore" "-framework CoreImage")
+    "-framework AppKit" "-framework AVFoundation" "-framework QuartzCore" "-framework CoreImage"
+    # NativeEmbeddingSupport::prewarmMediaServices' output-unit warm-up.
+    "${WAM_AUDIOTOOLBOX_FRAMEWORK}")
 
     set(WAM_MACOS_NATIVE_BACKEND_SOURCES
       src/platform/macos/core_media_source_support.hpp
