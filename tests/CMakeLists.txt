@@ -354,6 +354,11 @@ if(TARGET wam_native_core)
     wam_native_core_test_seams)
   add_test(NAME native_audio_render_core
     COMMAND wam_native_audio_render_core_test)
+  add_executable(wam_bug_properties_render_test
+    bug_properties_render_test.cpp)
+  target_link_libraries(wam_bug_properties_render_test PRIVATE
+    wam_native_core_test_seams)
+  add_test(NAME bug_properties_render COMMAND wam_bug_properties_render_test)
 
   foreach(WAM_NATIVE_CORE_TEST_TARGET IN ITEMS
       wam_matroska_aac_test
@@ -380,7 +385,8 @@ if(TARGET wam_native_core)
       wam_playback_router_test
       wam_native_media_clock_test
       wam_native_pcm_ring_test
-      wam_native_audio_render_core_test)
+      wam_native_audio_render_core_test
+      wam_bug_properties_render_test)
     target_compile_features(${WAM_NATIVE_CORE_TEST_TARGET} PRIVATE
       cxx_std_20)
     target_compile_options(${WAM_NATIVE_CORE_TEST_TARGET} PRIVATE

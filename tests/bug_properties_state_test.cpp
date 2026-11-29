@@ -10,6 +10,7 @@
 #include "support/router_environment.hpp"
 
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -318,9 +319,91 @@ void anyNativeMisfortuneEndsInPlaybackOrIdle() {
   });
 }
 
+// R-01 (B106): the owner faked phase expiry by adding an unreachable
+// 1,000,000-tick budget to its tick counter. Rule: from every state the
+// router can reach, under any TimeoutPolicy (none, tiny, huge, the maximum),
+// expirePhase ends a bounded preparing, starting or seeking phase at once by
+// stopping native; a parked stop stays parked and is applied; and in every
+// other state it is ignored and changes nothing.
+void expirePhaseEndsEveryBoundedPhase() {
+  using wam::test::Misfortune;
+  namespace router = wam::media::playback_router;
+  forAll("R-01 expirePhase ends any bounded phase without tick arithmetic",
+         0x6101, 3000, [](Random& random, std::ostream& describe) {
+    constexpr std::uint64_t kBudgets[] = {
+        0, 1, 3, 1'000'000, std::numeric_limits<std::uint64_t>::max() / 2,
+        std::numeric_limits<std::uint64_t>::max()};
+    const router::TimeoutPolicy policy{random.pick(kBudgets),
+                                       random.pick(kBudgets),
+                                       random.pick(kBudgets),
+                                       random.pick(kBudgets)};
+    router::PlaybackRouter machine(policy);
+    wam::test::RouterEnvironment backend(machine);
+    std::uint64_t request = 1;
+    const int steps = static_cast<int>(random.range(0, 12));
+    describe << "budgets " << policy.prepareTicks << "/" << policy.startTicks
+             << "/" << policy.seekTicks << "/" << policy.stopTicks << ":";
+    for (int step = 0; step < steps; ++step) {
+      const auto choice = random.range(0, 9);
+      if (choice <= 1) {
+        describe << " open";
+        backend.take(machine.open(
+            {{static_cast<std::uint64_t>(random.range(1, 3))},
+             random.chance(4, 5) ? router::Route::NativeEligibleLocal
+                                 : router::Route::FallbackOnly,
+             0.0, random.chance(1, 2)},
+            backend.tick()));
+      } else if (choice == 2) {
+        describe << " stop";
+        backend.take(machine.stop(backend.tick()));
+      } else if (choice == 3) {
+        describe << " seek";
+        ++request;
+        backend.take(machine.commitSeek(
+            {wam::media::native_playback::GestureId{request},
+             wam::media::native_playback::RequestId{request},
+             MediaTime{random.range(0, 100), 1}, 0},
+            backend.tick()));
+      } else if (!backend.idle()) {
+        constexpr Misfortune kKinds[] = {Misfortune::None, Misfortune::None,
+                                         Misfortune::Unsupported,
+                                         Misfortune::Failed};
+        const Misfortune misfortune = random.pick(kKinds);
+        describe << " answer" << static_cast<int>(misfortune);
+        backend.answer(misfortune);
+      }
+    }
+    const router::Snapshot before = machine.snapshot();
+    const router::Transition expired = machine.expirePhase(backend.tick());
+    const router::Snapshot after = machine.snapshot();
+    describe << "; state " << static_cast<int>(before.state) << " -> "
+             << static_cast<int>(after.state) << " status "
+             << static_cast<int>(expired.status);
+    const bool unchanged = after.state == before.state &&
+                           after.sourceKey == before.sourceKey &&
+                           after.serial == before.serial &&
+                           after.generation == before.generation &&
+                           after.hasPendingOpen == before.hasPendingOpen;
+    switch (before.state) {
+      case router::State::NativePreparing:
+      case router::State::NativeStarting:
+      case router::State::NativeSeeking:
+        return expired.status == router::Status::Applied &&
+               after.state == router::State::NativeStopping &&
+               expired.action &&
+               expired.action->kind == router::ActionKind::NativeStop;
+      case router::State::NativeStopping:
+        return expired.status == router::Status::Applied && unchanged;
+      default:
+        return expired.status == router::Status::Ignored && unchanged;
+    }
+  });
+}
+
 }  // namespace
 
 int main() {
+  expirePhaseEndsEveryBoundedPhase();
   anyNativeMisfortuneEndsInPlaybackOrIdle();
   aFullRingFeedsFourPeriodsAtFourTimesSpeed();
   clockIntegratesAnyTransportSequence();

@@ -31,13 +31,14 @@ bool contains(const std::string& haystack, const std::string& needle) {
   return haystack.find(needle) != std::string::npos;
 }
 
-// D-01 (B130, B299, B356): a declined file was recorded as a dispatcher
-// failure, the Unsupported branch dropped the source's text and class, and a
-// failed open kept only a generic Protocol message. Rule: whatever text and
-// refusal class the source answers an open with, Unsupported leaves the
-// dispatcher Unsupported with no failure, the source's class, the source's
-// exact text and the name UnsupportedSource; Failed leaves it Failed at
-// SourceOpen with that same exact text and class.
+// D-01 (B130, B299, B356, B397): a declined file was recorded as a dispatcher
+// failure (and once deadlocked retirement), the Unsupported branch dropped the
+// source's text and class, and a failed open kept only a generic Protocol
+// message. Rule: whatever text and refusal class the source answers an open
+// with, Unsupported leaves the dispatcher terminally Unsupported with no
+// failure, the source's class, the source's exact text and the name
+// UnsupportedSource, and a terminal retire is then Done at once; Failed
+// leaves it Failed at SourceOpen with that same exact text and class.
 void sourceVerdictSurvivesUnchanged() {
   forAll("D-01 a source's open verdict, class and text reach the dispatcher",
          0xD101, 1000, [](Random& random, std::ostream& describe) {
@@ -64,13 +65,20 @@ void sourceVerdictSurvivesUnchanged() {
         rig.dispatcher->failureMessage() == rig.source->openError &&
         stats.refusal == rig.source->openRefusal;
     if (unsupported) {
-      return sameText &&
-             opened.status == NativeMediaDispatcherOpenStatus::Unsupported &&
-             stats.state == NativeMediaDispatcherState::Unsupported &&
-             stats.failure == NativeMediaDispatcherFailure::None &&
-             std::string_view(nativeMediaDispatcherFailureName(stats)) ==
-                 "UnsupportedSource" &&
-             rig.dispatcher->step().wait == NativeMediaDispatcherWait::Terminal;
+      if (!sameText ||
+          opened.status != NativeMediaDispatcherOpenStatus::Unsupported ||
+          stats.state != NativeMediaDispatcherState::Unsupported ||
+          stats.failure != NativeMediaDispatcherFailure::None ||
+          std::string_view(nativeMediaDispatcherFailureName(stats)) !=
+              "UnsupportedSource" ||
+          rig.dispatcher->step().wait != NativeMediaDispatcherWait::Terminal) {
+        return false;
+      }
+      // B397: the declined file then retires cleanly in bounded calls.
+      const auto retired = rig.dispatcher->retire(stats.generation,
+                                                  generation + 1);
+      describe << "; retire " << static_cast<int>(retired.status);
+      return retired.status == NativeMediaDispatcherLifecycleStatus::Done;
     }
     return sameText &&
            opened.status == NativeMediaDispatcherOpenStatus::Failed &&
