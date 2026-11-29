@@ -8,8 +8,8 @@
 #include <sstream>
 #include <string>
 
-// A seeded, dependency-free property-test generator.
-// Each property states a general rule and checks it
+// The shared generator for the bug-property tests (docs/bug-properties.md).
+// Each property states the general rule a fixed bug violated and checks it
 // over generated inputs. Runs are deterministic: case N of a property always
 // draws from seed base+N, a failure prints that seed and the input, and
 // WAM_PROPERTY_SEED=<seed> replays exactly that one case.

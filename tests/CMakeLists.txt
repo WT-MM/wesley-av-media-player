@@ -244,6 +244,31 @@ if(TARGET wam_native_core)
     mpegts_demuxer_test.cpp)
   target_link_libraries(wam_mpegts_demuxer_test PRIVATE wam_native_core)
   add_test(NAME mpegts_demuxer COMMAND wam_mpegts_demuxer_test)
+  # Bug properties: each fixed bug restated as a rule over generated inputs
+  # (docs/bug-properties.md). WAM_PROPERTY_SEED=<seed> replays one case.
+  add_executable(wam_bug_properties_mpegts_test bug_properties_mpegts_test.cpp)
+  target_link_libraries(wam_bug_properties_mpegts_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_mpegts COMMAND wam_bug_properties_mpegts_test)
+  # NEW-1 and NEW-2 (docs/bug-properties.md): seeks past the 33-bit timestamp
+  # wrap. Found as open bugs, fixed by #52; now ordinary passing properties
+  # under their original names.
+  add_test(NAME bug_properties_mpegts_known_failures
+    COMMAND wam_bug_properties_mpegts_test --known-failures)
+  add_test(NAME bug_properties_mpegts_known_failure_audio
+    COMMAND wam_bug_properties_mpegts_test --known-failure-audio)
+  add_executable(wam_bug_properties_latm_test bug_properties_latm_test.cpp)
+  target_link_libraries(wam_bug_properties_latm_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_latm COMMAND wam_bug_properties_latm_test)
+  add_executable(wam_bug_properties_time_test bug_properties_time_test.cpp)
+  target_link_libraries(wam_bug_properties_time_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_time COMMAND wam_bug_properties_time_test)
+  add_executable(wam_bug_properties_codec_test bug_properties_codec_test.cpp)
+  target_link_libraries(wam_bug_properties_codec_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_codec COMMAND wam_bug_properties_codec_test)
+  add_executable(wam_bug_properties_matroska_test
+    bug_properties_matroska_test.cpp)
+  target_link_libraries(wam_bug_properties_matroska_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_matroska COMMAND wam_bug_properties_matroska_test)
   set(WAM_MPEGTS_FIXTURE_DIR "${PROJECT_BINARY_DIR}/mpegts-fixtures-v1")
   add_test(NAME mpegts_fixture_setup
     COMMAND "${Python3_EXECUTABLE}"
@@ -270,6 +295,10 @@ if(TARGET wam_native_core)
       -Wall -Wextra -Wpedantic)
   endif()
 
+  add_executable(wam_bug_properties_config_test bug_properties_config_test.cpp)
+  target_link_libraries(wam_bug_properties_config_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_config COMMAND wam_bug_properties_config_test)
+
   add_executable(wam_video_codec_configuration_test
     video_codec_configuration_test.cpp)
   target_link_libraries(
@@ -290,11 +319,22 @@ if(TARGET wam_native_core)
     wam_native_media_dispatcher_test PRIVATE wam_native_core)
   add_test(NAME native_media_dispatcher
     COMMAND wam_native_media_dispatcher_test)
+  add_executable(wam_bug_properties_dispatcher_test
+    bug_properties_dispatcher_test.cpp)
+  target_link_libraries(
+    wam_bug_properties_dispatcher_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_dispatcher
+    COMMAND wam_bug_properties_dispatcher_test)
 
   add_executable(wam_playback_router_test
     playback_router_test.cpp)
   target_link_libraries(wam_playback_router_test PRIVATE wam_native_core)
   add_test(NAME playback_router COMMAND wam_playback_router_test)
+
+  add_executable(wam_bug_properties_state_test bug_properties_state_test.cpp)
+  target_link_libraries(wam_bug_properties_state_test PRIVATE
+    wam_native_core_test_seams)
+  add_test(NAME bug_properties_state COMMAND wam_bug_properties_state_test)
 
   add_executable(wam_native_media_clock_test native_media_clock_test.cpp)
   target_link_libraries(wam_native_media_clock_test PRIVATE
@@ -365,6 +405,11 @@ if(TARGET wam_native_core)
     wam_native_core_test_seams)
   add_test(NAME native_audio_render_core
     COMMAND wam_native_audio_render_core_test)
+  add_executable(wam_bug_properties_render_test
+    bug_properties_render_test.cpp)
+  target_link_libraries(wam_bug_properties_render_test PRIVATE
+    wam_native_core_test_seams)
+  add_test(NAME bug_properties_render COMMAND wam_bug_properties_render_test)
 
   foreach(WAM_NATIVE_CORE_TEST_TARGET IN ITEMS
       wam_matroska_aac_test
@@ -391,7 +436,8 @@ if(TARGET wam_native_core)
       wam_playback_router_test
       wam_native_media_clock_test
       wam_native_pcm_ring_test
-      wam_native_audio_render_core_test)
+      wam_native_audio_render_core_test
+      wam_bug_properties_render_test)
     target_compile_features(${WAM_NATIVE_CORE_TEST_TARGET} PRIVATE
       cxx_std_20)
     target_compile_options(${WAM_NATIVE_CORE_TEST_TARGET} PRIVATE
@@ -447,6 +493,10 @@ add_test(NAME timeline COMMAND wam_timeline_test)
 add_executable(wam_timeline_export_test timeline_export_test.cpp)
 target_link_libraries(wam_timeline_export_test PRIVATE wam_app_core)
 add_test(NAME timeline_export_plan COMMAND wam_timeline_export_test)
+# Bug properties for the application core (docs/bug-properties.md).
+add_executable(wam_bug_properties_app_test bug_properties_app_test.cpp)
+target_link_libraries(wam_bug_properties_app_test PRIVATE wam_app_core)
+add_test(NAME bug_properties_app COMMAND wam_bug_properties_app_test)
 
 add_executable(wam_state_test state_store_test.cpp)
 target_link_libraries(wam_state_test PRIVATE wam_app_core)
@@ -824,6 +874,14 @@ if(APPLE)
     set_tests_properties(macos_matroska_media_source PROPERTIES
       TIMEOUT 120
       SKIP_RETURN_CODE 77)
+
+    # Bug properties over the backend's pure helpers (docs/bug-properties.md).
+    add_executable(wam_bug_properties_platform_test
+      bug_properties_platform_test.cpp)
+    target_link_libraries(wam_bug_properties_platform_test PRIVATE
+      wam_macos_native_backend)
+    add_test(NAME bug_properties_platform
+      COMMAND wam_bug_properties_platform_test)
 
     add_executable(wam_mpegts_media_source_test mpegts_media_source_test.mm)
     target_link_libraries(wam_mpegts_media_source_test PRIVATE wam_macos_native_backend)
