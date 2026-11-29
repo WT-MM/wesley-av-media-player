@@ -84,7 +84,7 @@ jobs:
       - run: cmake --build build --parallel
       # Hosted runners have no accelerated GL display and cannot drive the
       # app's windows reliably; those tests run locally (see tests/CMakeLists.txt).
-      - run: ctest --test-dir build --output-on-failure -LE 'gui|gpu'
+      - run: ctest --test-dir build --output-on-failure --parallel 3 -LE 'gui|gpu'
       # Telemetry and the native test seams are compiled out of the build
       # above; build them once so their guarded code cannot rot, and run the
       # suite that does not need the app's windows or a GPU display.
@@ -95,7 +95,7 @@ jobs:
           -DWAM_NATIVE_BENCHMARK_TELEMETRY=ON
           -DWAMKIT_ENABLE_TEST_SUPPORT=ON
       - run: cmake --build build-telemetry --parallel
-      - run: ctest --test-dir build-telemetry --output-on-failure -LE 'gui|gpu'
+      - run: ctest --test-dir build-telemetry --output-on-failure --parallel 3 -LE 'gui|gpu'
       - name: Install Qt app bundle
         run: |
           set -o pipefail
@@ -187,7 +187,7 @@ jobs:
           -DBUILD_TESTING=ON
           -DWAM_ENABLE_AVCODEC_STAGE=ON
       - run: cmake --build build-avcodec --parallel
-      - run: ctest --test-dir build-avcodec --output-on-failure -LE 'gui|gpu'
+      - run: ctest --test-dir build-avcodec --output-on-failure --parallel 3 -LE 'gui|gpu'
 
   linux:
     timeout-minutes: 90
