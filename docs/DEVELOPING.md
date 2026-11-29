@@ -29,7 +29,7 @@ support, background exports, and — via whisper.cpp — private, on-device
 captions. Deeper reading:
 [ARCHITECTURE.md](ARCHITECTURE.md), [PRODUCT.md](PRODUCT.md),
 [QT_QUICK_MIGRATION.md](QT_QUICK_MIGRATION.md),
-[AGENT_PERFORMANCE_PRINCIPLES.md](AGENT_PERFORMANCE_PRINCIPLES.md).
+[AGENT_PERFORMANCE_PRINCIPLES.md](AGENT_PERFORMANCE_PRINCIPLES.md), and for the timeline editor [EDITOR.md](EDITOR.md).
 
 The presentation route is runtime-selectable: the CALayer presenter is the
 default; `WAM_PRESENTATION=scenegraph` opts back to the Qt OpenGL route with a
