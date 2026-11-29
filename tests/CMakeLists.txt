@@ -320,6 +320,11 @@ if(TARGET wam_native_core)
   target_link_libraries(wam_playback_router_test PRIVATE wam_native_core)
   add_test(NAME playback_router COMMAND wam_playback_router_test)
 
+  add_executable(wam_bug_properties_state_test bug_properties_state_test.cpp)
+  target_link_libraries(wam_bug_properties_state_test PRIVATE
+    wam_native_core_test_seams)
+  add_test(NAME bug_properties_state COMMAND wam_bug_properties_state_test)
+
   add_executable(wam_native_media_clock_test native_media_clock_test.cpp)
   target_link_libraries(wam_native_media_clock_test PRIVATE
     wam_native_core_test_seams)
