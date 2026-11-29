@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["wsc", "wsc-ffi"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+publish = false
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "thin"
+panic = "unwind"

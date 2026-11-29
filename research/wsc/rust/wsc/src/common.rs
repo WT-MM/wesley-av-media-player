@@ -1,0 +1,861 @@
+//! Shared primitives: errors, byte I/O, CRC, entropy tables, rANS, tile kernels.
+//! Everything here must stay bit-exact with the C++ reference (`research/wsc/src/wsc.cpp`).
+
+use std::fmt;
+
+pub const VERSION: u16 = 1;
+pub const MAX_DIM: u32 = 16384;
+pub const MAX_PIXELS: u64 = 1 << 26;
+pub const HEADER_SIZE: usize = 32;
+pub const FRAME_HEADER_SIZE: usize = 20;
+
+pub(crate) const FILE_MAGIC: &[u8; 4] = b"WSCS";
+pub(crate) const FRAME_MAGIC: &[u8; 4] = b"WSCF";
+pub(crate) const INDEX_MAGIC: &[u8; 4] = b"WSCI";
+pub(crate) const END_MAGIC: &[u8; 4] = b"WSCE";
+
+/// A decode/encode failure. Messages are static; the decoder never panics on hostile input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Error(pub &'static str);
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Error {}
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Stream parameters (file header).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamInfo {
+    pub width: u32,
+    pub height: u32,
+    /// 3 = RGB-like, 4 = RGBA-like; any channel order with "green" second.
+    pub channels: u32,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    /// Max frames between keyframes (0 = only the first frame).
+    pub keyint: u32,
+    /// 4 = 16x16 tiles (default), 5 = 32x32, 6 = 64x64.
+    pub tile_log2: u32,
+}
+
+impl Default for StreamInfo {
+    fn default() -> Self {
+        StreamInfo { width: 0, height: 0, channels: 3, fps_num: 30, fps_den: 1, keyint: 120, tile_log2: 4 }
+    }
+}
+
+impl StreamInfo {
+    pub fn frame_bytes(&self) -> usize {
+        self.width as usize * self.height as usize * self.channels as usize
+    }
+    pub(crate) fn valid(&self) -> bool {
+        self.width >= 1
+            && self.height >= 1
+            && self.width <= MAX_DIM
+            && self.height <= MAX_DIM
+            && u64::from(self.width) * u64::from(self.height) <= MAX_PIXELS
+            && (self.channels == 3 || self.channels == 4)
+            && (4..=6).contains(&self.tile_log2)
+            && self.fps_num != 0
+            && self.fps_den != 0
+    }
+}
+
+// ------------------------------------------------------------------ byte helpers
+pub(crate) fn put16(o: &mut Vec<u8>, v: u16) {
+    o.extend_from_slice(&v.to_le_bytes());
+}
+pub(crate) fn put32(o: &mut Vec<u8>, v: u32) {
+    o.extend_from_slice(&v.to_le_bytes());
+}
+pub(crate) fn put64(o: &mut Vec<u8>, v: u64) {
+    o.extend_from_slice(&v.to_le_bytes());
+}
+pub(crate) fn putv(o: &mut Vec<u8>, mut v: u32) {
+    while v >= 128 {
+        o.push((v as u8) | 128);
+        v >>= 7;
+    }
+    o.push(v as u8);
+}
+pub(crate) fn rd16(d: &[u8]) -> u16 {
+    u16::from_le_bytes([d[0], d[1]])
+}
+pub(crate) fn rd32(d: &[u8]) -> u32 {
+    u32::from_le_bytes([d[0], d[1], d[2], d[3]])
+}
+pub(crate) fn rd64(d: &[u8]) -> u64 {
+    u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
+}
+
+/// Bounds-checked forward reader.
+pub(crate) struct Reader<'a> {
+    d: &'a [u8],
+    p: usize,
+}
+impl<'a> Reader<'a> {
+    pub fn new(d: &'a [u8]) -> Self {
+        Reader { d, p: 0 }
+    }
+    pub fn left(&self) -> usize {
+        self.d.len() - self.p
+    }
+    pub fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        if self.left() < n {
+            return Err(Error("truncated payload"));
+        }
+        let r = &self.d[self.p..self.p + n];
+        self.p += n;
+        Ok(r)
+    }
+    pub fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    pub fn u16(&mut self) -> Result<u16> {
+        Ok(rd16(self.take(2)?))
+    }
+    pub fn var(&mut self) -> Result<u32> {
+        let mut v = 0u32;
+        let mut s = 0;
+        while s <= 28 {
+            let b = self.u8()?;
+            v |= u32::from(b & 127) << s;
+            if b & 128 == 0 {
+                return Ok(v);
+            }
+            s += 7;
+        }
+        Err(Error("bad varint"))
+    }
+}
+
+const fn crc_table() -> [u32; 256] {
+    let mut t = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            k += 1;
+        }
+        t[i] = c;
+        i += 1;
+    }
+    t
+}
+static CRC_TABLE: [u32; 256] = crc_table();
+
+/// CRC-32 (IEEE 802.3).
+pub fn crc32(d: &[u8]) -> u32 {
+    let mut c = 0xffff_ffffu32;
+    for &b in d {
+        c = CRC_TABLE[((c ^ u32::from(b)) & 255) as usize] ^ (c >> 8);
+    }
+    c ^ 0xffff_ffff
+}
+
+// ------------------------------------------------------------------ contexts and modes
+pub(crate) const C_MODE: usize = 0; // 6
+pub(crate) const C_MV: usize = 6; // 1
+pub(crate) const C_SOLID: usize = 7; // 4
+pub(crate) const C_PALN: usize = 11; // 1
+pub(crate) const C_PALC: usize = 12; // 4
+pub(crate) const C_PIDX: usize = 16; // 4
+pub(crate) const C_INTRA: usize = 20; // 48
+pub(crate) const C_INTER: usize = 68; // 48 (MIX residuals)
+pub(crate) const NCTX: usize = 116;
+pub(crate) const PLANE_BASE: [usize; 4] = [0, 8, 24, 40];
+pub(crate) const MAX_PALETTE: usize = 254;
+
+pub(crate) const SKIP: usize = 0;
+pub(crate) const MOVE: usize = 1;
+pub(crate) const SOLID: usize = 2;
+pub(crate) const PAL: usize = 3;
+pub(crate) const INTRA: usize = 4;
+pub(crate) const MIX: usize = 5;
+pub(crate) const NMODES: usize = 6;
+
+#[inline(always)]
+pub(crate) fn bucket(g: i32) -> usize {
+    match g {
+        0 => 0,
+        1..=2 => 1,
+        3..=5 => 2,
+        6..=11 => 3,
+        12..=23 => 4,
+        24..=47 => 5,
+        48..=95 => 6,
+        _ => 7,
+    }
+}
+/// Difference mod 256 -> zigzag of its int8 value.
+#[inline(always)]
+pub(crate) fn zz(diff: i32) -> u32 {
+    let s = i32::from(diff as u8 as i8);
+    if s >= 0 {
+        (2 * s) as u32
+    } else {
+        (-2 * s - 1) as u32
+    }
+}
+#[inline(always)]
+pub(crate) fn unzz(z: u32) -> i32 {
+    let z = z as i32;
+    if z & 1 != 0 {
+        -((z + 1) >> 1)
+    } else {
+        z >> 1
+    }
+}
+
+// ------------------------------------------------------------------ tables
+pub(crate) const PROB_BITS: u32 = 12;
+pub(crate) const PROB_SCALE: u32 = 1 << PROB_BITS;
+pub(crate) const RANS_L: u32 = 1 << 23;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Table {
+    pub freq: [u16; 256],
+    pub cum: [u16; 256],
+    pub present: bool,
+}
+impl Default for Table {
+    fn default() -> Self {
+        Table { freq: [0; 256], cum: [0; 256], present: false }
+    }
+}
+
+/// Normalize counts to 12-bit frequencies. Must match the C++ `build_table` exactly.
+pub(crate) fn build_table(cnt: &[u32]) -> Table {
+    let mut t = Table::default();
+    let mut total = 0u64;
+    let mut best: Option<usize> = None;
+    for (i, &c) in cnt.iter().enumerate().take(256) {
+        total += u64::from(c);
+        if c != 0 && best.is_none_or(|b| c > cnt[b]) {
+            best = Some(i);
+        }
+    }
+    let Some(best) = best else { return t };
+    t.present = true;
+    let mut f = [0i32; 256];
+    let mut sum = 0i32;
+    for i in 0..256 {
+        f[i] = if cnt[i] != 0 { (u64::from(cnt[i]) * u64::from(PROB_SCALE) / total).max(1) as i32 } else { 0 };
+        sum += f[i];
+    }
+    let scale = PROB_SCALE as i32;
+    if sum < scale {
+        f[best] += scale - sum;
+    }
+    if sum > scale {
+        let mut order: [usize; 256] = std::array::from_fn(|i| i);
+        order.sort_by(|&a, &b| f[b].cmp(&f[a]).then(a.cmp(&b)));
+        let mut excess = sum - scale;
+        while excess > 0 {
+            for &o in order.iter() {
+                if excess <= 0 || f[o] <= 1 {
+                    break;
+                }
+                let take = excess.min(((f[o] - 1) / 8).max(1));
+                f[o] -= take;
+                excess -= take;
+            }
+        }
+    }
+    let mut c = 0u32;
+    for i in 0..256 {
+        t.freq[i] = f[i] as u16;
+        t.cum[i] = c as u16;
+        c += f[i] as u32;
+    }
+    t
+}
+
+pub(crate) fn write_table(o: &mut Vec<u8>, t: &Table) {
+    let syms: Vec<usize> = (0..256).filter(|&i| t.freq[i] != 0).collect();
+    let n = syms.len();
+    o.push((n - 1) as u8);
+    if n == 1 {
+        o.push(syms[0] as u8);
+        return;
+    }
+    if n <= 32 {
+        o.extend(syms.iter().map(|&s| s as u8));
+    } else {
+        let mut bm = [0u8; 32];
+        for &s in &syms {
+            bm[s >> 3] |= 1 << (s & 7);
+        }
+        o.extend_from_slice(&bm);
+    }
+    for &s in &syms[..n - 1] {
+        putv(o, u32::from(t.freq[s]));
+    }
+}
+
+/// Decoder LUT entry: sym | (freq-1) << 8 | cum << 20.
+pub(crate) fn read_table(r: &mut Reader<'_>, lut: &mut Vec<u32>) -> Result<()> {
+    let n = usize::from(r.u8()?) + 1;
+    let mut syms = [0usize; 256];
+    if n == 1 {
+        syms[0] = usize::from(r.u8()?);
+    } else if n <= 32 {
+        for k in 0..n {
+            syms[k] = usize::from(r.u8()?);
+            if k > 0 && syms[k] <= syms[k - 1] {
+                return Err(Error("table symbols not ascending"));
+            }
+        }
+    } else {
+        let bm = r.take(32)?;
+        let mut k = 0;
+        for i in 0..256 {
+            if (bm[i >> 3] >> (i & 7)) & 1 != 0 {
+                if k == n {
+                    return Err(Error("table bitmap count mismatch"));
+                }
+                syms[k] = i;
+                k += 1;
+            }
+        }
+        if k != n {
+            return Err(Error("table bitmap count mismatch"));
+        }
+    }
+    let mut freq = [0u32; 256];
+    let mut sum = 0u32;
+    for f in freq.iter_mut().take(n - 1) {
+        let v = r.var()?;
+        if v == 0 || v >= PROB_SCALE {
+            return Err(Error("bad table frequency"));
+        }
+        sum += v;
+        if sum >= PROB_SCALE {
+            return Err(Error("table frequencies overflow"));
+        }
+        *f = v;
+    }
+    freq[n - 1] = PROB_SCALE - sum;
+    lut.clear();
+    lut.resize(PROB_SCALE as usize, 0);
+    let mut c = 0u32;
+    for k in 0..n {
+        let e = syms[k] as u32 | (freq[k] - 1) << 8 | c << 20;
+        lut[c as usize..(c + freq[k]) as usize].fill(e);
+        c += freq[k];
+    }
+    Ok(())
+}
+
+pub(crate) fn table_to_lut(t: &Table, lut: &mut Vec<u32>) {
+    lut.clear();
+    lut.resize(PROB_SCALE as usize, 0);
+    for v in 0..256usize {
+        let f = u32::from(t.freq[v]);
+        if f == 0 {
+            continue;
+        }
+        let c = u32::from(t.cum[v]);
+        lut[c as usize..(c + f) as usize].fill(v as u32 | (f - 1) << 8 | c << 20);
+    }
+}
+
+/// Backward-adaptive default table: history counts * 4 + 1 once the context has any history.
+pub(crate) fn build_adaptive(acc: &[u32]) -> Table {
+    let any = acc[..256].iter().any(|&v| v != 0);
+    let mut c = [0u32; 256];
+    if any {
+        for (d, &a) in c.iter_mut().zip(acc) {
+            *d = a.wrapping_mul(4).wrapping_add(1);
+        }
+    }
+    build_table(&c)
+}
+
+/// Decay by 1/4 and add this frame's counts, only for contexts used in the frame.
+pub(crate) fn history_add(acc: &mut [u32], h: &[u32]) {
+    if !h[..256].iter().any(|&v| v != 0) {
+        return;
+    }
+    for (a, &v) in acc[..256].iter_mut().zip(h) {
+        *a = (*a - (*a >> 2)).wrapping_add(v);
+    }
+}
+
+// ------------------------------------------------------------------ rANS
+pub(crate) fn rans_encode(syms: &[u16], tabs: &[Table], out: &mut Vec<u8>) {
+    let mut buf: Vec<u8> = Vec::with_capacity(syms.len() / 4 + 16);
+    let mut x = RANS_L;
+    for &v in syms.iter().rev() {
+        let t = &tabs[usize::from(v >> 8)];
+        let s = usize::from(v & 255);
+        let f = u32::from(t.freq[s]);
+        let xmax = ((RANS_L >> PROB_BITS) << 8) * f;
+        while x >= xmax {
+            buf.push(x as u8);
+            x >>= 8;
+        }
+        x = ((x / f) << PROB_BITS) + (x % f) + u32::from(t.cum[s]);
+    }
+    out.clear();
+    if buf.is_empty() && x == RANS_L {
+        return; // zero-entropy stream: no bytes at all
+    }
+    buf.extend_from_slice(&[(x >> 24) as u8, (x >> 16) as u8, (x >> 8) as u8, x as u8]);
+    out.extend(buf.iter().rev());
+}
+
+/// Symbol coder used by the shared kernels: the encoder records symbols, the decoder decodes them.
+pub(crate) trait Coder {
+    const DEC: bool;
+    fn code(&mut self, ctx: usize, sym: u32) -> Result<u32>;
+}
+
+pub(crate) struct EncIo<'a>(pub &'a mut Vec<u16>);
+impl Coder for EncIo<'_> {
+    const DEC: bool = false;
+    #[inline(always)]
+    fn code(&mut self, ctx: usize, sym: u32) -> Result<u32> {
+        self.0.push((ctx << 8 | sym as usize) as u16);
+        Ok(sym)
+    }
+}
+
+pub(crate) struct DecIo<'a> {
+    x: u32,
+    d: &'a [u8],
+    p: usize,
+    luts: &'a [Vec<u32>],
+    /// Decoded symbol counts (ctx*256+sym), feeding the table history.
+    pub hist: Vec<u32>,
+}
+impl<'a> DecIo<'a> {
+    pub fn new(d: &'a [u8], luts: &'a [Vec<u32>]) -> Result<Self> {
+        let hist = vec![0u32; NCTX * 256];
+        if d.is_empty() {
+            return Ok(DecIo { x: RANS_L, d, p: 0, luts, hist });
+        }
+        if d.len() < 4 {
+            return Err(Error("rANS stream too short"));
+        }
+        let x = rd32(d);
+        if !(RANS_L..(1 << 31)).contains(&x) {
+            return Err(Error("bad rANS initial state"));
+        }
+        Ok(DecIo { x, d, p: 4, luts, hist })
+    }
+    pub fn finish(&self) -> Result<()> {
+        if self.x != RANS_L || self.p != self.d.len() {
+            return Err(Error("rANS stream did not end cleanly"));
+        }
+        Ok(())
+    }
+}
+impl Coder for DecIo<'_> {
+    const DEC: bool = true;
+    #[inline(always)]
+    fn code(&mut self, ctx: usize, _sym: u32) -> Result<u32> {
+        let lut = &self.luts[ctx];
+        if lut.is_empty() {
+            return Err(Error("symbol in context without table"));
+        }
+        let v = lut[(self.x & (PROB_SCALE - 1)) as usize];
+        let f = ((v >> 8) & 4095) + 1;
+        let c = v >> 20;
+        self.x = f * (self.x >> PROB_BITS) + (self.x & (PROB_SCALE - 1)) - c;
+        while self.x < RANS_L {
+            let Some(&b) = self.d.get(self.p) else {
+                return Err(Error("rANS stream exhausted"));
+            };
+            self.x = (self.x << 8) | u32::from(b);
+            self.p += 1;
+        }
+        let s = v & 255;
+        self.hist[ctx * 256 + s as usize] += 1;
+        Ok(s)
+    }
+}
+
+// ------------------------------------------------------------------ geometry
+#[derive(Clone, Copy)]
+pub(crate) struct Geo {
+    pub w: usize,
+    pub h: usize,
+    pub c: usize,
+    pub t: usize,
+    pub tw: usize,
+    pub th: usize,
+}
+impl Geo {
+    pub fn new(s: &StreamInfo) -> Self {
+        let t = 1usize << s.tile_log2;
+        let (w, h) = (s.width as usize, s.height as usize);
+        Geo { w, h, c: s.channels as usize, t, tw: w.div_ceil(t), th: h.div_ceil(t) }
+    }
+    /// Tile size at tile coordinates (clipped at the right/bottom edge).
+    pub fn tile_dims(&self, tx: usize, ty: usize) -> (usize, usize) {
+        ((self.w - tx * self.t).min(self.t), (self.h - ty * self.t).min(self.t))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Mv {
+    pub dx: i32,
+    pub dy: i32,
+}
+
+pub(crate) fn ref_in_bounds(g: &Geo, x0: usize, y0: usize, tw: usize, th: usize, v: Mv) -> bool {
+    let rx = x0 as i64 + i64::from(v.dx);
+    let ry = y0 as i64 + i64::from(v.dy);
+    rx >= 0 && ry >= 0 && rx + tw as i64 <= g.w as i64 && ry + th as i64 <= g.h as i64
+}
+
+/// Reversible colour transform: Y=G, U=R-G+128, V=B-G+128, A=A. Plane p at pl[p*ps..].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_planes(g: &Geo, f: &[u8], x0: usize, y0: usize, tw: usize, th: usize, pl: &mut [u8], ps: usize) {
+    let c = g.c;
+    for y in 0..th {
+        let row = &f[((y0 + y) * g.w + x0) * c..((y0 + y) * g.w + x0 + tw) * c];
+        for (x, q) in row.chunks_exact(c).enumerate() {
+            let i = y * tw + x;
+            let gr = q[1];
+            pl[i] = gr;
+            pl[ps + i] = q[0].wrapping_sub(gr).wrapping_add(128);
+            pl[2 * ps + i] = q[2].wrapping_sub(gr).wrapping_add(128);
+            if c == 4 {
+                pl[3 * ps + i] = q[3];
+            }
+        }
+    }
+}
+
+/// Inverse colour transform into `dst`, whose first row is frame row `ybase`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn store_planes(
+    g: &Geo,
+    dst: &mut [u8],
+    ybase: usize,
+    x0: usize,
+    y0: usize,
+    tw: usize,
+    th: usize,
+    pl: &[u8],
+    ps: usize,
+) {
+    let c = g.c;
+    for y in 0..th {
+        let o = ((y0 + y - ybase) * g.w + x0) * c;
+        for (x, q) in dst[o..o + tw * c].chunks_exact_mut(c).enumerate() {
+            let i = y * tw + x;
+            let gr = pl[i];
+            q[0] = pl[ps + i].wrapping_add(gr).wrapping_sub(128);
+            q[1] = gr;
+            q[2] = pl[2 * ps + i].wrapping_add(gr).wrapping_sub(128);
+            if c == 4 {
+                q[3] = pl[3 * ps + i];
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn copy_block(
+    g: &Geo,
+    dst: &mut [u8],
+    ybase: usize,
+    src: &[u8],
+    x0: usize,
+    y0: usize,
+    tw: usize,
+    th: usize,
+    v: Mv,
+) {
+    let c = g.c;
+    let sx = (x0 as i64 + i64::from(v.dx)) as usize;
+    for y in 0..th {
+        let sy = ((y0 + y) as i64 + i64::from(v.dy)) as usize;
+        let d = ((y0 + y - ybase) * g.w + x0) * c;
+        let s = (sy * g.w + sx) * c;
+        dst[d..d + tw * c].copy_from_slice(&src[s..s + tw * c]);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn block_eq(g: &Geo, a: &[u8], b: &[u8], x0: usize, y0: usize, tw: usize, th: usize, v: Mv) -> bool {
+    let c = g.c;
+    let sx = (x0 as i64 + i64::from(v.dx)) as usize;
+    (0..th).all(|y| {
+        let sy = ((y0 + y) as i64 + i64::from(v.dy)) as usize;
+        let ao = ((y0 + y) * g.w + x0) * c;
+        let bo = (sy * g.w + sx) * c;
+        a[ao..ao + tw * c] == b[bo..bo + tw * c]
+    })
+}
+
+// ------------------------------------------------------------------ tile kernels (shared enc/dec)
+const DFLT: [i32; 4] = [0, 128, 128, 255];
+
+#[inline(always)]
+fn neighbours(pp: &[u8], i: usize, x: usize, y: usize, tw: usize, p: usize) -> (i32, i32, i32) {
+    if x > 0 && y > 0 {
+        (i32::from(pp[i - 1]), i32::from(pp[i - tw]), i32::from(pp[i - tw - 1]))
+    } else if x > 0 {
+        let a = i32::from(pp[i - 1]);
+        (a, a, a)
+    } else if y > 0 {
+        let b = i32::from(pp[i - tw]);
+        (b, b, b)
+    } else {
+        (DFLT[p], DFLT[p], DFLT[p])
+    }
+}
+
+#[inline(always)]
+fn med(a: i32, b: i32, c: i32) -> i32 {
+    let (mx, mn) = (a.max(b), a.min(b));
+    if c >= mx {
+        mn
+    } else if c <= mn {
+        mx
+    } else {
+        a + b - c
+    }
+}
+
+/// INTRA: MED prediction inside the tile, contexts from local activity and earlier-plane residuals.
+pub(crate) fn intra_tile<IO: Coder>(
+    io: &mut IO,
+    pl: &mut [u8],
+    ps: usize,
+    tw: usize,
+    th: usize,
+    ch: usize,
+) -> Result<()> {
+    for y in 0..th {
+        for x in 0..tw {
+            let i = y * tw + x;
+            let mut flag = 0u32;
+            for p in 0..ch {
+                let pp = &mut pl[p * ps..(p + 1) * ps];
+                let (a, b, c) = neighbours(pp, i, x, y, tw, p);
+                let pred = med(a, b, c);
+                let d = if y > 0 && x + 1 < tw { i32::from(pp[i - tw + 1]) } else { b };
+                let ctx = C_INTRA
+                    + PLANE_BASE[p]
+                    + bucket((a - c).abs() + (b - c).abs() + (d - b).abs())
+                    + if (p == 1 || p == 2) && flag != 0 { 8 } else { 0 };
+                let sym = if IO::DEC {
+                    let s = io.code(ctx, 0)?;
+                    pp[i] = (pred + unzz(s)) as u8;
+                    s
+                } else {
+                    io.code(ctx, zz(i32::from(pp[i]) - pred))?
+                };
+                flag |= sym;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// MIX: per-pixel causal switching among ref(v), ref(0) (when `r0` is given) and MED.
+/// `err` holds |residual| per candidate/plane (layout (k*4+p)*n), n = tw*th.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mix_tile<IO: Coder>(
+    io: &mut IO,
+    pl: &mut [u8],
+    rv: &[u8],
+    r0: Option<&[u8]>,
+    ps: usize,
+    err: &mut [u8],
+    tw: usize,
+    th: usize,
+    ch: usize,
+) -> Result<()> {
+    let kn = if r0.is_some() { 3 } else { 2 };
+    let n = tw * th;
+    for y in 0..th {
+        for x in 0..tw {
+            let i = y * tw + x;
+            let mut best = 0usize;
+            let mut bs = i32::MAX;
+            for k in 0..kn {
+                let mut sc = 0i32;
+                for p in 0..ch {
+                    let e = &err[(k * 4 + p) * n..];
+                    if x > 0 {
+                        sc += i32::from(e[i - 1]);
+                    }
+                    if y > 0 {
+                        sc += i32::from(e[i - tw]);
+                    }
+                }
+                if sc < bs {
+                    bs = sc;
+                    best = k;
+                }
+            }
+            let mut flag = 0u32;
+            for p in 0..ch {
+                let pp = &mut pl[p * ps..(p + 1) * ps];
+                let (a, b, c) = neighbours(pp, i, x, y, tw, p);
+                let m = med(a, b, c);
+                let pr = [
+                    i32::from(rv[p * ps + i]),
+                    match r0 {
+                        Some(z) => i32::from(z[p * ps + i]),
+                        None => m,
+                    },
+                    m,
+                ];
+                let eb = &err[(best * 4 + p) * n..];
+                let mut ce = 0i32;
+                if x > 0 {
+                    ce += i32::from(eb[i - 1]);
+                }
+                if y > 0 {
+                    ce += i32::from(eb[i - tw]);
+                }
+                let ctx = C_INTER + PLANE_BASE[p] + bucket(ce) + if (p == 1 || p == 2) && flag != 0 { 8 } else { 0 };
+                let sym = if IO::DEC {
+                    let s = io.code(ctx, 0)?;
+                    pp[i] = (pr[best] + unzz(s)) as u8;
+                    s
+                } else {
+                    io.code(ctx, zz(i32::from(pp[i]) - pr[best]))?
+                };
+                let v = i32::from(pp[i]);
+                for (k, &prk) in pr.iter().enumerate().take(kn) {
+                    err[(k * 4 + p) * n + i] = zz(v - prk) as u8;
+                }
+                flag |= sym;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// PAL index map: 0 = copy left, 1 = copy up, 2+i = explicit index.
+pub(crate) fn pal_tile<IO: Coder>(io: &mut IO, idx: &mut [u8], tw: usize, th: usize, np: usize) -> Result<()> {
+    for y in 0..th {
+        for x in 0..tw {
+            let i = y * tw + x;
+            let l = if x > 0 { i32::from(idx[i - 1]) } else { -1 };
+            let u = if y > 0 { i32::from(idx[i - tw]) } else { -1 };
+            let ctx = if x == 0 || y == 0 {
+                3
+            } else if l != u {
+                0
+            } else if x + 1 < tw && i32::from(idx[i - tw + 1]) == u {
+                1
+            } else {
+                2
+            };
+            if IO::DEC {
+                let s = io.code(C_PIDX + ctx, 0)?;
+                let v = match s {
+                    0 if l < 0 => return Err(Error("palette: copy-left at column 0")),
+                    0 => l,
+                    1 if u < 0 => return Err(Error("palette: copy-up at row 0")),
+                    1 => u,
+                    _ => {
+                        let v = s as i32 - 2;
+                        if v as usize >= np {
+                            return Err(Error("palette index out of range"));
+                        }
+                        v
+                    }
+                };
+                idx[i] = v as u8;
+            } else {
+                let v = i32::from(idx[i]);
+                let s = if v == l {
+                    0
+                } else if v == u {
+                    1
+                } else {
+                    2 + v as u32
+                };
+                io.code(C_PIDX + ctx, s)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ misc
+pub(crate) fn slice_row(s: usize, ns: usize, th: usize) -> usize {
+    s * th / ns
+}
+
+/// Integer log2 in 1/256 bit (linear mantissa interpolation; same as C++).
+#[inline]
+pub(crate) fn lg256(n: u32) -> i64 {
+    if n <= 1 {
+        return 0;
+    }
+    let msb = 31 - n.leading_zeros() as i32;
+    let frac = if msb >= 8 { (n >> (msb - 8)) - 256 } else { (n << (8 - msb)) - 256 };
+    i64::from(msb) * 256 + i64::from(frac)
+}
+
+fn hist_cost(h: &[u32; 256], n: u32) -> i64 {
+    let mut c = i64::from(n) * lg256(n);
+    for &v in h.iter() {
+        if v != 0 {
+            c -= i64::from(v) * lg256(v);
+        }
+    }
+    c
+}
+
+/// Order-0 cost estimate (1/256 bit) of a candidate buffer, histogram per plane.
+pub(crate) fn est_cost(v: &[u16], nplanes: usize) -> i64 {
+    let np = nplanes.max(1);
+    let mut h = [[0u32; 256]; 4];
+    let mut n = [0u32; 4];
+    for (i, &s) in v.iter().enumerate() {
+        let p = if nplanes > 1 { i % nplanes } else { 0 };
+        h[p][usize::from(s & 255)] += 1;
+        n[p] += 1;
+    }
+    (0..np).map(|p| hist_cost(&h[p], n[p])).sum()
+}
+
+/// Run `f` over `items` on up to `threads` scoped threads with dynamic scheduling; results are
+/// returned in item order. Output never depends on the thread count.
+pub(crate) fn par_map<T: Send, R: Send>(items: Vec<T>, threads: usize, f: impl Fn(usize, T) -> R + Sync) -> Vec<R> {
+    let n = items.len();
+    let threads = threads.clamp(1, n.max(1));
+    if threads <= 1 {
+        return items.into_iter().enumerate().map(|(i, t)| f(i, t)).collect();
+    }
+    let queue = std::sync::Mutex::new(items.into_iter().enumerate());
+    let work = || {
+        let mut out = Vec::new();
+        loop {
+            let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+            match next {
+                Some((i, t)) => out.push((i, f(i, t))),
+                None => return out,
+            }
+        }
+    };
+    let mut all: Vec<(usize, R)> = std::thread::scope(|s| {
+        let hs: Vec<_> = (1..threads).map(|_| s.spawn(work)).collect();
+        let mut mine = work();
+        for h in hs {
+            match h.join() {
+                Ok(v) => mine.extend(v),
+                Err(p) => std::panic::resume_unwind(p),
+            }
+        }
+        mine
+    });
+    all.sort_by_key(|(i, _)| *i);
+    all.into_iter().map(|(_, r)| r).collect()
+}
