@@ -4,6 +4,9 @@
 #include "native_video_color.hpp"
 #include "software_vp8_decoder.hpp"
 #include "software_wmv3_decoder.hpp"
+#if defined(WAM_ENABLE_WSC)
+#include "software_wsc_decoder.hpp"
+#endif
 #include "video_toolbox_decoder.hpp"
 #if defined(WAM_ENABLE_AVCODEC_STAGE)
 #include "software_avcodec_video_decoder.hpp"
@@ -133,6 +136,19 @@ public:
       active_ = std::move(wmv3);
       return true;
     }
+#if defined(WAM_ENABLE_WSC)
+    // WSC likewise has exactly one decoder: the vendored codec.
+    if (configuration.codec == kWamVideoCodecTypeWsc) {
+      close();
+      active_ = &videoToolbox_;
+      auto wsc = std::make_unique<SoftwareWscDecoder>(options_);
+      if (!wsc->configure(configuration, sink, error)) {
+        return false;
+      }
+      active_ = std::move(wsc);
+      return true;
+    }
+#endif
 #if defined(WAM_ENABLE_AVCODEC_STAGE)
     close();
     active_ = &videoToolbox_;
@@ -276,6 +292,10 @@ private:
   // The configured backend; VideoToolbox until a software backend configures.
   std::variant<VideoToolboxDecoder *, std::unique_ptr<SoftwareVp8Decoder>,
                std::unique_ptr<SoftwareWmv3Decoder>
+#if defined(WAM_ENABLE_WSC)
+               ,
+               std::unique_ptr<SoftwareWscDecoder>
+#endif
 #if defined(WAM_ENABLE_AVCODEC_STAGE)
                ,
                std::unique_ptr<SoftwareAvcodecVideoDecoder>

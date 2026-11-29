@@ -176,6 +176,11 @@ find_library(WAM_QUICKLOOKTHUMBNAILING_FRAMEWORK QuickLookThumbnailing REQUIRED)
     target_link_libraries(wam_macos_native_video_core PUBLIC
       PkgConfig::WAM_LIBVPX)
   endif()
+  if(WAM_ENABLE_WSC)
+    target_sources(wam_macos_native_video_core PRIVATE
+      src/platform/macos/software_wsc_decoder.hpp
+      src/platform/macos/software_wsc_decoder.mm)
+  endif()
   if(WAM_ENABLE_AVCODEC_STAGE)
     target_sources(wam_macos_native_video_core PRIVATE
       src/platform/macos/software_avcodec_video_decoder.mm)

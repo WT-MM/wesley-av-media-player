@@ -280,6 +280,14 @@ class NativeVideoConsumer final : public media::NativeVideoConsumer {
                     kNativeSurfaceBudgetMaximumBytes,
                 "a full software pool of worst-case surfaces must fit the "
                 "process-wide byte budget");
+#if defined(WAM_ENABLE_WSC)
+  // WSC's display-layer surfaces are 32BGRA: 4 B/px is exactly the 10-bit
+  // 4:2:2 payload the worst-case surface (and the pool proof above) is sized
+  // for, and its 64-byte row alignment costs less than that surface's slack.
+  static_assert(media::MediaSourceLimits::kHardMaximumCodedPixels * 4ULL ==
+                    kNativeSurfaceBudget422PayloadBytes,
+                "a software WSC (BGRA) surface is a worst-case surface");
+#endif
 
   // `captionFeed` is the live closed-caption tap: when non-null and the
   // configured track is H.264, every compressed picture's A/53 caption

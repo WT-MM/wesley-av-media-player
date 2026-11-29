@@ -6,6 +6,9 @@
 #include "platform/macos/native_video_color.hpp"
 #include "platform/macos/software_vp8_decoder.hpp"
 #include "platform/macos/software_wmv3_decoder.hpp"
+#if defined(WAM_ENABLE_WSC)
+#include "platform/macos/software_wsc_decoder.hpp"
+#endif
 
 #import <CoreMedia/CoreMedia.h>
 
@@ -35,6 +38,12 @@ void assignNamedError(std::string* error, const char* name,
     return SoftwareVp8Decoder::available();
   case media::MediaCodec::Wmv3:
     return SoftwareWmv3Decoder::available();
+  case media::MediaCodec::Wsc:
+#if defined(WAM_ENABLE_WSC)
+    return SoftwareWscDecoder::available();
+#else
+    return false;
+#endif
   default:
     return true;
   }
@@ -110,13 +119,14 @@ CMVideoFormatDescriptionRef createVideoFormatDescription(
     return status == noErr ? description : nullptr;
   }
 
-  // VP8's and WMV3's records never reach a decoder through the description
-  // (the facts table states no atom for them), but ride along in it unread:
-  // VP8's as vpcC, WMV3's sequence header under the AVI/ASF stream-format
-  // name.
+  // VP8's, WMV3's and WSC's records never reach a decoder through the
+  // description (the facts table states no atom for them), but ride along in
+  // it unread: VP8's as vpcC, WMV3's sequence header under the AVI/ASF
+  // stream-format name, WSC's stream header under a WAM-private name.
   const CFStringRef atomName =
       track.codec == media::MediaCodec::Vp8    ? CFSTR("vpcC")
       : track.codec == media::MediaCodec::Wmv3 ? CFSTR("strf")
+      : track.codec == media::MediaCodec::Wsc  ? CFSTR("wscH")
                                                : coreMediaConfigurationAtomName(track.codec);
   if (atomName == nullptr || track.codecConfiguration.empty() ||
       track.codecConfiguration.size() >

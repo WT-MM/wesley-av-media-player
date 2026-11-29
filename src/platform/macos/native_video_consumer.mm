@@ -463,6 +463,13 @@ int gRetainedGraphs{0};
     // WMV3 depends only on the bundled WMV3 library.
     case media::MediaCodec::Wmv3:
       return SoftwareWmv3Decoder::available();
+    // WSC is admitted exactly when this build linked its codec.
+    case media::MediaCodec::Wsc:
+#if defined(WAM_ENABLE_WSC)
+      return SoftwareWscDecoder::available();
+#else
+      return false;
+#endif
     default:
       return true;
   }
