@@ -215,9 +215,15 @@ public:
 
   // A sidecar subtitle file by name: .srt, .vtt, .ass or .ssa (any case).
   [[nodiscard]] static bool isSubtitleFileName(const std::filesystem::path &path);
+  // Same file stem, ignoring case (APFS and HFS+ are case-insensitive).
+  [[nodiscard]] static bool sameStem(const std::filesystem::path &a,
+                                     const std::filesystem::path &b);
+  // A sidecar's middle tag: a language code (2-3 letters, optionally
+  // -REGION: "en", "pt-BR", "fre") or a flag (forced, sdh, cc, hi, default).
+  [[nodiscard]] static bool isSidecarTag(const QString &tag);
   // Subtitle files next to `media` named "<stem>.<ext>" or
-  // "<stem>.<tag>.<ext>" (a language tag, "forced", ...), the exact-stem one
-  // first, the rest by name; at most kMaximumSidecars, and the directory scan
+  // "<stem>.<tag>.<ext>" (isSidecarTag; so "movie.part2.srt" is not one),
+  // the exact-stem one first, the rest by name; at most kMaximumSidecars, and the directory scan
   // itself is bounded (kMaximumSidecarScanEntries) so a huge folder costs a
   // fixed amount.
   static constexpr std::size_t kMaximumSidecars{8};

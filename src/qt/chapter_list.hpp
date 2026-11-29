@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -36,7 +37,7 @@ public:
   ~ChapterList() override;
 
   // Forgets both lists and, for a local file, starts reading its chapters.
-  // Any read in flight is cancelled and joined first.
+  // Any read in flight is cancelled (not waited for).
   void reset(const std::optional<std::filesystem::path> &file);
   // mpv's list for the current file (seconds, title); empty clears it.
   void setEngineChapters(std::vector<media::chapters::Chapter> chapters);
@@ -68,8 +69,13 @@ private:
   std::vector<media::chapters::Chapter> effective_;
   std::vector<double> starts_;
 
-  // At most one worker; always joined before it is replaced or destroyed.
-  std::thread worker_;
+  // Workers are detached and cancelled, never waited for (see cancelLoad).
+  // They reach this object only through Owner, cleared by the destructor.
+  struct Owner {
+    std::mutex mutex;
+    ChapterList *object = nullptr;
+  };
+  std::shared_ptr<Owner> owner_;
   std::shared_ptr<std::atomic<bool>> cancel_;
   std::uint64_t generation_ = 0;
 };

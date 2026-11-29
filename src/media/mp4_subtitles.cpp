@@ -53,7 +53,8 @@ void forEachBox(std::string_view d, std::size_t begin, std::size_t end,
     } else if (size == 0) {
       size = end - offset;
     }
-    if (size < header || offset + size > end) return;
+    // Compared as a remainder: a 64-bit size near 2^64 wraps `offset + size`.
+    if (size < header || size > end - offset) return;
     fn(Box{type, offset + header, offset + static_cast<std::size_t>(size)});
     offset += static_cast<std::size_t>(size);
   }
@@ -95,7 +96,8 @@ struct SampleEntry {
 // Expands stts/stsz/stsc/stco into a flat sample list.
 [[nodiscard]] bool buildSampleTable(std::string_view d, Box stbl,
                                     std::vector<SampleEntry>* out,
-                                    bool* truncated) {
+                                    bool* truncated,
+                                    CancellationToken cancellation = {}) {
   Box stts;
   Box stsz;
   Box stsc;
@@ -157,10 +159,16 @@ struct SampleEntry {
   if (stsc.begin + 8 > stsc.end) return false;
   const std::uint32_t stscCount = readU32(d, stsc.begin + 4);
   std::vector<std::uint32_t> perChunk(chunks.size(), 0);
+  // first_chunk must increase; an entry that does not is skipped, which
+  // keeps the walk linear (each chunk is written once) on a hostile table.
+  std::uint32_t previousFirst = 0;
   for (std::uint32_t i = 0; i < stscCount; ++i) {
     const std::size_t entry = stsc.begin + 8 + 12ULL * i;
     if (entry + 12 > stsc.end) break;
+    if ((i & 0xFFFU) == 0 && cancellation.cancelled()) return false;
     const std::uint32_t firstChunk = readU32(d, entry);
+    if (firstChunk <= previousFirst) continue;
+    previousFirst = firstChunk;
     const std::uint32_t samples = readU32(d, entry + 4);
     std::uint32_t lastChunk = static_cast<std::uint32_t>(chunks.size());
     if (i + 1 < stscCount && entry + 24 <= stsc.end) {
@@ -262,13 +270,16 @@ struct TrackTiming {
 // Reads the whole moov box into `out`. Returns false when there is none, when
 // it is larger than kMaximumMoovBytes, or when the file cannot be read.
 [[nodiscard]] bool readMoov(const std::filesystem::path& path,
-                            std::string* out) {
+                            std::string* out,
+                            CancellationToken cancellation = {}) {
   std::ifstream file(path, std::ios::binary);
   if (!file) return false;
   file.seekg(0, std::ios::end);
   const auto fileSize = static_cast<std::uint64_t>(file.tellg());
   std::uint64_t offset = 0;
-  while (offset + kBoxHeader <= fileSize) {
+  // A file of tiny top-level boxes is a long walk; it stays cancellable.
+  for (std::uint64_t boxes = 0; offset + kBoxHeader <= fileSize; ++boxes) {
+    if ((boxes & 0x3FFU) == 0 && cancellation.cancelled()) return false;
     char header[16];
     file.seekg(static_cast<std::streamoff>(offset));
     if (!file.read(header, kBoxHeader)) return false;
@@ -283,7 +294,7 @@ struct TrackTiming {
     } else if (size == 0) {
       size = fileSize - offset;
     }
-    if (size < headerBytes || offset + size > fileSize) return false;
+    if (size < headerBytes || size > fileSize - offset) return false;
     if (type == "moov") {
       if (size > kMaximumMoovBytes) return false;
       out->assign(static_cast<std::size_t>(size), '\0');
@@ -355,7 +366,7 @@ constexpr std::size_t kMaximumChapterSampleRead{
     return false;
   std::vector<SampleEntry> samples;
   bool truncated = false;
-  if (!buildSampleTable(d, stbl, &samples, &truncated)) return false;
+  if (!buildSampleTable(d, stbl, &samples, &truncated, cancellation)) return false;
   std::string buffer;
   for (const SampleEntry& entry : samples) {
     if (cancellation.cancelled()) return false;
@@ -439,7 +450,7 @@ void readNeroChapters(std::string_view d, Box moov, chapters::ChapterLoad* load)
 chapters::ChapterLoad loadMp4Chapters(const std::filesystem::path& path,
                                       CancellationToken cancellation) noexcept {
   std::string moov;
-  if (!readMoov(path, &moov)) return {};
+  if (!readMoov(path, &moov, cancellation)) return {};
   std::ifstream file(path, std::ios::binary);
   if (!file) return {};
   const SampleReader read = [](void* context, std::uint64_t offset,
@@ -532,7 +543,7 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
                                        CancellationToken cancellation) noexcept {
   SubtitleTrackLoad load;
   std::string moov;
-  if (!readMoov(path, &moov)) {
+  if (!readMoov(path, &moov, cancellation)) {
     load.error = "no readable moov box";
     return load;
   }
@@ -566,7 +577,7 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
     return load;
   }
   std::vector<SampleEntry> samples;
-  if (!buildSampleTable(d, stbl, &samples, &load.truncated)) {
+  if (!buildSampleTable(d, stbl, &samples, &load.truncated, cancellation)) {
     load.error = "track sample table is unreadable";
     return load;
   }

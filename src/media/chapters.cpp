@@ -82,9 +82,10 @@ std::vector<char32_t> decode(std::string_view bytes) {
       } else if (c >= 0xD800 && c <= 0xDFFF) {
         c = kReplacement;
       }
-      if (c == 0) break;
+      if (c == 0) return out;
       out.push_back(c);
     }
+    // A dangling odd byte, only when no NUL ended the string first.
     if (bytes.size() % 2 != 0) out.push_back(kReplacement);
     return out;
   }

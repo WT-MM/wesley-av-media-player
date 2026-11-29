@@ -1471,7 +1471,7 @@ ApplicationWindow {
                 // A subtitle file attaches to what is playing; see
                 // PlayerController::openDropped.
                 if (drop.urls.length > 0)
-                    root.controller.openDropped(drop.urls[0]);
+                    root.controller.openDropped(drop.urls);
                 root.revealControls();
             }
         }

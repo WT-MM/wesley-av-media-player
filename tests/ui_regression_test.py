@@ -362,6 +362,11 @@ elif case == 'subdrop':
         for leftover in ('movie.srt', 'movie.en.srt', 'movie.fr.vtt'):
             (folder / leftover).unlink()
         clip.unlink()
+    # A subtitle dropped together with a video onto an empty window: the
+    # video opens and the subtitle attaches to it, whatever the drop order.
+    _, reports, _ = run('subdrop-mixed', [], f'drop:0:{root}/dropped.srt;{media}@1500,report@3000', ms=5000)
+    check(windows(reports)[-1]['source'] == media.name and of(reports, 'test_subtitles')[-1]['text'] == 'Dropped cue',
+          'A mixed drop opens the video and attaches the subtitle')
     # Dropped on an empty window it is refused with a reason, not opened.
     _, reports, _ = run('subdrop-empty', [], f'drop:0:{root}/dropped.srt@1500,report@500', ms=2500)
     check(windows(reports)[-1]['media'] == 0 and any('subtitle' in n['error'] for n in notices(reports)),

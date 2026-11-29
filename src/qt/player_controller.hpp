@@ -390,9 +390,11 @@ public:
   Q_INVOKABLE void selectSubtitleTrack(int id);
   // Adds a subtitle file as a source and selects it.
   Q_INVOKABLE bool loadSubtitleFile(const QUrl &file);
-  // A file dropped on the window: a subtitle file (.srt .vtt .ass .ssa) is
-  // attached to the media playing here; anything else is opened as media.
-  Q_INVOKABLE bool openDropped(const QUrl &file);
+  // Files dropped on the window. Subtitle files (.srt .vtt .ass .ssa) are
+  // split from the rest: the first other file is opened as media and the
+  // subtitles attach to it once it is loaded; with no other file they attach
+  // to the media already playing here.
+  Q_INVOKABLE bool openDropped(const QList<QUrl> &files);
   void setPreservePitch(bool preserve);
   Q_INVOKABLE void setTrimIn(double seconds);
   Q_INVOKABLE void setTrimOut(double seconds);
@@ -761,6 +763,9 @@ private:
   // selected.
   void attachSidecarSubtitles();
   QUrl sidecars_attached_for_;
+  // Subtitle files dropped together with the media being opened; attached
+  // with the sidecars once its subtitle list is first built.
+  std::vector<std::filesystem::path> pending_dropped_subtitles_;
   [[nodiscard]] bool engineReady() const override;
   [[nodiscard]] std::uint64_t requestSerial() const override {
     return request_serial_;

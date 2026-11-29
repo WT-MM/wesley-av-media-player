@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMetaObject>
+#include <QRegularExpression>
 #include <QVariantMap>
 
 #include <algorithm>
@@ -475,12 +476,28 @@ bool SubtitleSources::isSubtitleFileName(const std::filesystem::path &path) {
          extension == QStringLiteral(".ass") || extension == QStringLiteral(".ssa");
 }
 
+bool SubtitleSources::sameStem(const std::filesystem::path &a,
+                               const std::filesystem::path &b) {
+  return QString::fromStdString(a.stem().string())
+             .compare(QString::fromStdString(b.stem().string()),
+                      Qt::CaseInsensitive) == 0;
+}
+
+bool SubtitleSources::isSidecarTag(const QString &tag) {
+  static const QRegularExpression language(
+      QStringLiteral("^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,4})?$"));
+  for (const char *flag : {"forced", "sdh", "cc", "hi", "default"})
+    if (tag.compare(QLatin1StringView(flag), Qt::CaseInsensitive) == 0)
+      return true;
+  return language.match(tag).hasMatch();
+}
+
 std::vector<std::filesystem::path>
 SubtitleSources::findSidecars(const std::filesystem::path &media) {
   std::vector<std::filesystem::path> exact;
   std::vector<std::filesystem::path> tagged;
-  const std::string stem = media.stem().string();
-  if (stem.empty())
+  const QString stem = QString::fromStdString(media.stem().string());
+  if (stem.isEmpty())
     return {};
   std::error_code error;
   std::filesystem::directory_iterator entries(media.parent_path(), error);
@@ -491,11 +508,13 @@ SubtitleSources::findSidecars(const std::filesystem::path &media) {
     const std::filesystem::path &candidate = entries->path();
     if (!isSubtitleFileName(candidate) || !entries->is_regular_file(error))
       continue;
-    const std::string name = candidate.stem().string();
-    if (name == stem) {
+    const QString name = QString::fromStdString(candidate.stem().string());
+    if (name.compare(stem, Qt::CaseInsensitive) == 0) {
       exact.push_back(candidate);
-    } else if (name.size() > stem.size() + 1 && name.size() <= stem.size() + 33 &&
-               name.compare(0, stem.size(), stem) == 0 && name[stem.size()] == '.') {
+    } else if (name.size() > stem.size() + 1 &&
+               name.startsWith(stem, Qt::CaseInsensitive) &&
+               name.at(stem.size()) == QLatin1Char('.') &&
+               isSidecarTag(name.mid(stem.size() + 1))) {
       tagged.push_back(candidate);
     }
   }

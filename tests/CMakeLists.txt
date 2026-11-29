@@ -387,6 +387,10 @@ target_include_directories(wam_launch_rules_test PRIVATE ${PROJECT_SOURCE_DIR}/s
 target_link_libraries(wam_launch_rules_test PRIVATE wam_app_test_seams)
 add_test(NAME launch_rules COMMAND wam_launch_rules_test)
 
+add_executable(wam_sidecar_subtitles_test sidecar_subtitles_test.cpp)
+target_link_libraries(wam_sidecar_subtitles_test PRIVATE wam_app_test_seams)
+add_test(NAME sidecar_subtitles COMMAND wam_sidecar_subtitles_test)
+
 add_executable(wam_jobs_test jobs_test.cpp)
 target_link_libraries(wam_jobs_test PRIVATE wam_app_core)
 add_test(NAME jobs COMMAND wam_jobs_test)

@@ -5,6 +5,7 @@
 #include "media/mp4_subtitles.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <random>
 #include <string>
@@ -41,6 +42,8 @@ void testSanitizeTitle() {
              "Hi\xF0\x9F\x98\x80",
          "UTF-16BE with a pair decodes");
   expect(chapters::sanitizeTitle(std::string("\xFF\xFEH\x00i\x00", 6)) == "Hi", "UTF-16LE decodes");
+  expect(chapters::sanitizeTitle(std::string("\xFE\xFF\x00H\x00\x00\x7F", 7)) == "H",
+         "a NUL ends UTF-16 before any odd trailing byte is reported");
   expect(chapters::sanitizeTitle(std::string("\xFE\xFF\xDC\x00", 4)) == "\xEF\xBF\xBD",
          "a lone UTF-16 surrogate is U+FFFD");
   const std::string longTitle(2000, 'x');
@@ -379,6 +382,35 @@ void testMp4() {
       expect(partial.chapters.size() <= 2, "truncated MP4 never yields extra chapters");
     }
     expect(!mp4::loadMp4ChaptersInMemory("garbage").ok, "garbage is not ok");
+  }
+  {
+    // Review regression: a 64-bit box size near 2^64 wrapped `offset + size`
+    // and the box walker never advanced. Must return, with nothing.
+    const std::string huge = u32(1) + "trak" + u64(~std::uint64_t{0} - 15) + std::string(32, '\0');
+    const std::string file = box("ftyp", "isom") + box("moov", huge + box("trak", ""));
+    const auto load = mp4::loadMp4ChaptersInMemory(file);
+    expect(load.chapters.empty(), "a wrapping 64-bit box size is refused");
+    expect(mp4::inspectMp4SubtitleTracksInMemory(file).tracks.empty(), "and the inventory walk ends");
+  }
+  {
+    // Review regression: stsc entries whose first_chunk does not increase
+    // ({1, 0xFFFFFFFF} alternating) made the chunk walk quadratic.
+    std::string stsc = u32(200'000);
+    for (int i = 0; i < 200'000; ++i) stsc += u32(i % 2 == 0 ? 1 : 0xFFFFFFFFU) + u32(1) + u32(1);
+    std::string stco = u32(50'000);
+    for (int i = 0; i < 50'000; ++i) stco += u32(64);
+    const std::string stbl = box("stbl", fullBox("stsd", 0, u32(1) + box("text", std::string(40, '\0'))) +
+                                             fullBox("stts", 0, u32(1) + u32(50'000) + u32(10)) +
+                                             fullBox("stsz", 0, u32(4) + u32(50'000)) +
+                                             fullBox("stsc", 0, stsc) + fullBox("stco", 0, stco));
+    const std::string moov = trak(1, "vide", box("tref", box("chap", u32(2))), box("stbl", "")) +
+                             trak(2, "text", "", stbl);
+    const std::string file = box("ftyp", "isom") + box("mdat", sample("Hi") + "xx") + box("moov", moov);
+    const auto started = std::chrono::steady_clock::now();
+    const auto load = mp4::loadMp4ChaptersInMemory(file);
+    const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    expect(seconds < 5.0, "a non-increasing stsc stays linear");
+    expect(load.chapters.size() <= chapters::kMaximumChapters, "and stays capped");
   }
 }
 

@@ -34,6 +34,7 @@
 #include <filesystem>
 #include <limits>
 #include <optional>
+#include <utility>
 
 
 namespace wam::qt {
@@ -2017,16 +2018,35 @@ bool PlayerController::loadSubtitleFile(const QUrl &file) {
                               {});
 }
 
-bool PlayerController::openDropped(const QUrl &file) {
-  const auto path = localPath(file);
-  if (!path || !SubtitleSources::isSubtitleFileName(*path))
-    return open(file);
+bool PlayerController::openDropped(const QList<QUrl> &files) {
+  std::optional<QUrl> media;
+  std::vector<std::filesystem::path> subtitles;
+  for (const QUrl &file : files) {
+    const auto path = localPath(file);
+    if (path && SubtitleSources::isSubtitleFileName(*path)) {
+      if (subtitles.size() < SubtitleSources::kMaximumSidecars)
+        subtitles.push_back(*path);
+    } else if (!media) {
+      media = file;
+    }
+  }
+  if (media) {
+    if (!open(*media))
+      return false;
+    pending_dropped_subtitles_ = std::move(subtitles);
+    return true;
+  }
+  if (subtitles.empty())
+    return false;
   if (!hasMedia()) {
     showError(QStringLiteral(
         "Open a video first, then drop the subtitle file onto it."));
     return false;
   }
-  return loadSubtitleFile(file);
+  bool attached = false;
+  for (const auto &path : subtitles)
+    attached |= loadSubtitleFile(QUrl::fromLocalFile(QString::fromStdString(path.string())));
+  return attached;
 }
 
 void PlayerController::attachSidecarSubtitles() {
@@ -2046,12 +2066,18 @@ void PlayerController::attachSidecarSubtitles() {
   bool selected = false;
   for (const std::filesystem::path &sidecar :
        SubtitleSources::findSidecars(*media)) {
-    const bool select = !selected && sidecar.stem() == media->stem();
+    const bool select = !selected && SubtitleSources::sameStem(sidecar, *media);
     selected |= select;
     static_cast<void>(attachSubtitleSource(
         sidecar, static_cast<int>(SubtitleSources::Origin::External), {},
         select));
   }
+  // Dropped with the media: attached last, so the user's own file is the
+  // selected one.
+  const auto dropped = std::exchange(pending_dropped_subtitles_, {});
+  for (const std::filesystem::path &file : dropped)
+    static_cast<void>(attachSubtitleSource(
+        file, static_cast<int>(SubtitleSources::Origin::External), {}, true));
 }
 
 bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
@@ -2928,6 +2954,7 @@ void PlayerController::setLastError(const QString &error) {
 void PlayerController::failOpen(const QString &error) {
   if (tearing_down_)
     return;
+  pending_dropped_subtitles_.clear();
   updateSource({});
   updateMediaTitle({});
   resetTimeline();

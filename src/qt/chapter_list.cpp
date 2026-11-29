@@ -7,24 +7,38 @@
 #include <QVariantMap>
 
 #include <cmath>
+#include <mutex>
 #include <utility>
 
 namespace wam::qt {
 
-ChapterList::ChapterList(QObject *parent) : QObject(parent) {}
+ChapterList::ChapterList(QObject *parent)
+    : QObject(parent), owner_(std::make_shared<Owner>()) {
+  owner_->object = this;
+}
 
-ChapterList::~ChapterList() { cancelLoad(); }
+ChapterList::~ChapterList() {
+  cancelLoad();
+  // A worker still running can no longer reach this object: it posts only
+  // while holding the lock and seeing a live owner.
+  std::lock_guard lock(owner_->mutex);
+  owner_->object = nullptr;
+}
 
+// Never waits: a hostile or slow file must not freeze the window that opens
+// another file or closes. The worker is detached, told to stop, and its late
+// result (if any) is dropped by the generation check.
 void ChapterList::cancelLoad() {
   if (cancel_)
     cancel_->store(true, std::memory_order_relaxed);
-  if (worker_.joinable())
-    worker_.join();
   cancel_.reset();
 }
 
 void ChapterList::reset(const std::optional<std::filesystem::path> &file) {
   cancelLoad();
+  // Bumped for every reset, so a late result for the previous file cannot
+  // land on a window now holding a stream or nothing.
+  const std::uint64_t generation = ++generation_;
   file_.clear();
   file_defers_ = false;
   engine_.clear();
@@ -32,17 +46,14 @@ void ChapterList::reset(const std::optional<std::filesystem::path> &file) {
   rebuild();
   if (!file)
     return;
-  const std::uint64_t generation = ++generation_;
   cancel_ = std::make_shared<std::atomic<bool>>(false);
   const media::CancellationToken token{
       cancel_.get(), [](const void *context) noexcept {
         return static_cast<const std::atomic<bool> *>(context)->load(
             std::memory_order_relaxed);
       }};
-  // `this` outlives the worker: cancelLoad() joins it before any reset and in
-  // the destructor, so a queued delivery can never reach a dead object.
-  worker_ = std::thread([this, generation, path = *file, token,
-                         keep = cancel_] {
+  std::thread([owner = owner_, generation, path = *file, token,
+               keep = cancel_] {
     // A Matroska walk declines a non-EBML file on its first read.
     media::chapters::ChapterLoad load =
         media::matroska::loadMatroskaChapters(path, token);
@@ -50,17 +61,22 @@ void ChapterList::reset(const std::optional<std::filesystem::path> &file) {
       load = media::mp4::loadMp4Chapters(path, token);
     if (token.cancelled())
       return;
+    std::lock_guard lock(owner->mutex);
+    ChapterList *self = owner->object;
+    if (self == nullptr)
+      return;
+    // Qt drops a posted call whose receiver is destroyed before delivery.
     QMetaObject::invokeMethod(
-        this,
-        [this, generation, load = std::move(load)]() mutable {
-          if (generation != generation_)
+        self,
+        [self, generation, load = std::move(load)]() mutable {
+          if (generation != self->generation_)
             return;
-          file_ = std::move(load.chapters);
-          file_defers_ = load.deferToEngine;
-          rebuild();
+          self->file_ = std::move(load.chapters);
+          self->file_defers_ = load.deferToEngine;
+          self->rebuild();
         },
         Qt::QueuedConnection);
-  });
+  }).detach();
 }
 
 void ChapterList::setEngineChapters(

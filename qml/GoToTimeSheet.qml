@@ -54,6 +54,8 @@ FocusScope {
             return true;
         }
         sheet.message = "Not a time. Try 1:02:03, 2:03 or 93.";
+        // VoiceOver hears the reason without leaving the field.
+        field.Accessible.announce(sheet.message);
         field.forceActiveFocus();
         field.selectAll();
         return false;

@@ -382,11 +382,14 @@ constexpr Verb kVerbs[] = {
          if (target.isValid()) static_cast<void>(window->controller()->open(target));
        }
      }},
-    // drop:<i>:<path>: what the window's DropArea does with a dropped file.
+    // drop:<i>:<path>[;<path>...]: what the window's DropArea does with the
+    // dropped files, in drop order.
     {QLatin1StringView("drop"), [](const VerbContext &c) {
        if (PlayerWindow *window = c.window()) {
-         const QUrl target = c.resolve(c.tail(2));
-         if (target.isValid()) static_cast<void>(window->controller()->openDropped(target));
+         QList<QUrl> targets;
+         for (const QString &path : c.tail(2).split(QLatin1Char(';'), Qt::SkipEmptyParts))
+           if (const QUrl target = c.resolve(path); target.isValid()) targets.append(target);
+         static_cast<void>(window->controller()->openDropped(targets));
        }
      }},
     // close:<i>: the user close path, including playback teardown.

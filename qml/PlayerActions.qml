@@ -280,14 +280,19 @@ QtObject {
     // QuickTime's, set as menu key equivalents in AppMenuBar.qml. Both go
     // through seekTo, so both routes serve them; the OSD names where it went.
     readonly property bool hasChapters: actions.mediaLoaded && actions.controller.chapters.length > 0
+    // AppKit delivers menu key equivalents even into text fields, where
+    // Cmd-Shift-Left/Right select to the line's start/end: stand down while
+    // one of the window's fields can have focus.
+    readonly property bool chapterKeysFree: actions.hasChapters && !actions.window.goToTimeOpen
+        && !actions.window.quickEditOpen
     readonly property Command nextChapter: Command {
         text: "Next Chapter"
-        enabled: actions.hasChapters
+        enabled: actions.chapterKeysFree
         onActivated: actions.window.showChapterOsd(actions.controller.nextChapter())
     }
     readonly property Command previousChapter: Command {
         text: "Previous Chapter"
-        enabled: actions.hasChapters
+        enabled: actions.chapterKeysFree
         onActivated: actions.window.showChapterOsd(actions.controller.previousChapter())
     }
     // Cmd-J, VLC's, as a menu key equivalent (AppMenuBar.qml).

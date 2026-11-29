@@ -85,7 +85,8 @@ Slider {
     // file names none), or "" before the first chapter or with none.
     function chapterTitleAt(seconds) {
         let index = -1;
-        for (let i = 0; i < chapters.length && chapters[i].start <= seconds; ++i)
+        // The controller's 0.05 s tolerance (media::chapters::kStartToleranceSeconds).
+        for (let i = 0; i < chapters.length && chapters[i].start <= seconds + 0.05; ++i)
             index = i;
         if (index < 0)
             return "";
