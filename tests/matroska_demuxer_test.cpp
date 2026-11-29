@@ -3336,19 +3336,32 @@ void testMutationAndCancellation() {
   }
   {
     Fixture fixture = buildFixture({});
-    for (const std::size_t at : {std::size_t{1}, std::size_t{4},
+    // Cancel on the Nth cancellation probe, not the Nth read: preparation
+    // serves header fields from a page window, so reads no longer mark
+    // distinct points inside the parse.
+    struct ProbeBudget {
+      mutable std::size_t probes{0};
+      std::size_t limit{0};
+    };
+    for (const std::size_t at : {std::size_t{2}, std::size_t{4},
                                  std::size_t{16}, std::size_t{64}}) {
       auto reader = std::make_shared<ProbeReader>(fixture.bytes);
-      std::atomic<bool> cancelled{false};
-      reader->cancellation = &cancelled;
-      reader->cancelAtRead = at;
-      const auto outcome = prepareMatroska(reader, kFixturePath, {},
-                                           {&cancelled, atomicCancellation});
+      const ProbeBudget budget{0, at};
+      const auto outcome = prepareMatroska(
+          reader, kFixturePath, {},
+          {&budget, [](const void* context) noexcept {
+             const auto* counted = static_cast<const ProbeBudget*>(context);
+             return ++counted->probes >= counted->limit;
+           }});
       expect(outcome.asset == nullptr &&
                  outcome.error == MediaRefusalClass::Cancelled &&
                  outcome.status == MediaSourceOpenStatus::Cancelled,
              "preparation cancelled mid-parse reports Cancelled exactly");
     }
+    auto reader = std::make_shared<ProbeReader>(fixture.bytes);
+    expect(prepareMatroska(reader, kFixturePath, {}).asset != nullptr &&
+               reader->reads < 16,
+           "preparation reads header fields from a page, not one read each");
   }
   {
     const PreparedFixture prepared = prepareFixture({});

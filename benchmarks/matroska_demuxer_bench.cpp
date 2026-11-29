@@ -42,6 +42,9 @@
 namespace {
 
 using namespace wam::media::matroska;
+using wam::media::ByteRange;
+using wam::media::FrameRange;
+using wam::media::SeekableByteReader;
 using wam::media::MediaSeekMode;
 using wam::media::MediaSourceOpenOptions;
 using wam::media::MediaTime;

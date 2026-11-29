@@ -381,6 +381,9 @@ inline constexpr std::uint64_t kMaximumAudioPrimingAccessUnits{64};
 // tail trim is only representable when it is found, so this bound is a
 // fall-back-to-mpv threshold rather than a heuristic.
 inline constexpr std::size_t kOpusTailProbeClusters{8};
+// The arm64 macOS VM page. A smaller page elsewhere only means a header walk
+// reads up to this much around each header instead of one page.
+inline constexpr std::size_t kHeaderWalkPageBytes{16U * 1024U};
 
 [[nodiscard]] bool aacProjectionOnGrid(
     const std::optional<AacTickGridProjection>& projection,
@@ -1177,9 +1180,18 @@ struct OpusPacketGridProbe {
 // Serves a whole-file walk from one sequential window instead of a pread per
 // Block header and payload byte: the walk visits every Block of every track in
 // file order. Reads larger than the window go straight to the file.
+//
+// `pageAligned` is for walks that read only headers and skip the payloads
+// between them: the window is then the aligned page holding the request, which
+// the kernel faults in whole for a one-byte pread anyway, so the walk touches
+// exactly the pages it touched unbuffered. A request straddling two pages goes
+// straight to the file.
 class WindowedReader final : public SeekableByteReader {
  public:
-  explicit WindowedReader(SeekableByteReader& file) : file_(file) {}
+  explicit WindowedReader(SeekableByteReader& file,
+                          std::size_t windowBytes = 1U << 20U,
+                          bool pageAligned = false)
+      : file_(file), window_(windowBytes), pageAligned_(pageAligned) {}
   [[nodiscard]] std::uint64_t size() const noexcept override {
     return file_.size();
   }
@@ -1194,10 +1206,15 @@ class WindowedReader final : public SeekableByteReader {
       if (offset > size || destination.size() > size - offset) {
         return false;
       }
+      const std::uint64_t start =
+          pageAligned_ ? offset - offset % window_.size() : offset;
+      if (destination.size() > window_.size() - (offset - start)) {
+        return file_.readAt(offset, destination);
+      }
       length_ = static_cast<std::size_t>(
-          std::min<std::uint64_t>(window_.size(), size - offset));
-      start_ = offset;
-      if (!file_.readAt(offset, std::span(window_).first(length_))) {
+          std::min<std::uint64_t>(window_.size(), size - start));
+      start_ = start;
+      if (!file_.readAt(start, std::span(window_).first(length_))) {
         length_ = 0;
         return false;
       }
@@ -1209,7 +1226,8 @@ class WindowedReader final : public SeekableByteReader {
 
  private:
   SeekableByteReader& file_;
-  std::vector<std::byte> window_ = std::vector<std::byte>(1U << 20U);
+  std::vector<std::byte> window_;
+  bool pageAligned_;
   std::uint64_t start_{0};
   std::size_t length_{0};
 };
@@ -4366,6 +4384,12 @@ MatroskaPrepareOutcome prepareMatroska(
     state->readerSize = state->reader->size();
     state->path = std::move(path);
     state->limits = clampMediaSourceLimits(requested.limits);
+    // Preparation reads structure: Cues, Cluster heads, and for audio
+    // admission Block headers -- the tail clusters for every codec, the whole
+    // file for PCM/ALAC/ADPCM and the software codecs. The parser reads each
+    // header field with its own pread (~7 syscalls per Block, ~25 per
+    // CuePoint); serve them from the page they already fault in.
+    WindowedReader metadata(*state->reader, kHeaderWalkPageBytes, true);
 
     CollectedDocument document(state->limits.maximumTracks,
                                kMaximumMatroskaCues);
@@ -4389,11 +4413,11 @@ MatroskaPrepareOutcome prepareMatroska(
       options.scanClusterMetadata = false;
       probe.stopAtFirstCluster = true;
       const ParseOutcome probed =
-          parseDocument(*state->reader, probe, options, cancellation);
+          parseDocument(metadata, probe, options, cancellation);
       probeUsable = probed.ok() && !probe.allocationFailure;
       if (probeUsable) {
         if (auto refusal = matroskaHeaderRefusal(
-                *state->reader, probe.tracks,
+                metadata, probe.tracks,
                 probe.header ? probe.header->documentType
                              : EbmlDocumentType::Matroska,
                 requested, state->limits, cancellation)) {
@@ -4438,7 +4462,7 @@ MatroskaPrepareOutcome prepareMatroska(
                       probeType),
           state->limits);
       directoryDriven =
-          prepareFromSegmentDirectory(*state->reader, probe, provisional,
+          prepareFromSegmentDirectory(metadata, probe, provisional,
                                       options, &document, cancellation);
       if (directoryDriven) {
         parsed.status = ParseStatus::Complete;
@@ -4456,9 +4480,9 @@ MatroskaPrepareOutcome prepareMatroska(
         return result;
       }
       options.scanClusterMetadata = false;
-      parsed = parseDocument(*state->reader, document, options, cancellation);
+      parsed = parseDocument(metadata, document, options, cancellation);
       if (parsed.ok() && !document.allocationFailure &&
-          !harvestClusterTimestamps(*state->reader, document.clusters,
+          !harvestClusterTimestamps(metadata, document.clusters,
                                     cancellation)) {
         if (cancellation.cancelled()) {
           result.status = MediaSourceOpenStatus::Cancelled;
@@ -4467,7 +4491,7 @@ MatroskaPrepareOutcome prepareMatroska(
         }
         document.reset();
         options.scanClusterMetadata = true;
-        parsed = parseDocument(*state->reader, document, options,
+        parsed = parseDocument(metadata, document, options,
                                cancellation);
       }
     }
@@ -4537,7 +4561,7 @@ MatroskaPrepareOutcome prepareMatroska(
     if (video != nullptr) {
       MediaTrackDescriptor videoDescriptor;
       TrackRuntime videoRuntime;
-      if (!makeVideoDescriptor(*state->reader, *video, state->limits, *duration,
+      if (!makeVideoDescriptor(metadata, *video, state->limits, *duration,
                                document.clusters, state->constraints,
                                cancellation, &videoDescriptor, &videoRuntime)) {
         result.status = MediaSourceOpenStatus::Unsupported;
@@ -4607,14 +4631,14 @@ MatroskaPrepareOutcome prepareMatroska(
                 document.tracks, video, &candidate, state->limits);
             MediaTrackDescriptor proposed;
             TrackRuntime runtime;
-            if (!makeAudioDescriptor(*state->reader, candidate, state->limits,
+            if (!makeAudioDescriptor(metadata, candidate, state->limits,
                                      *duration, document.clusters, constraints,
                                      state->timestampScaleNanoseconds,
                                      cancellation, &proposed, &runtime)) {
               // The authoritative selection already passed, so of the header
               // gate only its audio half can still refuse this candidate.
               const auto header = audioHeaderRefusal(
-                  *state->reader, candidate, state->limits, cancellation);
+                  metadata, candidate, state->limits, cancellation);
               const MatroskaCodecRow* row =
                   matroskaCodecRow(inlineString(candidate.codecId));
               const bool software =
