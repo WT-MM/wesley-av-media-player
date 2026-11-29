@@ -115,6 +115,9 @@ using SteadyClock = std::chrono::steady_clock;
 // demuxer probes it on the same thread that owns the deadline.
 struct Deadline {
   SteadyClock::time_point expiry{};
+  // DeadlineProbe's sampling state; see there.
+  mutable std::uint32_t probes{0};
+  mutable bool lapsed{false};
 
   [[nodiscard]] bool expired() const noexcept {
     return SteadyClock::now() >= expiry;
@@ -128,8 +131,17 @@ struct Deadline {
   }
 };
 
+// The demuxers probe their token on every read and parsed element -- tens of
+// thousands of times per thumbnail -- and reading the clock each time was
+// ~14% of thumbnail CPU. Every 32nd probe reads it; between two of them lie
+// only microseconds of parsing, and expiry latches so no later probe can
+// miss it.
 bool DeadlineProbe(const void* context) noexcept {
-  return static_cast<const Deadline*>(context)->expired();
+  const auto* deadline = static_cast<const Deadline*>(context);
+  if (deadline->lapsed) return true;
+  if ((++deadline->probes & 31U) != 0) return false;
+  deadline->lapsed = deadline->expired();
+  return deadline->lapsed;
 }
 
 wam::media::CancellationToken DeadlineToken(
