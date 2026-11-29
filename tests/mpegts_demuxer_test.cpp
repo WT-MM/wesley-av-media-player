@@ -2187,10 +2187,14 @@ void testSeekLandsOnFinalAccessUnit() {
          "a keyframe seek nearest the previous keyframe still lands there");
 }
 
-// A video-only H.264 stream of 30 one-packet-or-more IDR PES packets, 3000
-// ticks apart, whose PES headers carry `stuffing` extra bytes. 191 makes each
-// header 205 bytes: longer than the payload of the packet that opens it.
-MpegTsPrepareOutcome prepareStuffedHeaderStream(std::size_t stuffing) {
+// A video-only H.264 stream of `frames` IDR PES packets, 3000 ticks apart,
+// whose PES headers carry `stuffing` extra bytes (191 makes each header 205
+// bytes: longer than the payload of the packet that opens it). The first PCR
+// is `firstPcr` and every PTS runs 63000 ticks ahead of its PCR, modulo 2^33.
+// `gapPackets` null packets follow each frame, to make the file long in bytes.
+MpegTsPrepareOutcome prepareSyntheticVideoStream(
+    std::size_t stuffing, std::uint64_t firstPcr = 90'000,
+    std::uint64_t frames = 30, std::size_t gapPackets = 0) {
   Bytes bytes;
   std::uint8_t continuity = 0;
   const auto packet = [&](PacketSpec spec) {
@@ -2212,10 +2216,17 @@ MpegTsPrepareOutcome prepareStuffedHeaderStream(std::size_t stuffing) {
       0x67,0x64,0,0x1f,0xac,0xd9,0x40,0x50,0x05,0xbb,0x01,0x10,
       0,0,3,0,0x10,0,0,3,3,0xc0,0xf1,0x83,0x19,0x60,
       0,0,0,1,0x68,0xef,0x8f,0xcb, 0,0,0,1,0x65,0x88,0x80,0x10});
-  for (std::uint64_t i = 0; i < 30; ++i) {
-    const std::uint64_t pcr = 90'000 + i * 3'000;
-    const Bytes pes = makePesPacket(0xe0, pcr + 63'000, std::nullopt, video,
-                                    stuffing);
+  PacketSpec nullSpec;
+  nullSpec.pid = 0x1FFF;
+  nullSpec.payload = Bytes(184, octet(0xFF));
+  const Bytes nullPacket = makePacket(nullSpec);
+  for (std::uint64_t i = 0; i < frames; ++i) {
+    for (std::size_t k = 0; k < gapPackets; ++k) {
+      bytes.insert(bytes.end(), nullPacket.begin(), nullPacket.end());
+    }
+    const std::uint64_t pcr = (firstPcr + i * 3'000) % kTimestampModulus;
+    const Bytes pes = makePesPacket(0xe0, (pcr + 63'000) % kTimestampModulus,
+                                    std::nullopt, video, stuffing);
     std::size_t at = 0;
     while (at < pes.size()) {
       PacketSpec spec;
@@ -2244,8 +2255,8 @@ MpegTsPrepareOutcome prepareStuffedHeaderStream(std::size_t stuffing) {
 // than one TS packet's payload. The access-unit walk, the payload gather and
 // the end-of-file timestamp probe must all read past it.
 void testPesHeaderLongerThanAPacket() {
-  const MpegTsPrepareOutcome plain = prepareStuffedHeaderStream(0);
-  const MpegTsPrepareOutcome stuffed = prepareStuffedHeaderStream(191);
+  const MpegTsPrepareOutcome plain = prepareSyntheticVideoStream(0);
+  const MpegTsPrepareOutcome stuffed = prepareSyntheticVideoStream(191);
   expect(plain.asset != nullptr && stuffed.asset != nullptr,
          "a stream whose PES headers outgrow a packet prepares");
   if (!plain.asset || !stuffed.asset) {
@@ -2281,6 +2292,47 @@ void testPesHeaderLongerThanAPacket() {
     expect(want.size() == static_cast<std::size_t>(30 - frame) && got == want,
            "every unit after a long PES header walks, times and copies "
            "exactly as with a short one");
+  }
+}
+
+// The first PCR sits 30000 ticks before the 33-bit wrap and the first PTS
+// 33000 ticks after it. Seek planning compares the PTS origin with PCR index
+// ticks, so both must be on one timeline: the file must time, plan and seek
+// exactly like the same stream far from the wrap. It is ~41 MB, longer than
+// the 32 MiB refine scan, so a seek that bisects to the wrong index entry
+// cannot reach its frame.
+void testFirstPtsAndPcrAcrossTheWrap() {
+  const MpegTsPrepareOutcome plain = prepareSyntheticVideoStream(0, 90'000, 100);
+  const MpegTsPrepareOutcome wrapped = prepareSyntheticVideoStream(
+      0, kTimestampModulus - 30'000, 100, 2'200);
+  expect(plain.asset != nullptr && wrapped.asset != nullptr,
+         "a stream whose first PTS and PCR straddle the wrap prepares");
+  if (!plain.asset || !wrapped.asset) {
+    std::cerr << "  " << wrapped.message << '\n';
+    return;
+  }
+  expect(wrapped.asset->descriptor()->duration ==
+             plain.asset->descriptor()->duration,
+         "the duration is not off by a wrap period");
+  for (const std::int64_t frame : {0, 5, 50, 95}) {
+    for (const MediaSeekMode mode :
+         {MediaSeekMode::Accurate, MediaSeekMode::KeyFrame}) {
+      const MpegTsPlanOutcome plan = wrapped.asset->planGeneration(
+          MediaTime{frame * 3'000, kTimestampHz}, mode);
+      const auto landed = plan.plan
+                              ? mediaTimeToTicks(plan.plan->actualDecodeStart)
+                              : std::nullopt;
+      std::unique_ptr<MpegTsCursor> cursor =
+          plan.plan ? wrapped.asset->makeVideoCursor(*plan.plan) : nullptr;
+      MpegTsCursorReadResult first =
+          cursor ? cursor->readNext() : MpegTsCursorReadResult{MpegTsCursorEnd{}};
+      const auto* sample = std::get_if<MpegTsCompressedSample>(&first);
+      const auto presented =
+          sample ? mediaTimeToTicks(sample->presentationTime) : std::nullopt;
+      expect(landed == frame * 3'000 && presented == frame * 3'000,
+             "a seek across the wrap lands on its frame and the cursor "
+             "starts there");
+    }
   }
 }
 
@@ -2778,6 +2830,7 @@ int main(int argc, char** argv) {
     testAudioSelectionRefusals();
     testSeekLandsOnFinalAccessUnit();
     testPesHeaderLongerThanAPacket();
+    testFirstPtsAndPcrAcrossTheWrap();
   } else {
     testRealMuxes();
     testGroundTruthAgainstFfmpeg();

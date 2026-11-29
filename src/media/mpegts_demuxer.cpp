@@ -1546,6 +1546,23 @@ bool MpegTsPreparedAsset::copyAccessUnit(const MpegTsCompressedSample& sample,
 // Generation planning
 // ---------------------------------------------------------------------------
 
+namespace {
+
+// A walk that starts mid-stream (a cursor, or a seek's refine scan) has not
+// seen the timestamp wraps before its start. Seed both unwrappers with where
+// the start sits on the origin walk's timeline: the stream origin plus the PCR
+// time elapsed since the first index entry.
+void seedWalkEpoch(StreamWalk& walk, const AssetState& state,
+                   std::int64_t startTick) noexcept {
+  const std::int64_t first =
+      state.index.empty() ? startTick : state.index.front().tick;
+  const std::int64_t expected = state.originTick + (startTick - first);
+  walk.pts.seedNear(expected);
+  walk.dts.seedNear(expected);
+}
+
+}  // namespace
+
 MpegTsPlanOutcome
 MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
                                     CancellationToken cancellation) const
@@ -1685,6 +1702,7 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
         walk.codec = state.video.codec;
         walk.video = true;
         walk.splitsAccessUnits = splitsAccessUnits(state.video.codec);
+        seedWalkEpoch(walk, state, entries[startIndex].tick);
         std::uint64_t position = alignPacketOffset(
             state.framing, entries[startIndex].packetOffset);
         const std::uint64_t scanLimit = std::min<std::uint64_t>(
@@ -1840,23 +1858,6 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
   }
 }
 
-namespace {
-
-// A cursor starts wherever the plan landed, so its walk has not seen the
-// timestamp wraps before that point. Seed both unwrappers with where the
-// landing sits on the origin walk's timeline: the stream origin plus the PCR
-// time elapsed since the first index entry.
-void seedWalkEpoch(StreamWalk& walk, const AssetState& state,
-                   const MpegTsGenerationPlan& plan) noexcept {
-  const std::int64_t first =
-      state.index.empty() ? plan.landedTick : state.index.front().tick;
-  const std::int64_t expected = state.originTick + (plan.landedTick - first);
-  walk.pts.seedNear(expected);
-  walk.dts.seedNear(expected);
-}
-
-}  // namespace
-
 std::unique_ptr<MpegTsCursor>
 MpegTsPreparedAsset::makeVideoCursor(const MpegTsGenerationPlan& plan) const
     noexcept {
@@ -1874,7 +1875,7 @@ MpegTsPreparedAsset::makeVideoCursor(const MpegTsGenerationPlan& plan) const
     impl->walk.video = true;
     impl->walk.splitsAccessUnits = splitsAccessUnits(state.video.codec);
     impl->walk.anchorSkip = plan.videoUnitSkipBytes;
-    seedWalkEpoch(impl->walk, state, plan);
+    seedWalkEpoch(impl->walk, state, plan.landedTick);
     impl->position =
         alignPacketOffset(state.framing, plan.videoPacketOffset);
     return std::unique_ptr<MpegTsCursor>(new MpegTsCursor(std::move(impl)));
@@ -1898,7 +1899,7 @@ MpegTsPreparedAsset::makeAudioCursor(const MpegTsGenerationPlan& plan) const
     impl->walk.pid = state.audio.pid;
     impl->walk.codec = state.audio.codec;
     impl->walk.video = false;
-    seedWalkEpoch(impl->walk, state, plan);
+    seedWalkEpoch(impl->walk, state, plan.landedTick);
     impl->position =
         alignPacketOffset(state.framing, plan.audioPacketOffset);
     return std::unique_ptr<MpegTsCursor>(new MpegTsCursor(std::move(impl)));
@@ -2724,9 +2725,10 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
 
     // --- timeline ----------------------------------------------------------
     state->videoOriginTick = facts.firstVideoPts;
-    state->originTick = facts.hasAudioPts
-                            ? std::min(facts.firstVideoPts, facts.firstAudioPts)
-                            : facts.firstVideoPts;
+    const auto originFrom = [&](std::int64_t video, std::int64_t audio) {
+      return facts.hasAudioPts ? std::min(video, audio) : video;
+    };
+    state->originTick = originFrom(facts.firstVideoPts, facts.firstAudioPts);
 
     std::uint64_t firstPcrBase = 0;
     std::uint64_t lastPcrBase = 0;
@@ -2739,6 +2741,17 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
       TimestampUnwrapper pcrUnwrap;
       const std::int64_t first = pcrUnwrap.extend(firstPcrBase);
       const std::int64_t last = pcrUnwrap.extend(lastPcrBase);
+      // The index and the tail probe live on the PCR's epoch, and the first
+      // PTS of either stream may sit across a 33-bit wrap from the first PCR
+      // (a PTS runs up to a buffer delay ahead). Lift the origins onto it so
+      // every comparison between the two timelines is a plain integer one.
+      const auto lift = [&](std::int64_t tick) {
+        return liftNearAnchor(
+            static_cast<std::uint64_t>(tick % kTimestampModulus), first);
+      };
+      state->videoOriginTick = lift(facts.firstVideoPts);
+      state->originTick =
+          originFrom(state->videoOriginTick, lift(facts.firstAudioPts));
       std::int64_t endTick = last;
       // The last PCR is a floor on the end of the media, never the end itself.
       // Prefer the highest presentation timestamp either selected stream
