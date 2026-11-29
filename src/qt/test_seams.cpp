@@ -12,6 +12,7 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QElapsedTimer>
+#include <QFont>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
@@ -631,6 +632,14 @@ constexpr Verb kVerbs[] = {
            .add("idx", -1).add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
            .add("saved", !image.isNull() && image.save(path)).add("path", path);
      }},
+    // prefsscroll: scroll Preferences to its end (for a prefsgrab of the
+    // sections a short screen does not show).
+    {QLatin1StringView("prefsscroll"), [](const VerbContext &c) {
+       if (QObject *window = c.windows.preferencesWindow())
+         if (auto *scroll = window->findChild<QQuickItem *>(QStringLiteral("settingsScroll")))
+           scroll->setProperty("contentY", std::max(0.0, scroll->property("contentHeight").toDouble() -
+                                                           scroll->height()));
+     }},
     // remote:<command>[:<arg>]: a system remote command (media key, Control
     // Center) through the Now Playing fake: play, pause, toggle, next,
     // previous, position:<seconds>, skipforward, skipbackward.
@@ -752,6 +761,26 @@ constexpr Verb kVerbs[] = {
            .add("focus", list != nullptr && list->hasActiveFocus())
            .add("x", origin.x()).add("y", origin.y())
            .add("w", panel != nullptr ? panel->width() : 0.0).add("h", panel != nullptr ? panel->height() : 0.0);
+     }},
+    // subtitlestyle:<i>: the text subtitle layer as drawn (font size, layer
+    // geometry in the scene) and the size/raise settings it follows.
+    {QLatin1StringView("subtitlestyle"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       auto *layer = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("subtitleLayer"));
+       auto *text = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("subtitleText"));
+       auto *stage = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("videoStage"));
+       if (layer == nullptr || text == nullptr || stage == nullptr) return;
+       const QPointF origin = layer->mapToItem(stage, QPointF());
+       Report(QLatin1StringView("SUBTITLESTYLE"))
+           .add("idx", c.index())
+           .add("pixel", text->property("font").value<QFont>().pixelSize())
+           .add("visible", layer->isVisible())
+           .add("y", origin.y()).add("h", layer->height())
+           .add("bottom", stage->height() - origin.y() - layer->height())
+           .add("stage", stage->height())
+           .add("scale", c.windows.settings().subtitleScale())
+           .add("raise", c.windows.settings().subtitleRaise());
      }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},

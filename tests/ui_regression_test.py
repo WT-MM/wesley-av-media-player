@@ -698,5 +698,60 @@ elif case in ('queuepanel', 'queueremember', 'queuequit'):
         _, reports, _ = run('queuequit-quit', clips / 'ep1.mp4', 'report@1500', ms=2000,
                             WAM_TEST_LISTING_DELAY_MS=4000)
         check(queues(reports)[-1]['scanning'] == 1, 'The app quits while the listing is still running')
+elif case == 'subappearance':
+    # Text subtitle size and position on both routes: both draw text cues in
+    # WAM's own layer (mpv's sub-visibility is pinned off), so sub-scale and
+    # sub-pos are not used and the geometry must match on each.
+    styles = lambda reports: of(reports, 'test_subtitlestyle')
+    script = (f'subsload:0:{root}/cue.srt@1600,pause:0@200,controls:0:0@100,subtitlestyle:0@400,'
+              + 'key:0:=@60,' * 5 + 'subtitlestyle:0@300,'
+              + 'windowkey:0:Shift+Up@60,' * 5 + 'subtitlestyle:0@300,menu@1,'
+              'menuclick:Reset Subtitle Size@50,menuclick:Reset Subtitle Position@50,subtitlestyle:0@300,'
+              + 'key:0:-@40,' * 8 + 'windowkey:0:Shift+Down@40,subtitlestyle:0@300')
+    found = {}
+    for name, source in [('native', media), ('fallback', fallback)]:
+        home = root / f'subappearance-home-{name}'
+        shutil.rmtree(home, ignore_errors=True)
+        (home / 'Library/Application Support/WAM').mkdir(parents=True)
+        _, reports, samples = run('subappearance-' + name, source, script, ms=8000, home=home,
+                                  WAM_TEST_GEOMETRY='800x450+2400+1000')
+        st = styles(reports)
+        found[name] = st
+        print(name, [(r['pixel'], round(r['bottom']), r['scale'], r['raise']) for r in st], flush=True)
+        check(not samples or any(s['backend'] == ('mpv' if name == 'fallback' else 'native') for s in samples),
+              f'{name} route')
+        check(all(r['visible'] == 1 for r in st), f'{name}: the cue is on screen throughout')
+        check(st[1]['scale'] == 150 and st[1]['pixel'] >= round(st[0]['pixel'] * 1.45) and st[1]['h'] > st[0]['h'],
+              f'{name}: five Bigger steps draw the text 1.5x: {st[:2]}')
+        check(st[2]['raise'] == 10 and abs(st[2]['bottom'] - st[1]['bottom'] - 0.1 * st[2]['stage']) <= 2,
+              f'{name}: five Raise steps lift the layer by 10% of the window: {st[1:3]}')
+        check(st[3]['scale'] == 100 and st[3]['raise'] == 0 and st[3]['pixel'] == st[0]['pixel'] and
+              abs(st[3]['bottom'] - st[0]['bottom']) <= 1, f'{name}: Reset restores both: {st[3]}')
+        check(st[4]['scale'] == 50 and st[4]['raise'] == 0, f'{name}: size clamps at 50%, position at 0: {st[4]}')
+        items = [i for m in of(reports, 'test_menu') if m['title'] == 'Subtitles' for i in m['items']]
+        check('Reset Subtitle Size (150%)' in items and 'Raise Subtitles  Shift+Up' in items,
+              f'{name}: the Subtitles menu names the size and the keys: {items}')
+        saved = (home / 'Library/Application Support/WAM/state.tsv').read_text()
+        check('subtitle_scale 50' in saved and 'subtitle_raise 0' in saved, f'{name}: persisted: {saved}')
+    check([(r['pixel'], round(r['bottom'])) for r in found['native']] ==
+          [(r['pixel'], round(r['bottom'])) for r in found['fallback']], 'Both routes draw the same geometry')
+    # A hostile state value is clamped on load.
+    home = root / 'subappearance-clamp'
+    shutil.rmtree(home, ignore_errors=True)
+    (home / 'Library/Application Support/WAM').mkdir(parents=True)
+    (home / 'Library/Application Support/WAM/state.tsv').write_text('subtitle_scale 9999\nsubtitle_raise -5\n')
+    _, reports, _ = run('subappearance-clamp', media, 'subtitlestyle:0@1500', ms=2500, home=home)
+    check(styles(reports)[-1]['scale'] == 300 and styles(reports)[-1]['raise'] == 0, 'Stored values are clamped')
+    shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'subtitle-appearance'
+    shots.mkdir(parents=True, exist_ok=True)
+    for theme in ('light', 'dark'):
+        home = root / f'subappearance-shot-{theme}'
+        shutil.rmtree(home, ignore_errors=True)
+        (home / 'Library/Application Support/WAM').mkdir(parents=True)
+        (home / 'Library/Application Support/WAM/state.tsv').write_text(
+            f'theme {theme}\nsubtitle_scale 150\nsubtitle_raise 10\n')
+        run('subappearance-shot-' + theme, media, f'subsload:0:{root}/cue.srt@1600,pause:0@200,controls:0:1@200,'
+            f'grab:0:{shots}/raised-150-{theme}.png@400,prefs@1,prefsscroll@600,prefsgrab:{shots}/prefs-{theme}.png@300',
+            ms=4500, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
 else:
     raise AssertionError(case)

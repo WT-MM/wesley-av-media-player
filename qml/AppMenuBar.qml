@@ -485,6 +485,14 @@ Platform.MenuBar {
         ActionMenuItem { command: root.commands.subtitleDelayLater }
         ActionMenuItem { command: root.commands.subtitleDelayEarlier }
         ActionMenuItem { command: root.commands.subtitleDelayReset }
+
+        Platform.MenuSeparator {}
+        ActionMenuItem { command: root.commands.subtitleBigger }
+        ActionMenuItem { command: root.commands.subtitleSmaller }
+        ActionMenuItem { command: root.commands.subtitleSizeReset }
+        ActionMenuItem { command: root.commands.subtitleRaise }
+        ActionMenuItem { command: root.commands.subtitleLower }
+        ActionMenuItem { command: root.commands.subtitlePositionReset }
     }
 
     // Keeps the Subtitles menu's items following the focused controller: their

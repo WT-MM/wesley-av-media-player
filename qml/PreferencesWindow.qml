@@ -60,6 +60,7 @@ Window {
 
     Flickable {
         id: settingsScroll
+        objectName: "settingsScroll"
         anchors.fill: parent
         contentHeight: settingsColumn.implicitHeight + 48
         boundsBehavior: Flickable.StopAtBounds
@@ -429,6 +430,81 @@ Window {
                 function onRememberQueueChanged() {
                     rememberQueueCheck.checked = appSettings.rememberQueue;
                 }
+            }
+        }
+
+        Text {
+            text: "SUBTITLES"
+            color: prefs.secondary
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+            font.letterSpacing: 0.8
+        }
+
+        Text {
+            width: parent.width
+            text: "Size and height of text subtitles, on top of the system caption style. Picture subtitles (PGS, VobSub) keep the size and place the file gives them."
+            color: prefs.secondary
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
+        }
+
+        component AppearanceSpin: SpinBox {
+            editable: true
+            focusPolicy: Qt.StrongFocus
+            textFromValue: (value, locale) => value + "%"
+            valueFromText: (text, locale) => parseInt(text, 10)
+            validator: IntValidator { bottom: 0; top: 999 }
+        }
+
+        RowLayout {
+            width: parent.width
+            spacing: 10
+            Text {
+                text: "Size"
+                color: prefs.foreground
+                font.pixelSize: 13
+                Layout.fillWidth: true
+            }
+            AppearanceSpin {
+                id: subtitleScaleSpin
+                objectName: "subtitleScaleSpin"
+                from: appSettings.minimumSubtitleScale
+                to: appSettings.maximumSubtitleScale
+                stepSize: appSettings.subtitleScaleStep
+                value: appSettings.subtitleScale
+                Accessible.name: "Subtitle size in percent"
+                onValueModified: appSettings.subtitleScale = value
+            }
+        }
+
+        RowLayout {
+            width: parent.width
+            spacing: 10
+            Text {
+                text: "Raise above the bottom"
+                color: prefs.foreground
+                font.pixelSize: 13
+                Layout.fillWidth: true
+            }
+            AppearanceSpin {
+                id: subtitleRaiseSpin
+                objectName: "subtitleRaiseSpin"
+                from: 0
+                to: appSettings.maximumSubtitleRaise
+                stepSize: appSettings.subtitleRaiseStep
+                value: appSettings.subtitleRaise
+                Accessible.name: "Subtitle raise in percent of the window height"
+                onValueModified: appSettings.subtitleRaise = value
+            }
+        }
+        // A user edit breaks the value bindings; the menu and keys change the
+        // settings too, so re-sync from them.
+        Connections {
+            target: appSettings
+            function onSubtitleAppearanceChanged() {
+                subtitleScaleSpin.value = appSettings.subtitleScale;
+                subtitleRaiseSpin.value = appSettings.subtitleRaise;
             }
         }
     }

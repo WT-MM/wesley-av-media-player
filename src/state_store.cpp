@@ -222,6 +222,18 @@ bool parseRecord(std::string_view line, PersistentState& state,
       state.recent_files.push_back(std::move(source));
     return true;
   }
+  if (key == "subtitle_scale") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.subtitle_scale = std::clamp(value, kMinimumSubtitleScalePercent, kMaximumSubtitleScalePercent);
+    return true;
+  }
+  if (key == "subtitle_raise") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.subtitle_raise = std::clamp(value, 0, kMaximumSubtitleRaisePercent);
+    return true;
+  }
   if (key == "remember_queue") {
     int value = 0;
     if (!parseNumber(line, value)) return false;
@@ -403,6 +415,8 @@ bool StateStore::save() const {
     output << "auto_advance " << (snapshot.auto_advance ? 1 : 0) << '\n';
     for (const std::string& source : snapshot.recent_files)
       output << "recent " << std::quoted(source) << '\n';
+    output << "subtitle_scale " << snapshot.subtitle_scale << '\n';
+    output << "subtitle_raise " << snapshot.subtitle_raise << '\n';
     if (snapshot.remember_queue) output << "remember_queue 1\n";
     if (!snapshot.saved_queue.empty())
       output << "queue_current " << snapshot.saved_queue_current << '\n';

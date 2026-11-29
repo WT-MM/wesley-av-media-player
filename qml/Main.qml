@@ -541,6 +541,11 @@ ApplicationWindow {
         volumeOsd.show("Subtitle delay " + root.actions.subtitleDelayLabel(root.controller.subtitleDelay), "subdelay");
     }
 
+    function showSubtitleAppearanceOsd(which) {
+        volumeOsd.show(which === "size" ? "Subtitles " + appSettings.subtitleScale + "%"
+                                        : "Subtitles raised " + appSettings.subtitleRaise + "%", "subappearance");
+    }
+
     readonly property bool goToTimeOpen: goToTimeSheet.shown
 
     function showGoToTime() {
@@ -1653,10 +1658,16 @@ ApplicationWindow {
             anchors.bottom: parent.bottom
             anchors.leftMargin: 24 + SafeArea.margins.left
             anchors.rightMargin: 24 + SafeArea.margins.right
-            anchors.bottomMargin: Math.round(Math.max(12, parent.height * 0.045,
+            anchors.bottomMargin: Math.round(Math.min(Math.max(12, parent.height * 0.045,
                 SafeArea.margins.bottom + 10,
                 transport.visible && transport.opacity > 0.01 && !transport.suppressed
-                    ? parent.height - transport.y + 8 : 0))
+                    ? parent.height - transport.y + 8 : 0) + parent.height * subtitleLayer.userRaise,
+                parent.height - height - Math.max(12, root.titlebarInteractionHeight + 8)))
+            // The user's size and raise (Subtitles menu, Preferences), as one
+            // multiplier and one offset: the system caption style's own scale
+            // multiplies with userScale rather than replacing it.
+            readonly property real userScale: appSettings.subtitleScale / 100
+            readonly property real userRaise: appSettings.subtitleRaise / 100
             height: subtitleText.implicitHeight
             // No animation and no opacity binding on chrome state: the item is
             // simply present exactly while there is a line to show, so between
@@ -1680,7 +1691,7 @@ ApplicationWindow {
                 textFormat: Text.PlainText
                 text: root.controller.subtitleText
                 color: "#ffffff"
-                font.pixelSize: Math.max(16, Math.round(Math.min(stage.width, stage.height * 1.6) * 0.032))
+                font.pixelSize: Math.max(10, Math.round(Math.min(stage.width, stage.height * 1.6) * 0.032 * subtitleLayer.userScale))
                 font.weight: Font.DemiBold
                 font.family: subtitleFontMetrics.font.family
                 // A soft dark shadow rather than a box: readable over both a

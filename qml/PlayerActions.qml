@@ -468,6 +468,76 @@ QtObject {
         onActivated: actions.window.toggleQueuePanel()
     }
 
+    // Text subtitle size and position, app-wide and persisted (AppSettings).
+    // "=" / "-" are free stage keys; Shift-Up/Down are window keys that
+    // stand down while a text field can have focus (they select text there).
+    // Both routes draw text subtitles in Main.qml's subtitle layer, so these
+    // act the same on each; bitmap subtitles keep their authored size and
+    // place.
+    readonly property bool subtitleFieldsClosed: actions.hasWindow && !actions.window.goToTimeOpen
+        && !actions.window.quickEditOpen && !actions.window.mediaInfoOpen
+    function stepSubtitleScale(steps) {
+        appSettings.subtitleScale = appSettings.subtitleScale + steps * appSettings.subtitleScaleStep;
+        actions.window.showSubtitleAppearanceOsd("size");
+    }
+    function stepSubtitleRaise(steps) {
+        appSettings.subtitleRaise = appSettings.subtitleRaise + steps * appSettings.subtitleRaiseStep;
+        actions.window.showSubtitleAppearanceOsd("position");
+    }
+    readonly property Command subtitleBigger: Command {
+        text: "Bigger Subtitles"
+        key: "="
+        keyCode: Qt.Key_Equal
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.hasWindow && appSettings.subtitleScale < appSettings.maximumSubtitleScale
+        onActivated: actions.stepSubtitleScale(1)
+    }
+    readonly property Command subtitleSmaller: Command {
+        text: "Smaller Subtitles"
+        key: "-"
+        keyCode: Qt.Key_Minus
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.hasWindow && appSettings.subtitleScale > appSettings.minimumSubtitleScale
+        onActivated: actions.stepSubtitleScale(-1)
+    }
+    readonly property Command subtitleSizeReset: Command {
+        text: actions.hasWindow && appSettings.subtitleScale !== 100
+            ? "Reset Subtitle Size (" + appSettings.subtitleScale + "%)" : "Reset Subtitle Size"
+        enabled: actions.hasWindow && appSettings.subtitleScale !== 100
+        onActivated: {
+            appSettings.subtitleScale = 100;
+            actions.window.showSubtitleAppearanceOsd("size");
+        }
+    }
+    readonly property Command subtitleRaise: Command {
+        text: "Raise Subtitles"
+        key: "Shift+Up"
+        keyName: "Shift-Up Arrow"
+        keyInMenu: true
+        scope: "window"
+        enabled: actions.subtitleFieldsClosed && appSettings.subtitleRaise < appSettings.maximumSubtitleRaise
+        onActivated: actions.stepSubtitleRaise(1)
+    }
+    readonly property Command subtitleLower: Command {
+        text: "Lower Subtitles"
+        key: "Shift+Down"
+        keyName: "Shift-Down Arrow"
+        keyInMenu: true
+        scope: "window"
+        enabled: actions.subtitleFieldsClosed && appSettings.subtitleRaise > 0
+        onActivated: actions.stepSubtitleRaise(-1)
+    }
+    readonly property Command subtitlePositionReset: Command {
+        text: "Reset Subtitle Position"
+        enabled: actions.hasWindow && appSettings.subtitleRaise > 0
+        onActivated: {
+            appSettings.subtitleRaise = 0;
+            actions.window.showSubtitleAppearanceOsd("position");
+        }
+    }
+
     readonly property var all: [
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
@@ -478,7 +548,8 @@ QtObject {
         nextFile, previousFile, repeatOff, repeatOne, repeatAll,
         floatOnTop,
         saveScreenshot, copyScreenshot, mediaInfo, closeMediaInfo,
-        queuePanel
+        queuePanel,
+        subtitleBigger, subtitleSmaller, subtitleSizeReset, subtitleRaise, subtitleLower, subtitlePositionReset
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

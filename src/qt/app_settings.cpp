@@ -159,6 +159,28 @@ void AppSettings::setAutoAdvance(bool enabled) {
   emit edited();
 }
 
+int AppSettings::subtitleScale() const { return store_.state().subtitle_scale; }
+int AppSettings::subtitleRaise() const { return store_.state().subtitle_raise; }
+
+void AppSettings::setSubtitleScale(int percent) {
+  const int bounded = std::clamp(percent, ::wam::kMinimumSubtitleScalePercent,
+                                 ::wam::kMaximumSubtitleScalePercent);
+  if (store_.state().subtitle_scale == bounded)
+    return;
+  store_.state().subtitle_scale = bounded;
+  emit subtitleAppearanceChanged();
+  emit edited();
+}
+
+void AppSettings::setSubtitleRaise(int percent) {
+  const int bounded = std::clamp(percent, 0, ::wam::kMaximumSubtitleRaisePercent);
+  if (store_.state().subtitle_raise == bounded)
+    return;
+  store_.state().subtitle_raise = bounded;
+  emit subtitleAppearanceChanged();
+  emit edited();
+}
+
 bool AppSettings::rememberQueue() const { return store_.state().remember_queue; }
 
 void AppSettings::setRememberQueue(bool enabled) {
