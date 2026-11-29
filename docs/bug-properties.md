@@ -39,7 +39,7 @@ WAM_PROPERTY_SEED=<seed> ./wam_bug_properties_<area>_test   # replay one case
 
 Each run is deterministic (fixed seeds, SplitMix64 in
 `tests/support/property.hpp`). A failure prints the seed and the generated
-input. The ten executables take about a second together.
+input. The twelve executables take a few seconds together.
 
 ## Open bugs the properties found
 
@@ -113,13 +113,22 @@ wrap.
 
 Named so the gap is not mistaken for coverage:
 
-- The dispatcher, playback router and audio render core. Their fakes and
-  protocol live inside the existing example tests, and each needs a model of
-  the protocol before a generated sequence means anything; none was written.
-  The clock and PCM ring have S-01..S-03 only.
-- Vorbis variable-block timing, MP3 LSF gapless accounting, AV1/VP9 records,
-  8-bit PCM signedness in Matroska (the fixture's audio blocks are AAC-sized),
-  the remaining Matroska admission rows, and the colour-mapping predicates.
+- The dispatcher, router and render core now have generated-sequence
+  properties (D-01..D-08, R-01, RC-01..RC-03) over fakes lifted into
+  `tests/support/dispatcher_rig.hpp` and `tests/support/render_core_rig.hpp`.
+  Still open there: B152 (rate frame budgets under the stretch stage -- the
+  fake stage lives in the render-core example test and was not lifted), the
+  output-vs-input cursor half of B151, B395 (seek-settle watchdog; needs the
+  owner's injected clock), B109 and B391 (clock admission tolerances; the
+  tolerance mutant still survives S-02).
+- AV1 and hvcC records (V-03 covers vpcC only), the Vorbis timeline through the
+  demuxer (C-08 covers the mode table and per-packet block size), and the
+  remaining Matroska admission rows that need audio blocks of a codec's own
+  shape (the fixture writes AAC-sized audio).
+- 85 rows still marked drivable but unwritten, mostly Matroska/MPEG-TS
+  demuxer rows that need generated files with a counting byte source, and the
+  tracked-output / wake-gate protocol cores in
+  `src/platform/macos/native_tracked_video_output.hpp`.
 - Everything marked "needs a seam or fake".
 
 ## The properties
