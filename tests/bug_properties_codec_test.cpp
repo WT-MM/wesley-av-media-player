@@ -1,7 +1,10 @@
 // Property tests for fixed bugs in the codec header readers and text
 // helpers. Ledger: docs/bug-properties.md.
 
+#include "media/adpcm_decoder.hpp"
 #include "media/codec/ac3.hpp"
+#include "media/codec/opus.hpp"
+#include "media/native_video_admission.hpp"
 #include "media/mjpeg_admission.hpp"
 #include "media/subtitle_text.hpp"
 
@@ -207,9 +210,197 @@ void subRipTagsAreInvisible() {
   });
 }
 
+// C-05 (6100f18, b7b6bbe): the Opus head trim was taken to be the header's
+// whole pre-skip, though the decoder itself swallows 120 frames; and streams
+// declaring an input rate other than 48 kHz (8 or 24 kHz from libopus) were
+// not treated as the 48 kHz the decoder produces. Rule: for any OpusHead, the
+// trim owed is pre-skip minus 120, a pre-skip under 120 is refused, and the
+// declared input rate never changes admission.
+void opusTrimIsPreSkipLessTheDecoderDelay() {
+  forAll("C-05 Opus head trim is pre-skip minus the decoder delay", 0xC501,
+         4000, [](Random& random, std::ostream& describe) {
+    const auto preSkip = static_cast<unsigned>(
+        random.chance(1, 4) ? random.range(0, 130) : random.range(0, 4000));
+    const auto channels = static_cast<unsigned>(random.range(1, 2));
+    const auto header = [&](std::uint32_t rate) {
+      Bytes bytes;
+      for (const char c : std::string("OpusHead")) {
+        bytes.push_back(static_cast<std::byte>(c));
+      }
+      for (const unsigned value :
+           {1U, channels, preSkip & 0xFFU, preSkip >> 8, rate & 0xFFU,
+            (rate >> 8) & 0xFFU, (rate >> 16) & 0xFFU, rate >> 24, 0U, 0U, 0U}) {
+        bytes.push_back(octet(value));
+      }
+      return bytes;
+    };
+    constexpr std::uint32_t kInputRates[] = {0,      8'000,  12'000, 16'000,
+                                             24'000, 44'100, 48'000, 96'000};
+    const std::uint32_t rate = random.pick(kInputRates);
+    describe << "pre-skip " << preSkip << ", input rate " << rate;
+    const OpusAdmission stated = parseOpusIdentificationHeader(header(rate));
+    const OpusAdmission plain = parseOpusIdentificationHeader(header(48'000));
+    if (stated.admitted() != plain.admitted() ||
+        (preSkip < 120 && stated.admitted())) {
+      return false;
+    }
+    if (!stated.admitted()) {
+      return preSkip < 120 || preSkip > 3840;  // only the stated bounds refuse
+    }
+    const auto trim = opusHeadTrimFrames(*stated.configuration);
+    return trim && *trim == preSkip - 120 &&
+           stated.configuration->inputSampleRate == rate;
+  });
+}
+
+// C-06 (04d35bd, 9c5ccd2, 6f9eeb3): the coded-dimension ceiling depended on
+// orientation (portrait 4K was refused), and one route admitted over-ceiling
+// or zero-sized video that the consumer then refused mid-start. Rule: the
+// ceiling is the same for w x h and h x w -- longer side <= 4096, shorter
+// <= 2320, area <= 9,502,720 -- and a track outside it, or with a zero
+// display size, is refused as Dimensions before anything else is looked at.
+void videoDimensionsAreOrientationAgnostic() {
+  forAll("C-06 the dimension ceiling ignores orientation", 0xC601, 6000,
+         [](Random& random, std::ostream& describe) {
+    const auto side = [&] {
+      return static_cast<std::uint32_t>(
+          random.chance(1, 3)
+              ? random.pick((const int[]){0, 1, 2160, 2304, 2320, 2321, 3840,
+                                          4096, 4097})
+              : random.range(0, 5000));
+    };
+    const std::uint32_t width = side();
+    const std::uint32_t height = side();
+    describe << width << 'x' << height;
+    const bool within = MediaSourceLimits::codedDimensionsWithinHardCeiling(
+        width, height);
+    const std::uint64_t longer = std::max(width, height);
+    const std::uint64_t shorter = std::min(width, height);
+    if (within != MediaSourceLimits::codedDimensionsWithinHardCeiling(
+                      height, width) ||
+        within != (shorter > 0 && longer <= 4096 && shorter <= 2320 &&
+                   longer * shorter <= 9'502'720)) {
+      return false;
+    }
+    MediaVideoFormat video;
+    video.codedWidth = width;
+    video.codedHeight = height;
+    video.displayWidth = random.chance(1, 4) ? 0 : std::max(width, 1U);
+    video.displayHeight = random.chance(1, 4) ? 0 : std::max(height, 1U);
+    // Everything else about the track is also wrong, so the verdict shows
+    // dimensions are judged first.
+    video.progressive = false;
+    video.rotationDegrees = 45;
+    const bool bad =
+        !within || video.displayWidth == 0 || video.displayHeight == 0;
+    describe << ", display " << video.displayWidth << 'x'
+             << video.displayHeight;
+    return (nativeVideoTrackRefusal(video, mediaCodecFacts(MediaCodec::H264)) ==
+            NativeVideoRefusal::Dimensions) == bad;
+  });
+}
+
+// C-07 (180211d, e257e00): the system decoder returned a wrong right channel
+// for stereo IMA ADPCM (first bad sample 13), so WAM decodes ADPCM itself.
+// Rule: a stereo block is two independent mono streams. Interleaving any two
+// mono blocks into a stereo block, IMA or Microsoft, decodes to exactly the
+// two mono decodes side by side.
+void stereoAdpcmIsTwoMonoStreams() {
+  forAll("C-07 stereo ADPCM decodes as its two mono streams", 0xC701, 3000,
+         [](Random& random, std::ostream& describe) {
+    const bool ima = random.chance(1, 2);
+    const std::size_t groups =
+        static_cast<std::size_t>(random.range(1, ima ? 60 : 24));
+    const std::size_t header = ima ? 4 : 7;
+    const std::size_t dataBytes = ima ? 4 * groups : groups;
+    describe << (ima ? "IMA" : "Microsoft") << ", " << dataBytes
+             << " data bytes per channel";
+    Bytes mono[2];
+    for (Bytes& block : mono) {
+      if (ima) {
+        block = {octet(random.range(0, 255)), octet(random.range(0, 255)),
+                 octet(random.range(0, 88)), octet(0)};
+      } else {
+        block = {octet(random.range(0, 6)), octet(random.range(16, 255)),
+                 octet(random.range(0, 40)), octet(random.range(0, 255)),
+                 octet(random.range(0, 255)), octet(random.range(0, 255)),
+                 octet(random.range(0, 255))};
+      }
+      for (std::size_t i = 0; i < dataBytes; ++i) {
+        block.push_back(octet(random.range(0, 255)));
+      }
+    }
+    Bytes stereo;
+    if (ima) {
+      stereo.insert(stereo.end(), mono[0].begin(), mono[0].begin() + 4);
+      stereo.insert(stereo.end(), mono[1].begin(), mono[1].begin() + 4);
+      for (std::size_t group = 0; group < groups; ++group) {
+        for (const Bytes& block : mono) {
+          stereo.insert(stereo.end(), block.begin() + 4 + 4 * group,
+                        block.begin() + 8 + 4 * group);
+        }
+      }
+    } else {
+      // Header fields are interleaved by field, data by nibble.
+      for (const std::size_t field : {std::size_t{0}}) {
+        stereo.push_back(mono[0][field]);
+        stereo.push_back(mono[1][field]);
+      }
+      for (const std::size_t field : {std::size_t{1}, std::size_t{3},
+                                      std::size_t{5}}) {
+        for (const Bytes& block : mono) {
+          stereo.push_back(block[field]);
+          stereo.push_back(block[field + 1]);
+        }
+      }
+      for (std::size_t nibble = 0; nibble < 2 * dataBytes; ++nibble) {
+        const auto take = [&](const Bytes& block) {
+          const unsigned value = std::to_integer<unsigned>(block[7 + nibble / 2]);
+          return nibble % 2 == 0 ? value >> 4 : value & 15U;
+        };
+        stereo.push_back(octet((take(mono[0]) << 4) | take(mono[1])));
+      }
+    }
+    AdpcmFormat monoFormat;
+    monoFormat.tag = ima ? 17 : 2;
+    monoFormat.channels = 1;
+    monoFormat.blockBytes = static_cast<std::uint32_t>(header + dataBytes);
+    monoFormat.blockFrames =
+        static_cast<std::uint32_t>((ima ? 1 : 2) + dataBytes * 2);
+    AdpcmFormat stereoFormat = monoFormat;
+    stereoFormat.channels = 2;
+    stereoFormat.blockBytes = static_cast<std::uint32_t>(stereo.size());
+    std::vector<float> left(monoFormat.blockFrames);
+    std::vector<float> right(monoFormat.blockFrames);
+    std::vector<float> both(2 * monoFormat.blockFrames);
+    // Random Microsoft nibbles can grow the step past what the decoder will
+    // represent; it then refuses the block, and must refuse the stereo block
+    // exactly when one of its channels is such a stream.
+    const bool monoRefused =
+        decodeAdpcmBlock(monoFormat, mono[0], left) != nullptr ||
+        decodeAdpcmBlock(monoFormat, mono[1], right) != nullptr;
+    const char* error = decodeAdpcmBlock(stereoFormat, stereo, both);
+    if (monoRefused || error != nullptr) {
+      describe << "; mono refused " << monoRefused << ", stereo "
+               << (error ? error : "decoded");
+      return monoRefused == (error != nullptr);
+    }
+    for (std::size_t frame = 0; frame < left.size(); ++frame) {
+      if (both[2 * frame] != left[frame] || both[2 * frame + 1] != right[frame]) {
+        describe << "; frame " << frame << " differs";
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
 }  // namespace
 
 int main() {
+  opusTrimIsPreSkipLessTheDecoderDelay();
+  videoDimensionsAreOrientationAgnostic();
+  stereoAdpcmIsTwoMonoStreams();
   legacyAc3HeadersFollowTheTable();
   enhancedAc3HeadersUseTheirOwnSyntax();
   motionJpegAdmitsOnlyYuv420();

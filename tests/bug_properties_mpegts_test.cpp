@@ -348,18 +348,25 @@ void accessUnitsSurviveAnyPesCut() {
 
 // NEW-1: KNOWN FAILURE on main at b2ec2d7, found by TS-03's generator. Not a
 // regression test for a fixed bug: it documents an open one, and runs only as
-// the WILL_FAIL ctest bug_properties_mpegts_known_failures.
+// the WILL_FAIL ctest bug_properties_mpegts_known_failures. Branch
+// fix/mpegts-seek-wrap seeds the cursors from the plan; once that merges this
+// passes, and it becomes an ordinary property (delete the WILL_FAIL).
 //
-// Rule: a seek keeps the timeline. Units read after a seek carry the same
-// timestamps the walk from the origin gives them.
+// Rule: a seek keeps the timeline. The unit a seek starts on carries the
+// timestamp the walk from the origin gives that same unit.
 //
 // What happens: every cursor starts a fresh 33-bit unwrapper, so a generation
 // whose first unit lies past the wrap reads its raw timestamps in epoch 0 and
 // stamps them 2^33 ticks (26.5 hours) before where the origin walk put them --
-// a negative presentation time. Counterexample (seed 36865): a plain
-// one-unit-per-PES 30 fps H.264 stream of 22 units whose first PTS is
-// 2^33 - 25567; an accurate seek to its last keyframe (unit 21, 0.7 s) reads a
-// unit stamped 10433 where the origin walk stamps it 8589972025 (2^33 more).
+// a negative presentation time. Counterexample (seed 36866): a plain
+// one-unit-per-PES 30 fps H.264 stream of 29 units whose first PTS is
+// 2^33 - 9502; an accurate seek to keyframe unit 24 reads that unit stamped
+// 62498 where the origin walk stamps it 8589997090 (2^33 more).
+//
+// The unit is identified by its timestamp modulo 2^33, not assumed to be the
+// keyframe aimed at: a plan may start from an earlier keyframe (it does when
+// the target keyframe is the file's last access unit, which the refine scan
+// never completes), and that is not what this property is about.
 void seeksPastTheTimestampWrapKeepTheTimeline() {
   forAll("NEW-1 a seek past the 33-bit wrap keeps the timeline", 0x9001, 100,
          [](Random& random, std::ostream& describe) {
@@ -381,15 +388,66 @@ void seeksPastTheTimestampWrapKeepTheTimeline() {
     describe << count << " units, first PTS 2^33 - "
              << kWrap - stream.firstPts << ", seek to keyframe unit " << key;
     const Walk got = walk(mux(stream, stream.starts), target, 1);
-    const auto want =
-        static_cast<std::int64_t>(stream.firstPts + key * kFrameTicks);
     if (got.units.size() != 1) {
       describe << "; no unit read " << got.failure;
       return false;
     }
-    describe << "; unit PTS " << got.units[0].pts << ", origin walk gives "
-             << want;
+    // Which unit this is, from its raw 33-bit timestamp.
+    const std::uint64_t raw =
+        static_cast<std::uint64_t>(got.units[0].pts) % kWrap;
+    const std::uint64_t offset = (raw + kWrap - stream.firstPts % kWrap) % kWrap;
+    const std::size_t unit = static_cast<std::size_t>(offset / kFrameTicks);
+    if (offset % kFrameTicks != 0 || unit > key || !stream.units[unit].key) {
+      describe << "; the seek starts on no keyframe at or before the target";
+      return false;
+    }
+    const auto want =
+        static_cast<std::int64_t>(stream.firstPts + unit * kFrameTicks);
+    describe << "; starts on unit " << unit << " stamped " << got.units[0].pts
+             << ", origin walk gives " << want;
     return got.units[0].pts == want;
+  });
+}
+
+// TS-06: finding, by design or not, recorded so it is not rediscovered. An
+// accurate seek whose target keyframe is the LAST access unit of the file
+// starts from the keyframe before it: the plan's refine scan completes a unit
+// only when the next one begins, and at end of stream never finishes the open
+// one. The seek is still correct (the cursor does deliver the last unit, after
+// a longer preroll); it is one GOP slower. Rule checked: every other keyframe
+// target starts exactly on its keyframe.
+void seeksStartOnTheTargetKeyframeUnlessItIsTheLastUnit() {
+  forAll("TS-06 a seek to a keyframe starts on it (last unit excepted)", 0x7506,
+         200, [](Random& random, std::ostream& describe) {
+    Stream stream = makeStream(random);
+    std::fill(stream.counterRestart.begin(), stream.counterRestart.end(), -1);
+    stream.firstPts = 900'000;
+    const std::size_t count = stream.units.size();
+    std::vector<std::size_t> keys;
+    for (std::size_t i = 0; i < count; ++i) {
+      if (stream.units[i].key) keys.push_back(i);
+    }
+    const std::size_t key = keys[static_cast<std::size_t>(
+        random.range(0, static_cast<std::int64_t>(keys.size()) - 1))];
+    const MediaTime target{static_cast<std::int64_t>(key * kFrameTicks) +
+                               random.range(0, kFrameTicks - 1),
+                           kTimestampHz};
+    const Walk got = walk(mux(stream, stream.starts), target, 1);
+    if (got.units.size() != 1) {
+      return false;
+    }
+    const std::size_t unit = static_cast<std::size_t>(
+        (static_cast<std::uint64_t>(got.units[0].pts) - stream.firstPts) /
+        kFrameTicks);
+    describe << count << " units, seek to keyframe unit " << key
+             << " starts on unit " << unit;
+    if (key != count - 1) {
+      return unit == key;
+    }
+    // The last unit: today the keyframe before it, when there is one. Starting
+    // on the unit itself would be the better answer and is accepted too.
+    return unit == key ||
+           (keys.size() > 1 && unit == keys[keys.size() - 2]);
   });
 }
 
@@ -533,6 +591,7 @@ int main(int argc, char** argv) {
            return audioSeekKeepsTheTimeline(random, describe, false);
          });
   accessUnitsSurviveAnyPesCut();
+  seeksStartOnTheTargetKeyframeUnlessItIsTheLastUnit();
   if (failures != 0) {
     std::cerr << failures << " MPEG-TS bug propert(ies) failed\n";
     return EXIT_FAILURE;
