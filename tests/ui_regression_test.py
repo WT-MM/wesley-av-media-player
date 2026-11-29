@@ -64,6 +64,45 @@ def check(condition, why):
 def menu_items(reports):
     return [item for menu in of(reports, 'test_menu') for item in menu['items']]
 
+
+# Self-describing frames for the Metal-route checks: an 11-bit frame number
+# as barcodes in a top and a bottom band, a mid-band grey derived from it, a
+# white top marker and a grey bottom marker (see the metalstress case).
+BARCODE_GEQ = ("format=gray,geq=lum='if(lt(Y,22),255,if(lt(Y,90),if(gt(bitand(N,pow(2,trunc(X*12/W))),0),230,40),"
+               "if(lt(Y,270),60+mod(N*37,160),if(lt(Y,338),if(gt(bitand(N,pow(2,trunc(X*12/W))),0),230,40),128))))',"
+               "format=yuv420p")
+
+def barcode_clips():
+    clips = {'fallback': root / 'bar.wmv', 'native': root / 'bar.mp4'}
+    for codec, clip in [(['-c:v', 'wmv2', '-q:v', '2'], clips['fallback']),
+                        (['-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0'], clips['native'])]:
+        if not clip.exists():
+            subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=black:size=640x360:rate=30:duration=40',
+                            '-vf', BARCODE_GEQ, '-an'] + codec + [str(clip)], check=True, timeout=300)
+    return clips
+
+def gray(png, width=240):
+    raw = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(png), '-vf', f'scale={width}:-2:flags=area',
+                          '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], check=True, capture_output=True).stdout
+    return raw, width, len(raw) // width
+
+def decode(png):
+    raw, w, h = gray(png)
+    px = lambda x, y: raw[y * w + x]
+    rows = [y for y in range(h) if px(w // 2, y) > 20]
+    cols = [x for x in range(w) if px(x, h // 2) > 20]
+    if not rows or not cols: return None
+    y0, y1, x0, x1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+    at = lambda fx, fy: px(min(x1 - 1, x0 + int(fx * (x1 - x0))), min(y1 - 1, y0 + int(fy * (y1 - y0))))
+    code = lambda fy: sum(1 << b for b in range(11) if at((b + .5) / 12, fy) > 135)
+    return dict(top=at(.5, 11 / 360), bottom=at(.5, 349 / 360), ntop=code(56 / 360), nbot=code(304 / 360),
+                mup=at(.5, 135 / 360), mlo=at(.5, 225 / 360))
+
+def whole_frame(f):
+    """A decoded capture is a whole, upright, untorn frame of the barcode clip."""
+    return (f is not None and f['top'] > 200 and 100 < f['bottom'] < 160 and f['ntop'] == f['nbot']
+            and abs(f['mup'] - f['mlo']) <= 12 and abs(f['mup'] - (60 + f['ntop'] * 37 % 160)) <= 14)
+
 case = a.case
 windows = lambda reports: of(reports, 'test_window')
 notices = lambda reports: of(reports, 'notice_state')
@@ -252,28 +291,7 @@ elif case == 'metalstress':
     # mid-band halves disagree) and, across captures, a stale one (the
     # number stops advancing while playing). Native fullscreen would take over
     # a Space on the shared desktop, so fill-screen and a large resize stand in.
-    geq = ("format=gray,geq=lum='if(lt(Y,22),255,if(lt(Y,90),if(gt(bitand(N,pow(2,trunc(X*12/W))),0),230,40),"
-           "if(lt(Y,270),60+mod(N*37,160),if(lt(Y,338),if(gt(bitand(N,pow(2,trunc(X*12/W))),0),230,40),128))))',"
-           "format=yuv420p")
-    clips = {'fallback': root / 'bar.wmv', 'native': root / 'bar.mp4'}
-    for codec, clip in [(['-c:v', 'wmv2', '-q:v', '2'], clips['fallback']),
-                        (['-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0'], clips['native'])]:
-        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=black:size=640x360:rate=30:duration=40',
-                        '-vf', geq, '-an'] + codec + [str(clip)], check=True, timeout=300)
-
-    def decode(png):
-        raw = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(png), '-vf', 'scale=240:-2:flags=area',
-                              '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], check=True, capture_output=True).stdout
-        w = 240; h = len(raw) // w
-        px = lambda x, y: raw[y * w + x]
-        rows = [y for y in range(h) if px(w // 2, y) > 20]
-        cols = [x for x in range(w) if px(x, h // 2) > 20]
-        if not rows or not cols: return None
-        y0, y1, x0, x1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
-        at = lambda fx, fy: px(min(x1 - 1, x0 + int(fx * (x1 - x0))), min(y1 - 1, y0 + int(fy * (y1 - y0))))
-        code = lambda fy: sum(1 << b for b in range(11) if at((b + .5) / 12, fy) > 135)
-        return dict(top=at(.5, 11 / 360), bottom=at(.5, 349 / 360), ntop=code(56 / 360), nbot=code(304 / 360),
-                    mup=at(.5, 135 / 360), mlo=at(.5, 225 / 360))
+    clips = barcode_clips()
 
     def stress(route, extra):
         steps, shots, runs_ = [], [], []
@@ -324,5 +342,35 @@ elif case == 'metalstress':
     for route, extra in [('opengl', {}), ('metal', {'WAM_SCENEGRAPH_API': 'metal'})]:
         bad = stress(route, extra)
         check(not bad, f'{route} stress: {bad}')
+elif case == 'metalcover':
+    # The Metal route's other surfaces, each against the OpenGL route:
+    # one native and one fallback window side by side; Picture-in-Picture
+    # sizes; and 10-bit PQ fallback content (libmpv tone-maps into the 8-bit
+    # target on both routes, so the composited pixels must agree).
+    clips = barcode_clips()
+    pq = root / 'pq10.mkv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'smptehdbars=size=640x360:rate=30:duration=4',
+                    '-vf', 'format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc',
+                    '-an', '-c:v', 'ffv1', str(pq)], check=True, timeout=120)
+    hdr = {}
+    for route, extra in [('opengl', {}), ('metal', {'WAM_SCENEGRAPH_API': 'metal'})]:
+        _, _, samples = run(f'two-{route}', clips['fallback'],
+                            f'open:{clips["native"]}@1600,controls:0:0@1500,controls:1:0@10,'
+                            f'videograb:0:{root}/{route}-w0.png@300,videograb:1:{root}/{route}-w1.png@10,'
+                            f'resize:0:192x108@200,videograb:0:{root}/{route}-pip192.png@400,'
+                            f'resize:0:128x72@200,videograb:0:{root}/{route}-pip128.png@400', ms=5500, **extra)
+        backends = {x['backend'] for x in samples}
+        check('mpv' in backends and len(backends) > 1, f'{route}: one fallback and one native window ({backends})')
+        for shot in ('w0', 'w1', 'pip192', 'pip128'):
+            png = root / f'{route}-{shot}.png'
+            check(png.exists() and whole_frame(decode(png)), f'{route} {shot}: whole upright frame ({decode(png) if png.exists() else None})')
+        _, _, samples = run(f'pq-{route}', pq, f'controls:0:0@1600,videograb:0:{root}/{route}-pq.png@400', ms=2600, **extra)
+        check(any(x['backend'] == 'mpv' for x in samples), f'{route}: 10-bit PQ fixture must use fallback')
+        hdr[route] = gray(root / f'{route}-pq.png', 96)
+    (g, w, h), (m, _, mh) = hdr['opengl'], hdr['metal']
+    check(h == mh, f'PQ captures differ in size ({w}x{h} vs {w}x{mh})')
+    diff = sum(abs(x - y) for x, y in zip(g, m)) / len(g)
+    print('pq mean abs diff', round(diff, 2), flush=True)
+    check(diff < 3, f'Metal 10-bit PQ fallback must match OpenGL (mean abs diff {diff:.2f})')
 else:
     raise AssertionError(case)
