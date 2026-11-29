@@ -107,6 +107,10 @@ if(WAMKIT_SWIFT AND WAMKIT_XCODEBUILD AND WAMKIT_XCODE_STATUS EQUAL 0 AND WAMKIT
       "${PROJECT_SOURCE_DIR}/tests/wamkit_quickstart_test.py"
       --source "${PROJECT_SOURCE_DIR}" --build "${PROJECT_BINARY_DIR}")
     set_tests_properties(wamkit_quickstart PROPERTIES RUN_SERIAL TRUE TIMEOUT 600 FIXTURES_REQUIRED wamkit_swift)
+    add_test(NAME wamkit_distribution COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/wamkit_distribution_test.py"
+      --source "${PROJECT_SOURCE_DIR}" --build "${PROJECT_BINARY_DIR}")
+    set_tests_properties(wamkit_distribution PROPERTIES RUN_SERIAL TRUE TIMEOUT 600 FIXTURES_REQUIRED wamkit_swift)
     if(WAMKIT_ENABLE_TEST_SUPPORT)
       foreach(kind IN ITEMS mp4 mkv refusal)
         set(asset "${WAMKIT_TEST_FIXTURE_DIR}/av.${kind}")

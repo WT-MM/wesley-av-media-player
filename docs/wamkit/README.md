@@ -53,6 +53,14 @@ swift build --package-path examples/WAMKitQuickStart --scratch-path "$BUILD/quic
 
 In your own `Package.swift`, depend on the staged directory: `.package(path: "/path/to/wamkit-swift-package")` and `.product(name: "WAMKitSwift", package: "wamkit-swift-package")`. In Xcode, use **Add Local Package** on that directory and embed `WAMKit.framework` as described below.
 
+To hand the SDK to another team, archive it into a self-contained package directory:
+
+```sh
+python3 scripts/archive_wamkit.py --xcframework "$BUILD/wamkit-swift-package/build/WAMKit.xcframework" --output "$BUILD/wamkit-dist/wamkit"
+```
+
+It contains `WAMKit.xcframework.zip` (made with `ditto`, keeping the framework's symlinks and signatures), its SwiftPM checksum, the `WAMKitSwift` source and a `Package.swift` whose binary target uses the zip; depend on the directory by path, or upload the zip and switch to the `binaryTarget(url:checksum:)` line printed in that manifest. `wamkit_distribution` builds the quick start against this directory alone and verifies the embedded framework's closure and strict signature. The archive is not Developer ID signed or notarized and is not published anywhere.
+
 <!-- quickstart:swift examples/WAMKitQuickStart/Sources/WAMKitQuickStart/QuickStartApp.swift -->
 ```swift
 import AppKit
