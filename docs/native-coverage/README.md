@@ -1,9 +1,19 @@
-The opt-in [phase 3 demux-stage implementation and acceptance report](phase3/REPORT.md)
+> **Archive note.** The raw evidence this directory used to hold (the
+> `phase0b` … `phase3`, `qa-v024`, `late-frames` and `adpcm-native`
+> receipts, logs and JSON, and the top-level probe and corpus results) was
+> removed from the tree, and links to it were dropped. Commit `a2ba467`
+> (`a2ba4671920fb95feb90c9b3a7a8da041a57e3b5`) is the last one that has it:
+> list it with `git ls-tree -r --name-only a2ba467 docs/native-coverage` and
+> read a file with `git show a2ba467:docs/native-coverage/<path>`. What
+> remains under `phase2/`, `phase2b/`, `phase2f/` and `phase3/` is only what
+> the build, packaging and scripts still read.
+
+The opt-in phase 3 demux-stage implementation and acceptance report
 records the current libavformat work. The measurements below are historical.
 
 # Native coverage — phase 0b, 2026-09-06
 
-The [v0.4.24 QA correction report](qa-v024/REPORT.md) supersedes the unsigned
+The v0.4.24 QA correction report supersedes the unsigned
 8-bit PCM and generic Matroska rate claims below. Historical phase-0b JSON
 receipts remain measurements of their recorded candidate, not of QA's
 v0.4.24 executable. The three previously missing `.log` receipts are regenerated
@@ -38,9 +48,9 @@ library was added or linked. FFmpeg is the offline generator/reference only.
 
 Compressed specimens are retained locally under `test-media/native-phase0b/`
 (about 10 MB, covered by the repository's existing media ignore rules).
-[Specimen hashes](phase0b/retained-specimens.json), generator argv and diagnostics
-are in the [video](phase0b/video-proof.json), [audio](phase0b/audio-proof.json),
-and [HE-AAC refusal](phase0b/he-aac-refusals.json) receipts. The integration tests
+Specimen hashes, generator argv and diagnostics
+are in the video, audio,
+and HE-AAC refusal receipts. The integration tests
 regenerate their own specimens under `/private/tmp`; they do not depend on
 ignored local media. The original run validated descriptors for 8/24/32-bit packed integer
 layouts without full decoded specimens. QA subsequently confirmed and fixed an
@@ -68,7 +78,7 @@ An unpinned `p422` readback did not establish color parity. Production therefore
 pins the verified `x422` request and refuses `p422` as a mismatched output.
 The app's window-script `grab` captures its Qt window, but not the separate
 AVSampleBufferDisplayLayer image. Those grabs establish neither compositor
-pixel parity nor display color accuracy. [App telemetry](phase0b/gui-proof.json) separately proves
+pixel parity nor display color accuracy. App telemetry separately proves
 native selection, successful presentation and no fallback for these specimens.
 
 ## CPU and energy
@@ -85,7 +95,7 @@ Five paired offline decodes per mode, alternating order; 2-second, 320×180,
 | AV1 Main 10-bit | 10.144 ms / 29.322 mJ | No Apple software decoder: create −12906 |
 | HEVC 4:4:4 10, probe only | 10.284 ms / 30.172 mJ | 12.190 ms / 35.579 mJ |
 
-[Raw samples, exact asset hashes and decoder hardware-property proofs](phase0b/performance.json).
+Raw samples, exact asset hashes and decoder hardware-property proofs.
 CPU is `getrusage(RUSAGE_SELF)`; energy is `proc_pid_rusage(RUSAGE_INFO_V6)`.
 These exclude framework helpers, display/compositor costs and compatibility
 player overhead. They are process-local throughput measurements, not system
@@ -93,7 +103,7 @@ power, coalition energy, or an end-to-end hardware-efficiency acceptance.
 Matroska audio uses the Apple software/conversion path; no audio hardware
 acceleration or new hardware-versus-software energy comparison is claimed.
 Earlier Apple audio process measurements remain in
-[the phase 0/1 receipts](apple-audio-probes.json).
+the phase 0/1 receipts.
 
 ## HE-AAC delay ownership
 
@@ -110,7 +120,7 @@ how to recover that head through the production AudioConverter API while
 assigning the implicit decoder delay exactly once. Consequently no speculative
 second trim or fabricated padding was introduced. MP4 format-list inspection
 and Matroska explicit/implicit SBR signaling produce the named refusal.
-[Offset evidence](phase0b/he-aac-delay.json) and [overlap/head/tail measurements](phase0b/he-aac-overlap.json); four container/profile refusal
+Offset evidence and overlap/head/tail measurements; four container/profile refusal
 regressions are part of the integration suite. HE-AAC admission remains deferred.
 
 ## Bounded, cancelable slow seeks
@@ -140,13 +150,13 @@ Proofs:
   publishes only the newer commit readiness.
 - A bounded PCM regression starts decoding at zero, discards exactly 1,440,000
   frames, and publishes exactly 96,000 frames from target 30 s, bit-identical to
-  ffmpeg with zero chirp lag ([restored converter receipt](phase0b/slow-audio-origin30.restored.log)).
+  ffmpeg with zero chirp lag (restored converter receipt).
 
 ## Amendments and budget
 
 The maintainer's exact ratification text and every touched frozen line's
 before/after are recorded in the local, gitignored `SESSION_HANDOFF.md` ledger.
-[An exact copy of that ledger section](phase0b/amendments.md) is retained here.
+An exact copy of that ledger section is retained here.
 The only changes to frozen `native_media_source.hpp` are the appended codec and
 sample-format enum values and the threshold comments. The other three frozen
 files remain byte-identical to HEAD.
@@ -163,13 +173,13 @@ assertion remains, with explicit exact-number assertions added for both families
 
 - Reconfigured after CMake changes; `cmake --build build --parallel` passes.
 - The original campaign reported **82/82** for both full runs, with the final
-  run taking 94.43 s. Its original log was missing. The [regenerated log](phase0b/ctest-final.log)
+  run taking 94.43 s. Its original log was missing. The regenerated log
   instead records **92/92** for the QA correction candidate. No ctest run
   overlapped our linker.
 - **19 temporary-revert groups**, **29 test failures** and one compile-time
   budget-invariant failure; each original working-tree file was restored
-  byte-for-byte and the passing test repeated. [Receipts](phase0b/revert-proofs.json)
-  and [executed procedure](phase0b/revert-proofs.py). Some historical groups
+  byte-for-byte and the passing test repeated. Receipts
+  and executed procedure. Some historical groups
   pinned helpers or source text; the correction report separately identifies
   runtime proofs. That procedure records this
   campaign's scratch paths and skips groups already present in its results file;
@@ -180,9 +190,9 @@ assertion remains, with explicit exact-number assertions added for both families
   refusals, slow audio trimming, dispatcher/preview admission, router/session
   supersession, packed-RGB requests, scene-graph refusals, progress and budget.
 - Final quiet corpus: **78/97 native**, baseline **78/97**, **zero regressions**.
-  [Per-file results](phase0b/corpus-results.json), [TSV](phase0b/corpus-results.tsv),
-  [regenerated campaign log](phase0b/corpus.log). The original campaign used the candidate hash
-  recorded in [verification](phase0b/verification.json), all four identity
+  Per-file results, TSV,
+  regenerated campaign log. The original campaign used the candidate hash
+  recorded in verification, all four identity
   variables, scratch HOME, muted/background geometry and a six-second dwell.
 - No git staging, commits, stash, reset or checkout. The maintainer owns acceptance.
 
