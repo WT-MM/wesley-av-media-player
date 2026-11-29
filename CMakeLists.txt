@@ -119,8 +119,8 @@ target_include_directories(wam_pins INTERFACE "${PROJECT_BINARY_DIR}/generated")
 
 include(cmake/CaptionBackend.cmake)
 
-# The app's Qt-free core: export and caption jobs, persisted state and the
-# scroll-gesture model. The app and the tests link it (tests that need its
+# The app's Qt-free core: export and caption jobs, persisted state, the
+# scroll-gesture model and the timeline editor's project model. The app and the tests link it (tests that need its
 # seams link the wam_app_core_test_seams twin).
 add_library(wam_app_core STATIC
   src/jobs.cpp
@@ -129,6 +129,8 @@ add_library(wam_app_core STATIC
   src/caption_service.hpp
   src/state_store.cpp
   src/state_store.hpp
+  src/editor/timeline.cpp
+  src/editor/timeline.hpp
   src/qt/scroll_gesture.cpp
   src/qt/scroll_gesture.hpp)
 target_include_directories(wam_app_core PUBLIC src)

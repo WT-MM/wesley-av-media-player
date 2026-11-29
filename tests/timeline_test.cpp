@@ -1,0 +1,377 @@
+// The timeline editor's project model: unit cases for each operation and the
+// file format, then properties over random edit sequences.
+#include "editor/timeline.hpp"
+
+#include "support/expect.hpp"
+#include "support/property.hpp"
+
+#include <algorithm>
+#include <numeric>
+#include <string>
+
+using namespace wam::editor;
+using wam::test::Random;
+
+namespace {
+
+constexpr Ticks kSecond = kTicksPerSecond;
+constexpr Ticks kFrame = kTicksPerSecond / 30;
+
+Media media(const char* path, Ticks duration, bool video = true, bool audio = true) {
+  Media m;
+  m.path = path;
+  m.duration = duration;
+  m.has_video = video;
+  m.has_audio = audio;
+  m.width = video ? 320 : 0;
+  m.height = video ? 180 : 0;
+  return m;
+}
+
+Ticks contentOf(const Track& track) {
+  Ticks sum = 0;
+  for (const Clip& clip : track.clips) sum += clip.duration();
+  return sum;
+}
+
+bool gapFree(const Track& track) {
+  Ticks at = 0;
+  for (const Clip& clip : track.clips) {
+    if (clip.start != at) return false;
+    at = clip.end();
+  }
+  return true;
+}
+
+void unitOperations() {
+  Project p;
+  const auto a = p.addMedia(media("/m/a.mp4", 10 * kSecond));
+  const auto b = p.addMedia(media("/m/b b%.mp4", 4 * kSecond));
+  REQUIRE(a && b);
+  const auto c1 = p.appendClip(0, *a, 0, 10 * kSecond);
+  const auto c2 = p.appendClip(0, *b, kSecond, 3 * kSecond);
+  REQUIRE(c1 && c2);
+  EXPECT(p.timeline().duration() == 12 * kSecond);
+
+  // Split at 4 s: [0,4) [4,10) then b at 10.
+  const auto right = p.split(*c1, 4 * kSecond);
+  REQUIRE(right);
+  const Track& v = p.timeline().tracks[0];
+  EXPECT(v.clips.size() == 3);
+  EXPECT(v.clips[0].out == 4 * kSecond && v.clips[1].in == 4 * kSecond && v.clips[1].start == 4 * kSecond);
+  EXPECT(!p.split(*right, 4 * kSecond));  // on an edge: refused
+  EXPECT(p.timeline().duration() == 12 * kSecond);
+
+  // Ripple delete the middle piece: b moves from 10 s to 4 s.
+  EXPECT(p.rippleDelete(*right));
+  EXPECT(p.timeline().tracks[0].clips.size() == 2);
+  EXPECT(p.timeline().tracks[0].clips[1].start == 4 * kSecond);
+  EXPECT(p.timeline().duration() == 6 * kSecond);
+
+  // Trims are bounded by the source and by the neighbours.
+  EXPECT(!p.trimEnd(*c1, 5 * kSecond));               // would overlap b at 4 s
+  EXPECT(p.trimEnd(*c1, 3 * kSecond));
+  EXPECT(!p.trimStart(*c2, 2 * kSecond));             // b's in point would be -1 s
+  EXPECT(p.trimStart(*c2, 3 * kSecond + kFrame));      // in point 1 s -> 1 frame
+  EXPECT(p.timeline().tracks[0].clips[1].in == kFrame && p.timeline().tracks[0].clips[1].end() == 6 * kSecond);
+  EXPECT(!p.trimEnd(*c2, 20 * kSecond));              // past the source's end
+
+  // Move refuses overlap and kind mismatch, accepts free space.
+  EXPECT(!p.move(*c2, 0, 2 * kSecond));
+  EXPECT(!p.move(*c2, 1, 20 * kSecond));  // video clip onto the audio track
+  EXPECT(p.move(*c2, 0, 8 * kSecond));
+  EXPECT(p.timeline().tracks[0].clips[1].start == 8 * kSecond);
+
+  // Reorder lifts and ripple-inserts.
+  EXPECT(p.reorder(*c2, 0));
+  EXPECT(p.timeline().tracks[0].clips[0].id == *c2 && p.timeline().tracks[0].clips[0].start == 0);
+  EXPECT(p.timeline().tracks[0].clips[1].start == 3 * kSecond - kFrame);
+
+  // Insert into the middle of a clip splits it.
+  const auto inserted = p.insertClip(0, *b, 0, kSecond, kSecond);
+  REQUIRE(inserted);
+  EXPECT(p.timeline().tracks[0].clips.size() == 4);
+  EXPECT(p.timeline().tracks[0].clips[1].id == *inserted);
+  EXPECT(p.timeline().tracks[0].clips[2].start == 2 * kSecond);
+  EXPECT(validate(p.timeline()).empty());
+
+  // Undo everything back to an empty project, then redo it all.
+  const Timeline last = p.timeline();
+  int steps = 0;
+  while (p.undo()) ++steps;
+  EXPECT(p.timeline() == emptyTimeline());
+  while (p.redo()) --steps;
+  EXPECT(steps == 0 && p.timeline() == last);
+
+  // A refused edit records no history.
+  Project q;
+  EXPECT(!q.rippleDelete(42) && !q.canUndo());
+}
+
+void unitFormat() {
+  EXPECT((FrameRate{30000, 1001}.frameTicks() * 30000 == kTicksPerSecond * 1001));
+  EXPECT((FrameRate{30, 1}.frameTicks() == kFrame));
+  EXPECT((FrameRate{11, 1}.frameTicks() == 0));  // 1/11 s is not a whole tick count
+  EXPECT(snapToFrame(1.0 / 30 * 7 + 0.001, FrameRate{}) == 7 * kFrame);
+  EXPECT(snapToFrame(-3, FrameRate{}) == 0 && snapToFrame(0.0 / 0.0, FrameRate{}) == 0);
+
+  Project p;
+  const auto a = p.addMedia(media("/Volumes/My Disk/100%\tcut\x7f.mov", 5 * kSecond));
+  REQUIRE(a);
+  REQUIRE(p.appendClip(0, *a, kFrame, 2 * kSecond));
+  REQUIRE(p.appendClip(1, *a, 0, kSecond));
+  const std::string text = serialize(p.timeline());
+  EXPECT(text.find("My%20Disk/100%25%09cut%7F.mov") != std::string::npos);
+  std::string error;
+  const auto back = parse(text, &error);
+  EXPECT(back && *back == p.timeline());
+
+  const auto rejects = [](std::string body, const char* why) {
+    std::string error;
+    const bool refused = !parse(body, &error).has_value();
+    expect(refused && !error.empty(), std::string("parse must refuse: ") + why);
+  };
+  const std::string head = "wam-timeline 1\nrate 30 1\nsize 1920 1080\nnext 9\n";
+  const std::string m = "media 1 3528000000 1 1 320 180 /a.mp4\n";
+  rejects("", "empty");
+  rejects("wam-timeline 2\nrate 30 1\nsize 1920 1080\nnext 9\nend\n", "future version");
+  rejects(head + m + "track video\nclip 2 1 0 705600000 0\n", "truncated");
+  rejects(head + m + "track video\nclip 2 1 0 705600000 0\nend", "unterminated");
+  rejects(head + "media 1 3528000000 1 1 320 180 a.mp4\ntrack video\nend\n", "relative path");
+  rejects(head + "media 1 3528000000 1 1 320 180 /a%zz.mp4\ntrack video\nend\n", "bad escape");
+  rejects(head + "media 1 3528000000 1 1 320 180 /a%2\ntrack video\nend\n", "short escape");
+  rejects(head + m + "track video\nclip 2 1 0 705600000 0\nclip 3 1 0 705600000 0\nend\n", "overlap");
+  rejects(head + m + "track video\nclip 2 1 -1 705600000 0\nend\n", "negative in");
+  rejects(head + m + "track video\nclip 2 1 0 99999999999999999999 0\nend\n", "overflowing number");
+  rejects(head + m + "track video\nclip 2 1 0 4000000000 0\nend\n", "out past the source");
+  rejects(head + m + "track video\nclip 9 1 0 705600000 0\nend\n", "id not below next");
+  rejects(head + m + "track video\nclip 1 1 0 705600000 0\nend\n", "clip id reuses a media id");
+  rejects(head + m + "track video\nclip 2 7 0 705600000 0\nend\n", "missing media");
+  rejects(head + "media 1 3528000000 0 1 0 0 /a.mp4\ntrack video\nclip 2 1 0 705600000 0\nend\n",
+          "audio-only media on a video track");
+  rejects(head + m + "track video\nend\nend\n", "content after end");
+  rejects(head + m + "track video\nclip  2 1 0 705600000 0\nend\n", "double space");
+  rejects(head + m + "track video\nclip +2 1 0 705600000 0\nend\n", "signed id");
+  rejects(head + "track video\n" + m + "end\n", "media after a track");
+  rejects("wam-timeline 1\nrate 30 0\nsize 1920 1080\nnext 9\ntrack video\nend\n", "zero denominator");
+  rejects("wam-timeline 1\nrate 30 1\nsize 1921 1080\nnext 9\ntrack video\nend\n", "odd width");
+  rejects(head + "end\n", "no tracks");
+  rejects(head + m + "track video\nend\n" + std::string(1, '\0'), "NUL byte");
+  EXPECT(parse(head + m + "track video\nclip 2 1 0 705600000 0\ntrack audio\nend\n").has_value());
+}
+
+// A random project built through Project's operations, checking the
+// accounting rule of each operation as it goes.
+struct Walk {
+  Project project;
+  std::vector<std::uint32_t> media;
+  bool accounting_held = true;
+  std::string trace;
+
+  Ticks frameTime(Random& r, Ticks limit) {
+    return r.range(0, std::max<Ticks>(limit / kFrame, 1)) * kFrame;
+  }
+
+  std::uint32_t someClip(Random& r) const {
+    std::vector<std::uint32_t> ids;
+    for (const Track& t : project.timeline().tracks)
+      for (const Clip& c : t.clips) ids.push_back(c.id);
+    return ids.empty() ? 0 : ids[static_cast<std::size_t>(r.range(0, static_cast<std::int64_t>(ids.size()) - 1))];
+  }
+
+  void step(Random& r) {
+    const Timeline before = project.timeline();
+    const Ticks horizon = before.duration() + 4 * kSecond;
+    const auto op = r.range(0, 10);
+    const std::size_t track = static_cast<std::size_t>(r.range(0, 1));
+    const std::uint32_t clip = someClip(r);
+    trace += std::to_string(op) + ' ';
+    switch (op) {
+      case 0:
+      case 1: {  // insert (or append)
+        const std::uint32_t m = media[static_cast<std::size_t>(r.range(0, static_cast<std::int64_t>(media.size()) - 1))];
+        const Media* source = before.findMedia(m);
+        if (source == nullptr) break;  // its addMedia was undone
+        const Ticks in = frameTime(r, source->duration - kFrame);
+        const Ticks out = std::min(source->duration, in + kFrame + frameTime(r, source->duration));
+        const Ticks at = op == 0 ? frameTime(r, horizon) : before.tracks[track].end();
+        if (project.insertClip(track, m, in, out, at)) {
+          const Track& now = project.timeline().tracks[track];
+          accounting_held &= contentOf(now) == contentOf(before.tracks[track]) + (out - in);
+          accounting_held &= now.end() == std::max(before.tracks[track].end(), at) + (out - in) ||
+                             (at > before.tracks[track].end() && now.end() == at + (out - in));
+        }
+        break;
+      }
+      case 2:
+        if (const auto ref = before.findClip(clip)) {
+          const Clip& c = before.tracks[ref->track].clips[ref->index];
+          if (project.split(clip, c.start + frameTime(r, c.duration()))) {
+            accounting_held &= contentOf(project.timeline().tracks[ref->track]) == contentOf(before.tracks[ref->track]);
+            accounting_held &= project.timeline().duration() == before.duration();
+          }
+        }
+        break;
+      case 3:
+        if (project.splitAll(frameTime(r, horizon)) > 0)
+          accounting_held &= project.timeline().duration() == before.duration();
+        break;
+      case 4:
+        if (const auto ref = before.findClip(clip)) {
+          const Clip c = before.tracks[ref->track].clips[ref->index];
+          if (project.rippleDelete(clip)) {
+            const Track& was = before.tracks[ref->track];
+            const Track& now = project.timeline().tracks[ref->track];
+            accounting_held &= contentOf(now) == contentOf(was) - c.duration();
+            if (gapFree(was)) accounting_held &= now.end() == was.end() - c.duration();
+          }
+        }
+        break;
+      case 5:
+        if (const auto ref = before.findClip(clip)) {
+          const Clip& c = before.tracks[ref->track].clips[ref->index];
+          project.trimStart(clip, std::max<Ticks>(0, c.start + (r.range(-30, 30) * kFrame)));
+        }
+        break;
+      case 6:
+        if (const auto ref = before.findClip(clip)) {
+          const Clip& c = before.tracks[ref->track].clips[ref->index];
+          project.trimEnd(clip, std::max<Ticks>(0, c.end() + (r.range(-30, 30) * kFrame)));
+        }
+        break;
+      case 7:
+        project.move(clip, track, frameTime(r, horizon));
+        break;
+      case 8:
+        if (const auto ref = before.findClip(clip)) {
+          if (project.reorder(clip, static_cast<std::size_t>(r.range(0, 4)))) {
+            const Track& was = before.tracks[ref->track];
+            const Track& now = project.timeline().tracks[ref->track];
+            accounting_held &= contentOf(now) == contentOf(was) && now.clips.size() == was.clips.size();
+            if (gapFree(was)) accounting_held &= gapFree(now) && now.end() == was.end();
+          }
+        }
+        break;
+      case 9:
+        project.undo();
+        break;
+      default:
+        project.redo();
+        break;
+    }
+  }
+
+  void seed(Random& r) {
+    const int count = static_cast<int>(r.range(1, 3));
+    for (int i = 0; i < count; ++i) {
+      const bool video = i == 0 || r.chance(2, 3);
+      const bool audio = !video || r.chance(1, 2);
+      const auto id = project.addMedia(
+          wam::editor::Media{0, "/synthetic/source " + std::to_string(i) + ".mp4",
+                             (r.range(1, 120)) * kFrame * 5, video, audio, video ? 640 : 0, video ? 360 : 0});
+      media.push_back(*id);
+    }
+  }
+};
+
+void properties() {
+  // No two clips on a track overlap, every reference resolves, every source
+  // range is in bounds -- after ANY sequence of operations, including undo
+  // and redo -- and each operation's duration accounting holds.
+  wam::test::forAll("timeline stays valid and accounted", 0x7100, 300, [](Random& r, std::ostream& describe) {
+    Walk walk;
+    walk.seed(r);
+    const int steps = static_cast<int>(r.range(1, 80));
+    for (int i = 0; i < steps; ++i) {
+      walk.step(r);
+      if (const std::string why = validate(walk.project.timeline()); !why.empty() || !walk.accounting_held) {
+        describe << "ops " << walk.trace << "-> " << (why.empty() ? "accounting" : why);
+        return false;
+      }
+    }
+    return true;
+  });
+
+  // undo then redo is the identity, and redo then undo is too.
+  wam::test::forAll("undo/redo are inverses", 0x7200, 300, [](Random& r, std::ostream& describe) {
+    Walk walk;
+    walk.seed(r);
+    const int steps = static_cast<int>(r.range(1, 60));
+    for (int i = 0; i < steps; ++i) walk.step(r);
+    const Timeline now = walk.project.timeline();
+    if (walk.project.undo() && !(walk.project.redo() && walk.project.timeline() == now)) {
+      describe << "undo;redo changed the timeline after " << walk.trace;
+      return false;
+    }
+    if (walk.project.redo()) {
+      const Timeline redone = walk.project.timeline();
+      if (!(walk.project.undo() && walk.project.redo() && walk.project.timeline() == redone)) {
+        describe << "redo;undo;redo changed the timeline after " << walk.trace;
+        return false;
+      }
+    }
+    // Under the history depth, undoing everything reaches the empty project.
+    while (walk.project.undo()) {}
+    if (!(walk.project.timeline() == emptyTimeline())) {
+      describe << "full undo did not reach the empty project after " << walk.trace;
+      return false;
+    }
+    return true;
+  });
+
+  // save -> load is exact.
+  wam::test::forAll("project file round-trips", 0x7300, 300, [](Random& r, std::ostream& describe) {
+    Walk walk;
+    walk.seed(r);
+    const int steps = static_cast<int>(r.range(0, 60));
+    for (int i = 0; i < steps; ++i) walk.step(r);
+    std::string error;
+    const auto back = parse(serialize(walk.project.timeline()), &error);
+    if (!back || !(*back == walk.project.timeline())) {
+      describe << "round trip failed (" << error << ") after " << walk.trace;
+      return false;
+    }
+    return true;
+  });
+
+  // The loader is a trust boundary: a damaged file is refused or yields a
+  // timeline that still satisfies every invariant -- never a crash, never an
+  // invalid model.
+  wam::test::forAll("damaged project files never load invalid", 0x7400, 2000, [](Random& r, std::ostream& describe) {
+    Walk walk;
+    walk.seed(r);
+    for (int i = 0; i < 20; ++i) walk.step(r);
+    std::string text = serialize(walk.project.timeline());
+    const int damage = static_cast<int>(r.range(1, 4));
+    static const char kBytes[] = {'0', '9', '-', ' ', '\n', '%', '/', 'x', '\0', '\r', '1'};
+    for (int i = 0; i < damage && !text.empty(); ++i) {
+      const auto at = static_cast<std::size_t>(r.range(0, static_cast<std::int64_t>(text.size()) - 1));
+      switch (r.range(0, 3)) {
+        case 0: text[at] = r.pick(kBytes); break;
+        case 1: text.insert(text.begin() + static_cast<std::ptrdiff_t>(at), r.pick(kBytes)); break;
+        case 2: text.erase(at, 1); break;
+        default: text.resize(at); break;
+      }
+    }
+    const auto loaded = parse(text);
+    if (loaded && !validate(*loaded).empty()) {
+      describe << "loaded an invalid timeline";
+      return false;
+    }
+    if (loaded && !(parse(serialize(*loaded)) == loaded)) {
+      describe << "a loaded timeline did not round-trip";
+      return false;
+    }
+    return true;
+  });
+}
+
+}  // namespace
+
+int main() {
+  unitOperations();
+  unitFormat();
+  properties();
+  if (failures == 0) std::cout << "timeline: all checks passed\n";
+  return failures == 0 ? 0 : 1;
+}
