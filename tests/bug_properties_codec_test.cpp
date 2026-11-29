@@ -10,6 +10,7 @@
 #include "media/mjpeg_admission.hpp"
 #include "media/subtitle_text.hpp"
 #include "media/audio_track_admission.hpp"
+#include "media/audio_downmix.hpp"
 #include "media/codec/aac.hpp"
 #include "media/live_caption_feed.hpp"
 #include "media/matroska_aac.hpp"
@@ -1382,9 +1383,103 @@ void codecFactsAreStatedOncePerCodec() {
                           std::to_string(failed) + " failing codec(s)");
 }
 
+// C-17 (B279, 4594f82): Apple's own multichannel-to-stereo conversion was
+// 10.7 dB low (a normalised Lt/Rt matrix) for AC-3 and silently dropped C,
+// LFE and both surrounds for FLAC, and each decoder emits its own channel
+// order. Rule, over random role lists in random order: the layout is admitted
+// iff it has exactly one L and one R, at most one C, LFE and Cs, and equal
+// Ls/Rs counts of at most two; and then the fold depends only on each
+// channel's ROLE, never its index: per-channel impulses (and a mixed frame)
+// come out as L' = L + 0.7071 C + 0.7071 sum(Ls) + 0.5 Cs (mirrored for R'),
+// LFE excluded, no normalisation.
+void downmixFollowsTheLabelNotTheIndex() {
+  forAll("C-17 the stereo fold is the role's, in any channel order", 0xB8200,
+         4000, [](Random &random, std::ostringstream &describe) {
+    constexpr AudioChannelRole kRoles[] = {
+        AudioChannelRole::Unmapped,      AudioChannelRole::Left,
+        AudioChannelRole::Right,         AudioChannelRole::Center,
+        AudioChannelRole::LowFrequency,  AudioChannelRole::SurroundLeft,
+        AudioChannelRole::SurroundRight, AudioChannelRole::SurroundCenter};
+    std::vector<AudioChannelRole> roles;
+    if (random.chance(3, 4)) {
+      // An admissible layout, shuffled.
+      roles = {AudioChannelRole::Left, AudioChannelRole::Right};
+      if (random.chance(1, 2)) roles.push_back(AudioChannelRole::Center);
+      if (random.chance(1, 2)) roles.push_back(AudioChannelRole::LowFrequency);
+      for (std::int64_t pair = random.range(0, 2); pair > 0; --pair) {
+        roles.push_back(AudioChannelRole::SurroundLeft);
+        roles.push_back(AudioChannelRole::SurroundRight);
+      }
+      if (random.chance(1, 2)) roles.push_back(AudioChannelRole::SurroundCenter);
+      if (roles.size() > kMaximumDownmixSourceChannels) roles.pop_back();
+      for (std::size_t i = roles.size(); i > 1; --i)
+        std::swap(roles[i - 1], roles[static_cast<std::size_t>(
+                                    random.range(0, static_cast<std::int64_t>(i) - 1))]);
+    } else {
+      for (std::int64_t n = random.range(0, 9); n > 0; --n)
+        roles.push_back(random.pick(kRoles));
+    }
+    std::array<int, 8> count{};
+    for (const AudioChannelRole role : roles) {
+      ++count[static_cast<std::size_t>(role)];
+      describe << static_cast<int>(role) << ' ';
+    }
+    const auto n = [&](AudioChannelRole role) {
+      return count[static_cast<std::size_t>(role)];
+    };
+    const bool admissible =
+        roles.size() >= 2 && roles.size() <= kMaximumDownmixSourceChannels &&
+        n(AudioChannelRole::Unmapped) == 0 && n(AudioChannelRole::Left) == 1 &&
+        n(AudioChannelRole::Right) == 1 && n(AudioChannelRole::Center) <= 1 &&
+        n(AudioChannelRole::LowFrequency) <= 1 &&
+        n(AudioChannelRole::SurroundCenter) <= 1 &&
+        n(AudioChannelRole::SurroundLeft) <= 2 &&
+        n(AudioChannelRole::SurroundLeft) == n(AudioChannelRole::SurroundRight);
+    const StereoDownmixMatrix matrix = buildStereoDownmixMatrix(roles);
+    if (matrix.admitted() != admissible) {
+      describe << "admitted " << matrix.admitted();
+      return false;
+    }
+    if (!admissible) return true;
+
+    // Frame k drives channel k alone; the last frame drives every channel.
+    const std::size_t channels = roles.size(), frames = channels + 1;
+    std::vector<float> in(channels * frames, 0.0F);
+    for (std::size_t k = 0; k < channels; ++k) {
+      in[k * channels + k] = static_cast<float>(random.unit() * 2 - 1);
+      in[channels * channels + k] = static_cast<float>(random.unit() * 2 - 1);
+    }
+    std::vector<float> out = in;
+    applyStereoDownmix(matrix, out, frames);
+    for (std::size_t f = 0; f < frames; ++f) {
+      double left = 0, right = 0;
+      for (std::size_t k = 0; k < channels; ++k) {
+        const double v = in[f * channels + k];
+        switch (roles[k]) {
+        case AudioChannelRole::Left: left += v; break;
+        case AudioChannelRole::Right: right += v; break;
+        case AudioChannelRole::Center: left += v * M_SQRT1_2; right += v * M_SQRT1_2; break;
+        case AudioChannelRole::SurroundLeft: left += v * M_SQRT1_2; break;
+        case AudioChannelRole::SurroundRight: right += v * M_SQRT1_2; break;
+        case AudioChannelRole::SurroundCenter: left += v * 0.5; right += v * 0.5; break;
+        default: break;
+        }
+      }
+      if (std::fabs(out[2 * f] - left) > 1e-5 ||
+          std::fabs(out[2 * f + 1] - right) > 1e-5) {
+        describe << "frame " << f << ": got " << out[2 * f] << ','
+                 << out[2 * f + 1] << " want " << left << ',' << right;
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
 }  // namespace
 
 int main() {
+  downmixFollowsTheLabelNotTheIndex();
   codecFactsAreStatedOncePerCodec();
   liveCaptionsMatchALinearScan();
   heAacIsRefusedWhereverItIsSignalled();
