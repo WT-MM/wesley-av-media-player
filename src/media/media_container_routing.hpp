@@ -83,6 +83,11 @@ inline constexpr MediaFileExtensionRow kMediaFileExtensions[] = {
     {".mpegts", MediaSourceBackendKind::MpegTs, false},
     {".rm", MediaSourceBackendKind::Libavformat, false},
     {".rmvb", MediaSourceBackendKind::Libavformat, false},
+#if defined(WAM_ENABLE_WSC)
+    // A raw WSC stream: the Matroska source serves it through a synthesized
+    // Matroska view of the file (media/wsc_stream.hpp).
+    {".wsc", MediaSourceBackendKind::Matroska, false},
+#endif
     {".m3u", std::nullopt, true},
     {".m3u8", std::nullopt, true},
     {".pls", std::nullopt, true},

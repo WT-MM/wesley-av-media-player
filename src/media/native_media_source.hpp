@@ -139,6 +139,10 @@ enum class MediaCodec : std::uint8_t {
   // carries it in ASF. No Apple decoder exists; WAM's LGPL WMV3 library
   // decodes it in software.
   Wmv3,
+  // WSC (WAM Screen Codec): lossless 8-bit RGB/RGBA screen content in
+  // Matroska (V_WSC) or a raw .wsc stream, decoded by the vendored Rust codec.
+  // Only a WAM_ENABLE_WSC build ever produces it; elsewhere it is inert.
+  Wsc,
 };
 
 enum class MediaCodecConfigurationKind : std::uint8_t {

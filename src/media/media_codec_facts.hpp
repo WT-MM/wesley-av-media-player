@@ -196,7 +196,7 @@ struct MediaCodecFacts {
   std::uint8_t intrinsicReorderDepth{0};
 };
 
-inline constexpr std::array<MediaCodecFacts, 27> kMediaCodecFacts{{
+inline constexpr std::array<MediaCodecFacts, 28> kMediaCodecFacts{{
     {.codec = MediaCodec::Unknown, .kind = MediaCodecKind::Unknown},
     {.codec = MediaCodec::H264, .kind = MediaCodecKind::Video,
      .coreMediaType = 0x61766331U /* 'avc1' */,
@@ -405,6 +405,16 @@ inline constexpr std::array<MediaCodecFacts, 27> kMediaCodecFacts{{
      .configurationKind = MediaCodecConfigurationKind::CodecPrivate,
      .carriesConfigurationRecord = true, .statesCodedSampleFormat = true,
      .previewScrubAdmitted = true},
+    // WSC, like WMV3, is decoded by a software stage that reads its record --
+    // the 32-byte stream header carried as CodecPrivate -- directly, so no
+    // atom carries it into CoreMedia. 'wscv' is WAM's own code; VideoToolbox
+    // refuses it. The coded format is RGB/RGBA, which MediaVideoSampleFormat
+    // (a YCbCr vocabulary) cannot state, so it states none: the stage pins its
+    // output surface format instead. Decode order is presentation order.
+    {.codec = MediaCodec::Wsc, .kind = MediaCodecKind::Video,
+     .coreMediaType = 0x77736376U /* 'wscv' */,
+     .configurationKind = MediaCodecConfigurationKind::CodecPrivate,
+     .carriesConfigurationRecord = true, .previewScrubAdmitted = true},
 }};
 
 // CoreAudio's mono and stereo channel layout tags (kAudioChannelLayoutTag_Mono
@@ -489,7 +499,7 @@ mediaCodecFacts(MediaCodec codec) noexcept {
 
 // The last enumerator of the frozen, append-only MediaCodec. Appending one
 // without adding its row fails the coverage assertion below.
-inline constexpr MediaCodec kLastMediaCodec = MediaCodec::Wmv3;
+inline constexpr MediaCodec kLastMediaCodec = MediaCodec::Wsc;
 inline constexpr std::size_t kMediaCodecCount =
     static_cast<std::size_t>(kLastMediaCodec) + 1U;
 

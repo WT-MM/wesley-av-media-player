@@ -106,6 +106,17 @@ if(APPLE OR WAM_BUILD_APP)
     # fallback than never selecting it.
     target_compile_definitions(wam_native_core PUBLIC WAM_ENABLE_SOFTWARE_VP8)
   endif()
+  if(WAM_ENABLE_WSC)
+    # The same rule as VP8: the demuxer names V_WSC only in a build that links
+    # the codec. The codec is a static, std-only archive, so this adds no
+    # dylib edge to anything that links the core (the QuickLook appex
+    # included).
+    target_sources(wam_native_core PRIVATE
+      src/media/wsc_stream.hpp
+      src/media/wsc_stream.cpp)
+    target_compile_definitions(wam_native_core PUBLIC WAM_ENABLE_WSC)
+    target_link_libraries(wam_native_core PUBLIC wam_rust_wsc_ffi)
+  endif()
 endif()
 
 if(APPLE)

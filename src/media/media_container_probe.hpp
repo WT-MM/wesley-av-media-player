@@ -31,6 +31,10 @@ containerBackendForBytes(std::span<const std::byte> bytes,
        (std::uint32_t(bytes[2]) << 8) | std::uint32_t(bytes[3])) ==
           matroska::kEbmlHeaderId)
     return MediaSourceBackendKind::Matroska;
+#if defined(WAM_ENABLE_WSC)
+  if (match(0, "WSCS", 4))
+    return MediaSourceBackendKind::Matroska;
+#endif
   // The demuxer's own framing rule; with the window as the file size it asks
   // for as many sync confirmations as the window can hold.
   mpegts::MpegTsFraming framing;

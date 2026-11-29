@@ -64,6 +64,23 @@ if(NOT WAM_ENABLE_SOFTWARE_VP8)
     "fallback.")
 endif()
 
+# WSC (WAM Screen Codec) is a research lossless screen-content codec, decoded
+# by the vendored Rust crate in third_party/wsc through its C ABI. OFF by
+# default: an OFF build compiles none of it and behaves exactly as before. ON
+# needs cargo (on PATH or in ~/.cargo/bin) and builds offline. See
+# docs/wsc/PLAYBACK.md.
+option(WAM_ENABLE_WSC
+  "Play WSC screen-codec video (Matroska V_WSC and raw .wsc); research" OFF)
+if(WAM_ENABLE_WSC)
+  if(NOT APPLE)
+    message(FATAL_ERROR "WAM_ENABLE_WSC is available only on macOS")
+  endif()
+  include(cmake/RustCrate.cmake)
+  wam_add_rust_crate(wsc_ffi "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wsc/wsc-ffi")
+  target_include_directories(wam_rust_wsc_ffi INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wsc/wsc-ffi/include")
+endif()
+
 set(WAM_FFMPEG_LGPL_ROOT "${CMAKE_SOURCE_DIR}/third_party/ffmpeg-lgpl" CACHE PATH
     "Pinned native FFmpeg LGPL installation")
 option(WAM_ENABLE_AVFORMAT_STAGE "Build the native libavformat demux stage" ${APPLE})

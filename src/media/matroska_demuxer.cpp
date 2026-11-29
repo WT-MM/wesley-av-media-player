@@ -1,6 +1,9 @@
 #include "media/software_color_qualification.hpp"
 #include "media/audio_track_admission.hpp"
 #include "media/matroska_demuxer.hpp"
+#if defined(WAM_ENABLE_WSC)
+#include "media/wsc_stream.hpp"
+#endif
 #include "media/software_audio_packet.hpp"
 
 #include "media/audio_codec_timing.hpp"
@@ -507,6 +510,13 @@ inline constexpr MatroskaCodecRow kMatroskaCodecs[] = {
     // makeVideoDescriptor synthesizes from the key frame, as for VP9.
     {"V_VP8", 1, MediaCodec::Vp8, MediaCodecConfigurationKind::VpcC, false,
      MatroskaAudioBuilder::None},
+#endif
+#if defined(WAM_ENABLE_WSC)
+    // WSC, by the same rule as VP8: selectable exactly when this build linked
+    // its software stage. CodecPrivate is the 32-byte WSC stream header and
+    // each Block one complete frame record (docs/wsc/PLAYBACK.md).
+    {"V_WSC", 1, MediaCodec::Wsc, MediaCodecConfigurationKind::CodecPrivate,
+     false, MatroskaAudioBuilder::None},
 #endif
     // The Apple builder derives the codec from the track itself.
     {"A_ALAC", 2, MediaCodec::Unknown, MediaCodecConfigurationKind::None,
@@ -1032,6 +1042,25 @@ constexpr std::size_t kVp9KeyframeProbeClusters{4};
         return false;
       }
     }
+#if defined(WAM_ENABLE_WSC)
+  } else if (codec == MediaCodec::Wsc) {
+    // The codec validates its own header; the track states 8-bit RGB(A),
+    // which the YCbCr sample-format vocabulary has no value for (see the
+    // facts row), and no colour description.
+    const auto stream = wsc::parseStreamHeader(configuration);
+    if (!stream || !limits.codedDimensionsAdmitted(stream->width, stream->height)) {
+      return false;
+    }
+    VideoCodecConfigurationFacts wscFacts;
+    wscFacts.codec = codec;
+    wscFacts.kind = kind;
+    wscFacts.sampleFormat = MediaVideoSampleFormat::Unknown;
+    wscFacts.width = stream->width;
+    wscFacts.height = stream->height;
+    wscFacts.bitDepth = 8;
+    inspection.facts = wscFacts;
+    inspection.error = VideoCodecConfigurationError::None;
+#endif
   } else if (codec == MediaCodec::Mpeg4Visual) {
     // CodecPrivate is the raw start-code-delimited VisualObjectSequence, which
     // is where every fact lives -- including the profile gate that refuses
@@ -4952,8 +4981,21 @@ MatroskaPrepareOutcome prepareMatroskaLocalFile(
     return {MediaSourceOpenStatus::Failed, MediaRefusalClass::Io, nullptr,
             "could not open the local Matroska file"};
   }
+  std::shared_ptr<SeekableByteReader> document = reader;
+#if defined(WAM_ENABLE_WSC)
+  // A raw WSC stream is served as the Matroska document it maps onto
+  // (wsc::makeRawMatroskaView); the file's own reader keeps proving identity.
+  if (wsc::startsWithRawStream(*reader)) {
+    std::string error;
+    document = wsc::makeRawMatroskaView(reader, &error);
+    if (document == nullptr) {
+      return {MediaSourceOpenStatus::Failed,
+              MediaRefusalClass::InvalidContainer, nullptr, std::move(error)};
+    }
+  }
+#endif
   MatroskaPrepareOutcome outcome =
-      prepareMatroska(reader, path, options, cancellation, rejectedAudio);
+      prepareMatroska(document, path, options, cancellation, rejectedAudio);
   if (outcome.asset) {
     const_cast<AssetState*>(outcome.asset->impl_->state.get())->localReader =
         std::move(reader);
