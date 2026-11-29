@@ -601,6 +601,16 @@ static_assert(matroskaCodecTableConsistent());
   return first == tracks.end() ? nullptr : &*first;
 }
 
+[[nodiscard]] const TrackEntry* chooseAudioTrack(
+    const std::vector<TrackEntry>& tracks,
+    const MediaSourceOpenOptions& requested,
+    EbmlDocumentType documentType) noexcept {
+  return requested.selection.ignoreAudio
+             ? nullptr
+             : chooseTrack(tracks, 2, requested.selection.preferredAudio,
+                           documentType);
+}
+
 // CodecDelay and SeekPreRoll are refused by default (allowCodecDelay false):
 // honouring a delay the pipeline did not actually apply is a silent A/V shift.
 // Only the audio descriptors pass allowCodecDelay, each of which then proves
@@ -4023,6 +4033,7 @@ namespace {
   // A file with no audio track at all is a different thing entirely and
   // stays admitted video-only, which is the correct silent-video path.
   const bool audioTrackPresent =
+      !requested.selection.ignoreAudio &&
       std::any_of(tracks.begin(), tracks.end(), [](const TrackEntry& track) {
         return track.enabled && track.type == 2;
       });
@@ -4200,8 +4211,7 @@ inline constexpr AudioHeaderVerdictRow kAudioHeaderVerdicts[] = {
   }
   const TrackEntry* video =
       chooseTrack(tracks, 1, requested.selection.preferredVideo, documentType);
-  const TrackEntry* audio =
-      chooseTrack(tracks, 2, requested.selection.preferredAudio, documentType);
+  const TrackEntry* audio = chooseAudioTrack(tracks, requested, documentType);
   if (auto refusal =
           trackSelectionRefusal(tracks, video, audio, requested)) {
     return refusal;
@@ -4528,8 +4538,7 @@ MatroskaPrepareOutcome prepareMatroska(
           probe.tracks,
           chooseTrack(probe.tracks, 1, requested.selection.preferredVideo,
                       probeType),
-          chooseTrack(probe.tracks, 2, requested.selection.preferredAudio,
-                      probeType),
+          chooseAudioTrack(probe.tracks, requested, probeType),
           state->limits);
       directoryDriven =
           prepareFromSegmentDirectory(metadata, probe, provisional,
@@ -4606,8 +4615,8 @@ MatroskaPrepareOutcome prepareMatroska(
                         : EbmlDocumentType::Matroska;
     const TrackEntry* video = chooseTrack(
         document.tracks, 1, requested.selection.preferredVideo, documentType);
-    const TrackEntry* audio = chooseTrack(
-        document.tracks, 2, requested.selection.preferredAudio, documentType);
+    const TrackEntry* audio =
+        chooseAudioTrack(document.tracks, requested, documentType);
     if (auto refusal = trackSelectionRefusal(document.tracks, video, audio,
                                              requested)) {
       return *refusal;

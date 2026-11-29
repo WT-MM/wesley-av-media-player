@@ -242,7 +242,8 @@ bool equalSelection(const MediaTrackSelection& lhs,
          lhs.preferredAudio == rhs.preferredAudio &&
          lhs.preferredSubtitle == rhs.preferredSubtitle &&
          lhs.requireVideo == rhs.requireVideo &&
-         lhs.requireAudio == rhs.requireAudio;
+         lhs.requireAudio == rhs.requireAudio &&
+         lhs.ignoreAudio == rhs.ignoreAudio;
 }
 
 bool equalLimits(const MediaSourceLimits& lhs,
