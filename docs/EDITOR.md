@@ -72,7 +72,7 @@ Read against the captures `editor-scratch/final-{1440,1920}-{light,dark}.png`
 | Trim | drag a clip's edge |
 | Cut | Blade tool and click, or ⌘K at the playhead |
 | Delete | ⌫ ripple delete, ⇧⌫ delete leaving a gap |
-| Dissolve | ⌘D at the cut after the selected V1 clip (1 s, clamped to the handles); right-click a marker to remove |
+| Dissolve | ⌘D at the cut after the selected clip, on any video track (1 s, clamped to the handles); right-click a marker to remove |
 | Slip / Slide / Roll | Y, U, N tools: drag a clip's content under it, a clip between its neighbours, or a cut; ⌘-drag an edge with the Selection tool for a ripple trim |
 | Markers | M at the playhead, ⇧M on the selected clip, ⇧⌘← ⇧⌘→ between them, Sequence > Markers… to list, rename, delete; snapping catches them |
 | Labels, tracks | right-click a clip for a colour Label; right-click a track header to move it up or down or delete it |
@@ -290,7 +290,11 @@ expose.
 
 Two live layers in the program monitor: a cross-dissolve, and an upper-track
 clip that does not cover the frame (placed, translucent or keyed) over the
-clip beneath it. The two sessions that make cuts gap-free make this too:
+clip beneath it. A dissolve on an upper track plays as a dissolve when both
+its clips cover the frame (nothing beneath shows); a placed or translucent
+upper pair previews as a cut at its edit, over the clip beneath, since the
+two sessions are taken by the pair and none is left for that clip. The
+export dissolves it either way. The two sessions that make cuts gap-free make this too:
 - **The base** plays in the program session and drives the playhead. Through
   a dissolve it plays on into its handle until the dissolve ends.
 - **The top** plays in the second session. It is usually pre-cued on that
@@ -320,7 +324,8 @@ need a window-server capture, which a locked screen does not give; that leg
 reports itself skipped then, and `ui_editorviewer` does the same.
 
 **Ceilings:**
-- Two layers at most: a third visible track is not previewed.
+- Two layers at most: a third visible track is not previewed, and a placed
+  or translucent dissolve on an upper track previews as a cut.
 - Effects and keyframes compose with compositing (the top's transform and
   LUT are its own); a dissolve shows each clip's effects.
 - The top session runs on its own clock and is re-seeked past a 120 ms
@@ -508,8 +513,15 @@ one FFmpeg argument list, never a shell string.
   (sample-exact `ns`). Every later video track is overlaid in order — each
   clip letterboxed on a transparent pad, held back to its start with
   transparent frames — so the top track covers those below except where it
-  is letterboxed. Upper-track sound and audio-track clips are delayed (in
-  samples) and mixed with `normalize=0`.
+  is letterboxed. Clips joined by dissolves on an upper track are one run:
+  each is placed on a full transparent frame (its handles included, as on
+  the base), the frames are `premultiply`ed so `xfade` blends colour and
+  coverage alike, A·(1−t) + B·t, then `unpremultiply`ed and the run laid
+  over once. Straight alpha would dim wherever only one clip covers, and
+  fading two overlays separately would let the track beneath show through
+  by t(1−t). Upper-track sound and audio-track clips are delayed (in
+  samples) and mixed with `normalize=0`; a run's sound crossfades with
+  linear ramps over each dissolve.
 - **Per clip**: speed is `setpts=(PTS-STARTPTS)*64/speed` on the picture
   and an `atempo` chain (each 0.5–2) on the sound; gain is `volume`, fades
   `afade curve=tri` at sample positions; a linked picture contributes no
@@ -518,7 +530,11 @@ one FFmpeg argument list, never a shell string.
   by `colorchannelmixer` for opacity; titles are the PNG above. Stream
   copy is refused for any of these, and for hidden or muted tracks. The output always has exactly
   `round(duration / frame)` frames (a property); the end-to-end test also
-  checks the colours of a red-to-blue dissolve and a picture-in-picture.
+  checks the colours of a red-to-blue dissolve and a picture-in-picture,
+  and of a red-to-blue dissolve on V2 over green: full frame (124, 1, 122)
+  mid-way; into a quarter-size box, (124, 1, 122) inside it and
+  (123, 63, 2) where only the outgoing clip covers; both boxed, green
+  (1, 126, 0) outside the box.
 
 ## Project file format (version 7)
 
@@ -538,7 +554,7 @@ clip <id> <media> <in> <out> <start> [key=value ...]
 key <clip> <opacity|x|y|scale|gain> <at> <value> <linear|ease>       (v5)
 cmarker <clip> <at> <colour> <name|->                                (v6)
 ...
-dissolve <clip> <duration>       at the cut after <clip>
+dissolve <clip> <duration>       at the cut after <clip> (any video track)
 ...
 marker <at> <colour> <name|->    timeline markers                    (v6)
 end
@@ -702,9 +718,11 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
   - compound clips;
   - one clock for preview sound: unlinked sound stays 35–80 ms behind; see
     the design.
-- **Preview:** at most two layers live; the native route's effect and
-  composite pixels are checked only while the screen is unlocked. The
-  two-up trim view shows frames as cut, without their effects.
+- **Preview:** at most two layers live (a placed or translucent dissolve
+  on an upper track previews as a cut; the export dissolves it); the
+  native route's effect and composite pixels are checked only while the
+  screen is unlocked. The two-up trim view shows frames as cut, without
+  their effects.
 - **Source monitor:** a tab, not a second monitor beside Program (at
   1440×900 two monitors would leave neither a usable picture); titles do
   not open in it; its marks are remembered per source for the session,

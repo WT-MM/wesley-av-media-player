@@ -341,7 +341,7 @@ QtObject {
         enabled: actions.editor.selectedClip > 0 && actions.idle
         onActivated: actions.editor.nudgeSelected(1)
     }
-    // The selected clip's cut to the next one on V1.
+    // The selected clip's cut to the next one on its track.
     readonly property bool selectedHasDissolve: actions.editor.selectedHasDissolve
     readonly property PlayerActions.Command addDissolve: PlayerActions.Command {
         text: "Add Cross-Dissolve"

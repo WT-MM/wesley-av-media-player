@@ -711,8 +711,9 @@ std::string toFcpxml(const Timeline& timeline, const std::string& title, Dropped
       spine.push_back({c.start, c.end(), &c, {}});
       at = c.end();
     }
-    if (!v1->transitions.empty()) notes.add("dissolve(s), written as cuts", "", int(v1->transitions.size()));
   }
+  for (const Track& track : timeline.tracks)
+    if (!track.transitions.empty()) notes.add("dissolve(s), written as cuts", "", int(track.transitions.size()));
   if (timeline.duration() > at) spine.push_back({at, timeline.duration(), nullptr, {}});
   int up = 0, down = 0;
   for (const Track& track : timeline.tracks) {

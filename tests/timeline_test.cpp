@@ -149,6 +149,23 @@ void unitTransitions() {
   const auto v2 = q.addTrack(TrackKind::Video);
   const auto a2 = q.addTrack(TrackKind::Audio);
   EXPECT(v2 == 1u && a2 == 3u && q.timeline().tracks[1].kind == TrackKind::Video);
+
+  // Upper video tracks take dissolves by the same rules: added, kept
+  // through a track move, saved, undone, and pruned by an edit.
+  const auto u = q.appendClip(*v2, *m, 0, 4 * kSecond);
+  const auto w = q.appendClip(*v2, *m, 5 * kSecond, 8 * kSecond);
+  REQUIRE(u && w);
+  EXPECT(q.addTransition(*u, kSecond));
+  REQUIRE(q.timeline().tracks[1].transitions.size() == 1);
+  EXPECT(q.timeline().tracks[1].transitions[0].duration == kSecond && validate(q.timeline()).empty());
+  const auto saved = parse(serialize(q.timeline()));
+  EXPECT(saved && *saved == q.timeline());
+  EXPECT(q.moveTrack(1, 0) && q.timeline().tracks[0].transitions.size() == 1);  // now on V1
+  EXPECT(q.undo() && q.timeline().tracks[1].transitions.size() == 1);
+  EXPECT(q.undo() && q.timeline().tracks[1].transitions.empty());
+  EXPECT(q.redo() && q.timeline().tracks[1].transitions.size() == 1);
+  EXPECT(q.trimEnd(*u, 3 * kSecond) && q.timeline().tracks[1].transitions.empty());  // the pair no longer touches
+  EXPECT(validate(q.timeline()).empty());
 }
 
 void unitVersion3() {
@@ -628,6 +645,7 @@ void unitFormat() {
   rejects(head2 + m + "track video\nclip 2 1 705600000 1411200000 0\nclip 3 1 0 705600000 705600000\ndissolve 2 23520000\nend\n",
           "dissolve without a handle before the incoming clip");
   rejects(head2 + m + "track video\ntrack audio\n" + two + "dissolve 2 23520000\nend\n", "dissolve on an audio track");
+  EXPECT(parse(head2 + m + "track video\ntrack video\n" + two + "dissolve 2 23520000\ntrack audio\nend\n").has_value());
   rejects(head + m + "track video\nclip 2 1 0 705600000 0\n", "truncated");
   rejects(head + m + "track video\nclip 2 1 0 705600000 0\nend", "unterminated");
   rejects(head + "media 1 3528000000 1 1 320 180 a.mp4\ntrack video\nend\n", "relative path");

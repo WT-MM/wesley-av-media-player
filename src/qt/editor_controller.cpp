@@ -883,7 +883,7 @@ bool EditorController::addDissolve(int clipId, double seconds) {
   if (!editable(std::uint32_t(clipId)))
     return false;
   if (!project_.addTransition(std::uint32_t(clipId), ed::snapToFrame(seconds, project_.timeline().rate))) {
-    setStatus(QStringLiteral("A dissolve needs a clip right after this one on V1, and source to spare on both sides."));
+    setStatus(QStringLiteral("A dissolve needs a picture right after this one on its track, and source to spare on both sides."));
     return false;
   }
   edited();
@@ -1746,34 +1746,53 @@ std::optional<EditorController::Composite> EditorController::compositeAt(Ticks a
   }
   if (layers.empty())
     return std::nullopt;
-  const ed::Clip &top = layers[0].second;
-  if (layers[0].first != first_video) {
-    // KNOWN CEILING: two layers. A third visible track's clip is not shown.
-    const Ticks local = at - top.start;
-    const auto keyed = [&](ed::KeyParam param) { return std::int32_t(std::lround(ed::keyedAt(top, param, local))); };
-    const std::int32_t opacity = keyed(ed::KeyParam::Opacity), pos_x = keyed(ed::KeyParam::PosX),
-                       pos_y = keyed(ed::KeyParam::PosY), scale = keyed(ed::KeyParam::Scale);
-    // A crop, rotation or flip-free transform can uncover what is beneath
-    // (the export's rotate leaves transparent corners): composite then too.
-    const bool covers = pos_x == 0 && pos_y == 0 && scale >= ed::kPlacementUnity && opacity == ed::kPlacementUnity &&
-                        !(top.effects.transform() && (top.effects.crop_l || top.effects.crop_t || top.effects.crop_r ||
-                                                      top.effects.crop_b || top.effects.rotation_cdeg));
-    if (covers || layers.size() < 2)
-      return std::nullopt;
-    return Composite{layers[1].second, top, double(opacity) / ed::kPlacementUnity, false, top.end(), pos_x, pos_y,
-                     scale};
-  }
-  // A dissolve on V1 with nothing over it.
-  const ed::Track &v1 = t.tracks[*first_video];
-  for (const ed::Transition &transition : v1.transitions) {
+  // An upper-track picture at its keyframed placement, and whether it hides
+  // everything beneath. A crop, rotation or flip-free transform can uncover
+  // what is beneath (the export's rotate leaves transparent corners).
+  struct Placed {
+    std::int32_t opacity, pos_x, pos_y, scale;
+    bool covers;
+  };
+  const auto placedAt = [&](const ed::Clip &clip) {
+    const Ticks local = at - clip.start;
+    const auto keyed = [&](ed::KeyParam param) { return std::int32_t(std::lround(ed::keyedAt(clip, param, local))); };
+    Placed p{keyed(ed::KeyParam::Opacity), keyed(ed::KeyParam::PosX), keyed(ed::KeyParam::PosY),
+             keyed(ed::KeyParam::Scale), false};
+    p.covers = p.pos_x == 0 && p.pos_y == 0 && p.scale >= ed::kPlacementUnity && p.opacity == ed::kPlacementUnity &&
+               !(clip.effects.transform() && (clip.effects.crop_l || clip.effects.crop_t || clip.effects.crop_r ||
+                                              clip.effects.crop_b || clip.effects.rotation_cdeg));
+    return p;
+  };
+  // A dissolve on the topmost picture's track: V1's, or an upper track's
+  // whose pair both cover the frame (then it hides what is beneath, as on
+  // export). KNOWN CEILING: an upper dissolve that is placed or translucent
+  // previews as a cut at its edit (the two sessions are its two clips, and
+  // nothing is left for the track beneath); the export dissolves it.
+  const std::size_t top_track = layers[0].first;
+  const ed::Track &track = t.tracks[top_track];
+  for (const ed::Transition &transition : track.transitions) {
     const auto ref = t.findClip(transition.after);
-    if (!ref || ref->index + 1 >= v1.clips.size())
+    if (!ref || ref->index + 1 >= track.clips.size())
       continue;
-    const ed::Clip &a = v1.clips[ref->index];
-    const ed::Clip &b = v1.clips[ref->index + 1];
+    const ed::Clip &a = track.clips[ref->index];
+    const ed::Clip &b = track.clips[ref->index + 1];
     const Ticks half = transition.duration / 2, cut = a.end();
-    if (cut - half <= at && at < cut + half)
+    if (cut - half <= at && at < cut + half) {
+      // (A title is drawn over the viewer, not played: no session for it.)
+      if (t.findMedia(a.media)->isTitle() || t.findMedia(b.media)->isTitle() ||
+          (top_track != first_video && !(placedAt(a).covers && placedAt(b).covers)))
+        break;
       return Composite{a, b, double(at - (cut - half)) / double(transition.duration), true, cut + half};
+    }
+  }
+  const ed::Clip &top = layers[0].second;
+  if (top_track != first_video) {
+    // KNOWN CEILING: two layers. A third visible track's clip is not shown.
+    const Placed p = placedAt(top);
+    if (p.covers || layers.size() < 2)
+      return std::nullopt;
+    return Composite{layers[1].second, top, double(p.opacity) / ed::kPlacementUnity, false, top.end(), p.pos_x,
+                     p.pos_y, p.scale};
   }
   return std::nullopt;
 }

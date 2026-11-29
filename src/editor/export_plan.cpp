@@ -429,8 +429,8 @@ ExportPlan planTimelineExport(const Timeline& requested, const FactsByMedia& fac
     plan.error = "The timeline is empty.";
     return plan;
   }
-  // The first video track is the base sequence (dissolves live there); every
-  // later video track is overlaid on it in order, the last on top.
+  // The first video track is the base sequence; every later video track is
+  // overlaid on it in order, the last on top.
   const Track* main = nullptr;
   std::vector<const Track*> overlays;
   for (const Track& track : timeline.tracks) {
@@ -549,6 +549,11 @@ ExportPlan planTimelineExport(const Timeline& requested, const FactsByMedia& fac
     return inputs++;
   };
 
+  // `var` (a filter's clock) less `shift`: a clip's own time when its
+  // stream starts that far before it.
+  const auto shifted = [](const char* var, Ticks shift) {
+    return shift == 0 ? std::string(var) : '(' + std::string(var) + '-' + micros(shift, false) + ')';
+  };
   // One clip's sound, `samples` long, the clip starting `offset` samples in
   // (a dissolve's handle): from its input (after the seek's lead), stretched
   // to the clip's speed with pitch kept, conformed, then gain and fades --
@@ -559,7 +564,8 @@ ExportPlan planTimelineExport(const Timeline& requested, const FactsByMedia& fac
     chain << '[' << in << ":a:0]atrim=start=" << micros(lead, false) << ",asetpts=PTS-STARTPTS," << tempo(clip.speed)
           << audio_format << ",apad,atrim=end_sample=" << samples << ",asetpts=PTS-STARTPTS";
     // Gain keyframes: dB along the keys, per frame of samples.
-    if (const std::string db = keyedExpression(clip, KeyParam::Gain, "t", 0.01); !db.empty())
+    const std::string clock = shifted("t", mulDivRound(offset, kTicksPerSecond, kExportSampleRate));
+    if (const std::string db = keyedExpression(clip, KeyParam::Gain, clock, 0.01); !db.empty())
       chain << ",volume=eval=frame:volume='pow(10\\,(" << commas(db) << ")/20)'";
     else if (clip.gain_cdb != 0)
       chain << ",volume=" << decibels(clip.gain_cdb);
@@ -572,9 +578,10 @@ ExportPlan planTimelineExport(const Timeline& requested, const FactsByMedia& fac
     }
     return chain.str();
   };
-  // A clip's picture, `frames` long: a title's alpha fades with the clip's
-  // fades; video is retimed by its speed.
-  const auto picture = [&](const std::string& in, const Clip& clip, std::int64_t frames) {
+  // A clip's picture, `frames` long, the clip starting `shift` in (a
+  // dissolve's handle): a title's alpha fades with the clip's fades; video
+  // is retimed by its speed.
+  const auto picture = [&](const std::string& in, const Clip& clip, std::int64_t frames, Ticks shift) {
     std::ostringstream chain;
     chain << '[' << in << ":v:0]setpts=(PTS-STARTPTS)" << stretch(clip.speed) << ",fps=" << formatRate(rate)
           << ",tpad=stop_mode=clone:stop=-1,trim=end_frame=" << frames << ",setpts=PTS-STARTPTS";
@@ -597,9 +604,10 @@ ExportPlan planTimelineExport(const Timeline& requested, const FactsByMedia& fac
     if (fx.colour()) chain << ",lut3d=file=" << filterPath(luts.at(clip.id)) << ":interp=tetrahedral";
     if (timeline.findMedia(clip.media)->isTitle()) {
       chain << ",format=yuva420p";
-      if (clip.fade_in > 0) chain << ",fade=t=in:st=0:d=" << micros(clip.fade_in, false) << ":alpha=1";
+      if (clip.fade_in > 0)
+        chain << ",fade=t=in:st=" << micros(shift, false) << ":d=" << micros(clip.fade_in, false) << ":alpha=1";
       if (clip.fade_out > 0)
-        chain << ",fade=t=out:st=" << micros(clip.duration() - clip.fade_out, false) << ":d="
+        chain << ",fade=t=out:st=" << micros(shift + clip.duration() - clip.fade_out, false) << ":d="
               << micros(clip.fade_out, false) << ":alpha=1";
     }
     return chain.str();
@@ -660,15 +668,16 @@ ExportPlan planTimelineExport(const Timeline& requested, const FactsByMedia& fac
     Ticks lead = 0;
     const std::string in = std::to_string(addInput(*seg.clip, seg.before * frame, seg.after * frame, &lead));
     const bool title = timeline.findMedia(seg.clip->media)->isTitle();
+    const std::string pic = picture(in, *seg.clip, seg.last - seg.first, seg.before * frame);
     // tpad/apad then trim: exactly N frames and M samples even if the source
     // runs a frame short at its end.
     if (main->flags.hidden)
       graph << black << ',' << conform << "[v" << k << "];";
     else if (title)  // over black
-      graph << black << "[b" << k << "];" << picture(in, *seg.clip, seg.last - seg.first) << "[t" << k << "];[b" << k
+      graph << black << "[b" << k << "];" << pic << "[t" << k << "];[b" << k
             << "][t" << k << "]overlay=format=yuv420," << conform << "[v" << k << "];";
     else
-      graph << picture(in, *seg.clip, seg.last - seg.first) << ',' << conform << "[v" << k << "];";
+      graph << pic << ',' << conform << "[v" << k << "];";
     if (ownSound(*seg.clip) && audible(*main))
       graph << sound(in, *seg.clip, lead, sampleAtFrame(seg.last) - sampleAtFrame(seg.first),
                      sampleAtFrame(seg.before)) << "[a" << k << "];";
@@ -717,64 +726,139 @@ ExportPlan planTimelineExport(const Timeline& requested, const FactsByMedia& fac
   // Upper video tracks, in order: each clip conformed with a transparent
   // letterbox, held back to its start by transparent frames, and laid over.
   int mixed = 0;
-  std::vector<std::string> mixes;
   int layer = 0;
   // Placement: the clip fits a box `scale` times the frame (even sizes),
   // centred `pos` fractions of the frame off centre; overlay crops anything
-  // outside the frame. Opacity scales its alpha.
+  // outside the frame. Opacity scales its alpha. Keyframes are per-frame
+  // expressions of the clip's own time (T, t), its stream starting `shift`
+  // before the clip (a dissolve's handle).
+  const auto placed = [&](const std::string& in, const Clip& clip, std::int64_t frames, Ticks shift) {
+    std::ostringstream chain;
+    const auto box = [&clip](int side) {
+      return std::max<std::int64_t>(2, (std::int64_t{side} * clip.scale / kPlacementUnity) / 2 * 2);
+    };
+    const std::string scaleKeys = keyedExpression(clip, KeyParam::Scale, shifted("t", shift), 1.0 / kPlacementUnity);
+    if (scaleKeys.empty())
+      chain << picture(in, clip, frames, shift) << ",scale=" << box(timeline.width) << ':' << box(timeline.height)
+            << ":force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
+    else
+      chain << picture(in, clip, frames, shift) << ",scale=w='max(2\\,2*trunc(" << timeline.width << "*("
+            << commas(scaleKeys) << ")/2))':h='max(2\\,2*trunc(" << timeline.height << "*(" << commas(scaleKeys)
+            << ")/2))':force_original_aspect_ratio=decrease:force_divisible_by=2:eval=frame,setsar=1";
+    if (const std::string alpha = keyedExpression(clip, KeyParam::Opacity, shifted("T", shift), 1.0 / kPlacementUnity);
+        !alpha.empty())
+      chain << ",format=rgba,geq=r='r(X\\,Y)':g='g(X\\,Y)':b='b(X\\,Y)':a='alpha(X\\,Y)*(" << commas(alpha) << ")'";
+    else if (clip.opacity != kPlacementUnity)
+      chain << ",format=rgba,colorchannelmixer=aa=" << (clip.opacity / 10000.0);
+    chain << ",format=yuva420p";
+    return chain.str();
+  };
+  // The overlay of a placed picture: `origin` is the overlay's time at the
+  // clip's start (the position keys' clock).
+  const auto overlayAt = [&](const Clip& clip, Ticks origin) {
+    std::ostringstream o;
+    const std::int64_t dx = std::int64_t{timeline.width} * clip.pos_x / kPlacementUnity;
+    const std::int64_t dy = std::int64_t{timeline.height} * clip.pos_y / kPlacementUnity;
+    const std::string since = "(t-" + micros(origin, false) + ")";
+    const std::string kx = keyedExpression(clip, KeyParam::PosX, since, double(timeline.width) / kPlacementUnity);
+    const std::string ky = keyedExpression(clip, KeyParam::PosY, since, double(timeline.height) / kPlacementUnity);
+    o << "overlay=x=";
+    if (kx.empty()) o << "(W-w)/2" << (dx < 0 ? "" : "+") << dx;
+    else o << "'(W-w)/2+(" << commas(kx) << ")'";
+    o << ":y=";
+    if (ky.empty()) o << "(H-h)/2" << (dy < 0 ? "" : "+") << dy;
+    else o << "'(H-h)/2+(" << commas(ky) << ")'";
+    o << ":eof_action=pass:format=yuv420" << (kx.empty() && ky.empty() ? "" : ":eval=frame");
+    return o.str();
+  };
+  const std::string canvas = "color=c=black@0:s=" + std::to_string(timeline.width) + 'x' +
+                             std::to_string(timeline.height) + ":r=" + formatRate(rate) + ",format=yuva420p";
   for (const Track* track : overlays) {
-    if (!track->transitions.empty()) {
-      plan.error = "Dissolves are only exported on the first video track.";
-      return plan;
-    }
-    for (const Clip& clip : track->clips) {
-      const std::int64_t a = frameAt(clip.start), b = frameAt(clip.end());
-      if (b <= a) continue;
-      Ticks lead = 0;
-      const std::string in = std::to_string(addInput(clip, 0, 0, &lead));
-      if (!track->flags.hidden) {
-        const std::string o = "o" + std::to_string(layer), out = "ov" + std::to_string(layer);
-        ++layer;
-        const auto box = [&clip](int side) {
-          return std::max<std::int64_t>(2, (std::int64_t{side} * clip.scale / kPlacementUnity) / 2 * 2);
-        };
-        // Keyframes: the scaled box, the alpha and the position as per-frame
-        // expressions of the clip's own time (T, t) or the sequence's (t in
-        // overlay, offset by the clip's start).
-        const std::string scaleKeys = keyedExpression(clip, KeyParam::Scale, "t", 1.0 / kPlacementUnity);
-        if (scaleKeys.empty())
-          graph << picture(in, clip, b - a) << ",scale=" << box(timeline.width) << ':' << box(timeline.height)
-                << ":force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
-        else
-          graph << picture(in, clip, b - a) << ",scale=w='max(2\\,2*trunc(" << timeline.width << "*(" << commas(scaleKeys)
-                << ")/2))':h='max(2\\,2*trunc(" << timeline.height << "*(" << commas(scaleKeys)
-                << ")/2))':force_original_aspect_ratio=decrease:force_divisible_by=2:eval=frame,setsar=1";
-        if (const std::string alpha = keyedExpression(clip, KeyParam::Opacity, "T", 1.0 / kPlacementUnity);
-            !alpha.empty())
-          graph << ",format=rgba,geq=r='r(X\\,Y)':g='g(X\\,Y)':b='b(X\\,Y)':a='alpha(X\\,Y)*(" << commas(alpha) << ")'";
-        else if (clip.opacity != kPlacementUnity)
-          graph << ",format=rgba,colorchannelmixer=aa=" << (clip.opacity / 10000.0);
-        graph << ",format=yuva420p,tpad=start=" << a << ":color=black@0,settb=AVTB[" << o << "];";
-        const std::int64_t dx = std::int64_t{timeline.width} * clip.pos_x / kPlacementUnity;
-        const std::int64_t dy = std::int64_t{timeline.height} * clip.pos_y / kPlacementUnity;
-        const std::string since = "(t-" + micros(std::int64_t(a) * frame, false) + ")";
-        const std::string kx = keyedExpression(clip, KeyParam::PosX, since, double(timeline.width) / kPlacementUnity);
-        const std::string ky = keyedExpression(clip, KeyParam::PosY, since, double(timeline.height) / kPlacementUnity);
-        graph << '[' << vcur << "][" << o << "]overlay=x=";
-        if (kx.empty()) graph << "(W-w)/2" << (dx < 0 ? "" : "+") << dx;
-        else graph << "'(W-w)/2+(" << commas(kx) << ")'";
-        graph << ":y=";
-        if (ky.empty()) graph << "(H-h)/2" << (dy < 0 ? "" : "+") << dy;
-        else graph << "'(H-h)/2+(" << commas(ky) << ")'";
-        graph << ":eof_action=pass:format=yuv420" << (kx.empty() && ky.empty() ? "" : ":eval=frame") << '[' << out
-              << "];";
-        vcur = out;
+    const std::vector<Clip>& clips = track->clips;
+    const auto spans = [&](const Clip& c) { return frameAt(c.end()) > frameAt(c.start); };
+    // Half a dissolve after clips[k], in frames, as on the base sequence.
+    const auto half = [&](std::size_t k) {
+      return std::max<std::int64_t>(1, track->transitionAfter(clips[k].id)->duration / 2 / frame);
+    };
+    for (std::size_t i = 0; i < clips.size();) {
+      if (!spans(clips[i])) {
+        ++i;
+        continue;
       }
-      if (ownSound(clip) && audible(*track)) {
-        const std::string mk = "m" + std::to_string(mixed++);
-        graph << sound(in, clip, lead, sampleAtFrame(b) - sampleAtFrame(a), 0) << ",adelay=delays=" << sampleAtFrame(a)
-              << "S:all=1[" << mk << "];";
+      // A run: clips joined by dissolves.
+      std::size_t end = i + 1;
+      while (end < clips.size() && track->transitionAfter(clips[end - 1].id) != nullptr && spans(clips[end])) ++end;
+      if (end - i == 1) {
+        const Clip& clip = clips[i];
+        const std::int64_t a = frameAt(clip.start), b = frameAt(clip.end());
+        Ticks lead = 0;
+        const std::string in = std::to_string(addInput(clip, 0, 0, &lead));
+        if (!track->flags.hidden) {
+          const std::string o = "o" + std::to_string(layer), out = "ov" + std::to_string(layer);
+          ++layer;
+          graph << placed(in, clip, b - a, 0) << ",tpad=start=" << a << ":color=black@0,settb=AVTB[" << o << "];";
+          graph << '[' << vcur << "][" << o << ']' << overlayAt(clip, a * frame) << '[' << out << "];";
+          vcur = out;
+        }
+        if (ownSound(clip) && audible(*track)) {
+          const std::string mk = "m" + std::to_string(mixed++);
+          graph << sound(in, clip, lead, sampleAtFrame(b) - sampleAtFrame(a), 0) << ",adelay=delays="
+                << sampleAtFrame(a) << "S:all=1[" << mk << "];";
+        }
+        i = end;
+        continue;
       }
+      // A dissolve on an upper track is a true A-to-B cross-dissolve laid
+      // over what is beneath: each clip of the run is placed on a full,
+      // transparent frame (its handles included, as on the base), the frames
+      // are premultiplied so xfade's linear blend is A(1-t)+B(t) in colour
+      // and coverage alike (straight alpha would dim wherever only one side
+      // covers), and the folded run is laid over once. Fading each overlay
+      // separately would let the base show through by t(1-t).
+      std::string cur;
+      std::int64_t length = 0;
+      for (std::size_t j = i; j < end; ++j) {
+        const Clip& clip = clips[j];
+        const std::int64_t before = j > i ? half(j - 1) : 0, after = j + 1 < end ? half(j) : 0;
+        const std::int64_t a = frameAt(clip.start) - before, b = frameAt(clip.end()) + after;
+        Ticks lead = 0;
+        const std::string in = std::to_string(addInput(clip, before * frame, after * frame, &lead));
+        if (!track->flags.hidden) {
+          const std::string n = std::to_string(layer++);
+          graph << placed(in, clip, b - a, before * frame) << ",settb=AVTB[o" << n << "];" << canvas
+                << ",trim=end_frame=" << (b - a) << ",settb=AVTB[c" << n << "];[c" << n << "][o" << n << ']'
+                << overlayAt(clip, before * frame) << ",premultiply=inplace=1[l" << n << "];";
+          if (cur.empty()) {
+            cur = "l" + n;
+            length = b - a;
+          } else {
+            const std::int64_t d = 2 * before;
+            graph << '[' << cur << "][l" << n << "]xfade=transition=fade:duration=" << micros(d * frame, false)
+                  << ":offset=" << micros((length - d) * frame, false) << "[x" << n << "];";
+            cur = "x" + n;
+            length += b - a - d;
+          }
+        }
+        if (ownSound(clip) && audible(*track)) {
+          // Its sound crossfades too: linear ramps over each dissolve, as
+          // the base's acrossfade, mixed at the run's place.
+          const std::int64_t s0 = sampleAtFrame(a);
+          graph << sound(in, clip, lead, sampleAtFrame(b) - s0, sampleAtFrame(a + before) - s0);
+          if (before > 0) graph << ",afade=t=in:ss=0:ns=" << (sampleAtFrame(a + 2 * before) - s0) << ":curve=tri";
+          if (after > 0)
+            graph << ",afade=t=out:ss=" << (sampleAtFrame(b - 2 * after) - s0)
+                  << ":ns=" << (sampleAtFrame(b) - sampleAtFrame(b - 2 * after)) << ":curve=tri";
+          graph << ",adelay=delays=" << s0 << "S:all=1[m" << mixed++ << "];";
+        }
+      }
+      if (!cur.empty()) {
+        const std::string n = std::to_string(layer++);
+        graph << '[' << cur << "]unpremultiply=inplace=1,tpad=start=" << frameAt(clips[i].start)
+              << ":color=black@0,settb=AVTB[o" << n << "];[" << vcur << "][o" << n
+              << "]overlay=x=0:y=0:eof_action=pass:format=yuv420[ov" << n << "];";
+        vcur = "ov" + n;
+      }
+      i = end;
     }
   }
   graph << '[' << vcur << "]format=yuv420p[vout];[" << acur << "]anull[amain]";
