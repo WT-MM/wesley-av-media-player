@@ -83,6 +83,9 @@ Apple silicon only. To build from source, see
 | Go to time | ⌘J (`1:02:03`, `2:03`, `93`) |
 | A–B loop | L (set start, set end, clear) |
 | Subtitle delay | Z / X (−/+100 ms) |
+| Audio track | Audio menu (remembered per file, with the subtitle choice and delay) |
+| Audio delay | J / K (−/+100 ms; compatibility engine only, the Audio menu says when it is not available) |
+| Output device | Audio > Output Device (System Default or a device, remembered) |
 | Load subtitles | Drop a .srt/.vtt/.ass/.ssa on the video; same-named files next to the video load automatically |
 
 ## Embedding (WAMKit)
