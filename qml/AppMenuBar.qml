@@ -597,6 +597,17 @@ Platform.MenuBar {
             visible: audioMenu.tracks.length > audioMenu.slotCount
             text: visible ? (audioMenu.tracks.length - audioMenu.slotCount) + " more tracks are not listed" : ""
         }
+
+        Platform.MenuSeparator {}
+        ActionMenuItem { command: root.commands.audioDelayLater }
+        ActionMenuItem { command: root.commands.audioDelayEarlier }
+        ActionMenuItem { command: root.commands.audioDelayReset }
+        // Why the three above are greyed on the native route.
+        Platform.MenuItem {
+            enabled: false
+            visible: root.mediaLoaded && !root.controller.loading && !root.controller.audioDelayAvailable
+            text: "Audio delay needs the compatibility engine (native playback keeps audio as its clock)"
+        }
     }
 
     // The Audio menu's labels and radio mark, from the focused controller

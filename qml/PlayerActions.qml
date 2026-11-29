@@ -365,6 +365,44 @@ QtObject {
             actions.window.showSubtitleDelayOsd();
         }
     }
+    // Audio delay, 100 ms a press within +-10 s: K later, J earlier (VLC's
+    // pair; free here). Only the compatibility route can shift audio; on the
+    // native route the Audio menu says why instead.
+    readonly property bool audioDelayAvailable: actions.mediaLoaded && actions.controller.audioDelayAvailable
+    readonly property Command audioDelayLater: Command {
+        text: "Audio Delay +100 ms"
+        key: "K"
+        keyCode: Qt.Key_K
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.audioDelayAvailable
+        onActivated: {
+            actions.controller.adjustAudioDelay(0.1);
+            actions.window.showAudioDelayOsd();
+        }
+    }
+    readonly property Command audioDelayEarlier: Command {
+        text: "Audio Delay −100 ms"
+        key: "J"
+        keyCode: Qt.Key_J
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.audioDelayAvailable
+        onActivated: {
+            actions.controller.adjustAudioDelay(-0.1);
+            actions.window.showAudioDelayOsd();
+        }
+    }
+    readonly property Command audioDelayReset: Command {
+        text: actions.hasWindow && actions.controller.audioDelay !== 0
+            ? "Reset Audio Delay (" + actions.subtitleDelayLabel(actions.controller.audioDelay) + ")"
+            : "Reset Audio Delay"
+        enabled: actions.audioDelayAvailable && actions.controller.audioDelay !== 0
+        onActivated: {
+            actions.controller.setAudioDelay(0);
+            actions.window.showAudioDelayOsd();
+        }
+    }
     // Next File / Previous File: ">" and "<", mpv's playlist keys, beside the
     // "." / "," frame step. Both are disabled at the queue's ends unless
     // Repeat All wraps. Previous File more than three seconds into a file
@@ -464,7 +502,8 @@ QtObject {
         subtitleDelayLater, subtitleDelayEarlier, subtitleDelayReset,
         nextFile, previousFile, repeatOff, repeatOne, repeatAll,
         floatOnTop,
-        saveScreenshot, copyScreenshot, mediaInfo, closeMediaInfo
+        saveScreenshot, copyScreenshot, mediaInfo, closeMediaInfo,
+        audioDelayLater, audioDelayEarlier, audioDelayReset
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

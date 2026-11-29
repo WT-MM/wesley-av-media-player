@@ -222,6 +222,13 @@ class PlayerController final : public QObject,
   Q_PROPERTY(int activeAudioTrack READ activeAudioTrack NOTIFY activeAudioTrackChanged)
   // True while a native re-open for an audio track switch is in flight.
   Q_PROPERTY(bool audioTrackSwitching READ audioTrackSwitching NOTIFY activeAudioTrackChanged)
+  // Seconds the audio is shifted by (positive: later), +-kMaximumAudioDelay,
+  // per window, reset on every media change. Only the compatibility route
+  // has a hook for it (mpv `audio-delay`): on the native route audio IS the
+  // master clock, so audioDelayAvailable is false there (docs/FEATURE_GAPS.md
+  // says what the engine would need).
+  Q_PROPERTY(double audioDelay READ audioDelay NOTIFY audioDelayChanged)
+  Q_PROPERTY(bool audioDelayAvailable READ audioDelayAvailable NOTIFY audioDelayChanged)
 
 public:
   // What one wheel event over the video surface was spent on. Returned as an
@@ -327,6 +334,9 @@ public:
   [[nodiscard]] QVariantList audioTracks() const;
   [[nodiscard]] int activeAudioTrack() const { return active_audio_track_; }
   [[nodiscard]] bool audioTrackSwitching() const { return audio_switch_.has_value(); }
+  static constexpr double kMaximumAudioDelay = 10.0;
+  [[nodiscard]] double audioDelay() const { return audio_delay_; }
+  [[nodiscard]] bool audioDelayAvailable() const;
   // The native id of audio track `index` (AudioTrackInfo::nativeId), 0 when
   // none is known.
   [[nodiscard]] std::uint64_t audioTrackNativeId(int index) const;
@@ -380,6 +390,9 @@ public:
   // reports (a notice, and the radio mark back on the playing track) when
   // the new session did not take it.
   Q_INVOKABLE void selectAudioTrack(int index);
+  // A no-op (beyond resetting to 0) while audioDelayAvailable is false.
+  Q_INVOKABLE void setAudioDelay(double seconds);
+  Q_INVOKABLE void adjustAudioDelay(double delta) { setAudioDelay(audio_delay_ + delta); }
   Q_INVOKABLE void adjustSubtitleDelay(double delta) {
     setSubtitleDelay(subtitle_delay_ + delta);
   }
@@ -527,6 +540,7 @@ signals:
   // Something the per-file memory keeps changed for a loaded local file,
   // and no remembered choice is still waiting to be restored.
   void fileMemoryChanged();
+  void audioDelayChanged();
   // `source` played to its end: the end arrived while the user's intent was
   // to play. Reaching the end by seeking there while paused does not count
   // (Play at the last frame restarts the file instead). Queued, so a handler
@@ -957,6 +971,9 @@ private:
     bool paused = false;
   };
   std::optional<AudioSwitch> audio_switch_;
+  double audio_delay_ = 0.0;
+  bool audio_delay_available_ = false;
+  void applyMpvAudioDelay();
   void resetAudioTracksForMediaChange();
   void refreshAudioTracks();
   void finishNativeAudioSwitch();

@@ -730,5 +730,37 @@ elif case == 'filememory':
         (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\nremember_volume 1\n')
         run(f'{case}-prefs-{theme}', [], f'prefs@1200,prefsscroll:1@800,prefsgrab:{shots}/preferences-{theme}.png@400', ms=3500,
             home=home)
+elif case == 'audiodelay':
+    # Audio delay: K/J step 100 ms on mpv (`audio-delay`, read back from
+    # mpv itself), the reset names the value; on the native route the items
+    # are disabled and the menu says why. A new file starts at zero.
+    script = ('report@2400,' + 'key:0:K@40,' * 4 + 'key:0:J@40,report@300,menu@1,'
+              'action:0:audioDelayReset@100,report@300,' + 'key:0:J@40,' * 2 + f'load:0:{root}/last.mp4@300,report@2500')
+    _, reports, samples = run(case + '-mpv', fallback, script, ms=8000)
+    rows = of(reports, 'test_audio')
+    check(any(s['backend'] == 'mpv' for s in samples), 'the WMV plays on mpv')
+    check(rows[0]['delayok'] == 1 and rows[0]['delay'] == 0, f'mpv: available, starting at 0: {rows[0]}')
+    check(abs(rows[1]['delay'] - 0.3) < 1e-6 and abs(rows[1]['mpvdelay'] - 0.3) < 1e-6,
+          f'mpv: +4 -1 steps reach mpv as 0.3 s: {rows[1]}')
+    items = [i for m in of(reports, 'test_menu') if m['title'] == 'Audio' for i in m['items']]
+    check('Reset Audio Delay (+0.3 s)' in items and not any('compatibility engine' in i for i in items),
+          f'mpv: the menu names the delay: {items}')
+    check(rows[2]['delay'] == 0 and abs(rows[2]['mpvdelay']) < 1e-6, 'mpv: reset to 0')
+    check(rows[-1]['delay'] == 0 and rows[-1]['delayok'] == 0, f'a new (native) file starts at 0: {rows[-1]}')
+    _, reports, samples = run(case + '-native', media, 'report@2400,key:0:K@40,key:0:K@40,report@300,menu@1', ms=4000)
+    rows = of(reports, 'test_audio')
+    items = [i for m in of(reports, 'test_menu') if m['title'] == 'Audio' for i in m['items']]
+    check(rows[-1]['delayok'] == 0 and rows[-1]['delay'] == 0, f'native: no delay, keys do nothing: {rows[-1]}')
+    check('Audio Delay +100 ms  K (disabled)' in items and
+          any(i.startswith('Audio delay needs the compatibility engine') and i.endswith('(disabled)') for i in items),
+          f'native: the items are disabled and the reason is shown: {items}')
+    shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'audio-delay'
+    shots.mkdir(parents=True, exist_ok=True)
+    for theme in ('light', 'dark'):
+        home = root / f'home-delay-{theme}'
+        (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
+        (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
+        run(f'{case}-shot-{theme}', fallback, 'pause:0@2400,controls:0:1@100,key:0:K@40,key:0:K@40,'
+            f'grab:0:{shots}/osd-{theme}.png@200', ms=4000, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
 else:
     raise AssertionError(case)

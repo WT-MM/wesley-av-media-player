@@ -52,6 +52,14 @@ public:
     if (player.native_)
       NativePlaybackOwnerTestAccess::fail(static_cast<NativePlaybackOwner &>(*player.native_));
   }
+  // What mpv itself holds for a property (-1000 when it has none), so a
+  // round proves the value reached the engine, not just the controller.
+  static double mpvDouble(const PlayerController &player, const char *name) {
+    return player.mpv_.doubleProperty(name).value_or(-1000.0);
+  }
+  static QString mpvString(const PlayerController &player, const char *name) {
+    return player.mpv_.stringProperty(name).value_or(QString());
+  }
 };
 
 namespace {
@@ -326,6 +334,9 @@ void reportWindows(const WindowManager &windows) {
         .add("active", player->activeAudioTrack())
         .add("count", int(audio.size()))
         .add("switching", player->audioTrackSwitching())
+        .add("delay", player->audioDelay(), 3)
+        .add("delayok", player->audioDelayAvailable())
+        .add("mpvdelay", PlayerControllerTestAccess::mpvDouble(*player, "audio-delay"), 3)
         .add("ids", QString::fromUtf8(QJsonDocument(audioIds).toJson(QJsonDocument::Compact)), audioIds)
         .add("labels", QLatin1Char('[') + audioLabels.join(QLatin1Char('|')) + QLatin1Char(']'),
              QJsonArray::fromStringList(audioLabels));

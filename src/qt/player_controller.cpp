@@ -2905,6 +2905,7 @@ void PlayerController::updateSource(const QUrl &source) {
   clearAbLoop();
   setSubtitleDelay(0.0);
   restoreRememberedDelay();
+  setAudioDelay(0.0);
   emit sourceChanged();
   if (had_media != hasMedia()) {
     emit hasMediaChanged();

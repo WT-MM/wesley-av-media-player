@@ -550,6 +550,10 @@ ApplicationWindow {
         return "Chapter " + (index + 1) + (title.length > 0 ? ": " + title : "");
     }
 
+    function showAudioDelayOsd() {
+        volumeOsd.show("Audio delay " + root.actions.subtitleDelayLabel(root.controller.audioDelay), "audiodelay");
+    }
+
     // "Audio: Track 2: French — AAC Stereo" after an Audio menu choice.
     function showAudioTrackOsd(index) {
         const list = root.controller.audioTracks;

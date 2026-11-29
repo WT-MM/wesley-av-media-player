@@ -4,6 +4,7 @@
 #include "app_settings.hpp"
 #include "audio_tracks.hpp"
 #include "subtitle_sources.hpp"
+#include "transport_math.hpp"
 
 #include <QFileInfo>
 
@@ -172,6 +173,15 @@ void PlayerController::refreshAudioTracks() {
       emit activeAudioTrackChanged();
     }
   }
+  // The route may have changed: audio delay follows it.
+  if (const bool available = audioDelayAvailable(); available != audio_delay_available_) {
+    audio_delay_available_ = available;
+    if (!available)
+      audio_delay_ = 0.0;
+    emit audioDelayChanged();
+  }
+  if (!nativeRouteActive())
+    applyMpvAudioDelay();
   if (next != audio_tracks_) {
     audio_tracks_ = std::move(next);
     emit audioTracksChanged();
@@ -333,3 +343,29 @@ void PlayerController::noteFileMemoryChange() {
 
 } // namespace wam::qt
 
+namespace wam::qt {
+
+bool PlayerController::audioDelayAvailable() const {
+  return hasMedia() && !loading() && !nativeRouteActive() && engineReady();
+}
+
+void PlayerController::setAudioDelay(double seconds) {
+  const double value =
+      audioDelayAvailable()
+          ? std::clamp(transport::clampSubtitleDelay(seconds), -kMaximumAudioDelay, kMaximumAudioDelay)
+          : 0.0;
+  if (value == audio_delay_)
+    return;
+  audio_delay_ = value;
+  applyMpvAudioDelay();
+  emit audioDelayChanged();
+}
+
+void PlayerController::applyMpvAudioDelay() {
+  if (nativeRouteActive() || !engineReady())
+    return;
+  double value = audio_delay_;
+  mpv_.setPropertyAsync("audio-delay", MPV_FORMAT_DOUBLE, &value);
+}
+
+} // namespace wam::qt

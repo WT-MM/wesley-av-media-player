@@ -28,7 +28,7 @@ records what branch feat/player-features did about it.
 | 13 | Remember per-file audio/subtitle track and volume | missing (resume position only) | low-med | M / low | done: per-file memory in the state store (key = absolute path, 200 entries / 256 KiB, LRU, clamped on load, a corrupt record drops only cache data): audio track (native: `preferredAudio` at open, no second re-open; mpv: `aid`), subtitle track or Off (embedded by ordinal, sidecar by name, restored after sidecars attach), subtitle delay; volume and speed behind Preferences toggles (default off); the A–B loop is not kept |
 | 14 | Queue panel with drag-to-reorder, shuffle | missing | low-med | M–L / low | not done: Up Next menu covers jump-to; a panel with reordering is its own UI project |
 | 15 | Subtitle size / position | missing | low-med | S–M / low | not done |
-| 16 | Audio delay | missing | low | S on mpv / L on native (audio is the master clock) | not done: one-route only (native audio is the master clock) |
+| 16 | Audio delay | missing | low | S on mpv / L on native (audio is the master clock) | mpv: done (K/J ±100 ms within ±10 s, reset, OSD, `audio-delay`, per window). Native: disabled with the reason in the Audio menu; no safe hook exists (see notes) |
 | 17 | Audio output device selection | missing (follows the system default) | low-med | L / medium (native AudioUnit device binding) | not done |
 | 18 | Video rotate / flip | missing (container rotation is honoured) | low | M / medium | not done |
 | 19 | Deinterlace | missing on native; mpv could | low | M / medium | not done |
@@ -52,5 +52,21 @@ records what branch feat/player-features did about it.
   frame (exact while paused); the scene-graph presentation path keeps no
   frame and reports so. "With subtitles" is not offered: WAM draws subtitles
   in its own overlay on both routes, so neither engine's frame has them.
+- Audio delay on the native route needs engine work, not a shell hook.
+  Audio is the master clock: `NativeMediaClock` maps rendered PCM frames to
+  host ticks, and the video presenter's deadlines (`videoDueHostTicks`), the
+  position proofs (`AudioClockProof`) and the commit/preview geometry all
+  read that mapping. A delay `d` (positive: audio later) would need
+  (1) a signed per-session offset applied wherever a video deadline or a
+  published position is derived from the audio clock (show frame `t` when
+  the clock reads `t - d`), carried in the proofs so the router's exact
+  seek/preview identities stay exact; (2) the audio render core to start
+  each generation aligned with it: `d > 0` prepends `d` of silence (as
+  `NativeAudioDeclaredSilence` already does for container-declared gaps),
+  `d < 0` trims `|d|` of PCM at activation; (3) a change while playing to be
+  a generation boundary (a re-commit at the current position, like a seek),
+  since PCM already queued in the ring was timed without it. Until then the
+  Audio menu greys the three delay items and says "Audio delay needs the
+  compatibility engine".
 - No new parser was needed (all chapter parsing extends the existing C++
   Matroska and MP4 readers), so no Rust component was added.

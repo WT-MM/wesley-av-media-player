@@ -1251,7 +1251,7 @@ endif()
 # The Audio menu on both routes: track switching (a native re-open with a
 # track preference), per-file memory, audio delay and the output device.
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
-  foreach(ui_case audiotracks filememory)
+  foreach(ui_case audiotracks filememory audiodelay)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
