@@ -46,13 +46,14 @@ generator and replay by setting `onlySeed` in the test file). A failure
 prints the seed and the generated input. The 18 executables and the QML test executables take a few
 seconds together.
 
-## Open bugs the properties found
+## Bugs the properties found
 
 **NEW-1 and NEW-2 (MPEG-TS seeks past the 33-bit wrap) are fixed on main**
-(#52, f8fc179, cursors seed their unwrappers from the plan). This branch
-predates that merge, so their `WILL_FAIL` tests still fail here as intended;
-after `git merge origin/main` they pass and their `WILL_FAIL` registrations
-in `tests/CMakeLists.txt` must be deleted.
+(#52, cursors seed their unwrappers from the plan's landing). Their tests,
+`bug_properties_mpegts_known_failures` and
+`bug_properties_mpegts_known_failure_audio`, were registered `WILL_FAIL` while
+the bugs were open and are now ordinary passing tests; they keep their
+original names.
 
 Pass 4 found four more. None is fixed; each is a `WILL_FAIL` test.
 
@@ -111,7 +112,7 @@ limit.** `bug_properties_controller_known_failure_seek_limit`.
 Pass 3's two, for the record:
 
 **NEW-1: a video seek past the 33-bit timestamp wrap in MPEG-TS stamps every
-unit 2^33 ticks (26.5 hours) early.** `WILL_FAIL` test
+unit 2^33 ticks (26.5 hours) early.** Fixed by #52. Test
 `bug_properties_mpegts_known_failures`.
 
 - Rule: the unit a seek starts on carries the timestamp the walk from the
@@ -124,16 +125,17 @@ unit 2^33 ticks (26.5 hours) early.** `WILL_FAIL` test
 - Counterexample (seed 36866): a plain one-unit-per-PES 30 fps H.264 stream of
   29 units, first PTS 2^33 - 9502. An accurate seek to keyframe unit 24 reads
   that unit stamped 62498; the origin walk stamps it 8589997090. 95 of 100
-  generated cases fail on main (the other five start before the wrap).
+  generated cases failed on main before #52 (the other five start before the
+  wrap).
 
-**NEW-2: the audio cursor has the same defect.** `WILL_FAIL` test
+**NEW-2: the audio cursor has the same defect.** Fixed by #52. Test
 `bug_properties_mpegts_known_failure_audio`.
 
 - `makeAudioCursor` is built the same way. Counterexample (seed 37121): 40
   video units with one-frame-per-PES 48 kHz ADTS audio, first PTS 8589871445;
   after a seek to keyframe unit 38 the first audio unit is stamped 52053, and
   no unit of the origin walk (8589871445..8589990485) carries that stamp.
-  96 of 100 generated cases fail on main.
+  96 of 100 generated cases failed on main before #52.
 - TS-05 is the same check on streams that do not wrap, and passes.
 
 Reach of both: any transport stream whose timestamps wrap (a capture starts at
@@ -141,6 +143,12 @@ an arbitrary point of a 26.5-hour cycle), on any seek that lands after the
 wrap.
 
 ## Findings that are not failures
+
+The first three below have since been fixed on main by fix/findings-sweep
+("Let MPEG-TS seek planning land on the file's last access unit", "Keep an
+ADTS frame whose header straddles the opening audio PES", "Write
+otherDataLenBits as a LatmGetValue in the LOAS fixture"); TS-06 and P-01
+accept the fixed behaviour, so they still pass. The text is kept as found.
 
 - **A seek to a keyframe that is the file's last access unit starts one
   keyframe early.** The plan's refine scan (`planGeneration`) completes a unit
@@ -162,12 +170,12 @@ wrap.
   form (9 bits) where 14496-3 and the parser use LatmGetValue (10 bits). A test
   instrument defect, not a player one; TS-07 does not combine the two.
 - **CoreVideo names the BT.2020 transfers (ISO 14 and 15) `ITU_R_709_2`, but
-  `mediaTransferFunctionFromIso` refuses them** (P-02 states this as its one
-  exception). The header says this is deliberate: the MP4 route does not model
-  them and no fixture proves how they present. Whether an MP4 whose `colr`
-  states transfer 14 reaches the AVFoundation route as the 709 string -- and
-  so is admitted there while the same stream in .ts or .mkv is refused -- was
-  not checked; it needs a real or synthetic MP4, not a pure property.
+  `mediaTransferFunctionFromIso` refused them.** P-02 first stated this as its
+  one exception. Since fixed on main by "Read BT.2020 transfers 14 and 15 as
+  the BT.709 curve" (fix/findings-sweep): CoreMedia was measured to read an MP4
+  `colr` transfer of 14 as the 709 string, so the AVFoundation route admitted
+  what .ts and .mkv refused. The ISO mapping and the bitstream colour gate now
+  admit both, and P-02 checks them with no exception; V-03's model follows.
 - **DocType padding is bounded**: "matroska" plus at most two NULs. Beyond
   that the header is refused by a stated ten-byte limit.
 
@@ -288,7 +296,7 @@ this way and the worktree restored.
 | C-11 | For any WAVEFORMATEX record near the valid shape, the Matroska A_MS/ACM route admits it exactly when the shared parser does, exactly when its geometry is standard (headers, stereo IMA 8-byte groups, frame count, MS coefficient table), and an admitted geometry decodes a well-formed block. | `tests/bug_properties_codec_test.cpp` | Stereo IMA group rule removed (the B060 gap): 890/6000 fail. Parser returns without the shared validation: 2318/6000 fail. |
 | C-12 | For every depth 0..64, channel count and rate, A_PCM/INT/LIT is admitted at exactly 8/16/24/32 bits and FLOAT at 32; the format is packed, float only for FLOAT, signed exactly when integer and wider than 8 bits, with channels x depth / 8 bytes per frame. Exhaustive. | `tests/bug_properties_codec_test.cpp` | 8-bit integer PCM flagged signed (the B187 defect): 8 cases fail. |
 | C-13 | For every colour triple, range and chroma siting, a 4:2:0 track's colour verdict at 10 bits is its verdict at 8 bits. Exhaustive. | `tests/bug_properties_codec_test.cpp` | 10-bit requires explicit BT.709 primaries and transfer (the B370 defect): 360 cases fail. |
-| P-02 | For every ISO/IEC 23091-2 code 0..255 on each axis, code 2 alone reads as Unknown; every named value the decoder route spells round-trips through its CoreMedia extension; and wherever CoreVideo names a code point, the decoder route reads that name as the ISO mapping's value. Exhaustive; transfers 14 and 15 are a stated exception (see findings). | `tests/bug_properties_platform_test.cpp` | Primaries 2 mapped to OtherExplicit (B368): fails. Primaries 5 (EBU 3213) admitted as BT.601 (B242's too-wide mapping): fails. Primaries 9 mapped to BT.709: fails. |
+| P-02 | For every ISO/IEC 23091-2 code 0..255 on each axis, code 2 alone reads as Unknown; every named value the decoder route spells round-trips through its CoreMedia extension; and wherever CoreVideo names a code point, the decoder route reads that name as the ISO mapping's value. Exhaustive, transfers 14 and 15 included (they were a stated exception until the findings-sweep fix admitted them). | `tests/bug_properties_platform_test.cpp` | Primaries 2 mapped to OtherExplicit (B368): fails. Primaries 5 (EBU 3213) admitted as BT.601 (B242's too-wide mapping): fails. Primaries 9 mapped to BT.709: fails. |
 | P-03 | For every size, the untagged default is BT.601 matrix with SMPTE-C primaries exactly when the surface fits 1024x576, BT.709 otherwise, BT.709 transfer either way. | `tests/bug_properties_platform_test.cpp` | SD bound back to width <= 704 (the libavcodec route's rule, B088): 765/6000 fail. |
 | P-04 | For any track and output, an output that does not convert transfer and gamut refuses every transfer and primaries other than unknown/BT.709, and the verdict at rotation r is the verdict at r + 360k. A static_assert pins that the codec has no default. | `tests/bug_properties_platform_test.cpp` | PQ/HLG let through the scene-graph route (B203): 90/6000 fail. Primaries check removed: 162/6000. Rotation not normalised (B098): 747/6000. Codec defaulted to Unknown again (B068): the test no longer compiles. |
 | V-03 | For any 12-byte vpcC, the parser admits it exactly when it is version 1 with no flags or init data, profile 0 at 8 bits or 2 at 10, 4:2:0, with a supported SDR (or admitted HDR) colour description; it then reports exactly the record's profile, depth, range and colour, and the record built for the decoder reads back to the same facts. | `tests/bug_properties_config_test.cpp` | Range bit not read: 351/6000 fail. Range bit not written into the decoder's record: 351/6000. Description-present rule inverted: 1175/6000. |
@@ -340,7 +348,7 @@ this way and the worktree restored.
 | M-18 | A Dolby Vision mapping is admitted only as a 24-byte profile-8 record with a base layer, no enhancement layer, compatibility 1/2/4, no BlockAddIDValue. | `tests/bug_properties_matroska_test.cpp` | Compatibility 2 dropped: 19/400 fail. |
 | M-19 | AAC seeks plan from an ordinal at or after the first present unit and fail within bounded reads on a missing Block. | `tests/bug_properties_matroska_test.cpp` | Clamp dropped: 25/200. Early stop removed: 57/200 fail. |
 | M-20 | The Segment-directory open equals the whole-document open, a trailing byte is refused, and each unselected-track Cue costs bounded reads. | `tests/bug_properties_matroska_test.cpp` | Unselected Cues proved: 150/150. Fast path off: 150/150 fail. |
-| M-21 | Open reads and verdict do not depend on Blocks per Cluster, past a million in total. | `tests/bug_properties_matroska_test.cpp` | Whole-file cluster walk: 40/40 fail. |
+| M-21 | Open verdict does not depend on Blocks per Cluster, past a million in total, and open reads are bounded by the Cluster count (six 16 KiB pages per Cluster plus two, since #54's page-window reads). | `tests/bug_properties_matroska_test.cpp` | Whole-file cluster walk: 40/40 fail (measured before #54, against exact read equality; not re-measured against the page bound). |
 | M-22 | The fixture writer's size VINTs are the shortest width and round-trip. | `tests/bug_properties_matroska_test.cpp` | `- 2U` as `- 1U` in the writer: 666/3000 fail. |
 | M-23 | A whole-tick Duration is exactly that many ticks while its nanoseconds fit int64. | `tests/bug_properties_matroska_test.cpp` | Exact path disabled: 189/200 fail. |
 | M-24 | AC-3 with no CodecDelay or up to 256 frames is admitted and publishes from exactly 256 - d frames. | `tests/bug_properties_matroska_test.cpp` | CodecDelay must be 256: 105/200 fail. |

@@ -100,9 +100,10 @@ class StateCheckpointGate {
     try {
       succeeded = static_cast<bool>(save());
     } catch (...) {
+      // The caller never sees a `true` asking it to arm, so record no timer;
+      // the next request() arms one for the still-dirty state.
       saving_ = false;
       dirty_ = true;
-      timer_armed_ = true;
       throw;
     }
 
@@ -145,7 +146,6 @@ class StateCheckpointGate {
 
   [[nodiscard]] bool timerArmed() const noexcept { return timer_armed_; }
   [[nodiscard]] bool dirty() const noexcept { return dirty_; }
-  [[nodiscard]] bool saving() const noexcept { return saving_; }
 
  private:
   bool dirty_ = false;

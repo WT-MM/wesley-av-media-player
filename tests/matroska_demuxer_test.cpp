@@ -84,7 +84,6 @@ static_assert(sizeof(MatroskaCompressedSample) <=
 // suites construct byte-identical structures from the same primitives.
 // ---------------------------------------------------------------------------
 
-constexpr std::uint32_t kEbmlHeaderId{0x1A45DFA3};
 constexpr std::uint32_t kSegmentId{0x18538067};
 constexpr std::uint32_t kInfoId{0x1549A966};
 constexpr std::uint32_t kTimestampScaleId{0x2AD7B1};
@@ -1262,7 +1261,6 @@ class ProbeReader final : public SeekableByteReader {
   void restore() noexcept {
     reportedSize_ = static_cast<std::uint64_t>(bytes_.size());
   }
-  [[nodiscard]] const Bytes& bytes() const noexcept { return bytes_; }
 
   std::size_t reads{0};
   std::size_t totalRead{0};
@@ -2785,6 +2783,24 @@ void testPlanningRejectsNonRandomAccessCue() {
          "planning proves the cue block really is a random access point");
 }
 
+// A pictures-only consumer (the QuickLook thumbnail) asks for no audio, so a
+// soundtrack this build cannot decode must not refuse the file there.
+void testIgnoredAudioIsNotJudged() {
+  FixtureSpec spec;
+  spec.audioCodecId = "A_DTS";
+  MediaSourceOpenOptions options;
+  options.selection.ignoreAudio = true;
+  const PreparedFixture prepared = prepareFixture(spec, options);
+  expect(prepared.outcome.status == MediaSourceOpenStatus::Ready &&
+             prepared.outcome.asset != nullptr &&
+             prepared.asset().descriptor()->selectedVideo &&
+             !prepared.asset().descriptor()->selectedAudio,
+         "ignoring audio admits a DTS-audio Matroska as video only");
+  if (prepared.outcome.asset == nullptr) {
+    std::cerr << "  " << prepared.outcome.message << '\n';
+  }
+}
+
 void testPlanningWithoutAudio() {
   FixtureSpec spec;
   spec.includeAudioTrack = false;
@@ -3336,19 +3352,32 @@ void testMutationAndCancellation() {
   }
   {
     Fixture fixture = buildFixture({});
-    for (const std::size_t at : {std::size_t{1}, std::size_t{4},
+    // Cancel on the Nth cancellation probe, not the Nth read: preparation
+    // serves header fields from a page window, so reads no longer mark
+    // distinct points inside the parse.
+    struct ProbeBudget {
+      mutable std::size_t probes{0};
+      std::size_t limit{0};
+    };
+    for (const std::size_t at : {std::size_t{2}, std::size_t{4},
                                  std::size_t{16}, std::size_t{64}}) {
       auto reader = std::make_shared<ProbeReader>(fixture.bytes);
-      std::atomic<bool> cancelled{false};
-      reader->cancellation = &cancelled;
-      reader->cancelAtRead = at;
-      const auto outcome = prepareMatroska(reader, kFixturePath, {},
-                                           {&cancelled, atomicCancellation});
+      const ProbeBudget budget{0, at};
+      const auto outcome = prepareMatroska(
+          reader, kFixturePath, {},
+          {&budget, [](const void* context) noexcept {
+             const auto* counted = static_cast<const ProbeBudget*>(context);
+             return ++counted->probes >= counted->limit;
+           }});
       expect(outcome.asset == nullptr &&
                  outcome.error == MediaRefusalClass::Cancelled &&
                  outcome.status == MediaSourceOpenStatus::Cancelled,
              "preparation cancelled mid-parse reports Cancelled exactly");
     }
+    auto reader = std::make_shared<ProbeReader>(fixture.bytes);
+    expect(prepareMatroska(reader, kFixturePath, {}).asset != nullptr &&
+               reader->reads < 16,
+           "preparation reads header fields from a page, not one read each");
   }
   {
     const PreparedFixture prepared = prepareFixture({});
@@ -4446,10 +4475,16 @@ void testContainerColourMapping() {
        MediaTransferFunction::Bt709, MediaMatrixCoefficients::Bt601},
       {"unspecified triple", {2, 2, 2}, true, MediaColorPrimaries::Unknown,
        MediaTransferFunction::Unknown, MediaMatrixCoefficients::Unknown},
+      // BT.2020's 10/12-bit transfers are the BT.709 curve; CoreMedia names
+      // them ITU_R_709_2 and the same stream is admitted from MP4.
+      {"BT.2020 SDR, transfer 14", {9, 14, 9}, true, MediaColorPrimaries::Bt2020,
+       MediaTransferFunction::Bt709, MediaMatrixCoefficients::Bt2020Ncl},
+      {"BT.2020 SDR, transfer 15", {9, 15, 9}, true, MediaColorPrimaries::Bt2020,
+       MediaTransferFunction::Bt709, MediaMatrixCoefficients::Bt2020Ncl},
       // Refusals, each for its own reason.
       {"sRGB transfer", {1, 13, 1}, false, {}, {}, {}},
       {"BT.601 primaries", {1, 1, 5}, false, {}, {}, {}},
-      {"unknown transfer 14", {9, 14, 9}, false, {}, {}, {}},
+      {"unknown transfer 17", {9, 17, 9}, false, {}, {}, {}},
   };
   for (const Case &c : cases) {
     FixtureSpec spec;
@@ -4959,6 +4994,7 @@ int main() {
   testKeyFramePlanning();
   testPlanningRejectsNonRandomAccessCue();
   testPlanningWithoutAudio();
+  testIgnoredAudioIsNotJudged();
   testVideoCursor();
   testAudioCursorLacingAndGrid();
   testCursorSampleLimits();

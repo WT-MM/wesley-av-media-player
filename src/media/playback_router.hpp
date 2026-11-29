@@ -140,14 +140,10 @@ enum class State : std::uint8_t {
 [[nodiscard]] constexpr bool ownsNativeTransport(State state) noexcept {
   return state >= State::NativePreparing && state <= State::NativeStopFailed;
 }
-[[nodiscard]] constexpr bool ownsFallbackTransport(State state) noexcept {
-  return state >= State::FallbackCreating && state <= State::FallbackStopping;
-}
-// The two ranges above depend on the declaration order of State.
+// The range above depends on the declaration order of State.
 static_assert(!ownsNativeTransport(State::Idle) &&
               ownsNativeTransport(State::NativeStopFailed) &&
-              !ownsNativeTransport(State::FallbackCreating) &&
-              ownsFallbackTransport(State::FallbackStopping));
+              !ownsNativeTransport(State::FallbackCreating));
 // The native phases that own no timer of their own and need a host deadline.
 [[nodiscard]] constexpr bool isBoundedNativePhase(State state) noexcept {
   return state == State::NativePreparing || state == State::NativeStarting ||
@@ -266,7 +262,9 @@ public:
   // exactly as abandonNativeAfterSynchronousRetirement requires. No Stopped
   // proof is fabricated: the stop invalidation generation is already burned, so
   // this only releases the retired lineage and routes the queued replacement,
-  // which is what an occluded window would otherwise wait for forever.
+  // which is what an occluded window would otherwise wait for forever. It also
+  // releases NativeStopFailed, without a deadline, once the caller has retired
+  // the session whose Stop failed.
   [[nodiscard]] Transition
   retireStoppingAfterSynchronousTeardown(Tick now) noexcept;
   [[nodiscard]] Transition setPaused(bool paused, Tick now) noexcept;

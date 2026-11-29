@@ -274,7 +274,6 @@ class NativePreviewSourceCore final : public NativePreviewSource {
       }
 
       cursorCreationAttempts_.fetch_add(1, std::memory_order_relaxed);
-      Traits::noteCursorCreationAttempt(*context_);
       cursor_ = asset_->makeVideoCursor(plan);
       if (cursor_ == nullptr) {
         outcome.status = NativePreviewStatus::Failed;
@@ -283,7 +282,6 @@ class NativePreviewSourceCore final : public NativePreviewSource {
         return outcome;
       }
       cursorsStarted_.fetch_add(1, std::memory_order_relaxed);
-      Traits::noteCursorStarted(*context_);
 
       if (epochs_.cancelled(request.epoch)) {
         outcome.status = NativePreviewStatus::Cancelled;

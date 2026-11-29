@@ -104,10 +104,6 @@ struct NativeAudioSessionFacts {
   media::MediaGeneration invalidationGeneration{0};
   bool retireDone{false};
   bool closeDone{false};
-  // True once suspendOutputForPause() has proved a Done stop of the output
-  // AudioUnit for a settled pause. The generation, stream cursor, ring and
-  // clock are unchanged while it is set; only the device is idle.
-  bool outputSuspended{false};
   NativeAudioConverterStats converter{};
   NativeAudioOutputFacts output{};
 };

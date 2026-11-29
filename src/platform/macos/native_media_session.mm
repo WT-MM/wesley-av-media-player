@@ -866,6 +866,48 @@ struct NativeMediaSession::Impl final {
     return true;
   }
 
+  // A terminal Ended or Failed the owner has not taken yet has not reached the
+  // Router either, and the Router has just minted `command` past the stamp it
+  // carries, so it would discard the fact as stale. Restamp the held fact with
+  // the newer command, as the `ending` branch of setRunState does for
+  // endingStamp. Owner commands and takeObservations() both run under `mutex`
+  // (and on the main thread), so "still held here" means "not yet seen".
+  void restampUndrainedTerminalLocked(
+      const protocol::SetRunState &command) noexcept {
+    const protocol::Stamp held = latestAcceptedStamp;
+    if (!protocol::follows(held, command.stamp)) {
+      return;
+    }
+    bool restamped = false;
+    const auto restampFailed = [&](protocol::Failed &failed) noexcept {
+      if (failed.stamp == held) {
+        failed.stamp = command.stamp;
+        restamped = true;
+      }
+    };
+    if (factMailbox.has_value()) {
+      if (auto *ended = std::get_if<protocol::Ended>(&*factMailbox)) {
+        if (ended->stamp == held && ended->generation == command.generation) {
+          ended->stamp = command.stamp;
+          endingStamp = command.stamp;
+          restamped = true;
+        }
+      } else if (auto *failed = std::get_if<protocol::Failed>(&*factMailbox)) {
+        restampFailed(*failed);
+      }
+    }
+    if (pendingFailure.has_value()) {
+      restampFailed(*pendingFailure);
+    }
+    if (!restamped) {
+      return;
+    }
+    if (diagnosticSlot.has_value() && diagnosticSlot->stamp == held) {
+      diagnosticSlot->stamp = command.stamp;
+    }
+    latestAcceptedStamp = command.stamp;
+  }
+
   void publishPendingFailure() noexcept {
     bool inserted = false;
     {
@@ -974,11 +1016,6 @@ struct NativeMediaSession::Impl final {
   [[nodiscard]] bool stopPublished() const noexcept {
     std::lock_guard lock(mutex);
     return publishedStop.has_value();
-  }
-
-  [[nodiscard]] bool commitPublished() const noexcept {
-    std::lock_guard lock(mutex);
-    return commitPendingLocked();
   }
 
   // Linearization permit for every live child mutation. Public Stop and the
@@ -1420,19 +1457,6 @@ struct NativeMediaSession::Impl final {
     publicPreviewLane = PublicPreviewLane::Failed;
     publicPreviewPending = false;
     return publishedFailure;
-  }
-
-  void failPreviewHandoff() noexcept {
-    bool publishedFailure = false;
-    {
-      std::lock_guard lock(mutex);
-      if (!previewTerminalLocked(endPhase == EndPhase::Ended)) {
-        publishedFailure = failPreviewHandoffLocked();
-      }
-    }
-    if (publishedFailure) {
-      queueObservations();
-    }
   }
 
   enum class PreviewChildCompletionPoint : std::uint8_t {
@@ -2159,8 +2183,14 @@ if (result != NativeAudioSessionProgress::Done) {
       // render callback publishes, not from this command. The live
       // preserve-pitch preference rides on the same command because it is
       // part of the same decision, and it is equally soft.
-      static_cast<void>(authority->setRate(
-          protocol::nativeRateRatio(issued.rate), issued.preservePitch));
+      // The metric reports this accepted intent. The clock's own state rate
+      // is only refreshed on anchor/run, so after a rate change while running
+      // it would keep naming the previous speed.
+      if (authority->setRate(protocol::nativeRateRatio(issued.rate),
+                             issued.preservePitch) ==
+          NativeAudioSessionProgress::Done) {
+        acceptedRate = protocol::nativeRateRatio(issued.rate).toDouble();
+      }
       const NativeAudioSessionProgress result = authority->setPaused(issued.paused);
 #if defined(WAM_NATIVE_BENCHMARK_TELEMETRY)
       if (!issued.paused && silentTimebase == nullptr &&
@@ -2969,7 +2999,7 @@ if (result != NativeAudioSessionProgress::Done) {
       static_assert(sizeof(mediaSecondsBits) == sizeof(clock.mediaSeconds));
       std::memcpy(&mediaSecondsBits, &clock.mediaSeconds,
                   sizeof(mediaSecondsBits));
-      std::memcpy(&rateBits, &clock.requestedRate, sizeof(rateBits));
+      std::memcpy(&rateBits, &acceptedRate, sizeof(rateBits));
       metricsMediaSecondsBits.store(mediaSecondsBits,
                                     std::memory_order_relaxed);
       metricsClockRateBits.store(rateBits, std::memory_order_relaxed);
@@ -3009,10 +3039,13 @@ if (result != NativeAudioSessionProgress::Done) {
     if (!clock.valid || clock.generation != runGeneration.value) {
       return;
     }
+    // The proof states the transport rate, as a paused proof does. A running
+    // snapshot's `rate` is the measured slope of a whole-tick host span, which
+    // can land just outside the admitted window at exactly 0.25x or 4x.
     const protocol::AudioClockProof proof{
         runStamp, runGeneration,
         protocol::AudioClockAnchorId{clock.publicationSerial},
-        clock.mediaSeconds, false, clock.rate};
+        clock.mediaSeconds, false, clock.requestedRate};
     if (!protocol::valid(proof)) {
       return;
     }
@@ -3443,6 +3476,8 @@ if (result != NativeAudioSessionProgress::Done) {
   std::atomic<std::uint64_t> metricsAudioRenderedFrames{0};
   std::atomic<std::uint64_t> metricsMediaSecondsBits{0};
   std::atomic<std::uint64_t> metricsClockRateBits{0};
+  // Worker only: the transport rate the audio route last accepted.
+  double acceptedRate{1.0};
   protocol::Prepare prepareCommand{};
   protocol::Start startCommand{};
   protocol::SetRunState runCommand{};
@@ -3771,6 +3806,7 @@ NativeMediaSessionCommandStatus NativeMediaSession::setRunState(
       return NativeMediaSessionCommandStatus::Ignored;
     }
     if (impl_->published.liveFailed || impl_->published.ended) {
+      impl_->restampUndrainedTerminalLocked(command);
       return NativeMediaSessionCommandStatus::Ignored;
     }
     if (impl_->commitPendingLocked() || impl_->commitReadySlot.has_value()) {
@@ -4204,15 +4240,12 @@ NativeMediaSessionFacts NativeMediaSessionTestAccess::facts(
       impl_->publishedStop.has_value()
           ? impl_->publishedStop->invalidationGeneration.value
           : 0;
-  result.workerRunning = impl_->worker.joinable() && !impl_->exitRequested;
-  result.prepareAccepted = impl_->publishedPrepare.has_value();
   result.prepared = impl_->published.prepared;
   result.started = impl_->published.started;
   result.dispatcherObservedVideo = impl_->published.dispatcherObservedVideo;
   result.directVideoRetired = impl_->published.directVideoRetired;
   result.directAudioRetired = impl_->published.directAudioRetired;
   result.factPending = impl_->factMailbox.has_value();
-  result.stopLatched = impl_->publishedStop.has_value();
   result.stoppedProofPublished = impl_->published.stopped;
   result.ending = impl_->published.ending;
   result.endedProofPublished = impl_->published.ended;
