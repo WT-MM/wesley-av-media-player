@@ -46,6 +46,9 @@ public:
   // refusal, when given, receives the typed class of a refusal that has one.
   bool open(const std::filesystem::path &, CancellationToken, std::string &error,
             MediaRefusalClass *refusal = nullptr);
+  // Reads through `source` instead of opening the path (network sources).
+  bool open(const std::filesystem::path &, std::shared_ptr<SeekableByteReader> source,
+            CancellationToken, std::string &error, MediaRefusalClass *refusal = nullptr);
   bool open(const std::filesystem::path &,
             const std::atomic<bool> &cancellation, std::string &error,
             MediaRefusalClass *refusal = nullptr);

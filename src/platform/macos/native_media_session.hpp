@@ -145,6 +145,8 @@ struct NativeMediaSessionSourceBinding {
   bool bufferedStorage{false};
   // The host's audio track choice (MediaTrackSelection::preferredAudio).
   std::optional<media::MediaTrackId> preferredAudio;
+  // A network source's bytes (MediaSourceOpenOptions::reader).
+  std::shared_ptr<media::SeekableByteReader> reader;
 };
 
 // The children of one session. Production builds them on the worker after

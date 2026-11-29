@@ -51,6 +51,9 @@ struct LibavformatCursor::Impl {
   AVIOContext *io{};
   AVPacket *packet{};
   int fd{-1};
+  // A reader-backed (network) source: replaces fd, and owns its own identity
+  // checks, so sameFile() defers to it.
+  std::shared_ptr<SeekableByteReader> source;
   FileIdentity identity{};
   CancellationToken cancellation{};
   std::int64_t position{}, extent{};
@@ -84,8 +87,22 @@ struct LibavformatCursor::Impl {
   static int interrupt(void *opaque) {
     return static_cast<Impl *>(opaque)->cancelled();
   }
+  ssize_t readRaw(void *buffer, std::size_t size, std::int64_t offset) noexcept {
+    if (source) {
+      if (offset < 0 || std::uint64_t(offset) >= source->size()) return 0;
+      const auto count = std::min<std::uint64_t>(size, source->size() - std::uint64_t(offset));
+      return source->readAt(std::uint64_t(offset),
+                            std::span(static_cast<std::byte *>(buffer), std::size_t(count)))
+                 ? ssize_t(count) : -1;
+    }
+    ssize_t got;
+    do {
+      got = ::pread(fd, buffer, size, offset);
+    } while (got < 0 && errno == EINTR && !cancelled());
+    return got;
+  }
   bool sameFile() noexcept {
-    if (FileIdentity::of(fd) == identity) return true;
+    if (source || FileIdentity::of(fd) == identity) return true;
     ioFault = IoFault::FileChanged;
     return false;
   }
@@ -104,12 +121,9 @@ struct LibavformatCursor::Impl {
       return AVERROR(EFBIG);
     }
     self.ioBudget -= size;
-    ssize_t got;
-    do {
-      got = ::pread(self.fd, buffer, size, self.position);
-    } while (got < 0 && errno == EINTR && !self.cancelled());
+    const ssize_t got = self.readRaw(buffer, std::size_t(size), self.position);
     if (got <= 0)
-      return got == 0 ? AVERROR_EOF : AVERROR(errno);
+      return got == 0 ? AVERROR_EOF : self.source ? AVERROR(EIO) : AVERROR(errno);
     self.position += got;
     return int(got);
   }
@@ -213,7 +227,7 @@ struct LibavformatCursor::Impl {
   }
   bool inspectTail(std::string &error, MediaRefusalClass *refusal = nullptr) {
     std::array<unsigned char, 16> box{};
-    if (::pread(fd, box.data(), box.size(), 0) < 8)
+    if (readRaw(box.data(), box.size(), 0) < 8)
       return true;
     if (!isoBmffTopLevelBoxAt(std::as_bytes(std::span(box)), 4))
       return true;
@@ -228,7 +242,7 @@ struct LibavformatCursor::Impl {
         error = "LibavformatBoxIndexLimit";
         return false;
       }
-      const auto got = ::pread(fd, box.data(), box.size(), offset);
+      const auto got = readRaw(box.data(), box.size(), offset);
       if (got < 8) {
         extent = fragment >= 0 ? fragment : offset;
         break;
@@ -312,6 +326,12 @@ bool LibavformatCursor::open(const std::filesystem::path &path,
 bool LibavformatCursor::open(const std::filesystem::path &path,
                              CancellationToken cancellation, std::string &error,
                              MediaRefusalClass *refusal) {
+  return open(path, nullptr, cancellation, error, refusal);
+}
+bool LibavformatCursor::open(const std::filesystem::path &path,
+                             std::shared_ptr<SeekableByteReader> source,
+                             CancellationToken cancellation, std::string &error,
+                             MediaRefusalClass *refusal) {
   // Opened means impl_ is set: a failed open leaves the cursor closed.
   impl_.reset();
   auto opening = std::make_unique<Impl>();
@@ -321,8 +341,14 @@ bool LibavformatCursor::open(const std::filesystem::path &path,
     error = "LibavformatCancelled";
     return false;
   }
-  s.fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-  const auto identity = s.fd < 0 ? std::nullopt : FileIdentity::of(s.fd);
+  std::optional<FileIdentity> identity;
+  if (source) {
+    s.source = std::move(source);
+    identity = FileIdentity{0, 0, s.source->size(), 0, 0};
+  } else {
+    s.fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    identity = s.fd < 0 ? std::nullopt : FileIdentity::of(s.fd);
+  }
   if (!identity) {
     error = "LibavformatLocalFileRequired";
     return false;

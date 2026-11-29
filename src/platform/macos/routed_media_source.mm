@@ -1,5 +1,6 @@
 #include "platform/macos/routed_media_source.hpp"
 #include "media/audio_track_admission.hpp"
+#include <algorithm>
 #include "media/libavformat_cursor.hpp"
 #include "media/media_container_probe.hpp"
 #include "platform/macos/avfoundation_media_source.hpp"
@@ -29,11 +30,17 @@ public:
                 const media::MediaSourceOpenOptions &options,
                 media::MediaGeneration generation) override {
     std::array<std::byte, 1024> bytes{};
-    const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    const ssize_t count =
-        fd < 0 ? -1 : ::pread(fd, bytes.data(), bytes.size(), 0);
-    if (fd >= 0)
-      ::close(fd);
+    ssize_t count = -1;
+    if (options.reader) {
+      const auto size = std::min<std::uint64_t>(bytes.size(), options.reader->size());
+      if (options.reader->readAt(0, std::span(bytes).first(std::size_t(size))))
+        count = ssize_t(size);
+    } else {
+      const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+      count = fd < 0 ? -1 : ::pread(fd, bytes.data(), bytes.size(), 0);
+      if (fd >= 0)
+        ::close(fd);
+    }
     const auto backend =
         media::containerBackendForBytes(std::span<const std::byte>(bytes).first(
                                             count > 0 ? std::size_t(count) : 0),
@@ -42,11 +49,17 @@ public:
         this, [](const void *router) noexcept {
           return static_cast<const RoutedSource *>(router)->cancelled();
         }};
+    // A reader-backed (network) source never takes AVFoundation, which can
+    // only read local files: MP4 and the rest go to libavformat over the
+    // reader, exactly like a file on slow storage.
+    const bool readerOnly =
+        options.reader && backend != media::MediaSourceBackendKind::Matroska &&
+        backend != media::MediaSourceBackendKind::MpegTs;
     const bool recovery =
-        backend == media::MediaSourceBackendKind::AVFoundation &&
+        !options.reader && backend == media::MediaSourceBackendKind::AVFoundation &&
         media::LibavformatCursor::requiresExactDemuxTimeline(path, cancellation);
     media::MediaSource *selected =
-        options.bufferedStorage || recovery ? &libavformat_ : &sourceFor(backend);
+        options.bufferedStorage || recovery || readerOnly ? &libavformat_ : &sourceFor(backend);
     auto outcome = selected->openLocalFile(path, options, generation);
     if (outcome.status == media::MediaSourceOpenStatus::Unsupported &&
         selected != &libavformat_ &&

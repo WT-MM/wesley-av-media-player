@@ -520,7 +520,7 @@ struct LibavformatMediaSource::Impl final
                                 const MediaSourceOpenOptions &options,
                                 std::string &error, MediaRefusalClass &refusal,
                                 OpenTelemetry &t) {
-  if (!reader->cursor.open(path, cancellation(), error, &refusal))
+  if (!reader->cursor.open(path, options.reader, cancellation(), error, &refusal))
     return nullptr;
   t.cursorOpened = Clock::now();
   auto descriptor = std::make_shared<MediaSourceDescriptor>();
@@ -701,7 +701,7 @@ struct LibavformatMediaSource::Impl final
           error="LibavformatAudioTimingUnproven: aac";return nullptr;
         }
         if (container.find("mov") != std::string_view::npos) {
-          aacEditEnd = inspectLibavformatAacEdit(path,reader->cursor.stream(*audio).containerTrackId);
+          aacEditEnd = inspectLibavformatAacEdit(path,reader->cursor.stream(*audio).containerTrackId,options.reader);
           if (!aacEditEnd) {error="LibavformatAudioTimingUnproven: aac";return nullptr;}
           context->audioMediaStart = *audioFrameAtOrAfter(aacEditEnd->start,rate);
           if (compareMediaTime(audioOrigin,context->audioMediaStart)==MediaTimeOrder::Greater) {
@@ -710,7 +710,7 @@ struct LibavformatMediaSource::Impl final
         }
         if (rate == 48000 && (*origin == -64 || *origin == -2112)) {
           const auto proof = proveLibavformatAacTiming(path,
-              reader->cursor.stream(*audio).containerTrackId, packet);
+              reader->cursor.stream(*audio).containerTrackId, packet, options.reader);
           if (!proof) {error="LibavformatAudioTimingUnproven: aac";return nullptr;}
           audioOrigin = proof->origin;
           aacProvedEnd = proof->end;
@@ -862,7 +862,7 @@ struct LibavformatMediaSource::Impl final
   for(const auto& selected:descriptor->tracks)if(!reader->initialize(selected,error))return nullptr;
   if(audio && !audioOnly) {
     reader->audioCursor=std::make_unique<LibavformatCursor>();
-    if(!reader->audioCursor->open(path,cancellation(),error) ||
+    if(!reader->audioCursor->open(path,options.reader,cancellation(),error) ||
        reader->audioCursor->identity()!=context->identity)return nullptr;
   }
     return context;

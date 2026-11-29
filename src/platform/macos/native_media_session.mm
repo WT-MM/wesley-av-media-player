@@ -1948,6 +1948,7 @@ if (!transferred) {
         initialPosition, media::MediaSeekMode::Accurate};
     options.bufferedStorage = binding.bufferedStorage;
     options.selection.preferredAudio = binding.preferredAudio;
+    options.reader = binding.reader;
     if (!beginLiveIssue()) {
       acceptPublishedCommands();
       return;

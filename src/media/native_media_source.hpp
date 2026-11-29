@@ -1,6 +1,7 @@
 #pragma once
 
 #include "media/media_refusal.hpp"
+#include "media/byte_source.hpp"
 #include "media/media_time.hpp"
 
 #include <cstddef>
@@ -683,6 +684,11 @@ struct MediaSourceOpenOptions {
   // The open preflight found the file on a non-local mount; such a file is
   // read through the buffered libavformat route.
   bool bufferedStorage{false};
+  // When set, every byte of the media comes from this reader instead of
+  // `path`, which then only names the source (extension routing hints). Used
+  // for network sources; the Matroska, MPEG-TS and libavformat routes honour
+  // it and the router never selects AVFoundation for it.
+  std::shared_ptr<SeekableByteReader> reader;
 };
 
 // Immutable identity of the backend state admitted by one Ready open. Main

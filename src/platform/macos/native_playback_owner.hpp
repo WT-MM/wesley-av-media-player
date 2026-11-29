@@ -101,6 +101,7 @@ protected:
     bool muted{false};
     bool bufferedStorage{false};
     std::optional<media::MediaTrackId> preferredAudio;
+    std::shared_ptr<media::SeekableByteReader> reader;
   };
   std::optional<playback_router::Transition> beginNativePrepare(const playback_router::Action&);
   virtual std::optional<Preparation> preparationFor(native_protocol::SourceKey) = 0;

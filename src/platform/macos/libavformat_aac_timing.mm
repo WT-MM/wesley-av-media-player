@@ -4,15 +4,77 @@
 #include <vector>
 #include <algorithm>
 
+// Serves an AVURLAsset's byte requests from a SeekableByteReader, so the
+// edit-list proofs below can read a network source's moov through the same
+// validated, identity-checked reader that playback uses.
+@interface WAMReaderResourceLoader : NSObject <AVAssetResourceLoaderDelegate>
+@end
+@implementation WAMReaderResourceLoader {
+  std::shared_ptr<wam::media::SeekableByteReader> _reader;
+}
+- (instancetype)initWithReader:(std::shared_ptr<wam::media::SeekableByteReader>)reader {
+  if ((self = [super init])) _reader = std::move(reader);
+  return self;
+}
+- (BOOL)resourceLoader:(AVAssetResourceLoader*)loader
+    shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest*)request {
+  const std::uint64_t size = _reader->size();
+  if (AVAssetResourceLoadingContentInformationRequest* info = request.contentInformationRequest) {
+    info.contentType = @"public.mpeg-4";
+    info.contentLength = static_cast<long long>(size);
+    info.byteRangeAccessSupported = YES;
+  }
+  if (AVAssetResourceLoadingDataRequest* data = request.dataRequest) {
+    const long long start = data.requestedOffset;
+    long long remaining = data.requestsAllDataToEndOfResource ? static_cast<long long>(size) - start
+                                                              : data.requestedLength;
+    if (start < 0 || remaining < 0 || static_cast<std::uint64_t>(start) > size) {
+      [request finishLoadingWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:EINVAL userInfo:nil]];
+      return YES;
+    }
+    remaining = std::min<long long>(remaining, static_cast<long long>(size) - start);
+    std::vector<std::byte> chunk(1u << 20);
+    for (long long offset = start; remaining > 0;) {
+      const auto count = static_cast<std::size_t>(std::min<long long>(remaining, static_cast<long long>(chunk.size())));
+      if (!_reader->readAt(static_cast<std::uint64_t>(offset), std::span(chunk).first(count))) {
+        [request finishLoadingWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:EIO userInfo:nil]];
+        return YES;
+      }
+      [data respondWithData:[NSData dataWithBytes:chunk.data() length:count]];
+      offset += static_cast<long long>(count);
+      remaining -= static_cast<long long>(count);
+    }
+  }
+  [request finishLoading];
+  return YES;
+}
+@end
+
 namespace wam::macos {
+namespace {
+// The asset for `path`, or for the reader when one is given. The loader must
+// outlive the asset's loading, so it is returned alongside it.
+AVURLAsset* assetFor(const std::filesystem::path& path,
+                     const std::shared_ptr<media::SeekableByteReader>& reader,
+                     WAMReaderResourceLoader** loader, dispatch_queue_t* queue) {
+  if (!reader) return [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(path.c_str())] options:nil];
+  AVURLAsset* asset = [AVURLAsset URLAssetWithURL:[NSURL URLWithString:@"wamkit-reader://source/media.mp4"] options:nil];
+  *loader = [[WAMReaderResourceLoader alloc] initWithReader:reader];
+  *queue = dispatch_queue_create("WAMKit.reader-resource-loader", DISPATCH_QUEUE_SERIAL);
+  [asset.resourceLoader setDelegate:*loader queue:*queue];
+  return asset;
+}
+}  // namespace
 
 std::optional<LibavformatAacEdit> inspectLibavformatAacEdit(
-    const std::filesystem::path& path, int trackId) {
+    const std::filesystem::path& path, int trackId,
+    std::shared_ptr<media::SeekableByteReader> reader) {
   @autoreleasepool {
+    WAMReaderResourceLoader* loader = nil;
+    dispatch_queue_t queue = nil;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    AVURLAsset* asset = [AVURLAsset URLAssetWithURL:
-        [NSURL fileURLWithPath:@(path.c_str())] options:nil];
+    AVURLAsset* asset = assetFor(path, reader, &loader, &queue);
     AVAssetTrack* track = [asset trackWithTrackID:trackId];
     NSArray<AVAssetTrackSegment*>* segments = track.segments;
 #pragma clang diagnostic pop
@@ -31,17 +93,19 @@ std::optional<LibavformatAacEdit> inspectLibavformatAacEdit(
 // retiming and packet origins not witnessed here keep the named refusal.
 std::optional<LibavformatAacTiming> proveLibavformatAacTiming(
     const std::filesystem::path& path, int trackId,
-    const media::LibavformatCursor::Packet& packet) {
+    const media::LibavformatCursor::Packet& packet,
+    std::shared_ptr<media::SeekableByteReader> reader) {
   @autoreleasepool {
     const auto frame = media::exactAudioFrameIndex(packet.pts,48000);
     if (!frame || (*frame != -64 && *frame != -2112) ||
         packet.skipStart != -*frame || packet.skipEnd ||
         packet.bytes.empty() || packet.bytes.size() > 65536)
       return {};
+    WAMReaderResourceLoader* loader = nil;
+    dispatch_queue_t queue = nil;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    AVURLAsset* asset = [AVURLAsset URLAssetWithURL:
-        [NSURL fileURLWithPath:@(path.c_str())] options:nil];
+    AVURLAsset* asset = assetFor(path, reader, &loader, &queue);
     AVAssetTrack* track = [asset trackWithTrackID:trackId];
     NSArray<AVAssetTrackSegment*>* segments = track.segments;
 #pragma clang diagnostic pop

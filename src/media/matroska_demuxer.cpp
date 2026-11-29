@@ -4843,6 +4843,9 @@ MatroskaPrepareOutcome prepareMatroskaLocalFile(
     return {MediaSourceOpenStatus::Cancelled, MediaRefusalClass::Cancelled,
             nullptr, {}};
   }
+  if (options.reader) {
+    return prepareMatroska(options.reader, path, options, cancellation, rejectedAudio);
+  }
   std::shared_ptr<StableFileReader> reader = StableFileReader::open(path);
   if (reader == nullptr) {
     return {MediaSourceOpenStatus::Failed, MediaRefusalClass::Io, nullptr,

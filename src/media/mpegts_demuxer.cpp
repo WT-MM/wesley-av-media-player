@@ -3112,6 +3112,9 @@ prepareMpegTsLocalFile(const std::filesystem::path& path,
     return {MediaSourceOpenStatus::Cancelled, MediaRefusalClass::Cancelled, nullptr,
             {}};
   }
+  if (options.reader) {
+    return prepareMpegTs(options.reader, path, options, cancellation);
+  }
   std::shared_ptr<StableFileReader> reader = StableFileReader::open(path);
   if (reader == nullptr) {
     return {MediaSourceOpenStatus::Failed, MediaRefusalClass::Io, nullptr,
