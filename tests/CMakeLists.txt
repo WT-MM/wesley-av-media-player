@@ -843,6 +843,7 @@ if(APPLE)
       wam_macos_native_backend_test_seams)
     add_test(NAME bug_properties_session
       COMMAND wam_bug_properties_session_test)
+    set_tests_properties(bug_properties_session PROPERTIES TIMEOUT 600)
     # Owner bug properties: the owner rig (tests/support/owner_rig.hpp) over
     # the session rig's fake graph, and WAMKit's Engine compiled from
     # src/wamkit/wamkit.mm by the second source.

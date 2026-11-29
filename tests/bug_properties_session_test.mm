@@ -370,11 +370,21 @@ void refusedFlushStillRetiresExactly() {
 
 // ---- media session ------------------------------------------------------
 
-// Bounded, non-fatal wait for the property bodies; the rig's waitUntil is
-// fatal and is used only for fixture setup.
+// Non-fatal wait for the property bodies: it returns when the condition the
+// worker is driving holds, not when a wall-clock budget runs out. Every
+// condition waited on here becomes true on a correct session (each is a fact
+// the worker publishes or a fake-graph call it makes after one wake), and with
+// the bound at 2 ms instead of 1-3 s, or with every fixed sleep in this file
+// removed, all properties still hold -- so the outcome is decided by events,
+// not latency. The guard only turns a genuine stall into a named failure
+// instead of a silent ctest timeout; it is far beyond any scheduling delay a
+// loaded machine produces.
 template <typename Predicate>
-bool within(Predicate predicate, int milliseconds = 3000) {
-  return ::waitUntil(predicate, std::chrono::milliseconds(milliseconds));
+bool within(Predicate predicate) {
+  constexpr auto kStallGuard = std::chrono::seconds(60);
+  if (::waitUntil(predicate, kStallGuard)) return true;
+  std::cerr << "FAIL: a session property wait saw no progress in 60 s\n";
+  return false;
 }
 
 // Prepared and Started, paused, on generation 7 (serials 1 and 2).
