@@ -21,9 +21,11 @@ namespace {
 
 constexpr std::uint64_t kNanosecondsPerSecond{1'000'000'000};
 constexpr std::uint64_t kMillisecondTickNanoseconds{1'000'000};
-// 16 bytes of map per frame: 4M frames is 64 MiB of map and over 38 hours at
-// 30 fps, far past any screen recording this player is asked to open.
-constexpr std::size_t kMaximumFrames{std::size_t{1} << 22};
+// The raw view keeps about 80 bytes per frame (two 32-byte pieces and a
+// 13-byte block header), so 1M frames -- 9.7 hours at 30 fps -- is ~80 MiB.
+// Ceiling: a longer recording is refused; a sparse piece map (one piece per
+// cluster, block headers recomputed on read) is the upgrade.
+constexpr std::size_t kMaximumFrames{std::size_t{1} << 20};
 // Clusters stay well inside the demuxer's 64 MiB cluster cap.
 constexpr std::uint64_t kClusterSplitBytes{32ULL * 1024ULL * 1024ULL};
 
