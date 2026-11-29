@@ -1,5 +1,7 @@
 #include "editor/timeline.hpp"
 
+#include "wam_editor_core.h"
+
 #include <algorithm>
 #include <tuple>
 #include <charconv>
@@ -787,7 +789,287 @@ static void fitKeys(const Timeline& before, Timeline& after) {
     }
 }
 
-static std::size_t timelineBytes(const Timeline& t);
+// --- Undo snapshots -------------------------------------------------------
+//
+// A snapshot is the timeline as a list of chunks for the Rust store
+// (wam_history_*), which keeps equal chunks once: the header (everything
+// but the tracks), then per track its header and its clips in runs of
+// kClipsPerChunk. An edit to one clip changes one run, so the step costs
+// that run. Every field is varint (signed ones zigzag) so a typical clip is
+// about 40 bytes. The encoding is private to this process and round-trips
+// exactly; a new field in Timeline, Media, Track or Clip must be added to
+// both encode and decode below (the "undo snapshots round-trip" property
+// catches a mismatch on any field the random walk touches).
+namespace {
+
+constexpr std::size_t kClipsPerChunk = 32;
+
+struct Encoder {
+  std::string data;
+  std::vector<std::size_t> lens;
+  std::size_t mark = 0;
+  void u(std::uint64_t v) {
+    for (; v >= 0x80; v >>= 7) data.push_back(static_cast<char>(v | 0x80));
+    data.push_back(static_cast<char>(v));
+  }
+  void s(std::int64_t v) { u((static_cast<std::uint64_t>(v) << 1) ^ static_cast<std::uint64_t>(v >> 63)); }
+  void str(const std::string& v) {
+    u(v.size());
+    data += v;
+  }
+  void marker(const Marker& m) {
+    s(m.at);
+    u(m.colour);
+    str(m.name);
+  }
+  void end() {
+    lens.push_back(data.size() - mark);
+    mark = data.size();
+  }
+};
+
+// Reads what Encoder wrote. Bounds-checked (past the end reads zeros), though
+// the bytes are only ever this process's own.
+struct Decoder {
+  const std::uint8_t* p;
+  const std::uint8_t* end;
+  std::uint64_t u() {
+    std::uint64_t v = 0;
+    for (int shift = 0; p < end && shift < 64; shift += 7) {
+      const std::uint8_t b = *p++;
+      v |= static_cast<std::uint64_t>(b & 0x7f) << shift;
+      if ((b & 0x80) == 0) break;
+    }
+    return v;
+  }
+  std::int64_t s() {
+    const std::uint64_t v = u();
+    return static_cast<std::int64_t>(v >> 1) ^ -static_cast<std::int64_t>(v & 1);
+  }
+  std::int32_t i32() { return static_cast<std::int32_t>(s()); }
+  std::string str() {
+    const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(u(), static_cast<std::uint64_t>(end - p)));
+    std::string v(reinterpret_cast<const char*>(p), n);
+    p += n;
+    return v;
+  }
+  Marker marker() {
+    Marker m;
+    m.at = s();
+    m.colour = static_cast<std::uint8_t>(u());
+    m.name = str();
+    return m;
+  }
+};
+
+// `start` is stored relative to the previous clip's start (the run's base for
+// the first clip), so a ripple that shifts every later clip changes only the
+// track header, which holds the bases, and the run that holds the edit.
+void encodeClip(Encoder& e, const Clip& c, Ticks previous_start) {
+  e.u(c.id);
+  e.u(c.media);
+  e.s(c.in);
+  e.s(c.out);
+  e.s(c.start - previous_start);
+  e.s(c.gain_cdb);
+  e.s(c.fade_in);
+  e.s(c.fade_out);
+  e.u(c.link);
+  e.s(c.speed);
+  e.s(c.pos_x);
+  e.s(c.pos_y);
+  e.s(c.scale);
+  e.s(c.opacity);
+  const ClipEffects& f = c.effects;
+  for (const std::int32_t v : {f.exposure_cev, f.contrast, f.saturation, f.temperature, f.crop_l, f.crop_t, f.crop_r,
+                               f.crop_b, f.rotation_cdeg})
+    e.s(v);
+  e.u((f.flip_h ? 1u : 0u) | (f.flip_v ? 2u : 0u));
+  for (const auto& keys : c.keys) {
+    e.u(keys.size());
+    for (const Keyframe& k : keys) {
+      e.s(k.at);
+      e.s(k.value);
+      e.u(k.ease ? 1 : 0);
+    }
+  }
+  e.u(c.markers.size());
+  for (const Marker& m : c.markers) e.marker(m);
+  e.u(c.label);
+}
+
+Clip decodeClip(Decoder& d, Ticks previous_start) {
+  Clip c;
+  c.id = static_cast<std::uint32_t>(d.u());
+  c.media = static_cast<std::uint32_t>(d.u());
+  c.in = d.s();
+  c.out = d.s();
+  c.start = previous_start + d.s();
+  c.gain_cdb = d.i32();
+  c.fade_in = d.s();
+  c.fade_out = d.s();
+  c.link = static_cast<std::uint32_t>(d.u());
+  c.speed = d.i32();
+  c.pos_x = d.i32();
+  c.pos_y = d.i32();
+  c.scale = d.i32();
+  c.opacity = d.i32();
+  ClipEffects& f = c.effects;
+  for (std::int32_t* v : {&f.exposure_cev, &f.contrast, &f.saturation, &f.temperature, &f.crop_l, &f.crop_t,
+                          &f.crop_r, &f.crop_b, &f.rotation_cdeg})
+    *v = d.i32();
+  const std::uint64_t flips = d.u();
+  f.flip_h = (flips & 1) != 0;
+  f.flip_v = (flips & 2) != 0;
+  for (auto& keys : c.keys) {
+    keys.resize(static_cast<std::size_t>(std::min<std::uint64_t>(d.u(), kMaximumKeysPerParam)));
+    for (Keyframe& k : keys) {
+      k.at = d.s();
+      k.value = d.i32();
+      k.ease = d.u() != 0;
+    }
+  }
+  c.markers.resize(static_cast<std::size_t>(std::min<std::uint64_t>(d.u(), kMaximumMarkers)));
+  for (Marker& m : c.markers) m = d.marker();
+  c.label = static_cast<std::uint8_t>(d.u());
+  return c;
+}
+
+void encodeSnapshot(const Timeline& t, Encoder& e) {
+  e.s(t.rate.num);
+  e.s(t.rate.den);
+  e.s(t.width);
+  e.s(t.height);
+  e.u(t.next_id);
+  e.u(t.media.size());
+  for (const Media& m : t.media) {
+    e.u(m.id);
+    e.str(m.path);
+    e.s(m.duration);
+    e.u((m.has_video ? 1u : 0u) | (m.has_audio ? 2u : 0u) | (m.title ? 4u : 0u));
+    e.s(m.width);
+    e.s(m.height);
+    if (m.title) {
+      e.str(m.title->text);
+      e.str(m.title->font);
+      e.s(m.title->size);
+      e.u(m.title->rgba);
+      e.u(static_cast<std::uint8_t>(m.title->align));
+      e.u(static_cast<std::uint8_t>(m.title->place));
+    }
+  }
+  e.u(t.markers.size());
+  for (const Marker& m : t.markers) e.marker(m);
+  e.u(t.tracks.size());
+  e.end();
+  for (const Track& track : t.tracks) {
+    e.u(static_cast<std::uint8_t>(track.kind));
+    e.u(track.id);
+    const TrackFlags& f = track.flags;
+    e.u((f.locked ? 1u : 0u) | (f.muted ? 2u : 0u) | (f.solo ? 4u : 0u) | (f.hidden ? 8u : 0u));
+    e.u(track.transitions.size());
+    for (const Transition& tr : track.transitions) {
+      e.u(tr.after);
+      e.s(tr.duration);
+    }
+    e.u(track.clips.size());
+    for (std::size_t i = 0; i < track.clips.size(); i += kClipsPerChunk) e.s(track.clips[i].start);
+    e.end();
+    for (std::size_t i = 0; i < track.clips.size(); ++i) {
+      encodeClip(e, track.clips[i], i % kClipsPerChunk == 0 ? track.clips[i].start : track.clips[i - 1].start);
+      if ((i + 1) % kClipsPerChunk == 0 || i + 1 == track.clips.size()) e.end();
+    }
+  }
+}
+
+void pushSnapshot(WamHistory* h, std::uint32_t stack, const Timeline& t) {
+  Encoder e;
+  encodeSnapshot(t, e);
+  wam_history_push(h, stack, reinterpret_cast<const std::uint8_t*>(e.data.data()), e.data.size(), e.lens.data(),
+                   e.lens.size());
+}
+
+// The top snapshot of `stack`, decoded.
+Timeline topSnapshot(const WamHistory* h, std::uint32_t stack) {
+  std::size_t next = 0;
+  const auto chunk = [&]() {
+    const std::uint8_t* data = nullptr;
+    std::size_t len = 0;
+    wam_history_chunk(h, stack, next++, &data, &len);
+    return Decoder{data, data + len};
+  };
+  Timeline t;
+  Decoder d = chunk();
+  t.rate.num = d.s();
+  t.rate.den = d.s();
+  t.width = static_cast<int>(d.s());
+  t.height = static_cast<int>(d.s());
+  t.next_id = static_cast<std::uint32_t>(d.u());
+  t.media.resize(static_cast<std::size_t>(std::min<std::uint64_t>(d.u(), kMaximumMedia)));
+  for (Media& m : t.media) {
+    m.id = static_cast<std::uint32_t>(d.u());
+    m.path = d.str();
+    m.duration = d.s();
+    const std::uint64_t bits = d.u();
+    m.has_video = (bits & 1) != 0;
+    m.has_audio = (bits & 2) != 0;
+    m.width = static_cast<int>(d.s());
+    m.height = static_cast<int>(d.s());
+    if ((bits & 4) != 0) {
+      Title& title = m.title.emplace();
+      title.text = d.str();
+      title.font = d.str();
+      title.size = static_cast<int>(d.s());
+      title.rgba = static_cast<std::uint32_t>(d.u());
+      title.align = static_cast<TitleAlign>(d.u());
+      title.place = static_cast<TitlePlace>(d.u());
+    }
+  }
+  t.markers.resize(static_cast<std::size_t>(std::min<std::uint64_t>(d.u(), kMaximumMarkers)));
+  for (Marker& m : t.markers) m = d.marker();
+  t.tracks.resize(static_cast<std::size_t>(std::min<std::uint64_t>(d.u(), kMaximumTracks)));
+  for (Track& track : t.tracks) {
+    d = chunk();
+    track.kind = static_cast<TrackKind>(d.u());
+    track.id = static_cast<std::uint32_t>(d.u());
+    const std::uint64_t f = d.u();
+    track.flags = {(f & 1) != 0, (f & 2) != 0, (f & 4) != 0, (f & 8) != 0};
+    track.transitions.resize(static_cast<std::size_t>(std::min<std::uint64_t>(d.u(), kMaximumClips)));
+    for (Transition& tr : track.transitions) {
+      tr.after = static_cast<std::uint32_t>(d.u());
+      tr.duration = d.s();
+    }
+    const auto clips = static_cast<std::size_t>(std::min<std::uint64_t>(d.u(), kMaximumClips));
+    std::vector<Ticks> bases((clips + kClipsPerChunk - 1) / kClipsPerChunk);
+    for (Ticks& base : bases) base = d.s();
+    track.clips.reserve(clips);
+    for (std::size_t i = 0; i < clips; ++i) {
+      if (i % kClipsPerChunk == 0) d = chunk();
+      track.clips.push_back(decodeClip(d, i % kClipsPerChunk == 0 ? bases[i / kClipsPerChunk] : track.clips[i - 1].start));
+    }
+  }
+  return t;
+}
+
+}  // namespace
+
+Project::History::History() : h_(wam_history_new(kHistoryDepth, kHistoryBytes)) {}
+Project::History::~History() { wam_history_free(h_); }
+Project::History::History(const History& other) : h_(wam_history_clone(other.h_)) {}
+Project::History& Project::History::operator=(const History& other) {
+  if (this != &other) {
+    wam_history_free(h_);
+    h_ = wam_history_clone(other.h_);
+  }
+  return *this;
+}
+// A moved-from Project has no history (every wam_history_* call takes null
+// as empty) until it is assigned again.
+Project::History::History(History&& other) noexcept : h_(std::exchange(other.h_, nullptr)) {}
+Project::History& Project::History::operator=(History&& other) noexcept {
+  std::swap(h_, other.h_);
+  return *this;
+}
 
 template <typename Edit>
 bool Project::apply(Edit&& edit) {
@@ -797,21 +1079,12 @@ bool Project::apply(Edit&& edit) {
   fitKeys(timeline_, next);
   pruneTransitions(next);
   if (next == timeline_ || !validate(next).empty()) return false;
-  history_bytes_ += timelineBytes(timeline_);
-  past_.push_back(std::move(timeline_));
-  for (const Timeline& t : future_) history_bytes_ -= timelineBytes(t);
-  future_.clear();
+  wam_history_clear(history_.get(), WAM_HISTORY_FUTURE);
+  pushSnapshot(history_.get(), WAM_HISTORY_PAST, timeline_);
+  wam_history_trim(history_.get());
   timeline_ = std::move(next);
-  trimHistory();
   ++revision_;
   return true;
-}
-
-void Project::trimHistory() {
-  while (!past_.empty() && (past_.size() > kHistoryDepth || history_bytes_ > kHistoryBytes)) {
-    history_bytes_ -= timelineBytes(past_.front());
-    past_.erase(past_.begin());
-  }
 }
 
 std::optional<std::uint32_t> Project::addMedia(Media media) {
@@ -1047,62 +1320,35 @@ void Project::carryTrackFlags(const Timeline& from) {
       if (current.id == track.id) track.flags = current.flags;
 }
 
-bool Project::undo() {
-  if (past_.empty()) return false;
-  history_bytes_ += timelineBytes(timeline_);
-  history_bytes_ -= timelineBytes(past_.back());
-  future_.push_back(std::move(timeline_));
-  timeline_ = std::move(past_.back());
-  past_.pop_back();
-  carryTrackFlags(future_.back());
-  ++revision_;
-  return true;
-}
+bool Project::canUndo() const { return wam_history_len(history_.get(), WAM_HISTORY_PAST) > 0; }
+bool Project::canRedo() const { return wam_history_len(history_.get(), WAM_HISTORY_FUTURE) > 0; }
 
-bool Project::redo() {
-  if (future_.empty()) return false;
-  history_bytes_ += timelineBytes(timeline_);
-  history_bytes_ -= timelineBytes(future_.back());
-  past_.push_back(std::move(timeline_));
-  timeline_ = std::move(future_.back());
-  future_.pop_back();
-  carryTrackFlags(past_.back());
+bool Project::undo() { return step(WAM_HISTORY_PAST, WAM_HISTORY_FUTURE); }
+bool Project::redo() { return step(WAM_HISTORY_FUTURE, WAM_HISTORY_PAST); }
+
+bool Project::step(std::uint32_t from, std::uint32_t to) {
+  WamHistory* h = history_.get();
+  if (wam_history_len(h, from) == 0) return false;
+  Timeline restored = topSnapshot(h, from);
+  // Push before popping, so chunks the two share are never freed between.
+  pushSnapshot(h, to, timeline_);
+  wam_history_pop(h, from);
+  const Timeline was = std::exchange(timeline_, std::move(restored));
+  carryTrackFlags(was);
   ++revision_;
   return true;
 }
 
 void Project::reset(Timeline timeline) {
   timeline_ = std::move(timeline);
-  past_.clear();
-  future_.clear();
-  history_bytes_ = 0;
+  wam_history_clear(history_.get(), WAM_HISTORY_PAST);
+  wam_history_clear(history_.get(), WAM_HISTORY_FUTURE);
   ++revision_;
 }
 
-// Roughly what one timeline costs: its clips, keys, markers and media.
-static std::size_t timelineBytes(const Timeline& t) {
-  std::size_t bytes = sizeof(Timeline) + t.media.size() * sizeof(Media) + t.markers.size() * sizeof(Marker);
-  for (const Media& m : t.media) bytes += m.path.capacity();
-  for (const Track& track : t.tracks) {
-    bytes += sizeof(Track) + track.clips.capacity() * sizeof(Clip) + track.transitions.capacity() * sizeof(Transition);
-    for (const Clip& c : track.clips) {
-      bytes += c.markers.capacity() * sizeof(Marker);
-      for (const auto& keys : c.keys) bytes += keys.capacity() * sizeof(Keyframe);
-    }
-  }
-  return bytes;
-}
+std::size_t Project::historyBytes() const { return wam_history_bytes(history_.get()); }
 
-std::size_t Project::historyBytes() const { return history_bytes_; }
-
-bool Project::squash(std::size_t steps) {
-  if (steps == 0 || steps > past_.size()) return false;
-  // past_ holds the state before each edit: keep the oldest of the folded.
-  for (auto it = past_.end() - static_cast<std::ptrdiff_t>(steps) + 1; it != past_.end(); ++it)
-    history_bytes_ -= timelineBytes(*it);
-  past_.erase(past_.end() - static_cast<std::ptrdiff_t>(steps) + 1, past_.end());
-  return true;
-}
+bool Project::squash(std::size_t steps) { return wam_history_squash(history_.get(), steps); }
 
 bool Project::setTrackFlags(std::size_t track, TrackFlags flags) {
   if (track >= timeline_.tracks.size() || timeline_.tracks[track].flags == flags) return false;

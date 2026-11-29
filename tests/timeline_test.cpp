@@ -7,6 +7,7 @@
 #include "support/property.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <numeric>
 #include <string>
 
@@ -895,6 +896,221 @@ void properties() {
   });
 }
 
+// The undo history against a reference: a naive history of whole timeline
+// copies, kept beside the Project through random edits (touching every
+// field the snapshot encoding stores), undos, redos, squashes and track
+// switches. After every operation the two must agree exactly.
+struct ReferenceHistory {
+  std::vector<Timeline> past, future;
+  static void carry(Timeline& into, const Timeline& from) {
+    for (Track& track : into.tracks)
+      for (const Track& current : from.tracks)
+        if (current.id == track.id) track.flags = current.flags;
+  }
+  void edited(const Timeline& before) {
+    past.push_back(before);
+    future.clear();
+    if (past.size() > Project::kHistoryDepth) past.erase(past.begin());
+  }
+  void step(std::vector<Timeline>& from, std::vector<Timeline>& to, Timeline& current) {
+    if (from.empty()) return;
+    to.push_back(current);
+    Timeline restored = std::move(from.back());
+    from.pop_back();
+    carry(restored, current);
+    current = std::move(restored);
+  }
+};
+
+bool randomHistoryOp(Random& r, Project& p, ReferenceHistory& ref, Timeline& expected, std::string& trace) {
+  const Timeline& t = p.timeline();
+  std::vector<std::uint32_t> clips;
+  for (const Track& track : t.tracks)
+    for (const Clip& c : track.clips) clips.push_back(c.id);
+  const auto anyClip = [&]() {
+    return clips.empty() ? 0u : clips[static_cast<std::size_t>(r.range(0, std::int64_t(clips.size()) - 1))];
+  };
+  const auto anyTrack = [&]() { return static_cast<std::size_t>(r.range(0, std::int64_t(t.tracks.size()) - 1)); };
+  const std::uint32_t source = t.media.empty() ? 0 : t.media[0].id;
+  const auto op = r.range(0, 19);
+  trace += std::to_string(op) + ' ';
+  const Timeline before = t;
+  bool edit = false;
+  switch (op) {
+    case 0: case 1: case 2:
+      edit = p.appendClip(anyTrack(), source, r.range(0, 5) * kFrame, r.range(6, 90) * kFrame).has_value();
+      break;
+    case 3: {
+      const std::uint32_t c = anyClip();
+      const auto ref_ = t.findClip(c);
+      if (ref_) {
+        const Clip& clip = t.tracks[ref_->track].clips[ref_->index];
+        edit = p.split(c, clip.start + r.range(1, 5) * kFrame).has_value();
+      }
+      break;
+    }
+    case 4: edit = p.rippleDelete(anyClip()); break;
+    case 5: edit = p.setClipLabel(anyClip(), static_cast<std::uint8_t>(r.range(0, 7))); break;
+    case 6: edit = p.setMarker({r.range(0, 100) * kFrame, static_cast<std::uint8_t>(r.range(0, 7)), "m\n" + std::to_string(r.range(0, 9))}); break;
+    case 7: edit = p.addTrack(r.chance(1, 2) ? TrackKind::Video : TrackKind::Audio).has_value(); break;
+    case 8: edit = p.removeTrack(anyTrack()); break;
+    case 9: edit = p.moveTrack(anyTrack(), anyTrack()); break;
+    case 10: {
+      ClipEffects fx;
+      fx.exposure_cev = int(r.range(-400, 400));
+      fx.contrast = int(r.range(0, 200));
+      fx.temperature = int(r.range(-100, 100));
+      fx.crop_l = int(r.range(0, 2000));
+      fx.crop_b = int(r.range(0, 2000));
+      fx.rotation_cdeg = int(r.range(-18000, 18000));
+      fx.flip_h = r.chance(1, 2);
+      fx.flip_v = r.chance(1, 2);
+      edit = p.setClipEffects(anyClip(), fx);
+      break;
+    }
+    case 11:
+      edit = p.setClipPlacement(anyClip(), int(r.range(-5000, 5000)), int(r.range(-5000, 5000)), int(r.range(500, 20000)),
+                                int(r.range(0, 10000)));
+      break;
+    case 12:
+      edit = p.setKeyframe(anyClip(), static_cast<KeyParam>(r.range(0, 4)),
+                           {r.range(0, 5) * kFrame, int(r.range(0, 10000)), r.chance(1, 2)});
+      break;
+    case 13: edit = p.setClipMarker(anyClip(), {r.range(0, 5) * kFrame, 3, "clip marker"}); break;
+    case 14: edit = p.setClipSound(anyClip(), int(r.range(-6000, 1200)), r.range(0, 2) * kFrame, r.range(0, 2) * kFrame); break;
+    case 15: {
+      Title title;
+      title.text = "Title " + std::to_string(r.range(0, 99));
+      title.font = r.chance(1, 2) ? "" : "Helvetica";
+      title.align = static_cast<TitleAlign>(r.range(0, 2));
+      title.place = static_cast<TitlePlace>(r.range(0, 2));
+      title.rgba = static_cast<std::uint32_t>(r.next());
+      edit = p.addTitle(title, r.range(1, 90) * kFrame).has_value();
+      break;
+    }
+    case 16: {  // a track switch: not an edit, carried across undo/redo
+      const std::size_t track = anyTrack();
+      TrackFlags f{r.chance(1, 2), r.chance(1, 2), r.chance(1, 3), r.chance(1, 3)};
+      if (p.setTrackFlags(track, f)) expected.tracks[track].flags = f;
+      break;
+    }
+    case 17: {
+      const auto steps = static_cast<std::size_t>(r.range(0, 4));
+      const bool ok = p.squash(steps);
+      if (ok != (steps != 0 && steps <= ref.past.size())) return false;
+      if (ok) ref.past.erase(ref.past.end() - static_cast<std::ptrdiff_t>(steps) + 1, ref.past.end());
+      break;
+    }
+    case 18: {
+      const bool ok = p.undo();
+      if (ok != !ref.past.empty()) return false;
+      ref.step(ref.past, ref.future, expected);
+      break;
+    }
+    default: {
+      const bool ok = p.redo();
+      if (ok != !ref.future.empty()) return false;
+      ref.step(ref.future, ref.past, expected);
+      break;
+    }
+  }
+  if (edit) {
+    ref.edited(before);
+    expected = p.timeline();
+  }
+  return p.timeline() == expected && p.canUndo() == !ref.past.empty() && p.canRedo() == !ref.future.empty();
+}
+
+// A 2-hour, 6-track, 2,000-clip project: ui_editorscale's.
+Timeline scaleTimeline() {
+  Timeline t = emptyTimeline();
+  t.tracks.clear();
+  t.next_id = 100;
+  t.media.push_back(media("/m/scale.mp4", 7300 * kSecond));
+  t.media[0].id = 1;
+  const std::pair<TrackKind, int> layout[] = {{TrackKind::Video, 600}, {TrackKind::Video, 300}, {TrackKind::Video, 100},
+                                              {TrackKind::Audio, 500}, {TrackKind::Audio, 300}, {TrackKind::Audio, 200}};
+  for (const auto& [kind, n] : layout) {
+    Track track{kind, {}, {}, t.next_id++, {}};
+    const Ticks span = 7200 * kSecond / n / kFrame * kFrame;
+    for (int i = 0; i < n; ++i) {
+      Clip c;
+      c.id = t.next_id++;
+      c.media = 1;
+      c.out = span - kFrame;
+      c.start = i * span;
+      track.clips.push_back(c);
+    }
+    t.tracks.push_back(std::move(track));
+  }
+  return t;
+}
+
+void undoHistory() {
+  wam::test::forAll("undo history matches a whole-snapshot reference", 0x7700, 300, [](Random& r, std::ostream& describe) {
+    Project p;
+    p.addMedia(media("/m/ref.mp4", 100 * kSecond));
+    ReferenceHistory ref;
+    ref.past.push_back(emptyTimeline());
+    Timeline expected = p.timeline();
+    std::string trace;
+    for (int i = 0, n = int(r.range(1, 120)); i < n; ++i)
+      if (!randomHistoryOp(r, p, ref, expected, trace)) {
+        describe << "diverged from the reference after ops " << trace;
+        return false;
+      }
+    // A copy of the Project carries an independent history.
+    Project copy = p;
+    while (copy.undo()) {}
+    if (!(p.timeline() == expected) || p.canUndo() != !ref.past.empty()) {
+      describe << "undoing a copy changed the original after " << trace;
+      return false;
+    }
+    return true;
+  });
+
+  // The depth holds at scale, in little memory: 250 one-clip edits on a
+  // 2,000-clip project keep the newest 200, each undoable.
+  const Timeline big = scaleTimeline();
+  REQUIRE(validate(big).empty());
+  Project p(big);
+  const std::uint32_t first = big.tracks[0].clips[0].id;
+  const int edits = 250;
+  const auto t0 = std::chrono::steady_clock::now();
+  std::size_t base = 0;
+  for (int i = 0; i < edits; ++i) {
+    REQUIRE(p.setClipLabel(first, static_cast<std::uint8_t>(1 + i % 7)));
+    if (i == 0) base = p.historyBytes();
+  }
+  const auto t1 = std::chrono::steady_clock::now();
+  const std::size_t bytes = p.historyBytes();
+  int undone = 0;
+  while (p.undo()) ++undone;
+  const auto t2 = std::chrono::steady_clock::now();
+  const double edit_ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / edits;
+  const double undo_ms = std::chrono::duration<double, std::milli>(t2 - t1).count() / std::max(undone, 1);
+  std::cout << "undo at 2,000 clips: " << edit_ms << " ms per edit, " << undo_ms << " ms per undo, "
+            << bytes / 1024 << " KiB for " << undone << " steps (the first " << base / 1024 << " KiB, then "
+            << (bytes - base) / std::max(undone - 1, 1) << " B/step)\n";
+  EXPECT(undone == static_cast<int>(Project::kHistoryDepth));
+  EXPECT(bytes < (std::size_t{2} << 20));
+  EXPECT(p.timeline().tracks[0].clips[0].label == 1 + (edits - 201) % 7);
+  // Generous (a loaded CI machine, any build type): the UI's whole budget
+  // per edit is 16 ms, and the model's part is well under 1 ms in Release.
+  EXPECT(edit_ms < 8 && undo_ms < 8);
+  while (p.redo()) {}
+  EXPECT(p.timeline().tracks[0].clips[0].label == 1 + (edits - 1) % 7);
+  // The worst common case: a ripple at the front of the longest track
+  // shifts every later clip, so each step re-stores that whole track.
+  Project rip(big);
+  REQUIRE(rip.rippleTrimEnd(first, -kFrame));
+  const std::size_t rip_base = rip.historyBytes();
+  for (int i = 0; i < 20; ++i) REQUIRE(rip.rippleTrimEnd(first, -kFrame));
+  const std::size_t rip_step = (rip.historyBytes() - rip_base) / 20;
+  std::cout << "undo at 2,000 clips, a ripple on the 600-clip track: " << rip_step << " B/step\n";
+  EXPECT(rip_step < 8 * 1024);
+}
+
 }  // namespace
 
 int main() {
@@ -903,6 +1119,7 @@ int main() {
   unitVersion3();
   unitFormat();
   properties();
+  undoHistory();
   if (failures == 0) std::cout << "timeline: all checks passed\n";
   return failures == 0 ? 0 : 1;
 }
