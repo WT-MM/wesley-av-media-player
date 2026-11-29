@@ -21,6 +21,17 @@ namespace {
 constexpr std::size_t kMaxLineBytes =
     2U * StateStore::kMaxSourceBytes + 128U;
 constexpr std::size_t kMaxRecords = StateStore::kMaxPositions + 32U;
+// save() writes nine preference records plus one record per position, each
+// position as `position "<escaped source>" <seconds>`. Everything it can emit
+// must fit the budgets load() enforces, or a file this build wrote would be
+// refused by this build.
+constexpr std::size_t kSavedPreferenceRecords = 9U;
+static_assert(kMaxRecords >= StateStore::kMaxPositions + kSavedPreferenceRecords);
+static_assert(kMaxLineBytes >=
+              9U + 2U + 2U * StateStore::kMaxSourceBytes + 1U + 32U);
+static_assert(StateStore::kMaxFileBytes >=
+              (StateStore::kMaxPositions + kSavedPreferenceRecords) *
+                  (kMaxLineBytes + 1U));
 
 bool lineSafeSource(std::string_view source) noexcept {
   return std::none_of(source.begin(), source.end(), [](char character) {

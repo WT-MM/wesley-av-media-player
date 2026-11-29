@@ -1,6 +1,7 @@
 #pragma once
 #include "media/audio_codec_timing.hpp"
 #include <algorithm>
+#include <cassert>
 #include <vector>
 
 namespace wam::media {
@@ -71,7 +72,14 @@ public:
     packets_.push_back({observed, start, duration});
     return true;
   }
-  void extendLast(std::int64_t frames) { packets_.back().duration += frames; }
+  // The caller has appended at least one packet and checked that the extended
+  // end still fits (libavformat_media_source.mm does both before calling).
+  void extendLast(std::int64_t frames) {
+    assert(!packets_.empty() && frames >= 0 &&
+           packets_.back().duration <= INT64_MAX - frames &&
+           packets_.back().start <= INT64_MAX - packets_.back().duration - frames);
+    packets_.back().duration += frames;
+  }
   bool finish(bool exactTail = true) {
     if (packets_.empty()) return false;
     const auto tail = exactTail ? exactAudioFrameIndex(previousDuration_,rate_) : std::optional<std::int64_t>(kAacFrames);
