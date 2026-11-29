@@ -321,6 +321,30 @@ if(TARGET wam_native_core)
       COMMAND wam_invariants_${WAM_INVARIANT_AREA}_test)
   endforeach()
 
+  # Counterexamples: each case FAILS today. WILL_FAIL keeps the suite green and
+  # turns a case red the day its defect is fixed.
+  add_executable(wam_invariants_counterexamples_test
+    invariants_counterexamples_test.cpp)
+  target_link_libraries(wam_invariants_counterexamples_test PRIVATE
+    wam_native_core_test_seams)
+  target_compile_features(wam_invariants_counterexamples_test PRIVATE
+    cxx_std_20)
+  target_compile_options(wam_invariants_counterexamples_test PRIVATE
+    -Wall -Wextra -Wpedantic)
+  foreach(WAM_COUNTEREXAMPLE IN ITEMS
+      vorbis-lacing-reads-past-span
+      mp4-largesize-wrap-never-terminates
+      cue-lookup-depends-on-hint
+      cue-lookup-misses-covering-cue
+      tx3g-spans-ignore-trimmed-prefix
+      tx3g-style-cap-is-per-box
+      matroska-subtitle-time-overflows)
+    add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
+      COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
+    set_tests_properties(invariants_counterexample_${WAM_COUNTEREXAMPLE}
+      PROPERTIES WILL_FAIL TRUE)
+  endforeach()
+
   add_executable(wam_native_audio_render_core_test
     native_audio_render_core_test.cpp)
   target_link_libraries(wam_native_audio_render_core_test PRIVATE
