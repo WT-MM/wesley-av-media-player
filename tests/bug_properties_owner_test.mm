@@ -165,6 +165,14 @@ void stoppingPhaseIsBoundedAndForceRetires() {
         ok = false;
       }
     }
+    // The slot is returned when the retirement worker drops its last
+    // reference, which may trail the main-queue completion by a moment.
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (wam::macos::NativeRetirement::charged() != baseline &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
     if (wam::macos::NativeRetirement::charged() != baseline) {
       describe << " !charged " << wam::macos::NativeRetirement::charged()
                << " != " << baseline;
