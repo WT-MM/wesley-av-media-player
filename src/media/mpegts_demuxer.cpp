@@ -2593,6 +2593,9 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
         if (inventory.audio < std::numeric_limits<std::uint8_t>::max()) {
           ++inventory.audio;
         }
+        if (requested.selection.ignoreAudio) {
+          continue;
+        }
         if (audioStream == nullptr && stream.codec != MediaCodec::Unknown) {
           audioStream = &stream;
         } else if (audioStream == nullptr && rejectedAudioType == 0) {

@@ -2745,6 +2745,24 @@ void testPlanningRejectsNonRandomAccessCue() {
          "planning proves the cue block really is a random access point");
 }
 
+// A pictures-only consumer (the QuickLook thumbnail) asks for no audio, so a
+// soundtrack this build cannot decode must not refuse the file there.
+void testIgnoredAudioIsNotJudged() {
+  FixtureSpec spec;
+  spec.audioCodecId = "A_DTS";
+  MediaSourceOpenOptions options;
+  options.selection.ignoreAudio = true;
+  const PreparedFixture prepared = prepareFixture(spec, options);
+  expect(prepared.outcome.status == MediaSourceOpenStatus::Ready &&
+             prepared.outcome.asset != nullptr &&
+             prepared.asset().descriptor()->selectedVideo &&
+             !prepared.asset().descriptor()->selectedAudio,
+         "ignoring audio admits a DTS-audio Matroska as video only");
+  if (prepared.outcome.asset == nullptr) {
+    std::cerr << "  " << prepared.outcome.message << '\n';
+  }
+}
+
 void testPlanningWithoutAudio() {
   FixtureSpec spec;
   spec.includeAudioTrack = false;
@@ -4925,6 +4943,7 @@ int main() {
   testKeyFramePlanning();
   testPlanningRejectsNonRandomAccessCue();
   testPlanningWithoutAudio();
+  testIgnoredAudioIsNotJudged();
   testVideoCursor();
   testAudioCursorLacingAndGrid();
   testCursorSampleLimits();

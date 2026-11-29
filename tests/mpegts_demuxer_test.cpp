@@ -1146,9 +1146,9 @@ void testPreparationRequestValidation() {
          "every error enumerator names itself for telemetry");
 }
 
-MpegTsPrepareOutcome prepareAudioSelection(std::uint8_t audioType,
-                                           bool rejectedConfig = false,
-                                           bool alternate = false) {
+MpegTsPrepareOutcome prepareAudioSelection(
+    std::uint8_t audioType, bool rejectedConfig = false, bool alternate = false,
+    const MediaSourceOpenOptions& options = {}) {
   Bytes bytes;
   const auto packet = [&](PacketSpec spec) {
     const Bytes encoded = makePacket(spec);
@@ -1199,7 +1199,7 @@ MpegTsPrepareOutcome prepareAudioSelection(std::uint8_t audioType,
     }
   }
   return prepareMpegTs(std::make_shared<MemoryReader>(std::move(bytes)),
-                       "audio-selection.ts", {});
+                       "audio-selection.ts", options);
 }
 
 void testAudioSelectionRefusals() {
@@ -1232,6 +1232,13 @@ void testAudioSelectionRefusals() {
   const auto silent = prepareAudioSelection(0);
   expect(silent.asset && !silent.asset->descriptor()->selectedAudio,
          "genuine video-only retains no selected audio");
+  // A pictures-only consumer (the QuickLook thumbnail) asks for no audio.
+  MediaSourceOpenOptions picturesOnly;
+  picturesOnly.selection.ignoreAudio = true;
+  const auto ignored = prepareAudioSelection(0x82, false, false, picturesOnly);
+  expect(ignored.status == MediaSourceOpenStatus::Ready && ignored.asset &&
+             !ignored.asset->descriptor()->selectedAudio,
+         "ignoring audio admits a DTS-audio transport stream as video only");
 }
 
 // ---------------------------------------------------------------------------
