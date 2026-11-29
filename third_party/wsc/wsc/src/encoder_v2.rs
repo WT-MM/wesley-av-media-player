@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use crate::common::*;
 use crate::encoder::{EncoderConfig, FrameStats};
+use crate::region::{RegionAu, RegionEncoder, RegionRect};
 
 const L: usize = 32; // anchor window (pixels)
 const S: usize = 8; // anchor rows: every 8th row
@@ -166,9 +167,24 @@ pub(crate) struct EncV2 {
     slices: Vec<SliceState>,
     pool: Option<Pool>,
     spare: Vec<u8>,
+    hy: Option<Hybrid>,
+}
+
+/// v3 hybrid state: a platform region codec plus the region tracker.
+pub(crate) struct Hybrid {
+    codec: Box<dyn RegionEncoder>,
+    /// per-tile "natural content" heat with hysteresis (on >= 100, off < 32)
+    heat: Vec<u8>,
+    active: Vec<u8>,
+    /// current regions and, per slot, frames for which a smaller box would have sufficed
+    rects: Vec<(RegionRect, u32)>,
+    prev_mask: Vec<u8>,
+    ltr_mask: Vec<u8>,
+    failed: bool,
 }
 
 /// Per-frame data shared by the pool jobs.
+#[derive(Clone)]
 struct Shared {
     g: Geo,
     cfg: EncoderConfig,
@@ -181,6 +197,9 @@ struct Shared {
     ltr_eq: Vec<u8>,
     hits_prev: Vec<Hits>,
     popular: Vec<V3>,
+    cur_mask: Vec<u8>,
+    prev_mask: Vec<u8>,
+    ltr_mask: Vec<u8>,
 }
 
 /// Read-only per-frame data shared by the slice jobs.
@@ -195,6 +214,10 @@ struct FrameV2<'a> {
     hits_prev: &'a [[Option<V3>; 2]],
     near: i32,
     popular: &'a [V3],
+    /// v3: tiles carried by the region sub-stream this frame / in the references (never read).
+    cur_mask: &'a [u8],
+    prev_mask: &'a [u8],
+    ltr_mask: &'a [u8],
 }
 
 impl EncV2 {
@@ -218,7 +241,22 @@ impl EncV2 {
             slices: Vec::new(),
             pool: if cfg.threads > 1 { Some(Pool::new(cfg.threads as usize)) } else { None },
             spare: Vec::new(),
+            hy: None,
         }
+    }
+
+    /// Enable hybrid (v3) regions with a platform region codec.
+    pub fn set_region_encoder(&mut self, codec: Box<dyn RegionEncoder>) {
+        let n = self.g.tw * self.g.th;
+        self.hy = Some(Hybrid {
+            codec,
+            heat: vec![0; n],
+            active: vec![0; n],
+            rects: Vec::new(),
+            prev_mask: Vec::new(),
+            ltr_mask: Vec::new(),
+            failed: false,
+        });
     }
 
     /// Copying convenience wrapper around [`EncV2::encode_owned`].
@@ -333,6 +371,10 @@ impl EncV2 {
         };
         // Long-term reference: on a scene change (window/app switch), keep the outgoing frame.
         let ltr_save = cfg.ltr && !key && scene;
+        // v3 hybrid: natural-content regions go to the platform codec (§9 of DESIGN.md).
+        let mut hy = self.hy.take();
+        let (plan, cur_mask, prev_mask, ltr_mask) =
+            hybrid_regions(hy.as_mut(), pool, g, &cur, &changed, key, self.frame_no);
         lap(0, &mut t0);
 
         // Phase B (parallel): everything per slice, on the slice's own band of the frame.
@@ -353,46 +395,43 @@ impl EncV2 {
             ltr_eq,
             hits_prev,
             popular,
+            cur_mask,
+            prev_mask,
+            ltr_mask,
         });
-        let rb = g.w * g.c;
-        let items: Vec<(SliceState, usize, usize, Option<Vec<u8>>)> = slices
-            .into_iter()
-            .enumerate()
-            .map(|(s, st)| {
-                let ya = slice_row(s, ns, g.th) * g.t;
-                let yb = (slice_row(s + 1, ns, g.th) * g.t).min(g.h);
-                let band = if near > 0 { Some(cur[ya * rb..yb * rb].to_vec()) } else { None };
-                (st, ya, yb, band)
-            })
-            .collect();
-        let sh2 = sh.clone();
-        let done = pmap(pool, items, move |s, (mut st, ya, yb, band)| {
-            let fr = FrameV2 {
-                g: sh2.g,
-                cfg: sh2.cfg,
-                key: sh2.key,
-                prev: &sh2.prev,
-                ltr: sh2.ltr.as_deref().map(|v| &v[..]),
-                changed: &sh2.changed,
-                ltr_eq: &sh2.ltr_eq,
-                hits_prev: &sh2.hits_prev,
-                near: sh2.near,
-                popular: &sh2.popular,
-            };
-            match band {
-                Some(mut b) => {
-                    let mut bm: &mut [u8] = &mut b;
-                    model_slice(&fr, &mut st, &mut bm, ya, s, ns);
-                    (st, Some(b))
+        // Phase B on the pool while the platform codec encodes the regions on its own thread.
+        let frame_no = self.frame_no;
+        let (mut done, coded) = std::thread::scope(|sc| {
+            let h = hy.as_mut().filter(|_| !plan.is_empty()).map(|hy| {
+                let plan = &plan;
+                sc.spawn(move || encode_plan(hy, plan, g.c, frame_no))
+            });
+            let done = phase_b(pool, &sh, slices, ns);
+            (done, h.map(|h| h.join().unwrap_or(Err(()))))
+        });
+        let mut regions = Vec::new();
+        let mut sh = sh;
+        match coded {
+            Some(Ok(r)) => regions = r,
+            Some(Err(())) => {
+                // the platform codec failed: redo the slices without regions, pure WSC from now on
+                if let Some(hy) = hy.as_mut() {
+                    hy.failed = true;
+                    for p in &plan {
+                        hy.codec.end(usize::from(p.rect.slot));
+                    }
+                    hy.rects.clear();
                 }
-                None => {
-                    let mut br: &[u8] = &sh2.cur[ya * rb..yb * rb];
-                    model_slice(&fr, &mut st, &mut br, ya, s, ns);
-                    (st, None)
-                }
+                let states: Vec<SliceState> = done.into_iter().map(|(st, _)| st).collect();
+                let mut s2 = Arc::try_unwrap(sh).unwrap_or_else(|a| (*a).clone());
+                s2.cur_mask = Vec::new();
+                sh = Arc::new(s2);
+                done = phase_b(pool, &sh, states, ns);
             }
-        });
-        drop(sh);
+            None => {}
+        }
+        self.hy = hy;
+        let cur_mask_kept = Arc::try_unwrap(sh).map(|s| s.cur_mask).unwrap_or_default();
         let mut recon: Option<Vec<u8>> = None;
         let mut slices = Vec::with_capacity(ns + rest.len());
         for (st, band) in done {
@@ -459,6 +498,26 @@ impl EncV2 {
         self.slices = slices;
 
         let mut pay = Vec::new();
+        if self.info.version >= 3 {
+            pay.push(regions.len() as u8);
+            for (r, au) in &regions {
+                pay.push(r.slot);
+                for v in [r.x, r.y, r.w, r.h] {
+                    put16(&mut pay, v);
+                }
+                pay.push(u8::from(au.idr));
+                if au.idr {
+                    pay.push(au.params.len() as u8);
+                    for p in &au.params {
+                        put16(&mut pay, p.len() as u16);
+                        pay.extend_from_slice(p);
+                    }
+                }
+                put32(&mut pay, au.data.len() as u32);
+                pay.extend_from_slice(&au.data);
+            }
+        }
+        let region_bytes = pay.len();
         let mut bm = [0u8; NCTX2.div_ceil(8)];
         for c in 0..NCTX2 {
             if newtab[c] {
@@ -511,6 +570,8 @@ impl EncV2 {
         }
         st.bytes = (out.len() - start) as u32;
         st.ltr_saved = ltr_save;
+        st.region_bytes = region_bytes.saturating_sub(usize::from(self.info.version >= 3)) as u32;
+        st.regions = regions.len() as u32;
         for sl in self.slices.iter().take(ns) {
             for k in 0..3 {
                 st.ref_uses[k] += sl.refs[k];
@@ -547,6 +608,15 @@ impl EncV2 {
             old_prev
         };
         let recycled = Arc::try_unwrap(retired).ok().filter(|v| v.capacity() > 0);
+        if let Some(hy) = self.hy.as_mut() {
+            let old = std::mem::replace(&mut hy.prev_mask, cur_mask_kept);
+            if ltr_save {
+                hy.ltr_mask = old;
+            }
+            if key {
+                hy.ltr_mask.clear();
+            }
+        }
         self.have_prev = true;
         self.since_key = if key { 1 } else { self.since_key + 1 };
         self.frame_no += 1;
@@ -590,10 +660,15 @@ fn ref_buf<'a>(fr: &'a FrameV2<'a>, band: &'a [u8], ya: usize, r: u8) -> (&'a [u
 #[allow(clippy::too_many_arguments)]
 fn vec_ok(fr: &FrameV2<'_>, ya: usize, x0: usize, y0: usize, tw: usize, th: usize, v: V3) -> bool {
     let g = &fr.g;
+    let m = Mv { dx: v.dx, dy: v.dy };
+    let (rx, ry) = (x0 as i64 + i64::from(v.dx), y0 as i64 + i64::from(v.dy));
+    // v3: never reference pixels that came from a region sub-stream
     match v.r {
-        REF_PREV => !fr.key && ref_in_bounds(g, x0, y0, tw, th, Mv { dx: v.dx, dy: v.dy }),
-        REF_LTR => fr.ltr.is_some() && ref_in_bounds(g, x0, y0, tw, th, Mv { dx: v.dx, dy: v.dy }),
-        _ => fr.cfg.ibc && ibc_valid(g, ya, x0, y0, tw, th, Mv { dx: v.dx, dy: v.dy }),
+        REF_PREV => !fr.key && ref_in_bounds(g, x0, y0, tw, th, m) && !mask_overlaps(g, fr.prev_mask, rx, ry, tw, th),
+        REF_LTR => {
+            fr.ltr.is_some() && ref_in_bounds(g, x0, y0, tw, th, m) && !mask_overlaps(g, fr.ltr_mask, rx, ry, tw, th)
+        }
+        _ => fr.cfg.ibc && ibc_valid(g, ya, x0, y0, tw, th, m) && !mask_overlaps(g, fr.cur_mask, rx, ry, tw, th),
     }
 }
 
@@ -716,7 +791,14 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
             let ti = ty * g.tw + tx;
             let (x0, y0) = (tx * t, ty * t);
             let (tw, th) = g.tile_dims(tx, ty);
-            let changed = fr.changed[ti] != 0;
+            if mask_at(fr.cur_mask, ti) {
+                // carried by the region sub-stream: no WSC symbols for this tile
+                leftvec = None;
+                upvec[tx] = None;
+                continue;
+            }
+            let in_prev_region = mask_at(fr.prev_mask, ti);
+            let changed = fr.changed[ti] != 0 || in_prev_region;
             let mut mode = usize::MAX;
             let mut vsel: Option<V3> = None;
             if !fr.key && !changed {
@@ -964,7 +1046,7 @@ fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B,
                     }
                 }
                 // MIX candidates
-                let have_prev = !fr.key;
+                let have_prev = !fr.key && !in_prev_region;
                 let mut mixc = [ZERO_PREV; 2];
                 let mut nmix = 0;
                 if have_prev {
@@ -1259,4 +1341,321 @@ fn anchors_row(g: &Geo, f: &[u8], y: usize) -> Vec<(u64, u32)> {
         }
     }
     out
+}
+
+/// Distinct-colour test for one tile: true if more than 3/4 of its pixels have distinct colours
+/// (the same "natural" rule as the encoder fast path). Early exit.
+fn tile_natural(g: &Geo, f: &[u8], tx: usize, ty: usize) -> bool {
+    let (tw, th) = g.tile_dims(tx, ty);
+    let need = tw * th * 3 / 4;
+    // 8192 slots: at least 2x the largest tile (64x64), so probing always terminates
+    let mut keys = [0u32; 8192];
+    let mut used = [false; 8192];
+    let mut n = 0;
+    for y in 0..th {
+        let o = ((ty * g.t + y) * g.w + tx * g.t) * g.c;
+        for x in 0..tw {
+            let q = &f[o + x * g.c..o + x * g.c + g.c];
+            let col = u32::from(q[0])
+                | u32::from(q[1]) << 8
+                | u32::from(q[2]) << 16
+                | if g.c == 4 { u32::from(q[3]) << 24 } else { 0 };
+            let mut k = (col.wrapping_mul(0x9E37_79B1) >> 19) as usize & 8191;
+            while used[k] && keys[k] != col {
+                k = (k + 1) & 8191;
+            }
+            if !used[k] {
+                used[k] = true;
+                keys[k] = col;
+                n += 1;
+                if n > need {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Bounding boxes (tile units, inclusive-exclusive) of 4-connected components of `active`.
+fn components(g: &Geo, active: &[u8]) -> Vec<(usize, usize, usize, usize, usize)> {
+    let mut seen = vec![false; active.len()];
+    let mut out = Vec::new();
+    let mut stack = Vec::new();
+    for t0 in 0..active.len() {
+        if active[t0] == 0 || seen[t0] {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1, mut n) = (usize::MAX, usize::MAX, 0, 0, 0);
+        stack.push(t0);
+        seen[t0] = true;
+        while let Some(t) = stack.pop() {
+            let (x, y) = (t % g.tw, t / g.tw);
+            (x0, y0, x1, y1, n) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1), n + 1);
+            let mut nb = |xx: usize, yy: usize| {
+                let u = yy * g.tw + xx;
+                if active[u] != 0 && !seen[u] {
+                    seen[u] = true;
+                    stack.push(u);
+                }
+            };
+            if x > 0 {
+                nb(x - 1, y);
+            }
+            if x + 1 < g.tw {
+                nb(x + 1, y);
+            }
+            if y > 0 {
+                nb(x, y - 1);
+            }
+            if y + 1 < g.th {
+                nb(x, y + 1);
+            }
+        }
+        out.push((x0, y0, x1, y1, n));
+    }
+    out
+}
+
+const MAX_REGIONS: usize = 4;
+const MIN_REGION_TILES: usize = 4; // per side: 64x64 px with 16 px tiles
+const SHRINK_AFTER: u32 = 60; // frames a region must be oversized before it shrinks
+
+/// Track natural-content regions and code them with the platform codec. Returns the coded
+/// regions and the (current, previous, long-term) tile masks for this frame. Any codec failure
+/// disables hybrid mode for the rest of the stream; those tiles are then plain WSC.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn hybrid_regions(
+    hy: Option<&mut Hybrid>,
+    pool: Option<&Pool>,
+    g: Geo,
+    cur: &Arc<Vec<u8>>,
+    changed: &[u8],
+    key: bool,
+    frame_no: u32,
+) -> (Vec<Plan>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    {
+        let Some(hy) = hy else { return (Vec::new(), Vec::new(), Vec::new(), Vec::new()) };
+        let prev_mask = if key { Vec::new() } else { hy.prev_mask.clone() };
+        let ltr_mask = if key { Vec::new() } else { hy.ltr_mask.clone() };
+        if hy.failed {
+            for (r, _) in hy.rects.drain(..) {
+                hy.codec.end(usize::from(r.slot));
+            }
+            return (Vec::new(), Vec::new(), prev_mask, ltr_mask);
+        }
+        // natural-content heat with hysteresis, only changed tiles can be natural
+        let c2 = cur.clone();
+        let chg: Vec<u8> = changed.to_vec();
+        let nat = pmap(pool, (0..g.th).collect(), move |_, ty| {
+            (0..g.tw).map(|tx| u8::from(chg[ty * g.tw + tx] != 0 && tile_natural(&g, &c2, tx, ty))).collect::<Vec<u8>>()
+        })
+        .concat();
+        for t in 0..hy.heat.len() {
+            let h = hy.heat[t];
+            hy.heat[t] = (h - h / 4).saturating_add(if nat[t] != 0 { 64 } else { 0 });
+            hy.active[t] = if hy.heat[t] >= 100 {
+                1
+            } else if hy.heat[t] < 32 {
+                0
+            } else {
+                hy.active[t]
+            };
+        }
+        // candidate boxes: big enough, at least 30% filled, padded by one tile, merged if they touch
+        let mut boxes: Vec<(usize, usize, usize, usize)> = components(&g, &hy.active)
+            .into_iter()
+            .filter(|&(x0, y0, x1, y1, n)| {
+                x1 - x0 >= MIN_REGION_TILES && y1 - y0 >= MIN_REGION_TILES && n * 10 >= (x1 - x0) * (y1 - y0) * 3
+            })
+            .map(|(x0, y0, x1, y1, _)| {
+                (x0.saturating_sub(1), y0.saturating_sub(1), (x1 + 1).min(g.tw), (y1 + 1).min(g.th))
+            })
+            .collect();
+        let touch = |a: &(usize, usize, usize, usize), b: &(usize, usize, usize, usize)| {
+            a.0 <= b.2 && b.0 <= a.2 && a.1 <= b.3 && b.1 <= a.3
+        };
+        let union = |a: (usize, usize, usize, usize), b: (usize, usize, usize, usize)| {
+            (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
+        };
+        loop {
+            let mut merged = false;
+            'outer: for i in 0..boxes.len() {
+                for j in i + 1..boxes.len() {
+                    if touch(&boxes[i], &boxes[j]) {
+                        let b = boxes.remove(j);
+                        boxes[i] = union(boxes[i], b);
+                        merged = true;
+                        break 'outer;
+                    }
+                }
+            }
+            if !merged {
+                break;
+            }
+        }
+        // stability: keep each slot's rect while the content fits; grow at once; shrink late
+        let mut next: Vec<(RegionRect, u32, bool)> = Vec::new(); // (rect, oversize frames, needs IDR)
+        let as_box =
+            |r: &RegionRect| (usize::from(r.x), usize::from(r.y), usize::from(r.x + r.w), usize::from(r.y + r.h));
+        let mk = |slot: u8, b: (usize, usize, usize, usize)| RegionRect {
+            slot,
+            x: b.0 as u16,
+            y: b.1 as u16,
+            w: (b.2 - b.0) as u16,
+            h: (b.3 - b.1) as u16,
+        };
+        let area = |b: &(usize, usize, usize, usize)| (b.2 - b.0) * (b.3 - b.1);
+        for (r, over) in &hy.rects {
+            let rb = as_box(r);
+            let mine: Vec<usize> = (0..boxes.len()).filter(|&i| touch(&boxes[i], &rb)).collect();
+            if mine.is_empty() {
+                hy.codec.end(usize::from(r.slot));
+                continue;
+            }
+            let mut b = boxes[mine[0]];
+            for &i in &mine[1..] {
+                b = union(b, boxes[i]);
+            }
+            for &i in mine.iter().rev() {
+                boxes.remove(i);
+            }
+            let inside = b.0 >= rb.0 && b.1 >= rb.1 && b.2 <= rb.2 && b.3 <= rb.3;
+            if !inside {
+                next.push((mk(r.slot, union(rb, b)), 0, true));
+            } else if area(&rb) * 2 > area(&b) * 3 {
+                let o = over + 1;
+                if o >= SHRINK_AFTER {
+                    next.push((mk(r.slot, b), 0, true));
+                } else {
+                    next.push((*r, o, false));
+                }
+            } else {
+                next.push((*r, 0, false));
+            }
+        }
+        boxes.sort_by_key(|b| std::cmp::Reverse(area(b)));
+        for b in boxes {
+            if next.len() >= MAX_REGIONS {
+                break;
+            }
+            let slot = (0..8u8).find(|s| !next.iter().any(|n| n.0.slot == *s)).unwrap_or(0);
+            next.push((mk(slot, b), 0, true));
+        }
+        // grown regions may now overlap: merge into the first, end the other
+        loop {
+            let mut merged = false;
+            'o2: for i in 0..next.len() {
+                for j in i + 1..next.len() {
+                    let (a, b) = (as_box(&next[i].0), as_box(&next[j].0));
+                    if a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3 {
+                        let gone = next.remove(j);
+                        hy.codec.end(usize::from(gone.0.slot));
+                        let slot = next[i].0.slot;
+                        next[i] = (mk(slot, union(a, b)), 0, true);
+                        merged = true;
+                        break 'o2;
+                    }
+                }
+            }
+            if !merged {
+                break;
+            }
+        }
+        // plan: every keyframe and every region change is an IDR; pixels are copied out here so
+        // the platform encoder can run concurrently with the WSC slices
+        let mut plan = Vec::with_capacity(next.len());
+        for (r, _, idr) in &next {
+            let (x0, y0, w, h) = rect_pixels(&g, r);
+            let mut buf = Vec::with_capacity(w * h * g.c);
+            for y in y0..y0 + h {
+                let o = (y * g.w + x0) * g.c;
+                buf.extend_from_slice(&cur[o..o + w * g.c]);
+            }
+            plan.push(Plan { rect: *r, idr: key || *idr, w, h, pixels: buf });
+        }
+        hy.rects = next.into_iter().map(|(r, o, _)| (r, o)).collect();
+        let rects: Vec<RegionRect> = plan.iter().map(|p| p.rect).collect();
+        let cur_mask = rects_mask(&g, &rects);
+        let _ = frame_no;
+        (plan, cur_mask, prev_mask, ltr_mask)
+    }
+}
+
+/// A region to be coded this frame.
+pub(crate) struct Plan {
+    rect: RegionRect,
+    idr: bool,
+    w: usize,
+    h: usize,
+    pixels: Vec<u8>,
+}
+
+/// Run the platform encoder over the planned regions. Err = the codec failed (caller falls back).
+fn encode_plan(
+    hy: &mut Hybrid,
+    plan: &[Plan],
+    channels: usize,
+    frame_no: u32,
+) -> std::result::Result<Vec<(RegionRect, RegionAu)>, ()> {
+    let mut out = Vec::with_capacity(plan.len());
+    for p in plan {
+        match hy.codec.encode(usize::from(p.rect.slot), p.w, p.h, channels, &p.pixels, p.idr, u64::from(frame_no)) {
+            Ok(au) => out.push((p.rect, au)),
+            Err(_) => return Err(()),
+        }
+    }
+    Ok(out)
+}
+
+/// Phase B: model every slice on its own band (parallel). Returns the slice states and, in
+/// near-lossless mode, the reconstructed bands.
+fn phase_b(
+    pool: Option<&Pool>,
+    sh: &Arc<Shared>,
+    slices: Vec<SliceState>,
+    ns: usize,
+) -> Vec<(SliceState, Option<Vec<u8>>)> {
+    let g = sh.g;
+    let rb = g.w * g.c;
+    let items: Vec<(SliceState, usize, usize, Option<Vec<u8>>)> = slices
+        .into_iter()
+        .enumerate()
+        .map(|(s, st)| {
+            let ya = slice_row(s, ns, g.th) * g.t;
+            let yb = (slice_row(s + 1, ns, g.th) * g.t).min(g.h);
+            let band = if sh.near > 0 { Some(sh.cur[ya * rb..yb * rb].to_vec()) } else { None };
+            (st, ya, yb, band)
+        })
+        .collect();
+    let sh2 = sh.clone();
+    pmap(pool, items, move |s, (mut st, ya, yb, band)| {
+        let fr = FrameV2 {
+            g: sh2.g,
+            cfg: sh2.cfg,
+            key: sh2.key,
+            prev: &sh2.prev,
+            ltr: sh2.ltr.as_deref().map(|v| &v[..]),
+            changed: &sh2.changed,
+            ltr_eq: &sh2.ltr_eq,
+            hits_prev: &sh2.hits_prev,
+            near: sh2.near,
+            popular: &sh2.popular,
+            cur_mask: &sh2.cur_mask,
+            prev_mask: &sh2.prev_mask,
+            ltr_mask: &sh2.ltr_mask,
+        };
+        match band {
+            Some(mut b) => {
+                let mut bm: &mut [u8] = &mut b;
+                model_slice(&fr, &mut st, &mut bm, ya, s, ns);
+                (st, Some(b))
+            }
+            None => {
+                let mut br: &[u8] = &sh2.cur[ya * rb..yb * rb];
+                model_slice(&fr, &mut st, &mut br, ya, s, ns);
+                (st, None)
+            }
+        }
+    })
 }

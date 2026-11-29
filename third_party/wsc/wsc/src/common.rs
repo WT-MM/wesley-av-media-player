@@ -77,8 +77,8 @@ impl StreamInfo {
             && (4..=6).contains(&self.tile_log2)
             && self.fps_num != 0
             && self.fps_den != 0
-            && (self.version == 1 || self.version == 2)
-            && (self.version == 2 || self.near_delta == 0)
+            && (1..=3).contains(&self.version)
+            && (self.version >= 2 || self.near_delta == 0)
             && self.near_delta <= MAX_NEAR
     }
 }
@@ -122,6 +122,9 @@ impl<'a> Reader<'a> {
     pub fn left(&self) -> usize {
         self.d.len() - self.p
     }
+    pub fn pos(&self) -> usize {
+        self.p
+    }
     pub fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         if self.left() < n {
             return Err(Error("truncated payload"));
@@ -135,6 +138,9 @@ impl<'a> Reader<'a> {
     }
     pub fn u16(&mut self) -> Result<u16> {
         Ok(rd16(self.take(2)?))
+    }
+    pub fn u32(&mut self) -> Result<u32> {
+        Ok(rd32(self.take(4)?))
     }
     pub fn var(&mut self) -> Result<u32> {
         let mut v = 0u32;
@@ -1158,5 +1164,124 @@ where
     match pool {
         Some(p) if items.len() > 1 => p.map(items, std::sync::Arc::new(f)),
         _ => items.into_iter().enumerate().map(|(i, t)| f(i, t)).collect(),
+    }
+}
+
+// ------------------------------------------------------------------ v3 region masks
+/// Tile mask (1 = tile belongs to a video region). Empty = no regions.
+#[inline]
+pub(crate) fn mask_at(m: &[u8], t: usize) -> bool {
+    !m.is_empty() && m[t] != 0
+}
+
+/// Does the pixel rectangle (x, y, w, h) touch any masked tile? Used so WSC data never depends on
+/// region (lossy, platform-decoded) pixels.
+pub(crate) fn mask_overlaps(g: &Geo, m: &[u8], x: i64, y: i64, w: usize, h: usize) -> bool {
+    if m.is_empty() || w == 0 || h == 0 {
+        return false;
+    }
+    let t = g.t as i64;
+    let (tx0, ty0) = ((x.max(0) / t) as usize, (y.max(0) / t) as usize);
+    let tx1 = (((x + w as i64 - 1).max(0) / t) as usize).min(g.tw - 1);
+    let ty1 = (((y + h as i64 - 1).max(0) / t) as usize).min(g.th - 1);
+    (ty0..=ty1).any(|ty| (tx0..=tx1).any(|tx| m[ty * g.tw + tx] != 0))
+}
+
+/// Build a tile mask from region rectangles (tile units).
+pub(crate) fn rects_mask(g: &Geo, rects: &[crate::region::RegionRect]) -> Vec<u8> {
+    if rects.is_empty() {
+        return Vec::new();
+    }
+    let mut m = vec![0u8; g.tw * g.th];
+    for r in rects {
+        for ty in usize::from(r.y)..usize::from(r.y + r.h) {
+            for tx in usize::from(r.x)..usize::from(r.x + r.w) {
+                m[ty * g.tw + tx] = 1;
+            }
+        }
+    }
+    m
+}
+
+/// Pixel extent of a region rectangle (clipped at the right/bottom frame edge).
+pub(crate) fn rect_pixels(g: &Geo, r: &crate::region::RegionRect) -> (usize, usize, usize, usize) {
+    let (x0, y0) = (usize::from(r.x) * g.t, usize::from(r.y) * g.t);
+    let w = (usize::from(r.w) * g.t).min(g.w - x0);
+    let h = (usize::from(r.h) * g.t).min(g.h - y0);
+    (x0, y0, w, h)
+}
+
+// ------------------------------------------------------------------ banded frames (decoder)
+/// A frame stored as one buffer per slice band, so pool jobs can own the band they write while
+/// sharing the reference frames (`Arc<Bands>`) read-only; a decoded frame becomes the next
+/// reference without a copy.
+#[derive(Default)]
+pub(crate) struct Bands {
+    pub bands: Vec<Vec<u8>>,
+    /// per frame row: (band index, byte offset of the row in that band)
+    rows: Vec<(u32, u32)>,
+    row_bytes: usize,
+}
+impl Bands {
+    /// Build from band buffers whose first rows are `starts` (frame rows) — consecutive bands.
+    pub fn from_bands(bands: Vec<Vec<u8>>, starts: &[usize], row_bytes: usize) -> Self {
+        let mut rows = Vec::new();
+        for (b, buf) in bands.iter().enumerate() {
+            let n = buf.len() / row_bytes.max(1);
+            for r in 0..n {
+                rows.push((b as u32, (r * row_bytes) as u32));
+            }
+            debug_assert_eq!(starts[b], rows.len() - n);
+        }
+        Bands { bands, rows, row_bytes }
+    }
+    pub fn blank(g: &Geo) -> Self {
+        let rb = g.w * g.c;
+        Self::from_bands(vec![vec![0u8; rb * g.h]], &[0], rb)
+    }
+    #[inline]
+    pub fn row_mut(&mut self, y: usize) -> &mut [u8] {
+        let (b, o) = self.rows[y];
+        &mut self.bands[b as usize][o as usize..o as usize + self.row_bytes]
+    }
+    #[inline]
+    pub fn row(&self, y: usize) -> &[u8] {
+        let (b, o) = self.rows[y];
+        &self.bands[b as usize][o as usize..o as usize + self.row_bytes]
+    }
+    pub fn copy_to(&self, out: &mut [u8]) {
+        let mut o = 0;
+        for b in &self.bands {
+            out[o..o + b.len()].copy_from_slice(b);
+            o += b.len();
+        }
+    }
+}
+
+/// `load_planes` reading rows of a banded frame.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_planes_rows(
+    g: &Geo,
+    f: &Bands,
+    x0: usize,
+    y0: usize,
+    tw: usize,
+    th: usize,
+    pl: &mut [u8],
+    ps: usize,
+) {
+    let c = g.c;
+    for y in 0..th {
+        let row = &f.row(y0 + y)[x0 * c..(x0 + tw) * c];
+        for (x, q) in row.chunks_exact(c).enumerate() {
+            let i = y * tw + x;
+            let gr = q[1];
+            pl[i] = gr;
+            pl[ps + i] = q[0].wrapping_sub(gr).wrapping_add(128);
+            pl[2 * ps + i] = q[2].wrapping_sub(gr).wrapping_add(128);
+            if c == 4 {
+                pl[3 * ps + i] = q[3];
+            }
+        }
     }
 }

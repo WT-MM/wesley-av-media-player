@@ -79,6 +79,21 @@ if(WAM_ENABLE_WSC)
   wam_add_rust_crate(wsc_ffi "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wsc/wsc-ffi")
   target_include_directories(wam_rust_wsc_ffi INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wsc/wsc-ffi/include")
+  # wsc-ffi depends on the workspace's wsc and (macOS) wsc-vt crates by path.
+  # The helper tracks only wsc-ffi/src, so the archive is also made to depend
+  # on every workspace source and manifest here; APPEND has to name the
+  # helper's output path, <build>/cargo/<name>/release/lib<name>.a.
+  file(GLOB_RECURSE wam_wsc_workspace_sources CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wsc/*.rs"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wsc/*.toml"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wsc/Cargo.lock")
+  add_custom_command(
+    OUTPUT "${PROJECT_BINARY_DIR}/cargo/wsc_ffi/release/libwsc_ffi.a"
+    APPEND DEPENDS ${wam_wsc_workspace_sources})
+  # wsc-vt (v3 regions) calls VideoToolbox and CoreMedia directly.
+  target_link_libraries(wam_rust_wsc_ffi INTERFACE
+    "-framework VideoToolbox" "-framework CoreMedia"
+    "-framework CoreVideo" "-framework CoreFoundation")
 endif()
 
 set(WAM_FFMPEG_LGPL_ROOT "${CMAKE_SOURCE_DIR}/third_party/ffmpeg-lgpl" CACHE PATH

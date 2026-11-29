@@ -60,6 +60,9 @@ pub struct FrameStats {
     pub modes_v2: [u32; 8],
     pub ref_uses: [u32; 3],
     pub ltr_saved: bool,
+    /// v3: number of regions and bytes of the region record (HEVC sub-stream) in this frame.
+    pub regions: u32,
+    pub region_bytes: u32,
 }
 
 struct SliceOut {
@@ -111,7 +114,9 @@ impl Encoder {
         put32(&mut o, s.height);
         o.push(s.channels as u8);
         o.push(s.tile_log2 as u8);
-        put16(&mut o, if s.version == 2 { (s.near_delta as u16) << 8 } else { 0 });
+        // flags: v2/v3 near-lossless delta in the high byte; v3 bit 0 = "exact outside video
+        // regions" (set when regions may occur), else the stream is exact everywhere it is lossless
+        put16(&mut o, if s.version >= 2 { (s.near_delta as u16) << 8 | u16::from(s.version == 3) } else { 0 });
         put32(&mut o, s.fps_num);
         put32(&mut o, s.fps_den);
         put32(&mut o, s.keyint);
@@ -147,6 +152,21 @@ impl Encoder {
                 Ok((st, Some(frame)))
             }
             Inner::V2(e) => e.encode_owned(frame, out, force_key),
+        }
+    }
+
+    /// v3 only: install the platform codec for natural-content regions. Without one, a v3
+    /// stream simply carries no regions (pure WSC).
+    pub fn set_region_encoder(&mut self, codec: Box<dyn crate::region::RegionEncoder>) -> Result<()> {
+        if self.info.version < 3 || !self.info.width.is_multiple_of(2) || !self.info.height.is_multiple_of(2) {
+            return Err(Error("region codecs need a v3 stream with even width and height"));
+        }
+        match &mut self.inner {
+            Inner::V2(e) => {
+                e.set_region_encoder(codec);
+                Ok(())
+            }
+            Inner::V1(_) => Err(Error("v1 has no regions")),
         }
     }
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["wsc", "wsc-ffi"]
+members = ["wsc", "wsc-ffi", "wsc-vt"]
 
 [workspace.package]
 edition = "2021"
