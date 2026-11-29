@@ -224,6 +224,7 @@ if(APPLE)
   # texture mapping lives in its opt-in archive below so the OpenGL route does
   # not acquire Metal merely by retaining decoded-frame leases.
 
+  find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
   add_library(wam_macos_native_qt_tracked STATIC
     src/qt/macos/native_qt_gl_output.hpp
     src/qt/macos/native_qt_gl_output.mm
@@ -246,8 +247,10 @@ if(APPLE)
       Qt6::Gui
       Qt6::Quick
     PRIVATE
-      # mpv_metal_texture_node.mm drives PlayerCore's render API.
+      # mpv_metal_texture_node.mm drives PlayerCore's render API and reads
+      # QRhi::FramesInFlight (rhi/qrhi.h ships with GuiPrivate).
       wam_mpv_headers
+      Qt6::GuiPrivate
       "${WAM_OPENGL_FRAMEWORK}"
       "${WAM_METAL_FRAMEWORK}"
       "${WAM_IOSURFACE_FRAMEWORK}"

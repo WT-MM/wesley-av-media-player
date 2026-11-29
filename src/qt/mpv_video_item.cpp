@@ -143,6 +143,18 @@ void MpvVideoItem::setController(PlayerController* controller) {
   if (controller_) controller_->detachVideoItem(this);
   controller_ = controller;
   if (controller_) controller_->attachVideoItem(this);
+#if defined(Q_OS_MACOS)
+  // Under Metal the node learns whether mpv may still draw only when it
+  // syncs, and the native layer route deliberately stops updating this item.
+  // Re-sync on every change that can end (or start) mpv presentation, so the
+  // renderer is released in the very next frame rather than whenever the
+  // chrome next repaints.
+  if (controller_ && QQuickWindow::graphicsApi() == QSGRendererInterface::Metal)
+    for (auto signal : {&PlayerController::sourceChanged,
+                        &PlayerController::loadingChanged,
+                        &PlayerController::hasMediaChanged})
+      connect(controller_, signal, this, [this] { update(); });
+#endif
   emit controllerChanged();
   update();
 }

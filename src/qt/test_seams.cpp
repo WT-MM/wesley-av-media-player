@@ -431,6 +431,14 @@ constexpr Verb kVerbs[] = {
     // skip:<i>:<seconds>: the keyboard skip path (seekRelative), as opposed
     // to WAM_TEST_SEEK_SCRIPT's scrubber gestures.
     {QLatin1StringView("skip"), [](const VerbContext &c) { if (PlayerWindow *w = c.window()) w->controller()->seekRelative(c.number(2)); }},
+    // resize:<i>:<w>x<h>: programmatic content resize, for scripted resize
+    // storms (a step every few ms approximates a drag, not AppKit live resize).
+    {QLatin1StringView("resize"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       QQuickWindow *quick = window != nullptr ? window->window() : nullptr;
+       const QStringList size = c.fields.value(2).split(QLatin1Char('x'));
+       if (quick != nullptr && size.size() == 2) quick->resize(size[0].toInt(), size[1].toInt());
+     }},
     // volume:<i>:<v>: normalized volume (0..maximum).
     {QLatin1StringView("volume"), [](const VerbContext &c) { if (PlayerWindow *w = c.window()) w->controller()->setVolume(c.number(2)); }},
     // grab:<i>:<path>: the window's QML SCENE to a PNG. A screen capture is

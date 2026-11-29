@@ -12,6 +12,7 @@
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
 #include <QtQuick/qsgtexture_platform.h>
+#include <rhi/qrhi.h>
 
 #import <CoreVideo/CoreVideo.h>
 #import <IOSurface/IOSurface.h>
@@ -20,7 +21,9 @@
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
 
-#include <array>
+#include <algorithm>
+#include <utility>
+#include <vector>
 
 #if !__has_feature(objc_arc)
 #error "mpv_metal_texture_node.mm holds Metal objects under ARC"
@@ -29,30 +32,42 @@
 namespace wam::qt {
 namespace {
 
+// How long the render thread waits for mpv's GL work before the Metal pass
+// samples it. A frame that has not finished by then is drawn anyway (the
+// alternative is a stalled window); a GL fence this late means a hung GPU.
+constexpr GLuint64 kFenceTimeoutNs = 250'000'000;
+
 // One IOSurface seen twice: as the colour attachment of an OpenGL FBO that
 // mpv renders into, and as an MTLTexture the scene graph samples.
+//
+// The Metal half is created during scene-graph sync (the texture node must
+// know its texture then); the GL half lazily, on the render thread, with the
+// node's private context current.
 struct SharedTarget {
   IOSurfaceRef surface = nullptr;
-  GLuint texture = 0;
-  GLuint framebuffer = 0;
   id<MTLTexture> metal = nil;
   QSGTexture* sg = nullptr;
   QSize size;
+  GLuint texture = 0;
+  GLuint framebuffer = 0;
 
-  // Requires the owning OpenGL context to be current.
-  void release() {
-    delete sg;
-    sg = nullptr;
-    metal = nil;
+  // GL names belong to the node's context: call with it current, or after
+  // it is gone (the names died with it).
+  void releaseGl() {
     if (framebuffer != 0) glDeleteFramebuffers(1, &framebuffer);
     if (texture != 0) glDeleteTextures(1, &texture);
     framebuffer = texture = 0;
+  }
+  void releaseMetal() {
+    delete sg;
+    sg = nullptr;
+    metal = nil;
     if (surface != nullptr) CFRelease(surface);
     surface = nullptr;
     size = {};
   }
 
-  bool create(QQuickWindow* window, id<MTLDevice> device, QSize pixels) {
+  bool createMetal(QQuickWindow* window, id<MTLDevice> device, QSize pixels) {
     NSDictionary* properties = @{
       (id)kIOSurfaceWidth : @(pixels.width()),
       (id)kIOSurfaceHeight : @(pixels.height()),
@@ -62,22 +77,6 @@ struct SharedTarget {
     surface = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
     if (surface == nullptr) return false;
     size = pixels;
-
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_RECTANGLE, texture);
-    const CGLError bound = CGLTexImageIOSurface2D(
-        CGLGetCurrentContext(), GL_TEXTURE_RECTANGLE, GL_RGBA, pixels.width(),
-        pixels.height(), GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, surface, 0);
-    glBindTexture(GL_TEXTURE_RECTANGLE, 0);
-    if (bound != kCGLNoError) return false;
-    glGenFramebuffers(1, &framebuffer);
-    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                           GL_TEXTURE_RECTANGLE, texture, 0);
-    const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    if (status != GL_FRAMEBUFFER_COMPLETE) return false;
-
     MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                      width:NSUInteger(pixels.width())
@@ -92,53 +91,121 @@ struct SharedTarget {
     if (sg != nullptr) sg->setFiltering(QSGTexture::Linear);
     return sg != nullptr;
   }
+
+  // Binds the GL half on first use. A fresh surface is cleared to black so a
+  // failed first render never shows uninitialised memory.
+  bool ensureGl() {
+    if (framebuffer != 0) return true;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_RECTANGLE, texture);
+    const CGLError bound = CGLTexImageIOSurface2D(
+        CGLGetCurrentContext(), GL_TEXTURE_RECTANGLE, GL_RGBA, size.width(),
+        size.height(), GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, surface, 0);
+    glBindTexture(GL_TEXTURE_RECTANGLE, 0);
+    if (bound != kCGLNoError) return false;
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                           GL_TEXTURE_RECTANGLE, texture, 0);
+    const bool complete =
+        glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (complete) {
+      glClearColor(0, 0, 0, 1);
+      glClear(GL_COLOR_BUFFER_BIT);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return complete;
+  }
 };
 
+// Threading: synchronize() runs in scene-graph sync (render thread, GUI
+// blocked) and touches no GL and no libmpv; render() runs on the same render
+// thread from QQuickWindow::beforeRendering, after the GUI thread has been
+// released, so libmpv's render call -- which by default blocks until the
+// frame's target time, ~one frame interval -- never holds the GUI thread.
+//
+// Ordering, both directions, with K = QRhi::FramesInFlight targets in
+// rotation and at most one mpv render per Qt frame:
+//  - GL write -> Metal read: render() fences mpv's commands and waits for the
+//    fence before returning, i.e. before Qt encodes the pass that samples it.
+//  - Metal read -> next GL write: target s is rewritten at frame j only after
+//    the other K-1 targets were each written in a later frame, so every frame
+//    that sampled s is <= j-K. beforeRendering follows QRhi::beginFrame(j),
+//    which waits for frame j-FramesInFlight = j-K to complete.
 class MpvMetalNode final : public QSGNode {
  public:
+  MpvMetalNode(QQuickWindow* window, std::shared_ptr<QOffscreenSurface> surface)
+      : window_(window), surface_(std::move(surface)) {
+    QRhi* rhi = window->rhi();
+    targets_.resize(rhi != nullptr
+                        ? std::max(2, rhi->resourceLimit(QRhi::FramesInFlight))
+                        : 2);
+    // Emitted on this render thread; the node is destroyed on it too, so the
+    // connection never races the node's lifetime.
+    connection_ = QObject::connect(
+        window, &QQuickWindow::beforeRendering, window, [this] { render(); },
+        Qt::DirectConnection);
+  }
+
   ~MpvMetalNode() override {
-    // The quad borrows the targets' textures: drop it first.
+    QObject::disconnect(connection_);
     hideQuad();
     // Scene-graph teardown runs on the render thread that owns gl_. Free
     // libmpv's renderer and the GL objects while that context is current.
     // Without gl_ nothing was ever created, so nothing needs a context.
     if (gl_ && makeCurrent()) {
       if (core_) core_->releaseRenderContext();
-      for (SharedTarget& target : targets_) target.release();
+      for (SharedTarget& target : targets_) target.releaseGl();
       gl_->doneCurrent();
     } else if (core_) {
       core_->releaseRenderContext();
     }
+    for (SharedTarget& target : targets_) target.releaseMetal();
   }
 
-  void synchronize(std::shared_ptr<PlayerCore> core, QQuickWindow* window,
-                   std::shared_ptr<QOffscreenSurface> surface,
-                   const QRectF& rect, bool render_requested) {
-    if (!surface_) surface_ = std::move(surface);
+  void synchronize(std::shared_ptr<PlayerCore> core, const QRectF& rect,
+                   bool render_requested) {
     if (core_ != core) {
-      if (core_ && gl_ && makeCurrent()) {
-        core_->releaseRenderContext();
-        gl_->doneCurrent();
-      } else if (core_) {
-        core_->releaseRenderContext();
-      }
+      retiring_ = std::move(core_);
       core_ = std::move(core);
     }
-    if (core_ && !gl_ && !render_requested) {
-      // The native route never asks for mpv presentation: keep that window
-      // free of any OpenGL context. With no context ever created there is no
-      // renderer to free, so this needs nothing current (same call the GL
-      // route makes on every such pass).
-      core_->releaseRenderContext();
+    requested_ = render_requested;
+    due_ = false;
+    if (!core_ || !render_requested) {
+      // Nothing to draw; render() releases the renderer this same frame.
       hideQuad();
       return;
     }
-    if (!core_ || window == nullptr || !makeCurrent()) {
-      hideQuad();
-      return;
+    const qreal ratio = window_->effectiveDevicePixelRatio();
+    const QSize pixels(qMax(1, qRound(rect.width() * ratio)),
+                       qMax(1, qRound(rect.height() * ratio)));
+    SharedTarget& target = targets_[next_];
+    if (target.size != pixels) {
+      // The GL names are released on the render thread in render(); only
+      // the surface they view changes here.
+      stale_.push_back({target.texture, target.framebuffer});
+      target.texture = target.framebuffer = 0;
+      target.releaseMetal();
+      id<MTLDevice> device = (__bridge id<MTLDevice>)
+          window_->rendererInterface()->getResource(
+              window_, QSGRendererInterface::DeviceResource);
+      if (device == nil || !target.createMetal(window_, device, pixels)) {
+        target.releaseMetal();
+        hideQuad();
+        return;
+      }
     }
-    render(window, rect, render_requested);
-    gl_->doneCurrent();
+    if (quad_ == nullptr) {
+      quad_ = new QSGSimpleTextureNode;
+      quad_->setOwnsTexture(false);
+      appendChildNode(quad_);
+    }
+    quad_->setTexture(target.sg);
+    quad_->setRect(rect);
+    quad_->markDirty(QSGNode::DirtyMaterial);
+    due_ = true;
+    drawing_ = next_;
+    next_ = (next_ + 1) % targets_.size();
   }
 
  private:
@@ -155,6 +222,44 @@ class MpvMetalNode final : public QSGNode {
     return gl_->makeCurrent(surface_.get());
   }
 
+  void render() {
+    const bool needs_gl = due_ || !stale_.empty() || (retiring_ && gl_) ||
+                          (core_ && gl_ && !requested_);
+    if (!needs_gl) {
+      // No context was ever made (native route), so no renderer exists to
+      // free: the same no-context release the OpenGL route makes per pass.
+      if (retiring_) retiring_->releaseRenderContext();
+      retiring_.reset();
+      if (core_ && !requested_) core_->releaseRenderContext();
+      return;
+    }
+    if (!makeCurrent()) return;
+    for (const auto& [texture, framebuffer] : stale_) {
+      if (framebuffer != 0) glDeleteFramebuffers(1, &framebuffer);
+      if (texture != 0) glDeleteTextures(1, &texture);
+    }
+    stale_.clear();
+    if (retiring_) retiring_->releaseRenderContext();
+    retiring_.reset();
+    if (core_ && retainMpvRenderContextForPass(*core_, requested_) && due_) {
+      SharedTarget& target = targets_[drawing_];
+      if (target.surface != nullptr && target.ensureGl() &&
+          core_->ensureRenderContext()) {
+        // No FLIP_Y: into an FBO libmpv writes the top image row at
+        // IOSurface row 0, which is exactly the row Metal samples as top.
+        core_->render(int(target.framebuffer), target.size.width(),
+                      target.size.height(), false);
+        GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (fence != nullptr) {
+          glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, kFenceTimeoutNs);
+          glDeleteSync(fence);
+        }
+      }
+    }
+    due_ = false;
+    gl_->doneCurrent();
+  }
+
   void hideQuad() {
     if (quad_ != nullptr) {
       removeChildNode(quad_);
@@ -163,53 +268,18 @@ class MpvMetalNode final : public QSGNode {
     }
   }
 
-  void render(QQuickWindow* window, const QRectF& rect, bool render_requested) {
-    if (!retainMpvRenderContextForPass(*core_, render_requested)) {
-      hideQuad();
-      return;
-    }
-    const qreal ratio = window->effectiveDevicePixelRatio();
-    const QSize pixels(qMax(1, qRound(rect.width() * ratio)),
-                       qMax(1, qRound(rect.height() * ratio)));
-    SharedTarget& target = targets_[next_];
-    if (target.size != pixels) {
-      target.release();
-      id<MTLDevice> device = (__bridge id<MTLDevice>)
-          window->rendererInterface()->getResource(
-              window, QSGRendererInterface::DeviceResource);
-      if (device == nil || !target.create(window, device, pixels)) {
-        target.release();
-        hideQuad();
-        return;
-      }
-    }
-    if (!core_->ensureRenderContext()) {
-      hideQuad();
-      return;
-    }
-    // No FLIP_Y: into an FBO libmpv writes the top image row at IOSurface row
-    // 0, which is exactly the row Metal samples as the top.
-    core_->render(int(target.framebuffer), pixels.width(), pixels.height(),
-                  false);
-    // Submits mpv's GL commands before the scene graph's Metal pass samples
-    // the surface.
-    glFlush();
-    if (quad_ == nullptr) {
-      quad_ = new QSGSimpleTextureNode;
-      quad_->setOwnsTexture(false);
-      appendChildNode(quad_);
-    }
-    quad_->setTexture(target.sg);
-    quad_->setRect(rect);
-    quad_->markDirty(QSGNode::DirtyMaterial);
-    next_ ^= 1U;
-  }
-
-  std::shared_ptr<PlayerCore> core_;
+  QQuickWindow* const window_;
   std::shared_ptr<QOffscreenSurface> surface_;
+  QMetaObject::Connection connection_;
+  std::shared_ptr<PlayerCore> core_;
+  std::shared_ptr<PlayerCore> retiring_;
   std::unique_ptr<QOpenGLContext> gl_;
-  std::array<SharedTarget, 2> targets_;
-  unsigned next_ = 0;
+  std::vector<SharedTarget> targets_;
+  std::vector<std::pair<GLuint, GLuint>> stale_;
+  std::size_t next_ = 0;
+  std::size_t drawing_ = 0;
+  bool requested_ = false;
+  bool due_ = false;
   QSGSimpleTextureNode* quad_ = nullptr;
 };
 
@@ -220,9 +290,8 @@ QSGNode* updateMpvMetalNode(QSGNode* old_node, std::shared_ptr<PlayerCore> core,
                             std::shared_ptr<QOffscreenSurface> surface,
                             const QRectF& rect, bool render_requested) {
   auto* node = static_cast<MpvMetalNode*>(old_node);
-  if (node == nullptr) node = new MpvMetalNode;
-  node->synchronize(std::move(core), window, std::move(surface), rect,
-                    render_requested);
+  if (node == nullptr) node = new MpvMetalNode(window, std::move(surface));
+  node->synchronize(std::move(core), rect, render_requested);
   return node;
 }
 

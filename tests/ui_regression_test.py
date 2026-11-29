@@ -243,5 +243,86 @@ elif case == 'metal':
     _, reports, samples = run(case + '-native', media, 'report@1800', ms=2500, WAM_SCENEGRAPH_API='metal')
     check(samples and not any(s['backend'] == 'mpv' for s in samples) and windows(reports)[-1]['playing'] == 1,
           'Native playback must stay native under Metal')
+elif case == 'metalstress':
+    # Fallback under stress on both scene-graph routes, judged from what the
+    # window server composited. Every frame carries its number twice (11-bit
+    # barcodes in a top and a bottom band), a mid-band grey derived from it,
+    # a white top marker and a grey bottom marker, so one capture shows a
+    # flipped frame (markers swap), a torn one (the two barcodes or the two
+    # mid-band halves disagree) and, across captures, a stale one (the
+    # number stops advancing while playing). Native fullscreen would take over
+    # a Space on the shared desktop, so fill-screen and a large resize stand in.
+    geq = ("format=gray,geq=lum='if(lt(Y,22),255,if(lt(Y,90),if(gt(bitand(N,pow(2,trunc(X*12/W))),0),230,40),"
+           "if(lt(Y,270),60+mod(N*37,160),if(lt(Y,338),if(gt(bitand(N,pow(2,trunc(X*12/W))),0),230,40),128))))',"
+           "format=yuv420p")
+    clips = {'fallback': root / 'bar.wmv', 'native': root / 'bar.mp4'}
+    for codec, clip in [(['-c:v', 'wmv2', '-q:v', '2'], clips['fallback']),
+                        (['-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0'], clips['native'])]:
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=black:size=640x360:rate=30:duration=40',
+                        '-vf', geq, '-an'] + codec + [str(clip)], check=True, timeout=300)
+
+    def decode(png):
+        raw = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(png), '-vf', 'scale=240:-2:flags=area',
+                              '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], check=True, capture_output=True).stdout
+        w = 240; h = len(raw) // w
+        px = lambda x, y: raw[y * w + x]
+        rows = [y for y in range(h) if px(w // 2, y) > 20]
+        cols = [x for x in range(w) if px(x, h // 2) > 20]
+        if not rows or not cols: return None
+        y0, y1, x0, x1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+        at = lambda fx, fy: px(min(x1 - 1, x0 + int(fx * (x1 - x0))), min(y1 - 1, y0 + int(fy * (y1 - y0))))
+        code = lambda fy: sum(1 << b for b in range(11) if at((b + .5) / 12, fy) > 135)
+        return dict(top=at(.5, 11 / 360), bottom=at(.5, 349 / 360), ntop=code(56 / 360), nbot=code(304 / 360),
+                    mup=at(.5, 135 / 360), mlo=at(.5, 225 / 360))
+
+    def stress(route, extra):
+        steps, shots, runs_ = [], [], []
+        def grab(tag, delay=10, stretch=None):
+            steps.append(f'videograb:0:{root}/{route}-{tag}.png@{delay}'); shots.append((tag, stretch))
+        steps.append('controls:0:0@1600')
+        for i in range(3): grab(f'play{i}', 400, 'play')
+        for i in range(48):
+            width = 480 + 20 * (i % 24 if i < 24 else 23 - i % 24)
+            steps.append(f'resize:0:{width}x{width * 9 // 16}@16')
+            if i % 8 == 7: grab(f'storm{i}', 0)
+        for i in range(2): grab(f'settled{i}', 300, 'settled')
+        steps.append('action:0:fillScreenPadded@200'); grab('fill0', 900, 'fill'); grab('fill1', 300, 'fill')
+        steps.append('action:0:fillScreenPadded@100'); grab('unfill', 900)
+        steps.append('resize:0:1600x900@200'); grab('big', 400)
+        steps.append('resize:0:480x270@200'); grab('small', 400)
+        steps.append('skip:0:8@100'); grab('seek0', 600, 'seek'); grab('seek1', 300, 'seek')
+        steps.append('skip:0:-6@100'); grab('back0', 600, 'back'); grab('back1', 300, 'back')
+        for k in range(3):
+            steps.append(f'load:0:{clips["native"]}@100'); grab(f'native{k}', 1400)
+            steps.append(f'load:0:{clips["fallback"]}@100')
+            grab(f'fb{k}a', 1600, f'fb{k}'); grab(f'fb{k}b', 300, f'fb{k}')
+        total = sum(int(x.rsplit('@', 1)[1]) for x in steps) + 1500
+        _, _, samples = run('stress-' + route, clips['fallback'], ','.join(steps), ms=total, **extra)
+        check(any(x['backend'] == 'mpv' for x in samples), f'{route}: fixture must use fallback')
+        frames, bad, lagged = {}, [], []
+        for tag, stretch in shots:
+            png = root / f'{route}-{tag}.png'
+            f = decode(png) if png.exists() else None
+            if f is None: bad.append((tag, 'no capture')); continue
+            if 100 < f['top'] < 160 and f['bottom'] > 200: bad.append((tag, 'flipped', f)); continue
+            if f['ntop'] != f['nbot'] or abs(f['mup'] - f['mlo']) > 12: bad.append((tag, 'torn', f)); continue
+            if not (f['top'] > 200 and 100 < f['bottom'] < 160):
+                # Mid-storm, the threaded (Metal) render loop can still be
+                # showing the previous-size drawable scaled into the resized
+                # window for 1-3 display frames: counted, not failed. A whole,
+                # upright frame is still required everywhere else.
+                if tag.startswith('storm'): lagged.append(tag); continue
+                bad.append((tag, 'misframed', f)); continue
+            if abs(f['mup'] - (60 + f['ntop'] * 37 % 160)) > 14: bad.append((tag, 'mid band disagrees with number', f)); continue
+            frames[tag] = f['ntop']
+            if stretch: runs_.append((stretch, tag, f['ntop']))
+        for name in {s for s, _, _ in runs_}:
+            ns = [n for s, _, n in runs_ if s == name]
+            if any(b <= a for a, b in zip(ns, ns[1:])): bad.append((name, 'stale: frame number did not advance', ns))
+        print(route, 'frames', json.dumps(frames), 'resize-lagged', lagged, flush=True)
+        return bad
+    for route, extra in [('opengl', {}), ('metal', {'WAM_SCENEGRAPH_API': 'metal'})]:
+        bad = stress(route, extra)
+        check(not bad, f'{route} stress: {bad}')
 else:
     raise AssertionError(case)
