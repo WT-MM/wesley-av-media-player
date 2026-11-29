@@ -31,6 +31,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFileOpenEvent>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
@@ -51,6 +52,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -303,6 +305,20 @@ static int runApplication(int argc, char *argv[]) {
 
   if (verify_runtime)
     return verifyRuntime();
+
+  // The first Text the window lays out makes Qt populate its font database
+  // (every CoreText family, ~25 ms) on the GUI thread, in the middle of
+  // creating the first window. Nothing needs fonts before then, so populate
+  // it here on a worker while the engine and QML load. QFontDatabase is
+  // guarded by Qt's font-database mutex, so the GUI thread at worst waits for
+  // a population already under way; the result is the same database.
+  struct JoinOnExit {
+    std::thread worker;
+    ~JoinOnExit() {
+      if (worker.joinable())
+        worker.join();
+    }
+  } font_prewarm{std::thread([] { static_cast<void>(QFontDatabase::families()); })};
 
   wam::qt::registerWamQtTypes();
   wam::StateStore state_store;
