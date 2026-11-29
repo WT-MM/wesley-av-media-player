@@ -226,12 +226,8 @@ void YouTubeService::startResolve(PlayerWindow &window,
                                   const QString &ytdlp) {
   auto *process = new QProcess(this);
   process->setProgram(ytdlp);
-  // --ignore-config: a personal yt-dlp config (output template, format,
-  // archive) must not change what WAM parses or where it writes.
-  process->setArguments({QStringLiteral("--ignore-config"),
-                         QStringLiteral("-J"), QStringLiteral("--no-playlist"),
-                         QStringLiteral("--no-warnings"),
-                         youtube::canonicalUrl(link.videoId)});
+  process->setArguments(youtube::resolveArguments(
+      manager_.settings().youtubeCookiesBrowser(), link.videoId));
   resolves_.insert(&window, process);
 
   // The window's own teardown cancels its resolve. Connected once per window.
@@ -268,11 +264,17 @@ void YouTubeService::startResolve(PlayerWindow &window,
             resolves_.remove(target.data());
             process->deleteLater();
             if (status != QProcess::NormalExit || exit_code != 0) {
-              const QString detail = lastErrorLine(process->readAllStandardError());
-              target->controller()->postError(
-                  QStringLiteral("Could not open this YouTube video%1")
-                      .arg(detail.isEmpty() ? QStringLiteral(".")
-                                            : QStringLiteral(": ") + detail));
+              const QByteArray stderr_bytes = process->readAllStandardError();
+              const QString detail = lastErrorLine(stderr_bytes);
+              QString message = QStringLiteral("Could not open this YouTube video%1")
+                                    .arg(detail.isEmpty() ? QStringLiteral(".")
+                                                          : QStringLiteral(": ") + detail);
+              if (youtube::isBotCheck(stderr_bytes) &&
+                  manager_.settings().youtubeCookiesBrowser().isEmpty())
+                message = QStringLiteral(
+                    "YouTube wants to confirm you\u2019re not a bot. Turn on "
+                    "Use cookies from browser in Preferences \u203A YouTube.");
+              target->controller()->postError(message);
               return;
             }
             finishResolve(*target, link, process->readAllStandardOutput());
@@ -402,25 +404,9 @@ void YouTubeService::startDownload(const youtube::Selection &selection,
   }
   info.close();
 
-  QStringList arguments{
-      QStringLiteral("--ignore-config"),
-      QStringLiteral("--load-info-json"), info.fileName(),
-      QStringLiteral("-f"), format,
-      // The cache's "last access" is the file's mtime; yt-dlp would otherwise
-      // backdate it to the upload date and the age limit would evict it at
-      // once.
-      QStringLiteral("--no-mtime"),
-      QStringLiteral("--no-playlist"),
-      QStringLiteral("--no-progress"),
-      QStringLiteral("--no-warnings"),
-      QStringLiteral("-o"), work_dir + QLatin1Char('/') + id + QStringLiteral(".%(ext)s"),
-      QStringLiteral("--print"), QStringLiteral("after_move:filepath")};
-  if (!ffmpeg.isEmpty()) {
-    // MP4 whenever the codecs allow (AVFoundation then plays the copy on
-    // the native engine), Matroska otherwise.
-    arguments << QStringLiteral("--ffmpeg-location") << ffmpeg
-              << QStringLiteral("--merge-output-format") << QStringLiteral("mp4/mkv");
-  }
+  const QStringList arguments = youtube::downloadArguments(
+      manager_.settings().youtubeCookiesBrowser(), info.fileName(), format,
+      work_dir + QLatin1Char('/') + id + QStringLiteral(".%(ext)s"), ffmpeg);
 
   auto *process = new QProcess(this);
   process->setProgram(ytdlp);

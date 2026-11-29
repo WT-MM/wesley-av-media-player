@@ -1,10 +1,13 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace wam {
@@ -28,6 +31,15 @@ inline constexpr int kMaximumYouTubeCacheMb = 1000000;
 // The one network source whose resume position is kept: this key names the
 // video, never an expiring stream URL.
 inline constexpr const char* kYouTubeWatchPrefix = "https://www.youtube.com/watch?v=";
+// The browsers yt-dlp's --cookies-from-browser can read on macOS (its
+// SUPPORTED_BROWSERS, less the ones that do not ship for the Mac). Only these
+// names ever reach yt-dlp; "" means off.
+inline constexpr std::array<std::string_view, 6> kYouTubeCookieBrowsers{
+    "brave", "chrome", "chromium", "edge", "firefox", "safari"};
+[[nodiscard]] constexpr bool isYouTubeCookieBrowser(std::string_view name) {
+  return std::ranges::find(kYouTubeCookieBrowsers, name) !=
+         kYouTubeCookieBrowsers.end();
+}
 
 enum class AppearanceTheme {
   Light = 0,
@@ -85,6 +97,9 @@ struct PersistentState {
   int youtube_keep_days = 2;
   int youtube_cache_limit_mb = 7500;
   std::string youtube_ytdlp_path;
+  // The browser yt-dlp reads the YouTube sign-in from (kYouTubeCookieBrowsers),
+  // for when YouTube asks to confirm the viewer is not a bot. Empty = off.
+  std::string youtube_cookies_browser;
   std::unordered_map<std::string, ResumePosition> positions;
 
   bool operator==(const PersistentState&) const = default;

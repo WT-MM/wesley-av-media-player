@@ -210,6 +210,54 @@ std::optional<Link> parseLink(const QUrl &url) {
   return link;
 }
 
+namespace {
+
+QStringList leadingArguments(const QString &cookiesBrowser) {
+  QStringList arguments{QStringLiteral("--ignore-config")};
+  if (::wam::isYouTubeCookieBrowser(cookiesBrowser.toStdString()))
+    arguments << QStringLiteral("--cookies-from-browser") << cookiesBrowser;
+  return arguments;
+}
+
+} // namespace
+
+QStringList resolveArguments(const QString &cookiesBrowser,
+                             const QString &videoId) {
+  return leadingArguments(cookiesBrowser)
+         << QStringLiteral("-J") << QStringLiteral("--no-playlist")
+         << QStringLiteral("--no-warnings") << canonicalUrl(videoId);
+}
+
+QStringList downloadArguments(const QString &cookiesBrowser,
+                              const QString &infoJson, const QString &format,
+                              const QString &outputTemplate,
+                              const QString &ffmpeg) {
+  QStringList arguments = leadingArguments(cookiesBrowser);
+  arguments << QStringLiteral("--load-info-json") << infoJson
+            << QStringLiteral("-f") << format
+            // The cache's "last access" is the file's mtime; yt-dlp would
+            // otherwise backdate it to the upload date and the age limit
+            // would evict it at once.
+            << QStringLiteral("--no-mtime") << QStringLiteral("--no-playlist")
+            << QStringLiteral("--no-progress") << QStringLiteral("--no-warnings")
+            << QStringLiteral("-o") << outputTemplate
+            << QStringLiteral("--print") << QStringLiteral("after_move:filepath");
+  if (!ffmpeg.isEmpty()) {
+    // MP4 whenever the codecs allow (AVFoundation then plays the copy on
+    // the native engine), Matroska otherwise.
+    arguments << QStringLiteral("--ffmpeg-location") << ffmpeg
+              << QStringLiteral("--merge-output-format") << QStringLiteral("mp4/mkv");
+  }
+  return arguments;
+}
+
+bool isBotCheck(const QByteArray &stderrBytes) {
+  const QString text = QString::fromUtf8(stderrBytes);
+  return text.contains(QStringLiteral("Sign in to confirm")) ||
+         text.contains(QStringLiteral("confirm you\u2019re not a bot")) ||
+         text.contains(QStringLiteral("confirm you're not a bot"));
+}
+
 QString canonicalUrl(const QString &videoId) {
   return QString::fromLatin1(kCanonicalPrefix) + videoId;
 }

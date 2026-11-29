@@ -207,7 +207,53 @@ void testEviction() {
 
 } // namespace
 
+void testArguments() {
+  const QString ffmpeg = QStringLiteral("/opt/ffmpeg");
+  const auto resolve = [](const QString &browser) {
+    return yt::resolveArguments(browser, QStringLiteral("jNQXAC9IVRw"));
+  };
+  const auto download = [&](const QString &browser) {
+    return yt::downloadArguments(browser, QStringLiteral("/c/info.json"),
+                                 QStringLiteral("18"), QStringLiteral("/c/x.%(ext)s"),
+                                 ffmpeg);
+  };
+  const QStringList off_resolve{
+      QStringLiteral("--ignore-config"), QStringLiteral("-J"),
+      QStringLiteral("--no-playlist"), QStringLiteral("--no-warnings"),
+      QStringLiteral("https://www.youtube.com/watch?v=jNQXAC9IVRw")};
+  expect(resolve(QString()) == off_resolve, "off: resolve arguments unchanged");
+  expect(!download(QString()).contains(QStringLiteral("--cookies-from-browser")) &&
+             download(QString()).first() == QStringLiteral("--ignore-config"),
+         "off: no cookie flag in the download");
+
+  for (const QStringList &arguments :
+       {resolve(QStringLiteral("chrome")), download(QStringLiteral("chrome"))}) {
+    expect(arguments.mid(0, 3) == QStringList{QStringLiteral("--ignore-config"),
+                                             QStringLiteral("--cookies-from-browser"),
+                                             QStringLiteral("chrome")},
+           "chrome: --cookies-from-browser chrome right after --ignore-config");
+    expect(arguments.count(QStringLiteral("--cookies-from-browser")) == 1,
+           "chrome: the flag appears once");
+  }
+  expect(resolve(QStringLiteral("chrome")).mid(3) == off_resolve.mid(1),
+         "chrome: the rest of the resolve is unchanged");
+
+  for (const QString &bogus : {QStringLiteral("arc"), QStringLiteral("Chrome"),
+                               QStringLiteral("chrome --exec rm"),
+                               QStringLiteral("chrome:Profile 1")}) {
+    expect(resolve(bogus) == off_resolve, "a value off the allow-list is off: resolve");
+    expect(!download(bogus).contains(QStringLiteral("--cookies-from-browser")),
+           "a value off the allow-list is off: download");
+  }
+
+  expect(yt::isBotCheck("ERROR: [youtube] x: Sign in to confirm you\xe2\x80\x99re not a bot."),
+         "bot check, typographic apostrophe");
+  expect(yt::isBotCheck("ERROR: confirm you're not a bot"), "bot check, ASCII apostrophe");
+  expect(!yt::isBotCheck("ERROR: Video unavailable"), "not a bot check");
+}
+
 int main() {
+  testArguments();
   testLinks();
   testSelection();
   testEdl();

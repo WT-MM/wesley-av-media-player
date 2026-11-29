@@ -6,8 +6,11 @@
 // so tests/youtube_policy_test.cpp proves all of it from fixtures.
 // The QProcess/cache/settings half lives in youtube_service.*.
 
+#include "state_store.hpp"
+
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 
 #include <chrono>
@@ -35,8 +38,7 @@ struct Link {
 [[nodiscard]] QString canonicalUrl(const QString &videoId);
 
 // The canonical-URL prefix StateStore admits as a persistable resume key.
-inline constexpr const char *kCanonicalPrefix =
-    "https://www.youtube.com/watch?v=";
+inline constexpr const char *kCanonicalPrefix = ::wam::kYouTubeWatchPrefix;
 
 // "90", "90s", "1m30s", "1h2m3s" -> seconds; nullopt when malformed.
 [[nodiscard]] std::optional<double> parseTimestamp(const QString &text);
@@ -79,6 +81,27 @@ selectFormats(const QByteArray &json, int maxHeight, QString *error = nullptr);
 // into one timeline. Each URL is length-prefixed (%N%) because googlevideo
 // URLs contain raw commas, which are EDL field separators.
 [[nodiscard]] QByteArray edlDocument(const QUrl &video, const QUrl &audio);
+
+// --- yt-dlp command lines ----------------------------------------------------
+//
+// Both start with --ignore-config (a personal yt-dlp config must not change
+// what WAM parses or where it writes), then --cookies-from-browser <name> when
+// `cookiesBrowser` is on ::wam::kYouTubeCookieBrowsers. Any other value,
+// including "", is off and leaves the command line exactly as without it.
+
+// `yt-dlp -J` for one video.
+[[nodiscard]] QStringList resolveArguments(const QString &cookiesBrowser,
+                                           const QString &videoId);
+// The background download from the resolve's own info JSON into
+// `outputTemplate`, merged by `ffmpeg` when given (empty = none).
+[[nodiscard]] QStringList downloadArguments(const QString &cookiesBrowser,
+                                            const QString &infoJson,
+                                            const QString &format,
+                                            const QString &outputTemplate,
+                                            const QString &ffmpeg);
+// yt-dlp's stderr says YouTube wants the viewer signed in ("Sign in to
+// confirm you're not a bot"), which browser cookies answer.
+[[nodiscard]] bool isBotCheck(const QByteArray &stderrBytes);
 
 // --- cache eviction ---------------------------------------------------------
 

@@ -205,6 +205,29 @@ void AppSettings::setYoutubeYtDlpPath(const QString &path) {
   emit edited();
 }
 
+QString AppSettings::youtubeCookiesBrowser() const {
+  return QString::fromStdString(store_.state().youtube_cookies_browser);
+}
+
+QStringList AppSettings::youtubeCookieBrowsers() {
+  QStringList names;
+  for (const std::string_view name : ::wam::kYouTubeCookieBrowsers)
+    names << QString::fromLatin1(name.data(), static_cast<qsizetype>(name.size()));
+  return names;
+}
+
+void AppSettings::setYoutubeCookiesBrowser(const QString &browser) {
+  const std::string value = browser.toStdString();
+  // Off, or a name from the allow-list; anything else is refused.
+  if (!value.empty() && !::wam::isYouTubeCookieBrowser(value))
+    return;
+  if (store_.state().youtube_cookies_browser == value)
+    return;
+  store_.state().youtube_cookies_browser = value;
+  emit youtubeCookiesBrowserChanged();
+  emit edited();
+}
+
 double AppSettings::initialVolume() const {
   return std::clamp(store_.state().volume, 0, ::wam::kUnityVolumePercent) /
          100.0;

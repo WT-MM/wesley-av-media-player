@@ -4,6 +4,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 namespace wam::qt {
 
@@ -51,6 +52,11 @@ class AppSettings final : public QObject {
                  setYoutubeCacheLimitGb NOTIFY youtubeCacheLimitGbChanged)
   Q_PROPERTY(QString youtubeYtDlpPath READ youtubeYtDlpPath WRITE
                  setYoutubeYtDlpPath NOTIFY youtubeYtDlpPathChanged)
+  // The browser whose YouTube sign-in yt-dlp uses ("" = off), one of
+  // youtubeCookieBrowsers.
+  Q_PROPERTY(QString youtubeCookiesBrowser READ youtubeCookiesBrowser WRITE
+                 setYoutubeCookiesBrowser NOTIFY youtubeCookiesBrowserChanged)
+  Q_PROPERTY(QStringList youtubeCookieBrowsers READ youtubeCookieBrowsers CONSTANT)
 
 public:
   explicit AppSettings(::wam::StateStore &store, QObject *parent = nullptr);
@@ -71,6 +77,8 @@ public:
   [[nodiscard]] int youtubeKeepDays() const;
   [[nodiscard]] double youtubeCacheLimitGb() const;
   [[nodiscard]] QString youtubeYtDlpPath() const;
+  [[nodiscard]] QString youtubeCookiesBrowser() const;
+  [[nodiscard]] static QStringList youtubeCookieBrowsers();
 
   void setAppearance(int appearance);
   void setSeekStepSeconds(int seconds);
@@ -82,6 +90,7 @@ public:
   void setYoutubeKeepDays(int days);
   void setYoutubeCacheLimitGb(double gigabytes);
   void setYoutubeYtDlpPath(const QString &path);
+  void setYoutubeCookiesBrowser(const QString &browser);
 
   // Volume is per window and deliberately not a live setting: each window
   // keeps its own level, and the store records whichever window set one
@@ -101,6 +110,7 @@ signals:
   void youtubeKeepDaysChanged();
   void youtubeCacheLimitGbChanged();
   void youtubeYtDlpPathChanged();
+  void youtubeCookiesBrowserChanged();
   // Any persisted value changed; the store needs a checkpoint.
   void edited();
 

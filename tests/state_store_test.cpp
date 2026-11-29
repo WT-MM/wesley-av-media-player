@@ -210,6 +210,7 @@ int main() {
   first.state().youtube_keep_days = 9;
   first.state().youtube_cache_limit_mb = 2500;
   first.state().youtube_ytdlp_path = "/opt/my tools/yt-dlp";
+  first.state().youtube_cookies_browser = "chrome";
   expect(first.dirty(), "state mutation becomes dirty");
   expect(first.save(), "state saves");
   expect(!first.dirty(), "successful save clears dirty state");
@@ -241,13 +242,29 @@ int main() {
          "YouTube cache limit round trips");
   expect(second.state().youtube_ytdlp_path == "/opt/my tools/yt-dlp",
          "yt-dlp path round trips");
+  expect(second.state().youtube_cookies_browser == "chrome",
+         "YouTube cookies browser round trips");
   {
     wam::StateStore defaults(path.string() + ".absent");
     expect(defaults.state().youtube_cache &&
                defaults.state().youtube_keep_days == 2 &&
                defaults.state().youtube_cache_limit_mb == 7500 &&
-               defaults.state().youtube_ytdlp_path.empty(),
-           "YouTube defaults: cache on, 2 days, 7.5 GB, automatic yt-dlp");
+               defaults.state().youtube_ytdlp_path.empty() &&
+               defaults.state().youtube_cookies_browser.empty(),
+           "YouTube defaults: cache on, 2 days, 7.5 GB, automatic yt-dlp, no cookies");
+  }
+  {
+    const auto bogus_path = path.string() + ".cookies";
+    {
+      std::ofstream bogus(bogus_path, std::ios::trunc);
+      bogus << "volume 60\nyoutube_cookies_browser arc\n";
+    }
+    wam::StateStore bogus(bogus_path);
+    expect(bogus.load(), "an unknown cookies browser does not fail the load");
+    expect(bogus.state().youtube_cookies_browser.empty() &&
+               bogus.state().volume == 60,
+           "an unknown cookies browser loads as off");
+    std::filesystem::remove(bogus_path);
   }
 
   {

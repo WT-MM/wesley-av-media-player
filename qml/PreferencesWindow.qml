@@ -478,6 +478,38 @@ Window {
                 color: prefs.foreground
                 onEditingFinished: appSettings.youtubeYtDlpPath = text
             }
+
+            Text {
+                text: "Use cookies from browser"
+                color: prefs.foreground
+                font.pixelSize: 13
+                Layout.fillWidth: true
+            }
+            ComboBox {
+                id: cookiesBrowserCombo
+                Layout.preferredWidth: 170
+                // "" is Off; the rest are the browser names yt-dlp takes.
+                readonly property var values: [""].concat(appSettings.youtubeCookieBrowsers)
+                model: values.map(name => name.length === 0 ? "Off" : name.charAt(0).toUpperCase() + name.slice(1))
+                Accessible.name: "Use YouTube cookies from this browser"
+                onActivated: index => appSettings.youtubeCookiesBrowser = values[index]
+                // Same binding hazard as the check boxes: a selection detaches
+                // a plain binding, so the Binding below keeps it honest.
+                Binding {
+                    target: cookiesBrowserCombo
+                    property: "currentIndex"
+                    value: Math.max(0, cookiesBrowserCombo.values.indexOf(appSettings.youtubeCookiesBrowser))
+                    restoreMode: Binding.RestoreNone
+                }
+            }
+        }
+
+        Text {
+            width: parent.width
+            text: "Lets yt-dlp use your YouTube sign-in when YouTube asks to confirm you’re not a bot."
+            color: prefs.secondary
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
         }
 
         RowLayout {

@@ -219,6 +219,14 @@ bool parseRecord(std::string_view line, PersistentState& state,
     state.youtube_ytdlp_path = std::move(path);
     return true;
   }
+  if (key == "youtube_cookies_browser") {
+    // Anything not on the allow-list loads as off rather than failing the
+    // whole state file: it only ever reaches yt-dlp from that list.
+    const std::string_view value = takeToken(line);
+    state.youtube_cookies_browser =
+        isYouTubeCookieBrowser(value) ? std::string(value) : std::string();
+    return true;
+  }
   if (key == "theme") {
     const std::string_view value = takeToken(line);
     trim(line);
@@ -374,6 +382,9 @@ bool StateStore::save() const {
         snapshot.youtube_ytdlp_path.size() <= kMaxSourceBytes &&
         lineSafeSource(snapshot.youtube_ytdlp_path))
       output << "youtube_ytdlp " << std::quoted(snapshot.youtube_ytdlp_path)
+             << '\n';
+    if (isYouTubeCookieBrowser(snapshot.youtube_cookies_browser))
+      output << "youtube_cookies_browser " << snapshot.youtube_cookies_browser
              << '\n';
     for (const auto* entry : oldest_first)
       output << "position " << std::quoted(entry->first) << ' '
