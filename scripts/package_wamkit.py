@@ -6,7 +6,9 @@ pins=dict(line.split('=',1) for line in (a.source/'packaging/pins.env').read_tex
 root=a.framework.resolve();version=root/'Versions/A';binary=version/'WAMKit';closure=version/'Frameworks';closure.mkdir(exist_ok=True)
 def run(*args):return subprocess.check_output(args,text=True,stderr=subprocess.STDOUT)
 def deps(path):return [s.strip().split(' (')[0] for s in run('otool','-L',str(path)).splitlines()[1:]]
-def system(path):return path.startswith(('/usr/lib/','/System/Library/'))
+# A sanitizer build links the compiler's runtime by rpath; the host process
+# has already loaded it and it never ships, so it counts as a system library.
+def system(path):return path.startswith(('/usr/lib/','/System/Library/','@rpath/libclang_rt.'))
 queue=[binary];seen=set()
 while queue:
  path=queue.pop(0)
