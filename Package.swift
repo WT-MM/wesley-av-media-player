@@ -13,7 +13,7 @@ let package = Package(
     targets: [
         .binaryTarget(name: "WAMKit", path: "build/WAMKit.xcframework"),
         .target(name: "WAMKitSwift", dependencies: ["WAMKit"], path: "src/wamkit/swift"),
-        .executableTarget(name: "WAMKitSwiftHost", dependencies: ["WAMKit"],
+        .executableTarget(name: "WAMKitSwiftHost", dependencies: ["WAMKitSwift"],
                           path: "examples/WAMKitSwiftHost"),
         .executableTarget(name: "WAMKitSwiftCheck", dependencies: ["WAMKitSwift"],
                           path: "tests/wamkit_swift_check")

@@ -1,45 +1,35 @@
 import AppKit
 import SwiftUI
-import WAMKit
+import WAMKitSwift
 
-private func text<T>(_ field: inout T) -> String {
-    withUnsafeBytes(of: &field) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-}
-
+// A SwiftUI host built on the WAMKitSwift overlay. The measured harness
+// (tests/wamkit_embedding_test.py) reads the JSON rows it streams; their
+// schema is the C event schema, rebuilt here from overlay results.
 @MainActor
 final class PlayerModel: ObservableObject {
-    @Published var state: UInt32 = UInt32(WAM_EMPTY)
     @Published var status = "Open a local media file"
     @Published var target = "1001/30000"
-    private var player: wam_player_t?
+    let player: WAMKitPlayer
     private var closing = false
-    private var closeRequest: UInt64 = 0
-    private var sought = false
     private var started = false
     private var pendingWrites = 0
-    private var writer = DispatchQueue(label: "WAMKitSwiftHost.metrics")
+    private let writer = DispatchQueue(label: "WAMKitSwiftHost.metrics")
     private var metrics: FileHandle?
     private let env = ProcessInfo.processInfo.environment
     private var measured = false
     private var began = 0.0
     var terminationPending = false
 
-    private(set) var view: WAMPresentationView!
-    var canTransport: Bool { !closing && [WAM_READY, WAM_PLAYING, WAM_PAUSED, WAM_SEEKING, WAM_ENDED].contains(Int(state)) }
+    var state: WAMKitPlayer.State { player.state }
+    var canTransport: Bool { !closing && [.ready, .playing, .paused, .seeking, .ended].contains(player.state) }
     var canOpen: Bool { !closing }
 
     init() {
-        var error = wam_error_t()
-        guard wam_player_create(&player, &error) == WAM_OK else {
-            fatalError(text(&error.name))
+        do { player = try WAMKitPlayer() } catch { fatalError("\(error)") }
+        Task { @MainActor [weak self] in
+            guard let stream = self?.player.events() else { return }
+            for await event in stream { self?.receive(event) }
         }
-        view = Unmanaged<WAMPresentationView>.fromOpaque(wam_player_presentation_view(player)!).takeUnretainedValue()
-        wam_player_observe(player, { context, event in
-            guard let context, let event else { return }
-            MainActor.assumeIsolated {
-                Unmanaged<PlayerModel>.fromOpaque(context).takeUnretainedValue().receive(event.pointee)
-            }
-        }, Unmanaged.passUnretained(self).toOpaque())
     }
 
     func begin() {
@@ -52,6 +42,7 @@ final class PlayerModel: ObservableObject {
             && UUID(uuidString: env["WAM_NATIVE_BENCHMARK_RUN_ID"] ?? "") != nil
             && hex("WAM_NATIVE_BENCHMARK_ASSET_SHA256") && hex("WAM_NATIVE_BENCHMARK_CANDIDATE_ID")
         guard measured else { return }
+        rawSmoke()
         if let window = NSApp.windows.first {
             window.setFrame(NSRect(x: 2400, y: 1000, width: 480, height: 270), display: false)
             window.orderBack(nil)
@@ -63,11 +54,30 @@ final class PlayerModel: ObservableObject {
             DispatchQueue.main.async {
                 self.metrics = handle
                 self.began = ProcessInfo.processInfo.systemUptime
-                wam_player_set_metrics_enabled(self.player, 1)
+                self.player.metricsEnabled = true
                 if CommandLine.arguments.count > 1 { self.open(URL(fileURLWithPath: CommandLine.arguments[1])) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.close() }
             }
         }
+    }
+
+    /// The one raw C ABI path left in this host, so the C surface stays
+    /// exercised from Swift: create, observe, validate, release.
+    private func rawSmoke() {
+        var raw: wam_player_t?
+        var error = wam_error_t()
+        guard wam_abi_version() == 1, wam_player_create(&raw, &error) == WAM_OK, let raw else {
+            fatalError("raw C ABI smoke: create failed")
+        }
+        var snapshot = wam_snapshot_t()
+        snapshot.struct_size = UInt32(MemoryLayout<wam_snapshot_t>.size)
+        let ok = wam_player_observe(raw, { _, _ in }, nil) == WAM_OK
+            && wam_player_copy_snapshot(raw, &snapshot) == WAM_OK && snapshot.state == WAM_EMPTY
+            && wam_player_set_volume(raw, 9, nil, &error) == WAM_INVALID_ARGUMENT
+            && String(cString: wam_refusal_name(error.code)) == "InvalidVolume"
+            && wam_player_observe(raw, nil, nil) == WAM_OK
+            && wam_player_release(raw) == WAM_OK
+        if !ok { fatalError("raw C ABI smoke failed") }
     }
 
     func openPanel() {
@@ -78,14 +88,12 @@ final class PlayerModel: ObservableObject {
             if response == .OK, let url = panel.url { self.open(url) }
         }
     }
+
     func open(_ url: URL) {
-        var error = wam_error_t()
-        let result = url.path.withCString { wam_player_open_file(player, $0, wam_time_t(value: 0, timescale: 1, reserved: 0), 0, nil, &error) }
-        accepted(result, &error)
+        run { try await self.player.open(url, paused: false) }
     }
     func pause(_ paused: Bool) {
-        var error = wam_error_t()
-        accepted(wam_player_set_paused(player, paused ? 1 : 0, nil, &error), &error)
+        run { try await self.player.setPaused(paused) }
     }
     func seek() {
         let parts = target.split(separator: "/", omittingEmptySubsequences: false)
@@ -93,61 +101,21 @@ final class PlayerModel: ObservableObject {
               let scale = Int32(parts[1]), scale > 0 else {
             status = "Enter a nonnegative numerator and positive timescale"; return
         }
-        var error = wam_error_t()
-        accepted(wam_player_seek(player, wam_time_t(value: value, timescale: scale, reserved: 0), nil, &error), &error)
+        run {
+            let seek = try await self.player.seek(to: WAMTime(value: value, timescale: scale))
+            self.row(kind: WAM_EVENT_RESULT, result: WAM_COMPLETED, extra: [
+                "requested_value": seek.requested.value, "requested_timescale": seek.requested.timescale,
+                "audio_start_value": seek.audioPresentationStart?.value ?? 0,
+                "audio_start_timescale": seek.audioPresentationStart?.timescale ?? 0])
+        }
     }
     func close() {
         guard !closing else { return }; closing = true
-        var error = wam_error_t()
-        accepted(wam_player_close(player, &closeRequest, &error), &error)
-    }
-    private func accepted(_ result: UInt32, _ error: inout wam_error_t) {
-        if result != WAM_OK { status = "\(text(&error.name)): \(text(&error.detail))" }
-    }
-    private func receive(_ source: wam_event_t) {
-        var event = source
-        state = event.snapshot.state
-        let names = ["Empty", "Preparing", "Ready", "Playing", "Paused", "Seeking", "Ended", "Stopping", "Failed", "Closed"]
-        let refusal = text(&event.error.name)
-        status = refusal.isEmpty ? names[min(Int(state), names.count - 1)] : "\(refusal): \(text(&event.error.detail))"
-        if measured, let handle = metrics, pendingWrites < 64 {
-            var capabilities = wam_capabilities_t()
-            capabilities.struct_size = UInt32(MemoryLayout<wam_capabilities_t>.size)
-            wam_copy_capabilities(&capabilities)
-            let related: [String] = withUnsafeBytes(of: event.error.related_names) { bytes in
-                (0..<Int(event.error.related_count)).map { index in
-                    String(decoding: bytes[(index * 128)..<((index + 1) * 128)].prefix { $0 != 0 }, as: UTF8.self)
-                }
-            }
-            let row: [String: Any] = [
-                "since_open": ProcessInfo.processInfo.systemUptime - began,
-                "kind": event.kind, "state": state, "result": event.result,
-                "request_id": event.request_id, "generation": event.snapshot.generation,
-                "drawn_frames": event.snapshot.drawn_frames, "clock_rate": event.snapshot.clock_rate,
-                "clock_valid": event.snapshot.clock_valid, "position": event.snapshot.display_seconds,
-                "first_pts_value": event.snapshot.first_pts.value, "first_pts_timescale": event.snapshot.first_pts.timescale,
-                "requested_value": event.requested_target.value, "requested_timescale": event.requested_target.timescale,
-                "audio_start_value": event.audio_presentation_start.value, "audio_start_timescale": event.audio_presentation_start.timescale,
-                "retiring": event.snapshot.retiring, "charged_sessions": capabilities.charged_sessions,
-                "refusal": refusal, "related_refusals": related,
-                "run_id": env["WAM_NATIVE_BENCHMARK_RUN_ID"]!, "asset_sha256": env["WAM_NATIVE_BENCHMARK_ASSET_SHA256"]!,
-                "candidate_id": env["WAM_NATIVE_BENCHMARK_CANDIDATE_ID"]!]
-            pendingWrites += 1
-            writer.async {
-                if let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) {
-                    handle.write(data); handle.write(Data([10]))
-                }
-                DispatchQueue.main.async { self.pendingWrites -= 1 }
-            }
-        }
-        if measured, env["WAM_TEST_SEEK_SCRIPT"] != nil, !sought,
-           event.kind == WAM_EVENT_METRICS, event.snapshot.display_seconds >= 1 {
-            sought = true; seek()
-        }
-        if closing, event.kind == WAM_EVENT_RESULT, event.request_id == closeRequest {
-            let succeeded = event.result == WAM_COMPLETED && event.snapshot.retiring == 0
-            wam_player_observe(player, nil, nil)
-            wam_player_release(player); player = nil
+        Task { @MainActor in
+            var outcome: WAMKitPlayer.CloseOutcome?
+            do { outcome = try await player.close() } catch { status = "\(error)" }
+            row(kind: WAM_EVENT_RESULT, result: outcome == .completed ? WAM_COMPLETED : WAM_QUARANTINED)
+            let succeeded = outcome == .completed && !player.snapshot.retiring
             if measured {
                 let handle = metrics
                 writer.async {
@@ -157,19 +125,69 @@ final class PlayerModel: ObservableObject {
             } else if terminationPending { NSApp.reply(toApplicationShouldTerminate: true) }
         }
     }
-}
 
-struct Presentation: NSViewRepresentable {
-    let view: WAMPresentationView
-    func makeNSView(context: Context) -> WAMPresentationView { view }
-    func updateNSView(_ view: WAMPresentationView, context: Context) {}
+    private func run(_ command: @escaping @MainActor () async throws -> Void) {
+        Task { @MainActor in
+            do { try await command() } catch let error as WAMKitError where error.kind == .failed {
+                status = error.description // Also reported through the refusal event.
+            } catch { status = "\(error)" }
+        }
+    }
+
+    private func receive(_ event: WAMKitPlayer.Event) {
+        switch event {
+        case .state(let snapshot):
+            if player.lastRefusal == nil { status = "\(snapshot.state)".capitalized }
+            row(kind: WAM_EVENT_STATE)
+        case .refusal(let error, _):
+            status = error.description
+            row(kind: WAM_EVENT_REFUSAL, refusal: error)
+        case .metrics(let snapshot):
+            row(kind: WAM_EVENT_METRICS)
+            if measured, env["WAM_TEST_SEEK_SCRIPT"] != nil, !sought, snapshot.displaySeconds >= 1 {
+                sought = true; seek()
+            }
+        case .firstFrame:
+            row(kind: WAM_EVENT_FIRST_FRAME)
+        }
+    }
+    private var sought = false
+
+    private func row(kind: Int, result: Int = 0, refusal: WAMKitError? = nil, extra: [String: Any] = [:]) {
+        guard measured, let handle = metrics, pendingWrites < 64 else { return }
+        let snapshot = player.snapshot
+        let error = refusal ?? player.lastRefusal
+        var row: [String: Any] = [
+            "since_open": ProcessInfo.processInfo.systemUptime - began,
+            "kind": kind, "state": snapshot.state.rawValue, "result": result,
+            "generation": snapshot.generation, "drawn_frames": snapshot.drawnFrames,
+            "clock_rate": snapshot.clockRate ?? 0, "clock_valid": snapshot.clockRate == nil ? 0 : 1,
+            "position": snapshot.displaySeconds,
+            "first_pts_value": snapshot.firstPresentationTime?.value ?? 0,
+            "first_pts_timescale": snapshot.firstPresentationTime?.timescale ?? 0,
+            "requested_value": 0, "requested_timescale": 0, "audio_start_value": 0, "audio_start_timescale": 0,
+            "retiring": snapshot.retiring ? 1 : 0,
+            "charged_sessions": WAMKitPlayer.capabilities().charged_sessions,
+            "refusal": error?.name ?? "", "detail": error?.detail ?? "",
+            "related_refusals": error?.relatedNames ?? [],
+            "run_id": env["WAM_NATIVE_BENCHMARK_RUN_ID"]!, "asset_sha256": env["WAM_NATIVE_BENCHMARK_ASSET_SHA256"]!,
+            "candidate_id": env["WAM_NATIVE_BENCHMARK_CANDIDATE_ID"]!]
+        row.merge(extra) { $1 }
+        pendingWrites += 1
+        writer.async {
+            if let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) {
+                handle.write(data); handle.write(Data([10]))
+            }
+            DispatchQueue.main.async { self.pendingWrites -= 1 }
+        }
+    }
 }
 
 struct PlayerContent: View {
     @ObservedObject var model: PlayerModel
     var body: some View {
         VStack(spacing: 8) {
-            Presentation(view: model.view).frame(maxWidth: .infinity, maxHeight: .infinity)
+            WAMVideoView(player: model.player).frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack {
                 Button("Open…", action: model.openPanel).disabled(!model.canOpen).keyboardShortcut("o")
                 Button("Play") { model.pause(false) }.disabled(!model.canTransport)
@@ -209,7 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if model.state == WAM_PLAYER_CLOSED { return .terminateNow }
+        if model.state == .closed { return .terminateNow }
         model.terminationPending = true; model.close(); return .terminateLater
     }
 }
