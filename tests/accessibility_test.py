@@ -362,7 +362,7 @@ def windows_case():
 
 
 def narrow_case():
-    script = ['axon@1500', 'controls:0:1@300', 'axtree:0@400', 'axaction:0:Press:More@100', 'axtree:0@500',
+    script = ['axon@1500', 'controls:0:1@300', 'layout:0@300', 'axtree:0@100', 'axaction:0:Press:More@100', 'axtree:0@500',
               'axaction:0:Press:Theater Dim@100', 'report@400',
               'axaction:0:SetFocus:More@200', 'press:0:Space@100', 'focusreport:0@400',
               'press:0:Escape@100', 'focusreport:0@400']
@@ -372,11 +372,13 @@ def narrow_case():
     check('Playback speed 1×' not in names and 'More' in names, 'narrow bar drops the speed button for More')
     items = [n['name'] for n in opened if n['role'] in ('MenuItem', 'CheckBox')]
     print('More menu:', items)
-    for wanted in ('Speed 1×', 'Vivid Boost', 'Theater Dim'):
+    for wanted in ('Speed 1×', 'Show captions', 'Vivid Boost', 'Theater Dim'):
         check(any(i.startswith(wanted) for i in items), f'More menu offers {wanted!r}: {items}')
     for problem in window_problems(opened, 'narrow + More'):
         check(False, problem)
     check(of(records, 'test_window')[0]['theater'] == 1, 'Theater Dim from the More menu works')
+    play, utility = (next(r for r in of(records, 'test_layout') if r['name'] == n) for n in ('playCluster', 'utilityCluster'))
+    check(play['x'] + play['w'] + 4 <= utility['x'], f'More fits without overlapping the play cluster: {play} {utility}')
     focus = of(records, 'test_focus')
     check(focus[0]['role'] in ('PopupMenu', 'MenuItem'), f'Space on More moves focus into its menu: {focus[0]}')
     check(focus[1]['name'] == 'More', f'Escape returns focus to More: {focus[1]}')

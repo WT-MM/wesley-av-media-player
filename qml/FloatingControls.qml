@@ -908,6 +908,9 @@ FocusScope {
 
         IconButton {
             id: captionsButton
+            // Below 480 it moves into More, which takes its slot, so the
+            // narrow bar holds as many buttons as it always did.
+            visible: root.width >= 480
             anchors.verticalCenter: parent.verticalCenter
             compact: true
             toolTipClearItem: glass
@@ -993,7 +996,7 @@ FocusScope {
             toolTipClearItem: glass
             iconName: "more"
             accessibleName: "More"
-            toolTip: moreMenu.visible ? "" : "Speed, Vivid Boost and Theater Dim"
+            toolTip: moreMenu.visible ? "" : "Speed, captions, Vivid Boost and Theater Dim"
             onClicked: {
                 if (moreMenu.visible)
                     moreMenu.close();
@@ -1028,6 +1031,13 @@ FocusScope {
                             }
                         }
                     }
+                }
+                MenuItem {
+                    // Only while the bar has no room for its own button.
+                    text: root.actions.captions.text
+                    visible: !captionsButton.visible
+                    height: visible ? implicitHeight : 0
+                    onTriggered: root.actions.captions.trigger()
                 }
                 MenuItem {
                     text: root.actions.vivid.text

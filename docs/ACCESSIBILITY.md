@@ -110,8 +110,10 @@ is announced assertively (playback did not continue).
 ### Narrow windows
 
 Below 480 pt the bar drops the speed button and Theater Dim (below 420 pt,
-Vivid Boost too). A **More** button takes their place: its menu carries
-Speed (six presets, the current one checked), Vivid Boost and Theater Dim,
+Vivid Boost too), and Show/Hide captions moves too, so the narrow bar keeps
+the button count it always had. A **More** button takes their place: its
+menu carries Speed (six presets, the current one checked), captions, Vivid
+Boost and Theater Dim,
 from the same registry commands, and is reachable by pointer, Tab and
 VoiceOver alike. Escape closes it and returns focus to More.
 
