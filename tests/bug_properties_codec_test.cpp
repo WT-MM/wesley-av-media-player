@@ -1334,9 +1334,58 @@ void colourRangeHasOneVerdictOnEveryLayer() {
   });
 }
 
+// F-11 (B308 facts half, 6b6f2e1; B093 facts half, 7e69533; B219 in part,
+// 7dfd84d): the output-pixel-format pin was keyed on "carries no
+// configuration record" (right for MPEG-2 by coincidence, wrong for mp4v),
+// VP8 tracks got no scrub previews, and ProRes and Motion JPEG had none
+// either. Rule, over every MediaCodec: the lookup returns the codec's own row
+// (and Unknown past the end); a video codec's CoreMedia type maps back to it;
+// the pin is set for exactly the decoders whose native output is not a
+// presentable 4:2:0 surface (MPEG-2, MPEG-4 Part 2, ProRes, ProRes 4444,
+// Motion JPEG), whatever the record facts say; and every video codec but the
+// three with a gated decoder (AV1, VP9, ProRes 4444) is preview-admitted.
+void codecFactsAreStatedOncePerCodec() {
+  int failed = 0;
+  const auto fail = [&failed](int codec, const char* what) {
+    if (++failed <= 3) {
+      std::cerr << "FAIL: F-11 codec " << codec << ": " << what << '\n';
+    }
+  };
+  for (std::size_t i = 0; i <= kMediaCodecCount + 2; ++i) {
+    const auto codec = static_cast<MediaCodec>(i);
+    const MediaCodecFacts& facts = mediaCodecFacts(codec);
+    const int n = static_cast<int>(i);
+    if (i >= kMediaCodecCount) {
+      if (facts.codec != MediaCodec::Unknown) fail(n, "past the end is not Unknown");
+      continue;
+    }
+    if (facts.codec != codec) fail(n, "lookup returns another row");
+    const bool video = facts.kind == MediaCodecKind::Video;
+    if (video && facts.coreMediaType != 0 &&
+        mediaCodecForCoreMediaType(facts.coreMediaType) != codec) {
+      fail(n, "CoreMedia type does not map back");
+    }
+    const bool nonPresentable =
+        codec == MediaCodec::Mpeg2Video || codec == MediaCodec::Mpeg4Visual ||
+        codec == MediaCodec::ProRes || codec == MediaCodec::ProRes4444 ||
+        codec == MediaCodec::Mjpeg;
+    if (facts.needsPinnedOutputPixelFormat != nonPresentable) {
+      fail(n, "pin disagrees with the decoder's native output");
+    }
+    const bool gated = codec == MediaCodec::Av1 || codec == MediaCodec::Vp9 ||
+                       codec == MediaCodec::ProRes4444;
+    if (facts.previewScrubAdmitted != (video && !gated)) {
+      fail(n, "preview admission disagrees with main decode");
+    }
+  }
+  expect(failed == 0, "F-11 codec facts are stated once per codec: " +
+                          std::to_string(failed) + " failing codec(s)");
+}
+
 }  // namespace
 
 int main() {
+  codecFactsAreStatedOncePerCodec();
   liveCaptionsMatchALinearScan();
   heAacIsRefusedWhereverItIsSignalled();
   vobsubCueEndsFollowTheContainerFirst();
