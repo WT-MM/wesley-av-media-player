@@ -32,8 +32,8 @@ run.
 | PROVED-EXHAUSTIVE | 11 |
 | PROVED-BY-ARGUMENT | 41 |
 | TESTED | 14 |
-| COUNTEREXAMPLE | 7 |
-| FIXED | 8 |
+| COUNTEREXAMPLE | 6 |
+| FIXED | 9 |
 | UNKNOWN | 26 |
 
 ## Counterexamples
@@ -87,7 +87,7 @@ entry (`invariants_counterexample_<name>`).
 
 ### P8. A NAL ends where the next start code's zero run begins
 - Relied on at `src/media/mpegts_packet.cpp:688-691`, then by the strict `finishRbsp()` checks in `video_codec_configuration.cpp`.
-- Verdict: **COUNTEREXAMPLE** (`annexb-keeps-trailing-zeros`).
+- Verdict: **FIXED** (was COUNTEREXAMPLE `annexb-keeps-trailing-zeros`; fixed by "End an Annex B NAL before its whole trailing zero run": `nextAnnexBNal` now trims every trailing zero, since a NAL's last byte is never 0x00; its callers (the access-unit scanner, the AVCC repack and the avcC/hvcC builders in mpegts_demuxer.cpp) all get the corrected size).
 - Exactly one trailing zero is trimmed. `00 00 01 67 AA 00 00 00 00 01 68 BB` gives a first NAL of 3 bytes, not 2. A transport stream whose SPS or PPS is followed by `trailing_zero_8bits` is then refused at prepare.
 - Reachability: legal Annex B that some broadcast encoders emit; not produced by x264 or ffmpeg. A wrong refusal, not a wrong acceptance.
 

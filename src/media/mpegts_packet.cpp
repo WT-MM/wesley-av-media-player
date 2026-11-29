@@ -682,11 +682,11 @@ bool nextAnnexBNal(std::span<const std::byte> unit, std::uint32_t from,
   }
   const std::size_t payload = start + 3;
   const std::size_t next = findStartCode(unit, payload);
-  // A four-byte start code is a three-byte one preceded by a zero; the extra
-  // zero belongs to the start code, not to the previous NAL.
+  // A NAL never ends in a zero byte (H.264 7.4.1, H.265 7.4.2), so zeros
+  // before the next start code or the end of the unit are the start code's
+  // zero_byte or trailing_zero_8bits, never payload.
   std::size_t end = next;
-  if (end > payload && end < unit.size() && end > 0 &&
-      unit[end - 1] == std::byte{0x00}) {
+  while (end > payload && unit[end - 1] == std::byte{0x00}) {
     --end;
   }
   nal.offset = static_cast<std::uint32_t>(payload);
