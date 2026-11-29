@@ -160,15 +160,29 @@ FocusScope {
             enabled: panel.queue.count > 1
             onClicked: panel.queue.clear()
         }
+        // One button and a two-row menu, so the toolbar stays one row at
+        // the narrowest panel.
         PanelButton {
-            text: "Add Files…"
-            accessibleName: "Add files to the queue"
-            onClicked: filesDialogLoader.active = true
+            id: addButton
+            objectName: "queueAdd"
+            text: "Add…"
+            accessibleName: "Add to the queue"
+            toolTip: "Add files or a folder"
+            onClicked: addMenu.popup(addButton, 0, addButton.height)
         }
-        PanelButton {
+    }
+
+    Menu {
+        id: addMenu
+        MenuItem {
+            text: "Add Files…"
+            Accessible.name: "Add files to the queue"
+            onTriggered: filesDialogLoader.active = true
+        }
+        MenuItem {
             text: "Add Folder…"
-            accessibleName: "Add a folder to the queue"
-            onClicked: folderDialogLoader.active = true
+            Accessible.name: "Add a folder to the queue"
+            onTriggered: folderDialogLoader.active = true
         }
     }
 
