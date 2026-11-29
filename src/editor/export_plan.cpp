@@ -220,6 +220,7 @@ std::string copyRefusal(const Timeline& timeline, const Track& main, const Facts
     if (&track != &main && !track.clips.empty()) return "more than one track has clips";
   if (main.clips.empty()) return "the video track is empty";
   if (!main.transitions.empty()) return "a dissolve needs new pixels";
+  if (main.flags.hidden || main.flags.muted) return "a hidden or muted track needs new pixels or sound";
   Ticks at = 0;
   const SourceFacts* first = nullptr;
   for (const Clip& clip : main.clips) {
@@ -228,6 +229,9 @@ std::string copyRefusal(const Timeline& timeline, const Track& main, const Facts
     const auto found = facts.find(clip.media);
     if (found == facts.end()) return "a source has not been probed";
     const SourceFacts& f = found->second;
+    if (timeline.findMedia(clip.media)->isTitle()) return "a title needs new pixels";
+    if (clip.speed != kSpeedUnity) return "a speed change needs new pixels";
+    if (clip.gain_cdb != 0 || clip.fade_in != 0 || clip.fade_out != 0) return "a gain or fade needs new sound";
     if (first == nullptr) first = &f;
     if (f.video_signature != first->video_signature || f.audio_signature != first->audio_signature ||
         f.has_audio != first->has_audio)
@@ -243,6 +247,33 @@ std::string copyRefusal(const Timeline& timeline, const Track& main, const Facts
 }
 
 std::string formatRate(FrameRate rate) { return std::to_string(rate.num) + '/' + std::to_string(rate.den); }
+
+// atempo takes 0.5..2 per instance for a clean stretch; 25% and 400% are
+// two of them.
+std::string tempo(std::int32_t speed) {
+  if (speed == kSpeedUnity) return {};
+  std::string chain;
+  double left = static_cast<double>(speed) / kSpeedUnity;
+  while (left < 0.5 || left > 2.0) {
+    chain += left < 0.5 ? "atempo=0.5," : "atempo=2,";
+    left /= left < 0.5 ? 0.5 : 2.0;
+  }
+  char buffer[32];
+  std::snprintf(buffer, sizeof buffer, "atempo=%.6f,", left);
+  return chain + buffer;
+}
+
+// The ratio as an exact fraction for setpts.
+std::string stretch(std::int32_t speed) {
+  if (speed == kSpeedUnity) return {};
+  return "*" + std::to_string(kSpeedUnity) + "/" + std::to_string(speed);
+}
+
+std::string decibels(std::int32_t cdb) {
+  char buffer[32];
+  std::snprintf(buffer, sizeof buffer, "%s%d.%02ddB", cdb < 0 ? "-" : "", std::abs(cdb) / 100, std::abs(cdb) % 100);
+  return buffer;
+}
 
 }  // namespace
 
@@ -274,8 +305,30 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
     else if (!track.clips.empty())
       overlays.push_back(&track);
   }
-  static const Track kNoVideo{TrackKind::Video, {}, {}};
+  static const Track kNoVideo{TrackKind::Video, {}, {}, 0, {}};
   if (main == nullptr) main = &kNoVideo;
+  // Track switches: a hidden video track shows nothing (the base sequence
+  // turns black), a muted one -- or, while any track is soloed, one that is
+  // not -- is silent. Lock is an editing switch only.
+  bool any_solo = false;
+  for (const Track& track : timeline.tracks) any_solo |= track.flags.solo;
+  const auto audible = [any_solo](const Track& track) {
+    return !track.flags.muted && (!any_solo || track.flags.solo);
+  };
+  // A linked picture's own sound is not used: its sound clip is.
+  const auto ownSound = [&timeline](const Clip& clip) {
+    return clip.link == 0 && timeline.findMedia(clip.media)->has_audio;
+  };
+  const auto image = [&facts](const Clip& clip) -> const std::filesystem::path* {
+    const auto found = facts.find(clip.media);
+    return found == facts.end() || found->second.image.empty() ? nullptr : &found->second.image;
+  };
+  for (const Track& track : timeline.tracks)
+    for (const Clip& clip : track.clips)
+      if (timeline.findMedia(clip.media)->isTitle() && image(clip) == nullptr) {
+        plan.error = "A title has not been drawn.";
+        return plan;
+      }
 
   ProcessCommand& command = plan.command;
   command.executable = ffmpeg;
@@ -333,17 +386,62 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
   // so the frame AT that point survives FFmpeg's accurate seek even when the
   // source's timestamps are rounded (Matroska's milliseconds); the audio
   // then drops exactly that lead.
+  // `before`/`after` are timeline time; a clip off normal speed reads
+  // proportionally more or less source.
   const auto addInput = [&](const Clip& clip, Ticks before, Ticks after, Ticks* lead) {
     const Media& media = *timeline.findMedia(clip.media);
-    const Ticks from = clip.in - before;
+    if (media.isTitle()) {
+      // A still: looped at the project rate for as long as the clip lasts.
+      *lead = 0;
+      args.insert(args.end(), {"-loop", "1", "-framerate", formatRate(rate), "-t",
+                               micros(before + clip.duration() + after + kTicksPerSecond, true), "-i",
+                               detail::pathArgument(*image(clip))});
+      return inputs++;
+    }
+    const Ticks from = clip.in - clip.toSource(before);
     const Ticks seek = std::max<Ticks>(0, from - frame / 4);
     const Ticks seek_us = static_cast<Ticks>(Wide{seek} * 1'000'000 / kTicksPerSecond);
     const Ticks seek_floor = static_cast<Ticks>(Wide{seek_us} * kTicksPerSecond / 1'000'000);
     *lead = from - seek_floor;
     if (seek_floor > 0) args.insert(args.end(), {"-ss", micros(seek_floor, false)});
-    args.insert(args.end(), {"-t", micros(*lead + before + clip.duration() + after + kTicksPerSecond, true), "-i",
-                             detail::pathArgument(media.path)});
+    args.insert(args.end(), {"-t", micros(*lead + clip.toSource(before + clip.duration() + after) + kTicksPerSecond, true),
+                             "-i", detail::pathArgument(media.path)});
     return inputs++;
+  };
+
+  // One clip's sound, `samples` long, the clip starting `offset` samples in
+  // (a dissolve's handle): from its input (after the seek's lead), stretched
+  // to the clip's speed with pitch kept, conformed, then gain and fades --
+  // linear ramps, the curve the preview and the Rust fade math use.
+  const auto sound = [&](const std::string& in, const Clip& clip, Ticks lead, std::int64_t samples,
+                         std::int64_t offset) {
+    std::ostringstream chain;
+    chain << '[' << in << ":a:0]atrim=start=" << micros(lead, false) << ",asetpts=PTS-STARTPTS," << tempo(clip.speed)
+          << audio_format << ",apad,atrim=end_sample=" << samples << ",asetpts=PTS-STARTPTS";
+    if (clip.gain_cdb != 0) chain << ",volume=" << decibels(clip.gain_cdb);
+    if (clip.fade_in > 0)
+      chain << ",afade=t=in:ss=" << offset << ":ns=" << std::max<std::int64_t>(1, sampleAt(clip.fade_in)) << ":curve=tri";
+    if (clip.fade_out > 0) {
+      const std::int64_t n = std::max<std::int64_t>(1, sampleAt(clip.fade_out));
+      chain << ",afade=t=out:ss=" << std::max<std::int64_t>(0, offset + sampleAt(clip.duration()) - n) << ":ns=" << n
+            << ":curve=tri";
+    }
+    return chain.str();
+  };
+  // A clip's picture, `frames` long: a title's alpha fades with the clip's
+  // fades; video is retimed by its speed.
+  const auto picture = [&](const std::string& in, const Clip& clip, std::int64_t frames) {
+    std::ostringstream chain;
+    chain << '[' << in << ":v:0]setpts=(PTS-STARTPTS)" << stretch(clip.speed) << ",fps=" << formatRate(rate)
+          << ",tpad=stop_mode=clone:stop=-1,trim=end_frame=" << frames << ",setpts=PTS-STARTPTS";
+    if (timeline.findMedia(clip.media)->isTitle()) {
+      chain << ",format=yuva420p";
+      if (clip.fade_in > 0) chain << ",fade=t=in:st=0:d=" << micros(clip.fade_in, false) << ":alpha=1";
+      if (clip.fade_out > 0)
+        chain << ",fade=t=out:st=" << micros(clip.duration() - clip.fade_out, false) << ":d="
+              << micros(clip.fade_out, false) << ":alpha=1";
+    }
+    return chain.str();
   };
 
   // The base sequence as segments over frame ranges. A clip's range grows
@@ -392,21 +490,27 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
     const std::string n = std::to_string(seg.last - seg.first);
     const std::string m = std::to_string(sampleAtFrame(seg.last) - sampleAtFrame(seg.first));
     const std::string silence = "anullsrc=r=" + std::to_string(kExportSampleRate) + ":cl=stereo,atrim=end_sample=" + m;
+    const std::string black = "color=c=black:s=" + std::to_string(timeline.width) + 'x' +
+                              std::to_string(timeline.height) + ":r=" + formatRate(rate) + ",trim=end_frame=" + n;
     if (seg.clip == nullptr) {
-      graph << "color=c=black:s=" << timeline.width << 'x' << timeline.height << ":r=" << formatRate(rate)
-            << ",trim=end_frame=" << n << ',' << conform << "[v" << k << "];" << silence << "[a" << k << "];";
+      graph << black << ',' << conform << "[v" << k << "];" << silence << "[a" << k << "];";
       return;
     }
     Ticks lead = 0;
     const std::string in = std::to_string(addInput(*seg.clip, seg.before * frame, seg.after * frame, &lead));
+    const bool title = timeline.findMedia(seg.clip->media)->isTitle();
     // tpad/apad then trim: exactly N frames and M samples even if the source
     // runs a frame short at its end.
-    graph << '[' << in << ":v:0]setpts=PTS-STARTPTS,fps=" << formatRate(rate)
-          << ",tpad=stop_mode=clone:stop=-1,trim=end_frame=" << n << ",setpts=PTS-STARTPTS," << conform << "[v" << k
-          << "];";
-    if (timeline.findMedia(seg.clip->media)->has_audio)
-      graph << '[' << in << ":a:0]atrim=start=" << micros(lead, false) << ",asetpts=PTS-STARTPTS," << audio_format
-            << ",apad,atrim=end_sample=" << m << ",asetpts=PTS-STARTPTS[a" << k << "];";
+    if (main->flags.hidden)
+      graph << black << ',' << conform << "[v" << k << "];";
+    else if (title)  // over black
+      graph << black << "[b" << k << "];" << picture(in, *seg.clip, seg.last - seg.first) << "[t" << k << "];[b" << k
+            << "][t" << k << "]overlay=format=yuv420," << conform << "[v" << k << "];";
+    else
+      graph << picture(in, *seg.clip, seg.last - seg.first) << ',' << conform << "[v" << k << "];";
+    if (ownSound(*seg.clip) && audible(*main))
+      graph << sound(in, *seg.clip, lead, sampleAtFrame(seg.last) - sampleAtFrame(seg.first),
+                     sampleAtFrame(seg.before)) << "[a" << k << "];";
     else
       graph << silence << "[a" << k << "];";
   };
@@ -454,6 +558,9 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
   int mixed = 0;
   std::vector<std::string> mixes;
   int layer = 0;
+  // Placement: the clip fits a box `scale` times the frame (even sizes),
+  // centred `pos` fractions of the frame off centre; overlay crops anything
+  // outside the frame. Opacity scales its alpha.
   for (const Track* track : overlays) {
     if (!track->transitions.empty()) {
       plan.error = "Dissolves are only exported on the first video track.";
@@ -464,31 +571,38 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
       if (b <= a) continue;
       Ticks lead = 0;
       const std::string in = std::to_string(addInput(clip, 0, 0, &lead));
-      const std::string o = "o" + std::to_string(layer), out = "ov" + std::to_string(layer);
-      ++layer;
-      graph << '[' << in << ":v:0]setpts=PTS-STARTPTS,fps=" << formatRate(rate)
-            << ",tpad=stop_mode=clone:stop=-1,trim=end_frame=" << (b - a) << ",setpts=PTS-STARTPTS,scale=" << size
-            << ":force_original_aspect_ratio=decrease,format=yuva420p,pad=" << size
-            << ":(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,tpad=start=" << a << ":color=black@0,settb=AVTB[" << o << "];";
-      graph << '[' << vcur << "][" << o << "]overlay=eof_action=pass:format=yuv420[" << out << "];";
-      vcur = out;
-      if (timeline.findMedia(clip.media)->has_audio) {
+      if (!track->flags.hidden) {
+        const std::string o = "o" + std::to_string(layer), out = "ov" + std::to_string(layer);
+        ++layer;
+        const auto box = [&clip](int side) {
+          return std::max<std::int64_t>(2, (std::int64_t{side} * clip.scale / kPlacementUnity) / 2 * 2);
+        };
+        graph << picture(in, clip, b - a) << ",scale=" << box(timeline.width) << ':' << box(timeline.height)
+              << ":force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
+        if (clip.opacity != kPlacementUnity)
+          graph << ",format=rgba,colorchannelmixer=aa=" << (clip.opacity / 10000.0);
+        graph << ",format=yuva420p,tpad=start=" << a << ":color=black@0,settb=AVTB[" << o << "];";
+        const std::int64_t dx = std::int64_t{timeline.width} * clip.pos_x / kPlacementUnity;
+        const std::int64_t dy = std::int64_t{timeline.height} * clip.pos_y / kPlacementUnity;
+        graph << '[' << vcur << "][" << o << "]overlay=x=(W-w)/2" << (dx < 0 ? "" : "+") << dx << ":y=(H-h)/2"
+              << (dy < 0 ? "" : "+") << dy << ":eof_action=pass:format=yuv420[" << out << "];";
+        vcur = out;
+      }
+      if (ownSound(clip) && audible(*track)) {
         const std::string mk = "m" + std::to_string(mixed++);
-        graph << '[' << in << ":a:0]atrim=start=" << micros(lead, false) << ",asetpts=PTS-STARTPTS," << audio_format
-              << ",apad,atrim=end_sample=" << (sampleAtFrame(b) - sampleAtFrame(a)) << ",adelay=delays="
-              << sampleAtFrame(a) << "S:all=1[" << mk << "];";
+        graph << sound(in, clip, lead, sampleAtFrame(b) - sampleAtFrame(a), 0) << ",adelay=delays=" << sampleAtFrame(a)
+              << "S:all=1[" << mk << "];";
       }
     }
   }
   graph << '[' << vcur << "]format=yuv420p[vout];[" << acur << "]anull[amain]";
 
   for (const Track& track : timeline.tracks) {
-    if (track.kind != TrackKind::Audio) continue;
+    if (track.kind != TrackKind::Audio || !audible(track)) continue;
     for (const Clip& clip : track.clips) {
       Ticks lead = 0;
       const std::string in = std::to_string(addInput(clip, 0, 0, &lead));
-      graph << ";[" << in << ":a:0]atrim=start=" << micros(lead, false) << ",asetpts=PTS-STARTPTS," << audio_format
-            << ",apad,atrim=end_sample=" << sampleAt(clip.duration()) << ",adelay=delays=" << sampleAt(clip.start)
+      graph << ';' << sound(in, clip, lead, sampleAt(clip.duration()), 0) << ",adelay=delays=" << sampleAt(clip.start)
             << "S:all=1[m" << mixed++ << ']';
     }
   }

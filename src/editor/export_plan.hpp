@@ -46,6 +46,9 @@ struct SourceFacts {
   std::int64_t video_start_pts = 0;
   // Video keyframe times, sorted; only times exactly representable in ticks.
   std::vector<Ticks> keyframes;
+  // A title card: its picture, rasterized by the app at the output size
+  // (RGBA PNG with alpha). The preview shows this same file.
+  std::filesystem::path image;
 };
 
 // `ffprobe` invocations whose stdout parseStreamProbe / parseKeyframeProbe

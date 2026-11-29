@@ -70,6 +70,14 @@ struct Fixture {
   }
 };
 
+// The atempo chain planned for an audio clip at `speed`.
+std::string tempoChainFor(std::int32_t speed) {
+  Fixture f;
+  const auto c = f.project.appendClip(1, f.a, 0, kSecond);
+  if (!c || !f.project.setClipSpeed(*c, speed)) return {};
+  return graphOf(f.plan(wam::ExportFormat::Mp4H264));
+}
+
 void pure() {
   {
     Fixture f;
@@ -168,8 +176,62 @@ void pure() {
     EXPECT(g.find("xfade=transition=fade:duration=1.000000:offset=1.500000") != std::string::npos);
     EXPECT(g.find("acrossfade=ns=48000") != std::string::npos);
     EXPECT(g.find("tpad=start=60:color=black@0") != std::string::npos);
-    EXPECT(g.find("overlay=eof_action=pass") != std::string::npos);
+    EXPECT(g.find("overlay=x=(W-w)/2+0:y=(H-h)/2+0:eof_action=pass") != std::string::npos);
     EXPECT(f.plan(wam::ExportFormat::MkvCopy).copy_refusal.find("more than one track") != std::string::npos);
+  }
+  {
+    // Version 3: speed, sound, links, switches, placement, titles.
+    Fixture f;
+    const auto v = f.project.appendClip(0, f.a, 0, 2 * kSecond);
+    const auto s = f.project.appendClip(1, f.a, 0, 2 * kSecond);
+    REQUIRE(v && s && f.project.link(*v, *s));
+    REQUIRE(f.project.setClipSpeed(*v, 32));  // half speed: 4 s, both
+    REQUIRE(f.project.setClipSound(*s, -600, kSecond / 2, kSecond));
+    ExportPlan p = f.plan(wam::ExportFormat::Mp4H264);
+    REQUIRE_DETAIL(p.error.empty(), p.error);
+    EXPECT(p.video_frames == 120);
+    std::string g = graphOf(p);
+    EXPECT(g.find("setpts=(PTS-STARTPTS)*64/32,fps=30/1") != std::string::npos);
+    EXPECT(g.find("atempo=0.500000,") != std::string::npos);
+    EXPECT(g.find("volume=-6.00dB,afade=t=in:ss=0:ns=24000:curve=tri,afade=t=out:ss=144000:ns=48000:curve=tri") !=
+           std::string::npos);
+    EXPECT(g.find("anullsrc=r=48000:cl=stereo,atrim=end_sample=192000[a0]") != std::string::npos);  // linked: V1 silent
+    EXPECT(f.plan(wam::ExportFormat::MkvCopy).copy_refusal == "more than one track has clips");
+    EXPECT(tempoChainFor(16).find("atempo=0.5,atempo=0.500000,") != std::string::npos);
+
+    TrackFlags muted;
+    muted.muted = true;
+    REQUIRE(f.project.setTrackFlags(1, muted));
+    g = graphOf(f.plan(wam::ExportFormat::Mp4H264));
+    EXPECT(g.find("amix") == std::string::npos);  // the only sound is muted
+    TrackFlags solo;
+    solo.solo = true;
+    REQUIRE(f.project.setTrackFlags(1, solo));
+    EXPECT(graphOf(f.plan(wam::ExportFormat::Mp4H264)).find("amix=inputs=2") != std::string::npos);
+
+    // Placement and a title on V2.
+    const auto v2 = f.project.addTrack(TrackKind::Video);
+    REQUIRE(v2);
+    const auto pip = f.project.appendClip(*v2, f.b, 0, kSecond);
+    REQUIRE(pip && f.project.setClipPlacement(*pip, 2500, -2500, 5000, 5000));
+    Title words;
+    words.text = "Hi";
+    const auto title = f.project.addTitle(words, kSecond);
+    REQUIRE(title);
+    const auto card = f.project.appendClip(*v2, *title, 0, kSecond);
+    REQUIRE(card && f.project.setClipSound(*card, 0, kSecond / 4, kSecond / 4));
+    EXPECT(f.plan(wam::ExportFormat::Mp4H264).error == "A title has not been drawn.");
+    f.facts[*title].image = "/cache/title.png";
+    p = f.plan(wam::ExportFormat::Mp4H264);
+    REQUIRE_DETAIL(p.error.empty(), p.error);
+    g = graphOf(p);
+    EXPECT(g.find("scale=960:540:force_original_aspect_ratio=decrease:force_divisible_by=2") != std::string::npos);
+    EXPECT(g.find("colorchannelmixer=aa=0.5") != std::string::npos);
+    EXPECT(g.find("overlay=x=(W-w)/2+480:y=(H-h)/2-270") != std::string::npos);
+    EXPECT(g.find("fade=t=in:st=0:d=0.250000:alpha=1,fade=t=out:st=0.750000:d=0.250000:alpha=1") != std::string::npos);
+    const auto& args = p.command.arguments;
+    const auto loop = std::find(args.begin(), args.end(), "-loop");
+    EXPECT(loop != args.end() && loop + 1 != args.end() && *(loop + 1) == "1");
   }
 
   // Frame accounting: the output is exactly round(duration / frame) frames,
@@ -391,10 +453,11 @@ int endToEnd(const fs::path& fixture_ffmpeg, const fs::path& ffmpeg, const fs::p
   require(measure(ffprobe, composite, dir, &frames, &seconds, &audio), "measure composite");
   std::cout << "composite.mp4: " << frames << " frames, " << seconds << " s\n";
   expect(frames == 150, "composite: exact frame count");
+  fs::path composite_path = composite;
   const auto pixel = [&](double at, int x, int y) {
     const fs::path raw = dir / "pixel.rgb";
     run("pixel", wam::ProcessCommand{fixture_ffmpeg, {"-v", "error", "-y", "-ss", std::to_string(at), "-i",
-                                                       composite.string(), "-frames:v", "1", "-vf",
+                                                       composite_path.string(), "-frames:v", "1", "-vf",
                                                        "crop=2:2:" + std::to_string(x) + ':' + std::to_string(y),
                                                        "-f", "rawvideo", "-pix_fmt", "rgb24", raw.string()}});
     const std::string bytes = slurp(raw);
@@ -413,6 +476,57 @@ int endToEnd(const fs::path& fixture_ffmpeg, const fs::path& ffmpeg, const fs::p
   expect(near(blue, 0, 0, 255), "after the dissolve: blue");
   expect(pip[1] > 90 && pip[0] < 60 && pip[2] < 60, "V2 overlay covers the centre");
   expect(near(beside, 0, 0, 255), "V2's transparent letterbox shows V1 beside it");
+
+  // Version 3 on real pixels: [red at double speed, 2 s of source -> 1 s]
+  // [blue 1 s]; on V2 green at half scale in the top-left quadrant at half
+  // opacity over 0-1 s, then a title (a yellow box on transparency) over
+  // 1-2 s. 60 frames.
+  require(run("title png", wam::ProcessCommand{fixture_ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i",
+                                                                 "color=c=yellow:s=320x180,format=rgba,geq=r=255:g=255:b=0:a='255*lt(X,80)*lt(Y,40)'",
+                                                                 "-frames:v", "1", (dir / "title.png").string()}}),
+          "title fixture");
+  Project three;
+  {
+    Timeline t = three.timeline();
+    t.width = 320;
+    t.height = 180;
+    three.reset(t);
+  }
+  FactsByMedia three_facts;
+  std::vector<std::uint32_t> c3;
+  for (const char* name : {"red.mp4", "blue.mp4", "green.mp4"}) {
+    const auto f = probe(ffprobe, dir / name, dir);
+    const auto id = three.addMedia(mediaFromFacts(fs::absolute(dir / name).string(), *f));
+    three_facts[*id] = *f;
+    c3.push_back(*id);
+  }
+  const auto fast = three.appendClip(0, c3[0], 0, 2 * kSecond);
+  require(fast && three.setClipSpeed(*fast, 128), "double speed");
+  three.appendClip(0, c3[1], 0, kSecond);
+  require(three.addTrack(TrackKind::Video) == 1u, "V2 again");
+  const auto pip3 = three.appendClip(1, c3[2], 0, kSecond);
+  require(pip3 && three.setClipPlacement(*pip3, -2500, -2500, 5000, 5000), "placement");
+  Title look;
+  look.text = "box";
+  const auto title = three.addTitle(look, kSecond);
+  require(title && three.appendClip(1, *title, 0, kSecond), "title clip");
+  three_facts[*title].image = fs::absolute(dir / "title.png");
+  const fs::path v3 = dir / "v3.mp4";
+  const ExportPlan plan3 = planExport(three.timeline(), three_facts, wam::ExportFormat::Mp4H264, ffmpeg, v3, dir / "y");
+  require(plan3.error.empty(), plan3.error);
+  require(run("v3", plan3.command), "v3 export");
+  require(measure(ffprobe, v3, dir, &frames, &seconds, &audio), "measure v3");
+  std::cout << "v3.mp4: " << frames << " frames, " << seconds << " s\n";
+  expect(frames == 60, "v3: double speed halves the clip");
+  composite_path = v3;
+  const auto blend = pixel(0.5, 80, 45), clear = pixel(0.5, 240, 135);
+  const auto box = pixel(1.5, 20, 10), under = pixel(1.5, 200, 120);
+  std::cout << "v3 pixels: blend " << blend[0] << ',' << blend[1] << ',' << blend[2] << "  box " << box[0] << ','
+            << box[1] << ',' << box[2] << '\n';
+  expect(blend[0] > 80 && blend[0] < 200 && blend[1] > 30 && blend[1] < 110, "half-opacity green over red");
+  expect(near(clear, 255, 0, 0), "outside the scaled picture: red");
+  expect(near(box, 255, 255, 0), "the title's pixels");
+  expect(near(under, 0, 0, 255), "the title's transparency shows V1");
   return failures == 0 ? 0 : 1;
 }
 
