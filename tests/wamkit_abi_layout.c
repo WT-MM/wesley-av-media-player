@@ -189,3 +189,28 @@ static wam_status_t (*const copy_subtitle)(wam_player_t, wam_subtitle_t *) = wam
 static wam_status_t (*const copy_subtitle_bitmap)(wam_player_t, uint32_t *, size_t) = wam_player_copy_subtitle_bitmap;
 FROZEN(WAM_FRAME_KEYFRAME == 1);
 static wam_status_t (*const copy_frame_image)(const char *, wam_time_t, uint32_t, void **, wam_frame_info_t *, wam_error_t *) = wam_copy_frame_image;
+/* Framework 1.1 network additions, frozen deliberately. */
+FROZEN(WAM_EVENT_NETWORK == 8);
+FROZEN(WAM_REASON_NETWORK_UNAVAILABLE == 21);
+FROZEN(WAM_REASON_NETWORK_TIMEOUT == 22);
+FROZEN(WAM_REASON_HTTP_STATUS == 23);
+FROZEN(WAM_REASON_RANGE_REQUESTS_UNSUPPORTED == 24);
+FROZEN(WAM_REASON_RESOURCE_CHANGED == 25);
+FROZEN(WAM_REASON_RESOURCE_TRUNCATED == 26);
+FROZEN(WAM_REASON_REDIRECT_REFUSED == 27);
+FROZEN(WAM_REASON_NETWORK_RESPONSE_INVALID == 28);
+FROZEN(sizeof(wam_network_options_t) == 16 && _Alignof(wam_network_options_t) == 8);
+FROZEN(offsetof(wam_network_options_t, struct_size) == 0);
+FROZEN(offsetof(wam_network_options_t, timeout_ms) == 4);
+FROZEN(offsetof(wam_network_options_t, maximum_buffer_bytes) == 8);
+FROZEN(sizeof(wam_network_status_t) == 48 && _Alignof(wam_network_status_t) == 8);
+FROZEN(offsetof(wam_network_status_t, struct_size) == 0);
+FROZEN(offsetof(wam_network_status_t, buffering) == 4);
+FROZEN(offsetof(wam_network_status_t, content_length) == 8);
+FROZEN(offsetof(wam_network_status_t, buffered_bytes) == 16);
+FROZEN(offsetof(wam_network_status_t, downloaded_bytes) == 24);
+FROZEN(offsetof(wam_network_status_t, requests) == 32);
+FROZEN(offsetof(wam_network_status_t, last_http_status) == 40);
+FROZEN(offsetof(wam_network_status_t, reserved) == 44);
+static wam_status_t (*const open_url)(wam_player_t, const char *, wam_time_t, uint32_t, const wam_network_options_t *, wam_request_id_t *, wam_error_t *) = wam_player_open_url;
+static wam_status_t (*const copy_network_status)(wam_player_t, wam_network_status_t *) = wam_player_copy_network_status;

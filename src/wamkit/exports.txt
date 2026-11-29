@@ -32,3 +32,5 @@ _wam_player_select_track
 _wam_player_copy_subtitle
 _wam_player_copy_subtitle_bitmap
 _wam_copy_frame_image
+_wam_player_open_url
+_wam_player_copy_network_status

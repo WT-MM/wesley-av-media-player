@@ -149,7 +149,7 @@ final class PlayerModel: ObservableObject {
             }
         case .firstFrame:
             row(kind: WAM_EVENT_FIRST_FRAME)
-        case .tracks, .subtitle:
+        case .tracks, .subtitle, .network:
             break
         }
     }

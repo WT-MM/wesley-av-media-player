@@ -79,6 +79,14 @@ public struct WAMKitError: Error, Hashable, Sendable, CustomStringConvertible {
         public static let heAacSbrDecoderDelayUnproven = Code(rawValue: UInt32(WAM_REASON_HE_AAC_SBR_DECODER_DELAY_UNPROVEN))
         public static let trackUnavailable = Code(rawValue: UInt32(WAM_REASON_TRACK_UNAVAILABLE))
         public static let frameUnavailable = Code(rawValue: UInt32(WAM_REASON_FRAME_UNAVAILABLE))
+        public static let networkUnavailable = Code(rawValue: UInt32(WAM_REASON_NETWORK_UNAVAILABLE))
+        public static let networkTimeout = Code(rawValue: UInt32(WAM_REASON_NETWORK_TIMEOUT))
+        public static let httpStatus = Code(rawValue: UInt32(WAM_REASON_HTTP_STATUS))
+        public static let rangeRequestsUnsupported = Code(rawValue: UInt32(WAM_REASON_RANGE_REQUESTS_UNSUPPORTED))
+        public static let resourceChanged = Code(rawValue: UInt32(WAM_REASON_RESOURCE_CHANGED))
+        public static let resourceTruncated = Code(rawValue: UInt32(WAM_REASON_RESOURCE_TRUNCATED))
+        public static let redirectRefused = Code(rawValue: UInt32(WAM_REASON_REDIRECT_REFUSED))
+        public static let networkResponseInvalid = Code(rawValue: UInt32(WAM_REASON_NETWORK_RESPONSE_INVALID))
         public static let nativeDetail = Code(rawValue: UInt32(WAM_REASON_NATIVE_DETAIL))
     }
 
@@ -210,6 +218,28 @@ public final class WAMKitPlayer: ObservableObject {
         case firstFrame(WAMTime, Snapshot)
         case tracks([Track])
         case subtitle(Subtitle?)
+        case network(NetworkStatus)
+    }
+
+    /// Limits for a network source. Nil fields take WAMKit's defaults (15 s
+    /// idle timeout per request, 32 MiB buffered).
+    public struct NetworkOptions: Sendable, Equatable {
+        public var timeout: TimeInterval?
+        public var maximumBufferBytes: UInt64?
+        public init(timeout: TimeInterval? = nil, maximumBufferBytes: UInt64? = nil) {
+            self.timeout = timeout
+            self.maximumBufferBytes = maximumBufferBytes
+        }
+    }
+
+    /// The current network source's state; all zero for a local file.
+    public struct NetworkStatus: Sendable, Equatable {
+        public let isBuffering: Bool
+        public let contentLength: UInt64
+        public let bufferedBytes: UInt64
+        public let downloadedBytes: UInt64
+        public let requests: UInt64
+        public let lastHTTPStatus: Int
     }
 
     /// A selectable audio or subtitle track of the current item.
@@ -283,6 +313,10 @@ public final class WAMKitPlayer: ObservableObject {
     @Published public private(set) var tracks: [Track] = []
     /// What the selected subtitle track shows now; nil when nothing is shown.
     @Published public private(set) var subtitle: Subtitle?
+    /// The network source's state, refreshed when buffering starts or stops.
+    @Published public private(set) var network = NetworkStatus(isBuffering: false, contentLength: 0, bufferedBytes: 0,
+                                                               downloadedBytes: 0, requests: 0, lastHTTPStatus: 0)
+    public var isBuffering: Bool { network.isBuffering }
     public var audioTracks: [Track] { tracks.filter { $0.kind == .audio } }
     public var subtitleTracks: [Track] { tracks.filter { $0.kind == .subtitle } }
 
@@ -352,12 +386,27 @@ public final class WAMKitPlayer: ObservableObject {
 
     // MARK: Commands
 
-    /// Opens a local file URL. Completes when the item is prepared (state
-    /// `.ready`, `.paused` or `.playing`); throws `.failed` with the native
-    /// refusal when it cannot be played, or `.superseded` when another open
-    /// replaced it. The host keeps any security-scoped access alive until the
-    /// item is stopped, replaced or the player closed.
-    public func open(_ url: URL, at position: WAMTime = .zero, paused: Bool = true) async throws {
+    /// Opens a local file URL, or a progressive http(s) URL (MP4,
+    /// Matroska/WebM, MPEG-TS) read with Range requests. Completes when the
+    /// item is prepared (state `.ready`, `.paused` or `.playing`); throws
+    /// `.failed` with the native or network refusal when it cannot be played,
+    /// or `.superseded` when another open replaced it. For a file, the host
+    /// keeps any security-scoped access alive until the item is stopped,
+    /// replaced or the player closed.
+    public func open(_ url: URL, at position: WAMTime = .zero, paused: Bool = true,
+                     network options: NetworkOptions = NetworkOptions()) async throws {
+        if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            var raw = wam_network_options_t()
+            raw.struct_size = UInt32(MemoryLayout<wam_network_options_t>.size)
+            raw.timeout_ms = options.timeout.map { UInt32(min(max($0, 0.001), 3600) * 1000) } ?? 0
+            raw.maximum_buffer_bytes = options.maximumBufferBytes ?? 0
+            _ = try await submit { request, error in
+                url.absoluteString.withCString {
+                    wam_player_open_url(handle, $0, position.raw, paused ? 1 : 0, &raw, request, error)
+                }
+            }
+            return
+        }
         _ = try await submit { request, error in
             url.isFileURL
                 ? url.withUnsafeFileSystemRepresentation {
@@ -509,6 +558,15 @@ public final class WAMKitPlayer: ObservableObject {
         try await submit { _, request, error in command(request, error) }
     }
 
+    private func copyNetwork() -> NetworkStatus {
+        var raw = wam_network_status_t()
+        raw.struct_size = UInt32(MemoryLayout<wam_network_status_t>.size)
+        if let handle { wam_player_copy_network_status(handle, &raw) }
+        return NetworkStatus(isBuffering: raw.buffering != 0, contentLength: raw.content_length,
+                             bufferedBytes: raw.buffered_bytes, downloadedBytes: raw.downloaded_bytes,
+                             requests: raw.requests, lastHTTPStatus: Int(raw.last_http_status))
+    }
+
     private func copyTracks() -> [Track] {
         guard let handle else { return [] }
         var count: UInt32 = 0
@@ -561,6 +619,9 @@ public final class WAMKitPlayer: ObservableObject {
         case Int(WAM_EVENT_SUBTITLE):
             subtitle = copySubtitle()
             published = .subtitle(subtitle)
+        case Int(WAM_EVENT_NETWORK):
+            network = copyNetwork()
+            published = .network(network)
         case Int(WAM_EVENT_RESULT):
             published = nil
             if let continuation = pending.removeValue(forKey: event.request_id) {

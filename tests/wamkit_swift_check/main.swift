@@ -1,5 +1,5 @@
 // Behavioural check of the WAMKitSwift overlay against real synthetic media.
-// Usage: WAMKitSwiftCheck <av.mp4> <refused.m4a> <tracks.mp4> <tracks.mkv>
+// Usage: WAMKitSwiftCheck <av.mp4> <refused.m4a> <tracks.mp4> <tracks.mkv> <origin> <partner>
 // Run by tests/wamkit_swift_check_test.py with the muted seam environment.
 import AppKit
 import WAMKitSwift
@@ -63,7 +63,7 @@ func fail(_ message: String) -> Never {
     await rejects(.invalidArgument, .invalidVolume) { try await player.setVolume(5) }
     await rejects(.invalidArgument, .rateUnsupported) { try await player.setRate(8) }
     await rejects(.invalidArgument, .unsupportedSourceScheme) {
-        try await player.open(URL(string: "https://example.invalid/a.mp4")!)
+        try await player.open(URL(string: "rtsp://127.0.0.1/a.mp4")!)
     }
 
     // Open paused, then play: each await is that request's terminal result.
@@ -206,6 +206,82 @@ func difference(_ a: CGImage, _ b: CGImage) -> Double {
     _ = try await player.close()
 }
 
+// Network playback against the two loopback origins the runner started.
+@MainActor func runNetwork(base: String, partner: String) async throws {
+    let player = try WAMKitPlayer()
+    player.metricsEnabled = true
+    func url(_ path: String) -> URL { URL(string: base + path)! }
+
+    // Matroska over Range requests: tracks, audio reopen and cues all read
+    // through the same cache.
+    try await player.open(url("/range/tracks.mkv"), paused: true)
+    expect(player.audioTracks.count == 2 && player.subtitleTracks.count == 2, "network MKV tracks \(player.tracks)")
+    try await player.play()
+    try await waitTraced(player, "network play") { $0.displaySeconds >= 0.6 }
+    try await player.select(player.audioTracks[1])
+    expect(player.audioTracks[1].isSelected, "network French selected")
+    try await player.select(player.subtitleTracks[0])
+    try await player.pause()
+    expect(try await subtitleText(player, at: 15) == "First cue", "network SRT cue")
+    let size = try FileManager.default.attributesOfItem(atPath: fixturesPath + "/tracks.mkv")[.size] as! UInt64
+    expect(player.network.contentLength == size && player.network.requests > 1, "network status \(player.network)")
+
+    // MP4 with its moov after mdat (no faststart), and MPEG-TS.
+    for file in ["/range/av.mp4", "/range/tracks.ts", "/redirect/tracks.ts"] {
+        try await player.open(url(file), paused: false)
+        try await waitTraced(player, file) { $0.displaySeconds >= 0.5 }
+        expect(player.state == .playing, "\(file) playing")
+    }
+
+    // A slow server: reads wait, buffering is announced, playback proceeds.
+    var buffered = false
+    let watcher = Task { @MainActor in
+        for await event in player.events() { if case .network(let status) = event, status.isBuffering { buffered = true } }
+    }
+    try await player.open(url("/slow/av.mkv"), paused: false)
+    try await waitTraced(player, "slow") { $0.displaySeconds >= 0.3 }
+    expect(buffered, "slow server announced buffering")
+    watcher.cancel()
+
+    // Refusals, each named.
+    let refusals: [(String, WAMKitError.Code, WAMKitPlayer.NetworkOptions)] = [
+        ("/norange/av.mp4", .rangeRequestsUnsupported, .init()),
+        ("/stall/av.mp4", .networkTimeout, .init(timeout: 1)),
+        ("/truncated/av.mp4", .resourceTruncated, .init()),
+        ("/badrange/av.mp4", .networkResponseInvalid, .init()),
+        ("/loop/av.mp4", .redirectRefused, .init()),
+        ("/ftp/av.mp4", .redirectRefused, .init()),
+        ("/status/404", .httpStatus, .init()),
+        ("/status/500", .httpStatus, .init()),
+    ]
+    for (path, code, options) in refusals {
+        await rejects(.failed, code) { try await player.open(url(path), network: options) }
+    }
+    expect(player.lastRefusal?.detail == "HTTP 500", "status detail \(String(describing: player.lastRefusal))")
+    await rejects(.invalidArgument, .unsupportedSourceScheme) {
+        try await player.open(URL(string: "ftp://127.0.0.1/av.mp4")!)
+    }
+
+    // A resource that changes mid-read fails with ResourceChanged, whether
+    // during the open or once playing.
+    do {
+        try await player.open(url("/changing/tracks.mkv"), paused: false)
+        try await player.wait { $0.state == .failed }
+    } catch let error as WAMKitError {
+        expect(error.code == .resourceChanged, "changing resource \(error)")
+    }
+    expect(player.lastRefusal?.code == .resourceChanged, "changed refusal \(String(describing: player.lastRefusal))")
+
+    // URL credentials go to their origin only (the runner checks the servers).
+    var credentialed = URLComponents(string: base + "/cross/tracks.mkv")!
+    credentialed.user = "viewer"
+    credentialed.password = "secret"
+    try await player.open(credentialed.url!, paused: true)
+    expect(player.audioTracks.count == 2, "cross-origin redirect played")
+    _ = partner
+    _ = try await player.close()
+}
+
 // Tracks, subtitles and frames against the generated two-audio fixtures.
 @MainActor func runTracks(mp4: URL, mkv: URL, media: URL) async throws {
     let player = try WAMKitPlayer()
@@ -282,16 +358,20 @@ func difference(_ a: CGImage, _ b: CGImage) -> Double {
 
 setvbuf(stdout, nil, _IOLBF, 0) // A killed or crashed run keeps its progress lines.
 let arguments = CommandLine.arguments
-guard arguments.count == 5 else { fail("usage: WAMKitSwiftCheck <av.mp4> <refused.m4a> <tracks.mp4> <tracks.mkv>") }
+guard arguments.count == 7 else {
+    fail("usage: WAMKitSwiftCheck <av.mp4> <refused.m4a> <tracks.mp4> <tracks.mkv> <origin> <partner>")
+}
+let fixturesPath = URL(fileURLWithPath: arguments[1]).deletingLastPathComponent().path
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
-DispatchQueue.main.asyncAfter(deadline: .now() + 45) { fail("timed out") }
+DispatchQueue.main.asyncAfter(deadline: .now() + 110) { fail("timed out") }
 Task { @MainActor in
     do {
         try await run(media: URL(fileURLWithPath: arguments[1]), refused: URL(fileURLWithPath: arguments[2]))
         try await runTracks(mp4: URL(fileURLWithPath: arguments[3]), mkv: URL(fileURLWithPath: arguments[4]),
                             media: URL(fileURLWithPath: arguments[1]))
         try await runRoutes(fixtures: URL(fileURLWithPath: arguments[3]).deletingLastPathComponent())
+        try await runNetwork(base: arguments[5], partner: arguments[6])
         print("WAMKitSwift checks passed: \(checks)")
         exit(0)
     } catch { fail("\(error)") }

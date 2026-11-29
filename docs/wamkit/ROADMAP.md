@@ -74,18 +74,18 @@ subtitles, thumbnails/frame export, network URLs, preview scrubbing.
 | 5 | Objective-C facade completeness (volume, mute, rate, stop, snapshot) | done — `wamkit_objc` |
 | 6 | Second pass: `WAMKitSwiftHost` on the overlay, keeping one raw C ABI smoke | done — `wamkit_swift_mp4/mkv/refusal` |
 | 7 | Audio and subtitle (text and bitmap) track listing and selection, cue delivery, frame-at-time capture (framework 1.1) | done — `wamkit_swift_check` against generated two-audio MP4 (tx3g) and Matroska (SRT + PGS) fixtures |
-| 8 | Network URLs | written up below; not implemented |
+| 8 | Network URLs | done in the third pass for progressive HTTP(S) (see README "Network playback"); HLS/DASH out of scope |
+| 9 | Third pass: rate-metric flake root cause, MPEG-TS/libavformat tracks, VobSub, cues while playing, exact Matroska/MPEG-TS frames, wamnet Rust crate | done |
 
 ## Next, in order
 
-1. Track listing for MPEG-TS and the libavformat route (needs those sources to
-   publish their audio inventory; their preferred-track id spaces differ:
-   MPEG-TS PIDs, libavformat stream index + 1).
+1. Subtitle cues for MPEG-TS and libavformat-routed files (no cue loaders
+   exist for them), and for MP4 over the network.
 2. Seamless (non-reopen) audio switching inside one session.
 3. Clean-machine and macOS 14 validation of the package (currently arm64,
    macOS 26 floor from the bundled libvpx).
 
-## Network URLs: what it would take (not implemented)
+## Network URLs: the design (implemented for progressive HTTP(S) in the third pass)
 
 Today a non-file URL is refused before any I/O: `wam_player_open_file` takes an
 absolute path, the open preflight classifies anything else as `Network`, and the

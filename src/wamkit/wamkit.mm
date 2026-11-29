@@ -15,6 +15,7 @@
 #include "media/libavformat_cursor.hpp"
 #include "media/subtitle_bitmap.hpp"
 #include "wam_thumbnail_frame.hpp"
+#include "wamkit_http_reader.hpp"
 #import <AVFoundation/AVFoundation.h>
 #include <algorithm>
 #include <array>
@@ -66,7 +67,15 @@ constexpr ReasonName names[] = {
  {WAM_REASON_INTERNAL_PROTOCOL_VIOLATION, "InternalProtocolViolation"},
  {WAM_REASON_HE_AAC_SBR_DECODER_DELAY_UNPROVEN, "HeAacSbrDecoderDelayUnproven"},
  {WAM_REASON_TRACK_UNAVAILABLE, "TrackUnavailable"},
- {WAM_REASON_FRAME_UNAVAILABLE, "FrameUnavailable"}};
+ {WAM_REASON_FRAME_UNAVAILABLE, "FrameUnavailable"},
+ {WAM_REASON_NETWORK_UNAVAILABLE, "NetworkUnavailable"},
+ {WAM_REASON_NETWORK_TIMEOUT, "NetworkTimeout"},
+ {WAM_REASON_HTTP_STATUS, "HttpStatus"},
+ {WAM_REASON_RANGE_REQUESTS_UNSUPPORTED, "RangeRequestsUnsupported"},
+ {WAM_REASON_RESOURCE_CHANGED, "ResourceChanged"},
+ {WAM_REASON_RESOURCE_TRUNCATED, "ResourceTruncated"},
+ {WAM_REASON_REDIRECT_REFUSED, "RedirectRefused"},
+ {WAM_REASON_NETWORK_RESPONSE_INVALID, "NetworkResponseInvalid"}};
 wam_time_t timeValue(media::MediaTime value) { return {value.value,value.timescale,0}; }
 media::MediaTime timeValue(wam_time_t value) { return {value.value,value.timescale}; }
 wam_error_t errorValue(const char* name, const char* detail = "") {
@@ -101,13 +110,23 @@ namespace subs = media::subtitles;
 // TrackNumber (Matroska), elementary PID (MPEG-TS), stream index + 1
 // (libavformat).
 enum class Container { AVFoundation, Matroska, MpegTs, Libavformat };
-Container containerOf(const std::string& path){
+// A network source (reader set) is routed exactly as routed_media_source.mm
+// routes one: Matroska and MPEG-TS to their demuxers, everything else to
+// libavformat.
+Container containerOf(const std::string& path,const std::shared_ptr<media::SeekableByteReader>& reader=nullptr){
   std::array<std::byte,1024> bytes{};
-  const int fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC);
-  const ssize_t count=fd<0 ? -1 : ::pread(fd,bytes.data(),bytes.size(),0);
-  if(fd>=0)::close(fd);
+  ssize_t count=-1;
+  if(reader){
+    const auto size=std::min<std::uint64_t>(bytes.size(),reader->size());
+    if(reader->readAt(0,std::span(bytes).first(std::size_t(size))))count=ssize_t(size);
+  }else{
+    const int fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC);
+    count=fd<0 ? -1 : ::pread(fd,bytes.data(),bytes.size(),0);
+    if(fd>=0)::close(fd);
+  }
   switch(media::containerBackendForBytes(std::span<const std::byte>(bytes).first(count>0?std::size_t(count):0),path)){
   case media::MediaSourceBackendKind::AVFoundation:
+    if(reader)return Container::Libavformat;
     // Same test routed_media_source.mm applies before choosing AVFoundation.
     return media::LibavformatCursor::requiresExactDemuxTimeline(path,{})?Container::Libavformat:Container::AVFoundation;
   case media::MediaSourceBackendKind::Matroska: return Container::Matroska;
@@ -172,10 +191,14 @@ std::string_view tsCodecName(media::MediaCodec codec){
 }
 // MPEG-TS audio streams of the program the demuxer would choose, from the
 // repo's own PAT/PMT parser over the first few megabytes.
-std::vector<TrackSource> probeTransportStream(const std::string& path,std::uint64_t item){
+std::shared_ptr<media::SeekableByteReader> sourceFor(const std::string& path,const std::shared_ptr<media::SeekableByteReader>& reader){
+  if(reader)return reader;
+  return media::StableFileReader::open(path);
+}
+std::vector<TrackSource> probeTransportStream(const std::string& path,std::uint64_t item,const std::shared_ptr<media::SeekableByteReader>& network){
   namespace ts=media::mpegts;
   std::vector<TrackSource> result;
-  auto reader=media::StableFileReader::open(path);
+  auto reader=sourceFor(path,network);
   if(!reader)return result;
   constexpr std::size_t kProbeBytes=8u<<20;
   std::vector<std::byte> bytes(std::size_t(std::min<std::uint64_t>(reader->size(),kProbeBytes)));
@@ -231,10 +254,10 @@ std::vector<TrackSource> probeTransportStream(const std::string& path,std::uint6
   return result;
 }
 // Audio streams as the libavformat stage reports them.
-std::vector<TrackSource> probeLibavformat(const std::string& path,std::uint64_t item){
+std::vector<TrackSource> probeLibavformat(const std::string& path,std::uint64_t item,const std::shared_ptr<media::SeekableByteReader>& network){
   std::vector<TrackSource> result;
   media::LibavformatCursor cursor;std::string error;
-  if(!cursor.open(path,media::CancellationToken{},error))return result;
+  if(!cursor.open(path,network,media::CancellationToken{},error))return result;
   for(unsigned i=0;i<cursor.streamCount();++i){
     const auto stream=cursor.stream(i);
     if(!stream.audio)continue;
@@ -243,9 +266,9 @@ std::vector<TrackSource> probeLibavformat(const std::string& path,std::uint64_t 
   }
   return result;
 }
-std::vector<TrackSource> probeTracks(const std::string& path,std::uint64_t item){
+std::vector<TrackSource> probeTracks(const std::string& path,std::uint64_t item,const std::shared_ptr<media::SeekableByteReader>& network=nullptr){
   std::vector<TrackSource> result;
-  const auto container=containerOf(path);
+  const auto container=containerOf(path,network);
   if(container==Container::AVFoundation){
     @autoreleasepool{
       AVURLAsset* asset=[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(path.c_str())] options:nil];
@@ -272,16 +295,18 @@ std::vector<TrackSource> probeTracks(const std::string& path,std::uint64_t item)
       result.back().container=container;
     }
   }else if(container==Container::MpegTs){
-    result=probeTransportStream(path,item);
+    result=probeTransportStream(path,item,network);
   }else if(container==Container::Libavformat){
-    result=probeLibavformat(path,item);
+    result=probeLibavformat(path,item,network);
   }else if(container==Container::Matroska){
-    if(auto reader=media::StableFileReader::open(path)){
+    auto reader=sourceFor(path,network);
+    if(reader){
       AudioTrackVisitor visitor(*reader);visitor.item=item;
       media::matroska::ParseOptions options;options.visitClusterBlocks=false;options.scanClusterMetadata=false;
       if(media::matroska::parseDocument(*reader,visitor,options).ok())result=std::move(visitor.tracks);
     }
-    for(const auto& info:media::matroska::inspectMatroskaSubtitleTracks(path).tracks){
+    const auto inventory=reader?media::matroska::inspectMatroskaSubtitleTracks(*reader):media::matroska::SubtitleTrackInventory{};
+    for(const auto& info:inventory.tracks){
       const bool bitmap=subs::isBitmapCodec(info.bitmapCodec);
       result.push_back(trackValue(WAM_TRACK_SUBTITLE,info.number,item,info.language,info.name,
                                   bitmap?subs::bitmapCodecName(info.bitmapCodec):textCodecName(info.codec),info.defaultFlag,info.forcedFlag));
@@ -291,9 +316,19 @@ std::vector<TrackSource> probeTracks(const std::string& path,std::uint64_t item)
   return result;
 }
 struct SubtitleLoad { std::vector<subs::Cue> text; subs::BitmapSubtitleContent bitmap; bool ok{false}; std::string error; };
-SubtitleLoad loadSubtitles(const std::string& path,const TrackSource& source){
+SubtitleLoad loadSubtitles(const std::string& path,const TrackSource& source,const std::shared_ptr<media::SeekableByteReader>& network){
   SubtitleLoad result;
-  if(source.container==Container::AVFoundation){
+  if(network && source.container==Container::Matroska){
+    if(source.track.bitmap){
+      auto load=media::matroska::loadMatroskaBitmapSubtitleTrack(*network,source.track.id,source.bitmap);
+      result.ok=load.ok;result.error=load.error;result.bitmap=std::move(load.content);
+    }else{
+      auto load=media::matroska::loadMatroskaSubtitleTrack(*network,source.track.id,source.text);
+      result.ok=load.ok;result.error=load.error;result.text=std::move(load.cues);
+    }
+  }else if(network){
+    result.error="subtitle cues are loaded for network Matroska sources only";
+  }else if(source.container==Container::AVFoundation){
     auto load=media::mp4::loadMp4SubtitleTrack(path,std::uint32_t(source.track.id));
     result.ok=load.ok;result.error=load.error;result.text=std::move(load.cues);
   }else if(source.track.bitmap){
@@ -325,6 +360,8 @@ struct Command {
   Operation operation{}; std::uint64_t id{0}; wam_time_t time{};
   float gain{1}; std::uint32_t value{0}, flag{0}; std::array<char,4096> path{};
   std::uint64_t item{0}, track{0}; bool reopen{false};
+  // A network open: `path` holds the http(s) URL.
+  bool network{false}; double timeoutSeconds{0}; std::uint64_t maximumBufferBytes{0};
 };
 class Engine final : public NativePlaybackOwner, public std::enable_shared_from_this<Engine> {
 public:
@@ -344,6 +381,10 @@ public:
   std::vector<TrackSource> tracks;
   wam_subtitle_t subtitle=emptySubtitle(0);
   std::vector<std::uint32_t> subtitlePixels;
+  // The current item's network source, when it is one.
+  std::shared_ptr<wamkit::HttpReader> network;
+  std::vector<std::shared_ptr<wamkit::HttpReader>> retiredReaders;
+  void cancelRetiredReaders(){for(auto& reader:retiredReaders)reader->cancel();retiredReaders.clear();}
   Engine() {
 #if defined(WAMKIT_ENABLE_TEST_SUPPORT)
     const auto hex=[](const char* value,std::size_t count){if(!value||std::strlen(value)!=count)return false;for(std::size_t i=0;i<count;++i)if(!((value[i]>='0'&&value[i]<='9')||(value[i]>='a'&&value[i]<='f')))return false;return true;};
@@ -387,6 +428,8 @@ public:
     disposed=true; callback=nullptr; context=nullptr; preflight->stop();
     enableMetrics(false);
     abandonNativeSession();
+    if(network)network->cancel();
+    cancelRetiredReaders();
   }
   void enableMetrics(bool enabled) {
     metricsEnabled=enabled;
@@ -401,7 +444,9 @@ public:
   }
   void sample() {
     snapshot.retiring=retirementPending(); snapshot.generation=routeSnapshot().generation.value;
-    if(hasNativeSession() && metricsEnabled){
+    // While an open is pending the session still sampled is the one being
+    // replaced; its position and clock do not describe the new item.
+    if(hasNativeSession() && metricsEnabled && !opening){
       const auto metrics=nativeMetrics(); snapshot.session_epoch=metrics.sessionEpoch;
       snapshot.drawn_frames=metrics.drawnFrames; snapshot.audio_rendered_frames=metrics.audioRenderedFrames;
       snapshot.display_seconds=metrics.mediaSeconds; snapshot.clock_rate=metrics.clockRate;
@@ -431,7 +476,7 @@ private:
     if(ready){event.requested_target=timeValue(ready->target);event.audio_presentation_start=timeValue(ready->audioPresentationStart);
       event.decode_start=timeValue(ready->actualDecodeStart);event.video_start=timeValue(ready->videoStart);
       event.video_duration=timeValue(ready->videoDuration);event.audio_absent=ready->audioLaneAbsent;event.video_absent=ready->videoDraw.videoLaneAbsent;}
-    if(kind==WAM_EVENT_METRICS || kind==WAM_EVENT_STATE || kind==WAM_EVENT_TRACKS || kind==WAM_EVENT_SUBTITLE){
+    if(kind==WAM_EVENT_METRICS || kind==WAM_EVENT_STATE || kind==WAM_EVENT_TRACKS || kind==WAM_EVENT_SUBTITLE || kind==WAM_EVENT_NETWORK){
       for(unsigned i=0;i<eventCount;++i)if(events[i].kind==kind){events[i]=event;return;}
     }
     assert(eventCount<events.size());
@@ -461,9 +506,13 @@ private:
       opening=command;refusal={};snapshot.first_pts={};snapshot.duration={};snapshot.drawn_frames=0;
       prepared=false;if(!command.reopen)beginItem(command);
       position=double(command.time.value)/double(command.time.timescale);
+      // The previous item's position and clock must not describe this one.
+      snapshot.display_seconds=position;snapshot.clock_valid=0;snapshot.clock_rate=0;
       snapshot.requested_paused=command.flag;state(WAM_PREPARING);
       initial=NativeMediaSession::preflightInitialPosition(timeValue(command.time));
       if(!initial){reject("InvalidTime");finish(opening,WAM_RESULT_FAILED);return;}
+      if(command.network){openNetwork(command);return;}
+      if(command.reopen && network){admitNetwork(command.id);return;}
       if(!preflight->enqueue({{command.id},command.path.data(),0.0,bool(command.flag),true})){
         reject("SourceAccessDenied");finish(opening,WAM_RESULT_FAILED);
       }
@@ -488,8 +537,8 @@ private:
       endItem();
       preflight->cancel();finish(opening,WAM_CANCELLED);finish(seeking,WAM_CANCELLED);finish(pausing,WAM_CANCELLED);
       finish(stopping,WAM_SUPERSEDED);stopping=command;state(WAM_STOPPING);
-      if(!deferOwnerCommand([this]{execute(routeStop());pruneSourceRecords();})){
-        execute(routeStop());pruneSourceRecords();
+      if(!deferOwnerCommand([this]{execute(routeStop());cancelRetiredReaders();pruneSourceRecords();})){
+        execute(routeStop());cancelRetiredReaders();pruneSourceRecords();
       }
       if(command.operation==Operation::Close){
         std::weak_ptr<Engine> weak=shared_from_this();
@@ -517,6 +566,7 @@ private:
     const auto command=[this]{
       if(!opening || !source)return;
       execute(routeOpen({source->sourceKey,router::Route::NativeEligibleLocal,initial->seconds(),bool(snapshot.requested_paused)}));
+      cancelRetiredReaders();
     };
     if(!deferOwnerCommand(command))command();
   }
@@ -528,9 +578,10 @@ private:
   }
   std::optional<Preparation> preparationFor(protocol::SourceKey key) override{
     if(!source || !initial || source->sourceKey!=key)return {};
-    return Preparation{source->absoluteLocalPath,*initial,{this,presentation},{},gain,muted,false,preferredAudio};
+    return Preparation{source->absoluteLocalPath,*initial,{this,presentation},{},gain,muted,false,preferredAudio,network};
   }
   std::optional<router::Transition> beginFallbackCreate(const router::Action& action) override{
+    networkRefusal();
     if(!refusal.name[0])refusal=errorValue("UnsupportedContainer");
     state(WAM_FAILED);event(WAM_EVENT_REFUSAL);finish(opening,WAM_RESULT_FAILED);finish(seeking,WAM_RESULT_FAILED);finish(pausing,WAM_RESULT_FAILED);
     return routeFallbackFailed({action.fallback.stamp});
@@ -575,7 +626,10 @@ private:
         if(hasNativeSession()){auto descriptor=nativeDescriptor();if(descriptor)snapshot.duration=timeValue(descriptor->duration);}
         state(WAM_READY);prepared=true;completeOpen();
       }else if constexpr(std::is_same_v<T,protocol::Ended>)state(WAM_ENDED);
-      else if constexpr(std::is_same_v<T,protocol::Failed>){state(WAM_FAILED);}
+      else if constexpr(std::is_same_v<T,protocol::Failed>){
+        state(WAM_FAILED);
+        if(networkRefusal())event(WAM_EVENT_REFUSAL);
+      }
     },fact);
   }
   void publishRunState(const NativeMediaSessionRunStateApplied& value) override{
@@ -583,11 +637,15 @@ private:
     if(pausing && bool(pausing->value)==value.command.paused)finish(pausing,WAM_COMPLETED);
   }
   void publishAudioClock(const protocol::AudioClockProof& proof) override{
+    if(opening)return;  // the session being replaced
     snapshot.display_seconds=proof.positionSeconds;snapshot.clock_rate=proof.rate;snapshot.clock_valid=1;
     position=proof.positionSeconds;showSubtitle();
   }
   // The same two position observations the WAM app's subtitle overlay uses.
-  void publishVideoDraw(const protocol::VideoDrawProof& proof,bool) override{position=proof.frameStartSeconds;showSubtitle();}
+  void publishVideoDraw(const protocol::VideoDrawProof& proof,bool) override{
+    if(opening)return;
+    position=proof.frameStartSeconds;showSubtitle();
+  }
   void publishExactDraw(const NativeMediaSessionExactDraw& draw) override{
     if(snapshot.first_pts.timescale)return;snapshot.first_pts=timeValue(draw.start);event(WAM_EVENT_FIRST_FRAME);
   }
@@ -597,9 +655,56 @@ private:
     if(seeking && seeking->id==ready.request.value)finish(seeking,WAM_COMPLETED,&ready);
     if(const auto seconds=media::mediaTimeSeconds(ready.target)){position=*seconds;showSubtitle();}
   }
+  // ---- Network sources ----
+  // A network failure is the cause of whatever read failure followed it.
+  bool networkRefusal(){
+    const auto failure=network?network->failure():std::nullopt;
+    if(failure)refusal=errorValue(failure->name.c_str(),failure->detail.c_str());
+    return failure.has_value();
+  }
+  void openNetwork(const Command& command){
+    wamkit::HttpReaderOptions options;
+    if(command.timeoutSeconds>0)options.timeoutSeconds=command.timeoutSeconds;
+    if(command.maximumBufferBytes)options.maximumBufferBytes=command.maximumBufferBytes;
+    std::weak_ptr<Engine> weak=shared_from_this();
+    auto reader=wamkit::HttpReader::create(command.path.data(),options,[weak]{
+      dispatch_async(dispatch_get_main_queue(),^{if(auto self=weak.lock())self->event(WAM_EVENT_NETWORK);});
+    });
+    if(!reader){reject("UnsupportedSourceScheme");finish(opening,WAM_RESULT_FAILED);return;}
+    network=reader;currentPath="/wamkit-network/"+reader->name();
+    auto self=shared_from_this();const auto id=command.id;const auto listed=item;const auto hint=currentPath;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+      const bool ok=reader->probe();
+      auto list=std::make_shared<std::vector<TrackSource>>(ok?probeTracks(hint,listed,reader):std::vector<TrackSource>{});
+      dispatch_async(dispatch_get_main_queue(),^{
+        if(self->disposed || self->network!=reader || !self->opening || self->opening->id!=id)return;
+        self->event(WAM_EVENT_NETWORK);
+        if(!ok){
+          const auto failure=reader->failure();
+          self->reject(failure?failure->name.c_str():"NetworkUnavailable",failure?failure->detail.c_str():"");
+          self->finish(self->opening,WAM_RESULT_FAILED);return;
+        }
+        self->tracks=std::move(*list);self->tracksReady=true;self->event(WAM_EVENT_TRACKS);
+        self->admitNetwork(id);
+      });
+    });
+  }
+  // The network source is admitted like a local file the preflight cleared.
+  void admitNetwork(std::uint64_t id){
+    NativeOpenPreflightResult result;
+    result.requestId=id;result.sourceKey={id};result.source=currentPath;result.canonicalSource=currentPath;
+    result.absoluteLocalPath=currentPath;result.sourceClass=NativeSourceClass::FastLocal;
+    result.route=router::Route::NativeEligibleLocal;result.initialPositionSeconds=initial->seconds();
+    result.paused=bool(snapshot.requested_paused);result.initialPosition=*initial;
+    opened(std::move(result));
+  }
+public:
+  wamkit::HttpReaderStatus networkStatus() const{return network?network->status():wamkit::HttpReaderStatus{};}
+private:
   // ---- Tracks and subtitles ----
   void beginItem(const Command& command){
     endItem();item=command.id;currentPath=command.path.data();preferredAudio.reset();
+    if(command.network)return;  // listed by openNetwork once the source is probed
     auto self=shared_from_this();const auto path=currentPath;const auto listed=item;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
       auto result=std::make_shared<std::vector<TrackSource>>(probeTracks(path,listed));
@@ -612,6 +717,10 @@ private:
   }
   void endItem(){
     clearSubtitles();
+    // The old session may still be reading: cancelling now would fail it as
+    // if the network had, so its reader is cancelled once the owner has been
+    // told to replace or stop it (cancelRetiredReaders).
+    if(network){retiredReaders.push_back(std::move(network));network.reset();event(WAM_EVENT_NETWORK);}
     if(item || !tracks.empty()){item=0;tracks.clear();tracksReady=false;event(WAM_EVENT_TRACKS);}
   }
   void markAudio(){
@@ -656,8 +765,9 @@ private:
     if(!source){event(WAM_EVENT_RESULT,command.id);return;}
     subtitling=command;
     auto self=shared_from_this();const auto path=currentPath;const auto copy=*source;const auto generation=subtitleGeneration;
+    std::shared_ptr<media::SeekableByteReader> reader=network;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-      auto load=std::make_shared<SubtitleLoad>(loadSubtitles(path,copy));
+      auto load=std::make_shared<SubtitleLoad>(loadSubtitles(path,copy,reader));
       dispatch_async(dispatch_get_main_queue(),^{
         if(self->disposed || generation!=self->subtitleGeneration || !self->subtitling)return;
         if(!load->ok && load->text.empty() && load->bitmap.cues.empty()){
@@ -769,6 +879,26 @@ wam_status_t wam_player_close(wam_player_t player,wam_request_id_t* request,wam_
 wam_status_t wam_player_copy_snapshot(wam_player_t player,wam_snapshot_t* snapshot){if(auto status=valid(player))return status;if(!snapshot || snapshot->struct_size<sizeof(*snapshot))return WAM_INVALID_ARGUMENT;*snapshot=player->engine->snapshot;return WAM_OK;}
 wam_status_t wam_player_set_metrics_enabled(wam_player_t player,uint32_t enabled){if(auto status=valid(player))return status;if(enabled>1)return WAM_INVALID_ARGUMENT;player->engine->enableMetrics(enabled);return WAM_OK;}
 void* wam_player_presentation_view(wam_player_t player){return valid(player)?nullptr:(__bridge void*)player->engine->view;}
+wam_status_t wam_player_open_url(wam_player_t player,const char* url,wam_time_t time,uint32_t paused,const wam_network_options_t* options,wam_request_id_t* request,wam_error_t* error){
+  if(auto status=valid(player))return status;
+  const auto length=url?strnlen(url,4096):4096;
+  if(length>=4096 || paused>1 || !(strncasecmp(url,"http://",7)==0 || strncasecmp(url,"https://",8)==0))
+    return failure(error,"UnsupportedSourceScheme");
+  if(options && options->struct_size<sizeof(*options))return failure(error,"InternalProtocolViolation");
+  if(time.reserved || !media::canonicalNonnegativeTime(timeValue(time)))return failure(error,"InvalidTime");
+  Command command;command.operation=Operation::Open;command.network=true;command.time=time;command.flag=paused;
+  std::memcpy(command.path.data(),url,length);command.path[length]=0;
+  if(options){command.timeoutSeconds=options->timeout_ms/1000.0;command.maximumBufferBytes=options->maximum_buffer_bytes;}
+  return submit(player,command,request,error);
+}
+wam_status_t wam_player_copy_network_status(wam_player_t player,wam_network_status_t* status){
+  if(auto result=valid(player))return result;if(!status || status->struct_size<sizeof(*status))return WAM_INVALID_ARGUMENT;
+  const auto value=player->engine->networkStatus();
+  *status={};status->struct_size=sizeof(*status);status->buffering=value.buffering;status->content_length=value.contentLength;
+  status->buffered_bytes=value.residentBytes;status->downloaded_bytes=value.fetchedBytes;status->requests=value.requests;
+  status->last_http_status=value.lastStatus;
+  return WAM_OK;
+}
 wam_status_t wam_player_copy_tracks(wam_player_t player,wam_track_t* tracks,uint32_t capacity,uint32_t* count){
   if(auto status=valid(player))return status;if(!count || (capacity && !tracks))return WAM_INVALID_ARGUMENT;
   const auto& listed=player->engine->tracks;*count=uint32_t(listed.size());

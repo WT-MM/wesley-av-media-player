@@ -159,6 +159,37 @@ enum { WAM_FRAME_KEYFRAME = 1 };
    presentation time when known. On success *image is a +1 CGImageRef the
    caller releases. Fails FrameUnavailable with a detail. */
 WAM_EXPORT wam_status_t wam_copy_frame_image(const char *absolute_utf8_path, wam_time_t at, uint32_t flags, void **image, wam_frame_info_t *info, wam_error_t *error);
+
+/* ---- Network playback (framework 1.1) ---- */
+
+enum { WAM_EVENT_NETWORK = 8 };
+enum { WAM_REASON_NETWORK_UNAVAILABLE = 21, WAM_REASON_NETWORK_TIMEOUT = 22,
+       WAM_REASON_HTTP_STATUS = 23, WAM_REASON_RANGE_REQUESTS_UNSUPPORTED = 24,
+       WAM_REASON_RESOURCE_CHANGED = 25, WAM_REASON_RESOURCE_TRUNCATED = 26,
+       WAM_REASON_REDIRECT_REFUSED = 27, WAM_REASON_NETWORK_RESPONSE_INVALID = 28 };
+/* Zero fields take the defaults: 15 s idle timeout per request, 32 MiB of
+   buffered bytes. */
+typedef struct {
+  uint32_t struct_size; uint32_t timeout_ms;
+  uint64_t maximum_buffer_bytes;
+} wam_network_options_t;
+/* Opens a progressive http(s) file (MP4, Matroska/WebM, MPEG-TS) read with
+   HTTP Range requests through a bounded cache. The server must support Range
+   (RangeRequestsUnsupported otherwise); a resource whose length or validators
+   (ETag, Last-Modified) change mid-play fails with ResourceChanged.
+   Redirects stay on http(s) and are limited; URL credentials are sent only to
+   their own origin; cookies are never sent. Otherwise exactly like
+   wam_player_open_file; options may be NULL. HLS and DASH are not supported. */
+WAM_EXPORT wam_status_t wam_player_open_url(wam_player_t player, const char *utf8_url, wam_time_t initial_position, uint32_t paused, const wam_network_options_t *options, wam_request_id_t *request, wam_error_t *error);
+/* The current network source's state, announced by WAM_EVENT_NETWORK when
+   buffering starts or stops. All zero for a local file. */
+typedef struct {
+  uint32_t struct_size; uint32_t buffering;
+  uint64_t content_length; uint64_t buffered_bytes;
+  uint64_t downloaded_bytes; uint64_t requests;
+  int32_t last_http_status; uint32_t reserved;
+} wam_network_status_t;
+WAM_EXPORT wam_status_t wam_player_copy_network_status(wam_player_t player, wam_network_status_t *status);
 #ifdef __cplusplus
 }
 #endif
