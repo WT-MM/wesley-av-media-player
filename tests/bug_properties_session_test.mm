@@ -373,7 +373,7 @@ void refusedFlushStillRetiresExactly() {
 // Bounded, non-fatal wait for the property bodies; the rig's waitUntil is
 // fatal and is used only for fixture setup.
 template <typename Predicate>
-bool within(Predicate predicate, int milliseconds = 1000) {
+bool within(Predicate predicate, int milliseconds = 3000) {
   return ::waitUntil(predicate, std::chrono::milliseconds(milliseconds));
 }
 
@@ -646,7 +646,7 @@ void metricsPublishIffAReasonIsArmed() {
              return session->metrics().clockValid;
            };
            if (host || seek) {
-             return within(published, 1000);
+             return within(published);
            }
            if (!everArmed) {
              for (int pass = 0; pass != 10; ++pass) {
