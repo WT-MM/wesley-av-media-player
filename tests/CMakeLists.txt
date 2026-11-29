@@ -321,8 +321,6 @@ if(TARGET wam_native_core)
       COMMAND wam_invariants_${WAM_INVARIANT_AREA}_test)
   endforeach()
 
-  # Counterexamples: each case FAILS today. WILL_FAIL keeps the suite green and
-  # turns a case red the day its defect is fixed.
   add_executable(wam_invariants_counterexamples_test
     invariants_counterexamples_test.cpp)
   target_link_libraries(wam_invariants_counterexamples_test PRIVATE
@@ -331,15 +329,8 @@ if(TARGET wam_native_core)
     cxx_std_20)
   target_compile_options(wam_invariants_counterexamples_test PRIVATE
     -Wall -Wextra -Wpedantic)
-  foreach(WAM_COUNTEREXAMPLE IN ITEMS
-      router-swallows-open-after-failed-stop)
-    add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
-      COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
-    set_tests_properties(invariants_counterexample_${WAM_COUNTEREXAMPLE}
-      PROPERTIES WILL_FAIL TRUE)
-  endforeach()
-
-  # Fixed counterexamples, kept as ordinary regression tests.
+  # Counterexamples, all fixed (docs/invariants.md), kept as ordinary
+  # regression tests.
   foreach(WAM_COUNTEREXAMPLE IN ITEMS
       vorbis-lacing-reads-past-span
       mp4-largesize-wrap-never-terminates
@@ -352,7 +343,8 @@ if(TARGET wam_native_core)
       annexb-keeps-trailing-zeros
       annexb-zero-length-nal-drops-slice
       pes-header-length-above-246-refused
-      router-drops-ended-after-rate-change)
+      router-drops-ended-after-rate-change
+      router-swallows-open-after-failed-stop)
     add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
       COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
   endforeach()

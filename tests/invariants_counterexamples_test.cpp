@@ -1,7 +1,7 @@
-// COUNTEREXAMPLES: implicit invariants the code does NOT uphold, catalogued
-// in docs/invariants.md under the same ids. Every case here FAILS today and
-// is registered in tests/CMakeLists.txt with WILL_FAIL, so the suite stays
-// green and a case turns red the day its defect is fixed.
+// COUNTEREXAMPLES: implicit invariants the code once did NOT uphold,
+// catalogued in docs/invariants.md under the same ids. Every defect is now
+// fixed and each case runs as an ordinary regression test; a new
+// counterexample is registered WILL_FAIL until its fix lands.
 //
 // Each case is written to be memory-safe to run even though the defect may
 // not be: hostile buffers are embedded in larger owned storage, and the
@@ -299,8 +299,11 @@ void routerDropsEndedAfterRateChange() {
 }
 
 // M8. An open the router reports as Applied is eventually started. In
-// NativeStopFailed it is queued and nothing ever serves the queue: the only
-// exit, abandonNativeAfterSynchronousRetirement, discards it.
+// NativeStopFailed it is queued; the owner now retires the session whose Stop
+// failed and calls retireStoppingAfterSynchronousTeardown, which releases a
+// failed Stop without a deadline and routes the queued open. The emergency
+// surface-teardown exit, abandonNativeAfterSynchronousRetirement, still
+// discards the queue (native_playback_owner_contract_test relies on that).
 void routerSwallowsOpenAfterFailedStop() {
   router::PlaybackRouter machine;
   static_cast<void>(activate(machine));
@@ -312,10 +315,15 @@ void routerSwallowsOpenAfterFailedStop() {
   REQUIRE(machine.snapshot().state == router::State::NativeStopFailed);
   const auto open = machine.open(
       {{8}, router::Route::NativeEligibleLocal, 0.0, false}, {6});
-  REQUIRE(open.status == router::Status::Applied);
-  const auto abandoned = machine.abandonNativeAfterSynchronousRetirement({7});
-  // Either the abandon starts the queued open, or the queue survives it.
-  CHECK(abandoned.action.has_value() || machine.snapshot().hasPendingOpen);
+  REQUIRE(open.status == router::Status::Applied &&
+          machine.snapshot().hasPendingOpen);
+  // What the owner does after retiring the failed session.
+  const auto released = machine.retireStoppingAfterSynchronousTeardown({7});
+  CHECK(released.status == router::Status::Applied && released.action &&
+        released.action->kind == router::ActionKind::NativePrepare &&
+        released.action->prepare.sourceKey == native::SourceKey{8});
+  CHECK(!machine.snapshot().hasPendingOpen &&
+        machine.snapshot().state == router::State::NativePreparing);
 }
 
 // M9. A running clock snapshot is a valid AudioClockProof. valid() requires

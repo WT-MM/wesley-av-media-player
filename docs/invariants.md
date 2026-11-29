@@ -32,8 +32,8 @@ run.
 | PROVED-EXHAUSTIVE | 11 |
 | PROVED-BY-ARGUMENT | 41 |
 | TESTED | 14 |
-| COUNTEREXAMPLE | 1 |
-| FIXED | 14 |
+| COUNTEREXAMPLE | 0 |
+| FIXED | 15 |
 | UNKNOWN | 26 |
 
 ## Counterexamples
@@ -109,7 +109,7 @@ entry (`invariants_counterexample_<name>`).
 - Reachability: an ordinary action (a speed or pitch change) landing between the worker publishing end-of-stream and the main thread draining it. The window is main-queue latency. Effect: the router stays `NativeActive`, EOF never reaches the controller; for Failed, it stays active over a dead session until the user seeks or stops.
 
 ### M8. An open the router reports Applied is eventually started
-- Verdict: **COUNTEREXAMPLE** (`router-swallows-open-after-failed-stop`).
+- Verdict: **FIXED** (was COUNTEREXAMPLE `router-swallows-open-after-failed-stop`; fixed by "Start an open queued behind a failed native Stop": when Failed{Stop} moves the router to NativeStopFailed, `NativePlaybackOwner::consumeLifecycle` now retires the session the way the stop watchdog does and calls `retireStoppingAfterSynchronousTeardown`, which now also releases NativeStopFailed (no deadline, since no Stopped proof can arrive) and routes the queued open. `abandonNativeAfterSynchronousRetirement` is unchanged and still discards the queue for surface teardown. The router half is tested; the owner half is by reading).
 - In `NativeStopFailed`, `open` queues the request and returns Applied with no action (`playback_router.cpp:252`); the only exit, `abandonNativeAfterSynchronousRetirement`, clears the queue.
 - Reachability: only after session retirement itself fails, which is pathological. After that, opening a file does nothing until the surface detaches.
 
