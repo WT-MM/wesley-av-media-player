@@ -670,6 +670,76 @@ void audioLayoutsAndAudioOnlyDescriptors() {
     return valid == layoutOk && (valid || !error.empty());
   });
 }
+// SS-10 (B213, 622eb30): in Draining, a blocked audio drain was reported
+// before the video drain ran -- a circular wait (paused audio waits on the
+// covering frame, which only the video EOS drain releases) that hung every
+// seek into a file's last reorder window until the watchdog. Rule: with both
+// drains owed and the audio drain waiting for any number of steps, no step
+// reports BlockedAudio while the video drain is still owed without having
+// pumped it in that same step, the walk never fails, the video drain
+// completes while audio still waits, and the audio drain's completion then
+// exhausts the dispatcher.
+void drainingPumpsVideoBeforeReportingBlockedAudio() {
+  forAll("SS-10 Draining pumps the video drain before a blocked audio drain",
+         0xB6000, 300, [](Random& random, std::ostream& describe) {
+           std::vector<MediaSourceReadResult> events;
+           events.emplace_back(MediaEndOfStream{1, 2});
+           events.emplace_back(MediaEndOfStream{1, 1});
+           events.emplace_back(MediaSourceExhausted{1});
+           TestRig rig = makeRig(std::move(events));
+           rig.audio->endResult = NativeMediaConsumeResult::Draining;
+           rig.video->endResult = NativeMediaConsumeResult::Draining;
+           rig.audio->drainResults.assign(64, NativeMediaConsumerProgress::Quiescing);
+           rig.video->drainResults.assign(64, NativeMediaConsumerProgress::Quiescing);
+           openRig(rig);
+           bool exhaustedSource = false;
+           for (unsigned pass = 0; pass != 8 && !exhaustedSource; ++pass) {
+             exhaustedSource = rig.dispatcher->step().action ==
+                               NativeMediaDispatcherAction::SourceExhausted;
+           }
+           if (!exhaustedSource) {
+             describe << "never reached Draining";
+             return false;
+           }
+           // The video drain: Quiescing/Progress steps, then Done. Past its
+           // script each fake drain answers Done.
+           rig.video->drainResults.clear();
+           for (auto n = random.range(0, 6); n != 0; --n) {
+             rig.video->drainResults.push_back(
+                 random.chance(1, 2) ? NativeMediaConsumerProgress::Quiescing
+                                     : NativeMediaConsumerProgress::Progress);
+           }
+           rig.video->drainResults.push_back(NativeMediaConsumerProgress::Done);
+           rig.video->drainCursor = 0;
+           const auto audioWaits = random.range(1, 12);
+           rig.audio->drainResults.assign(
+               static_cast<std::size_t>(audioWaits),
+               NativeMediaConsumerProgress::Quiescing);
+           rig.audio->drainCursor = 0;
+           describe << "video script " << rig.video->drainResults.size()
+                    << " audio waits " << audioWaits;
+           for (int step = 0; step != 40; ++step) {
+             const bool videoOwed = !rig.dispatcher->stats().videoDrained;
+             const std::uint64_t videoDrains = rig.video->drainCalls;
+             const NativeMediaDispatcherStep result = rig.dispatcher->step();
+             describe << ' ' << static_cast<int>(result.action);
+             if (result.action == NativeMediaDispatcherAction::Failed) {
+               return false;
+             }
+             if (result.action == NativeMediaDispatcherAction::BlockedAudio &&
+                 videoOwed && rig.video->drainCalls == videoDrains) {
+               describe << " blocked audio reported over an unpumped video drain";
+               return false;
+             }
+             if (result.action == NativeMediaDispatcherAction::Exhausted) {
+               return rig.dispatcher->stats().videoDrained;
+             }
+           }
+           describe << " never exhausted";
+           return false;
+         });
+}
+
 }  // namespace
 
 int main() {
@@ -681,6 +751,7 @@ int main() {
   seekCeilingIsTheLastPresentableFrame();
   scriptedNeverReadsPastItsScript();
   audioLayoutsAndAudioOnlyDescriptors();
+  drainingPumpsVideoBeforeReportingBlockedAudio();
   if (failures != 0) {
     std::cerr << failures << " dispatcher bug propert(ies) failed\n";
     return EXIT_FAILURE;
