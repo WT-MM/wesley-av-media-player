@@ -1073,6 +1073,13 @@ qreal appliedVividBoost(QWindow *window) {
 
 namespace wam::macos_window_chrome {
 
+void noteRecentDocument(const QString &path) {
+  if (path.isEmpty())
+    return;
+  [[NSDocumentController sharedDocumentController]
+      noteNewRecentDocumentURL:[NSURL fileURLWithPath:path.toNSString()]];
+}
+
 int windowLevel(QWindow *window) {
   NSWindow *nsWindow = nsWindowFor(window);
   return nsWindow == nil ? -1 : static_cast<int>(nsWindow.level);

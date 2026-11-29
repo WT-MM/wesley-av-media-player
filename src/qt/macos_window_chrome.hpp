@@ -236,6 +236,8 @@ qreal setVividBoost(QWindow *window, qreal boost);
 // The NSWindow level AppKit holds for `window` (0 normal, 3 floating), or -1
 // for a null or not-yet-native window. For the window report's Float on Top.
 [[nodiscard]] int windowLevel(QWindow *window);
+// Adds a local file to macOS's own recent documents (Dock menu, Finder).
+void noteRecentDocument(const QString &path);
 
 } // namespace wam::macos_window_chrome
 

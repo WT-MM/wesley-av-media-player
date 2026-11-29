@@ -282,7 +282,7 @@ elif case in ('queue', 'repeat', 'queuenav'):
         # menu; disabled states at the ends; several files dropped.
         script = ('menu@1500,action:0:nextFile@1,report@900,windowkey:0:>@1,report@900,menu@1,'
                   'action:0:previousFile@1,report@900,windowkey:0:<@1,report@900,menu@1,'
-                  'menuclick:ep10@1,report@1200,action:0:repeatAll@1,menu@1,'
+                  'menuclick:Up Next>ep10@1,report@1200,action:0:repeatAll@1,menu@1,'
                   f'drop:0:{clips}/ep10.mp4|{clips}/ep2.srt|{clips}/ep1.mp4@1,report@900')
         _, reports, _ = run(case, clips / 'ep1.mp4', script, ms=11000)
         rows = windows(reports)
@@ -347,5 +347,25 @@ elif case == 'float':
     check(rows[2]['float'] == 0 and rows[2]['level'] == 0, 'Turning it off returns to the normal level')
     check('[x] Float on Top' in view[0]['items'] and '[ ] Float on Top' in view[1]['items'],
           'The View menu check mark follows the window')
+elif case == 'recent':
+    # File > Open Recent: seeded with a file that exists and one that is
+    # gone, then the opened file goes to the top; a row opens a new window;
+    # Clear Menu empties the list and the empty list is what gets saved.
+    home = root / 'recent-home'
+    shutil.rmtree(home, ignore_errors=True)
+    state_dir = home / 'Library' / 'Application Support' / 'WAM'
+    state_dir.mkdir(parents=True)
+    (state_dir / 'state.tsv').write_text(f'recent "{root}/last.mp4"\nrecent "{root}/gone/missing.mp4"\n')
+    _, reports, _ = run(case, media, 'menu@1800,menuclick:last.mp4@50,report@1500,menu@1,'
+                        'menuclick:Clear Menu@50,menu@50', home=home)
+    recent = [m['items'] for m in of(reports, 'test_menu') if m['title'] == 'File > Open Recent']
+    check(recent[0] == ['fixture.mp4', 'last.mp4', 'missing.mp4 (disabled)', '-', 'Clear Menu'],
+          'Newest first, the opened file on top, a missing file greyed: ' + str(recent[0]))
+    check(of(reports, 'test_windows', count=2) and 'last.mp4' in [r['source'] for r in windows(reports)],
+          'A recent row opens its file in a new window')
+    check(recent[1][:2] == ['last.mp4', 'fixture.mp4'], 'Reopening moves a file to the top: ' + str(recent[1]))
+    check(recent[-1] == ['-', 'Clear Menu (disabled)'], 'Clear Menu empties the list: ' + str(recent[-1]))
+    saved = (state_dir / 'state.tsv').read_text()
+    check('recent ' not in saved, 'The cleared list is what is saved')
 else:
     raise AssertionError(case)

@@ -334,6 +334,14 @@ void PlayerWindow::wireResumeTracking() {
       manager_.requestCheckpoint();
     const QString &tracked_local_source =
         resume_tracker_.snapshot().local_source;
+    if (!tracked_local_source.isEmpty()) {
+      manager_.settings().noteRecentFile(tracked_local_source);
+#if defined(Q_OS_MACOS)
+      // The Dock's and Finder's recent items too, never from a test launch.
+      if (testSeams() == nullptr && !nowPlayingTestEnvironment())
+        ::wam::macos_window_chrome::noteRecentDocument(tracked_local_source);
+#endif
+    }
     pending_resume_.reset();
     const double remembered =
         tracked_local_source.isEmpty()
@@ -632,6 +640,13 @@ void WindowManager::openMedia() {
   if (window == nullptr || window->qmlRoot() == nullptr)
     return;
   QMetaObject::invokeMethod(window->qmlRoot(), "openMediaInNewWindow");
+}
+
+bool WindowManager::openRecent(int index) {
+  const QStringList files = settings_.recentFiles();
+  if (index < 0 || index >= files.size())
+    return false;
+  return openUrl(QUrl::fromLocalFile(files.at(index)));
 }
 
 void WindowManager::pauseAll() {

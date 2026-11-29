@@ -244,6 +244,8 @@ public:
   // QML-facing, from qml/Main.qml and the desktop menu bar.
   Q_INVOKABLE void showPreferences();
   Q_INVOKABLE void openMedia();
+  // File > Open Recent row `index` (AppSettings::recentFiles), as File > Open.
+  Q_INVOKABLE bool openRecent(int index);
   // The "h" macro and the View menu's Hide and Pause All: pause every window's
   // playback, then hide the whole application. Unhiding restores the windows
   // exactly as they were, still paused -- nothing ever resumes on its own.

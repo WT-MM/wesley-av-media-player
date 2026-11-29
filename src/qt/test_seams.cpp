@@ -550,23 +550,33 @@ constexpr Verb kVerbs[] = {
     // menu: one WAM_TEST_MENU line per top-level menu, read off the real
     // Qt.labs.platform menu bar (a screenshot cannot see an auto-hidden bar).
     {QLatin1StringView("menu"), [](const VerbContext &c) { reportMenus(c.windows); }},
-    // menuclick:<label>: activate the first menu item whose title starts
+    // menuclick:[<submenu>>]<label>: activate the first menu item whose title starts
     // with <label>, as a click does (a checkable item flips its own check
     // mark before it triggers).
     {QLatin1StringView("menuclick"), [](const VerbContext &c) {
        QObject *bar = c.windows.menuBarObject();
        const QQmlListReference menus(bar, "menus");
-       const QString label = c.tail(1);
+       QString label = c.tail(1);
+       // <submenu>><label> looks only inside that submenu (two submenus can
+       // hold the same file name: Up Next and Open Recent).
+       QString only;
+       if (const qsizetype split = label.indexOf(QLatin1Char('>')); split > 0) {
+         only = label.first(split);
+         label = label.sliced(split + 1);
+       }
        for (qsizetype m = 0; menus.isValid() && m < menus.count(); ++m) {
          const QQmlListReference items(menus.at(m), "items");
          for (qsizetype i = 0; items.isValid() && i < items.count(); ++i) {
            QObject *item = items.at(i);
-           if (item->property("text").toString().startsWith(label)) {
+           if (only.isEmpty() && item->property("text").toString().startsWith(label)) {
              QMetaObject::invokeMethod(item, "activate");
              return;
            }
            // One level of submenus (Up Next, Open Recent), visible rows only.
-           if (QObject *submenu = item->property("subMenu").value<QObject *>()) {
+           QObject *submenu = item->property("subMenu").value<QObject *>();
+           if (submenu != nullptr && !only.isEmpty() && submenu->property("title").toString() != only)
+             submenu = nullptr;
+           if (submenu != nullptr) {
              const QQmlListReference rows(submenu, "items");
              for (qsizetype r = 0; rows.isValid() && r < rows.count(); ++r) {
                QObject *row = rows.at(r);

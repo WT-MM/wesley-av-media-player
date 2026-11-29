@@ -76,6 +76,60 @@ Platform.MenuBar {
             // player's own click.
             onTriggered: root.host.openMedia()
         }
+        // Newest first, a fixed pool like the Subtitles menu. A file that is
+        // gone is greyed; a click opens like File > Open (a new window
+        // unless an empty one claims it). App-level, so it works with no
+        // window open.
+        Platform.Menu {
+            id: recentMenu
+            title: "Open Recent"
+
+            readonly property var recentSlots: [
+                recent0, recent1, recent2, recent3, recent4, recent5, recent6, recent7, recent8, recent9
+            ]
+
+            function rebuild() {
+                const files = appSettings.recentFiles;
+                for (let i = 0; i < recentSlots.length; ++i) {
+                    const item = recentSlots[i];
+                    const path = i < files.length ? files[i] : "";
+                    item.visible = path.length > 0;
+                    item.text = path.length > 0 ? path.substring(path.lastIndexOf("/") + 1) : "";
+                    item.enabled = path.length > 0 && appSettings.recentFileAvailable(path);
+                }
+                clearRecentItem.enabled = files.length > 0;
+            }
+
+            onAboutToShow: rebuild()
+            Component.onCompleted: rebuild()
+
+            Platform.MenuItem { id: recent0; visible: false; onTriggered: root.host.openRecent(0) }
+            Platform.MenuItem { id: recent1; visible: false; onTriggered: root.host.openRecent(1) }
+            Platform.MenuItem { id: recent2; visible: false; onTriggered: root.host.openRecent(2) }
+            Platform.MenuItem { id: recent3; visible: false; onTriggered: root.host.openRecent(3) }
+            Platform.MenuItem { id: recent4; visible: false; onTriggered: root.host.openRecent(4) }
+            Platform.MenuItem { id: recent5; visible: false; onTriggered: root.host.openRecent(5) }
+            Platform.MenuItem { id: recent6; visible: false; onTriggered: root.host.openRecent(6) }
+            Platform.MenuItem { id: recent7; visible: false; onTriggered: root.host.openRecent(7) }
+            Platform.MenuItem { id: recent8; visible: false; onTriggered: root.host.openRecent(8) }
+            Platform.MenuItem { id: recent9; visible: false; onTriggered: root.host.openRecent(9) }
+            Platform.MenuSeparator {}
+            Platform.MenuItem {
+                id: clearRecentItem
+                text: "Clear Menu"
+                onTriggered: {
+                    appSettings.clearRecentFiles();
+                    recentMenu.rebuild();
+                }
+            }
+
+            readonly property Connections watcher: Connections {
+                target: appSettings
+                function onRecentFilesChanged() {
+                    recentMenu.rebuild();
+                }
+            }
+        }
         Platform.MenuSeparator {}
         ActionMenuItem {
             command: root.commands.closeWindow

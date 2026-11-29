@@ -551,6 +551,57 @@ int main() {
            "recency order survives a save and load");
   }
 
+  {
+    // Open Recent: newest first, deduplicated, capped, local only.
+    wam::StateStore recent(path);
+    for (int i = 0; i < 14; ++i) recent.noteRecent("/m/" + std::to_string(i) + ".mkv");
+    recent.noteRecent("/m/5.mkv");
+    recent.noteRecent("https://example.com/live.m3u8");
+    recent.noteRecent(std::string(wam::StateStore::kMaxSourceBytes + 1U, 'x'));
+    recent.noteRecent("/m/with\nnewline.mkv");
+    const auto& files = recent.state().recent_files;
+    expect(files.size() == wam::StateStore::kMaxRecentFiles, "recent files are capped");
+    expect(files.front() == "/m/5.mkv" && files[1] == "/m/13.mkv" && files.back() == "/m/4.mkv",
+           "a reopened file moves to the front and the oldest fall off");
+    recent.forgetRecent("/m/13.mkv");
+    expect(files.size() == wam::StateStore::kMaxRecentFiles - 1 && files[1] == "/m/12.mkv",
+           "a missing file can be pruned");
+    recent.noteRecent("/m/a \"quoted\" \\ name.mkv");
+    expect(recent.save(), "recent files save");
+    wam::StateStore loaded(path);
+    expect(loaded.load() && loaded.state().recent_files == recent.state().recent_files,
+           "recent files round trip in order, quotes and backslashes included");
+    loaded.clearRecent();
+    expect(loaded.state().recent_files.empty() && loaded.dirty(), "Clear Menu empties the list");
+  }
+
+  {
+    // Corrupt recent records: each invalidates the cache data, keeps prefs.
+    const std::string oversize(wam::StateStore::kMaxSourceBytes + 1U, 'r');
+    const std::string cases[] = {
+        "volume 61\nrecent \"" + oversize + "\"\nposition \"/m/p.mkv\" 30\n",
+        "volume 61\nrecent \"/m/unterminated.mkv\nposition \"/m/p.mkv\" 30\n",
+        "volume 61\nrecent \"/m/a.mkv\" trailing\nposition \"/m/p.mkv\" 30\n",
+        "volume 61\nrecent \"\"\nposition \"/m/p.mkv\" 30\n",
+    };
+    for (const std::string& text : cases) {
+      { std::ofstream corrupt(path, std::ios::trunc | std::ios::binary); corrupt << text; }
+      wam::StateStore corrupt(path);
+      expect(!corrupt.load(), "a corrupt recent record fails the load");
+      expect(corrupt.state().recent_files.empty() && corrupt.state().positions.empty(),
+             "a corrupt recent record discards the cache data");
+      expect(corrupt.state().volume == 61, "a corrupt recent record keeps preferences");
+    }
+    {
+      std::ofstream many(path, std::ios::trunc);
+      for (std::size_t i = 0; i <= wam::StateStore::kMaxRecentFiles; ++i)
+        many << "recent \"/m/" << i << ".mkv\"\n";
+    }
+    wam::StateStore many(path);
+    expect(!many.load() && many.state().recent_files.empty(),
+           "more recent records than WAM ever writes are rejected");
+  }
+
   std::filesystem::remove(path, error);
   std::cout << "state store tests passed\n";
   return failures == 0 ? 0 : 1;

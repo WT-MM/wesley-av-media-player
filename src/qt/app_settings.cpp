@@ -2,6 +2,7 @@
 
 #include "scroll_gesture.hpp"
 
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QStyleHints>
 
@@ -150,6 +151,36 @@ void AppSettings::setAutoAdvance(bool enabled) {
   store_.state().auto_advance = enabled;
   emit autoAdvanceChanged();
   emit edited();
+}
+
+QStringList AppSettings::recentFiles() const {
+  QStringList files;
+  for (const std::string &path : store_.state().recent_files)
+    files.append(QString::fromStdString(path));
+  return files;
+}
+
+void AppSettings::noteRecentFile(const QString &path) {
+  const auto before = store_.state().recent_files;
+  store_.noteRecent(path.toStdString());
+  if (store_.state().recent_files == before)
+    return;
+  emit recentFilesChanged();
+  emit edited();
+}
+
+void AppSettings::clearRecentFiles() {
+  if (store_.state().recent_files.empty())
+    return;
+  store_.clearRecent();
+  emit recentFilesChanged();
+  emit edited();
+}
+
+bool AppSettings::recentFileAvailable(const QString &path) const {
+  if (path.startsWith(QLatin1String("/Volumes/")))
+    return true;
+  return QFileInfo(path).isFile();
 }
 
 double AppSettings::initialVolume() const {
