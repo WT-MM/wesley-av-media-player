@@ -28,10 +28,10 @@ struct EncoderConfig {
 };
 
 struct FrameStats {
-  uint32_t tiles[6] = {};  // per mode: skip, move, solid, palette, intra, inter
+  uint32_t tiles[6] = {};  // per mode: skip, move, solid, palette, intra, mix
   uint32_t bytes = 0;
   // Entropy-coded size attributed by context group (bytes): side info (modes+vectors), solid,
-  // palette (sizes+colours+indices), intra residuals, inter residuals. Excludes tables/headers.
+  // palette (sizes+colours+indices), intra residuals, mix residuals. Excludes tables/headers.
   double coded[5] = {};
   uint32_t table_bytes = 0;
   double seconds[5] = {};  // change detection, motion search, tile modelling, tables, rANS+assembly

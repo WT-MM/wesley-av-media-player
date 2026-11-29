@@ -145,10 +145,10 @@ int encode(int argc, char** argv) {
   if (stats) {
     std::fprintf(stderr, "frames=%llu bytes=%llu codec_s=%.4f codec_fps=%.2f\n", (unsigned long long)nframes,
                  (unsigned long long)total, t_codec, t_codec > 0 ? double(nframes) / t_codec : 0.0);
-    std::fprintf(stderr, "tiles skip=%llu move=%llu solid=%llu palette=%llu intra=%llu inter=%llu\n",
+    std::fprintf(stderr, "tiles skip=%llu move=%llu solid=%llu palette=%llu intra=%llu mix=%llu\n",
                  (unsigned long long)modes[0], (unsigned long long)modes[1], (unsigned long long)modes[2],
                  (unsigned long long)modes[3], (unsigned long long)modes[4], (unsigned long long)modes[5]);
-    std::fprintf(stderr, "bytes side=%.0f solid=%.0f palette=%.0f intra=%.0f inter=%.0f tables=%llu\n", coded[0],
+    std::fprintf(stderr, "bytes side=%.0f solid=%.0f palette=%.0f intra=%.0f mix=%.0f tables=%llu\n", coded[0],
                  coded[1], coded[2], coded[3], coded[4], (unsigned long long)tables);
     std::fprintf(stderr, "seconds detect=%.3f search=%.3f model=%.3f tables=%.3f entropy+assembly=%.3f\n", secs[0],
                  secs[1], secs[2], secs[3], secs[4]);

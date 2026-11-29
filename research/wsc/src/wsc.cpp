@@ -107,7 +107,7 @@ enum : int {
   NCTX = 116
 };
 constexpr int kPlaneBase[4] = {0, 8, 24, 40};
-enum Mode : int { SKIP, MOVE, SOLID, PAL, INTRA, INTER, NMODES };
+enum Mode : int { SKIP, MOVE, SOLID, PAL, INTRA, MIX, NMODES };
 constexpr int kMaxPalette = 254;
 
 inline int bucket(int g) {
@@ -930,7 +930,7 @@ void Encoder::Impl::model_slice(const uint8_t* cur, bool key, uint32_t s, uint32
             int64_t cost = est_cost(b_inter2, C) + (k ? 8 * 256 : 0);
             if (cost < best) {
               best = cost;
-              mode = INTER;
+              mode = MIX;
               vi = c;
               std::swap(b_inter, b_inter2);
             }
@@ -947,9 +947,9 @@ void Encoder::Impl::model_slice(const uint8_t* cur, bool key, uint32_t s, uint32
         case SKIP:
           break;
         case MOVE:
-        case INTER:
+        case MIX:
           emit(C_MV, vi);
-          if (mode == INTER) emit_buf(b_inter);
+          if (mode == MIX) emit_buf(b_inter);
           break;
         case SOLID: {
           const uint8_t* q = cur + (size_t(y0) * G.W + size_t(x0)) * size_t(C);
@@ -966,7 +966,7 @@ void Encoder::Impl::model_slice(const uint8_t* cur, bool key, uint32_t s, uint32
           emit_buf(b_intra);
           break;
       }
-      int myvec = (mode == MOVE || mode == INTER) && vi > 0 ? vi : -1;
+      int myvec = (mode == MOVE || mode == MIX) && vi > 0 ? vi : -1;
       leftvec = myvec;
       upvec[tx] = myvec;
     }
@@ -1229,10 +1229,10 @@ bool Decoder::decode(const uint8_t* rec, size_t n, uint8_t* out, uint32_t thread
             const int tw = std::min(T, int(G.W) - x0), th = std::min(T, int(G.H) - y0);
             int mode = io.get(C_MODE + prevmode);
             if (mode >= NMODES) fail("bad tile mode");
-            if (key && (mode == SKIP || mode == MOVE || mode == INTER)) fail("inter tile in keyframe");
+            if (key && (mode == SKIP || mode == MOVE || mode == MIX)) fail("inter tile in keyframe");
             prevmode = mode;
             Vec v{0, 0};
-            if (mode == MOVE || mode == INTER) {
+            if (mode == MOVE || mode == MIX) {
               size_t vi = size_t(io.get(C_MV));
               if (vi >= vecs.size()) fail("vector index out of range");
               v = vecs[vi];
@@ -1268,7 +1268,7 @@ bool Decoder::decode(const uint8_t* rec, size_t n, uint8_t* out, uint32_t thread
                 intra_tile<true>(io, cp, tw, th, C);
                 store_planes(G, curf, x0, y0, tw, th, cp);
                 break;
-              case INTER:
+              case MIX:
                 load_planes(G, prevf, x0 + v.dx, y0 + v.dy, tw, th, rp);
                 if (v.dx || v.dy) load_planes(G, prevf, x0, y0, tw, th, r0);
                 mix_tile<true>(io, cp, rp, (v.dx || v.dy) ? r0 : nullptr, err, tw, th, C);

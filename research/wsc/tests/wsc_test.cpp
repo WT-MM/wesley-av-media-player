@@ -145,7 +145,7 @@ void test_roundtrip(int scale) {
   }
   // The generator must exercise every tile mode, or the round trip proves less than it claims.
   for (int m = 0; m < 6; m++) CHECK(modes[m] > 0, "tile mode %d never exercised", m);
-  std::printf("roundtrip: %d sequences ok (tiles skip=%llu move=%llu solid=%llu pal=%llu intra=%llu inter=%llu)\n", n,
+  std::printf("roundtrip: %d sequences ok (tiles skip=%llu move=%llu solid=%llu pal=%llu intra=%llu mix=%llu)\n", n,
               (unsigned long long)modes[0], (unsigned long long)modes[1], (unsigned long long)modes[2],
               (unsigned long long)modes[3], (unsigned long long)modes[4], (unsigned long long)modes[5]);
 }
