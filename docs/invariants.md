@@ -32,8 +32,8 @@ run.
 | PROVED-EXHAUSTIVE | 11 |
 | PROVED-BY-ARGUMENT | 41 |
 | TESTED | 14 |
-| COUNTEREXAMPLE | 13 |
-| FIXED | 2 |
+| COUNTEREXAMPLE | 12 |
+| FIXED | 3 |
 | UNKNOWN | 26 |
 
 ## Counterexamples
@@ -81,7 +81,7 @@ entry (`invariants_counterexample_<name>`).
 
 ### P7. Matroska text cue times are exact and nonnegative
 - Relied on by every consumer of `SubtitleTrackLoad::cues`.
-- Verdict: **COUNTEREXAMPLE** (`matroska-subtitle-time-overflows`).
+- Verdict: **FIXED** (was COUNTEREXAMPLE `matroska-subtitle-time-overflows`; fixed by "Compute Matroska subtitle block times in 128 bits": both the text and the bitmap visitor now form cluster + relative and tick x scale through one 128-bit helper, `blockNanoseconds`, which refuses a negative time or one past ~73 years (INT64_MAX / 4, so start + duration and the bitmap decoders' small offsets cannot overflow either); an unrepresentable BlockDuration or DefaultDuration counts as no duration).
 - `src/media/matroska_subtitles.cpp:180` `tick * scale` and `:188` `duration * scale` are unchecked `int64` (the bitmap path repeats them at `:290`, `:299`). Cluster Timestamp 10^13 at the default 1 ms scale is 10^19 ns: signed overflow (the sanitizer build aborts there) and, without a sanitizer, a cue with a negative start.
 - Reachability: hostile file only. The demuxer's own path does this in 128 bits; the subtitle loader does not share it.
 

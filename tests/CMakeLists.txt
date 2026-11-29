@@ -336,7 +336,6 @@ if(TARGET wam_native_core)
       cue-lookup-misses-covering-cue
       tx3g-spans-ignore-trimmed-prefix
       tx3g-style-cap-is-per-box
-      matroska-subtitle-time-overflows
       router-drops-ended-after-rate-change
       router-swallows-open-after-failed-stop
       running-clock-rate-fails-its-own-proof
@@ -352,7 +351,8 @@ if(TARGET wam_native_core)
   # Fixed counterexamples, kept as ordinary regression tests.
   foreach(WAM_COUNTEREXAMPLE IN ITEMS
       vorbis-lacing-reads-past-span
-      mp4-largesize-wrap-never-terminates)
+      mp4-largesize-wrap-never-terminates
+      matroska-subtitle-time-overflows)
     add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
       COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
   endforeach()
