@@ -233,6 +233,9 @@ qreal setVividBoost(QWindow *window, qreal boost);
 // process currently has on screen, across every player window.
 [[nodiscard]] qreal appliedVividBoost(QWindow *window);
 [[nodiscard]] int theaterDimOverlayCount();
+// The NSWindow level AppKit holds for `window` (0 normal, 3 floating), or -1
+// for a null or not-yet-native window. For the window report's Float on Top.
+[[nodiscard]] int windowLevel(QWindow *window);
 
 } // namespace wam::macos_window_chrome
 
@@ -321,6 +324,10 @@ public:
   // black window on every screen, ordered directly beneath this player window
   // and above everything else. `opacity` is 0..1 black coverage.
   Q_INVOKABLE void setTheaterDim(bool enabled, qreal opacity);
+  // View > Float on Top: this window in the floating band above ordinary
+  // windows (NSFloatingWindowLevel), or back at the normal level. QML keeps
+  // it normal while in full screen.
+  Q_INVOKABLE void setFloatOnTop(bool floating);
   // Drives the title band's reveal caret (qml/Main.qml). Returns whether a
   // Finder window was actually asked for, so the caller -- and the log line
   // this leaves behind -- can tell a declined reveal from a completed one.

@@ -387,6 +387,7 @@ Platform.MenuBar {
         // QuickTime-style floating window: the windowed frame hugs the
         // video's aspect ratio (no letterbox bars).
         ActionMenuItem { command: root.commands.windowHugsVideo }
+        ActionMenuItem { command: root.commands.floatOnTop }
         Platform.MenuSeparator {}
         // Two independent viewing modes, useful apart: one is about the
         // picture, the other about everything that is not the picture.

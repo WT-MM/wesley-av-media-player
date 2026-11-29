@@ -329,12 +329,21 @@ QtObject {
         onActivated: actions.queue.repeatMode = 2
     }
 
+    readonly property Command floatOnTop: Command {
+        text: "Float on Top"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.window.floatOnTop
+        onActivated: actions.window.toggleFloatOnTop()
+    }
+
     readonly property var all: [
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
         leaveFullScreen, actualSize, fitToScreen, fillScreenPadded, windowHugsVideo, vivid,
         theater, hideAndPauseAll, closeWindow,
-        nextFile, previousFile, repeatOff, repeatOne, repeatAll
+        nextFile, previousFile, repeatOff, repeatOne, repeatAll,
+        floatOnTop
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

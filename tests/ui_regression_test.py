@@ -334,5 +334,18 @@ elif case == 'nowplaying':
     check(published[7]['target'] == 0, 'Focusing a window with media takes it back')
     check(published[-1]['active'] == 0 and published[-1]['target'] == -1 and published[-1]['clears'] >= 1,
           'Closing the last window clears Now Playing')
+elif case == 'float':
+    # View > Float on Top sets the window's real AppKit level, per window,
+    # and the View menu's check mark follows. (A background test launch
+    # parks windows at the floating level, so the first report is 3 too.)
+    _, reports, _ = run(case, media, 'new@1600,focus:0:1@100,action:0:floatOnTop@100,report@200,menu@1,'
+                        'action:0:floatOnTop@1,report@200,menu@1')
+    rows = windows(reports)
+    view = [m for m in of(reports, 'test_menu') if m['title'] == 'View']
+    check(rows[0]['float'] == 1 and rows[0]['level'] == 3 and rows[1]['float'] == 0,
+          'Float on Top floats only its own window: ' + str([(r['float'], r['level']) for r in rows[:2]]))
+    check(rows[2]['float'] == 0 and rows[2]['level'] == 0, 'Turning it off returns to the normal level')
+    check('[x] Float on Top' in view[0]['items'] and '[ ] Float on Top' in view[1]['items'],
+          'The View menu check mark follows the window')
 else:
     raise AssertionError(case)

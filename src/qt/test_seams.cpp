@@ -277,6 +277,8 @@ void reportWindows(const WindowManager &windows) {
         .add("edr", quick != nullptr ? macos_window_chrome::screenEdrHeadroom(quick) : -1.0, 3)
         .add("theater", rootFlag(window, "theaterDimEnabled"))
         .add("dims", macos_window_chrome::theaterDimOverlayCount())
+        .add("float", rootFlag(window, "floatOnTop"))
+        .add("level", quick != nullptr ? macos_window_chrome::windowLevel(quick) : -1)
         .add("source", QFileInfo(player->source().toLocalFile()).fileName());
 
     Report(QLatin1StringView("DIALOG"))

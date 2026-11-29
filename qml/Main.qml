@@ -104,6 +104,17 @@ ApplicationWindow {
     // Theater alone; a film at night wants both.
     property bool vividEnabled: false
     property bool theaterDimEnabled: false
+    // View > Float on Top, per window. Full screen always runs at the normal
+    // level; the float comes back on leaving it.
+    property bool floatOnTop: false
+    function toggleFloatOnTop() {
+        root.floatOnTop = !root.floatOnTop;
+        root.applyFloatOnTop();
+    }
+    function applyFloatOnTop() {
+        if (root.windowChrome)
+            root.windowChrome.setFloatOnTop(root.floatOnTop && root.visibility !== Window.FullScreen);
+    }
     // Stated by the engine that demuxed the file (PlayerController::videoHdr).
     // HDR material already occupies the display's extended range, so the
     // boost is gated off for it rather than silently doing nothing: the
@@ -1957,6 +1968,7 @@ ApplicationWindow {
         // One deferred re-assert after it has settled, so the final word on
         // the buttons' alpha is ours and not a state observed mid-transition.
         fullscreenSettleTimer.restart();
+        root.applyFloatOnTop();
     }
 
     // Always the window's REAL revealed state, never a fullscreen special
