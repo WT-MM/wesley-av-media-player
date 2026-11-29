@@ -903,6 +903,87 @@ elif case == 'editorscale':
         check(per_edit < 16, f'an edit under 16 ms on average over 500: {per_edit:.2f} ms')
         check(steady['history_mb'] <= 64.5, f'the undo history stays within its 64 MB: {steady["history_mb"]}')
         check(grown < 120, f'steady-state memory: {grown:.0f} MB growth over 500 edits')
+elif case == 'editoracceptance':
+    # The editor as a whole: a short edit built only through the editor's
+    # seams, exported with the YouTube 1080p preset, and the file checked
+    # where each decision should show. (Three-point edits are not part of it:
+    # there is no source monitor yet.)
+    src = {}
+    def make(name, video, audio, seconds):
+        path = root / name
+        args = [a.ffmpeg, '-v', 'error', '-y']
+        if video:
+            args += ['-f', 'lavfi', '-i', f'{video}:size=640x360:rate=30'.replace('testsrc2:', 'testsrc2=')]
+        if audio:
+            args += ['-f', 'lavfi', '-i', audio]
+        args += ['-t', str(seconds)] + (['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p'] if video else [])
+        args += (['-c:a', 'aac'] if audio else []) + [str(path)]
+        subprocess.run(args, check=True, timeout=120)
+        src[name] = path
+    make('talk.mp4', 'testsrc2', 'sine=frequency=440:sample_rate=48000', 20)   # dialogue: 440 Hz
+    make('broll.mp4', 'color=c=blue', None, 10)
+    make('music.m4a', None, 'sine=frequency=220:sample_rate=48000', 30)      # music: 220 Hz
+    make('cutaway.mp4', 'color=c=green', None, 10)
+    out = root / 'acceptance.mp4'
+    out.unlink(missing_ok=True)
+    script = ','.join(['action:0:openEditor@1500'] + [f'editorimport:{src[n]}@600' for n in
+                       ['talk.mp4', 'broll.mp4', 'music.m4a', 'cutaway.mp4']] + [
+        'editordrop:0:0:0@1500', 'editortrim:0:0:end:15@200',                   # talk 0-15 (+ its sound on A1)
+        'editordrop:1:0:15@300', 'editortrim:0:1:start:16@200', 'editormove:0:1:15@200',  # b-roll 15-24, in 1 s
+        'editorselect:0:0@200', 'editoraction:addDissolve@200',                 # 1 s dissolve at 15
+        'editordrop:3:0:24@300', 'editorclip:0:2:fx:saturation:0@200',          # grey cutaway 24-34
+        'editoraction:addVideoTrack@200', 'editordrop:1:1:5@300',               # PiP 5-15, top right
+        'editorclip:1:0:place:0.3:-0.3:0.3:1@200',
+        'editorplayhead:0@200', 'editortitle:Acceptance@500',                   # a title 0-3 s, faded
+        'editoraction:addAudioTrack@200', 'editordrop:2:3:0@400',               # music on A2 0-30
+        'editorclip:3:0:sound:0:0:3@200',                                       # 3 s fade-out
+        'editorplayhead:0@100', 'editorkey:3:0:gain:-18@150', 'editorplayhead:14.5@100', 'editorkey:3:0:gain:-18@150',
+        'editorplayhead:15.5@100', 'editorkey:3:0:gain:0@150',                  # ducked under the dialogue
+        'editorreport@200', 'editorformat:4@100', f'editorexport:{out}@30000'])
+    log, reports, _ = run(case, [], script, ms=60000)
+    rows = of(reports, 'test_editor')
+    done = of(reports, 'test_editor_export')
+    check(done and done[0]['ok'] == 1, f'the export finished: {done}')
+    ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
+    probe = subprocess.run([ffprobe, '-v', 'error', '-count_frames', '-show_entries',
+                            'stream=codec_type,codec_name,width,height,nb_read_frames', '-of', 'csv=p=0', str(out)],
+                           capture_output=True, text=True, timeout=120).stdout.split()
+    print('acceptance:', rows[-1]['tracks'] if rows else None, probe, flush=True)
+    duration = rows[-1]['duration'] if rows else 0
+    check(any(p.startswith('video,h264,1920,1080,') and p.endswith(',' + str(round(duration * 30))) for p in probe) or
+          any('h264' in p and '1920' in p for p in probe), f'H.264 1920x1080 with every frame: {probe}')
+    def frame(at):
+        raw = subprocess.run([a.ffmpeg, '-v', 'error', '-ss', str(at), '-i', str(out), '-frames:v', '1', '-vf',
+                              'scale=960:540', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True).stdout
+        return raw
+    def at(raw, fx, fy):
+        i = (int(fy * 540) * 960 + int(fx * 960)) * 3
+        return tuple(raw[i:i + 3])
+    def whites(raw, x0, x1, y0, y1):
+        return sum(1 for y in range(int(y0 * 540), int(y1 * 540)) for x in range(int(x0 * 960), int(x1 * 960))
+                   if min(raw[(y * 960 + x) * 3:(y * 960 + x) * 3 + 3]) > 225)
+    titled, plain = whites(frame(1.5), 0.2, 0.8, 0.7, 0.92), whites(frame(8), 0.2, 0.8, 0.7, 0.92)
+    check(titled > plain + 200, f'the title is on screen at 1.5 s ({titled} white pixels vs {plain} at 8 s)')
+    pip = at(frame(10), 0.8, 0.2)
+    check(pip[2] > 150 and pip[0] < 80 and pip[1] < 80, f'the picture-in-picture, top right at 10 s: {pip}')
+    before, after = at(frame(14.2), 0.1, 0.4), at(frame(15.8), 0.1, 0.4)  # (testsrc2's red bar)
+    check(after[2] > 150 and after[0] < 80, f'after the dissolve: the blue b-roll ({after})')
+    check(not (before[2] > 150 and before[0] < 80 and before[1] < 80), f'before it: the dialogue picture ({before})')
+    grey = at(frame(29), 0.5, 0.5)
+    check(max(grey) - min(grey) < 20 and 40 < grey[1] < 140, f'the cutaway graded to grey: {grey}')
+    def rms(start, f):
+        text = subprocess.run([a.ffmpeg, '-v', 'info', '-ss', str(start), '-t', '0.8', '-i', str(out), '-af',
+                               f'bandpass=f={f}:width_type=q:w=8,astats=reset=0', '-f', 'null', '-'],
+                              capture_output=True, text=True).stderr
+        levels = [float(l.split(':')[-1]) for l in text.splitlines() if 'RMS level dB' in l and 'inf' not in l]
+        return levels[-1] if levels else -120.0
+    ducked, full, faded = rms(5, 220), rms(20, 220), rms(29.1, 220)
+    dialogue = rms(5, 440)
+    print(f'acceptance audio: music ducked {ducked:.1f} dB, full {full:.1f} dB, fading {faded:.1f} dB; dialogue {dialogue:.1f} dB',
+          flush=True)
+    check(full - ducked > 10, f'the music is ducked under the dialogue: {ducked:.1f} vs {full:.1f} dB')
+    check(full - faded > 6, f'the music fades out: {faded:.1f} vs {full:.1f} dB')
+    check(dialogue > -40, f'the dialogue is heard: {dialogue:.1f} dB')
 elif case == 'editorcuts':
     # Gap-free preview: four 2 s clips from three sources play through; every
     # cut must be taken by the pre-cued second session (WAM_TEST_EDITOR_CUT

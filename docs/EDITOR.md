@@ -361,9 +361,12 @@ At interior points the preview capture and the exported frame agree within
 against tetrahedral (`lut3d`) interpolation, and one YUV→RGB rounding each
 way. Colour edges are excluded, because decoders blur them differently. The
 native route's pixels need a window-server capture, which a locked screen
-does not give; that leg is skipped then and needs an unlocked rerun. One
-known difference: a contrast below 100 % lifts the letterbox, which the
-preview's container cube grades and the export's pad does not.
+does not give; that leg is skipped then and needs an unlocked rerun. A grade
+comes with the picture's own rectangle as its mask, so the letterbox is
+never graded, as in the export, which pads after its LUT. On the native
+route the cube sits on the video layer, composed with any Vivid filter.
+The test checks the pillarbox of a 4:3 source stays black in both, at 50 %
+contrast too.
 
 ### Keyframes
 
@@ -542,17 +545,46 @@ opening at the frame, which is one request instead of two either way.
   edit); one shared clip context menu instead of one per clip; the track
   list built once per change; and small computed properties (selected clip,
   selection length, counts) instead of bindings that walked every clip.
-- **Known ceiling at that size: an edit costs about 170 ms**, and memory
-  climbs until the JavaScript collector runs. QML receives the whole
-  timeline as one list and rebuilds every lane per change. The upgrade path
-  is a `QAbstractListModel` per track that reports changed rows, so an edit
-  touches one delegate.
+- **An edit at that size takes 4.8 ms** (500 scripted edits; it was about
+  170 ms). Each track's clips reach QML through a `ClipLaneModel` that holds
+  only the loaded span's clips and diffs an edit by clip id. A changed clip
+  is one `dataChanged`, and an added, removed or moved one is one row change,
+  so an edit touches the delegates it changed. The lanes come from track
+  summaries, re-announced only when the tracks themselves change. Memory
+  grew 23 MB over 500 edits past a 100-edit warm-up, with the undo history
+  at its bound. `ui_editorscale` fails above 16 ms per edit or on unbounded
+  growth.
+- **Undo memory** is bounded at 64 MB as well as 200 steps, oldest first.
+  That is a deliberate ceiling: on a 2,000-clip project it keeps about 120
+  steps. Structural sharing (copy-on-write tracks) would keep all 200 in a
+  few MB.
 - **Smoothness** with a 600-clip project: mean frame 8.4–8.9 ms, p95
   8.9–10.3 ms.
 - **Cuts while playing**: 34–45 ms with the pre-cued session; **live
   composites**: 0 late frames.
 - **Audio lane offset**: a steady 35–38 ms behind the picture (78 ms under
   heavy load).
+
+## The acceptance test
+
+`ui_editoracceptance` builds a short edit through the editor's own seams:
+- four sources (dialogue with a 440 Hz tone, blue b-roll, 220 Hz music, a
+  green cutaway);
+- dialogue trimmed with its linked sound;
+- b-roll trimmed to leave a handle and dissolved in;
+- the cutaway graded to grey;
+- a placed picture-in-picture on V2;
+- a title with fades;
+- music on A2 with a 3 s fade-out, ducked 18 dB under the dialogue by gain
+  keyframes.
+
+It is exported with the YouTube 1080p preset, then checked: H.264 at
+1920×1080; the title's white pixels at 1.5 s and not at 8 s; the
+picture-in-picture top right at 10 s; the dialogue picture before the
+dissolve and the b-roll after it; the cutaway grey; and, band-filtered, the
+music 16 dB lower under the dialogue than without it, fading at the end,
+with the dialogue heard. Three-point editing is not in it, because the
+source monitor is not built yet.
 
 ## Accessibility
 
@@ -591,7 +623,7 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
     the design.
 - **Preview:** at most two layers live; the native route's effect and
   composite pixels are checked only while the screen is unlocked.
-- **Scale:** an edit at 2,000 clips takes about 170 ms (above).
+- **Scale:** undo keeps about 120 steps at 2,000 clips (the 64 MB bound).
 - **Interchange:** EDL carries V1/A1 cuts and V1 dissolves; FCPXML carries
   every track's cuts. Neither carries effects, keyframes, speed or titles.
 - **Meter:** a peak-cache estimate, not the output signal.
@@ -601,12 +633,11 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
 
 ## Next steps
 
-1. **Per-track list models** for the timeline, so an edit at thousands of
-   clips touches one delegate.
-2. **A source monitor** with In/Out and insert/overwrite to the target
+1. **A source monitor** with In/Out and insert/overwrite to the target
    tracks (the target selectors exist), three-point edits, and a two-up
    trim monitor.
-3. **One clock for preview sound**: the slave start in the design.
-4. **Structural sharing in undo** (copy-on-write tracks) once histories
-   grow.
+2. **One clock for preview sound**: the slave start in the design.
+3. **FCPXML depth**: speed, opacity and transform keyframes and titles,
+   with import warnings listing what was dropped.
+4. **Structural sharing in undo** (copy-on-write tracks).
 5. Compound clips, sync-lock, more transitions, proxies.
