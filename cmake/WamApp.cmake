@@ -75,7 +75,7 @@ set(WAM_APP_SOURCES
 )
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
-target_link_libraries(wam PRIVATE wam_app_core wam_editor_core_rust)
+target_link_libraries(wam PRIVATE wam_app_core wam_rust_wam_editor_core)
 
 qt_add_qml_module(wam
   URI Wam

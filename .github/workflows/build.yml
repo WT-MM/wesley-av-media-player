@@ -32,7 +32,7 @@ jobs:
       # The timeline editor's Rust core (src/editor/rust). The hosted runners
       # ship rustup; pin the channel and the lint components ctest runs.
       - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+        run: rustup toolchain install "$(sed -n 's/^WAM_RUST_VERSION=//p' packaging/pins.env)" --profile minimal --component clippy,rustfmt && rustup default "$(sed -n 's/^WAM_RUST_VERSION=//p' packaging/pins.env)"
       - uses: ./.github/actions/macos-setup
         with:
           qt: "true"
@@ -174,7 +174,7 @@ jobs:
       # The timeline editor's Rust core (src/editor/rust). The hosted runners
       # ship rustup; pin the channel and the lint components ctest runs.
       - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+        run: rustup toolchain install "$(sed -n 's/^WAM_RUST_VERSION=//p' packaging/pins.env)" --profile minimal --component clippy,rustfmt && rustup default "$(sed -n 's/^WAM_RUST_VERSION=//p' packaging/pins.env)"
       - uses: ./.github/actions/macos-setup
         with:
           qt: "true"
@@ -207,7 +207,7 @@ jobs:
       # The timeline editor's Rust core (src/editor/rust). The hosted runners
       # ship rustup; pin the channel and the lint components ctest runs.
       - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+        run: rustup toolchain install "$(sed -n 's/^WAM_RUST_VERSION=//p' packaging/pins.env)" --profile minimal --component clippy,rustfmt && rustup default "$(sed -n 's/^WAM_RUST_VERSION=//p' packaging/pins.env)"
       - run: grep '^WAM_' packaging/pins.env >> "$GITHUB_ENV"
       - name: Install pinned Qt
         uses: jurplel/install-qt-action@v4

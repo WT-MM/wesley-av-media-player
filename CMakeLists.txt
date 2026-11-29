@@ -144,7 +144,9 @@ else()
 endif()
 target_link_libraries(wam_app_core PUBLIC wam_caption_runtime)
 
-include(cmake/EditorRust.cmake)
+# The timeline editor's Rust core (src/editor/rust); see cmake/RustCrate.cmake.
+include(cmake/RustCrate.cmake)
+wam_add_rust_crate(wam_editor_core "${CMAKE_CURRENT_SOURCE_DIR}/src/editor/rust")
 include(cmake/NativeTargets.cmake)
 if(APPLE)
   add_subdirectory(third_party/wam-wmcodecs)
