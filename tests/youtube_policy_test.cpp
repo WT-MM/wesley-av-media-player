@@ -341,6 +341,11 @@ void testTools() {
   expect(!yt::isExtractorError("ERROR: unable to download webpage: timed out"),
          "a network error is not");
 
+  expect(yt::denoAssetName(QStringLiteral("arm64")) == QStringLiteral("deno-aarch64-apple-darwin.zip"),
+         "Apple silicon gets Deno's aarch64 zip");
+  expect(yt::denoAssetName(QStringLiteral("x86_64")) == QStringLiteral("deno-x86_64-apple-darwin.zip"),
+         "an Intel Mac (or Rosetta) gets Deno's x86_64 zip");
+
   const QStringList with_deno =
       yt::resolveArguments(QString(), QStringLiteral("jNQXAC9IVRw"), QStringLiteral("/t/deno"));
   expect(with_deno.mid(0, 3) == QStringList{QStringLiteral("--ignore-config"),

@@ -50,6 +50,9 @@ struct TestSeams {
   // Answers a download consent sheet without showing it: "accept"/"decline".
   QString downloadConsent;              // WAM_TEST_DOWNLOAD_CONSENT
   bool noSystemTools = false;           // WAM_TEST_NO_SYSTEM_TOOLS=1: no Homebrew/PATH yt-dlp or Deno
+  // Stands in for https://github.com/ in the yt-dlp/Deno release URLs: a
+  // local fake of the release assets (tests/youtube_tools_test.py).
+  QString toolsUrl;                     // WAM_TEST_TOOLS_URL
   std::vector<SeekStep> seekScript;     // WAM_TEST_SEEK_SCRIPT
   std::vector<TimedStep> reopenScript;  // WAM_TEST_REOPEN_SCRIPT
   std::vector<TimedStep> windowScript;  // WAM_TEST_WINDOW_SCRIPT

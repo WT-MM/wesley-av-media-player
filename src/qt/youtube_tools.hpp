@@ -4,7 +4,8 @@
 // WAM uses, and WAM's own copies of them: found in the order
 // youtube::chooseTool states, downloaded with consent from the projects'
 // GitHub releases and verified against their published SHA-256 when missing,
-// and -- WAM's copy of yt-dlp only -- updated with its own `yt-dlp -U`.
+// and kept current: WAM's copy of yt-dlp with its own `yt-dlp -U`, WAM's copy
+// of Deno by the same verified download when its published checksum changes.
 //
 // Owned by YouTubeService and published to QML as `youtube.tools`
 // (Preferences shows the status and an Update now button).
@@ -52,12 +53,13 @@ public:
   [[nodiscard]] QString deno() const;
 
   // Runs WAM's copy's `yt-dlp -U` when youtube::updateDue says so; `done`
-  // learns whether a newer yt-dlp was installed.
+  // learns whether a newer yt-dlp was installed. Also checks WAM's copy of
+  // Deno on its own three-day stamp.
   void updateIfDue(bool afterExtractorError, std::function<void(bool updated)> done = {});
 
   [[nodiscard]] QString status() const { return status_; }
   [[nodiscard]] bool updatable() const;
-  [[nodiscard]] bool busy() const { return !pending_.empty() || updating_; }
+  [[nodiscard]] bool busy() const { return !pending_.empty() || updating_ || deno_updating_; }
   // Re-reads which yt-dlp is in use and its version (Preferences opening).
   Q_INVOKABLE void refreshStatus();
   // Preferences' Update now: updates WAM's copy, or downloads it.
@@ -78,12 +80,14 @@ private:
   void install(std::vector<const Asset *> assets, std::function<void(QString error)> done);
   void fetch(const Asset &asset, std::function<void(QString error)> done);
   void finishEnsure(const QString &error);
+  void updateDenoIfDue();
   [[nodiscard]] bool systemAllowed() const;
 
   WindowManager &manager_;
   std::vector<Ready> pending_;
   std::vector<QPointer<QProcess>> running_;
   bool updating_ = false;
+  bool deno_updating_ = false;
   bool deno_declined_ = false;
   QString status_;
 };

@@ -143,6 +143,11 @@ chooseTool(const QString &preferences, const QString &environment,
                              bool afterExtractorError,
                              std::chrono::seconds interval = std::chrono::hours(72));
 
+// The Deno release zip for a CPU (QSysInfo::currentCpuArchitecture()):
+// Deno ships one per architecture, "aarch64" for arm64 and "x86_64" for
+// everything else. (yt-dlp_macos is one universal file.)
+[[nodiscard]] QString denoAssetName(const QString &cpuArchitecture);
+
 // The lowercase SHA-256 a `sha256sum`-format file ("<64 hex>  <name>", or
 // "*<name>" for binary mode) gives for `fileName`; nullopt when absent or
 // malformed.

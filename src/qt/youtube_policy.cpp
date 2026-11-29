@@ -306,6 +306,12 @@ bool updateDue(ToolSource source,
   return afterExtractorError || !lastCheck || now - *lastCheck >= interval;
 }
 
+QString denoAssetName(const QString &cpuArchitecture) {
+  return QStringLiteral("deno-%1-apple-darwin.zip")
+      .arg(cpuArchitecture == QLatin1String("arm64") ? QStringLiteral("aarch64")
+                                                     : QStringLiteral("x86_64"));
+}
+
 std::optional<QByteArray> sha256For(const QByteArray &sums, const QString &fileName) {
   static const QRegularExpression line_pattern(
       QStringLiteral("^([0-9A-Fa-f]{64}) [ *](.+)$"));
