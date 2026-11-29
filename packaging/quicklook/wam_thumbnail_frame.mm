@@ -61,10 +61,14 @@
 //
 // core_media_carriage.mm asks SoftwareWmv3Decoder::available() the same way;
 // the appex carries no WMV3 library and answers false for the same reason.
+// WAMKit compiles this file beside the real decoders and defines
+// WAM_THUMBNAIL_LINKS_NATIVE_DECODERS, so the answers come from those instead.
+#if !defined(WAM_THUMBNAIL_LINKS_NATIVE_DECODERS)
 namespace wam::macos {
 bool SoftwareVp8Decoder::available() noexcept { return false; }
 bool SoftwareWmv3Decoder::available() noexcept { return false; }
 }  // namespace wam::macos
+#endif
 
 namespace {
 
@@ -141,6 +145,18 @@ wam::media::CancellationToken DeadlineToken(
 // back toward zero for clips too short to have a tenth worth seeking to.
 // Returns a MediaTime on `duration`'s own timescale so no rational is rounded
 // through double.
+MediaTime PreferredTarget(MediaTime duration) noexcept;
+// The caller's target when given, kept strictly before the end; otherwise the
+// default thumbnail position.
+MediaTime TargetWithin(std::optional<MediaTime> target, MediaTime duration) noexcept {
+  if (!target) return PreferredTarget(duration);
+  if (!target->valid() || target->value < 0) return MediaTime{0, 1};
+  if (duration.valid() && duration.value > 0 &&
+      wam::media::compareMediaTime(*target, duration) != wam::media::MediaTimeOrder::Less) {
+    return MediaTime{duration.value - 1, duration.timescale};
+  }
+  return *target;
+}
 MediaTime PreferredTarget(MediaTime duration) noexcept {
   if (!duration.valid() || duration.value <= 0) {
     return MediaTime{0, 1};
@@ -343,6 +359,7 @@ CGImageRef DecodeOneAccessUnit(CMSampleBufferRef sample,
 // ---------------------------------------------------------------------------
 
 bool CopyMatroskaKeyframe(const std::filesystem::path& path,
+                          std::optional<MediaTime> target,
                           const Deadline& deadline,
                           wam::quicklook::ThumbnailFrame* out,
                           std::string* error) {
@@ -377,7 +394,7 @@ bool CopyMatroskaKeyframe(const std::filesystem::path& path,
     return false;
   }
 
-  auto planned = asset.planGeneration(PreferredTarget(descriptor->duration),
+  auto planned = asset.planGeneration(TargetWithin(target, descriptor->duration),
                                       MediaSeekMode::Accurate, token);
   if (!planned.plan.has_value()) {
     if (error) {
@@ -452,6 +469,7 @@ bool CopyMatroskaKeyframe(const std::filesystem::path& path,
 // ---------------------------------------------------------------------------
 
 bool CopyMpegTsKeyframe(const std::filesystem::path& path,
+                        std::optional<MediaTime> target,
                         const Deadline& deadline,
                           wam::quicklook::ThumbnailFrame* out,
                         std::string* error) {
@@ -486,7 +504,7 @@ bool CopyMpegTsKeyframe(const std::filesystem::path& path,
     return false;
   }
 
-  auto planned = asset.planGeneration(PreferredTarget(descriptor->duration),
+  auto planned = asset.planGeneration(TargetWithin(target, descriptor->duration),
                                       MediaSeekMode::Accurate, token);
   if (!planned.plan.has_value()) {
     if (error) {
@@ -566,15 +584,21 @@ namespace wam::quicklook {
 
 bool copyKeyframeImage(const std::filesystem::path& path, ThumbnailFrame* out,
                        std::string* error) {
+  return copyKeyframeImageAt(path, std::nullopt, out, error);
+}
+
+bool copyKeyframeImageAt(const std::filesystem::path& path,
+                         std::optional<media::MediaTime> target,
+                         ThumbnailFrame* out, std::string* error) {
   const Deadline deadline{SteadyClock::now() + kThumbnailBudget};
 
   if (const std::optional<media::MediaSourceBackendKind> backend =
           media::containerBackendForExtension(path)) {
     switch (*backend) {
       case media::MediaSourceBackendKind::Matroska:
-        return CopyMatroskaKeyframe(path, deadline, out, error);
+        return CopyMatroskaKeyframe(path, target, deadline, out, error);
       case media::MediaSourceBackendKind::MpegTs:
-        return CopyMpegTsKeyframe(path, deadline, out, error);
+        return CopyMpegTsKeyframe(path, target, deadline, out, error);
       case media::MediaSourceBackendKind::Libavformat:
       case media::MediaSourceBackendKind::AVFoundation:
         // This provider claims only the two types AVFoundation does not
@@ -586,10 +610,10 @@ bool copyKeyframeImage(const std::filesystem::path& path, ThumbnailFrame* out,
   // LaunchServices routed a UTI this provider claims but whose extension it
   // does not recognise. Try Matroska then transport stream rather than
   // guessing: both refuse a foreign container from its header alone.
-  if (CopyMatroskaKeyframe(path, deadline, out, error)) {
+  if (CopyMatroskaKeyframe(path, target, deadline, out, error)) {
     return true;
   }
-  return CopyMpegTsKeyframe(path, deadline, out, error);
+  return CopyMpegTsKeyframe(path, target, deadline, out, error);
 }
 
 }  // namespace wam::quicklook

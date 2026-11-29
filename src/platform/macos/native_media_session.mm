@@ -1947,6 +1947,7 @@ if (!transferred) {
     options.initialPosition = media::MediaSourceInitialPosition{
         initialPosition, media::MediaSeekMode::Accurate};
     options.bufferedStorage = binding.bufferedStorage;
+    options.selection.preferredAudio = binding.preferredAudio;
     if (!beginLiveIssue()) {
       acceptPublishedCommands();
       return;

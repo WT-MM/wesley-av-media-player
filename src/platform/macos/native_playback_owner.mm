@@ -959,7 +959,7 @@ NativePlaybackOwner::beginNativePrepare(const playback_router::Action& action) {
   std::unique_ptr<macos::NativeMediaSession> session =
       createNativeMediaSessionSystem(
           {action.prepare.sourceKey, configuration->path,
-           configuration->bufferedStorage},
+           configuration->bufferedStorage, configuration->preferredAudio},
           bridge, configuration->presentation, &error,
           configuration->captionFeed, &presentationUnavailable);
   WAM_STARTUP_STAMP(NativeSessionCreateEnd);
