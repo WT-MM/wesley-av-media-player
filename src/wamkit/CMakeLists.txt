@@ -17,20 +17,10 @@ target_compile_definitions(wamkit_public_layer PRIVATE WAM_PUBLIC_PRESENTATION_A
 target_link_libraries(wamkit_public_layer PUBLIC wam_macos_native_video_core${wamkit_native}
   "-framework AppKit" "-framework AVFoundation" "-framework QuartzCore" "-framework CoreImage")
 # wamnet: the std-only Rust crate behind the network reader (Content-Range
-# parsing and the bounded block cache), built by cargo into the build tree and
-# linked statically. Its C symbols stay private: exports.txt admits none.
-find_program(WAMKIT_CARGO cargo HINTS "$ENV{HOME}/.cargo/bin" REQUIRED)
-set(WAMNET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/rust/wamnet")
-set(WAMNET_TARGET_DIR "${PROJECT_BINARY_DIR}/cargo")
-set(WAMNET_LIBRARY "${WAMNET_TARGET_DIR}/release/libwamnet.a")
-set(WAMNET_ENV "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${WAMNET_TARGET_DIR}"
-  "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
-file(GLOB WAMNET_SOURCES CONFIGURE_DEPENDS "${WAMNET_DIR}/src/*.rs")
-add_custom_command(OUTPUT "${WAMNET_LIBRARY}"
-  COMMAND ${WAMNET_ENV} "${WAMKIT_CARGO}" build --release --offline --manifest-path "${WAMNET_DIR}/Cargo.toml"
-  DEPENDS ${WAMNET_SOURCES} "${WAMNET_DIR}/Cargo.toml"
-  COMMENT "Building the wamnet Rust crate" VERBATIM)
-add_custom_target(wamnet_crate DEPENDS "${WAMNET_LIBRARY}")
+# parsing and the bounded block cache), linked statically. Its C symbols stay
+# private: exports.txt admits none.
+include("${PROJECT_SOURCE_DIR}/cmake/RustCrate.cmake")
+wam_add_rust_crate(wamnet "${CMAKE_CURRENT_SOURCE_DIR}/rust/wamnet")
 
 add_library(WAMKit SHARED wamkit.mm wamkit_http_reader.mm "${PROJECT_SOURCE_DIR}/packaging/quicklook/wam_thumbnail_frame.mm" include/WAMKit/WAMKit.h include/WAMKit/WAMKitObjC.h include/WAMKit/WAMCaption.h)
 set_target_properties(WAMKit PROPERTIES FRAMEWORK TRUE FRAMEWORK_VERSION A
@@ -43,8 +33,7 @@ target_include_directories(WAMKit PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT
 set_source_files_properties("${PROJECT_SOURCE_DIR}/packaging/quicklook/wam_thumbnail_frame.mm" PROPERTIES
   COMPILE_DEFINITIONS WAM_THUMBNAIL_LINKS_NATIVE_DECODERS=1 COMPILE_OPTIONS "-fobjc-arc")
 target_compile_options(WAMKit PRIVATE -fobjc-arc -Wall -Wextra)
-add_dependencies(WAMKit wamnet_crate)
-target_link_libraries(WAMKit PRIVATE "${WAMNET_LIBRARY}" wam_macos_native_session_system${wamkit_native} wamkit_public_layer
+target_link_libraries(WAMKit PRIVATE wam_rust_wamnet wam_macos_native_session_system${wamkit_native} wamkit_public_layer
   wam_caption_runtime "-framework AppKit" "-framework AVFoundation" "-framework CoreMedia" "-framework VideoToolbox" "-framework Foundation")
 target_link_options(WAMKit PRIVATE "LINKER:-u,_wam_caption_create_v1" "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/exports.txt")
 set_property(TARGET WAMKit APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/exports.txt" "${PROJECT_SOURCE_DIR}/scripts/package_wamkit.py")
@@ -57,9 +46,6 @@ add_custom_command(TARGET WAMKit POST_BUILD
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/package_wamkit.py"
     --framework "$<TARGET_BUNDLE_DIR:WAMKit>" --source "${PROJECT_SOURCE_DIR}" --ffmpeg "${WAM_FFMPEG_LGPL_ROOT}")
 if(BUILD_TESTING)
-  add_test(NAME wamkit_rust COMMAND ${WAMNET_ENV} "${WAMKIT_CARGO}" test --offline --manifest-path "${WAMNET_DIR}/Cargo.toml")
-  add_test(NAME wamkit_rust_lint COMMAND ${WAMNET_ENV} sh -c
-    "'${WAMKIT_CARGO}' fmt --check --manifest-path '${WAMNET_DIR}/Cargo.toml' && '${WAMKIT_CARGO}' clippy --offline --all-targets --manifest-path '${WAMNET_DIR}/Cargo.toml' -- -D warnings")
   add_test(NAME wamkit_abi COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/wamkit_abi_test.py"
     "$<TARGET_FILE:WAMKit>" "${CMAKE_CURRENT_SOURCE_DIR}/exports.txt")
   add_test(NAME wamkit_headers COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/wamkit_header_test.py"

@@ -26,6 +26,15 @@ runs:
       run: |
         sudo xcode-select -s "$WAM_XCODE_APP"
         xcrun --show-sdk-version
+    # cmake/RustCrate.cmake builds the std-only Rust crates (WAMKit's wamnet);
+    # the hosted images carry rustup, which installs the pinned toolchain.
+    - name: Install the pinned Rust toolchain
+      shell: bash
+      run: |
+        set -euo pipefail
+        rustup toolchain install "$WAM_RUST_VERSION" --profile minimal --component clippy,rustfmt
+        rustup default "$WAM_RUST_VERSION"
+        cargo --version
     # Qt comes from the pinned installer: Homebrew's qt formula pulls node and
     # llvm, and llvm has no bottle for this runner, so brew spent the whole job
     # compiling it (v0.4.34, 2026-09-22).
