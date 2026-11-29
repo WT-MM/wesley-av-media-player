@@ -15,6 +15,7 @@
 #include <QTemporaryDir>
 
 #include <algorithm>
+#include <clocale>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -284,10 +285,97 @@ void sweepNeverOutlivesItsMedia(wam::qt::AppSettings& settings,
   });
 }
 
+
+// K-05 (B020, 03cfadb): on the mpv route a new lineage (stop, owner error,
+// core replacement) left an open scrub gesture behind; its in-flight seek
+// was never aborted and a later abort could reach the replacement core.
+// Rule: for any interleaving of drag, preview, release, seek progress,
+// replies, restarts and timeouts, starting a new lineage ends the gesture --
+// no scrub, no armed watchdog -- and nothing from the old lineage (a reply,
+// a restart, a timeout for any old command id) revives one or retires the
+// next gesture's command.
+void newLineageEndsTheScrub() {
+  forAll("K-05 a new mpv lineage ends the scrub gesture", 0xB7401, 150,
+         [](Random& random, std::ostream& describe) {
+    PlayerController controller;
+    if (!Access::initializeEngine(controller)) {
+      describe << "no libmpv client";
+      return false;
+    }
+    const auto ready = Access::makeRendererReady(controller);
+    std::uint64_t serial = 200;
+    const auto seed = [&] {
+      ++serial;
+      Access::seedCommittedMedia(
+          controller,
+          QUrl(QStringLiteral("wam-test://scrub/lineage-%1").arg(serial)),
+          serial, ready, static_cast<std::int64_t>(serial), 1, 2, 0, true);
+      Access::setDuration(controller, 600.0);
+      Access::setCachedTransportState(controller, 10.0, random.chance(1, 2),
+                                      false, false);
+    };
+    seed();
+    std::vector<std::uint64_t> old;  // command ids of retired lineages
+    std::vector<std::uint64_t> seen;  // command ids of this lineage
+    const int steps = static_cast<int>(random.range(4, 30));
+    for (int step = 0; step < steps; ++step) {
+      const double t = static_cast<double>(random.range(0, 5990)) / 10.0;
+      const std::uint64_t now = Access::scrubCommand(controller);
+      if (now != 0 && (seen.empty() || seen.back() != now)) {
+        seen.push_back(now);
+      }
+      switch (random.range(0, 9)) {
+        case 0: describe << " begin"; controller.beginScrub(); break;
+        case 1: describe << " preview(" << t << ')'; controller.previewSeekTo(t); break;
+        case 2: describe << " release(" << t << ')'; controller.endScrub(t); break;
+        case 3: describe << " seek-started"; Access::scrubSeekStarted(controller); break;
+        case 4: describe << " reply"; Access::scrubCommandReply(controller, now); break;
+        case 5: describe << " restart(" << t << ')'; Access::scrubRestart(controller, t); break;
+        case 6: describe << " playback-restart"; Access::scrubPlaybackRestart(controller); break;
+        case 7: describe << " timeout"; Access::scrubTimeout(controller, now); break;
+        default: {
+          describe << " NEW-LINEAGE";
+          Access::startNewLineage(controller);
+          old.insert(old.end(), seen.begin(), seen.end());
+          seen.clear();
+          if (Access::hasScrub(controller) ||
+              Access::scrubTimeoutActive(controller) ||
+              Access::scrubCommand(controller) != 0) {
+            describe << ": the gesture survived its lineage";
+            return false;
+          }
+          seed();
+          break;
+        }
+      }
+      // Old-lineage traffic changes nothing.
+      if (!old.empty() && random.chance(1, 2)) {
+        const std::uint64_t stale = old[static_cast<std::size_t>(
+            random.range(0, static_cast<std::int64_t>(old.size()) - 1))];
+        const bool had = Access::hasScrub(controller);
+        const std::uint64_t before = Access::scrubCommand(controller);
+        describe << " stale(" << stale << ')';
+        Access::scrubCommandReply(controller, stale);
+        Access::scrubTimeout(controller, stale);
+        if (Access::hasScrub(controller) != had ||
+            Access::scrubCommand(controller) != before) {
+          describe << ": a retired lineage's command " << stale
+                   << " moved the live gesture";
+          return false;
+        }
+      }
+    }
+    controller.stop();
+    return true;
+  });
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
+  // libmpv refuses a non-C numeric locale, which QCoreApplication sets.
+  std::setlocale(LC_NUMERIC, "C");
   QTemporaryDir dir;
   wam::StateStore store(std::filesystem::path(dir.path().toStdString()) /
                         "state.tsv");
@@ -304,6 +392,7 @@ int main(int argc, char** argv) {
   }
   everyOpenGetsItsOwnWindow();
   sweepNeverOutlivesItsMedia(settings, dir.path());
+  newLineageEndsTheScrub();
   if (failures != 0) {
     std::cerr << failures << " controller bug propert(ies) failed\n";
     return EXIT_FAILURE;
