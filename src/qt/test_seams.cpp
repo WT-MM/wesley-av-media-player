@@ -231,6 +231,7 @@ void reportWindows(const WindowManager &windows) {
         .add("vnat", videoNaturalSize(window))
         .add("vmax", player->maximumVolume(), 4)
         .add("padded", rootFlag(window, "fillScreenPadded"))
+        .add("pip", rootFlag(window, "pictureInPicture"))
         .add("fullscreen", quick != nullptr ? (quick->visibility() == QWindow::FullScreen ? 1 : 0) : -1)
         .add("osd", childFlag(window, "volumeOsd", "shown"))
         .add("tlalpha", quick != nullptr ? macos_window_chrome::titlebarControlsAlpha(quick) : -1.0, 3)
@@ -456,6 +457,9 @@ constexpr Verb kVerbs[] = {
        const bool saved = macos_window_chrome::captureWindowToFile(quick, path);
        Report(QLatin1StringView("VIDEOGRAB")).add("idx", c.index()).add("saved", saved).add("path", path);
      }},
+    // pip:<i>: the Picture in Picture command; each toggle logs a WAM_PIP
+    // line of the NSWindow's real level, collection behavior and frame.
+    {QLatin1StringView("pip"), [](const VerbContext &c) { triggerAction(c, QStringLiteral("pictureInPicture")); }},
     // mute:<i>: the Mute command.
     {QLatin1StringView("mute"), [](const VerbContext &c) { triggerAction(c, QStringLiteral("mute")); }},
     // scroll:<i>:<dx>:<dy>:<count>[:<phase>[:<inverted>[:<fx>:<fy>]]]: <count>

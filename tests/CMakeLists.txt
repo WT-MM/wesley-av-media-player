@@ -398,6 +398,12 @@ target_compile_options(wam_scroll_gesture_test PRIVATE
   -Wall -Wextra -Wpedantic)
 add_test(NAME scroll_gesture COMMAND wam_scroll_gesture_test)
 
+# Picture in Picture's parking frame, header-only and Qt-free for the same
+# reason as the scroll model above.
+add_executable(wam_picture_in_picture_geometry_test picture_in_picture_geometry_test.cpp)
+target_include_directories(wam_picture_in_picture_geometry_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME picture_in_picture_geometry COMMAND wam_picture_in_picture_geometry_test)
+
 # The app's sources once, with the Qt-side test seams (WAM_QT_TEST_SEAMS) and
 # without the macOS native playback owner, which these controller and core
 # tests replace with injected mpv and preview seams. The window manager needs

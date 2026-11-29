@@ -321,6 +321,25 @@ public:
   // black window on every screen, ordered directly beneath this player window
   // and above everything else. `opacity` is 0..1 black coverage.
   Q_INVOKABLE void setTheaterDim(bool enabled, qreal opacity);
+
+  // --- Picture in Picture -----------------------------------------------
+  // On: remembers this window's frame, level and collection behavior, parks
+  // it small in the bottom-right corner of its screen (see
+  // picture_in_picture_geometry.hpp; `videoWidth` x `videoHeight` is only the
+  // aspect, and the exact container aspect wins when known, as for every
+  // other geometry command here), floats it at NSFloatingWindowLevel and
+  // lets it join every Space, other apps' full-screen Spaces included. The
+  // window stays an ordinary movable, resizable window. Off: puts all three
+  // back exactly as they were -- which, under the WAM_TEST_BACKGROUND seam,
+  // is the floating level the seam set, not NSNormalWindowLevel.
+  //
+  // Asked to turn on in native fullscreen, it leaves fullscreen first and
+  // finishes on AppKit's did-exit notification, returning true at once.
+  // Only the NSWindow changes, so both playback routes behave identically.
+  // Returns whether the request was carried out (or, from fullscreen,
+  // started); false leaves the window untouched.
+  Q_INVOKABLE bool setPictureInPicture(bool enabled, qreal videoWidth,
+                                       qreal videoHeight);
   // Drives the title band's reveal caret (qml/Main.qml). Returns whether a
   // Finder window was actually asked for, so the caller -- and the log line
   // this leaves behind -- can tell a declined reveal from a completed one.
@@ -372,6 +391,22 @@ private:
   qreal requestedVividBoost_{1.0};
   // Nulled when the boost is off; only runs while the mode is active.
   QTimer *headroomWatch_{nullptr};
+
+  // Picture in Picture: whether it is on, and what to restore when it goes
+  // off. AppKit types are held as their plain values so this header stays
+  // free of AppKit (NSWindowLevel is an NSInteger, the behavior an
+  // NSUInteger mask, the frame in AppKit's bottom-left screen coordinates).
+  // Independent of frameMode_: the level and behavior must come back even
+  // after Actual Size or a fit moved the parked window.
+  bool pictureInPicture_{false};
+  QRectF pipRestoreFrame_;
+  long pipRestoreLevel_{0};
+  unsigned long pipRestoreBehavior_{0};
+  // Retained one-shot NSWindowDidExitFullScreenNotification observer (id,
+  // stored bridge-retained) while an entry from fullscreen waits for the
+  // exit transition; removed when it fires, is superseded, or in the
+  // destructor.
+  void *pipFullScreenExitObserver_{nullptr};
 };
 
 } // namespace wam::qt

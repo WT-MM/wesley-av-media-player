@@ -282,6 +282,12 @@ Platform.MenuBar {
         }
         Platform.MenuSeparator {}
         ActionMenuItem { command: root.commands.fullScreenToggle }
+        // Ctrl-Cmd-P (Qt's Meta is the Control key on macOS): Cmd-modified,
+        // so it cannot eat typed text, and unbound anywhere else.
+        ActionMenuItem {
+            command: root.commands.pictureInPicture
+            shortcut: "Meta+Ctrl+P"
+        }
         Platform.MenuSeparator {}
         // QuickTime-style floating window: the windowed frame hugs the
         // video's aspect ratio (no letterbox bars).

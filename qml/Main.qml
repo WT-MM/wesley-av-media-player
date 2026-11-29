@@ -86,6 +86,11 @@ ApplicationWindow {
     // does. The mode itself lives on the chrome bridge, which changes it only
     // when the frame change was really issued.
     readonly property bool fillScreenPadded: root.windowChrome ? root.windowChrome.fillScreenPadded : false
+    // "Picture in Picture" (View menu, Ctrl-Cmd-P, and the transport button):
+    // this window is parked small in a screen corner, floating above other
+    // windows on every Space -- see togglePictureInPicture below. Per window
+    // and not persisted, like the other viewing modes.
+    property bool pictureInPicture: false
 
     // --- Vivid boost and Theater dim -------------------------------------
     //
@@ -206,11 +211,14 @@ ApplicationWindow {
     // minimum-width corner on-aspect, but never raise it above 360 -- a
     // portrait video's derived height is already well above 360, so the
     // ordinary floor stays put and does no harm there.
+    // Picture in Picture lowers both floors (to 160 wide, 90 tall) so the
+    // parked ~360pt frame is not clamped back up to an ordinary window.
     readonly property real effectiveMinimumHeight: {
+        const floor = root.pictureInPicture ? 90 : 360;
         if (!root.windowHugsVideoActive)
-            return 360;
+            return floor;
         const derived = root.minimumWidth / (root.videoNaturalSize.width / root.videoNaturalSize.height);
-        return derived < 360 ? derived : 360;
+        return derived < floor ? derived : floor;
     }
     readonly property bool nativeDialogVisible:
         (mediaDialogLoader.item && mediaDialogLoader.item.visible)
@@ -222,7 +230,7 @@ ApplicationWindow {
     visible: true
     width: 1180
     height: 720
-    minimumWidth: 560
+    minimumWidth: root.pictureInPicture ? 160 : 560
     minimumHeight: root.effectiveMinimumHeight
     title: controller.hasMedia && controller.mediaTitle.length > 0 ? controller.mediaTitle + " — WAM" : "WAM"
     color: "transparent"
@@ -498,6 +506,31 @@ ApplicationWindow {
             return false;
         if (!root.windowChrome.setFillScreenPadded(!root.fillScreenPadded))
             return false;
+        root.revealControls();
+        return true;
+    }
+
+    // "Picture in Picture": park this window small in its screen's
+    // bottom-right corner, floating above other windows on every Space, and
+    // put it back exactly as it was on the second toggle. All of it is the
+    // NSWindow (MacWindowChrome::setPictureInPicture), so it is identical on
+    // both playback routes; the bridge also forgets a padded fill's restore
+    // frame, as Actual Size and Fit to Screen do. From fullscreen the native
+    // side leaves fullscreen first; entering fullscreen turns this off first
+    // (PlayerActions.fullScreenToggle). Returns false when it could not act.
+    function togglePictureInPicture() {
+        if (!root.windowChrome)
+            return false;
+        const entering = !root.pictureInPicture;
+        // The minimum size is relaxed BEFORE the window shrinks and restored
+        // only AFTER it has grown back: Qt resizes a window that is smaller
+        // than a newly raised minimum, which would fight either frame.
+        root.pictureInPicture = true;
+        if (!root.windowChrome.setPictureInPicture(entering, root.videoNaturalSize.width, root.videoNaturalSize.height)) {
+            root.pictureInPicture = !entering;
+            return false;
+        }
+        root.pictureInPicture = entering;
         root.revealControls();
         return true;
     }
@@ -1615,6 +1648,7 @@ ApplicationWindow {
             vividAvailable: root.vividAvailable
             vividBoost: root.vividBoostApplied
             theaterActive: root.theaterDimEnabled
+            pictureInPictureActive: root.pictureInPicture
         }
 
         Timer {

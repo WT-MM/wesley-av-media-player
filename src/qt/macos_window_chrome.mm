@@ -12,6 +12,7 @@
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
 
+#include "picture_in_picture_geometry.hpp"
 #include "test_seams.hpp"
 #include "platform/macos/native_embedding_support.hpp"
 
@@ -1147,6 +1148,11 @@ MacWindowChrome::~MacWindowChrome() {
     [NSEvent removeMonitor:monitor];
     titlebarClickMonitor_ = nullptr;
   }
+  if (pipFullScreenExitObserver_ != nullptr) {
+    id observer = (__bridge_transfer id)pipFullScreenExitObserver_;
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
+    pipFullScreenExitObserver_ = nullptr;
+  }
   // The window is going away, so the overlay must go with it -- this is the
   // close/quit half of the cleanup matrix. Explicit rather than left to the
   // controller's own dealloc, so the overlay is gone before the last frame of
@@ -1248,6 +1254,128 @@ QRectF toQRect(NSRect rect) { return QRectF::fromCGRect(NSRectToCGRect(rect)); }
 NSRect toNSRect(const QRectF &rect) { return NSRectFromCGRect(rect.toCGRect()); }
 
 } // namespace
+
+// ------------------------------------------------------ picture in picture
+
+bool MacWindowChrome::setPictureInPicture(bool enabled, qreal videoWidth,
+                                          qreal videoHeight) {
+  namespace chrome = wam::macos_window_chrome;
+  NSWindow *nsWindow = chrome::nsWindowFor(window_);
+  if (nsWindow == nil)
+    return false;
+
+  // Any entry still waiting on a fullscreen exit is superseded by this call.
+  // Cancelling one that never touched the window is a complete "off".
+  if (pipFullScreenExitObserver_ != nullptr) {
+    id observer = (__bridge_transfer id)pipFullScreenExitObserver_;
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
+    pipFullScreenExitObserver_ = nullptr;
+    if (!enabled)
+      return true;
+  }
+  if (enabled == pictureInPicture_)
+    return true;
+
+  if (enabled && (nsWindow.styleMask & NSWindowStyleMaskFullScreen)) {
+    // Leave fullscreen first. The exit is an asynchronous AppKit transition
+    // that ends by restoring the pre-fullscreen frame, so parking the window
+    // before it has finished would be overwritten; finish on did-exit instead.
+    // Qt follows the exit through its own window delegate, exactly as it does
+    // for the green button, so QML's `visibility` stays honest.
+    //
+    // Even did-exit is early for the corner, though. Measured on a laptop
+    // display: visibleFrame still reads the whole screen (Dock and menu bar
+    // not yet back) at did-exit and 150ms later, and the real frame by 300ms,
+    // so parking at did-exit put the mini player under the Dock. Hence a
+    // fixed 500ms. Known ceiling: a slower machine could need longer; the
+    // upgrade is re-parking once the visible frame changes. The observer
+    // stays registered through the wait, so turning the mode off meanwhile
+    // (which removes it) is what cancels the entry.
+    const QPointer<MacWindowChrome> guard(this);
+    id observer = [NSNotificationCenter.defaultCenter
+        addObserverForName:NSWindowDidExitFullScreenNotification
+                    object:nsWindow
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *) {
+                  dispatch_after(
+                      dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2),
+                      dispatch_get_main_queue(), ^{
+                        MacWindowChrome *self = guard.data();
+                        if (self != nullptr &&
+                            self->pipFullScreenExitObserver_ != nullptr)
+                          self->setPictureInPicture(true, videoWidth,
+                                                    videoHeight);
+                      });
+                }];
+    pipFullScreenExitObserver_ = (__bridge_retained void *)observer;
+    [nsWindow toggleFullScreen:nil];
+    return true;
+  }
+
+  if (!enabled) {
+    if (!chrome::applyWindowFrame(nsWindow, toNSRect(pipRestoreFrame_),
+                                  *frameChangeInFlight_))
+      return false;
+    nsWindow.level = pipRestoreLevel_;
+    nsWindow.collectionBehavior = pipRestoreBehavior_;
+  } else {
+    NSScreen *screen = chrome::screenFor(nsWindow);
+    if (screen == nil)
+      return false;
+    const NSRect visible = screen.visibleFrame;
+    if (!exactDisplaySize_.empty()) {
+      const auto aspect = media::displayAspect(exactDisplaySize_);
+      videoWidth = aspect.numerator;
+      videoHeight = aspect.denominator;
+    }
+    const PipRect parked = pictureInPictureFrame(
+        {NSMinX(visible), NSMinY(visible), NSWidth(visible), NSHeight(visible)},
+        videoWidth > 0 && videoHeight > 0 ? videoWidth / videoHeight : 0.0);
+    // Computed here, not by AppKit: a held aspect-lock arm must not bend it.
+    chrome::disarmAspectLock();
+    const NSRect current = nsWindow.frame;
+    if (!chrome::applyWindowFrame(nsWindow,
+                                  NSMakeRect(parked.x, parked.y, parked.width,
+                                             parked.height),
+                                  *frameChangeInFlight_))
+      return false;
+    pipRestoreFrame_ = toQRect(current);
+    pipRestoreLevel_ = nsWindow.level;
+    pipRestoreBehavior_ = nsWindow.collectionBehavior;
+    nsWindow.level = NSFloatingWindowLevel;
+    // CanJoinAllSpaces excludes MoveToActiveSpace, and FullScreenAuxiliary
+    // excludes FullScreenPrimary/None; AppKit throws on a mask holding both
+    // halves of either pair. Auxiliary also turns the green button into a
+    // plain zoom while floating, so fullscreen is reached only through the
+    // path that turns this mode off first (qml/PlayerActions.qml).
+    nsWindow.collectionBehavior =
+        (pipRestoreBehavior_ & ~(NSWindowCollectionBehaviorMoveToActiveSpace |
+                                 NSWindowCollectionBehaviorFullScreenPrimary |
+                                 NSWindowCollectionBehaviorFullScreenNone)) |
+        NSWindowCollectionBehaviorCanJoinAllSpaces |
+        NSWindowCollectionBehaviorFullScreenAuxiliary;
+  }
+  pictureInPicture_ = enabled;
+  // A deliberate geometry command: neither the zoom toggle's nor the padded
+  // fill's "put it back" means anything after it.
+  setFrameMode(FrameFree{});
+  // One line per toggle, read back off the NSWindow itself: what a scripted
+  // round asserts instead of a screenshot.
+  const NSRect frame = nsWindow.frame;
+  qInfo().noquote() << QStringLiteral(
+                           "WAM_PIP enabled=%1 level=%2 behavior=0x%3 "
+                           "frame=%4,%5 %6x%7")
+                           .arg(enabled ? 1 : 0)
+                           .arg(static_cast<qlonglong>(nsWindow.level))
+                           .arg(static_cast<qulonglong>(
+                                    nsWindow.collectionBehavior),
+                                0, 16)
+                           .arg(NSMinX(frame))
+                           .arg(NSMinY(frame))
+                           .arg(NSWidth(frame))
+                           .arg(NSHeight(frame));
+  return true;
+}
 
 void MacWindowChrome::setFrameMode(FrameMode mode) {
   const bool wasPadded = fillScreenPadded();

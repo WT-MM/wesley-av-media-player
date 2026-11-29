@@ -21,6 +21,7 @@ FocusScope {
     property bool vividAvailable: true
     property real vividBoost: 1.6
     property bool theaterActive: false
+    property bool pictureInPictureActive: false
     property bool compact: width < 560
     // When the inline slider can't fit, the speaker icon stays in place and
     // a small glass flyout with a vertical slider takes over -- QuickTime-
@@ -93,6 +94,7 @@ FocusScope {
         || editButton.down
         || vividButton.down
         || theaterButton.down
+        || pipButton.down
         || fullscreenButton.down
     readonly property int elapsedWholeSeconds: Math.floor(timeline.displayPosition)
     signal interaction
@@ -802,6 +804,9 @@ FocusScope {
 
         IconButton {
             id: editButton
+            // A mini player cannot host the Quick Edit sheet, and its narrow
+            // bar needs the room -- see pipButton for the arithmetic.
+            visible: !root.pictureInPictureActive
             anchors.verticalCenter: parent.verticalCenter
             compact: true
             toolTipClearItem: glass
@@ -820,7 +825,7 @@ FocusScope {
         // the minimum width with no compact fallback (see utilityCluster).
         IconButton {
             id: vividButton
-            visible: root.width >= 420
+            visible: root.width >= 420 && !root.pictureInPictureActive
             anchors.verticalCenter: parent.verticalCenter
             compact: true
             toolTipClearItem: glass
@@ -842,7 +847,7 @@ FocusScope {
 
         IconButton {
             id: theaterButton
-            visible: root.width >= 480
+            visible: root.width >= 480 && !root.pictureInPictureActive
             anchors.verticalCenter: parent.verticalCenter
             compact: true
             toolTipClearItem: glass
@@ -854,6 +859,29 @@ FocusScope {
                 : "Theater dim \u2014 darken everything around the player (" + root.actions.theater.keyName + ")"
             onClicked: {
                 root.actions.theater.trigger();
+                root.interaction();
+            }
+        }
+
+        // Picture in Picture. Measured (`layout` verb) the full cluster is
+        // 222pt with this button, which clears the centred 108pt play cluster
+        // only from a ~596pt bar up, so below 600 it shows only while the
+        // mode is on -- where Quick Edit, Vivid and Theater stand down instead
+        // (all still on their keys and the View menu), leaving at most rate,
+        // captions, this and fullscreen: clear of the play cluster at every
+        // bar width down to ~308pt (a 332pt window).
+        IconButton {
+            id: pipButton
+            visible: root.width >= 600 || root.pictureInPictureActive
+            anchors.verticalCenter: parent.verticalCenter
+            compact: true
+            toolTipClearItem: glass
+            iconName: "pip"
+            selected: root.pictureInPictureActive
+            accessibleName: root.pictureInPictureActive ? "Exit Picture in Picture" : "Picture in Picture"
+            toolTip: accessibleName + " (" + root.actions.pictureInPicture.keyName + ")"
+            onClicked: {
+                root.actions.pictureInPicture.trigger();
                 root.interaction();
             }
         }

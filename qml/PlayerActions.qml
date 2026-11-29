@@ -195,6 +195,11 @@ QtObject {
         scope: "stage"
         enabled: actions.mediaLoaded
         onActivated: {
+            // A floating, all-Spaces window cannot enter fullscreen (its
+            // collection behavior forbids it), so Picture in Picture goes
+            // off first and fullscreen's own "windowed" frame is the real one.
+            if (!actions.fullScreen && actions.window.pictureInPicture)
+                actions.window.togglePictureInPicture();
             actions.window.visibility = actions.fullScreen ? Window.Windowed : Window.FullScreen;
             actions.window.revealControls();
         }
@@ -261,6 +266,16 @@ QtObject {
         checked: actions.hasWindow && actions.window.theaterDimEnabled
         onActivated: actions.window.toggleTheaterDim()
     }
+    // Small, floating, on every Space; per window. Its key, Ctrl-Cmd-P, is a
+    // menu key equivalent (AppMenuBar.qml).
+    readonly property Command pictureInPicture: Command {
+        text: "Picture in Picture"
+        keyName: "\u2303\u2318P"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.window.pictureInPicture
+        onActivated: actions.window.togglePictureInPicture()
+    }
     // Pause every window, then hide the app; unhiding leaves them paused.
     readonly property Command hideAndPauseAll: Command {
         text: "Hide and Pause All"
@@ -280,7 +295,7 @@ QtObject {
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
         leaveFullScreen, actualSize, fitToScreen, fillScreenPadded, windowHugsVideo, vivid,
-        theater, hideAndPauseAll, closeWindow
+        theater, pictureInPicture, hideAndPauseAll, closeWindow
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

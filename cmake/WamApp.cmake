@@ -264,6 +264,7 @@ if(APPLE)
   target_sources(wam PRIVATE
     src/qt/macos_window_chrome.hpp
     src/qt/macos_window_chrome.mm
+    src/qt/picture_in_picture_geometry.hpp
     src/qt/macos_video_service_cleanup.mm)
   # ARC only for the window-chrome helper: the playback .mm sources are
   # ARC-agnostic by design and pay per-frame retain/release costs under ARC.
