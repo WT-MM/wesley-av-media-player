@@ -22,6 +22,7 @@
 #include <OpenGL/gl3.h>
 
 #include <algorithm>
+#include <ctime>
 #include <cmath>
 #include <utility>
 #include <vector>
@@ -37,6 +38,7 @@ namespace {
 // samples it. A frame that has not finished by then is drawn anyway (the
 // alternative is a stalled window); a GL fence this late means a hung GPU.
 constexpr GLuint64 kFenceTimeoutNs = 250'000'000;
+constexpr GLuint64 kFencePollNs = 100'000;
 
 // One IOSurface seen twice: as the colour attachment of an OpenGL FBO that
 // mpv renders into, and as an MTLTexture the scene graph samples.
@@ -278,15 +280,31 @@ class MpvMetalNode final : public QSGNode {
         // IOSurface row 0, which is exactly the row Metal samples as top.
         core_->render(int(target.framebuffer), target.used.width(),
                       target.used.height(), false);
-        GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (fence != nullptr) {
-          glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, kFenceTimeoutNs);
-          glDeleteSync(fence);
-        }
+        waitForGpu();
       }
     }
     due_ = false;
     gl_->doneCurrent();
+  }
+
+  // Waits for mpv's GL commands to complete before the Metal pass samples
+  // the surface. Not glClientWaitSync with a timeout or glFinish: Apple's GL
+  // implements both as a cthread_yield spin, which burned the render
+  // thread's core for the whole GPU latency (measured: the bulk of the
+  // fallback's extra CPU under Metal). A zero-timeout poll plus a 100 us
+  // sleep yields instead, at <= 100 us of added latency.
+  static void waitForGpu() {
+    GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (fence == nullptr) return;
+    GLenum state = glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+    for (GLuint64 waited = 0;
+         state == GL_TIMEOUT_EXPIRED && waited < kFenceTimeoutNs;
+         waited += kFencePollNs) {
+      struct timespec pause{0, long(kFencePollNs)};
+      nanosleep(&pause, nullptr);
+      state = glClientWaitSync(fence, 0, 0);
+    }
+    glDeleteSync(fence);
   }
 
   void hideQuad() {
