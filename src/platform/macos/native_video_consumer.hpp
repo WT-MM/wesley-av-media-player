@@ -103,18 +103,12 @@ struct NativeVideoConsumerFacts {
   std::uint64_t lastOutputEventSequence{0};
   std::uint64_t discardedPrerollFrames{0};
   std::uint64_t discardedLateFrames{0};
-  // Compressed open-GOP leading pictures retired without decode because the
-  // random-access sample this decode began on presents after them.
-  std::uint64_t discardedLeadingPictures{0};
-  media::MediaTime nextDueMediaTime{};
   std::uint64_t nextDueHostTicks{0};
   std::size_t decodedQueueDepth{0};
   bool configured{false};
   bool endOfStreamBegun{false};
-  bool endOfStreamDone{false};
   bool heldFrame{false};
   bool outputBlocked{false};
-  bool nextDueKnown{false};
   media::MediaGeneration previewQuiesceGeneration{0};
   bool previewQuiesceStarted{false};
   bool previewQuiesced{false};
@@ -125,9 +119,6 @@ struct NativeVideoConsumerFacts {
 };
 
 struct NativeVideoConsumerQuarantineFacts {
-  std::uint64_t rejectedCreates{0};
-  std::uint64_t transfers{0};
-  std::uint64_t recoveries{0};
   bool quarantined{false};
 };
 

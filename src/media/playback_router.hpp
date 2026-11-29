@@ -140,14 +140,10 @@ enum class State : std::uint8_t {
 [[nodiscard]] constexpr bool ownsNativeTransport(State state) noexcept {
   return state >= State::NativePreparing && state <= State::NativeStopFailed;
 }
-[[nodiscard]] constexpr bool ownsFallbackTransport(State state) noexcept {
-  return state >= State::FallbackCreating && state <= State::FallbackStopping;
-}
-// The two ranges above depend on the declaration order of State.
+// The range above depends on the declaration order of State.
 static_assert(!ownsNativeTransport(State::Idle) &&
               ownsNativeTransport(State::NativeStopFailed) &&
-              !ownsNativeTransport(State::FallbackCreating) &&
-              ownsFallbackTransport(State::FallbackStopping));
+              !ownsNativeTransport(State::FallbackCreating));
 // The native phases that own no timer of their own and need a host deadline.
 [[nodiscard]] constexpr bool isBoundedNativePhase(State state) noexcept {
   return state == State::NativePreparing || state == State::NativeStarting ||

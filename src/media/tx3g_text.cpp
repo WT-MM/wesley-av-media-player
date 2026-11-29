@@ -134,10 +134,8 @@ void parseStylBody(std::string_view body, std::vector<Tx3gStyleRecord>* records,
     Tx3gStyleRecord record;
     record.startChar = readU16(r);
     record.endChar = readU16(r + 2);
-    record.fontId = readU16(r + 4);
     record.faceStyleFlags = r[6];
     record.fontSize = r[7];
-    record.textColorRgba = readU32(r + 8);
     records->push_back(record);
     offset += kStyleRecordBytes;
   }
