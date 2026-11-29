@@ -702,6 +702,65 @@ void mpeg2SeeksStartOnASequenceHeader() {
   });
 }
 
+// TS-13 (B310 4ebfd7a): the duration came from the last PCR, which a mux
+// sends 0.7-0.9 s ahead of the media it clocks, so every file was stated short
+// and its real tail truncated. Rule: for any stream of video and ADTS audio
+// -- audio ending with the video or up to a second after it, timestamps
+// possibly crossing the 33-bit wrap -- the stated duration covers the last
+// sample of each track read from the origin (its PTS plus its duration), and
+// overshoots the later of them by at most one video frame.
+void durationCoversEverySample() {
+  forAll("TS-13 the stated duration covers the last sample of every track",
+         0xB2900, 150, [](Random& random, std::ostream& describe) {
+    Stream stream = makeStream(random);
+    std::fill(stream.counterRestart.begin(), stream.counterRestart.end(), -1);
+    const std::size_t count = stream.units.size();
+    const std::uint64_t videoEnd = stream.firstPts + count * kFrameTicks;
+    const std::uint64_t audioEnd =
+        videoEnd + static_cast<std::uint64_t>(random.range(0, 25)) * kAudioFrameTicks;
+    ts::Mux out;
+    out.tables(kVideoPid, {{0x1B, kVideoPid}, {0x0F, kAudioPid}});
+    std::uint64_t audio = stream.firstPts;
+    for (std::size_t k = 0; k <= count; ++k) {
+      const std::uint64_t pts = stream.firstPts + k * kFrameTicks;
+      if (k < count) {
+        out.write(kVideoPid, ts::pes(0xE0, pts % kWrap, std::nullopt, stream.units[k].bytes),
+                  (pts - 63'000) % kWrap, stream.units[k].key);
+      }
+      for (; audio < audioEnd && (audio < pts + kFrameTicks || k == count);
+           audio += kAudioFrameTicks) {
+        out.write(kAudioPid, ts::pes(0xC0, audio % kWrap, std::nullopt,
+                                     adtsFrame(random, static_cast<std::size_t>(random.range(60, 400)))));
+      }
+    }
+    const Bytes file = out.take();
+    const MpegTsPrepareOutcome prepared =
+        prepareMpegTs(std::make_shared<ts::MemoryReader>(file), "duration.ts", {});
+    describe << count << " video units from " << stream.firstPts << ", audio "
+             << (audioEnd - videoEnd) << " ticks longer";
+    if (prepared.asset == nullptr) {
+      describe << "; refused: " << prepared.message;
+      return false;
+    }
+    const auto stated = mediaTimeToTicks(prepared.asset->descriptor()->duration,
+                                         kTimestampHz, 1, TickRounding::Floor);
+    const Walk video = walk(file, std::nullopt, count + 1);
+    const AudioWalk sound = walkAudio(file, MediaTime{0, 1}, 100'000);
+    if (!stated || video.units.size() != count || sound.pts.empty()) {
+      describe << "; read " << video.units.size() << " video, " << sound.pts.size()
+               << " audio units " << video.failure << sound.failure;
+      return false;
+    }
+    const std::int64_t origin = prepared.asset->originTick();
+    const std::int64_t videoLast = video.units.back().pts + kFrameTicks - origin;
+    const std::int64_t audioLast = sound.pts.back() + kAudioFrameTicks - origin;
+    describe << "; duration " << *stated << " ticks, video ends " << videoLast
+             << ", audio ends " << audioLast;
+    return *stated >= videoLast && *stated >= audioLast &&
+           *stated <= std::max(videoLast, audioLast) + static_cast<std::int64_t>(kFrameTicks);
+  });
+}
+
 // TS-08 (B131): the routing probe used its own three-sync check, so a file
 // whose first bytes repeated 0x47 at three strides routed to the TS demuxer
 // that then disagreed, and sync runs at a non-zero start were missed. Rule:
@@ -827,6 +886,7 @@ int main(int argc, char** argv) {
   everyTransportSuffixRoutesToTheDemuxer();
   everyDroppedSoundtrackIsNamed();
   mpeg2SeeksStartOnASequenceHeader();
+  durationCoversEverySample();
   if (failures != 0) {
     std::cerr << failures << " MPEG-TS bug propert(ies) failed\n";
     return EXIT_FAILURE;
