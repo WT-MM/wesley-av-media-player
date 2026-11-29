@@ -1,0 +1,16 @@
+[package]
+name = "wsc"
+description = "WSC (WAM Screen Codec) research codec: lossless screen content, bitstream v1"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "wsc"
+path = "src/bin/wsc.rs"
+
+[dependencies]

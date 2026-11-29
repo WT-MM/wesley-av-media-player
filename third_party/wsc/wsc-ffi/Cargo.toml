@@ -1,0 +1,14 @@
+[package]
+name = "wsc-ffi"
+description = "C ABI for the WSC research codec (the only crate with unsafe code)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "wsc_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+wsc = { path = "../wsc" }
