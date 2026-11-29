@@ -41,15 +41,16 @@ Each run is deterministic (fixed seeds, SplitMix64 in
 `tests/support/property.hpp`). A failure prints the seed and the generated
 input. The twelve executables take a few seconds together.
 
-## Open bugs the properties found
+## Bugs the properties found
 
-Neither is fixed on this branch. Both are fixed on branch
-`fix/mpegts-seek-wrap` (cursors seed their unwrappers from the plan); when
-that merges, both tests pass and become ordinary properties -- delete their
-`WILL_FAIL` registration in `tests/CMakeLists.txt`.
+Both are fixed on main by #52 (cursors seed their unwrappers from the
+plan's landing). Their tests, `bug_properties_mpegts_known_failures` and
+`bug_properties_mpegts_known_failure_audio`, were registered `WILL_FAIL`
+while the bugs were open and are now ordinary passing tests; they keep
+their original names.
 
 **NEW-1: a video seek past the 33-bit timestamp wrap in MPEG-TS stamps every
-unit 2^33 ticks (26.5 hours) early.** `WILL_FAIL` test
+unit 2^33 ticks (26.5 hours) early.** Fixed by #52. Test
 `bug_properties_mpegts_known_failures`.
 
 - Rule: the unit a seek starts on carries the timestamp the walk from the
@@ -62,16 +63,17 @@ unit 2^33 ticks (26.5 hours) early.** `WILL_FAIL` test
 - Counterexample (seed 36866): a plain one-unit-per-PES 30 fps H.264 stream of
   29 units, first PTS 2^33 - 9502. An accurate seek to keyframe unit 24 reads
   that unit stamped 62498; the origin walk stamps it 8589997090. 95 of 100
-  generated cases fail on main (the other five start before the wrap).
+  generated cases failed on main before #52 (the other five start before the
+  wrap).
 
-**NEW-2: the audio cursor has the same defect.** `WILL_FAIL` test
+**NEW-2: the audio cursor has the same defect.** Fixed by #52. Test
 `bug_properties_mpegts_known_failure_audio`.
 
 - `makeAudioCursor` is built the same way. Counterexample (seed 37121): 40
   video units with one-frame-per-PES 48 kHz ADTS audio, first PTS 8589871445;
   after a seek to keyframe unit 38 the first audio unit is stamped 52053, and
   no unit of the origin walk (8589871445..8589990485) carries that stamp.
-  96 of 100 generated cases fail on main.
+  96 of 100 generated cases failed on main before #52.
 - TS-05 is the same check on streams that do not wrap, and passes.
 
 Reach of both: any transport stream whose timestamps wrap (a capture starts at
