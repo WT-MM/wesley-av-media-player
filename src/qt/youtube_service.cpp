@@ -2,6 +2,7 @@
 
 #include "jobs.hpp"
 #include "player_controller.hpp"
+#include "test_seams.hpp"
 #include "youtube_tools.hpp"
 #include "window_manager.hpp"
 #include "youtube_policy.hpp"
@@ -147,8 +148,15 @@ YouTubeService::~YouTubeService() {
 }
 
 QString YouTubeService::cacheDirectory() const {
-  return QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
-         QStringLiteral("/YouTube");
+  QString location = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+  // macOS answers from the account's real home, not $HOME. A seam launch runs
+  // with a throwaway HOME, so its cache (and the eviction and stale-work
+  // sweeps every launch runs) must live there too, never in the owner's.
+  if (testSeams() != nullptr) {
+    const QString generic = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
+    location = QDir::homePath() + QStringLiteral("/Library/Caches") + location.sliced(generic.size());
+  }
+  return location + QStringLiteral("/YouTube");
 }
 
 QString YouTubeService::cacheUsage() const {
@@ -504,8 +512,12 @@ void YouTubeService::cleanStaleWork() {
   const QDir directory(cacheDirectory());
   for (const QFileInfo &info :
        directory.entryInfoList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)) {
-    if (info.fileName().startsWith(kWorkPrefix) ||
-        info.fileName() == kStreamsDirectory)
+    if (!info.fileName().startsWith(kWorkPrefix) && info.fileName() != kStreamsDirectory)
+      continue;
+    // A symlink goes as a link: removeRecursively would empty its target.
+    if (info.isSymLink())
+      QFile::remove(info.absoluteFilePath());
+    else
       QDir(info.absoluteFilePath()).removeRecursively();
   }
 }
