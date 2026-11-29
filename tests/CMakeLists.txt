@@ -811,6 +811,12 @@ if(APPLE)
       wam_macos_native_backend)
     add_test(NAME bug_properties_platform
       COMMAND wam_bug_properties_platform_test)
+    add_executable(wam_bug_properties_converter_test
+      bug_properties_converter_test.mm)
+    target_link_libraries(wam_bug_properties_converter_test PRIVATE
+      wam_macos_native_backend_test_seams)
+    add_test(NAME bug_properties_converter
+      COMMAND wam_bug_properties_converter_test)
 
     add_executable(wam_mpegts_media_source_test mpegts_media_source_test.mm)
     target_link_libraries(wam_mpegts_media_source_test PRIVATE wam_macos_native_backend)

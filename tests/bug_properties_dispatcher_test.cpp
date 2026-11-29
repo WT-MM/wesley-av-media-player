@@ -670,6 +670,61 @@ void audioLayoutsAndAudioOnlyDescriptors() {
     return valid == layoutOk && (valid || !error.empty());
   });
 }
+
+// W-02 (B395, 9afa2fb): during seek settle the audio consumer's full PCM ring
+// cannot retire a slab until video draws, and the audio backpressure closed
+// the merged read gate, so the video access units the draw needed were never
+// read: a commit-seek deadlock. Rule: whatever the interleaving of audio and
+// video samples, while the audio consumer stays backpressured inside the
+// seek-settle window, every video sample ahead of the kLaneReadAheadEvents-th
+// audio sample (the bounded audio lane full) reaches the video consumer, in
+// source order, and only once that lane is full does the dispatcher wait on
+// the audio consumer.
+void seekSettleReadsPastStuckAudio() {
+  forAll("W-02 seek settle keeps feeding video past stuck audio", 0xB4801, 600,
+         [](Random& random, std::ostream& describe) {
+    constexpr std::size_t kLane = NativeMediaDispatcher::kLaneReadAheadEvents;
+    auto destructions = std::make_shared<std::atomic<std::uint64_t>>(0);
+    std::vector<MediaSourceReadResult> events;
+    std::vector<std::uint8_t> wantVideo;
+    std::size_t audioSeen = 0;
+    const auto count = random.range(10, 120);
+    const auto audioShare = static_cast<std::uint32_t>(random.range(1, 9));
+    describe << count << " samples, audio " << audioShare << "/10:";
+    for (std::int64_t index = 0; index < count; ++index) {
+      const bool video = !random.chance(audioShare, 10);
+      const auto id = static_cast<std::uint8_t>(index);
+      describe << (video ? 'v' : 'a');
+      events.emplace_back(sample(video ? MediaSampleKind::EncodedVideo
+                                       : MediaSampleKind::EncodedAudio,
+                                 video ? 1U : 2U, id, destructions));
+      if (!video) {
+        ++audioSeen;
+      } else if (audioSeen < kLane) {
+        wantVideo.push_back(id);
+      }
+    }
+    TestRig rig = makeRig(std::move(events));
+    openRig(rig);
+    rig.audio->capacityResult = NativeMediaConsumeResult::Backpressure;
+    rig.audio->sampleResults.assign(1000,
+                                    NativeMediaConsumeResult::Backpressure);
+    NativeMediaDispatcherStep last{};
+    for (int step = 0; step < 2000; ++step) {
+      last = rig.dispatcher->step(true);
+      if (last.wait != NativeMediaDispatcherWait::CallAgain) {
+        break;
+      }
+    }
+    describe << "; video got " << rig.video->acceptedBytes.size() << " of "
+             << wantVideo.size() << ", wait " << static_cast<int>(last.wait);
+    const bool audioStuck = audioSeen >= kLane;
+    return rig.video->acceptedBytes == wantVideo &&
+           (audioStuck ? last.wait == NativeMediaDispatcherWait::AudioConsumer
+                       : true);
+  });
+}
+
 }  // namespace
 
 int main() {
@@ -681,6 +736,7 @@ int main() {
   seekCeilingIsTheLastPresentableFrame();
   scriptedNeverReadsPastItsScript();
   audioLayoutsAndAudioOnlyDescriptors();
+  seekSettleReadsPastStuckAudio();
   if (failures != 0) {
     std::cerr << failures << " dispatcher bug propert(ies) failed\n";
     return EXIT_FAILURE;
