@@ -302,6 +302,7 @@ const char *NativeBenchmarkTelemetry::eventName(Event event) noexcept {
   case Event::FallbackLoadEnd: return "fallback_load_end";
   case Event::FallbackInitializeBegin: return "fallback_initialize_begin";
   case Event::FallbackInitializeEnd: return "fallback_initialize_end";
+  case Event::FallbackFirstFrame: return "fallback_first_frame";
   case Event::AudioConfigureBegin: return "audio_configure_begin";
   case Event::AudioConfigureEnd: return "audio_configure_end";
   case Event::VideoConfigureBegin: return "video_configure_begin";
@@ -714,6 +715,7 @@ void NativeBenchmarkTelemetry::drainAudio() noexcept {
     case media::AudioBenchmarkEvent::AudioConfigureEnd: point.event = Event::AudioConfigureEnd; break;
     case media::AudioBenchmarkEvent::VideoConfigureBegin: point.event = Event::VideoConfigureBegin; break;
     case media::AudioBenchmarkEvent::VideoConfigureEnd: point.event = Event::VideoConfigureEnd; break;
+    case media::AudioBenchmarkEvent::FallbackFirstFrame: point.event = Event::FallbackFirstFrame; break;
     case media::AudioBenchmarkEvent::Stop: point.event = Event::AudioOutputStopIssued; break;
     case media::AudioBenchmarkEvent::Start: point.event = Event::AudioOutputStartIssued; break;
     case media::AudioBenchmarkEvent::Render: point.event = Event::AudioFirstRender; break;

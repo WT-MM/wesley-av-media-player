@@ -2,6 +2,7 @@
 
 #include "playback_policy.hpp"
 #include "player_controller.hpp"
+#include "media/startup_benchmark.hpp"
 
 #include <QByteArray>
 #include <QDebug>
@@ -882,7 +883,16 @@ void PlayerCore::render(int framebuffer, int width, int height, bool flip_y) {
   // expose or resize even when MPV_RENDER_UPDATE_FRAME is not set.
   api().mpv_render_context_update(render_context);
   mpv_render_frame_info nextFrame{};
-  if (collect_fallback_metrics_) {
+#if defined(WAM_NATIVE_BENCHMARK_TELEMETRY)
+  // fallback_first_frame: the first render that presents a real video frame
+  // (startup renders draw nothing), on whichever scene-graph route.
+  static std::atomic<bool> first_frame_stamped{false};
+  const bool stamp_first_frame =
+      !first_frame_stamped.load(std::memory_order_relaxed);
+#else
+  constexpr bool stamp_first_frame = false;
+#endif
+  if (collect_fallback_metrics_ || stamp_first_frame) {
     const mpv_render_param query{MPV_RENDER_PARAM_NEXT_FRAME_INFO, &nextFrame};
     if (api().mpv_render_context_get_info(render_context, query) < 0) nextFrame = {};
   }
@@ -894,6 +904,12 @@ void PlayerCore::render(int framebuffer, int width, int height, bool flip_y) {
       {MPV_RENDER_PARAM_INVALID, nullptr},
   };
   const int result = api().mpv_render_context_render(render_context, parameters);
+#if defined(WAM_NATIVE_BENCHMARK_TELEMETRY)
+  if (stamp_first_frame && result >= 0 &&
+      (nextFrame.flags & MPV_RENDER_FRAME_INFO_PRESENT) != 0 &&
+      !first_frame_stamped.exchange(true, std::memory_order_relaxed))
+    WAM_STARTUP_STAMP(FallbackFirstFrame);
+#endif
   if (collect_fallback_metrics_) fallback_frame_counters_.rendered(nextFrame, result);
 }
 
