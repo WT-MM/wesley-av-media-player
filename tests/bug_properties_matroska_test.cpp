@@ -898,9 +898,196 @@ void aacSeeksPlanFromTheFirstPresentUnit() {
   });
 }
 
+
+// The same document with its Segment's size rewritten as "unknown" (the
+// eight-byte all-ones VINT), which is the one change that sends preparation
+// down the whole-document parseDocument() path instead of the Segment
+// directory. Cues name Clusters relative to the Segment, so nothing else in
+// the file moves except the bytes after the size field.
+Bytes withUnknownSegmentSize(const Bytes& bytes, std::size_t segmentAt) {
+  const std::size_t sizeAt = segmentAt + 4;
+  const auto first = std::to_integer<unsigned>(bytes[sizeAt]);
+  const auto width = static_cast<std::size_t>(std::countl_zero(first) - 23);
+  Bytes result(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(sizeAt));
+  result.push_back(std::byte{0x01});
+  result.insert(result.end(), 7, std::byte{0xFF});
+  result.insert(result.end(), bytes.begin() + static_cast<std::ptrdiff_t>(sizeAt + width),
+                bytes.end());
+  return result;
+}
+
+// M-20 (a3ac390, B271): open parsed to EOF proving every Cue, including the
+// thousands that name subtitle Blocks no cursor reads. The fast path now
+// prepares a document straight from its Segment directory, only when the
+// file is exactly [EBML header][one known-size Segment ending at EOF]. Rule:
+// for any layout, (a) the fast verdict equals the whole-document verdict on
+// the same document (same descriptor, Cluster directory and seek index);
+// (b) any trailing byte is refused; (c) each unselected-track Cue costs a
+// bounded number of reads however deep in its Cluster its Block sits.
+void segmentDirectoryMatchesTheWholeDocumentParse() {
+  forAll("M-20 the Segment-directory open equals the whole-document open",
+         0xB2000, 150, [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    spec.clusterTimestamps = randomClusters(random, describe);
+    spec.durationTicks = static_cast<double>(spec.clusterTimestamps.back() +
+                                             random.range(201, 700));
+    spec.includeAudioTrack = random.chance(1, 2);
+    spec.subtitleBlocksPerCluster = static_cast<std::size_t>(random.range(1, 8));
+    spec.subtitleCues = true;
+    describe << ", " << spec.subtitleBlocksPerCluster
+             << " cued subtitle Blocks per Cluster"
+             << (spec.includeAudioTrack ? ", with audio" : "");
+    const PreparedFixture fast = prepareFixture(spec);
+    FixtureSpec uncued = spec;
+    uncued.subtitleCues = false;
+    const PreparedFixture plain = prepareFixture(uncued);
+    const PreparedFixture slow = prepareBytes(
+        withUnknownSegmentSize(fast.fixture.bytes, headerBytes(spec)));
+    if (refused(fast) || refused(slow) || refused(plain)) {
+      describe << "; refused: fast \"" << fast.outcome.message << "\", slow \""
+               << slow.outcome.message << "\"";
+      return false;
+    }
+    const auto& a = fast.asset();
+    const auto& b = slow.asset();
+    bool same = *a.descriptor() == *b.descriptor() &&
+                a.cues().size() == b.cues().size() &&
+                std::equal(a.cues().begin(), a.cues().end(), b.cues().begin()) &&
+                a.clusters().size() == b.clusters().size();
+    for (std::size_t i = 0; same && i < a.clusters().size(); ++i) {
+      same = a.clusters()[i].timestampTick == b.clusters()[i].timestampTick;
+    }
+    if (!same) {
+      describe << "; the two opens disagree";
+      return false;
+    }
+    const std::size_t cues = spec.subtitleBlocksPerCluster *
+                             spec.clusterTimestamps.size();
+    const std::size_t extra = fast.reader->reads - plain.reader->reads;
+    describe << "; " << extra << " extra reads for " << cues
+             << " subtitle Cues (" << fast.reader->reads << " fast, "
+             << slow.reader->reads << " whole-document)";
+    // Parsing one CuePoint is 32 reads here; proving it walks its Cluster.
+    if (extra > 36 * cues) return false;
+    Bytes trailing = fast.fixture.bytes;
+    for (std::int64_t i = random.range(1, 3); i > 0; --i) {
+      trailing.push_back(static_cast<std::byte>(random.range(0, 255)));
+    }
+    return refused(prepareBytes(std::move(trailing)));
+  });
+}
+
+
+// M-21 (b912289, B273 and B272): open walked every Block of every Cluster to
+// collect one Timestamp each -- 2,152,353 reads on a 2.2 GB file -- and
+// charged each Block against the element budget, so a Matroska of more than
+// about a million Blocks was refused for being long. Rule: an open's verdict
+// and its read count do not depend on how many Blocks a Cluster holds: the
+// same Cluster layout with any number of extra (unselected) Blocks per
+// Cluster, past a million in all, prepares with exactly the same reads.
+void openCostDoesNotGrowWithBlocks() {
+  forAll("M-21 open reads do not grow with the Blocks in a Cluster", 0xB2100,
+         40, [](Random& random, std::ostream& describe) {
+    FixtureSpec spec = videoOnly(random, describe);
+    spec.includeSubtitleTrack = true;
+    const PreparedFixture bare = prepareFixture(spec);
+    // One case in ten carries more than a million Blocks in all.
+    const bool huge = random.chance(1, 10);
+    spec.subtitleBlocksPerCluster =
+        huge ? 1'000'001 / spec.clusterTimestamps.size() + 1
+             : static_cast<std::size_t>(random.range(1, 400));
+    describe << "; " << spec.subtitleBlocksPerCluster
+             << " extra Blocks per Cluster";
+    const PreparedFixture full = prepareFixture(spec);
+    describe << " -> " << full.outcome.message << ", " << full.reader->reads
+             << " reads against " << bare.reader->reads;
+    return !refused(bare) && !refused(full) &&
+           full.reader->reads == bare.reader->reads;
+  });
+}
+
+
+// M-22 (a6f9bbf, B192 -- a test-instrument defect): the EBML fixture writer
+// did not widen a size VINT at the boundary of each width, so a size of
+// 2^(7w) - 1 came out as the reserved all-ones "unknown size". Rule: for every
+// size, the writer's encoding is the shortest width that holds it as a known
+// size, and the parser's own VINT decoder reads back exactly that size.
+void fixtureSizesRoundTripAtTheirShortestWidth() {
+  forAll("M-22 fixture size VINTs are shortest and round-trip", 0xB2200, 3000,
+         [](Random& random, std::ostream& describe) {
+    const auto width = static_cast<unsigned>(random.range(1, 8));
+    const std::uint64_t top = (std::uint64_t{1} << (7U * width)) - 2U;
+    // Bias towards each width's edges, where the defect lived.
+    std::uint64_t value =
+        random.chance(1, 2) ? top - static_cast<std::uint64_t>(random.range(0, 2))
+                            : static_cast<std::uint64_t>(random.next() % (top + 1));
+    if (random.chance(1, 4) && width < 8) value = top + 1;  // first of next width
+    describe << "size " << value;
+    Bytes bytes;
+    appendSize(bytes, value);
+    unsigned shortest = 1;
+    while (value > (std::uint64_t{1} << (7U * shortest)) - 2U) ++shortest;
+    const VintOutcome decoded = decodeVint(bytes, VintKind::ElementSize);
+    describe << " -> " << bytes.size() << " bytes, decoded "
+             << decoded.vint.value << (decoded.vint.unknown ? " (unknown)" : "");
+    return bytes.size() == shortest && decoded.status == VintStatus::Ready &&
+           decoded.vint.width == shortest && !decoded.vint.unknown &&
+           decoded.vint.value == value;
+  });
+}
+
+// M-23 (638f91b, B363): Duration was converted to seconds in floating point
+// and rounded again into the timeline, so a real 72.021 s file's Duration had
+// no exact rational and the container was refused. Rule: a whole-tick
+// Duration becomes exactly that many TimestampScale units, in lowest terms.
+// The property covers every tick count whose nanosecond count fits int64
+// (up to 2^43 one-millisecond ticks, 278 years); NEW-3 below is the same rule
+// past that, where it fails.
+bool wholeTickDurationIsExact(Random& random, std::ostream& describe,
+                              bool pastNanoseconds) {
+  FixtureSpec spec;
+  spec.includeAudioTrack = false;
+  // Ticks a binary64 holds exactly; 9,223,372,036,854 ticks is INT64_MAX ns.
+  constexpr std::int64_t kNanosecondTicks{9'223'372'036'854};
+  const auto bits = static_cast<unsigned>(
+      pastNanoseconds ? random.range(44, 50) : random.range(11, 43));
+  const std::int64_t ticks =
+      pastNanoseconds
+          ? kNanosecondTicks + 1 +
+                static_cast<std::int64_t>(random.next() >> (64U - bits))
+          : std::max<std::int64_t>(
+                1500, static_cast<std::int64_t>(random.next() >> (64U - bits)));
+  spec.durationTicks = static_cast<double>(ticks);
+  describe << ticks << " ticks of 1 ms";
+  const PreparedFixture prepared = prepareFixture(spec);
+  if (refused(prepared)) {
+    describe << "; refused: " << prepared.outcome.message;
+    return pastNanoseconds;  // failing closed is allowed out there
+  }
+  const MediaTime duration = prepared.asset().descriptor()->duration;
+  describe << " -> " << duration.value << '/' << duration.timescale;
+  return duration == reducedTime(static_cast<std::uint64_t>(ticks), 1000);
+}
+
+void wholeTickDurationsAreExact() {
+  forAll("M-23 a whole-tick Duration is exact", 0xB2300, 200,
+         [](Random& random, std::ostream& describe) {
+           return wholeTickDurationIsExact(random, describe, false);
+         });
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string(argv[1]) == "--known-failure-duration") {
+    // NEW-3: past 2^63 ns the exact path is skipped and the seconds fallback
+    // returns the double's own binary rational instead of failing closed.
+    forAll("NEW-3 a whole-tick Duration past 2^63 ns is exact or refused",
+           0xB2380, 100, [](Random& random, std::ostream& describe) {
+             return wholeTickDurationIsExact(random, describe, true);
+           });
+    return failures != 0 ? EXIT_FAILURE : EXIT_SUCCESS;
+  }
   projectionRollIsAQuarterTurnOrRefused();
   displayUnitsStateASizeOrRefuse();
   aacCodecDelayIsAnyWholeFrameCount();
@@ -919,6 +1106,10 @@ int main() {
   sdrColourIsAdmitted();
   dolbyVisionMappingAdmitsOnlyAStandaloneBaseLayer();
   aacSeeksPlanFromTheFirstPresentUnit();
+  segmentDirectoryMatchesTheWholeDocumentParse();
+  openCostDoesNotGrowWithBlocks();
+  fixtureSizesRoundTripAtTheirShortestWidth();
+  wholeTickDurationsAreExact();
   if (failures != 0) {
     std::cerr << failures << " Matroska bug propert(ies) failed\n";
     return EXIT_FAILURE;
