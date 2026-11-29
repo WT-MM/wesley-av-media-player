@@ -32,8 +32,8 @@ run.
 | PROVED-EXHAUSTIVE | 11 |
 | PROVED-BY-ARGUMENT | 41 |
 | TESTED | 14 |
-| COUNTEREXAMPLE | 9 |
-| FIXED | 6 |
+| COUNTEREXAMPLE | 8 |
+| FIXED | 7 |
 | UNKNOWN | 26 |
 
 ## Counterexamples
@@ -75,7 +75,7 @@ entry (`invariants_counterexample_<name>`).
 
 ### P6. A tx3g sample keeps at most 64 style records
 - Stated at `src/media/tx3g_text.hpp:76-78`.
-- Verdict: **COUNTEREXAMPLE** (`tx3g-style-cap-is-per-box`).
+- Verdict: **FIXED** (was COUNTEREXAMPLE `tx3g-style-cap-is-per-box`; fixed by "Apply the tx3g style-record cap per sample": `parseStylBody` now limits each box to the room left under kMaximumStyleRecords across the sample and sets `malformed` when it cuts, as the header states).
 - The cap is applied per `styl` box (`tx3g_text.cpp:124`); a sample with two boxes of 64 records returns 128 spans and `malformed == false`.
 - Reachability: hostile or unusual files; bounded by sample size.
 

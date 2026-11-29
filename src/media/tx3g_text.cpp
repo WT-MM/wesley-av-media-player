@@ -121,8 +121,10 @@ void parseStylBody(std::string_view body, std::vector<Tx3gStyleRecord>* records,
   const auto* p = reinterpret_cast<const unsigned char*>(body.data());
   std::size_t count = readU16(p);
   std::size_t offset = 2;
-  if (count > kMaximumStyleRecords) {
-    count = kMaximumStyleRecords;
+  // The cap is per sample, across every styl box; records never exceeds it.
+  const std::size_t room = kMaximumStyleRecords - records->size();
+  if (count > room) {
+    count = room;
     *malformed = true;
   }
   for (std::size_t i = 0; i < count; ++i) {
