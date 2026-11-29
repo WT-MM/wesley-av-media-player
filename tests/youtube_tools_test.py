@@ -150,7 +150,7 @@ with tempfile.TemporaryDirectory(prefix='wam-youtube-tools-') as root:
             Fake.routes[DENO + name + '.sha256sum'] = f'{sha(deno)}  {name}\n'.encode()
         Fake.hits = []
 
-    def launch(name, consent='accept', quit_ms=9000):
+    def launch(name, consent='accept', quit_ms=9000, **extra):
         home = root / name
         home.mkdir(exist_ok=True)
         Fake.hits = []
@@ -158,7 +158,7 @@ with tempfile.TemporaryDirectory(prefix='wam-youtube-tools-') as root:
         env = wam_launch.seam_env(home, WAM_TEST_QUIT_AFTER_MS=quit_ms, WAM_TEST_NOTICE_TRACE=1,
                                   WAM_TEST_NO_SYSTEM_TOOLS=1, WAM_TEST_DOWNLOAD_CONSENT=consent,
                                   WAM_TEST_TOOLS_URL=base, CURL_CA_BUNDLE=str(cert),
-                                  FAKE_LOG=str(log), FAKE_JSON=str(info))
+                                  FAKE_LOG=str(log), FAKE_JSON=str(info), **extra)
         code, text = wam_launch.run(executable, [f'https://www.youtube.com/watch?v={VIDEO}'], env,
                                     home / 'stderr.log', quit_ms / 1000 + 30)
         check(code == 0, f'{name}: WAM exits cleanly ({code})')
@@ -181,6 +181,12 @@ with tempfile.TemporaryDirectory(prefix='wam-youtube-tools-') as root:
     check(not Fake.hits, f'decline: nothing requested ({Fake.hits})')
     check('need yt-dlp' in errors, f'decline: the open explains ({errors!r})')
     check(not (tools(home) / 'yt-dlp').exists() and not runs, 'decline: nothing installed or run')
+    # Declining the yt-dlp-and-Deno sheet is not a no to Deno: opening the
+    # link again in the same launch and accepting installs both.
+    home, text, errors, runs = launch('decline-then-accept', consent='decline,accept',
+                                      WAM_TEST_WINDOW_SCRIPT=f'load:0:https://www.youtube.com/watch?v={VIDEO}@3000')
+    check((tools(home) / 'yt-dlp').exists() and (tools(home) / 'deno').exists(),
+          'decline then accept: yt-dlp and Deno both installed')
 
     # Checksum mismatch: downloaded, refused, deleted, never executed.
     serve(v1_good, ytdlp_sum=sha(b'something else'))

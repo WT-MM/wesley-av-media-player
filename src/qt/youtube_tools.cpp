@@ -16,6 +16,7 @@
 #include <QSysInfo>
 #include <QTimer>
 
+#include <algorithm>
 #include <chrono>
 
 #if defined(Q_OS_MACOS)
@@ -127,7 +128,10 @@ QString sourceLabel(const youtube::ToolChoice &choice) {
 void consent(const std::vector<const YouTubeTools::Asset *> &assets,
              std::function<void(bool)> answer) {
   if (const TestSeams *seams = testSeams(); seams != nullptr && !seams->downloadConsent.isEmpty()) {
-    answer(seams->downloadConsent == QStringLiteral("accept"));
+    // "decline,accept": one answer per sheet, the last one repeating.
+    static int asked = 0;
+    const QStringList answers = seams->downloadConsent.split(QLatin1Char(','));
+    answer(answers.value(std::min<int>(asked++, answers.size() - 1)) == QStringLiteral("accept"));
     return;
   }
   int megabytes = 0;
@@ -140,9 +144,12 @@ void consent(const std::vector<const YouTubeTools::Asset *> &assets,
       QStringLiteral("WAM needs %1 (about %2 MB) from GitHub to play YouTube links. Download?")
           .arg(names.join(QStringLiteral(" and ")))
           .arg(megabytes);
-  const QString text = QStringLiteral(
-      "WAM downloads it from the project’s own GitHub releases, checks it "
-      "against the published checksum and keeps it up to date.");
+  const QString text =
+      assets.size() > 1
+          ? QStringLiteral("WAM downloads them from the projects’ own GitHub releases, checks "
+                           "each against its published checksum and keeps them up to date.")
+          : QStringLiteral("WAM downloads it from the project’s own GitHub releases, checks it "
+                           "against the published checksum and keeps it up to date.");
 #if defined(Q_OS_MACOS)
   ::wam::showDownloadConsentPrompt(title.toStdString(), text.toStdString(), "Download",
                                    "Not Now", std::move(answer));
@@ -288,8 +295,11 @@ void YouTubeTools::ensure(Ready ready) {
   emit statusChanged();
   consent(missing, [this, missing](bool accepted) {
     if (!accepted) {
-      // Asked once per launch: declining Deno alone still plays.
-      deno_declined_ = true;
+      // Declining Deno alone is asked once per launch and still plays. A
+      // sheet that also offered yt-dlp is not a no to Deno: "open the link
+      // again" must offer both again, or yt-dlp arrives without its runtime.
+      if (missing.size() == 1 && missing.front() == denoAsset())
+        deno_declined_ = true;
       finishEnsure({});
       return;
     }

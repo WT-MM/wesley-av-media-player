@@ -47,7 +47,8 @@ struct TestSeams {
   int openDelayMilliseconds = 0;        // WAM_TEST_OPEN_DELAY_MS
   int quitAfterMilliseconds = 0;        // WAM_TEST_QUIT_AFTER_MS
   bool quitThroughMenu = false;         // WAM_TEST_QUIT_MODE=menu
-  // Answers a download consent sheet without showing it: "accept"/"decline".
+  // Answers download consent sheets without showing them: "accept",
+  // "decline", or a comma list answering each sheet in turn (last repeats).
   QString downloadConsent;              // WAM_TEST_DOWNLOAD_CONSENT
   bool noSystemTools = false;           // WAM_TEST_NO_SYSTEM_TOOLS=1: no Homebrew/PATH yt-dlp or Deno
   // Stands in for https://github.com/ in the yt-dlp/Deno release URLs: a
