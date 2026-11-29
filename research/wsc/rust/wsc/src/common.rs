@@ -77,8 +77,8 @@ impl StreamInfo {
             && (4..=6).contains(&self.tile_log2)
             && self.fps_num != 0
             && self.fps_den != 0
-            && (self.version == 1 || self.version == 2)
-            && (self.version == 2 || self.near_delta == 0)
+            && (1..=3).contains(&self.version)
+            && (self.version >= 2 || self.near_delta == 0)
             && self.near_delta <= MAX_NEAR
     }
 }
@@ -135,6 +135,9 @@ impl<'a> Reader<'a> {
     }
     pub fn u16(&mut self) -> Result<u16> {
         Ok(rd16(self.take(2)?))
+    }
+    pub fn u32(&mut self) -> Result<u32> {
+        Ok(rd32(self.take(4)?))
     }
     pub fn var(&mut self) -> Result<u32> {
         let mut v = 0u32;
@@ -1159,4 +1162,48 @@ where
         Some(p) if items.len() > 1 => p.map(items, std::sync::Arc::new(f)),
         _ => items.into_iter().enumerate().map(|(i, t)| f(i, t)).collect(),
     }
+}
+
+// ------------------------------------------------------------------ v3 region masks
+/// Tile mask (1 = tile belongs to a video region). Empty = no regions.
+#[inline]
+pub(crate) fn mask_at(m: &[u8], t: usize) -> bool {
+    !m.is_empty() && m[t] != 0
+}
+
+/// Does the pixel rectangle (x, y, w, h) touch any masked tile? Used so WSC data never depends on
+/// region (lossy, platform-decoded) pixels.
+pub(crate) fn mask_overlaps(g: &Geo, m: &[u8], x: i64, y: i64, w: usize, h: usize) -> bool {
+    if m.is_empty() || w == 0 || h == 0 {
+        return false;
+    }
+    let t = g.t as i64;
+    let (tx0, ty0) = ((x.max(0) / t) as usize, (y.max(0) / t) as usize);
+    let tx1 = (((x + w as i64 - 1).max(0) / t) as usize).min(g.tw - 1);
+    let ty1 = (((y + h as i64 - 1).max(0) / t) as usize).min(g.th - 1);
+    (ty0..=ty1).any(|ty| (tx0..=tx1).any(|tx| m[ty * g.tw + tx] != 0))
+}
+
+/// Build a tile mask from region rectangles (tile units).
+pub(crate) fn rects_mask(g: &Geo, rects: &[crate::region::RegionRect]) -> Vec<u8> {
+    if rects.is_empty() {
+        return Vec::new();
+    }
+    let mut m = vec![0u8; g.tw * g.th];
+    for r in rects {
+        for ty in usize::from(r.y)..usize::from(r.y + r.h) {
+            for tx in usize::from(r.x)..usize::from(r.x + r.w) {
+                m[ty * g.tw + tx] = 1;
+            }
+        }
+    }
+    m
+}
+
+/// Pixel extent of a region rectangle (clipped at the right/bottom frame edge).
+pub(crate) fn rect_pixels(g: &Geo, r: &crate::region::RegionRect) -> (usize, usize, usize, usize) {
+    let (x0, y0) = (usize::from(r.x) * g.t, usize::from(r.y) * g.t);
+    let w = (usize::from(r.w) * g.t).min(g.w - x0);
+    let h = (usize::from(r.h) * g.t).min(g.h - y0);
+    (x0, y0, w, h)
 }

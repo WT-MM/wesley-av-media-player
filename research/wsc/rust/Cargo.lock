@@ -12,3 +12,10 @@ version = "0.1.0"
 dependencies = [
  "wsc",
 ]
+
+[[package]]
+name = "wsc-vt"
+version = "0.1.0"
+dependencies = [
+ "wsc",
+]

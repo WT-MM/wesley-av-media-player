@@ -1,0 +1,17 @@
+[package]
+name = "wsc-vt"
+description = "VideoToolbox HEVC region codec for WSC hybrid streams (macOS only; FFI boundary crate)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "wsc_vt"
+
+[[bin]]
+name = "wsc-vt"
+path = "src/bin/wsc_vt.rs"
+
+[dependencies]
+wsc = { path = "../wsc" }

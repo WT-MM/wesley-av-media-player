@@ -3,6 +3,7 @@
 //! references (decoding resumes at the next keyframe).
 
 use crate::common::*;
+use crate::region::{RegionAu, RegionDecoder, RegionRect};
 
 /// Per-slice decoder scratch, reused across frames.
 #[derive(Default)]
@@ -33,6 +34,13 @@ pub struct Decoder {
     slices: Vec<DecSlice>,
     /// Reference path (single thread) for differential testing against the threaded path.
     pub reference: bool,
+    /// v3: platform decoder for region sub-streams (None: regions are filled with grey).
+    region_dec: Option<Box<dyn RegionDecoder>>,
+    prev_mask: Vec<u8>,
+    ltr_mask: Vec<u8>,
+    prev_regions: Vec<RegionRect>,
+    last_regions: Vec<(RegionRect, RegionAu)>,
+    region_errors: u32,
 }
 
 impl Default for Decoder {
@@ -66,6 +74,9 @@ struct Shared<'a> {
     luts: &'a [Vec<u32>],
     prev: &'a [u8],
     ltr: Option<&'a [u8]>,
+    cur_mask: &'a [u8],
+    prev_mask: &'a [u8],
+    ltr_mask: &'a [u8],
 }
 
 impl Decoder {
@@ -83,7 +94,30 @@ impl Decoder {
             lut_adaptive: [false; NCTX_MAX],
             slices: Vec::new(),
             reference: false,
+            region_dec: None,
+            prev_mask: Vec::new(),
+            ltr_mask: Vec::new(),
+            prev_regions: Vec::new(),
+            last_regions: Vec::new(),
+            region_errors: 0,
         }
+    }
+
+    /// v3: decode region sub-streams with this platform decoder and composite them.
+    pub fn set_region_decoder(&mut self, d: Box<dyn RegionDecoder>) {
+        self.region_dec = Some(d);
+    }
+
+    /// v3: the regions of the last decoded frame (rect + access unit), e.g. for an application
+    /// that decodes them through its own video pipeline and composites them itself.
+    pub fn last_regions(&self) -> &[(RegionRect, RegionAu)] {
+        &self.last_regions
+    }
+
+    /// v3: region AUs that could not be decoded so far (they were filled with grey; the WSC part
+    /// of those frames is unaffected).
+    pub fn region_errors(&self) -> u32 {
+        self.region_errors
     }
 
     /// Parse the 32-byte file header (v1 or v2).
@@ -95,15 +129,20 @@ impl Decoder {
             return Err(Error("not a WSC stream"));
         }
         let version = rd16(&d[4..]);
-        if version != 1 && version != 2 {
+        if !(1..=3).contains(&version) {
             return Err(Error("unsupported WSC version"));
         }
         if usize::from(rd16(&d[6..])) != HEADER_SIZE {
             return Err(Error("bad header size"));
         }
         let flags = rd16(&d[18..]);
-        let near = if version == 2 { u32::from(flags >> 8) } else { 0 };
-        if (version == 1 && flags != 0) || (version == 2 && (flags & 0xff != 0 || near > MAX_NEAR)) {
+        let near = if version >= 2 { u32::from(flags >> 8) } else { 0 };
+        let low_ok = match version {
+            1 => flags == 0,
+            2 => flags & 0xff == 0,
+            _ => flags & 0xfe == 0, // v3: bit 0 = exact only outside video regions
+        };
+        if !low_ok || near > MAX_NEAR {
             return Err(Error("unknown header flags"));
         }
         let s = StreamInfo {
@@ -136,6 +175,7 @@ impl Decoder {
     pub fn reset(&mut self) {
         self.have_prev = false;
         self.ltr_valid = false;
+        self.prev_regions.clear();
     }
 
     /// Decode one complete frame record into `out` (`width*height*channels` bytes).
@@ -148,9 +188,16 @@ impl Decoder {
             Err(e) => {
                 self.have_prev = false;
                 self.ltr_valid = false;
+                self.prev_regions.clear();
                 Err(e)
             }
-            Ok(ltr_save) => {
+            Ok((ltr_save, cur_mask)) => {
+                self.composite_regions();
+                let old = std::mem::replace(&mut self.prev_mask, cur_mask);
+                if ltr_save {
+                    self.ltr_mask = old;
+                }
+                self.prev_regions = self.last_regions.iter().map(|(r, _)| *r).collect();
                 if ltr_save {
                     // LTR := the frame this one referenced (prev before the swap)
                     std::mem::swap(&mut self.ltr, &mut self.prev);
@@ -167,9 +214,10 @@ impl Decoder {
         }
     }
 
-    fn decode_inner(&mut self, rec: &[u8], threads: usize) -> Result<bool> {
+    fn decode_inner(&mut self, rec: &[u8], threads: usize) -> Result<(bool, Vec<u8>)> {
         let g = self.g.ok_or(Error("decoder not opened"))?;
-        let v2 = self.info.version == 2;
+        let v2 = self.info.version >= 2;
+        let v3 = self.info.version >= 3;
         let nctx = if v2 { NCTX2 } else { NCTX };
         let fh = frame_header(rec).ok_or(Error("bad frame record header"))?;
         if fh.payload as usize != rec.len() - FRAME_HEADER_SIZE {
@@ -195,8 +243,60 @@ impl Decoder {
         self.have_prev = false;
         if key {
             self.ltr_valid = false;
+            self.ltr_mask.clear();
         }
         let mut r = Reader::new(pay);
+        // v3: region record (rects + platform-codec access units) before everything else
+        self.last_regions.clear();
+        if v3 {
+            let n = usize::from(r.u8()?);
+            if n > 8 {
+                return Err(Error("too many regions"));
+            }
+            for _ in 0..n {
+                let slot = r.u8()?;
+                let rr = RegionRect { slot, x: r.u16()?, y: r.u16()?, w: r.u16()?, h: r.u16()? };
+                let flags = r.u8()?;
+                if slot >= 8 || flags > 1 || rr.w == 0 || rr.h == 0 {
+                    return Err(Error("bad region"));
+                }
+                if usize::from(rr.x) + usize::from(rr.w) > g.tw || usize::from(rr.y) + usize::from(rr.h) > g.th {
+                    return Err(Error("region outside the frame"));
+                }
+                let (_, _, pw, ph) = rect_pixels(&g, &rr);
+                if pw % 2 != 0 || ph % 2 != 0 {
+                    return Err(Error("region pixel size must be even"));
+                }
+                let idr = flags & 1 != 0;
+                // a region must start with a random access point: on keyframes, when new, or resized
+                let continues = self.prev_regions.contains(&rr);
+                if !idr && (key || !continues) {
+                    return Err(Error("region without IDR where one is required"));
+                }
+                let mut params = Vec::new();
+                if idr {
+                    let np = usize::from(r.u8()?);
+                    if np == 0 || np > 8 {
+                        return Err(Error("bad region parameter sets"));
+                    }
+                    for _ in 0..np {
+                        let l = usize::from(r.u16()?);
+                        params.push(r.take(l)?.to_vec());
+                    }
+                }
+                let l = r.u32()? as usize;
+                let data = r.take(l)?.to_vec();
+                for (o, _) in &self.last_regions {
+                    let ov = rr.x < o.x + o.w && o.x < rr.x + rr.w && rr.y < o.y + o.h && o.y < rr.y + rr.h;
+                    if ov || o.slot == rr.slot {
+                        return Err(Error("overlapping or duplicate regions"));
+                    }
+                }
+                self.last_regions.push((rr, RegionAu { idr, params, data }));
+            }
+        }
+        let rects: Vec<RegionRect> = self.last_regions.iter().map(|(r, _)| *r).collect();
+        let cur_mask = rects_mask(&g, &rects);
         let mut vecs = Vec::new();
         if !v2 {
             let nvec = usize::from(r.u8()?);
@@ -268,6 +368,9 @@ impl Decoder {
             luts: &self.luts,
             prev: &self.prev,
             ltr: if self.ltr_valid && !key { Some(&self.ltr) } else { None },
+            cur_mask: &cur_mask,
+            prev_mask: if key { &[] } else { &self.prev_mask },
+            ltr_mask: if key { &[] } else { &self.ltr_mask },
         };
         let shr = &sh;
         let results = par_map(items, threads, |s, (st, dst, ya, data)| decode_slice(shr, st, dst, ya, data, s, ns));
@@ -290,7 +393,33 @@ impl Decoder {
                 self.lut_adaptive[c] = false;
             }
         }
-        Ok(ltr_save)
+        Ok((ltr_save, cur_mask))
+    }
+
+    /// Fill region pixels from the platform decoder (or grey). Region pixels are never used as
+    /// a WSC reference, so the WSC part is exact whatever happens here.
+    fn composite_regions(&mut self) {
+        let Some(g) = self.g else { return };
+        let mut buf = Vec::new();
+        for (r, au) in &self.last_regions {
+            let (x0, y0, w, h) = rect_pixels(&g, r);
+            buf.clear();
+            buf.resize(w * h * g.c, 128);
+            let ok = match self.region_dec.as_mut() {
+                Some(d) => d.decode(usize::from(r.slot), w, h, g.c, au, &mut buf).is_ok(),
+                None => false,
+            };
+            if !ok {
+                buf.fill(128);
+                if self.region_dec.is_some() {
+                    self.region_errors += 1;
+                }
+            }
+            for y in 0..h {
+                let o = ((y0 + y) * g.w + x0) * g.c;
+                self.cur[o..o + w * g.c].copy_from_slice(&buf[y * w * g.c..(y + 1) * w * g.c]);
+            }
+        }
     }
 }
 
@@ -397,6 +526,11 @@ fn decode_tiles(
     let mut prevmode = SKIP;
     for ty in slice_row(s, ns, g.th)..slice_row(s + 1, ns, g.th) {
         for tx in 0..g.tw {
+            let ti = ty * g.tw + tx;
+            if mask_at(sh.cur_mask, ti) {
+                continue; // region tile: filled by the region sub-stream after the slices
+            }
+            let in_prev_region = mask_at(sh.prev_mask, ti);
             let (x0, y0) = (tx * t, ty * t);
             let (tw, th) = g.tile_dims(tx, ty);
             let mode = io.code(mode_ctx(prevmode), 0)? as usize;
@@ -406,14 +540,23 @@ fn decode_tiles(
             if key && mode == SKIP {
                 return Err(Error("inter tile in keyframe"));
             }
+            if mode == SKIP && in_prev_region {
+                return Err(Error("skip of a region tile"));
+            }
             prevmode = mode;
             let mut v = (Mv { dx: 0, dy: 0 }, REF_PREV);
             if mode == MOVE || mode == MIX {
                 let vi = io.code(C_MV, 0)? as usize;
                 v = *st.vlist.get(vi).ok_or(Error("vector index out of range"))?;
+                let (rx, ry) = (x0 as i64 + i64::from(v.0.dx), y0 as i64 + i64::from(v.0.dy));
                 let ok = match v.1 {
-                    REF_CUR => ibc_valid(g, ya, x0, y0, tw, th, v.0),
-                    _ => !key && ref_in_bounds(g, x0, y0, tw, th, v.0),
+                    REF_CUR => ibc_valid(g, ya, x0, y0, tw, th, v.0) && !mask_overlaps(g, sh.cur_mask, rx, ry, tw, th),
+                    REF_LTR => {
+                        !key && ref_in_bounds(g, x0, y0, tw, th, v.0) && !mask_overlaps(g, sh.ltr_mask, rx, ry, tw, th)
+                    }
+                    _ => {
+                        !key && ref_in_bounds(g, x0, y0, tw, th, v.0) && !mask_overlaps(g, sh.prev_mask, rx, ry, tw, th)
+                    }
                 };
                 if !ok {
                     return Err(Error("vector points outside the allowed area"));
@@ -482,7 +625,7 @@ fn decode_tiles(
                     } else {
                         load_planes(g, refbuf, rx, ry, tw, th, &mut st.rp, tt);
                     }
-                    let with_zero = !key && (v.0.dx != 0 || v.0.dy != 0 || v.1 != REF_PREV);
+                    let with_zero = !key && !in_prev_region && (v.0.dx != 0 || v.0.dy != 0 || v.1 != REF_PREV);
                     if with_zero {
                         load_planes(g, sh.prev, x0, y0, tw, th, &mut st.zp, tt);
                     }
