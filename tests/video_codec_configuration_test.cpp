@@ -1,4 +1,5 @@
 #include "media/video_codec_configuration.hpp"
+#include "media/media_iso_color.hpp"
 
 #include "support/expect.hpp"
 
@@ -1091,6 +1092,19 @@ void testH264Rejections() {
   expectError(inspectAvc(makeAvcC(hdr)),
               VideoCodecConfigurationError::UnsupportedColorDescription,
               "explicit H.264 PQ color description is rejected");
+
+  // BT.2020's 10- and 12-bit transfers are the BT.709 curve; CoreMedia names
+  // both ITU_R_709_2 on an MP4 track, so the bitstream gate and the shared ISO
+  // mapping must admit them too or the stream plays as .mp4 only.
+  for (const std::uint8_t transfer : {std::uint8_t{14}, std::uint8_t{15}}) {
+    const std::array bt2020Curve{
+        H264SpsSpec{.color = ColorSpec{.transfer = transfer}}};
+    expect(inspectAvc(makeAvcC(bt2020Curve)).admitted(),
+           "H.264 BT.2020 10/12-bit transfer is admitted as the BT.709 curve");
+    expect(wam::media::mediaTransferFunctionFromIso(transfer) ==
+               wam::media::MediaTransferFunction::Bt709,
+           "the shared ISO mapping reads BT.2020 10/12-bit transfer as BT.709");
+  }
 
   const std::array wrongChroma{
       H264SpsSpec{.profile = 100U, .chromaFormat = 2U}};

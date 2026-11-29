@@ -99,6 +99,7 @@ entry (`invariants_counterexample_<name>`).
 
 ### P10. Every legal PES header is decoded
 - Verdict: **FIXED** (was COUNTEREXAMPLE `pes-header-length-above-246-refused`; fixed by "Hold the PES header size in 16 bits": `PesHeader::headerBytes` is now `uint16_t` (largest legal total is 9 + 255 = 264) and the 255-byte refusal is gone; every reader already stores it in 32 bits. Not changed: the per-packet feed and sample-builder paths in mpegts_demuxer.cpp decode the header from one TS packet's payload, so any header longer than that payload (PES_header_data_length of about 176 or more, not only 247..255) is still Incomplete there; that is a separate, wider limit).
+- Update: that wider limit is lifted by "Read MPEG-TS PES headers longer than one packet's payload" (`decodeOpeningPesHeader` in mpegts_demuxer.cpp reads PTS/DTS from the opening packet and skips the rest of the header in the packets that follow); `mpegts_demuxer_test` covers PES_header_data_length 196 and 255 through the demuxer.
 - `mpegts_packet.cpp:574` refuses a total header above 255 bytes because it is stored in a `uint8`; `PES_header_data_length` 247..255 is legal.
 - Reachability: unusual muxes with heavy stuffing. A wrong refusal.
 

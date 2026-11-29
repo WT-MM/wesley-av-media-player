@@ -1184,6 +1184,54 @@ void testQuiescingDestructionRetainsCallbackLifetime() {
          "Done close releases the external callback lifetime");
 }
 
+// Nothing in production calls recoverQuarantined(), so the next create() must
+// itself finish a quarantined graph's close once its callback has left, or the
+// graph (and its envelope slot) is held for the life of the process.
+void testCreateDrainsQuarantine() {
+  FakeClock clock;
+  std::atomic<std::uint64_t> wakes{0};
+  const NativeVideoConsumerWakeSeam consumerWake{&wake, &wakes};
+  auto output = std::make_shared<FakeOutput>(
+      NativeTrackedVideoOutputWakeSeam{&wake, &wakes});
+  output->setCloseBlocked(true);
+  auto lifetime = std::make_shared<int>(3);
+  std::weak_ptr<int> observedLifetime = lifetime;
+  auto consumer =
+      NativeVideoConsumer::create(lifetime, clock.seam(), output, consumerWake);
+  require(consumer != nullptr, "drain fixture creates");
+  lifetime.reset();
+  consumer.reset();
+  require(NativeVideoConsumer::quarantineFacts().quarantined,
+          "a graph that cannot close Done is quarantined");
+
+  auto spareOutput = std::make_shared<FakeOutput>(
+      NativeTrackedVideoOutputWakeSeam{&wake, &wakes});
+  auto stillBlocked = NativeVideoConsumer::create(
+      std::make_shared<int>(0), clock.seam(), spareOutput, consumerWake);
+  expect(stillBlocked != nullptr &&
+             NativeVideoConsumer::quarantineFacts().quarantined &&
+             !observedLifetime.expired(),
+         "a graph still quiescing goes back to quarantine on create()");
+  if (stillBlocked) {
+    expect(stillBlocked->close() == media::NativeMediaConsumerProgress::Done,
+           "the drain fixture's second graph closes");
+  }
+  stillBlocked.reset();
+
+  output->setCloseBlocked(false);
+  auto nextOutput = std::make_shared<FakeOutput>(
+      NativeTrackedVideoOutputWakeSeam{&wake, &wakes});
+  auto next = NativeVideoConsumer::create(
+      std::make_shared<int>(0), clock.seam(), nextOutput, consumerWake);
+  expect(next != nullptr && !NativeVideoConsumer::quarantineFacts().quarantined &&
+             observedLifetime.expired(),
+         "create() closes a quarantined graph Done once it can");
+  if (next) {
+    expect(next->close() == media::NativeMediaConsumerProgress::Done,
+           "the drain fixture's last graph closes");
+  }
+}
+
 // The process admits kMaximumConcurrentPlayerWindows graphs at once, one per
 // open player window, and a graph occupies its slot from create() until that
 // same graph proves a Done close -- quarantine included, because a quarantined
@@ -1350,6 +1398,7 @@ int main() {
   testPreviewQuiesceWaitsForRealTrackedDraw();
   testPreviewQuiesceIsSupersededByCommitFlush();
   testQuiescingDestructionRetainsCallbackLifetime();
+  testCreateDrainsQuarantine();
   testBoundedProcessGraphEnvelope();
   testMalformedFailureCannotAuthorizeClose();
   testDoneOutputMayNotStillClaimAnAdmittedFrame();
