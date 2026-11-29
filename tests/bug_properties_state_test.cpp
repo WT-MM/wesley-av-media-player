@@ -400,6 +400,142 @@ void expirePhaseEndsEveryBoundedPhase() {
   });
 }
 
+
+// S-05 (B391, 9afa2fb): interval admission required bit-exact slope equality
+// and rejected CoreAudio's quantized timestamps (0.6x slow motion). S-02
+// publishes each interval as the host reaches it, so the clock never has to
+// coalesce and a zero displacement tolerance survives it. Rule: when the
+// producer runs ahead of the host (a stretch stage's group delay, many
+// callbacks), every interval whose slope differs from the nominal rate only
+// by tick truncation, a few ticks of timestamp jitter and the carried
+// one-frame media budget is admitted, and the clock over the admitted span
+// reads the nominal position to within the 100 us boundary bound.
+void runAheadQuantizedIntervalsCoalesce() {
+  forAll("S-05 run-ahead quantized intervals coalesce at the nominal rate",
+         0xB4501, 1500, [](Random& random, std::ostream& describe) {
+    FakeHostClock host;
+    constexpr std::uint64_t kTicksPerSecond[] = {24'000'000, 1'000'000'000};
+    const std::uint64_t tps = random.pick(kTicksPerSecond);
+    NativeMediaClock clock(host.seam(tps));
+    const std::uint64_t grid =
+        static_cast<std::uint64_t>(random.range(16, 256));
+    const Rate rate = native_playback::nativeRateRatio(
+        static_cast<double>(grid) / 64.0);
+    constexpr std::uint32_t kSampleRates[] = {44'100, 48'000, 96'000};
+    const std::uint32_t sampleRate = random.pick(kSampleRates);
+    constexpr std::int64_t kQuanta[] = {256, 471, 512, 940, 1024};
+    const auto quantum = static_cast<std::uint64_t>(random.pick(kQuanta));
+    const auto lead = static_cast<std::uint64_t>(random.range(2, 24));
+    const std::uint64_t jitter = tps / 300'000'000U + 1U;  // ~3 ns, >= 1 tick
+    describe << grid << "/64x, " << quantum << " frames at " << sampleRate
+             << " Hz, " << tps << " ticks/s, " << lead << " callbacks ahead";
+    host.ticks.store(0);
+    if (!clock.anchor(1, MediaTime{0, 1}, rate, true)) {
+      return false;
+    }
+    const auto hostAt = [&](std::uint64_t outputFrames) {
+      return static_cast<std::uint64_t>(
+          static_cast<__uint128_t>(outputFrames) * tps / sampleRate);
+    };
+    const auto mediaAt = [&](std::uint64_t outputFrames) {
+      return *mediaTimeSecondsAtFrame(MediaTime{0, 1},
+                                      outputFrames * grid / 64U, sampleRate);
+    };
+    std::uint64_t hostStart = 0;
+    const int intervals = 60;
+    for (int serial = 1; serial <= intervals; ++serial) {
+      const std::uint64_t first = (serial - 1) * quantum;
+      const std::uint64_t end = first + quantum;
+      const std::uint64_t hostEnd =
+          hostAt(end) + static_cast<std::uint64_t>(random.range(
+                            0, static_cast<std::int64_t>(jitter)));
+      const std::uint64_t leadTicks = hostAt(lead * quantum);
+      host.ticks.store(hostStart > leadTicks ? hostStart - leadTicks : 0);
+      const NativeMediaSegmentAdmission admission = clock.observeSegment(
+          1, {static_cast<std::uint64_t>(serial), hostStart, hostEnd,
+              mediaAt(first), mediaAt(end),
+              serial == 1 ? NativeMediaSegmentContinuity::Discontinuous
+                          : NativeMediaSegmentContinuity::Continuous});
+      if (!nativeMediaSegmentAccepted(admission)) {
+        describe << "; interval " << serial << " refused ("
+                 << static_cast<int>(admission) << ")";
+        return false;
+      }
+      hostStart = hostEnd;
+    }
+    // Read the admitted span back at increasing instants from where the host
+    // stood at the last admission (the clock is never read in the past).
+    std::uint64_t at = intervals > static_cast<int>(lead)
+                           ? (intervals - lead) * quantum
+                           : 0;
+    for (int probe = 0; probe < 20; ++probe) {
+      at += static_cast<std::uint64_t>(
+          random.range(0, static_cast<std::int64_t>(quantum * lead / 20)));
+      host.ticks.store(hostAt(at));
+      const double want = static_cast<double>(at) * static_cast<double>(grid) /
+                          64.0 / sampleRate;
+      const double got = clock.sample().mediaSeconds;
+      if (std::fabs(got - want) > 1e-4) {
+        describe << "; at output frame " << at << " reads " << got << " for "
+                 << want;
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+
+// S-06 (B109, f1d9f0b): host-tick evaluation re-derived the rate's 64ths
+// from a double. Rule: anchored at any exact origin on any timescale and
+// running at any rate on the 1/64 grid, the clock reads, at any host tick
+// span, the correctly rounded binary64 of the exact rational
+// origin + ticks * gridNumerator / (64 * ticksPerSecond) -- bit for bit,
+// with no residual from evaluating through a double rate.
+void hostTickEvaluationIsExactOnTheGrid() {
+  forAll("S-06 host-tick evaluation is the exact rational for grid rates",
+         0xB4601, 3000, [](Random& random, std::ostream& describe) {
+    FakeHostClock host;
+    // 64 * ticksPerSecond must fit the frame-rate oracle's uint32.
+    const std::uint64_t tps =
+        random.chance(1, 2) ? 24'000'000
+                            : static_cast<std::uint64_t>(
+                                  random.range(1'000, 67'108'863));
+    NativeMediaClock clock(host.seam(tps));
+    const auto grid = static_cast<std::uint64_t>(random.range(16, 256));
+    const Rate rate = native_playback::nativeRateRatio(
+        static_cast<double>(grid) / 64.0);
+    constexpr std::int32_t kTimescales[] = {1,     600,   1000,  1001,
+                                            24000, 30000, 44100, 48000,
+                                            90000, 1'000'000};
+    const MediaTime origin{random.range(0, 10'000'000),
+                           random.pick(kTimescales)};
+    const auto start = static_cast<std::uint64_t>(random.range(0, 1LL << 40));
+    describe << grid << "/64x from " << origin.value << '/' << origin.timescale
+             << " at " << tps << " ticks/s, host " << start;
+    host.ticks.store(start);
+    if (!clock.anchor(1, origin, rate, true)) {
+      describe << " (anchor refused)";
+      return false;
+    }
+    for (int probe = 0; probe < 8; ++probe) {
+      // Spans from one tick to about ten hours.
+      const auto span = static_cast<std::uint64_t>(random.range(
+          1, static_cast<std::int64_t>(tps) * 36'000));
+      host.ticks.store(start + span);
+      const auto want = mediaTimeSecondsAtFrame(
+          origin, span * grid, static_cast<std::uint32_t>(64U * tps));
+      const double got = clock.sample().mediaSeconds;
+      if (!want || got != *want) {
+        describe << "; after " << span << " ticks reads " << got << " for "
+                 << (want ? *want : -1.0);
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
 }  // namespace
 
 int main() {
@@ -408,6 +544,8 @@ int main() {
   aFullRingFeedsFourPeriodsAtFourTimesSpeed();
   clockIntegratesAnyTransportSequence();
   quantizedAudioIntervalsAreAdmitted();
+  runAheadQuantizedIntervalsCoalesce();
+  hostTickEvaluationIsExactOnTheGrid();
   if (failures != 0) {
     std::cerr << failures << " state-machine bug propert(ies) failed\n";
     return EXIT_FAILURE;
