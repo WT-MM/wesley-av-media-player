@@ -869,8 +869,82 @@ void drainingPumpsVideoBeforeReportingBlockedAudio() {
 
 }  // namespace
 
+// OW-03 (B177, 9d07ceb): a Stop that landed while the dispatcher was inside a
+// source read was answered as an ordinary Cancel of that generation, so the
+// consumers got an independent Cancel ahead of the owner's retirement and the
+// close ended in a charged quarantine. Rule: for any number of samples ahead
+// of it and any read the Stop interrupts, once retirement cancellation is
+// published no step routes anything (Idle, waiting for a command) and no
+// consumer is cancelled; retire() then retires both consumers exactly once
+// with the owner's invalidation.
+void stopDuringReadKeepsRetirementExact() {
+  forAll("OW-03 a Stop during any read leaves retirement exact", 0xB9600, 300,
+         [](Random& random, std::ostream& describe) {
+    auto destructions = std::make_shared<std::atomic<std::uint64_t>>(0);
+    const int samples = static_cast<int>(random.range(0, 6));
+    std::vector<MediaSourceReadResult> events;
+    for (int i = 0; i < samples; ++i) {
+      const bool video = random.chance(1, 2);
+      MediaSample next =
+          sample(video ? MediaSampleKind::EncodedVideo
+                       : MediaSampleKind::EncodedAudio,
+                 video ? 1 : 2, static_cast<std::uint8_t>(i + 1), destructions);
+      next.presentationTime = {40 * i, 1000};
+      next.decodeTime = next.presentationTime;
+      events.emplace_back(std::move(next));
+    }
+    events.emplace_back(MediaSourceCancelled{1});
+    TestRig rig = makeRig(std::move(events));
+    openRig(rig);
+    const auto interrupted =
+        static_cast<std::uint64_t>(random.range(1, samples + 1));
+    const auto invalidation =
+        static_cast<MediaGeneration>(random.range(2, 1'000'000));
+    describe << samples << " samples, Stop during read " << interrupted
+             << ", invalidation " << invalidation;
+    const std::uint64_t readsBefore = rig.source->readCalls;
+    bool stopped = false;
+    rig.source->duringRead = [&] {
+      if (rig.source->readCalls - readsBefore == interrupted) {
+        rig.dispatcher->requestRetirementCancellation(1);
+        stopped = true;
+      }
+    };
+    for (int step = 0; step < 3 * (samples + 2); ++step) {
+      const bool before = stopped;
+      const auto next = rig.dispatcher->step();
+      if ((stopped && before && (next.action != NativeMediaDispatcherAction::Idle ||
+                                 next.wait != NativeMediaDispatcherWait::Command)) ||
+          (stopped && (rig.video->cancelCalls != 0 || rig.audio->cancelCalls != 0))) {
+        describe << " -> step " << step << " routed after the Stop (cancels "
+                 << rig.video->cancelCalls << '/' << rig.audio->cancelCalls
+                 << ')';
+        return false;
+      }
+    }
+    if (!stopped) {
+      describe << " -> the interrupted read never happened";
+      return false;
+    }
+    auto retired = rig.dispatcher->retire(1, invalidation);
+    for (int i = 0; i < 8 &&
+                    retired.status == NativeMediaDispatcherLifecycleStatus::Pending;
+         ++i) {
+      retired = rig.dispatcher->retire(1, invalidation);
+    }
+    const std::vector<std::pair<MediaGeneration, MediaGeneration>> exact{
+        {1, invalidation}};
+    describe << " -> retire " << static_cast<int>(retired.status);
+    return retired.status == NativeMediaDispatcherLifecycleStatus::Done &&
+           rig.video->retireGenerations == exact &&
+           rig.audio->retireGenerations == exact &&
+           rig.video->cancelCalls == 0 && rig.audio->cancelCalls == 0;
+  });
+}
+
 int main() {
   drainingPumpsVideoBeforeReportingBlockedAudio();
+  stopDuringReadKeepsRetirementExact();
   backendRefusalsRetryTheNextTrack();
   sourceVerdictSurvivesUnchanged();
   portRefusalTextSurvivesAndRetiresExactly();
