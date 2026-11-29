@@ -1556,7 +1556,6 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
     MpegTsGenerationPlan plan{};
     plan.requestedTarget = target;
     plan.mode = mode;
-    plan.landedTick = landed.tick;
 
     // Refine forward from the bracket to the first video access unit that is
     // decodable from a cold decoder. Transport Stream has no index, so this is
@@ -1744,7 +1743,6 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
 
     plan.videoPacketOffset = videoStart;
     plan.audioPacketOffset = videoStart;
-    plan.refineScanPackets = refinePackets;
     const std::optional<MediaTime> decodeStart =
         rebasedTime(videoStartTick, state.originTick);
     if (!decodeStart) {

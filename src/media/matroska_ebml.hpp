@@ -265,7 +265,6 @@ struct EbmlHeader {
   std::uint64_t maximumSizeLength{8};
   std::uint64_t documentTypeVersion{1};
   std::uint64_t documentTypeReadVersion{1};
-  bool documentTypeExtensionPresent{false};
 };
 
 struct SegmentInfo {
@@ -281,14 +280,11 @@ struct SeekEntry {
   std::uint64_t relativePosition{0};
   std::uint64_t absoluteTargetOffset{0};
   ByteRange targetEncoded;
-  bool targetUnknownSize{false};
 };
 
 struct Info {
   std::uint64_t timestampScaleNanoseconds{1'000'000};
   std::optional<double> durationTicks;
-  bool previousSegmentPresent{false};
-  bool nextSegmentPresent{false};
 };
 
 struct VideoColour {

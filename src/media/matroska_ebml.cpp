@@ -1500,7 +1500,6 @@ bool Parser::parseEbmlHeader(const ElementHeader& header) noexcept {
         }
         break;
       case kDocTypeExtension:
-        parsed.documentTypeExtensionPresent = true;
         break;
       default:
         static_cast<void>(value);
@@ -1606,7 +1605,6 @@ bool Parser::parseSeek(const ElementHeader& header,
                         entry.absoluteTargetOffset);
   }
   entry.targetEncoded = target.encoded;
-  entry.targetUnknownSize = target.unknownSize;
   ++seek_count_;
   if (seek_count_ > access_.options().maximumSeekEntries) {
     return access_.fail(ParseError::ElementLimit, header.encoded.offset);
@@ -1692,7 +1690,6 @@ bool Parser::parseInfo(const ElementHeader& header,
       if (field.data.size != 16) {
         return access_.fail(ParseError::InvalidValue, field.data.offset);
       }
-      info.previousSegmentPresent = true;
     } else if (field.id == kNextUuid) {
       if (seenNext) {
         return access_.fail(ParseError::DuplicateElement,
@@ -1702,7 +1699,6 @@ bool Parser::parseInfo(const ElementHeader& header,
       if (field.data.size != 16) {
         return access_.fail(ParseError::InvalidValue, field.data.offset);
       }
-      info.nextSegmentPresent = true;
     }
     position = rangeEnd(field.encoded);
   }
