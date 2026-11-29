@@ -102,6 +102,10 @@ public:
   // absolute path). Empty for anything that is not a local file.
   [[nodiscard]] std::optional<::wam::FileMemory> fileMemory(const QUrl &source) const;
   void rememberFileMemory(const QUrl &source, const ::wam::FileMemory &memory);
+  // The app's audio output device (AudioOutputModel); empty: System Default.
+  [[nodiscard]] QString outputDeviceUid() const;
+  [[nodiscard]] QString outputDeviceName() const;
+  void setOutputDevice(const QString &uid, const QString &name);
 
   [[nodiscard]] double initialVolume() const;
   void rememberVolume(double volume);

@@ -762,5 +762,76 @@ elif case == 'audiodelay':
         (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
         run(f'{case}-shot-{theme}', fallback, 'pause:0@2400,controls:0:1@100,key:0:K@40,key:0:K@40,'
             f'grab:0:{shots}/osd-{theme}.png@200', ms=4000, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
+elif case == 'outputdevice':
+    # Audio > Output Device through the fake device list (a test launch
+    # never lists or binds the real devices). mpv is told `audio-device`; a
+    # device leaving falls back to System Default with a notice and is taken
+    # back when it returns; the choice is saved by UID. On the native route a
+    # choice re-opens the session on that device where it was playing; the
+    # one fake UID that resolves to the device the system already plays
+    # through exercises the HAL binding without moving any audio.
+    clip = root / 'output.wmv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30',
+                    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '20',
+                    '-c:v', 'wmv2', '-c:a', 'wmav2', str(clip)], check=True, timeout=120)
+    native_clip = root / 'output.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30',
+                    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '20',
+                    '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', str(native_clip)], check=True, timeout=120)
+    outputs = lambda reports: of(reports, 'test_audio_output')
+    home = root / 'output-home'
+    shutil.rmtree(home, ignore_errors=True)
+    state_dir = home / 'Library' / 'Application Support' / 'WAM'
+    state_dir.mkdir(parents=True)
+    _, reports, samples = run(case + '-mpv', clip,
+                              'audiodevices:spk=Studio Speakers;hp=Headphones@1800,audiooutput@300,'
+                              'menuclick:Output Device>Headphones@100,audiooutput@500,menu@1,'
+                              'audiodevices:spk=Studio Speakers@200,audiooutput@500,menu@1,'
+                              'audiodevices:spk=Studio Speakers;hp=Headphones@200,audiooutput@500,report@1',
+                              ms=6500, home=home)
+    rows = outputs(reports)
+    check(any(s['backend'] == 'mpv' for s in samples), 'the WMV plays on mpv')
+    check(rows[0]['selected'] == '' and rows[0]['windows'] == ['auto'] and rows[0]['devices'] == ['spk', 'hp'],
+          f'System Default at first, mpv on auto: {rows[0]}')
+    check(rows[1]['selected'] == 'hp' and rows[1]['windows'] == ['coreaudio/hp'] and rows[1]['native'] == 0,
+          f'a chosen device reaches mpv, no real device is bound: {rows[1]}')
+    menus = [m['items'] for m in of(reports, 'test_menu') if m['title'] == 'Audio > Output Device']
+    check(menus and menus[0][:4] == ['[ ] System Default (Studio Speakers)', '-', '[ ] Studio Speakers', '[x] Headphones'],
+          f'the submenu lists the devices with the mark on the choice: {menus}')
+    check(rows[2]['missing'] == 1 and rows[2]['windows'] == ['auto'] and rows[2]['selected'] == 'hp',
+          f'an unplugged choice falls back to the default, kept as the choice: {rows[2]}')
+    check(len(menus) > 1 and '[x] System Default (Studio Speakers)' in menus[1] and
+          'Headphones (not connected) (disabled)' in menus[1], f'the menu says it is not connected: {menus}')
+    said = [n['notice'] for n in notices(reports) if n['notice']]
+    check(any(n.startswith('“Headphones” is not connected') for n in said) and 'Playing through “Headphones”.' in said,
+          f'leaving and returning are both said: {said}')
+    check(rows[3]['missing'] == 0 and rows[3]['windows'] == ['coreaudio/hp'], f'the device is taken back: {rows[3]}')
+    saved = (state_dir / 'state.tsv').read_text()
+    check('output_device "hp" "Headphones"' in saved, 'the choice is saved by UID: ' + saved)
+    _, reports, _ = run(case + '-relaunch', clip, 'audiooutput@2000', ms=3000, home=home)
+    check(outputs(reports)[-1]['selected'] == 'hp' and outputs(reports)[-1]['missing'] == 1 and
+          not any(n['notice'] for n in notices(reports)), 'a saved device absent at launch is followed quietly')
+    # Native: re-open on the chosen device where it was, then back.
+    real = 'wam-test-real-default'
+    _, reports, samples = run(case + '-native', native_clip,
+                              f'audiodevices:{real}=Real Default;x=Fake@1800,report@1,'
+                              'menuclick:Output Device>Real Default@100,report@2500,audiooutput@1,'
+                              'menuclick:Output Device>Fake@100,report@2500,audiooutput@1', ms=8000)
+    rows, outs, tracks = windows(reports), outputs(reports), of(reports, 'test_audio')
+    check(all(s['backend'] in ('native', None) for s in samples), 'the MP4 stays on the native route')
+    check(outs[0]['native'] != 0 and outs[1]['native'] == 0, f'the native output is bound, then unbound: {outs}')
+    check(rows[1]['playing'] == 1 and rows[1]['pos'] > rows[0]['pos'] and tracks[1]['switching'] == 0,
+          f'the session re-opened on the device and plays on from where it was: {rows[:2]}')
+    check(rows[2]['playing'] == 1 and rows[2]['pos'] > rows[1]['pos'], 'and again back on the default')
+    check(not any(n['error'] for n in notices(reports)), 'no errors')
+    shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'output-device'
+    shots.mkdir(parents=True, exist_ok=True)
+    for theme in ('light', 'dark'):
+        themed = root / f'output-shot-{theme}'
+        (themed / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
+        (themed / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
+        run(f'{case}-shot-{theme}', clip, 'pause:0@1800,audiodevices:spk=Studio Speakers;hp=Headphones@100,'
+            'menuclick:Output Device>Headphones@100,audiodevices:spk=Studio Speakers@300,'
+            f'grab:0:{shots}/unplugged-{theme}.png@500', ms=3500, home=themed, WAM_TEST_GEOMETRY='800x450+2400+1000')
 else:
     raise AssertionError(case)

@@ -22,6 +22,7 @@ class QTimer;
 
 namespace wam::qt {
 
+class AudioOutputModel;
 class MacWindowChrome;
 class NowPlayingBridge;
 class PlayerController;
@@ -177,6 +178,8 @@ class WindowManager final : public QObject {
   Q_PROPERTY(int windowCount READ windowCount NOTIFY windowCountChanged)
   Q_PROPERTY(
       bool darkAppearance READ darkAppearance NOTIFY darkAppearanceChanged)
+  // The app's audio output device choice (the Audio menu's Output Device).
+  Q_PROPERTY(QObject *audioOutput READ audioOutputObject CONSTANT)
 
 public:
   WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
@@ -227,6 +230,8 @@ public:
   // window takes them back.
   void notePlaying(PlayerWindow *window);
   [[nodiscard]] NowPlayingBridge *nowPlaying() const noexcept { return now_playing_; }
+  [[nodiscard]] AudioOutputModel *audioOutput() const noexcept { return audio_output_; }
+  [[nodiscard]] QObject *audioOutputObject() const;
   void requestCheckpoint();
 
   [[nodiscard]] AppSettings &settings() { return settings_; }
@@ -269,6 +274,9 @@ private:
   ::wam::StateCheckpointGate checkpoint_;
   QObject *menu_bar_ = nullptr;
   NowPlayingBridge *now_playing_ = nullptr;
+  AudioOutputModel *audio_output_ = nullptr;
+  // Tells every window's engines the current output device.
+  void applyAudioOutput(PlayerWindow *only = nullptr);
   void followNowPlaying(PlayerWindow *window);
 
 public:

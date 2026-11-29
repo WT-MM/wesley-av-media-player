@@ -29,7 +29,7 @@ records what branch feat/player-features did about it.
 | 14 | Queue panel with drag-to-reorder, shuffle | missing | low-med | M–L / low | not done: Up Next menu covers jump-to; a panel with reordering is its own UI project |
 | 15 | Subtitle size / position | missing | low-med | S–M / low | not done |
 | 16 | Audio delay | missing | low | S on mpv / L on native (audio is the master clock) | mpv: done (K/J ±100 ms within ±10 s, reset, OSD, `audio-delay`, per window). Native: disabled with the reason in the Audio menu; no safe hook exists (see notes) |
-| 17 | Audio output device selection | missing (follows the system default) | low-med | L / medium (native AudioUnit device binding) | not done |
+| 17 | Audio output device selection | missing (follows the system default) | low-med | L / medium (native AudioUnit device binding) | done: Audio > Output Device (System Default, following the system, plus each CoreAudio output device), app-wide, saved by UID; mpv `audio-device`; native binds a HAL output unit to the device at configure and a playing session re-opens where it was; a device leaving falls back to the default with a notice and is taken back when it returns (device-list listener); test launches use a fake list |
 | 18 | Video rotate / flip | missing (container rotation is honoured) | low | M / medium | not done |
 | 19 | Deinterlace | missing on native; mpv could | low | M / medium | not done |
 | 20 | Trackpad gestures beyond scroll (pinch to fit/full screen) | partial (scroll volume/seek) | low | S / low | not done |

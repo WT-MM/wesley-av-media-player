@@ -83,6 +83,8 @@ set(WAM_APP_SOURCES
   src/qt/player_controller_audio.cpp
   src/qt/audio_tracks.cpp
   src/qt/audio_tracks.hpp
+  src/qt/audio_output.cpp
+  src/qt/audio_output.hpp
 )
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
@@ -292,6 +294,12 @@ if(APPLE)
   target_sources(wam PRIVATE src/qt/macos/now_playing_center.mm)
   set_source_files_properties(src/qt/macos/now_playing_center.mm PROPERTIES
     COMPILE_OPTIONS "-fobjc-arc")
+  # The Audio menu's output devices (src/qt/audio_output.hpp), read-only HAL
+  # queries plus one device-list listener.
+  target_sources(wam PRIVATE src/qt/macos/audio_devices.mm)
+  set_source_files_properties(src/qt/macos/audio_devices.mm PROPERTIES
+    COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(wam PRIVATE "-framework CoreAudio")
   target_link_libraries(wam PRIVATE "${WAM_MEDIAPLAYER_FRAMEWORK}")
   target_link_libraries(wam PRIVATE
     "${WAM_APPKIT_FRAMEWORK}"

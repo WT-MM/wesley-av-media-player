@@ -248,6 +248,21 @@ bool parseRecord(std::string_view line, PersistentState& state,
   }
   if (key == "memory")
     return parseMemory(line, state, memory_records, memory_bytes);
+  if (key == "output_device") {
+    std::string uid;
+    std::string name;
+    if (!parseQuotedSource(line, uid) || !parseQuotedSource(line, name) ||
+        uid.size() > StateStore::kMaxDeviceTextBytes ||
+        name.size() > StateStore::kMaxDeviceTextBytes || !lineSafeSource(uid) ||
+        !lineSafeSource(name))
+      return false;
+    trim(line);
+    if (!line.empty()) return false;
+    state.output_device_uid = std::move(uid);
+    state.output_device_name = std::move(name);
+    if (state.output_device_uid.empty()) state.output_device_name.clear();
+    return true;
+  }
   if (key == "scroll_gestures") {
     int value = 0;
     if (!parseNumber(line, value)) return false;
@@ -444,6 +459,12 @@ bool StateStore::save() const {
     output << "auto_advance " << (snapshot.auto_advance ? 1 : 0) << '\n';
     output << "remember_volume " << (snapshot.remember_volume ? 1 : 0) << '\n';
     output << "remember_speed " << (snapshot.remember_speed ? 1 : 0) << '\n';
+    if (!snapshot.output_device_uid.empty() &&
+        snapshot.output_device_uid.size() <= kMaxDeviceTextBytes &&
+        snapshot.output_device_name.size() <= kMaxDeviceTextBytes &&
+        lineSafeSource(snapshot.output_device_uid) && lineSafeSource(snapshot.output_device_name))
+      output << "output_device " << std::quoted(snapshot.output_device_uid) << ' '
+             << std::quoted(snapshot.output_device_name) << '\n';
     for (const std::string& source : snapshot.recent_files)
       output << "recent " << std::quoted(source) << '\n';
     for (const auto* entry : oldest_first)

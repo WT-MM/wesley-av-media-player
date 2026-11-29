@@ -5,6 +5,7 @@
 #include "native_benchmark_telemetry.hpp"
 #include "native_playback_metrics.hpp"
 #include "native_media_session_adapter.hpp"
+#include "platform/macos/native_audio_output.hpp"
 #include "platform/macos/native_embedding_support.hpp"
 #include "player_controller.hpp"
 #include "test_seams.hpp"
@@ -423,6 +424,10 @@ NativePlaybackOwner::preparationFor(native_protocol::SourceKey sourceKey) {
 
 AudioTrackProbe NativePlaybackOwner::audioTrackProbe() const noexcept {
   return &probeNativeAudioTracks;
+}
+
+void NativePlaybackOwner::setAudioOutputDevice(std::uint32_t device) noexcept {
+  macos::setNativeAudioOutputDevice(device);
 }
 
 std::optional<playback_router::Transition>

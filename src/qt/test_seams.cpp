@@ -1,6 +1,8 @@
 #include "test_seams.hpp"
 
+#include "audio_output.hpp"
 #include "macos_window_chrome.hpp"
+#include "platform/macos/native_audio_output.hpp"
 #include "native_benchmark_telemetry.hpp"
 #include "qt/native_playback_owner.hpp"
 #include "platform/macos/native_embedding_support.hpp"
@@ -659,6 +661,37 @@ constexpr Verb kVerbs[] = {
        Report(QLatin1StringView("GRAB"))
            .add("idx", -1).add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
            .add("saved", !image.isNull() && image.save(path)).add("path", path);
+     }},
+    // audiodevices:<uid>=<name>[;<uid>=<name>...]: the fake output device
+    // list (test launches never list or bind real devices), as if devices
+    // had arrived or left; empty for none.
+    {QLatin1StringView("audiodevices"), [](const VerbContext &c) {
+       auto *fake = dynamic_cast<FakeAudioDevices *>(c.windows.audioOutput()->system());
+       if (fake == nullptr) return;
+       std::vector<AudioOutputDevice> devices;
+       for (const QString &entry : c.tail(1).split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+         const qsizetype equals = entry.indexOf(QLatin1Char('='));
+         devices.push_back({entry.left(equals), equals < 0 ? entry : entry.mid(equals + 1)});
+       }
+       fake->set(std::move(devices));
+     }},
+    // audiooutput: the output device model and what the engines were told.
+    {QLatin1StringView("audiooutput"), [](const VerbContext &c) {
+       const AudioOutputModel *model = c.windows.audioOutput();
+       QStringList names;
+       for (const QVariant &device : model->devices())
+         names.append(device.toMap().value(QStringLiteral("uid")).toString());
+       QJsonArray mpv;
+       for (const PlayerWindow *window : c.windows.windows())
+         mpv.append(PlayerControllerTestAccess::mpvString(*window->controller(), "audio-device"));
+       Report(QLatin1StringView("AUDIO_OUTPUT"))
+           .add("selected", model->selectedUid())
+           .add("missing", model->selectedMissing())
+           .add("mpvdevice", model->mpvDevice())
+           .add("native", qint64(macos::nativeAudioOutputDevice()))
+           .add("windows", QString::fromUtf8(QJsonDocument(mpv).toJson(QJsonDocument::Compact)), mpv)
+           .add("devices", QLatin1Char('[') + names.join(QLatin1Char('|')) + QLatin1Char(']'),
+                QJsonArray::fromStringList(names));
      }},
     // prefsscroll:<fraction>: scroll Preferences to that fraction of its
     // height (0 top, 1 bottom), for captures of the lower sections.

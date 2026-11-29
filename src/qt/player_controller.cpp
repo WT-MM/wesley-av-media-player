@@ -278,6 +278,7 @@ bool PlayerController::initializePlaybackEngine() {
   mpv_.setCoreProperty("volume", MPV_FORMAT_DOUBLE, &engine_volume);
   mpv_.setCoreProperty("speed", MPV_FORMAT_DOUBLE, &engine_rate);
   mpv_.setCoreProperty("mute", MPV_FORMAT_FLAG, &engine_muted);
+  static_cast<void>(mpv_.setPlaybackProperty("audio-device", mpv_audio_device_.toUtf8().constData()));
   // WAM draws subtitles itself, in one overlay, so that a line looks the same
   // whichever engine is playing -- and so that the native route, which has no
   // mpv at all, is not a second-class surface. mpv's own renderer is therefore
@@ -318,6 +319,7 @@ bool PlayerController::open(const QUrl &source) {
     // Preparing/retiring a previous file can temporarily pause the engine.
     // A user open always carries fresh autoplay intent.
     const auto preferred_audio = beginMemoryRestore(source);
+    session_output_device_ = native_output_device_;
     const bool accepted = native_->open(source, 0.0, false, preferred_audio);
     if (accepted) {
       setLastError({});

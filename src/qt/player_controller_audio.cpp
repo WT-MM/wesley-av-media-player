@@ -155,7 +155,9 @@ void PlayerController::refreshAudioTracks() {
     if (audio_switch_ && !next.empty()) {
       const AudioSwitch wanted = *audio_switch_;
       audio_switch_.reset();
-      if (wanted.index < static_cast<int>(next.size()) &&
+      if (wanted.index < 0) {
+        // An output device re-open: mpv keeps its own track choice.
+      } else if (wanted.index < static_cast<int>(next.size()) &&
           mpv_.setTrackSelection("aid", next[static_cast<std::size_t>(wanted.index)].mpvAid)) {
         active = wanted.index;
       } else {
@@ -209,20 +211,39 @@ void PlayerController::selectAudioTrack(int index) {
     setLastNotice(QStringLiteral("Could not switch to ") + entry.label + QLatin1Char('.'));
     return done();
   }
-  // The native pipeline admits one audio track per session: re-open this
-  // file where it is, in the state it is in, with that track preferred.
-  // Same source, so subtitles, chapters, the A-B loop and the delays stay.
-  const AudioSwitch wanted{index, entry.nativeId, position_, paused_};
+  if (!reopenNative(index, entry.nativeId))
+    setLastNotice(QStringLiteral("Could not switch to ") + entry.label + QLatin1Char('.'));
+  done();
+}
+
+// The native pipeline admits one audio track (and one output device) per
+// session: re-open this file where it is, in the state it is in. Same
+// source, so subtitles, chapters, the A-B loop and the delays stay.
+bool PlayerController::reopenNative(int index, std::uint64_t nativeId) {
+  const AudioSwitch wanted{index, nativeId, position_, paused_};
   cancelScrollGesture();
   invalidateNativeSeekIntents();
   const double at = position_ > 0.0 ? exactNativeSeekTarget(position_) : 0.0;
-  if (!native_->open(source_, at, wanted.paused, wanted.nativeId)) {
-    setLastNotice(QStringLiteral("Could not switch to ") + entry.label + QLatin1Char('.'));
-    return done();
-  }
+  if (!native_->open(source_, at, wanted.paused,
+                     nativeId != 0 ? std::optional(nativeId) : std::nullopt))
+    return false;
+  session_output_device_ = native_output_device_;
   audio_switch_ = wanted;
   setMediaPhase(MediaOpening{source_});
-  done();
+  return true;
+}
+
+void PlayerController::setAudioOutput(const QString &mpvDevice, std::uint32_t nativeDevice) {
+  mpv_audio_device_ = mpvDevice;
+  native_output_device_ = nativeDevice;
+  if (native_)
+    native_->setAudioOutputDevice(nativeDevice);
+  if (engineReady())
+    static_cast<void>(mpv_.setPlaybackProperty("audio-device", mpvDevice.toUtf8().constData()));
+  if (nativeRouteActive() && hasMedia() && !loading() && !audio_switch_ &&
+      session_output_device_ != native_output_device_ &&
+      !reopenNative(active_audio_track_, audioTrackNativeId(active_audio_track_)))
+    setLastNotice(QStringLiteral("The new output device applies from the next file."));
 }
 
 // The re-open landed natively: did the session take the track?
@@ -232,8 +253,8 @@ void PlayerController::finishNativeAudioSwitch() {
   const AudioSwitch wanted = *audio_switch_;
   audio_switch_.reset();
   const auto descriptor = native_->mediaDescriptor();
-  const bool taken = descriptor && descriptor->selectedAudio &&
-                     *descriptor->selectedAudio == wanted.nativeId;
+  const bool taken = wanted.nativeId == 0 || (descriptor && descriptor->selectedAudio &&
+                                              *descriptor->selectedAudio == wanted.nativeId);
   if (!taken) {
     const QString label = wanted.index < static_cast<int>(audio_tracks_.size())
                               ? audio_tracks_[static_cast<std::size_t>(wanted.index)].label

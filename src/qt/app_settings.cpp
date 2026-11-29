@@ -179,6 +179,34 @@ std::string memoryKey(const QUrl &source) {
 }
 } // namespace
 
+QString AppSettings::outputDeviceUid() const {
+  return QString::fromStdString(store_.state().output_device_uid);
+}
+
+QString AppSettings::outputDeviceName() const {
+  return QString::fromStdString(store_.state().output_device_name);
+}
+
+void AppSettings::setOutputDevice(const QString &uid, const QString &name) {
+  std::string u = uid.toStdString();
+  std::string n = uid.isEmpty() ? std::string() : name.toStdString();
+  // Over the store's bound (or not storable on one line): System Default.
+  const auto storable = [](const std::string &text) {
+    return text.size() <= ::wam::StateStore::kMaxDeviceTextBytes &&
+           text.find_first_of(std::string("\n\r\0", 3)) == std::string::npos;
+  };
+  if (!storable(u))
+    u.clear(), n.clear();
+  if (!storable(n))
+    n.clear();
+  auto &state = store_.state();
+  if (state.output_device_uid == u && state.output_device_name == n)
+    return;
+  state.output_device_uid = std::move(u);
+  state.output_device_name = std::move(n);
+  emit edited();
+}
+
 std::optional<::wam::FileMemory> AppSettings::fileMemory(const QUrl &source) const {
   const std::string key = memoryKey(source);
   const ::wam::FileMemory *memory = key.empty() ? nullptr : store_.memoryFor(key);

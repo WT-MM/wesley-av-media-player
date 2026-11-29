@@ -1,6 +1,7 @@
 #include "media/startup_benchmark.hpp"
 #include "window_manager.hpp"
 
+#include "audio_output.hpp"
 #include "now_playing.hpp"
 #include "play_queue_controller.hpp"
 #include "player_controller.hpp"
@@ -388,6 +389,27 @@ WindowManager::WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
           ? std::make_unique<RecordingNowPlayingCenter>()
                              : makeSystemNowPlayingCenter(),
       settings_, this);
+  // A test launch lists the seam's fake devices and binds none of them, so
+  // a scripted run never touches the real audio configuration.
+  std::unique_ptr<AudioDeviceSystem> devices;
+  if (testSeams() != nullptr || nowPlayingTestEnvironment()) {
+    auto fake = std::make_unique<FakeAudioDevices>();
+    fake->resolveRealDefault = [real = std::shared_ptr<AudioDeviceSystem>(makeSystemAudioDevices())] {
+      return real ? real->deviceId(real->defaultOutputUid()) : 0;
+    };
+    devices = std::move(fake);
+  } else
+    devices = makeSystemAudioDevices();
+  audio_output_ = new AudioOutputModel(std::move(devices), settings_.outputDeviceUid(),
+                                       settings_.outputDeviceName(), this);
+  connect(audio_output_, &AudioOutputModel::selectionChanged, this, [this] {
+    settings_.setOutputDevice(audio_output_->selectedUid(), audio_output_->selectedName());
+  });
+  connect(audio_output_, &AudioOutputModel::outputChanged, this, [this] { applyAudioOutput(); });
+  connect(audio_output_, &AudioOutputModel::notice, this, [this](const QString &text) {
+    if (PlayerWindow *window = focusedPlayerWindow())
+      window->controller()->noteAudioOutput(text);
+  });
   component_ = new QQmlComponent(&engine, QStringLiteral("Wam"),
                                  QStringLiteral("Main"), this);
   WAM_STARTUP_STAMP(QmlComponentLoaded);
@@ -467,11 +489,20 @@ PlayerWindow *WindowManager::createWindow() {
     }
   }
 
+  applyAudioOutput(window);
   window->raiseWindow();
   noteFocused(window);
   emit windowCountChanged();
   return window;
 }
+
+void WindowManager::applyAudioOutput(PlayerWindow *only) {
+  for (PlayerWindow *window : windows_)
+    if (only == nullptr || window == only)
+      window->controller()->setAudioOutput(audio_output_->mpvDevice(), audio_output_->nativeDevice());
+}
+
+QObject *WindowManager::audioOutputObject() const { return audio_output_; }
 
 PlayerWindow *WindowManager::claimableWindow(const QUrl &source) const {
   // The focused window wins the claim when it is empty: opening a file with a

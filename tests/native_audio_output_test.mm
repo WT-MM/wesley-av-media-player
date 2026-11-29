@@ -212,6 +212,11 @@ struct FakeAudioUnit {
   void *listenerContext{nullptr};
   int componentToken{0};
   int unitToken{0};
+  // The output unit subtype findNext was asked for, and the device a HAL
+  // output unit was bound to (kAudioOutputUnitProperty_CurrentDevice).
+  OSType subtype{0};
+  AudioDeviceID boundDevice{0};
+  bool bindFails{false};
 
   void record(Call call) {
     if (callCount < calls.size()) {
@@ -260,9 +265,11 @@ struct FakeAudioUnit {
       const AudioComponentDescription *description) {
     FakeAudioUnit &fake = self(context);
     fake.record(Call::Find);
+    if (description != nullptr) fake.subtype = description->componentSubType;
     if (fake.findUnavailable || description == nullptr ||
         description->componentType != kAudioUnitType_Output ||
-        description->componentSubType != kAudioUnitSubType_DefaultOutput ||
+        (description->componentSubType != kAudioUnitSubType_DefaultOutput &&
+         description->componentSubType != kAudioUnitSubType_HALOutput) ||
         description->componentManufacturer != kAudioUnitManufacturer_Apple) {
       return nullptr;
     }
@@ -299,6 +306,15 @@ struct FakeAudioUnit {
     FakeAudioUnit &fake = self(context);
     if (element != 0) {
       return kAudio_ParamError;
+    }
+    if (property == kAudioOutputUnitProperty_CurrentDevice &&
+        scope == kAudioUnitScope_Global) {
+      if (fake.subtype != kAudioUnitSubType_HALOutput || fake.bindFails ||
+          data == nullptr || dataSize != sizeof(AudioDeviceID)) {
+        return kAudioUnitErr_InvalidProperty;
+      }
+      fake.boundDevice = *static_cast<const AudioDeviceID *>(data);
+      return noErr;
     }
     if (property == kAudioUnitProperty_MaximumFramesPerSlice &&
         scope == kAudioUnitScope_Global) {
@@ -2712,6 +2728,34 @@ void testDeviceBufferFramesConfiguration() {
   unsupported.cleanup();
 }
 
+// The app's output device choice: 0 keeps the default output unit (which
+// follows the system default); a device id takes the HAL output unit bound
+// to it before anything reads the device; a refused binding fails the
+// configure rather than playing somewhere else.
+void testChosenOutputDeviceBindsHalOutput() {
+  Fixture following;
+  expect(following.configure() && following.fake.subtype == kAudioUnitSubType_DefaultOutput &&
+             following.fake.boundDevice == 0,
+         "no chosen device: the default output unit, never bound");
+  following.cleanup();
+
+  wam::macos::setNativeAudioOutputDevice(77);
+  Fixture chosen;
+  expect(chosen.configure() && chosen.fake.subtype == kAudioUnitSubType_HALOutput &&
+             chosen.fake.boundDevice == 77 &&
+             chosen.output->facts().failure == NativeAudioOutputFailure::None,
+         "a chosen device: the HAL output unit bound to it");
+  chosen.cleanup();
+
+  Fixture refused;
+  refused.fake.bindFails = true;
+  expect(refused.output->configure(refused.configuration()) == NativeAudioOutputProgress::Failed &&
+             refused.output->facts().failure == NativeAudioOutputFailure::InstanceCreationFailed,
+         "a device the unit will not bind fails configuration");
+  refused.cleanup();
+  wam::macos::setNativeAudioOutputDevice(0);
+}
+
 // The WAM_TEST_MUTED seam, asserted where it must hold: the buffer the
 // AudioUnit is handed. The seam's whole claim is that muting is invisible to
 // measurement, so this checks both halves -- the samples are zero, AND every
@@ -2833,6 +2877,7 @@ int main() {
     testMutedOutputZeroesSamplesAndNothingElse();
     testTestMuteOutranksBoostGain();
     testDeviceBufferFramesConfiguration();
+    testChosenOutputDeviceBindsHalOutput();
     testConfigurationAndExactDeviceFormat();
     testPartialInitializationAndStartUnwind();
     testTimestampModesAndRationalCarry();

@@ -115,6 +115,11 @@ struct PersistentState {
   // next one quiet, and a lecture at 1.5x is not how a film should open.
   bool remember_volume = false;
   bool remember_speed = false;
+  // The audio output device chosen for the whole app: CoreAudio's UID and
+  // the name it had (for the menu while it is not connected). Empty: System
+  // Default. Each at most kMaxDeviceTextBytes.
+  std::string output_device_uid;
+  std::string output_device_name;
   // File > Open Recent: absolute local paths, newest first, at most
   // StateStore::kMaxRecentFiles, each within kMaxSourceBytes.
   std::vector<std::string> recent_files;
@@ -211,6 +216,7 @@ class StateStore {
   // their keys and file names together; the least recently used go first.
   static constexpr std::size_t kMaxFileMemories = 200;
   static constexpr std::size_t kMaxFileMemoryBytes = 256U * 1024U;
+  static constexpr std::size_t kMaxDeviceTextBytes = 512;
   static constexpr std::uintmax_t kMaxFileBytes = 2U * 1024U * 1024U;
 
   explicit StateStore(std::filesystem::path path = defaultPath());

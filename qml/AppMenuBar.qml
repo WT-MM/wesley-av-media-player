@@ -542,6 +542,7 @@ Platform.MenuBar {
         root.rebuildSubtitleItems();
         root.rebuildChapterItems();
         root.rebuildAudioItems();
+        root.rebuildOutputItems();
     }
 
     // ---------------------------------------------------------------------
@@ -608,6 +609,95 @@ Platform.MenuBar {
             visible: root.mediaLoaded && !root.controller.loading && !root.controller.audioDelayAvailable
             text: "Audio delay needs the compatibility engine (native playback keeps audio as its clock)"
         }
+
+        Platform.MenuSeparator {}
+        // App-wide: System Default follows the system's default output as it
+        // changes; a device is remembered by its UID. A chosen device that is
+        // not connected is listed, greyed, while the default plays.
+        Platform.Menu {
+            id: outputMenu
+            title: "Output Device"
+
+            readonly property var deviceSlots: [
+                output0, output1, output2, output3, output4, output5, output6, output7,
+                output8, output9, output10, output11, output12, output13, output14, output15
+            ]
+
+            function selectSlot(index) {
+                const model = root.audioOutput;
+                const list = model ? model.devices : [];
+                if (model && index >= 0 && index < list.length)
+                    model.select(list[index].uid);
+                root.rebuildOutputItems();
+            }
+
+            Platform.MenuItem {
+                id: systemDefaultItem
+                checkable: true
+                text: "System Default"
+                onTriggered: {
+                    if (root.audioOutput)
+                        root.audioOutput.select("");
+                    root.rebuildOutputItems();
+                }
+            }
+            Platform.MenuSeparator {}
+            Platform.MenuItem { id: output0; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(0) }
+            Platform.MenuItem { id: output1; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(1) }
+            Platform.MenuItem { id: output2; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(2) }
+            Platform.MenuItem { id: output3; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(3) }
+            Platform.MenuItem { id: output4; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(4) }
+            Platform.MenuItem { id: output5; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(5) }
+            Platform.MenuItem { id: output6; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(6) }
+            Platform.MenuItem { id: output7; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(7) }
+            Platform.MenuItem { id: output8; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(8) }
+            Platform.MenuItem { id: output9; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(9) }
+            Platform.MenuItem { id: output10; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(10) }
+            Platform.MenuItem { id: output11; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(11) }
+            Platform.MenuItem { id: output12; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(12) }
+            Platform.MenuItem { id: output13; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(13) }
+            Platform.MenuItem { id: output14; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(14) }
+            Platform.MenuItem { id: output15; checkable: true; visible: false; onTriggered: outputMenu.selectSlot(15) }
+            Platform.MenuItem {
+                id: missingOutputItem
+                enabled: false
+                visible: false
+            }
+        }
+    }
+
+    // The app's output device model (WindowManager::audioOutput).
+    readonly property var audioOutput: root.host ? root.host.audioOutput : null
+
+    // The Output Device rows from the model directly (the ordering reason
+    // rebuildSubtitleItems gives).
+    function rebuildOutputItems() {
+        const model = root.host ? root.host.audioOutput : null;
+        const list = model ? model.devices : [];
+        const selected = model ? model.selectedUid : "";
+        const missing = model ? model.selectedMissing : false;
+        systemDefaultItem.text = model && model.defaultName.length > 0
+            ? "System Default (" + model.defaultName + ")" : "System Default";
+        systemDefaultItem.checked = selected === "" || missing;
+        for (let i = 0; i < outputMenu.deviceSlots.length; ++i) {
+            const item = outputMenu.deviceSlots[i];
+            if (i >= list.length) {
+                item.visible = false;
+                item.text = "";
+                item.checked = false;
+                continue;
+            }
+            item.visible = true;
+            item.text = list[i].name;
+            item.checked = list[i].uid === selected;
+        }
+        missingOutputItem.visible = missing;
+        missingOutputItem.text = missing ? model.selectedName + " (not connected)" : "";
+    }
+
+    Connections {
+        target: root.audioOutput
+        function onChanged() { root.rebuildOutputItems(); }
     }
 
     // The Audio menu's labels and radio mark, from the focused controller
@@ -682,6 +772,7 @@ Platform.MenuBar {
         root.rebuildChapterItems();
         root.rebuildAudioItems();
     }
+    onAudioOutputChanged: root.rebuildOutputItems()
     onAppRootChanged: root.rebuildUpNextItems()
 
     Platform.MessageDialog {

@@ -638,6 +638,19 @@ int main() {
     loaded.rememberFile("/m/other.mp4", *loaded.memoryFor("/m/other.mp4"));
     expect(!loaded.dirty(), "re-remembering the newest memory unchanged keeps the store clean");
 
+    // The output device choice round-trips; an unterminated one is corrupt.
+    loaded.state().output_device_uid = "AppleUSBAudioEngine:Vendor:Thing:1234:1,2";
+    loaded.state().output_device_name = "Desk \"DAC\"";
+    expect(loaded.save(), "the output device saves");
+    wam::StateStore device(path);
+    expect(device.load() && device.state().output_device_uid == "AppleUSBAudioEngine:Vendor:Thing:1234:1,2" &&
+               device.state().output_device_name == "Desk \"DAC\"",
+           "the output device round-trips");
+    { std::ofstream bad(path, std::ios::trunc); bad << "volume 61\noutput_device \"x\n"; }
+    wam::StateStore badDevice(path);
+    expect(!badDevice.load() && badDevice.state().output_device_uid.empty() && badDevice.state().volume == 61,
+           "a corrupt output device record is dropped, preferences kept");
+
     // Count cap: the least recently used goes first.
     wam::StateStore many(path);
     for (std::size_t i = 0; i < wam::StateStore::kMaxFileMemories + 5; ++i)

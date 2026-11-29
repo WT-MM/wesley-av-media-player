@@ -390,6 +390,12 @@ public:
   // reports (a notice, and the radio mark back on the playing track) when
   // the new session did not take it.
   Q_INVOKABLE void selectAudioTrack(int index);
+  // The app's output device (AudioOutputModel): mpv's `audio-device` and
+  // the native output's AudioDeviceID. A native session playing on another
+  // device is re-opened where it is so the change is heard now.
+  void setAudioOutput(const QString &mpvDevice, std::uint32_t nativeDevice);
+  // A notice about the output device (it left, it came back).
+  void noteAudioOutput(const QString &notice) { setLastNotice(notice); }
   // A no-op (beyond resetting to 0) while audioDelayAvailable is false.
   Q_INVOKABLE void setAudioDelay(double seconds);
   Q_INVOKABLE void adjustAudioDelay(double delta) { setAudioDelay(audio_delay_ + delta); }
@@ -977,6 +983,13 @@ private:
   void resetAudioTracksForMediaChange();
   void refreshAudioTracks();
   void finishNativeAudioSwitch();
+  // Re-opens the native session at the current position and play state,
+  // preferring audio track `index` (nativeId 0: no preference, no check).
+  bool reopenNative(int index, std::uint64_t nativeId);
+  QString mpv_audio_device_ = QStringLiteral("auto");
+  std::uint32_t native_output_device_ = 0;
+  // The device the current native session was opened with.
+  std::uint32_t session_output_device_ = 0;
   // --- per-file memory (player_controller_audio.cpp) ----------------------
   // The memory read at open(), and which parts still wait for the file's
   // lists (the audio tracks, the subtitle sources and their sidecars).

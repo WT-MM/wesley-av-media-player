@@ -138,6 +138,7 @@ public:
   void attachSurface(MpvVideoItem *item) noexcept override;
   void detachSurface(MpvVideoItem *item) noexcept override;
   [[nodiscard]] AudioTrackProbe audioTrackProbe() const noexcept override;
+  void setAudioOutputDevice(std::uint32_t device) noexcept override;
 
 private:
   void publishDiagnostic(const ::wam::macos::NativeMediaSessionDiagnostic &) override;
