@@ -94,6 +94,7 @@ Window {
                     Layout.fillWidth: true
                     text: modelData + "s"
                     accessibleName: "Set seek step to " + modelData + " seconds"
+                    exclusive: true
                     foreground: prefs.foreground
                     selectedForeground: prefs.dark ? "#17181b" : "#ffffff"
                     selectedColor: prefs.accentColor
@@ -297,6 +298,7 @@ Window {
                     Layout.preferredWidth: 1
                     text: modelData + "%"
                     accessibleName: "Set maximum volume to " + modelData + " percent"
+                    exclusive: true
                     foreground: prefs.foreground
                     selectedForeground: prefs.dark ? "#17181b" : "#ffffff"
                     selectedColor: prefs.accentColor

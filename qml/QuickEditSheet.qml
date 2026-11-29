@@ -82,8 +82,9 @@ FocusScope {
     Accessible.role: Accessible.Grouping
     Accessible.name: "Quick Edit"
 
+    // Reduce Motion: the sheet dissolves in place instead of sliding.
     transform: Translate {
-        x: sheet.shown ? 0 : sheet.width + 28
+        x: sheet.shown || appHost.reduceMotion ? 0 : sheet.width + 28
         Behavior on x {
             NumberAnimation {
                 duration: 220
@@ -100,7 +101,9 @@ FocusScope {
     Rectangle {
         anchors.fill: parent
         radius: 15
-        color: sheet.dark ? "#f21d1e22" : "#fbfbfa"
+        color: sheet.dark ? (appHost.reduceTransparency ? "#1d1e22" : "#f21d1e22") : "#fbfbfa"
+        border.width: appHost.increaseContrast ? 1 : 0
+        border.color: sheet.secondary
     }
 
     // The panel is an opaque surface over the video, so a wheel on it must
@@ -160,6 +163,27 @@ FocusScope {
 
         ScrollBar.vertical: ScrollBar {
             policy: ScrollBar.AsNeeded
+            // The sheet's lower sections can sit below the window's edge,
+            // where AppKit's tree leaves them out; this is the control a
+            // VoiceOver user scrolls them in with (Increase/Decrease).
+            Accessible.name: "Quick Edit options"
+        }
+
+        // Keyboard focus scrolls itself into view, so Tab can reach the
+        // sections below the fold and the focus ring is never off the glass.
+        readonly property Item focusedItem: sheet.Window.activeFocusItem
+        onFocusedItemChanged: {
+            let item = focusedItem;
+            while (item && item.parent !== editColumn)
+                item = item.parent;
+            if (!item)
+                return;
+            const top = focusedItem.mapToItem(editColumn, 0, 0).y;
+            const bottom = top + focusedItem.height;
+            if (top < contentY)
+                contentY = Math.max(0, top - 12);
+            else if (bottom > contentY + height)
+                contentY = Math.min(contentHeight - height, bottom - height + 12);
         }
 
         Column {
@@ -281,6 +305,7 @@ FocusScope {
                         Layout.fillWidth: true
                         text: Number(modelData).toString()
                         accessibleName: "Export at " + sheet.formatSpeed(modelData)
+                        exclusive: true
                         compact: true
                         foreground: sheet.foreground
                         selectedForeground: sheet.foreground
@@ -430,6 +455,7 @@ FocusScope {
                         width: (parent.width - 3) / 2
                         text: modelData.label
                         accessibleName: "Export as " + modelData.label
+                        exclusive: true
                         compact: true
                         foreground: sheet.foreground
                         selectedForeground: sheet.foreground
@@ -600,6 +626,7 @@ FocusScope {
                         Layout.fillWidth: true
                         text: modelData.label
                         accessibleName: modelData.value === 0 ? "Crop freely" : "Constrain the crop to " + modelData.label
+                        exclusive: true
                         compact: true
                         foreground: sheet.foreground
                         selectedForeground: sheet.foreground
@@ -725,6 +752,7 @@ FocusScope {
                         Layout.fillWidth: true
                         text: modelData
                         accessibleName: "Use " + modelData.toLowerCase() + " appearance"
+                        exclusive: true
                         foreground: sheet.foreground
                         selectedForeground: sheet.foreground
                         selectedColor: sheet.quietSurface

@@ -87,6 +87,8 @@ Platform.MenuBar {
         title: "Playback"
 
         ActionMenuItem { command: root.commands.mute }
+        ActionMenuItem { command: root.commands.volumeUp }
+        ActionMenuItem { command: root.commands.volumeDown }
         ActionMenuItem { command: root.commands.playPause }
         ActionMenuItem { command: root.commands.skipForward }
         ActionMenuItem { command: root.commands.skipBack }

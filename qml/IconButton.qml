@@ -20,6 +20,20 @@ AbstractButton {
     property color selectedColor: "#f2f2f4"
     property color selectedForeground: "#17191e"
     property bool compact: false
+    // A button that is a mode switch (Mute, Vivid, Theater) rather than an
+    // action: assistive clients get a checkbox (AXCheckBox, with an on/off
+    // value) under a name that stays put instead of flipping between "Turn
+    // on" and "Turn off". The owner binds `on` to the real state.
+    property bool toggle: false
+    property bool on: false
+    // AppKit only reports a value for a *checkable* control, and
+    // AbstractButton copies its own checkable/checked into the accessible
+    // state, so both live here. A click toggles `checked` before onClicked
+    // runs the command; the binding is put straight back, so the state
+    // shown is always the command's, never a guess.
+    checkable: toggle
+    checked: toggle && on
+    onToggled: checked = Qt.binding(() => control.toggle && control.on)
     // The panel the tooltip has to stay clear of -- see ChromeToolTip.qml.
     property Item toolTipClearItem: null
 
@@ -28,10 +42,19 @@ AbstractButton {
     hoverEnabled: true
     focusPolicy: Qt.TabFocus
 
-    Accessible.role: Accessible.Button
+    Accessible.role: toggle ? Accessible.CheckBox : Accessible.Button
     Accessible.name: accessibleName
     Accessible.description: toolTip
     Accessible.onPressAction: control.clicked()
+    Accessible.onToggleAction: control.clicked()
+
+    // Space and Return press the focused button. Without this the window's
+    // Space shortcut (Play/Pause) would take the key first and a keyboard
+    // user could never press Mute or Full Screen with it.
+    Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Space
+        || event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+    Keys.onReturnPressed: control.clicked()
+    Keys.onEnterPressed: control.clicked()
 
     ChromeToolTip {
         text: control.toolTip
@@ -42,7 +65,7 @@ AbstractButton {
     background: Rectangle {
         radius: width / 2
         color: control.down ? control.pressedColor : control.emphasized ? "#f5f5f6" : control.selected ? control.selectedColor : (control.hovered || control.activeFocus) ? control.hoverColor : "transparent"
-        scale: control.down ? 0.94 : 1
+        scale: control.down && !appHost.reduceMotion ? 0.94 : 1
 
         Behavior on color {
             ColorAnimation {
@@ -61,8 +84,11 @@ AbstractButton {
             anchors.margins: 2
             radius: width / 2
             color: "transparent"
-            border.width: control.activeFocus ? 2 : 0
-            border.color: "#b7b7bc"
+            // The ring is the glyph's own colour, so it has exactly the
+            // glyph's contrast against whatever this button sits on -- a
+            // fixed grey vanished on the light Play pill.
+            border.width: control.activeFocus ? (appHost.increaseContrast ? 3 : 2) : 0
+            border.color: control.iconColor
         }
     }
 

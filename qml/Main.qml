@@ -419,6 +419,9 @@ ApplicationWindow {
         noticeText = message;
         noticeVisible = true;
         noticeHideTimer.restart();
+        // The toast fades on its own and never takes focus, so VoiceOver
+        // would otherwise never learn it was there.
+        noticeToast.Accessible.announce(message);
     }
 
     function dismissNotice() {
@@ -478,7 +481,10 @@ ApplicationWindow {
     function showPositionOsd() {
         if (!root.controller.hasMedia)
             return;
-        volumeOsd.show(root.positionOsdLine(), "position");
+        const line = root.positionOsdLine();
+        volumeOsd.show(line, "position");
+        // A frame step moves nothing a listener can otherwise perceive.
+        volumeOsd.Accessible.announce(line);
     }
 
     // ---------------------------------------------------------------------
@@ -538,9 +544,16 @@ ApplicationWindow {
         return true;
     }
 
+    // Where keyboard focus goes back to when Quick Edit closes: whatever
+    // held it when the sheet opened (the transport's Quick Edit button, or
+    // the picture), as long as it can still take it.
+    property Item quickEditReturnItem: null
+
     function showQuickEdit() {
-        if (editorState === "closed")
+        if (editorState === "closed") {
+            quickEditReturnItem = root.activeFocusItem;
             editorState = "open";
+        }
         revealControls();
     }
 
@@ -558,7 +571,12 @@ ApplicationWindow {
         // Ends crop mode too. The rectangle survives -- closing the sheet is
         // not "discard my crop", and reopening shows the same selection.
         editorState = "closed";
-        stage.forceActiveFocus();
+        const back = quickEditReturnItem;
+        quickEditReturnItem = null;
+        if (back && back.visible && back.enabled)
+            back.forceActiveFocus(Qt.OtherFocusReason);
+        else
+            stage.forceActiveFocus();
         revealControls();
     }
 
@@ -1006,7 +1024,13 @@ ApplicationWindow {
             id: video
             anchors.fill: parent
             controller: root.controller
+            // The picture itself, for VoiceOver: what is open and whether it
+            // is playing. Position is the scrubber's value, not repeated here.
+            Accessible.role: Accessible.Graphic
             Accessible.name: "Video"
+            Accessible.description: root.controller.mediaTitle + ", "
+                + (root.controller.loading ? "opening" : root.controller.playing ? "playing" : "paused")
+            Accessible.ignored: !root.controller.hasMedia
         }
 
         // Bitmap subtitles (PGS, VobSub). A caption that is a picture, not a
@@ -1086,7 +1110,7 @@ ApplicationWindow {
             // than a picture: a lighter scrim lets bright content (colour
             // bars, a white shot) wash the band out and swallow both the
             // filename and the traffic lights.
-            color: "#d5121215"
+            color: appHost.reduceTransparency ? "#121215" : "#d5121215"
             // Deliberately never `visible: false`: a hidden item takes no
             // hover or clicks, and this band still has to notice the pointer
             // arriving while the chrome is faded out -- that is what brings
@@ -1110,6 +1134,7 @@ ApplicationWindow {
 
             Text {
                 id: titleLabel
+                objectName: "titleLabel"
                 anchors.centerIn: parent
                 // The traffic lights occupy the leftmost ~71pt of the band;
                 // reserving that much on both sides keeps the title centred
@@ -1177,7 +1202,7 @@ ApplicationWindow {
 
                 Accessible.role: Accessible.Button
                 Accessible.name: "Show in Finder"
-                Accessible.description: "Show in Finder"
+                Accessible.description: "Reveal " + root.controller.mediaTitle + " in Finder"
                 Accessible.onPressAction: revealCaret.reveal()
 
                 function reveal() {
@@ -1392,6 +1417,7 @@ ApplicationWindow {
             }
 
             Item {
+                id: openMediaTarget
                 // Keep expanded native chrome available for window gestures;
                 // the empty-player action starts below the titlebar inset.
                 anchors.fill: parent
@@ -1399,7 +1425,26 @@ ApplicationWindow {
 
                 Accessible.role: Accessible.Button
                 Accessible.name: "Open media"
+                Accessible.description: "Choose a video or audio file to play, or drop one on the window"
                 Accessible.onPressAction: root.openMedia()
+                // The empty window's one control, reachable by Tab (and Full
+                // Keyboard Access) as well as by click and Cmd-O.
+                activeFocusOnTab: true
+                Keys.onSpacePressed: root.openMedia()
+                Keys.onReturnPressed: root.openMedia()
+                Keys.onEnterPressed: root.openMedia()
+                Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Space
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: emptyMark.anchors.verticalCenterOffset - root.titlebarInteractionHeight / 2
+                    width: emptyMark.width + 20
+                    height: emptyMark.height + 20
+                    radius: 12
+                    color: "transparent"
+                    border.width: openMediaTarget.activeFocus ? (appHost.increaseContrast ? 3 : 2) : 0
+                    border.color: root.darkAppearance ? "#f4f4f5" : "#17181b"
+                }
 
                 TapHandler {
                     acceptedButtons: Qt.LeftButton
@@ -1560,6 +1605,29 @@ ApplicationWindow {
             visible: root.controller.hasMedia && subtitleText.text.length > 0
             z: 1
 
+            // The system caption style (Accessibility > Captions), for the
+            // parts the user said video may not override; absent keys keep
+            // WAM's own look. Bitmap subtitles are pictures and keep theirs.
+            readonly property var captionStyle: appHost.captionAppearance
+
+            Rectangle {
+                // "Window": the box behind the whole caption.
+                visible: subtitleLayer.captionStyle.window !== undefined
+                anchors.fill: subtitleText
+                anchors.margins: -Math.round(subtitleText.font.pixelSize * 0.4)
+                radius: 4
+                color: visible ? subtitleLayer.captionStyle.window : "transparent"
+            }
+
+            Rectangle {
+                // "Background": directly behind the characters.
+                visible: subtitleLayer.captionStyle.background !== undefined
+                anchors.centerIn: subtitleText
+                width: subtitleText.contentWidth + Math.round(subtitleText.font.pixelSize * 0.3)
+                height: subtitleText.contentHeight
+                color: visible ? subtitleLayer.captionStyle.background : "transparent"
+            }
+
             Text {
                 id: subtitleText
                 objectName: "subtitleText"
@@ -1574,17 +1642,27 @@ ApplicationWindow {
                 // a rich-text surface that a subtitle file could inject into.
                 textFormat: Text.PlainText
                 text: root.controller.subtitleText
-                color: "#ffffff"
-                font.pixelSize: Math.max(16, Math.round(Math.min(stage.width, stage.height * 1.6) * 0.032))
+                color: subtitleLayer.captionStyle.color !== undefined ? subtitleLayer.captionStyle.color : "#ffffff"
+                font.pixelSize: Math.max(16, Math.round(Math.min(stage.width, stage.height * 1.6) * 0.032
+                    * (subtitleLayer.captionStyle.scale !== undefined ? subtitleLayer.captionStyle.scale : 1)))
                 font.weight: Font.DemiBold
-                font.family: subtitleFontMetrics.font.family
+                font.family: subtitleLayer.captionStyle.font !== undefined ? subtitleLayer.captionStyle.font : subtitleFontMetrics.font.family
                 // A soft dark shadow rather than a box: readable over both a
                 // bright and a dark frame without covering the picture.
-                style: Text.Outline
+                style: {
+                    switch (subtitleLayer.captionStyle.edge) {
+                    case "none": return Text.Normal;
+                    case "raised":
+                    case "shadow": return Text.Raised;
+                    case "depressed": return Text.Sunken;
+                    default: return Text.Outline;
+                    }
+                }
                 styleColor: "#c0000000"
                 lineHeight: 1.15
                 Accessible.role: Accessible.StaticText
-                Accessible.name: "Subtitles"
+                Accessible.name: text
+                Accessible.description: "Subtitle"
             }
 
             FontMetrics {
@@ -1605,6 +1683,10 @@ ApplicationWindow {
             player: root.controller
             actions: root.actions
             revealed: root.controlsRevealed && !root.controller.loading
+            onFocusReleaseRequested: {
+                stage.forceActiveFocus(Qt.OtherFocusReason);
+                root.revealControls();
+            }
             instantHide: root.chromeInstantHide
             suppressed: (!root.active && root.controller.hasMedia) || (root.quickEditOpen && root.width < 760)
             onInteraction: root.revealControls()
@@ -1691,6 +1773,13 @@ ApplicationWindow {
                 lockedAspect: root.cropAspect
                 videoItem: video
             }
+            // Crop mode hands the keyboard to the rectangle; leaving it hands
+            // the keyboard back to the Quick Edit sheet.
+            onLoaded: item.forceActiveFocus(Qt.OtherFocusReason)
+            onActiveChanged: {
+                if (!active && root.quickEditOpen && editorLoader.item)
+                    editorLoader.item.forceActiveFocus(Qt.OtherFocusReason);
+            }
         }
 
         Component {
@@ -1733,6 +1822,14 @@ ApplicationWindow {
         // only runs while no text field holds focus, so typing those letters
         // into Quick Edit or Preferences is unaffected.
         Keys.onPressed: event => {
+            // Tab from the picture reveals the chrome before Qt Quick walks
+            // the focus chain, so the faded transport can take the focus
+            // (it holds itself up while a control in it has keyboard focus).
+            if ((event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) && root.controller.hasMedia) {
+                root.setChromeState("countdown");
+                event.accepted = false;
+                return;
+            }
             if (root.actions.triggerStageKey(event.key))
                 event.accepted = true;
         }

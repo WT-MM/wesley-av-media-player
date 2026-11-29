@@ -22,6 +22,10 @@ Slider {
     property real previewCadenceElapsed: 0
     property color accentColor: "#f1f1f2"
     property string accessibleName: "Playback position"
+    // The position in words ("1:05 of 3:20"), spoken as the slider's value
+    // (AXValueDescription, see macos_window_chrome.hpp) instead of seconds
+    // to two decimals.
+    property string accessibleValueText: ""
     readonly property real previewCadenceSeconds: 0.016
     readonly property bool scrubbing: scrubArea.pressed
     readonly property real displayPosition: phase === "idle"
@@ -44,7 +48,7 @@ Slider {
 
     Accessible.role: Accessible.Slider
     Accessible.name: accessibleName
-    Accessible.description: "Use Left and Right Arrow to seek."
+    Accessible.description: "Left and Right Arrow seek; Home and End jump to the start and end."
     Accessible.onIncreaseAction: adjustBy(stepSize)
     Accessible.onDecreaseAction: adjustBy(-stepSize)
 
@@ -224,7 +228,7 @@ Slider {
         Rectangle {
             anchors.fill: parent
             radius: height / 2
-            color: "#70ffffff"
+            color: appHost.increaseContrast ? "#c0ffffff" : "#70ffffff"
         }
 
         Rectangle {
@@ -243,7 +247,7 @@ Slider {
         radius: width / 2
         color: "#ffffff"
         opacity: scrubArea.containsMouse || control.scrubbing || control.activeFocus ? 1 : 0
-        scale: control.scrubbing ? 1.15 : 1
+        scale: control.scrubbing && !appHost.reduceMotion ? 1.15 : 1
 
         Behavior on opacity {
             NumberAnimation {
@@ -261,8 +265,8 @@ Slider {
             anchors.margins: -3
             radius: width / 2
             color: "transparent"
-            border.width: control.activeFocus ? 2 : 0
-            border.color: "#b7b7bc"
+            border.width: control.activeFocus ? (appHost.increaseContrast ? 3 : 2) : 0
+            border.color: "#ffffff"
         }
     }
 

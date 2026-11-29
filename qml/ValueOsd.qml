@@ -93,7 +93,9 @@ Item {
         text: osd.text
         color: "#ffffff"
         style: Text.Outline
-        styleColor: "#40000000"
+        // Increase Contrast: a full-strength outline, so the number holds
+        // over a white shot.
+        styleColor: appHost.increaseContrast ? "#ff000000" : "#40000000"
         font.family: ".AppleSystemUIFont"
         font.pixelSize: Math.max(
             22,
@@ -101,7 +103,8 @@ Item {
                                 osd.referenceHeight * 1.6) * 0.030))
         font.weight: Font.DemiBold
         // A sighted-only restatement of a value the volume slider already
-        // exposes to accessibility clients; announcing it twice is noise.
+        // exposes; the frame-step readout, which nothing else exposes, is
+        // announced by Main.qml's showPositionOsd() instead.
         Accessible.ignored: true
     }
 }

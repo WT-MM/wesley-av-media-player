@@ -13,6 +13,9 @@ AbstractButton {
     property color pressedColor: "#38ffffff"
     property bool selected: false
     property bool compact: false
+    // One choice of a set (a speed preset, an export format): assistive
+    // clients get a radio button that is checked while `selected`.
+    property bool exclusive: false
     property int fontSize: compact ? 13 : 14
     // The panel the tooltip has to stay clear of -- see ChromeToolTip.qml.
     property Item toolTipClearItem: null
@@ -22,10 +25,25 @@ AbstractButton {
     hoverEnabled: true
     focusPolicy: Qt.TabFocus
 
-    Accessible.role: Accessible.Button
+    // AppKit reports a value only for a checkable control, and
+    // AbstractButton copies its own checkable/checked into the accessible
+    // state -- so they live here, with the binding put straight back after
+    // a click's own toggle (see IconButton).
+    checkable: exclusive
+    checked: exclusive && selected
+    onToggled: checked = Qt.binding(() => control.exclusive && control.selected)
+    Accessible.role: exclusive ? Accessible.RadioButton : Accessible.Button
     Accessible.name: accessibleName
     Accessible.description: toolTip
     Accessible.onPressAction: control.clicked()
+
+    // See IconButton: the focused button owns Space and Return.
+    Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Space
+        || event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+    Keys.onReturnPressed: control.clicked()
+    Keys.onEnterPressed: control.clicked()
+
+    readonly property color textColor: selected ? selectedForeground : foreground
 
     ChromeToolTip {
         text: control.toolTip
@@ -36,7 +54,7 @@ AbstractButton {
     background: Rectangle {
         radius: height / 2
         color: control.down ? control.pressedColor : control.selected ? control.selectedColor : (control.hovered || control.activeFocus) ? control.hoverColor : "transparent"
-        scale: control.down ? 0.97 : 1
+        scale: control.down && !appHost.reduceMotion ? 0.97 : 1
 
         Behavior on color {
             ColorAnimation {
@@ -54,14 +72,19 @@ AbstractButton {
             anchors.margins: 2
             radius: height / 2
             color: "transparent"
-            border.width: control.activeFocus ? 2 : 0
-            border.color: "#b7b7bc"
+            // Focus ring in the label's colour (its contrast is the text's).
+            // A selected chip whose fill is only a faint tint also gets a
+            // hairline when the system asks not to rely on colour or for
+            // more contrast, so "which one is on" never hangs on a tint.
+            border.width: control.activeFocus ? (appHost.increaseContrast ? 3 : 2)
+                : control.selected && (appHost.differentiateWithoutColor || appHost.increaseContrast) ? 1 : 0
+            border.color: control.textColor
         }
     }
 
     contentItem: Text {
         text: control.text
-        color: control.selected ? control.selectedForeground : control.foreground
+        color: control.textColor
         font.pixelSize: control.fontSize
         font.weight: control.selected ? Font.DemiBold : Font.Medium
         horizontalAlignment: Text.AlignHCenter
