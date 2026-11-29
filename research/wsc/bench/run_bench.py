@@ -50,7 +50,8 @@ FF = {
     "vt-hevc": (["-c:v", "hevc_videotoolbox", "-realtime", "1", "-pix_fmt", "nv12", "-b:v", "{hevc_rate}"], "mov", False),
     "vt-prores4444": (["-c:v", "prores_videotoolbox", "-profile:v", "4444", "-pix_fmt", "ayuv64le"], "mov", False),
 }
-ALL_CODECS = ["wsc"] + list(FF)
+ALL_CODECS = ["wsc", "wsc-rust"] + list(FF)
+WSC_CODECS = ("wsc", "wsc-rust")  # C++ reference CLI, Rust CLI (same bitstream)
 
 
 def timed(cmd, stdin=None, stdout=subprocess.DEVNULL):
@@ -94,12 +95,13 @@ def psnr(raw, W, H, fps, enc):
 def run_codec(codec, seq, raw, raw_md5, a, wsc_bin, work):
     cls, W, H, fps, n = SEQS[seq]
     rawin = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(fps), "-i", raw]
-    ext = "wsc" if codec == "wsc" else FF[codec][1]
+    ext = "wsc" if codec in WSC_CODECS else FF[codec][1]
+    wsc_bin = a.rust_bin if codec == "wsc-rust" else wsc_bin
     enc = os.path.join(work, f"{seq}.{codec}.{ext}")
     rec = {"seq": seq, "codec": codec, "frames": n, "W": W, "H": H, "fps": fps, "raw_bytes": os.path.getsize(raw)}
     for mode, th in (("st", 1), ("mt", a.threads)):
         for direction in ("enc", "dec"):
-            if codec == "wsc":
+            if codec in WSC_CODECS:
                 cmd = ([wsc_bin, "encode", "-s", f"{W}x{H}", "-r", str(fps), "-t", str(th), "--stats",
                         "-i", raw, "-o", enc] if direction == "enc" else
                        [wsc_bin, "decode", "-t", str(th), "--stats", "-i", enc, "-o", "/dev/null"])
@@ -120,9 +122,9 @@ def run_codec(codec, seq, raw, raw_md5, a, wsc_bin, work):
             rec[f"{direction}_{mode}"] = runs
         if direction == "dec" and mode == "st":
             rec["bytes"] = os.path.getsize(enc)
-    lossless = codec == "wsc" or FF[codec][2]
+    lossless = codec in WSC_CODECS or FF[codec][2]
     if lossless:
-        dec = ([wsc_bin, "decode", "-i", enc, "-o", "-"] if codec == "wsc" else
+        dec = ([wsc_bin, "decode", "-i", enc, "-o", "-"] if codec in WSC_CODECS else
                ["ffmpeg", "-v", "error", "-i", enc, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
         rec["lossless_ok"] = md5_cmd(dec) == raw_md5
     else:
@@ -183,8 +185,64 @@ def fmt_fps(rec, k):
     return f"{m:.0f}{spread}" if m >= 10 else f"{m:.1f}{spread}"
 
 
+def fps_med(rec, k):
+    runs = rec.get(k) or []
+    return statistics.median([rec["frames"] / r["wall"] for r in runs]) if runs else None
+
+
+def summary(recs):
+    """One row per sequence: WSC against the strongest lossless baseline and the usual suspects."""
+    print("| sequence | WSC MB | WSC MB/min | best other lossless | x264-medium | x264-ultrafast | ffv1 | "
+          "VT HEVC (lossy) | WSC enc fps 1T / 8T | x264-ultrafast enc 1T / 8T | x264-medium enc 1T / 8T | "
+          "WSC dec 1T | x264-medium dec 1T |")
+    print("|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    by = {(r["seq"], r["codec"]): r for r in recs if "bytes" in r}
+    for seq in SEQS:
+        w = by.get((seq, "wsc"))
+        if not w:
+            continue
+        lossless = [r for (s, c), r in by.items() if s == seq and c not in WSC_CODECS and FF[c][2]]
+        best = min(lossless, key=lambda r: r["bytes"])
+        rel = lambda c: f"{by[(seq, c)]['bytes'] / w['bytes']:.2f}×" if (seq, c) in by else "–"
+        f = lambda r, k: f"{fps_med(r, k):.0f}" if r and fps_med(r, k) is not None else "–"
+        mpm = w["bytes"] / 1e6 / (w["frames"] / w["fps"] / 60)
+        x264u, x264m = by.get((seq, "x264-ultrafast")), by.get((seq, "x264-medium"))
+        vt = by.get((seq, "vt-hevc"))
+        print(f"| {seq} | {w['bytes'] / 1e6:.2f} | {mpm:.1f} | {best['codec']} {best['bytes'] / w['bytes']:.2f}× | "
+              f"{rel('x264-medium')} | {rel('x264-ultrafast')} | {rel('ffv1')} | "
+              f"{vt['bytes'] / 1e6:.2f} MB ({vt['bytes'] / w['bytes']:.2f}×) | "
+              f"{f(w, 'enc_st')} / {f(w, 'enc_mt')} | {f(x264u, 'enc_st')} / {f(x264u, 'enc_mt')} | "
+              f"{f(x264m, 'enc_st')} / {f(x264m, 'enc_mt')} | {f(w, 'dec_st')} | {f(x264m, 'dec_st')} |")
+
+
+def rust_vs_cpp(recs):
+    print("| sequence | size identical | C++ enc 1T | Rust enc 1T | C++ enc 8T | Rust enc 8T | C++ dec 1T | Rust dec 1T | "
+          "C++ dec 8T | Rust dec 8T | codec-only enc 1T C++ / Rust | peak RSS enc C++ / Rust MB |")
+    print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    by = {(r["seq"], r["codec"]): r for r in recs if "bytes" in r}
+    for seq in SEQS:
+        c, r = by.get((seq, "wsc")), by.get((seq, "wsc-rust"))
+        if not (c and r):
+            continue
+        cf = lambda x, k: statistics.median([y["codec_fps"] for y in x[k] if "codec_fps" in y])
+        rss = lambda x: max(y["rss"] for y in x["enc_mt"]) / 2**20
+        print(f"| {seq} | {'yes' if c['bytes'] == r['bytes'] else 'NO'} | " + " | ".join(
+            fmt_fps(x, k) for k in ("enc_st", "enc_mt", "dec_st", "dec_mt") for x in (c, r)) +
+            f" | {cf(c, 'enc_st'):.0f} / {cf(r, 'enc_st'):.0f} | {rss(c):.0f} / {rss(r):.0f} |")
+
+
 def report(a):
-    recs = [json.loads(l) for l in open(a.report)]
+    merged = {}  # later files override (seq, codec) entries of earlier ones
+    for path in a.report.split(","):
+        for line in open(path):
+            r = json.loads(line)
+            merged[(r["seq"], r["codec"])] = r
+    recs = list(merged.values())
+    if a.summary:
+        summary(recs)
+        print()
+        rust_vs_cpp(recs)
+        return
     seqs = [s for s in SEQS if any(r["seq"] == s for r in recs)]
     for seq in seqs:
         rows = [r for r in recs if r["seq"] == seq]
@@ -203,7 +261,7 @@ def report(a):
             rss = f"{max(x['rss'] for x in r['enc_mt']) / 2**20:.0f}/{max(x['rss'] for x in r['dec_mt']) / 2**20:.0f}"
             chk = ("lossless ✓" if r.get("lossless_ok") else "MISMATCH") if "lossless_ok" in r else \
                 f"lossy, PSNR {r.get('psnr_rgb')} dB"
-            name = f"**{r['codec']}**" if r["codec"] == "wsc" else r["codec"]
+            name = f"**{r['codec']}**" if r["codec"] in WSC_CODECS else r["codec"]
             vs = f"{r['bytes'] / wscb:.2f}×" if wscb else "–"
             print(f"| {name} | {r['bytes'] / 1e6:.2f} | {r['raw_bytes'] / r['bytes']:.0f}:1 | {vs} | "
                   f"{fmt_fps(r, 'enc_st')} | {fmt_fps(r, 'enc_mt')} | {fmt_fps(r, 'dec_st')} | {fmt_fps(r, 'dec_mt')} | "
@@ -230,12 +288,16 @@ def main():
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--slow", type=float, default=20.0, help="runs slower than this (s) are not repeated")
     ap.add_argument("--quick", action="store_true", help="60 frames per sequence")
-    ap.add_argument("--report")
+    ap.add_argument("--report", help="comma-separated result files; later ones override")
+    ap.add_argument("--summary", action="store_true", help="with --report: cross-sequence summary tables")
+    ap.add_argument("--rust-bin", help="Rust wsc binary (default BUILD/cargo/release/wsc)")
     a = ap.parse_args()
     if a.report:
         report(a)
-    else:
-        bench(a)
+        return
+    if not a.rust_bin:
+        a.rust_bin = os.path.join(a.build, "cargo", "release", "wsc")
+    bench(a)
 
 
 if __name__ == "__main__":
