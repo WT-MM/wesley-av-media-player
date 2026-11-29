@@ -1,5 +1,6 @@
 #include "state_store.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -600,6 +601,47 @@ int main() {
     wam::StateStore many(path);
     expect(!many.load() && many.state().recent_files.empty(),
            "more recent records than WAM ever writes are rejected");
+  }
+
+  {
+    // The remembered queue: off by default, capped around the playing entry,
+    // local paths only, and dropped with the other cache data on corruption.
+    wam::StateStore queue(path);
+    expect(!queue.state().remember_queue && queue.state().saved_queue.empty(),
+           "the queue is not remembered by default");
+    std::vector<std::string> entries;
+    for (std::size_t i = 0; i < wam::StateStore::kMaxSavedQueue + 50; ++i)
+      entries.push_back("/q/" + std::to_string(i) + ".mkv");
+    entries.insert(entries.begin() + 3, "https://example.com/stream.m3u8");
+    entries.insert(entries.begin() + 4, "/q/with\nnewline.mkv");
+    queue.state().remember_queue = true;
+    queue.rememberQueue(entries, static_cast<int>(entries.size()) - 1);
+    const auto& saved = queue.state().saved_queue;
+    expect(saved.size() == wam::StateStore::kMaxSavedQueue, "the saved queue is capped");
+    expect(saved[static_cast<std::size_t>(queue.state().saved_queue_current)] == entries.back(),
+           "the capped window keeps the playing entry");
+    expect(std::none_of(saved.begin(), saved.end(),
+                        [](const std::string& s) { return s.front() != '/' || s.find('\n') != std::string::npos; }),
+           "URLs and unstorable paths are not saved");
+    expect(queue.save(), "the queue saves");
+    wam::StateStore loaded(path);
+    expect(loaded.load() && loaded.state().remember_queue && loaded.state().saved_queue == saved &&
+               loaded.state().saved_queue_current == queue.state().saved_queue_current,
+           "the queue round trips with its playing index");
+    {
+      std::ofstream corrupt(path, std::ios::trunc);
+      corrupt << "volume 33\nremember_queue 1\nqueue_current 1\nqueue \"/q/a.mkv\"\nqueue \"relative.mkv\"\n";
+    }
+    wam::StateStore corrupt(path);
+    expect(!corrupt.load() && corrupt.state().saved_queue.empty() && corrupt.state().volume == 33 &&
+               corrupt.state().remember_queue,
+           "a corrupt queue record drops the queue and keeps preferences");
+    {
+      std::ofstream stale(path, std::ios::trunc);
+      stale << "queue_current 9\nqueue \"/q/a.mkv\"\n";
+    }
+    wam::StateStore stale(path);
+    expect(stale.load() && stale.state().saved_queue_current == 0, "an out-of-range playing index clamps");
   }
 
   std::filesystem::remove(path, error);

@@ -126,6 +126,27 @@ void PlayQueue::clear() noexcept {
   current_ = -1;
 }
 
+void PlayQueue::shuffle(std::uint64_t seed) {
+  if (current_ > 0) std::rotate(entries_.begin(), entries_.begin() + current_, entries_.begin() + current_ + 1);
+  if (current_ >= 0) current_ = 0;
+  // Fisher-Yates over everything after the playing entry, with a SplitMix64
+  // stream rather than <random>'s distributions, whose output is
+  // implementation-defined. The modulo bias is below 2^-50 for any queue
+  // this size.
+  const std::size_t first = current_ >= 0 ? 1 : 0;
+  std::uint64_t state = seed;
+  const auto next = [&state] {
+    std::uint64_t z = (state += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+  };
+  for (std::size_t i = entries_.size(); i > first + 1; --i) {
+    const std::size_t j = first + static_cast<std::size_t>(next() % (i - first));
+    std::swap(entries_[i - 1], entries_[j]);
+  }
+}
+
 int PlayQueue::nextIndex() const noexcept {
   if (current_ < 0) return -1;
   if (current_ + 1 < size()) return current_ + 1;
@@ -158,12 +179,14 @@ bool isQueueableMediaName(std::string_view name) {
                      });
 }
 
-std::vector<std::string> siblingMediaFiles(const std::filesystem::path& file) {
+namespace {
+
+// The listing both public scans share; `self` (may be empty) is always kept.
+std::vector<std::string> listMediaFiles(const std::filesystem::path& folder, const std::string& self) {
   namespace fs = std::filesystem;
-  const std::string self = file.string();
   std::vector<std::string> found;
   std::error_code error;
-  fs::directory_iterator it(file.parent_path(), fs::directory_options::skip_permission_denied, error);
+  fs::directory_iterator it(folder, fs::directory_options::skip_permission_denied, error);
   std::size_t scanned = 0;
   bool self_seen = false;
   for (; !error && it != fs::directory_iterator() && scanned < kMaxScannedEntries; it.increment(error)) {
@@ -171,18 +194,28 @@ std::vector<std::string> siblingMediaFiles(const std::filesystem::path& file) {
     const fs::path& path = it->path();
     // Past the cap the folder is listed only in part (in directory order);
     // the opened file is still always in the queue.
-    if (found.size() + (self_seen ? 0 : 1) >= PlayQueue::kMaxEntries) break;
+    if (found.size() + (self_seen || self.empty() ? 0 : 1) >= PlayQueue::kMaxEntries) break;
     std::error_code type_error;
     if (!isQueueableMediaName(path.filename().string()) || !it->is_regular_file(type_error)) continue;
     std::string entry = path.string();
     if (entry == self) self_seen = true;
     found.push_back(std::move(entry));
   }
-  if (!self_seen) found.push_back(self);
+  if (!self_seen && !self.empty()) found.push_back(self);
   std::sort(found.begin(), found.end(), [](const std::string& a, const std::string& b) {
     return naturalLess(a, b);
   });
   return found;
+}
+
+}  // namespace
+
+std::vector<std::string> siblingMediaFiles(const std::filesystem::path& file) {
+  return listMediaFiles(file.parent_path(), file.string());
+}
+
+std::vector<std::string> folderMediaFiles(const std::filesystem::path& folder) {
+  return listMediaFiles(folder, {});
 }
 
 }  // namespace wam

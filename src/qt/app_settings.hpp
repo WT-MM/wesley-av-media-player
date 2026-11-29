@@ -44,6 +44,9 @@ class AppSettings final : public QObject {
                  autoAdvanceChanged)
   // File > Open Recent: absolute local paths, newest first.
   Q_PROPERTY(QStringList recentFiles READ recentFiles NOTIFY recentFilesChanged)
+  // Remember the play queue between launches (default off).
+  Q_PROPERTY(bool rememberQueue READ rememberQueue WRITE setRememberQueue NOTIFY
+                 rememberQueueChanged)
 
 public:
   explicit AppSettings(::wam::StateStore &store, QObject *parent = nullptr);
@@ -81,6 +84,11 @@ public:
   void setScrollGesturesEnabled(bool enabled);
   void setMaximumVolume(double maximum);
   void setAutoAdvance(bool enabled);
+  [[nodiscard]] bool rememberQueue() const;
+  // Off also forgets the saved queue.
+  void setRememberQueue(bool enabled);
+  // While rememberQueue is on: the queue to restore next launch.
+  void noteQueue(const std::vector<std::string> &entries, int current);
 
   // Volume is per window and deliberately not a live setting: each window
   // keeps its own level, and the store records whichever window set one
@@ -98,6 +106,7 @@ signals:
   void maximumVolumeChanged();
   void autoAdvanceChanged();
   void recentFilesChanged();
+  void rememberQueueChanged();
   // Any persisted value changed; the store needs a checkpoint.
   void edited();
 

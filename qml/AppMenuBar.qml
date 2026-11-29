@@ -576,6 +576,7 @@ Platform.MenuBar {
             command: root.commands.mediaInfo
             shortcut: "Ctrl+I"
         }
+        ActionMenuItem { command: root.commands.queuePanel }
     }
 
     onControllerChanged: {

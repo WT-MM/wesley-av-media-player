@@ -455,6 +455,19 @@ QtObject {
         onActivated: actions.window.closeMediaInfo()
     }
 
+    // The queue panel (QueuePanel.qml). Q is free here; View > Queue.
+    readonly property Command queuePanel: Command {
+        text: "Queue"
+        key: "Q"
+        keyCode: Qt.Key_Q
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.window.queuePanelOpen
+        onActivated: actions.window.toggleQueuePanel()
+    }
+
     readonly property var all: [
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
@@ -464,7 +477,8 @@ QtObject {
         subtitleDelayLater, subtitleDelayEarlier, subtitleDelayReset,
         nextFile, previousFile, repeatOff, repeatOne, repeatAll,
         floatOnTop,
-        saveScreenshot, copyScreenshot, mediaInfo, closeMediaInfo
+        saveScreenshot, copyScreenshot, mediaInfo, closeMediaInfo,
+        queuePanel
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

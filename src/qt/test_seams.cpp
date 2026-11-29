@@ -689,6 +689,70 @@ constexpr Verb kVerbs[] = {
            .add("idx", c.index()).add("open", rootFlag(window, "mediaInfoOpen"))
            .add("rows", QLatin1Char('[') + text.join(QLatin1Char('|')) + QLatin1Char(']'), rows);
      }},
+    // queueop:<i>:<op>[:<args>]: the queue panel's edits without its dialogs
+    // or a pointer: move:<from>:<to>, remove:<index>, clear, shuffle:<seed>,
+    // add:<path>[;<path>...] (Add Files…), addfolder:<dir> (Add Folder…), and
+    // key:<sequence> (a key press delivered to the panel's list, e.g.
+    // key:Down, key:Alt+Up, key:Return, key:Delete).
+    {QLatin1StringView("queueop"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       PlayQueueController *queue = window != nullptr ? window->queue() : nullptr;
+       if (queue == nullptr) return;
+       const QString op = c.fields.value(2);
+       bool done = true;
+       if (op == QStringLiteral("move")) {
+         done = queue->move(c.fields.value(3).toInt(), c.fields.value(4).toInt());
+       } else if (op == QStringLiteral("remove")) {
+         done = queue->remove(c.fields.value(3).toInt());
+       } else if (op == QStringLiteral("clear")) {
+         done = queue->clear();
+       } else if (op == QStringLiteral("shuffle")) {
+         done = queue->shuffle(c.fields.value(3).toUInt());
+       } else if (op == QStringLiteral("add")) {
+         QList<QUrl> urls;
+         for (const QString &path : c.tail(3).split(QLatin1Char(';'), Qt::SkipEmptyParts))
+           if (const QUrl target = c.resolve(path); target.isValid()) urls.append(target);
+         done = queue->addUrls(urls) > 0;
+       } else if (op == QStringLiteral("addfolder")) {
+         queue->addFolder(QUrl::fromLocalFile(c.tail(3)));
+       } else if (op == QStringLiteral("key")) {
+         auto *list = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("queueList"));
+         const QKeyCombination key = QKeySequence::fromString(c.fields.value(3))[0];
+         done = list != nullptr && list->isVisible();
+         if (done) {
+           list->forceActiveFocus();
+           QKeyEvent press(QEvent::KeyPress, key.key(), key.keyboardModifiers());
+           QCoreApplication::sendEvent(list, &press);
+           done = press.isAccepted();
+         }
+       } else {
+         qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no queue op" << op;
+         return;
+       }
+       Report(QLatin1StringView("QUEUEOP")).add("idx", c.index()).add("op", op).add("done", done);
+     }},
+    // queuepanel:<i>: whether the queue panel is open, its selected row, its
+    // rows and how many of their thumbnails have arrived.
+    {QLatin1StringView("queuepanel"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       auto *panel = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("queuePanel"));
+       auto *list = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("queueList"));
+       QVariant ready;
+       if (panel != nullptr)
+         QMetaObject::invokeMethod(panel, "readyThumbnails", Q_RETURN_ARG(QVariant, ready));
+       const QPointF origin = panel != nullptr ? panel->mapToScene(QPointF()) : QPointF();
+       Report(QLatin1StringView("QUEUEPANEL"))
+           .add("idx", c.index())
+           .add("open", panel != nullptr && panel->property("shown").toBool())
+           .add("visible", panel != nullptr && panel->property("visible").toBool())
+           .add("selected", list != nullptr ? list->property("currentIndex").toInt() : -1)
+           .add("rows", list != nullptr ? list->property("count").toInt() : -1)
+           .add("thumbs", ready.toInt())
+           .add("focus", list != nullptr && list->hasActiveFocus())
+           .add("x", origin.x()).add("y", origin.y())
+           .add("w", panel != nullptr ? panel->width() : 0.0).add("h", panel != nullptr ? panel->height() : 0.0);
+     }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},
 };

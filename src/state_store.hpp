@@ -77,6 +77,12 @@ struct PersistentState {
   // File > Open Recent: absolute local paths, newest first, at most
   // StateStore::kMaxRecentFiles, each within kMaxSourceBytes.
   std::vector<std::string> recent_files;
+  // Remember the play queue between launches (Preferences), default off.
+  // The queue last edited or followed by any window: absolute local paths, at
+  // most StateStore::kMaxSavedQueue, and the index that was playing.
+  bool remember_queue = false;
+  std::vector<std::string> saved_queue;
+  int saved_queue_current = 0;
   std::unordered_map<std::string, ResumePosition> positions;
 
   bool operator==(const PersistentState&) const = default;
@@ -165,6 +171,8 @@ class StateStore {
   static constexpr std::size_t kMaxPositions = 200;
   static constexpr std::size_t kMaxSourceBytes = 4096;
   static constexpr std::size_t kMaxRecentFiles = 10;
+  // With the positions, still inside kMaxFileBytes at kMaxSourceBytes each.
+  static constexpr std::size_t kMaxSavedQueue = 200;
   static constexpr std::uintmax_t kMaxFileBytes = 2U * 1024U * 1024U;
 
   explicit StateStore(std::filesystem::path path = defaultPath());
@@ -181,6 +189,9 @@ class StateStore {
   void noteRecent(const std::string& source);
   void forgetRecent(const std::string& source);
   void clearRecent() { state_.recent_files.clear(); }
+  // Records the queue to remember: past kMaxSavedQueue, a window that still
+  // holds `current`; network URLs and unstorable paths are dropped.
+  void rememberQueue(const std::vector<std::string>& entries, int current);
 
   PersistentState& state() { return state_; }
   const PersistentState& state() const { return state_; }

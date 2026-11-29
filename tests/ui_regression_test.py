@@ -592,5 +592,111 @@ elif case == 'mediainfo':
           mpv.get('Display size') == '320 × 180', 'mpv rows come from mpv: ' + str(mpv))
     check(mpv.get('Why not native', 'not stated') != 'not stated',
           'The compatibility route names the native refusal: ' + str(mpv))
+elif case in ('queuepanel', 'queueremember', 'queuequit'):
+    # A folder of four clips (ep2.wmv plays on the fallback route) for the
+    # queue panel, the remembered queue and the late-listing teardown.
+    clips = root / 'panelqueue'
+    clips.mkdir(exist_ok=True)
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30', '-t', '6',
+                    '-an', '-c:v', 'libx264', '-preset', 'ultrafast', str(clips / 'ep1.mp4')], check=True, timeout=60)
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'smptebars=size=320x180:rate=30', '-t', '6',
+                    '-an', '-c:v', 'libx264', '-preset', 'ultrafast', str(clips / 'ep3.mp4')], check=True, timeout=60)
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(clips / 'ep1.mp4'), '-an', '-c:v', 'wmv2',
+                    str(clips / 'ep2.wmv')], check=True, timeout=60)
+    (clips / 'ep10.mp4').write_bytes((clips / 'ep3.mp4').read_bytes())
+    extra_dir = root / 'panelextra'
+    extra_dir.mkdir(exist_ok=True)
+    (extra_dir / 'bonus.mp4').write_bytes((clips / 'ep1.mp4').read_bytes())
+    (extra_dir / 'notes.txt').write_text('not media')
+    queues = lambda reports: of(reports, 'test_queue')
+    ops = lambda reports: of(reports, 'test_queueop')
+    panels = lambda reports: of(reports, 'test_queuepanel')
+    def themed_home(name, theme, state=''):
+        home = root / f'{name}-home-{theme}'
+        shutil.rmtree(home, ignore_errors=True)
+        (home / 'Library/Application Support/WAM').mkdir(parents=True)
+        (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n' + state)
+        return home
+    if case == 'queuepanel':
+        script = ('report@1800,action:0:queuePanel@1,queuepanel:0@500,'
+                  'queueop:0:move:3:1@1,report@200,'                       # ep10 to second
+                  'queueop:0:key:Down@1,queueop:0:key:Alt+Down@1,queuepanel:0@100,report@100,'
+                  'queueop:0:remove:3@1,report@200,'                       # drop the last
+                  'queueop:0:shuffle:42@1,report@200,'
+                  'queueop:0:key:End@1,queueop:0:key:Return@1,report@1500,'  # play the last row
+                  'queueop:0:key:Home@1,queueop:0:key:Delete@1,report@1200,' # remove the first row
+                  'queueop:0:clear@1,report@200,'
+                  f'queueop:0:add:{clips}/ep3.mp4;{clips}/ep3.mp4;{root}/cue.srt@1,report@200,'
+                  f'queueop:0:addfolder:{extra_dir}@1,report@900,'
+                  'queueop:0:key:Escape@1,queuepanel:0@400,menu@1')
+        _, reports, _ = run(case, clips / 'ep1.mp4', script, ms=12000)
+        q, o, pnl, rows = queues(reports), ops(reports), panels(reports), windows(reports)
+        check(q[0]['entries'] == ['ep1.mp4', 'ep2.wmv', 'ep3.mp4', 'ep10.mp4'], 'Folder queued: ' + str(q[0]))
+        check(pnl[0]['open'] == 1 and pnl[0]['rows'] == 4 and pnl[0]['focus'] == 1 and pnl[0]['selected'] == 0,
+              'The panel opens on the playing row with focus: ' + str(pnl[0]))
+        check(q[1]['entries'] == ['ep1.mp4', 'ep10.mp4', 'ep2.wmv', 'ep3.mp4'] and q[1]['current'] == 0,
+              'Move reorders and keeps the playing entry: ' + str(q[1]))
+        check(q[2]['entries'] == ['ep1.mp4', 'ep2.wmv', 'ep10.mp4', 'ep3.mp4'] and pnl[1]['selected'] == 2,
+              'Down selects, Option-Down moves the selected entry: ' + str(q[2]) + str(pnl[1]))
+        check(q[3]['entries'] == ['ep1.mp4', 'ep2.wmv', 'ep10.mp4'], 'Remove takes the entry out: ' + str(q[3]))
+        check(q[4]['entries'][0] == 'ep1.mp4' and q[4]['current'] == 0 and
+              sorted(q[4]['entries']) == sorted(q[3]['entries']),
+              'Shuffle keeps the playing entry first and permutes the rest: ' + str(q[4]))
+        last = q[4]['entries'][-1]
+        check(rows[5]['source'] == last and q[5]['current'] == 2, 'Return plays the selected row: ' + str(q[5]))
+        check(q[6]['count'] == 2 and q[6]['entries'][0] != 'ep1.mp4' and rows[6]['source'] == last,
+              'Delete removes the selected (first) row and playback continues: ' + str(q[6]))
+        check(q[7]['entries'] == [last] and q[7]['current'] == 0, 'Clear keeps only the playing entry: ' + str(q[7]))
+        check(q[8]['entries'] == [last, 'ep3.mp4'] if last != 'ep3.mp4' else q[8]['entries'] == [last],
+              'Add Files appends media once, skipping subtitles and duplicates: ' + str(q[8]))
+        check(q[9]['entries'][-1] == 'bonus.mp4' and 'notes.txt' not in q[9]['entries'],
+              'Add Folder appends the folder\'s media: ' + str(q[9]))
+        check(all(op['done'] == 1 for op in o if op['op'] != 'addfolder'), 'Every edit was taken: ' + str(o))
+        check(pnl[-1]['open'] == 0, 'Escape closes the panel')
+        view = [m for m in of(reports, 'test_menu') if m['title'] == 'View']
+        check(view and '[ ] Queue  Q' in view[-1]['items'], 'View > Queue with its key: ' + str(view))
+        # Captures at a small and a large window, both themes, with the
+        # transport up: the panel must sit above it, not on it.
+        shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'queue-panel'
+        shots.mkdir(parents=True, exist_ok=True)
+        for size, geometry in (('small', '600x400+2400+300'), ('large', '1280x760+2400+300')):
+            for theme in ('light', 'dark'):
+                _, reports, _ = run(f'queuepanel-shot-{size}-{theme}', clips / 'ep1.mp4',
+                                    'pause:0@1800,action:0:queuePanel@1,queueop:0:key:Down@200,controls:0:1@100,'
+                                    f'queuepanel:0@2500,layout:0@1,grab:0:{shots}/{size}-{theme}.png@1',
+                                    ms=6000, home=themed_home('queuepanel', theme), WAM_TEST_GEOMETRY=geometry)
+                panel = panels(reports)[-1]
+                bar = layout(reports, 'transport')[-1]
+                check(panel['visible'] == 1 and panel['y'] + panel['h'] <= bar['y'] - 4,
+                      f'{size}/{theme}: the panel ends above the transport: {panel} {bar}')
+                check(panel['thumbs'] >= 2, f'{size}/{theme}: QuickLook thumbnails arrive: {panel}')
+    elif case == 'queueremember':
+        # Preference on: the queue is saved and the next empty launch shows
+        # it (panel open, nothing playing); off: nothing is saved.
+        for theme in ('light',):
+            home = themed_home('remember', theme, 'remember_queue 1\n')
+            _, reports, _ = run('remember-first', clips / 'ep1.mp4', 'report@1800,queueop:0:move:3:0@1,report@300',
+                                ms=3500, home=home)
+            saved = (home / 'Library/Application Support/WAM/state.tsv').read_text()
+            check('remember_queue 1' in saved and saved.count('\nqueue "') == 4 and 'queue_current 1' in saved,
+                  'The edited queue is saved with its playing index: ' + saved)
+            _, reports, _ = run('remember-second', [], 'report@1500,queuepanel:0@1', ms=2500, home=home)
+            q, row = queues(reports)[-1], windows(reports)[-1]
+            check(q['entries'] == ['ep10.mp4', 'ep1.mp4', 'ep2.wmv', 'ep3.mp4'] and q['current'] == 1 and
+                  row['media'] == 0, 'An empty launch shows the saved queue, nothing playing: ' + str(q))
+            check(panels(reports)[-1]['open'] == 1, 'The restored queue opens the panel')
+        home = themed_home('forget', 'light')
+        run('remember-off', clips / 'ep1.mp4', 'report@1800', ms=2500, home=home)
+        check('queue "' not in (home / 'Library/Application Support/WAM/state.tsv').read_text(),
+              'With the preference off nothing is saved')
+    else:
+        # A folder listing that returns after its window closed, and one still
+        # running when the app quits: neither may touch a freed object.
+        _, reports, _ = run('queuequit-closed', clips / 'ep1.mp4', 'report@1500,close:0@100,report@3000',
+                            ms=5500, WAM_TEST_LISTING_DELAY_MS=2500)
+        check(of(reports, 'test_windows', count=0), 'The window closed while its listing ran')
+        _, reports, _ = run('queuequit-quit', clips / 'ep1.mp4', 'report@1500', ms=2000,
+                            WAM_TEST_LISTING_DELAY_MS=4000)
+        check(queues(reports)[-1]['scanning'] == 1, 'The app quits while the listing is still running')
 else:
     raise AssertionError(case)

@@ -102,6 +102,10 @@ PlayerWindow::PlayerWindow(WindowManager &manager, QQmlComponent &component,
   context_->setContextProperty(QStringLiteral("player"), controller_);
   queue_ = new PlayQueueController(*controller_, manager_.settings(), this);
   context_->setContextProperty(QStringLiteral("playQueue"), queue_);
+  // Preferences > Remember the queue: whichever window's queue changed last.
+  connect(queue_, &PlayQueueController::changed, this, [this] {
+    manager_.settings().noteQueue(queue_->queue().entries(), queue_->currentIndex());
+  });
 
   qml_root_ = component.create(context_);
   WAM_STARTUP_STAMP(QmlRootLoaded);

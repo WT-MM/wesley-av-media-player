@@ -107,7 +107,8 @@ qt_add_qml_module(wam
     qml/RateSlider.qml
     qml/GoToTimeSheet.qml
 
-    qml/MediaInfoPanel.qml)
+    qml/MediaInfoPanel.qml
+    qml/QueuePanel.qml)
 
 target_include_directories(wam PRIVATE src)
 target_compile_definitions(wam PRIVATE WAM_VERSION="${PROJECT_VERSION}")
@@ -290,6 +291,12 @@ if(APPLE)
   set_source_files_properties(src/qt/macos/now_playing_center.mm PROPERTIES
     COMPILE_OPTIONS "-fobjc-arc")
   target_link_libraries(wam PRIVATE "${WAM_MEDIAPLAYER_FRAMEWORK}")
+  # The queue panel's thumbnails (src/qt/queue_thumbnails.hpp).
+  find_library(WAM_QL_THUMBNAILS_FRAMEWORK QuickLookThumbnailing REQUIRED)
+  target_sources(wam PRIVATE src/qt/queue_thumbnails.hpp src/qt/macos/queue_thumbnails.mm)
+  set_source_files_properties(src/qt/macos/queue_thumbnails.mm PROPERTIES
+    COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(wam PRIVATE "${WAM_QL_THUMBNAILS_FRAMEWORK}")
   target_link_libraries(wam PRIVATE
     "${WAM_APPKIT_FRAMEWORK}"
     "${WAM_QUARTZCORE_FRAMEWORK}"

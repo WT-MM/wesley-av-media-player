@@ -412,6 +412,25 @@ Window {
                 }
             }
         }
+
+        CheckBox {
+            id: rememberQueueCheck
+            objectName: "rememberQueueCheck"
+            text: "Remember the queue between launches"
+            Accessible.name: "Remember the queue between launches"
+            checked: appSettings.rememberQueue
+            onToggled: appSettings.rememberQueue = checked
+
+            palette.text: prefs.foreground
+            palette.windowText: prefs.foreground
+
+            Connections {
+                target: appSettings
+                function onRememberQueueChanged() {
+                    rememberQueueCheck.checked = appSettings.rememberQueue;
+                }
+            }
+        }
     }
     }
 }

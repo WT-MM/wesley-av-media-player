@@ -118,6 +118,19 @@ ApplicationWindow {
         root.mediaInfoOpen = false;
         stage.forceActiveFocus();
     }
+    // The queue panel (QueuePanel.qml), per window. It gives way to Quick
+    // Edit, which owns the same side of the window.
+    property bool queuePanelOpen: false
+    function toggleQueuePanel() {
+        if (root.queuePanelOpen)
+            root.closeQueuePanel();
+        else
+            root.queuePanelOpen = true;
+    }
+    function closeQueuePanel() {
+        root.queuePanelOpen = false;
+        stage.forceActiveFocus();
+    }
     property bool floatOnTop: false
     function toggleFloatOnTop() {
         root.floatOnTop = !root.floatOnTop;
@@ -1850,6 +1863,31 @@ ApplicationWindow {
                     forceActiveFocus();
             }
             onCloseRequested: root.closeMediaInfo()
+        }
+
+        // Right side, from under the titlebar to just above the transport's
+        // resting place, so it never covers the controls.
+        QueuePanel {
+            id: queuePanel
+            objectName: "queuePanel"
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.topMargin: Math.max(16, root.titlebarInteractionHeight + 8)
+            anchors.rightMargin: Math.max(16, SafeArea.margins.right + 16)
+            anchors.bottomMargin: stage.height - root.defaultTransportY() + 12
+            width: Math.min(340, Math.max(240, parent.width * 0.4))
+            z: 3
+            queue: root.queue
+            shown: root.queuePanelOpen && !root.quickEditOpen
+            dark: root.darkAppearance
+            onCloseRequested: root.closeQueuePanel()
+        }
+        Connections {
+            target: root.queue
+            function onRestored() {
+                root.queuePanelOpen = true;
+            }
         }
 
         // The "stage" scope commands' keys (PlayerActions.qml). This filter
