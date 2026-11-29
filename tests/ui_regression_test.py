@@ -325,5 +325,64 @@ elif case == 'editorviewer':
                 want = [ex, ey, ex + ew, ey + eh]
                 check(all(abs(g - w) <= 2.5 for g, w in zip(got, want)),
                       f'{shot.name}: picture {got} fills the letterboxed panel {want} ({row["layer"]=})')
+elif case == 'editorgestures':
+    # The editor's pointer gestures through real QML input (synthesized
+    # mouse events into the editor window): drag from the bin onto V1 and A1,
+    # the blade, click + shift-click, a multi-clip drag, a rubber band, and
+    # I/O marks. A first launch reads the layout; the second aims at it.
+    sources = []
+    for name, video, audio in [('talk.mp4', 'testsrc2', True), ('cut.mp4', 'smptehdbars', True), ('bed.m4a', None, True)]:
+        path = root / name
+        args = [a.ffmpeg, '-v', 'error', '-y']
+        if video:
+            args += ['-f', 'lavfi', '-i', f'{video}=size=640x360:rate=30']
+        args += ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', '8' if name != 'cut.mp4' else '6']
+        args += (['-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-pix_fmt', 'yuv420p'] if video else []) + ['-c:a', 'aac', str(path)]
+        subprocess.run(args, check=True, timeout=60)
+        sources.append(path)
+    imports = [f'editorimport:{p}@400' for p in sources]
+    _, reports, _ = run('gestures-layout', [], ','.join(['action:0:openEditor@1500'] + imports + ['editorlayout@1500']), ms=5000)
+    layout = of(reports, 'test_editor_layout')[-1]
+    bx, by, bw, bh = layout['items']['binList']
+    lx, ly, lw, lh = layout['items']['timelineLanes']
+    v1, a1 = ly + 46, ly + 92 + 32
+    row = lambda i: (round(bx + 60), round(by + 34 * i + 17))
+
+    def drag(p, q, steps=6, mods=''):
+        m = (':' + mods) if mods else ''
+        moves = [f'editormouse:move:{p[0] + (q[0] - p[0]) * i / steps:.1f}:{p[1] + (q[1] - p[1]) * i / steps:.1f}{m}@40'
+                 for i in range(1, steps + 1)]
+        return [f'editormouse:press:{p[0]}:{p[1]}{m}@120'] + moves + [f'editormouse:release:{q[0]}:{q[1]}{m}@40']
+
+    def click(p, mods=''):
+        return [f'editormouse:click:{p[0]}:{p[1]}' + ((':' + mods) if mods else '') + '@150']
+
+    fit = lambda seconds: (lw - 24) / seconds   # TimelinePanel.zoomToFit
+    s = ['action:0:openEditor@1500'] + imports
+    s += drag(row(0), (round(lx + 2), round(v1))) + ['editorreport@700']                      # talk -> V1 @0, fits 8 s
+    pps = fit(8)
+    s += drag(row(1), (round(lx + 8 * pps), round(v1))) + ['editorreport@700',                # cut -> V1 @8
+                                                           'editoraction:zoomToFit@200']
+    pps = fit(14)
+    s += drag(row(2), (round(lx + 1 * pps), round(a1))) + ['editorreport@700']               # bed -> A1 @1
+    s += ['editoraction:bladeTool@150'] + click((round(lx + 4 * pps), round(v1))) + ['editorreport@400',
+                                                                                      'editoraction:selectTool@150']
+    s += click((round(lx + 6 * pps), round(v1))) + click((round(lx + 11 * pps), round(v1)), 'shift') + ['editorreport@300']
+    s += drag((round(lx + 6 * pps), round(v1)), (round(lx + 7 * pps), round(v1))) + ['editorreport@600']
+    s += drag((round(lx + 0.2 * pps), round(ly + 176)), (round(lx + 5.1 * pps), round(ly + 38))) + ['editorreport@400']
+    s += ['editorplayhead:1@150', 'editoraction:markIn@100', 'editorplayhead:3@150', 'editoraction:markOut@100',
+          'editorreport@300', f'editorvideograb:{root}/gestures.png@400']
+    _, reports, _ = run(case, [], ','.join(s), ms=24000)
+    rows = of(reports, 'test_editor')
+    starts = lambda r, t: [(round(c['start'], 3), round(c['dur'], 3)) for c in r['tracks'][t]]
+    check(len(rows) == 8, f'all reports arrived: {len(rows)}')
+    check(starts(rows[0], 0) == [(0, 8)], f'bin drag inserts on V1 at 0: {starts(rows[0], 0)}')
+    check(starts(rows[1], 0) == [(0, 8), (8, 6)], f'second drag lands at the first clip\'s end: {starts(rows[1], 0)}')
+    check(starts(rows[2], 1) == [(1, 8)], f'audio drag lands on A1 at 1 s: {starts(rows[2], 1)}')
+    check(starts(rows[3], 0) == [(0, 4), (4, 4), (8, 6)], f'blade cuts at 4 s: {starts(rows[3], 0)}')
+    check(len(rows[4]['selection']) == 2, f'shift-click adds to the selection: {rows[4]["selection"]}')
+    check(starts(rows[5], 0) == [(0, 4), (5, 4), (9, 6)], f'both selected clips move +1 s: {starts(rows[5], 0)}')
+    check(len(rows[6]['selection']) == 3, f'the rubber band selects across tracks: {rows[6]["selection"]}')
+    check(rows[7]['markin'] == 1 and rows[7]['markout'] == 3, 'I/O marks')
 else:
     raise AssertionError(case)

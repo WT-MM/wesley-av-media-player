@@ -164,7 +164,7 @@ void reportMenus(const WindowManager &windows) {
   }
   for (qsizetype menuIndex = 0; menuIndex < menus.count(); ++menuIndex) {
     QObject *menu = menus.at(menuIndex);
-    if (menu == nullptr)
+    if (menu == nullptr || !menu->property("visible").toBool())
       continue;
     QStringList items;
     const QQmlListReference entries(menu, "items");
@@ -372,6 +372,9 @@ void reportEditor(const EditorController &editor) {
       .add("vpos", player != nullptr ? player->position() : -1.0, 4)
       .add("vpaused", player != nullptr ? player->paused() : true)
       .add("tracks", summary.join(QLatin1Char(' ')), tracks)
+      .add("selection", QString::number(editor.selection().size()), QJsonArray::fromVariantList(editor.selection()))
+      .add("markin", editor.markIn(), 4)
+      .add("markout", editor.markOut(), 4)
       .add("status", editor.status());
 }
 
@@ -640,6 +643,113 @@ constexpr Verb kVerbs[] = {
            .add("panel", rect(panel), QJsonArray{panel.x(), panel.y(), panel.width(), panel.height()})
            .add("video", rect(confined), QJsonArray{confined.x(), confined.y(), confined.width(), confined.height()})
            .add("layer", macos::NativeEmbeddingSupport::layerRouteSelected());
+     }},
+    // editorfocus:<0|1>: give the editor window Qt's focus (or take it), so
+    // the menu bar follows it; the app is never activated.
+    {QLatin1StringView("editorfocus"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c))
+         QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(
+             c.fields.value(1).toInt() != 0 ? e->window() : nullptr);
+     }},
+    // editorbench:<ms>[:scroll]: for <ms>, scroll the timeline a little every
+    // 16 ms and (unless `scroll`) zoom it every half second, timing each frame the window swaps;
+    // then report the frame intervals (WAM_TEST_EDITOR_BENCH).
+    {QLatin1StringView("editorbench"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       QQuickWindow *quick = e != nullptr ? e->window() : nullptr;
+       auto *lanes = quick != nullptr ? quick->findChild<QQuickItem *>(QStringLiteral("timelineLanes")) : nullptr;
+       auto *timeline = quick != nullptr ? quick->findChild<QQuickItem *>(QStringLiteral("timeline")) : nullptr;
+       if (lanes == nullptr || timeline == nullptr) return;
+       struct Bench {
+         QElapsedTimer clock;
+         std::vector<qint64> swaps;
+         int ticks = 0;
+       };
+       auto bench = std::make_shared<Bench>();
+       bench->clock.start();
+       const auto swapped = QObject::connect(quick, &QQuickWindow::frameSwapped, quick,
+                                             [bench] { bench->swaps.push_back(bench->clock.nsecsElapsed()); },
+                                             Qt::DirectConnection);
+       auto *timer = new QTimer(quick);
+       timer->setTimerType(Qt::PreciseTimer);
+       timer->setInterval(16);
+       const bool zoom = c.fields.value(2) != QLatin1String("scroll");
+       QObject::connect(timer, &QTimer::timeout, quick, [lanes, timeline, bench, zoom] {
+         const double width = lanes->property("contentWidth").toDouble() - lanes->width();
+         const double x = std::fmod(bench->ticks * 23.0, std::max(1.0, width));
+         lanes->setProperty("contentX", x);
+         if (++bench->ticks % 30 == 0 && zoom)
+           QMetaObject::invokeMethod(timeline, "zoomBy", Q_ARG(QVariant, (bench->ticks / 30) % 2 ? 1.6 : 1 / 1.6));
+       });
+       timer->start();
+       const int ms = std::max(500, c.fields.value(1).toInt());
+       QTimer::singleShot(ms, quick, [quick, timer, swapped, bench] {
+         timer->stop();
+         timer->deleteLater();
+         QObject::disconnect(swapped);
+         std::vector<double> gaps;
+         for (std::size_t i = 1; i < bench->swaps.size(); ++i)
+           gaps.push_back(double(bench->swaps[i] - bench->swaps[i - 1]) / 1e6);
+         std::sort(gaps.begin(), gaps.end());
+         const auto at = [&gaps](double q) { return gaps.empty() ? 0.0 : gaps[std::min(gaps.size() - 1, std::size_t(q * gaps.size()))]; };
+         double total = 0;
+         for (double g : gaps) total += g;
+         Report(QLatin1StringView("EDITOR_BENCH"))
+             .add("frames", int(bench->swaps.size())).add("ticks", bench->ticks)
+             .add("mean_ms", gaps.empty() ? 0.0 : total / double(gaps.size()), 2)
+             .add("p95_ms", at(0.95), 2).add("max_ms", gaps.empty() ? 0.0 : gaps.back(), 2);
+         Q_UNUSED(quick);
+       });
+     }},
+    // editorimport:<path>: import into the bin only.
+    {QLatin1StringView("editorimport"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) e->importMedia(c.resolve(c.tail(1)), false);
+     }},
+    // editorlayout: window rectangles of the editor's named items, and the
+    // timeline's zoom and scroll, so a script can aim editormouse.
+    {QLatin1StringView("editorlayout"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       QQuickWindow *quick = e != nullptr ? e->window() : nullptr;
+       if (quick == nullptr) return;
+       QJsonObject items;
+       for (const char *name : {"binList", "binGrid", "timelineLanes", "programViewer", "timeline", "exportButton"}) {
+         if (const auto *item = quick->findChild<QQuickItem *>(QString::fromLatin1(name))) {
+           const QRectF r = item->mapRectToScene(item->boundingRect());
+           items.insert(QString::fromLatin1(name), QJsonArray{r.x(), r.y(), r.width(), r.height()});
+         }
+       }
+       const auto *timeline = quick->findChild<QQuickItem *>(QStringLiteral("timeline"));
+       const auto *lanes = quick->findChild<QQuickItem *>(QStringLiteral("timelineLanes"));
+       Report(QLatin1StringView("EDITOR_LAYOUT"))
+           .add("items", QString::fromUtf8(QJsonDocument(items).toJson(QJsonDocument::Compact)), items)
+           .add("pps", timeline != nullptr ? timeline->property("pixelsPerSecond").toDouble() : 0.0)
+           .add("scrollx", lanes != nullptr ? lanes->property("contentX").toDouble() : 0.0)
+           .add("tool", quick->property("tool").toString());
+     }},
+    // editormouse:<press|move|release|click>:<x>:<y>[:shift|cmd]: a left-button
+    // mouse event at window point (x, y), delivered through the window.
+    {QLatin1StringView("editormouse"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       QQuickWindow *quick = e != nullptr ? e->window() : nullptr;
+       if (quick == nullptr) return;
+       const QString kind = c.fields.value(1);
+       const QPointF local(c.number(2), c.number(3));
+       const QString mods = c.fields.value(4);
+       const Qt::KeyboardModifiers modifiers = mods == QLatin1String("shift") ? Qt::ShiftModifier
+                                              : mods == QLatin1String("cmd") ? Qt::ControlModifier : Qt::NoModifier;
+       // A move names no button (it is not caused by one) and holds the left.
+       const auto send = [&](QEvent::Type type, Qt::MouseButtons buttons) {
+         QMouseEvent event(type, local, local, quick->mapToGlobal(local),
+                           type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, buttons, modifiers,
+                           Qt::MouseEventSynthesizedByApplication);
+         QCoreApplication::sendEvent(quick, &event);
+       };
+       if (kind == QLatin1String("press") || kind == QLatin1String("click"))
+         send(QEvent::MouseButtonPress, Qt::LeftButton);
+       if (kind == QLatin1String("move"))
+         send(QEvent::MouseMove, Qt::LeftButton);
+       if (kind == QLatin1String("release") || kind == QLatin1String("click"))
+         send(QEvent::MouseButtonRelease, Qt::NoButton);
      }},
     // editorresize:<w>:<h>: resize the editor window.
     {QLatin1StringView("editorresize"), [](const VerbContext &c) {

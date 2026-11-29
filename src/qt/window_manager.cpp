@@ -604,6 +604,20 @@ void WindowManager::showEditor() {
   editor_->show();
 }
 
+bool WindowManager::reduceMotion() const {
+#if defined(Q_OS_MACOS)
+  return ::wam::macos_window_chrome::reduceMotion();
+#else
+  return false;
+#endif
+}
+
+QObject *WindowManager::editorActions() const {
+  if (editor_ == nullptr || editor_->window() == nullptr)
+    return nullptr;
+  return editor_->window()->property("actions").value<QObject *>();
+}
+
 void WindowManager::closeEditor() {
   if (editor_ != nullptr && editor_->window() != nullptr)
     editor_->window()->close();

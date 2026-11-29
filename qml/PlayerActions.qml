@@ -45,7 +45,7 @@ QtObject {
         property bool enabled: true
         property bool checkable: false
         property bool checked: false
-        readonly property string menuText: keyInMenu ? text + "  " + key : text
+        readonly property string menuText: keyInMenu ? text + "  " + keyName : text
         signal activated
 
         function trigger() {

@@ -108,6 +108,9 @@ void installApplicationHideObserver(std::function<void()> handler);
 // null or not-yet-native window is a no-op.
 void installFullSizeContentView(QWindow *window);
 
+// System Settings > Accessibility > Display > Reduce motion.
+[[nodiscard]] bool reduceMotion();
+
 // The height, in logical points, of `window`'s real AppKit titlebar band --
 // the strip the traffic lights sit in. Read from the NSWindow itself (32pt
 // on macOS 26, 28pt on earlier releases) rather than assumed, so the QML

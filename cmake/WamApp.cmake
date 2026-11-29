@@ -70,10 +70,12 @@ set(WAM_APP_SOURCES
   src/qt/media_url.hpp
   src/qt/editor_controller.cpp
   src/qt/editor_controller.hpp
+  src/qt/editor_media_art.cpp
+  src/qt/editor_media_art.hpp
 )
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
-target_link_libraries(wam PRIVATE wam_app_core)
+target_link_libraries(wam PRIVATE wam_app_core wam_editor_core_rust)
 
 qt_add_qml_module(wam
   URI Wam
@@ -97,7 +99,15 @@ qt_add_qml_module(wam
     qml/RateSlider.qml
     qml/EditorWindow.qml
     qml/EditorActions.qml
-    qml/TimelineView.qml)
+    qml/EditorTheme.qml
+    qml/EditorIcon.qml
+    qml/EditorButton.qml
+    qml/MediaBin.qml
+    qml/ProgramMonitor.qml
+    qml/InspectorPanel.qml
+    qml/TimelinePanel.qml
+    qml/TimelineClip.qml
+    qml/ExportSheet.qml)
 
 target_include_directories(wam PRIVATE src)
 target_compile_definitions(wam PRIVATE WAM_VERSION="${PROJECT_VERSION}")

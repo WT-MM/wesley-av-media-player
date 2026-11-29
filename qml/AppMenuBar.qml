@@ -35,6 +35,10 @@ Platform.MenuBar {
     // The focused window's commands, or every command disabled with no window.
     readonly property PlayerActions commands: root.hasWindow ? root.appRoot.actions : idleCommands
     readonly property PlayerActions idleCommands: PlayerActions { window: null }
+    // The editor's commands while it has focus (EditorActions.qml); its
+    // menus below show only then.
+    readonly property bool editorMenus: root.host.editorActive && root.host.editorActions !== null
+    readonly property var editor: root.host.editorActions
     readonly property PlayerActions.Command editorClose: PlayerActions.Command {
         text: "Close Editor"
         onActivated: root.host.closeEditor()
@@ -84,6 +88,13 @@ Platform.MenuBar {
             command: root.commands.openEditor
             shortcut: "Ctrl+Shift+E"
         }
+        Platform.MenuSeparator { visible: root.editorMenus }
+        EditorMenuItem { name: "newProject" }
+        EditorMenuItem { name: "openProject" }
+        EditorMenuItem { name: "saveProject" }
+        EditorMenuItem { name: "saveProjectAs" }
+        EditorMenuItem { name: "importMedia" }
+        EditorMenuItem { name: "exportMovie" }
         Platform.MenuSeparator {}
         // Follows the editor while it has focus: Cmd-W is a menu key
         // equivalent, so it never reaches a window shortcut, and with the
@@ -94,8 +105,65 @@ Platform.MenuBar {
         }
     }
 
+    // ---- The editor's menus ---------------------------------------------
+    // Labels carry the key (the editor binds them as window shortcuts, so
+    // the menu items set none, and a key never fires twice).
+    component EditorMenuItem: Platform.MenuItem {
+        required property string name
+        readonly property var command: root.editorMenus ? root.editor[name] : null
+        visible: command !== null && command !== undefined
+        text: visible ? command.text + (command.keyName.length > 0 ? "\t" + command.keyName : "") : ""
+        enabled: visible && command.enabled
+        checkable: visible && command.checkable
+        checked: visible && command.checked
+        onTriggered: {
+            if (visible)
+                command.trigger();
+            checked = visible && command.checked;
+        }
+    }
+    Platform.Menu {
+        title: "Edit"
+        visible: root.editorMenus
+        EditorMenuItem { name: "undo" }
+        EditorMenuItem { name: "redo" }
+        Platform.MenuSeparator {}
+        EditorMenuItem { name: "rippleDelete" }
+        EditorMenuItem { name: "lift" }
+        Platform.MenuSeparator {}
+        EditorMenuItem { name: "selectAll" }
+        EditorMenuItem { name: "deselect" }
+    }
+    Platform.Menu {
+        title: "Clip"
+        visible: root.editorMenus
+        EditorMenuItem { name: "split" }
+        EditorMenuItem { name: "moveEarlier" }
+        EditorMenuItem { name: "moveLater" }
+        Platform.MenuSeparator {}
+        EditorMenuItem { name: "selectTool" }
+        EditorMenuItem { name: "bladeTool" }
+    }
+    Platform.Menu {
+        title: "Sequence"
+        visible: root.editorMenus
+        EditorMenuItem { name: "playPause" }
+        EditorMenuItem { name: "loop" }
+        Platform.MenuSeparator {}
+        EditorMenuItem { name: "markIn" }
+        EditorMenuItem { name: "markOut" }
+        EditorMenuItem { name: "goToIn" }
+        EditorMenuItem { name: "goToOut" }
+        EditorMenuItem { name: "clearMarks" }
+        Platform.MenuSeparator {}
+        EditorMenuItem { name: "rippleMode" }
+        EditorMenuItem { name: "overwriteMode" }
+        EditorMenuItem { name: "snapping" }
+    }
+
     Platform.Menu {
         title: "Playback"
+        visible: !root.editorMenus
 
         ActionMenuItem { command: root.commands.mute }
         ActionMenuItem { command: root.commands.playPause }
@@ -128,6 +196,7 @@ Platform.MenuBar {
     Platform.Menu {
         id: subtitlesMenu
         title: "Subtitles"
+        visible: !root.editorMenus
 
         // Number of track slots. Files carry a handful; Matroska's own track
         // budget is 64. Sources past this are not listed -- see the label on
@@ -280,6 +349,20 @@ Platform.MenuBar {
 
     Platform.Menu {
         title: "View"
+        visible: root.editorMenus
+        EditorMenuItem { name: "zoomIn" }
+        EditorMenuItem { name: "zoomOut" }
+        EditorMenuItem { name: "zoomToFit" }
+        Platform.MenuSeparator {}
+        EditorMenuItem { name: "safeMargins" }
+        EditorMenuItem { name: "inspector" }
+        EditorMenuItem { name: "binList" }
+        EditorMenuItem { name: "binGrid" }
+    }
+
+    Platform.Menu {
+        title: "View"
+        visible: !root.editorMenus
 
         ActionMenuItem { command: root.commands.actualSize }
         ActionMenuItem { command: root.commands.fitToScreen }

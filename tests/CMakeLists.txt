@@ -412,7 +412,7 @@ add_test(NAME scroll_gesture COMMAND wam_scroll_gesture_test)
 # tests replace with injected mpv and preview seams. The window manager needs
 # the app's platform window chrome, which no test here drives.
 list(TRANSFORM WAM_APP_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/")
-list(FILTER WAM_APP_SOURCES EXCLUDE REGEX "/(window_manager|editor_controller)\\.(cpp|hpp)$")
+list(FILTER WAM_APP_SOURCES EXCLUDE REGEX "/(window_manager|editor_controller|editor_media_art)\\.(cpp|hpp)$")
 add_library(wam_app_test_seams STATIC EXCLUDE_FROM_ALL ${WAM_APP_SOURCES})
 target_include_directories(wam_app_test_seams PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(wam_app_test_seams PUBLIC WAM_QT_TEST_SEAMS=1)
@@ -1191,7 +1191,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle editor editorviewer)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle editor editorviewer editorgestures)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

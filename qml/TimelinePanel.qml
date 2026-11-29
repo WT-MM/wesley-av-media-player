@@ -1,0 +1,762 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Shapes
+
+// The timeline: a tool strip, track headers, a ruler, lanes of clips and a
+// playhead. Every gesture previews locally and commits ONE edit through
+// `editor` on release, which snaps it to frames and may refuse it (a refused
+// edit springs back: the model re-emits unchanged).
+//
+// Cheap to draw at any size: the ruler is one Canvas that paints only the
+// visible ticks, and a clip's filmstrip or waveform is loaded only while
+// the clip is on screen.
+Item {
+    id: view
+    objectName: "timeline"
+
+    required property var theme
+    required property var editor
+    required property var actions
+    required property string tool        // "select" | "blade"
+    required property bool snapping
+    // Per-track lane heights by track index; the window persists them.
+    property var laneHeights: ({})
+    signal laneHeightsEdited(var heights)
+
+    property real pixelsPerSecond: 40
+    readonly property real minimumPixelsPerSecond: 0.5
+    readonly property real maximumPixelsPerSecond: 1600
+    readonly property real headerWidth: 128
+    readonly property real rulerHeight: 26
+    readonly property real stripHeight: 34
+    readonly property real fps: 1 / Math.max(1e-6, editor.frameDuration)
+    readonly property real contentSeconds: Math.max(editor.duration * 1.15 + 5, (lanes.width - 1) / pixelsPerSecond)
+    readonly property real snapPixels: 8
+    // The span delegates load pictures for: the view plus half a view either
+    // side, moved in half-view steps. Quantized so scrolling changes it (and
+    // re-evaluates the hundreds of bindings that read it) only every few
+    // hundred pixels, not on every frame.
+    readonly property real loadStep: Math.max(1, lanes.width / 2)
+    readonly property real visibleStart: Math.floor(lanes.contentX / loadStep - 1) * loadStep / pixelsPerSecond
+    readonly property real visibleEnd: (Math.ceil((lanes.contentX + lanes.width) / loadStep) + 1) * loadStep / pixelsPerSecond
+    property bool clipFocusWanted: false
+    // A multi-selection drag in progress: its offset in seconds.
+    property real groupDrag: 0
+    // Shown while a gesture snaps: the time it snapped to, or -1.
+    property real snapTime: -1
+    // The live gesture readout: text and where.
+    property string gestureText: ""
+    property point gesturePoint: Qt.point(0, 0)
+
+    function laneHeight(track) {
+        const h = laneHeights[String(track.index)];
+        return h !== undefined ? h : (track.kind === "video" ? 92 : 64);
+    }
+    function setLaneHeight(index, h) {
+        const next = Object.assign({}, laneHeights);
+        next[String(index)] = Math.max(30, Math.min(160, h));
+        laneHeights = next;
+        laneHeightsEdited(next);
+    }
+    function clampZoom(pps) {
+        return Math.max(minimumPixelsPerSecond, Math.min(maximumPixelsPerSecond, pps));
+    }
+    // Zooms keeping the time under `anchorX` (lane coordinates, -1: the
+    // playhead) where it is.
+    function zoomAt(factor, anchorX) {
+        const x = anchorX >= 0 ? anchorX : editor.playhead * pixelsPerSecond - lanes.contentX;
+        const t = (lanes.contentX + x) / pixelsPerSecond;
+        pixelsPerSecond = clampZoom(pixelsPerSecond * factor);
+        lanes.contentX = Math.max(0, Math.min(Math.max(0, lanes.contentWidth - lanes.width), t * pixelsPerSecond - x));
+    }
+    function zoomBy(factor) {
+        zoomAt(factor, -1);
+    }
+    function zoomToFit() {
+        pixelsPerSecond = clampZoom((lanes.width - 24) / Math.max(1, editor.duration));
+        lanes.contentX = 0;
+    }
+    function snapped(seconds, exclude) {
+        return snapping ? editor.snapTime(seconds, snapPixels / pixelsPerSecond, exclude) : editor.snapTime(seconds, 0, exclude);
+    }
+    // Snaps and records whether an edge (not just the frame grid) caught it.
+    function snapEdge(seconds, exclude) {
+        const grid = editor.snapTime(seconds, 0, exclude);
+        const s = snapped(seconds, exclude);
+        snapTime = Math.abs(s - grid) > 1e-9 || (snapping && isEdge(s, exclude)) ? s : -1;
+        return s;
+    }
+    function isEdge(seconds, exclude) {
+        if (Math.abs(seconds - editor.playhead) < 1e-6)
+            return true;
+        for (const t of editor.tracks)
+            for (const c of t.clips)
+                if (c.id !== exclude && (Math.abs(c.start - seconds) < 1e-6 || Math.abs(c.start + c.duration - seconds) < 1e-6))
+                    return true;
+        return false;
+    }
+    function signedTimecode(seconds) {
+        return (seconds < 0 ? "−" : "+") + theme.timecode(Math.abs(seconds), fps);
+    }
+    function showGesture(text, item, x, y) {
+        gestureText = text;
+        gesturePoint = item.mapToItem(view, x, y);
+    }
+    function endGesture() {
+        gestureText = "";
+        snapTime = -1;
+    }
+    function trackIndexAt(y) {
+        let top = 0;
+        for (const t of editor.tracks) {
+            const h = laneHeight(t);
+            if (y < top + h)
+                return t.index;
+            top += h;
+        }
+        return editor.tracks.length - 1;
+    }
+
+    // The first clips on an empty timeline are shown whole.
+    property bool fitted: false
+    Connections {
+        target: view.editor
+        function onTimelineChanged() {
+            if (view.editor.duration <= 0)
+                view.fitted = false;
+            else if (!view.fitted) {
+                view.fitted = true;
+                Qt.callLater(view.zoomToFit);
+            }
+        }
+    }
+    // Playback keeps the playhead in view, a page at a time.
+    Connections {
+        target: view.editor
+        function onPlayheadChanged() {
+            const x = view.editor.playhead * view.pixelsPerSecond;
+            if (x < lanes.contentX || x > lanes.contentX + lanes.width - 16)
+                lanes.contentX = Math.max(0, Math.min(Math.max(0, lanes.contentWidth - lanes.width), x - lanes.width * 0.1));
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: view.theme.panel
+    }
+
+    // ---- Tool strip -------------------------------------------------------
+    Item {
+        id: strip
+        width: parent.width
+        height: view.stripHeight
+        Row {
+            x: 6
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            EditorButton { theme: view.theme; command: view.actions.selectTool; glyph: "select" }
+            EditorButton { theme: view.theme; command: view.actions.bladeTool; glyph: "blade" }
+            Sep {}
+            EditorButton { theme: view.theme; command: view.actions.snapping; glyph: "snap" }
+            // Ripple / Overwrite: what a drop from the bin does.
+            Rectangle {
+                width: modeRow.width + 4
+                height: 24
+                radius: 6
+                color: view.theme.sunken
+                anchors.verticalCenter: parent.verticalCenter
+                Row {
+                    id: modeRow
+                    x: 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    EditorButton { theme: view.theme; command: view.actions.rippleMode; label: "Ripple"; implicitHeight: 20 }
+                    EditorButton { theme: view.theme; command: view.actions.overwriteMode; label: "Overwrite"; implicitHeight: 20 }
+                }
+            }
+            Sep {}
+            EditorButton { theme: view.theme; command: view.actions.split; glyph: "blade"; label: "Split" }
+            EditorButton { theme: view.theme; command: view.actions.rippleDelete; glyph: "trash" }
+            Sep {}
+            EditorButton { theme: view.theme; command: view.actions.undo; glyph: "undo" }
+            EditorButton { theme: view.theme; command: view.actions.redo; glyph: "redo" }
+        }
+        Row {
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: view.theme.timecode(view.editor.playhead, view.fps)
+                color: view.theme.accent
+                font.pixelSize: 13
+                font.family: view.theme.mono
+                rightPadding: 12
+            }
+            EditorButton { theme: view.theme; command: view.actions.zoomOut; glyph: "zoomOut" }
+            Slider {
+                id: zoomSlider
+                objectName: "zoomSlider"
+                width: 110
+                height: 24
+                anchors.verticalCenter: parent.verticalCenter
+                from: Math.log(view.minimumPixelsPerSecond)
+                to: Math.log(view.maximumPixelsPerSecond)
+                value: Math.log(view.pixelsPerSecond)
+                onMoved: view.zoomAt(Math.exp(value) / view.pixelsPerSecond, -1)
+                Accessible.name: "Timeline zoom"
+                background: Rectangle {
+                    x: zoomSlider.leftPadding
+                    y: zoomSlider.topPadding + zoomSlider.availableHeight / 2 - 1.5
+                    width: zoomSlider.availableWidth
+                    height: 3
+                    radius: 1.5
+                    color: view.theme.hairlineStrong
+                }
+                handle: Rectangle {
+                    x: zoomSlider.leftPadding + zoomSlider.visualPosition * (zoomSlider.availableWidth - width)
+                    y: zoomSlider.topPadding + zoomSlider.availableHeight / 2 - height / 2
+                    width: 11
+                    height: 11
+                    radius: 5.5
+                    color: view.theme.raised
+                    border.color: zoomSlider.activeFocus ? view.theme.focusRing : view.theme.hairlineStrong
+                }
+            }
+            EditorButton { theme: view.theme; command: view.actions.zoomIn; glyph: "zoomIn" }
+            EditorButton { theme: view.theme; command: view.actions.zoomToFit; glyph: "fit" }
+        }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: view.theme.hairline
+        }
+    }
+    component Sep: Rectangle {
+        width: 9
+        height: 18
+        color: "transparent"
+        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+        Rectangle {
+            anchors.centerIn: parent
+            width: 1
+            height: 16
+            color: view.theme.hairline
+        }
+    }
+
+    // ---- Track headers ------------------------------------------------------
+    Item {
+        id: headerColumn
+        y: strip.height + view.rulerHeight
+        width: view.headerWidth
+        height: parent.height - y
+        clip: true
+        Column {
+            y: -lanes.contentY
+            width: parent.width
+            Repeater {
+                model: view.editor.tracks
+                Rectangle {
+                    id: header
+                    required property var modelData
+                    readonly property bool video: modelData.kind === "video"
+                    width: view.headerWidth
+                    height: view.laneHeight(modelData)
+                    color: view.theme.raised
+                    Accessible.role: Accessible.Grouping
+                    Accessible.name: "Track " + modelData.name
+                    Rectangle {
+                        width: 3
+                        height: parent.height - 2
+                        color: header.video ? view.theme.videoEdge : view.theme.audioEdge
+                    }
+                    Text {
+                        x: 12
+                        y: 7
+                        text: header.modelData.name
+                        color: view.theme.text
+                        font.pixelSize: view.theme.body
+                        font.weight: Font.DemiBold
+                    }
+                    Row {
+                        x: 8
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Math.max(3, (parent.height - 24) / 2 - 10)
+                        spacing: 1
+                        visible: header.height >= 40
+                        TrackToggle {
+                            glyph: header.modelData.locked ? "lock" : "unlock"
+                            on: header.modelData.locked
+                            tip: header.modelData.locked ? "Unlock Track" : "Lock Track"
+                            onFlipped: view.editor.setTrackFlag(header.modelData.index, "locked", !header.modelData.locked)
+                        }
+                        TrackToggle {
+                            visible: header.video
+                            glyph: header.modelData.hidden ? "eyeOff" : "eye"
+                            on: header.modelData.hidden
+                            tip: header.modelData.hidden ? "Show Track in Export" : "Hide Track from Export"
+                            onFlipped: view.editor.setTrackFlag(header.modelData.index, "hidden", !header.modelData.hidden)
+                        }
+                        TrackToggle {
+                            visible: !header.video
+                            letter: "M"
+                            on: header.modelData.muted
+                            tip: header.modelData.muted ? "Unmute Track" : "Mute Track (export)"
+                            onFlipped: view.editor.setTrackFlag(header.modelData.index, "muted", !header.modelData.muted)
+                        }
+                        TrackToggle {
+                            visible: !header.video
+                            letter: "S"
+                            on: header.modelData.solo
+                            tip: header.modelData.solo ? "Unsolo Track" : "Solo Track (export)"
+                            onFlipped: view.editor.setTrackFlag(header.modelData.index, "solo", !header.modelData.solo)
+                        }
+                    }
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        color: view.theme.hairline
+                    }
+                    Rectangle {
+                        anchors.right: parent.right
+                        width: 1
+                        height: parent.height
+                        color: view.theme.hairline
+                    }
+                    // Drag the bottom edge to resize the track.
+                    MouseArea {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 5
+                        cursorShape: Qt.SizeVerCursor
+                        preventStealing: true
+                        property real pressY: 0
+                        property real startHeight: 0
+                        onPressed: mouse => {
+                            pressY = mapToItem(view, 0, mouse.y).y;
+                            startHeight = header.height;
+                        }
+                        onPositionChanged: mouse => view.setLaneHeight(header.modelData.index, startHeight + mapToItem(view, 0, mouse.y).y - pressY)
+                    }
+                }
+            }
+        }
+    }
+    component TrackToggle: AbstractButton {
+        id: toggle
+        property string glyph: ""
+        property string letter: ""
+        property bool on: false
+        property string tip: ""
+        signal flipped
+        width: 22
+        height: 20
+        hoverEnabled: true
+        focusPolicy: Qt.TabFocus
+        Accessible.role: Accessible.CheckBox
+        Accessible.name: tip
+        Accessible.checked: on
+        onClicked: flipped()
+        ToolTip.visible: hovered
+        ToolTip.delay: 600
+        ToolTip.text: tip
+        background: Rectangle {
+            radius: 4
+            color: toggle.on && toggle.letter.length > 0 ? (toggle.letter === "S" ? view.theme.snapLine : view.theme.accent)
+                 : toggle.down ? view.theme.pressed : toggle.hovered ? view.theme.hover : "transparent"
+            border.width: toggle.visualFocus ? 1.5 : 0
+            border.color: view.theme.focusRing
+        }
+        contentItem: Item {
+            EditorIcon {
+                anchors.centerIn: parent
+                visible: toggle.glyph.length > 0
+                name: toggle.glyph
+                size: 14
+                color: toggle.on ? view.theme.accent : view.theme.text2
+                opacity: toggle.on || toggle.hovered ? 1 : 0.75
+            }
+            Text {
+                anchors.centerIn: parent
+                visible: toggle.letter.length > 0
+                text: toggle.letter
+                color: toggle.on ? "#ffffff" : view.theme.text2
+                font.pixelSize: 11
+                font.weight: Font.Bold
+            }
+        }
+    }
+
+    // ---- Ruler ----------------------------------------------------------------
+    Item {
+        id: ruler
+        x: view.headerWidth
+        y: strip.height
+        width: lanes.width
+        height: view.rulerHeight
+        clip: true
+        Accessible.role: Accessible.Slider
+        Accessible.name: "Timeline ruler, playhead at " + view.theme.timecode(view.editor.playhead, view.fps)
+
+        Rectangle {
+            anchors.fill: parent
+            color: view.theme.raised
+        }
+        // The In/Out range.
+        Rectangle {
+            visible: view.editor.markIn >= 0 || view.editor.markOut >= 0
+            readonly property real a: view.editor.markIn >= 0 ? view.editor.markIn : 0
+            readonly property real b: view.editor.markOut >= 0 ? view.editor.markOut : view.editor.duration
+            x: a * view.pixelsPerSecond - lanes.contentX
+            width: Math.max(1, (b - a) * view.pixelsPerSecond)
+            height: parent.height
+            color: view.theme.markRange
+            Rectangle { width: 2; height: parent.height; color: view.theme.accent; visible: view.editor.markIn >= 0 }
+            Rectangle { x: parent.width - 2; width: 2; height: parent.height; color: view.theme.accent; visible: view.editor.markOut >= 0 }
+        }
+        // Major ticks labelled at least ~90 px apart; minor ticks between
+        // when they are 6 px or more apart. Only the visible span is drawn.
+        Canvas {
+            id: ticks
+            anchors.fill: parent
+            readonly property real offset: lanes.contentX
+            readonly property real pps: view.pixelsPerSecond
+            readonly property color ink: view.theme.text3
+            readonly property color label: view.theme.text2
+            onOffsetChanged: requestPaint()
+            onPpsChanged: requestPaint()
+            onWidthChanged: requestPaint()
+            onInkChanged: requestPaint()
+            onPaint: {
+                const ctx = getContext("2d");
+                ctx.reset();
+                const frame = 1 / view.fps;
+                const steps = [frame, 2 * frame, 5 * frame, 10 * frame, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+                let major = 3600;
+                for (const s of steps)
+                    if (s * pps >= 90) {
+                        major = s;
+                        break;
+                    }
+                const minorCount = major * pps >= 300 ? 10 : 5;
+                const minor = major / minorCount;
+                const first = Math.floor(offset / pps / minor);
+                const last = Math.ceil((offset + width) / pps / minor);
+                ctx.lineWidth = 1;
+                ctx.font = "10px sans-serif";
+                for (let i = first; i <= last; ++i) {
+                    const t = i * minor;
+                    const x = Math.round(t * pps - offset) + 0.5;
+                    const isMajor = i % minorCount === 0;
+                    if (!isMajor && minor * pps < 6)
+                        continue;
+                    ctx.strokeStyle = ink;
+                    ctx.globalAlpha = isMajor ? 0.9 : 0.5;
+                    ctx.beginPath();
+                    ctx.moveTo(x, height);
+                    ctx.lineTo(x, height - (isMajor ? 9 : 4));
+                    ctx.stroke();
+                    if (isMajor) {
+                        ctx.globalAlpha = 1;
+                        ctx.fillStyle = label;
+                        ctx.fillText(major < 1 ? view.theme.timecode(t, view.fps) : view.theme.timecode(t, view.fps).substring(0, 8), x + 4, 11);
+                    }
+                }
+            }
+        }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: view.theme.hairline
+        }
+        // Press or drag anywhere on the ruler to scrub the playhead.
+        MouseArea {
+            anchors.fill: parent
+            preventStealing: true
+            cursorShape: Qt.PointingHandCursor
+            onPressed: mouse => {
+                view.clipFocusWanted = false;
+                view.forceActiveFocus();
+                view.editor.setPlayhead((mouse.x + lanes.contentX) / view.pixelsPerSecond);
+            }
+            onPositionChanged: mouse => view.editor.setPlayhead(Math.max(0, mouse.x + lanes.contentX) / view.pixelsPerSecond)
+        }
+    }
+
+    // ---- Lanes --------------------------------------------------------------------
+    Flickable {
+        id: lanes
+        objectName: "timelineLanes"
+        x: view.headerWidth
+        y: strip.height + view.rulerHeight
+        width: parent.width - view.headerWidth
+        height: parent.height - y
+        clip: true
+        contentWidth: view.contentSeconds * view.pixelsPerSecond
+        contentHeight: Math.max(height, laneColumn.height + 24)
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: false // the wheel and the scroll bars scroll; drags edit
+        ScrollBar.horizontal: ScrollBar {
+            policy: ScrollBar.AsNeeded
+        }
+        ScrollBar.vertical: ScrollBar {
+            policy: ScrollBar.AsNeeded
+        }
+
+        // Cmd/Ctrl + wheel and pinch zoom at the cursor; a wheel scrolls.
+        WheelHandler {
+            acceptedModifiers: Qt.ControlModifier | Qt.MetaModifier
+            onWheel: event => view.zoomAt(event.angleDelta.y > 0 ? 1.2 : 1 / 1.2, event.x - lanes.contentX)
+        }
+        WheelHandler {
+            acceptedModifiers: Qt.NoModifier | Qt.ShiftModifier
+            onWheel: event => {
+                const px = event.pixelDelta;
+                const dx = px.x !== 0 || px.y !== 0 ? px.x : event.angleDelta.x / 2;
+                const dy = px.x !== 0 || px.y !== 0 ? px.y : event.angleDelta.y / 2;
+                const horizontal = (event.modifiers & Qt.ShiftModifier) ? dy : dx;
+                const vertical = (event.modifiers & Qt.ShiftModifier) ? 0 : dy;
+                lanes.contentX = Math.max(0, Math.min(Math.max(0, lanes.contentWidth - lanes.width), lanes.contentX - (horizontal !== 0 ? horizontal : (Math.abs(vertical) > 0 && lanes.contentHeight <= lanes.height ? vertical : 0))));
+                if (lanes.contentHeight > lanes.height)
+                    lanes.contentY = Math.max(0, Math.min(lanes.contentHeight - lanes.height, lanes.contentY - vertical));
+            }
+        }
+        PinchHandler {
+            target: null
+            onScaleChanged: delta => view.zoomAt(delta, centroid.position.x - lanes.contentX)
+        }
+
+        // Empty space: click to place the playhead and clear the selection;
+        // drag to rubber-band select (shift adds).
+        MouseArea {
+            id: background
+            width: lanes.contentWidth
+            height: lanes.contentHeight
+            acceptedButtons: Qt.LeftButton
+            preventStealing: true
+            property point origin
+            property bool banding: false
+            onPressed: mouse => {
+                origin = Qt.point(mouse.x, mouse.y);
+                banding = false;
+                view.clipFocusWanted = false;
+                view.forceActiveFocus();
+            }
+            onPositionChanged: mouse => {
+                if (!banding && Math.abs(mouse.x - origin.x) + Math.abs(mouse.y - origin.y) > 4)
+                    banding = true;
+                if (banding) {
+                    band.x = Math.min(origin.x, mouse.x);
+                    band.y = Math.min(origin.y, mouse.y);
+                    band.width = Math.abs(mouse.x - origin.x);
+                    band.height = Math.abs(mouse.y - origin.y);
+                }
+            }
+            onReleased: mouse => {
+                if (banding) {
+                    view.editor.selectRange(view.trackIndexAt(band.y), view.trackIndexAt(band.y + band.height),
+                                            band.x / view.pixelsPerSecond, (band.x + band.width) / view.pixelsPerSecond,
+                                            (mouse.modifiers & Qt.ShiftModifier) !== 0);
+                } else {
+                    view.editor.clearSelection();
+                    view.editor.setPlayhead(mouse.x / view.pixelsPerSecond);
+                }
+                banding = false;
+            }
+        }
+
+        Column {
+            id: laneColumn
+            width: lanes.contentWidth
+            Repeater {
+                model: view.editor.tracks
+                Item {
+                    id: lane
+                    required property var modelData
+                    required property int index
+                    readonly property int trackIndex: modelData.index
+                    readonly property bool video: modelData.kind === "video"
+                    width: lanes.contentWidth
+                    height: view.laneHeight(modelData)
+
+                    Rectangle {
+                        anchors.fill: parent
+                        color: lane.index % 2 === 0 ? view.theme.sunken : view.theme.laneAlt
+                        opacity: lane.modelData.locked ? 0.6 : 1
+                    }
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        color: view.theme.hairline
+                    }
+
+                    // A bin item carried over this lane: where it would land.
+                    DropArea {
+                        id: drop
+                        anchors.fill: parent
+                        keys: ["wam/media"]
+                        property real at: -1
+                        onPositionChanged: d => at = view.snapEdge(Math.max(0, d.x / view.pixelsPerSecond), -1)
+                        onEntered: d => at = view.snapEdge(Math.max(0, d.x / view.pixelsPerSecond), -1)
+                        onExited: {
+                            at = -1;
+                            view.endGesture();
+                        }
+                        onDropped: d => {
+                            view.editor.dropMedia(d.source.mediaId, lane.trackIndex, at);
+                            at = -1;
+                            view.endGesture();
+                        }
+                        Rectangle {
+                            visible: drop.containsDrag && drop.at >= 0
+                            x: drop.at * view.pixelsPerSecond
+                            y: 3
+                            width: Math.max(4, drop.drag.source ? drop.drag.source.seconds * view.pixelsPerSecond : 40)
+                            height: lane.height - 6
+                            radius: 4
+                            color: view.theme.accentSoft
+                            border.color: view.theme.accent
+                            border.width: 1.5
+                            Text {
+                                x: 6
+                                y: 4
+                                text: (view.editor.overwriteMode ? "Overwrite " : "Insert ") + view.theme.timecode(drop.at, view.fps)
+                                color: view.theme.accent
+                                font.pixelSize: view.theme.small
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                    }
+
+                    Repeater {
+                        model: lane.modelData.clips
+                        delegate: TimelineClip {
+                            timeline: view
+                            lane: lane
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            id: band
+            visible: background.banding
+            color: view.theme.accentSoft
+            border.color: view.theme.accent
+            border.width: 1
+            antialiasing: true
+        }
+    }
+
+    // ---- Overlays: mark range, snap line, playhead ------------------------
+    Item {
+        x: view.headerWidth
+        y: strip.height
+        width: lanes.width
+        height: parent.height - strip.height
+        clip: true
+        z: 10
+
+        Rectangle {
+            visible: view.editor.markIn >= 0 && view.editor.markOut >= 0
+            x: view.editor.markIn * view.pixelsPerSecond - lanes.contentX
+            y: view.rulerHeight
+            width: Math.max(0, (view.editor.markOut - view.editor.markIn) * view.pixelsPerSecond)
+            height: parent.height - view.rulerHeight
+            color: view.theme.markRange
+        }
+        Rectangle {
+            visible: view.snapTime >= 0
+            x: view.snapTime * view.pixelsPerSecond - lanes.contentX - 0.5
+            width: 1
+            height: parent.height
+            color: view.theme.snapLine
+            antialiasing: true
+        }
+        // The playhead: a full-height line (blended, see EditorWindow) and a
+        // head in the ruler that can be grabbed and dragged.
+        Item {
+            id: playhead
+            x: view.editor.playhead * view.pixelsPerSecond - lanes.contentX
+            height: parent.height
+            Rectangle {
+                x: -0.75
+                width: 1.5
+                height: parent.height
+                color: view.theme.accent
+                antialiasing: true
+            }
+            Shape {
+                x: -7
+                y: 2
+                width: 14
+                height: 18
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    fillColor: view.theme.accent
+                    strokeColor: "transparent"
+                    PathSvg {
+                        path: "M1 1 H13 V11 L7 17 L1 11 Z"
+                    }
+                }
+            }
+            MouseArea {
+                x: -9
+                width: 18
+                height: view.rulerHeight
+                cursorShape: Qt.SizeHorCursor
+                preventStealing: true
+                onPositionChanged: mouse => {
+                    const p = mapToItem(lanes, mouse.x, 0);
+                    view.editor.setPlayhead(Math.max(0, p.x + lanes.contentX) / view.pixelsPerSecond);
+                }
+            }
+        }
+    }
+
+    // The live readout of a drag or trim.
+    Rectangle {
+        visible: view.gestureText.length > 0
+        x: Math.min(view.width - width - 4, Math.max(4, view.gesturePoint.x - width / 2))
+        y: Math.max(strip.height + 2, view.gesturePoint.y - height - 10)
+        z: 20
+        width: gestureLabel.implicitWidth + 14
+        height: 22
+        radius: 5
+        color: view.theme.text
+        Text {
+            id: gestureLabel
+            anchors.centerIn: parent
+            text: view.gestureText
+            color: view.theme.raised
+            font.pixelSize: view.theme.small
+            font.family: view.theme.mono
+        }
+    }
+
+    Column {
+        anchors.centerIn: lanes
+        visible: view.editor.duration <= 0
+        spacing: 4
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "Drag clips here from the media bin"
+            color: view.theme.text2
+            font.pixelSize: view.theme.title
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "or press Return on a bin item to append it."
+            color: view.theme.text3
+            font.pixelSize: view.theme.small
+        }
+    }
+}

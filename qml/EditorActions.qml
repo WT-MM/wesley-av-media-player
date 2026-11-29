@@ -1,67 +1,92 @@
 import QtQuick
 
-// Every command the timeline editor offers, defined once in the same
-// Command shape as the player's (PlayerActions.qml): the toolbar buttons,
-// the window's key bindings (EditorWindow.qml) and the test seam's
-// `editoraction` verb (src/qt/test_seams.cpp) all call trigger().
+// Every command the timeline editor offers, defined once in the player's
+// Command shape (PlayerActions.qml): toolbar buttons, context menus, the
+// window's key bindings (EditorWindow.qml), the menu bar's editor menus
+// (AppMenuBar.qml) and the test seam's `editoraction` verb all trigger()
+// these. Keys follow the conventions editors already know.
 //
-// The editor has no text fields, so its bare keys are safe as window
-// shortcuts; Cmd-modified ones are not menu items, so they cannot collide
-// with the menu bar's key equivalents.
+// Bare keys (V, B, I, O, J/K/L, Space...) stand down while a text field has
+// focus -- EditorWindow.qml gates them -- so typing in the bin's search box
+// never cuts a clip. Cmd-modified keys are window shortcuts, not menu key
+// equivalents, so they cannot collide with the menu bar's.
 QtObject {
     id: actions
 
     required property var editor
-    // EditorWindow.qml's root, for dialogs and zoom.
+    // EditorWindow.qml's root: tools, dialogs, zoom, panels.
     required property var view
 
     readonly property bool hasClips: editor.duration > 0
-    readonly property bool hasSelection: editor.selectedClip > 0
+    readonly property bool hasSelection: editor.selection.length > 0
+    readonly property bool idle: !editor.exporting
+    readonly property int fps: Math.max(1, Math.round(1 / editor.frameDuration))
 
+    // ---- Transport -------------------------------------------------------
     readonly property PlayerActions.Command playPause: PlayerActions.Command {
         text: actions.editor.playing ? "Pause" : "Play"
         key: "Space"
         autoRepeat: false
-        enabled: actions.hasClips && !actions.editor.exporting
+        enabled: actions.hasClips && actions.idle
         onActivated: actions.editor.togglePlay()
     }
+    readonly property PlayerActions.Command shuttleBack: PlayerActions.Command {
+        text: "Shuttle Back (steps one second; reverse play is not supported)"
+        key: "J"
+        enabled: actions.hasClips
+        onActivated: actions.editor.shuttle(-1)
+    }
+    readonly property PlayerActions.Command shuttleStop: PlayerActions.Command {
+        text: "Stop"
+        key: "K"
+        enabled: actions.hasClips
+        onActivated: actions.editor.shuttle(0)
+    }
+    readonly property PlayerActions.Command shuttleForward: PlayerActions.Command {
+        text: "Shuttle Forward (again: faster)"
+        key: "L"
+        enabled: actions.hasClips && actions.idle
+        onActivated: actions.editor.shuttle(1)
+    }
     readonly property PlayerActions.Command previousFrame: PlayerActions.Command {
-        text: "Previous Frame"
+        text: "Step Back One Frame"
         key: "Left"
-        keyName: "Left Arrow"
+        keyName: "←"
         enabled: actions.hasClips
         onActivated: actions.editor.stepFrames(-1)
     }
     readonly property PlayerActions.Command nextFrame: PlayerActions.Command {
-        text: "Next Frame"
+        text: "Step Forward One Frame"
         key: "Right"
-        keyName: "Right Arrow"
+        keyName: "→"
         enabled: actions.hasClips
         onActivated: actions.editor.stepFrames(1)
     }
     readonly property PlayerActions.Command backSecond: PlayerActions.Command {
         text: "Back One Second"
         key: "Shift+Left"
+        keyName: "⇧←"
         enabled: actions.hasClips
-        onActivated: actions.editor.stepFrames(-Math.round(1 / actions.editor.frameDuration))
+        onActivated: actions.editor.stepFrames(-actions.fps)
     }
     readonly property PlayerActions.Command forwardSecond: PlayerActions.Command {
         text: "Forward One Second"
         key: "Shift+Right"
+        keyName: "⇧→"
         enabled: actions.hasClips
-        onActivated: actions.editor.stepFrames(Math.round(1 / actions.editor.frameDuration))
+        onActivated: actions.editor.stepFrames(actions.fps)
     }
     readonly property PlayerActions.Command previousEdit: PlayerActions.Command {
-        text: "Previous Edit"
+        text: "Go to Previous Edit"
         key: "Up"
-        keyName: "Up Arrow"
+        keyName: "↑"
         enabled: actions.hasClips
         onActivated: actions.editor.jumpToEdit(-1)
     }
     readonly property PlayerActions.Command nextEdit: PlayerActions.Command {
-        text: "Next Edit"
+        text: "Go to Next Edit"
         key: "Down"
-        keyName: "Down Arrow"
+        keyName: "↓"
         enabled: actions.hasClips
         onActivated: actions.editor.jumpToEdit(1)
     }
@@ -77,51 +102,154 @@ QtObject {
         enabled: actions.hasClips
         onActivated: actions.editor.setPlayhead(actions.editor.duration)
     }
-    // Cmd-K, as in Premiere; with a clip selected under the playhead only
-    // that clip is cut, otherwise every clip under it.
+    readonly property PlayerActions.Command loop: PlayerActions.Command {
+        text: "Loop Playback"
+        key: "Ctrl+L"
+        keyName: "⌘L"
+        checkable: true
+        checked: actions.editor.loop
+        onActivated: actions.editor.loop = !actions.editor.loop
+    }
+
+    // ---- Marks -------------------------------------------------------------
+    readonly property PlayerActions.Command markIn: PlayerActions.Command {
+        text: "Mark In"
+        key: "I"
+        enabled: actions.hasClips
+        onActivated: actions.editor.setMarkIn()
+    }
+    readonly property PlayerActions.Command markOut: PlayerActions.Command {
+        text: "Mark Out"
+        key: "O"
+        enabled: actions.hasClips
+        onActivated: actions.editor.setMarkOut()
+    }
+    readonly property PlayerActions.Command goToIn: PlayerActions.Command {
+        text: "Go to In"
+        key: "Shift+I"
+        keyName: "⇧I"
+        enabled: actions.editor.markIn >= 0
+        onActivated: actions.editor.goToMark(0)
+    }
+    readonly property PlayerActions.Command goToOut: PlayerActions.Command {
+        text: "Go to Out"
+        key: "Shift+O"
+        keyName: "⇧O"
+        enabled: actions.editor.markOut >= 0
+        onActivated: actions.editor.goToMark(1)
+    }
+    readonly property PlayerActions.Command clearMarks: PlayerActions.Command {
+        text: "Clear In and Out"
+        key: "Alt+X"
+        keyName: "⌥X"
+        enabled: actions.editor.markIn >= 0 || actions.editor.markOut >= 0
+        onActivated: actions.editor.clearMarks()
+    }
+
+    // ---- Tools and modes ------------------------------------------------------
+    readonly property PlayerActions.Command selectTool: PlayerActions.Command {
+        text: "Selection Tool"
+        key: "V"
+        checkable: true
+        checked: actions.view.tool === "select"
+        onActivated: actions.view.tool = "select"
+    }
+    readonly property PlayerActions.Command bladeTool: PlayerActions.Command {
+        text: "Blade Tool"
+        key: "B"
+        keyName: "B or C"
+        alternateKeys: ["C"]
+        checkable: true
+        checked: actions.view.tool === "blade"
+        onActivated: actions.view.tool = "blade"
+    }
+    readonly property PlayerActions.Command snapping: PlayerActions.Command {
+        text: "Snapping"
+        key: "S"
+        checkable: true
+        checked: actions.view.snapping
+        onActivated: actions.view.snapping = !actions.view.snapping
+    }
+    readonly property PlayerActions.Command rippleMode: PlayerActions.Command {
+        text: "Ripple Edits (drops push clips later)"
+        checkable: true
+        checked: !actions.editor.overwriteMode
+        onActivated: actions.editor.overwriteMode = false
+    }
+    readonly property PlayerActions.Command overwriteMode: PlayerActions.Command {
+        text: "Overwrite Edits (drops replace what is there)"
+        checkable: true
+        checked: actions.editor.overwriteMode
+        onActivated: actions.editor.overwriteMode = true
+    }
+
+    // ---- Editing ---------------------------------------------------------------
     readonly property PlayerActions.Command split: PlayerActions.Command {
         text: "Split at Playhead"
         key: "Ctrl+K"
         keyName: "⌘K"
-        enabled: actions.hasClips && !actions.editor.exporting
+        enabled: actions.hasClips && actions.idle
         onActivated: actions.editor.splitAtPlayhead()
     }
     readonly property PlayerActions.Command rippleDelete: PlayerActions.Command {
         text: "Ripple Delete"
         key: "Backspace"
-        keyName: "Delete"
+        keyName: "⌫"
         alternateKeys: ["Delete"]
-        enabled: actions.hasSelection && !actions.editor.exporting
-        onActivated: actions.editor.rippleDeleteSelected()
+        enabled: actions.hasSelection && actions.idle
+        onActivated: actions.editor.removeSelection(true)
+    }
+    readonly property PlayerActions.Command lift: PlayerActions.Command {
+        text: "Delete, Leaving a Gap"
+        key: "Shift+Backspace"
+        keyName: "⇧⌫"
+        enabled: actions.hasSelection && actions.idle
+        onActivated: actions.editor.removeSelection(false)
+    }
+    readonly property PlayerActions.Command selectAll: PlayerActions.Command {
+        text: "Select All"
+        key: "Ctrl+A"
+        keyName: "⌘A"
+        enabled: actions.hasClips
+        onActivated: actions.editor.selectAll()
+    }
+    readonly property PlayerActions.Command deselect: PlayerActions.Command {
+        text: "Deselect All"
+        key: "Ctrl+Shift+A"
+        keyName: "⇧⌘A"
+        enabled: actions.hasSelection
+        onActivated: actions.editor.clearSelection()
     }
     readonly property PlayerActions.Command moveEarlier: PlayerActions.Command {
         text: "Move Clip Earlier"
         key: "Alt+Left"
         keyName: "⌥←"
-        enabled: actions.hasSelection && !actions.editor.exporting
+        enabled: actions.editor.selectedClip > 0 && actions.idle
         onActivated: actions.editor.nudgeSelected(-1)
     }
     readonly property PlayerActions.Command moveLater: PlayerActions.Command {
         text: "Move Clip Later"
         key: "Alt+Right"
         keyName: "⌥→"
-        enabled: actions.hasSelection && !actions.editor.exporting
+        enabled: actions.editor.selectedClip > 0 && actions.idle
         onActivated: actions.editor.nudgeSelected(1)
     }
     readonly property PlayerActions.Command undo: PlayerActions.Command {
         text: "Undo"
         key: "Ctrl+Z"
         keyName: "⌘Z"
-        enabled: actions.editor.canUndo && !actions.editor.exporting
+        enabled: actions.editor.canUndo && actions.idle
         onActivated: actions.editor.undo()
     }
     readonly property PlayerActions.Command redo: PlayerActions.Command {
         text: "Redo"
         key: "Ctrl+Shift+Z"
         keyName: "⇧⌘Z"
-        enabled: actions.editor.canRedo && !actions.editor.exporting
+        enabled: actions.editor.canRedo && actions.idle
         onActivated: actions.editor.redo()
     }
+
+    // ---- Project ---------------------------------------------------------------
     readonly property PlayerActions.Command importMedia: PlayerActions.Command {
         text: "Import Media…"
         key: "Ctrl+I"
@@ -130,12 +258,12 @@ QtObject {
     }
     readonly property PlayerActions.Command newProject: PlayerActions.Command {
         text: "New Project"
-        enabled: !actions.editor.exporting
+        enabled: actions.idle
         onActivated: actions.editor.newProject()
     }
     readonly property PlayerActions.Command openProject: PlayerActions.Command {
         text: "Open Project…"
-        enabled: !actions.editor.exporting
+        enabled: actions.idle
         onActivated: actions.view.showOpenProjectDialog()
     }
     readonly property PlayerActions.Command saveProject: PlayerActions.Command {
@@ -154,20 +282,18 @@ QtObject {
         onActivated: actions.view.showSaveProjectDialog()
     }
     readonly property PlayerActions.Command exportMovie: PlayerActions.Command {
-        text: actions.editor.exporting ? "Cancel Export" : "Export…"
+        text: "Export…"
         key: "Ctrl+E"
         keyName: "⌘E"
-        enabled: actions.editor.exporting || actions.hasClips
-        onActivated: {
-            if (actions.editor.exporting)
-                actions.editor.cancelExport();
-            else
-                actions.view.showExportDialog();
-        }
+        enabled: actions.hasClips
+        onActivated: actions.view.showExportSheet()
     }
+
+    // ---- View --------------------------------------------------------------------
     readonly property PlayerActions.Command zoomIn: PlayerActions.Command {
         text: "Zoom In"
         key: "="
+        keyName: "+"
         alternateKeys: ["+"]
         onActivated: actions.view.zoomBy(1.5)
     }
@@ -178,8 +304,33 @@ QtObject {
     }
     readonly property PlayerActions.Command zoomToFit: PlayerActions.Command {
         text: "Zoom to Fit"
-        key: "Shift+Z"
+        key: "\\"
+        enabled: actions.hasClips
         onActivated: actions.view.zoomToFit()
+    }
+    readonly property PlayerActions.Command safeMargins: PlayerActions.Command {
+        text: "Safe Margins"
+        checkable: true
+        checked: actions.view.safeMargins
+        onActivated: actions.view.safeMargins = !actions.view.safeMargins
+    }
+    readonly property PlayerActions.Command binList: PlayerActions.Command {
+        text: "Media as List"
+        checkable: true
+        checked: actions.view.binMode === "list"
+        onActivated: actions.view.binMode = "list"
+    }
+    readonly property PlayerActions.Command binGrid: PlayerActions.Command {
+        text: "Media as Thumbnails"
+        checkable: true
+        checked: actions.view.binMode === "grid"
+        onActivated: actions.view.binMode = "grid"
+    }
+    readonly property PlayerActions.Command inspector: PlayerActions.Command {
+        text: "Inspector"
+        checkable: true
+        checked: actions.view.inspectorShown
+        onActivated: actions.view.inspectorShown = !actions.view.inspectorShown
     }
     // Cmd-W reaches this through the menu bar's Close item (AppMenuBar.qml),
     // which follows the editor while it has focus.
@@ -189,10 +340,12 @@ QtObject {
     }
 
     readonly property var all: [
-        playPause, previousFrame, nextFrame, backSecond, forwardSecond, previousEdit, nextEdit,
-        goToStart, goToEnd, split, rippleDelete, moveEarlier, moveLater, undo, redo, importMedia,
+        playPause, shuttleBack, shuttleStop, shuttleForward, previousFrame, nextFrame, backSecond,
+        forwardSecond, previousEdit, nextEdit, goToStart, goToEnd, loop, markIn, markOut, goToIn,
+        goToOut, clearMarks, selectTool, bladeTool, snapping, rippleMode, overwriteMode, split,
+        rippleDelete, lift, selectAll, deselect, moveEarlier, moveLater, undo, redo, importMedia,
         newProject, openProject, saveProject, saveProjectAs, exportMovie, zoomIn, zoomOut, zoomToFit,
-        closeEditor
+        safeMargins, binList, binGrid, inspector, closeEditor
     ]
     readonly property var keyed: all.filter(command => command.key.length > 0)
 }

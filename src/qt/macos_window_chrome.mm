@@ -390,6 +390,10 @@ bool applyWindowFrameAnimated(NSWindow *nsWindow, NSRect frame,
 
 } // namespace
 
+bool reduceMotion() {
+  return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
+}
+
 void installFullSizeContentView(QWindow *window) {
   NSWindow *nsWindow = nsWindowFor(window);
   if (!nsWindow)

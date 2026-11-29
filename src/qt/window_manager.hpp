@@ -177,6 +177,11 @@ class WindowManager final : public QObject {
   // The timeline editor window has focus: the per-window menu items then
   // stand down (focusedWindow is null) and File > Close closes the editor.
   Q_PROPERTY(bool editorActive READ editorActive NOTIFY focusChanged)
+  // The editor window's command registry (qml/EditorActions.qml), for the
+  // menu bar's editor menus; null until the editor first opens.
+  Q_PROPERTY(QObject *editorActions READ editorActions NOTIFY focusChanged)
+  // The system's Reduce Motion setting; the editor's animations follow it.
+  Q_PROPERTY(bool reduceMotion READ reduceMotion CONSTANT)
 
 public:
   WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
@@ -254,6 +259,8 @@ public:
   Q_INVOKABLE void closeEditor();
   [[nodiscard]] EditorController *editor() const { return editor_; }
   [[nodiscard]] bool editorActive() const { return editor_active_; }
+  [[nodiscard]] QObject *editorActions() const;
+  [[nodiscard]] bool reduceMotion() const;
   void noteEditorActive(bool active);
   // The editor's preview player holds a native session like a window does,
   // so it takes one of the kMaximumPlayerWindows slots. False at the cap.

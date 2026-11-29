@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editor/export_plan.hpp"
+#include "editor_media_art.hpp"
 #include "editor/timeline.hpp"
 #include "jobs.hpp"
 #include "player_controller.hpp"
@@ -51,6 +52,18 @@ class EditorController final : public QObject {
   Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
   // Null until the first preview; QML binds the viewer's MpvVideo to it.
   Q_PROPERTY(wam::qt::PlayerController *previewPlayer READ previewPlayer NOTIFY previewPlayerChanged)
+  // Every selected clip id; selectedClip is the last one picked.
+  Q_PROPERTY(QVariantList selection READ selection NOTIFY selectionChanged)
+  // Filmstrips and waveforms by media id (EditorMediaArt::art).
+  Q_PROPERTY(QVariantMap art READ art NOTIFY artChanged)
+  // In/Out marks in seconds, -1 when unset.
+  Q_PROPERTY(double markIn READ markIn NOTIFY marksChanged)
+  Q_PROPERTY(double markOut READ markOut NOTIFY marksChanged)
+  Q_PROPERTY(bool loop READ loop WRITE setLoop NOTIFY loopChanged)
+  // Drops from the bin overwrite instead of ripple-inserting.
+  Q_PROPERTY(bool overwriteMode READ overwriteMode WRITE setOverwriteMode NOTIFY editModeChanged)
+  Q_PROPERTY(double exportProgress READ exportProgress NOTIFY exportProgressChanged)
+  Q_PROPERTY(QString formatText READ formatText NOTIFY timelineChanged)
 
 public:
   explicit EditorController(WindowManager &windows, QObject *parent = nullptr);
@@ -74,6 +87,17 @@ public:
   [[nodiscard]] bool playing() const { return playing_; }
   [[nodiscard]] const ::wam::editor::Timeline &timeline() const { return project_.timeline(); }
   [[nodiscard]] PlayerController *previewPlayer() const { return preview_; }
+  [[nodiscard]] QVariantList selection() const;
+  [[nodiscard]] QVariantMap art() const { return art_->art(); }
+  [[nodiscard]] double markIn() const;
+  [[nodiscard]] double markOut() const;
+  [[nodiscard]] bool loop() const { return loop_; }
+  void setLoop(bool loop);
+  [[nodiscard]] bool overwriteMode() const { return overwrite_; }
+  void setOverwriteMode(bool overwrite);
+  [[nodiscard]] double exportProgress() const { return export_progress_; }
+  [[nodiscard]] QString formatText() const;
+  [[nodiscard]] QString codecOf(std::uint32_t media) const;
   [[nodiscard]] QQuickWindow *window() const { return window_; }
 
   // The editor window, created on first use.
@@ -90,11 +114,32 @@ public:
   Q_INVOKABLE void stepFrames(int frames);
   Q_INVOKABLE void jumpToEdit(int direction);
   Q_INVOKABLE void togglePlay();
+  // J/K/L: back one second (reverse play is not supported), stop, play and
+  // then double the rate up to 4x on each further press.
+  Q_INVOKABLE void shuttle(int direction);
   Q_INVOKABLE void play();
   Q_INVOKABLE void pause();
 
   // Editing; each is one undo step and false when refused.
   Q_INVOKABLE void select(int clipId);
+  // mode 0 replaces the selection, 1 toggles the clip, 2 adds it.
+  Q_INVOKABLE void selectClip(int clipId, int mode);
+  Q_INVOKABLE void selectAll();
+  Q_INVOKABLE void clearSelection();
+  // Every clip on tracks [firstTrack, lastTrack] overlapping [from, to).
+  Q_INVOKABLE void selectRange(int firstTrack, int lastTrack, double from, double to, bool add);
+  Q_INVOKABLE bool moveSelection(double deltaSeconds);
+  Q_INVOKABLE bool removeSelection(bool ripple);
+  // The blade: cut one clip at a time.
+  Q_INVOKABLE bool splitClipAt(int clipId, double seconds);
+  // A bin item dropped on a track: ripple-insert, or overwrite in overwrite mode.
+  Q_INVOKABLE bool dropMedia(int mediaId, int track, double seconds);
+  Q_INVOKABLE void setMarkIn();
+  Q_INVOKABLE void setMarkOut();
+  Q_INVOKABLE void clearMarks();
+  Q_INVOKABLE void goToMark(int which);
+  // flag: "locked", "muted", "solo" or "hidden".
+  Q_INVOKABLE void setTrackFlag(int track, const QString &flag, bool value);
   Q_INVOKABLE bool splitAtPlayhead();
   Q_INVOKABLE bool rippleDeleteSelected();
   Q_INVOKABLE bool moveClip(int clipId, int track, double startSeconds);
@@ -116,7 +161,8 @@ public:
   // Export, through the shared job runner and staging commit.
   void setExportFormat(int format);
   Q_INVOKABLE QString exportSuffix() const;
-  Q_INVOKABLE void exportTo(const QUrl &destination);
+  // `range`: only the part between the In and Out marks.
+  Q_INVOKABLE void exportTo(const QUrl &destination, bool range = false);
   Q_INVOKABLE void cancelExport();
 
 signals:
@@ -130,6 +176,11 @@ signals:
   void exportFormatChanged();
   void playingChanged();
   void previewPlayerChanged();
+  void artChanged();
+  void marksChanged();
+  void loopChanged();
+  void editModeChanged();
+  void exportProgressChanged();
   // One line per finished import and export, for the test seam's receipts.
   void importFinished(const QString &path, bool ok);
   void exportFinished(bool ok, const QString &message);
@@ -145,6 +196,11 @@ private:
   void finishImport();
   void pollExport();
   void endExport();
+  [[nodiscard]] bool editable(std::uint32_t clip);
+  [[nodiscard]] bool trackEditable(std::size_t track);
+  [[nodiscard]] ::wam::editor::Timeline exportedTimeline() const;
+  void requestArt(const ::wam::editor::Media &media);
+  void restartLoop();
 
   // Viewer driving.
   PlayerController *ensureViewer();
@@ -170,6 +226,19 @@ private:
   ::wam::editor::FactsByMedia facts_;
   QString project_path_;
   std::uint32_t selected_ = 0;
+  std::vector<std::uint32_t> selection_;
+  struct TrackFlags {
+    bool locked = false, muted = false, solo = false, hidden = false;
+  };
+  std::vector<TrackFlags> track_flags_;
+  std::optional<Ticks> mark_in_;
+  std::optional<Ticks> mark_out_;
+  bool loop_ = false;
+  double shuttle_rate_ = 1.0;
+  bool overwrite_ = false;
+  double export_progress_ = 0;
+  Ticks export_duration_ = 0;
+  EditorMediaArt *art_ = nullptr;
   Ticks playhead_ = 0;
   QString status_;
   int pending_imports_ = 0;
@@ -195,6 +264,7 @@ private:
     std::filesystem::path output;
     std::filesystem::path staging;
     std::filesystem::path list;
+    std::filesystem::path progress;
     bool cancel_requested = false;
   };
   std::optional<ExportJob> export_;
