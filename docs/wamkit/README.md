@@ -36,6 +36,80 @@ Copy the complete framework into the host's `Contents/Frameworks` before signing
 
 The display route requires macOS 14+. This local arm64 package includes a libvpx binary whose load floor is macOS 26.0; its effective deployment floor is therefore 26.0. Rebuild that dependency at the intended floor and validate on that OS before advertising macOS 14 support. See the packaged `Resources/PackagingAudit.json` for every image's architecture and build-version commands.
 
+## Swift quick start
+
+The `WAMKitSwift` library is a thin Swift overlay over the C ABI: a `@MainActor` `WAMKitPlayer` whose commands are `async` and return when that request's terminal result arrives, typed `WAMKitError`s with stable codes and exact native names, exact rational `WAMTime`, an observable `snapshot`, an `events()` `AsyncStream`, and a SwiftUI `WAMVideoView`. It adds no binary ABI; `import WAMKitSwift` also re-exports `WAMKit`.
+
+Build the framework and stage its Swift package, then build the [quick-start app](../../examples/WAMKitQuickStart), which depends on that package from outside the checkout. `wamkit_quickstart` in CTest runs this block (except the launch) and checks that the Swift below is the sample's source byte for byte.
+
+<!-- quickstart:shell -->
+```sh
+BUILD=build   # your CMake build directory
+cmake --build "$BUILD" --target WAMKitSwiftHost   # builds WAMKit, stages $BUILD/wamkit-swift-package
+export WAMKIT_PACKAGE="$(cd "$BUILD" && pwd)/wamkit-swift-package"
+swift build --package-path examples/WAMKitQuickStart --scratch-path "$BUILD/quickstart"
+"$BUILD/quickstart/debug/WAMKitQuickStart"   # opens the window
+```
+
+In your own `Package.swift`, depend on the staged directory: `.package(path: "/path/to/wamkit-swift-package")` and `.product(name: "WAMKitSwift", package: "wamkit-swift-package")`. In Xcode, use **Add Local Package** on that directory and embed `WAMKit.framework` as described below.
+
+<!-- quickstart:swift examples/WAMKitQuickStart/Sources/WAMKitQuickStart/QuickStartApp.swift -->
+```swift
+import AppKit
+import SwiftUI
+import WAMKitSwift
+
+@main
+struct QuickStartApp: App {
+    // Throws only where no presentation can be created (before macOS 14).
+    @StateObject private var player = try! WAMKitPlayer()
+    @State private var message = ""
+
+    var body: some Scene {
+        WindowGroup("WAMKit Quick Start") {
+            VStack {
+                WAMVideoView(player: player).frame(minWidth: 480, minHeight: 270)
+                HStack {
+                    Button("Open…", action: choose)
+                    Button("Play") { run { try await player.play() } }
+                    Button("Pause") { run { try await player.pause() } }
+                    Button("Restart") { run { try await player.seek(to: .zero) } }
+                    Text(message.isEmpty ? "\(player.state)" : message)
+                }.padding(8)
+            }
+        }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        run { try await player.open(url, paused: false) }
+    }
+
+    // Each command resolves with its own terminal result; a refusal arrives
+    // as a WAMKitError carrying the stable code and the exact native name.
+    private func run(_ command: @escaping @MainActor () async throws -> Void) {
+        Task { @MainActor in
+            do { try await command(); message = "" } catch { message = "\(error)" }
+        }
+    }
+}
+```
+
+The rest of the overlay:
+
+| Call | Completes when |
+|---|---|
+| `open(_ url:at:paused:)` | the item is prepared; throws `.failed` with the native refusal, or `.superseded` by a newer open |
+| `play()`, `pause()`, `setPaused(_:)` | the native session applied the run state |
+| `seek(to:) -> SeekCompletion` | the accurate seek committed; returns the exact requested target, audio start and covering video interval |
+| `setVolume(_:)` (0–4), `setMuted(_:)`, `setRate(_:preservesPitch:) -> Double` | the intent is published; rate is quantized to 1/64 and the quantized value returned |
+| `stop()` | the player is reusable and `.empty` |
+| `close() -> CloseOutcome` | `.completed` (everything retired) or `.quarantined` (deadline passed, retirement pending); later commands throw `.closed` |
+| `events()`, `wait(until:)`, `snapshot`, `lastRefusal`, `metricsEnabled` | observation; the stream finishes once the player has closed and retired |
+
+Cancelling the Swift task awaiting a command does not cancel the command. A newer command of the same kind supersedes an outstanding one (`.superseded`); open, stop and close cancel outstanding seeks (`.cancelled`). `WAMKitError.kind` distinguishes synchronous rejections (`invalidArgument`, `wrongThread`, `closed`, `backpressure`, `refused`) from asynchronous outcomes (`failed`, `superseded`, `cancelled`); `code` is the stable `wam_refusal_t`; match unlisted native refusals (`.nativeDetail`) by `name`. `wamkit_swift_check` exercises every call above against synthetic MP4 and HE-AAC media.
+
 ## Swift Package and SwiftUI sample
 
 The root [Package.swift](../../Package.swift) vends `WAMKit` as a local binary target. First build the framework, then assemble the arm64 XCFramework and build the sample:
@@ -172,4 +246,4 @@ WAM's own redistribution/license grant remains a maintainer decision. The FFmpeg
 
 [REPORT.md](REPORT.md) links the test, revert, replay and packaging receipts. `WAMKIT_ENABLE_TEST_SUPPORT=ON` enables private identity-gated quiet/stall seams for those tests; it defaults OFF and is not part of the public ABI. Normal events require no environment variables. The sample's measured harness streams `WAM_PLAYBACK_METRICS_PATH` on a bounded file-writing queue and uses the required benchmark identities, background geometry and output-copy mute. Fixtures are synthetic and reproducible with [generate_wamkit_fixtures.py](../../scripts/generate_wamkit_fixtures.py).
 
-Deliberately absent: Qt types, STL types, source-contract headers, decoder handles, mpv fallback, external frame access, preview scrubbing, mirroring, live track switching, subtitle overlays, export/caption generation, network playback, file panels/bookmark persistence in the SDK, host activation/menu/preferences and power-activity policy, and a Swift concurrency convenience layer beyond the Objective-C MainActor facade. The app consumes the extracted native owner through static archives. The `wamkit_dogfooding` audit restricts Qt to that shared owner, preflight and host-policy interface; session ownership and observation-bridge storage are private. Qt-specific presentation construction remains in the platform adapter. Migration to a single dynamic WAMKit image remains separate work.
+Deliberately absent: Qt types, STL types, source-contract headers, decoder handles, mpv fallback, external frame access, preview scrubbing, mirroring, live track switching, subtitle overlays, export/caption generation, network playback, file panels/bookmark persistence in the SDK, host activation/menu/preferences and power-activity policy. Track selection, subtitles, thumbnails and network URLs need engine work and are not exposed. The app consumes the extracted native owner through static archives. The `wamkit_dogfooding` audit restricts Qt to that shared owner, preflight and host-policy interface; session ownership and observation-bridge storage are private. Qt-specific presentation construction remains in the platform adapter. Migration to a single dynamic WAMKit image remains separate work.
