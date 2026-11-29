@@ -68,6 +68,25 @@ Item {
             color: viewer.showing && layerPresentation ? "transparent" : "#000000"
             antialiasing: true
         }
+        // A placed clip leaves the rest of the frame black: four bands around
+        // it (an opaque fill over it would hide the layer beneath the window).
+        Repeater {
+            model: monitor.editor.previewPlacement.placed && viewer.showing && layerPresentation ? 4 : 0
+            Rectangle {
+                required property int index
+                readonly property var p: monitor.editor.previewPlacement
+                readonly property real x0: picture.x + p.x * picture.width
+                readonly property real y0: picture.y + p.y * picture.height
+                readonly property real x1: x0 + p.w * picture.width
+                readonly property real y1: y0 + p.h * picture.height
+                color: "#000000"
+                x: index === 1 ? Math.max(0, x1) : 0
+                y: index === 0 ? 0 : index === 3 ? Math.max(0, y1) : Math.max(0, y0)
+                width: index === 0 || index === 3 ? viewer.width : index === 2 ? Math.max(0, Math.min(viewer.width, x0)) : Math.max(0, viewer.width - x1)
+                height: index === 0 ? Math.max(0, Math.min(viewer.height, y0)) : index === 3 ? Math.max(0, viewer.height - y1)
+                      : Math.max(0, Math.min(viewer.height, y1) - Math.max(0, y0))
+            }
+        }
         // Two sessions (EditorController: previewA/previewB), each with its own
         // video item for good; the one not playing is collapsed to an empty
         // rectangle, which hides its layer, and waits on the next cut.
@@ -76,10 +95,15 @@ Item {
             MpvVideo {
                 required property int index
                 objectName: "programVideo" + index
-                x: 0
-                y: 0
-                width: monitor.editor.activePreview === index ? viewer.width : 0
-                height: monitor.editor.activePreview === index ? viewer.height : 0
+                // A placed upper-track clip shows at its place in the frame
+                // (alone: what lies beneath and its opacity are composited
+                // by the export only -- docs/EDITOR.md, "Compositing").
+                readonly property bool active: monitor.editor.activePreview === index
+                readonly property var place: monitor.editor.previewPlacement
+                x: active && place.placed ? picture.x + place.x * picture.width : 0
+                y: active && place.placed ? picture.y + place.y * picture.height : 0
+                width: !active ? 0 : place.placed ? place.w * picture.width : viewer.width
+                height: !active ? 0 : place.placed ? place.h * picture.height : viewer.height
                 controller: index === 0 ? monitor.editor.previewA : monitor.editor.previewB
                 followsItemRect: true
                 Accessible.ignored: true

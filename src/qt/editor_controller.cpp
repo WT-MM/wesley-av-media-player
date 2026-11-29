@@ -304,6 +304,24 @@ QVariantList EditorController::media() const {
   return result;
 }
 
+QVariantMap EditorController::previewPlacement() const {
+  QVariantMap whole{{QStringLiteral("x"), 0.0}, {QStringLiteral("y"), 0.0}, {QStringLiteral("w"), 1.0},
+                    {QStringLiteral("h"), 1.0}, {QStringLiteral("placed"), false}};
+  const ed::Timeline &t = project_.timeline();
+  const auto ref = t.findClip(current_clip_);
+  if (!ref)
+    return whole;
+  const ed::Clip &clip = t.tracks[ref->track].clips[ref->index];
+  const ed::Media *m = t.findMedia(clip.media);
+  if (m == nullptr || (clip.pos_x == 0 && clip.pos_y == 0 && clip.scale == ed::kPlacementUnity))
+    return whole;
+  double r[4] = {0, 0, 0, 0};
+  wam_place(t.width, t.height, m->width, m->height, clip.scale, clip.pos_x, clip.pos_y, r);
+  return {{QStringLiteral("x"), r[0] / t.width}, {QStringLiteral("y"), r[1] / t.height},
+          {QStringLiteral("w"), r[2] / t.width}, {QStringLiteral("h"), r[3] / t.height},
+          {QStringLiteral("placed"), true}};
+}
+
 QVariantList EditorController::missingMedia() const {
   QVariantList result;
   for (const ed::Media &m : project_.timeline().media)
@@ -363,6 +381,7 @@ void EditorController::edited() {
     current_clip_ = 0;
   emit timelineChanged();
   emit projectChanged();
+  emit previewPlayerChanged();  // a placement may have changed
   updateOverlays();
   if (playhead_ > t.duration())
     setPlayheadTicks(t.duration(), !playing_);
@@ -1353,7 +1372,10 @@ void EditorController::cueViewer(const ed::Clip &clip, Ticks source_time, bool p
   const ed::Media *media = project_.timeline().findMedia(clip.media);
   if (media == nullptr)
     return;
-  current_clip_ = clip.id;
+  if (current_clip_ != clip.id) {
+    current_clip_ = clip.id;
+    emit previewPlayerChanged();  // its placement
+  }
   if (const double rate = previewRate(clip, shuttle_rate_); player->rate() != rate)
     player->setRate(rate);
   const QUrl source = QUrl::fromLocalFile(fromUtf8(media->path));

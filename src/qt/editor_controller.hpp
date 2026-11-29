@@ -71,6 +71,9 @@ class EditorController final : public QObject {
   // Title cards over the program picture at the playhead, bottom first:
   // [{"source": url, "opacity": 0..1}], the export's own PNGs.
   Q_PROPERTY(QVariantList titleOverlays READ titleOverlays NOTIFY overlayChanged)
+  // Where the clip in the viewer sits in the frame (fractions x, y, w, h):
+  // the whole frame, or an upper-track clip's placement (Rust core's place).
+  Q_PROPERTY(QVariantMap previewPlacement READ previewPlacement NOTIFY previewPlayerChanged)
   // Media whose file is gone (ids), for the relink dialog.
   Q_PROPERTY(QVariantList missingMedia READ missingMedia NOTIFY timelineChanged)
   // An autosave left by a session that did not close cleanly.
@@ -117,6 +120,7 @@ public:
   [[nodiscard]] QVariantList audioPlayers() const;
   [[nodiscard]] double meterDb() const { return meter_db_; }
   [[nodiscard]] QVariantList titleOverlays() const { return title_overlays_; }
+  [[nodiscard]] QVariantMap previewPlacement() const;
   [[nodiscard]] QVariantList missingMedia() const;
   [[nodiscard]] bool recoveryAvailable() const { return recovery_available_; }
   // Native sessions the editor holds (counted against the window cap).
