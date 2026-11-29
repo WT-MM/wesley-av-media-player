@@ -17,7 +17,22 @@ __attribute__((swift_attr("@MainActor"))) WAM_EXPORT @interface WAMPlayer : NSOb
 - (BOOL)setPaused:(BOOL)paused error:(NSError **)error;
 - (BOOL)seekToTime:(wam_time_t)target error:(NSError **)error;
 - (BOOL)closeWithError:(NSError **)error;
+/* Gain 0-4; rate in 64ths (16-256). Like the commands above, YES reports
+   acceptance; the terminal result arrives through eventHandler. */
+- (BOOL)setVolume:(float)gain error:(NSError **)error;
+- (BOOL)setMuted:(BOOL)muted error:(NSError **)error;
+- (BOOL)setRateUnitsPer64:(uint32_t)units preservePitch:(BOOL)preservePitch error:(NSError **)error;
+- (BOOL)stopWithError:(NSError **)error;
+- (BOOL)setMetricsEnabled:(BOOL)enabled error:(NSError **)error;
+@property(nonatomic, readonly) wam_snapshot_t snapshot;
 @end
+/* NSError userInfo keys on every WAMKitErrorDomain error (NSNumber/NSString).
+   The NSError code is the wam_refusal_t from -initWithError: but the
+   wam_status_t from commands (kept for compatibility); read these keys to get
+   either unambiguously. Macros, so they add no exported symbols. */
+#define WAMKitStatusKey @"WAMKitStatus"
+#define WAMKitRefusalCodeKey @"WAMKitRefusalCode"
+#define WAMKitRefusalNameKey @"WAMKitRefusalName"
 NS_ASSUME_NONNULL_END
 #endif
 #endif

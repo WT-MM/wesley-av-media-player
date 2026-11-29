@@ -42,6 +42,12 @@ if(BUILD_TESTING)
   add_test(NAME wamkit_headers COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/wamkit_header_test.py"
     "$<TARGET_BUNDLE_DIR:WAMKit>")
   set_tests_properties(wamkit_headers PROPERTIES ENVIRONMENT "WAM_TEST_SCRATCH=${PROJECT_BINARY_DIR}/wamkit-test-scratch")
+  enable_language(OBJC)
+  add_executable(wamkit_objc_check "${PROJECT_SOURCE_DIR}/tests/wamkit_objc_check.m")
+  target_compile_options(wamkit_objc_check PRIVATE -fobjc-arc -Wall -Wextra)
+  target_link_libraries(wamkit_objc_check PRIVATE WAMKit "-framework AppKit")
+  add_test(NAME wamkit_objc COMMAND wamkit_objc_check)
+  set_tests_properties(wamkit_objc PROPERTIES TIMEOUT 30)
 endif()
 
 if(WAMKIT_ENABLE_TEST_SUPPORT)

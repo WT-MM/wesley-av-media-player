@@ -395,17 +395,21 @@ wam_status_t wam_player_set_metrics_enabled(wam_player_t player,uint32_t enabled
 void* wam_player_presentation_view(wam_player_t player){return valid(player)?nullptr:(__bridge void*)player->engine->view;}
 }
 
+static NSError* wamError(NSInteger code,wam_status_t status,const wam_error_t& value){
+  return [NSError errorWithDomain:@"WAMKitErrorDomain" code:code userInfo:@{NSLocalizedDescriptionKey:@(value.name),
+    WAMKitStatusKey:@(status),WAMKitRefusalCodeKey:@(value.code),WAMKitRefusalNameKey:@(value.name)}];
+}
 @implementation WAMPlayer { wam_player_t _handle; }
 - (instancetype)initWithError:(NSError**)error {
   self=[super init];if(self){wam_error_t failure{};if(wam_player_create(&_handle,&failure)!=WAM_OK){
-    if(error)*error=[NSError errorWithDomain:@"WAMKitErrorDomain" code:failure.code userInfo:@{NSLocalizedDescriptionKey:@(failure.name)}];return nil;}
+    if(error)*error=wamError(failure.code,WAM_REFUSED,failure);return nil;}
     wam_player_observe(_handle,[](void* context,const wam_event_t* event){WAMPlayer* player=(__bridge WAMPlayer*)context;if(player.eventHandler)player.eventHandler(event);},(__bridge void*)self);
   }return self;
 }
 - (void)dealloc { if(_handle)wam_player_release(_handle); }
 - (WAMPresentationView*)presentationView {return (__bridge WAMPresentationView*)wam_player_presentation_view(_handle);}
 - (BOOL)result:(wam_status_t)status errorValue:(wam_error_t)value error:(NSError**)error {
-  if(status==WAM_OK)return YES;if(error)*error=[NSError errorWithDomain:@"WAMKitErrorDomain" code:status userInfo:@{NSLocalizedDescriptionKey:@(value.name)}];return NO;
+  if(status==WAM_OK)return YES;if(error)*error=wamError(status,status,value);return NO;
 }
 - (BOOL)openFileURL:(NSURL*)url initialPosition:(wam_time_t)position paused:(BOOL)paused error:(NSError**)error {
   wam_error_t value{};const auto status=wam_player_open_file(_handle,url.isFileURL?url.path.fileSystemRepresentation:nullptr,position,paused,nullptr,&value);return [self result:status errorValue:value error:error];
@@ -413,4 +417,10 @@ void* wam_player_presentation_view(wam_player_t player){return valid(player)?nul
 - (BOOL)setPaused:(BOOL)paused error:(NSError**)error {wam_error_t value{};const auto status=wam_player_set_paused(_handle,paused,nullptr,&value);return [self result:status errorValue:value error:error];}
 - (BOOL)seekToTime:(wam_time_t)time error:(NSError**)error {wam_error_t value{};const auto status=wam_player_seek(_handle,time,nullptr,&value);return [self result:status errorValue:value error:error];}
 - (BOOL)closeWithError:(NSError**)error {wam_error_t value{};const auto status=wam_player_close(_handle,nullptr,&value);return [self result:status errorValue:value error:error];}
+- (BOOL)setVolume:(float)gain error:(NSError**)error {wam_error_t value{};const auto status=wam_player_set_volume(_handle,gain,nullptr,&value);return [self result:status errorValue:value error:error];}
+- (BOOL)setMuted:(BOOL)muted error:(NSError**)error {wam_error_t value{};const auto status=wam_player_set_muted(_handle,muted,nullptr,&value);return [self result:status errorValue:value error:error];}
+- (BOOL)setRateUnitsPer64:(uint32_t)units preservePitch:(BOOL)pitch error:(NSError**)error {wam_error_t value{};const auto status=wam_player_set_rate(_handle,units,pitch,nullptr,&value);return [self result:status errorValue:value error:error];}
+- (BOOL)stopWithError:(NSError**)error {wam_error_t value{};const auto status=wam_player_stop(_handle,nullptr,&value);return [self result:status errorValue:value error:error];}
+- (BOOL)setMetricsEnabled:(BOOL)enabled error:(NSError**)error {wam_error_t value{};const auto status=wam_player_set_metrics_enabled(_handle,enabled);return [self result:status errorValue:value error:error];}
+- (wam_snapshot_t)snapshot {wam_snapshot_t value{};value.struct_size=sizeof(value);wam_player_copy_snapshot(_handle,&value);return value;}
 @end
