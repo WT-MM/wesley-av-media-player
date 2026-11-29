@@ -590,3 +590,22 @@ At load average ~5 this changed nothing measurable: 1080p scroll went from 875 t
 4K article from 190 to 191 fps at 8 threads. The decoder's remaining serial cost is the copy
 into the caller's buffer and table construction, not thread start-up. Kept for the cleaner
 structure, but it was not a speed fix.
+
+### 9.7 Round 4: async regions, error latch, low power
+
+- **Async regions** (`EncoderConfig::async_regions`, C flag `WSC_ASYNC_REGIONS`).
+  - The region codec lives on a persistent worker thread. Frame N's record is completed and
+    emitted during the call for frame N+1, and `finish` emits the last one. Records stay in
+    frame order, and the bytes equal synchronous mode.
+  - If the codec fails in async mode, the in-flight frames' regions are emitted as empty IDR
+    AUs (shown blank) and hybrid is disabled. The WSC part never depended on them.
+- **Decoder error latch.**
+  - A failed region AU latches its slot. Until the slot's next IDR it is not decoded, and it
+    shows its last good pixels (grey if the region is new).
+  - Reason: a P-frame chain after a bad AU only spreads damage. Text is unaffected.
+- **Low-power profile** (`EncoderConfig::low_power()`, `WSC_LOW_POWER`): no IBC, LTR or BLEND,
+  `mix_candidates = 1`, used with 32 px tiles. Size and speed: RESULTS §25.
+- **Encoder hot-path cuts.**
+  - Flatness is a run length carried in the rolling-hash loop (O(1)).
+  - No anchors or lookups inside previous-frame regions, since they can never be referenced.
+  - Output is unchanged.

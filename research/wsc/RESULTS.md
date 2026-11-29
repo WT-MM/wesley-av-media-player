@@ -1029,3 +1029,219 @@ If shipped as an option, I recommend:
   synthetic one-to-two-region tests; non-rectangular or partially covered video.
 * WAM playback timing on 4K hybrid files (functional tests only); Finder UTI routing; ui_fill on
   an idle machine.
+
+# Round 4 (pass 4). Partial: stopped early at the owner's request; gaps are marked
+
+Load average 6-11 throughout (owner's apps and other agents). Timings are under contention and
+are not the idle-machine numbers.
+
+## 22. Quality-matched hybrid vs whole-frame VideoToolbox HEVC
+
+`bench/quality_match.py`, 90-frame clips. In-region = the hybrid's region rectangles; out = the
+rest. Hybrid text is exact (PSNR inf). Whole-frame HEVC text: 47-51 dB RGB, 50-57 dB Y, SSIM
+0.9991-0.9999. PNG crop pairs (source / whole-frame / hybrid, text and video, 2x nearest) are in
+`wsc-codec-build/crops/` (not committed). At 8 Mb/s, black-on-white text is visually almost
+indistinguishable: the difference is pixel exactness and chroma on coloured text, not visible blur.
+
+| seq | codec | rate | MB | PSNR in | Y-PSNR in | SSIM in | PSNR out | Y-PSNR out | SSIM out |
+|---|---|---|---|---|---|---|---|---|---|
+| s_video | hybrid | 0.25x bpp0 | 1.04 | 37.92 | 41.25 | 0.9304 | inf | inf | 1.0000 |
+| s_video | hybrid | 0.5x bpp0 | 1.14 | 37.95 | 41.36 | 0.9307 | inf | inf | 1.0000 |
+| s_video | hybrid | 1x bpp0 | 1.34 | 37.71 | 41.40 | 0.9308 | inf | inf | 1.0000 |
+| s_video | hybrid | 2x bpp0 | 1.75 | 37.75 | 41.49 | 0.9321 | inf | inf | 1.0000 |
+| s_video | hybrid | 4x bpp0 | 2.58 | 37.81 | 41.76 | 0.9362 | inf | inf | 1.0000 |
+| s_video | hybrid | 8x bpp0 | 4.26 | 37.93 | 42.42 | 0.9457 | inf | inf | 1.0000 |
+| s_video | vt-hevc-wholeframe | 4 Mb/s | 0.73 | 38.38 | 41.26 | 0.9315 | 46.94 | 51.98 | 0.9993 |
+| s_video | vt-hevc-wholeframe | 8 Mb/s | 1.62 | 38.48 | 41.68 | 0.9380 | 46.58 | 51.49 | 0.9991 |
+| s_video | vt-hevc-wholeframe | 16 Mb/s | 3.10 | 38.58 | 42.44 | 0.9489 | 47.26 | 52.86 | 0.9994 |
+| w_article | hybrid | 0.25x bpp0 | 0.54 | 32.20 | 32.87 | 0.8968 | inf | inf | 1.0000 |
+| w_article | hybrid | 0.5x bpp0 | 0.57 | 34.56 | 35.34 | 0.9040 | inf | inf | 1.0000 |
+| w_article | hybrid | 1x bpp0 | 0.61 | 36.50 | 37.31 | 0.9091 | inf | inf | 1.0000 |
+| w_article | hybrid | 2x bpp0 | 0.71 | 37.47 | 38.22 | 0.9176 | inf | inf | 1.0000 |
+| w_article | hybrid | 4x bpp0 | 0.93 | 38.70 | 39.57 | 0.9343 | inf | inf | 1.0000 |
+| w_article | hybrid | 8x bpp0 | 1.44 | 40.86 | 42.19 | 0.9631 | inf | inf | 1.0000 |
+| w_article | vt-hevc-wholeframe | 4 Mb/s | 1.07 | 38.47 | 39.36 | 0.9196 | 47.89 | 49.88 | 0.9995 |
+| w_article | vt-hevc-wholeframe | 8 Mb/s | 1.73 | 40.25 | 41.42 | 0.9563 | 48.50 | 50.81 | 0.9996 |
+| w_article | vt-hevc-wholeframe | 16 Mb/s | 3.03 | 43.51 | 45.79 | 0.9834 | 51.20 | 56.67 | 0.9999 |
+| s_video4k | hybrid | 0.25x bpp0 | 3.97 | 38.16 | 41.22 | 0.9277 | inf | inf | 1.0000 |
+| s_video4k | hybrid | 0.5x bpp0 | 4.20 | 38.07 | 41.24 | 0.9275 | inf | inf | 1.0000 |
+| s_video4k | hybrid | 1x bpp0 | 5.17 | 37.70 | 41.27 | 0.9274 | inf | inf | 1.0000 |
+| s_video4k | hybrid | 2x bpp0 | 6.71 | 37.76 | 41.34 | 0.9285 | inf | inf | 1.0000 |
+| s_video4k | hybrid | 4x bpp0 | 9.99 | 37.84 | 41.60 | 0.9329 | inf | inf | 1.0000 |
+| s_video4k | hybrid | 8x bpp0 | 16.52 | 37.95 | 42.21 | 0.9421 | inf | inf | 1.0000 |
+| s_video4k | vt-hevc-wholeframe | 10 Mb/s | 1.00 | 38.35 | 41.09 | 0.9274 | 48.79 | 52.95 | 0.9995 |
+| s_video4k | vt-hevc-wholeframe | 20 Mb/s | 3.95 | 38.36 | 41.24 | 0.9300 | 48.48 | 52.09 | 0.9993 |
+| s_video4k | vt-hevc-wholeframe | 40 Mb/s | 7.98 | 38.41 | 41.65 | 0.9369 | 48.90 | 53.24 | 0.9995 |
+
+## Matched in-region quality
+
+| seq | whole-frame rate | whole-frame MB | hybrid MB @ same Y-PSNR in | ratio | hybrid MB @ same SSIM in | ratio |
+|---|---|---|---|---|---|---|
+| s_video | 4 Mb/s | 0.73 | 1.05 | 1.43x | 1.55 | 2.12x |
+| s_video | 8 Mb/s | 1.62 | 2.32 | 1.44x | 2.84 | 1.76x |
+| s_video | 16 Mb/s | 3.10 | > sweep | - | > sweep | - |
+| w_article | 4 Mb/s | 1.07 | 0.89 | 0.83x | 0.73 | 0.68x |
+| w_article | 8 Mb/s | 1.73 | 1.26 | 0.73x | 1.29 | 0.75x |
+| w_article | 16 Mb/s | 3.03 | > sweep | - | > sweep | - |
+| s_video4k | 10 Mb/s | 1.00 | 3.97 | 3.96x | 5.17 | 5.16x |
+| s_video4k | 20 Mb/s | 3.95 | 4.15 | 1.05x | 7.67 | 1.94x |
+| s_video4k | 40 Mb/s | 7.98 | 10.40 | 1.30x | 12.41 | 1.56x |
+
+**Start-up caveat (it dominates the short clips).** Frame 0 has no history, so video already on
+screen is coded losslessly in the first keyframe: 0.91 MB at 1080p and 3.56 MB at 4K. Regions are
+active from frame 1. Steady state (frames 10+), at matched in-region Y-PSNR:
+* s_video, whole-frame 4 Mb/s: 0.73 MB vs hybrid ≤0.11 MB, **≤0.15x**.
+* s_video4k, whole-frame 20 Mb/s: 3.54 MB vs hybrid 0.60 MB, **0.17x**.
+* w_article (real browser text, moving image), whole-frame 8 Mb/s: 1.58 MB vs hybrid about
+  1.0 MB, **about 0.65x**.
+
+Including the start-up frame, 90-frame totals: w_article 0.68-0.83x, s_video 1.4-2.1x,
+s_video4k 1.05-5x.
+
+The synthetic video adds σ=3 grain to every frame, so both codecs saturate near 38.5 dB RGB
+whatever the rate.
+
+Fix for the start-up cost (not done): classify natural tiles on the first keyframe by colour
+statistics alone.
+
+## 23. One-frame-delayed region encode: real time (partial)
+
+`EncoderConfig::async_regions` / `--async`. The region codec runs on a persistent worker thread
+and frame N's AUs are collected while frame N+1 is coded. With a deterministic region codec the
+stream is byte-identical to synchronous mode (test). VideoToolbox itself is not run-to-run
+deterministic: two sync runs differ in about 5 bytes.
+
+On the async 4K file: 0 md5 mismatches outside regions, region PSNR 37.7 dB.
+
+`rt_bench.py --round4`: 60 fps, 4 threads, 20 s, median of 2. Frame = encode call;
+e2e = deadline → record written.
+
+| case | QoS | codec | late % | frame p50/p95/p99 ms | e2e p50/p95/p99 ms | CPU-s/min | Mb/s | load |
+|---|---|---|---|---|---|---|---|---|
+| s_video | default | vt-hevc | speed 1.02x | - | - | 3 | - | 6.4 |
+| s_video | default | wsc-hybrid | 2.8 | 7.8/10.0/14.5 | 10.9/12.9/31.8 | 25 | 2.8 | 6.5 |
+| s_video | default | wsc-hybrid-async | 1.0 | 1.8/2.6/9.9 | 22.6/25.5/32.8 | 27 | 2.8 | 6.1 |
+| s_video | default | wsc-hybrid-async-lowpower | 1.3 | 1.4/2.3/8.6 | 23.2/25.3/33.5 | 21 | 3.0 | 6.1 |
+| s_video | background | wsc-hybrid | 99.5 | 15.2/20.7/80.2 | 790.0/1220.7/1271.5 | 65 | 2.8 | 7.5 |
+| s_video | background | wsc-hybrid-async | 97.0 | 10.9/16.2/44.8 | 113.6/263.8/329.4 | 65 | 2.8 | 11.7 |
+| s_video | background | wsc-hybrid-async-lowpower | 97.6 | 11.4/16.8/54.6 | 122.6/213.2/256.9 | 52 | 3.0 | 10.2 |
+| w_article | default | vt-hevc | speed 1.02x | - | - | 3 | - | 6.7 |
+| w_article | default | wsc-hybrid | 12.9 | 5.4/22.5/24.9 | 9.1/34.1/58.2 | 33 | 2.6 | 6.6 |
+| w_article | default | wsc-hybrid-async | 3.0 | 4.8/9.0/20.1 | 24.8/30.0/42.5 | 32 | 2.6 | 6.0 |
+| w_article | default | wsc-hybrid-async-lowpower | 1.1 | 3.8/6.4/12.3 | 23.7/27.7/33.5 | 28 | 3.2 | 5.3 |
+| w_article | background | wsc-hybrid | 100.0 | 19.2/63.3/107.0 | 5848.3/10108.8/10242.5 | 103 | 2.6 | 6.1 |
+| w_article | background | wsc-hybrid-async | 100.0 | 20.1/56.7/83.3 | 3532.9/6326.4/6459.6 | 100 | 2.6 | 6.2 |
+| w_article | background | wsc-hybrid-async-lowpower | 99.8 | 14.9/46.5/80.7 | 1634.9/2423.2/2568.4 | 83 | 3.2 | 6.5 |
+| w2_article | default | vt-hevc | speed 1.02x | - | - | 13 | - | 6.9 |
+| w2_article | default | wsc-hybrid | 68.5 | 12.0/27.8/34.5 | 41.5/239.1/273.5 | 87 | 5.6 | 10.6 |
+| w2_article | default | wsc-hybrid-async | 51.5 | 12.1/22.3/29.3 | 34.0/108.0/148.3 | 89 | 5.6 | 9.6 |
+| w2_article | default | wsc-hybrid-async-lowpower | 22.6 | 11.5/21.6/23.4 | 30.2/60.1/82.3 | 74 | 6.3 | 8.7 |
+| w2_article | background | wsc-hybrid | 100.0 | 72.9/156.4/267.1 | 38586.2/70106.4/71830.9 | 332 | 5.6 | 8.1 |
+| w2_article | background | wsc-hybrid-async | 100.0 | 67.2/137.0/249.2 | 35165.6/62010.5/63458.0 | 321 | 5.6 | 10.0 |
+| w2_article | background | wsc-hybrid-async-lowpower | 100.0 | 59.9/133.2/205.1 | 26803.0/55058.9/57421.2 | 243 | 6.3 | 10.0 |
+
+* **1080p web article:** late 12.9% (sync) → 3.0% (async) → 1.1% (async + low power).
+  p99 frame time 24.9 → 20.1 → 12.3 ms.
+* **1080p video-in-window:** late 2.8% → 1.0%.
+* **4K Retina article:** still 51% late async and 23% with low power, so not sustained.
+* **E-cores:** nothing is sustained, at any size.
+
+**Not run (stopped):**
+* s_video4k, s_scroll and w_editor rows in this harness;
+* a quiet-machine rerun of the 4K cases.
+
+## 24. 4K60 with video: profile and cuts
+
+* **O(1) run-length flatness** instead of a 32-pixel scan per anchor candidate, plus no
+  anchors or lookups inside previous-frame video regions. Output is identical.
+  4K hybrid encode, 4 threads: 47 → 59.5 fps.
+* **Async:** → 115-119 fps codec-only (8.4 ms/frame at 4 threads).
+* **Remaining time per 4K video frame:**
+  * analysis + region tracking: about 3.6 ms;
+  * waiting for the previous frame's HEVC AUs: about 3.8 ms. The worker calls CompleteFrames
+    on every frame, so it holds only one frame in flight;
+  * memset/zeroing of per-frame buffers.
+* **Next cuts, not done:**
+  * a VideoToolbox submit without CompleteFrames, with two frames in flight;
+  * ScreenCaptureKit dirty rects in place of phase A;
+  * reusing the per-frame vectors.
+* **Verdict:** codec-only throughput clears 4K60. Sustained real-time 4K60 on this loaded
+  machine was **not demonstrated**: the 4K Retina article is 23-51% late.
+
+## 25. Low-power profile
+
+`EncoderConfig::low_power()` / `--low-power`: no IBC, no LTR, no BLEND, one MIX candidate,
+32 px tiles. v2 lossless, 90-frame clips:
+
+| seq | default MB | low-power MB | size cost | default fps | low-power fps |
+|---|---|---|---|---|---|
+| s_scroll | 0.35 | 0.66 | +87.1% | 364 | 410 |
+| w_article | 5.83 | 5.93 | +1.8% | 217 | 297 |
+| w_editor | 0.15 | 0.17 | +10.8% | 1197 | 1447 |
+| s_video | 78.34 | 78.07 | -0.3% | 71 | 101 |
+| w2_article | 14.82 | 14.63 | -1.3% | 68 | 90 |
+| s_video4k | 312.17 | 311.60 | -0.2% | 21 | 22 |
+
+* **Where the scroll cost comes from:** 32 px tiles +37% and dropping BLEND +23%.
+* **16 px variant** (`--tile 16 --no-ibc --no-ltr --mix 1`): +21% on scroll, +2% on article,
+  +5% on editor, with a smaller speed gain.
+* **E-cores (background QoS):** 1080p60 does not hold even with low power, for screen content
+  with video (late 97-100%). The s_scroll and w_editor E-core rows were not run (stopped).
+
+## 26. Playback in WAM, 4K hybrid (subagent report, branch `feat/wsc-playback` @ bcbd11b7)
+
+* **Branch state:** rebased onto origin/main ab74d113. ctest ON 231/233 and OFF 226/228; the
+  two failures (`macos_native_coverage_integration`, `ui_fill`) fail identically on a clean
+  main build.
+* **Per-frame decode at 3840x2160** (p50/p95/p99, ms):
+
+  | file | WSC part | full stage (incl. HEVC regions and composite) |
+  |---|---|---|
+  | v4k | 2.1/2.3/4.1 | 11.7/12.3/14.6 |
+  | a4k | 3.2/4.9/6.0 | 7.7/13.9/15.5 |
+
+* **WAM's region path costs about 5 ms more than the codec's own VideoToolbox client.** The
+  likely cause is a scalar NV12→RGB composite.
+* **Real-time playback in WAM.app:** 300/300 frames drawn, 0 dropped, 60-69% of one core
+  (plus VideoToolbox's XPC service).
+
+## 27. 31-minute soak (1080p60, async, `wsc-soak --seed 7`)
+
+* **Content:** 111,600 frames in real time. 79 video opens, 79 closes, 62 resizes; 60 app
+  switches (21 back to an earlier window set); 121 focus changes; scrolling and typing.
+* **Live decode:**
+  * every frame decoded;
+  * **0 mismatches outside regions**;
+  * **0 region drift frames**;
+  * region PSNR p50 35.6 dB, p1 33.0 dB, min 26.3 dB (on IDR frames after a resize).
+* **Memory:** RSS 177 MB at minute 2, max 248 MB, 219 MB at minute 31. That is bounded, and
+  it includes the in-process decoder.
+* **Seek:** all **930 keyframes** decoded 3 frames bit-exactly from a reset decoder (every
+  10th from a fresh one).
+* **Lateness:** 468 frames late (0.4%), including the live checker's load.
+* **Containment over the full stream: not completed (stopped).** Covered instead by the
+  1-minute runs (272 corrupted AUs: 0 frame errors, 0 text mismatches, all affected regions
+  frozen or blank, 0 undetected garbage), by tests `bad_region_au_freezes_slot_until_idr` and
+  `region_codec_failure_is_contained`, and by the new decoder rule: a failed AU latches its slot
+  until the next IDR.
+
+## 28. Verdict (round 4)
+
+Unchanged in direction, sharper in numbers: **"Crisp text" is a reasonable opt-in mode up to
+1080p/1440p60 on performance cores, not a default.**
+
+For it:
+* At matched video quality and in steady state, the hybrid is smaller than whole-frame HEVC
+  (0.15-0.65x) while text is exact.
+* With async regions, 1080p60 misses ≤1-3% of deadlines.
+* A 31-minute stream with constant window and region churn stays exact, drift-free and
+  seekable, in bounded memory.
+
+Against:
+* 7-10x the CPU of hardware HEVC (§23).
+* 4K60 is not sustained in real time.
+* Efficiency cores: no.
+* A one-off lossless start-up keyframe when video is already on screen.
+* Only WAM plays it.
+* Still no real ScreenCaptureKit captures. The plan for those is `docs/wsc/RECORDER_PLAN.md` on
+  `feat/wsc-playback`.
