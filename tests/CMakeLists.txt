@@ -404,6 +404,11 @@ add_executable(wam_jobs_test jobs_test.cpp)
 target_link_libraries(wam_jobs_test PRIVATE wam_app_core)
 add_test(NAME jobs COMMAND wam_jobs_test)
 
+# Bug properties for the application core (docs/bug-properties.md).
+add_executable(wam_bug_properties_app_test bug_properties_app_test.cpp)
+target_link_libraries(wam_bug_properties_app_test PRIVATE wam_app_core)
+add_test(NAME bug_properties_app COMMAND wam_bug_properties_app_test)
+
 add_executable(wam_state_test state_store_test.cpp)
 target_link_libraries(wam_state_test PRIVATE wam_app_core)
 add_test(NAME state_store COMMAND wam_state_test)
