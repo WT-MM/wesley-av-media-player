@@ -9,6 +9,7 @@
 #include "matroska_demuxer_test.cpp"  // NOLINT(bugprone-suspicious-include)
 #undef main
 
+#include "media/audio_codec_timing.hpp"
 #include "media/media_iso_color.hpp"
 #include "support/vorbis_builder.hpp"
 #include "support/property.hpp"
@@ -1240,7 +1241,8 @@ Bytes twoModeVorbisPrivate(unsigned shortLog, unsigned longLog) {
 // (the Ogg granule, ffmpeg 4.x), the track is admitted; packet 0 presents
 // blocksize/2 frames before zero, packet i > 0 lasts (prev + cur) / 4 frames,
 // every packet the cursor emits starts at the running sum of those, and the
-// track lasts exactly the sum.
+// track lasts exactly the sum; a seek starts at the packet holding the frame
+// the priming span ahead of its target.
 void variableVorbisPacketsFollowTheOverlapRule() {
   forAll("M-26 variable Vorbis packets follow (prev + cur) / 4", 0xB2600, 200,
          [](Random& random, std::ostream& describe) {
@@ -1312,6 +1314,29 @@ void variableVorbisPacketsFollowTheOverlapRule() {
                  << '/' << samples[i].presentationTime.timescale << " for "
                  << samples[i].audioPacketFrames[0] << " frames, want "
                  << starts[i] << " for " << frames[i];
+        return false;
+      }
+    }
+    // Seeks prime on the same timeline: decoding starts at the packet that
+    // holds the frame the priming span ahead of the target.
+    const std::int64_t priming = wam::media::audioPrimingFrames(
+        MediaCodec::Vorbis, sizes[1] / 2);
+    for (int seek = 0; seek < 4; ++seek) {
+      const std::int64_t target = random.range(0, starts.back() - 1);
+      std::size_t want = 0;
+      for (std::size_t j = 0; j + 1 < starts.size(); ++j) {
+        if (starts[j] <= target - priming) want = j;
+      }
+      const auto plan = prepared.asset().planGeneration(
+          MediaTime{target, 48'000}, MediaSeekMode::Accurate);
+      if (!plan.plan || plan.plan->audioAccessUnitOrdinal != want ||
+          compareMediaTime(plan.plan->audioWindow.decodeStart,
+                           MediaTime{starts[want], 48'000}) !=
+              wam::media::MediaTimeOrder::Equal) {
+        describe << "; seek to frame " << target << " decodes from packet "
+                 << (plan.plan ? std::to_string(plan.plan->audioAccessUnitOrdinal)
+                               : "none: " + plan.message)
+                 << ", want " << want;
         return false;
       }
     }
