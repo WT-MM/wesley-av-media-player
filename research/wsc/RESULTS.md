@@ -1,6 +1,21 @@
 # WSC: benchmark results
 
-**Round 2 bottom line (supersedes round 1 where they differ).**
+**Round 3 bottom line: hybrid v3 (supersedes rounds 1-2 where they differ).** v3 sends
+detected video regions to hardware HEVC and keeps everything else exact WSC.
+* **Size:** smaller than whole-frame VideoToolbox HEVC on every sequence of both corpora
+  (0.09x-0.84x). Bit-exact outside the video regions on every frame of every sequence
+  (md5-verified). Screen content without video is unchanged and exact everywhere: the
+  detector raised no region on it.
+* **Video in a window:** 109x smaller than pure WSC.
+* **Web pages with a moving image:** 4-6x smaller than pure WSC, 0.38-0.71x of whole-frame HEVC.
+* **Real time at 1080p60 on the performance cores:** now sustainable for video-in-window as well
+  (pure WSC was not), at 40-58 CPU-s/min against 5-6 for hardware HEVC.
+* **Still not sustainable:** 4K60 video-in-window (0.77x of real time) and anything on the
+  efficiency cores.
+* **Verdict (§20):** a reasonable *opt-in* "crisp text" recording mode up to 1080p60/1440p on
+  P-cores, with playback working in WAM behind a build flag. Not the default.
+
+**Round 2 bottom line.**
 * **Lossless size, both corpora.** WSC v2 (Rust) is the smallest lossless codec on every
   screen-content sequence: 1.1x to 37x smaller than x264 lossless at the medium preset, and 1.8x to
   111x smaller than x264-ultrafast. That holds on the synthetic corpus and on a new corpus of real
@@ -823,3 +838,194 @@ WSC codec-only (excluding file I/O), 1 thread: encode 160 fps, decode 252 fps. L
 | png | 118.53 | 38:1 | 4.76× | 6.3 (n=1) | 47 (47–49) | 23 (22–23) | 137 (127–143) | 137.2 | 652/293 | lossless ✓ |
 
 WSC codec-only (excluding file I/O), 1 thread: encode 15 fps, decode 40 fps. Load average during run ≈ 419.
+
+---
+
+# Round 3: hybrid v3 (video regions as hardware HEVC)
+
+## 15. What was measured
+* **Encoders:** pure WSC v2 (`wsc`) and hybrid v3 (`wsc-vt`, VideoToolbox HEVC regions at the
+  same per-pixel rate as the whole-frame HEVC reference, 8 Mb/s at 1080p60). Both used 8
+  threads; the hybrid's HEVC encode runs on its own thread, concurrently with the WSC slices.
+* **Content:** all 18 sequences of both corpora, regenerated with the same seeds.
+* **Correctness:** decoded with VideoToolbox region decoding. The pixels outside the regions
+  were md5-compared with the source on every frame (`bench/region_check.py`).
+* **Baselines** (x264, whole-frame VT HEVC) are from the round 1/2 runs (same content).
+* Load average during the size runs was about 5-15.
+
+## 16. Sizes: hybrid vs pure WSC vs baselines
+
+| sequence | WSC v2 MB | hybrid MB (HEVC share) | hybrid vs v2 | vs whole-frame VT HEVC | x264-medium / hybrid | region area | region PSNR | pixels outside regions | enc fps v2 / hybrid (8T) | hybrid dec fps (8T) |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|
+| drag-1080p60 | 1.06 | 1.06 (0%) | 1.00× smaller | 0.30× | 1.39× | 0.0% | – | exact (0 md5 mismatches) | 267 / 252 | 593 |
+| drag-4k30 | 1.42 | 1.42 (0%) | 1.00× smaller | 0.24× | 1.86× | 0.0% | – | exact (0 md5 mismatches) | 103 / 97 | 309 |
+| idle-1080p60 | 0.62 | 0.62 (0%) | 1.00× smaller | 0.21× | 1.09× | 0.0% | – | exact (0 md5 mismatches) | 643 / 684 | 844 |
+| scroll-1080p60 | 0.79 | 0.79 (0%) | 1.00× smaller | 0.18× | 2.25× | 0.0% | – | exact (0 md5 mismatches) | 300 / 433 | 777 |
+| scroll-4k30 | 1.06 | 1.06 (0%) | 1.00× smaller | 0.14× | 37.07× | 0.0% | – | exact (0 md5 mismatches) | 112 / 120 | 271 |
+| slides-1080p60 | 1.22 | 1.22 (0%) | 1.00× smaller | 0.84× | 2.34× | 0.0% | – | exact (0 md5 mismatches) | 535 / 490 | 799 |
+| terminal-1080p60 | 0.33 | 0.33 (0%) | 1.00× smaller | 0.09× | 7.71× | 0.0% | – | exact (0 md5 mismatches) | 688 / 745 | 904 |
+| terminal-4k30 | 0.51 | 0.51 (0%) | 1.00× smaller | 0.09× | 13.59× | 0.0% | – | exact (0 md5 mismatches) | 210 / 225 | 327 |
+| video-1080p60 | 261.07 | 2.40 (58%) | 108.73× smaller | 0.47× | 93.96× | 27.5% | 37.6 dB | exact (0 md5 mismatches) | 54 / 84 | 302 |
+| video-4k30 | 624.21 | 5.72 (37%) | 109.05× smaller | 0.46× | 92.81× | 26.2% | 38.0 dB | exact (0 md5 mismatches) | 25 / 53 | 153 |
+| web-article-1080p60 | 16.15 | 2.66 (41%) | 6.07× smaller | 0.48× | 9.75× | 7.8% | 36.9 dB | exact (0 md5 mismatches) | 223 / 124 | 351 |
+| web-article-2x30 | 18.40 | 3.95 (44%) | 4.65× smaller | 0.50× | 7.45× | 5.0% | 39.3 dB | exact (0 md5 mismatches) | 80 / 65 | 125 |
+| web-chat-1080p60 | 13.97 | 3.43 (5%) | 4.07× smaller | 0.71× | 5.80× | 3.1% | 29.8 dB | exact (0 md5 mismatches) | 250 / 190 | 420 |
+| web-chat-2x30 | 24.19 | 4.48 (14%) | 5.40× smaller | 0.59× | 6.70× | 4.6% | 34.9 dB | exact (0 md5 mismatches) | 80 / 48 | 133 |
+| web-editor-1080p60 | 0.49 | 0.49 (0%) | 1.00× smaller | 0.14× | 2.02× | 0.0% | – | exact (0 md5 mismatches) | 1047 / 1026 | 1408 |
+| web-editor-2x30 | 0.63 | 0.63 (0%) | 1.00× smaller | 0.12× | 1.81× | 0.0% | – | exact (0 md5 mismatches) | 430 / 442 | 598 |
+| web-sheet-1080p60 | 0.81 | 0.81 (0%) | 1.00× smaller | 0.14× | 2.73× | 0.0% | – | exact (0 md5 mismatches) | 597 / 548 | 1326 |
+| web-switch-1080p60 | 12.56 | 2.23 (30%) | 5.64× smaller | 0.38× | 9.35× | 5.3% | 36.9 dB | exact (0 md5 mismatches) | 315 / 162 | 440 |
+
+Reading:
+* **No false regions.** All 11 screen-content sequences without moving images have 0% region
+  area and are byte-for-byte the v2 result plus 1 byte per frame (the empty region record).
+  They are exact everywhere.
+* **Video in a window:** 261 MB → 2.4 MB at 1080p and 624 → 5.7 MB at 4K (109x). That is under
+  half of whole-frame HEVC (0.47x), because only the video's ~27% of the screen is
+  HEVC-coded. **The rates are not quality-matched**: region PSNR is 37.6-38.0 dB, while the
+  whole-frame HEVC reference reached 43 dB over the whole frame (most of it static). The claim
+  is "the same per-pixel rate, and text stays exact", not "the same quality for fewer bits".
+* **Pages with a moving image:** 4-6x smaller than pure WSC, 0.38-0.71x of whole-frame HEVC, and
+  5.8-9.8x smaller than x264-medium. The chat image is small and sits in a rounded bubble;
+  its rectangle includes bubble edges, so region PSNR there is lowest (29.8 dB at 1080p, 34.9 at
+  2x).
+* **Detector development** (found on these corpora, DESIGN §9.2):
+  * The first rule (>3/4 distinct colours) missed Retina-upscaled video: the 2x article went
+    18.4 → 18.2 MB, no regions.
+  * An ungated heat shift lost the chat image.
+  * The final rule finds both and still raises nothing on screen content.
+
+## 17. Real time and energy proxy (hybrid)
+
+Same method as §11: a 60 fps wall-clock feed, 20 s per run, 4 threads, 2 repeats (medians), at
+load average about 5-15. Background QoS confines work to the efficiency cores.
+`s_video4k` is the 4K60 video-in-window case.
+
+| content | QoS | encoder | kept up? | CPU s per min of video | late frames / speed | latency p50 / p99 ms | output Mbit/s |
+|---|---|---|---|---:|---|---:|---:|
+| s_video | default | wsc-v2 | no | 142.9 | 23.0% late | 15.7 / 28.2 | 417.9 |
+| s_video | default | x264-ultrafast-lossless | yes | 51.5 | speed 1.02× | – | – |
+| s_video | default | vt-hevc | yes | 5.1 | speed 1.02× | – | – |
+| s_video | default | wsc-hybrid | mostly | 57.9 | 3.6% late | 12.5 / 32.7 | 2.8 |
+| s_video | background | wsc-v2 | no | 471.8 | 100.0% late | 50247.1 / 95717.5 | 417.9 |
+| s_video | background | x264-ultrafast-lossless | no | 194.6 | speed 0.59× | – | – |
+| s_video | background | vt-hevc | yes | 6.7 | speed 1.01× | – | – |
+| s_video | background | wsc-hybrid | no | 155.0 | 100.0% late | 8358.4 / 16066.5 | 2.8 |
+| w_article | default | wsc-v2 | mostly | 54.1 | 1.2% late | 8.9 / 17.6 | 31.0 |
+| w_article | default | x264-ultrafast-lossless | yes | 33.4 | speed 1.02× | – | – |
+| w_article | default | vt-hevc | yes | 6.3 | speed 1.02× | – | – |
+| w_article | default | wsc-hybrid | no | 39.5 | 21.0% late | 10.0 / 65.2 | 2.9 |
+| w_article | background | wsc-v2 | no | 162.6 | 100.0% late | 7857.0 / 15326.4 | 31.0 |
+| w_article | background | x264-ultrafast-lossless | no | 106.8 | speed 0.98× | – | – |
+| w_article | background | vt-hevc | yes | 8.2 | speed 1.02× | – | – |
+| w_article | background | wsc-hybrid | no | 109.2 | 100.0% late | 9133.3 / 16031.5 | 2.9 |
+| w2_article | default | wsc-v2 | no | 159.8 | 20.8% late | 14.8 / 34.5 | 78.7 |
+| w2_article | default | x264-ultrafast-lossless | yes | 115.1 | speed 1.02× | – | – |
+| w2_article | default | vt-hevc | yes | 16.0 | speed 1.02× | – | – |
+| w2_article | default | wsc-hybrid | no | 93.0 | 97.6% late | 308.0 / 473.9 | 10.0 |
+| w2_article | background | wsc-v2 | no | 638.1 | 100.0% late | 51025.9 / 103794.2 | 78.7 |
+| w2_article | background | x264-ultrafast-lossless | no | 430.6 | speed 0.27× | – | – |
+| w2_article | background | vt-hevc | yes | 14.7 | speed 1.01× | – | – |
+| w2_article | background | wsc-hybrid | no | 344.9 | 100.0% late | 31886.7 / 62266.7 | 10.0 |
+| s_video4k | default | wsc-v2 | no | 559.8 | 100.0% late | 20976.8 / 41253.9 | 1665.1 |
+| s_video4k | default | x264-ultrafast-lossless | yes | 207.3 | speed 1.02× | – | – |
+| s_video4k | default | vt-hevc | yes | 17.1 | speed 1.02× | – | – |
+| s_video4k | default | wsc-hybrid | no | 166.4 | 100.0% late | 2711.5 / 5432.1 | 10.1 |
+| s_video4k | background | wsc-v2 | no | 1990.0 | 100.0% late | 135794.0 / 268651.7 | 1665.1 |
+| s_video4k | background | x264-ultrafast-lossless | no | 699.2 | speed 0.22× | – | – |
+| s_video4k | background | vt-hevc | yes | 19.2 | speed 1.01× | – | – |
+| s_video4k | background | wsc-hybrid | no | 604.1 | 100.0% late | 36101.7 / 78992.3 | 10.1 |
+
+Reading:
+* **1080p60 video in a window, performance cores:** pure WSC could not keep up (23% late, 143
+  CPU-s/min). The hybrid keeps up (3.6% late, 58 CPU-s/min).
+* **1080p web article, performance cores:** throughput holds (20.2 s wall for 20 s), but 21% of
+  frames miss their deadline (p99 65 ms). The region AU is produced synchronously inside each
+  frame, and VideoToolbox's completion time varies. Pipelining the region encode by one frame
+  is the obvious fix and was not done. Pure WSC met the deadlines here but used more CPU (54 vs
+  40 CPU-s/min).
+* **4K Retina article, performance cores:** throughput holds with a bounded lag (p50 0.3 s, from
+  start-up; 20.5 s wall). 93 CPU-s/min against 160 for pure WSC.
+* **4K60 video in a window:** not sustainable. The hybrid runs at 0.77x real time (pure WSC
+  0.32x); x264-ultrafast (lossless) and VideoToolbox keep up.
+* **Efficiency cores:** no WSC variant keeps up at any size. The hybrid is better than pure WSC
+  on video and at 4K (1080p video 0.55x vs 0.18x real time, 4K video 0.2x vs 0.07x), and about
+  the same on the 1080p article (0.5x vs 0.56x).
+* **CPU cost:** at 1080p60 the hybrid uses 40-58 CPU-s per minute of video (0.7-1 core), against
+  5-8 for hardware HEVC, so 6-11x the CPU time. Energy itself was not measured.
+* **Hybrid decode:** 302 fps (1080p video), 153 fps (4K video), 125-133 fps (4K Retina pages) at
+  8 threads, on the Rust decoder with VideoToolbox region decode (§16 table). That is at least
+  2x headroom for 4K60 playback.
+
+## 18. Decoder pool and decode scaling (round 3)
+
+The decoder moved to the persistent worker pool with banded frames (DESIGN §9.6). Codec-only
+decode fps, 1 / 2 / 4 / 8 threads, at load average ~5:
+
+| clip | scoped threads (round 2) | persistent pool (round 3) |
+|---|---|---|
+| s_scroll (1080p) | 563 / 741 / 876 / 875 | 551 / 720 / 826 / 899 |
+| w2_article (4K Retina) | 65 / 115 / 173 / 190 | 67 / 115 / 172 / 191 |
+
+No measurable change. The decoder's serial part is the final copy into the caller's buffer and
+table construction, not thread start-up. Decode scales 1.6x (light 1080p) to 2.9x (4K). 4K60
+playback headroom is ~3x at 8 threads and ~1.1x single-threaded.
+
+## 19. Playback in WAM (branch `feat/wsc-playback`, from the subagent's report; not re-run here)
+* v3 regions are decoded through WAM's own VideoToolbox decoder stage (one session per slot,
+  format description from the IDR's parameter sets) and composited before the BGRA/NV12 output
+  conversion, so both presentation routes show them. Region PSNR on the test stream: 38.3 dB on
+  WAM's path vs 37.9 dB with the codec's own VideoToolbox client on the same AUs. Export and the
+  QuickLook extension use the codec's client (`wsc_decoder_enable_videotoolbox`).
+* Tests: outside-region pixels bit-exact; seek into a region GOP identical to sequential decode;
+  NV12 route region luma > 30 dB; v3 export and QuickLook thumbnail work. ON build ctest 194/197,
+  OFF 190/192. The failures are one pre-existing, and `ui_fill`, which also fails in OFF and is
+  probably environmental (to re-check on an idle machine).
+* The OFF build now compiles exactly the base's code. `unifdef -UWAM_ENABLE_WSC` of every
+  modified file equals the base byte for byte.
+* Raw `.wsc` is a declared document type (`com.wesleymaa.wam.wsc`), so QuickLook can thumbnail
+  it. Finder routing was not verified without a GUI session.
+* **The two size caps were kept, not lifted.** They are player-wide budgets: an 8 MiB compressed
+  record (shared by the demuxer, the read-ahead bound and every decoder) and 4096x2320 (the
+  decoded-surface pool budget: 5K uses the whole 384 MiB, 6K exceeds it). Over-cap files are
+  refused cleanly at open. v3 makes the 8 MiB cap practical, since natural 4K frames, the only
+  ones that came near it (~24 MB of pure noise), now go to HEVC. 5K/6K recordings need the owner
+  to re-derive the surface budget.
+* The branch was not rebased onto the 4 newer main commits.
+
+## 20. Verdict (round 3)
+
+**With the hybrid, a "crisp text" recording mode is a reasonable *option*, not a reasonable
+*default*.** For it:
+* Text and UI stay bit-exact (verified on every frame of both corpora), and video regions get
+  HEVC.
+* Files are smaller than WAM's current whole-frame HEVC at the same per-pixel rate on every
+  sequence tested.
+* 1080p60, including video in a window, is now sustainable on the performance cores.
+* WAM can play the files.
+
+Against making it the default:
+* It costs 6-11x the CPU time of hardware HEVC.
+* It cannot keep up at 4K60 with video, nor on the efficiency cores.
+* The 21% deadline misses at 1080p with small images need the one-frame pipelining fix.
+* Nothing but WAM plays `.wsc`.
+* All of this is on synthetic and browser-rendered content, not real ScreenCaptureKit
+  recordings.
+
+If shipped as an option, I recommend:
+* P-cores only, at up to 1440p; fall back to HEVC at 4K60 when regions are active, or when
+  frames fall behind.
+* A keyframe interval of 5-10 s.
+* Label files "lossless outside video".
+* Pipeline the region encode by one frame.
+* Before that: a few minutes of real captures (with consent) and a `powermetrics` energy
+  measurement against the current HEVC path.
+
+## 21. Not measured (round 3)
+* Real ScreenCaptureKit recordings; energy in watts; thermals/battery.
+* Quality-matched comparison of the hybrid's HEVC regions against whole-frame HEVC (only equal
+  per-pixel rate).
+* Pipelined (one-frame-delayed) region encoding; multiple simultaneous videos beyond the
+  synthetic one-to-two-region tests; non-rectangular or partially covered video.
+* WAM playback timing on 4K hybrid files (functional tests only); Finder UTI routing; ui_fill on
+  an idle machine.

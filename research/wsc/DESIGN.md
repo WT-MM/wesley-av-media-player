@@ -1,17 +1,24 @@
 # WSC: WAM Screen Codec (research), design
 
-Status: research prototype. Not wired into the recorder. Bitstream versions 1 and 2. Playback
-support lives on the separate branch `feat/wsc-playback`, behind `WAM_ENABLE_WSC` (off by default).
+Status: research prototype. Not wired into the recorder. Bitstream versions 1, 2 and 3 (v3 =
+hybrid: video regions as hardware HEVC, §9). Playback support lives on the separate branch
+`feat/wsc-playback`, behind `WAM_ENABLE_WSC` (off by default).
 
 ## 0. Implementations
 
-* **Rust (`rust/`) is the implementation.** It is a workspace with two crates:
+* **Rust (`rust/`) is the implementation.** It is a workspace with three crates:
   * `wsc` is the library plus the `wsc` and `wsc-rt` CLIs. It is std-only, has no dependencies
     and is `#![forbid(unsafe_code)]`.
   * `wsc-ffi` is the C ABI (`cdylib` + `staticlib`, header `rust/wsc-ffi/include/wsc.h`). It is
-    the only crate that contains `unsafe`, confined to turning C pointers into slices. Keeping
-    the FFI in its own crate means the codec crate's `forbid` is real: it cannot be overridden
-    by an `allow`.
+    one of two crates that contain `unsafe`, confined to turning C pointers into slices.
+  * `wsc-vt` (macOS) implements the core's portable `RegionEncoder`/`RegionDecoder` traits with
+    VideoToolbox HEVC (§9), plus the `wsc-vt` CLI. It is the other `unsafe` crate. With no
+    crates available offline (no objc2/core-foundation), it declares the few VideoToolbox,
+    CoreMedia, CoreVideo and CoreFoundation C functions it needs by hand. These are plain C
+    APIs, so no ObjC shim or C build step is needed.
+
+  Keeping FFI in its own crates means the codec crate's `forbid` is real: it cannot be overridden
+  by an `allow`, and the core stays portable.
 
   rayon would have been acceptable for threading, but it is not in the offline cargo cache and
   nothing could be installed. A ~70-line persistent pool (`common.rs`, safe: `'static` jobs, data
@@ -310,7 +317,8 @@ None of this is implemented or measured.
 * The long-term reference only lives within a keyframe interval (§7.5).
 * Video regions are the dominant cost of realistic recordings and are only trimmed, not solved
   (§8).
-* The decoder runs one scoped thread section per frame (no persistent pool) (§7.6).
+* The decoder now runs on the persistent pool too (§9.6), but this did not change its speed;
+  its serial part is the copy into the caller's buffer.
 * Memory: encoder ≈ 2 frames + per-slice symbol buffers; decoder ≈ 2 frames + 1.9 MB of LUTs.
 
 ## 7. Bitstream v2: what changed and what each change earned
@@ -467,7 +475,7 @@ first version did not copy it, and the near-lossless property test caught the de
 Even at δ=4 a video region costs ~15-20x what hardware HEVC spends on it. Near-lossless is a
 bandwidth trim, not an answer for video.
 
-**(b) Designed, not implemented: hybrid tiles.** Mark the natural region (the same detector,
+**(b) Hybrid tiles — designed here in round 2, implemented in round 3 as bitstream v3 (§9).** Mark the natural region (the same detector,
 made spatially coherent: a rectangle of natural tiles stable for N frames) and code it with
 hardware HEVC as a second video track. WSC would get a tile mode "EXTERNAL" that the decoder fills
 by compositing the decoded HEVC frame region. What it would take:
@@ -479,3 +487,106 @@ by compositing the decoded HEVC frame region. What it would take:
 Expected effect from these measurements: video regions would cost about what the HEVC
 reference does (~0.1 bits/px), and the screen part stays lossless. It is the only option that
 fixes the dominant cost in realistic content, and the most work. It was left as a design.
+
+## 9. Hybrid streams (v3): video regions as hardware HEVC
+
+Round 2 showed the dominant cost of realistic recordings: a small video, GIF or animated canvas
+inside the captured screen is natural content that no lossless coder compresses well. v3 sends
+such regions to a hardware HEVC sub-stream and keeps everything else exact WSC.
+
+### 9.1 Format
+* File header: version 3. Flags bit 0 = **"exact outside video regions"**. It is set on every v3
+  stream, because a v3 encoder may create regions at any time. A v1/v2 stream is exact
+  everywhere, apart from v2/v3 near-lossless tiles declared by the δ in the flags' high byte.
+  Players should label v3 recordings "lossless outside video regions".
+* Frame payload: a region record comes first.
+  * `u8 count` (≤ 8; the encoder uses ≤ 4).
+  * Per region: `u8 slot`, `u16 x, y, w, h` (tile units), `u8 flags` (bit 0 IDR).
+  * On IDR: `u8 n` parameter sets (`u16 len` + bytes; VPS/SPS/PPS).
+  * Then `u32 len` + the HEVC access unit (4-byte length-prefixed NAL units).
+  * The v2 payload follows unchanged.
+* Validity (enforced by the decoder):
+  * rectangles inside the tile grid, with even pixel sizes (4:2:0);
+  * no overlap, unique slots;
+  * an IDR on every keyframe, and whenever a region is new or its rectangle changed.
+* **Region tiles carry no WSC symbols, and WSC never references region pixels.** Specifically:
+  * no SKIP of a tile that was in a region in the previous frame;
+  * no previous-frame or long-term vector whose source overlaps that reference's region mask;
+  * no intra-block-copy source overlapping a current region;
+  * MIX's implicit zero-vector predictor is absent for previous-region tiles.
+
+  This is the key design property. The WSC part decodes bit-exactly whichever HEVC decoder
+  (VideoToolbox here, WAM's own path in the player, or none) fills the regions. A decoder without
+  a region codec still produces exact pixels outside the regions, with grey regions.
+
+### 9.2 Region tracking (encoder)
+* **Candidate tiles:** changed tiles that motion search could not explain (no hash hit) with more
+  than 1/4 distinct colours. 3/4 was tried first and missed video shown upscaled on Retina,
+  which repeats pixels. The motion condition keeps scrolled photos and emoji out.
+* **Hysteresis:** per-tile heat, `h ← h − h/4 + 64` when the tile is natural. On at ≥ 100 (two
+  natural frames in a row); off below 32 (about five frames without).
+* **Moving video:** when one vector explains ≥ 1/4 of the changed tiles (a scroll), the heat map
+  is shifted with it, so a video inside a scrolling page keeps its region. An ungated shift
+  followed spurious vectors and lost a chat image. Both failures were caught on the browser
+  corpus.
+* **Rectangles:** bounding boxes of 4-connected active components, at least 4x4 tiles (64x64 px)
+  and ≥ 30% filled, padded by one tile and merged when they touch. At most 4 regions.
+* **Stability:** a slot's rectangle is kept while its content fits, grows at once (IDR), and
+  shrinks only after 60 frames of being ≥ 1.5x too large (IDR). A region ends when no active
+  tile touches it. Regions that grow into each other are merged.
+
+### 9.3 Decisions
+* **Resize handling: grow-only with late shrink, not a new IDR per change.** A VideoToolbox
+  session has a fixed size, so every rectangle change costs an IDR (5-100 KB). The one-tile
+  padding plus "grow now, shrink after a second" keeps sessions stable. Example: the
+  video-in-window clips use one region for the whole sequence. The cost is that the padding ring
+  (16 px around the content) is HEVC-coded and so lossy. A stable bounding box padded to the
+  maximum extent would waste more lossy area. Re-creating the session for every small change
+  would waste bits on IDRs.
+* **4:2:0 in the region.** VideoToolbox's hardware HEVC path here is Main (4:2:0). Text stays
+  exact outside regions, so this is acceptable. Inside a region, anything that is not video (a
+  player's controls, captions, the window edge in the padding ring) is lossy and
+  chroma-subsampled. At region edges there is no bleed into WSC pixels: compositing is per
+  rectangle, and the rectangle is tile-aligned. What can be visible is a quality step between the
+  HEVC rectangle (35-39 dB) and its exact neighbours.
+* **Colour:** RGB → HEVC uses BT.709, and the session is tagged BT.709 (matrix, primaries,
+  transfer). Untagged, the decoder converted back with a different matrix: 29 dB instead of
+  47 dB on a smooth test pattern.
+* **Seeking:** every WSC keyframe forces an IDR in every region of the same frame record, so any
+  WSC keyframe is a random access point for both sub-streams. No region state crosses a
+  keyframe.
+* **No VideoToolbox:** at start the encoder probes for a hardware HEVC encoder. Without one it
+  writes a plain v2 stream (pure WSC). If VideoToolbox fails mid-stream, the current frame is
+  redone without regions and the rest of the stream is pure WSC (still v3, just without
+  regions). Tiles that were in regions are re-coded, since they cannot be referenced.
+* **Rate:** the region budget is per pixel, `bits_per_pixel × area × fps`. By default it matches
+  the whole-frame VideoToolbox reference (8 Mb/s at 1080p60).
+* **Concurrency:** the region pixels are copied out, then VideoToolbox encodes them on a separate
+  thread while the WSC slices are modelled on the pool. Each region AU is produced synchronously
+  within the frame (`VTCompressionSessionCompleteFrames`), so there is no extra frame of latency.
+
+### 9.4 Platform boundary
+The core crate defines `RegionEncoder`/`RegionDecoder` (`rust/wsc/src/region.rs`) and contains
+no platform code; tests use a portable fake codec. `wsc-vt` implements them with VideoToolbox.
+The C ABI exposes the regions of each decoded frame (rectangle, IDR flag, parameter sets, NAL
+data), so a player can decode them through its own VideoToolbox path, or it can ask the Rust
+decoder to composite them (`wsc_decoder_enable_videotoolbox`).
+
+### 9.5 What v3 does not do
+* Regions are rectangles. A video that is not rectangular on screen (rounded corners, an
+  overlay over part of it) makes the rectangle include non-video pixels, which become lossy.
+* No HEVC sub-stream rate control across regions or against the WSC part; no 10-bit (the
+  sub-stream is 8-bit Main).
+* The HEVC part is not bit-reproducible across machines or OS versions (hardware encoders
+  aren't); the WSC part is.
+
+### 9.6 Decoder pool (round 3)
+The decoder now uses the same persistent pool as the encoder:
+* frames are stored as one buffer per slice band (`Arc`-shared, read row by row);
+* each job owns the band it writes;
+* a decoded frame becomes the next reference without a copy.
+
+At load average ~5 this changed nothing measurable: 1080p scroll went from 875 to 899 fps and
+4K article from 190 to 191 fps at 8 threads. The decoder's remaining serial cost is the copy
+into the caller's buffer and table construction, not thread start-up. Kept for the cleaner
+structure, but it was not a speed fix.
