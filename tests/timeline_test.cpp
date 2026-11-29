@@ -311,17 +311,19 @@ void unitVersion3() {
     const std::string edl = toEdl(x.timeline(), "Cut");
     EXPECT(edl.find("FCM: NON-DROP FRAME") != std::string::npos && edl.find("* FROM CLIP NAME: b&c.mp4") != std::string::npos);
     EXPECT(edl.find(" D    010 ") != std::string::npos);  // the dissolve, 10 frames
-    int missing = -1;
-    const auto back = fromEdl(edl, x.timeline(), x.timeline().rate, &missing);
+    Dropped dropped{"stale"};
+    const auto back = fromEdl(edl, x.timeline(), x.timeline().rate, &dropped);
     REQUIRE(back.has_value());
-    EXPECT(missing == 0);
+    EXPECT(dropped.empty());
     EXPECT(spans(*back, TrackKind::Video, 0) == spans(x.timeline(), TrackKind::Video, 0));
     EXPECT(spans(*back, TrackKind::Audio, 0) == spans(x.timeline(), TrackKind::Audio, 0));
     EXPECT(back->tracks[0].transitions.size() == 1 && back->tracks[0].transitions[0].duration == 10 * kFrame);
     Timeline empty = x.timeline();
     empty.media.clear();
     for (Track& track : empty.tracks) track.clips.clear(), track.transitions.clear();
-    EXPECT(fromEdl(edl, empty, x.timeline().rate, &missing) && missing == 4);  // no sources: V1 3 + A1 1 skipped
+    // No sources: V1 3 + A1 1 skipped, and said.
+    EXPECT(fromEdl(edl, empty, x.timeline().rate, &dropped) &&
+           dropped == Dropped{"4 event(s) with no matching source (One Take.mp4, b&c.mp4)"});
 
     const std::string xml = toFcpxml(x.timeline(), "Cut <1>");
     EXPECT(xml.find("<fcpxml version=\"1.10\">") != std::string::npos && xml.find("Cut &lt;1&gt;") != std::string::npos);
@@ -333,8 +335,176 @@ void unitVersion3() {
     EXPECT(spans(*round, TrackKind::Video, 0) == spans(x.timeline(), TrackKind::Video, 0));
     EXPECT(spans(*round, TrackKind::Video, 1) == spans(x.timeline(), TrackKind::Video, 1));
     EXPECT(spans(*round, TrackKind::Audio, 0) == spans(x.timeline(), TrackKind::Audio, 0));
-    EXPECT(!fromFcpxml("<fcpxml><spine><asset-clip ref=\"nope\" offset=\"0s\" duration=\"1s\"/></spine></fcpxml>", fresh)
-                ->tracks[0].clips.size());
+    const auto nope = fromFcpxml("<fcpxml><sequence><spine><asset-clip ref=\"nope\" offset=\"0s\" duration=\"1s\"/>"
+                                 "</spine></sequence></fcpxml>", fresh, &dropped);
+    EXPECT(nope && nope->tracks[0].clips.empty() && dropped == Dropped{"1 clip(s) with no matching source"});
+  }
+  // FCPXML depth: speed, placement and opacity with keyframes, gain and
+  // fades with keyframes, titles and links come back as they went out.
+  // Exact for everything written, with two documented exceptions: a
+  // retimed clip's source out point comes back as the least tick giving the
+  // same timeline length (they differ only when (out - in) * 64 is not a
+  // multiple of the speed, by under speed/64 ticks); and position X and Y
+  // keyed at different times are written at the union of their times (one
+  // 2-D parameter in FCPXML), so they come back keyed there -- the same
+  // motion where no eased segment is split -- and at a shared time they
+  // share one ease (either eased makes both eased).
+  {
+    Project x;
+    const auto m = x.addMedia(media("/m/a.mp4", 60 * kSecond));
+    const auto v = x.appendClip(0, *m, 2 * kSecond, 6 * kSecond);
+    const auto s = x.insertClip(1, *m, 2 * kSecond, 6 * kSecond, 0);
+    REQUIRE(v && s && x.link(*v, *s) && x.setClipSpeed(*v, 128));  // 2x: 2 s long
+    const auto b = x.appendClip(0, *m, 10 * kSecond, 13 * kSecond);
+    REQUIRE(b && x.setClipSpeed(*b, 48));  // 0.75x: 4 s long
+    const auto odd = x.appendClip(0, *m, 20 * kSecond, 22 * kSecond + 1);  // one tick past a frame...
+    REQUIRE(odd && x.setClipSpeed(*odd, 128));                            // ...at 2x: half a tick lost
+    REQUIRE(x.setClipSound(*s, -350, 10 * kFrame, 5 * kFrame));
+    REQUIRE(x.setKeyframe(*s, KeyParam::Gain, {0, -350, false}) &&
+            x.setKeyframe(*s, KeyParam::Gain, {kSecond, -1200, true}));
+    const auto v2 = x.addTrack(TrackKind::Video);
+    const auto c = x.insertClip(*v2, *m, 20 * kSecond, 25 * kSecond, kSecond);
+    REQUIRE(c && x.setClipPlacement(*c, 2500, -1250, 7500, 8000));
+    REQUIRE(x.setKeyframe(*c, KeyParam::PosX, {0, 2500, true}) && x.setKeyframe(*c, KeyParam::PosX, {2 * kSecond, -1000, false}) &&
+            x.setKeyframe(*c, KeyParam::PosY, {0, -1250, true}) && x.setKeyframe(*c, KeyParam::PosY, {2 * kSecond, 3000, false}) &&
+            x.setKeyframe(*c, KeyParam::Scale, {kSecond, 5000, false}) && x.setKeyframe(*c, KeyParam::Scale, {3 * kSecond, 12000, true}) &&
+            x.setKeyframe(*c, KeyParam::Opacity, {0, 0, false}) && x.setKeyframe(*c, KeyParam::Opacity, {kSecond, 10000, false}));
+    // Only X keyed: Y comes back static (its keys at the static value fold).
+    const auto d = x.insertClip(*v2, *m, 0, 2 * kSecond, 10 * kSecond);
+    REQUIRE(d && x.setClipPlacement(*d, 0, 1000, kPlacementUnity, kPlacementUnity) &&
+            x.setKeyframe(*d, KeyParam::PosX, {0, 0, false}) && x.setKeyframe(*d, KeyParam::PosX, {kSecond, 5000, false}));
+    const auto v3 = x.addTrack(TrackKind::Video);
+    const auto hello = x.addTitle(Title{"Hello & <world>\nline 2", "Avenir Next", 96, 0x336699ccu, TitleAlign::Left, TitlePlace::Top}, 3 * kSecond);
+    const auto plain = x.addTitle(Title{"Plain", "", 72, 0xffffffffu, TitleAlign::Centre, TitlePlace::Middle}, 3 * kSecond);
+    const auto t1 = x.insertClip(*v3, *hello, 0, 3 * kSecond, 2 * kSecond);
+    const auto t2 = x.insertClip(*v3, *plain, 0, 2 * kSecond, 6 * kSecond);
+    REQUIRE(t1 && t2 && x.setClipSound(*t1, 0, 15 * kFrame, 15 * kFrame) &&
+            x.setClipPlacement(*t1, 0, 500, 10000, 9000));
+    const Timeline& before = x.timeline();
+    REQUIRE(validate(before).empty());
+
+    Dropped dropped{"stale"};
+    const std::string xml = toFcpxml(before, "Depth", &dropped);
+    EXPECT(dropped.empty());
+    // FCPXML's own vocabulary, in its own units.
+    EXPECT(xml.find("<timept time=\"2s\" value=\"2s\" interp=\"linear\"/>") != std::string::npos);
+    // 2500/10000 of 1920 px = 480 px = 44.444444 % of 1080; 1250/10000 down = 12.5 % up.
+    EXPECT(xml.find("<adjust-transform position=\"44.444444 12.5\" scale=\"0.75 0.75\">") != std::string::npos);
+    EXPECT(xml.find("<adjust-blend amount=\"0.8\">") != std::string::npos);
+    EXPECT(xml.find("<adjust-volume amount=\"-3.5dB\">") != std::string::npos);
+    EXPECT(xml.find("<fadeIn type=\"linear\" duration=\"1/3s\"/>") != std::string::npos);
+    EXPECT(xml.find("interp=\"ease\" curve=\"linear\"") != std::string::npos);
+    EXPECT(xml.find("name=\"Basic Title\"") != std::string::npos && xml.find("Hello &amp; &lt;world&gt;") != std::string::npos);
+    EXPECT(xml.find("font=\"Avenir Next\" fontSize=\"96\" fontColor=\"0.2 0.4 0.6 0.8\" alignment=\"left\"") != std::string::npos);
+    EXPECT(xml.find(" lane=\"2\"") != std::string::npos && xml.find(" lane=\"-1\"") != std::string::npos);
+
+    Timeline fresh = emptyTimeline();
+    const auto round = fromFcpxml(xml, fresh, &dropped);
+    REQUIRE(round.has_value());
+    EXPECT(dropped.empty());
+    // Every clip, with ids and media ids aside (they are renumbered).
+    const auto normal = [](const Timeline& t, const Clip& clip) {
+      Clip n = clip;
+      n.id = 0;
+      n.link = clip.link != 0;
+      n.media = 0;
+      const Media* src = t.findMedia(clip.media);
+      return std::pair{n, src->isTitle() ? src->title->text : src->path};
+    };
+    const auto clips = [&](const Timeline& t) {
+      std::vector<std::vector<std::pair<Clip, std::string>>> out;
+      for (const Track& track : t.tracks) {
+        out.emplace_back();
+        for (const Clip& clip : track.clips) out.back().push_back(normal(t, clip));
+      }
+      return out;
+    };
+    auto want = clips(before);
+    want[0][2].first.out -= 1;  // the half tick: see above
+    // Y of `d` was keyed only by sampling; it folds back to the static field.
+    EXPECT(clips(*round) == want);
+    EXPECT(round->tracks.size() == before.tracks.size());
+    for (std::size_t i = 0; i < before.tracks.size(); ++i) EXPECT(round->tracks[i].kind == before.tracks[i].kind);
+    for (const std::uint32_t id : {*hello, *plain}) {
+      const Media& in = *before.findMedia(id);
+      EXPECT(std::any_of(round->media.begin(), round->media.end(), [&](const Media& m) { return m == Media{m.id, in.path, in.duration, in.has_video, in.has_audio, in.width, in.height, in.title}; }));
+    }
+
+    // What FCPXML cannot say, said: effects, markers, dissolves.
+    Project y(before);
+    ClipEffects fx;
+    fx.saturation = 50;
+    fx.crop_l = 100;
+    REQUIRE(y.setClipEffects(*c, fx) && y.setMarker({kSecond, 1, "m"}) && y.setClipLabel(*b, 3));
+    (void)toFcpxml(y.timeline(), "Depth", &dropped);
+    EXPECT((dropped == Dropped{"1 clip(s) with effects (colour, crop)", "1 clip colour label(s)", "1 timeline marker(s)"}));
+    // And what an EDL cannot (the linked picture carries its sound's gain).
+    (void)toEdl(y.timeline(), "Depth", &dropped);
+    const auto has = [&dropped](const std::string& line) {
+      return std::find(dropped.begin(), dropped.end(), line) != dropped.end();
+    };
+    EXPECT(has("4 retimed clip(s), written as their source range") && has("2 clip(s) with gain or fades") &&
+           has("4 clip(s) on tracks other than V1 and A1 (V2, V3)") && has("1 timeline marker(s)") &&
+           has("1 clip colour label(s)") && dropped.size() == 6);
+    EXPECT(std::any_of(dropped.begin(), dropped.end(), [](const std::string& l) { return l.find("clip(s) with keyframes (gain)") != std::string::npos; }));
+  }
+  // Import of what the editor does not have: each kind listed once, counted.
+  {
+    const std::string xml = R"(<?xml version="1.0"?><fcpxml version="1.10"><resources>
+<format id="f" frameDuration="1/25s" width="1280" height="720"/>
+<effect id="blur" name="Gaussian Blur" uid="x"/>
+<asset id="s" start="0s" duration="100s" hasVideo="1" hasAudio="1"><media-rep kind="original-media" src="file:///m/src.mov"/></asset>
+</resources><library><event><project name="p"><sequence format="f" tcStart="3600s"><spine>
+ <asset-clip ref="s" offset="3600s" start="10s" duration="4s">
+   <adjust-transform position="10 0" rotation="15"/>
+   <asset-clip ref="s" lane="1" offset="11s" start="50s" duration="2s">
+     <adjust-crop mode="trim"><trim-rect left="5"/></adjust-crop>
+     <adjust-transform position="10 -5" scale="0.5 0.5"/>
+     <filter-video ref="blur" name="Gaussian Blur"><param name="Amount" value="10"/></filter-video>
+   </asset-clip>
+   <marker start="11s" value="m"/>
+ </asset-clip>
+ <transition name="Cross Dissolve" offset="3604s" duration="1s"/>
+ <asset-clip ref="missing" offset="3604s" duration="2s"/>
+ <foo/>
+ <sync-clip offset="3606s" duration="2s"><asset-clip ref="s" duration="2s"/></sync-clip>
+</spine></sequence></project></event></library></fcpxml>)";
+    Dropped dropped;
+    const auto t = fromFcpxml(xml, emptyTimeline(), &dropped);
+    REQUIRE(t.has_value());
+    EXPECT((dropped == Dropped{"2 picture-and-sound clip(s), read as picture only", "1 rotation(s)",
+                               "1 clip adjustment(s) (adjust-crop)", "1 video effect(s) (Gaussian Blur)", "1 marker(s)",
+                               "1 transition(s), read as cuts (Cross Dissolve)", "1 clip(s) with no matching source",
+                               "1 unknown element(s) (<foo>)",
+                               "1 compound, synchronized, multicam or caption item(s) (<sync-clip>)",
+                               "1 placement or opacity on V1 clip(s)"}));
+    EXPECT(t->rate == (FrameRate{25, 1}) && t->width == 1280 && t->height == 720);
+    REQUIRE(t->tracks.size() == 3 && t->tracks[0].clips.size() == 1 && t->tracks[1].clips.size() == 1);
+    const Clip& base = t->tracks[0].clips[0];
+    EXPECT(base.start == 0 && base.in == 10 * kSecond && base.out == 14 * kSecond && base.pos_x == 0);
+    // Anchored at the parent's local 11 s = timeline 1 s; 10 % of 720 px = 72 px = 562.5/10000 of 1280.
+    const Clip& up = t->tracks[1].clips[0];
+    EXPECT(up.start == kSecond && up.in == 50 * kSecond && up.pos_x == 563 && up.pos_y == 500 && up.scale == 5000);
+  }
+  // EDL import: the same, for what CMX3600 can say and the editor cannot.
+  {
+    Project x;
+    x.addMedia(media("/m/One Take.mp4", 20 * kSecond));
+    const std::string edl =
+        "TITLE: x\nFCM: NON-DROP FRAME\n\n"
+        "001  AX       V     C        00:00:01:00 00:00:03:00 00:00:00:00 00:00:02:00\n* FROM CLIP NAME: One Take.mp4\n"
+        "002  AX       B     C        00:00:00:00 00:00:01:00 00:00:02:00 00:00:03:00\n* FROM CLIP NAME: One Take.mp4\n"
+        "003  AX       V     W001 010 00:00:05:00 00:00:06:00 00:00:02:00 00:00:03:00\n* FROM CLIP NAME: One Take.mp4\n"
+        "M2   AX       050.0                00:00:05:00\n"
+        "004  AX       A     C        00:00:00:00 00:00:01:00 00:00:03:00 00:00:04:00\n* FROM CLIP NAME: nowhere.mov\n"
+        "005  AX       V     C        00:00:00:00 00:00:01:00 00:00:03:00 00:00:04:00\n";
+    Dropped dropped;
+    const auto t = fromEdl(edl, x.timeline(), x.timeline().rate, &dropped);
+    REQUIRE(t.has_value());
+    EXPECT((dropped == Dropped{"1 event(s) on channels other than V and A (B)",
+                               "1 wipe or key transition(s), read as cuts (W001)", "1 speed change(s) (M2 lines)",
+                               "1 event(s) with no FROM CLIP NAME", "1 event(s) with no matching source (nowhere.mov)"}));
+    EXPECT(t->tracks[0].clips.size() == 2);
   }
 
   // Editing depth (version 6): slip, slide, roll, ripple trims, markers,

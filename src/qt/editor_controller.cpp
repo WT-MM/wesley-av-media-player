@@ -3080,21 +3080,31 @@ void EditorController::collectFiles(const QUrl &folder) {
   setStatus(QStringLiteral("Collected %1 source file(s) into %2.").arg(copied).arg(target.dirName()));
 }
 
+namespace {
+// "; not carried: a; b" for the status line, or nothing.
+QString droppedSuffix(const ed::Dropped &dropped) {
+  QStringList lines;
+  for (const std::string &line : dropped)
+    lines.append(QString::fromStdString(line));
+  return lines.isEmpty() ? QString() : QStringLiteral("; not carried: ") + lines.join(QStringLiteral("; "));
+}
+}  // namespace
+
 bool EditorController::exportInterchange(const QUrl &file) {
   if (!file.isLocalFile())
     return false;
   const QString path = file.toLocalFile();
   const bool xml = path.endsWith(QLatin1String(".fcpxml"), Qt::CaseInsensitive);
-  const std::string text = xml ? ed::toFcpxml(project_.timeline(), projectName().toStdString())
-                               : ed::toEdl(project_.timeline(), projectName().toStdString());
+  ed::Dropped dropped;
+  const std::string text = xml ? ed::toFcpxml(project_.timeline(), projectName().toStdString(), &dropped)
+                               : ed::toEdl(project_.timeline(), projectName().toStdString(), &dropped);
   QSaveFile out(path);
   if (!out.open(QIODevice::WriteOnly) || out.write(text.data(), qint64(text.size())) != qint64(text.size()) ||
       !out.commit()) {
     setStatus(QStringLiteral("Could not write %1.").arg(QFileInfo(path).fileName()));
     return false;
   }
-  setStatus(xml ? QStringLiteral("Wrote %1 (every track's cuts).").arg(QFileInfo(path).fileName())
-                : QStringLiteral("Wrote %1 (V1 and A1 cuts and V1 dissolves).").arg(QFileInfo(path).fileName()));
+  setStatus(QStringLiteral("Wrote %1%2.").arg(QFileInfo(path).fileName(), droppedSuffix(dropped)));
   return true;
 }
 
@@ -3107,11 +3117,11 @@ bool EditorController::importInterchange(const QUrl &file) {
   const QByteArray bytes = in.readAll();
   const std::string_view text(bytes.constData(), std::size_t(bytes.size()));
   std::string error;
-  int missing = 0;
+  ed::Dropped dropped;
   const bool xml = file.toLocalFile().endsWith(QLatin1String(".fcpxml"), Qt::CaseInsensitive) ||
                    text.find("<fcpxml") != std::string_view::npos;
-  const auto timeline = xml ? ed::fromFcpxml(text, project_.timeline(), &error)
-                            : ed::fromEdl(text, project_.timeline(), project_.timeline().rate, &missing, &error);
+  const auto timeline = xml ? ed::fromFcpxml(text, project_.timeline(), &dropped, &error)
+                            : ed::fromEdl(text, project_.timeline(), project_.timeline().rate, &dropped, &error);
   if (!timeline) {
     setStatus(QStringLiteral("That edit list could not be used (%1).").arg(fromUtf8(error)));
     return false;
@@ -3121,8 +3131,13 @@ bool EditorController::importInterchange(const QUrl &file) {
   saved_ = ed::emptyTimeline();  // unsaved until saved
   edited();
   reprobeSources();
-  setStatus(missing > 0 ? QStringLiteral("Imported the cuts; %1 event(s) name a source not in the bin.").arg(missing)
-                        : QStringLiteral("Imported the cuts."));
+  interchange_dropped_.clear();
+  for (const std::string &line : dropped)
+    interchange_dropped_.append(QString::fromStdString(line));
+  // Always notified, so the window shows the list after every import that
+  // left something out, even the same list twice.
+  emit interchangeDroppedChanged();
+  setStatus(QStringLiteral("Imported %1%2.").arg(file.fileName(), droppedSuffix(dropped)));
   return true;
 }
 

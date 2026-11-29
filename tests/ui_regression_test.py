@@ -839,20 +839,33 @@ elif case == 'editorinterchange':
     shutil.rmtree(archive, ignore_errors=True)
     for f in (edl, xml):
         f.unlink(missing_ok=True)
+    # An FCPXML with things the editor does not have: they are listed, not lost silently.
+    odd = root / 'odd.fcpxml'
+    odd.write_text(f'''<?xml version="1.0"?><fcpxml version="1.10"><resources>
+<format id="f" frameDuration="1/30s" width="1920" height="1080"/>
+<asset id="s" start="0s" duration="6s" hasVideo="1" hasAudio="1"><media-rep src="file://{clip}"/></asset>
+</resources><library><event><project name="odd"><sequence format="f"><spine>
+<asset-clip ref="s" offset="0s" duration="2s" srcEnable="video"><filter-video ref="x" name="Blur"/></asset-clip>
+<foo/></spine></sequence></project></event></library></fcpxml>''')
     script = ','.join(['action:0:openEditor@1500', f'editorimport:{clip}@1500', 'editordrop:0:0:0@1500',
                        'editortrim:0:0:end:2@200', 'editordrop:0:0:3@400', 'editorreport@200',
                        f'editorinterchange:export:{edl}@300', f'editorinterchange:export:{xml}@300',
                        'editoraction:undo@100', 'editoraction:undo@100', f'editorinterchange:import:{xml}@800',
                        'editorreport@300', f'editorinterchange:import:{edl}@800', 'editorreport@300',
-                       f'editorarchive:{archive}@1500'])
+                       f'editorinterchange:import:{odd}@800', 'editorreport@300', f'editorarchive:{archive}@1500'])
     log, reports, _ = run(case, [], script, ms=14000)
     rows = [r for r in of(reports, 'test_editor')]
     cut = lambda r, t: [(round(c['start'], 2), round(c['in'], 2), round(c['out'], 2)) for c in r['tracks'][t]]
-    before, from_xml, from_edl = rows[-3], rows[-2], rows[-1]
+    before, from_xml, from_edl, from_odd = rows[-4], rows[-3], rows[-2], rows[-1]
     check(edl.exists() and 'FROM CLIP NAME: swap-src.mp4' in edl.read_text(), 'the EDL was written')
     check(xml.exists() and '<asset-clip' in xml.read_text(), 'the FCPXML was written')
     check(cut(from_xml, 0) == cut(before, 0) and cut(from_xml, 1) == cut(before, 1), f'FCPXML round trip: {cut(before, 0)} -> {cut(from_xml, 0)}')
     check(cut(from_edl, 0) == cut(before, 0) and cut(from_edl, 1) == cut(before, 1), f'EDL round trip: {cut(before, 0)} -> {cut(from_edl, 0)}')
+    # Our own files carry everything they hold (links come back from alignment); the odd one says what it dropped.
+    check(from_xml['dropped'] == 0 and from_xml['status'] == 'Imported cut.fcpxml.', f'FCPXML import dropped nothing: {from_xml["status"]}')
+    check(from_edl['dropped'] == 0 and from_edl['status'] == 'Imported cut.edl.', f'EDL import dropped nothing: {from_edl["status"]}')
+    check(from_odd['dropped'] == 2 and 'video effect(s) (Blur)' in from_odd['status'] and 'unknown element(s) (<foo>)' in from_odd['status'],
+          f'the odd FCPXML lists what it dropped: {from_odd["dropped"]} {from_odd["status"]}')
     check((archive / 'swap-src.mp4').exists() and any(p.suffix == '.wamedit' for p in archive.iterdir()),
           f'the archive holds the source and the project: {list(archive.iterdir()) if archive.exists() else None}')
 elif case == 'editorscale':

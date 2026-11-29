@@ -426,6 +426,7 @@ void reportEditor(const EditorController &editor) {
       .add("sout", editor.sourceOut(), 4)
       .add("ssource", editor.sourcePlayer() != nullptr ? QFileInfo(editor.sourcePlayer()->source().toLocalFile()).fileName() : QString())
       .add("smedia", editor.sourcePlayer() != nullptr && editor.sourcePlayer()->hasMedia())
+      .add("dropped", int(editor.interchangeDropped().size()))
       .add("status", editor.status());
 }
 
