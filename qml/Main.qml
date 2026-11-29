@@ -874,6 +874,26 @@ ApplicationWindow {
         return urls.length > 0 && root.controller.openDropped(urls);
     }
 
+    // A finished trackpad pinch (videoPinch): returns what it did.
+    function pinchFinished(scale) {
+        if (scale > 1.15) {
+            if (root.visibility === Window.FullScreen)
+                return "none";
+            root.visibility = Window.FullScreen;
+            root.revealControls();
+            return "fullscreen";
+        }
+        if (scale < 0.87) {
+            if (root.visibility === Window.FullScreen) {
+                root.visibility = Window.Windowed;
+                root.revealControls();
+                return "windowed";
+            }
+            return root.resizeToActualSize() ? "actualsize" : "none";
+        }
+        return "none";
+    }
+
     // Up/Down: one wheel notch, with the scroll gesture's OSD and flash.
     function nudgeVolume(delta) {
         // setVolume clamps to [0, the configured maximum].
@@ -1636,6 +1656,29 @@ ApplicationWindow {
                     root.showVolumeOsd();
                 }
                 root.revealControlsForPointerGesture();
+            }
+        }
+
+        // Trackpad pinch over the video, behind the same preference as the
+        // scroll gestures (two-finger horizontal scroll already sweeps the
+        // timeline, so there is no separate swipe-to-seek). One decision per
+        // pinch, made when the fingers lift: out (spread past 1.15x) enters
+        // full screen; in (below 0.87x) leaves full screen, or, windowed,
+        // returns the window to the video's actual size. QuickTime's rule.
+        PinchHandler {
+            id: videoPinch
+            objectName: "videoPinch"
+            target: null
+            enabled: root.controller.hasMedia && appSettings.scrollGesturesEnabled
+            property real lastScale: 1
+            property string lastOutcome: ""
+            onActiveScaleChanged: lastScale = activeScale
+            onActiveChanged: {
+                if (active) {
+                    lastScale = 1;
+                    return;
+                }
+                lastOutcome = root.pinchFinished(lastScale);
             }
         }
 

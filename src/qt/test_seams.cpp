@@ -20,6 +20,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QNativeGestureEvent>
+#include <QPointingDevice>
 #include <QKeySequence>
 #include <QQmlListReference>
 #include <QQuickItem>
@@ -806,6 +808,39 @@ constexpr Verb kVerbs[] = {
                                          : QString())
            .add("mpv", QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(mpv)).toJson(QJsonDocument::Compact)),
                 QJsonObject::fromVariantMap(mpv));
+     }},
+    // pinch:<i>:<scale>: a trackpad pinch over the picture, as the Cocoa
+    // plugin delivers one (BeginNativeGesture, ZoomNativeGesture steps that
+    // multiply to <scale>, EndNativeGesture), then what the window did.
+    {QLatin1StringView("pinch"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       QQuickWindow *quick = window != nullptr ? window->window() : nullptr;
+       if (quick == nullptr) return;
+       static const QPointingDevice *pad = [] {
+         auto *device = new QPointingDevice(QStringLiteral("WAM test trackpad"), 0x7a11,
+                                            QInputDevice::DeviceType::TouchPad,
+                                            QPointingDevice::PointerType::Finger,
+                                            QInputDevice::Capability::Position, 2, 0);
+         QWindowSystemInterface::registerInputDevice(device);
+         return device;
+       }();
+       const double target = std::clamp(c.number(2), 0.1, 10.0);
+       const QPointF local(quick->width() * 0.5, quick->height() * 0.35);
+       const QPointF global = quick->position() + local;
+       const auto send = [&](Qt::NativeGestureType type, double value) {
+         QNativeGestureEvent event(type, pad, 2, local, local, global, value, QPointF());
+         QCoreApplication::sendEvent(quick, &event);
+       };
+       constexpr int kSteps = 8;
+       const double step = std::pow(target, 1.0 / kSteps) - 1.0;
+       send(Qt::BeginNativeGesture, 0);
+       for (int i = 0; i < kSteps; ++i) send(Qt::ZoomNativeGesture, step);
+       send(Qt::EndNativeGesture, 0);
+       QObject *pinch = window->qmlRoot()->findChild<QObject *>(QStringLiteral("videoPinch"));
+       Report(QLatin1StringView("PINCH"))
+           .add("idx", c.index()).add("scale", target, 3)
+           .add("outcome", pinch != nullptr ? pinch->property("lastOutcome").toString() : QStringLiteral("?"))
+           .add("enabled", pinch != nullptr && pinch->property("enabled").toBool());
      }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},

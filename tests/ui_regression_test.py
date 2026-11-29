@@ -832,5 +832,24 @@ elif case == 'rotate':
               f'{route}: the next file starts unturned: {t[5]}')
         grabs = of(reports, 'test_videograb')
         print(route, 'videograb saved', grabs and grabs[0]['saved'], flush=True)
+elif case == 'pinch':
+    # Trackpad pinch: out enters full screen, in leaves it, in while windowed
+    # is Actual Size; a small pinch does nothing; the scroll-gesture
+    # preference turns it off. Delivered as native gesture events.
+    pinches = lambda reports: of(reports, 'test_pinch')
+    _, reports, _ = run(case, media, 'pause:0@1800,pinch:0:1.05@100,pinch:0:1.6@100,report@2500,'
+                        'pinch:0:0.6@1,report@2500,pinch:0:0.6@1', ms=9000, WAM_TEST_GEOMETRY='800x450+2400+300')
+    p_, rows = pinches(reports), windows(reports)
+    print([(r['scale'], r['outcome']) for r in p_], [r['fullscreen'] for r in rows], flush=True)
+    check([r['outcome'] for r in p_] == ['none', 'fullscreen', 'windowed', 'actualsize'],
+          'Pinch out: full screen; in: windowed, then Actual Size; small: nothing: ' + str(p_))
+    check(rows[0]['fullscreen'] == 1 and rows[1]['fullscreen'] == 0, 'The window really entered and left full screen')
+    home = root / 'pinch-off-home'
+    shutil.rmtree(home, ignore_errors=True)
+    (home / 'Library/Application Support/WAM').mkdir(parents=True)
+    (home / 'Library/Application Support/WAM/state.tsv').write_text('scroll_gestures 0\n')
+    _, reports, _ = run('pinch-off', media, 'pause:0@1800,pinch:0:1.6@100,report@1500', ms=4000, home=home)
+    check(pinches(reports)[0]['enabled'] == 0 and pinches(reports)[0]['outcome'] == '' and
+          windows(reports)[-1]['fullscreen'] == 0, 'The scroll-gesture preference turns pinch off too')
 else:
     raise AssertionError(case)
