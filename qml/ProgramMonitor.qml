@@ -57,7 +57,7 @@ Item {
         objectName: "programViewer"
         x: 8
         y: header.height
-        width: parent.width - 16
+        width: parent.width - 16 - meter.width - 6
         height: parent.height - header.height - transport.height - 4
         Accessible.role: Accessible.Graphic
         Accessible.name: "Program monitor"
@@ -83,6 +83,29 @@ Item {
                 controller: index === 0 ? monitor.editor.previewA : monitor.editor.previewB
                 followsItemRect: true
                 Accessible.ignored: true
+            }
+        }
+        // Title cards: the export's own PNGs (EditorController::titleImage)
+        // over the frame, at the export's fade opacity.
+        Item {
+            id: picture
+            readonly property real aspect: frame.aspect
+            width: Math.min(parent.width, parent.height * aspect)
+            height: width / aspect
+            anchors.centerIn: parent
+            Repeater {
+                model: monitor.editor.titleOverlays
+                Image {
+                    required property var modelData
+                    objectName: "titleOverlay"
+                    anchors.fill: parent
+                    source: modelData.source
+                    opacity: modelData.opacity
+                    fillMode: Image.Stretch
+                    smooth: true
+                    asynchronous: false
+                    Accessible.ignored: true
+                }
             }
         }
         // Action- and title-safe guides (90% and 80% of the frame's
@@ -120,18 +143,61 @@ Item {
         }
     }
 
-    // The A1 preview's player has no picture, but the native engine starts a
-    // session only for a controller with a video item: a 1x1 one, confined
-    // (followsItemRect), so its layer covers one point under the transport.
-    MpvVideo {
-        objectName: "audioVideo"
-        x: 1
-        y: parent.height - 2
-        width: 1
-        height: 1
-        controller: monitor.editor.audioPlayer
-        followsItemRect: true
-        Accessible.ignored: true
+    // The program level, from EditorController::meterDb: -60..0 dBFS, green
+    // to -12, amber to -3, red above; a hairline marks 0 dB.
+    Item {
+        id: meter
+        objectName: "programMeter"
+        anchors.right: parent.right
+        anchors.rightMargin: 8
+        y: viewer.y
+        width: 8
+        height: viewer.height
+        readonly property real level: Math.max(0, Math.min(1, (monitor.editor.meterDb + 60) / 60))
+        Accessible.role: Accessible.ProgressBar
+        Accessible.name: "Program level"
+        Accessible.description: monitor.editor.meterDb <= -89 ? "Silent" : Math.round(monitor.editor.meterDb) + " dB"
+        Rectangle {
+            anchors.fill: parent
+            radius: 2
+            color: monitor.theme.sunken
+            border.color: monitor.theme.hairline
+        }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: parent.width - 2
+            height: (parent.height - 2) * meter.level
+            radius: 1
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#e5484d" }
+                GradientStop { position: 0.05; color: "#e5484d" }
+                GradientStop { position: 0.06; color: "#f5a524" }
+                GradientStop { position: 0.2; color: "#f5a524" }
+                GradientStop { position: 0.21; color: "#30a46c" }
+                GradientStop { position: 1.0; color: "#30a46c" }
+            }
+        }
+    }
+
+    // The audio preview players have no picture, but the native engine
+    // starts a session only for a controller with a video item: a 1x1 one
+    // each, confined (followsItemRect), covering one point under the
+    // transport.
+    Repeater {
+        model: monitor.editor.audioPlayers
+        MpvVideo {
+            required property var modelData
+            required property int index
+            objectName: index === 0 ? "audioVideo" : "audioVideo" + index
+            x: 1 + index * 2
+            y: monitor.height - 2
+            width: 1
+            height: 1
+            controller: modelData
+            followsItemRect: true
+            Accessible.ignored: true
+        }
     }
 
     // ---- Transport ------------------------------------------------------------

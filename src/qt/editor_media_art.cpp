@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QImageReader>
@@ -25,6 +26,7 @@ constexpr int kConcurrentJobs = 2;
 constexpr int kJobTimeoutMs = 120'000;
 constexpr int kPcmRate = 4000;
 constexpr int kSamplesPerBucket = 40;   // 100 peaks per second of source
+static_assert(4000 / kSamplesPerBucket == EditorMediaArt::kPeaksPerSecond);
 constexpr std::uint32_t kMaximumBuckets = 1u << 20;
 constexpr int kMaximumWaveWidth = 8000;
 // Inks: darker than the light theme's audio clip fill, lighter than the dark
@@ -115,7 +117,9 @@ void EditorMediaArt::pump() {
     queue_.pop_front();
     QString dark = job.output;
     dark.replace(QStringLiteral("-wave.png"), QStringLiteral("-wave-dark.png"));
-    if (QFileInfo::exists(job.output) && (job.filmstrip || QFileInfo::exists(dark))) {
+    QString raw = job.output;
+    raw.replace(QStringLiteral("-wave.png"), QStringLiteral("-peaks.bin"));
+    if (QFileInfo::exists(job.output) && (job.filmstrip || (QFileInfo::exists(dark) && QFileInfo::exists(raw)))) {
       // A cache hit: mark it used, so eviction keeps it.
       QFile(job.output).setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
       publish(job);
@@ -182,6 +186,14 @@ void EditorMediaArt::run(const Job &job) {
       dark.replace(QStringLiteral("-wave.png"), QStringLiteral("-wave-dark.png"));
       ok = buckets > 0 && renderWave(pairs, buckets, kWaveInkLight, job.output) &&
            renderWave(pairs, buckets, kWaveInkDark, dark);
+      // The pairs themselves, for the program meter.
+      QString raw = job.output;
+      raw.replace(QStringLiteral("-wave.png"), QStringLiteral("-peaks.bin"));
+      QSaveFile out(raw);
+      if (ok && out.open(QIODevice::WriteOnly)) {
+        out.write(reinterpret_cast<const char *>(pairs.data()), qint64(pairs.size()));
+        out.commit();
+      }
     }
     finished(job, ok);
   });
@@ -227,6 +239,13 @@ void EditorMediaArt::publish(const Job &job) {
     entry.insert(QStringLiteral("waveHeight"), wave.height());
     entry.insert(QStringLiteral("waveLight"), QUrl::fromLocalFile(job.output));
     entry.insert(QStringLiteral("waveDark"), QUrl::fromLocalFile(dark));
+    QString raw = job.output;
+    raw.replace(QStringLiteral("-wave.png"), QStringLiteral("-peaks.bin"));
+    QFile in(raw);
+    if (in.open(QIODevice::ReadOnly) && in.size() < (64ll << 20)) {
+      const QByteArray bytes = in.readAll();
+      peaks_[job.media].assign(bytes.begin(), bytes.end() - (bytes.size() % 2));
+    }
   }
   art_.insert(key, entry);
   emit artChanged();

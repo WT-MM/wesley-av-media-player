@@ -176,6 +176,17 @@ void unitVersion3() {
   EXPECT(!p.link(*v, *a));  // no longer aligned
   EXPECT(validate(p.timeline()).empty());
 
+  // squash folds edits into one undo step.
+  {
+    Project sq;
+    const auto mm = sq.addMedia(media("/m/s.mp4", 10 * kSecond));
+    sq.appendClip(0, *mm, 0, kSecond);
+    sq.appendClip(1, *mm, 0, kSecond);
+    EXPECT(sq.squash(2) && !sq.squash(3));
+    EXPECT(sq.undo() && sq.timeline().tracks[0].clips.empty() && sq.timeline().tracks[1].clips.empty());
+    EXPECT(sq.undo() && sq.timeline().media.empty());
+  }
+
   // Track switches survive undo and redo, and are not undo steps.
   TrackFlags muted;
   muted.muted = true;

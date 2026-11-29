@@ -62,6 +62,19 @@ class EditorController final : public QObject {
   // The A1 preview's player (sound only); QML gives it a 1x1 video item,
   // which the native engine needs to start a session.
   Q_PROPERTY(wam::qt::PlayerController *audioPlayer READ audioPlayer NOTIFY audioPlayerChanged)
+  // Every audio track's preview player (one per track, up to kAudioLanes).
+  Q_PROPERTY(QVariantList audioPlayers READ audioPlayers NOTIFY audioPlayerChanged)
+  // The program's level in dBFS (-90 = silence), from the cached peaks of
+  // every clip heard at the playhead with its gain and fades (see
+  // docs/EDITOR.md, "Meters").
+  Q_PROPERTY(double meterDb READ meterDb NOTIFY meterChanged)
+  // Title cards over the program picture at the playhead, bottom first:
+  // [{"source": url, "opacity": 0..1}], the export's own PNGs.
+  Q_PROPERTY(QVariantList titleOverlays READ titleOverlays NOTIFY overlayChanged)
+  // Media whose file is gone (ids), for the relink dialog.
+  Q_PROPERTY(QVariantList missingMedia READ missingMedia NOTIFY timelineChanged)
+  // An autosave left by a session that did not close cleanly.
+  Q_PROPERTY(bool recoveryAvailable READ recoveryAvailable NOTIFY recoveryChanged)
   // Every selected clip id; selectedClip is the last one picked.
   Q_PROPERTY(QVariantList selection READ selection NOTIFY selectionChanged)
   // Filmstrips and waveforms by media id (EditorMediaArt::art).
@@ -100,11 +113,22 @@ public:
   [[nodiscard]] PlayerController *previewA() const { return sessions_[0]; }
   [[nodiscard]] PlayerController *previewB() const { return sessions_[1]; }
   [[nodiscard]] int activePreview() const { return preview_ != nullptr && preview_ == sessions_[1] ? 1 : 0; }
-  [[nodiscard]] PlayerController *audioPlayer() const { return audio_; }
+  [[nodiscard]] PlayerController *audioPlayer() const { return lanes_.empty() ? nullptr : lanes_[0].player; }
+  [[nodiscard]] QVariantList audioPlayers() const;
+  [[nodiscard]] double meterDb() const { return meter_db_; }
+  [[nodiscard]] QVariantList titleOverlays() const { return title_overlays_; }
+  [[nodiscard]] QVariantList missingMedia() const;
+  [[nodiscard]] bool recoveryAvailable() const { return recovery_available_; }
   // Native sessions the editor holds (counted against the window cap).
   [[nodiscard]] int sessionCount() const {
-    return (sessions_[0] ? 1 : 0) + (sessions_[1] ? 1 : 0) + (audio_ ? 1 : 0);
+    int lanes = 0;
+    for (const AudioLane &lane : lanes_)
+      lanes += lane.player != nullptr ? 1 : 0;
+    return (sessions_[0] ? 1 : 0) + (sessions_[1] ? 1 : 0) + lanes;
   }
+  static constexpr std::size_t kAudioLanes = 4;
+  // Where autosaves live (per HOME, like the art cache).
+  [[nodiscard]] static QString autosaveDirectory();
   [[nodiscard]] QVariantList selection() const;
   [[nodiscard]] QVariantMap art() const { return art_->art(); }
   [[nodiscard]] double markIn() const;
@@ -183,6 +207,25 @@ public:
 
   // Export, through the shared job runner and staging commit.
   void setExportFormat(int format);
+  // Clip properties (inspector). Seconds and dB; speed in percent;
+  // placement x/y as fractions of the frame, scale and opacity 0..1(+).
+  Q_INVOKABLE bool setClipSound(int clipId, double gainDb, double fadeIn, double fadeOut);
+  Q_INVOKABLE bool setClipSpeed(int clipId, double percent);
+  Q_INVOKABLE bool setClipPlacement(int clipId, double x, double y, double scale, double opacity);
+  // Links the selected picture and sound clip, or unlinks the selection.
+  Q_INVOKABLE bool linkSelection();
+  Q_INVOKABLE bool unlinkSelection();
+  // A new title card at the playhead on the top video track.
+  Q_INVOKABLE bool addTitle();
+  // {"text", "font", "size", "color" (#rrggbbaa), "align" 0..2, "place" 0..2}
+  Q_INVOKABLE bool setTitle(int mediaId, const QVariantMap &look);
+  Q_INVOKABLE QStringList fontFamilies() const;
+  // Points a missing source at `file` once ffprobe confirms it fits.
+  Q_INVOKABLE void relinkMedia(int mediaId, const QUrl &file);
+  // Copies every source into `folder` and points the project at the copies.
+  Q_INVOKABLE void collectFiles(const QUrl &folder);
+  Q_INVOKABLE void recoverAutosave();
+  Q_INVOKABLE void discardAutosave();
   Q_INVOKABLE QString exportSuffix() const;
   // `range`: only the part between the In and Out marks.
   Q_INVOKABLE void exportTo(const QUrl &destination, bool range = false);
@@ -205,6 +248,9 @@ signals:
   void loopChanged();
   void editModeChanged();
   void exportProgressChanged();
+  void meterChanged();
+  void overlayChanged();
+  void recoveryChanged();
   // One line per finished import and export, for the test seam's receipts.
   void importFinished(const QString &path, bool ok);
   // One per cut while playing: whether the pre-cued session took it, and the
@@ -227,6 +273,20 @@ private:
   [[nodiscard]] bool trackEditable(std::size_t track);
   [[nodiscard]] ::wam::editor::Timeline exportedTimeline() const;
   void requestArt(const ::wam::editor::Media &media);
+  // A title's PNG at the output size, drawn if not cached; empty on failure.
+  QString titleImage(const ::wam::editor::Media &media);
+  void updateOverlays();
+  void updateMeter();
+  void autosave();
+  int reprobeSources();
+  void clearAutosave();
+  // Picture with its linked sound in one undo step.
+  std::optional<std::uint32_t> placeLinked(std::size_t track, const ::wam::editor::Media &media, Ticks at,
+                                           bool append);
+  // The sound volume for clip `clip` heard from `track` at the playhead
+  // (0 when muted/unsoloed): gain and fades by the Rust core.
+  [[nodiscard]] double soundGain(const ::wam::editor::Clip &clip, std::size_t track) const;
+  [[nodiscard]] bool audible(std::size_t track) const;
   void restartLoop();
 
   // Viewer driving.
@@ -247,8 +307,8 @@ private:
   void applyPendingCue();
   void followViewer();
   void advanceFrom(std::uint32_t clip);
-  // A1 preview: a second, video-less player follows the playhead through the
-  // first audio track's clips while the timeline plays.
+  // Audio preview: one video-less player per audio track follows the
+  // playhead through that track's clips while the timeline plays.
   void followAudio();
   void stopAudio();
   void tickGap();
@@ -269,8 +329,17 @@ private:
   bool cut_pending_ = false;
   bool cut_swapped_ = false;
   double cut_target_ = 0.0;
-  PlayerController *audio_ = nullptr;
-  std::uint32_t audio_clip_ = 0;
+  struct AudioLane {
+    PlayerController *player = nullptr;
+    std::uint32_t clip = 0;
+  };
+  std::vector<AudioLane> lanes_;
+  double meter_db_ = -90.0;
+  QElapsedTimer meter_clock_;
+  QVariantList title_overlays_;
+  QTimer *autosave_timer_ = nullptr;
+  std::uint64_t autosaved_revision_ = 0;
+  bool recovery_available_ = false;
 
   ::wam::editor::Project project_;
   ::wam::editor::Timeline saved_;
@@ -278,10 +347,6 @@ private:
   QString project_path_;
   std::uint32_t selected_ = 0;
   std::vector<std::uint32_t> selection_;
-  struct TrackFlags {
-    bool locked = false, muted = false, solo = false, hidden = false;
-  };
-  std::vector<TrackFlags> track_flags_;
   std::optional<Ticks> mark_in_;
   std::optional<Ticks> mark_out_;
   bool loop_ = false;

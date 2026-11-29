@@ -17,6 +17,9 @@ Rectangle {
     readonly property var theme: timeline.theme
     readonly property var editor: timeline.editor
     readonly property bool video: lane.video
+    readonly property bool title: modelData.title
+    // Source seconds per timeline second (the clip's speed).
+    readonly property real rate: modelData.speed / 100
     readonly property bool selected: editor.selection.indexOf(modelData.id) >= 0
     readonly property var art: editor.art[String(modelData.mediaId)] !== undefined ? editor.art[String(modelData.mediaId)] : null
     // Local preview of a gesture in progress, in seconds.
@@ -36,15 +39,18 @@ Rectangle {
     height: lane.height - 6
     radius: 4
     clip: true
-    color: video ? theme.videoFill : theme.audioFill
+    color: title ? theme.titleFill : video ? theme.videoFill : theme.audioFill
     border.width: selected ? 2 : 1
-    border.color: selected ? theme.accent : hover.hovered ? theme.hairlineStrong : (video ? theme.videoEdge : theme.audioEdge)
+    border.color: selected ? theme.accent : hover.hovered ? theme.hairlineStrong
+                : (title ? theme.titleEdge : video ? theme.videoEdge : theme.audioEdge)
     z: moveBy !== 0 || groupMove !== 0 ? 3 : selected ? 2 : 1
     opacity: moveBy !== 0 || groupMove !== 0 ? 0.88 : 1
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: lane.modelData.name + " clip " + modelData.name + ", at " + theme.timecode(modelData.start, timeline.fps)
-        + ", " + theme.timecode(modelData.duration, timeline.fps) + " long" + (selected ? ", selected" : "")
+        + ", " + theme.timecode(modelData.duration, timeline.fps) + " long"
+        + (modelData.speed !== 100 ? ", speed " + Math.round(modelData.speed) + " percent" : "")
+        + (modelData.link ? ", linked" : "") + (selected ? ", selected" : "")
     Accessible.onPressAction: editor.selectClip(modelData.id, 0)
 
     // Keyboard focus selects; a press selects by its own rules (modifiers).
@@ -86,7 +92,7 @@ Rectangle {
         x: 1
         width: parent.width - 2
         height: parent.height - y - 1
-        active: block.onScreen && block.art !== null && (block.video ? block.art.filmstrip !== undefined : block.art.waveLight !== undefined)
+        active: block.onScreen && !block.title && block.art !== null && (block.video ? block.art.filmstrip !== undefined : block.art.waveLight !== undefined)
         sourceComponent: block.video ? filmstrip : waveform
     }
     Component {
@@ -106,7 +112,7 @@ Rectangle {
                 Image {
                     required property int index
                     readonly property int tile: index + parent.firstTile
-                    readonly property real sourceTime: block.modelData.inPoint + block.trimStartBy + (tile + 0.5) * parent.secondsPerTile
+                    readonly property real sourceTime: block.modelData.inPoint + (block.trimStartBy + (tile + 0.5) * parent.secondsPerTile) * block.rate
                     readonly property int frame: Math.max(0, Math.min(block.art.frames - 1,
                         Math.floor(sourceTime / Math.max(1e-6, block.modelData.sourceDuration) * block.art.frames)))
                     x: tile * parent.tileWidth
@@ -127,8 +133,8 @@ Rectangle {
         Image {
             readonly property real fraction: block.modelData.sourceDuration > 0 ? 1 / block.modelData.sourceDuration : 0
             source: block.theme.dark ? block.art.waveDark : block.art.waveLight
-            sourceClipRect: Qt.rect((block.modelData.inPoint + block.trimStartBy) * fraction * block.art.waveWidth, 0,
-                                    Math.max(1, block.length * fraction * block.art.waveWidth), block.art.waveHeight)
+            sourceClipRect: Qt.rect((block.modelData.inPoint + block.trimStartBy * block.rate) * fraction * block.art.waveWidth, 0,
+                                    Math.max(1, block.length * block.rate * fraction * block.art.waveWidth), block.art.waveHeight)
             fillMode: Image.Stretch
             asynchronous: true
             smooth: true
@@ -140,14 +146,16 @@ Rectangle {
     Rectangle {
         width: parent.width
         height: block.bandHeight
-        color: block.video ? block.theme.videoFill : "transparent"
+        color: block.title ? block.theme.titleFill : block.video ? block.theme.videoFill : "transparent"
         visible: block.width > 18
         Text {
             x: 6
             width: Math.max(0, parent.width - 10 - lengthLabel.width)
             anchors.verticalCenter: parent.verticalCenter
-            text: block.modelData.name
-            color: block.video ? block.theme.videoText : block.theme.audioText
+            // A link and a speed show as small marks before the name.
+            text: (block.modelData.link ? "∞ " : "") + (block.modelData.speed !== 100 ? Math.round(block.modelData.speed) + "% · " : "")
+                  + block.modelData.name
+            color: block.title ? block.theme.titleText : block.video ? block.theme.videoText : block.theme.audioText
             font.pixelSize: block.theme.small
             font.weight: Font.Medium
             elide: Text.ElideRight
@@ -159,7 +167,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             visible: block.width > 120
             text: block.theme.timecode(block.length, block.timeline.fps)
-            color: block.video ? block.theme.videoText : block.theme.audioText
+            color: block.title ? block.theme.titleText : block.video ? block.theme.videoText : block.theme.audioText
             opacity: 0.7
             font.pixelSize: 10
             font.family: block.theme.mono
@@ -286,13 +294,13 @@ Rectangle {
                 const m = block.modelData;
                 const frame = block.editor.frameDuration;
                 if (leading) {
-                    const edge = Math.max(m.start - m.inPoint, Math.min(m.start + m.duration - frame, m.start + dx));
+                    const edge = Math.max(m.start - m.inPoint / block.rate, Math.min(m.start + m.duration - frame, m.start + dx));
                     block.trimStartBy = block.timeline.snapEdge(edge, m.id) - m.start;
                     block.timeline.showGesture(block.timeline.signedTimecode(block.trimStartBy) + "  →  " + block.theme.timecode(block.length, block.timeline.fps),
                                               handle, mouse.x, 0);
                 } else {
                     const end = m.start + m.duration;
-                    const edge = Math.max(m.start + frame, Math.min(end + (m.sourceDuration - m.outPoint), end + dx));
+                    const edge = Math.max(m.start + frame, Math.min(end + (m.sourceDuration - m.outPoint) / block.rate, end + dx));
                     block.trimEndBy = block.timeline.snapEdge(edge, m.id) - end;
                     block.timeline.showGesture(block.timeline.signedTimecode(block.trimEndBy) + "  →  " + block.theme.timecode(block.length, block.timeline.fps),
                                               handle, mouse.x, 0);
@@ -326,6 +334,107 @@ Rectangle {
         }
     }
 
+    // ---- Fades: a shaded ramp at each end and a handle to drag its length ----
+    // On clips with sound (and titles, whose picture fades), as in Premiere.
+    readonly property bool fades: title || !video || (modelData.link === 0 && editor.media.some(m => m.id === modelData.mediaId && m.hasAudio))
+    property real fadeInBy: 0
+    property real fadeOutBy: 0
+    readonly property real fadeIn: Math.max(0, Math.min(length, modelData.fadeIn + fadeInBy))
+    readonly property real fadeOut: Math.max(0, Math.min(length - fadeIn, modelData.fadeOut + fadeOutBy))
+    Repeater {
+        model: block.fades && block.width > 30 ? ["in", "out"] : []
+        Item {
+            id: fade
+            required property string modelData
+            readonly property bool leading: modelData === "in"
+            readonly property real span: (leading ? block.fadeIn : block.fadeOut) * block.timeline.pixelsPerSecond
+            anchors.fill: parent
+            // The ramp: a triangle shaded above the gain line.
+            Canvas {
+                id: ramp
+                visible: fade.span > 0.5
+                x: fade.leading ? 0 : block.width - width
+                y: block.bandHeight
+                width: Math.max(1, fade.span)
+                height: block.height - block.bandHeight
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
+                onPaint: {
+                    const g = getContext("2d");
+                    g.reset();
+                    g.fillStyle = block.theme.fadeShade;
+                    g.beginPath();
+                    if (fade.leading) {
+                        g.moveTo(0, 0); g.lineTo(width, 0); g.lineTo(0, height);
+                    } else {
+                        g.moveTo(0, 0); g.lineTo(width, 0); g.lineTo(width, height);
+                    }
+                    g.closePath();
+                    g.fill();
+                    g.strokeStyle = block.theme.text2;
+                    g.lineWidth = 1;
+                    g.beginPath();
+                    if (fade.leading) { g.moveTo(0, height); g.lineTo(width, 0); }
+                    else { g.moveTo(0, 0); g.lineTo(width, height); }
+                    g.stroke();
+                }
+                Connections {
+                    target: block.theme
+                    function onDarkChanged() { ramp.requestPaint(); }
+                }
+            }
+            // The handle: a small square on the top edge at the fade's end.
+            MouseArea {
+                id: fadeHandle
+                objectName: "fadeHandle_" + fade.modelData
+                visible: block.timeline.tool === "select" && (block.selected || hover.hovered || fade.span > 0.5)
+                width: 10
+                height: 10
+                x: (fade.leading ? fade.span : block.width - fade.span) - width / 2
+                   + (fade.leading ? (fade.span < 9 ? 9 : 0) : (fade.span < 9 ? -9 : 0))
+                y: block.bandHeight - 5
+                hoverEnabled: true
+                preventStealing: true
+                cursorShape: Qt.SizeHorCursor
+                property real pressX: 0
+                onPressed: mouse => {
+                    pressX = mapToItem(block.lane, mouse.x, 0).x;
+                    block.focusByPointer();
+                }
+                onPositionChanged: mouse => {
+                    if (!pressed)
+                        return;
+                    const dx = (mapToItem(block.lane, mouse.x, 0).x - pressX) / block.timeline.pixelsPerSecond;
+                    const frame = block.editor.frameDuration;
+                    const snap = v => Math.round(v / frame) * frame;
+                    if (fade.leading)
+                        block.fadeInBy = snap(Math.max(0, block.modelData.fadeIn + dx)) - block.modelData.fadeIn;
+                    else
+                        block.fadeOutBy = snap(Math.max(0, block.modelData.fadeOut - dx)) - block.modelData.fadeOut;
+                    block.timeline.showGesture("Fade " + (fade.leading ? "in " : "out ")
+                                               + block.theme.timecode(fade.leading ? block.fadeIn : block.fadeOut, block.timeline.fps),
+                                               fadeHandle, mouse.x, 0);
+                }
+                onReleased: {
+                    if (block.fadeInBy !== 0 || block.fadeOutBy !== 0)
+                        block.editor.setClipSound(block.modelData.id, block.modelData.gainDb, block.fadeIn, block.fadeOut);
+                    block.fadeInBy = 0;
+                    block.fadeOutBy = 0;
+                    block.timeline.endGesture();
+                }
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 8
+                    height: 8
+                    radius: 1.5
+                    color: fadeHandle.containsMouse || fadeHandle.pressed ? block.theme.accent : block.theme.raised
+                    border.color: block.theme.text2
+                    border.width: 1
+                }
+            }
+        }
+    }
+
     Menu {
         id: menu
         MenuItem { text: "Split at Playhead"; enabled: block.timeline.actions.split.enabled; onTriggered: block.timeline.actions.split.trigger() }
@@ -333,6 +442,9 @@ Rectangle {
         MenuItem { text: "Remove Cross-Dissolve"; enabled: block.timeline.actions.removeDissolve.enabled; onTriggered: block.timeline.actions.removeDissolve.trigger() }
         MenuItem { text: "Ripple Delete"; enabled: block.timeline.actions.rippleDelete.enabled; onTriggered: block.timeline.actions.rippleDelete.trigger() }
         MenuItem { text: "Delete, Leaving a Gap"; enabled: block.timeline.actions.lift.enabled; onTriggered: block.timeline.actions.lift.trigger() }
+        MenuSeparator {}
+        MenuItem { text: block.timeline.actions.linkClips.text; enabled: block.timeline.actions.linkClips.enabled; onTriggered: block.timeline.actions.linkClips.trigger() }
+        MenuItem { text: block.timeline.actions.unlinkClips.text; enabled: block.timeline.actions.unlinkClips.enabled; onTriggered: block.timeline.actions.unlinkClips.trigger() }
         MenuSeparator {}
         MenuItem { text: "Move Earlier"; enabled: block.timeline.actions.moveEarlier.enabled; onTriggered: block.timeline.actions.moveEarlier.trigger() }
         MenuItem { text: "Move Later"; enabled: block.timeline.actions.moveLater.enabled; onTriggered: block.timeline.actions.moveLater.trigger() }

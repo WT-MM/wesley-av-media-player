@@ -1,5 +1,15 @@
 #include "editor_controller.hpp"
 
+#include "wam_editor_core.h"
+
+#include <QColor>
+#include <QCryptographicHash>
+#include <QFontDatabase>
+#include <QImage>
+#include <QPainter>
+#include <QStandardPaths>
+#include <cmath>
+
 #include "player_controller.hpp"
 #include "test_seams.hpp"
 #include "window_manager.hpp"
@@ -42,8 +52,19 @@ std::filesystem::path filesystemPath(const QString &path) {
 QString fromUtf8(const std::string &text) { return QString::fromUtf8(text.data(), qsizetype(text.size())); }
 
 QString displayName(const ed::Media &media) {
+  if (media.title) {
+    const QString text = fromUtf8(media.title->text).simplified();
+    return text.isEmpty() ? QStringLiteral("Title") : QStringLiteral("Title: %1").arg(text.left(40));
+  }
   return QFileInfo(fromUtf8(media.path)).fileName();
 }
+
+// A preview rate on the engine's range: the clip's speed times the shuttle.
+double previewRate(const ed::Clip &clip, double shuttle) {
+  return std::clamp(shuttle * clip.speed / ed::kSpeedUnity, 0.25, 4.0);
+}
+
+QString rgbaName(std::uint32_t rgba) { return QStringLiteral("#%1").arg(rgba, 8, 16, QLatin1Char('0')); }
 
 std::filesystem::path resolveTool(const char *name, const char *file, QString *error) {
   const auto search = ::wam::executableSearch(name, file, nullptr);
@@ -108,6 +129,16 @@ EditorController::EditorController(WindowManager &windows, QObject *parent)
   connect(export_timer_, &QTimer::timeout, this, &EditorController::pollExport);
   art_ = new EditorMediaArt(this);
   connect(art_, &EditorMediaArt::artChanged, this, &EditorController::artChanged);
+  // Autosave: every 20 s while the project has unsaved edits. A file left
+  // behind by a session that did not end cleanly is offered back.
+  autosave_timer_ = new QTimer(this);
+  autosave_timer_->setInterval(qEnvironmentVariableIntValue("WAM_TEST_EDITOR_AUTOSAVE_MS") > 0 && testSeams() != nullptr
+                                   ? qEnvironmentVariableIntValue("WAM_TEST_EDITOR_AUTOSAVE_MS")
+                                   : 20000);
+  connect(autosave_timer_, &QTimer::timeout, this, &EditorController::autosave);
+  autosave_timer_->start();
+  recovery_available_ = QFileInfo::exists(autosaveDirectory() + QStringLiteral("/autosave.wamedit"));
+  autosaved_revision_ = project_.revision();
 }
 
 EditorController::~EditorController() {
@@ -119,7 +150,15 @@ EditorController::~EditorController() {
   // The ordinary stop path first, while the scene still stands, then the
   // scene (whose video item detaches from a live controller), then the
   // controller -- PlayerWindow's teardown order.
-  for (PlayerController *player : {sessions_[0], sessions_[1], audio_})
+  // A clean exit keeps an autosave only of unsaved work.
+  if (dirty())
+    autosave();
+  else if (!recovery_available_)
+    clearAutosave();
+  std::vector<PlayerController *> players{sessions_[0], sessions_[1]};
+  for (const AudioLane &lane : lanes_)
+    players.push_back(lane.player);
+  for (PlayerController *player : players)
     if (player != nullptr) {
       player->beginTeardown();
       player->stop();
@@ -131,8 +170,10 @@ EditorController::~EditorController() {
     delete player;
     player = nullptr;
   }
-  delete audio_;
-  audio_ = nullptr;
+  for (AudioLane &lane : lanes_) {
+    delete lane.player;
+    lane.player = nullptr;
+  }
 }
 
 void EditorController::show() {
@@ -208,15 +249,26 @@ QVariantList EditorController::tracks() const {
                                {QStringLiteral("duration"), ed::toSeconds(clip.duration())},
                                {QStringLiteral("inPoint"), ed::toSeconds(clip.in)},
                                {QStringLiteral("outPoint"), ed::toSeconds(clip.out)},
-                               {QStringLiteral("sourceDuration"), media ? ed::toSeconds(media->duration) : 0.0}});
+                               {QStringLiteral("sourceDuration"), media ? ed::toSeconds(media->duration) : 0.0},
+                               {QStringLiteral("speed"), clip.speed * 100.0 / ed::kSpeedUnity},
+                               {QStringLiteral("gainDb"), clip.gain_cdb / 100.0},
+                               {QStringLiteral("fadeIn"), ed::toSeconds(clip.fade_in)},
+                               {QStringLiteral("fadeOut"), ed::toSeconds(clip.fade_out)},
+                               {QStringLiteral("link"), int(clip.link)},
+                               {QStringLiteral("x"), double(clip.pos_x) / ed::kPlacementUnity},
+                               {QStringLiteral("y"), double(clip.pos_y) / ed::kPlacementUnity},
+                               {QStringLiteral("scale"), double(clip.scale) / ed::kPlacementUnity},
+                               {QStringLiteral("opacity"), double(clip.opacity) / ed::kPlacementUnity},
+                               {QStringLiteral("title"), media != nullptr && media->isTitle()}});
     }
-    const TrackFlags flags = i < track_flags_.size() ? track_flags_[i] : TrackFlags{};
+    const ed::TrackFlags flags = track.flags;
     QVariantList dissolves;
     for (const ed::Transition &transition : track.transitions)
       dissolves.append(QVariantMap{{QStringLiteral("after"), int(transition.after)},
                                    {QStringLiteral("duration"), ed::toSeconds(transition.duration)}});
     result.append(QVariantMap{
         {QStringLiteral("index"), int(i)},
+        {QStringLiteral("upper"), isVideo && video > 0},
         {QStringLiteral("dissolves"), dissolves},
         {QStringLiteral("locked"), flags.locked},
         {QStringLiteral("muted"), flags.muted},
@@ -240,7 +292,30 @@ QVariantList EditorController::media() const {
                               {QStringLiteral("hasAudio"), m.has_audio},
                               {QStringLiteral("width"), m.width},
                               {QStringLiteral("height"), m.height},
-                              {QStringLiteral("codec"), codecOf(m.id)}});
+                              {QStringLiteral("codec"), codecOf(m.id)},
+                              {QStringLiteral("missing"), !m.isTitle() && !QFileInfo(fromUtf8(m.path)).isFile()},
+                              {QStringLiteral("title"), m.isTitle()},
+                              {QStringLiteral("text"), m.title ? fromUtf8(m.title->text) : QString()},
+                              {QStringLiteral("font"), m.title ? fromUtf8(m.title->font) : QString()},
+                              {QStringLiteral("size"), m.title ? m.title->size : 0},
+                              {QStringLiteral("color"), m.title ? rgbaName(m.title->rgba) : QString()},
+                              {QStringLiteral("align"), m.title ? int(m.title->align) : 0},
+                              {QStringLiteral("place"), m.title ? int(m.title->place) : 0}});
+  return result;
+}
+
+QVariantList EditorController::missingMedia() const {
+  QVariantList result;
+  for (const ed::Media &m : project_.timeline().media)
+    if (!m.isTitle() && !QFileInfo(fromUtf8(m.path)).isFile())
+      result.append(int(m.id));
+  return result;
+}
+
+QVariantList EditorController::audioPlayers() const {
+  QVariantList result;
+  for (const AudioLane &lane : lanes_)
+    result.append(QVariant::fromValue(static_cast<QObject *>(lane.player)));
   return result;
 }
 
@@ -284,14 +359,11 @@ void EditorController::edited() {
     selected_ = selection_.empty() ? 0 : selection_.back();
   if (pruned)
     emit selectionChanged();
-  // Track flags are by position; a track added or removed by undo/redo
-  // shifts them, so they reset (KNOWN LIMIT: tracks have no identity yet).
-  if (track_flags_.size() != t.tracks.size())
-    track_flags_.assign(t.tracks.size(), TrackFlags{});
   if (current_clip_ != 0 && !t.findClip(current_clip_))
     current_clip_ = 0;
   emit timelineChanged();
   emit projectChanged();
+  updateOverlays();
   if (playhead_ > t.duration())
     setPlayheadTicks(t.duration(), !playing_);
 }
@@ -369,6 +441,8 @@ void EditorController::importMedia(const QUrl &file, bool append) {
 }
 
 void EditorController::requestArt(const ed::Media &media) {
+  if (media.isTitle())
+    return;
   art_->request(media.id, fromUtf8(media.path), media.has_video, media.has_audio, ed::toSeconds(media.duration));
 }
 
@@ -393,6 +467,47 @@ void EditorController::probeKeyframes(std::uint32_t media, const QString &path) 
   });
 }
 
+// A source with picture and sound goes on the video track with its sound
+// on the first unlocked audio track, linked, as one undo step; anything else
+// on the first track of its kind. `append`: at the track's end, else at `at`
+// (inserting or overwriting by the edit mode).
+std::optional<std::uint32_t> EditorController::placeLinked(std::size_t track, const ed::Media &m, Ticks at,
+                                                           bool append) {
+  const ed::Timeline &t = project_.timeline();
+  const bool video = t.tracks[track].kind == ed::TrackKind::Video;
+  // A title's source is an hour long so it can be stretched; it lands 3 s.
+  const Ticks length = m.isTitle() ? 3 * ed::kTicksPerSecond : m.duration;
+  const auto place = [&](std::size_t on, Ticks when) {
+    if (append)
+      return project_.appendClip(on, m.id, 0, length);
+    return overwrite_ ? project_.overwriteClip(on, m.id, 0, length, when)
+                      : project_.insertClip(on, m.id, 0, length, when);
+  };
+  const auto id = place(track, at);
+  if (!id || !video || !m.has_audio)
+    return id;
+  std::optional<std::size_t> sound;
+  for (std::size_t i = 0; i < t.tracks.size() && !sound; ++i)
+    if (t.tracks[i].kind == ed::TrackKind::Audio && !t.tracks[i].flags.locked)
+      sound = i;
+  if (!sound)
+    return id;
+  const auto ref = project_.timeline().findClip(*id);
+  const Ticks start = project_.timeline().tracks[ref->track].clips[ref->index].start;
+  // An appended picture may start after the sound track's end: place the
+  // sound at the same time, not at that track's end.
+  std::optional<std::uint32_t> partner = overwrite_ || append
+                                             ? project_.overwriteClip(*sound, m.id, 0, m.duration, start)
+                                             : project_.insertClip(*sound, m.id, 0, m.duration, start);
+  if (!partner)
+    return id;
+  if (project_.link(*id, *partner))
+    project_.squash(3);
+  else
+    project_.squash(2);
+  return id;
+}
+
 bool EditorController::appendToTimeline(int mediaId) {
   const ed::Timeline &t = project_.timeline();
   const ed::Media *m = t.findMedia(std::uint32_t(mediaId));
@@ -403,7 +518,8 @@ bool EditorController::appendToTimeline(int mediaId) {
     const bool fits = t.tracks[i].kind == ed::TrackKind::Video ? m->has_video : !m->has_video && m->has_audio;
     if (!fits)
       continue;
-    const auto id = project_.appendClip(i, m->id, 0, m->duration);
+    const ed::Media media = *m;
+    const auto id = placeLinked(i, media, 0, true);
     if (!id)
       return false;
     selected_ = *id;
@@ -423,7 +539,11 @@ bool EditorController::insertAtPlayhead(int mediaId) {
     const bool fits = t.tracks[i].kind == ed::TrackKind::Video ? m->has_video : !m->has_video && m->has_audio;
     if (!fits)
       continue;
-    const auto id = project_.insertClip(i, m->id, 0, m->duration, playhead_);
+    const ed::Media media = *m;
+    const bool overwrite = overwrite_;
+    overwrite_ = false;
+    const auto id = placeLinked(i, media, playhead_, false);
+    overwrite_ = overwrite;
     if (!id)
       return false;
     selected_ = *id;
@@ -433,10 +553,6 @@ bool EditorController::insertAtPlayhead(int mediaId) {
   }
   return false;
 }
-
-// ---------------------------------------------------------------------------
-// Editing
-// ---------------------------------------------------------------------------
 
 void EditorController::select(int clipId) { selectClip(clipId, 0); }
 
@@ -453,9 +569,19 @@ void EditorController::selectClip(int clipId, int mode) {
       selection_.assign(1, id);
   } else if (exists && mode == 1 && at != selection_.end()) {
     selection_.erase(at);
+    // Its linked partner leaves with it.
+    const auto ref = project_.timeline().findClip(id);
+    const std::uint32_t partner = project_.timeline().tracks[ref->track].clips[ref->index].link;
+    selection_.erase(std::remove(selection_.begin(), selection_.end(), partner), selection_.end());
   } else if (exists && at == selection_.end()) {
     selection_.push_back(id);
   }
+  // A linked pair is picked as one (it moves and trims as one).
+  for (std::size_t i = 0; i < selection_.size(); ++i)
+    if (const auto ref = project_.timeline().findClip(selection_[i]))
+      if (const std::uint32_t partner = project_.timeline().tracks[ref->track].clips[ref->index].link;
+          partner != 0 && std::find(selection_.begin(), selection_.end(), partner) == selection_.end())
+        selection_.push_back(partner);
   selected_ = exists && std::find(selection_.begin(), selection_.end(), id) != selection_.end()
                   ? id
                   : (selection_.empty() ? 0 : selection_.back());
@@ -514,7 +640,6 @@ bool EditorController::addTrack(bool video) {
   const auto at = project_.addTrack(video ? ed::TrackKind::Video : ed::TrackKind::Audio);
   if (!at)
     return false;
-  track_flags_.insert(track_flags_.begin() + std::ptrdiff_t(std::min(*at, track_flags_.size())), TrackFlags{});
   edited();
   return true;
 }
@@ -527,7 +652,7 @@ QVariantList EditorController::selection() const {
 }
 
 bool EditorController::trackEditable(std::size_t track) {
-  if (track < track_flags_.size() && track_flags_[track].locked) {
+  if (track < project_.timeline().tracks.size() && project_.timeline().tracks[track].flags.locked) {
     setStatus(QStringLiteral("That track is locked."));
     return false;
   }
@@ -585,8 +710,8 @@ bool EditorController::dropMedia(int mediaId, int track, double seconds) {
     return false;
   }
   const Ticks at = ed::snapToFrame(seconds, t.rate);
-  const auto id = overwrite_ ? project_.overwriteClip(std::size_t(track), m->id, 0, m->duration, at)
-                             : project_.insertClip(std::size_t(track), m->id, 0, m->duration, at);
+  const ed::Media media = *m;
+  const auto id = placeLinked(std::size_t(track), media, at, false);
   if (!id)
     return false;
   selection_.assign(1, *id);
@@ -645,8 +770,7 @@ void EditorController::setOverwriteMode(bool overwrite) {
 void EditorController::setTrackFlag(int track, const QString &flag, bool value) {
   if (track < 0 || std::size_t(track) >= project_.timeline().tracks.size())
     return;
-  track_flags_.resize(project_.timeline().tracks.size());
-  TrackFlags &f = track_flags_[std::size_t(track)];
+  ed::TrackFlags f = project_.timeline().tracks[std::size_t(track)].flags;
   if (flag == QLatin1String("locked"))
     f.locked = value;
   else if (flag == QLatin1String("muted"))
@@ -657,24 +781,20 @@ void EditorController::setTrackFlag(int track, const QString &flag, bool value) 
     f.hidden = value;
   else
     return;
+  // Saved with the project, so they mark it changed; never an undo step.
+  if (!project_.setTrackFlags(std::size_t(track), f))
+    return;
   emit timelineChanged();
+  emit projectChanged();
+  updateOverlays();
+  if (playing_)
+    followAudio();
+  else if (const auto clip = videoClipAt(playhead_))
+    cueViewer(*clip, clip->sourceAt(playhead_), false);
 }
 
-// What export renders: hidden video tracks and muted (or, when any audio
-// track is soloed, unsoloed) audio tracks are left out.
-ed::Timeline EditorController::exportedTimeline() const {
-  ed::Timeline t = project_.timeline();
-  bool soloed = false;
-  for (std::size_t i = 0; i < t.tracks.size() && i < track_flags_.size(); ++i)
-    soloed |= t.tracks[i].kind == ed::TrackKind::Audio && track_flags_[i].solo;
-  for (std::size_t i = 0; i < t.tracks.size() && i < track_flags_.size(); ++i) {
-    const TrackFlags &f = track_flags_[i];
-    const bool audio = t.tracks[i].kind == ed::TrackKind::Audio;
-    if ((!audio && f.hidden) || (audio && (f.muted || (soloed && !f.solo))))
-      t.tracks[i].clips.clear();
-  }
-  return t;
-}
+// The planner honours the track switches itself.
+ed::Timeline EditorController::exportedTimeline() const { return project_.timeline(); }
 
 bool EditorController::splitAtPlayhead() {
   // The selected clip when the playhead is inside it, else everything under
@@ -789,7 +909,6 @@ void EditorController::newProject() {
   project_path_.clear();
   selected_ = 0;
   selection_.clear();
-  track_flags_.clear();
   mark_in_.reset();
   mark_out_.reset();
   emit marksChanged();
@@ -820,10 +939,21 @@ bool EditorController::openProject(const QUrl &file) {
   saved_ = project_.timeline();
   project_path_ = QFileInfo(in).absoluteFilePath();
   edited();
-  // Re-probe every source: the file may have changed or gone since it was
-  // saved, and stream copy needs current keyframes.
+  const int missing = reprobeSources();
+  setStatus(missing == 0 ? QStringLiteral("Opened %1.").arg(projectName())
+                         : QStringLiteral("Opened %1; %2 source file(s) are missing -- relink them.")
+                               .arg(projectName())
+                               .arg(missing));
+  return true;
+}
+
+// Re-probe every source: the file may have changed or gone since it was
+// saved, and stream copy needs current keyframes. Returns how many are gone.
+int EditorController::reprobeSources() {
   int missing = 0;
   for (const ed::Media &m : project_.timeline().media) {
+    if (m.isTitle())
+      continue;
     const QString path = fromUtf8(m.path);
     if (!QFileInfo(path).isFile()) {
       ++missing;
@@ -847,9 +977,7 @@ bool EditorController::openProject(const QUrl &file) {
       }
     });
   }
-  setStatus(missing == 0 ? QStringLiteral("Opened %1.").arg(projectName())
-                         : QStringLiteral("Opened %1; %2 source file(s) are missing.").arg(projectName()).arg(missing));
-  return true;
+  return missing;
 }
 
 bool EditorController::saveProject() {
@@ -876,6 +1004,7 @@ bool EditorController::saveProjectAs(const QUrl &file) {
   project_path_ = QFileInfo(path).absoluteFilePath();
   saved_ = project_.timeline();
   emit projectChanged();
+  clearAutosave();
   setStatus(QStringLiteral("Saved %1.").arg(QFileInfo(path).fileName()));
   return true;
 }
@@ -921,6 +1050,18 @@ void EditorController::exportTo(const QUrl &destination, bool range) {
   }
   std::filesystem::path list = staging;
   list += ".ffconcat";
+  for (const ed::Media &m : project_.timeline().media)
+    if (m.isTitle()) {
+      const QString image = titleImage(m);
+      if (image.isEmpty()) {
+        setStatus(QStringLiteral("Could not draw a title."));
+        return;
+      }
+      ed::SourceFacts &f = facts_[m.id];
+      f.duration = m.duration;
+      f.has_video = true;
+      f.image = filesystemPath(image);
+    }
   ed::Timeline source = exportedTimeline();
   if (range && mark_in_ && mark_out_)
     source = ed::extractRange(source, *mark_in_, *mark_out_);
@@ -1080,6 +1221,8 @@ void EditorController::cutTo(const ed::Clip &clip, Ticks source_time) {
     // program, and park the other one -- no open stands between the cuts.
     spare_cue_.reset();
     pending_cue_.reset();
+    if (const double rate = previewRate(clip, shuttle_rate_); spare_->rate() != rate)
+      spare_->setRate(rate);
     spare_->play();
     std::swap(preview_, spare_);
     spare_->pause();
@@ -1125,7 +1268,7 @@ void EditorController::preCueNext() {
       const ed::Media *media = project_.timeline().findMedia(target.media);
       if (media == nullptr)
         return;
-      const Ticks source = target.in + (after->start - target.start);
+      const Ticks source = target.sourceAt(after->start);
       if (spare_cue_ && spare_cue_->clip == target.id && spare_cue_->source == source)
         return;
       spare_cue_ = SpareCue{target.id, source, QUrl::fromLocalFile(fromUtf8(media->path)), false};
@@ -1139,7 +1282,7 @@ void EditorController::preCueNext() {
     const ed::Media *media = project_.timeline().findMedia(next->media);
     if (media == nullptr)
       return;
-    const Ticks source = next->in + (edge - next->start);
+    const Ticks source = next->sourceAt(edge);
     if (spare_cue_ && spare_cue_->clip == next->id && spare_cue_->source == source)
       return;
     spare_cue_ = SpareCue{next->id, source, QUrl::fromLocalFile(fromUtf8(media->path)), false};
@@ -1175,13 +1318,15 @@ void EditorController::applySpareCue() {
 
 // The picture under `at`: the topmost video track's clip there (upper
 // tracks cover lower ones, as on export).
+// Titles are drawn over the viewer (titleOverlays), and hidden tracks
+// show nothing, so neither takes the viewer.
 std::optional<ed::Clip> EditorController::videoClipAt(Ticks at) const {
-  const auto &tracks = project_.timeline().tracks;
-  for (std::size_t i = tracks.size(); i-- > 0;) {
-    if (tracks[i].kind != ed::TrackKind::Video)
+  const ed::Timeline &t = project_.timeline();
+  for (std::size_t i = t.tracks.size(); i-- > 0;) {
+    if (t.tracks[i].kind != ed::TrackKind::Video || t.tracks[i].flags.hidden)
       continue;
-    for (const ed::Clip &clip : tracks[i].clips)
-      if (clip.start <= at && at < clip.end())
+    for (const ed::Clip &clip : t.tracks[i].clips)
+      if (clip.start <= at && at < clip.end() && !t.findMedia(clip.media)->isTitle())
         return clip;
   }
   return std::nullopt;
@@ -1190,11 +1335,12 @@ std::optional<ed::Clip> EditorController::videoClipAt(Ticks at) const {
 // The earliest video clip starting at or after `at`, on any video track.
 std::optional<ed::Clip> EditorController::videoClipAfter(Ticks at) const {
   std::optional<ed::Clip> best;
-  for (const ed::Track &track : project_.timeline().tracks) {
-    if (track.kind != ed::TrackKind::Video)
+  const ed::Timeline &t = project_.timeline();
+  for (const ed::Track &track : t.tracks) {
+    if (track.kind != ed::TrackKind::Video || track.flags.hidden)
       continue;
     for (const ed::Clip &clip : track.clips)
-      if (clip.start >= at && (!best || clip.start < best->start))
+      if (clip.start >= at && (!best || clip.start < best->start) && !t.findMedia(clip.media)->isTitle())
         best = clip;
   }
   return best;
@@ -1208,6 +1354,8 @@ void EditorController::cueViewer(const ed::Clip &clip, Ticks source_time, bool p
   if (media == nullptr)
     return;
   current_clip_ = clip.id;
+  if (const double rate = previewRate(clip, shuttle_rate_); player->rate() != rate)
+    player->setRate(rate);
   const QUrl source = QUrl::fromLocalFile(fromUtf8(media->path));
   if (player->source() != source || !player->hasMedia()) {
     // One request -- this file, this frame, paused or playing -- so nothing
@@ -1273,21 +1421,21 @@ void EditorController::followViewer() {
     emit cutMeasured(cut_swapped_, double(cut_clock_.nsecsElapsed()) / 1e6);
   }
   const Ticks source = Ticks(std::llround(position * double(ed::kTicksPerSecond)));
-  setPlayheadTicks(std::clamp(clip.start + (source - clip.in), clip.start, clip.end()), false);
+  setPlayheadTicks(std::clamp(clip.start + clip.toTimeline(source - clip.in), clip.start, clip.end()), false);
   if (loop_ && mark_in_ && mark_out_ && playhead_ >= *mark_out_) {
     restartLoop();
     return;
   }
   // An upper track's clip starting under the playhead takes the picture.
   if (const auto top = videoClipAt(playhead_); top && top->id != clip.id && playhead_ < clip.end() - project_.timeline().rate.frameTicks()) {
-    cutTo(*top, top->in + (playhead_ - top->start));
+    cutTo(*top, top->sourceAt(playhead_));
     return;
   }
   // A position is a frame's start time, so the clip's last frame reports
   // out - 1 frame (and a source's last frame is where the player halts).
   // Once it is up, hold it for one frame, then cut to whatever follows.
   const Ticks frame = project_.timeline().rate.frameTicks();
-  if (source < clip.out - frame - frame / 4 || advance_pending_ == clip.id)
+  if (source < clip.out - clip.toSource(frame + frame / 4) || advance_pending_ == clip.id)
     return;
   advance_pending_ = clip.id;
   QTimer::singleShot(int(std::max<Ticks>(1, frame * 1000 / ed::kTicksPerSecond)), this, [this, id = clip.id] {
@@ -1313,7 +1461,7 @@ void EditorController::advanceFrom(std::uint32_t id) {
       current_clip_ = under->id;  // a split: the source simply plays on
       return;
     }
-    cutTo(*under, under->in + (clip.end() - under->start));
+    cutTo(*under, under->sourceAt(clip.end()));
     return;
   }
   // No picture under the cut: a gap, or sound running past the last
@@ -1379,77 +1527,125 @@ void EditorController::setPlaying(bool playing) {
     stopAudio();
 }
 
-// The first audio track's clip under the playhead plays in a second player
-// whose sound the system mixes with the program's: two native audio sessions,
-// no engine change. It follows the playhead (which the picture drives): it is
-// opened at the right offset when the clip changes and re-seeked only if it
-// drifts past 150 ms -- a preview, not a sample-accurate mix (export is).
-// Muted, and not-soloed-while-another-is, tracks stay silent, as on export.
+bool EditorController::audible(std::size_t track) const {
+  const auto &tracks = project_.timeline().tracks;
+  if (track >= tracks.size())
+    return false;
+  bool any_solo = false;
+  for (const ed::Track &t : tracks)
+    any_solo |= t.flags.solo;
+  return !tracks[track].flags.muted && (!any_solo || tracks[track].flags.solo);
+}
+
+double EditorController::soundGain(const ed::Clip &clip, std::size_t track) const {
+  if (!audible(track))
+    return 0.0;
+  return wam_clip_gain(ed::toSeconds(playhead_ - clip.start), ed::toSeconds(clip.duration()),
+                       ed::toSeconds(clip.fade_in), ed::toSeconds(clip.fade_out), clip.gain_cdb);
+}
+
+// Every audio track's clip under the playhead plays in its own player, the
+// system mixing them with the program's sound: separate native audio
+// sessions, no engine change. A lane follows the playhead (which the
+// picture drives): opened at the right offset when its clip changes,
+// re-seeked only on a real jump -- a preview, not a sample-accurate mix
+// (export is). A sound clip linked to the picture on screen is heard
+// through the picture's own session instead (same file, same frame: in
+// sync by construction). Gain and fades are applied to each player's
+// volume, by the Rust core's curve, at every playhead step.
 void EditorController::followAudio() {
   const ed::Timeline &t = project_.timeline();
-  std::optional<ed::Clip> clip;
-  bool soloed = false;
-  for (std::size_t i = 0; i < t.tracks.size() && i < track_flags_.size(); ++i)
-    soloed |= t.tracks[i].kind == ed::TrackKind::Audio && track_flags_[i].solo;
+  std::vector<std::pair<std::size_t, ed::Clip>> wanted;  // track, clip
   for (std::size_t i = 0; i < t.tracks.size(); ++i) {
     if (t.tracks[i].kind != ed::TrackKind::Audio)
       continue;
-    const TrackFlags flags = i < track_flags_.size() ? track_flags_[i] : TrackFlags{};
-    if (!flags.muted && (!soloed || flags.solo))
+    std::optional<ed::Clip> clip;
+    if (audible(i))
       for (const ed::Clip &c : t.tracks[i].clips)
-        if (c.start <= playhead_ && playhead_ < c.end())
+        if (c.start <= playhead_ && playhead_ < c.end() && !(c.link != 0 && c.link == current_clip_))
           clip = c;
-    break;  // the first audio track only
+    if (clip && wanted.size() < kAudioLanes)
+      wanted.emplace_back(i, *clip);
   }
-  if (!clip) {
-    stopAudio();
-    return;
-  }
-  const ed::Media *media = t.findMedia(clip->media);
-  if (media == nullptr)
-    return;
-  if (audio_ == nullptr) {
-    if (!windows_.reservePreviewSession())
-      return;
-    audio_ = new PlayerController(this);
-    audio_->bindSettings(windows_.settings());
-    audio_->setVolume(windows_.settings().initialVolume());
-    emit audioPlayerChanged();  // QML attaches its video item, synchronously
-  }
-  const Ticks source = clip->in + (playhead_ - clip->start);
-  const QUrl url = QUrl::fromLocalFile(fromUtf8(media->path));
-  if (audio_->source() == url && audio_->hasMedia() && !audio_->loading() && audio_clip_ != clip->id) {
-    // Same file (a resume, or the next piece of a split): no reopen.
-    audio_clip_ = clip->id;
-    audio_->seekTo(ed::toSeconds(source));
-    audio_->play();
-    return;
-  }
-  if (audio_clip_ != clip->id || audio_->source() != url) {
-    audio_clip_ = clip->id;
-    if (!audio_->openAt(url, ed::toSeconds(source), false)) {
-      static_cast<void>(audio_->open(url));
-      audio_->seekTo(ed::toSeconds(source));
+  // Lanes are handed out in track order; a lane with nothing to play pauses.
+  const double base = windows_.settings().initialVolume();
+  for (std::size_t lane = 0; lane < std::max(wanted.size(), lanes_.size()); ++lane) {
+    if (lane >= wanted.size()) {
+      if (lanes_[lane].player != nullptr && lanes_[lane].player->playing())
+        lanes_[lane].player->pause();
+      lanes_[lane].clip = 0;
+      continue;
     }
-    return;
+    const auto &[track, clip] = wanted[lane];
+    const ed::Media *media = t.findMedia(clip.media);
+    if (media == nullptr)
+      continue;
+    if (lane >= lanes_.size()) {
+      if (!windows_.reservePreviewSession())
+        break;
+      auto *player = new PlayerController(this);
+      player->bindSettings(windows_.settings());
+      lanes_.push_back(AudioLane{player, 0});
+      emit audioPlayerChanged();  // QML attaches its video item, synchronously
+    }
+    AudioLane &l = lanes_[lane];
+    PlayerController *player = l.player;
+    player->setVolume(base * soundGain(clip, track));
+    const double rate = previewRate(clip, shuttle_rate_);
+    if (player->rate() != rate)
+      player->setRate(rate);
+    const Ticks source = clip.sourceAt(playhead_);
+    const QUrl url = QUrl::fromLocalFile(fromUtf8(media->path));
+    if (player->source() == url && player->hasMedia() && !player->loading() && l.clip != clip.id) {
+      // Same file (a resume, or the next piece of a split): no reopen.
+      l.clip = clip.id;
+      player->seekTo(ed::toSeconds(source));
+      player->play();
+      continue;
+    }
+    if (l.clip != clip.id || player->source() != url) {
+      l.clip = clip.id;
+      if (!player->openAt(url, ed::toSeconds(source), false)) {
+        static_cast<void>(player->open(url));
+        player->seekTo(ed::toSeconds(source));
+      }
+      continue;
+    }
+    if (!player->hasMedia() || player->loading())
+      continue;
+    if (!player->playing())
+      player->play();
+    // KNOWN FLOOR (docs/EDITOR.md, "Audio preview sync"): a lane is a
+    // separate native session on its own clock and output unit; it runs a
+    // steady ~35-80 ms behind the picture (measured with editorsync), and
+    // neither a start lead nor a rate servo holds it within a frame -- that
+    // needs one clock for both (an engine change). Only a real jump is
+    // corrected.
+    if (std::abs(ed::toSeconds(source) - player->position()) > 0.15 * rate)
+      player->seekTo(ed::toSeconds(source));
   }
-  if (!audio_->hasMedia() || audio_->loading())
-    return;
-  if (!audio_->playing())
-    audio_->play();
-  // KNOWN FLOOR (docs/EDITOR.md, "A1 sync"): this is a second native
-  // session on its own clock and output unit; it runs a steady ~78 ms behind
-  // the picture (measured with editorsync), and neither a start lead nor a
-  // rate servo holds it within a frame -- that needs one clock for both
-  // (an engine change). Only a real jump is corrected.
-  if (std::abs(ed::toSeconds(source) - audio_->position()) > 0.15)
-    audio_->seekTo(ed::toSeconds(source));
+  // The picture's own sound: its linked sound clip's (or, unlinked, its
+  // own) gain and fades and track switches.
+  if (preview_ != nullptr && current_clip_ != 0)
+    if (const auto ref = t.findClip(current_clip_)) {
+      const ed::Clip &picture = t.tracks[ref->track].clips[ref->index];
+      double gain = 0.0;
+      if (picture.link != 0) {
+        if (const auto partner = t.findClip(picture.link))
+          gain = soundGain(t.tracks[partner->track].clips[partner->index], partner->track);
+      } else {
+        gain = soundGain(picture, ref->track);
+      }
+      preview_->setVolume(base * gain);
+    }
 }
 
 void EditorController::stopAudio() {
-  if (audio_ != nullptr && audio_->playing())
-    audio_->pause();
-  audio_clip_ = 0;
+  for (AudioLane &lane : lanes_) {
+    if (lane.player != nullptr && lane.player->playing())
+      lane.player->pause();
+    lane.clip = 0;
+  }
 }
 
 void EditorController::play() {
@@ -1459,11 +1655,9 @@ void EditorController::play() {
   if (playhead_ >= end - project_.timeline().rate.frameTicks())
     setPlayheadTicks(0, false);
   shuttle_rate_ = 1.0;
-  if (preview_ != nullptr && preview_->rate() != 1.0)
-    preview_->setRate(1.0);
   setPlaying(true);
   if (const auto clip = videoClipAt(playhead_)) {
-    cueViewer(*clip, clip->in + (playhead_ - clip->start), true);
+    cueViewer(*clip, clip->sourceAt(playhead_), true);
     preCueNext();
     return;
   }
@@ -1501,7 +1695,8 @@ void EditorController::shuttle(int direction) {
   }
   shuttle_rate_ = std::min(4.0, shuttle_rate_ * 2);
   if (preview_ != nullptr)
-    preview_->setRate(shuttle_rate_);
+    if (const auto ref = project_.timeline().findClip(current_clip_))
+      preview_->setRate(previewRate(project_.timeline().tracks[ref->track].clips[ref->index], shuttle_rate_));
 }
 
 void EditorController::togglePlay() {
@@ -1551,13 +1746,443 @@ void EditorController::setPlayheadTicks(Ticks ticks, bool seekViewer) {
   if (ticks != playhead_) {
     playhead_ = ticks;
     emit playheadChanged();
+    updateOverlays();
   }
   if (playing_)
     followAudio();
+  updateMeter();
   if (!seekViewer)
     return;
   if (const auto clip = videoClipAt(playhead_))
-    cueViewer(*clip, clip->in + (playhead_ - clip->start), false);
+    cueViewer(*clip, clip->sourceAt(playhead_), false);
+}
+
+
+// ---------------------------------------------------------------------------
+// Clip properties
+// ---------------------------------------------------------------------------
+
+namespace {
+ed::Ticks secondsToTicks(double seconds) {
+  if (!std::isfinite(seconds) || seconds <= 0)
+    return 0;
+  return ed::Ticks(std::llround(std::min(seconds, 36000.0) * double(ed::kTicksPerSecond)));
+}
+std::int32_t unitToFixed(double value, double lo, double hi) {
+  if (!std::isfinite(value))
+    value = 0;
+  return std::int32_t(std::lround(std::clamp(value, lo, hi) * ed::kPlacementUnity));
+}
+} // namespace
+
+bool EditorController::setClipSound(int clipId, double gainDb, double fadeIn, double fadeOut) {
+  if (!editable(std::uint32_t(clipId)) || !std::isfinite(gainDb))
+    return false;
+  const auto gain = std::int32_t(std::lround(std::clamp(gainDb, -60.0, 12.0) * 100));
+  if (!project_.setClipSound(std::uint32_t(clipId), gain, secondsToTicks(fadeIn), secondsToTicks(fadeOut))) {
+    setStatus(QStringLiteral("The fades are longer than the clip."));
+    return false;
+  }
+  edited();
+  return true;
+}
+
+bool EditorController::setClipSpeed(int clipId, double percent) {
+  if (!editable(std::uint32_t(clipId)) || !std::isfinite(percent))
+    return false;
+  // On the engine's 1/64 grid (the preview plays exactly the export's speed).
+  const auto speed = std::int32_t(std::lround(std::clamp(percent, 25.0, 400.0) / 100.0 * ed::kSpeedUnity));
+  if (!project_.setClipSpeed(std::uint32_t(clipId), speed)) {
+    setStatus(QStringLiteral("At that speed the clip would overlap the next one."));
+    return false;
+  }
+  edited();
+  if (!playing_)
+    setPlayheadTicks(playhead_, true);
+  return true;
+}
+
+bool EditorController::setClipPlacement(int clipId, double x, double y, double scale, double opacity) {
+  if (!editable(std::uint32_t(clipId)))
+    return false;
+  if (!project_.setClipPlacement(std::uint32_t(clipId), unitToFixed(x, -1, 1), unitToFixed(y, -1, 1),
+                                 unitToFixed(scale, 0.05, 4), unitToFixed(opacity, 0, 1))) {
+    setStatus(QStringLiteral("Position, scale and opacity apply to clips on V2 and above."));
+    return false;
+  }
+  edited();
+  return true;
+}
+
+bool EditorController::linkSelection() {
+  const ed::Timeline &t = project_.timeline();
+  std::uint32_t video = 0, audio = 0;
+  for (const std::uint32_t id : selection_)
+    if (const auto ref = t.findClip(id))
+      (t.tracks[ref->track].kind == ed::TrackKind::Video ? video : audio) = id;
+  if (video == 0 || audio == 0 || !project_.link(video, audio)) {
+    setStatus(QStringLiteral("Select one picture and one sound clip of the same source, lined up, to link."));
+    return false;
+  }
+  edited();
+  return true;
+}
+
+bool EditorController::unlinkSelection() {
+  bool any = false;
+  for (const std::uint32_t id : std::vector<std::uint32_t>(selection_))
+    any |= project_.unlink(id);
+  if (any)
+    edited();
+  return any;
+}
+
+bool EditorController::addTitle() {
+  ed::Title look;
+  look.text = "Title";
+  look.size = std::max(24, project_.timeline().height / 12);
+  const auto media = project_.addTitle(look, 0);
+  if (!media)
+    return false;
+  // On the top video track, or a new one when V1 is the only one (a title
+  // usually lies over a picture).
+  const auto topVideo = [this]() -> std::optional<std::size_t> {
+    const auto &tracks = project_.timeline().tracks;
+    std::optional<std::size_t> top, count;
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < tracks.size(); ++i)
+      if (tracks[i].kind == ed::TrackKind::Video) {
+        top = i;
+        ++n;
+      }
+    count = n;
+    return *count >= 2 ? top : std::nullopt;
+  };
+  std::size_t steps = 1;
+  auto track = topVideo();
+  if (!track && project_.addTrack(ed::TrackKind::Video)) {
+    ++steps;
+    track = topVideo();
+  }
+  const Ticks length = 3 * ed::kTicksPerSecond;
+  std::optional<std::uint32_t> clip;
+  if (track)
+    clip = project_.overwriteClip(*track, *media, 0, length, playhead_);
+  if (clip) {
+    const Ticks fade = ed::snapToFrame(0.5, project_.timeline().rate);
+    project_.setClipSound(*clip, 0, fade, fade);
+    steps += 2;
+    selection_.assign(1, *clip);
+    selected_ = *clip;
+    emit selectionChanged();
+  }
+  project_.squash(steps);
+  edited();
+  return clip.has_value();
+}
+
+bool EditorController::setTitle(int mediaId, const QVariantMap &look) {
+  const ed::Media *m = project_.timeline().findMedia(std::uint32_t(mediaId));
+  if (m == nullptr || !m->title)
+    return false;
+  ed::Title t = *m->title;
+  if (look.contains(QStringLiteral("text")))
+    t.text = look.value(QStringLiteral("text")).toString().left(2000).toStdString();
+  if (look.contains(QStringLiteral("font")))
+    t.font = look.value(QStringLiteral("font")).toString().left(200).toStdString();
+  if (look.contains(QStringLiteral("size")))
+    t.size = std::clamp(look.value(QStringLiteral("size")).toInt(), 8, 1000);
+  if (look.contains(QStringLiteral("color"))) {
+    const QColor c(look.value(QStringLiteral("color")).toString());
+    if (c.isValid())
+      t.rgba = (std::uint32_t(c.red()) << 24) | (std::uint32_t(c.green()) << 16) | (std::uint32_t(c.blue()) << 8) |
+               std::uint32_t(c.alpha());
+  }
+  if (look.contains(QStringLiteral("align")))
+    t.align = ed::TitleAlign(std::clamp(look.value(QStringLiteral("align")).toInt(), 0, 2));
+  if (look.contains(QStringLiteral("place")))
+    t.place = ed::TitlePlace(std::clamp(look.value(QStringLiteral("place")).toInt(), 0, 2));
+  if (!project_.setTitle(std::uint32_t(mediaId), std::move(t)))
+    return false;
+  edited();
+  return true;
+}
+
+QStringList EditorController::fontFamilies() const { return QFontDatabase::families(); }
+
+// A title as the export sees it: drawn once, here, by Qt into a transparent
+// PNG at the output size, which the export loops as a still and the preview
+// shows over the viewer -- one bitmap, so the two are identical (ffmpeg's
+// drawtext would rasterise with FreeType and its own font lookup, which can
+// never match Qt's shaping and font fallback, and our LGPL FFmpeg is built
+// without it). Text is laid out inside the title-safe area (the frame's
+// central 80%), with a soft shadow so it reads over any picture.
+QString EditorController::titleImage(const ed::Media &media) {
+  if (!media.title)
+    return {};
+  const ed::Timeline &t = project_.timeline();
+  const ed::Title &look = *media.title;
+  QCryptographicHash hash(QCryptographicHash::Sha1);
+  hash.addData(QByteArray::fromStdString(look.text + '\x1f' + look.font));
+  hash.addData(QByteArray::number(look.size) + ':' + QByteArray::number(look.rgba) + ':' +
+               QByteArray::number(int(look.align)) + ':' + QByteArray::number(int(look.place)) + ':' +
+               QByteArray::number(t.width) + 'x' + QByteArray::number(t.height) + ":v1");
+  const QString dir = autosaveDirectory() + QStringLiteral("/../Editor Titles");
+  QDir().mkpath(dir);
+  const QString path = QDir::cleanPath(dir + QStringLiteral("/") + QString::fromLatin1(hash.result().toHex()) +
+                                       QStringLiteral(".png"));
+  if (QFileInfo::exists(path))
+    return path;
+  QImage image(t.width, t.height, QImage::Format_ARGB32_Premultiplied);
+  image.fill(Qt::transparent);
+  {
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::TextAntialiasing);
+    QFont font = look.font.empty() ? QFontDatabase::systemFont(QFontDatabase::TitleFont)
+                                   : QFont(QString::fromStdString(look.font));
+    font.setPixelSize(look.size);
+    font.setWeight(QFont::DemiBold);
+    painter.setFont(font);
+    const QRectF safe(t.width * 0.1, t.height * 0.1, t.width * 0.8, t.height * 0.8);
+    const int horizontal = look.align == ed::TitleAlign::Left    ? Qt::AlignLeft
+                           : look.align == ed::TitleAlign::Right ? Qt::AlignRight
+                                                                 : Qt::AlignHCenter;
+    const int vertical = look.place == ed::TitlePlace::Top      ? Qt::AlignTop
+                         : look.place == ed::TitlePlace::Middle ? Qt::AlignVCenter
+                                                                : Qt::AlignBottom;
+    const QString text = QString::fromStdString(look.text);
+    const int flags = horizontal | vertical | Qt::TextWordWrap;
+    const qreal shadow = std::max(1.0, look.size / 24.0);
+    painter.setPen(QColor(0, 0, 0, 150));
+    painter.drawText(safe.translated(shadow, shadow), flags, text);
+    painter.setPen(QColor(int(look.rgba >> 24), int((look.rgba >> 16) & 0xff), int((look.rgba >> 8) & 0xff),
+                          int(look.rgba & 0xff)));
+    painter.drawText(safe, flags, text);
+  }
+  QSaveFile out(path);
+  if (!out.open(QIODevice::WriteOnly) || !image.save(&out, "PNG") || !out.commit())
+    return {};
+  return path;
+}
+
+void EditorController::updateOverlays() {
+  const ed::Timeline &t = project_.timeline();
+  QVariantList overlays;
+  for (const ed::Track &track : t.tracks) {
+    if (track.kind != ed::TrackKind::Video || track.flags.hidden)
+      continue;
+    for (const ed::Clip &clip : track.clips) {
+      if (!(clip.start <= playhead_ && playhead_ < clip.end()))
+        continue;
+      const ed::Media *m = t.findMedia(clip.media);
+      if (m == nullptr || !m->isTitle())
+        continue;
+      const QString path = titleImage(*m);
+      if (path.isEmpty())
+        continue;
+      // The export fades a title's alpha linearly: the same ramp.
+      overlays.append(QVariantMap{{QStringLiteral("source"), QUrl::fromLocalFile(path)},
+                                  {QStringLiteral("opacity"),
+                                   wam_clip_gain(ed::toSeconds(playhead_ - clip.start), ed::toSeconds(clip.duration()),
+                                                 ed::toSeconds(clip.fade_in), ed::toSeconds(clip.fade_out), 0)}});
+    }
+  }
+  if (overlays == title_overlays_)
+    return;
+  title_overlays_ = overlays;
+  emit overlayChanged();
+}
+
+// From the cached 100-per-second peaks of every clip heard at the playhead,
+// each at its gain and fades, summed as amplitudes (a ceiling for the real
+// mix, which can only be quieter where sources cancel). Instant attack and
+// a 20 dB/s fall, by the Rust core.
+void EditorController::updateMeter() {
+  double input = -90.0;
+  if (playing_) {
+    const ed::Timeline &t = project_.timeline();
+    double amplitude = 0.0;
+    for (std::size_t i = 0; i < t.tracks.size(); ++i)
+      for (const ed::Clip &clip : t.tracks[i].clips) {
+        if (!(clip.start <= playhead_ && playhead_ < clip.end()))
+          continue;
+        const bool video = t.tracks[i].kind == ed::TrackKind::Video;
+        if (video && clip.link != 0)
+          continue;  // heard through its linked sound clip
+        const std::vector<std::uint8_t> *peaks = art_->peaks(clip.media);
+        if (peaks == nullptr || peaks->empty())
+          continue;
+        const std::int64_t at =
+            clip.sourceAt(playhead_) * EditorMediaArt::kPeaksPerSecond / ed::kTicksPerSecond;
+        const std::int64_t count = std::int64_t(peaks->size() / 2);
+        const std::int64_t from = std::clamp<std::int64_t>(at - 2, 0, count);
+        const std::int64_t to = std::clamp<std::int64_t>(at + 3, 0, count);
+        if (to <= from)
+          continue;
+        const double db = wam_peak_dbfs(peaks->data() + from * 2, std::size_t(to - from), soundGain(clip, i));
+        if (db > -90.0)
+          amplitude += std::pow(10.0, db / 20.0);
+      }
+    if (amplitude > 0)
+      input = std::max(-90.0, 20.0 * std::log10(amplitude));
+  }
+  const double dt = meter_clock_.isValid() ? double(meter_clock_.restart()) / 1000.0 : 0.0;
+  if (!meter_clock_.isValid())
+    meter_clock_.start();
+  const double shown = playing_ ? wam_meter_step(meter_db_, input, dt, 20.0) : -90.0;
+  if (std::abs(shown - meter_db_) < 0.05)
+    return;
+  meter_db_ = shown;
+  emit meterChanged();
+}
+
+// ---------------------------------------------------------------------------
+// Robustness: relink, collect, autosave
+// ---------------------------------------------------------------------------
+
+void EditorController::relinkMedia(int mediaId, const QUrl &file) {
+  const ed::Media *m = project_.timeline().findMedia(std::uint32_t(mediaId));
+  if (m == nullptr || m->isTitle() || !file.isLocalFile())
+    return;
+  const QString path = QFileInfo(file.toLocalFile()).absoluteFilePath();
+  QString error;
+  const auto ffprobe = resolveTool("FFprobe", "ffprobe", &error);
+  if (ffprobe.empty()) {
+    setStatus(error);
+    return;
+  }
+  const ed::Media before = *m;
+  QPointer<EditorController> self(this);
+  runProbe(this, ed::buildStreamProbe(ffprobe, filesystemPath(path)), 4 << 20,
+           [self, before, path](std::optional<QByteArray> output) {
+    if (!self)
+      return;
+    std::optional<ed::SourceFacts> facts;
+    if (output)
+      facts = ed::parseStreamProbe(std::string_view(output->constData(), size_t(output->size())));
+    const QString name = QFileInfo(path).fileName();
+    // The same kinds of stream, and long enough for every clip using it.
+    if (!facts || facts->has_video != before.has_video || facts->has_audio != before.has_audio ||
+        !self->project_.relinkMedia(before.id, path.toUtf8().toStdString(), facts->duration)) {
+      self->setStatus(QStringLiteral("%1 cannot stand in for %2: it lacks a stream or is too short.")
+                          .arg(name, displayName(before)));
+      emit self->importFinished(path, false);
+      return;
+    }
+    self->facts_[before.id] = *facts;
+    if (const ed::Media *m = self->project_.timeline().findMedia(before.id))
+      self->requestArt(*m);
+    if (facts->has_video)
+      self->probeKeyframes(before.id, path);
+    self->edited();
+    self->setStatus(QStringLiteral("Relinked %1.").arg(name));
+    emit self->importFinished(path, true);
+  });
+}
+
+void EditorController::collectFiles(const QUrl &folder) {
+  if (!folder.isLocalFile())
+    return;
+  const QDir target(folder.toLocalFile());
+  if (!target.exists() && !QDir().mkpath(target.absolutePath())) {
+    setStatus(QStringLiteral("Could not create that folder."));
+    return;
+  }
+  // KNOWN CEILING: copies on this thread; fine for a hand-cut project's
+  // handful of sources, a progress sheet would want a worker for large ones.
+  int copied = 0;
+  for (const ed::Media &m : std::vector<ed::Media>(project_.timeline().media)) {
+    if (m.isTitle())
+      continue;
+    const QFileInfo source(fromUtf8(m.path));
+    if (!source.isFile())
+      continue;
+    QString name = source.fileName();
+    for (int n = 2; QFileInfo::exists(target.filePath(name)) &&
+                    QFileInfo(target.filePath(name)).canonicalFilePath() != source.canonicalFilePath();
+         ++n)
+      name = QStringLiteral("%1 %2.%3").arg(source.completeBaseName()).arg(n).arg(source.suffix());
+    const QString destination = target.filePath(name);
+    if (QFileInfo(destination).canonicalFilePath() != source.canonicalFilePath() &&
+        !QFile::copy(source.absoluteFilePath(), destination)) {
+      setStatus(QStringLiteral("Could not copy %1.").arg(source.fileName()));
+      return;
+    }
+    if (project_.relinkMedia(m.id, QFileInfo(destination).absoluteFilePath().toUtf8().toStdString(), m.duration))
+      ++copied;
+  }
+  if (copied > 1)
+    project_.squash(std::size_t(copied));
+  edited();
+  setStatus(QStringLiteral("Collected %1 source file(s) into %2.").arg(copied).arg(target.dirName()));
+}
+
+QString EditorController::autosaveDirectory() {
+#if defined(Q_OS_MACOS)
+  return QDir::homePath() + QStringLiteral("/Library/Application Support/WAM/Editor Autosave");
+#else
+  return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/Editor Autosave");
+#endif
+}
+
+void EditorController::autosave() {
+  if (project_.revision() == autosaved_revision_ || !dirty() || recovery_available_)
+    return;
+  const QString dir = autosaveDirectory();
+  QDir().mkpath(dir);
+  QSaveFile out(dir + QStringLiteral("/autosave.wamedit"));
+  const std::string text = ed::serialize(project_.timeline());
+  if (!out.open(QIODevice::WriteOnly) || out.write(text.data(), qint64(text.size())) != qint64(text.size()) ||
+      !out.commit())
+    return;
+  QSaveFile origin(dir + QStringLiteral("/autosave.origin"));
+  if (origin.open(QIODevice::WriteOnly)) {
+    origin.write(project_path_.toUtf8());
+    origin.commit();
+  }
+  autosaved_revision_ = project_.revision();
+}
+
+void EditorController::clearAutosave() {
+  QFile::remove(autosaveDirectory() + QStringLiteral("/autosave.wamedit"));
+  QFile::remove(autosaveDirectory() + QStringLiteral("/autosave.origin"));
+  autosaved_revision_ = project_.revision();
+}
+
+void EditorController::recoverAutosave() {
+  const QString dir = autosaveDirectory();
+  QFile in(dir + QStringLiteral("/autosave.wamedit"));
+  if (!in.open(QIODevice::ReadOnly)) {
+    discardAutosave();
+    return;
+  }
+  const QByteArray bytes = in.read(qint64(ed::kMaximumProjectBytes) + 1);
+  std::string error;
+  auto timeline = ed::parse(std::string_view(bytes.constData(), size_t(bytes.size())), &error);
+  QFile origin(dir + QStringLiteral("/autosave.origin"));
+  const QString path = origin.open(QIODevice::ReadOnly) ? QString::fromUtf8(origin.readAll()) : QString();
+  recovery_available_ = false;
+  emit recoveryChanged();
+  if (!timeline) {
+    setStatus(QStringLiteral("The autosave could not be read (%1).").arg(fromUtf8(error)));
+    clearAutosave();
+    return;
+  }
+  newProject();
+  project_.reset(*timeline);
+  // Unsaved until saved: the recovered edits are not in any project file.
+  saved_ = ed::emptyTimeline();
+  project_path_ = path;
+  edited();
+  reprobeSources();
+  setStatus(QStringLiteral("Recovered unsaved changes. Save to keep them."));
+}
+
+void EditorController::discardAutosave() {
+  recovery_available_ = false;
+  emit recoveryChanged();
+  clearAutosave();
 }
 
 } // namespace wam::qt

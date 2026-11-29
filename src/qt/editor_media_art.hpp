@@ -8,6 +8,8 @@
 
 #include <cstdint>
 #include <deque>
+#include <unordered_map>
+#include <vector>
 #include <memory>
 
 class QProcess;
@@ -39,6 +41,13 @@ public:
   void cancel();
   // {"<media id>": {"filmstrip": url, "frames": K, "waveLight": url, "waveDark": url}}
   [[nodiscard]] QVariantMap art() const { return art_; }
+  // A source's peak pairs (min, max bytes), kPeaksPerSecond of them per
+  // second of source; null until its waveform is made.
+  [[nodiscard]] const std::vector<std::uint8_t> *peaks(std::uint32_t media) const {
+    const auto found = peaks_.find(media);
+    return found == peaks_.end() ? nullptr : &found->second;
+  }
+  static constexpr int kPeaksPerSecond = 100;
 
   static constexpr qint64 kCacheBudgetBytes = 512ll << 20;
   static constexpr int kStripHeight = 90;   // pixels, for 2x displays at 45 pt
@@ -68,6 +77,7 @@ private:
   int running_ = 0;
   QHash<QProcess *, Job> processes_;
   QVariantMap art_;
+  std::unordered_map<std::uint32_t, std::vector<std::uint8_t>> peaks_;
 };
 
 } // namespace wam::qt

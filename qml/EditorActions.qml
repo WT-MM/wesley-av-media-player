@@ -256,6 +256,31 @@ QtObject {
         enabled: actions.selectedHasDissolve && actions.idle
         onActivated: actions.editor.removeDissolve(actions.editor.selectedClip)
     }
+    readonly property bool selectedLinked: {
+        const ids = actions.editor.selection;
+        for (const t of actions.editor.tracks)
+            for (const c of t.clips)
+                if (c.link && ids.indexOf(c.id) >= 0)
+                    return true;
+        return false;
+    }
+    readonly property PlayerActions.Command linkClips: PlayerActions.Command {
+        text: "Link Picture and Sound"
+        enabled: actions.editor.selection.length === 2 && !actions.selectedLinked && actions.idle
+        onActivated: actions.editor.linkSelection()
+    }
+    readonly property PlayerActions.Command unlinkClips: PlayerActions.Command {
+        text: "Unlink Picture and Sound"
+        enabled: actions.selectedLinked && actions.idle
+        onActivated: actions.editor.unlinkSelection()
+    }
+    readonly property PlayerActions.Command addTitle: PlayerActions.Command {
+        text: "Add Title"
+        key: "Ctrl+T"
+        keyName: "⌘T"
+        enabled: actions.idle
+        onActivated: actions.editor.addTitle()
+    }
     readonly property PlayerActions.Command addVideoTrack: PlayerActions.Command {
         text: "Add Video Track"
         enabled: actions.editor.tracks.length < 16 && actions.idle
@@ -312,6 +337,16 @@ QtObject {
         key: "Ctrl+Shift+S"
         keyName: "⇧⌘S"
         onActivated: actions.view.showSaveProjectDialog()
+    }
+    readonly property PlayerActions.Command relinkMedia: PlayerActions.Command {
+        text: "Relink Missing Media…"
+        enabled: actions.editor.missingMedia.length > 0 && actions.idle
+        onActivated: actions.view.showRelinkDialog()
+    }
+    readonly property PlayerActions.Command collectFiles: PlayerActions.Command {
+        text: "Collect Files…"
+        enabled: actions.editor.media.length > 0 && actions.idle
+        onActivated: actions.view.showCollectDialog()
     }
     readonly property PlayerActions.Command exportMovie: PlayerActions.Command {
         text: "Export…"

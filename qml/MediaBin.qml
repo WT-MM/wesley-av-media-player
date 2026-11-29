@@ -43,7 +43,7 @@ Item {
     function beginDrag(area, item, x, y) {
         bin.dragProxy.mediaId = item.id;
         bin.dragProxy.label = item.name;
-        bin.dragProxy.seconds = item.duration;
+        bin.dragProxy.seconds = item.title ? 3 : item.duration;
         pressPoint = Qt.point(x, y);
     }
     function follow(area, x, y) {
@@ -203,7 +203,7 @@ Item {
             color: ListView.isCurrentItem ? (list.activeFocus ? bin.theme.accentSoft : bin.theme.hover)
                  : rowArea.containsMouse ? bin.theme.hover : "transparent"
             Accessible.role: Accessible.ListItem
-            Accessible.name: modelData.name + ", " + bin.shortTime(modelData.duration)
+            Accessible.name: modelData.name + (modelData.title ? ", title" : ", " + bin.shortTime(modelData.duration))
                 + (modelData.hasVideo ? ", " + modelData.width + " by " + modelData.height : ", audio only")
 
             Thumb {
@@ -228,7 +228,7 @@ Item {
                 }
                 Text {
                     width: columns.durationWidth
-                    text: bin.shortTime(row.modelData.duration)
+                    text: row.modelData.title ? "—" : bin.shortTime(row.modelData.duration)
                     color: bin.theme.text2
                     font.pixelSize: bin.theme.small
                     font.family: bin.theme.mono
@@ -236,7 +236,7 @@ Item {
                 Text {
                     width: columns.resolutionWidth
                     visible: width > 0
-                    text: row.modelData.hasVideo ? row.modelData.width + "×" + row.modelData.height : "Audio"
+                    text: row.modelData.title ? "Title" : row.modelData.hasVideo ? row.modelData.width + "×" + row.modelData.height : "Audio"
                     color: bin.theme.text2
                     font.pixelSize: bin.theme.small
                 }
@@ -299,7 +299,7 @@ Item {
             width: GridView.view.cellWidth
             height: GridView.view.cellHeight
             Accessible.role: Accessible.ListItem
-            Accessible.name: modelData.name + ", " + bin.shortTime(modelData.duration)
+            Accessible.name: modelData.name + (modelData.title ? ", title" : ", " + bin.shortTime(modelData.duration))
             Rectangle {
                 anchors.fill: parent
                 anchors.margins: 3

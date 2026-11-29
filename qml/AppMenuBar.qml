@@ -94,6 +94,8 @@ Platform.MenuBar {
         EditorMenuItem { name: "saveProject" }
         EditorMenuItem { name: "saveProjectAs" }
         EditorMenuItem { name: "importMedia" }
+        EditorMenuItem { name: "relinkMedia" }
+        EditorMenuItem { name: "collectFiles" }
         EditorMenuItem { name: "exportMovie" }
         Platform.MenuSeparator {}
         // Follows the editor while it has focus: Cmd-W is a menu key
@@ -140,6 +142,9 @@ Platform.MenuBar {
         EditorMenuItem { name: "split" }
         EditorMenuItem { name: "addDissolve" }
         EditorMenuItem { name: "removeDissolve" }
+        EditorMenuItem { name: "addTitle" }
+        EditorMenuItem { name: "linkClips" }
+        EditorMenuItem { name: "unlinkClips" }
         Platform.MenuSeparator {}
         EditorMenuItem { name: "moveEarlier" }
         EditorMenuItem { name: "moveLater" }

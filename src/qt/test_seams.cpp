@@ -356,16 +356,22 @@ void reportEditor(const EditorController &editor) {
     QStringList names;
     for (const QVariant &clip : map.value(QStringLiteral("clips")).toList()) {
       const QVariantMap c = clip.toMap();
-      clips.append(QJsonObject{{"id", c.value("id").toInt()}, {"media", c.value("mediaId").toInt()},
-                               {"name", c.value("name").toString()}, {"start", c.value("start").toDouble()},
-                               {"dur", c.value("duration").toDouble()}, {"in", c.value("inPoint").toDouble()},
-                               {"out", c.value("outPoint").toDouble()}});
+      QJsonObject json = QJsonObject::fromVariantMap(c);
+      json.insert("media", c.value("mediaId").toInt());
+      json.insert("dur", c.value("duration").toDouble());
+      json.insert("in", c.value("inPoint").toDouble());
+      json.insert("out", c.value("outPoint").toDouble());
+      clips.append(json);
       names.append(QStringLiteral("%1@%2+%3").arg(c.value("id").toInt()).arg(c.value("start").toDouble())
                        .arg(c.value("duration").toDouble()));
     }
     tracks.append(clips);
-    summary.append(map.value(QStringLiteral("name")).toString() + QLatin1Char('[') + names.join(QLatin1Char(' ')) +
-                   QLatin1Char(']'));
+    QString switches;
+    for (const char *flag : {"locked", "muted", "solo", "hidden"})
+      if (map.value(QLatin1String(flag)).toBool())
+        switches += QLatin1Char(flag[0]);
+    summary.append(map.value(QStringLiteral("name")).toString() + switches + QLatin1Char('[') +
+                   names.join(QLatin1Char(' ')) + QLatin1Char(']'));
   }
   const PlayerController *player = editor.previewPlayer();
   Report(QLatin1StringView("EDITOR"))
@@ -389,6 +395,11 @@ void reportEditor(const EditorController &editor) {
       .add("anative", editor.audioPlayer() != nullptr && editor.audioPlayer()->playingNatively())
       .add("tracks", summary.join(QLatin1Char(' ')), tracks)
       .add("selection", QString::number(editor.selection().size()), QJsonArray::fromVariantList(editor.selection()))
+      .add("lanes", int(editor.audioPlayers().size()))
+      .add("meter", editor.meterDb(), 1)
+      .add("titles", int(editor.titleOverlays().size()))
+      .add("missing", int(editor.missingMedia().size()))
+      .add("recovery", editor.recoveryAvailable())
       .add("markin", editor.markIn(), 4)
       .add("markout", editor.markOut(), 4)
       .add("status", editor.status());
@@ -754,6 +765,46 @@ constexpr Verb kVerbs[] = {
        }
      }},
     // editortrim:<track>:<index>:<start|end>:<seconds>: drag that clip edge there.
+    // editorclip:<track>:<index>:sound|speed|place|link|unlink[:values...]
+    // -- the inspector's edits on one clip (link: with the clip at
+    // <track2>:<index2>, given as the values).
+    {QLatin1StringView("editorclip"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr) return;
+       const auto clipAt = [e](int t, int i) {
+         const auto &tracks = e->timeline().tracks;
+         return std::size_t(t) < tracks.size() && std::size_t(i) < tracks[std::size_t(t)].clips.size()
+                    ? int(tracks[std::size_t(t)].clips[std::size_t(i)].id) : 0;
+       };
+       const int id = clipAt(c.fields.value(1).toInt(), c.fields.value(2).toInt());
+       const QString what = c.fields.value(3);
+       if (what == QLatin1String("sound")) e->setClipSound(id, c.number(4), c.number(5), c.number(6));
+       else if (what == QLatin1String("speed")) e->setClipSpeed(id, c.number(4));
+       else if (what == QLatin1String("place")) e->setClipPlacement(id, c.number(4), c.number(5), c.number(6), c.number(7));
+       else if (what == QLatin1String("link") || what == QLatin1String("unlink")) {
+         e->selectClip(id, 0);
+         if (what == QLatin1String("link")) {
+           e->selectClip(clipAt(c.fields.value(4).toInt(), c.fields.value(5).toInt()), 2);
+           e->linkSelection();
+         } else {
+           e->unlinkSelection();
+         }
+       }
+     }},
+    // editortitle:<text>: a title at the playhead ("|" = newline).
+    {QLatin1StringView("editortitle"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr || !e->addTitle()) return;
+       const auto ref = e->timeline().findClip(std::uint32_t(e->selectedClip()));
+       if (!ref) return;
+       const auto media = e->timeline().tracks[ref->track].clips[ref->index].media;
+       e->setTitle(int(media), QVariantMap{{QStringLiteral("text"), c.fields.mid(1).join(QLatin1Char(':')).replace(QLatin1Char('|'), QLatin1Char('\n'))}});
+     }},
+    // editorflag:<track>:locked|muted|solo|hidden:<0|1>
+    {QLatin1StringView("editorflag"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c))
+         e->setTrackFlag(c.fields.value(1).toInt(), c.fields.value(2), c.fields.value(3) == QLatin1String("1"));
+     }},
     {QLatin1StringView("editortrim"), [](const VerbContext &c) {
        if (EditorController *e = editorOf(c)) {
          const auto &tracks = e->timeline().tracks;

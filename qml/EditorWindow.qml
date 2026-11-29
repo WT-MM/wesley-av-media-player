@@ -59,6 +59,12 @@ Window {
     function showExportSheet() {
         exportSheet.open();
     }
+    function showRelinkDialog() {
+        relinkDialog.open();
+    }
+    function showCollectDialog() {
+        collectDialog.open();
+    }
 
     title: (editor.dirty ? "• " : "") + editor.projectName + " — WAM Editor"
     width: 1440
@@ -432,6 +438,105 @@ Window {
         nameFilters: ["WAM projects (*.wamedit)", "All files (*)"]
         onAccepted: root.model.openProject(selectedFile)
     }
+    // ---- Robustness -----------------------------------------------------------
+    // Sources that are gone, each with a Locate… button; it opens by itself
+    // when a project opens with missing files.
+    Dialog {
+        id: relinkDialog
+        objectName: "relinkDialog"
+        title: "Relink Missing Media"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(520, root.width - 40)
+        standardButtons: Dialog.Close
+        property int locating: 0
+        property bool shownFor: false
+        readonly property var missing: root.model.media.filter(m => m.missing)
+        onMissingChanged: if (missing.length === 0 && visible) close()
+        contentItem: Column {
+            spacing: 8
+            Text {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: relinkDialog.missing.length + " source file(s) cannot be found. Locate each one; a file "
+                      + "with the same kinds of stream that is long enough for its clips takes its place."
+                color: root.theme.text
+                font.pixelSize: root.theme.body
+            }
+            Repeater {
+                model: relinkDialog.missing
+                Item {
+                    required property var modelData
+                    width: parent.width
+                    height: 30
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - locate.width - 8
+                        text: parent.modelData.path
+                        elide: Text.ElideMiddle
+                        color: root.theme.text2
+                        font.pixelSize: root.theme.small
+                    }
+                    EditorButton {
+                        id: locate
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        theme: root.theme
+                        label: "Locate…"
+                        tip: "Locate " + parent.modelData.name
+                        onClicked: {
+                            relinkDialog.locating = parent.modelData.id;
+                            locateDialog.open();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    FileDialog {
+        id: locateDialog
+        title: "Locate Media"
+        fileMode: FileDialog.OpenFile
+        onAccepted: root.model.relinkMedia(relinkDialog.locating, selectedFile)
+    }
+    FolderDialog {
+        id: collectDialog
+        title: "Collect Files Into"
+        onAccepted: root.model.collectFiles(selectedFolder)
+    }
+    Connections {
+        target: root.model
+        function onProjectChanged() {
+            if (root.model.missingMedia.length > 0 && !relinkDialog.visible && !relinkDialog.shownFor)
+                relinkDialog.open();
+            relinkDialog.shownFor = root.model.missingMedia.length > 0;
+        }
+    }
+    // An autosave from a session that did not end cleanly.
+    Dialog {
+        id: recoveryDialog
+        objectName: "recoveryDialog"
+        title: "Recover Unsaved Changes?"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(440, root.width - 40)
+        visible: root.model.recoveryAvailable
+        closePolicy: Popup.NoAutoClose
+        contentItem: Text {
+            wrapMode: Text.WordWrap
+            text: "The editor did not close normally last time, and it kept a copy of your unsaved edits. "
+                  + "Recover them, or discard them?"
+            color: root.theme.text
+            font.pixelSize: root.theme.body
+        }
+        footer: DialogButtonBox {
+            Button { text: "Discard"; DialogButtonBox.buttonRole: DialogButtonBox.DestructiveRole }
+            Button { text: "Recover"; DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
+            onAccepted: root.model.recoverAutosave()
+            onDiscarded: root.model.discardAutosave()
+        }
+    }
+
     FileDialog {
         id: saveProjectDialog
         title: "Save Project"

@@ -255,7 +255,7 @@ elif case == 'editor':
     check(len(rows[3]['tracks'][0]) == 3 and rows[3]['redo'] == 1, 'Undo restores the clip')
     done = of(reports, 'test_editor_export')
     check(done and done[0]['ok'] == 1, 'The export finishes: ' + str(done))
-    check(project.read_text().startswith('wam-timeline 2\n'), 'The project saves')
+    check(project.read_text().startswith('wam-timeline 3\n'), 'The project saves')
     ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
     probe = subprocess.run([ffprobe, '-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries',
                             'stream=nb_read_frames', '-of', 'csv=p=0', str(exported)],
@@ -345,7 +345,9 @@ elif case == 'editorgestures':
     layout = of(reports, 'test_editor_layout')[-1]
     bx, by, bw, bh = layout['items']['binList']
     lx, ly, lw, lh = layout['items']['timelineLanes']
-    v1, a1 = ly + 46, ly + 92 + 32
+    # A picture with sound brings its linked sound to A1, so the bed goes on
+    # an A2 added first.
+    v1, a1, a2 = ly + 46, ly + 92 + 32, ly + 156 + 32
     row = lambda i: (round(bx + 60), round(by + 34 * i + 17))
 
     def drag(p, q, steps=6, mods=''):
@@ -358,13 +360,13 @@ elif case == 'editorgestures':
         return [f'editormouse:click:{p[0]}:{p[1]}' + ((':' + mods) if mods else '') + '@150']
 
     fit = lambda seconds: (lw - 24) / seconds   # TimelinePanel.zoomToFit
-    s = ['action:0:openEditor@1500'] + imports
+    s = ['action:0:openEditor@1500'] + imports + ['editoraction:addAudioTrack@300']
     s += drag(row(0), (round(lx + 2), round(v1))) + ['editorreport@700']                      # talk -> V1 @0, fits 8 s
     pps = fit(8)
     s += drag(row(1), (round(lx + 8 * pps), round(v1))) + ['editorreport@700',                # cut -> V1 @8
                                                            'editoraction:zoomToFit@200']
     pps = fit(14)
-    s += drag(row(2), (round(lx + 1 * pps), round(a1))) + ['editorreport@700']               # bed -> A1 @1
+    s += drag(row(2), (round(lx + 1 * pps), round(a2))) + ['editorreport@700']               # bed -> A2 @1
     s += ['editoraction:bladeTool@150'] + click((round(lx + 4 * pps), round(v1))) + ['editorreport@400',
                                                                                       'editoraction:selectTool@150']
     s += click((round(lx + 6 * pps), round(v1))) + click((round(lx + 11 * pps), round(v1)), 'shift') + ['editorreport@300']
@@ -378,11 +380,15 @@ elif case == 'editorgestures':
     check(len(rows) == 8, f'all reports arrived: {len(rows)}')
     check(starts(rows[0], 0) == [(0, 8)], f'bin drag inserts on V1 at 0: {starts(rows[0], 0)}')
     check(starts(rows[1], 0) == [(0, 8), (8, 6)], f'second drag lands at the first clip\'s end: {starts(rows[1], 0)}')
-    check(starts(rows[2], 1) == [(1, 8)], f'audio drag lands on A1 at 1 s: {starts(rows[2], 1)}')
+    check(starts(rows[2], 1) == starts(rows[1], 0), f'each picture brought its linked sound: {starts(rows[2], 1)}')
+    check(starts(rows[2], 2) == [(1, 8)], f'audio drag lands on A2 at 1 s: {starts(rows[2], 2)}')
     check(starts(rows[3], 0) == [(0, 4), (4, 4), (8, 6)], f'blade cuts at 4 s: {starts(rows[3], 0)}')
-    check(len(rows[4]['selection']) == 2, f'shift-click adds to the selection: {rows[4]["selection"]}')
+    check(starts(rows[3], 1) == starts(rows[3], 0), f'the blade cuts the linked sound too: {starts(rows[3], 1)}')
+    # Linked partners are picked with their clips: two pictures, two sounds.
+    check(len(rows[4]['selection']) == 4, f'shift-click adds to the selection: {rows[4]["selection"]}')
     check(starts(rows[5], 0) == [(0, 4), (5, 4), (9, 6)], f'both selected clips move +1 s: {starts(rows[5], 0)}')
-    check(len(rows[6]['selection']) == 3, f'the rubber band selects across tracks: {rows[6]["selection"]}')
+    check(starts(rows[5], 1) == starts(rows[5], 0), f'their linked sound moves with them: {starts(rows[5], 1)}')
+    check(len(rows[6]['selection']) == 5, f'the rubber band selects across tracks: {rows[6]["selection"]}')
     check(rows[7]['markin'] == 1 and rows[7]['markout'] == 3, 'I/O marks')
 elif case == 'editortracks':
     # Tracks, a dissolve and A1 preview sound: V1 = two clips joined by a
@@ -409,7 +415,7 @@ elif case == 'editortracks':
         'editordrop:0:0:0@1500', 'editortrim:0:0:end:4@200',            # a: 0-4 s, 2 s handle after
         'editordrop:1:0:4@200', 'editortrim:0:1:start:5@200',          # b: in 1 s
         'editormove:0:1:4@200',                                         # b back to 4 s: 4-9 s
-        'editordrop:3:1:0.5@200',                                       # bed on A1 at 0.5 s
+        'editoraction:addAudioTrack@200', 'editordrop:3:2:0.5@200',     # bed on A2 at 0.5 s (A1: linked sound)
         'editoraction:addVideoTrack@200', 'editordrop:2:1:6@200',       # pip on V2 at 6 s
         'editorselect:0:0@200', 'editoraction:addDissolve@200', 'editorreport@300',
         'editorplayhead:1@300', 'editoraction:playPause@300', 'editorreport@1600',
@@ -421,11 +427,15 @@ elif case == 'editortracks':
     first = rows[0]['tracks']
     check([(round(c['start'], 2), round(c['dur'], 2)) for c in first[0]] == [(0, 4), (4, 5)], f'V1 layout: {first[0]}')
     check(len(first[1]) == 1 and round(first[1][0]['start'], 2) == 6, f'V2 holds the overlay: {first[1]}')
-    check(len(first[2]) == 1, f'A1 holds the bed: {first[2]}')
+    check([(round(c['start'], 2), round(c['dur'], 2), c['link'] > 0) for c in first[2]] == [(0, 4, True), (4, 5, True)],
+          f'A1 holds the pictures\' linked sound, trimmed and moved with them: {first[2]}')
+    check(len(first[3]) == 1, f'A2 holds the bed: {first[3]}')
+    # The linked sound plays through the picture's own session; the first
+    # audio lane carries the bed.
     playing = rows[1]
-    check(playing['aplaying'] == 1 and playing['asource'] == 'bed.m4a', f'A1 sounds while playing: {playing}')
+    check(playing['aplaying'] == 1 and playing['asource'] == 'bed.m4a', f'A2 sounds while playing: {playing}')
     check(abs(playing['apos'] - (playing['playhead'] - 0.5)) < 0.25,
-          f'A1 follows the playhead: apos {playing["apos"]} playhead {playing["playhead"]}')
+          f'A2 follows the playhead: apos {playing["apos"]} playhead {playing["playhead"]}')
     done = of(reports, 'test_editor_export')
     check(done and done[0]['ok'] == 1, f'export finishes: {done}')
     ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'

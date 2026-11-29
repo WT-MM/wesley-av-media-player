@@ -896,6 +896,13 @@ void Project::reset(Timeline timeline) {
   ++revision_;
 }
 
+bool Project::squash(std::size_t steps) {
+  if (steps == 0 || steps > past_.size()) return false;
+  // past_ holds the state before each edit: keep the oldest of the folded.
+  past_.erase(past_.end() - static_cast<std::ptrdiff_t>(steps) + 1, past_.end());
+  return true;
+}
+
 bool Project::setTrackFlags(std::size_t track, TrackFlags flags) {
   if (track >= timeline_.tracks.size() || timeline_.tracks[track].flags == flags) return false;
   timeline_.tracks[track].flags = flags;

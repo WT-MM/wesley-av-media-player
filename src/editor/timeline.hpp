@@ -280,6 +280,10 @@ class Project {
   std::optional<std::uint32_t> addTitle(Title title, Ticks duration);
   bool setTitle(std::uint32_t media, Title title);
 
+  // Folds the last `steps` edits into one undo step (a compound gesture,
+  // such as dropping a picture with its linked sound). False if fewer exist.
+  bool squash(std::size_t steps);
+
   // Track switches: not an edit (no undo step) and kept across undo/redo.
   bool setTrackFlags(std::size_t track, TrackFlags flags);
 
