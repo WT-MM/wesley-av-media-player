@@ -7,6 +7,7 @@
 
 #include "support/fake_host_clock.hpp"
 #include "support/property.hpp"
+#include "support/router_environment.hpp"
 
 #include <cmath>
 #include <memory>
@@ -248,9 +249,79 @@ void aFullRingFeedsFourPeriodsAtFourTimesSpeed() {
   });
 }
 
+// S-04 (9afa2fb, f1d9f0b #27, 6f9eeb3): unsupported media ended in a protocol
+// failure, a retire deadlock and a CPU spin instead of the fallback; and a
+// native phase that never answered could only be expired by faking a
+// million-tick timeout. Rule: whatever goes wrong on the native side of an
+// open -- Unsupported, a failure, or silence the host expires, at prepare or
+// at start -- and whatever the user does meanwhile (another open, pause,
+// rate, stop), a backend that then answers faithfully brings the router to
+// rest in a bounded number of commands, playing the file last opened (natively
+// or through the fallback) or idle if the last word was stop.
+void anyNativeMisfortuneEndsInPlaybackOrIdle() {
+  using wam::test::Misfortune;
+  namespace router = wam::media::playback_router;
+  forAll("S-04 any native misfortune ends in playback or idle", 0x5401, 3000,
+         [](Random& random, std::ostream& describe) {
+    router::PlaybackRouter machine;
+    wam::test::RouterEnvironment backend(machine);
+    std::uint64_t wantSource = 0;  // 0: stopped
+    bool nativeHealthy = true;
+    const int steps = static_cast<int>(random.range(1, 14));
+    for (int step = 0; step < steps; ++step) {
+      const auto choice = random.range(0, 9);
+      if (choice <= 2 || step == 0) {
+        wantSource = static_cast<std::uint64_t>(random.range(1, 5));
+        const bool eligible = random.chance(3, 4);
+        describe << " open" << wantSource << (eligible ? "n" : "f");
+        backend.take(machine.open(
+            {{wantSource},
+             eligible ? router::Route::NativeEligibleLocal
+                      : router::Route::FallbackOnly,
+             0.0, random.chance(1, 2)},
+            backend.tick()));
+      } else if (choice == 3) {
+        describe << " stop";
+        wantSource = 0;
+        backend.take(machine.stop(backend.tick()));
+      } else if (choice == 4) {
+        backend.take(machine.setPaused(random.chance(1, 2), backend.tick()));
+      } else if (choice == 5) {
+        backend.take(machine.setRate(random.chance(1, 2) ? 2.0 : 0.5,
+                                     backend.tick()));
+      } else if (!backend.idle()) {
+        constexpr Misfortune kKinds[] = {
+            Misfortune::None, Misfortune::None, Misfortune::Unsupported,
+            Misfortune::Failed, Misfortune::Silent};
+        const Misfortune misfortune = random.pick(kKinds);
+        describe << " answer" << static_cast<int>(misfortune);
+        nativeHealthy = nativeHealthy && misfortune == Misfortune::None;
+        backend.answer(misfortune);
+      }
+    }
+    if (!backend.settle()) {
+      describe << "; still issuing commands after 64 answers";
+      return false;
+    }
+    const router::Snapshot rest = machine.snapshot();
+    describe << "; rests in state " << static_cast<int>(rest.state)
+             << " on source " << rest.sourceKey.value;
+    if (rest.hasPendingOpen) {
+      return false;
+    }
+    if (wantSource == 0) {
+      return rest.state == router::State::Idle;
+    }
+    return (rest.state == router::State::NativeActive ||
+            rest.state == router::State::FallbackActive) &&
+           rest.sourceKey.value == wantSource;
+  });
+}
+
 }  // namespace
 
 int main() {
+  anyNativeMisfortuneEndsInPlaybackOrIdle();
   aFullRingFeedsFourPeriodsAtFourTimesSpeed();
   clockIntegratesAnyTransportSequence();
   quantizedAudioIntervalsAreAdmitted();
