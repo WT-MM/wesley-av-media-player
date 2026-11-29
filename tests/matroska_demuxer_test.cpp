@@ -764,7 +764,10 @@ Bytes audioTrackEntry(const FixtureSpec& spec) {
     append(payload,
            uintElement(kSeekPreRollId, *spec.audioSeekPreRollNanoseconds));
   }
-  append(payload, element(kCodecPrivateId, spec.audioCodecPrivate));
+  // Empty means absent: AC-3, E-AC-3 and MP3 tracks carry no CodecPrivate.
+  if (!spec.audioCodecPrivate.empty()) {
+    append(payload, element(kCodecPrivateId, spec.audioCodecPrivate));
+  }
   append(payload, element(kAudioId, audioPayload));
   return element(kTrackEntryId, payload);
 }

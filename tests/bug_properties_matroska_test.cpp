@@ -10,6 +10,7 @@
 #undef main
 
 #include "media/media_iso_color.hpp"
+#include "support/vorbis_builder.hpp"
 #include "support/property.hpp"
 
 namespace {
@@ -1076,6 +1077,283 @@ void wholeTickDurationsAreExact() {
          });
 }
 
+
+// Nearest one-millisecond tick of a 48 kHz frame index, as a muxer stamps it.
+std::int64_t msTick(std::int64_t frame) {
+  return *nearestMatroskaTick({MediaTime{0, 1}, static_cast<std::uint64_t>(frame),
+                               kAudioSampleRate, 1U},
+                              kTimestampScaleNanoseconds);
+}
+
+std::uint64_t framesToNanoseconds(std::int64_t frames) {
+  return static_cast<std::uint64_t>((frames * 1'000'000'000LL + 24'000) / 48'000);
+}
+
+MediaSourceOpenOptions audioOnly() {
+  MediaSourceOpenOptions options;
+  options.selection.requireVideo = false;
+  return options;
+}
+
+// Reads every sample an origin generation's audio cursor emits.
+std::vector<MatroskaCompressedSample> audioFromOrigin(
+    const PreparedFixture& prepared) {
+  std::vector<MatroskaCompressedSample> samples;
+  const auto plan = prepared.asset().planGeneration(MediaTime{0, 1},
+                                                    MediaSeekMode::Accurate);
+  auto cursor = plan.plan ? prepared.asset().makeAudioCursor(*plan.plan) : nullptr;
+  while (cursor != nullptr && samples.size() < 4096) {
+    const MatroskaCursorReadResult result = cursor->readNext();
+    const MatroskaCompressedSample* sample = sampleOf(result);
+    if (sample == nullptr) break;
+    samples.push_back(*sample);
+  }
+  return samples;
+}
+
+// M-24 (2c2854c, B017): an AC-3/E-AC-3 track that states no CodecDelay
+// (mkvmerge) was refused because CodecDelay had to equal the decoder's
+// 256-frame delay. Rule: any CodecDelay of d <= 256 frames, or none, is
+// admitted, and an origin generation publishes from exactly (256 - d) frames
+// after media zero -- the frames no decode returns are declared silence --
+// while a CodecDelay above 256 frames is refused.
+void ac3CodecDelayUpToTheDecoderDelayIsAdmitted() {
+  forAll("M-24 AC-3 CodecDelay up to the decoder delay is admitted", 0xB2400,
+         200, [](Random& random, std::ostream& describe) {
+    constexpr std::array<std::uint8_t, 8> kAc3Header{0x0B, 0x77, 0xF0, 0x08,
+                                                     0x14, 0x40, 0x43, 0xE1};
+    FixtureSpec spec;
+    spec.includeSubtitleTrack = false;
+    spec.audioCodecId = "A_AC3";
+    spec.audioCodecPrivate.clear();
+    Bytes frame(768, std::byte{0});
+    std::copy(kAc3Header.begin(), kAc3Header.end(),
+              reinterpret_cast<std::uint8_t*>(frame.data()));
+    for (std::int64_t k = 0; k * 32 < 1500; ++k) {
+      spec.audioBlocks.emplace_back(k * 32, frame);  // 1536 frames = 32 ms
+    }
+    const bool stated = random.chance(3, 4);
+    const std::int64_t delay =
+        !stated ? 0 : random.chance(1, 4) ? 256 : random.range(0, 600);
+    if (stated) spec.audioCodecDelayNanoseconds = framesToNanoseconds(delay);
+    describe << (stated ? "CodecDelay " + std::to_string(delay) + " frames"
+                        : std::string("no CodecDelay"));
+    const PreparedFixture prepared = prepareFixture(spec);
+    if (delay > 256) return refused(prepared);
+    if (refused(prepared)) {
+      describe << "; refused " << mediaRefusalClassName(prepared.outcome.error)
+               << ": " << prepared.outcome.message;
+      return false;
+    }
+    const auto plan = prepared.asset().planGeneration(MediaTime{0, 1},
+                                                      MediaSeekMode::Accurate);
+    if (!plan.plan) return false;
+    const MediaTime start = plan.plan->audioWindow.presentationStart;
+    describe << "; publishes from " << start.value << '/' << start.timescale;
+    return compareMediaTime(start, MediaTime{256 - delay, 48'000}) ==
+           wam::media::MediaTimeOrder::Equal;
+  });
+}
+
+// M-25 (6100f18, B321): the presentation-origin match rejected every real Opus
+// file with a several-tick residual, because Block timestamps are codec time
+// and CodecDelay is separate. Rule: for any pre-skip p, with CodecDelay = p
+// and Blocks stamped on the codec grid, the track is admitted and packet k is
+// presented at exactly (960 k - p) / 48000 s, each lasting 960 frames.
+void opusPresentationIsCodecTimeMinusCodecDelay() {
+  forAll("M-25 Opus presentation is codec time minus CodecDelay", 0xB2500, 200,
+         [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    spec.includeSubtitleTrack = false;
+    spec.audioCodecId = "A_OPUS";
+    const auto preSkip = static_cast<std::uint16_t>(random.range(200, 2000));
+    spec.audioCodecPrivate = fromOctets(kOpusHeadStereo312);
+    spec.audioCodecPrivate[10] = static_cast<std::byte>(preSkip & 0xFFU);
+    spec.audioCodecPrivate[11] = static_cast<std::byte>(preSkip >> 8U);
+    spec.audioCodecDelayNanoseconds = framesToNanoseconds(preSkip);
+    // TOC 0xFC: CELT fullband 20 ms, stereo, one frame.
+    const Bytes packet{std::byte{0xFC}, std::byte{0x11}, std::byte{0x22}};
+    const std::int64_t packets = random.range(10, 74);
+    for (std::int64_t k = 0; k < packets; ++k) {
+      spec.audioBlocks.emplace_back(k * 20, packet);
+    }
+    describe << "pre-skip " << preSkip << ", " << packets << " packets";
+    const PreparedFixture prepared = prepareFixture(spec);
+    if (refused(prepared)) {
+      describe << "; refused: " << prepared.outcome.message;
+      return false;
+    }
+    const auto samples = audioFromOrigin(prepared);
+    if (samples.size() != static_cast<std::size_t>(packets)) {
+      describe << "; " << samples.size() << " packets read";
+      return false;
+    }
+    for (std::size_t k = 0; k < samples.size(); ++k) {
+      const MediaTime want{static_cast<std::int64_t>(960 * k) - preSkip, 48'000};
+      if (compareMediaTime(samples[k].presentationTime, want) !=
+              wam::media::MediaTimeOrder::Equal ||
+          compareMediaTime(samples[k].duration, MediaTime{960, 48'000}) !=
+              wam::media::MediaTimeOrder::Equal) {
+        describe << "; packet " << k << " at " << samples[k].presentationTime.value
+                 << '/' << samples[k].presentationTime.timescale;
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+// A Vorbis CodecPrivate at 48 kHz stereo whose setup header ends in a two-mode
+// table: mode 0 uses the short block, mode 1 the long one. An audio packet's
+// first byte is then (mode << 1).
+Bytes twoModeVorbisPrivate(unsigned shortLog, unsigned longLog) {
+  std::vector<bool> bits;
+  const auto push = [&bits](std::uint64_t value, unsigned width) {
+    for (unsigned index = 0; index < width; ++index) {
+      bits.push_back(((value >> index) & 1U) != 0U);
+    }
+  };
+  push(1U, 6U);  // two modes
+  for (unsigned mode = 0; mode < 2; ++mode) {
+    push(mode, 1U);   // blockflag
+    push(0U, 32U);    // windowtype, transformtype
+    push(0U, 8U);     // mapping
+  }
+  push(1U, 1U);  // framing
+  std::vector<std::byte> setup = namedHeader(5U, 7U);
+  std::vector<std::byte> tail((bits.size() + 7U) / 8U, std::byte{0});
+  for (std::size_t index = 0; index < bits.size(); ++index) {
+    if (bits[index]) tail[index / 8U] |= static_cast<std::byte>(1U << (index % 8U));
+  }
+  setup.insert(setup.end(), tail.begin(), tail.end());
+  return codecPrivate(
+      identificationHeader(2U, 48'000U,
+                           static_cast<std::uint8_t>((longLog << 4U) | shortLog)),
+      namedHeader(3U, 16U), setup);
+}
+
+// M-26 (26d8432, B005 timeline half; C-08 covers the mode table): a Vorbis
+// track with unequal block sizes was refused for want of a constant
+// frames-per-packet grid. Rule: for any block-size pair and any sequence of
+// short and long packets, stamped either at each packet's first frame plus a
+// CodecDelay of packet 0's half block (current ffmpeg) or at its last frame
+// (the Ogg granule, ffmpeg 4.x), the track is admitted; packet 0 presents
+// blocksize/2 frames before zero, packet i > 0 lasts (prev + cur) / 4 frames,
+// every packet the cursor emits starts at the running sum of those, and the
+// track lasts exactly the sum.
+void variableVorbisPacketsFollowTheOverlapRule() {
+  forAll("M-26 variable Vorbis packets follow (prev + cur) / 4", 0xB2600, 200,
+         [](Random& random, std::ostream& describe) {
+    // A long block at least four times the short one keeps the two stamping
+    // conventions more than a tick apart, so a file states which it uses.
+    const auto shortLog = static_cast<unsigned>(random.range(7, 10));
+    const auto longLog = static_cast<unsigned>(random.range(shortLog + 2, 12));
+    const std::int64_t sizes[2] = {std::int64_t{1} << shortLog,
+                                   std::int64_t{1} << longLog};
+    const int count = static_cast<int>(random.range(8, 80));
+    std::vector<int> modes{0};  // packet 0 is short
+    for (int i = 1; i < count; ++i) modes.push_back(random.chance(1, 2) ? 1 : 0);
+    modes[static_cast<std::size_t>(random.range(1, count - 1))] = 1;
+    std::vector<std::int64_t> frames;   // per packet
+    std::vector<std::int64_t> starts;   // per packet, plus the end
+    for (int i = 0; i < count; ++i) {
+      frames.push_back(i == 0 ? sizes[0] / 2
+                              : (sizes[modes[i - 1]] + sizes[modes[i]]) / 4);
+      starts.push_back(i == 0 ? -frames[0] : starts.back() + frames[i - 1]);
+    }
+    starts.push_back(starts.back() + frames.back());
+    const bool granule = random.chance(1, 2);
+    FixtureSpec spec;
+    spec.includeVideoTrack = false;
+    spec.includeSubtitleTrack = false;
+    spec.audioCodecId = "A_VORBIS";
+    spec.audioCodecPrivate = twoModeVorbisPrivate(shortLog, longLog);
+    if (!granule) spec.audioCodecDelayNanoseconds = framesToNanoseconds(frames[0]);
+    for (int i = 0; i < count; ++i) {
+      const std::int64_t stamp =
+          granule ? starts[static_cast<std::size_t>(i) + 1] : starts[i] + frames[0];
+      spec.audioBlocks.emplace_back(
+          msTick(stamp),
+          Bytes{static_cast<std::byte>(modes[i] << 1), std::byte{0x5A}});
+    }
+    const std::int64_t lastTick = spec.audioBlocks.back().first;
+    spec.clusterTimestamps = {0};
+    if (lastTick > 2) {
+      spec.clusterTimestamps.push_back(
+          static_cast<std::uint64_t>(random.range(1, lastTick - 1)));
+    }
+    spec.durationTicks = static_cast<double>(lastTick + 50);
+    describe << "blocks " << sizes[0] << "/" << sizes[1] << ", " << count
+             << " packets, " << (granule ? "granule" : "start") << "-stamped";
+    const PreparedFixture prepared = prepareFixture(spec, audioOnly());
+    if (refused(prepared)) {
+      describe << "; refused: " << prepared.outcome.message;
+      return false;
+    }
+    const MediaTime duration = prepared.asset().descriptor()->tracks.front().duration;
+    if (compareMediaTime(duration, MediaTime{starts.back(), 48'000}) !=
+        wam::media::MediaTimeOrder::Equal) {
+      describe << "; lasts " << duration.value << '/' << duration.timescale
+               << ", want " << starts.back() << "/48000";
+      return false;
+    }
+    const auto samples = audioFromOrigin(prepared);
+    if (samples.size() != static_cast<std::size_t>(count)) {
+      describe << "; " << samples.size() << " packets read";
+      return false;
+    }
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+      if (compareMediaTime(samples[i].presentationTime, MediaTime{starts[i], 48'000}) !=
+              wam::media::MediaTimeOrder::Equal ||
+          samples[i].audioPacketFrames[0] != frames[i] ||
+          compareMediaTime(samples[i].duration, MediaTime{frames[i], 48'000}) !=
+              wam::media::MediaTimeOrder::Equal) {
+        describe << "; packet " << i << " at " << samples[i].presentationTime.value
+                 << '/' << samples[i].presentationTime.timescale << " for "
+                 << samples[i].audioPacketFrames[0] << " frames, want "
+                 << starts[i] << " for " << frames[i];
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+// M-27 (828c097, B318 equal-block half; its variable half was superseded by
+// B005): a constant-block Vorbis track's one-block decoder offset must agree
+// with the container's CodecDelay. Rule: with equal block sizes B, the track
+// is admitted iff CodecDelay is exactly B/2 frames (in the nanoseconds a muxer
+// writes); none, or any other frame count, is refused.
+void constantVorbisCodecDelayIsOneBlock() {
+  forAll("M-27 constant Vorbis admits iff CodecDelay is one block", 0xB2700,
+         200, [](Random& random, std::ostream& describe) {
+    const auto log = static_cast<unsigned>(random.range(7, 11));
+    const std::int64_t block = (std::int64_t{1} << log) / 2;  // frames/packet
+    FixtureSpec spec;
+    spec.includeVideoTrack = false;
+    spec.includeSubtitleTrack = false;
+    spec.audioCodecId = "A_VORBIS";
+    spec.audioCodecPrivate = twoModeVorbisPrivate(log, log);
+    const int choice = static_cast<int>(random.range(0, 3));
+    const std::int64_t delay =
+        choice <= 1 ? block : choice == 2 ? 0 : random.range(1, 2 * block);
+    if (choice != 2) spec.audioCodecDelayNanoseconds = framesToNanoseconds(delay);
+    const std::int64_t count = random.range(8, 60);
+    for (std::int64_t k = 0; k < count; ++k) {
+      spec.audioBlocks.emplace_back(msTick(k * block),
+                                    Bytes{std::byte{0x00}, std::byte{0x5A}});
+    }
+    spec.clusterTimestamps = {0};
+    spec.durationTicks = static_cast<double>(spec.audioBlocks.back().first + 50);
+    describe << "block " << 2 * block << ", " << count << " packets, "
+             << (choice == 2 ? std::string("no CodecDelay")
+                             : "CodecDelay " + std::to_string(delay) + " frames");
+    const PreparedFixture prepared = prepareFixture(spec, audioOnly());
+    describe << " -> " << (refused(prepared) ? prepared.outcome.message : "admitted");
+    return refused(prepared) == (delay != block);
+  });
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1110,6 +1388,10 @@ int main(int argc, char** argv) {
   openCostDoesNotGrowWithBlocks();
   fixtureSizesRoundTripAtTheirShortestWidth();
   wholeTickDurationsAreExact();
+  ac3CodecDelayUpToTheDecoderDelayIsAdmitted();
+  opusPresentationIsCodecTimeMinusCodecDelay();
+  variableVorbisPacketsFollowTheOverlapRule();
+  constantVorbisCodecDelayIsOneBlock();
   if (failures != 0) {
     std::cerr << failures << " Matroska bug propert(ies) failed\n";
     return EXIT_FAILURE;
