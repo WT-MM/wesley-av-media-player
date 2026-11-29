@@ -1695,7 +1695,6 @@ struct QtGlVideoItem::SharedState {
   std::atomic<bool> failNextImport{false};
   std::atomic<bool> failSecondPlaneImport{false};
   std::atomic<bool> failAfterRetirementServiceCreation{false};
-  std::atomic<bool> strandRetirementService{false};
   std::atomic<bool> failNextRetirementJobReservation{false};
   std::atomic<bool> holdRetirementServiceStarting{false};
   std::atomic<bool> failAfterFenceCreation{false};
@@ -1828,16 +1827,6 @@ class QtGlVideoNode final : public QSGRenderNode {
     DeferredRetirementGuard retirementGuard(this);
     std::optional<RawGlState> savedState;
 
-#if defined(WAM_NATIVE_TEST_SEAMS)
-    if (state_->strandRetirementService.exchange(false,
-                                                  std::memory_order_relaxed)) {
-      savedState.emplace(samplerObjectsSupportedFor(cglContext));
-      service_.reset();
-      deferredRetirement_ = true;
-      fatalFailure_ = true;
-      return;
-    }
-#endif
     if (counters_->retirementFailed.load(std::memory_order_relaxed)) {
       fatalFailure_ = true;
       return;
@@ -2877,13 +2866,11 @@ QtGlVideoItemStats QtGlVideoItem::stats() const {
   if (const auto draw = QtGlRenderProgressToken(state_->renderProgress)
                             .drawAfter(0)) {
     result.lastDrawSequence = draw->drawSequence;
-    result.lastDrawDeliverySequence = draw->deliverySequence;
   }
   if (const auto invalidation =
           QtGlRenderProgressToken(state_->renderProgress)
               .invalidationAfter(0)) {
     result.renderInvalidationSequence = invalidation->eventSequence;
-    result.renderInvalidatedGeneration = invalidation->generation;
   }
   if (const auto rejection = QtGlRenderProgressToken(state_->renderProgress)
                                  .rejectionAfter(0)) {
@@ -3063,11 +3050,6 @@ void QtGlVideoItem::holdRetirementCompletionForTesting(bool hold) noexcept {
 bool QtGlVideoItem::retirementCompletionHeldForTesting() const noexcept {
   return state_->counters->retirementCompletionHeld.load(
       std::memory_order_acquire);
-}
-
-void QtGlVideoItem::strandRetirementServiceForTesting() {
-  state_->strandRetirementService.store(true, std::memory_order_relaxed);
-  update();
 }
 
 std::size_t QtGlVideoItem::quarantinedJobsForTesting() noexcept {

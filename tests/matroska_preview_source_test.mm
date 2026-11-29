@@ -79,7 +79,6 @@ using wam::media::SeekableByteReader;
 // reduced to the video-only shape this contract needs.
 // ---------------------------------------------------------------------------
 
-constexpr std::uint32_t kEbmlHeaderId{0x1A45DFA3};
 constexpr std::uint32_t kSegmentId{0x18538067};
 constexpr std::uint32_t kInfoId{0x1549A966};
 constexpr std::uint32_t kTimestampScaleId{0x2AD7B1};
