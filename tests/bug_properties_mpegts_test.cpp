@@ -2,7 +2,9 @@
 
 #include "media/media_container_probe.hpp"
 #include "media/media_container_routing.hpp"
+#include "media/codec/ac3.hpp"
 #include "media/mpegts_demuxer.hpp"
+#include "media/software_audio_packet.hpp"
 
 #include "support/property.hpp"
 #include "support/ts_builder.hpp"
@@ -843,6 +845,92 @@ void seekBackoffIsMeasuredInTime() {
   });
 }
 
+// One E-AC-3 syncframe of `bytes` (even) bytes: 48 kHz, six blocks, stereo,
+// bsid 16, with the given strmtyp and substreamid.
+Bytes eac3Frame(Random& random, unsigned strmtyp, unsigned substream, std::size_t bytes) {
+  const unsigned frmsiz = static_cast<unsigned>(bytes / 2 - 1);
+  Bytes frame;
+  ts::put(frame, {0x0B, 0x77, (strmtyp << 6) | (substream << 3) | (frmsiz >> 8),
+                  frmsiz & 0xFF, (0U << 6) | (3U << 4) | (2U << 1), 16U << 3});
+  while (frame.size() < bytes) frame.push_back(static_cast<std::byte>(random.range(1, 0xFE)));
+  return frame;
+}
+
+// TS-15 (B123 7cd954f, in part): E-AC-3 dependent-substream and
+// extra-programme frames were counted as access units of their own, which
+// corrupted the timeline whenever their channel count matched. Rule: the one
+// syncframe reader admits an E-AC-3 header exactly when it is independent
+// substream 0 (strmtyp 0, substreamid 0) and refuses every other combination
+// as UnsupportedSubstream; and a transport stream of stream type 0x87 opens
+// with E-AC-3 audio exactly when its first syncframe is that, and otherwise
+// refuses as CodecConfiguration. (The per-frame walk the TS media source runs
+// over later frames is Objective-C++ and not driven here.)
+void eac3AccessUnitsAreIndependentSubstreamZero() {
+  forAll("TS-15 only independent E-AC-3 substream 0 is an access unit", 0xB2B00,
+         300, [](Random& random, std::ostream& describe) {
+    const auto strmtyp = static_cast<unsigned>(random.chance(1, 2) ? 0 : random.range(1, 3));
+    const auto substream = static_cast<unsigned>(random.chance(1, 2) ? 0 : random.range(1, 7));
+    const bool independent = strmtyp == 0 && substream == 0;
+    const std::size_t size = 2 * static_cast<std::size_t>(random.range(64, 900));
+    const Bytes header = eac3Frame(random, strmtyp, substream, size);
+    wam::media::codec::Ac3SyncFrame frame{};
+    const auto read = wam::media::codec::readAc3SyncframeHeader(header, frame);
+    describe << "strmtyp " << strmtyp << " substreamid " << substream << ", "
+             << size << " bytes -> reader " << static_cast<int>(read);
+    if (independent ? (read != wam::media::codec::Ac3AdmissionError::None ||
+                       frame.frameBytes != size || frame.samplesPerFrame != 1536)
+                    : read != wam::media::codec::Ac3AdmissionError::UnsupportedSubstream) {
+      return false;
+    }
+    ts::Mux out;
+    out.tables(kVideoPid, {{0x1B, kVideoPid}, {0x87, kAudioPid}});
+    const AccessUnit key = makeAccessUnit(random, true, true);
+    for (std::uint64_t k = 0; k < 20; ++k) {
+      const std::uint64_t pts = 153'000 + k * kFrameTicks;
+      out.write(kVideoPid, ts::pes(0xE0, pts, std::nullopt, key.bytes), pts - 63'000, true);
+      out.write(kAudioPid, ts::pes(0xBD, pts, std::nullopt, eac3Frame(random, strmtyp, substream, size)));
+    }
+    const MpegTsPrepareOutcome got = prepareMpegTs(
+        std::make_shared<ts::MemoryReader>(out.take()), "eac3.ts", {});
+    describe << "; prepare " << static_cast<int>(got.error) << ' ' << got.message;
+    if (independent) {
+      return got.asset != nullptr && got.asset->descriptor()->selectedAudio == kAudioPid;
+    }
+    return got.asset == nullptr && got.error == MediaRefusalClass::CodecConfiguration;
+  });
+}
+
+// TS-16 (B181 46f97cc): a DTS core-plus-extension (DTS-HD) packet would have
+// been decoded as its core alone. Rule: for any DTS core header and any packet
+// length, the software packet gate admits the packet exactly when it is the
+// supported core shape (512 samples, the admitted rate, the fixed header
+// bits) AND exactly the core's stated byte count; a packet longer than its
+// core -- one carrying an extension -- or shorter is never admitted.
+void dtsExtensionIsNeverDecodedAsCore() {
+  forAll("TS-16 a DTS packet with bytes beyond its core is refused", 0xB2C00, 6000,
+         [](Random& random, std::ostream& describe) {
+    const unsigned blocks = random.chance(3, 4) ? 15U : static_cast<unsigned>(random.range(0, 127));
+    const unsigned fsize = static_cast<unsigned>(random.range(95, 16383));
+    const unsigned rate = random.chance(3, 4) ? 13U : static_cast<unsigned>(random.range(0, 15));
+    const unsigned flags = random.chance(7, 8) ? 0x7CU : static_cast<unsigned>(random.range(0, 31)) << 2;
+    Bytes header;
+    ts::put(header, {0x7F, 0xFE, 0x80, 0x01, 0x80U | flags | (blocks >> 6),
+                     ((blocks & 0x3FU) << 2) | (fsize >> 12), (fsize >> 4) & 0xFFU,
+                     (fsize & 0xFU) << 4, rate << 2, 0});
+    const std::uint64_t core = fsize + 1U;
+    const int shape = static_cast<int>(random.range(0, 2));
+    const std::uint64_t packet = shape == 0   ? core
+                                 : shape == 1 ? core + static_cast<std::uint64_t>(random.range(1, 8192))
+                                              : core - static_cast<std::uint64_t>(random.range(1, 85));
+    const auto facts = inspectSoftwareAudioPacket(MediaCodec::Dts, header, packet);
+    const bool want = packet == core && blocks == 15 && rate == 13 && flags == 0x7C;
+    describe << "blocks code " << blocks << " core " << core << " bytes, packet " << packet
+             << ", rate code " << rate << ", flags " << flags << " -> " << facts.has_value()
+             << ", model " << want;
+    return facts.has_value() == want && (!want || (facts->frames == 512 && facts->majorSync));
+  });
+}
+
 // TS-08 (B131): the routing probe used its own three-sync check, so a file
 // whose first bytes repeated 0x47 at three strides routed to the TS demuxer
 // that then disagreed, and sync runs at a non-zero start were missed. Rule:
@@ -970,6 +1058,8 @@ int main(int argc, char** argv) {
   mpeg2SeeksStartOnASequenceHeader();
   durationCoversEverySample();
   seekBackoffIsMeasuredInTime();
+  eac3AccessUnitsAreIndependentSubstreamZero();
+  dtsExtensionIsNeverDecodedAsCore();
   if (failures != 0) {
     std::cerr << failures << " MPEG-TS bug propert(ies) failed\n";
     return EXIT_FAILURE;
