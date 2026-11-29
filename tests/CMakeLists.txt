@@ -1654,7 +1654,8 @@ if(WAM_ENABLE_WSC AND WAM_ENABLE_MACOS_NATIVE_VIDEO)
   if(WAM_BUILD_QUICKLOOK_APPEX)
     add_test(NAME macos_quicklook_thumbnail_wsc
       COMMAND wam_quicklook_thumbnail_frame_test
-        "${WAM_WSC_FIXTURE_DIR}/wsc-av.mkv" "${WAM_WSC_FIXTURE_DIR}/wsc-clip.wsc")
+        "${WAM_WSC_FIXTURE_DIR}/wsc-av.mkv" "${WAM_WSC_FIXTURE_DIR}/wsc-clip.wsc"
+        "${WAM_WSC_FIXTURE_DIR}/wsc-v3.wsc")
     set_tests_properties(macos_quicklook_thumbnail_wsc PROPERTIES TIMEOUT 30
       FIXTURES_REQUIRED wsc_media)
     # Raw .wsc is a declared document type: exported by the app, imported and

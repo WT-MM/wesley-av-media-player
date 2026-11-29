@@ -49,6 +49,7 @@ using Pixels = std::vector<std::uint8_t>;
 
 struct Clip {
   unsigned width, height, channels, fpsNum, fpsDen, keyint, frames;
+  bool hybrid{false};  // v3 with hardware-HEVC regions actually enabled
   std::vector<Pixels> source;
   Bytes header;
   std::vector<Bytes> records;
@@ -88,10 +89,36 @@ Bytes toBytes(const std::uint8_t* data, std::size_t size) {
 
 // version 0 is the codec's default (v2); nearDelta > 0 (v2 only) lets the
 // encoder use near-lossless tiles whose error is at most nearDelta.
+// v3 hybrid content: a static "document" (flat page, text-like glyph rows)
+// with a 128x96 "video in a window" -- a moving gradient with grain, the kind
+// of natural content the encoder hands to hardware HEVC.
+Pixels makeHybridFrame(const Clip& clip, unsigned index) {
+  Pixels frame(std::size_t{clip.width} * clip.height * clip.channels);
+  for (unsigned y = 0; y < clip.height; ++y) {
+    for (unsigned x = 0; x < clip.width; ++x) {
+      std::uint8_t* p = &frame[(std::size_t{y} * clip.width + x) * clip.channels];
+      const bool glyph = (y % 12) < 7 && ((x * 7 + (y / 12) * 13) % 11) < 4 && x % 64 < 56;
+      p[0] = p[1] = p[2] = glyph ? 0x20 : 0xF4;
+      if (x >= 96 && x < 224 && y >= 48 && y < 144) {
+        std::uint32_t h = (x * 73856093U) ^ (y * 19349663U) ^ (index * 83492791U);
+        h ^= h >> 13;
+        const int grain = int(h % 7) - 3;
+        // Smooth, moving colour fields: natural content, not chroma edges.
+        const double u = (x + 3.0 * index) / 11.0, v = (y + 2.0 * index) / 13.0;
+        p[0] = std::uint8_t(std::clamp(int(128 + 70 * std::sin(u)) + grain, 0, 255));
+        p[1] = std::uint8_t(std::clamp(int(128 + 70 * std::cos(v)) + grain, 0, 255));
+        p[2] = std::uint8_t(std::clamp(int(128 + 50 * std::sin(u + v)) + grain, 0, 255));
+      }
+      if (clip.channels == 4) p[3] = 0xFF;
+    }
+  }
+  return frame;
+}
+
 Clip encodeClip(unsigned width, unsigned height, unsigned channels, unsigned fpsNum,
                 unsigned keyint, unsigned frames, unsigned version = 0,
-                unsigned nearDelta = 0) {
-  Clip clip{width, height, channels, fpsNum, 1, keyint, frames, {}, {}, {}, {}, {}};
+                unsigned nearDelta = 0, bool hybrid = false) {
+  Clip clip{width, height, channels, fpsNum, 1, keyint, frames, false, {}, {}, {}, {}, {}};
   wsc_stream_info info;
   wsc_stream_info_default(&info);
   info.width = width;
@@ -106,12 +133,14 @@ Clip encodeClip(unsigned width, unsigned height, unsigned channels, unsigned fps
   wsc_encoder_config_default(&config);
   wsc_encoder* encoder = wsc_encoder_new(&info, &config);
   REQUIRE(encoder != nullptr);
+  // A generous region budget: the test is about the pipeline, not the rate.
+  if (hybrid) clip.hybrid = wsc_encoder_enable_regions(encoder, 1.0) == 0;
   std::size_t size = 0;
   const std::uint8_t* header = wsc_encoder_header(encoder, &size);
   REQUIRE(header != nullptr && size == wsc::kStreamHeaderBytes);
   clip.header = toBytes(header, size);
   for (unsigned i = 0; i < frames; ++i) {
-    clip.source.push_back(makeFrame(clip, i));
+    clip.source.push_back(hybrid ? makeHybridFrame(clip, i) : makeFrame(clip, i));
     const std::uint8_t* record =
         wsc_encoder_encode(encoder, clip.source.back().data(), clip.source.back().size(), 0, &size);
     REQUIRE(record != nullptr);
@@ -450,6 +479,135 @@ void testNearLossless(const Clip& clip, const std::filesystem::path& directory) 
   std::cout << "near_delta=2 stream: maximum channel error " << worst << '\n';
 }
 
+// v3 hybrid: the regions travel through WAM's VideoToolbox stage. Outside
+// every region the presented frame is bit-exact; inside, it is close to the
+// source; a seek equals sequential decode exactly (a WSC key frame carries an
+// IDR for every region); and the NV12 route gets the composited frame too.
+double psnr(double squaredError, std::size_t samples) {
+  return samples == 0 ? 0 : 10.0 * std::log10(255.0 * 255.0 / std::max(squaredError / samples, 1e-9));
+}
+
+void testHybrid(const Clip& clip, const std::filesystem::path& path) {
+  writeFile(path, rawFile(clip, true));
+  if (!clip.hybrid) {
+    std::cout << "v3 hybrid: no hardware HEVC encoder, region checks skipped\n";
+    return;
+  }
+  // Region rectangles per frame, from the codec itself.
+  std::vector<std::vector<wsc::Region>> regions;
+  {
+    wsc::Decoder reference;
+    REQUIRE(reference.open(clip.header));
+    Pixels scratch(reference.info().frameBytes());
+    for (const auto& record : clip.records) {
+      REQUIRE(reference.decode(record, scratch));
+      auto frameRegions = reference.regions();
+      for (auto& r : frameRegions) r.accessUnit = {}, r.parameterSets.clear();
+      regions.push_back(std::move(frameRegions));
+    }
+  }
+  // The codec's own VideoToolbox client over the same stream, as a yardstick
+  // for the region quality this stream carries.
+  double codecPsnr = 0;
+  {
+    wsc::Decoder reference;
+    REQUIRE(reference.open(clip.header) && reference.compositeRegionsInCodec());
+    Pixels out(reference.info().frameBytes());
+    double sq = 0;
+    std::size_t n = 0;
+    for (unsigned f = 0; f < clip.frames; ++f) {
+      REQUIRE(reference.decode(clip.records[f], out));
+      if (f < 5) continue;
+      for (const auto& r : regions[f])
+        for (unsigned y = r.y; y < r.y + r.height; ++y)
+          for (unsigned x = r.x; x < r.x + r.width; ++x)
+            for (unsigned c = 0; c < 3; ++c) {
+              const std::size_t i = (std::size_t{y} * clip.width + x) * clip.channels + c;
+              sq += std::pow(double(out[i]) - double(clip.source[f][i]), 2);
+              ++n;
+            }
+    }
+    codecPsnr = psnr(sq, n);
+  }
+  std::size_t regionFrames = 0;
+  for (const auto& r : regions) regionFrames += r.empty() ? 0 : 1;
+  REQUIRE_DETAIL(regionFrames >= 3, "the encoder found no video region");
+  const auto inRegion = [&](unsigned frame, unsigned x, unsigned y) {
+    for (const auto& r : regions[frame])
+      if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) return true;
+    return false;
+  };
+
+  MatroskaMediaSource source;
+  const auto opened = open(source, path, 1);
+  require(opened.status == MediaSourceOpenStatus::Ready, "v3 open: " + opened.error);
+  const MediaTrackDescriptor& track = *videoTrack(*opened.descriptor);
+  const auto decoded = decodeAll(source, 1, track, VideoDecoderOutputInterop::DisplayLayer);
+  for (const auto& rejection : decoded.rejections)
+    if (!rejection.empty()) std::cerr << "v3 rejection: " << rejection << '\n';
+  REQUIRE(decoded.frames.size() == clip.frames);
+  double squared = 0;
+  std::size_t samples = 0, outsideMismatches = 0;
+  for (unsigned f = 0; f < clip.frames; ++f) {
+    const auto& frame = decoded.frames[f];
+    REQUIRE(frame.format == kCVPixelFormatType_32BGRA);
+    for (unsigned y = 0; y < clip.height; ++y) {
+      for (unsigned x = 0; x < clip.width; ++x) {
+        const std::uint8_t* s = &clip.source[f][(std::size_t{y} * clip.width + x) * clip.channels];
+        const std::uint8_t* d = &frame.bytes[(std::size_t{y} * clip.width + x) * 4];
+        if (!inRegion(f, x, y)) {
+          outsideMismatches += d[0] != s[2] || d[1] != s[1] || d[2] != s[0];
+        } else if (f >= 5) {  // VideoToolbox's real-time rate control converges first
+          for (int c = 0; c < 3; ++c) squared += std::pow(double(d[c]) - double(s[2 - c]), 2);
+          samples += 3;
+        }
+      }
+    }
+  }
+  EXPECT(outsideMismatches == 0);
+  const double regionPsnr = psnr(squared, samples);
+  std::cout << "v3 hybrid: " << regionFrames << " of " << clip.frames
+            << " frames carry regions; region PSNR " << regionPsnr
+            << " dB (codec's own VideoToolbox client: " << codecPsnr << " dB)\n";
+  EXPECT(samples > 0 && regionPsnr > 30.0);
+  // And within a dB and a half of the codec's own conversion of the same AUs.
+  EXPECT(regionPsnr > codecPsnr - 1.5);
+
+  // Seek to a non-key frame inside a region GOP: identical to sequential.
+  const unsigned target = clip.keyint + 4;
+  REQUIRE(!regions[target].empty());
+  REQUIRE(source.armOperation(2));
+  REQUIRE(source.seek({2, MediaTime{target * 1000 / clip.fpsNum, 1000}, MediaSeekMode::Accurate}).accepted);
+  const auto seeked = decodeAll(source, 2, track, VideoDecoderOutputInterop::DisplayLayer);
+  bool found = false;
+  const CMTime at = CMTimeMake(std::lround(target * 1000.0 / clip.fpsNum), 1000);
+  for (const auto& frame : seeked.frames)
+    if (CMTimeCompare(frame.pts, at) == 0) found = frame.bytes == decoded.frames[target].bytes;
+  EXPECT(found);
+
+  // The in-process (NV12) presenters: region luma tracks the source.
+  REQUIRE(source.armOperation(3));
+  REQUIRE(source.seek({3, MediaTime{0, 1}, MediaSeekMode::Accurate}).accepted);
+  const auto nv12 = decodeAll(source, 3, track, VideoDecoderOutputInterop::OpenGL);
+  REQUIRE(nv12.frames.size() == clip.frames);
+  squared = 0;
+  samples = 0;
+  for (unsigned f = 5; f < clip.frames; ++f) {
+    for (const auto& r : regions[f]) {
+      for (unsigned y = r.y; y < r.y + r.height; ++y) {
+        for (unsigned x = r.x; x < r.x + r.width; ++x) {
+          const std::uint8_t* s = &clip.source[f][(std::size_t{y} * clip.width + x) * clip.channels];
+          const int expected = 16 + ((47 * s[0] + 157 * s[1] + 16 * s[2] + 128) >> 8);
+          squared += std::pow(double(nv12.frames[f].bytes[std::size_t{y} * clip.width + x]) - expected, 2);
+          ++samples;
+        }
+      }
+    }
+  }
+  EXPECT(samples > 0 && psnr(squared, samples) > 30.0);
+  source.close();
+}
+
 // Damage: a truncated record chain and a bad header refuse the open with a
 // classified failure; a corrupted payload is a Rejected decode with a reason,
 // the stage refuses inter frames until the next key frame, and then recovers.
@@ -474,6 +632,73 @@ void testDamage(const Clip& clip, const std::filesystem::path& directory) {
     const auto opened = open(source, path, 1);
     EXPECT(opened.status == MediaSourceOpenStatus::Failed);
     EXPECT(opened.refusal == MediaRefusalClass::InvalidContainer);
+  }
+  {
+    // A record over the player's 8 MiB access-unit cap (a lossless
+    // 2560x1440 frame of noise, ~11 MB) is refused cleanly, not truncated.
+    Clip noise{2560, 1440, 3, 30, 1, 30, 1, false, {}, {}, {}, {}, {}};
+    wsc_stream_info info;
+    wsc_stream_info_default(&info);
+    info.width = noise.width;
+    info.height = noise.height;
+    info.version = 2;
+    wsc_encoder_config config;
+    wsc_encoder_config_default(&config);
+    wsc_encoder* encoder = wsc_encoder_new(&info, &config);
+    REQUIRE(encoder != nullptr);
+    std::size_t size = 0;
+    const std::uint8_t* header = wsc_encoder_header(encoder, &size);
+    noise.header = toBytes(header, size);
+    Pixels frame(std::size_t{noise.width} * noise.height * 3);
+    std::uint32_t seed = 1;
+    for (auto& v : frame) v = std::uint8_t((seed = seed * 1664525U + 1013904223U) >> 24);
+    const std::uint8_t* record = wsc_encoder_encode(encoder, frame.data(), frame.size(), 1, &size);
+    REQUIRE(record != nullptr && size > MediaSourceLimits::kHardMaximumVideoSampleBytes);
+    noise.records.push_back(toBytes(record, size));
+    wsc_encoder_free(encoder);
+    const auto path = directory / "wsc-oversized.wsc";
+    writeFile(path, rawFile(noise, false));
+    MatroskaMediaSource source;
+    const auto opened = open(source, path, 1);
+    std::string failure;
+    if (opened.status == MediaSourceOpenStatus::Ready) {
+      const auto decoded = decodeAll(source, 1, *videoTrack(*opened.descriptor),
+                                     VideoDecoderOutputInterop::DisplayLayer);
+      failure = decoded.failure;
+      EXPECT(decoded.frames.empty());
+    } else {
+      failure = opened.error;
+      EXPECT(opened.status == MediaSourceOpenStatus::Failed ||
+             opened.status == MediaSourceOpenStatus::Unsupported);
+    }
+    std::cout << "oversized record (" << size << " bytes): " << failure << '\n';
+    EXPECT(!failure.empty());
+  }
+  {
+    // Past the player's 4096x2320 surface envelope (a 5K screen): refused at
+    // open with a reason, never decoded.
+    Clip big{5120, 2880, 3, 30, 1, 30, 1, false, {}, {}, {}, {}, {}};
+    wsc_stream_info info;
+    wsc_stream_info_default(&info);
+    info.width = big.width;
+    info.height = big.height;
+    wsc_encoder_config config;
+    wsc_encoder_config_default(&config);
+    wsc_encoder* encoder = wsc_encoder_new(&info, &config);
+    REQUIRE(encoder != nullptr);
+    std::size_t size = 0;
+    big.header = toBytes(wsc_encoder_header(encoder, &size), size);
+    Pixels flat(std::size_t{big.width} * big.height * 3, 0xF0);
+    const std::uint8_t* record = wsc_encoder_encode(encoder, flat.data(), flat.size(), 1, &size);
+    REQUIRE(record != nullptr);
+    big.records.push_back(toBytes(record, size));
+    wsc_encoder_free(encoder);
+    const auto path = directory / "wsc-5k.wsc";
+    writeFile(path, rawFile(big, false));
+    MatroskaMediaSource source;
+    const auto opened = open(source, path, 1);
+    EXPECT(opened.status == MediaSourceOpenStatus::Unsupported);
+    EXPECT(opened.error.find("CodedDimensionLimit") != std::string::npos);
   }
   Bytes corrupt = rawFile(clip, true);
   const unsigned damaged = clip.keyint + 2;  // an inter frame
@@ -631,11 +856,22 @@ int main(int argc, char** argv) {
   // Bitstream v1 still plays (the default above is v2).
   testRaw(encodeClip(96, 64, 3, 30, 10, 45, 1), directory, "wsc-v1", false);
   testNearLossless(encodeClip(96, 64, 3, 30, 10, 45, 2, 2), directory);
+  const Clip hybrid = encodeClip(320, 192, 3, 30, 10, 120, 3, 0, true);
+  testHybrid(hybrid, directory / "wsc-v3.wsc");
   testDamage(rgb, directory);
   const Clip av = encodeClip(96, 64, 3, 25, 10, 40);
   const auto mkv = directory / "wsc-av.mkv";
   testMatroskaWithAudio(av, mkv);
   testExport(argv[1], argv[2], av, mkv, rgb, directory / "wsc-clip.wsc", directory);
+  // A v3 export: the feed composites the regions in the codec.
+  if (hybrid.hybrid) {
+    const auto out = directory / "wsc-export-v3.mp4";
+    EXPECT(exportClip(argv[1], directory / "wsc-v3.wsc", out, 0, 0) == 0);
+    EXPECT(capture("'" + std::string(argv[2]) +
+                   "' -v error -count_frames -select_streams v:0 -show_entries "
+                   "stream=nb_read_frames -of csv=p=0 " + quote(out)) ==
+           std::to_string(hybrid.frames) + "\n");
+  }
   if (failures == 0) std::cout << "WSC playback: ok\n";
   return failures == 0 ? 0 : 1;
 }
