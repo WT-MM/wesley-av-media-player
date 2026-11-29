@@ -32,14 +32,7 @@ Item {
         try { folded = JSON.parse(remembered.folded); } catch (e) { folded = {}; }
     }
 
-    readonly property var clip: {
-        const id = editor.selectedClip;
-        for (const track of editor.tracks)
-            for (const c of track.clips)
-                if (c.id === id)
-                    return Object.assign({ track: track.name, trackKind: track.kind, upper: track.upper }, c);
-        return null;
-    }
+    readonly property var clip: editor.selectedClipInfo.id !== undefined ? editor.selectedClipInfo : null
     readonly property var source: {
         if (clip === null)
             return null;
@@ -48,15 +41,7 @@ Item {
                 return m;
         return null;
     }
-    readonly property real selectedSeconds: {
-        let total = 0;
-        const ids = editor.selection;
-        for (const track of editor.tracks)
-            for (const c of track.clips)
-                if (ids.indexOf(c.id) >= 0)
-                    total += c.duration;
-        return total;
-    }
+    readonly property real selectedSeconds: editor.selectionSeconds
 
     Rectangle {
         anchors.fill: parent

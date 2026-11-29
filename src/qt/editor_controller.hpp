@@ -102,6 +102,17 @@ class EditorController final : public QObject {
   Q_PROPERTY(QVariantList exportQueue READ exportQueue NOTIFY exportQueueChanged)
   // [{"at", "colour", "name", "clip" (0 = timeline)}] by time: the marker list.
   Q_PROPERTY(QVariantList markers READ markers NOTIFY timelineChanged)
+  // Small answers for bindings that would otherwise convert all of
+  // `tracks` to JavaScript: the selected clip (its map plus "track",
+  // "trackKind", "upper"; empty when none), the selection's total length,
+  // whether it holds a linked clip or a dissolve after the selected clip,
+  // and the counts.
+  Q_PROPERTY(QVariantMap selectedClipInfo READ selectedClipInfo NOTIFY selectionInfoChanged)
+  Q_PROPERTY(double selectionSeconds READ selectionSeconds NOTIFY selectionInfoChanged)
+  Q_PROPERTY(bool selectionLinked READ selectionLinked NOTIFY selectionInfoChanged)
+  Q_PROPERTY(bool selectedHasDissolve READ selectedHasDissolve NOTIFY selectionInfoChanged)
+  Q_PROPERTY(int trackCount READ trackCount NOTIFY timelineChanged)
+  Q_PROPERTY(int clipCount READ clipCount NOTIFY timelineChanged)
   // Target tracks (by index; -1 = the first of its kind): where Insert,
   // Append and a picture's linked sound go.
   Q_PROPERTY(int targetVideo READ targetVideo NOTIFY targetsChanged)
@@ -149,6 +160,20 @@ public:
     return (sessions_[0] ? 1 : 0) + (sessions_[1] ? 1 : 0) + lanes;
   }
   static constexpr std::size_t kAudioLanes = 4;
+  // Measurement (the test seam): an autosave write now, regardless of
+  // timers; and the bytes the undo history holds, roughly.
+  void autosaveNow() {
+    const bool recovering = recovery_available_;
+    recovery_available_ = false;
+    autosaved_revision_ = ~project_.revision();
+    const ::wam::editor::Timeline saved = saved_;
+    saved_ = ::wam::editor::emptyTimeline();  // "dirty", so it writes
+    autosave();
+    saved_ = saved;
+    recovery_available_ = recovering;
+  }
+  [[nodiscard]] std::size_t historyBytes() const { return project_.historyBytes(); }
+  [[nodiscard]] QVariantList buildTracksForTest() const { return buildTracks(); }
   // Where autosaves live (per HOME, like the art cache).
   [[nodiscard]] static QString autosaveDirectory();
   [[nodiscard]] QVariantList selection() const;
@@ -295,6 +320,12 @@ public:
   Q_INVOKABLE void clearFinishedExports();
   [[nodiscard]] QVariantList exportQueue() const;
   [[nodiscard]] QVariantList markers() const;
+  [[nodiscard]] QVariantMap selectedClipInfo() const;
+  [[nodiscard]] double selectionSeconds() const;
+  [[nodiscard]] bool selectionLinked() const;
+  [[nodiscard]] bool selectedHasDissolve() const;
+  [[nodiscard]] int trackCount() const { return int(project_.timeline().tracks.size()); }
+  [[nodiscard]] int clipCount() const;
   [[nodiscard]] int targetVideo() const { return target_video_; }
   [[nodiscard]] int targetAudio() const { return target_audio_; }
   Q_INVOKABLE void setTarget(int track);
@@ -320,6 +351,7 @@ signals:
   void meterChanged();
   void compositeChanged();
   void targetsChanged();
+  void selectionInfoChanged();
   void placementChanged();
   void overlayChanged();
   void recoveryChanged();
@@ -486,6 +518,10 @@ private:
     QString message;
   };
   std::vector<QueuedExport> queue_;
+  // tracks() built once per change (every QML binding reads it).
+  mutable std::optional<QVariantList> tracks_cache_;
+  mutable std::uint64_t tracks_revision_ = 0;
+  QVariantList buildTracks() const;
   // Finder drops waiting for their probes: path -> (track, start).
   QHash<QString, std::pair<int, Ticks>> pending_places_;
   int target_video_ = -1;

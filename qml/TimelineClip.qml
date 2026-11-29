@@ -72,7 +72,7 @@ Rectangle {
         if (selected && timeline.clipFocusWanted && editor.selectedClip === modelData.id)
             forceActiveFocus();
     }
-    Keys.onMenuPressed: menu.popup()
+    Keys.onMenuPressed: timeline.openClipMenu(block)
 
     HoverHandler {
         id: hover
@@ -211,7 +211,7 @@ Rectangle {
             if (mouse.button === Qt.RightButton) {
                 if (!block.selected)
                     block.editor.selectClip(block.modelData.id, 0);
-                menu.popup();
+                block.timeline.openClipMenu(block);
                 return;
             }
             if (block.timeline.tool === "blade") {
@@ -408,7 +408,7 @@ Rectangle {
 
     // ---- Fades: a shaded ramp at each end and a handle to drag its length ----
     // On clips with sound (and titles, whose picture fades), as in Premiere.
-    readonly property bool fades: title || !video || (modelData.link === 0 && editor.media.some(m => m.id === modelData.mediaId && m.hasAudio))
+    readonly property bool fades: title || !video || (modelData.link === 0 && modelData.sourceHasAudio)
     property real fadeInBy: 0
     property real fadeOutBy: 0
     readonly property real fadeIn: Math.max(0, Math.min(length, modelData.fadeIn + fadeInBy))
@@ -577,39 +577,4 @@ Rectangle {
         }
     }
 
-    Menu {
-        id: menu
-        MenuItem { text: "Split at Playhead"; enabled: block.timeline.actions.split.enabled; onTriggered: block.timeline.actions.split.trigger() }
-        MenuItem { text: "Add Cross-Dissolve to Next Clip"; enabled: block.timeline.actions.addDissolve.enabled; onTriggered: block.timeline.actions.addDissolve.trigger() }
-        MenuItem { text: "Remove Cross-Dissolve"; enabled: block.timeline.actions.removeDissolve.enabled; onTriggered: block.timeline.actions.removeDissolve.trigger() }
-        MenuItem { text: "Ripple Delete"; enabled: block.timeline.actions.rippleDelete.enabled; onTriggered: block.timeline.actions.rippleDelete.trigger() }
-        MenuItem { text: "Delete, Leaving a Gap"; enabled: block.timeline.actions.lift.enabled; onTriggered: block.timeline.actions.lift.trigger() }
-        MenuSeparator {}
-        MenuItem { text: block.timeline.actions.linkClips.text; enabled: block.timeline.actions.linkClips.enabled; onTriggered: block.timeline.actions.linkClips.trigger() }
-        MenuItem { text: block.timeline.actions.unlinkClips.text; enabled: block.timeline.actions.unlinkClips.enabled; onTriggered: block.timeline.actions.unlinkClips.trigger() }
-        MenuSeparator {}
-        MenuItem { text: "Move Earlier"; enabled: block.timeline.actions.moveEarlier.enabled; onTriggered: block.timeline.actions.moveEarlier.trigger() }
-        MenuItem { text: "Move Later"; enabled: block.timeline.actions.moveLater.enabled; onTriggered: block.timeline.actions.moveLater.trigger() }
-        MenuSeparator {}
-        Menu {
-            id: labelMenu
-            title: "Label"
-            Instantiator {
-                model: ["None", "Red", "Orange", "Yellow", "Green", "Blue", "Violet", "Pink"]
-                delegate: MenuItem {
-                    required property string modelData
-                    required property int index
-                    text: modelData
-                    checkable: true
-                    checked: block.modelData.label === index
-                    onTriggered: block.editor.setClipLabel(block.modelData.id, index)
-                }
-                onObjectAdded: (index, object) => labelMenu.insertItem(index, object)
-                onObjectRemoved: (index, object) => labelMenu.removeItem(object)
-            }
-        }
-        MenuItem { text: block.timeline.actions.addClipMarker.text; enabled: block.timeline.actions.addClipMarker.enabled; onTriggered: block.timeline.actions.addClipMarker.trigger() }
-        MenuSeparator {}
-        MenuItem { text: "Select All"; onTriggered: block.timeline.actions.selectAll.trigger() }
-    }
 }

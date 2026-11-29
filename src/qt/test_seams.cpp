@@ -10,6 +10,7 @@
 #include "window_manager.hpp"
 
 #include <QAccessible>
+#include <mach/mach.h>
 #include <QCoreApplication>
 #include <QMetaEnum>
 #include <QDebug>
@@ -759,6 +760,41 @@ constexpr Verb kVerbs[] = {
      }},
     {QLatin1StringView("editorarchive"), [](const VerbContext &c) {
        if (EditorController *e = editorOf(c)) e->archiveProject(QUrl::fromLocalFile(c.tail(1)));
+     }},
+    // editorperf:open:<path> | editorperf:autosave | editorperf:edits:<n>
+    // -- wall time of an open / an autosave write / n undoable edits (a
+    // nudge of the first V1 clip), with the resident memory and the undo
+    // history's estimated bytes (WAM_TEST_EDITOR_PERF).
+    {QLatin1StringView("editorperf"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr) return;
+       QElapsedTimer clock;
+       clock.start();
+       const QString what = c.fields.value(1);
+       if (what == QLatin1String("open")) e->openProject(QUrl::fromLocalFile(c.tail(2)));
+       else if (what == QLatin1String("autosave")) e->autosaveNow();
+       else if (what == QLatin1String("build")) static_cast<void>(e->buildTracksForTest());
+       else if (what == QLatin1String("modelonly"))
+         for (int i = 0, n = c.fields.value(2).toInt(); i < n; ++i) {
+           // The edit without the window: blocked signals, so QML does no work.
+           const QSignalBlocker quiet(e);
+           e->setClipLabel(int(e->timeline().tracks[0].clips[0].id), (i % 7) + 1);
+         }
+       else if (what == QLatin1String("edits"))
+         for (int i = 0, n = c.fields.value(2).toInt(); i < n; ++i) {
+           const auto &tracks = e->timeline().tracks;
+           if (tracks.empty() || tracks[0].clips.empty()) break;
+           e->setClipLabel(int(tracks[0].clips[0].id), (i % 7) + 1);
+         }
+       const double ms = double(clock.nsecsElapsed()) / 1e6;
+       mach_task_basic_info_data_t info{};
+       mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+       task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &count);
+       Report(QLatin1StringView("EDITOR_PERF"))
+           .add("what", what)
+           .add("ms", ms, 1)
+           .add("rss_mb", double(info.resident_size) / 1048576.0, 1)
+           .add("history_mb", double(e->historyBytes()) / 1048576.0, 2);
      }},
     // editorcancel:<index>: cancel a queued (or the running) export.
     {QLatin1StringView("editorcancel"), [](const VerbContext &c) {

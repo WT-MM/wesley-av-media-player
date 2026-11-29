@@ -265,7 +265,62 @@ void EditorController::show() {
 // Model -> QML
 // ---------------------------------------------------------------------------
 
+// KNOWN CEILING: the whole timeline as one QVariantList, rebuilt per change
+// and converted again by each QML binding that reads it. Cached here, which
+// is enough for thousands of clips; tens of thousands would want a
+// QAbstractListModel per track that reports changed rows only.
 QVariantList EditorController::tracks() const {
+  if (!tracks_cache_ || tracks_revision_ != project_.revision()) {
+    tracks_cache_ = buildTracks();
+    tracks_revision_ = project_.revision();
+  }
+  return *tracks_cache_;
+}
+
+QVariantMap EditorController::selectedClipInfo() const {
+  const ed::Timeline &t = project_.timeline();
+  const auto ref = t.findClip(selected_);
+  if (!ref)
+    return {};
+  // One track's maps (cached with the rest), the selected one picked out.
+  const QVariantList all = tracks();
+  const QVariantMap track = all.value(int(ref->track)).toMap();
+  QVariantMap clip = track.value(QStringLiteral("clips")).toList().value(int(ref->index)).toMap();
+  clip.insert(QStringLiteral("track"), track.value(QStringLiteral("name")));
+  clip.insert(QStringLiteral("trackKind"), track.value(QStringLiteral("kind")));
+  clip.insert(QStringLiteral("upper"), track.value(QStringLiteral("upper")));
+  return clip;
+}
+
+double EditorController::selectionSeconds() const {
+  Ticks total = 0;
+  for (const std::uint32_t id : selection_)
+    if (const auto ref = project_.timeline().findClip(id))
+      total += project_.timeline().tracks[ref->track].clips[ref->index].duration();
+  return ed::toSeconds(total);
+}
+
+bool EditorController::selectionLinked() const {
+  for (const std::uint32_t id : selection_)
+    if (const auto ref = project_.timeline().findClip(id))
+      if (project_.timeline().tracks[ref->track].clips[ref->index].link != 0)
+        return true;
+  return false;
+}
+
+bool EditorController::selectedHasDissolve() const {
+  const auto ref = project_.timeline().findClip(selected_);
+  return ref && project_.timeline().tracks[ref->track].transitionAfter(selected_) != nullptr;
+}
+
+int EditorController::clipCount() const {
+  int n = 0;
+  for (const ed::Track &track : project_.timeline().tracks)
+    n += int(track.clips.size());
+  return n;
+}
+
+QVariantList EditorController::buildTracks() const {
   QVariantList result;
   const ed::Timeline &t = project_.timeline();
   int video = 0;
@@ -294,6 +349,7 @@ QVariantList EditorController::tracks() const {
                                {QStringLiteral("scale"), double(clip.scale) / ed::kPlacementUnity},
                                {QStringLiteral("opacity"), double(clip.opacity) / ed::kPlacementUnity},
                                {QStringLiteral("title"), media != nullptr && media->isTitle()},
+                               {QStringLiteral("sourceHasAudio"), media != nullptr && media->has_audio},
                                {QStringLiteral("exposure"), clip.effects.exposure_cev / 100.0},
                                {QStringLiteral("contrast"), double(clip.effects.contrast)},
                                {QStringLiteral("saturation"), double(clip.effects.saturation)},
@@ -452,6 +508,7 @@ void EditorController::edited() {
     selected_ = selection_.empty() ? 0 : selection_.back();
   if (pruned)
     emit selectionChanged();
+  emit selectionInfoChanged();
   if (current_clip_ != 0 && !t.findClip(current_clip_))
     current_clip_ = 0;
   // A target that no longer names a track of its kind falls back to the first.
@@ -461,6 +518,7 @@ void EditorController::edited() {
       emit targetsChanged();
     }
   emit timelineChanged();
+  emit selectionInfoChanged();
   emit projectChanged();
   emit placementChanged();
   updateOverlays();
@@ -639,6 +697,7 @@ bool EditorController::appendToTimeline(int mediaId) {
       return false;
     selected_ = *id;
     emit selectionChanged();
+  emit selectionInfoChanged();
     edited();
     return true;
   }
@@ -670,6 +729,7 @@ bool EditorController::insertAtPlayhead(int mediaId) {
       return false;
     selected_ = *id;
     emit selectionChanged();
+  emit selectionInfoChanged();
     edited();
     return true;
   }
@@ -708,6 +768,7 @@ void EditorController::selectClip(int clipId, int mode) {
                   ? id
                   : (selection_.empty() ? 0 : selection_.back());
   emit selectionChanged();
+  emit selectionInfoChanged();
 }
 
 void EditorController::selectAll() {
@@ -717,6 +778,7 @@ void EditorController::selectAll() {
       selection_.push_back(clip.id);
   selected_ = selection_.empty() ? 0 : selection_.back();
   emit selectionChanged();
+  emit selectionInfoChanged();
 }
 
 void EditorController::clearSelection() { selectClip(0, 0); }
@@ -738,6 +800,7 @@ void EditorController::selectRange(const QVariantList &indices, double from, dou
   }
   selected_ = selection_.empty() ? 0 : selection_.back();
   emit selectionChanged();
+  emit selectionInfoChanged();
 }
 
 bool EditorController::addDissolve(int clipId, double seconds) {
@@ -839,6 +902,7 @@ bool EditorController::dropMedia(int mediaId, int track, double seconds) {
   selection_.assign(1, *id);
   selected_ = *id;
   emit selectionChanged();
+  emit selectionInfoChanged();
   edited();
   return true;
 }
@@ -1041,6 +1105,7 @@ void EditorController::newProject() {
   art_->cancel();
   current_clip_ = 0;
   emit selectionChanged();
+  emit selectionInfoChanged();
   edited();
   setPlayheadTicks(0, false);
   setStatus({});
@@ -2691,6 +2756,7 @@ bool EditorController::addTitle() {
     selection_.assign(1, *clip);
     selected_ = *clip;
     emit selectionChanged();
+  emit selectionInfoChanged();
   }
   project_.squash(steps);
   edited();

@@ -1063,6 +1063,27 @@ void Project::reset(Timeline timeline) {
   ++revision_;
 }
 
+// Roughly what one timeline costs: its clips, keys, markers and media.
+static std::size_t timelineBytes(const Timeline& t) {
+  std::size_t bytes = sizeof(Timeline) + t.media.size() * sizeof(Media) + t.markers.size() * sizeof(Marker);
+  for (const Media& m : t.media) bytes += m.path.capacity();
+  for (const Track& track : t.tracks) {
+    bytes += sizeof(Track) + track.clips.capacity() * sizeof(Clip) + track.transitions.capacity() * sizeof(Transition);
+    for (const Clip& c : track.clips) {
+      bytes += c.markers.capacity() * sizeof(Marker);
+      for (const auto& keys : c.keys) bytes += keys.capacity() * sizeof(Keyframe);
+    }
+  }
+  return bytes;
+}
+
+std::size_t Project::historyBytes() const {
+  std::size_t bytes = 0;
+  for (const Timeline& t : past_) bytes += timelineBytes(t);
+  for (const Timeline& t : future_) bytes += timelineBytes(t);
+  return bytes;
+}
+
 bool Project::squash(std::size_t steps) {
   if (steps == 0 || steps > past_.size()) return false;
   // past_ holds the state before each edit: keep the oldest of the folded.

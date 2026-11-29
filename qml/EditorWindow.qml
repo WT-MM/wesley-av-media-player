@@ -413,7 +413,7 @@ Window {
             anchors.right: parent.right
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
-            text: root.model.formatText + "   " + root.model.tracks.reduce((n, t) => n + t.clips.length, 0) + " clips"
+            text: root.model.formatText + "   " + root.model.clipCount + " clips"
             color: root.theme.text3
             font.pixelSize: root.theme.small
         }

@@ -847,6 +847,39 @@ elif case == 'editorinterchange':
     check(cut(from_edl, 0) == cut(before, 0) and cut(from_edl, 1) == cut(before, 1), f'EDL round trip: {cut(before, 0)} -> {cut(from_edl, 0)}')
     check((archive / 'swap-src.mp4').exists() and any(p.suffix == '.wamedit' for p in archive.iterdir()),
           f'the archive holds the source and the project: {list(archive.iterdir()) if archive.exists() else None}')
+elif case == 'editorscale':
+    # A 2-hour, 2,000-clip, 6-track project: open time, memory after open,
+    # an autosave write, scroll/zoom frames over the zoomed-out view (drawn as
+    # an overview), and one edit. Thresholds are generous (a shared, loaded
+    # machine): they catch a regression to building every clip's delegate
+    # (which took 3.5 s and 2.3 GB), not a few milliseconds.
+    src = root / 'scale-src.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30', '-t', '2',
+                    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', str(src)], check=True, timeout=60)
+    T, frame = 705600000, 705600000 // 30
+    lines, body, nid = ['wam-timeline 6', 'rate 30 1', 'size 1920 1080'], [], 100
+    for kind, n in zip(['video', 'video', 'video', 'audio', 'audio', 'audio'], [600, 300, 100, 500, 300, 200]):
+        body.append(f'track {kind} {nid} -')
+        nid += 1
+        span = 7200 * T // n // frame * frame
+        for i in range(n):
+            body.append(f'clip {nid} 1 0 {span - frame} {i * span}')
+            nid += 1
+    project = root / 'scale.wamedit'
+    project.write_text('\n'.join(lines + [f'next {nid}', f'media 1 {7300 * T} 1 1 320 180 {src}'] + body + ['end']) + '\n')
+    log, reports, _ = run(case, [], ','.join(['action:0:openEditor@1500', f'editorperf:open:{project}@3000',
+                                               'editoraction:zoomToFit@1000', 'editorperf:autosave@300',
+                                               'editorbench:3000@4500', 'editorperf:edits:1@2000', 'editorreport@200']), ms=18000)
+    perf = {r['what']: r for r in of(reports, 'test_editor_perf')}
+    bench = of(reports, 'test_editor_bench')
+    print('scale:', {k: (v['ms'], v['rss_mb'], v['history_mb']) for k, v in perf.items()}, bench[:1], flush=True)
+    loaded = of(reports, 'test_editor')
+    check(loaded and loaded[-1]['duration'] > 7000, f'the project loaded: {loaded[-1]["duration"] if loaded else None} s')
+    check(perf['open']['ms'] < 2000, f'open under 2 s: {perf["open"]["ms"]} ms')
+    check(perf['open']['rss_mb'] < 800, f'memory after open under 800 MB: {perf["open"]["rss_mb"]}')
+    check(perf['autosave']['ms'] < 100, f'an autosave write under 100 ms: {perf["autosave"]["ms"]}')
+    check(bench and bench[0]['frames'] > 0, 'the bench ran')
+    check(perf['edits']['ms'] < 2000, f'one edit under 2 s: {perf["edits"]["ms"]}')
 elif case == 'editorcuts':
     # Gap-free preview: four 2 s clips from three sources play through; every
     # cut must be taken by the pre-cued second session (WAM_TEST_EDITOR_CUT

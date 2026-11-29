@@ -389,6 +389,8 @@ class Project {
   // Bumped by every change (edits, undo/redo, track switches): a cheap
   // "something changed" for autosave.
   [[nodiscard]] std::uint64_t revision() const { return revision_; }
+  // An estimate of the memory the undo/redo snapshots hold.
+  [[nodiscard]] std::size_t historyBytes() const;
 
  private:
   // Runs `edit` on a copy, prunes transitions the edit left without an

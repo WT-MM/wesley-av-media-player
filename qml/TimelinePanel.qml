@@ -64,7 +64,7 @@ Item {
     // Every track at one height (the Small / Medium / Large presets).
     function setAllLaneHeights(h) {
         const next = {};
-        for (const t of editor.tracks)
+        for (const t of displayTracks)
             next[String(t.index)] = Math.max(30, Math.min(160, h));
         laneHeights = next;
         laneHeightsEdited(next);
@@ -106,7 +106,7 @@ Item {
     function isEdge(seconds, exclude) {
         if (Math.abs(seconds - editor.playhead) < 1e-6)
             return true;
-        for (const t of editor.tracks)
+        for (const t of displayTracks)
             for (const c of t.clips)
                 if (c.id !== exclude && (Math.abs(c.start - seconds) < 1e-6 || Math.abs(c.start + c.duration - seconds) < 1e-6))
                     return true;
@@ -397,6 +397,47 @@ Item {
         MenuItem { text: "Move Track Up"; enabled: trackMenu.track >= 0; onTriggered: view.editor.moveTrack(trackMenu.track, trackMenu.track + (trackMenu.video ? 1 : -1)) }
         MenuItem { text: "Move Track Down"; enabled: trackMenu.track >= 0; onTriggered: view.editor.moveTrack(trackMenu.track, trackMenu.track + (trackMenu.video ? -1 : 1)) }
         MenuItem { text: "Delete Track"; enabled: trackMenu.track >= 0; onTriggered: view.editor.removeTrack(trackMenu.track) }
+    }
+    // One context menu for every clip (built once, not per delegate).
+    Menu {
+        id: clipMenu
+        property Item block: null
+        MenuItem { text: "Split at Playhead"; enabled: view.actions.split.enabled; onTriggered: view.actions.split.trigger() }
+        MenuItem { text: "Add Cross-Dissolve to Next Clip"; enabled: view.actions.addDissolve.enabled; onTriggered: view.actions.addDissolve.trigger() }
+        MenuItem { text: "Remove Cross-Dissolve"; enabled: view.actions.removeDissolve.enabled; onTriggered: view.actions.removeDissolve.trigger() }
+        MenuItem { text: "Ripple Delete"; enabled: view.actions.rippleDelete.enabled; onTriggered: view.actions.rippleDelete.trigger() }
+        MenuItem { text: "Delete, Leaving a Gap"; enabled: view.actions.lift.enabled; onTriggered: view.actions.lift.trigger() }
+        MenuSeparator {}
+        MenuItem { text: view.actions.linkClips.text; enabled: view.actions.linkClips.enabled; onTriggered: view.actions.linkClips.trigger() }
+        MenuItem { text: view.actions.unlinkClips.text; enabled: view.actions.unlinkClips.enabled; onTriggered: view.actions.unlinkClips.trigger() }
+        MenuSeparator {}
+        MenuItem { text: "Move Earlier"; enabled: view.actions.moveEarlier.enabled; onTriggered: view.actions.moveEarlier.trigger() }
+        MenuItem { text: "Move Later"; enabled: view.actions.moveLater.enabled; onTriggered: view.actions.moveLater.trigger() }
+        MenuSeparator {}
+        Menu {
+            id: labelMenu
+            title: "Label"
+            Instantiator {
+                model: ["None", "Red", "Orange", "Yellow", "Green", "Blue", "Violet", "Pink"]
+                delegate: MenuItem {
+                    required property string modelData
+                    required property int index
+                    text: modelData
+                    checkable: true
+                    checked: clipMenu.block !== null && clipMenu.block.modelData.label === index
+                    onTriggered: view.editor.setClipLabel(clipMenu.block.modelData.id, index)
+                }
+                onObjectAdded: (index, object) => labelMenu.insertItem(index, object)
+                onObjectRemoved: (index, object) => labelMenu.removeItem(object)
+            }
+        }
+        MenuItem { text: view.actions.addClipMarker.text; enabled: view.actions.addClipMarker.enabled; onTriggered: view.actions.addClipMarker.trigger() }
+        MenuSeparator {}
+        MenuItem { text: "Select All"; onTriggered: view.actions.selectAll.trigger() }
+    }
+    function openClipMenu(block) {
+        clipMenu.block = block;
+        clipMenu.popup();
     }
     component TrackToggle: AbstractButton {
         id: toggle
@@ -747,8 +788,48 @@ Item {
                         }
                     }
 
+                    // Virtualised: only the clips in the loaded span (the
+                        // quantized visibleStart/End, half a view either side),
+                        // so a 2,000-clip project builds a screenful of
+                        // delegates, not all of them.
+                    readonly property var shown: lane.modelData.clips.filter(c => c.start + c.duration >= view.visibleStart && c.start <= view.visibleEnd)
+                    // Overview: too many clips in view to edit one by one (a
+                    // whole long project zoomed out) -- drawn as one canvas of
+                    // blocks instead of a delegate each; zoom in to edit.
+                    // KNOWN CEILING: 300 delegates per lane.
+                    readonly property bool overview: shown.length > 300
+                    Canvas {
+                        id: overviewCanvas
+                        visible: lane.overview
+                        x: view.visibleStart * view.pixelsPerSecond
+                        width: Math.max(1, (view.visibleEnd - view.visibleStart) * view.pixelsPerSecond)
+                        height: lane.height
+                        onVisibleChanged: requestPaint()
+                        onWidthChanged: requestPaint()
+                        Connections {
+                            target: lane
+                            function onShownChanged() { if (lane.overview) overviewCanvas.requestPaint(); }
+                        }
+                        Connections {
+                            target: view.theme
+                            function onDarkChanged() { if (lane.overview) overviewCanvas.requestPaint(); }
+                        }
+                        onPaint: {
+                            const g = getContext("2d");
+                            g.reset();
+                            g.fillStyle = lane.video ? view.theme.videoFill : view.theme.audioFill;
+                            g.strokeStyle = lane.video ? view.theme.videoEdge : view.theme.audioEdge;
+                            for (const c of lane.shown) {
+                                const x0 = (c.start - view.visibleStart) * view.pixelsPerSecond;
+                                const w = Math.max(1, c.duration * view.pixelsPerSecond - 1);
+                                g.fillRect(x0, 3, w, height - 6);
+                            }
+                        }
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: lane.modelData.name + ", " + lane.shown.length + " clips; zoom in to edit them"
+                    }
                     Repeater {
-                        model: lane.modelData.clips
+                        model: lane.overview ? [] : lane.shown
                         delegate: TimelineClip {
                             timeline: view
                             lane: lane

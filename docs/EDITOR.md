@@ -66,6 +66,9 @@ Read against the captures `editor-scratch/final-{1440,1920}-{light,dark}.png`
 | Effects | the inspector's Colour (exposure, contrast, saturation, temperature) and Transform (crop, rotation, flip) |
 | Keyframes | the diamond beside Gain, Position, Scale or Opacity adds or removes a key at the playhead; Ease shapes it; diamonds on the clip drag in time |
 | Finder | drop files on a track to import and place them there (anywhere else: into the bin) |
+| Layout | drag the splitters (remembered); \` maximises the panel under the pointer; View > Small / Medium / Large Tracks; fold inspector groups by their headers |
+| Targets | the T switch in a track header: Insert, Append and a picture's sound go there |
+| Interchange | File > Export / Import Edit List… (CMX3600 `.edl` or `.fcpxml`); File > Archive Project… |
 | Linked sound | a source with picture and sound lands with its sound on the first unlocked audio track, linked: they select, move, trim, split, retime and delete together. Clip > Unlink / Link |
 | Fades, gain, speed, placement | the inspector, or drag a fade handle on the clip |
 | Title | ⌘T: a 3 s title (½ s fades) at the playhead on the top video track (one is added over V1 if needed); edit its look in the inspector |
@@ -299,6 +302,8 @@ reports itself skipped then, and `ui_editorviewer` does the same.
 
 **Ceilings:**
 - Two layers at most: a third visible track is not previewed.
+- Effects and keyframes compose with compositing (the top's transform and
+  LUT are its own); a dissolve shows each clip's effects.
 - The top session runs on its own clock and is re-seeked past a 120 ms
   slip.
 - A libmpv base under a native-route top would composite in the wrong
@@ -329,20 +334,36 @@ next step.
 
 ### Effects
 
-A picture's effect stack: exposure, contrast, saturation, temperature, crop,
-rotation and flips. It is applied in a fixed order, transform then colour.
-Colour is defined once, in the Rust core (`color.rs`): exposure and warmth
-in linear light, then contrast about mid-grey and saturation about Rec.709
-luma in the encoded values. The export samples it as a 33³ LUT applied with
-`lut3d`. Transforms are `crop`, `hflip`/`vflip` and `rotate`.
+A picture's effect stack is applied in a fixed order: crop, flips,
+rotation, then colour (exposure, contrast, saturation, temperature). There
+is **one definition, shown live and exported identically**:
+- **Colour** is the Rust core's `color.rs`. Exposure and warmth work in
+  linear light; contrast pivots about mid-grey and saturation about Rec.709
+  luma, in the encoded values. It is sampled as a 33³ LUT. The export
+  applies it with `lut3d`. The preview applies the same LUT: CoreImage's
+  `CIColorCubeWithColorSpace` on the native layer's container, or a 3D
+  texture in the libmpv draw.
+- **Transforms** are the export's `crop`, `hflip`/`vflip` and
+  `rotate(ow=rotw)` filters, then the fit. The Rust core's `view.rs` turns
+  them into the 2D transform, plus crop mask, that moves a player's default
+  picture to where the export puts it. The native layer's container takes
+  it as a `sublayerTransform` with a mask; the libmpv draw takes it as an
+  inverse-matrix lookup. A cropped or rotated clip on an upper track
+  composites over what is beneath, as the export's transparent corners do.
 
-**The preview does not show effects.** Showing them on the native layer
-needs a CoreImage colour cube (the same LUT) and a CATransform3D plus mask
-on the host view, beyond the platform additions authorised. Rather than a
-picture that differs from the file, the program monitor says *Effects
-preview unavailable · shown in export*, the inspector says why, and clips
-with effects carry an *fx* mark. The LUT is ready for that preview: one
-`CIColorCubeWithColorSpace` on the layer, no new maths.
+**Platform additions** (authorised; additive and off by default):
+`NativeLayerHostView::setColorCube` and `setContentTransform`.
+
+**Agreement**, `ui_editorfxagree`: a mid-tone split is graded and
+transformed four ways (none, grade + flip, grey + exposure, crop + rotate).
+At interior points the preview capture and the exported frame agree within
+**2–4 levels per channel** on libmpv. The tolerance is 8: trilinear (screen)
+against tetrahedral (`lut3d`) interpolation, and one YUV→RGB rounding each
+way. Colour edges are excluded, because decoders blur them differently. The
+native route's pixels need a window-server capture, which a locked screen
+does not give; that leg is skipped then and needs an unlocked rerun. One
+known difference: a contrast below 100 % lifts the letterbox, which the
+preview's container cube grades and the export's pad does not.
 
 ### Keyframes
 
@@ -509,18 +530,29 @@ opening at the frame, which is one request instead of two either way.
 
 ## Measured
 
-- **Smoothness**, `editorbench`, 600-clip project, 120 Hz: mean frame 8.4–8.9
-  ms, p95 8.9–10.3 ms.
-- **Cuts while playing**: 34–45 ms from the cut to the new picture moving
-  with the pre-cued session, 75–156 ms without; 0–1 late frames per run.
-- **Live composites**: 0 late frames and 0–13 discarded late frames per run
-  through a dissolve and an overlay (`ui_editorlayers`).
+- **Scale** (`ui_editorscale`; a generated 2-hour, 2,000-clip, 6-track
+  project):
+  - open 48–80 ms and about 200 MB resident, down from 3.5 s and 2.3 GB;
+  - autosave write 1.4 ms;
+  - undo snapshots about 0.5 MB each, so about 104 MB at the 200-step cap;
+  - scroll/zoom over the zoomed-out view: mean 20 ms, p95 about 95 ms.
+
+  The fixes: lanes build delegates only for the clips in the loaded span;
+  past 300 in view a lane draws an overview canvas instead (zoom in to
+  edit); one shared clip context menu instead of one per clip; the track
+  list built once per change; and small computed properties (selected clip,
+  selection length, counts) instead of bindings that walked every clip.
+- **Known ceiling at that size: an edit costs about 170 ms**, and memory
+  climbs until the JavaScript collector runs. QML receives the whole
+  timeline as one list and rebuilds every lane per change. The upgrade path
+  is a `QAbstractListModel` per track that reports changed rows, so an edit
+  touches one delegate.
+- **Smoothness** with a 600-clip project: mean frame 8.4–8.9 ms, p95
+  8.9–10.3 ms.
+- **Cuts while playing**: 34–45 ms with the pre-cued session; **live
+  composites**: 0 late frames.
 - **Audio lane offset**: a steady 35–38 ms behind the picture (78 ms under
-  heavy load); see the one-clock design.
-- All on a heavily shared machine (load average often in the hundreds, the
-  screen locked overnight). Tests assert behaviour, not latency, and the
-  pixel legs that need a window-server capture report themselves skipped
-  while the screen is locked.
+  heavy load).
 
 ## Accessibility
 
@@ -550,31 +582,31 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
 
 ## Known limits
 
-- **Preview:** effects (colour and transform) are export-only, with a
-  badge; at most two layers live; a third visible track is not previewed.
-- **Sound:** unlinked sound previews 35–80 ms behind the picture; linked
-  sound is exact. At most four audio lanes in preview; export mixes every
-  track.
+- **Not built:**
+  - the source monitor with three-point editing, and a two-up trim
+    monitor;
+  - compound clips;
+  - sync-lock;
+  - one clock for preview sound: unlinked sound stays 35–80 ms behind; see
+    the design.
+- **Preview:** at most two layers live; the native route's effect and
+  composite pixels are checked only while the screen is unlocked.
+- **Scale:** an edit at 2,000 clips takes about 170 ms (above).
+- **Interchange:** EDL carries V1/A1 cuts and V1 dissolves; FCPXML carries
+  every track's cuts. Neither carries effects, keyframes, speed or titles.
 - **Meter:** a peak-cache estimate, not the output signal.
-- **Editing:**
-  - no two-up trim monitor, no source monitor with three-point editing, no
-    compound clips;
-  - a ripple trim of a clip's head leaves its keyframes where they were in
-    clip time.
-- **Retiming:** constant speed only, no reverse. Cutting a retimed clip can
-  round its pieces by a tick.
-- **Undo** keeps whole-timeline snapshots (200 deep).
-- **Re-encode** opens one decoder per clip; hundreds would want chunked
-  renders.
-- **Collect Files** copies on the UI thread.
+- **Retiming:** constant speed only, no reverse; cutting a retimed clip can
+  round a piece by a tick.
+- **Undo:** whole-timeline snapshots, about 0.5 MB each at 2,000 clips.
 
 ## Next steps
 
-1. **Effects in preview**: the colour LUT through a CoreImage colour cube on
-   the layer host, and the transforms as a layer transform and mask (two
-   more small platform additions).
-2. **One clock for preview sound**: the slave start above.
-3. **A source monitor** with In/Out, insert and overwrite, and three-point
-   edits; a two-up trim monitor for roll and ripple.
-4. Compound clips; more transitions; transitions on upper tracks.
-5. Proxy media; porting the model and planner to the Rust core.
+1. **Per-track list models** for the timeline, so an edit at thousands of
+   clips touches one delegate.
+2. **A source monitor** with In/Out and insert/overwrite to the target
+   tracks (the target selectors exist), three-point edits, and a two-up
+   trim monitor.
+3. **One clock for preview sound**: the slave start in the design.
+4. **Structural sharing in undo** (copy-on-write tracks) once histories
+   grow.
+5. Compound clips, sync-lock, more transitions, proxies.

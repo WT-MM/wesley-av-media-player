@@ -286,15 +286,7 @@ QtObject {
         onActivated: actions.editor.nudgeSelected(1)
     }
     // The selected clip's cut to the next one on V1.
-    readonly property var selectedTrack: {
-        for (const t of actions.editor.tracks)
-            for (const c of t.clips)
-                if (c.id === actions.editor.selectedClip)
-                    return t;
-        return null;
-    }
-    readonly property bool selectedHasDissolve: selectedTrack !== null
-        && selectedTrack.dissolves.some(d => d.after === actions.editor.selectedClip)
+    readonly property bool selectedHasDissolve: actions.editor.selectedHasDissolve
     readonly property PlayerActions.Command addDissolve: PlayerActions.Command {
         text: "Add Cross-Dissolve"
         key: "Ctrl+D"
@@ -307,14 +299,7 @@ QtObject {
         enabled: actions.selectedHasDissolve && actions.idle
         onActivated: actions.editor.removeDissolve(actions.editor.selectedClip)
     }
-    readonly property bool selectedLinked: {
-        const ids = actions.editor.selection;
-        for (const t of actions.editor.tracks)
-            for (const c of t.clips)
-                if (c.link && ids.indexOf(c.id) >= 0)
-                    return true;
-        return false;
-    }
+    readonly property bool selectedLinked: actions.editor.selectionLinked
     readonly property PlayerActions.Command linkClips: PlayerActions.Command {
         text: "Link Picture and Sound"
         enabled: actions.editor.selection.length === 2 && !actions.selectedLinked && actions.idle
@@ -334,12 +319,12 @@ QtObject {
     }
     readonly property PlayerActions.Command addVideoTrack: PlayerActions.Command {
         text: "Add Video Track"
-        enabled: actions.editor.tracks.length < 16 && actions.idle
+        enabled: actions.editor.trackCount < 16 && actions.idle
         onActivated: actions.editor.addTrack(true)
     }
     readonly property PlayerActions.Command addAudioTrack: PlayerActions.Command {
         text: "Add Audio Track"
-        enabled: actions.editor.tracks.length < 16 && actions.idle
+        enabled: actions.editor.trackCount < 16 && actions.idle
         onActivated: actions.editor.addTrack(false)
     }
     readonly property PlayerActions.Command undo: PlayerActions.Command {
