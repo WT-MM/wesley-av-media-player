@@ -12,6 +12,7 @@ added this file.
 | **PROVED-BY-ARGUMENT** | A written argument from the code's types, ranges and guards, with the guarding lines cited. Not machine-checked unless it says `z3`. Where it says "audit", the argument was made by a read-only review pass and the cited guard lines were spot-checked, not re-derived. |
 | **TESTED** | A deterministic seeded sweep found no violation. Evidence, not proof. |
 | **COUNTEREXAMPLE** | A concrete input breaks the claim. A failing test is committed and registered `WILL_FAIL`, so the suite stays green and the entry turns red when the defect is fixed. |
+| **FIXED** | Was a COUNTEREXAMPLE; the defect is fixed and the same test now runs as an ordinary passing test. |
 | **UNKNOWN** | Not decided. "Suspected" means a reading of the code predicts a violation that was not reproduced; treat it as a lead, not a finding. |
 
 Nothing in this file was proved with a proof assistant. The one
@@ -31,7 +32,8 @@ run.
 | PROVED-EXHAUSTIVE | 11 |
 | PROVED-BY-ARGUMENT | 41 |
 | TESTED | 14 |
-| COUNTEREXAMPLE | 15 |
+| COUNTEREXAMPLE | 14 |
+| FIXED | 1 |
 | UNKNOWN | 26 |
 
 ## Counterexamples
@@ -41,7 +43,7 @@ entry (`invariants_counterexample_<name>`).
 
 ### P1. Vorbis CodecPrivate is parsed from its own bytes only
 - Relied on at `src/media/matroska_vorbis.cpp:177` (`bytes.subspan(cursor, lengths[header])`) and the magic checks at `:185-187`.
-- Verdict: **COUNTEREXAMPLE** (`vorbis-lacing-reads-past-span`).
+- Verdict: **FIXED** (was COUNTEREXAMPLE `vorbis-lacing-reads-past-span`; fixed by "Bound Vorbis lacing against the blob without wrapping": the lacing guard is now `part > bytes.size() - length`, which cannot wrap because `length <= bytes.size()` is kept by induction, and that bound is what makes the two later guards wrap-free).
 - The three lacing guards subtract unsigned values that are only safe when a lacing byte is no larger than the blob: `:151` `length > bytes.size() - part`, `:159`, `:165`. For a blob of 33..254 bytes a lacing byte above the blob size wraps all three.
 - Input: 100 bytes, `02 1E C8`, a 30-byte identification header at offset 3, `03 "vorbis"` at offset 33. The setup header is then looked up at offset 233. The test embeds the blob in a 512-byte array and shows the verdict flips from `UnexpectedMagic` to *admitted* depending on bytes outside the span. The sanitizer build reports `heap-buffer-overflow ... 133 bytes after 100-byte region` at `:104`.
 - Reachability: hostile file only (an `A_VORBIS` track whose CodecPrivate is 33..254 bytes). The read is a few bytes at a fixed distance; it is an out-of-bounds read, not a write.
