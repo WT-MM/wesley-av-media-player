@@ -22,6 +22,7 @@
 #include <OpenGL/gl3.h>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -47,7 +48,8 @@ struct SharedTarget {
   IOSurfaceRef surface = nullptr;
   id<MTLTexture> metal = nil;
   QSGTexture* sg = nullptr;
-  QSize size;
+  QSize size;  // allocated
+  QSize used;  // what mpv draws this round, anchored at the top-left
   GLuint texture = 0;
   GLuint framebuffer = 0;
 
@@ -180,7 +182,21 @@ class MpvMetalNode final : public QSGNode {
     const QSize pixels(qMax(1, qRound(rect.width() * ratio)),
                        qMax(1, qRound(rect.height() * ratio)));
     SharedTarget& target = targets_[next_];
-    if (target.size != pixels) {
+    // Surfaces are reused while the picture fits them: a resize storm
+    // otherwise reallocated one for every rendered frame (measured: 60 per
+    // 2 s). While the size is changing they grow with 25% headroom; once it
+    // has held for kSettledSyncs they are reallocated, as each comes round,
+    // at the tight 64-pixel step, so steady-state memory is unchanged.
+    stable_ = pixels == last_ ? stable_ + 1 : 0;
+    last_ = pixels;
+    const auto step = [](qreal v) { return (int(std::ceil(v)) + 63) / 64 * 64; };
+    const QSize tight(step(pixels.width()), step(pixels.height()));
+    const qreal headroom = stable_ == 0 ? 1.25 : 1.0;
+    const bool fits = target.size.width() >= pixels.width() &&
+                      target.size.height() >= pixels.height();
+    const bool settled_oversized =
+        stable_ >= kSettledSyncs && target.size != tight;
+    if (!fits || settled_oversized) {
       // The GL names are released on the render thread in render(); only
       // the surface they view changes here.
       stale_.push_back({target.texture, target.framebuffer});
@@ -189,7 +205,11 @@ class MpvMetalNode final : public QSGNode {
       id<MTLDevice> device = (__bridge id<MTLDevice>)
           window_->rendererInterface()->getResource(
               window_, QSGRendererInterface::DeviceResource);
-      if (device == nil || !target.createMetal(window_, device, pixels)) {
+      if (device == nil ||
+          !target.createMetal(window_, device,
+                              fits ? tight
+                                   : QSize(step(pixels.width() * headroom),
+                                           step(pixels.height() * headroom)))) {
         target.releaseMetal();
         hideQuad();
         return;
@@ -200,7 +220,16 @@ class MpvMetalNode final : public QSGNode {
       quad_->setOwnsTexture(false);
       appendChildNode(quad_);
     }
+    target.used = pixels;
+    // The targets can differ in allocated size, and QSGSimpleTextureNode
+    // keeps texture coordinates normalized to the texture they were computed
+    // for: an unchanged source rect after a texture switch would keep the
+    // other target's (measured: a magnified picture). Clearing it first
+    // forces the recompute against this texture. Texture pixels map 1:1 onto
+    // the quad, so filtering never reaches the unused, stale part.
+    quad_->setSourceRect(QRectF());
     quad_->setTexture(target.sg);
+    quad_->setSourceRect(QRectF(QPointF(0, 0), QSizeF(pixels)));
     quad_->setRect(rect);
     quad_->markDirty(QSGNode::DirtyMaterial);
     due_ = true;
@@ -247,8 +276,8 @@ class MpvMetalNode final : public QSGNode {
           core_->ensureRenderContext()) {
         // No FLIP_Y: into an FBO libmpv writes the top image row at
         // IOSurface row 0, which is exactly the row Metal samples as top.
-        core_->render(int(target.framebuffer), target.size.width(),
-                      target.size.height(), false);
+        core_->render(int(target.framebuffer), target.used.width(),
+                      target.used.height(), false);
         GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         if (fence != nullptr) {
           glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, kFenceTimeoutNs);
@@ -278,6 +307,9 @@ class MpvMetalNode final : public QSGNode {
   std::vector<std::pair<GLuint, GLuint>> stale_;
   std::size_t next_ = 0;
   std::size_t drawing_ = 0;
+  static constexpr int kSettledSyncs = 30;
+  QSize last_;
+  int stable_ = 0;
   bool requested_ = false;
   bool due_ = false;
   QSGSimpleTextureNode* quad_ = nullptr;
