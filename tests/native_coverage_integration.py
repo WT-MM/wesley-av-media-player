@@ -129,6 +129,25 @@ def prepend_stray_video_sample(data):
         return bytes(out)
     return rewrite(data)
 
+def lame_tag_frames(data, rate):
+    """The exact sample count an MP3's Info/Xing + LAME tag declares:
+    frames*spf - encoder delay - padding. ffmpeg 9.1 writes a delay 529
+    frames short for MPEG-2/2.5 (576-sample frames), so its 4 s sources
+    declare 529 primed frames as audio; the decoder must honour the tag the
+    file states, not the source length the generator asked for."""
+    import struct
+    at = max(data.find(b'Info', 0, 4096), data.find(b'Xing', 0, 4096))
+    assert at > 0, 'no Info/Xing tag'
+    flags = struct.unpack_from('>I', data, at+4)[0]
+    assert flags & 1, 'Info tag without a frame count'
+    count = struct.unpack_from('>I', data, at+8)[0]
+    lame = at + 12 + (4 if flags & 2 else 0) + (100 if flags & 4 else 0) + (4 if flags & 8 else 0)
+    assert data[lame:lame+4] in (b'LAME', b'Lavc', b'Lavf'), data[lame:lame+9]
+    delay = (data[lame+21] << 4) | (data[lame+22] >> 4)
+    padding = ((data[lame+22] & 15) << 8) | data[lame+23]
+    return count*(1152 if rate >= 32000 else 576) - delay - padding
+
+
 def main():
     test_ebml_size_growth()
     args = argparse.ArgumentParser()
@@ -203,9 +222,10 @@ def main():
         # source must keep the same gapless trim as the cold open.
         for rate in (8000,22050,24000,32000,44100):
             path = generate(f'mp3-{rate}.mp3',rate,'libmp3lame')
-            decode(path,rate,rate*4)
-            if rate == 22050: decode(path,rate,rate*4,2)
-            if rate in (22050,44100): decode(path,rate,rate*4,'5/2',seek=True)
+            frames = lame_tag_frames(path.read_bytes(),rate)
+            decode(path,rate,frames)
+            if rate == 22050: decode(path,rate,frames,2)
+            if rate in (22050,44100): decode(path,rate,frames,'5/2',seek=True)
     if a.case in ('all','opus'):
         for rate in (8000,24000,48000):
             path = generate(f'opus-{rate}.webm',rate,'libopus')

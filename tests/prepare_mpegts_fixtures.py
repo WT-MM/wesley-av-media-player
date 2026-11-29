@@ -114,7 +114,9 @@ def resplit(source, target, skip=0, jump=0):
     for _, _, body in video:
         starts.append(len(stream))
         stream += body
-    cuts = [0] + [start + (2, 3, 9, 17, 40)[k % 5] for k, start in enumerate(starts)] + [len(stream)]
+    # Clamped so a unit shorter than the cut (a still picture) still ends past it.
+    cuts = [0] + [start + min((2, 3, 9, 17, 40)[k % 5], len(video[k][2]) - 1)
+                  for k, start in enumerate(starts)] + [len(stream)]
     assert all(starts[k] < cuts[k + 1] < starts[k] + len(video[k][2]) for k in range(len(starts)))
     units = [(video[k][0], video[k][1], stream[cuts[k]:cuts[k + 1]]) if k < len(video)
              else (None, None, stream[cuts[k]:cuts[k + 1]]) for k in range(len(cuts) - 1)]
@@ -192,8 +194,9 @@ def resplit(source, target, skip=0, jump=0):
 
 
 def generate(root, ffmpeg):
-    def mux(name, seconds=3, rate=25, gop=25, video='libx264', audio='aac', depth=8, pq=False, hlg=False, audio_rate=48000):
-        args = ['-f', 'lavfi', '-i', f'testsrc2=size=128x72:rate={rate}:duration={seconds}']
+    def mux(name, seconds=3, rate=25, gop=25, video='libx264', audio='aac', depth=8, pq=False, hlg=False, audio_rate=48000, still=False):
+        picture = 'color=c=gray:' if still else 'testsrc2='
+        args = ['-f', 'lavfi', '-i', f'{picture}size=128x72:rate={rate}:duration={seconds}']
         if audio:
             args += ['-f', 'lavfi', '-i', f'sine=frequency=440:sample_rate={audio_rate}:duration={seconds}']
         args += ['-c:v', video, '-threads:v', '1', '-pix_fmt', 'yuv420p10le' if depth == 10 else 'yuv420p', '-g', str(gop), '-bf', '2']
@@ -219,6 +222,11 @@ def generate(root, ffmpeg):
         'L_video.ts': {'seconds': 20, 'rate': 30, 'gop': 250},
         'seek.ts': {'seconds': 20},
         'hevc-aac.ts': {'seconds': 20, 'video': 'libx265', 'gop': 250},
+        # Still pictures code to access units far shorter than a TS packet
+        # under any encoder, so the re-cut below puts two unit boundaries in
+        # one packet -- the first unit begun by a start code straddling the
+        # previous PES boundary.
+        'hevc-still.ts': {'seconds': 2, 'video': 'libx265', 'still': True},
         'hevc-main10.ts': {'seconds': 20, 'video': 'libx265', 'gop': 250, 'depth': 10},
         'hevc-main10-pq.ts': {'seconds': 3, 'video': 'libx265', 'depth': 10, 'pq': True},
         'hevc-main10-hlg.ts': {'seconds': 3, 'video': 'libx265', 'depth': 10, 'hlg': True},
@@ -251,6 +259,7 @@ def generate(root, ffmpeg):
     resplit(root/'h264-aac.ts', root/'split.ts', skip=100)
     resplit(root/'h264-aac.ts', root/'split-jump.ts', jump=9000)
     resplit(root/'hevc-aac.ts', root/'split-hevc.ts')
+    resplit(root/'hevc-still.ts', root/'split-hevc-still.ts')
     truths = []
     for name, frames, keys in [('h264-aac.ts',75,3), ('h264-only.ts',75,3),
                               ('h264-ac3.m2ts',75,3), ('video.ts',180,1),

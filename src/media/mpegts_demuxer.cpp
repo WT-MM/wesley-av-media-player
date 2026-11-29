@@ -195,6 +195,12 @@ struct StreamWalk {
   };
   std::array<PacketSpan, 8> spans{};
   std::uint32_t spanCount{0};
+  // A second unit finished by the same packet, which every caller takes
+  // before it feeds the next one. It happens when the first unit's successor
+  // began with a start code straddling the PES boundary -- so that successor
+  // commenced in, and owns the timestamp of, the PREVIOUS PES -- and is short
+  // enough that the next boundary falls in the same TS packet.
+  std::optional<MpegTsCompressedSample> held;
 
   void beginUnit(std::uint64_t offset) noexcept {
     firstPacketOffset = offset;
@@ -1142,13 +1148,16 @@ void appendAccessUnitBytes(StreamWalk& walk,
           std::optional<MpegTsCompressedSample> finished =
               finishUnit(state, walk, walk.pid, packetOffset);
           if (finished && trusted) {
-            if (out) {
+            if (!out) {
+              out = finished;
+            } else if (!walk.held && finished->presentationTime.valid()) {
+              walk.held = finished;
+            } else {
               failure = {MediaRefusalClass::InvalidTimeline,
                          "mpeg-ts video access unit has no attributable "
                          "timestamp"};
               return FeedStatus::Failed;
             }
-            out = finished;
           }
         }
         // Only the first cut after a guessed start is in doubt.
@@ -1274,6 +1283,17 @@ MpegTsCursor::readNext(CancellationToken cancellation) noexcept {
   std::uint64_t probes = 0;
 
   while (true) {
+    if (walk.held) {
+      MpegTsCompressedSample held = std::move(*walk.held);
+      walk.held.reset();
+      if (held.payloadBytes > kMaximumMpegTsAccessUnitBytes) {
+        return MpegTsCursorFailure{
+            MediaRefusalClass::SampleLimit,
+            "mpeg-ts access unit exceeds the admitted sample size"};
+      }
+      held.track = walk.pid;
+      return held;
+    }
     // A cancellation probe every 1,024 packets bounds the latency of a stop
     // request to ~192 KiB of walking without paying a function call per packet.
     if ((++probes & 0x3FFU) == 0 && cancellation.cancelled()) {
@@ -1678,22 +1698,32 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
           if (fed != FeedStatus::Unit) {
             continue;
           }
-          const auto unitTicks =
-              mediaTimeToTicks(unit->presentationTime, kTimestampHz, 1,
-                               TickRounding::Floor);
-          if (unit->decodableFromCold && unitTicks) {
-            const std::int64_t unitTick = state.originTick + *unitTicks;
-            if (unitTick <= targetTick) {
-              atOrBefore = *unit;
-              atOrBeforeTick = unitTick;
-            } else {
-              if (!firstAfter || unitTick < firstAfterTick) {
-                firstAfter = *unit;
-                firstAfterTick = unitTick;
-              }
-              // Nothing later can be a better at-or-before candidate.
-              break;
+          bool past = false;
+          for (std::optional<MpegTsCompressedSample>* candidate : {&unit, &walk.held}) {
+            if (!*candidate || past) {
+              continue;
             }
+            const auto unitTicks =
+                mediaTimeToTicks((*candidate)->presentationTime, kTimestampHz, 1,
+                                 TickRounding::Floor);
+            if ((*candidate)->decodableFromCold && unitTicks) {
+              const std::int64_t unitTick = state.originTick + *unitTicks;
+              if (unitTick <= targetTick) {
+                atOrBefore = **candidate;
+                atOrBeforeTick = unitTick;
+              } else {
+                if (!firstAfter || unitTick < firstAfterTick) {
+                  firstAfter = **candidate;
+                  firstAfterTick = unitTick;
+                }
+                // Nothing later can be a better at-or-before candidate.
+                past = true;
+              }
+            }
+          }
+          walk.held.reset();
+          if (past) {
+            break;
           }
         }
         probeEndedBeforeSlice =
@@ -1744,7 +1774,6 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
 
     plan.videoPacketOffset = videoStart;
     plan.audioPacketOffset = videoStart;
-    plan.refineScanPackets = refinePackets;
     const std::optional<MediaTime> decodeStart =
         rebasedTime(videoStartTick, state.originTick);
     if (!decodeStart) {
@@ -2045,7 +2074,6 @@ struct FirstUnitFacts {
   // emission (decode) order. StreamWalk always populates a decode tick, using
   // the presentation timestamp for streams that carry no explicit DTS.
   std::array<std::int64_t, kMpegTsTimingUnits> videoDecodeTicks{};
-  std::uint64_t firstVideoPacket{0};
   std::int64_t firstVideoPts{0};
   std::int64_t firstAudioPts{0};
   std::uint32_t audioHeaderSize{0};
@@ -2164,7 +2192,6 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
           if (!facts.hasVideoPts && walk->ptsTick) {
             facts.firstVideoPts = *walk->ptsTick;
             facts.hasVideoPts = true;
-            facts.firstVideoPacket = walk->firstPacketOffset;
           }
           if (walk->ptsTick &&
               facts.videoDecodeTickCount < kMpegTsTimingUnits) {

@@ -273,20 +273,20 @@ void testRecency(const std::filesystem::path& directory) {
 //   c. outside a save, dirty() implies owed -- except in the one state a
 //      FAILED flushNow leaves behind (dirty, no timer), from which the next
 //      request() re-arms;
-//   d. saving() is false outside a save.
+//   d. a request() during a save never asks for a timer (the gate exposes
+//      no saving() accessor; this is its observable effect).
 struct Joint {
   StateCheckpointGate gate;
   bool owed{false};
   bool failedFlush{false};
   [[nodiscard]] unsigned key() const {
     return (gate.dirty() ? 1U : 0U) | (gate.timerArmed() ? 2U : 0U) |
-           (gate.saving() ? 4U : 0U) | (owed ? 8U : 0U) |
+           (owed ? 8U : 0U) |
            (failedFlush ? 16U : 0U);
   }
 };
 
 void checkGate(const Joint& joint) {
-  CHECK(!joint.gate.saving());
   CHECK(joint.gate.timerArmed() == joint.owed);
   if (joint.gate.dirty() && !joint.failedFlush) CHECK(joint.owed);
 }
@@ -317,7 +317,7 @@ void testCheckpointGate() {
           Joint joint = current;
           joint.owed = false;
           const bool rearm = joint.gate.checkpoint([&] {
-            CHECK(joint.gate.saving() && !joint.gate.dirty());
+            CHECK(!joint.gate.dirty());
             if (reentrant) CHECK(!joint.gate.request());
             return succeeds;
           });

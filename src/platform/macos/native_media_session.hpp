@@ -507,15 +507,12 @@ struct NativeMediaSessionFacts {
   media::MediaGeneration generation{0};
   media::MediaGeneration generationHighWater{0};
   media::MediaGeneration invalidationGeneration{0};
-  bool workerRunning{false};
-  bool prepareAccepted{false};
   bool prepared{false};
   bool started{false};
   bool dispatcherObservedVideo{false};
   bool directVideoRetired{false};
   bool directAudioRetired{false};
   bool factPending{false};
-  bool stopLatched{false};
   bool stoppedProofPublished{false};
   bool ending{false};
   bool endedProofPublished{false};

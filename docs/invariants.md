@@ -215,6 +215,7 @@ entry (`invariants_counterexample_<name>`).
 ### T18. A cursor created after a seek unwraps PTS on the same 33-bit epoch as the origin
 - `src/media/mpegts_demuxer.cpp:805`, `:1685`; each cursor starts a fresh unwrapper at `:1636`.
 - Verdict: **UNKNOWN** (suspected). Reading predicts that seeking past a mid-file PTS wrap yields times near -2^33 ticks. Not reproduced: it needs a transport stream of 1.5 MiB or more that wraps. Any capture can wrap (probability about duration / 26.5 h), so this is the most consequential open item in the timeline code.
+- Update: fixed on main by #52 (cursors seed their unwrappers from the plan's landing, `seedWalkEpoch`), with a regression case in `tests/mpegts_demuxer_test.cpp`; the verdict above is left as it was found.
 
 ### T19. The first-to-last PCR span is below 2^32 ticks
 - `mpegts_demuxer.cpp:2653-2655`.
@@ -314,7 +315,7 @@ entry (`invariants_counterexample_<name>`).
 ## State machines and contracts
 
 ### M1. The router state predicates partition the twelve states
-- `ownsNativeTransport`, `ownsFallbackTransport` rely on enumerator order (`src/media/playback_router.hpp:140`).
+- `ownsNativeTransport` relies on enumerator order (`src/media/playback_router.hpp:140`); the fallback range it partitions against is restated in `tests/invariants_router_test.cpp` since the router stopped exporting `ownsFallbackTransport` (no production reader).
 - Verdict: **PROVED-EXHAUSTIVE** (12 states).
 
 ### M2. Reservation predicates never admit a value that wraps or collides with the terminal stop value

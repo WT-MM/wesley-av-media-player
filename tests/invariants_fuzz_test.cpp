@@ -377,8 +377,6 @@ void sweepBitmapSubtitles(Random& random) {
     using namespace subtitles::pgs;
     std::vector<Segment> segments;
     static_cast<void>(parseSegments(span, &segments, &error));
-    segments.clear();
-    static_cast<void>(parseSupStream(span, &segments, &error));
     PresentationComposition composition;
     static_cast<void>(parsePresentationComposition(span, &composition, &error));
     std::vector<WindowRect> windows;
@@ -401,9 +399,6 @@ void sweepBitmapSubtitles(Random& random) {
       at += count;
     }
     checkBitmapContent(decoder.finish(time + 1'000'000'000));
-    TrackDecoder stream;
-    static_cast<void>(stream.appendSupStream(span));
-    checkBitmapContent(stream.finish(INT64_C(1) << 40));
   }
   {
     using namespace subtitles::vobsub;

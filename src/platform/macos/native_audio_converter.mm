@@ -401,13 +401,6 @@ struct NativeAudioConverter::Impl {
     prepared_native_identity = nullptr;
   }
 
-  void abandonPrepared() noexcept {
-    clearPreparedProof();
-    if (!lease) {
-      clearInputMetadata();
-    }
-  }
-
   // The only place the lease is dropped, so it is also the only place the
   // input phase returns to Idle.
   void releaseSample() noexcept {
@@ -1046,7 +1039,6 @@ struct NativeAudioConverter::Impl {
       return std::nullopt;
     }
     if (ring.queuedSlabs() >= media::NativePcmRing::kSlabCount) {
-      saturatingAdd(statistics.ringBackpressure, 1);
       return NativeAudioPumpResult::Backpressure;
     }
     const std::uint64_t frames =
@@ -1369,7 +1361,6 @@ bool NativeAudioConverter::configure(const media::MediaTrackDescriptor &track,
   state.statistics.generation = generation;
   state.statistics.sampleRate = state.sample_rate;
   state.statistics.sourceChannels = state.audio.channels;
-  state.statistics.downmixApplied = state.downmix.admitted();
   state.lead_in_frames =
       decoderLeadInFrames(track.codec, state.audio.framesPerPacket);
   state.lead_in_is_first_packet =
@@ -1394,12 +1385,10 @@ NativeAudioConverter::prepare(const media::MediaSample &sample,
     return outcome;
   }
   if (sample.generation != state.statistics.generation) {
-    saturatingAdd(state.statistics.staleSamples, 1);
     outcome.result = NativeAudioSubmitResult::StaleGeneration;
     return outcome;
   }
   if (state.lease || state.prepared) {
-    saturatingAdd(state.statistics.backpressuredSamples, 1);
     outcome.result = NativeAudioSubmitResult::Backpressure;
     return outcome;
   }
@@ -1409,7 +1398,6 @@ NativeAudioConverter::prepare(const media::MediaSample &sample,
       sample.sampleCount > kMaximumPackets || !sample.payload ||
       sample.payload.byteSize() == 0 ||
       sample.payload.byteSize() > kMaximumEncodedBytes) {
-    saturatingAdd(state.statistics.rejectedSamples, 1);
     assignError(error, "encoded audio sample is outside native v1");
     outcome.result = NativeAudioSubmitResult::Invalid;
     return outcome;
@@ -1418,7 +1406,6 @@ NativeAudioConverter::prepare(const media::MediaSample &sample,
       sample.payload
           .borrowNative<media::NativePayloadKind::CoreMediaSampleBuffer>();
   if (!borrowed) {
-    saturatingAdd(state.statistics.rejectedSamples, 1);
     assignError(error, "native audio requires a CoreMedia sample lease");
     outcome.result = NativeAudioSubmitResult::Invalid;
     return outcome;
@@ -1430,7 +1417,6 @@ NativeAudioConverter::prepare(const media::MediaSample &sample,
       static_cast<std::uint64_t>(nativeCount) != sample.sampleCount ||
       !state.formatMatches(nativeSample) ||
       !admissibleAttachments(nativeSample, error)) {
-    saturatingAdd(state.statistics.rejectedSamples, 1);
     if (error != nullptr && error->empty()) {
       assignError(error, "CoreMedia audio metadata does not match its track");
     }
@@ -1458,7 +1444,6 @@ NativeAudioConverter::prepare(const media::MediaSample &sample,
           static_cast<std::uint64_t>(state.aac.prepared[sample.sampleCount-1].start - sampleStart +
           static_cast<std::int64_t>(state.aac.prepared[sample.sampleCount-1].duration)) : totalFrames, &sampleEnd)) {
     state.clearInputMetadata();
-    saturatingAdd(state.statistics.rejectedSamples, 1);
     if (error != nullptr && error->empty()) {
       assignError(error, "audio sample timeline is not exactly representable");
     }
@@ -1478,7 +1463,6 @@ NativeAudioConverter::prepare(const media::MediaSample &sample,
       (needsRefreshProof && !immediatePlayoutFrame(nativeSample, error)) ||
       !checkedAdd(state.accepted_pcm_frames, totalFrames, &acceptedAfter)) {
     state.clearInputMetadata();
-    saturatingAdd(state.statistics.rejectedSamples, 1);
     assignError(error,
                 "audio sample does not continue the exact generation timeline");
     outcome.result = NativeAudioSubmitResult::Invalid;
@@ -1496,7 +1480,6 @@ NativeAudioConverter::prepare(const media::MediaSample &sample,
             0,
             std::span<std::byte>(state.encoded_storage.data(), byteCount))) {
       state.clearInputMetadata();
-      saturatingAdd(state.statistics.rejectedSamples, 1);
       assignError(error, "CoreMedia audio payload copy failed");
       outcome.result = NativeAudioSubmitResult::Invalid;
       return outcome;
@@ -1650,7 +1633,6 @@ NativeAudioPumpResult NativeAudioConverter::pump(std::string *error) {
   }
   if (!state.nextBlockIsAllPreroll() &&
       state.ring.queuedSlabs() >= media::NativePcmRing::kSlabCount) {
-    saturatingAdd(state.statistics.ringBackpressure, 1);
     return NativeAudioPumpResult::Backpressure;
   }
   const bool awaitingRelease =
@@ -1720,7 +1702,6 @@ NativeAudioPumpResult NativeAudioConverter::pump(std::string *error) {
         state.failPump(error, "SoftwareAudioDecodedChannelLayoutUnqualified");
         return NativeAudioPumpResult::Failed;
       }
-      state.statistics.downmixApplied = true;
     }
     Impl::PcmTrimPlan plan;
     if (const char *refusal = state.aac.piecewise ? nullptr :
@@ -1748,8 +1729,6 @@ NativeAudioPumpResult NativeAudioConverter::pump(std::string *error) {
     } else if (state.downmix.admitted()) {
       media::applyStereoDownmix(state.downmix, state.pcm,
                                 converted.producedFrames);
-      saturatingAdd(state.statistics.downmixedFrames,
-                    converted.producedFrames);
     }
     if (state.aac.piecewise) {
       state.aac.pendingCount = converted.producedFrames;
@@ -1897,7 +1876,6 @@ void NativeAudioConverter::close() noexcept {
   state.configured = false;
   state.failed = false;
   state.downmix = {};
-  state.statistics.downmixApplied = false;
 }
 
 NativeAudioConverterStats NativeAudioConverter::stats() const noexcept {

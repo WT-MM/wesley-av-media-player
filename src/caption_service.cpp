@@ -189,8 +189,6 @@ std::vector<std::string> captionWhisperArguments(const fs::path &model,
     args.emplace_back("-l");
     args.emplace_back(options.language);
   }
-  if (options.translate_to_english)
-    args.emplace_back("-tr");
   return args;
 }
 
@@ -996,7 +994,7 @@ void CaptionService::run(
       return future.get();
     };
     bool useApple = false;
-    if (request.options.prefer_apple && !request.options.translate_to_english) {
+    if (request.options.prefer_apple) {
       if (!apple_) apple_ = std::make_unique<AppleCaptionBackend>();
       auto query = std::async(std::launch::async,[&] {
         const auto language = request.options.language;

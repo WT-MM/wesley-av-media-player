@@ -386,7 +386,6 @@ struct NativeMediaDispatcherStats {
   NativeMediaDispatcherFailure failure{NativeMediaDispatcherFailure::None};
   // The typed class of the last refused or failed open, when one is named.
   MediaRefusalClass refusal{MediaRefusalClass::None};
-  NativeMediaDispatcherAction lastAction{NativeMediaDispatcherAction::Idle};
   NativeMediaDispatcherWait lastWait{NativeMediaDispatcherWait::Command};
   NativeMediaPendingKind pending{NativeMediaPendingKind::None};
   NativeMediaDispatcherLifecycleKind lifecycle{
@@ -421,18 +420,12 @@ struct NativeMediaDispatcherStats {
   MediaGeneration audioExposedGeneration{0};
   MediaGeneration retirementExpectedGeneration{0};
   MediaGeneration retirementInvalidationGeneration{0};
-  std::uint64_t openAttempts{0};
-  std::uint64_t sourceReads{0};
   std::uint64_t videoSamples{0};
   std::uint64_t audioSamples{0};
   std::uint64_t videoDiscontinuities{0};
   std::uint64_t audioDiscontinuities{0};
   std::uint64_t videoEndMarkers{0};
   std::uint64_t audioEndMarkers{0};
-  std::uint64_t videoBackpressure{0};
-  std::uint64_t audioBackpressure{0};
-  std::uint64_t consumerProgress{0};
-  std::uint64_t acceptedSeeks{0};
 };
 
 // The class= / WAMKit error name for the dispatcher's terminal verdict. A
