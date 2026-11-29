@@ -11,6 +11,8 @@
 
 #include "support/property.hpp"
 
+#include <cmath>
+
 namespace {
 
 using wam::test::Random;
