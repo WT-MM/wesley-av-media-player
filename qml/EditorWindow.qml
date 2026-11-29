@@ -37,6 +37,23 @@ Window {
     property bool inspectorShown: true
     // The Getting started card: shown on an empty editor until dismissed.
     property bool welcomeDismissed: false
+    // ` maximises the panel under the pointer (and again restores).
+    property string maximized: ""
+    property string hoveredPanel: "program"
+    function toggleMaximized() {
+        root.maximized = root.maximized !== "" ? "" : root.hoveredPanel;
+    }
+    function setTrackHeights(h) {
+        timeline.setAllLaneHeights(h);
+    }
+    function showing(panel) {
+        return root.maximized === "" || root.maximized === panel;
+    }
+    // Default side widths that leave the program monitor a 16:9 picture at
+    // the default split (no pillarbox); the user's own sizes, once dragged,
+    // are restored instead (Settings: topSplit, mainSplit).
+    readonly property real fitSides: Math.max(430, width - 24 - (mainSplit.height * topShare - 92) * 16 / 9)
+    readonly property real topShare: height < 1000 ? 0.5 : 0.55
     property bool welcomeAsked: false
 
     // The test seam's way in (src/qt/test_seams.cpp `editoraction`).
@@ -71,6 +88,13 @@ Window {
     }
     function showRelinkDialog() {
         relinkDialog.open();
+    }
+    function showInterchangeDialog(importing) {
+        interchangeDialog.importing = importing;
+        interchangeDialog.open();
+    }
+    function showArchiveDialog() {
+        archiveDialog.open();
     }
     function showCollectDialog() {
         collectDialog.open();
@@ -283,13 +307,16 @@ Window {
             id: topSplit
             objectName: "topSplit"
             orientation: Qt.Horizontal
-            SplitView.preferredHeight: mainSplit.height * 0.55
+            SplitView.preferredHeight: mainSplit.height * root.topShare
             SplitView.minimumHeight: 220
+            visible: root.maximized !== "timeline"
             handle: Splitter {}
 
             Panel {
-                SplitView.preferredWidth: Math.max(260, root.width * 0.22)
+                visible: root.showing("bin")
+                SplitView.preferredWidth: Math.min(420, Math.max(220, root.fitSides * 0.55))
                 SplitView.minimumWidth: 200
+                HoverHandler { onHoveredChanged: if (hovered) root.hoveredPanel = "bin" }
                 MediaBin {
                     anchors.fill: parent
                     anchors.margins: 1
@@ -302,8 +329,10 @@ Window {
             }
             Item {
                 id: monitorPanel
+                visible: root.showing("program")
                 SplitView.fillWidth: true
                 SplitView.minimumWidth: 360
+                HoverHandler { onHoveredChanged: if (hovered) root.hoveredPanel = "program" }
                 property real originX: 0
                 property real originY: 0
                 // The panel's surface, around the picture.
@@ -329,9 +358,10 @@ Window {
                 }
             }
             Panel {
-                visible: root.inspectorShown
-                SplitView.preferredWidth: Math.max(230, root.width * 0.17)
+                visible: root.inspectorShown && root.showing("inspector")
+                SplitView.preferredWidth: Math.min(380, Math.max(220, root.fitSides * 0.45))
                 SplitView.minimumWidth: 200
+                HoverHandler { onHoveredChanged: if (hovered) root.hoveredPanel = "inspector" }
                 InspectorPanel {
                     anchors.fill: parent
                     anchors.margins: 1
@@ -342,8 +372,10 @@ Window {
         }
 
         Panel {
+            visible: root.showing("timeline")
             SplitView.fillHeight: true
             SplitView.minimumHeight: 180
+            HoverHandler { onHoveredChanged: if (hovered) root.hoveredPanel = "timeline" }
             TimelinePanel {
                 id: timeline
                 anchors.fill: parent
@@ -698,6 +730,20 @@ Window {
         title: "Locate Media"
         fileMode: FileDialog.OpenFile
         onAccepted: root.model.relinkMedia(relinkDialog.locating, selectedFile)
+    }
+    FileDialog {
+        id: interchangeDialog
+        property bool importing: false
+        title: importing ? "Import Edit List" : "Export Edit List"
+        fileMode: importing ? FileDialog.OpenFile : FileDialog.SaveFile
+        nameFilters: ["Final Cut Pro XML (*.fcpxml)", "CMX3600 EDL (*.edl)"]
+        defaultSuffix: "fcpxml"
+        onAccepted: importing ? root.model.importInterchange(selectedFile) : root.model.exportInterchange(selectedFile)
+    }
+    FolderDialog {
+        id: archiveDialog
+        title: "Archive Project Into"
+        onAccepted: root.model.archiveProject(selectedFolder)
     }
     FolderDialog {
         id: collectDialog

@@ -399,6 +399,21 @@ QtObject {
         enabled: actions.editor.media.length > 0 && actions.idle
         onActivated: actions.view.showCollectDialog()
     }
+    readonly property PlayerActions.Command exportEdl: PlayerActions.Command {
+        text: "Export Edit List…"
+        enabled: actions.hasClips
+        onActivated: actions.view.showInterchangeDialog(false)
+    }
+    readonly property PlayerActions.Command importEdl: PlayerActions.Command {
+        text: "Import Edit List…"
+        enabled: actions.idle
+        onActivated: actions.view.showInterchangeDialog(true)
+    }
+    readonly property PlayerActions.Command archiveProject: PlayerActions.Command {
+        text: "Archive Project…"
+        enabled: actions.editor.media.length > 0 && actions.idle
+        onActivated: actions.view.showArchiveDialog()
+    }
     readonly property PlayerActions.Command exportMovie: PlayerActions.Command {
         text: "Export…"
         key: "Ctrl+E"
@@ -452,6 +467,25 @@ QtObject {
     }
     // Cmd-W reaches this through the menu bar's Close item (AppMenuBar.qml),
     // which follows the editor while it has focus.
+    readonly property PlayerActions.Command maximizePanel: PlayerActions.Command {
+        text: "Maximise Panel Under Pointer"
+        key: "`"
+        checkable: true
+        checked: actions.view.maximized !== ""
+        onActivated: actions.view.toggleMaximized()
+    }
+    readonly property PlayerActions.Command tracksSmall: PlayerActions.Command {
+        text: "Small Tracks"
+        onActivated: actions.view.setTrackHeights(40)
+    }
+    readonly property PlayerActions.Command tracksMedium: PlayerActions.Command {
+        text: "Medium Tracks"
+        onActivated: actions.view.setTrackHeights(64)
+    }
+    readonly property PlayerActions.Command tracksLarge: PlayerActions.Command {
+        text: "Large Tracks"
+        onActivated: actions.view.setTrackHeights(110)
+    }
     readonly property PlayerActions.Command gettingStarted: PlayerActions.Command {
         text: "Getting Started"
         onActivated: actions.view.showGettingStarted()
@@ -472,7 +506,7 @@ QtObject {
         deselect, moveEarlier, moveLater, addDissolve, removeDissolve, linkClips, unlinkClips, addTitle,
         addVideoTrack, addAudioTrack, undo, redo, importMedia, newProject, openProject, saveProject,
         saveProjectAs, relinkMedia, collectFiles, exportMovie, zoomIn, zoomOut, zoomToFit, safeMargins,
-        binList, binGrid, inspector, closeEditor, gettingStarted
+        binList, binGrid, inspector, closeEditor, gettingStarted, maximizePanel, tracksSmall, tracksMedium, tracksLarge, exportEdl, importEdl, archiveProject
     ]
     readonly property var keyed: all.filter(command => command.key.length > 0)
 }

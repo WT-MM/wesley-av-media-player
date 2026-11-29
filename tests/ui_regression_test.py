@@ -820,6 +820,33 @@ elif case == 'editordocs':
     check(have == want, 'docs/EDITOR.md shortcut table drifted from EditorActions.all; replace it with:\n' + want)
     keys = [c['key'] for c in record[0]['commands'] if c['key']]
     check(len(keys) == len(set(keys)), f'no two commands share a key: {sorted(k for k in keys if keys.count(k) > 1)}')
+elif case == 'editorinterchange':
+    # The cuts out as an EDL and as FCPXML and back in through the editor;
+    # then Archive Project copies the sources and the project into a folder.
+    clip = root / 'swap-src.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30', '-f', 'lavfi',
+                    '-i', 'sine=frequency=300:sample_rate=48000', '-t', '6', '-c:v', 'libx264', '-preset', 'ultrafast',
+                    '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(clip)], check=True, timeout=60)
+    edl, xml, archive = root / 'cut.edl', root / 'cut.fcpxml', root / 'archive'
+    shutil.rmtree(archive, ignore_errors=True)
+    for f in (edl, xml):
+        f.unlink(missing_ok=True)
+    script = ','.join(['action:0:openEditor@1500', f'editorimport:{clip}@1500', 'editordrop:0:0:0@1500',
+                       'editortrim:0:0:end:2@200', 'editordrop:0:0:3@400', 'editorreport@200',
+                       f'editorinterchange:export:{edl}@300', f'editorinterchange:export:{xml}@300',
+                       'editoraction:undo@100', 'editoraction:undo@100', f'editorinterchange:import:{xml}@800',
+                       'editorreport@300', f'editorinterchange:import:{edl}@800', 'editorreport@300',
+                       f'editorarchive:{archive}@1500'])
+    log, reports, _ = run(case, [], script, ms=14000)
+    rows = [r for r in of(reports, 'test_editor')]
+    cut = lambda r, t: [(round(c['start'], 2), round(c['in'], 2), round(c['out'], 2)) for c in r['tracks'][t]]
+    before, from_xml, from_edl = rows[-3], rows[-2], rows[-1]
+    check(edl.exists() and 'FROM CLIP NAME: swap-src.mp4' in edl.read_text(), 'the EDL was written')
+    check(xml.exists() and '<asset-clip' in xml.read_text(), 'the FCPXML was written')
+    check(cut(from_xml, 0) == cut(before, 0) and cut(from_xml, 1) == cut(before, 1), f'FCPXML round trip: {cut(before, 0)} -> {cut(from_xml, 0)}')
+    check(cut(from_edl, 0) == cut(before, 0) and cut(from_edl, 1) == cut(before, 1), f'EDL round trip: {cut(before, 0)} -> {cut(from_edl, 0)}')
+    check((archive / 'swap-src.mp4').exists() and any(p.suffix == '.wamedit' for p in archive.iterdir()),
+          f'the archive holds the source and the project: {list(archive.iterdir()) if archive.exists() else None}')
 elif case == 'editorcuts':
     # Gap-free preview: four 2 s clips from three sources play through; every
     # cut must be taken by the pre-cued second session (WAM_TEST_EDITOR_CUT

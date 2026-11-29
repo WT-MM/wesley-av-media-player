@@ -1,4 +1,5 @@
 #include "editor_controller.hpp"
+#include "editor/interchange.hpp"
 
 #include "wam_editor_core.h"
 
@@ -453,6 +454,12 @@ void EditorController::edited() {
     emit selectionChanged();
   if (current_clip_ != 0 && !t.findClip(current_clip_))
     current_clip_ = 0;
+  // A target that no longer names a track of its kind falls back to the first.
+  for (auto [target, kind] : {std::pair{&target_video_, ed::TrackKind::Video}, std::pair{&target_audio_, ed::TrackKind::Audio}})
+    if (*target >= 0 && (std::size_t(*target) >= t.tracks.size() || t.tracks[std::size_t(*target)].kind != kind)) {
+      *target = -1;
+      emit targetsChanged();
+    }
   emit timelineChanged();
   emit projectChanged();
   emit placementChanged();
@@ -585,6 +592,9 @@ std::optional<std::uint32_t> EditorController::placeLinked(std::size_t track, co
   if (!id || !video || !m.has_audio)
     return id;
   std::optional<std::size_t> sound;
+  if (target_audio_ >= 0 && std::size_t(target_audio_) < t.tracks.size() &&
+      t.tracks[std::size_t(target_audio_)].kind == ed::TrackKind::Audio && !t.tracks[std::size_t(target_audio_)].flags.locked)
+    sound = std::size_t(target_audio_);
   for (std::size_t i = 0; i < t.tracks.size() && !sound; ++i)
     if (t.tracks[i].kind == ed::TrackKind::Audio && !t.tracks[i].flags.locked)
       sound = i;
@@ -612,7 +622,14 @@ bool EditorController::appendToTimeline(int mediaId) {
   if (m == nullptr)
     return false;
   // The first track of the kind the media has, video preferred.
-  for (std::size_t i = 0; i < t.tracks.size(); ++i) {
+  // The targeted track of the media's kind first, then the first one.
+  std::vector<std::size_t> order;
+  const int target = m->has_video ? target_video_ : target_audio_;
+  if (target >= 0 && std::size_t(target) < t.tracks.size())
+    order.push_back(std::size_t(target));
+  for (std::size_t i = 0; i < t.tracks.size(); ++i)
+    order.push_back(i);
+  for (const std::size_t i : order) {
     const bool fits = t.tracks[i].kind == ed::TrackKind::Video ? m->has_video : !m->has_video && m->has_audio;
     if (!fits)
       continue;
@@ -633,7 +650,14 @@ bool EditorController::insertAtPlayhead(int mediaId) {
   const ed::Media *m = t.findMedia(std::uint32_t(mediaId));
   if (m == nullptr)
     return false;
-  for (std::size_t i = 0; i < t.tracks.size(); ++i) {
+  // The targeted track of the media's kind first, then the first one.
+  std::vector<std::size_t> order;
+  const int target = m->has_video ? target_video_ : target_audio_;
+  if (target >= 0 && std::size_t(target) < t.tracks.size())
+    order.push_back(std::size_t(target));
+  for (std::size_t i = 0; i < t.tracks.size(); ++i)
+    order.push_back(i);
+  for (const std::size_t i : order) {
     const bool fits = t.tracks[i].kind == ed::TrackKind::Video ? m->has_video : !m->has_video && m->has_audio;
     if (!fits)
       continue;
@@ -1582,7 +1606,11 @@ std::optional<EditorController::Composite> EditorController::compositeAt(Ticks a
     const auto keyed = [&](ed::KeyParam param) { return std::int32_t(std::lround(ed::keyedAt(top, param, local))); };
     const std::int32_t opacity = keyed(ed::KeyParam::Opacity), pos_x = keyed(ed::KeyParam::PosX),
                        pos_y = keyed(ed::KeyParam::PosY), scale = keyed(ed::KeyParam::Scale);
-    const bool covers = pos_x == 0 && pos_y == 0 && scale >= ed::kPlacementUnity && opacity == ed::kPlacementUnity;
+    // A crop, rotation or flip-free transform can uncover what is beneath
+    // (the export's rotate leaves transparent corners): composite then too.
+    const bool covers = pos_x == 0 && pos_y == 0 && scale >= ed::kPlacementUnity && opacity == ed::kPlacementUnity &&
+                        !(top.effects.transform() && (top.effects.crop_l || top.effects.crop_t || top.effects.crop_r ||
+                                                      top.effects.crop_b || top.effects.rotation_cdeg));
     if (covers || layers.size() < 2)
       return std::nullopt;
     return Composite{layers[1].second, top, double(opacity) / ed::kPlacementUnity, false, top.end(), pos_x, pos_y,
@@ -2538,6 +2566,17 @@ bool EditorController::moveTrack(int from, int to) {
   return true;
 }
 
+void EditorController::setTarget(int track) {
+  const auto &tracks = project_.timeline().tracks;
+  if (track < 0 || std::size_t(track) >= tracks.size())
+    return;
+  int &target = tracks[std::size_t(track)].kind == ed::TrackKind::Video ? target_video_ : target_audio_;
+  if (target == track)
+    return;
+  target = track;
+  emit targetsChanged();
+}
+
 void EditorController::importAndPlace(const QList<QUrl> &files, int track, double seconds) {
   Ticks at = ed::snapToFrame(seconds, project_.timeline().rate);
   for (const QUrl &file : files) {
@@ -2893,6 +2932,60 @@ void EditorController::collectFiles(const QUrl &folder) {
     project_.squash(std::size_t(copied));
   edited();
   setStatus(QStringLiteral("Collected %1 source file(s) into %2.").arg(copied).arg(target.dirName()));
+}
+
+bool EditorController::exportInterchange(const QUrl &file) {
+  if (!file.isLocalFile())
+    return false;
+  const QString path = file.toLocalFile();
+  const bool xml = path.endsWith(QLatin1String(".fcpxml"), Qt::CaseInsensitive);
+  const std::string text = xml ? ed::toFcpxml(project_.timeline(), projectName().toStdString())
+                               : ed::toEdl(project_.timeline(), projectName().toStdString());
+  QSaveFile out(path);
+  if (!out.open(QIODevice::WriteOnly) || out.write(text.data(), qint64(text.size())) != qint64(text.size()) ||
+      !out.commit()) {
+    setStatus(QStringLiteral("Could not write %1.").arg(QFileInfo(path).fileName()));
+    return false;
+  }
+  setStatus(xml ? QStringLiteral("Wrote %1 (every track's cuts).").arg(QFileInfo(path).fileName())
+                : QStringLiteral("Wrote %1 (V1 and A1 cuts and V1 dissolves).").arg(QFileInfo(path).fileName()));
+  return true;
+}
+
+bool EditorController::importInterchange(const QUrl &file) {
+  QFile in(file.toLocalFile());
+  if (!file.isLocalFile() || !in.open(QIODevice::ReadOnly) || in.size() > (16 << 20)) {
+    setStatus(QStringLiteral("Could not read that file."));
+    return false;
+  }
+  const QByteArray bytes = in.readAll();
+  const std::string_view text(bytes.constData(), std::size_t(bytes.size()));
+  std::string error;
+  int missing = 0;
+  const bool xml = file.toLocalFile().endsWith(QLatin1String(".fcpxml"), Qt::CaseInsensitive) ||
+                   text.find("<fcpxml") != std::string_view::npos;
+  const auto timeline = xml ? ed::fromFcpxml(text, project_.timeline(), &error)
+                            : ed::fromEdl(text, project_.timeline(), project_.timeline().rate, &missing, &error);
+  if (!timeline) {
+    setStatus(QStringLiteral("That edit list could not be used (%1).").arg(fromUtf8(error)));
+    return false;
+  }
+  pause();
+  project_.reset(*timeline);
+  saved_ = ed::emptyTimeline();  // unsaved until saved
+  edited();
+  reprobeSources();
+  setStatus(missing > 0 ? QStringLiteral("Imported the cuts; %1 event(s) name a source not in the bin.").arg(missing)
+                        : QStringLiteral("Imported the cuts."));
+  return true;
+}
+
+bool EditorController::archiveProject(const QUrl &folder) {
+  if (!folder.isLocalFile())
+    return false;
+  collectFiles(folder);
+  const QString name = (project_path_.isEmpty() ? QStringLiteral("Untitled") : projectName()) + QStringLiteral(".wamedit");
+  return saveProjectAs(QUrl::fromLocalFile(QDir(folder.toLocalFile()).filePath(name)));
 }
 
 QString EditorController::autosaveDirectory() {

@@ -61,6 +61,14 @@ Item {
         const h = laneHeights[String(track.index)];
         return h !== undefined ? h : (track.kind === "video" ? 92 : 64);
     }
+    // Every track at one height (the Small / Medium / Large presets).
+    function setAllLaneHeights(h) {
+        const next = {};
+        for (const t of editor.tracks)
+            next[String(t.index)] = Math.max(30, Math.min(160, h));
+        laneHeights = next;
+        laneHeightsEdited(next);
+    }
     function setLaneHeight(index, h) {
         const next = Object.assign({}, laneHeights);
         next[String(index)] = Math.max(30, Math.min(160, h));
@@ -301,6 +309,15 @@ Item {
                         anchors.bottomMargin: Math.max(3, (parent.height - 24) / 2 - 10)
                         spacing: 1
                         visible: header.height >= 40
+                        // Target: where Insert, Append and a picture's sound go
+                        // (one per kind; none chosen = the first track).
+                        TrackToggle {
+                            readonly property int target: header.video ? view.editor.targetVideo : view.editor.targetAudio
+                            letter: "T"
+                            on: target === header.modelData.index
+                            tip: "Target " + header.modelData.name
+                            onFlipped: view.editor.setTarget(header.modelData.index)
+                        }
                         TrackToggle {
                             glyph: header.modelData.locked ? "lock" : "unlock"
                             on: header.modelData.locked

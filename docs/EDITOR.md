@@ -161,6 +161,7 @@ steps; it goes away once there is a clip, and **Help > Getting Started**
 | + | Zoom In |
 | - | Zoom Out |
 | \ | Zoom to Fit |
+| \` | Maximise Panel Under Pointer |
 <!-- shortcuts:end -->
 
 ## What it is made of

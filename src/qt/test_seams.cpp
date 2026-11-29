@@ -748,6 +748,18 @@ constexpr Verb kVerbs[] = {
        if (EditorController *e = editorOf(c))
          Report(QLatin1StringView("EDITOR_SNAP")).add("at", e->snapTime(c.number(1), 0.2, -1), 4);
      }},
+    // editorinterchange:export|import:<path> (.edl or .fcpxml);
+    // editorarchive:<folder>.
+    {QLatin1StringView("editorinterchange"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) {
+         const QUrl file = QUrl::fromLocalFile(c.tail(2));
+         if (c.fields.value(1) == QLatin1String("export")) e->exportInterchange(file);
+         else e->importInterchange(file);
+       }
+     }},
+    {QLatin1StringView("editorarchive"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) e->archiveProject(QUrl::fromLocalFile(c.tail(1)));
+     }},
     // editorcancel:<index>: cancel a queued (or the running) export.
     {QLatin1StringView("editorcancel"), [](const VerbContext &c) {
        if (EditorController *e = editorOf(c)) e->cancelQueued(c.fields.value(1).toInt());

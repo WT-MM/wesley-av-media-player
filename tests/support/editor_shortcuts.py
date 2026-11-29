@@ -15,7 +15,8 @@ def render(commands):
     for c in commands:
         if not c.get('key'):
             continue
-        key = (c.get('keyName') or c['key']).replace('|', '\\\\|')
+        # (Escaped so a | or ` key cannot break the Markdown table.)
+        key = (c.get('keyName') or c['key']).replace('|', '\\\\|').replace('`', '\\`')
         rows.append(f"| {key} | {c['text'].replace('|', '\\\\|')} |")
     return '\n'.join(rows)
 

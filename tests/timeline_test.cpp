@@ -1,6 +1,7 @@
 // The timeline editor's project model: unit cases for each operation and the
 // file format, then properties over random edit sequences.
 #include "editor/timeline.hpp"
+#include "editor/interchange.hpp"
 
 #include "support/expect.hpp"
 #include "support/property.hpp"
@@ -272,6 +273,56 @@ void unitVersion3() {
     EXPECT(!parse("wam-timeline 3\nrate 30 1\nsize 1920 1080\nnext 9\nmedia 1 3528000000 1 1 320 180 /a.mp4\n"
                   "track video 5 -\nclip 2 1 0 705600000 0 sat=0\ntrack audio 6 -\nend\n"));
   }
+  // Interchange: an EDL keeps V1 and A1 cuts (and V1 dissolves), FCPXML
+  // keeps every track's cuts; both round-trip exactly at whole frames.
+  {
+    Project x;
+    const auto m = x.addMedia(media("/m/One Take.mp4", 20 * kSecond));
+    const auto n = x.addMedia(media("/m/b&c.mp4", 20 * kSecond));
+    const auto a = x.appendClip(0, *m, kSecond, 4 * kSecond);
+    x.insertClip(0, *n, 2 * kSecond, 5 * kSecond, 3 * kSecond);  // abuts: 3-6 s
+    x.insertClip(0, *m, 10 * kSecond, 11 * kSecond, 8 * kSecond);  // after a 2 s gap
+    REQUIRE(a && x.addTransition(*a, 10 * kFrame));
+    x.appendClip(x.timeline().tracks.size() - 1, *n, 0, 6 * kSecond);
+    const auto v2 = x.addTrack(TrackKind::Video);
+    x.insertClip(*v2, *n, kSecond, 2 * kSecond, 4 * kSecond);
+    const auto spans = [](const Timeline& t, TrackKind kind, std::size_t nth) {
+      std::vector<std::tuple<Ticks, Ticks, Ticks, std::string>> out;
+      std::size_t seen = 0;
+      for (const Track& track : t.tracks)
+        if (track.kind == kind && seen++ == nth)
+          for (const Clip& c : track.clips) out.emplace_back(c.start, c.in, c.out, t.findMedia(c.media)->path);
+      return out;
+    };
+    const std::string edl = toEdl(x.timeline(), "Cut");
+    EXPECT(edl.find("FCM: NON-DROP FRAME") != std::string::npos && edl.find("* FROM CLIP NAME: b&c.mp4") != std::string::npos);
+    EXPECT(edl.find(" D    010 ") != std::string::npos);  // the dissolve, 10 frames
+    int missing = -1;
+    const auto back = fromEdl(edl, x.timeline(), x.timeline().rate, &missing);
+    REQUIRE(back.has_value());
+    EXPECT(missing == 0);
+    EXPECT(spans(*back, TrackKind::Video, 0) == spans(x.timeline(), TrackKind::Video, 0));
+    EXPECT(spans(*back, TrackKind::Audio, 0) == spans(x.timeline(), TrackKind::Audio, 0));
+    EXPECT(back->tracks[0].transitions.size() == 1 && back->tracks[0].transitions[0].duration == 10 * kFrame);
+    Timeline empty = x.timeline();
+    empty.media.clear();
+    for (Track& track : empty.tracks) track.clips.clear(), track.transitions.clear();
+    EXPECT(fromEdl(edl, empty, x.timeline().rate, &missing) && missing == 4);  // no sources: V1 3 + A1 1 skipped
+
+    const std::string xml = toFcpxml(x.timeline(), "Cut <1>");
+    EXPECT(xml.find("<fcpxml version=\"1.10\">") != std::string::npos && xml.find("Cut &lt;1&gt;") != std::string::npos);
+    EXPECT(xml.find("file:///m/One%20Take.mp4") != std::string::npos && xml.find("<gap ") != std::string::npos);
+    Timeline fresh = emptyTimeline();
+    const auto round = fromFcpxml(xml, fresh);
+    REQUIRE(round.has_value());
+    EXPECT(round->rate == x.timeline().rate && round->media.size() == 2);
+    EXPECT(spans(*round, TrackKind::Video, 0) == spans(x.timeline(), TrackKind::Video, 0));
+    EXPECT(spans(*round, TrackKind::Video, 1) == spans(x.timeline(), TrackKind::Video, 1));
+    EXPECT(spans(*round, TrackKind::Audio, 0) == spans(x.timeline(), TrackKind::Audio, 0));
+    EXPECT(!fromFcpxml("<fcpxml><spine><asset-clip ref=\"nope\" offset=\"0s\" duration=\"1s\"/></spine></fcpxml>", fresh)
+                ->tracks[0].clips.size());
+  }
+
   // Editing depth (version 6): slip, slide, roll, ripple trims, markers,
   // labels, track remove/reorder.
   {

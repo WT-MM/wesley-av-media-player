@@ -96,6 +96,9 @@ Platform.MenuBar {
         EditorMenuItem { name: "importMedia" }
         EditorMenuItem { name: "relinkMedia" }
         EditorMenuItem { name: "collectFiles" }
+        EditorMenuItem { name: "archiveProject" }
+        EditorMenuItem { name: "importEdl" }
+        EditorMenuItem { name: "exportEdl" }
         EditorMenuItem { name: "exportMovie" }
         Platform.MenuSeparator {}
         // Follows the editor while it has focus: Cmd-W is a menu key
@@ -377,6 +380,10 @@ Platform.MenuBar {
         EditorMenuItem { name: "zoomIn" }
         EditorMenuItem { name: "zoomOut" }
         EditorMenuItem { name: "zoomToFit" }
+        EditorMenuItem { name: "maximizePanel" }
+        EditorMenuItem { name: "tracksSmall" }
+        EditorMenuItem { name: "tracksMedium" }
+        EditorMenuItem { name: "tracksLarge" }
         Platform.MenuSeparator {}
         EditorMenuItem { name: "safeMargins" }
         EditorMenuItem { name: "inspector" }

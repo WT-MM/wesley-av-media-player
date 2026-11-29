@@ -102,6 +102,10 @@ class EditorController final : public QObject {
   Q_PROPERTY(QVariantList exportQueue READ exportQueue NOTIFY exportQueueChanged)
   // [{"at", "colour", "name", "clip" (0 = timeline)}] by time: the marker list.
   Q_PROPERTY(QVariantList markers READ markers NOTIFY timelineChanged)
+  // Target tracks (by index; -1 = the first of its kind): where Insert,
+  // Append and a picture's linked sound go.
+  Q_PROPERTY(int targetVideo READ targetVideo NOTIFY targetsChanged)
+  Q_PROPERTY(int targetAudio READ targetAudio NOTIFY targetsChanged)
 
 public:
   explicit EditorController(WindowManager &windows, QObject *parent = nullptr);
@@ -273,6 +277,13 @@ public:
   Q_INVOKABLE void relinkMedia(int mediaId, const QUrl &file);
   // Copies every source into `folder` and points the project at the copies.
   Q_INVOKABLE void collectFiles(const QUrl &folder);
+  // Interchange (src/editor/interchange): the cuts as a CMX3600 EDL or as
+  // FCPXML; an imported one replaces the timeline (its sources resolved
+  // against the bin, or added from FCPXML's file URLs).
+  Q_INVOKABLE bool exportInterchange(const QUrl &file);
+  Q_INVOKABLE bool importInterchange(const QUrl &file);
+  // Collect Files into `folder`, then save the project there beside them.
+  Q_INVOKABLE bool archiveProject(const QUrl &folder);
   Q_INVOKABLE void recoverAutosave();
   Q_INVOKABLE void discardAutosave();
   Q_INVOKABLE QString exportSuffix() const;
@@ -284,6 +295,9 @@ public:
   Q_INVOKABLE void clearFinishedExports();
   [[nodiscard]] QVariantList exportQueue() const;
   [[nodiscard]] QVariantList markers() const;
+  [[nodiscard]] int targetVideo() const { return target_video_; }
+  [[nodiscard]] int targetAudio() const { return target_audio_; }
+  Q_INVOKABLE void setTarget(int track);
 
 signals:
   void timelineChanged();
@@ -305,6 +319,7 @@ signals:
   void exportQueueChanged();
   void meterChanged();
   void compositeChanged();
+  void targetsChanged();
   void placementChanged();
   void overlayChanged();
   void recoveryChanged();
@@ -473,6 +488,8 @@ private:
   std::vector<QueuedExport> queue_;
   // Finder drops waiting for their probes: path -> (track, start).
   QHash<QString, std::pair<int, Ticks>> pending_places_;
+  int target_video_ = -1;
+  int target_audio_ = -1;
   int queue_running_ = -1;
   void startQueued();
   bool startExport(QueuedExport &job);

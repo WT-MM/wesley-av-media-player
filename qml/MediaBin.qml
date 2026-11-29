@@ -218,11 +218,17 @@ Item {
                 anchors.leftMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
                 Text {
+                    id: rowName
                     width: columns.nameWidth - 50
                     text: row.modelData.name
                     color: bin.theme.text
                     font.pixelSize: bin.theme.body
                     elide: Text.ElideMiddle
+                    // The whole name when the middle is elided.
+                    HoverHandler { id: nameHover }
+                    ToolTip.visible: nameHover.hovered && rowName.truncated
+                    ToolTip.delay: 500
+                    ToolTip.text: row.modelData.name
                 }
                 Text {
                     width: columns.durationWidth

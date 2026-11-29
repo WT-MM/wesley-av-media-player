@@ -132,6 +132,7 @@ add_library(wam_app_core STATIC
   src/editor/timeline.cpp
   src/editor/timeline.hpp
   src/editor/export_plan.cpp
+  src/editor/interchange.cpp
   src/editor/export_plan.hpp
   src/qt/scroll_gesture.cpp
   src/qt/scroll_gesture.hpp)

@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 
+import QtCore
 import QtQuick
 import QtQuick.Controls
 
@@ -13,6 +14,23 @@ Item {
     required property var theme
     required property var editor
     readonly property real fps: 1 / Math.max(1e-6, editor.frameDuration)
+    // Folded groups by name (remembered).
+    property var folded: ({})
+    function isOpen(group) { return folded[group] !== true; }
+    function toggleGroup(group) {
+        const next = Object.assign({}, folded);
+        next[group] = !(folded[group] === true);
+        folded = next;
+        remembered.folded = JSON.stringify(next);
+    }
+    Settings {
+        id: remembered
+        category: "editorInspector"
+        property string folded: "{}"
+    }
+    Component.onCompleted: {
+        try { folded = JSON.parse(remembered.folded); } catch (e) { folded = {}; }
+    }
 
     readonly property var clip: {
         const id = editor.selectedClip;
@@ -99,19 +117,19 @@ Item {
         Item { width: 1; height: 8 }
 
         Section { label: "TIMING" }
-        Field { label: "Track"; value: panel.clip ? panel.clip.track : "" }
-        Field { label: "Start"; value: panel.clip ? panel.theme.timecode(panel.clip.start, panel.fps) : ""; mono: true }
-        Field { label: "End"; value: panel.clip ? panel.theme.timecode(panel.clip.start + panel.clip.duration, panel.fps) : ""; mono: true }
-        Field { label: "Duration"; value: panel.clip ? panel.theme.timecode(panel.clip.duration, panel.fps) : ""; mono: true }
-        Field { label: "Source In"; value: panel.clip ? panel.theme.timecode(panel.clip.inPoint, panel.fps) : ""; mono: true }
-        Field { label: "Source Out"; value: panel.clip ? panel.theme.timecode(panel.clip.outPoint, panel.fps) : ""; mono: true }
-        Item { width: 1; height: 8 }
+        Field { visible: panel.isOpen("TIMING"); label: "Track"; value: panel.clip ? panel.clip.track : "" }
+        Field { visible: panel.isOpen("TIMING"); label: "Start"; value: panel.clip ? panel.theme.timecode(panel.clip.start, panel.fps) : ""; mono: true }
+        Field { visible: panel.isOpen("TIMING"); label: "End"; value: panel.clip ? panel.theme.timecode(panel.clip.start + panel.clip.duration, panel.fps) : ""; mono: true }
+        Field { visible: panel.isOpen("TIMING"); label: "Duration"; value: panel.clip ? panel.theme.timecode(panel.clip.duration, panel.fps) : ""; mono: true }
+        Field { visible: panel.isOpen("TIMING"); label: "Source In"; value: panel.clip ? panel.theme.timecode(panel.clip.inPoint, panel.fps) : ""; mono: true }
+        Field { visible: panel.isOpen("TIMING"); label: "Source Out"; value: panel.clip ? panel.theme.timecode(panel.clip.outPoint, panel.fps) : ""; mono: true }
+        Item { visible: panel.isOpen("TIMING"); width: 1; height: 8 }
 
         Section { label: "SOURCE"; visible: !details.isTitle }
-        Field { visible: !details.isTitle; label: "Format"; value: panel.source ? (panel.source.hasVideo ? panel.source.width + "×" + panel.source.height : "Audio only") : "" }
-        Field { visible: !details.isTitle; label: "Codec"; value: panel.source ? panel.source.codec : "" }
-        Field { visible: !details.isTitle; label: "Sound"; value: panel.source ? (panel.source.hasAudio ? "Yes" : "None") : "" }
-        Item { width: 1; height: 8 }
+        Field { visible: (!details.isTitle) && panel.isOpen("SOURCE"); label: "Format"; value: panel.source ? (panel.source.hasVideo ? panel.source.width + "×" + panel.source.height : "Audio only") : "" }
+        Field { visible: (!details.isTitle) && panel.isOpen("SOURCE"); label: "Codec"; value: panel.source ? panel.source.codec : "" }
+        Field { visible: (!details.isTitle) && panel.isOpen("SOURCE"); label: "Sound"; value: panel.source ? (panel.source.hasAudio ? "Yes" : "None") : "" }
+        Item { visible: panel.isOpen("SOURCE"); width: 1; height: 8 }
 
         readonly property bool isTitle: panel.clip !== null && panel.clip.title
         // Sound: audio clips, and pictures with sound (a linked pair shares it).
@@ -119,75 +137,75 @@ Item {
                                          && (panel.clip.trackKind === "audio" || (panel.source.hasAudio && !panel.clip.title))
         Section { label: "SOUND"; visible: details.hasSound }
         NumberField {
-            visible: details.hasSound
+            visible: (details.hasSound) && panel.isOpen("SOUND")
             label: "Gain"; unit: "dB"; from: -60; to: 12; step: 0.5; decimals: 1
             keyParam: "gain"
             value: panel.clip ? panel.clip.gainDb : 0
             onCommit: v => panel.editor.setClipSound(panel.clip.id, v, panel.clip.fadeIn, panel.clip.fadeOut)
         }
         NumberField {
-            visible: details.hasSound || (panel.clip !== null && panel.clip.title)
+            visible: (details.hasSound || (panel.clip !== null && panel.clip.title)) && panel.isOpen("SOUND")
             label: "Fade In"; unit: "s"; from: 0; to: panel.clip ? panel.clip.duration : 0; step: 0.1; decimals: 2
             value: panel.clip ? panel.clip.fadeIn : 0
             onCommit: v => panel.editor.setClipSound(panel.clip.id, panel.clip.gainDb, v, panel.clip.fadeOut)
         }
         NumberField {
-            visible: details.hasSound || (panel.clip !== null && panel.clip.title)
+            visible: (details.hasSound || (panel.clip !== null && panel.clip.title)) && panel.isOpen("SOUND")
             label: "Fade Out"; unit: "s"; from: 0; to: panel.clip ? panel.clip.duration : 0; step: 0.1; decimals: 2
             value: panel.clip ? panel.clip.fadeOut : 0
             onCommit: v => panel.editor.setClipSound(panel.clip.id, panel.clip.gainDb, panel.clip.fadeIn, v)
         }
-        Item { width: 1; height: 8; visible: details.hasSound }
+        Item { width: 1; height: 8; visible: (details.hasSound) && panel.isOpen("SOUND")}
 
         Section { label: "SPEED"; visible: panel.clip !== null && !panel.clip.title }
         NumberField {
-            visible: panel.clip !== null && !panel.clip.title
+            visible: (panel.clip !== null && !panel.clip.title) && panel.isOpen("SPEED")
             // The native engine's 1/64 grid, so preview speed = export speed.
             label: "Speed"; unit: "%"; from: 25; to: 400; step: 100 / 64; decimals: 1
             value: panel.clip ? panel.clip.speed : 100
             onCommit: v => panel.editor.setClipSpeed(panel.clip.id, v)
             hint: "Constant speed; sound keeps its pitch."
         }
-        Item { width: 1; height: 8; visible: panel.clip !== null && !panel.clip.title }
+        Item { width: 1; height: 8; visible: (panel.clip !== null && !panel.clip.title) && panel.isOpen("SPEED")}
 
         Section { label: "PICTURE"; visible: panel.clip !== null && panel.clip.upper }
         NumberField {
-            visible: panel.clip !== null && panel.clip.upper
+            visible: (panel.clip !== null && panel.clip.upper) && panel.isOpen("PICTURE")
             label: "Position X"; unit: "%"; from: -100; to: 100; step: 1; decimals: 1
             keyParam: "x"; keyScale: 100
             value: panel.clip ? panel.clip.x * 100 : 0
             onCommit: v => panel.editor.setClipPlacement(panel.clip.id, v / 100, panel.clip.y, panel.clip.scale, panel.clip.opacity)
         }
         NumberField {
-            visible: panel.clip !== null && panel.clip.upper
+            visible: (panel.clip !== null && panel.clip.upper) && panel.isOpen("PICTURE")
             label: "Position Y"; unit: "%"; from: -100; to: 100; step: 1; decimals: 1
             keyParam: "y"; keyScale: 100
             value: panel.clip ? panel.clip.y * 100 : 0
             onCommit: v => panel.editor.setClipPlacement(panel.clip.id, panel.clip.x, v / 100, panel.clip.scale, panel.clip.opacity)
         }
         NumberField {
-            visible: panel.clip !== null && panel.clip.upper
+            visible: (panel.clip !== null && panel.clip.upper) && panel.isOpen("PICTURE")
             label: "Scale"; unit: "%"; from: 5; to: 400; step: 5; decimals: 0
             keyParam: "scale"; keyScale: 100
             value: panel.clip ? panel.clip.scale * 100 : 100
             onCommit: v => panel.editor.setClipPlacement(panel.clip.id, panel.clip.x, panel.clip.y, v / 100, panel.clip.opacity)
         }
         NumberField {
-            visible: panel.clip !== null && panel.clip.upper
+            visible: (panel.clip !== null && panel.clip.upper) && panel.isOpen("PICTURE")
             label: "Opacity"; unit: "%"; from: 0; to: 100; step: 5; decimals: 0
             keyParam: "opacity"; keyScale: 100
             value: panel.clip ? panel.clip.opacity * 100 : 100
             onCommit: v => panel.editor.setClipPlacement(panel.clip.id, panel.clip.x, panel.clip.y, panel.clip.scale, v / 100)
         }
-        Item { width: 1; height: 8; visible: panel.clip !== null && panel.clip.upper }
+        Item { width: 1; height: 8; visible: (panel.clip !== null && panel.clip.upper) && panel.isOpen("PICTURE")}
 
         Section { label: "TITLE"; visible: panel.source !== null && panel.source.title }
         TitleEditor {
-            visible: panel.source !== null && panel.source.title
+            visible: (panel.source !== null && panel.source.title) && panel.isOpen("TITLE")
             width: parent.width
         }
 
-        Item { width: 1; height: 8; visible: panel.source !== null && panel.source.title }
+        Item { width: 1; height: 8; visible: (panel.source !== null && panel.source.title) && panel.isOpen("TITLE")}
         // Effects (pictures): colour, then transform -- shown live in the
         // program monitor with the export's own maths.
         readonly property bool picture: panel.clip !== null && panel.clip.trackKind === "video"
@@ -198,64 +216,64 @@ Item {
         }
         Section { label: "COLOUR"; visible: details.picture }
         NumberField {
-            visible: details.picture
+            visible: (details.picture) && panel.isOpen("COLOUR")
             label: "Exposure"; unit: "EV"; from: -4; to: 4; step: 0.1; decimals: 2
             value: panel.clip ? panel.clip.exposure : 0
             onCommit: v => details.fx("exposure", v)
         }
         NumberField {
-            visible: details.picture
+            visible: (details.picture) && panel.isOpen("COLOUR")
             label: "Contrast"; unit: "%"; from: 0; to: 200; step: 5; decimals: 0
             value: panel.clip ? panel.clip.contrast : 100
             onCommit: v => details.fx("contrast", v)
         }
         NumberField {
-            visible: details.picture
+            visible: (details.picture) && panel.isOpen("COLOUR")
             label: "Saturation"; unit: "%"; from: 0; to: 200; step: 5; decimals: 0
             value: panel.clip ? panel.clip.saturation : 100
             onCommit: v => details.fx("saturation", v)
         }
         NumberField {
-            visible: details.picture
+            visible: (details.picture) && panel.isOpen("COLOUR")
             label: "Temperature"; unit: ""; from: -100; to: 100; step: 5; decimals: 0
             value: panel.clip ? panel.clip.temperature : 0
             onCommit: v => details.fx("temperature", v)
             hint: "Negative is cooler, positive warmer."
         }
-        Item { width: 1; height: 8; visible: details.picture }
+        Item { width: 1; height: 8; visible: (details.picture) && panel.isOpen("COLOUR")}
         Section { label: "TRANSFORM"; visible: details.picture }
         NumberField {
-            visible: details.picture
+            visible: (details.picture) && panel.isOpen("TRANSFORM")
             label: "Crop Left"; unit: "%"; from: 0; to: 45; step: 1; decimals: 1
             value: panel.clip ? panel.clip.cropL : 0
             onCommit: v => details.fx("cropL", v)
         }
         NumberField {
-            visible: details.picture
+            visible: (details.picture) && panel.isOpen("TRANSFORM")
             label: "Crop Top"; unit: "%"; from: 0; to: 45; step: 1; decimals: 1
             value: panel.clip ? panel.clip.cropT : 0
             onCommit: v => details.fx("cropT", v)
         }
         NumberField {
-            visible: details.picture
+            visible: (details.picture) && panel.isOpen("TRANSFORM")
             label: "Crop Right"; unit: "%"; from: 0; to: 45; step: 1; decimals: 1
             value: panel.clip ? panel.clip.cropR : 0
             onCommit: v => details.fx("cropR", v)
         }
         NumberField {
-            visible: details.picture
+            visible: (details.picture) && panel.isOpen("TRANSFORM")
             label: "Crop Bottom"; unit: "%"; from: 0; to: 45; step: 1; decimals: 1
             value: panel.clip ? panel.clip.cropB : 0
             onCommit: v => details.fx("cropB", v)
         }
         NumberField {
-            visible: details.picture
+            visible: (details.picture) && panel.isOpen("TRANSFORM")
             label: "Rotation"; unit: "°"; from: -180; to: 180; step: 1; decimals: 1
             value: panel.clip ? panel.clip.rotation : 0
             onCommit: v => details.fx("rotation", v)
         }
         Item {
-            visible: details.picture
+            visible: (details.picture) && panel.isOpen("TRANSFORM")
             width: parent.width
             height: 26
             Text {
@@ -286,11 +304,11 @@ Item {
                 }
             }
         }
-        Item { width: 1; height: 8; visible: details.picture }
+        Item { width: 1; height: 8; visible: (details.picture) && panel.isOpen("TRANSFORM")}
 
         Section { label: "LINK"; visible: panel.clip !== null && !panel.clip.title }
         Item {
-            visible: panel.clip !== null && !panel.clip.title
+            visible: (panel.clip !== null && !panel.clip.title) && panel.isOpen("LINK")
             width: parent.width
             height: 26
             Text {
@@ -322,13 +340,38 @@ Item {
         font.pixelSize: panel.theme.small
     }
 
-    component Section: Text {
+    // A group's header: click (or Space/Return) to fold its fields away.
+    component Section: Item {
+        id: section
         property string label
-        text: label
-        color: panel.theme.text3
-        font.pixelSize: 10
-        font.weight: Font.DemiBold
-        font.letterSpacing: 0.6
+        readonly property bool open: panel.isOpen(label)
+        width: parent ? parent.width : 0
+        height: 22
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: (open ? "Collapse " : "Expand ") + label.charAt(0) + label.slice(1).toLowerCase()
+        Accessible.onPressAction: panel.toggleGroup(label)
+        Keys.onSpacePressed: panel.toggleGroup(label)
+        Keys.onReturnPressed: panel.toggleGroup(label)
+        Keys.onShortcutOverride: event => event.accepted = activeFocus && (event.key === Qt.Key_Space || event.key === Qt.Key_Return)
+        EditorIcon {
+            id: chevron
+            anchors.verticalCenter: parent.verticalCenter
+            name: "play"
+            size: 10
+            rotation: section.open ? 90 : 0
+            color: panel.theme.text3
+        }
+        Text {
+            x: chevron.width + 4
+            anchors.verticalCenter: parent.verticalCenter
+            text: section.label
+            color: section.activeFocus ? panel.theme.accent : panel.theme.text3
+            font.pixelSize: 10
+            font.weight: Font.DemiBold
+            font.letterSpacing: 0.6
+        }
+        TapHandler { onTapped: panel.toggleGroup(section.label) }
     }
     component Field: Item {
         property string label
