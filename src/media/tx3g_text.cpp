@@ -121,8 +121,10 @@ void parseStylBody(std::string_view body, std::vector<Tx3gStyleRecord>* records,
   const auto* p = reinterpret_cast<const unsigned char*>(body.data());
   std::size_t count = readU16(p);
   std::size_t offset = 2;
-  if (count > kMaximumStyleRecords) {
-    count = kMaximumStyleRecords;
+  // The cap is per sample, across every styl box; records never exceeds it.
+  const std::size_t room = kMaximumStyleRecords - records->size();
+  if (count > room) {
+    count = room;
     *malformed = true;
   }
   for (std::size_t i = 0; i < count; ++i) {
@@ -166,7 +168,8 @@ bool decodeTx3gSample(std::string_view sample, Tx3gSample* out) {
   }
 
   const std::string_view rawText = sample.substr(2, textLength);
-  out->text = normalizeCueText(rawText);
+  std::vector<std::size_t> rawToText;
+  out->text = normalizeCueText(rawText, &rawToText);
 
   std::vector<Tx3gStyleRecord> records;
   std::size_t offset = 2 + textLength;
@@ -187,19 +190,22 @@ bool decodeTx3gSample(std::string_view sample, Tx3gSample* out) {
   }
 
   // Style offsets index the RAW sample text. normalizeCueText can shorten it
-  // (BOM removal, CR stripping, the byte cap), so spans are computed against
-  // the raw text and then dropped if normalization moved past them.
+  // (BOM removal, CR stripping, trimming, the byte cap), so spans are computed
+  // against the raw text, moved to where those bytes landed, and dropped if
+  // nothing of them survived.
   bool spanMalformed = false;
   std::vector<Tx3gStyleSpan> spans =
       convertStyleRangesToUtf8(rawText, records, &spanMalformed);
   if (spanMalformed) out->malformed = true;
-  if (out->text.size() != rawText.size()) {
-    spans.erase(std::remove_if(spans.begin(), spans.end(),
-                               [&out](const Tx3gStyleSpan& s) {
-                                 return s.endByte > out->text.size();
-                               }),
-                spans.end());
+  for (Tx3gStyleSpan& span : spans) {
+    span.startByte = rawToText[span.startByte];
+    span.endByte = rawToText[span.endByte];
   }
+  spans.erase(std::remove_if(spans.begin(), spans.end(),
+                             [](const Tx3gStyleSpan& s) {
+                               return s.startByte >= s.endByte;
+                             }),
+              spans.end());
   out->styles = std::move(spans);
   return true;
 }
