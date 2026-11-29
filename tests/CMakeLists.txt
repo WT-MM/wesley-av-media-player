@@ -798,6 +798,21 @@ if(APPLE)
     add_test(NAME bug_properties_platform
       COMMAND wam_bug_properties_platform_test)
 
+    # Bug properties over the session's stateful pieces, driven through the
+    # fakes lifted into tests/support/ (ObjC++, test-seams backend).
+    add_executable(wam_bug_properties_session_test
+      bug_properties_session_test.mm)
+    target_link_libraries(wam_bug_properties_session_test PRIVATE
+      wam_macos_native_backend_test_seams)
+    add_test(NAME bug_properties_session
+      COMMAND wam_bug_properties_session_test)
+    # A property that fails on current code (a new bug): expected to fail;
+    # when the bug is fixed, move it into the main run and drop this.
+    add_test(NAME bug_properties_session_known_failure_due_hint
+      COMMAND wam_bug_properties_session_test --known-failures-due-hint)
+    set_tests_properties(bug_properties_session_known_failure_due_hint
+      PROPERTIES WILL_FAIL TRUE)
+
     add_executable(wam_mpegts_media_source_test mpegts_media_source_test.mm)
     target_link_libraries(wam_mpegts_media_source_test PRIVATE wam_macos_native_backend)
     add_test(NAME macos_mpegts_media_source
@@ -903,6 +918,7 @@ if(APPLE)
         wam_native_tracked_video_arbiter_test
         wam_native_preview_frame_lane_test
         wam_native_media_session_test
+        wam_bug_properties_session_test
         wam_native_playback_owner_contract_test
         wam_native_open_preflight_test)
       target_compile_features(${WAM_HEADLESS_NATIVE_TEST_TARGET} PRIVATE
