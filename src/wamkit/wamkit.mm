@@ -7,11 +7,21 @@
 #include "platform/macos/native_test_seams.hpp"
 #include "platform/macos/native_embedding_support.hpp"
 #include "platform/macos/native_surface_budget.hpp"
+#include "media/matroska_ebml.hpp"
+#include "media/matroska_subtitles.hpp"
+#include "media/media_container_probe.hpp"
+#include "media/mp4_subtitles.hpp"
+#include "media/subtitle_bitmap.hpp"
+#include "wam_thumbnail_frame.hpp"
+#import <AVFoundation/AVFoundation.h>
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
 #include <cstring>
+#include <fcntl.h>
 #include <limits>
+#include <unistd.h>
 
 #if defined(WAMKIT_ENABLE_TEST_SUPPORT) && !defined(WAM_NATIVE_TEST_SEAMS)
 #error "WAMKit test support needs the native test seams compiled in"
@@ -52,7 +62,9 @@ constexpr ReasonName names[] = {
  {WAM_REASON_RETIREMENT_CAPACITY_UNAVAILABLE, "RetirementCapacityUnavailable"},
  {WAM_REASON_AUDIO_OUTPUT_UNAVAILABLE, "AudioOutputUnavailable"},
  {WAM_REASON_INTERNAL_PROTOCOL_VIOLATION, "InternalProtocolViolation"},
- {WAM_REASON_HE_AAC_SBR_DECODER_DELAY_UNPROVEN, "HeAacSbrDecoderDelayUnproven"}};
+ {WAM_REASON_HE_AAC_SBR_DECODER_DELAY_UNPROVEN, "HeAacSbrDecoderDelayUnproven"},
+ {WAM_REASON_TRACK_UNAVAILABLE, "TrackUnavailable"},
+ {WAM_REASON_FRAME_UNAVAILABLE, "FrameUnavailable"}};
 wam_time_t timeValue(media::MediaTime value) { return {value.value,value.timescale,0}; }
 media::MediaTime timeValue(wam_time_t value) { return {value.value,value.timescale}; }
 wam_error_t errorValue(const char* name, const char* detail = "") {
@@ -75,10 +87,152 @@ wam_error_t errorValue(const char* name, const char* detail = "") {
   }
   return result;
 }
-enum class Operation { Open, Pause, Seek, Volume, Mute, Rate, Stop, Close };
+
+// ---- Tracks, subtitles and frames: read beside playback, never through it ----
+// Listing and cue loading use their own bounded file passes (the same
+// src/media readers the WAM app's subtitle lane uses), so they cannot perturb
+// the playback graph. Track ids are the container identities the native
+// sources take as MediaTrackSelection::preferredAudio.
+namespace subs = media::subtitles;
+enum class Container { AVFoundation, Matroska, Other };
+Container containerOf(const std::string& path){
+  std::array<std::byte,1024> bytes{};
+  const int fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC);
+  const ssize_t count=fd<0 ? -1 : ::pread(fd,bytes.data(),bytes.size(),0);
+  if(fd>=0)::close(fd);
+  switch(media::containerBackendForBytes(std::span<const std::byte>(bytes).first(count>0?std::size_t(count):0),path)){
+  case media::MediaSourceBackendKind::AVFoundation: return Container::AVFoundation;
+  case media::MediaSourceBackendKind::Matroska: return Container::Matroska;
+  default: return Container::Other;
+  }
+}
+void copyText(char* destination,std::size_t size,std::string_view text){
+  // Truncate on a UTF-8 boundary.
+  std::size_t length=std::min(text.size(),size-1);
+  while(length>0 && length<text.size() && (static_cast<unsigned char>(text[length])&0xC0)==0x80)--length;
+  std::memcpy(destination,text.data(),length);destination[length]=0;
+}
+struct TrackSource {
+  wam_track_t track{};
+  Container container{Container::Other};
+  subs::TextCodec text{subs::TextCodec::Unknown};
+  subs::BitmapCodec bitmap{subs::BitmapCodec::Unknown};
+};
+TrackSource trackValue(wam_track_kind_t kind,std::uint64_t id,std::uint64_t item,std::string_view language,
+                       std::string_view label,std::string_view codec,bool isDefault,bool forced){
+  TrackSource source;auto& t=source.track;t.struct_size=sizeof(t);t.kind=kind;t.id=id;t.item=item;
+  t.default_track=isDefault;t.forced=forced;
+  copyText(t.language,sizeof(t.language),language.empty()?"und":language);
+  copyText(t.label,sizeof(t.label),label);copyText(t.codec,sizeof(t.codec),codec);
+  return source;
+}
+std::string_view textCodecName(subs::TextCodec codec){
+  switch(codec){case subs::TextCodec::SubRip:return "S_TEXT/UTF8";case subs::TextCodec::Ass:return "S_TEXT/ASS";
+  case subs::TextCodec::Ssa:return "S_TEXT/SSA";case subs::TextCodec::WebVtt:return "S_TEXT/WEBVTT";default:return "";}
+}
+// Matroska audio TrackEntries, header only (no Cluster is entered).
+class AudioTrackVisitor final : public media::matroska::Visitor {
+public:
+  explicit AudioTrackVisitor(media::SeekableByteReader& reader):reader_(reader){}
+  media::matroska::VisitorAction onTrackEntry(const media::matroska::TrackEntry& entry) noexcept override{
+    if(entry.type!=2)return media::matroska::VisitorAction::Continue;
+    try{
+      std::string name;
+      if(entry.name && entry.name->size>0 && entry.name->size<4096){
+        name.resize(std::size_t(entry.name->size));
+        if(!reader_.readAt(entry.name->offset,std::as_writable_bytes(std::span<char>(name))))name.clear();
+        while(!name.empty() && name.back()==0)name.pop_back();
+      }
+      const auto codec=entry.codecId.view();const auto language=entry.language.view();
+      tracks.push_back(trackValue(WAM_TRACK_AUDIO,entry.number,item,std::string_view(language.data(),language.size()),
+                                  name,std::string_view(codec.data(),codec.size()),entry.defaultTrack,entry.forced));
+      tracks.back().container=Container::Matroska;
+    }catch(...){return media::matroska::VisitorAction::Stop;}
+    return media::matroska::VisitorAction::Continue;
+  }
+  media::matroska::VisitorAction onCluster(const media::matroska::Cluster&) noexcept override{return media::matroska::VisitorAction::Stop;}
+  std::vector<TrackSource> tracks;std::uint64_t item{0};
+private:
+  media::SeekableByteReader& reader_;
+};
+std::vector<TrackSource> probeTracks(const std::string& path,std::uint64_t item){
+  std::vector<TrackSource> result;
+  const auto container=containerOf(path);
+  if(container==Container::AVFoundation){
+    @autoreleasepool{
+      AVURLAsset* asset=[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(path.c_str())] options:nil];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+      for(AVAssetTrack* track in [asset tracksWithMediaType:AVMediaTypeAudio]){
+        std::string label;
+        for(AVMetadataItem* item in [AVMetadataItem metadataItemsFromArray:track.commonMetadata filteredByIdentifier:AVMetadataCommonIdentifierTitle])
+          if(item.stringValue){label=item.stringValue.UTF8String;break;}
+        std::string codec;
+        if(track.formatDescriptions.count){
+          const FourCharCode subtype=CMFormatDescriptionGetMediaSubType((__bridge CMFormatDescriptionRef)track.formatDescriptions[0]);
+          for(int shift=24;shift>=0;shift-=8)codec.push_back(char((subtype>>shift)&0xFF));
+        }
+        result.push_back(trackValue(WAM_TRACK_AUDIO,std::uint64_t(track.trackID),item,track.languageCode?track.languageCode.UTF8String:"",
+                                    label,codec,track.enabled,false));
+        result.back().container=container;
+      }
+#pragma clang diagnostic pop
+    }
+    for(const auto& info:media::mp4::inspectMp4SubtitleTracks(path).tracks){
+      if(info.kind!=media::mp4::SubtitleTrackKind::Tx3gText)continue;
+      result.push_back(trackValue(WAM_TRACK_SUBTITLE,info.trackId,item,info.language,info.name,"tx3g",info.enabled,false));
+      result.back().container=container;
+    }
+  }else if(container==Container::Matroska){
+    if(auto reader=media::StableFileReader::open(path)){
+      AudioTrackVisitor visitor(*reader);visitor.item=item;
+      media::matroska::ParseOptions options;options.visitClusterBlocks=false;options.scanClusterMetadata=false;
+      if(media::matroska::parseDocument(*reader,visitor,options).ok())result=std::move(visitor.tracks);
+    }
+    for(const auto& info:media::matroska::inspectMatroskaSubtitleTracks(path).tracks){
+      const bool bitmap=subs::isBitmapCodec(info.bitmapCodec);
+      result.push_back(trackValue(WAM_TRACK_SUBTITLE,info.number,item,info.language,info.name,
+                                  bitmap?subs::bitmapCodecName(info.bitmapCodec):textCodecName(info.codec),info.defaultFlag,info.forcedFlag));
+      auto& source=result.back();source.container=container;source.text=info.codec;source.bitmap=info.bitmapCodec;source.track.bitmap=bitmap;
+    }
+  }
+  return result;
+}
+struct SubtitleLoad { std::vector<subs::Cue> text; subs::BitmapSubtitleContent bitmap; bool ok{false}; std::string error; };
+SubtitleLoad loadSubtitles(const std::string& path,const TrackSource& source){
+  SubtitleLoad result;
+  if(source.container==Container::AVFoundation){
+    auto load=media::mp4::loadMp4SubtitleTrack(path,std::uint32_t(source.track.id));
+    result.ok=load.ok;result.error=load.error;result.text=std::move(load.cues);
+  }else if(source.track.bitmap){
+    auto load=media::matroska::loadMatroskaBitmapSubtitleTrack(path,source.track.id,source.bitmap);
+    result.ok=load.ok;result.error=load.error;result.bitmap=std::move(load.content);
+  }else{
+    auto load=media::matroska::loadMatroskaSubtitleTrack(path,source.track.id,source.text);
+    result.ok=load.ok;result.error=load.error;result.text=std::move(load.cues);
+  }
+  auto byStart=[](const auto& a,const auto& b){return a.startNanoseconds<b.startNanoseconds;};
+  std::stable_sort(result.text.begin(),result.text.end(),byStart);
+  std::stable_sort(result.bitmap.cues.begin(),result.bitmap.cues.end(),byStart);
+  return result;
+}
+// Indices of the cues covering t. Cues are sorted by start; overlap is rare,
+// so only a bounded window before the last starter is scanned (ceiling: more
+// than 64 simultaneously-started-earlier overlapping cues are not all shown).
+template<class Cues> std::vector<std::size_t> covering(const Cues& cues,std::int64_t t){
+  std::vector<std::size_t> result;
+  auto end=std::upper_bound(cues.begin(),cues.end(),t,[](std::int64_t value,const auto& cue){return value<cue.startNanoseconds;});
+  for(std::size_t i=std::size_t(end-cues.begin()),scanned=0;i>0 && scanned<64;--i,++scanned)
+    if(cues[i-1].covers(t))result.insert(result.begin(),i-1);
+  return result;
+}
+wam_time_t nanoseconds(std::int64_t value){return {value,1000000000,0};}
+wam_subtitle_t emptySubtitle(std::uint64_t serial){wam_subtitle_t value{};value.struct_size=sizeof(value);value.serial=serial;return value;}
+enum class Operation { Open, Pause, Seek, Volume, Mute, Rate, Stop, Close, SelectAudio, SelectSubtitle };
 struct Command {
   Operation operation{}; std::uint64_t id{0}; wam_time_t time{};
   float gain{1}; std::uint32_t value{0}, flag{0}; std::array<char,4096> path{};
+  std::uint64_t item{0}, track{0}; bool reopen{false};
 };
 class Engine final : public NativePlaybackOwner, public std::enable_shared_from_this<Engine> {
 public:
@@ -94,6 +248,10 @@ public:
   bool disposed{false}, metricsEnabled{false};
   unsigned outstanding{0};
   std::uint64_t nextRequest{0};
+  // The current item's tracks and what its selected subtitle shows. Main only.
+  std::vector<TrackSource> tracks;
+  wam_subtitle_t subtitle=emptySubtitle(0);
+  std::vector<std::uint32_t> subtitlePixels;
   Engine() {
 #if defined(WAMKIT_ENABLE_TEST_SUPPORT)
     const auto hex=[](const char* value,std::size_t count){if(!value||std::strlen(value)!=count)return false;for(std::size_t i=0;i<count;++i)if(!((value[i]>='0'&&value[i]<='9')||(value[i]>='a'&&value[i]<='f')))return false;return true;};
@@ -165,6 +323,13 @@ private:
   std::optional<NativeMediaSessionInitialPosition> initial;
   wam_error_t refusal{};
   float gain{1}; bool muted{false};
+  std::string currentPath; std::uint64_t item{0};
+  bool tracksReady{false}, prepared{false};
+  std::optional<media::MediaTrackId> preferredAudio;
+  std::optional<Command> subtitling;
+  std::uint64_t subtitleGeneration{0}, subtitleTrack{0};
+  SubtitleLoad cues; std::vector<std::size_t> shown;
+  double position{0};
   dispatch_source_t timer{nullptr};
   std::array<wam_event_t,128> events{}; unsigned eventCount{0}; bool deliveryQueued{false};
   void event(wam_event_kind_t kind, std::uint64_t request=0, wam_result_t result=WAM_COMPLETED,
@@ -174,7 +339,7 @@ private:
     if(ready){event.requested_target=timeValue(ready->target);event.audio_presentation_start=timeValue(ready->audioPresentationStart);
       event.decode_start=timeValue(ready->actualDecodeStart);event.video_start=timeValue(ready->videoStart);
       event.video_duration=timeValue(ready->videoDuration);event.audio_absent=ready->audioLaneAbsent;event.video_absent=ready->videoDraw.videoLaneAbsent;}
-    if(kind==WAM_EVENT_METRICS || kind==WAM_EVENT_STATE){
+    if(kind==WAM_EVENT_METRICS || kind==WAM_EVENT_STATE || kind==WAM_EVENT_TRACKS || kind==WAM_EVENT_SUBTITLE){
       for(unsigned i=0;i<eventCount;++i)if(events[i].kind==kind){events[i]=event;return;}
     }
     assert(eventCount<events.size());
@@ -202,6 +367,8 @@ private:
     case Operation::Open:
       finish(opening,WAM_SUPERSEDED);finish(seeking,WAM_CANCELLED);finish(pausing,WAM_CANCELLED);
       opening=command;refusal={};snapshot.first_pts={};snapshot.duration={};snapshot.drawn_frames=0;
+      prepared=false;if(!command.reopen)beginItem(command);
+      position=double(command.time.value)/double(command.time.timescale);
       snapshot.requested_paused=command.flag;state(WAM_PREPARING);
       initial=NativeMediaSession::preflightInitialPosition(timeValue(command.time));
       if(!initial){reject("InvalidTime");finish(opening,WAM_RESULT_FAILED);return;}
@@ -223,7 +390,10 @@ private:
     case Operation::Mute: muted=command.value; if(nativeOwnsTransport())static_cast<void>(setMuted(muted));break;
     case Operation::Rate:
       execute(routeSetPreservePitch(command.flag));execute(routeSetRate(protocol::PlaybackRateRatio{command.value,protocol::kNativeRateGrid}.toDouble()));break;
+    case Operation::SelectAudio: selectAudio(command); return;
+    case Operation::SelectSubtitle: selectSubtitle(command); return;
     case Operation::Stop: case Operation::Close:
+      endItem();
       preflight->cancel();finish(opening,WAM_CANCELLED);finish(seeking,WAM_CANCELLED);finish(pausing,WAM_CANCELLED);
       finish(stopping,WAM_SUPERSEDED);stopping=command;state(WAM_STOPPING);
       if(!deferOwnerCommand([this]{execute(routeStop());pruneSourceRecords();})){
@@ -266,7 +436,7 @@ private:
   }
   std::optional<Preparation> preparationFor(protocol::SourceKey key) override{
     if(!source || !initial || source->sourceKey!=key)return {};
-    return Preparation{source->absoluteLocalPath,*initial,{this,presentation},{},gain,muted};
+    return Preparation{source->absoluteLocalPath,*initial,{this,presentation},{},gain,muted,false,preferredAudio};
   }
   std::optional<router::Transition> beginFallbackCreate(const router::Action& action) override{
     if(!refusal.name[0])refusal=errorValue("UnsupportedContainer");
@@ -311,7 +481,7 @@ private:
         snapshot.session_epoch=0;snapshot.clock_valid=0;
         snapshot.generation=routeSnapshot().generation.value;
         if(hasNativeSession()){auto descriptor=nativeDescriptor();if(descriptor)snapshot.duration=timeValue(descriptor->duration);}
-        state(WAM_READY);finish(opening,WAM_COMPLETED);
+        state(WAM_READY);prepared=true;completeOpen();
       }else if constexpr(std::is_same_v<T,protocol::Ended>)state(WAM_ENDED);
       else if constexpr(std::is_same_v<T,protocol::Failed>){state(WAM_FAILED);}
     },fact);
@@ -322,8 +492,10 @@ private:
   }
   void publishAudioClock(const protocol::AudioClockProof& proof) override{
     snapshot.display_seconds=proof.positionSeconds;snapshot.clock_rate=proof.rate;snapshot.clock_valid=1;
+    position=proof.positionSeconds;showSubtitle();
   }
-  void publishVideoDraw(const protocol::VideoDrawProof&,bool) override{}
+  // The same two position observations the WAM app's subtitle overlay uses.
+  void publishVideoDraw(const protocol::VideoDrawProof& proof,bool) override{position=proof.frameStartSeconds;showSubtitle();}
   void publishExactDraw(const NativeMediaSessionExactDraw& draw) override{
     if(snapshot.first_pts.timescale)return;snapshot.first_pts=timeValue(draw.start);event(WAM_EVENT_FIRST_FRAME);
   }
@@ -331,6 +503,118 @@ private:
   void publishPreviewFailed(const protocol::PreviewFailed&) override{}
   void publishCommitReady(const protocol::CommitReady& ready) override{
     if(seeking && seeking->id==ready.request.value)finish(seeking,WAM_COMPLETED,&ready);
+    if(const auto seconds=media::mediaTimeSeconds(ready.target)){position=*seconds;showSubtitle();}
+  }
+  // ---- Tracks and subtitles ----
+  void beginItem(const Command& command){
+    endItem();item=command.id;currentPath=command.path.data();preferredAudio.reset();
+    auto self=shared_from_this();const auto path=currentPath;const auto listed=item;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+      auto result=std::make_shared<std::vector<TrackSource>>(probeTracks(path,listed));
+      dispatch_async(dispatch_get_main_queue(),^{
+        if(self->disposed || self->item!=listed)return;
+        self->tracks=std::move(*result);self->tracksReady=true;self->markAudio();
+        self->event(WAM_EVENT_TRACKS);self->completeOpen();
+      });
+    });
+  }
+  void endItem(){
+    clearSubtitles();
+    if(item || !tracks.empty()){item=0;tracks.clear();tracksReady=false;event(WAM_EVENT_TRACKS);}
+  }
+  void markAudio(){
+    const auto descriptor=nativeDescriptor();
+    const auto selected=descriptor?descriptor->selectedAudio:std::nullopt;
+    for(auto& source:tracks)if(source.track.kind==WAM_TRACK_AUDIO)source.track.selected=selected && source.track.id==*selected;
+  }
+  // An open completes once it is prepared and its tracks are listed; a track
+  // reopen also proves the session selected the requested track.
+  void completeOpen(){
+    if(!opening || !prepared || !tracksReady)return;
+    markAudio();event(WAM_EVENT_TRACKS);
+    if(opening->reopen && opening->track){
+      const bool applied=std::any_of(tracks.begin(),tracks.end(),[&](const TrackSource& s){return s.track.kind==WAM_TRACK_AUDIO && s.track.id==opening->track && s.track.selected;});
+      if(!applied){refusal=errorValue("TrackUnavailable","the native source did not admit the requested audio track");finish(opening,WAM_RESULT_FAILED);return;}
+    }
+    finish(opening,WAM_COMPLETED);
+  }
+  const TrackSource* findTrack(wam_track_kind_t kind,std::uint64_t id) const{
+    for(const auto& source:tracks)if(source.track.kind==kind && source.track.id==id)return &source;
+    return nullptr;
+  }
+  void failSelection(const Command& command,const char* detail){
+    refusal=errorValue("TrackUnavailable",detail);event(WAM_EVENT_RESULT,command.id,WAM_RESULT_FAILED);
+  }
+  void selectAudio(const Command& command){
+    if(!item || command.item!=item || !tracksReady)return failSelection(command,"no listed item with that identity");
+    if(command.track && !findTrack(WAM_TRACK_AUDIO,command.track))return failSelection(command,"no audio track with that id");
+    Command open=command;open.operation=Operation::Open;open.reopen=true;open.flag=snapshot.requested_paused;
+    copyText(open.path.data(),open.path.size(),currentPath);
+    open.time={std::int64_t(std::max(0.0,position)*90000),90000,0};
+    if(command.track)preferredAudio=media::MediaTrackId(command.track);else preferredAudio.reset();
+    perform(open);
+  }
+  void selectSubtitle(const Command& command){
+    if(!item || command.item!=item || !tracksReady)return failSelection(command,"no listed item with that identity");
+    const TrackSource* source=command.track?findTrack(WAM_TRACK_SUBTITLE,command.track):nullptr;
+    if(command.track && !source)return failSelection(command,"no subtitle track with that id");
+    clearSubtitles();
+    for(auto& t:tracks)if(t.track.kind==WAM_TRACK_SUBTITLE)t.track.selected=t.track.id==command.track;
+    event(WAM_EVENT_TRACKS);
+    if(!source){event(WAM_EVENT_RESULT,command.id);return;}
+    subtitling=command;
+    auto self=shared_from_this();const auto path=currentPath;const auto copy=*source;const auto generation=subtitleGeneration;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+      auto load=std::make_shared<SubtitleLoad>(loadSubtitles(path,copy));
+      dispatch_async(dispatch_get_main_queue(),^{
+        if(self->disposed || generation!=self->subtitleGeneration || !self->subtitling)return;
+        if(!load->ok && load->text.empty() && load->bitmap.cues.empty()){
+          self->refusal=errorValue("TrackUnavailable",load->error.c_str());self->finish(self->subtitling,WAM_RESULT_FAILED);return;
+        }
+        self->cues=std::move(*load);self->subtitleTrack=copy.track.id;
+        self->finish(self->subtitling,WAM_COMPLETED);self->showSubtitle();
+      });
+    });
+  }
+  void clearSubtitles(){
+    ++subtitleGeneration;finish(subtitling,WAM_CANCELLED);cues={};subtitleTrack=0;shown.clear();subtitlePixels.clear();
+    for(auto& t:tracks)if(t.track.kind==WAM_TRACK_SUBTITLE)t.track.selected=0;
+    if(subtitle.visible){const auto serial=subtitle.serial;subtitle=emptySubtitle(serial+1);event(WAM_EVENT_SUBTITLE);}
+  }
+  // Recomputes only when the set of covering cues turns over.
+  void showSubtitle(){
+    if(!subtitleTrack)return;
+    const auto t=std::int64_t(std::max(0.0,position)*1e9);
+    const bool bitmap=!cues.bitmap.cues.empty();
+    auto now=bitmap?covering(cues.bitmap.cues,t):covering(cues.text,t);
+    if(now==shown)return;
+    shown=std::move(now);
+    const auto serial=subtitle.serial;subtitle=emptySubtitle(serial+1);subtitlePixels.clear();
+    subtitle.track=subtitleTrack;subtitle.visible=!shown.empty();subtitle.bitmap=bitmap;
+    if(shown.empty()){event(WAM_EVENT_SUBTITLE);return;}
+    std::int64_t start=INT64_MAX,end=INT64_MIN;
+    if(!bitmap){
+      std::string text;
+      for(auto i:shown){const auto& cue=cues.text[i];start=std::min(start,cue.startNanoseconds);end=std::max(end,cue.endNanoseconds);
+        if(!text.empty())text+='\n';text+=cue.text;}
+      copyText(subtitle.text,sizeof(subtitle.text),text);subtitle.text_truncated=text.size()>=sizeof(subtitle.text);
+    }else{
+      std::int32_t left=INT32_MAX,top=INT32_MAX,right=INT32_MIN,bottom=INT32_MIN;
+      for(auto i:shown){const auto& cue=cues.bitmap.cues[i];start=std::min(start,cue.startNanoseconds);end=std::max(end,cue.endNanoseconds);
+        left=std::min(left,cue.x);top=std::min(top,cue.y);right=std::max(right,cue.x+std::int32_t(cue.image.width));bottom=std::max(bottom,cue.y+std::int32_t(cue.image.height));}
+      subtitle.canvas_width=cues.bitmap.canvasWidth;subtitle.canvas_height=cues.bitmap.canvasHeight;
+      subtitle.x=left;subtitle.y=top;subtitle.width=std::uint32_t(right-left);subtitle.height=std::uint32_t(bottom-top);
+      subtitlePixels.assign(std::size_t(subtitle.width)*subtitle.height,0);
+      std::vector<std::uint32_t> expanded;
+      for(auto i:shown){const auto& cue=cues.bitmap.cues[i];
+        if(!subs::expandToBgra(cue.image,&expanded))continue;
+        for(std::uint32_t row=0;row<cue.image.height;++row)for(std::uint32_t column=0;column<cue.image.width;++column){
+          const auto pixel=expanded[std::size_t(row)*cue.image.width+column];
+          if(pixel>>24)subtitlePixels[std::size_t(cue.y-top+std::int32_t(row))*subtitle.width+std::size_t(cue.x-left+std::int32_t(column))]=pixel;
+        }}
+    }
+    subtitle.start=nanoseconds(start);subtitle.end=nanoseconds(end);
+    event(WAM_EVENT_SUBTITLE);
   }
 };
 }
@@ -393,6 +677,62 @@ wam_status_t wam_player_close(wam_player_t player,wam_request_id_t* request,wam_
 wam_status_t wam_player_copy_snapshot(wam_player_t player,wam_snapshot_t* snapshot){if(auto status=valid(player))return status;if(!snapshot || snapshot->struct_size<sizeof(*snapshot))return WAM_INVALID_ARGUMENT;*snapshot=player->engine->snapshot;return WAM_OK;}
 wam_status_t wam_player_set_metrics_enabled(wam_player_t player,uint32_t enabled){if(auto status=valid(player))return status;if(enabled>1)return WAM_INVALID_ARGUMENT;player->engine->enableMetrics(enabled);return WAM_OK;}
 void* wam_player_presentation_view(wam_player_t player){return valid(player)?nullptr:(__bridge void*)player->engine->view;}
+wam_status_t wam_player_copy_tracks(wam_player_t player,wam_track_t* tracks,uint32_t capacity,uint32_t* count){
+  if(auto status=valid(player))return status;if(!count || (capacity && !tracks))return WAM_INVALID_ARGUMENT;
+  const auto& listed=player->engine->tracks;*count=uint32_t(listed.size());
+  for(uint32_t i=0;i<capacity && i<listed.size();++i)tracks[i]=listed[i].track;
+  return WAM_OK;
+}
+wam_status_t wam_player_select_track(wam_player_t player,wam_track_kind_t kind,uint64_t item,uint64_t id,wam_request_id_t* request,wam_error_t* error){
+  if(kind!=WAM_TRACK_AUDIO && kind!=WAM_TRACK_SUBTITLE)return failure(error,"TrackUnavailable");
+  Command command;command.operation=kind==WAM_TRACK_AUDIO?Operation::SelectAudio:Operation::SelectSubtitle;command.item=item;command.track=id;
+  return submit(player,command,request,error);
+}
+wam_status_t wam_player_copy_subtitle(wam_player_t player,wam_subtitle_t* subtitle){
+  if(auto status=valid(player))return status;if(!subtitle || subtitle->struct_size<sizeof(*subtitle))return WAM_INVALID_ARGUMENT;
+  *subtitle=player->engine->subtitle;return WAM_OK;
+}
+wam_status_t wam_player_copy_subtitle_bitmap(wam_player_t player,uint32_t* bgra,size_t capacity){
+  if(auto status=valid(player))return status;
+  const auto& engine=*player->engine;const auto& pixels=engine.subtitlePixels;
+  if(!bgra || !engine.subtitle.visible || !engine.subtitle.bitmap || pixels.empty() || capacity<pixels.size())return WAM_INVALID_ARGUMENT;
+  std::memcpy(bgra,pixels.data(),pixels.size()*sizeof(uint32_t));return WAM_OK;
+}
+wam_status_t wam_copy_frame_image(const char* path,wam_time_t at,void** image,wam_frame_info_t* info,wam_error_t* error){
+  if(!image || !info || info->struct_size<sizeof(*info))return WAM_INVALID_ARGUMENT;
+  *image=nullptr;
+  if(!path || path[0]!='/' || strnlen(path,4096)>=4096)return failure(error,"UnsupportedSourceScheme");
+  if(at.reserved || !media::canonicalNonnegativeTime(timeValue(at)))return failure(error,"InvalidTime");
+  const auto refuse=[&](const std::string& detail){if(error)*error=errorValue("FrameUnavailable",detail.c_str());return WAM_REFUSED;};
+  *info={};info->struct_size=sizeof(*info);
+  const std::string file(path);
+  if(containerOf(file)!=Container::AVFoundation){
+    // Matroska and MPEG-TS: the QuickLook extension's bounded keyframe pipeline.
+    wam::quicklook::ThumbnailFrame frame;std::string detail;
+    if(!wam::quicklook::copyKeyframeImageAt(file,timeValue(at),&frame,&detail))return refuse(detail);
+    *image=frame.image;info->width=uint32_t(CGImageGetWidth(frame.image));info->height=uint32_t(CGImageGetHeight(frame.image));
+    info->display_width=frame.displaySize.width;info->display_height=frame.displaySize.height;
+    if(error)*error={};return WAM_OK;
+  }
+  @autoreleasepool{
+    AVURLAsset* asset=[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(path)] options:@{AVURLAssetPreferPreciseDurationAndTimingKey:@YES}];
+    AVAssetImageGenerator* generator=[AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
+    generator.appliesPreferredTrackTransform=YES;
+    generator.requestedTimeToleranceBefore=kCMTimeZero;generator.requestedTimeToleranceAfter=kCMTimeZero;
+    generator.maximumSize=CGSizeMake(3840,2160);
+    NSError* failure=nil;CMTime actual=kCMTimeInvalid;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    CGImageRef frame=[generator copyCGImageAtTime:CMTimeMake(at.value,at.timescale) actualTime:&actual error:&failure];
+#pragma clang diagnostic pop
+    if(!frame)return refuse(failure?failure.localizedDescription.UTF8String:"no frame at that time");
+    *image=frame;info->exact=CMTIME_IS_NUMERIC(actual);
+    if(info->exact)info->actual={actual.value,actual.timescale,0};
+    info->width=uint32_t(CGImageGetWidth(frame));info->height=uint32_t(CGImageGetHeight(frame));
+    info->display_width=info->width;info->display_height=info->height;
+  }
+  if(error)*error={};return WAM_OK;
+}
 }
 
 static NSError* wamError(NSInteger code,wam_status_t status,const wam_error_t& value){

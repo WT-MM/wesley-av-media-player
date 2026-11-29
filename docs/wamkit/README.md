@@ -114,6 +114,9 @@ The rest of the overlay:
 | `setVolume(_:)` (0–4), `setMuted(_:)`, `setRate(_:preservesPitch:) -> Double` | the intent is published; rate is quantized to 1/64 and the quantized value returned |
 | `stop()` | the player is reusable and `.empty` |
 | `close() -> CloseOutcome` | `.completed` (everything retired) or `.quarantined` (deadline passed, retirement pending); later commands throw `.closed` |
+| `tracks`, `audioTracks`, `subtitleTracks`; `select(_:)`, `selectDefaultAudio()`, `turnOffSubtitles()` | tracks are complete when `open` returns; an audio selection reopens at the current position and completes once the session reports that track; a subtitle selection completes once its cues are loaded |
+| `subtitle` (`.subtitle` event) | the text, or the bitmap `CGImage` with its frame and canvas size, that should be on screen now; nil when nothing is |
+| `WAMKitPlayer.frameImage(of:at:)` | a decoded frame of any local file, off the main actor; `actualTime` is exact for AVFoundation files and nil for the Matroska/MPEG-TS keyframe path |
 | `events()`, `wait(until:)`, `snapshot`, `lastRefusal`, `metricsEnabled` | observation; the stream finishes once the player has closed and retired |
 
 Cancelling the Swift task awaiting a command does not cancel the command. A newer command of the same kind supersedes an outstanding one (`.superseded`); open, stop and close cancel outstanding seeks (`.cancelled`). `WAMKitError.kind` distinguishes synchronous rejections (`invalidArgument`, `wrongThread`, `closed`, `backpressure`, `refused`) from asynchronous outcomes (`failed`, `superseded`, `cancelled`); `code` is the stable `wam_refusal_t`; match unlisted native refusals (`.nativeDetail`) by `name`. `wamkit_swift_check` exercises every call above against synthetic MP4 and HE-AAC media.
@@ -189,7 +192,7 @@ Retain the player until its close result if the host needs confirmation. The hos
 
 ## C ABI version 1
 
-The authoritative declarations are [WAMKit.h](../../src/wamkit/include/WAMKit/WAMKit.h) and [WAMKitObjC.h](../../src/wamkit/include/WAMKit/WAMKitObjC.h). The [export list](../../src/wamkit/exports.txt) admits exactly eighteen C functions and the class/metaclass symbols for `WAMPlayer` and `WAMPresentationView`.
+The authoritative declarations are [WAMKit.h](../../src/wamkit/include/WAMKit/WAMKit.h) and [WAMKitObjC.h](../../src/wamkit/include/WAMKit/WAMKitObjC.h). The [export list](../../src/wamkit/exports.txt) admits exactly twenty-three C functions (eighteen from framework 1.0, five added in 1.1) and the class/metaclass symbols for `WAMPlayer` and `WAMPresentationView`.
 
 | Functions | Contract |
 |---|---|
@@ -202,6 +205,9 @@ The authoritative declarations are [WAMKit.h](../../src/wamkit/include/WAMKit/WA
 | `wam_player_stop`, `wam_player_close` | Stop returns to reusable Empty. Close permanently rejects new commands, then reports Completed or Quarantined. |
 | `wam_player_copy_snapshot`, `wam_player_set_metrics_enabled` | Copy the latest observation cache; explicitly enable/disable the coalesced 250 ms sampler. |
 | `wam_player_presentation_view` | Borrowed `NSView *` through `void *`; valid while its owning player is retained. |
+| `wam_player_copy_tracks`, `wam_player_select_track` (1.1) | The item's audio and subtitle tracks; select an audio track (reopen at the current position) or a subtitle track (cue load), each with one terminal result. |
+| `wam_player_copy_subtitle`, `wam_player_copy_subtitle_bitmap` (1.1) | What the selected subtitle shows now, after each `WAM_EVENT_SUBTITLE`: UTF-8 text, or a bitmap with canvas geometry and BGRA pixels. |
+| `wam_copy_frame_image` (1.1) | One decoded frame of a local file at a time, as a +1 `CGImageRef`. Any thread, blocking and bounded. |
 
 Public types: `wam_player_t`, `wam_request_id_t`, `wam_status_t`, `wam_state_t`, `wam_result_t`, `wam_event_kind_t`, `wam_refusal_t`, `wam_time_t`, `wam_error_t`, `wam_snapshot_t`, `wam_event_t`, `wam_capabilities_t`, `wam_event_callback_t`, `WAMPlayer`, `WAMPresentationView`.
 
@@ -211,8 +217,18 @@ Initialize snapshot/capability `struct_size` to `sizeof` before copying. Initial
 
 - **ABI version** (`wam_abi_version()`, `WAM_CAPTION_*_v1`) changes only for a binary-incompatible change: a removed or re-signatured function, a changed struct layout, or a renumbered constant. Such a change ships as a new major framework version (`Versions/B`, `SOVERSION 2`) with new symbol names; v1 symbols are never silently repurposed.
 - **Additive changes stay v1:** new functions (added to `exports.txt` in the same change), new enum values, new event kinds (hosts already ignore unknown kinds), new fields appended to `struct_size`-versioned structs, and new Objective-C methods. The framework's minor version moves (`VERSION 1.x.0`).
-- **Swift overlay** (`WAMKitSwift`) is source, compiled into the host; it follows Swift semantic versioning on its own and may add API freely. Renaming or removing public overlay API is a breaking source change and is listed in release notes.
+- **Framework 1.1** added five functions, two event kinds, two refusal codes and the `wam_track_t`, `wam_subtitle_t` and `wam_frame_info_t` structs. All are frozen in the layout file alongside v1; `wam_abi_version()` stays 1 because nothing existing changed.
+- **Swift overlay** (`WAMKitSwift`) is source, compiled into the host; it follows Swift semantic versioning on its own and may add API freely. Its 1.1 surface added `Event.tracks` and `Event.subtitle`; a host that switches exhaustively over `Event` adds those cases. Renaming or removing public overlay API is a breaking source change and is listed in release notes.
 - **Enforced in CTest:** `wamkit_abi` requires the exported symbol set to equal `exports.txt`; `wamkit_headers` requires each public header to compile alone in C11, C++17, Objective-C and Objective-C++ with `-Wall -Wextra -pedantic -Werror`, and compiles [wamkit_abi_layout.c](../../tests/wamkit_abi_layout.c), which freezes every v1 struct size, alignment, field offset, constant and function prototype. A failure there is an ABI break: revert it, or follow the major-version rule above. Never edit a frozen value to make it pass.
+
+## Tracks, subtitles and frames (framework 1.1)
+
+These reuse what the WAM app already does, beside playback rather than through it:
+
+- **Listing** runs once per opened item on a background queue and completes before the open's result: AVFoundation enumerates MP4/MOV-family audio tracks (`track_ID`, language, title, enabled flag), the WAM Matroska EBML reader enumerates Matroska/WebM audio `TrackEntry`s, and the app's own subtitle inventories list MP4 tx3g and Matroska text, PGS and VobSub tracks. Other containers (MPEG-TS, AVI, …) list no tracks yet. Ids are the container identities the native sources accept as their preferred audio track.
+- **Audio selection** is a reopen at the current position with that preference, the transaction DESIGN.md calls for instead of live switching. It completes only when the new session's descriptor reports the requested track; otherwise it fails `TrackUnavailable` and plays the container default. `item` guards against selecting a track of a replaced item.
+- **Subtitles** use the app's native-route cue lane: the selected track's cues load on a worker with the same `src/media` readers, and are looked up against the same two position observations the app's overlay uses (each drawn frame's start, and the audio clock when there is no video or the transport is paused, plus every seek commit). WAMKit delivers cues; the host draws them, so it controls font, placement and accessibility. Bitmap cues are composited and placed in the track's canvas pixels; scale that canvas to the video rectangle.
+- **Frames** come from `AVAssetImageGenerator` with zero tolerance for AVFoundation-readable files (exact) and from the QuickLook extension's bounded keyframe pipeline for Matroska and MPEG-TS (keyframe at or before the time).
 
 ## Ordering, threads and time
 
@@ -261,4 +277,4 @@ WAM's own redistribution/license grant remains a maintainer decision. The FFmpeg
 
 [REPORT.md](REPORT.md) links the test, revert, replay and packaging receipts. `WAMKIT_ENABLE_TEST_SUPPORT=ON` enables private identity-gated quiet/stall seams for those tests; it defaults OFF and is not part of the public ABI. Normal events require no environment variables. The sample's measured harness streams `WAM_PLAYBACK_METRICS_PATH` on a bounded file-writing queue and uses the required benchmark identities, background geometry and output-copy mute. Fixtures are synthetic and reproducible with [generate_wamkit_fixtures.py](../../scripts/generate_wamkit_fixtures.py).
 
-Deliberately absent: Qt types, STL types, source-contract headers, decoder handles, mpv fallback, external frame access, preview scrubbing, mirroring, live track switching, subtitle overlays, export/caption generation, network playback, file panels/bookmark persistence in the SDK, host activation/menu/preferences and power-activity policy. Track selection, subtitles, thumbnails and network URLs need engine work and are not exposed. The app consumes the extracted native owner through static archives. The `wamkit_dogfooding` audit restricts Qt to that shared owner, preflight and host-policy interface; session ownership and observation-bridge storage are private. Qt-specific presentation construction remains in the platform adapter. Migration to a single dynamic WAMKit image remains separate work.
+Deliberately absent: Qt types, STL types, source-contract headers, decoder handles, mpv fallback, access to the playing session's decoded frames, preview scrubbing, mirroring, live track switching, subtitle overlays, export/caption generation, network playback, file panels/bookmark persistence in the SDK, host activation/menu/preferences and power-activity policy. Network URLs are not exposed; see the roadmap for what they would take. The app consumes the extracted native owner through static archives. The `wamkit_dogfooding` audit restricts Qt to that shared owner, preflight and host-policy interface; session ownership and observation-bridge storage are private. Qt-specific presentation construction remains in the platform adapter. Migration to a single dynamic WAMKit image remains separate work.

@@ -95,6 +95,67 @@ WAM_EXPORT wam_status_t wam_player_copy_snapshot(wam_player_t player, wam_snapsh
 WAM_EXPORT wam_status_t wam_player_set_metrics_enabled(wam_player_t player, uint32_t enabled);
 /* Borrowed NSView*. The player owns one presentation; the host owns placement. */
 WAM_EXPORT void *wam_player_presentation_view(wam_player_t player);
+
+/* ---- Additions in framework 1.1 (still ABI v1: new symbols and values only) ---- */
+
+enum { WAM_EVENT_TRACKS = 6, WAM_EVENT_SUBTITLE = 7 };
+enum { WAM_REASON_TRACK_UNAVAILABLE = 19, WAM_REASON_FRAME_UNAVAILABLE = 20 };
+
+typedef uint32_t wam_track_kind_t;
+enum { WAM_TRACK_AUDIO = 1, WAM_TRACK_SUBTITLE = 2 };
+/* One selectable track of the current item. `id` is the container's own track
+   identity (MP4 track_ID, Matroska TrackNumber), stable for the item; `item`
+   is the request id of the open that listed it, so a stale id cannot select a
+   track of a replacement item. Strings are UTF-8, NUL-terminated, truncated. */
+typedef struct {
+  uint32_t struct_size; wam_track_kind_t kind;
+  uint64_t id; uint64_t item;
+  uint32_t selected; uint32_t default_track; uint32_t forced; uint32_t bitmap;
+  char language[16]; char label[256]; char codec[32];
+} wam_track_t;
+/* The track list is complete when the item's open completes (also announced
+   by WAM_EVENT_TRACKS). Copies min(capacity, total) entries and sets *count
+   to the total. Audio tracks are listed for MP4/MOV-family and Matroska/WebM
+   files; subtitle tracks for MP4 tx3g and Matroska text, PGS and VobSub. */
+WAM_EXPORT wam_status_t wam_player_copy_tracks(wam_player_t player, wam_track_t *tracks, uint32_t capacity, uint32_t *count);
+/* Audio: reopens the item at the current position with that track (id 0
+   returns to the container default); completes when the reopened item is
+   prepared and the session reports that track, else fails TrackUnavailable.
+   Subtitle: id 0 turns subtitles off; otherwise loads the track's cues off
+   main and completes when they are ready. Cues then arrive as
+   WAM_EVENT_SUBTITLE whenever what should be on screen changes. */
+WAM_EXPORT wam_status_t wam_player_select_track(wam_player_t player, wam_track_kind_t kind, uint64_t item, uint64_t id, wam_request_id_t *request, wam_error_t *error);
+
+/* What the selected subtitle track shows at the current position. Text cues
+   carry UTF-8 `text`; bitmap cues carry geometry in canvas pixels and their
+   pixels through wam_player_copy_subtitle_bitmap. */
+typedef struct {
+  uint32_t struct_size; uint32_t visible;
+  uint64_t track; uint64_t serial;
+  wam_time_t start; wam_time_t end;
+  uint32_t bitmap; uint32_t text_truncated;
+  uint32_t canvas_width; uint32_t canvas_height;
+  int32_t x; int32_t y; uint32_t width; uint32_t height;
+  char text[2048];
+} wam_subtitle_t;
+WAM_EXPORT wam_status_t wam_player_copy_subtitle(wam_player_t player, wam_subtitle_t *subtitle);
+/* Copies the visible bitmap cue as width*height BGRA pixels, straight alpha
+   (rows tightly packed). WAM_INVALID_ARGUMENT when nothing bitmap is visible
+   or `pixel_capacity` is below width*height. */
+WAM_EXPORT wam_status_t wam_player_copy_subtitle_bitmap(wam_player_t player, uint32_t *bgra, size_t pixel_capacity);
+
+typedef struct {
+  uint32_t struct_size; uint32_t exact;
+  uint32_t width; uint32_t height;
+  wam_time_t actual;
+  double display_width; double display_height;
+} wam_frame_info_t;
+/* Decodes one frame of a local file, independent of any player. Any thread;
+   blocking and bounded, so call it off main. exact=1: the frame presented at
+   `at` (actual is its time). exact=0: the keyframe at or before `at`
+   (Matroska, MPEG-TS; actual unknown). On success *image is a +1 CGImageRef
+   the caller releases. Fails FrameUnavailable with a detail. */
+WAM_EXPORT wam_status_t wam_copy_frame_image(const char *absolute_utf8_path, wam_time_t at, void **image, wam_frame_info_t *info, wam_error_t *error);
 #ifdef __cplusplus
 }
 #endif

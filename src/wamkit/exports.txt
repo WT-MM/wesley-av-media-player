@@ -27,3 +27,8 @@ _wam_caption_start_v1
 _wam_caption_cancel_v1
 _wam_caption_finish_v1
 _wam_caption_release_v1
+_wam_player_copy_tracks
+_wam_player_select_track
+_wam_player_copy_subtitle
+_wam_player_copy_subtitle_bitmap
+_wam_copy_frame_image

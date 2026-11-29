@@ -77,6 +77,8 @@ public struct WAMKitError: Error, Hashable, Sendable, CustomStringConvertible {
         public static let audioOutputUnavailable = Code(rawValue: UInt32(WAM_REASON_AUDIO_OUTPUT_UNAVAILABLE))
         public static let internalProtocolViolation = Code(rawValue: UInt32(WAM_REASON_INTERNAL_PROTOCOL_VIOLATION))
         public static let heAacSbrDecoderDelayUnproven = Code(rawValue: UInt32(WAM_REASON_HE_AAC_SBR_DECODER_DELAY_UNPROVEN))
+        public static let trackUnavailable = Code(rawValue: UInt32(WAM_REASON_TRACK_UNAVAILABLE))
+        public static let frameUnavailable = Code(rawValue: UInt32(WAM_REASON_FRAME_UNAVAILABLE))
         public static let nativeDetail = Code(rawValue: UInt32(WAM_REASON_NATIVE_DETAIL))
     }
 
@@ -206,6 +208,68 @@ public final class WAMKitPlayer: ObservableObject {
         case refusal(WAMKitError, Snapshot)
         case metrics(Snapshot)
         case firstFrame(WAMTime, Snapshot)
+        case tracks([Track])
+        case subtitle(Subtitle?)
+    }
+
+    /// A selectable audio or subtitle track of the current item.
+    public struct Track: Sendable, Hashable, Identifiable {
+        public enum Kind: Sendable, Hashable { case audio, subtitle }
+        public let kind: Kind
+        /// The container's track identity (MP4 track_ID, Matroska TrackNumber).
+        public let trackID: UInt64
+        /// The open that listed it; a track of a replaced item cannot be selected.
+        public let item: UInt64
+        public let language: String
+        public let label: String
+        public let codec: String
+        public let isSelected: Bool
+        public let isDefault: Bool
+        public let isForced: Bool
+        /// A subtitle drawn as an image (PGS, VobSub) rather than text.
+        public let isBitmap: Bool
+        public var id: String { "\(kind)-\(item)-\(trackID)" }
+
+        init(_ raw: wam_track_t) {
+            var raw = raw
+            kind = raw.kind == WAM_TRACK_AUDIO ? .audio : .subtitle
+            trackID = raw.id
+            item = raw.item
+            language = cString(&raw.language)
+            label = cString(&raw.label)
+            codec = cString(&raw.codec)
+            isSelected = raw.selected != 0
+            isDefault = raw.default_track != 0
+            isForced = raw.forced != 0
+            isBitmap = raw.bitmap != 0
+        }
+    }
+
+    /// What the selected subtitle track shows now.
+    public struct Subtitle: @unchecked Sendable, Equatable {
+        public let trackID: UInt64
+        public let start: WAMTime
+        public let end: WAMTime
+        /// Text cues (UTF-8, lines joined by newlines).
+        public let text: String?
+        /// Bitmap cues, with their placement in canvas pixels.
+        public let image: CGImage?
+        public let frame: CGRect
+        public let canvasSize: CGSize
+
+        public static func == (lhs: Subtitle, rhs: Subtitle) -> Bool {
+            lhs.trackID == rhs.trackID && lhs.start == rhs.start && lhs.end == rhs.end
+                && lhs.text == rhs.text && lhs.image === rhs.image && lhs.frame == rhs.frame
+        }
+    }
+
+    /// One decoded frame of a file.
+    public struct FrameImage: @unchecked Sendable {
+        public let image: CGImage
+        /// The presented frame's exact time; nil when only the keyframe at or
+        /// before the request could be decoded (Matroska, MPEG-TS).
+        public let actualTime: WAMTime?
+        public let displaySize: CGSize
     }
 
     /// The latest observation. Publishes on every state, refusal, metrics and
@@ -214,6 +278,12 @@ public final class WAMKitPlayer: ObservableObject {
     /// The most recent refusal; cleared by the next open.
     @Published public private(set) var lastRefusal: WAMKitError?
     public var state: State { snapshot.state }
+    /// The current item's tracks; complete when `open` returns.
+    @Published public private(set) var tracks: [Track] = []
+    /// What the selected subtitle track shows now; nil when nothing is shown.
+    @Published public private(set) var subtitle: Subtitle?
+    public var audioTracks: [Track] { tracks.filter { $0.kind == .audio } }
+    public var subtitleTracks: [Track] { tracks.filter { $0.kind == .subtitle } }
 
     /// The player's single presentation view. Place it like any NSView (or use
     /// `WAMVideoView` in SwiftUI). Removing it does not stop audio.
@@ -338,6 +408,43 @@ public final class WAMKitPlayer: ObservableObject {
         return Double(units) / 64
     }
 
+    /// Selects an audio track (reopening the item at the current position) or
+    /// a subtitle track (loading its cues; they then arrive as `subtitle`).
+    /// Throws `.failed` with `trackUnavailable` for a stale or unplayable track.
+    public func select(_ track: Track) async throws {
+        _ = try await submit { wam_player_select_track(handle, track.kind == .audio ? UInt32(WAM_TRACK_AUDIO) : UInt32(WAM_TRACK_SUBTITLE), track.item, track.trackID, $0, $1) }
+    }
+
+    /// Returns the audio to the container's default track.
+    public func selectDefaultAudio() async throws {
+        let item = tracks.first?.item ?? 0
+        _ = try await submit { wam_player_select_track(handle, UInt32(WAM_TRACK_AUDIO), item, 0, $0, $1) }
+    }
+
+    public func turnOffSubtitles() async throws {
+        let item = tracks.first?.item ?? 0
+        _ = try await submit { wam_player_select_track(handle, UInt32(WAM_TRACK_SUBTITLE), item, 0, $0, $1) }
+    }
+
+    /// Decodes the frame of a local file at `time`, off the main actor. Exact
+    /// for AVFoundation-readable files; the keyframe at or before `time` for
+    /// Matroska and MPEG-TS.
+    public nonisolated static func frameImage(of url: URL, at time: WAMTime) async throws -> FrameImage {
+        try await Task.detached(priority: .userInitiated) {
+            var image: UnsafeMutableRawPointer?
+            var info = wam_frame_info_t()
+            info.struct_size = UInt32(MemoryLayout<wam_frame_info_t>.size)
+            var error = wam_error_t()
+            let status = url.isFileURL
+                ? url.withUnsafeFileSystemRepresentation { wam_copy_frame_image($0, time.raw, &image, &info, &error) }
+                : wam_copy_frame_image(nil, time.raw, &image, &info, &error)
+            guard status == WAM_OK, let image else { throw WAMKitError(status: status, error) }
+            return FrameImage(image: Unmanaged<CGImage>.fromOpaque(image).takeRetainedValue(),
+                              actualTime: info.exact != 0 ? WAMTime(info.actual) : nil,
+                              displaySize: CGSize(width: info.display_width, height: info.display_height))
+        }.value
+    }
+
     /// Stops and returns to `.empty`; the player stays reusable.
     public func stop() async throws {
         _ = try await submit { wam_player_stop(handle, $0, $1) }
@@ -399,6 +506,37 @@ public final class WAMKitPlayer: ObservableObject {
         try await submit { _, request, error in command(request, error) }
     }
 
+    private func copyTracks() -> [Track] {
+        guard let handle else { return [] }
+        var count: UInt32 = 0
+        wam_player_copy_tracks(handle, nil, 0, &count)
+        var raw = [wam_track_t](repeating: wam_track_t(), count: Int(count))
+        wam_player_copy_tracks(handle, &raw, count, &count)
+        return raw.prefix(Int(count)).map(Track.init)
+    }
+
+    private func copySubtitle() -> Subtitle? {
+        guard let handle else { return nil }
+        var raw = wam_subtitle_t()
+        raw.struct_size = UInt32(MemoryLayout<wam_subtitle_t>.size)
+        guard wam_player_copy_subtitle(handle, &raw) == WAM_OK, raw.visible != 0 else { return nil }
+        var image: CGImage?
+        if raw.bitmap != 0, raw.width > 0, raw.height > 0 {
+            var pixels = [UInt32](repeating: 0, count: Int(raw.width) * Int(raw.height))
+            if wam_player_copy_subtitle_bitmap(handle, &pixels, pixels.count) == WAM_OK,
+               let provider = CGDataProvider(data: Data(bytes: pixels, count: pixels.count * 4) as CFData) {
+                image = CGImage(width: Int(raw.width), height: Int(raw.height), bitsPerComponent: 8, bitsPerPixel: 32,
+                                bytesPerRow: Int(raw.width) * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.first.rawValue),
+                                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+            }
+        }
+        return Subtitle(trackID: raw.track, start: WAMTime(raw.start) ?? .zero, end: WAMTime(raw.end) ?? .zero,
+                        text: raw.bitmap == 0 ? cString(&raw.text) : nil, image: image,
+                        frame: CGRect(x: Int(raw.x), y: Int(raw.y), width: Int(raw.width), height: Int(raw.height)),
+                        canvasSize: CGSize(width: Int(raw.canvas_width), height: Int(raw.canvas_height)))
+    }
+
     fileprivate func receive(_ event: wam_event_t) {
         let current = Snapshot(event.snapshot)
         snapshot = current
@@ -414,6 +552,12 @@ public final class WAMKitPlayer: ObservableObject {
         case Int(WAM_EVENT_METRICS): published = .metrics(current)
         case Int(WAM_EVENT_FIRST_FRAME):
             published = current.firstPresentationTime.map { .firstFrame($0, current) }
+        case Int(WAM_EVENT_TRACKS):
+            tracks = copyTracks()
+            published = .tracks(tracks)
+        case Int(WAM_EVENT_SUBTITLE):
+            subtitle = copySubtitle()
+            published = .subtitle(subtitle)
         case Int(WAM_EVENT_RESULT):
             published = nil
             if let continuation = pending.removeValue(forKey: event.request_id) {
