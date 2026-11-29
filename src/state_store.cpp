@@ -21,7 +21,8 @@ namespace {
 constexpr std::size_t kMaxLineBytes =
     2U * StateStore::kMaxSourceBytes + 128U;
 constexpr std::size_t kMaxRecords =
-    StateStore::kMaxPositions + StateStore::kMaxFileMemories + 32U;
+    StateStore::kMaxPositions + StateStore::kMaxFileMemories +
+    StateStore::kMaxSavedQueue + 32U;
 
 // What one memory costs against kMaxFileMemoryBytes: its key, its subtitle
 // file name and a fixed allowance for the numbers.
@@ -292,6 +293,41 @@ bool parseRecord(std::string_view line, PersistentState& state,
       state.recent_files.push_back(std::move(source));
     return true;
   }
+  if (key == "subtitle_scale") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.subtitle_scale = std::clamp(value, kMinimumSubtitleScalePercent, kMaximumSubtitleScalePercent);
+    return true;
+  }
+  if (key == "subtitle_raise") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.subtitle_raise = std::clamp(value, 0, kMaximumSubtitleRaisePercent);
+    return true;
+  }
+  if (key == "remember_queue") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.remember_queue = value != 0;
+    return true;
+  }
+  if (key == "queue_current") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.saved_queue_current = std::clamp(value, 0, static_cast<int>(StateStore::kMaxSavedQueue) - 1);
+    return true;
+  }
+  if (key == "queue") {
+    if (state.saved_queue.size() == StateStore::kMaxSavedQueue) return false;
+    std::string source;
+    if (!parseQuotedSource(line, source) || source.empty() ||
+        !lineSafeSource(source) || source.front() != '/')
+      return false;
+    trim(line);
+    if (!line.empty()) return false;
+    state.saved_queue.push_back(std::move(source));
+    return true;
+  }
   if (key != "position") {
     // Unknown records are ignored for forward compatibility, but still count
     // toward the bounded record and byte budgets enforced by load().
@@ -391,7 +427,11 @@ bool StateStore::load() {
     loaded.positions.clear();
     loaded.recent_files.clear();
     loaded.file_memories.clear();
+    loaded.saved_queue.clear();
   }
+  if (loaded.saved_queue.empty() ||
+      loaded.saved_queue_current >= static_cast<int>(loaded.saved_queue.size()))
+    loaded.saved_queue_current = 0;
   state_ = std::move(loaded);
   next_use_ = position_records + 1;
   next_memory_use_ = memory_records + 1;
@@ -407,6 +447,10 @@ bool StateStore::save() const {
   const PersistentState snapshot = state_;
   if (snapshot.positions.size() > kMaxPositions) return false;
   if (snapshot.recent_files.size() > kMaxRecentFiles) return false;
+  if (snapshot.saved_queue.size() > kMaxSavedQueue) return false;
+  for (const std::string& source : snapshot.saved_queue)
+    if (source.empty() || source.size() > kMaxSourceBytes || !lineSafeSource(source))
+      return false;
   for (const std::string& source : snapshot.recent_files)
     if (source.empty() || source.size() > kMaxSourceBytes || !lineSafeSource(source))
       return false;
@@ -467,6 +511,13 @@ bool StateStore::save() const {
              << std::quoted(snapshot.output_device_name) << '\n';
     for (const std::string& source : snapshot.recent_files)
       output << "recent " << std::quoted(source) << '\n';
+    output << "subtitle_scale " << snapshot.subtitle_scale << '\n';
+    output << "subtitle_raise " << snapshot.subtitle_raise << '\n';
+    if (snapshot.remember_queue) output << "remember_queue 1\n";
+    if (!snapshot.saved_queue.empty())
+      output << "queue_current " << snapshot.saved_queue_current << '\n';
+    for (const std::string& source : snapshot.saved_queue)
+      output << "queue " << std::quoted(source) << '\n';
     for (const auto* entry : oldest_first)
       output << "position " << std::quoted(entry->first) << ' '
              << entry->second.seconds << '\n';
@@ -592,6 +643,27 @@ void StateStore::noteRecent(const std::string& source) {
   if (found != recent.end()) recent.erase(found);
   recent.insert(recent.begin(), source);
   if (recent.size() > kMaxRecentFiles) recent.resize(kMaxRecentFiles);
+}
+
+void StateStore::rememberQueue(const std::vector<std::string>& entries, int current) {
+  std::vector<std::string> kept;
+  int kept_current = 0;
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    const std::string& source = entries[i];
+    if (source.empty() || source.front() != '/' || source.size() > kMaxSourceBytes ||
+        !lineSafeSource(source))
+      continue;
+    if (static_cast<int>(i) == current) kept_current = static_cast<int>(kept.size());
+    kept.push_back(source);
+  }
+  if (kept.size() > kMaxSavedQueue) {
+    const int window = static_cast<int>(kMaxSavedQueue);
+    const int start = std::clamp(kept_current - window / 2, 0, static_cast<int>(kept.size()) - window);
+    kept = std::vector<std::string>(kept.begin() + start, kept.begin() + start + window);
+    kept_current -= start;
+  }
+  state_.saved_queue = std::move(kept);
+  state_.saved_queue_current = state_.saved_queue.empty() ? 0 : kept_current;
 }
 
 void StateStore::forgetRecent(const std::string& source) {

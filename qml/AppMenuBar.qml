@@ -485,6 +485,14 @@ Platform.MenuBar {
         ActionMenuItem { command: root.commands.subtitleDelayLater }
         ActionMenuItem { command: root.commands.subtitleDelayEarlier }
         ActionMenuItem { command: root.commands.subtitleDelayReset }
+
+        Platform.MenuSeparator {}
+        ActionMenuItem { command: root.commands.subtitleBigger }
+        ActionMenuItem { command: root.commands.subtitleSmaller }
+        ActionMenuItem { command: root.commands.subtitleSizeReset }
+        ActionMenuItem { command: root.commands.subtitleRaise }
+        ActionMenuItem { command: root.commands.subtitleLower }
+        ActionMenuItem { command: root.commands.subtitlePositionReset }
     }
 
     // Keeps the Subtitles menu's items following the focused controller: their
@@ -763,6 +771,26 @@ Platform.MenuBar {
             command: root.commands.mediaInfo
             shortcut: "Ctrl+I"
         }
+        ActionMenuItem { command: root.commands.queuePanel }
+        Platform.MenuSeparator {}
+        ActionMenuItem {
+            command: root.commands.rotateLeft
+            shortcut: "Ctrl+L"
+        }
+        ActionMenuItem {
+            command: root.commands.rotateRight
+            shortcut: "Ctrl+R"
+        }
+        ActionMenuItem {
+            command: root.commands.flipHorizontal
+            shortcut: "Ctrl+Shift+H"
+        }
+        ActionMenuItem {
+            command: root.commands.flipVertical
+            shortcut: "Ctrl+Shift+V"
+        }
+        ActionMenuItem { command: root.commands.resetTransform }
+        ActionMenuItem { command: root.commands.deinterlace }
     }
 
     onControllerChanged: {

@@ -52,6 +52,19 @@ class AppSettings final : public QObject {
                  rememberVolumeChanged)
   Q_PROPERTY(bool rememberSpeed READ rememberSpeed WRITE setRememberSpeed NOTIFY
                  rememberSpeedChanged)
+  // Text subtitle size (percent of the default, clamped to
+  // [kMinimumSubtitleScalePercent, kMaximumSubtitleScalePercent]) and raise
+  // (percent of the window height, [0, kMaximumSubtitleRaisePercent]).
+  Q_PROPERTY(int subtitleScale READ subtitleScale WRITE setSubtitleScale NOTIFY subtitleAppearanceChanged)
+  Q_PROPERTY(int subtitleRaise READ subtitleRaise WRITE setSubtitleRaise NOTIFY subtitleAppearanceChanged)
+  Q_PROPERTY(int minimumSubtitleScale READ minimumSubtitleScale CONSTANT)
+  Q_PROPERTY(int maximumSubtitleScale READ maximumSubtitleScale CONSTANT)
+  Q_PROPERTY(int subtitleScaleStep READ subtitleScaleStep CONSTANT)
+  Q_PROPERTY(int maximumSubtitleRaise READ maximumSubtitleRaise CONSTANT)
+  Q_PROPERTY(int subtitleRaiseStep READ subtitleRaiseStep CONSTANT)
+  // Remember the play queue between launches (default off).
+  Q_PROPERTY(bool rememberQueue READ rememberQueue WRITE setRememberQueue NOTIFY
+                 rememberQueueChanged)
 
 public:
   explicit AppSettings(::wam::StateStore &store, QObject *parent = nullptr);
@@ -89,6 +102,20 @@ public:
   void setScrollGesturesEnabled(bool enabled);
   void setMaximumVolume(double maximum);
   void setAutoAdvance(bool enabled);
+  [[nodiscard]] int subtitleScale() const;
+  [[nodiscard]] int subtitleRaise() const;
+  void setSubtitleScale(int percent);
+  void setSubtitleRaise(int percent);
+  static constexpr int minimumSubtitleScale() { return ::wam::kMinimumSubtitleScalePercent; }
+  static constexpr int maximumSubtitleScale() { return ::wam::kMaximumSubtitleScalePercent; }
+  static constexpr int subtitleScaleStep() { return ::wam::kSubtitleScaleStepPercent; }
+  static constexpr int maximumSubtitleRaise() { return ::wam::kMaximumSubtitleRaisePercent; }
+  static constexpr int subtitleRaiseStep() { return ::wam::kSubtitleRaiseStepPercent; }
+  [[nodiscard]] bool rememberQueue() const;
+  // Off also forgets the saved queue.
+  void setRememberQueue(bool enabled);
+  // While rememberQueue is on: the queue to restore next launch.
+  void noteQueue(const std::vector<std::string> &entries, int current);
 
   // Volume is per window and deliberately not a live setting: each window
   // keeps its own level, and the store records whichever window set one
@@ -121,6 +148,8 @@ signals:
   void recentFilesChanged();
   void rememberVolumeChanged();
   void rememberSpeedChanged();
+  void rememberQueueChanged();
+  void subtitleAppearanceChanged();
   // Any persisted value changed; the store needs a checkpoint.
   void edited();
 

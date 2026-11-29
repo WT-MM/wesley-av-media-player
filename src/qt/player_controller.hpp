@@ -229,6 +229,22 @@ class PlayerController final : public QObject,
   // says what the engine would need).
   Q_PROPERTY(double audioDelay READ audioDelay NOTIFY audioDelayChanged)
   Q_PROPERTY(bool audioDelayAvailable READ audioDelayAvailable NOTIFY audioDelayChanged)
+  // View > Rotate / Flip, per window, reset on every media change: the
+  // viewer's clockwise turn (0/90/180/270, on top of the track's own) and
+  // mirrors. videoDisplaySize already shows a quarter turn transposed, so the
+  // window's aspect lock and hug follow it. Native route: the display layer's
+  // transform (MacWindowChrome::setVideoTransform); compatibility route:
+  // mpv's video-rotate and an hflip/vflip vf chain.
+  Q_PROPERTY(int videoRotation READ videoRotation NOTIFY videoTransformChanged)
+  Q_PROPERTY(bool videoFlipHorizontal READ videoFlipHorizontal NOTIFY videoTransformChanged)
+  Q_PROPERTY(bool videoFlipVertical READ videoFlipVertical NOTIFY videoTransformChanged)
+  // Playback > Deinterlace: mpv's deinterlace on the compatibility route.
+  // The native route has no deinterlacer (VideoToolbox does not), so QML
+  // disables the command there with the reason.
+  Q_PROPERTY(bool deinterlace READ deinterlace NOTIFY videoTransformChanged)
+  // Whether the native route plays the current file (else mpv does, or
+  // nothing is open).
+  Q_PROPERTY(bool nativeRoute READ nativeRouteActive NOTIFY routeStateChanged)
 
 public:
   // What one wheel event over the video surface was spent on. Returned as an
@@ -399,6 +415,24 @@ public:
   // A no-op (beyond resetting to 0) while audioDelayAvailable is false.
   Q_INVOKABLE void setAudioDelay(double seconds);
   Q_INVOKABLE void adjustAudioDelay(double delta) { setAudioDelay(audio_delay_ + delta); }
+  // Several videos dropped with subtitle files (PlayQueueController): the
+  // files matched to the entry just opened, attached like a single drop's.
+  void setDroppedSubtitles(std::vector<std::filesystem::path> files) {
+    pending_dropped_subtitles_ = std::move(files);
+  }
+  // A notice from a collaborator (the queue) in the window's notice toast.
+  void announce(const QString &notice) { setLastNotice(notice); }
+  [[nodiscard]] int videoRotation() const { return video_rotation_; }
+  [[nodiscard]] bool videoFlipHorizontal() const { return video_flip_h_; }
+  [[nodiscard]] bool videoFlipVertical() const { return video_flip_v_; }
+  [[nodiscard]] bool deinterlace() const { return deinterlace_; }
+  // quarterTurns clockwise (negative: counter-clockwise).
+  Q_INVOKABLE void rotateVideo(int quarterTurns);
+  Q_INVOKABLE void flipVideo(bool horizontal);
+  Q_INVOKABLE void resetVideoTransform();
+  Q_INVOKABLE void setDeinterlace(bool enabled);
+  // What mpv holds for the transform (the seam's record); empty on native.
+  [[nodiscard]] QVariantMap mpvVideoTransformState() const;
   Q_INVOKABLE void adjustSubtitleDelay(double delta) {
     setSubtitleDelay(subtitle_delay_ + delta);
   }
@@ -547,6 +581,8 @@ signals:
   // and no remembered choice is still waiting to be restored.
   void fileMemoryChanged();
   void audioDelayChanged();
+  void videoTransformChanged();
+  void routeStateChanged();
   // `source` played to its end: the end arrived while the user's intent was
   // to play. Reaching the end by seeking there while paused does not count
   // (Play at the last frame restarts the file instead). Queued, so a handler
@@ -1012,6 +1048,16 @@ private:
   int ab_loop_wraps_ = 0;
   double subtitle_delay_ = 0.0;
   void applyMpvSubtitleDelay();
+  int video_rotation_ = 0;
+  bool video_flip_h_ = false;
+  bool video_flip_v_ = false;
+  bool deinterlace_ = false;
+  bool published_native_route_ = false;
+  // The display size the engine stated, before the viewer's turn.
+  media::MediaDisplaySize engine_video_display_size_{};
+  void publishVideoDisplaySize();
+  void applyMpvVideoTransform();
+  void publishRouteState();
   // The live closed-caption tap the native video consumer feeds for this
   // window. Owned here so it outlives any one session; handed to the session
   // at creation.

@@ -7,6 +7,11 @@
 #include <QString>
 #include <QUrl>
 
+#include <filesystem>
+#include <functional>
+#include <unordered_map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -42,6 +47,9 @@ class PlayQueueController final : public QObject {
   Q_PROPERTY(bool canPrevious READ canPrevious NOTIFY changed)
   // 0 Off, 1 One, 2 All.
   Q_PROPERTY(int repeatMode READ repeatMode WRITE setRepeatMode NOTIFY changed)
+  // Bumped on every change, so a QML binding over titleAt()/pathAt() re-reads
+  // after a reorder that leaves `count` alone (the queue panel).
+  Q_PROPERTY(int revision READ revision NOTIFY changed)
 
 public:
   // Previous File within this many seconds of the start goes to the previous
@@ -50,6 +58,7 @@ public:
 
   PlayQueueController(PlayerController &player, const AppSettings &settings,
                       QObject *parent = nullptr);
+  ~PlayQueueController() override;
 
   [[nodiscard]] int count() const { return queue_.size(); }
   [[nodiscard]] int currentIndex() const { return queue_.current(); }
@@ -59,6 +68,7 @@ public:
   [[nodiscard]] bool isExplicit() const { return explicit_; }
   [[nodiscard]] bool scanning() const { return scans_in_flight_ > 0; }
   [[nodiscard]] const ::wam::PlayQueue &queue() const { return queue_; }
+  [[nodiscard]] int revision() const { return revision_; }
 
   void setRepeatMode(int mode);
   // The file name of entry `index`, for the Up Next menu ("" out of range).
@@ -68,28 +78,75 @@ public:
   Q_INVOKABLE bool jumpTo(int index);
   // Several dropped files: queue the media among them in drop order and play
   // the first. False (nothing done) for fewer than two media files, so the
-  // caller's single-file drop handling applies.
+  // caller's single-file drop handling applies. Subtitle files dropped with
+  // them attach to the video whose name they match (the sidecar rule,
+  // SubtitleSources::sidecarMatch) whenever that video plays; ones that
+  // match none are named in a notice.
   Q_INVOKABLE bool openUrls(const QList<QUrl> &urls);
+
+  // The queue panel (qml/QueuePanel.qml). Each edit makes the queue
+  // explicit, so a folder listing still running cannot replace it.
+  // The entry's absolute path ("" for a URL entry or out of range).
+  Q_INVOKABLE QString pathAt(int index) const;
+  // Moves one entry; the playing entry keeps playing.
+  Q_INVOKABLE bool move(int from, int to);
+  // Removes one entry. Removing the playing entry plays the one that takes
+  // its place; the last entry cannot be removed (Clear keeps it too).
+  Q_INVOKABLE bool remove(int index);
+  // Removes everything but the playing entry.
+  Q_INVOKABLE bool clear();
+  // The playing entry first, the rest in a random order drawn from `seed`.
+  Q_INVOKABLE bool shuffle(quint32 seed);
+  // Add Files…: the media files among `urls`, appended in order, skipping
+  // ones already queued. Returns how many were added.
+  Q_INVOKABLE int addUrls(const QList<QUrl> &urls);
+  // Add Folder…: the folder's media files, natural-sorted, appended once a
+  // background listing returns.
+  Q_INVOKABLE void addFolder(const QUrl &folder);
+  // A queue remembered from an earlier launch: entries and the index that
+  // was playing. Nothing opens; the window shows the queue.
+  void restore(std::vector<std::string> entries, int current);
 
 signals:
   void changed();
+  // restore() filled the queue; the window shows it.
+  void restored();
 
 private:
   void followSource();
   void finishEntry(const QUrl &source);
   bool playIndex(int index);
+  bool openCurrent();
   void startScan(const std::string &path);
   void adoptScan(quint64 generation, const std::string &path,
                  std::vector<std::string> entries);
+  void appendEntries(std::vector<std::string> entries);
+  void edited();
+  // Runs `list` on its own detached thread and hands the result to `adopt`
+  // on this object's thread, or drops it if this object is gone by then.
+  void listOffThread(std::function<std::vector<std::string>()> list,
+                     std::function<void(PlayQueueController &, std::vector<std::string>)> adopt);
 
   PlayerController &player_;
   const AppSettings &settings_;
   ::wam::PlayQueue queue_;
   bool explicit_ = false;
+  int revision_ = 0;
+  // Subtitle files dropped with the queue's videos, by entry.
+  std::unordered_map<std::string, std::vector<std::filesystem::path>> dropped_subtitles_;
   // Listings run in parallel, one thread each, so a hung volume blocks only
   // its own listing; scan_generation_ discards every reply but the newest.
   int scans_in_flight_ = 0;
   quint64 scan_generation_ = 0;
+  // Listing threads reach this object only through Owner, cleared (under its
+  // lock) by the destructor, so a late listing can never post to a freed
+  // object whatever path the window or the app takes out (chapter_list.hpp
+  // does the same). Nothing depends on aboutToQuit having run.
+  struct Owner {
+    std::mutex mutex;
+    PlayQueueController *object = nullptr;
+  };
+  std::shared_ptr<Owner> owner_;
 };
 
 // wam::siblingMediaFiles with every path in Unicode NFC, sorted and

@@ -171,6 +171,48 @@ void queueProperties() {
   }
 }
 
+// Shuffle keeps the playing entry playing (moved to the front), permutes the
+// rest, and is a pure function of the seed.
+void shuffleProperties() {
+  std::mt19937 rng(11);
+  for (int round = 0; round < 2000; ++round) {
+    const int size = std::uniform_int_distribution<int>(0, 40)(rng);
+    std::vector<std::string> entries;
+    for (int i = 0; i < size; ++i) entries.push_back("e" + std::to_string(i));
+    wam::PlayQueue q;
+    q.replace(entries, std::uniform_int_distribution<int>(0, std::max(0, size - 1))(rng));
+    const std::string playing = q.empty() ? "" : *q.currentEntry();
+    const std::uint64_t seed = rng();
+    wam::PlayQueue twin = q;
+    q.shuffle(seed);
+    twin.shuffle(seed);
+    REQUIRE(invariant(q));
+    REQUIRE(q.entries() == twin.entries());
+    if (size > 0) REQUIRE(q.current() == 0 && *q.currentEntry() == playing);
+    std::vector<std::string> a = q.entries();
+    std::vector<std::string> b = entries;
+    std::sort(a.begin(), a.end());
+    std::sort(b.begin(), b.end());
+    REQUIRE(a == b);
+  }
+  // Not the identity: over a long queue some entry after the first moves.
+  std::vector<std::string> entries;
+  for (int i = 0; i < 50; ++i) entries.push_back(std::to_string(i));
+  wam::PlayQueue q;
+  q.replace(entries, 0);
+  q.shuffle(1);
+  EXPECT(q.entries() != entries && q.entries()[0] == "0");
+  // Every position after the first is reachable for a three-entry queue.
+  std::vector<int> firstAfterPlaying(3, 0);
+  for (std::uint64_t seed = 0; seed < 400; ++seed) {
+    wam::PlayQueue small;
+    small.replace({"0", "1", "2"}, 0);
+    small.shuffle(seed);
+    ++firstAfterPlaying[static_cast<std::size_t>(std::stoi(small.entries()[1]))];
+  }
+  EXPECT(firstAfterPlaying[0] == 0 && firstAfterPlaying[1] > 100 && firstAfterPlaying[2] > 100);
+}
+
 void siblings() {
   namespace fs = std::filesystem;
   // Under the build tree (the ctest working directory), never /tmp.
@@ -187,6 +229,8 @@ void siblings() {
   // A file the listing cannot see (gone, or unlisted) is still queued.
   EXPECT(wam::siblingMediaFiles(dir / "missing.mkv").size() == 5);
   EXPECT(wam::siblingMediaFiles(dir / "nodir" / "x.mkv").size() == 1);
+  // Add Folder: the same listing, nothing added for the folder itself.
+  EXPECT(wam::folderMediaFiles(dir).size() == 4 && wam::folderMediaFiles(dir / "nodir").empty());
   fs::remove_all(dir);
 }
 
@@ -197,6 +241,7 @@ int main() {
   naturalOrderProperties();
   queueBehaviour();
   queueProperties();
+  shuffleProperties();
   siblings();
   return failures == 0 ? 0 : 1;
 }

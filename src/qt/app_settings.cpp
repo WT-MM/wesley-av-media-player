@@ -226,6 +226,50 @@ void AppSettings::setAutoAdvance(bool enabled) {
   emit edited();
 }
 
+int AppSettings::subtitleScale() const { return store_.state().subtitle_scale; }
+int AppSettings::subtitleRaise() const { return store_.state().subtitle_raise; }
+
+void AppSettings::setSubtitleScale(int percent) {
+  const int bounded = std::clamp(percent, ::wam::kMinimumSubtitleScalePercent,
+                                 ::wam::kMaximumSubtitleScalePercent);
+  if (store_.state().subtitle_scale == bounded)
+    return;
+  store_.state().subtitle_scale = bounded;
+  emit subtitleAppearanceChanged();
+  emit edited();
+}
+
+void AppSettings::setSubtitleRaise(int percent) {
+  const int bounded = std::clamp(percent, 0, ::wam::kMaximumSubtitleRaisePercent);
+  if (store_.state().subtitle_raise == bounded)
+    return;
+  store_.state().subtitle_raise = bounded;
+  emit subtitleAppearanceChanged();
+  emit edited();
+}
+
+bool AppSettings::rememberQueue() const { return store_.state().remember_queue; }
+
+void AppSettings::setRememberQueue(bool enabled) {
+  if (store_.state().remember_queue == enabled)
+    return;
+  store_.state().remember_queue = enabled;
+  if (!enabled)
+    store_.rememberQueue({}, 0);
+  emit rememberQueueChanged();
+  emit edited();
+}
+
+void AppSettings::noteQueue(const std::vector<std::string> &entries, int current) {
+  if (!store_.state().remember_queue)
+    return;
+  const auto before = store_.state().saved_queue;
+  const int before_current = store_.state().saved_queue_current;
+  store_.rememberQueue(entries, current);
+  if (store_.state().saved_queue != before || store_.state().saved_queue_current != before_current)
+    emit edited();
+}
+
 QStringList AppSettings::recentFiles() const {
   QStringList files;
   for (const std::string &path : store_.state().recent_files)

@@ -30,6 +30,10 @@ bool NativeEmbeddingSupport::supportsVp9() noexcept { return nativeVideoToolboxS
 bool NativeEmbeddingSupport::layerRouteSelected() noexcept { return layerPresentationRouteSelected(); }
 bool NativeEmbeddingSupport::layerActive() noexcept { return nativeLayerPresentationActive(); }
 void NativeEmbeddingSupport::setVividBoost(void* window, double value) noexcept { setNativeLayerVividBoost(window, value); }
+void NativeEmbeddingSupport::setUserVideoTransform(void* window, int degrees, bool h, bool v) noexcept {
+  setNativeLayerUserTransform(window, degrees, h, v);
+}
+int NativeEmbeddingSupport::appliedVideoTurn(void* window) noexcept { return nativeLayerAppliedUserRotation(window); }
 double NativeEmbeddingSupport::vividBoost(void* window) noexcept { return nativeLayerVividBoost(window); }
 double NativeEmbeddingSupport::appliedVividBoost(void* window) noexcept { return nativeLayerAppliedVividBoost(window); }
 }

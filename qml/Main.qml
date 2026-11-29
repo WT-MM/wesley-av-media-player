@@ -118,6 +118,19 @@ ApplicationWindow {
         root.mediaInfoOpen = false;
         stage.forceActiveFocus();
     }
+    // The queue panel (QueuePanel.qml), per window. It gives way to Quick
+    // Edit, which owns the same side of the window.
+    property bool queuePanelOpen: false
+    function toggleQueuePanel() {
+        if (root.queuePanelOpen)
+            root.closeQueuePanel();
+        else
+            root.queuePanelOpen = true;
+    }
+    function closeQueuePanel() {
+        root.queuePanelOpen = false;
+        stage.forceActiveFocus();
+    }
     property bool floatOnTop: false
     function toggleFloatOnTop() {
         root.floatOnTop = !root.floatOnTop;
@@ -528,6 +541,11 @@ ApplicationWindow {
         volumeOsd.show("Subtitle delay " + root.actions.subtitleDelayLabel(root.controller.subtitleDelay), "subdelay");
     }
 
+    function showSubtitleAppearanceOsd(which) {
+        volumeOsd.show(which === "size" ? "Subtitles " + appSettings.subtitleScale + "%"
+                                        : "Subtitles raised " + appSettings.subtitleRaise + "%", "subappearance");
+    }
+
     readonly property bool goToTimeOpen: goToTimeSheet.shown
 
     function showGoToTime() {
@@ -858,13 +876,33 @@ ApplicationWindow {
     }
 
     // What a drop on the window does (the DropArea and the `drop:` test verb).
-    // Two or more media files queue (subtitles among them are not attached
-    // then); otherwise the first media file opens and subtitle files attach
+    // Two or more media files queue (subtitles among them attach to the video
+    // they are named for, PlayQueueController::openUrls); otherwise the first media file opens and subtitle files attach
     // to it, or to what is playing -- see PlayerController::openDropped.
     function acceptDrop(urls) {
         if (root.dropMediaUrls(urls))
             return true;
         return urls.length > 0 && root.controller.openDropped(urls);
+    }
+
+    // A finished trackpad pinch (videoPinch): returns what it did.
+    function pinchFinished(scale) {
+        if (scale > 1.15) {
+            if (root.visibility === Window.FullScreen)
+                return "none";
+            root.visibility = Window.FullScreen;
+            root.revealControls();
+            return "fullscreen";
+        }
+        if (scale < 0.87) {
+            if (root.visibility === Window.FullScreen) {
+                root.visibility = Window.Windowed;
+                root.revealControls();
+                return "windowed";
+            }
+            return root.resizeToActualSize() ? "actualsize" : "none";
+        }
+        return "none";
     }
 
     // Up/Down: one wheel notch, with the scroll gesture's OSD and flash.
@@ -1632,6 +1670,29 @@ ApplicationWindow {
             }
         }
 
+        // Trackpad pinch over the video, behind the same preference as the
+        // scroll gestures (two-finger horizontal scroll already sweeps the
+        // timeline, so there is no separate swipe-to-seek). One decision per
+        // pinch, made when the fingers lift: out (spread past 1.15x) enters
+        // full screen; in (below 0.87x) leaves full screen, or, windowed,
+        // returns the window to the video's actual size. QuickTime's rule.
+        PinchHandler {
+            id: videoPinch
+            objectName: "videoPinch"
+            target: null
+            enabled: root.controller.hasMedia && appSettings.scrollGesturesEnabled
+            property real lastScale: 1
+            property string lastOutcome: ""
+            onActiveScaleChanged: lastScale = activeScale
+            onActiveChanged: {
+                if (active) {
+                    lastScale = 1;
+                    return;
+                }
+                lastOutcome = root.pinchFinished(lastScale);
+            }
+        }
+
         // ------------------------------------------------------------------
         // Subtitles.
         //
@@ -1651,10 +1712,16 @@ ApplicationWindow {
             anchors.bottom: parent.bottom
             anchors.leftMargin: 24 + SafeArea.margins.left
             anchors.rightMargin: 24 + SafeArea.margins.right
-            anchors.bottomMargin: Math.round(Math.max(12, parent.height * 0.045,
+            anchors.bottomMargin: Math.round(Math.min(Math.max(12, parent.height * 0.045,
                 SafeArea.margins.bottom + 10,
                 transport.visible && transport.opacity > 0.01 && !transport.suppressed
-                    ? parent.height - transport.y + 8 : 0))
+                    ? parent.height - transport.y + 8 : 0) + parent.height * subtitleLayer.userRaise,
+                parent.height - height - Math.max(12, root.titlebarInteractionHeight + 8)))
+            // The user's size and raise (Subtitles menu, Preferences), as one
+            // multiplier and one offset: the system caption style's own scale
+            // multiplies with userScale rather than replacing it.
+            readonly property real userScale: appSettings.subtitleScale / 100
+            readonly property real userRaise: appSettings.subtitleRaise / 100
             height: subtitleText.implicitHeight
             // No animation and no opacity binding on chrome state: the item is
             // simply present exactly while there is a line to show, so between
@@ -1678,7 +1745,7 @@ ApplicationWindow {
                 textFormat: Text.PlainText
                 text: root.controller.subtitleText
                 color: "#ffffff"
-                font.pixelSize: Math.max(16, Math.round(Math.min(stage.width, stage.height * 1.6) * 0.032))
+                font.pixelSize: Math.max(10, Math.round(Math.min(stage.width, stage.height * 1.6) * 0.032 * subtitleLayer.userScale))
                 font.weight: Font.DemiBold
                 font.family: subtitleFontMetrics.font.family
                 // A soft dark shadow rather than a box: readable over both a
@@ -1861,6 +1928,45 @@ ApplicationWindow {
                     forceActiveFocus();
             }
             onCloseRequested: root.closeMediaInfo()
+        }
+
+        // Right side, from under the titlebar to just above the transport's
+        // resting place, so it never covers the controls.
+        QueuePanel {
+            id: queuePanel
+            objectName: "queuePanel"
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.topMargin: Math.max(16, root.titlebarInteractionHeight + 8)
+            anchors.rightMargin: Math.max(16, SafeArea.margins.right + 16)
+            anchors.bottomMargin: stage.height - root.defaultTransportY() + 12
+            width: Math.min(340, Math.max(240, parent.width * 0.4))
+            z: 3
+            queue: root.queue
+            shown: root.queuePanelOpen && !root.quickEditOpen
+            dark: root.darkAppearance
+            onCloseRequested: root.closeQueuePanel()
+        }
+        // View > Rotate / Flip: the native layer's transform (the mpv route
+        // takes it inside the controller), then the window follows a
+        // quarter turn's new shape.
+        Connections {
+            target: root.controller
+            function onVideoTransformChanged() {
+                if (root.windowChrome)
+                    root.windowChrome.setVideoTransform(root.controller.videoRotation,
+                        root.controller.videoFlipHorizontal, root.controller.videoFlipVertical);
+                root.applyWindowAspectLock();
+                if (root.windowHugsVideoActive)
+                    hugsVideoResnapTimer.restart();
+            }
+        }
+        Connections {
+            target: root.queue
+            function onRestored() {
+                root.queuePanelOpen = true;
+            }
         }
 
         // The "stage" scope commands' keys (PlayerActions.qml). This filter

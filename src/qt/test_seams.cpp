@@ -14,6 +14,7 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QElapsedTimer>
+#include <QFont>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
@@ -21,6 +22,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QNativeGestureEvent>
+#include <QPointingDevice>
 #include <QKeySequence>
 #include <QQmlListReference>
 #include <QQuickItem>
@@ -721,14 +724,15 @@ constexpr Verb kVerbs[] = {
            .add("devices", QLatin1Char('[') + names.join(QLatin1Char('|')) + QLatin1Char(']'),
                 QJsonArray::fromStringList(names));
      }},
-    // prefsscroll:<fraction>: scroll Preferences to that fraction of its
-    // height (0 top, 1 bottom), for captures of the lower sections.
+    // prefsscroll[:<fraction>]: scroll Preferences to that fraction of its
+    // height (0 top, 1 bottom; default the bottom), for captures of the lower
+    // sections.
     {QLatin1StringView("prefsscroll"), [](const VerbContext &c) {
        QObject *window = c.windows.preferencesWindow();
        QObject *scroll = window != nullptr ? window->findChild<QObject *>(QStringLiteral("settingsScroll")) : nullptr;
        if (scroll == nullptr) return;
        const double range = scroll->property("contentHeight").toDouble() - scroll->property("height").toDouble();
-       scroll->setProperty("contentY", std::max(0.0, range * std::clamp(c.number(1), 0.0, 1.0)));
+       scroll->setProperty("contentY", std::max(0.0, range * std::clamp(c.fields.value(1).isEmpty() ? 1.0 : c.number(1), 0.0, 1.0)));
      }},
     // remote:<command>[:<arg>]: a system remote command (media key, Control
     // Center) through the Now Playing fake: play, pause, toggle, next,
@@ -787,6 +791,148 @@ constexpr Verb kVerbs[] = {
        Report(QLatin1StringView("MEDIAINFO"))
            .add("idx", c.index()).add("open", rootFlag(window, "mediaInfoOpen"))
            .add("rows", QLatin1Char('[') + text.join(QLatin1Char('|')) + QLatin1Char(']'), rows);
+     }},
+    // queueop:<i>:<op>[:<args>]: the queue panel's edits without its dialogs
+    // or a pointer: move:<from>:<to>, remove:<index>, clear, shuffle:<seed>,
+    // add:<path>[;<path>...] (Add Files…), addfolder:<dir> (Add Folder…), and
+    // key:<sequence> (a key press delivered to the panel's list, e.g.
+    // key:Down, key:Alt+Up, key:Return, key:Delete).
+    {QLatin1StringView("queueop"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       PlayQueueController *queue = window != nullptr ? window->queue() : nullptr;
+       if (queue == nullptr) return;
+       const QString op = c.fields.value(2);
+       bool done = true;
+       if (op == QStringLiteral("move")) {
+         done = queue->move(c.fields.value(3).toInt(), c.fields.value(4).toInt());
+       } else if (op == QStringLiteral("remove")) {
+         done = queue->remove(c.fields.value(3).toInt());
+       } else if (op == QStringLiteral("clear")) {
+         done = queue->clear();
+       } else if (op == QStringLiteral("shuffle")) {
+         done = queue->shuffle(c.fields.value(3).toUInt());
+       } else if (op == QStringLiteral("add")) {
+         QList<QUrl> urls;
+         for (const QString &path : c.tail(3).split(QLatin1Char(';'), Qt::SkipEmptyParts))
+           if (const QUrl target = c.resolve(path); target.isValid()) urls.append(target);
+         done = queue->addUrls(urls) > 0;
+       } else if (op == QStringLiteral("addfolder")) {
+         queue->addFolder(QUrl::fromLocalFile(c.tail(3)));
+       } else if (op == QStringLiteral("key")) {
+         auto *list = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("queueList"));
+         const QKeyCombination key = QKeySequence::fromString(c.fields.value(3))[0];
+         done = list != nullptr && list->isVisible();
+         if (done) {
+           list->forceActiveFocus();
+           QKeyEvent press(QEvent::KeyPress, key.key(), key.keyboardModifiers());
+           QCoreApplication::sendEvent(list, &press);
+           done = press.isAccepted();
+         }
+       } else {
+         qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no queue op" << op;
+         return;
+       }
+       Report(QLatin1StringView("QUEUEOP")).add("idx", c.index()).add("op", op).add("done", done);
+     }},
+    // queuepanel:<i>: whether the queue panel is open, its selected row, its
+    // rows and how many of their thumbnails have arrived.
+    {QLatin1StringView("queuepanel"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       auto *panel = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("queuePanel"));
+       auto *list = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("queueList"));
+       QVariant ready;
+       if (panel != nullptr)
+         QMetaObject::invokeMethod(panel, "readyThumbnails", Q_RETURN_ARG(QVariant, ready));
+       const QPointF origin = panel != nullptr ? panel->mapToScene(QPointF()) : QPointF();
+       Report(QLatin1StringView("QUEUEPANEL"))
+           .add("idx", c.index())
+           .add("open", panel != nullptr && panel->property("shown").toBool())
+           .add("visible", panel != nullptr && panel->property("visible").toBool())
+           .add("selected", list != nullptr ? list->property("currentIndex").toInt() : -1)
+           .add("rows", list != nullptr ? list->property("count").toInt() : -1)
+           .add("thumbs", ready.toInt())
+           .add("focus", list != nullptr && list->hasActiveFocus())
+           .add("x", origin.x()).add("y", origin.y())
+           .add("w", panel != nullptr ? panel->width() : 0.0).add("h", panel != nullptr ? panel->height() : 0.0);
+     }},
+    // subtitlestyle:<i>: the text subtitle layer as drawn (font size, layer
+    // geometry in the scene) and the size/raise settings it follows.
+    {QLatin1StringView("subtitlestyle"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       auto *layer = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("subtitleLayer"));
+       auto *text = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("subtitleText"));
+       auto *stage = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("videoStage"));
+       if (layer == nullptr || text == nullptr || stage == nullptr) return;
+       const QPointF origin = layer->mapToItem(stage, QPointF());
+       Report(QLatin1StringView("SUBTITLESTYLE"))
+           .add("idx", c.index())
+           .add("pixel", text->property("font").value<QFont>().pixelSize())
+           .add("visible", layer->isVisible())
+           .add("y", origin.y()).add("h", layer->height())
+           .add("bottom", stage->height() - origin.y() - layer->height())
+           .add("stage", stage->height())
+           .add("scale", c.windows.settings().subtitleScale())
+           .add("raise", c.windows.settings().subtitleRaise());
+     }},
+    // videotransform:<i>: View > Rotate / Flip and Deinterlace as the
+    // controller holds them, the size the window shapes itself to, the turn
+    // the native display layer really carries (-1: no layer) and what mpv
+    // holds (empty on the native route).
+    {QLatin1StringView("videotransform"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       const PlayerController *player = window->controller();
+       QQuickWindow *quick = window->window();
+       const QVariantMap mpv = player->mpvVideoTransformState();
+       Report(QLatin1StringView("VIDEOTRANSFORM"))
+           .add("idx", c.index())
+           .add("rotation", player->videoRotation())
+           .add("fliph", player->videoFlipHorizontal())
+           .add("flipv", player->videoFlipVertical())
+           .add("deinterlace", player->deinterlace())
+           .add("native", player->property("nativeRoute").toBool())
+           .add("size", QStringLiteral("%1x%2").arg(player->videoDisplaySize().width())
+                            .arg(player->videoDisplaySize().height()))
+           .add("layerturn", quick != nullptr ? macos_window_chrome::appliedVideoTurn(quick) : -1)
+           .add("geom", quick != nullptr ? QStringLiteral("%1x%2").arg(quick->width()).arg(quick->height())
+                                         : QString())
+           .add("mpv", QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(mpv)).toJson(QJsonDocument::Compact)),
+                QJsonObject::fromVariantMap(mpv));
+     }},
+    // pinch:<i>:<scale>: a trackpad pinch over the picture, as the Cocoa
+    // plugin delivers one (BeginNativeGesture, ZoomNativeGesture steps that
+    // multiply to <scale>, EndNativeGesture), then what the window did.
+    {QLatin1StringView("pinch"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       QQuickWindow *quick = window != nullptr ? window->window() : nullptr;
+       if (quick == nullptr) return;
+       static const QPointingDevice *pad = [] {
+         auto *device = new QPointingDevice(QStringLiteral("WAM test trackpad"), 0x7a11,
+                                            QInputDevice::DeviceType::TouchPad,
+                                            QPointingDevice::PointerType::Finger,
+                                            QInputDevice::Capability::Position, 2, 0);
+         QWindowSystemInterface::registerInputDevice(device);
+         return device;
+       }();
+       const double target = std::clamp(c.number(2), 0.1, 10.0);
+       const QPointF local(quick->width() * 0.5, quick->height() * 0.35);
+       const QPointF global = quick->position() + local;
+       const auto send = [&](Qt::NativeGestureType type, double value) {
+         QNativeGestureEvent event(type, pad, 2, local, local, global, value, QPointF());
+         QCoreApplication::sendEvent(quick, &event);
+       };
+       constexpr int kSteps = 8;
+       const double step = std::pow(target, 1.0 / kSteps) - 1.0;
+       send(Qt::BeginNativeGesture, 0);
+       for (int i = 0; i < kSteps; ++i) send(Qt::ZoomNativeGesture, step);
+       send(Qt::EndNativeGesture, 0);
+       QObject *pinch = window->qmlRoot()->findChild<QObject *>(QStringLiteral("videoPinch"));
+       Report(QLatin1StringView("PINCH"))
+           .add("idx", c.index()).add("scale", target, 3)
+           .add("outcome", pinch != nullptr ? pinch->property("lastOutcome").toString() : QStringLiteral("?"))
+           .add("enabled", pinch != nullptr && pinch->property("enabled").toBool());
      }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},

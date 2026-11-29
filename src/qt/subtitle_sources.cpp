@@ -492,6 +492,20 @@ bool SubtitleSources::isSidecarTag(const QString &tag) {
   return language.match(tag).hasMatch();
 }
 
+int SubtitleSources::sidecarMatch(const std::filesystem::path &subtitle,
+                                  const std::filesystem::path &media) {
+  const QString stem = QString::fromStdString(media.stem().string());
+  const QString name = QString::fromStdString(subtitle.stem().string());
+  if (stem.isEmpty() || !isSubtitleFileName(subtitle))
+    return 0;
+  if (name.compare(stem, Qt::CaseInsensitive) == 0)
+    return 1;
+  if (name.size() > stem.size() + 1 && name.startsWith(stem, Qt::CaseInsensitive) &&
+      name.at(stem.size()) == QLatin1Char('.') && isSidecarTag(name.mid(stem.size() + 1)))
+    return 2;
+  return 0;
+}
+
 std::vector<std::filesystem::path>
 SubtitleSources::findSidecars(const std::filesystem::path &media) {
   std::vector<std::filesystem::path> exact;
@@ -508,15 +522,11 @@ SubtitleSources::findSidecars(const std::filesystem::path &media) {
     const std::filesystem::path &candidate = entries->path();
     if (!isSubtitleFileName(candidate) || !entries->is_regular_file(error))
       continue;
-    const QString name = QString::fromStdString(candidate.stem().string());
-    if (name.compare(stem, Qt::CaseInsensitive) == 0) {
+    const int match = sidecarMatch(candidate, media);
+    if (match == 1)
       exact.push_back(candidate);
-    } else if (name.size() > stem.size() + 1 &&
-               name.startsWith(stem, Qt::CaseInsensitive) &&
-               name.at(stem.size()) == QLatin1Char('.') &&
-               isSidecarTag(name.mid(stem.size() + 1))) {
+    else if (match == 2)
       tagged.push_back(candidate);
-    }
   }
   std::sort(exact.begin(), exact.end());
   std::sort(tagged.begin(), tagged.end());

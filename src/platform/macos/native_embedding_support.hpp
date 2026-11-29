@@ -19,6 +19,8 @@ struct NativeEmbeddingSupport {
   static bool layerRouteSelected() noexcept;
   static bool layerActive() noexcept;
   static void setVividBoost(void* window, double) noexcept;
+  static void setUserVideoTransform(void* window, int degrees, bool flipHorizontal, bool flipVertical) noexcept;
+  static int appliedVideoTurn(void* window) noexcept;
   static double vividBoost(void* window) noexcept;
   static double appliedVividBoost(void* window) noexcept;
   static media::MediaDisplayProjection displayGeometry(void* window) noexcept;

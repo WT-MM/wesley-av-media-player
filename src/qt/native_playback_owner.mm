@@ -908,6 +908,8 @@ QImage NativePlaybackOwner::captureVideoFrame(QString *why) {
       if (track.id == *descriptor->selectedVideo && track.video)
         quarterTurn = media::normalizedQuarterTurn(track.video->rotationDegrees).value_or(0);
   }
+  // The viewer's own turn (View > Rotate) adds to the track's, as on the layer.
+  quarterTurn = (quarterTurn + controller_.videoRotation()) % 360;
   // The display rectangle the window shapes itself to, bounded.
   constexpr int kMaximumEdge = 16384;
   const QSizeF display = controller_.videoDisplaySize();
@@ -929,6 +931,11 @@ QImage NativePlaybackOwner::captureVideoFrame(QString *why) {
     case 270: image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationLeft]; break;
     default: break;
     }
+    // The viewer's mirrors, after the turn, in screen axes (as on the layer).
+    if (controller_.videoFlipHorizontal())
+      image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationUpMirrored];
+    if (controller_.videoFlipVertical())
+      image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationDownMirrored];
     CGRect extent = image.extent;
     if (width <= 0 || height <= 0) {
       width = static_cast<int>(extent.size.width);
@@ -945,6 +952,9 @@ QImage NativePlaybackOwner::captureVideoFrame(QString *why) {
     result = QImage(width, height, QImage::Format_RGBA8888);
     if (result.isNull())
       return fail(QStringLiteral("not enough memory for the picture"));
+    // Tagged, so the PNG carries an sRGB profile: SDR is written as sRGB and
+    // HDR has just been tone-mapped into it.
+    result.setColorSpace(QColorSpace(QColorSpace::SRgb));
     // SDR: the YCbCr matrix only, no transfer conversion -- the same pixels
     // mpv's screenshot and ffmpeg produce, so one file gives one PNG on
     // either route. HDR: colour-managed, so the PQ/HLG tone map above lands

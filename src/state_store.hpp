@@ -20,6 +20,15 @@ inline constexpr int kUnityVolumePercent = 100;
 // The engines' own gain ceiling (the native gain stage's kMaximumGain, mpv's
 // volume-max=400).
 inline constexpr int kMaximumVolumePercent = 400;
+// Text subtitles: size as a percentage of WAM's default (which already
+// follows the window, and on top of which the system caption style scales),
+// and a raise above the default bottom position in percent of the window's
+// height. Steps are the menu's Bigger/Smaller and Raise/Lower.
+inline constexpr int kMinimumSubtitleScalePercent = 50;
+inline constexpr int kMaximumSubtitleScalePercent = 300;
+inline constexpr int kSubtitleScaleStepPercent = 10;
+inline constexpr int kMaximumSubtitleRaisePercent = 40;
+inline constexpr int kSubtitleRaiseStepPercent = 2;
 
 enum class AppearanceTheme {
   Light = 0,
@@ -123,6 +132,14 @@ struct PersistentState {
   // File > Open Recent: absolute local paths, newest first, at most
   // StateStore::kMaxRecentFiles, each within kMaxSourceBytes.
   std::vector<std::string> recent_files;
+  // Remember the play queue between launches (Preferences), default off.
+  // The queue last edited or followed by any window: absolute local paths, at
+  // most StateStore::kMaxSavedQueue, and the index that was playing.
+  int subtitle_scale = 100;
+  int subtitle_raise = 0;
+  bool remember_queue = false;
+  std::vector<std::string> saved_queue;
+  int saved_queue_current = 0;
   std::unordered_map<std::string, ResumePosition> positions;
   std::unordered_map<std::string, FileMemory> file_memories;
 
@@ -217,6 +234,8 @@ class StateStore {
   static constexpr std::size_t kMaxFileMemories = 200;
   static constexpr std::size_t kMaxFileMemoryBytes = 256U * 1024U;
   static constexpr std::size_t kMaxDeviceTextBytes = 512;
+  // With the positions, still inside kMaxFileBytes at kMaxSourceBytes each.
+  static constexpr std::size_t kMaxSavedQueue = 200;
   static constexpr std::uintmax_t kMaxFileBytes = 2U * 1024U * 1024U;
 
   explicit StateStore(std::filesystem::path path = defaultPath());
@@ -241,6 +260,9 @@ class StateStore {
   void forgetFile(const std::string& source) { state_.file_memories.erase(source); }
   // The same clamps load() applies: what a stored memory may hold.
   static FileMemory clamped(FileMemory memory);
+  // Records the queue to remember: past kMaxSavedQueue, a window that still
+  // holds `current`; network URLs and unstorable paths are dropped.
+  void rememberQueue(const std::vector<std::string>& entries, int current);
 
   PersistentState& state() { return state_; }
   const PersistentState& state() const { return state_; }

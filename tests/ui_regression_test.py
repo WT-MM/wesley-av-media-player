@@ -833,6 +833,359 @@ elif case == 'outputdevice':
         run(f'{case}-shot-{theme}', clip, 'pause:0@1800,audiodevices:spk=Studio Speakers;hp=Headphones@100,'
             'menuclick:Output Device>Headphones@100,audiodevices:spk=Studio Speakers@300,'
             f'grab:0:{shots}/unplugged-{theme}.png@500', ms=3500, home=themed, WAM_TEST_GEOMETRY='800x450+2400+1000')
+elif case in ('queuepanel', 'queueremember', 'queuequit'):
+    # A folder of four clips (ep2.wmv plays on the fallback route) for the
+    # queue panel, the remembered queue and the late-listing teardown.
+    clips = root / 'panelqueue'
+    clips.mkdir(exist_ok=True)
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30', '-t', '6',
+                    '-an', '-c:v', 'libx264', '-preset', 'ultrafast', str(clips / 'ep1.mp4')], check=True, timeout=60)
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'smptebars=size=320x180:rate=30', '-t', '6',
+                    '-an', '-c:v', 'libx264', '-preset', 'ultrafast', str(clips / 'ep3.mp4')], check=True, timeout=60)
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(clips / 'ep1.mp4'), '-an', '-c:v', 'wmv2',
+                    str(clips / 'ep2.wmv')], check=True, timeout=60)
+    (clips / 'ep10.mp4').write_bytes((clips / 'ep3.mp4').read_bytes())
+    extra_dir = root / 'panelextra'
+    extra_dir.mkdir(exist_ok=True)
+    (extra_dir / 'bonus.mp4').write_bytes((clips / 'ep1.mp4').read_bytes())
+    (extra_dir / 'notes.txt').write_text('not media')
+    queues = lambda reports: of(reports, 'test_queue')
+    ops = lambda reports: of(reports, 'test_queueop')
+    panels = lambda reports: of(reports, 'test_queuepanel')
+    def themed_home(name, theme, state=''):
+        home = root / f'{name}-home-{theme}'
+        shutil.rmtree(home, ignore_errors=True)
+        (home / 'Library/Application Support/WAM').mkdir(parents=True)
+        (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n' + state)
+        return home
+    if case == 'queuepanel':
+        script = ('report@1800,action:0:queuePanel@1,queuepanel:0@500,'
+                  'queueop:0:move:3:1@1,report@200,'                       # ep10 to second
+                  'queueop:0:key:Down@1,queueop:0:key:Alt+Down@1,queuepanel:0@100,report@100,'
+                  'queueop:0:remove:3@1,report@200,'                       # drop the last
+                  'queueop:0:shuffle:42@1,report@200,'
+                  'queueop:0:key:End@1,queueop:0:key:Return@1,report@1500,'  # play the last row
+                  'queueop:0:key:Home@1,queueop:0:key:Delete@1,report@1200,' # remove the first row
+                  'queueop:0:clear@1,report@200,'
+                  f'queueop:0:add:{clips}/ep3.mp4;{clips}/ep3.mp4;{root}/cue.srt@1,report@200,'
+                  f'queueop:0:addfolder:{extra_dir}@1,report@900,'
+                  'queueop:0:key:Escape@1,queuepanel:0@400,menu@1')
+        _, reports, _ = run(case, clips / 'ep1.mp4', script, ms=12000)
+        q, o, pnl, rows = queues(reports), ops(reports), panels(reports), windows(reports)
+        check(q[0]['entries'] == ['ep1.mp4', 'ep2.wmv', 'ep3.mp4', 'ep10.mp4'], 'Folder queued: ' + str(q[0]))
+        check(pnl[0]['open'] == 1 and pnl[0]['rows'] == 4 and pnl[0]['focus'] == 1 and pnl[0]['selected'] == 0,
+              'The panel opens on the playing row with focus: ' + str(pnl[0]))
+        check(q[1]['entries'] == ['ep1.mp4', 'ep10.mp4', 'ep2.wmv', 'ep3.mp4'] and q[1]['current'] == 0,
+              'Move reorders and keeps the playing entry: ' + str(q[1]))
+        check(q[2]['entries'] == ['ep1.mp4', 'ep2.wmv', 'ep10.mp4', 'ep3.mp4'] and pnl[1]['selected'] == 2,
+              'Down selects, Option-Down moves the selected entry: ' + str(q[2]) + str(pnl[1]))
+        check(q[3]['entries'] == ['ep1.mp4', 'ep2.wmv', 'ep10.mp4'], 'Remove takes the entry out: ' + str(q[3]))
+        check(q[4]['entries'][0] == 'ep1.mp4' and q[4]['current'] == 0 and
+              sorted(q[4]['entries']) == sorted(q[3]['entries']),
+              'Shuffle keeps the playing entry first and permutes the rest: ' + str(q[4]))
+        last = q[4]['entries'][-1]
+        check(rows[5]['source'] == last and q[5]['current'] == 2, 'Return plays the selected row: ' + str(q[5]))
+        check(q[6]['count'] == 2 and q[6]['entries'][0] != 'ep1.mp4' and rows[6]['source'] == last,
+              'Delete removes the selected (first) row and playback continues: ' + str(q[6]))
+        check(q[7]['entries'] == [last] and q[7]['current'] == 0, 'Clear keeps only the playing entry: ' + str(q[7]))
+        check(q[8]['entries'] == [last, 'ep3.mp4'] if last != 'ep3.mp4' else q[8]['entries'] == [last],
+              'Add Files appends media once, skipping subtitles and duplicates: ' + str(q[8]))
+        check(q[9]['entries'][-1] == 'bonus.mp4' and 'notes.txt' not in q[9]['entries'],
+              'Add Folder appends the folder\'s media: ' + str(q[9]))
+        check(all(op['done'] == 1 for op in o if op['op'] != 'addfolder'), 'Every edit was taken: ' + str(o))
+        check(pnl[-1]['open'] == 0, 'Escape closes the panel')
+        view = [m for m in of(reports, 'test_menu') if m['title'] == 'View']
+        check(view and '[ ] Queue  Q' in view[-1]['items'], 'View > Queue with its key: ' + str(view))
+        # Captures at a small and a large window, both themes, with the
+        # transport up: the panel must sit above it, not on it.
+        shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'queue-panel'
+        shots.mkdir(parents=True, exist_ok=True)
+        for size, geometry in (('small', '600x400+2400+300'), ('large', '1280x760+2400+300')):
+            for theme in ('light', 'dark'):
+                _, reports, _ = run(f'queuepanel-shot-{size}-{theme}', clips / 'ep1.mp4',
+                                    'pause:0@1800,action:0:queuePanel@1,queueop:0:key:Down@200,controls:0:1@100,'
+                                    f'queuepanel:0@2500,layout:0@1,grab:0:{shots}/{size}-{theme}.png@1',
+                                    ms=6000, home=themed_home('queuepanel', theme), WAM_TEST_GEOMETRY=geometry)
+                panel = panels(reports)[-1]
+                bar = layout(reports, 'transport')[-1]
+                check(panel['visible'] == 1 and panel['y'] + panel['h'] <= bar['y'] - 4,
+                      f'{size}/{theme}: the panel ends above the transport: {panel} {bar}')
+                check(panel['thumbs'] >= 2, f'{size}/{theme}: QuickLook thumbnails arrive: {panel}')
+    elif case == 'queueremember':
+        # Preference on: the queue is saved and the next empty launch shows
+        # it (panel open, nothing playing); off: nothing is saved.
+        for theme in ('light',):
+            home = themed_home('remember', theme, 'remember_queue 1\n')
+            _, reports, _ = run('remember-first', clips / 'ep1.mp4', 'report@1800,queueop:0:move:3:0@1,report@300',
+                                ms=3500, home=home)
+            saved = (home / 'Library/Application Support/WAM/state.tsv').read_text()
+            check('remember_queue 1' in saved and saved.count('\nqueue "') == 4 and 'queue_current 1' in saved,
+                  'The edited queue is saved with its playing index: ' + saved)
+            _, reports, _ = run('remember-second', [], 'report@1500,queuepanel:0@1', ms=2500, home=home)
+            q, row = queues(reports)[-1], windows(reports)[-1]
+            check(q['entries'] == ['ep10.mp4', 'ep1.mp4', 'ep2.wmv', 'ep3.mp4'] and q['current'] == 1 and
+                  row['media'] == 0, 'An empty launch shows the saved queue, nothing playing: ' + str(q))
+            check(panels(reports)[-1]['open'] == 1, 'The restored queue opens the panel')
+        home = themed_home('forget', 'light')
+        run('remember-off', clips / 'ep1.mp4', 'report@1800', ms=2500, home=home)
+        check('queue "' not in (home / 'Library/Application Support/WAM/state.tsv').read_text(),
+              'With the preference off nothing is saved')
+    else:
+        # A folder listing that returns after its window closed, and one still
+        # running when the app quits: neither may touch a freed object.
+        _, reports, _ = run('queuequit-closed', clips / 'ep1.mp4', 'report@1500,close:0@100,report@3000',
+                            ms=5500, WAM_TEST_LISTING_DELAY_MS=2500)
+        check(of(reports, 'test_windows', count=0), 'The window closed while its listing ran')
+        _, reports, _ = run('queuequit-quit', clips / 'ep1.mp4', 'report@1500', ms=2000,
+                            WAM_TEST_LISTING_DELAY_MS=4000)
+        check(queues(reports)[-1]['scanning'] == 1, 'The app quits while the listing is still running')
+elif case == 'subappearance':
+    # Text subtitle size and position on both routes: both draw text cues in
+    # WAM's own layer (mpv's sub-visibility is pinned off), so sub-scale and
+    # sub-pos are not used and the geometry must match on each.
+    styles = lambda reports: of(reports, 'test_subtitlestyle')
+    script = (f'subsload:0:{root}/cue.srt@1600,pause:0@200,controls:0:0@100,subtitlestyle:0@400,'
+              + 'key:0:=@60,' * 5 + 'subtitlestyle:0@300,'
+              + 'windowkey:0:Shift+Up@60,' * 5 + 'subtitlestyle:0@300,menu@1,'
+              'menuclick:Reset Subtitle Size@50,menuclick:Reset Subtitle Position@50,subtitlestyle:0@300,'
+              + 'key:0:-@40,' * 8 + 'windowkey:0:Shift+Down@40,subtitlestyle:0@300')
+    found = {}
+    for name, source in [('native', media), ('fallback', fallback)]:
+        home = root / f'subappearance-home-{name}'
+        shutil.rmtree(home, ignore_errors=True)
+        (home / 'Library/Application Support/WAM').mkdir(parents=True)
+        _, reports, samples = run('subappearance-' + name, source, script, ms=8000, home=home,
+                                  WAM_TEST_GEOMETRY='800x450+2400+1000')
+        st = styles(reports)
+        found[name] = st
+        print(name, [(r['pixel'], round(r['bottom']), r['scale'], r['raise']) for r in st], flush=True)
+        check(not samples or any(s['backend'] == ('mpv' if name == 'fallback' else 'native') for s in samples),
+              f'{name} route')
+        check(all(r['visible'] == 1 for r in st), f'{name}: the cue is on screen throughout')
+        check(st[1]['scale'] == 150 and st[1]['pixel'] >= round(st[0]['pixel'] * 1.45) and st[1]['h'] > st[0]['h'],
+              f'{name}: five Bigger steps draw the text 1.5x: {st[:2]}')
+        check(st[2]['raise'] == 10 and abs(st[2]['bottom'] - st[1]['bottom'] - 0.1 * st[2]['stage']) <= 2,
+              f'{name}: five Raise steps lift the layer by 10% of the window: {st[1:3]}')
+        check(st[3]['scale'] == 100 and st[3]['raise'] == 0 and st[3]['pixel'] == st[0]['pixel'] and
+              abs(st[3]['bottom'] - st[0]['bottom']) <= 1, f'{name}: Reset restores both: {st[3]}')
+        check(st[4]['scale'] == 50 and st[4]['raise'] == 0, f'{name}: size clamps at 50%, position at 0: {st[4]}')
+        items = [i for m in of(reports, 'test_menu') if m['title'] == 'Subtitles' for i in m['items']]
+        check('Reset Subtitle Size (150%)' in items and 'Raise Subtitles  Shift+Up' in items,
+              f'{name}: the Subtitles menu names the size and the keys: {items}')
+        saved = (home / 'Library/Application Support/WAM/state.tsv').read_text()
+        check('subtitle_scale 50' in saved and 'subtitle_raise 0' in saved, f'{name}: persisted: {saved}')
+    check([(r['pixel'], round(r['bottom'])) for r in found['native']] ==
+          [(r['pixel'], round(r['bottom'])) for r in found['fallback']], 'Both routes draw the same geometry')
+    # A hostile state value is clamped on load.
+    home = root / 'subappearance-clamp'
+    shutil.rmtree(home, ignore_errors=True)
+    (home / 'Library/Application Support/WAM').mkdir(parents=True)
+    (home / 'Library/Application Support/WAM/state.tsv').write_text('subtitle_scale 9999\nsubtitle_raise -5\n')
+    _, reports, _ = run('subappearance-clamp', media, 'subtitlestyle:0@1500', ms=2500, home=home)
+    check(styles(reports)[-1]['scale'] == 300 and styles(reports)[-1]['raise'] == 0, 'Stored values are clamped')
+    shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'subtitle-appearance'
+    shots.mkdir(parents=True, exist_ok=True)
+    for theme in ('light', 'dark'):
+        home = root / f'subappearance-shot-{theme}'
+        shutil.rmtree(home, ignore_errors=True)
+        (home / 'Library/Application Support/WAM').mkdir(parents=True)
+        (home / 'Library/Application Support/WAM/state.tsv').write_text(
+            f'theme {theme}\nsubtitle_scale 150\nsubtitle_raise 10\n')
+        run('subappearance-shot-' + theme, media, f'subsload:0:{root}/cue.srt@1600,pause:0@200,controls:0:1@200,'
+            f'grab:0:{shots}/raised-150-{theme}.png@400,prefs@1,prefsscroll@600,prefsgrab:{shots}/prefs-{theme}.png@300',
+            ms=4500, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
+elif case == 'rotate':
+    # View > Rotate / Flip on both routes, composing with a container
+    # rotation, the window following a quarter turn, a rotated screenshot,
+    # reset on the next file; Deinterlace only on the compatibility route.
+    transforms = lambda reports: of(reports, 'test_videotransform')
+    turned = root / 'turned.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-display_rotation', '90', '-i', str(media), '-c', 'copy',
+                    str(turned)], check=True, timeout=60)
+    shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'rotate'
+    shots.mkdir(parents=True, exist_ok=True)
+    for route, source in (('native', media), ('mpv', fallback), ('turned', turned)):
+        shotdir = root / f'rotate-shots-{route}'
+        shutil.rmtree(shotdir, ignore_errors=True)
+        shotdir.mkdir()
+        # Seam launches hold the window still (benchmark mode suppresses the
+        # hug), so the check is the size the window's aspect lock, hug and
+        # Fit to Screen all work from (videoNaturalSize, `vnat`).
+        script = ('pause:0@2200,videotransform:0@200,action:0:rotateRight@1,videotransform:0@600,report@1,'
+                  'action:0:flipHorizontal@1,videotransform:0@500,action:0:saveScreenshot@200,'
+                  f'videograb:0:{shots}/{route}-rotated.png@600,'
+                  'action:0:deinterlace@1,videotransform:0@300,menu@1,'
+                  'action:0:rotateLeft@1,action:0:rotateLeft@1,videotransform:0@500,'
+                  f'load:0:{root}/last.mp4@1,videotransform:0@2200')
+        _, reports, _ = run(f'rotate-{route}', source, script, ms=9500, WAM_TEST_SCREENSHOT_DIR=shotdir,
+                            WAM_TEST_GEOMETRY='640x360+2400+300')
+        t = transforms(reports)
+        print(route, [(r['rotation'], r['fliph'], r['size'], r['layerturn'], r['geom'], r['mpv']) for r in t], flush=True)
+        native = route != 'mpv'
+        base = '180x320' if route == 'turned' else '320x180'
+        side = '320x180' if route == 'turned' else '180x320'
+        check(t[0]['size'] == base and t[0]['native'] == (1 if native else 0), f'{route}: starts at {base}: {t[0]}')
+        check(t[1]['rotation'] == 90 and t[1]['size'] == side, f'{route}: Rotate Right turns the display size: {t[1]}')
+        check(windows(reports)[0]['vnat'] == side, f'{route}: the window shapes itself to the turned picture: '
+              + windows(reports)[0]['vnat'])
+        if native:
+            # The track's own turn (ffmpeg's display_rotation 90 is 270
+            # clockwise) plus the user's quarter turn; a mirror reads >= 1000.
+            first_turn = (t[0]['layerturn'] + 90) % 360
+            check(t[0]['layerturn'] == (270 if route == 'turned' else 0) and t[1]['layerturn'] == first_turn
+                  and t[2]['layerturn'] >= 1000,
+                  f'{route}: the layer carries track + user turn, then the mirror: {t[1]} {t[2]}')
+        else:
+            # A screen left-right mirror under a quarter turn is a source
+            # top-bottom one (vf runs before video-rotate).
+            check(t[1]['mpv']['rotate'] == 90 and 'vflip' in str(t[2]['mpv']['vf']),
+                  f'mpv: video-rotate 90 and the mirror in the vf chain: {t[1]["mpv"]} {t[2]["mpv"]}')
+            check(t[1]['layerturn'] == -1, 'mpv: no native layer')
+        files = list(shotdir.glob('*.png'))
+        check(len(files) == 1, f'{route}: one screenshot: {files}')
+        if files:
+            wh = subprocess.run([a.ffmpeg.replace('ffmpeg', 'ffprobe'), '-v', 'error', '-select_streams', 'v',
+                                 '-show_entries', 'stream=width,height', '-of', 'csv=p=0', str(files[0])],
+                                check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+            check(wh == side.replace('x', ','), f'{route}: the screenshot is the turned picture {side}: {wh}')
+            shutil.copyfile(files[0], shots / f'{route}-screenshot.png')
+            pixels = {}
+            for name in ('native', 'mpv'):
+                if (shots / f'{name}-screenshot.png').exists() and name != route:
+                    pixels[name] = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(shots / f'{name}-screenshot.png'),
+                                                   '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                                                  check=True, capture_output=True, timeout=60).stdout
+            if route == 'mpv' and 'native' in pixels:
+                mine = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(files[0]), '-f', 'rawvideo', '-pix_fmt',
+                                       'rgb24', '-'], check=True, capture_output=True, timeout=60).stdout
+                # The same turn and mirror on both routes (the frames differ by
+                # a few ms at most, so compare coarsely).
+                diff = sum(abs(x - y) for x, y in zip(mine[::97], pixels['native'][::97])) / len(mine[::97])
+                check(diff < 40, f'mpv and native screenshots show the same orientation: {diff}')
+        items = [i for m in of(reports, 'test_menu') if m['title'] == 'View' for i in m['items']]
+        if native:
+            check(t[3]['deinterlace'] == 0 and '[ ] Deinterlace (compatibility route only) (disabled)' in items,
+                  f'{route}: Deinterlace is disabled with its reason: {items}')
+        else:
+            check(t[3]['deinterlace'] == 1 and t[3]['mpv']['deinterlace'] == 'yes', f'mpv: deinterlace on: {t[3]}')
+        check(t[4]['rotation'] == 270 and t[4]['size'] == side, f'{route}: two Rotate Left steps: {t[4]}')
+        check(t[5]['rotation'] == 0 and not t[5]['fliph'] and t[5]['size'] == '320x180',
+              f'{route}: the next file starts unturned: {t[5]}')
+        grabs = of(reports, 'test_videograb')
+        print(route, 'videograb saved', grabs and grabs[0]['saved'], flush=True)
+elif case == 'pinch':
+    # Trackpad pinch: out enters full screen, in leaves it, in while windowed
+    # is Actual Size; a small pinch does nothing; the scroll-gesture
+    # preference turns it off. Delivered as native gesture events.
+    pinches = lambda reports: of(reports, 'test_pinch')
+    _, reports, _ = run(case, media, 'pause:0@1800,pinch:0:1.05@100,pinch:0:1.6@100,report@2500,'
+                        'pinch:0:0.6@1,report@2500,pinch:0:0.6@1', ms=9000, WAM_TEST_GEOMETRY='800x450+2400+300')
+    p_, rows = pinches(reports), windows(reports)
+    print([(r['scale'], r['outcome']) for r in p_], [r['fullscreen'] for r in rows], flush=True)
+    check([r['outcome'] for r in p_] == ['none', 'fullscreen', 'windowed', 'actualsize'],
+          'Pinch out: full screen; in: windowed, then Actual Size; small: nothing: ' + str(p_))
+    check(rows[0]['fullscreen'] == 1 and rows[1]['fullscreen'] == 0, 'The window really entered and left full screen')
+    home = root / 'pinch-off-home'
+    shutil.rmtree(home, ignore_errors=True)
+    (home / 'Library/Application Support/WAM').mkdir(parents=True)
+    (home / 'Library/Application Support/WAM/state.tsv').write_text('scroll_gestures 0\n')
+    _, reports, _ = run('pinch-off', media, 'pause:0@1800,pinch:0:1.6@100,report@1500', ms=4000, home=home)
+    check(pinches(reports)[0]['enabled'] == 0 and pinches(reports)[0]['outcome'] == '' and
+          windows(reports)[-1]['fullscreen'] == 0, 'The scroll-gesture preference turns pinch off too')
+elif case == 'shotformats':
+    # Screenshots of an HDR (HEVC 10-bit PQ BT.2020), a rotate-metadata and a
+    # non-square-pixel clip, on the native route and (through an injected
+    # refusal) on mpv. HDR is written as 8-bit SDR tagged sRGB on both routes:
+    # native tone-maps with Core Image (highlights compressed); mpv's 16-bit
+    # PQ PNG is converted by Qt's colour management (clips above SDR white).
+    probe = a.ffmpeg.replace('ffmpeg', 'ffprobe')
+    def shot(name, source, extra_script=''):
+        folder = root / f'shotformats-{name}'
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
+        log, reports, samples = run(f'shotformats-{name}', source,
+                                    f'{extra_script}pause:0@2600,action:0:saveScreenshot@700,report@1500,menu@1',
+                                    ms=8500, WAM_TEST_SCREENSHOT_DIR=folder)
+        files = list(folder.glob('*.png'))
+        check(len(files) == 1, f'{name}: one screenshot: {files} {[n["notice"] for n in notices(reports)]}')
+        if not files:
+            return None, None, reports
+        info = json.loads(subprocess.run([probe, '-v', 'error', '-select_streams', 'v', '-show_entries',
+                                          'stream=width,height,pix_fmt', '-of', 'json', str(files[0])],
+                                         check=True, capture_output=True, text=True, timeout=60).stdout)['streams'][0]
+        return files[0], info, reports
+    def mean_rgb(path):
+        raw = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(path), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                             check=True, capture_output=True, timeout=60).stdout
+        return [sum(raw[i::3]) / (len(raw) // 3) for i in range(3)]
+    def has_srgb_profile(path):
+        data = Path(path).read_bytes()
+        return b'iCCP' in data or b'sRGB' in data
+    # A flat field at PQ code 0.58 (about 200 nits, SDR reference white).
+    # Matrix-only (no tone map) that is ~148 in 8-bit; tone-mapped to SDR it
+    # lands near white.
+    hdr = root / 'pq-hevc10.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0x8f8f8f:s=320x180:r=30', '-t', '5',
+                    '-c:v', 'libx265', '-x265-params',
+                    'log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc', '-pix_fmt', 'yuv420p10le', '-tag:v', 'hvc1',
+                    '-color_primaries', 'bt2020', '-color_trc', 'smpte2084', '-colorspace', 'bt2020nc', str(hdr)],
+                   check=True, timeout=120)
+    turned = root / 'turned.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-display_rotation', '90', '-i', str(media), '-c', 'copy',
+                    str(turned)], check=True, timeout=60)
+    sar = root / 'anamorphic.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=720x480:rate=30', '-t', '5',
+                    '-vf', 'setsar=32/27', '-c:v', 'libx264', '-preset', 'ultrafast', str(sar)], check=True, timeout=60)
+    results = {}
+    for route, prefix in (('native', ''), ('mpv', 'nativefail:0@1800,')):
+        for name, source in (('hdr', hdr), ('turned', turned), ('sar', sar)):
+            path, info, reports = shot(f'{name}-{route}', source, prefix)
+            row = windows(reports)[-1]
+            results[(name, route)] = (info, path and mean_rgb(path), path and has_srgb_profile(path), row['vnat'])
+            print(name, route, results[(name, route)], flush=True)
+    for route in ('native', 'mpv'):
+        info, rgb, tagged, vnat = results[('hdr', route)]
+        check(info and info['pix_fmt'] in ('rgb24', 'rgba') and min(rgb) > 175,
+              f'{route}: HDR is tone-mapped to 8-bit SDR (mean {rgb}, {info})')
+        check(tagged, f'{route}: the HDR PNG carries an sRGB profile')
+        info, _, _, vnat = results[('turned', route)]
+        check(info and (info['width'], info['height']) == (180, 320), f'{route}: rotate metadata is honoured: {info}')
+        info, _, _, vnat = results[('sar', route)]
+        w, h = (int(x) for x in vnat.split('x'))
+        check(info and (info['width'], info['height']) == (w, h) and abs(w / h - 16 / 9) < 0.01,
+              f'{route}: SAR 32:27 is shown and saved at {vnat}: {info}')
+elif case == 'scenegraph':
+    # The native scene-graph presentation keeps no frame to read back and
+    # cannot turn its picture: those commands are disabled and say why.
+    _, reports, samples = run(case, media, 'report@2200,menu@1', ms=3500, WAM_PRESENTATION='scenegraph')
+    menus = {m['title']: m['items'] for m in of(reports, 'test_menu')}
+    print(menus.get('File'), menus.get('View'), flush=True)
+    check(windows(reports)[-1]['media'] == 1, 'The file plays on the scene-graph route')
+    check('Save Screenshot (unavailable with scene-graph presentation) (disabled)' in menus.get('File', []) and
+          'Copy Screenshot (unavailable with scene-graph presentation) (disabled)' in menus.get('File', []),
+          'Screenshots are disabled with the reason: ' + str(menus.get('File')))
+    check('Rotate Right (unavailable with scene-graph presentation) (disabled)' in menus.get('View', []),
+          'Rotate is disabled with the reason: ' + str(menus.get('View')))
+elif case == 'subdropmulti':
+    # Several videos dropped with subtitle files: each subtitle attaches to
+    # the video it is named for when that video plays (on either route); one
+    # that matches none is named in a notice.
+    folder = root / 'multidrop'
+    folder.mkdir(exist_ok=True)
+    shutil.copyfile(media, folder / 'alpha.mp4')
+    shutil.copyfile(fallback, folder / 'beta.wmv')
+    (folder / 'alpha.en.srt').write_text('1\n00:00:00,000 --> 00:00:19,900\nAlpha cue\n')
+    (folder / 'Beta.srt').write_text('1\n00:00:00,000 --> 00:00:19,900\nBeta cue\n')
+    (folder / 'orphan.srt').write_text('1\n00:00:00,000 --> 00:00:19,900\nOrphan cue\n')
+    _, reports, _ = run(case, [], f'drop:0:{folder}/orphan.srt;{folder}/alpha.mp4;{folder}/Beta.srt;'
+                        f'{folder}/alpha.en.srt;{folder}/beta.wmv@1500,report@2500,action:0:nextFile@1,report@3000',
+                        ms=8500)
+    subs, rows = of(reports, 'test_subtitles'), windows(reports)
+    check(rows[0]['source'] == 'alpha.mp4' and subs[0]['text'] == 'Alpha cue', f'alpha plays with its sidecar: {subs[0]}')
+    check(rows[1]['source'] == 'beta.wmv' and subs[1]['text'] == 'Beta cue', f'beta (mpv) gets its own: {subs[1]}')
+    check(not any('Orphan' in t['label'] for t in subs[0]['tracks'] + subs[1]['tracks']),
+          'The unmatched file is attached to neither')
+    check(any('orphan.srt' in n['notice'] for n in notices(reports)), 'The unmatched subtitle is named in a notice')
 elif case == 'openseek':
     # open(); pause(); then pause() and a seek as soon as the open lands. The
     # pause made during the open must reach the open's start, and the start's

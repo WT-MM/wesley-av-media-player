@@ -230,6 +230,11 @@ public:
   static constexpr std::size_t kMaximumSidecarScanEntries{4096};
   [[nodiscard]] static std::vector<std::filesystem::path>
   findSidecars(const std::filesystem::path &media);
+  // The naming rule findSidecars applies, wherever the two files are: 1 the
+  // exact stem, 2 "<stem>.<tag>", 0 not a sidecar of `media`. Several
+  // dropped videos use it to share out dropped subtitle files.
+  [[nodiscard]] static int sidecarMatch(const std::filesystem::path &subtitle,
+                                        const std::filesystem::path &media);
 
 signals:
   // The cue set changed (a load finished, or was cleared). The controller

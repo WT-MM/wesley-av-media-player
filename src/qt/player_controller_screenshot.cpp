@@ -13,6 +13,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTimer>
+#include <QTransform>
+#include <QColorSpace>
 
 namespace wam::qt {
 
@@ -67,6 +69,22 @@ void PlayerController::mpvScreenshotFinished(std::uint64_t id, int error) {
   if (error >= 0)
     image.load(pending.staging, "PNG");
   QFile::remove(pending.staging);
+  // mpv's screenshot carries the vf chain (the flips) but neither the file's
+  // rotation metadata nor video-rotate, both applied only at output: turn it
+  // here, as the window shows it.
+  const int turn = (static_cast<int>(mpv_.intProperty("video-dec-params/rotate").value_or(0)) +
+                    video_rotation_) % 360;
+  if (!image.isNull() && turn % 90 == 0 && turn != 0)
+    image = image.transformed(QTransform().rotate(turn));
+  // mpv writes an HDR frame as a high-bit-depth PNG still in its PQ/HLG
+  // BT.2020 encoding. Converted here to 8-bit sRGB through Qt's colour
+  // management, so a screenshot is SDR sRGB on both routes (the native route
+  // tone-maps with Core Image).
+  if (!image.isNull() && video_hdr_) {
+    const bool hlg = mpv_.stringProperty("video-params/gamma").value_or(QString()) == QLatin1String("hlg");
+    image.setColorSpace(QColorSpace(hlg ? QColorSpace::Bt2100Hlg : QColorSpace::Bt2100Pq));
+    image = image.convertedToColorSpace(QColorSpace(QColorSpace::SRgb), QImage::Format_RGBA8888);
+  }
   if (image.isNull())
     return setLastNotice((pending.copy ? QStringLiteral("Screenshot not copied")
                                        : QStringLiteral("Screenshot not saved")) +

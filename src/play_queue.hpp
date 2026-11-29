@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -59,6 +60,10 @@ class PlayQueue {
   bool remove(int index);
   bool jumpTo(int index) noexcept;
   void clear() noexcept;
+  // Shuffle: the playing entry moves to the front and stays the playing one;
+  // every other entry follows in a random order drawn from `seed` (the same
+  // seed always gives the same order, on every platform).
+  void shuffle(std::uint64_t seed);
 
   // The entry Next File would play: the following one, wrapping only under
   // Repeat All. -1 when there is none.
@@ -86,5 +91,8 @@ class PlayQueue {
 // may block on a network volume: never call it on the GUI thread.
 inline constexpr std::size_t kMaxScannedEntries = 50000;
 [[nodiscard]] std::vector<std::string> siblingMediaFiles(const std::filesystem::path& file);
+// The media files directly inside `folder`, natural-sorted, by the same rules
+// and bounds (Add Folder… in the queue panel). Off the GUI thread too.
+[[nodiscard]] std::vector<std::string> folderMediaFiles(const std::filesystem::path& folder);
 
 }  // namespace wam

@@ -26,13 +26,13 @@ records what branch feat/player-features did about it.
 | 11 | Open Recent | missing | med | S–M / low | done: File > Open Recent (10, newest first, missing files greyed, Clear Menu), persisted in the state store, also noted with macOS outside tests |
 | 12 | Audio track selection | missing | high | L / high on native (the native pipeline admits one audio track at open; switching needs a re-open with a track preference through the dispatcher) | done: Audio menu (radio per track: number, title, language, codec, layout); mpv `aid`; native lists the file's tracks with the backend's own ids (side-lane reader) and re-opens at the same position and play state with `preferredAudio`, verified against the session descriptor (notice + mark back when not taken; a track no native engine plays moves the file to mpv at the same place) |
 | 13 | Remember per-file audio/subtitle track and volume | missing (resume position only) | low-med | M / low | done: per-file memory in the state store (key = absolute path, 200 entries / 256 KiB, LRU, clamped on load, a corrupt record drops only cache data): audio track (native: `preferredAudio` at open, no second re-open; mpv: `aid`), subtitle track or Off (embedded by ordinal, sidecar by name, restored after sidecars attach), subtitle delay; volume and speed behind Preferences toggles (default off); the A–B loop is not kept |
-| 14 | Queue panel with drag-to-reorder, shuffle | missing | low-med | M–L / low | not done: Up Next menu covers jump-to; a panel with reordering is its own UI project |
-| 15 | Subtitle size / position | missing | low-med | S–M / low | not done |
+| 14 | Queue panel with drag-to-reorder, shuffle | missing | low-med | M–L / low | done (feat/player-features-ui): View > Queue panel (Q): reorder (drag, ⌥/⌘↑↓), remove, Clear, seeded Shuffle, Add Files/Folder, QuickLook thumbnails, keyboard + VoiceOver; remembered across launches behind a preference (default off) |
+| 15 | Subtitle size / position | missing | low-med | S–M / low | done (feat/player-features-ui): = / − size, ⇧↑/⇧↓ raise, Subtitles menu and Settings, persisted and clamped; one layer serves both routes; bitmap subtitles keep their own size |
 | 16 | Audio delay | missing | low | S on mpv / L on native (audio is the master clock) | mpv: done (K/J ±100 ms within ±10 s, reset, OSD, `audio-delay`, per window). Native: disabled with the reason in the Audio menu; no safe hook exists (see notes) |
 | 17 | Audio output device selection | missing (follows the system default) | low-med | L / medium (native AudioUnit device binding) | done: Audio > Output Device (System Default, following the system, plus each CoreAudio output device), app-wide, saved by UID; mpv `audio-device`; native binds a HAL output unit to the device at configure and a playing session re-opens where it was; a device leaving falls back to the default with a notice and is taken back when it returns (device-list listener); test launches use a fake list |
-| 18 | Video rotate / flip | missing (container rotation is honoured) | low | M / medium | not done |
-| 19 | Deinterlace | missing on native; mpv could | low | M / medium | not done |
-| 20 | Trackpad gestures beyond scroll (pinch to fit/full screen) | partial (scroll volume/seek) | low | S / low | not done |
+| 18 | Video rotate / flip | missing (container rotation is honoured) | low | M / medium | done (feat/player-features-ui): ⌘L/⌘R, ⇧⌘H/⇧⌘V, per window, reset per file; native layer transform composed with the track's, mpv video-rotate + vf; window and screenshots follow; disabled with reason on the scene-graph presentation |
+| 19 | Deinterlace | missing on native; mpv could | low | M / medium | done on mpv (feat/player-features-ui): View > Deinterlace; disabled with its reason on the native route (VideoToolbox does not deinterlace) |
+| 20 | Trackpad gestures beyond scroll (pinch to fit/full screen) | partial (scroll volume/seek) | low | S / low | done (feat/player-features-ui): pinch out = full screen, pinch in = leave it / Actual Size, behind the scroll-gesture preference; two-finger horizontal scroll already seeks |
 | — | Playback-speed presets with pitch correction | **have** (0.25–4×, presets, Preferences toggle) | | | — |
 | — | Resume position | **have** (state store, 200 entries) | | | — |
 | — | Frame step, volume boost, scrub previews, full screen, multiple windows | **have** | | | — |
@@ -70,3 +70,12 @@ records what branch feat/player-features did about it.
   compatibility engine".
 - No new parser was needed (all chapter parsing extends the existing C++
   Matroska and MP4 readers), so no Rust component was added.
+- Second pass (feat/player-features-ui): text subtitles are drawn by WAM's
+  own layer on both routes (mpv's sub-visibility is pinned off), so subtitle
+  size and position are one QML multiplier/offset rather than mpv's
+  sub-scale/sub-pos; the system caption style multiplies into the same
+  font size. Screenshots: disabled with reason on the scene-graph
+  presentation; HDR is written as 8-bit SDR tagged sRGB on both routes
+  (native: Core Image tone map; mpv: Qt colour conversion of mpv's 16-bit
+  PQ PNG, which clips above SDR white); rotation metadata, user rotation and
+  non-square pixels are honoured on both routes.
