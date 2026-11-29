@@ -53,7 +53,7 @@ void forEachBox(std::string_view d, std::size_t begin, std::size_t end,
     } else if (size == 0) {
       size = end - offset;
     }
-    if (size < header || offset + size > end) return;
+    if (size < header || size > end - offset) return;  // no wrap: offset <= end
     fn(Box{type, offset + header, offset + static_cast<std::size_t>(size)});
     offset += static_cast<std::size_t>(size);
   }
@@ -283,7 +283,7 @@ struct TrackTiming {
     } else if (size == 0) {
       size = fileSize - offset;
     }
-    if (size < headerBytes || offset + size > fileSize) return false;
+    if (size < headerBytes || size > fileSize - offset) return false;
     if (type == "moov") {
       if (size > kMaximumMoovBytes) return false;
       out->assign(static_cast<std::size_t>(size), '\0');

@@ -555,7 +555,7 @@ PesStatus decodePesHeader(std::span<const std::byte> bytes,
   header.streamId = byteAt(bytes, 3);
   header.packetLength = readBigEndian16(bytes, 4);
   if (!pesStreamIdHasHeader(header.streamId)) {
-    header.headerBytes = static_cast<std::uint8_t>(kMinimumPesHeaderBytes);
+    header.headerBytes = static_cast<std::uint16_t>(kMinimumPesHeaderBytes);
     return PesStatus::Ok;
   }
   if (bytes.size() < 9) {
@@ -571,13 +571,10 @@ PesStatus decodePesHeader(std::span<const std::byte> bytes,
   const std::uint8_t flags2 = byteAt(bytes, 7);
   const std::uint8_t optionalLength = byteAt(bytes, 8);
   const std::size_t total = 9U + static_cast<std::size_t>(optionalLength);
-  if (total > std::numeric_limits<std::uint8_t>::max()) {
-    return PesStatus::Malformed;
-  }
   if (bytes.size() < total) {
     return PesStatus::Incomplete;
   }
-  header.headerBytes = static_cast<std::uint8_t>(total);
+  header.headerBytes = static_cast<std::uint16_t>(total);
 
   const std::uint8_t timestampFlags =
       static_cast<std::uint8_t>((flags2 >> 6) & 0x03U);
@@ -676,18 +673,28 @@ AccessUnitScan scanMpeg2AccessUnit(std::span<const std::byte> unit) noexcept {
 bool nextAnnexBNal(std::span<const std::byte> unit, std::uint32_t from,
                    MediaCodec codec, AnnexBNal& nal) noexcept {
   nal = AnnexBNal{};
-  const std::size_t start = findStartCode(unit, from);
-  if (start + 3 >= unit.size()) {
-    return false;
-  }
-  const std::size_t payload = start + 3;
-  const std::size_t next = findStartCode(unit, payload);
-  // A four-byte start code is a three-byte one preceded by a zero; the extra
-  // zero belongs to the start code, not to the previous NAL.
-  std::size_t end = next;
-  if (end > payload && end < unit.size() && end > 0 &&
-      unit[end - 1] == std::byte{0x00}) {
-    --end;
+  std::size_t start = findStartCode(unit, from);
+  std::size_t payload = 0;
+  std::size_t end = 0;
+  // An empty NAL (a start code straight after a start code) carries nothing;
+  // skip it so every caller sees the same NALs and none stops early.
+  for (;;) {
+    if (start + 3 >= unit.size()) {
+      return false;
+    }
+    payload = start + 3;
+    const std::size_t next = findStartCode(unit, payload);
+    // A NAL never ends in a zero byte (H.264 7.4.1, H.265 7.4.2), so zeros
+    // before the next start code or the end of the unit are the start code's
+    // zero_byte or trailing_zero_8bits, never payload.
+    end = next;
+    while (end > payload && unit[end - 1] == std::byte{0x00}) {
+      --end;
+    }
+    if (end > payload) {
+      break;
+    }
+    start = next;
   }
   nal.offset = static_cast<std::uint32_t>(payload);
   nal.size = static_cast<std::uint32_t>(end - payload);

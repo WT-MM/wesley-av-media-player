@@ -39,6 +39,9 @@ public:
   // least 16. See the static_asserts in native_audio_output.hpp, which are
   // the enforcing statement of exactly this inequality.
   static constexpr std::size_t kSlabCount = 16;
+  // Slots are cursor % kSlabCount over free-running 64-bit cursors; a power
+  // of two keeps that mapping continuous across cursor wrap.
+  static_assert((kSlabCount & (kSlabCount - 1U)) == 0U);
   static constexpr std::size_t kSamplesPerSlab = kFramesPerSlab * kChannels;
   static constexpr std::size_t kPcmPayloadBytes =
       kSlabCount * kSamplesPerSlab * sizeof(float);
