@@ -15,3 +15,7 @@ path = "src/bin/wsc_vt.rs"
 
 [dependencies]
 wsc = { path = "../wsc" }
+
+[[bin]]
+name = "wsc-soak"
+path = "src/bin/wsc_soak.rs"

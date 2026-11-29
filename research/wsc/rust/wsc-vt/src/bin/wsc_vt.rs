@@ -3,6 +3,8 @@
 //!   wsc-vt encode -s WxH [-c 3|4] [-r FPS] [-t N] [--bpp B] [--no-hybrid] [--stats] -i in.raw -o out.wsc
 //!   wsc-vt decode [-t N] [--no-vt] [--regions FILE] [--stats] -i in.wsc -o out.raw
 //!   wsc-vt rt -s WxH [-c 3|4] -r FPS -i in.raw [--frames N] [--seconds S] [-t N] [--bpp B] [--no-hybrid]
+//! `--low-power` (encode, rt): EncoderConfig::low_power() with 32 px tiles.
+//! `--async` (encode, rt): region AUs are collected one frame late (EncoderConfig::async_regions).
 //! Without a hardware HEVC encoder, encode writes a plain v2 stream (pure WSC) and says so.
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -68,6 +70,15 @@ fn parse(a: &[String]) -> Opts {
                 o.hybrid = false;
                 flag = false;
             }
+            "--low-power" => {
+                o.cfg = o.cfg.low_power();
+                o.s.tile_log2 = 5;
+                flag = false;
+            }
+            "--async" => {
+                o.cfg.async_regions = true;
+                flag = false;
+            }
             "--no-vt" => {
                 o.vt_dec = false;
                 flag = false;
@@ -106,6 +117,7 @@ fn encode(a: &[String]) {
     let mut buf = e.header();
     fo.write_all(&buf).unwrap_or_else(|e| die(&e.to_string()));
     let (mut total, mut rbytes, mut nreg, mut n, mut t) = (buf.len() as u64, 0u64, 0u64, 0u64, 0f64);
+    let mut secs = [0f64; 5];
     let mut frame = vec![0u8; fb];
     while fi.read_exact(&mut frame).is_ok() {
         buf.clear();
@@ -116,6 +128,9 @@ fn encode(a: &[String]) {
         frame = rec.unwrap_or_else(|| vec![0u8; fb]);
         rbytes += u64::from(st.region_bytes);
         nreg += u64::from(st.regions);
+        for (s, v) in secs.iter_mut().zip(st.seconds) {
+            *s += v;
+        }
         fo.write_all(&buf).unwrap_or_else(|e| die(&e.to_string()));
         total += buf.len() as u64;
         n += 1;
@@ -128,6 +143,13 @@ fn encode(a: &[String]) {
             "frames={n} bytes={total} region_bytes={rbytes} region_frames={nreg} version={} codec_s={t:.4} codec_fps={:.2}",
             o.s.version,
             n as f64 / t.max(1e-9)
+        );
+        eprintln!(
+            "seconds analysis+regions={:.3} model+region-wait={:.3} tables={:.3} entropy+assembly={:.3}",
+            secs[0] + secs[1],
+            secs[2],
+            secs[3],
+            secs[4]
         );
     }
 }
@@ -196,6 +218,9 @@ fn rt(a: &[String]) {
     let total = (o.seconds * f64::from(fps)).round() as usize;
     let period = Duration::from_secs_f64(1.0 / f64::from(fps));
     let (mut lat, mut late, mut bytes, mut rbytes) = (Vec::with_capacity(total), 0usize, 0u64, 0u64);
+    // frame time = encode call duration; e2e = capture due -> that frame's record is in `out`
+    let (mut ft, mut e2e) = (Vec::with_capacity(total), Vec::with_capacity(total));
+    let mut dues = std::collections::VecDeque::new();
     let mut spare: Option<Vec<u8>> = None;
     let start = Instant::now() + Duration::from_millis(50);
     for k in 0..total {
@@ -219,7 +244,17 @@ fn rt(a: &[String]) {
         let mut fr = spare.take().unwrap_or_else(|| vec![0u8; fb]);
         fr.copy_from_slice(&frames[idx]);
         out.clear();
+        dues.push_back(due);
+        let c0 = Instant::now();
         let (st, rec) = e.encode_owned(fr, &mut out, false).unwrap_or_else(|e| die(&e.to_string()));
+        let c1 = Instant::now();
+        ft.push((c1 - c0).as_secs_f64() * 1e3);
+        let mut p = 0;
+        while let Some(fh) = wsc::frame_header(&out[p..]) {
+            let d = dues.pop_front().unwrap_or(due);
+            e2e.push(c1.saturating_duration_since(d).as_secs_f64() * 1e3);
+            p += FRAME_HEADER_SIZE + fh.payload as usize;
+        }
         spare = rec;
         bytes += out.len() as u64;
         rbytes += u64::from(st.region_bytes);
@@ -230,18 +265,27 @@ fn rt(a: &[String]) {
         lat.push(l.as_secs_f64() * 1e3);
     }
     let wall = start.elapsed().as_secs_f64();
-    lat.sort_by(|a, b| a.total_cmp(b));
-    let q = |p: f64| lat[((lat.len() - 1) as f64 * p) as usize];
+    for v in [&mut lat, &mut ft, &mut e2e] {
+        v.sort_by(|a, b| a.total_cmp(b));
+    }
+    let q = |v: &[f64], p: f64| if v.is_empty() { 0.0 } else { v[((v.len() - 1) as f64 * p) as usize] };
     let secs = total as f64 / f64::from(fps);
     println!(
-        "frames={total} wall_s={wall:.2} late={late} late_pct={:.2} lat_ms_p50={:.2} lat_ms_p99={:.2} lat_ms_max={:.2} mbit_s={:.2} region_mbit_s={:.2} version={}",
+        "frames={total} wall_s={wall:.2} late={late} late_pct={:.2} frame_ms_p50={:.2} frame_ms_p95={:.2} frame_ms_p99={:.2} e2e_ms_p50={:.2} e2e_ms_p95={:.2} e2e_ms_p99={:.2} lat_ms_p50={:.2} lat_ms_p99={:.2} lat_ms_max={:.2} mbit_s={:.2} region_mbit_s={:.2} version={} async={}",
         100.0 * late as f64 / total as f64,
-        q(0.5),
-        q(0.99),
+        q(&ft, 0.5),
+        q(&ft, 0.95),
+        q(&ft, 0.99),
+        q(&e2e, 0.5),
+        q(&e2e, 0.95),
+        q(&e2e, 0.99),
+        q(&lat, 0.5),
+        q(&lat, 0.99),
         lat[lat.len() - 1],
         bytes as f64 * 8.0 / 1e6 / secs,
         rbytes as f64 * 8.0 / 1e6 / secs,
-        o.s.version
+        o.s.version,
+        o.cfg.async_regions
     );
 }
 
