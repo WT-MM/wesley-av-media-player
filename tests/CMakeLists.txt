@@ -244,6 +244,11 @@ if(TARGET wam_native_core)
     mpegts_demuxer_test.cpp)
   target_link_libraries(wam_mpegts_demuxer_test PRIVATE wam_native_core)
   add_test(NAME mpegts_demuxer COMMAND wam_mpegts_demuxer_test)
+  # Bug properties: each fixed bug restated as a rule over generated inputs
+  # (docs/bug-properties.md). WAM_PROPERTY_SEED=<seed> replays one case.
+  add_executable(wam_bug_properties_mpegts_test bug_properties_mpegts_test.cpp)
+  target_link_libraries(wam_bug_properties_mpegts_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_mpegts COMMAND wam_bug_properties_mpegts_test)
   set(WAM_MPEGTS_FIXTURE_DIR "${PROJECT_BINARY_DIR}/mpegts-fixtures-v1")
   add_test(NAME mpegts_fixture_setup
     COMMAND "${Python3_EXECUTABLE}"
