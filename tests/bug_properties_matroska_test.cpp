@@ -986,7 +986,15 @@ void segmentDirectoryMatchesTheWholeDocumentParse() {
 // about a million Blocks was refused for being long. Rule: an open's verdict
 // and its read count do not depend on how many Blocks a Cluster holds: the
 // same Cluster layout with any number of extra (unselected) Blocks per
-// Cluster, past a million in all, prepares with exactly the same reads.
+// Cluster, past a million in all, prepares with reads bounded by the Cluster
+// count alone. Since #54 preparation reads header fields through 16 KiB page
+// windows, so a read is a page: extra Blocks move each Cluster's head, the
+// in-Cluster offsets its Cue proof reads, and the tail after the last Cluster
+// onto pages of their own. Measured: at most 2 pages per Cluster with up to
+// 400 Blocks each and 4-6 with 166,667 to 1,000,002, flat in the Block
+// count; the bound is 6 per Cluster plus 2. Walking the Blocks instead
+// touches every page of the Clusters, over a hundred per Cluster in the
+// million-Block cases.
 void openCostDoesNotGrowWithBlocks() {
   forAll("M-21 open reads do not grow with the Blocks in a Cluster", 0xB2100,
          40, [](Random& random, std::ostream& describe) {
@@ -1003,8 +1011,9 @@ void openCostDoesNotGrowWithBlocks() {
     const PreparedFixture full = prepareFixture(spec);
     describe << " -> " << full.outcome.message << ", " << full.reader->reads
              << " reads against " << bare.reader->reads;
-    return !refused(bare) && !refused(full) &&
-           full.reader->reads == bare.reader->reads;
+    const std::size_t bound =
+        bare.reader->reads + 6 * spec.clusterTimestamps.size() + 2;
+    return !refused(bare) && !refused(full) && full.reader->reads <= bound;
   });
 }
 
