@@ -396,7 +396,6 @@ NativeMediaDispatcher::NativeMediaDispatcher(
   if (source_ == nullptr || video_ == nullptr || audio_ == nullptr) {
     stats_.state = NativeMediaDispatcherState::Failed;
     stats_.failure = NativeMediaDispatcherFailure::MissingDependency;
-    stats_.lastAction = NativeMediaDispatcherAction::Failed;
     stats_.lastWait = NativeMediaDispatcherWait::Terminal;
   }
 }
@@ -421,7 +420,6 @@ NativeMediaDispatcherOpenOutcome NativeMediaDispatcher::openLocalFile(
     return result;
   }
 
-  saturatingIncrement(stats_.openAttempts);
   stats_.generation = generation;
   stats_.refusal = MediaRefusalClass::None;
   failure_message_.clear();
@@ -481,7 +479,6 @@ NativeMediaDispatcherOpenOutcome NativeMediaDispatcher::openLocalFile(
     case MediaSourceOpenStatus::Cancelled:
       operation_generation_.store(0, std::memory_order_release);
       stats_.state = NativeMediaDispatcherState::Cancelled;
-      stats_.lastAction = NativeMediaDispatcherAction::Cancelled;
       stats_.lastWait = NativeMediaDispatcherWait::Terminal;
       result.status = NativeMediaDispatcherOpenStatus::Cancelled;
       return result;
@@ -739,7 +736,6 @@ NativeMediaDispatcherOpenOutcome NativeMediaDispatcher::openLocalFile(
     resetGenerationFacts();
     stats_.state = NativeMediaDispatcherState::Ready;
     stats_.failure = NativeMediaDispatcherFailure::None;
-    stats_.lastAction = NativeMediaDispatcherAction::Idle;
     stats_.lastWait = NativeMediaDispatcherWait::CallAgain;
     result.actualDecodeStart = timeline->actualDecodeStart;
     result.timeline = *timeline;
@@ -902,7 +898,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::step(
 
   try {
     installPending(source_->readNext(stats_.generation));
-    saturatingIncrement(stats_.sourceReads);
   } catch (...) {
     failure_message_ = "source readNext threw";
     return failStep(NativeMediaDispatcherFailure::SourceRead);
@@ -934,7 +929,6 @@ NativeMediaDispatcherSeekOutcome NativeMediaDispatcher::seek(
     operation_generation_.store(0, std::memory_order_release);
     stats_.state = NativeMediaDispatcherState::Failed;
     stats_.failure = NativeMediaDispatcherFailure::Seek;
-    stats_.lastAction = NativeMediaDispatcherAction::Failed;
     stats_.lastWait = NativeMediaDispatcherWait::Terminal;
     result.status = NativeMediaDispatcherSeekStatus::Failed;
     return result;
@@ -947,7 +941,6 @@ NativeMediaDispatcherSeekOutcome NativeMediaDispatcher::seek(
     operation_generation_.store(0, std::memory_order_release);
     stats_.state = NativeMediaDispatcherState::Failed;
     stats_.failure = NativeMediaDispatcherFailure::Seek;
-    stats_.lastAction = NativeMediaDispatcherAction::Failed;
     stats_.lastWait = NativeMediaDispatcherWait::Terminal;
     source_->requestCancel(request.generation);
     result.status = NativeMediaDispatcherSeekStatus::Failed;
@@ -966,7 +959,6 @@ NativeMediaDispatcherSeekOutcome NativeMediaDispatcher::seek(
     operation_generation_.store(0, std::memory_order_release);
     stats_.state = NativeMediaDispatcherState::Failed;
     stats_.failure = NativeMediaDispatcherFailure::Seek;
-    stats_.lastAction = NativeMediaDispatcherAction::Failed;
     stats_.lastWait = NativeMediaDispatcherWait::Terminal;
     source_->requestCancel(request.generation);
     result.status = NativeMediaDispatcherSeekStatus::Failed;
@@ -997,7 +989,6 @@ NativeMediaDispatcherSeekOutcome NativeMediaDispatcher::seek(
     operation_generation_.store(0, std::memory_order_release);
     stats_.state = NativeMediaDispatcherState::Failed;
     stats_.failure = NativeMediaDispatcherFailure::InvalidTimeline;
-    stats_.lastAction = NativeMediaDispatcherAction::Failed;
     stats_.lastWait = NativeMediaDispatcherWait::Terminal;
     source_->requestCancel(request.generation);
     result.status = NativeMediaDispatcherSeekStatus::Failed;
@@ -1265,7 +1256,6 @@ bool NativeMediaDispatcher::seekSettleAudioLaneOpen() const noexcept {
 NativeMediaDispatcherStep NativeMediaDispatcher::deferBlockedLaneEvent(
     bool isVideo, MediaTrackId track) noexcept {
   if (!isVideo) {
-    saturatingIncrement(stats_.audioBackpressure);
     // Outside the seek-settle window the audio lane keeps capacity-one
     // semantics on purpose. A backpressured audio consumer means its buffer is
     // full, which is the pipeline being ahead rather than stuck, and it is
@@ -1285,7 +1275,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::deferBlockedLaneEvent(
             : NativeMediaDispatcherWait::AudioConsumer,
         track);
   }
-  saturatingIncrement(stats_.videoBackpressure);
   deferPendingIntoLane(video_lane_);
   // CallAgain while the lane still owns read-ahead room: the dispatcher holds
   // no head-of-line blocker, so the very next call may read the next source
@@ -1565,7 +1554,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::maintainAudio() noexcept {
                       NativeMediaDispatcherWait::CallAgain);
     }
     stats_.audioDrained = true;
-    saturatingIncrement(stats_.consumerProgress);
     if (stats_.state == NativeMediaDispatcherState::Draining &&
         allSelectedDrained()) {
       stats_.state = NativeMediaDispatcherState::Exhausted;
@@ -1576,7 +1564,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::maintainAudio() noexcept {
                     NativeMediaDispatcherWait::CallAgain,
                     stats_.selectedAudio);
   case NativeMediaConsumerProgress::Progress:
-    saturatingIncrement(stats_.consumerProgress);
     return makeStep(NativeMediaDispatcherAction::AudioProgress,
                     NativeMediaDispatcherWait::CallAgain,
                     stats_.selectedAudio);
@@ -1585,7 +1572,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::maintainAudio() noexcept {
       return makeStep(NativeMediaDispatcherAction::Idle,
                       NativeMediaDispatcherWait::CallAgain);
     }
-    saturatingIncrement(stats_.audioBackpressure);
     return makeStep(NativeMediaDispatcherAction::BlockedAudio,
                     NativeMediaDispatcherWait::AudioConsumer,
                     stats_.selectedAudio);
@@ -1614,7 +1600,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::maintainVideo() noexcept {
   switch (result) {
   case NativeMediaConsumerProgress::Done:
     stats_.videoDrained = true;
-    saturatingIncrement(stats_.consumerProgress);
     if (stats_.state == NativeMediaDispatcherState::Draining &&
         allSelectedDrained()) {
       stats_.state = NativeMediaDispatcherState::Exhausted;
@@ -1625,7 +1610,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::maintainVideo() noexcept {
                     NativeMediaDispatcherWait::CallAgain,
                     stats_.selectedVideo);
   case NativeMediaConsumerProgress::Progress:
-    saturatingIncrement(stats_.consumerProgress);
     return makeStep(NativeMediaDispatcherAction::VideoProgress,
                     NativeMediaDispatcherWait::CallAgain,
                     stats_.selectedVideo);
@@ -1634,7 +1618,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::maintainVideo() noexcept {
       return makeStep(NativeMediaDispatcherAction::Idle,
                       NativeMediaDispatcherWait::CallAgain);
     }
-    saturatingIncrement(stats_.videoBackpressure);
     return makeStep(NativeMediaDispatcherAction::BlockedVideo,
                     NativeMediaDispatcherWait::VideoConsumer,
                     stats_.selectedVideo);
@@ -1661,13 +1644,11 @@ NativeMediaDispatcher::advanceVideoWhileAudioBlocked() noexcept {
     return failStep(NativeMediaDispatcherFailure::Consumer);
   }
   if (result == NativeMediaConsumeResult::Draining) {
-    saturatingIncrement(stats_.consumerProgress);
     return makeStep(NativeMediaDispatcherAction::VideoProgress,
                     NativeMediaDispatcherWait::CallAgain,
                     stats_.selectedVideo);
   }
   if (result == NativeMediaConsumeResult::Backpressure) {
-    saturatingIncrement(stats_.videoBackpressure);
     return makeStep(NativeMediaDispatcherAction::Idle,
                     NativeMediaDispatcherWait::CallAgain);
   }
@@ -1743,7 +1724,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::checkReadCapacity() noexcept {
     if (result == NativeMediaConsumeResult::Backpressure) {
       audioBlocked = true;
     } else if (result == NativeMediaConsumeResult::Draining) {
-      saturatingIncrement(stats_.consumerProgress);
       return makeStep(NativeMediaDispatcherAction::AudioProgress,
                       NativeMediaDispatcherWait::CallAgain,
                       stats_.selectedAudio);
@@ -1780,8 +1760,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::checkReadCapacity() noexcept {
     }
     if (result == NativeMediaConsumeResult::Backpressure) {
       if (audioBlocked) {
-        saturatingIncrement(stats_.audioBackpressure);
-        saturatingIncrement(stats_.videoBackpressure);
         return makeStep(NativeMediaDispatcherAction::BlockedAudio,
                         NativeMediaDispatcherWait::Consumers,
                         stats_.selectedAudio);
@@ -1792,14 +1770,11 @@ NativeMediaDispatcherStep NativeMediaDispatcher::checkReadCapacity() noexcept {
       // keeps advancing. The gate closes here only when the video lane is
       // genuinely out of room, and that state is woken by the video consumer.
       if (!laneHasReadAheadRoom(video_lane_, kVideoReadAheadPayloadBytes)) {
-        saturatingIncrement(stats_.videoBackpressure);
         return makeStep(NativeMediaDispatcherAction::BlockedVideo,
                         NativeMediaDispatcherWait::VideoConsumer,
                         stats_.selectedVideo);
       }
-      saturatingIncrement(stats_.videoBackpressure);
     } else if (result == NativeMediaConsumeResult::Draining) {
-      saturatingIncrement(stats_.consumerProgress);
       return makeStep(NativeMediaDispatcherAction::VideoProgress,
                       NativeMediaDispatcherWait::CallAgain,
                       stats_.selectedVideo);
@@ -1812,7 +1787,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::checkReadCapacity() noexcept {
     }
   }
   if (audioBlocked) {
-    saturatingIncrement(stats_.audioBackpressure);
     // Inside the seek-settle window the blocked audio consumer cannot retire a
     // slab until video draws, so closing the merged read here is what starves
     // the video decoder of the access units that draw needs. Leave the gate
@@ -1891,7 +1865,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::advanceLifecycle() noexcept {
       stats_.lifecycleVideoDone = true;
     } else if (progress == NativeMediaConsumerProgress::Progress) {
       immediateProgress = true;
-      saturatingIncrement(stats_.consumerProgress);
     } else if (lifecycleFailure(progress)) {
       lifecycleFailed = true;
     }
@@ -1902,7 +1875,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::advanceLifecycle() noexcept {
       stats_.lifecycleAudioDone = true;
     } else if (progress == NativeMediaConsumerProgress::Progress) {
       immediateProgress = true;
-      saturatingIncrement(stats_.consumerProgress);
     } else if (lifecycleFailure(progress)) {
       lifecycleFailed = true;
     }
@@ -1949,7 +1921,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::advanceLifecycle() noexcept {
       stats_.lifecycle = NativeMediaDispatcherLifecycleKind::None;
       stats_.lifecycleRetiredGeneration = 0;
       stats_.lifecycleTargetGeneration = 0;
-      saturatingIncrement(stats_.acceptedSeeks);
       return makeStep(NativeMediaDispatcherAction::SeekCommitted,
                       NativeMediaDispatcherWait::CallAgain);
     case NativeMediaDispatcherLifecycleKind::Cancel:
@@ -2046,7 +2017,6 @@ NativeMediaDispatcherStep NativeMediaDispatcher::advanceLifecycle() noexcept {
 NativeMediaDispatcherStep NativeMediaDispatcher::makeStep(
     NativeMediaDispatcherAction action, NativeMediaDispatcherWait wait,
     MediaTrackId track) noexcept {
-  stats_.lastAction = action;
   stats_.lastWait = wait;
   return {action, wait, stats_.state, stats_.failure, stats_.generation, track};
 }
@@ -2087,7 +2057,6 @@ void NativeMediaDispatcher::fail(NativeMediaDispatcherFailure failure,
                                  MediaGeneration sourceGeneration) noexcept {
   stats_.state = NativeMediaDispatcherState::Failed;
   stats_.failure = failure;
-  stats_.lastAction = NativeMediaDispatcherAction::Failed;
   operation_generation_.store(0, std::memory_order_release);
   if (source_ != nullptr && sourceGeneration != 0) {
     source_->requestCancel(sourceGeneration);
@@ -2165,7 +2134,6 @@ void NativeMediaDispatcher::forceClose() noexcept {
     stats_.audioConfigured = false;
     stats_.lifecycle = NativeMediaDispatcherLifecycleKind::None;
     stats_.state = NativeMediaDispatcherState::Closed;
-    stats_.lastAction = NativeMediaDispatcherAction::Closed;
     stats_.lastWait = NativeMediaDispatcherWait::Terminal;
     return;
   }
@@ -2178,7 +2146,6 @@ void NativeMediaDispatcher::forceClose() noexcept {
       videoProgress == NativeMediaConsumerProgress::Done;
   stats_.lifecycleAudioDone =
       audioProgress == NativeMediaConsumerProgress::Done;
-  stats_.lastAction = NativeMediaDispatcherAction::CloseQuiescing;
   stats_.lastWait = NativeMediaDispatcherWait::Consumers;
 }
 
