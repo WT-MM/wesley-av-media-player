@@ -40,7 +40,24 @@ struct FrameRate {
 
 enum class TrackKind : std::uint8_t { Video, Audio };
 
-// One source file in the media bin. `path` is an absolute UTF-8 path.
+// A title card's look. Its pixels are rasterized once by the app and the
+// same bitmap is shown in preview and laid over the export, so the two are
+// identical by construction (docs/EDITOR.md, "Titles").
+enum class TitleAlign : std::uint8_t { Left, Centre, Right };
+enum class TitlePlace : std::uint8_t { Top, Middle, Bottom };
+struct Title {
+  std::string text;   // UTF-8, may contain newlines (escaped in the file)
+  std::string font;   // family name; empty = the system UI font
+  int size = 72;      // pixels at the project's output height
+  std::uint32_t rgba = 0xffffffffu;
+  TitleAlign align = TitleAlign::Centre;
+  TitlePlace place = TitlePlace::Bottom;
+  bool operator==(const Title&) const = default;
+};
+
+// One source in the media bin: a file (`path` absolute UTF-8), or a title
+// card (path empty, `title` set; it has a picture and no sound, and any
+// duration up to the limit).
 struct Media {
   std::uint32_t id = 0;
   std::string path;
@@ -49,18 +66,47 @@ struct Media {
   bool has_audio = false;
   int width = 0;
   int height = 0;
+  std::optional<Title> title;
+  [[nodiscard]] bool isTitle() const { return title.has_value(); }
   bool operator==(const Media&) const = default;
 };
 
-// A clip plays source range [in, out) of `media` from timeline time `start`.
+// Clip speeds are k/64 of real time, 16..256 (25%..400%): exactly the native
+// engine's rate grid, so the preview plays a clip at its export speed.
+inline constexpr int kSpeedUnity = 64;
+inline constexpr int kMinimumSpeed = 16;
+inline constexpr int kMaximumSpeed = 256;
+// Picture placement on upper video tracks, in 1/10000 units.
+inline constexpr int kPlacementUnity = 10000;
+
+// A clip plays source range [in, out) of `media` from timeline time
+// `start`, at `speed`/64 of real time, so it lasts (out - in) * 64 / speed
+// on the timeline (rounded down to a tick).
 struct Clip {
   std::uint32_t id = 0;
   std::uint32_t media = 0;
   Ticks in = 0;
   Ticks out = 0;
   Ticks start = 0;
-  [[nodiscard]] Ticks duration() const { return out - in; }
+  // Sound: gain in hundredths of a dB, fades in timeline ticks.
+  std::int32_t gain_cdb = 0;
+  Ticks fade_in = 0;
+  Ticks fade_out = 0;
+  // The clip it is linked to (a video clip and its sound), or 0.
+  std::uint32_t link = 0;
+  std::int32_t speed = kSpeedUnity;
+  // Upper video tracks: centre offset from the frame's centre as a fraction
+  // of the frame, scale and opacity, all in 1/10000.
+  std::int32_t pos_x = 0;
+  std::int32_t pos_y = 0;
+  std::int32_t scale = kPlacementUnity;
+  std::int32_t opacity = kPlacementUnity;
+  [[nodiscard]] Ticks toTimeline(Ticks source) const { return source * kSpeedUnity / speed; }
+  [[nodiscard]] Ticks toSource(Ticks timeline) const { return timeline * speed / kSpeedUnity; }
+  [[nodiscard]] Ticks duration() const { return toTimeline(out - in); }
   [[nodiscard]] Ticks end() const { return start + duration(); }
+  // The source time shown at timeline time `t`.
+  [[nodiscard]] Ticks sourceAt(Ticks t) const { return in + toSource(t - start); }
   bool operator==(const Clip&) const = default;
 };
 
@@ -78,10 +124,23 @@ struct Transition {
 // Clips are kept sorted by start and never overlap. Transitions are sorted
 // by the position of their clip and only on the first video track (the
 // export's base sequence; upper video tracks are overlaid whole).
+//
+// Tracks have an id (from the same counter as media and clips) so their
+// switches survive undo: they are workspace state, not edits, and
+// Project::undo/redo carry them across by id.
+struct TrackFlags {
+  bool locked = false;
+  bool muted = false;
+  bool solo = false;
+  bool hidden = false;
+  bool operator==(const TrackFlags&) const = default;
+};
 struct Track {
   TrackKind kind = TrackKind::Video;
   std::vector<Clip> clips;
   std::vector<Transition> transitions;
+  std::uint32_t id = 0;
+  TrackFlags flags;
   [[nodiscard]] const Transition* transitionAfter(std::uint32_t clip) const {
     for (const Transition& t : transitions)
       if (t.after == clip) return &t;
@@ -130,8 +189,8 @@ inline constexpr std::size_t kMaximumClips = 10000;
 inline constexpr std::size_t kMaximumPathBytes = 4096;
 inline constexpr Ticks kMaximumTransitionTicks = Ticks{10} * kTicksPerSecond;
 
-// The project file: a small line-oriented text format, version 2 (version 1,
-// without transitions, still loads). See docs/EDITOR.md for the grammar.
+// The project file: a small line-oriented text format, version 3 (versions
+// 1 and 2 still load and migrate). See docs/EDITOR.md for the grammar.
 // serialize() and parse() round-trip exactly.
 [[nodiscard]] std::string serialize(const Timeline& timeline);
 // Never throws. nullopt, with `error` set, for anything malformed, over a
@@ -200,6 +259,30 @@ class Project {
   // the last video track), an audio track after the last audio track.
   std::optional<std::size_t> addTrack(TrackKind kind);
 
+  // Sound of one clip: gain (centi-dB, -6000..1200) and fades (ticks; each
+  // at most the clip's length, together too). Applied to its link as well.
+  bool setClipSound(std::uint32_t clip, std::int32_t gain_cdb, Ticks fade_in, Ticks fade_out);
+  // Speed in 64ths (16..256); the clip keeps its start and source in point,
+  // so its length changes. Refused if it would overlap. Its link follows.
+  bool setClipSpeed(std::uint32_t clip, std::int32_t speed);
+  // Placement on an upper video track (see Clip).
+  bool setClipPlacement(std::uint32_t clip, std::int32_t pos_x, std::int32_t pos_y, std::int32_t scale,
+                        std::int32_t opacity);
+  // Links two clips -- one video, one sound, same media, same start, length
+  // and in point -- so they move, trim, split and delete together; or
+  // unlinks a clip from its partner.
+  bool link(std::uint32_t video, std::uint32_t audio);
+  bool unlink(std::uint32_t clip);
+  // Points a source at another file (relinking a moved one). It must still
+  // be long enough for every clip that uses it, and of the same kinds.
+  bool relinkMedia(std::uint32_t media, std::string path, Ticks duration);
+  // A title card in the bin.
+  std::optional<std::uint32_t> addTitle(Title title, Ticks duration);
+  bool setTitle(std::uint32_t media, Title title);
+
+  // Track switches: not an edit (no undo step) and kept across undo/redo.
+  bool setTrackFlags(std::size_t track, TrackFlags flags);
+
   [[nodiscard]] bool canUndo() const { return !past_.empty(); }
   [[nodiscard]] bool canRedo() const { return !future_.empty(); }
   bool undo();
@@ -212,6 +295,9 @@ class Project {
   // projects. A project with thousands of clips would want command-based
   // (inverse-operation) history instead.
   static constexpr std::size_t kHistoryDepth = 200;
+  // Bumped by every change (edits, undo/redo, track switches): a cheap
+  // "something changed" for autosave.
+  [[nodiscard]] std::uint64_t revision() const { return revision_; }
 
  private:
   // Runs `edit` on a copy, prunes transitions the edit left without an
@@ -220,9 +306,12 @@ class Project {
   template <typename Edit>
   bool apply(Edit&& edit);
 
+  void carryTrackFlags(const Timeline& from);
+
   Timeline timeline_;
   std::vector<Timeline> past_;
   std::vector<Timeline> future_;
+  std::uint64_t revision_ = 0;
 };
 
 // The part of `timeline` between `from` and `to`, moved to start at zero:

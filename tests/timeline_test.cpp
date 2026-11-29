@@ -149,6 +149,104 @@ void unitTransitions() {
   EXPECT(v2 == 1u && a2 == 3u && q.timeline().tracks[1].kind == TrackKind::Video);
 }
 
+void unitVersion3() {
+  // Links: a picture and its sound move, trim, split and delete together.
+  Project p;
+  const auto m = p.addMedia(media("/m/talk.mp4", 10 * kSecond));
+  const auto v = p.appendClip(0, *m, kSecond, 5 * kSecond);
+  const auto a = p.appendClip(1, *m, kSecond, 5 * kSecond);
+  REQUIRE(m && v && a);
+  EXPECT(p.link(*v, *a));
+  EXPECT(p.move(*v, 0, 2 * kSecond));
+  const auto clipOf = [&p](std::uint32_t id) {
+    const auto ref = p.timeline().findClip(id);
+    return p.timeline().tracks[ref->track].clips[ref->index];
+  };
+  EXPECT(clipOf(*a).start == 2 * kSecond);
+  EXPECT(p.trimEnd(*a, 5 * kSecond));
+  EXPECT(clipOf(*v).out == 4 * kSecond && clipOf(*v).end() == 5 * kSecond);
+  const auto right = p.split(*v, 3 * kSecond);
+  REQUIRE(right);
+  EXPECT(p.timeline().tracks[1].clips.size() == 2);
+  EXPECT(clipOf(*right).link == p.timeline().tracks[1].clips[1].id);
+  EXPECT(p.rippleDelete(*right));
+  EXPECT(p.timeline().tracks[0].clips.size() == 1 && p.timeline().tracks[1].clips.size() == 1);
+  EXPECT(p.unlink(*v) && clipOf(*a).link == 0);
+  EXPECT(p.move(*a, 1, 6 * kSecond) && clipOf(*v).start == 2 * kSecond);  // unlinked: alone
+  EXPECT(!p.link(*v, *a));  // no longer aligned
+  EXPECT(validate(p.timeline()).empty());
+
+  // Track switches survive undo and redo, and are not undo steps.
+  TrackFlags muted;
+  muted.muted = true;
+  EXPECT(p.setTrackFlags(1, muted));
+  EXPECT(p.undo());
+  EXPECT(p.timeline().tracks[1].flags.muted);
+  EXPECT(p.redo() && p.timeline().tracks[1].flags.muted);
+
+  // Speed: half speed, twice as long; a split leaves no overlap.
+  Project q;
+  const auto n = q.addMedia(media("/m/n.mp4", 10 * kSecond));
+  const auto c = q.appendClip(0, *n, 0, 3 * kSecond);
+  EXPECT(q.setClipSpeed(*c, kSpeedUnity / 2));
+  EXPECT(q.timeline().tracks[0].clips[0].duration() == 6 * kSecond);
+  EXPECT(q.split(*c, 2 * kSecond + 7));
+  EXPECT(validate(q.timeline()).empty());
+  EXPECT(!q.setClipSpeed(*c, 300));  // out of range
+  // Relink: a shorter file than the clips need is refused.
+  EXPECT(!q.relinkMedia(*n, "/m/moved.mp4", kSecond));
+  EXPECT(q.relinkMedia(*n, "/m/moved.mp4", 10 * kSecond));
+  // Sound and placement.
+  EXPECT(q.setClipSound(*c, -600, kFrame, kFrame));
+  EXPECT(!q.setClipSound(*c, -600, 7 * kSecond, kFrame));  // fades longer than the clip
+  EXPECT(!q.setClipPlacement(*c, 100, 0, kPlacementUnity, kPlacementUnity));  // V1 is the base
+  const auto v2 = q.addTrack(TrackKind::Video);
+  const auto up = q.appendClip(*v2, *n, 0, kSecond);
+  EXPECT(up && q.setClipPlacement(*up, 2500, -2500, 5000, 8000));
+  // Titles.
+  Title t;
+  t.text = "Hello,\nworld 100%";
+  t.font = "Helvetica Neue";
+  t.rgba = 0xffcc00ffu;
+  t.align = TitleAlign::Left;
+  t.place = TitlePlace::Top;
+  const auto title = q.addTitle(t, 3 * kSecond);
+  REQUIRE(title);
+  const auto card = q.appendClip(*v2, *title, 0, 3 * kSecond);
+  EXPECT(card.has_value());
+  EXPECT(!q.appendClip(q.timeline().tracks.size() - 1, *title, 0, kSecond));  // a title has no sound
+  const std::string text = serialize(q.timeline());
+  EXPECT(text.rfind("wam-timeline 3\n", 0) == 0);
+  const auto back = parse(text);
+  EXPECT(back && *back == q.timeline());
+
+  // Migration: version 1 and 2 files load, get track ids, save as version 3.
+  const std::string v1 = "wam-timeline 1\nrate 30 1\nsize 1920 1080\nnext 9\n"
+                         "media 1 3528000000 1 1 320 180 /a.mp4\ntrack video\nclip 2 1 0 705600000 0\ntrack audio\nend\n";
+  const std::string v2text = "wam-timeline 2\nrate 30 1\nsize 1920 1080\nnext 9\n"
+                             "media 1 3528000000 1 1 320 180 /a.mp4\ntrack video\n"
+                             "clip 2 1 705600000 1411200000 0\nclip 3 1 1411200000 2116800000 705600000\n"
+                             "dissolve 2 23520000\ntrack audio\nend\n";
+  for (const std::string& old : {v1, v2text}) {
+    std::string error;
+    const auto loaded = parse(old, &error);
+    REQUIRE_DETAIL(loaded.has_value(), error);
+    EXPECT(loaded->tracks[0].id == 9 && loaded->tracks[1].id == 10 && loaded->next_id == 11);
+    const std::string upgraded = serialize(*loaded);
+    EXPECT(upgraded.rfind("wam-timeline 3\n", 0) == 0);
+    EXPECT(parse(upgraded) == loaded);
+  }
+  // Version-3 syntax is refused in older files, and malformed fields always.
+  const std::string head3 = "wam-timeline 3\nrate 30 1\nsize 1920 1080\nnext 9\nmedia 1 3528000000 1 1 320 180 /a.mp4\n";
+  EXPECT(parse(head3 + "track video 5 -\nclip 2 1 0 705600000 0 gain=-300 fin=23520000\ntrack audio 6 m\nend\n").has_value());
+  EXPECT(!parse(head3 + "track video 5 -\nclip 2 1 0 705600000 0 gain=-300 gain=1\ntrack audio 6 -\nend\n"));
+  EXPECT(!parse(head3 + "track video 5 -\nclip 2 1 0 705600000 0 bogus=1\ntrack audio 6 -\nend\n"));
+  EXPECT(!parse(head3 + "track video 5 x\ntrack audio 6 -\nend\n"));
+  EXPECT(!parse(head3 + "track video 5 -\nclip 2 1 0 705600000 0 link=7\ntrack audio 6 -\nend\n"));
+  EXPECT(!parse(head3 + "track video\ntrack audio\nend\n"));  // ids required
+  EXPECT(!parse(v1.substr(0, v1.find("clip")) + "clip 2 1 0 705600000 0 gain=1\ntrack audio\nend\n"));
+}
+
 void unitFormat() {
   EXPECT((FrameRate{30000, 1001}.frameTicks() * 30000 == kTicksPerSecond * 1001));
   EXPECT((FrameRate{30, 1}.frameTicks() == kFrame));
@@ -233,7 +331,7 @@ struct Walk {
   void step(Random& r) {
     const Timeline before = project.timeline();
     const Ticks horizon = before.duration() + 4 * kSecond;
-    const auto op = r.range(0, 17);
+    const auto op = r.range(0, 22);
     const std::size_t track = static_cast<std::size_t>(r.range(0, static_cast<std::int64_t>(before.tracks.size()) - 1));
     const std::uint32_t clip = someClip(r);
     trace += std::to_string(op) + ' ';
@@ -356,6 +454,39 @@ struct Walk {
       case 16:
         if (before.tracks.size() < 6) project.addTrack(r.chance(1, 2) ? TrackKind::Video : TrackKind::Audio);
         break;
+      case 17:  // sound
+        if (clip != 0)
+          project.setClipSound(clip, std::int32_t(r.range(-6000, 1200)), r.range(0, 20) * kFrame, r.range(0, 20) * kFrame);
+        break;
+      case 18:  // speed
+        if (clip != 0) project.setClipSpeed(clip, std::int32_t(r.range(kMinimumSpeed, kMaximumSpeed)));
+        break;
+      case 19:  // placement
+        if (clip != 0)
+          project.setClipPlacement(clip, std::int32_t(r.range(-10000, 10000)), std::int32_t(r.range(-10000, 10000)),
+                                   std::int32_t(r.range(500, 40000)), std::int32_t(r.range(0, 10000)));
+        break;
+      case 20: {  // link a clip to an aligned partner, or unlink it
+        const std::uint32_t other = someClip(r);
+        if (clip != 0 && !project.unlink(clip)) project.link(clip, other);
+        break;
+      }
+      case 21: {  // track switches: survive the next undo
+        const std::size_t t = static_cast<std::size_t>(r.range(0, static_cast<std::int64_t>(before.tracks.size()) - 1));
+        TrackFlags f;
+        f.locked = r.chance(1, 2);
+        f.muted = r.chance(1, 2);
+        f.solo = r.chance(1, 3);
+        f.hidden = r.chance(1, 3);
+        project.setTrackFlags(t, f);
+        const std::uint32_t id = project.timeline().tracks[t].id;
+        if (project.undo()) {
+          for (const Track& tr : project.timeline().tracks)
+            if (tr.id == id) accounting_held &= tr.flags == f;
+          project.redo();
+        }
+        break;
+      }
       default: {  // remove a random subset, rippling or lifting
         std::vector<std::uint32_t> ids;
         Ticks removed = 0;
@@ -430,8 +561,11 @@ void properties() {
       }
     }
     // Under the history depth, undoing everything reaches the empty project.
+    // (Track switches are not edits, so they stay.)
     while (walk.project.undo()) {}
-    if (!(walk.project.timeline() == emptyTimeline())) {
+    Timeline unswitched = walk.project.timeline();
+    for (Track& track : unswitched.tracks) track.flags = {};
+    if (!(unswitched == emptyTimeline())) {
       describe << "full undo did not reach the empty project after " << walk.trace;
       return false;
     }
@@ -452,8 +586,16 @@ void properties() {
     for (std::size_t i = 0; i < t.tracks.size(); ++i) {
       Ticks inside = 0;
       for (const Clip& c : t.tracks[i].clips) inside += std::max<Ticks>(0, std::min(to, c.end()) - std::max(from, c.start));
-      ok &= contentOf(cut.tracks[i]) == inside;
+      // A clip off normal speed may lose a tick at each cut end to rounding
+      // between timeline and source time.
+      const Ticks got = contentOf(cut.tracks[i]);
+      const auto slack = static_cast<Ticks>(2 * cut.tracks[i].clips.size());
+      if (got > inside || got + slack < inside) {
+        describe << "track " << i << " holds " << got << " of " << inside << "; ";
+        ok = false;
+      }
     }
+    if (const std::string why = validate(cut); !why.empty()) describe << why << "; ";
     if (!ok) describe << "range " << from << ".." << to << " after " << walk.trace;
     return ok;
   });
@@ -510,6 +652,7 @@ void properties() {
 int main() {
   unitOperations();
   unitTransitions();
+  unitVersion3();
   unitFormat();
   properties();
   if (failures == 0) std::cout << "timeline: all checks passed\n";

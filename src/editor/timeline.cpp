@@ -1,7 +1,11 @@
 #include "editor/timeline.hpp"
 
 #include <algorithm>
+#include <tuple>
 #include <charconv>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <unordered_map>
 #include <unordered_set>
@@ -36,7 +40,8 @@ std::optional<Timeline::ClipRef> Timeline::findClip(std::uint32_t id) const {
 
 Timeline emptyTimeline() {
   Timeline timeline;
-  timeline.tracks = {Track{TrackKind::Video, {}, {}}, Track{TrackKind::Audio, {}, {}}};
+  timeline.tracks = {Track{TrackKind::Video, {}, {}, 1, {}}, Track{TrackKind::Audio, {}, {}, 2, {}}};
+  timeline.next_id = 3;
   return timeline;
 }
 
@@ -58,7 +63,14 @@ std::string validate(const Timeline& timeline) {
   for (const Media& entry : timeline.media) {
     if (entry.id == 0 || entry.id >= timeline.next_id || !ids.insert(entry.id).second)
       return "media id invalid or duplicated";
-    if (entry.path.empty() || entry.path.size() > kMaximumPathBytes || entry.path.front() != '/')
+    if (entry.title) {
+      const Title& t = *entry.title;
+      if (!entry.path.empty() || !entry.has_video || entry.has_audio) return "a title is a picture without a file";
+      if (t.text.size() > 4096 || t.font.size() > 256 || t.size < 8 || t.size > 1000) return "title out of range";
+      if (t.font.find_first_of(std::string_view("\0\n\r", 3)) != std::string::npos ||
+          t.text.find('\0') != std::string::npos)
+        return "title contains a control character";
+    } else if (entry.path.empty() || entry.path.size() > kMaximumPathBytes || entry.path.front() != '/')
       return "media path must be absolute";
     if (entry.path.find_first_of(std::string_view("\0\n\r", 3)) != std::string::npos)
       return "media path contains a control character";
@@ -77,7 +89,11 @@ std::string validate(const Timeline& timeline) {
       firstVideo = &track;
       break;
     }
+  for (const Track& track : timeline.tracks)
+    if (track.id == 0 || track.id >= timeline.next_id || !ids.insert(track.id).second)
+      return "track id invalid or duplicated";
   std::size_t clips = 0;
+  std::unordered_map<std::uint32_t, std::pair<const Clip*, TrackKind>> all;
   for (const Track& track : timeline.tracks) {
     clips += track.clips.size();
     if (clips > kMaximumClips) return "too many clips";
@@ -85,6 +101,17 @@ std::string validate(const Timeline& timeline) {
     for (const Clip& clip : track.clips) {
       if (clip.id == 0 || clip.id >= timeline.next_id || !ids.insert(clip.id).second)
         return "clip id invalid or duplicated";
+      all.emplace(clip.id, std::pair{&clip, track.kind});
+      if (clip.speed < kMinimumSpeed || clip.speed > kMaximumSpeed) return "clip speed out of range";
+      if (clip.gain_cdb < -6000 || clip.gain_cdb > 1200) return "clip gain out of range";
+      if (clip.pos_x < -kPlacementUnity || clip.pos_x > kPlacementUnity || clip.pos_y < -kPlacementUnity ||
+          clip.pos_y > kPlacementUnity || clip.scale < 500 || clip.scale > 4 * kPlacementUnity || clip.opacity < 0 ||
+          clip.opacity > kPlacementUnity)
+        return "clip placement out of range";
+      const bool placed = clip.pos_x != 0 || clip.pos_y != 0 || clip.scale != kPlacementUnity ||
+                          clip.opacity != kPlacementUnity;
+      if (placed && (track.kind != TrackKind::Video || &track == firstVideo))
+        return "placement is only for upper video tracks";
       const auto found = media.find(clip.media);
       if (found == media.end()) return "clip refers to missing media";
       const Media& source = *found->second;
@@ -95,6 +122,9 @@ std::string validate(const Timeline& timeline) {
       if (clip.start < 0 || clip.start > kMaximumTicks || clip.end() > kMaximumTicks)
         return "clip position out of range";
       if (clip.start < previous_end) return "clips overlap or are out of order";
+      if (clip.duration() <= 0) return "clip shorter than a tick";
+      if (clip.fade_in < 0 || clip.fade_out < 0 || clip.fade_in + clip.fade_out > clip.duration())
+        return "clip fades out of range";
       previous_end = clip.end();
     }
     if (!track.transitions.empty() && &track != firstVideo) return "transitions off the first video track";
@@ -116,8 +146,21 @@ std::string validate(const Timeline& timeline) {
       if (a.end() != b.start) return "a transition joins clips that do not touch";
       if (transition.duration > a.duration() || transition.duration > b.duration())
         return "a transition is longer than a clip it joins";
-      if (a.out + half > source_a.duration || b.in - half < 0) return "a transition has no handles";
+      if (a.out + a.toSource(half) > source_a.duration || b.in - b.toSource(half) < 0)
+        return "a transition has no handles";
     }
+  }
+  // A link joins a picture and its sound, of one source, exactly aligned,
+  // each naming the other.
+  for (const auto& [id, entry] : all) {
+    const Clip& c = *entry.first;
+    if (c.link == 0) continue;
+    const auto partner = all.find(c.link);
+    if (partner == all.end() || partner->second.first->link != c.id || partner->second.second == entry.second)
+      return "a link has no partner of the other kind";
+    const Clip& p = *partner->second.first;
+    if (p.media != c.media || p.start != c.start || p.in != c.in || p.out != c.out || p.speed != c.speed)
+      return "linked clips are not aligned";
   }
   return {};
 }
@@ -129,7 +172,9 @@ std::string validate(const Timeline& timeline) {
 namespace {
 
 constexpr std::string_view kMagic = "wam-timeline";
-constexpr int kVersion = 2;
+constexpr int kVersion = 3;
+// A title source's length: long enough that a title clip can be any length.
+constexpr Ticks kTitleSourceTicks = Ticks{3600} * kTicksPerSecond;
 
 // Bytes that would break the space-separated, newline-terminated grammar --
 // and '%' itself -- are written as %XX.
@@ -212,15 +257,47 @@ std::string serialize(const Timeline& timeline) {
   line("rate " + std::to_string(timeline.rate.num) + ' ' + std::to_string(timeline.rate.den));
   line("size " + std::to_string(timeline.width) + ' ' + std::to_string(timeline.height));
   line("next " + std::to_string(timeline.next_id));
-  for (const Media& m : timeline.media)
+  for (const Media& m : timeline.media) {
+    if (m.title) {
+      const Title& t = *m.title;
+      char rgba[9];
+      std::snprintf(rgba, sizeof rgba, "%08x", t.rgba);
+      line("title " + std::to_string(m.id) + ' ' + std::to_string(t.size) + ' ' + rgba + ' ' +
+           "lcr"[static_cast<int>(t.align)] + ' ' + "tmb"[static_cast<int>(t.place)] + ' ' +
+           (t.font.empty() ? std::string("-") : encodePath(t.font)) + ' ' +
+           (t.text.empty() ? std::string("-") : encodePath(t.text)));
+      continue;
+    }
     line("media " + std::to_string(m.id) + ' ' + std::to_string(m.duration) + ' ' +
          (m.has_video ? '1' : '0') + ' ' + (m.has_audio ? '1' : '0') + ' ' +
          std::to_string(m.width) + ' ' + std::to_string(m.height) + ' ' + encodePath(m.path));
+  }
   for (const Track& track : timeline.tracks) {
-    line(track.kind == TrackKind::Video ? "track video" : "track audio");
-    for (const Clip& c : track.clips)
-      line("clip " + std::to_string(c.id) + ' ' + std::to_string(c.media) + ' ' +
-           std::to_string(c.in) + ' ' + std::to_string(c.out) + ' ' + std::to_string(c.start));
+    std::string switches;
+    if (track.flags.locked) switches += 'l';
+    if (track.flags.muted) switches += 'm';
+    if (track.flags.solo) switches += 's';
+    if (track.flags.hidden) switches += 'h';
+    line(std::string(track.kind == TrackKind::Video ? "track video " : "track audio ") + std::to_string(track.id) +
+         ' ' + (switches.empty() ? std::string("-") : switches));
+    for (const Clip& c : track.clips) {
+      std::string text = "clip " + std::to_string(c.id) + ' ' + std::to_string(c.media) + ' ' +
+                         std::to_string(c.in) + ' ' + std::to_string(c.out) + ' ' + std::to_string(c.start);
+      // Only what differs from a plain clip, in a fixed order.
+      const auto field = [&text](const char* key, long long value, long long plain) {
+        if (value != plain) text += std::string(" ") + key + '=' + std::to_string(value);
+      };
+      field("gain", c.gain_cdb, 0);
+      field("fin", c.fade_in, 0);
+      field("fout", c.fade_out, 0);
+      field("link", c.link, 0);
+      field("speed", c.speed, kSpeedUnity);
+      field("x", c.pos_x, 0);
+      field("y", c.pos_y, 0);
+      field("scale", c.scale, kPlacementUnity);
+      field("opacity", c.opacity, kPlacementUnity);
+      line(text);
+    }
     for (const Transition& t : track.transitions)
       line("dissolve " + std::to_string(t.after) + ' ' + std::to_string(t.duration));
   }
@@ -244,6 +321,7 @@ std::optional<Timeline> parse(std::string_view text, std::string* error) {
   // The fixed order of a version-1 file. Every header appears exactly once.
   enum class Stage { Magic, Rate, Size, Next, Body, Ended } stage = Stage::Magic;
   bool saw_track = false;
+  bool migrate_track_ids = false;
   std::size_t clip_count = 0;
   int file_version = 0;
 
@@ -287,7 +365,30 @@ std::optional<Timeline> parse(std::string_view text, std::string* error) {
       case Stage::Ended:
         break;
     }
-    if (f[0] == "media") {
+    if (f[0] == "title" && file_version >= 3) {
+      if (saw_track) return refuse("titles must precede tracks");
+      if (timeline.media.size() >= kMaximumMedia) return refuse("too many media entries");
+      Media m;
+      Title t;
+      std::uint32_t rgba = 0;
+      if (f.size() != 8 || !number(f[1], &m.id) || !number(f[2], &t.size) || f[3].size() != 8 ||
+          std::from_chars(f[3].data(), f[3].data() + 8, rgba, 16).ptr != f[3].data() + 8 || f[4].size() != 1 ||
+          std::string_view("lcr").find(f[4][0]) == std::string_view::npos || f[5].size() != 1 ||
+          std::string_view("tmb").find(f[5][0]) == std::string_view::npos)
+        return refuse("expected: title <id> <size> <rrggbbaa> <l|c|r> <t|m|b> <font> <text>");
+      t.rgba = rgba;
+      t.align = static_cast<TitleAlign>(std::string_view("lcr").find(f[4][0]));
+      t.place = static_cast<TitlePlace>(std::string_view("tmb").find(f[5][0]));
+      auto font = f[6] == "-" ? std::optional<std::string>("") : decodePath(f[6]);
+      auto words = f[7] == "-" ? std::optional<std::string>("") : decodePath(f[7]);
+      if (!font || !words) return refuse("malformed title text");
+      t.font = std::move(*font);
+      t.text = std::move(*words);
+      m.title = std::move(t);
+      m.duration = kTitleSourceTicks;
+      m.has_video = true;
+      timeline.media.push_back(std::move(m));
+    } else if (f[0] == "media") {
       if (saw_track) return refuse("media must precede tracks");
       if (timeline.media.size() >= kMaximumMedia) return refuse("too many media entries");
       Media m;
@@ -300,18 +401,53 @@ std::optional<Timeline> parse(std::string_view text, std::string* error) {
       m.path = std::move(*path);
       timeline.media.push_back(std::move(m));
     } else if (f[0] == "track") {
-      if (f.size() != 2 || (f[1] != "video" && f[1] != "audio"))
-        return refuse("expected: track video|audio");
+      const bool current = file_version >= 3;
+      if (f.size() != (current ? 4u : 2u) || (f[1] != "video" && f[1] != "audio"))
+        return refuse(current ? "expected: track video|audio <id> <switches>" : "expected: track video|audio");
       if (timeline.tracks.size() >= kMaximumTracks) return refuse("too many tracks");
-      timeline.tracks.push_back(Track{f[1] == "video" ? TrackKind::Video : TrackKind::Audio, {}, {}});
+      Track track{f[1] == "video" ? TrackKind::Video : TrackKind::Audio, {}, {}, 0, {}};
+      if (current) {
+        if (!number(f[2], &track.id)) return refuse("malformed track id");
+        if (f[3] != "-") {
+          for (const char c : f[3]) {
+            bool* sw = c == 'l' ? &track.flags.locked : c == 'm' ? &track.flags.muted
+                     : c == 's' ? &track.flags.solo : c == 'h' ? &track.flags.hidden : nullptr;
+            if (sw == nullptr || *sw) return refuse("malformed track switches");
+            *sw = true;
+          }
+        }
+      } else {
+        migrate_track_ids = true;  // older files: ids assigned below
+      }
+      timeline.tracks.push_back(std::move(track));
       saw_track = true;
     } else if (f[0] == "clip") {
       if (!saw_track) return refuse("clip before any track");
       if (++clip_count > kMaximumClips) return refuse("too many clips");
       Clip c;
-      if (f.size() != 6 || !number(f[1], &c.id) || !number(f[2], &c.media) ||
+      if (f.size() < 6 || (file_version < 3 && f.size() != 6) || !number(f[1], &c.id) || !number(f[2], &c.media) ||
           !number(f[3], &c.in) || !number(f[4], &c.out) || !number(f[5], &c.start))
-        return refuse("expected: clip <id> <media> <in> <out> <start>");
+        return refuse("expected: clip <id> <media> <in> <out> <start> [key=value...]");
+      // Version 3's optional fields, each at most once, in any order.
+      std::unordered_set<std::string_view> keys;
+      for (std::size_t k = 6; k < f.size(); ++k) {
+        const auto equals = f[k].find('=');
+        if (equals == std::string_view::npos || !keys.insert(f[k].substr(0, equals)).second)
+          return refuse("malformed clip field");
+        const std::string_view key = f[k].substr(0, equals), value = f[k].substr(equals + 1);
+        long long v = 0;
+        if (!number(value, &v) || std::llabs(v) > kMaximumTicks) return refuse("malformed clip field value");
+        if (key == "gain") c.gain_cdb = std::int32_t(std::clamp<long long>(v, INT32_MIN, INT32_MAX));
+        else if (key == "fin") c.fade_in = v;
+        else if (key == "fout") c.fade_out = v;
+        else if (key == "link") c.link = v < 0 || v > UINT32_MAX ? 0xffffffffu : std::uint32_t(v);
+        else if (key == "speed") c.speed = std::int32_t(std::clamp<long long>(v, INT32_MIN, INT32_MAX));
+        else if (key == "x") c.pos_x = std::int32_t(std::clamp<long long>(v, INT32_MIN, INT32_MAX));
+        else if (key == "y") c.pos_y = std::int32_t(std::clamp<long long>(v, INT32_MIN, INT32_MAX));
+        else if (key == "scale") c.scale = std::int32_t(std::clamp<long long>(v, INT32_MIN, INT32_MAX));
+        else if (key == "opacity") c.opacity = std::int32_t(std::clamp<long long>(v, INT32_MIN, INT32_MAX));
+        else return refuse("unknown clip field");
+      }
       // Bounded before validate() computes end() from them.
       if (std::abs(c.in) > kMaximumTicks || std::abs(c.out) > kMaximumTicks ||
           std::abs(c.start) > kMaximumTicks)
@@ -333,6 +469,13 @@ std::optional<Timeline> parse(std::string_view text, std::string* error) {
   }
   line_number = 0;
   if (stage != Stage::Ended) return refuse("project file is truncated (no end line)");
+  // Versions 1 and 2 have no track ids: they are assigned from `next`, which
+  // is what migrating to version 3 means.
+  if (migrate_track_ids)
+    for (Track& track : timeline.tracks) {
+      if (timeline.next_id == UINT32_MAX) return refuse("no ids left for tracks");
+      track.id = timeline.next_id++;
+    }
   if (const std::string why = validate(timeline); !why.empty()) return refuse(why);
   return timeline;
 }
@@ -362,21 +505,47 @@ void shiftFrom(Track& track, Ticks from, Ticks delta) {
 }
 
 // Splits the clip straddling `at` (if any) in place. False when none does.
+// Splits the clip at track index `i` at `at`, returning the right piece's id.
+std::uint32_t splitClip(Timeline& timeline, Track& track, std::size_t i, Ticks at) {
+  Clip& clip = track.clips[i];
+  Clip right = clip;
+  right.id = timeline.next_id++;
+  right.in = clip.sourceAt(at);
+  right.start = at;
+  right.link = 0;
+  clip.out = right.in;
+  // Fades stay at the outer ends.
+  right.fade_in = 0;
+  clip.fade_out = 0;
+  right.fade_out = std::min(right.fade_out, right.duration());
+  clip.fade_in = std::min(clip.fade_in, clip.duration());
+  // The cut after this clip is now after its right-hand piece.
+  for (Transition& transition : track.transitions)
+    if (transition.after == clip.id) transition.after = right.id;
+  track.clips.insert(track.clips.begin() + static_cast<std::ptrdiff_t>(i) + 1, right);
+  return right.id;
+}
+
+// Splits the clip straddling `at` (if any) in place -- and its linked
+// partner with it, linking the two right-hand pieces. False when none does.
 bool splitInPlace(Timeline& timeline, Track& track, Ticks at) {
   for (std::size_t i = 0; i < track.clips.size(); ++i) {
-    Clip& clip = track.clips[i];
-    if (clip.start < at && at < clip.end()) {
-      Clip right = clip;
-      right.id = timeline.next_id++;
-      right.in = clip.in + (at - clip.start);
-      right.start = at;
-      clip.out = right.in;
-      // The cut after this clip is now after its right-hand piece.
-      for (Transition& transition : track.transitions)
-        if (transition.after == clip.id) transition.after = right.id;
-      track.clips.insert(track.clips.begin() + static_cast<std::ptrdiff_t>(i) + 1, right);
-      return true;
-    }
+    if (!(track.clips[i].start < at && at < track.clips[i].end())) continue;
+    const std::uint32_t partner = track.clips[i].link;
+    const std::uint32_t right = splitClip(timeline, track, i, at);
+    if (partner != 0)
+      for (Track& other : timeline.tracks) {
+        if (&other == &track) continue;
+        for (std::size_t j = 0; j < other.clips.size(); ++j)
+          if (other.clips[j].id == partner && other.clips[j].start < at && at < other.clips[j].end()) {
+            const std::uint32_t partner_right = splitClip(timeline, other, j, at);
+            for (Clip& c : track.clips)
+              if (c.id == right) c.link = partner_right;
+            for (Clip& c : other.clips)
+              if (c.id == partner_right) c.link = right;
+          }
+      }
+    return true;
   }
   return false;
 }
@@ -407,23 +576,63 @@ static void pruneTransitions(Timeline& timeline) {
       const Ticks half = t->duration / 2;
       if (&track == firstVideo && source != nullptr && a.end() == b.start && t->duration > 0 &&
           t->duration % 2 == 0 && t->duration <= kMaximumTransitionTicks && t->duration <= a.duration() &&
-          t->duration <= b.duration() && a.out + half <= source->duration && b.in - half >= 0)
+          t->duration <= b.duration() && a.out + a.toSource(half) <= source->duration && b.in - b.toSource(half) >= 0)
         kept.push_back(*t);
     }
     track.transitions = std::move(kept);
   }
 }
 
+// Keeps linked pairs together after an edit: whichever partner the edit
+// moved or trimmed, the other takes the same place; a partner the edit
+// removed leaves its clip unlinked. (If following would overlap another
+// clip, validation then refuses the whole edit.)
+static void repairLinks(const Timeline& before, Timeline& after) {
+  std::unordered_map<std::uint32_t, Clip*> now;
+  std::unordered_map<std::uint32_t, const Clip*> was;
+  for (Track& track : after.tracks)
+    for (Clip& clip : track.clips) now.emplace(clip.id, &clip);
+  for (const Track& track : before.tracks)
+    for (const Clip& clip : track.clips) was.emplace(clip.id, &clip);
+  const auto geometry = [](const Clip& c) { return std::tuple(c.start, c.in, c.out, c.speed); };
+  bool moved = false;
+  for (auto& [id, clip] : now) {
+    if (clip->link == 0) continue;
+    const auto partner = now.find(clip->link);
+    if (partner == now.end() || partner->second->link != id) {
+      clip->link = 0;
+      continue;
+    }
+    Clip* other = partner->second;
+    const auto clip_was = was.find(id), other_was = was.find(other->id);
+    const bool clip_changed = clip_was == was.end() || geometry(*clip_was->second) != geometry(*clip);
+    const bool other_changed = other_was == was.end() || geometry(*other_was->second) != geometry(*other);
+    Clip* from = clip_changed && !other_changed ? clip : other_changed && !clip_changed ? other : nullptr;
+    Clip* to = from == clip ? other : clip;
+    if (from != nullptr && geometry(*from) != geometry(*to)) {
+      to->start = from->start;
+      to->in = from->in;
+      to->out = from->out;
+      to->speed = from->speed;
+      moved = true;
+    }
+  }
+  if (moved)
+    for (Track& track : after.tracks) sortTrack(track);
+}
+
 template <typename Edit>
 bool Project::apply(Edit&& edit) {
   Timeline next = timeline_;
   if (!edit(next)) return false;
+  repairLinks(timeline_, next);
   pruneTransitions(next);
   if (next == timeline_ || !validate(next).empty()) return false;
   past_.push_back(std::move(timeline_));
   if (past_.size() > kHistoryDepth) past_.erase(past_.begin());
   future_.clear();
   timeline_ = std::move(next);
+  ++revision_;
   return true;
 }
 
@@ -485,7 +694,7 @@ bool Project::trimStart(std::uint32_t clip, Ticks start) {
   return apply([&](Timeline& t) {
     Clip* c = clipById(t, clip);
     if (c == nullptr || !inRange(start)) return false;
-    c->in += start - c->start;
+    c->in += c->toSource(start - c->start);
     c->start = start;
     return true;
   });
@@ -495,22 +704,12 @@ bool Project::trimEnd(std::uint32_t clip, Ticks end) {
   return apply([&](Timeline& t) {
     Clip* c = clipById(t, clip);
     if (c == nullptr || !inRange(end)) return false;
-    c->out = c->in + (end - c->start);
+    c->out = c->in + c->toSource(end - c->start);
     return true;
   });
 }
 
-bool Project::rippleDelete(std::uint32_t clip) {
-  return apply([&](Timeline& t) {
-    const auto ref = t.findClip(clip);
-    if (!ref) return false;
-    Track& track = t.tracks[ref->track];
-    const Clip removed = track.clips[ref->index];
-    track.clips.erase(track.clips.begin() + static_cast<std::ptrdiff_t>(ref->index));
-    shiftFrom(track, removed.end(), -removed.duration());
-    return true;
-  });
-}
+bool Project::rippleDelete(std::uint32_t clip) { return removeClips({clip}, true); }
 
 bool Project::move(std::uint32_t clip, std::size_t track, Ticks start) {
   return apply([&](Timeline& t) {
@@ -590,7 +789,13 @@ std::optional<std::uint32_t> Project::overwriteClip(std::size_t track, std::uint
 }
 
 bool Project::removeClips(const std::vector<std::uint32_t>& requested, bool ripple) {
-  const auto clips = distinct(requested);
+  // A clip goes with its linked partner.
+  std::vector<std::uint32_t> expanded = requested;
+  for (const std::uint32_t id : requested)
+    if (const auto ref = timeline_.findClip(id))
+      if (const std::uint32_t partner = timeline_.tracks[ref->track].clips[ref->index].link; partner != 0)
+        expanded.push_back(partner);
+  const auto clips = distinct(expanded);
   return apply([&](Timeline& t) {
     if (clips.empty()) return false;
     std::vector<Clip> doomed;
@@ -624,8 +829,8 @@ bool Project::addTransition(std::uint32_t clip, Ticks duration) {
     const Media* source = t.findMedia(a.media);
     if (source == nullptr || a.end() != b.start) return false;
     // Half the dissolve, in whole frames, limited by every constraint.
-    const Ticks half = std::min({std::min(duration, kMaximumTransitionTicks) / 2, source->duration - a.out, b.in,
-                                 a.duration() / 2, b.duration() / 2});
+    const Ticks half = std::min({std::min(duration, kMaximumTransitionTicks) / 2, a.toTimeline(source->duration - a.out),
+                                 b.toTimeline(b.in), a.duration() / 2, b.duration() / 2});
     const Ticks frames = half / frame;
     if (frames < 1) return false;
     std::erase_if(track.transitions, [&](const Transition& x) { return x.after == clip; });
@@ -650,10 +855,18 @@ std::optional<std::size_t> Project::addTrack(TrackKind kind) {
     for (std::size_t i = 0; i < t.tracks.size(); ++i)
       if (t.tracks[i].kind == kind) at = i + 1;
     if (at == 0) at = kind == TrackKind::Video ? 0 : t.tracks.size();
-    t.tracks.insert(t.tracks.begin() + static_cast<std::ptrdiff_t>(at), Track{kind, {}, {}});
+    t.tracks.insert(t.tracks.begin() + static_cast<std::ptrdiff_t>(at), Track{kind, {}, {}, t.next_id++, {}});
     return true;
   });
   return ok ? std::optional(at) : std::nullopt;
+}
+
+// Track switches are workspace state, not edits: whatever undo or redo
+// restores, every track that still exists keeps its current switches.
+void Project::carryTrackFlags(const Timeline& from) {
+  for (Track& track : timeline_.tracks)
+    for (const Track& current : from.tracks)
+      if (current.id == track.id) track.flags = current.flags;
 }
 
 bool Project::undo() {
@@ -661,6 +874,8 @@ bool Project::undo() {
   future_.push_back(std::move(timeline_));
   timeline_ = std::move(past_.back());
   past_.pop_back();
+  carryTrackFlags(future_.back());
+  ++revision_;
   return true;
 }
 
@@ -669,6 +884,8 @@ bool Project::redo() {
   past_.push_back(std::move(timeline_));
   timeline_ = std::move(future_.back());
   future_.pop_back();
+  carryTrackFlags(past_.back());
+  ++revision_;
   return true;
 }
 
@@ -676,6 +893,103 @@ void Project::reset(Timeline timeline) {
   timeline_ = std::move(timeline);
   past_.clear();
   future_.clear();
+  ++revision_;
+}
+
+bool Project::setTrackFlags(std::size_t track, TrackFlags flags) {
+  if (track >= timeline_.tracks.size() || timeline_.tracks[track].flags == flags) return false;
+  timeline_.tracks[track].flags = flags;
+  ++revision_;
+  return true;
+}
+
+bool Project::setClipSound(std::uint32_t clip, std::int32_t gain_cdb, Ticks fade_in, Ticks fade_out) {
+  return apply([&](Timeline& t) {
+    for (Track& track : t.tracks)
+      for (Clip& c : track.clips)
+        if (c.id == clip || (c.link == clip && clip != 0)) {
+          c.gain_cdb = gain_cdb;
+          c.fade_in = fade_in;
+          c.fade_out = fade_out;
+        }
+    return t.findClip(clip).has_value();
+  });
+}
+
+bool Project::setClipSpeed(std::uint32_t clip, std::int32_t speed) {
+  return apply([&](Timeline& t) {
+    Clip* c = clipById(t, clip);
+    if (c == nullptr) return false;
+    c->speed = speed;
+    c->fade_in = std::min(c->fade_in, c->duration());
+    c->fade_out = std::min(c->fade_out, c->duration() - c->fade_in);
+    return true;  // the link follows (repairLinks)
+  });
+}
+
+bool Project::setClipPlacement(std::uint32_t clip, std::int32_t pos_x, std::int32_t pos_y, std::int32_t scale,
+                               std::int32_t opacity) {
+  return apply([&](Timeline& t) {
+    Clip* c = clipById(t, clip);
+    if (c == nullptr) return false;
+    c->pos_x = pos_x;
+    c->pos_y = pos_y;
+    c->scale = scale;
+    c->opacity = opacity;
+    return true;
+  });
+}
+
+bool Project::link(std::uint32_t video, std::uint32_t audio) {
+  return apply([&](Timeline& t) {
+    Clip* v = clipById(t, video);
+    Clip* a = clipById(t, audio);
+    if (v == nullptr || a == nullptr || v->link != 0 || a->link != 0) return false;
+    v->link = audio;
+    a->link = video;
+    return true;  // validate() requires them aligned and of opposite kinds
+  });
+}
+
+bool Project::unlink(std::uint32_t clip) {
+  return apply([&](Timeline& t) {
+    Clip* c = clipById(t, clip);
+    if (c == nullptr || c->link == 0) return false;
+    if (Clip* p = clipById(t, c->link)) p->link = 0;
+    c->link = 0;
+    return true;
+  });
+}
+
+bool Project::relinkMedia(std::uint32_t media, std::string path, Ticks duration) {
+  return apply([&](Timeline& t) {
+    for (Media& m : t.media)
+      if (m.id == media && !m.isTitle()) {
+        m.path = std::move(path);
+        m.duration = duration;  // validate() checks every clip still fits
+        return true;
+      }
+    return false;
+  });
+}
+
+std::optional<std::uint32_t> Project::addTitle(Title title, Ticks) {
+  Media media;
+  media.title = std::move(title);
+  media.duration = kTitleSourceTicks;
+  media.has_video = true;
+  return addMedia(std::move(media));
+}
+
+bool Project::setTitle(std::uint32_t media, Title title) {
+  return apply([&](Timeline& t) {
+    for (Media& m : t.media)
+      if (m.id == media && m.isTitle()) {
+        m.title = std::move(title);
+        return true;
+      }
+    return false;
+  });
 }
 
 static void pruneTransitions(Timeline& timeline);
@@ -688,9 +1002,11 @@ Timeline extractRange(const Timeline& timeline, Ticks from, Ticks to) {
       const Ticks start = std::max(clip.start, from);
       const Ticks end = std::min(clip.end(), to);
       if (start >= end) continue;
-      clip.in += start - clip.start;
-      clip.out = clip.in + (end - start);
+      clip.in = clip.sourceAt(start);
+      clip.out = clip.in + clip.toSource(end - start);
       clip.start = start - from;
+      clip.fade_in = std::min(clip.fade_in, clip.duration());
+      clip.fade_out = std::min(clip.fade_out, clip.duration() - clip.fade_in);
       kept.push_back(clip);
     }
     track.clips = std::move(kept);
