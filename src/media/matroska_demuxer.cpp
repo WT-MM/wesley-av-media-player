@@ -4981,10 +4981,10 @@ MatroskaPrepareOutcome prepareMatroskaLocalFile(
     return {MediaSourceOpenStatus::Failed, MediaRefusalClass::Io, nullptr,
             "could not open the local Matroska file"};
   }
-  std::shared_ptr<SeekableByteReader> document = reader;
 #if defined(WAM_ENABLE_WSC)
   // A raw WSC stream is served as the Matroska document it maps onto
   // (wsc::makeRawMatroskaView); the file's own reader keeps proving identity.
+  std::shared_ptr<SeekableByteReader> document = reader;
   if (wsc::startsWithRawStream(*reader)) {
     std::string error;
     document = wsc::makeRawMatroskaView(reader, &error);
@@ -4993,9 +4993,12 @@ MatroskaPrepareOutcome prepareMatroskaLocalFile(
               MediaRefusalClass::InvalidContainer, nullptr, std::move(error)};
     }
   }
-#endif
   MatroskaPrepareOutcome outcome =
       prepareMatroska(document, path, options, cancellation, rejectedAudio);
+#else
+  MatroskaPrepareOutcome outcome =
+      prepareMatroska(reader, path, options, cancellation, rejectedAudio);
+#endif
   if (outcome.asset) {
     const_cast<AssetState*>(outcome.asset->impl_->state.get())->localReader =
         std::move(reader);

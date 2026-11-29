@@ -2174,8 +2174,8 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
 
   try {
     export_job_.reset();
-    bool started = false;
 #if defined(WAM_ENABLE_WSC)
+    bool started = false;
     if (options.raw_video) {
       started = export_job_.start(
           "Video export", ::wam::buildExportProcess(ffmpeg, options),
@@ -2190,10 +2190,14 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
                 },
                 &stopped, &ignored);
           });
-    } else
-#endif
-    started = export_job_.start(
+    } else {
+      started = export_job_.start(
+          "Video export", ::wam::buildExportProcess(ffmpeg, options));
+    }
+#else
+    const bool started = export_job_.start(
         "Video export", ::wam::buildExportProcess(ffmpeg, options));
+#endif
     if (!started) {
       ::wam::removeExportStagingFile(staging);
       showError(QStringLiteral("Another video export is already running."));

@@ -1,7 +1,9 @@
 #include "jobs.hpp"
 
 #include <algorithm>
+#if defined(WAM_ENABLE_WSC)
 #include <atomic>
+#endif
 #include <array>
 #include <cctype>
 #include <chrono>
@@ -401,10 +403,15 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
 #else
 
 int runProcessCommand(const detail::CancellationFlag& cancellation,
+#if defined(WAM_ENABLE_WSC)
                       const ProcessCommand& command,
                       const BackgroundJob::StdinFeed& feed = {}) {
+#else
+                      const ProcessCommand& command) {
+#endif
   if (cancellation.requested()) return 130;
   if (command.executable.empty()) return ENOENT;
+#if defined(WAM_ENABLE_WSC)
 #if !defined(F_SETNOSIGPIPE)
   // A write to a dead reader must be EPIPE, never SIGPIPE.
   if (feed) return ENOTSUP;
@@ -425,6 +432,7 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
       fd = -1;
     }
   };
+#endif
 
   std::vector<std::string> storage;
   storage.reserve(command.arguments.size() + 1);
@@ -437,17 +445,23 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
   arguments.push_back(nullptr);
 
   const pid_t child = fork();
+#if defined(WAM_ENABLE_WSC)
   if (child < 0) {
     const int error = errno ? errno : 1;
     closeInput();
     return error;
   }
+#endif
+  if (child < 0) return errno ? errno : 1;
   if (child == 0) {
     if (setpgid(0, 0) != 0) _exit(125);
+#if defined(WAM_ENABLE_WSC)
     if (input[0] >= 0 && dup2(input[0], STDIN_FILENO) < 0) _exit(126);
+#endif
     execvp(arguments.front(), arguments.data());
     _exit(errno == ENOENT ? 127 : 126);
   }
+#if defined(WAM_ENABLE_WSC)
   // The feed runs beside the supervision loop and is told to stop once the
   // child has ended, so a child that never drains its stdin cannot wedge it.
   std::atomic<bool> childEnded{false};
@@ -474,6 +488,7 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
       closeInput();
     }
   }
+#endif
   // Cancellation is the canonical public outcome even if a cooperative TERM
   // handler made the leader exit zero.
   struct ExportExitCode {
@@ -489,6 +504,7 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
     }
     int operator()(const ChildLost& lost) const { return lost.error; }
   };
+#if defined(WAM_ENABLE_WSC)
   const int code = std::visit(
       ExportExitCode{cancellation},
       superviseChildGroup(child, cancellation, kGracefulShutdownTimeout, {}));
@@ -499,6 +515,11 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
   // the feed with EPIPE or a stop; only the feed's own failure fails the job.
   if (code != 0 || fed == EPIPE || fed == ECANCELED) return code;
   return fed;
+#else
+  return std::visit(
+      ExportExitCode{cancellation},
+      superviseChildGroup(child, cancellation, kGracefulShutdownTimeout, {}));
+#endif
 }
 
 #endif
@@ -603,7 +624,10 @@ const char* exportFormatExtension(ExportFormat format) {
 }
 
 bool exportUsesStreamCopy(const EditOptions& options) {
-  if (options.format != ExportFormat::MkvCopy || options.raw_video) return false;
+  if (options.format != ExportFormat::MkvCopy) return false;
+#if defined(WAM_ENABLE_WSC)
+  if (options.raw_video) return false;  // raw frames have no stream to copy
+#endif
   // Copying never decodes, so it can neither retime nor crop. There is no
   // partial version of this: either both are absent and the export is a pure
   // remux, or the request needs pixels and a re-encode is the honest answer.
@@ -646,51 +670,68 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   command.executable = ffmpeg;
   auto& args = command.arguments;
   args = {"-hide_banner", "-loglevel", "warning", "-nostdin", "-y"};
-  const auto appendTrim = [&] {
-    if (o.in_seconds > 0.001) {
-      args.emplace_back("-ss");
-      args.push_back(formatNumber(o.in_seconds));
-    }
-    // `-t` is deliberately an input option. If it is placed after `-i`, FFmpeg
-    // limits the already-retimed output and a 2x export reads twice as much of
-    // the source as the selected trim range.
-    if (o.out_seconds > o.in_seconds + 0.001) {
-      double window = o.out_seconds - o.in_seconds;
-      if (gif) {
-        // The cap is on the GIF's own playing time, so the amount of SOURCE it
-        // may consume scales with the retime: a 2x export fits twice as much
-        // source into the same capped output.
-        window = std::min(window, kGifMaximumOutputSeconds * speed);
-      }
-      args.emplace_back("-t");
-      args.push_back(formatNumber(window));
-    } else if (gif) {
-      args.emplace_back("-t");
-      args.push_back(formatNumber(kGifMaximumOutputSeconds * speed));
-    }
-  };
+#if defined(WAM_ENABLE_WSC)
   if (o.raw_video) {
-    // Input 0 is the decoded frames on stdin. A pipe cannot seek, so `-ss`
-    // there makes ffmpeg read and drop the leading frames; the trim is exact
-    // either way. Audio, when the container has any, is input 1.
+    // Input 0 is the decoded frames on stdin; audio, when the container has
+    // any, is input 1 under the same trim. A pipe cannot seek, so `-ss` makes
+    // ffmpeg read and drop the leading frames; the trim is exact either way.
+    // The trim below is the default route's, restated once per input.
+    const auto trim = [&] {
+      if (o.in_seconds > 0.001) {
+        args.emplace_back("-ss");
+        args.push_back(formatNumber(o.in_seconds));
+      }
+      if (o.out_seconds > o.in_seconds + 0.001) {
+        double window = o.out_seconds - o.in_seconds;
+        if (gif) window = std::min(window, kGifMaximumOutputSeconds * speed);
+        args.emplace_back("-t");
+        args.push_back(formatNumber(window));
+      } else if (gif) {
+        args.emplace_back("-t");
+        args.push_back(formatNumber(kGifMaximumOutputSeconds * speed));
+      }
+    };
     args.insert(args.end(),
                 {"-f", "rawvideo", "-pix_fmt", o.raw_video->pixel_format,
                  "-video_size",
                  std::to_string(o.raw_video->width) + "x" +
                      std::to_string(o.raw_video->height),
                  "-framerate", o.raw_video->frame_rate});
-    appendTrim();
+    trim();
     args.insert(args.end(), {"-i", "pipe:0"});
     if (o.raw_video->audio_from_input) {
-      appendTrim();
+      trim();
       args.emplace_back("-i");
       args.push_back(pathArgument(o.input));
     }
   } else {
-    appendTrim();
-    args.emplace_back("-i");
-    args.push_back(pathArgument(o.input));
+#endif
+  if (o.in_seconds > 0.001) {
+    args.emplace_back("-ss");
+    args.push_back(formatNumber(o.in_seconds));
   }
+  // `-t` is deliberately an input option. If it is placed after `-i`, FFmpeg
+  // limits the already-retimed output and a 2x export reads twice as much of
+  // the source as the selected trim range.
+  if (o.out_seconds > o.in_seconds + 0.001) {
+    double window = o.out_seconds - o.in_seconds;
+    if (gif) {
+      // The cap is on the GIF's own playing time, so the amount of SOURCE it
+      // may consume scales with the retime: a 2x export fits twice as much
+      // source into the same capped output.
+      window = std::min(window, kGifMaximumOutputSeconds * speed);
+    }
+    args.emplace_back("-t");
+    args.push_back(formatNumber(window));
+  } else if (gif) {
+    args.emplace_back("-t");
+    args.push_back(formatNumber(kGifMaximumOutputSeconds * speed));
+  }
+  args.emplace_back("-i");
+  args.push_back(pathArgument(o.input));
+#if defined(WAM_ENABLE_WSC)
+  }
+#endif
 
   if (gif) {
     // GIF has no audio and a 256-colour palette per frame. A default export
@@ -717,13 +758,14 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     return command;
   }
 
-  if (!o.raw_video) {
-    args.insert(args.end(), {"-map", "0:v:0?", "-map", "0:a:0?"});
-  } else {
+#if defined(WAM_ENABLE_WSC)
+  if (o.raw_video) {
     args.insert(args.end(), {"-map", "0:v:0"});
     if (o.raw_video->audio_from_input)
       args.insert(args.end(), {"-map", "1:a:0?"});
-  }
+  } else
+#endif
+  args.insert(args.end(), {"-map", "0:v:0?", "-map", "0:a:0?"});
 
   if (copy) {
     // A pure remux: no filters (they would require decoding), no pixel format,
@@ -939,6 +981,7 @@ bool BackgroundJob::start(std::string label, ProcessCommand command) {
       });
 }
 
+#if defined(WAM_ENABLE_WSC)
 bool BackgroundJob::start(std::string label, ProcessCommand command,
                           StdinFeed feed) {
 #ifdef _WIN32
@@ -956,6 +999,7 @@ bool BackgroundJob::start(std::string label, ProcessCommand command,
 #endif
 }
 
+#endif
 bool BackgroundJob::startWorker(
     std::string label,
     std::function<int(const detail::CancellationFlag&)> operation) {

@@ -740,7 +740,9 @@ CMTime fullSyncStart(AVAssetTrack* track, CMTime target,
     case MediaCodec::Mlp:
     case MediaCodec::Wma2:
     case MediaCodec::Wmv3:
+#if defined(WAM_ENABLE_WSC)
     case MediaCodec::Wsc:
+#endif
     case MediaCodec::Unknown:
       return std::nullopt;
   }

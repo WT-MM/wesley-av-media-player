@@ -248,6 +248,7 @@ int main(int argc, char** argv) {
                contains(gif_command, "-an"),
            "GIF builds one filter_complex chain and mutes the export");
 
+#if defined(WAM_ENABLE_WSC)
     // Raw video (WSC): decoded frames on stdin are input 0, the file's audio
     // is input 1 under the same trim, and there is never a stream copy.
     wam::EditOptions raw = copy_options;
@@ -272,6 +273,7 @@ int main(int argc, char** argv) {
                !contains(wam::buildExportProcess("ffmpeg", raw), "1:a:0?"),
            "a raw stream without audio never opens the file in ffmpeg");
 
+#endif
     // Crop: normalized fractions multiplied out by FFmpeg against iw/ih, with
     // every term floored to an even number of pixels for 4:2:0 chroma.
     expect(wam::cropFilter(wam::CropRect{}).empty(),
@@ -378,7 +380,7 @@ int main(int argc, char** argv) {
     std::filesystem::remove(output);
   }
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) && defined(WAM_ENABLE_WSC)
   // A stdin feed: what it writes is what the child reads; its own failure
   // fails the job even though the child exits 0; and a child that never
   // reads ends the feed with EPIPE, which is not a failure.
@@ -412,8 +414,8 @@ int main(int argc, char** argv) {
     job.wait();
     expect(job.succeeded(), "a child that stops reading early is not a failure");
   }
-#endif
 
+#endif
   {
     const auto stamp =
         std::chrono::steady_clock::now().time_since_epoch().count();

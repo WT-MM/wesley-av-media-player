@@ -114,7 +114,6 @@ if(APPLE OR WAM_BUILD_APP)
     target_sources(wam_native_core PRIVATE
       src/media/wsc_stream.hpp
       src/media/wsc_stream.cpp)
-    target_compile_definitions(wam_native_core PUBLIC WAM_ENABLE_WSC)
     target_link_libraries(wam_native_core PUBLIC wam_rust_wsc_ffi)
   endif()
 endif()

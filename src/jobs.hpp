@@ -53,9 +53,11 @@ struct CropRect {
   [[nodiscard]] bool active() const;
 };
 
+#if defined(WAM_ENABLE_WSC)
 // Video ffmpeg cannot decode itself (WSC): the frames arrive decoded, as
 // packed raw video on the child's stdin (BackgroundJob::start's `feed`), while
-// any audio is still read from EditOptions::input.
+// any audio is still read from EditOptions::input. Raw video is never a
+// stream copy.
 struct RawVideoInput {
   int width = 0;
   int height = 0;
@@ -64,6 +66,7 @@ struct RawVideoInput {
   bool audio_from_input = false;
 };
 
+#endif
 struct EditOptions {
   std::filesystem::path input;
   std::filesystem::path output;
@@ -74,7 +77,9 @@ struct EditOptions {
   bool prefer_hardware_encoder = true;
   ExportFormat format = ExportFormat::Mp4H264;
   CropRect crop{};
+#if defined(WAM_ENABLE_WSC)
   std::optional<RawVideoInput> raw_video;
+#endif
 };
 
 // The filename extension the muxer for `format` is selected by. FFmpeg picks
@@ -84,8 +89,7 @@ struct EditOptions {
 
 // True when the request can be satisfied without re-encoding a single frame.
 // Stream copy cannot retime and cannot crop, because it never decodes; those
-// two conditions are the whole rule -- plus raw video, which has no stream to
-// copy.
+// two conditions are the whole rule.
 //
 // CAVEAT that must reach the user, not just this header: a copied trim starts
 // at the nearest keyframe at or before the in point, because the first packet
@@ -212,6 +216,7 @@ class BackgroundJob {
   BackgroundJob& operator=(const BackgroundJob&) = delete;
 
   bool start(std::string label, ProcessCommand command);
+#if defined(WAM_ENABLE_WSC)
   // Writes the child's stdin from `feed` on a second thread while the child
   // runs. The descriptor is non-blocking; `stopped()` turns true on
   // cancellation or once the child has ended, and the feed must then return.
@@ -220,6 +225,7 @@ class BackgroundJob {
   using StdinFeed =
       std::function<int(int fd, const std::function<bool()>& stopped)>;
   bool start(std::string label, ProcessCommand command, StdinFeed feed);
+#endif
   bool running() const { return state_.load() == State::Running; }
   bool succeeded() const { return finished() && exit_code_.load() == 0; }
   bool finished() const { return state_.load() == State::Finished; }

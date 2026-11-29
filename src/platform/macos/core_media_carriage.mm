@@ -38,11 +38,9 @@ void assignNamedError(std::string* error, const char* name,
     return SoftwareVp8Decoder::available();
   case media::MediaCodec::Wmv3:
     return SoftwareWmv3Decoder::available();
-  case media::MediaCodec::Wsc:
 #if defined(WAM_ENABLE_WSC)
+  case media::MediaCodec::Wsc:
     return SoftwareWscDecoder::available();
-#else
-    return false;
 #endif
   default:
     return true;
@@ -119,15 +117,23 @@ CMVideoFormatDescriptionRef createVideoFormatDescription(
     return status == noErr ? description : nullptr;
   }
 
-  // VP8's, WMV3's and WSC's records never reach a decoder through the
-  // description (the facts table states no atom for them), but ride along in
-  // it unread: VP8's as vpcC, WMV3's sequence header under the AVI/ASF
-  // stream-format name, WSC's stream header under a WAM-private name.
+  // VP8's and WMV3's records never reach a decoder through the description
+  // (the facts table states no atom for them), but ride along in it unread:
+  // VP8's as vpcC, WMV3's sequence header under the AVI/ASF stream-format
+  // name.
+#if defined(WAM_ENABLE_WSC)
+  // WSC's stream header likewise, under a WAM-private name.
+  const CFStringRef atomName =
+      track.codec == media::MediaCodec::Wsc ? CFSTR("wscH")
+      : track.codec == media::MediaCodec::Vp8    ? CFSTR("vpcC")
+      : track.codec == media::MediaCodec::Wmv3 ? CFSTR("strf")
+                                               : coreMediaConfigurationAtomName(track.codec);
+#else
   const CFStringRef atomName =
       track.codec == media::MediaCodec::Vp8    ? CFSTR("vpcC")
       : track.codec == media::MediaCodec::Wmv3 ? CFSTR("strf")
-      : track.codec == media::MediaCodec::Wsc  ? CFSTR("wscH")
                                                : coreMediaConfigurationAtomName(track.codec);
+#endif
   if (atomName == nullptr || track.codecConfiguration.empty() ||
       track.codecConfiguration.size() >
           static_cast<std::size_t>(std::numeric_limits<CFIndex>::max())) {

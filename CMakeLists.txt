@@ -75,6 +75,9 @@ if(WAM_ENABLE_WSC)
   if(NOT APPLE)
     message(FATAL_ERROR "WAM_ENABLE_WSC is available only on macOS")
   endif()
+  # Tree-wide, not per target: MediaCodec gains an enumerator under this
+  # definition, so every translation unit must agree on it.
+  add_compile_definitions(WAM_ENABLE_WSC)
   include(cmake/RustCrate.cmake)
   wam_add_rust_crate(wsc_ffi "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wsc/wsc-ffi")
   target_include_directories(wam_rust_wsc_ffi INTERFACE
