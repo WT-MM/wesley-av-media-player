@@ -4,12 +4,16 @@
 
 #include "media/media_iso_color.hpp"
 #include "platform/macos/mpegts_sample_builder.hpp"
+#include "platform/macos/native_layer_presentation_state.hpp"
 #include "platform/macos/native_presentation_admission.hpp"
+#include "platform/macos/native_tracked_video_output.hpp"
 #include "platform/macos/native_video_color.hpp"
 
 #include "support/property.hpp"
 
+#include <atomic>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -350,6 +354,381 @@ void presentationVerdictIsColourAndTurnSafe() {
     return true;
   });
 }
+
+// O-01 (B069 63bde73, B097 7e69533): the layer and GL outputs each kept their
+// own capacity, sequence, flush and close state and could answer
+// closePending, generation 0 and retainedFrames differently; the layer
+// reported its lease count as retainedFrames where GL reported the
+// capacity-one credit. Rule: driven through the shape both presenters share
+// (capacity, admit, publish, take, flush and close steps, a renderer proof
+// that may lag), the shared protocol's answers and facts() equal the stated
+// contract at every step: capacity is never Available for generation 0, a
+// stale generation, a closing output or an outstanding frame; at most one
+// frame is admitted until its event is taken; retainedFrames is exactly that
+// credit (0 or 1); event sequences are 1, 2, 3, ... with no gap; and
+// invalidationPending is true exactly while a flush or close awaits its proof.
+//
+// Scope: the protocol core both presenters hold (NativeTrackedOutputProtocol);
+// the presenters' renderer halves need CoreAnimation or a GL context.
+void trackedOutputProtocolKeepsTheContract() {
+  using wam::macos::NativeTrackedFrameSequence;
+  using wam::macos::NativeTrackedOutputProtocol;
+  using wam::macos::NativeTrackedVideoCapacity;
+  using wam::macos::NativeTrackedVideoEventKind;
+  using Step = NativeTrackedOutputProtocol::Step;
+  forAll("O-01 the tracked-output protocol keeps the capacity-one contract",
+         0xB4201, 2000, [](Random& random, std::ostream& describe) {
+    NativeTrackedOutputProtocol protocol;
+    // The model, written from the contract comments.
+    enum class Life { Open, Flushing, Flushed, Closing, Closed };
+    Life life = Life::Open;
+    std::uint64_t lifeA = 0;  // flush retired, or close final
+    std::uint64_t lifeB = 0;  // flush next
+    std::uint64_t accepted = 0;
+    bool usable = true;
+    std::uint64_t frame = 0;
+    std::uint64_t frameGeneration = 0;
+    std::uint64_t lastFrame = 0;
+    bool eventPending = false;
+    std::uint64_t events = 0;
+    std::uint64_t submitted = 0;
+    std::uint64_t drawn = 0;
+    std::uint64_t superseded = 0;
+    const auto outstanding = [&] { return frame != 0 || eventPending; };
+    if (random.chance(3, 4)) {  // most outputs are activated first
+      describe << " flush(0,1,proved)";
+      (void)protocol.beginFlush(0, 1, true);
+      protocol.completeFlush();
+      life = Life::Flushed;
+      lifeB = accepted = 1;
+    }
+    const int steps = static_cast<int>(random.range(10, 80));
+    for (int step = 0; step < steps; ++step) {
+      const auto op = random.range(0, 5);
+      describe << ' ';
+      if (op == 0) {  // capacity + submit
+        constexpr std::int64_t kOffsets[] = {0, 0, 0, 1, -1};
+        std::uint64_t generation =
+            random.chance(1, 8) ? 0 : accepted + random.pick(kOffsets);
+        std::uint64_t sequence = lastFrame + random.range(1, 3);
+        if (lastFrame != 0 && random.chance(1, 12)) {
+          sequence = lastFrame - random.range(0, 1);
+        }
+        describe << "submit(g" << generation << ",#" << sequence << ')';
+        NativeTrackedVideoCapacity want = NativeTrackedVideoCapacity::Available;
+        if (!usable || life == Life::Closing || life == Life::Closed) {
+          want = NativeTrackedVideoCapacity::Failed;
+        } else if (generation == 0 || generation != accepted) {
+          want = NativeTrackedVideoCapacity::StaleGeneration;
+        } else if (outstanding() || life == Life::Flushing) {
+          want = NativeTrackedVideoCapacity::Backpressure;
+        }
+        if (protocol.capacity(generation, generation == accepted, usable) !=
+            want) {
+          describe << " -> capacity differs from the contract";
+          return false;
+        }
+        if (want == NativeTrackedVideoCapacity::Available) {
+          const bool advances = lastFrame == 0 || sequence > lastFrame;
+          if (protocol.advances({sequence}) != advances) {
+            describe << " -> identity order differs";
+            return false;
+          }
+          if (!advances) {
+            usable = false;  // the presenter latches the violation as fatal
+          } else {
+            wam::macos::FrameTiming timing;
+            timing.generation = generation;
+            protocol.admit({sequence}, timing);
+            frame = lastFrame = sequence;
+            frameGeneration = generation;
+            ++submitted;
+          }
+        }
+      } else if (op == 1) {  // the renderer settles the admitted frame
+        const bool drawnKind = random.chance(3, 4);
+        describe << (drawnKind ? "drawn" : "superseded");
+        const bool ok = protocol.publish(
+            drawnKind ? NativeTrackedVideoEventKind::FrameDrawn
+                      : NativeTrackedVideoEventKind::FrameSuperseded);
+        if (ok != (frame != 0 && !eventPending)) {
+          describe << " -> publish answered " << ok;
+          return false;
+        }
+        if (ok) {
+          eventPending = true;
+          ++events;
+          ++(drawnKind ? drawn : superseded);
+        }
+      } else if (op == 2) {  // the consumer takes the event
+        describe << "take";
+        const auto event = protocol.take();
+        if (event.has_value() != eventPending ||
+            (event && (event->eventSequence != events ||
+                       event->frameSequence.value != frame ||
+                       event->generation != frameGeneration))) {
+          describe << " -> event differs from the contract";
+          return false;
+        }
+        if (event) {
+          eventPending = false;
+          frame = 0;
+        }
+      } else if (op == 3) {  // flushProgress(retired, next)
+        const std::uint64_t retirable = life == Life::Flushed ? lifeB : 0;
+        std::uint64_t retired = random.chance(3, 4)
+                                    ? retirable
+                                    : static_cast<std::uint64_t>(
+                                          random.range(0, accepted + 1));
+        std::uint64_t next = retired + random.range(0, 2);
+        if (life == Life::Flushing && random.chance(1, 2)) {
+          retired = lifeA;  // an exact replay of the pending flush
+          next = lifeB;
+        }
+        const bool proof = random.chance(1, 2);
+        describe << "flush(" << retired << ',' << next
+                 << (proof ? ",proved)" : ")");
+        Step want = Step::Started;
+        if (!usable || next == 0 || next <= retired) {
+          want = Step::Failed;
+        } else if (life == Life::Flushing) {
+          want = lifeA == retired && lifeB == next ? Step::Continuing
+                                                   : Step::Stale;
+        } else if (life == Life::Flushed && lifeA == retired &&
+                   lifeB == next) {
+          want = Step::Done;
+        } else if (life == Life::Closing || life == Life::Closed) {
+          want = Step::Failed;
+        } else if (retired != retirable) {
+          want = Step::Stale;
+        }
+        if (protocol.beginFlush(retired, next, usable) != want) {
+          describe << " -> flush step differs from the contract";
+          return false;
+        }
+        if (want == Step::Started) {
+          life = Life::Flushing;
+          lifeA = retired;
+          lifeB = next;
+          accepted = next;
+        }
+        if ((want == Step::Started || want == Step::Continuing) && proof &&
+            !outstanding()) {
+          protocol.completeFlush();
+          life = Life::Flushed;
+        }
+      } else if (op == 4) {  // closeProgress(final)
+        constexpr std::int64_t kOffsets[] = {1, 1, 2, 0, -1};
+        std::uint64_t final = random.chance(1, 10)
+                                  ? 0
+                                  : accepted + random.pick(kOffsets);
+        if ((life == Life::Closing || life == Life::Closed) &&
+            random.chance(1, 2)) {
+          final = lifeA;
+        }
+        const bool proof = random.chance(1, 2);
+        describe << "close(" << final << (proof ? ",proved)" : ")");
+        Step want = Step::Started;
+        if (life == Life::Closed) {
+          want = final == lifeA ? Step::Done : Step::Stale;
+        } else if (final == 0) {
+          want = Step::Failed;
+        } else if (life == Life::Closing) {
+          want = final == lifeA ? Step::Continuing : Step::Stale;
+        } else if (final <= accepted) {
+          want = Step::Failed;
+        }
+        if (protocol.beginClose(final, accepted) != want) {
+          describe << " -> close step differs from the contract";
+          return false;
+        }
+        if (want == Step::Started) {
+          life = Life::Closing;
+          lifeA = final;
+          accepted = final;
+        }
+        if ((want == Step::Started || want == Step::Continuing) && proof &&
+            !outstanding()) {
+          if (!protocol.detachWake()) {
+            describe << " -> an unpinned gate did not drain";
+            return false;
+          }
+          protocol.completeClose();
+          life = Life::Closed;
+        }
+      } else {  // the presenter latches a renderer failure
+        if (random.chance(1, 6)) {
+          describe << "fail";
+          usable = false;
+        }
+      }
+      const auto facts =
+          protocol.facts(accepted, protocol.closed(), !usable);
+      const bool invalidating = life == Life::Flushing || life == Life::Closing;
+      if (facts.generation != accepted || facts.admittedFrame.value != frame ||
+          facts.retainedFrames != (frame != 0 ? 1U : 0U) ||
+          facts.submittedFrames != submitted || facts.drawnFrames != drawn ||
+          facts.supersededFrames != superseded ||
+          facts.lastEventSequence != events ||
+          facts.eventPending != eventPending ||
+          facts.invalidationPending != invalidating ||
+          facts.closed != (life == Life::Closed) ||
+          protocol.frameOutstanding() != outstanding()) {
+        describe << " -> facts differ: retained " << facts.retainedFrames
+                 << ", invalidating " << facts.invalidationPending
+                 << ", events " << facts.lastEventSequence;
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+// O-02 (B096, 7e69533): the layer output's wake gate lacked the GL copy's
+// saturation guard, so a full in-flight count could wrap into the closed bit.
+// Rule: from any starting in-flight count (including one short of
+// saturation) and any pin/unpin/signal/close sequence, the gate's word is
+// always (closed bit | count) with the count never wrapping; a pin succeeds
+// iff the gate is open and unsaturated; a closed or saturated gate signals
+// nothing; drained() is true iff the count is zero.
+void wakeGateNeverWraps() {
+  using wam::macos::NativeTrackedWakeGate;
+  // The gate is one atomic word in a standard-layout class, so the test can
+  // seed a count (reaching 2^63 - 1 pins by pinning is not practical).
+  static_assert(std::is_standard_layout_v<NativeTrackedWakeGate> &&
+                sizeof(NativeTrackedWakeGate) == sizeof(std::uint64_t));
+  constexpr std::uint64_t kClosed = std::uint64_t{1} << 63U;
+  constexpr std::uint64_t kMask = kClosed - 1U;
+  forAll("O-02 the wake gate's in-flight count never wraps", 0xB4301, 3000,
+         [](Random& random, std::ostream& describe) {
+    NativeTrackedWakeGate gate;
+    auto& word = *reinterpret_cast<std::atomic<std::uint64_t>*>(&gate);
+    std::uint64_t count = random.chance(1, 2)
+                              ? kMask - static_cast<std::uint64_t>(
+                                            random.range(0, 3))
+                              : static_cast<std::uint64_t>(random.range(0, 3));
+    bool closed = false;
+    word.store(count);
+    describe << "start " << (kMask - count) << " below saturation:";
+    int signals = 0;
+    const wam::macos::NativeTrackedVideoOutputWakeSeam seam{
+        [](void* context) noexcept { ++*static_cast<int*>(context); },
+        &signals};
+    const int steps = static_cast<int>(random.range(4, 30));
+    for (int step = 0; step < steps; ++step) {
+      const auto op = random.range(0, 9);
+      const bool admits = !closed && count < kMask;
+      if (op <= 3) {
+        describe << " pin";
+        if (gate.tryPin() != admits) {
+          describe << " -> pin answered " << !admits;
+          return false;
+        }
+        count += admits ? 1U : 0U;
+      } else if (op <= 6) {
+        if (count == 0) {
+          continue;  // callers unpin only what they pinned
+        }
+        describe << " unpin";
+        gate.unpin();
+        --count;
+      } else if (op <= 8) {
+        describe << " signal";
+        const int before = signals;
+        gate.signal(seam);
+        if (signals - before != (admits ? 1 : 0)) {
+          describe << " -> signalled " << (signals - before);
+          return false;
+        }
+      } else {
+        describe << " close";
+        gate.close();
+        closed = true;
+      }
+      if (word.load() != ((closed ? kClosed : 0U) | count) ||
+          gate.drained() != (count == 0)) {
+        describe << " -> word " << word.load() << ", drained "
+                 << gate.drained();
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+// O-03 (B289 409b794, B350 f16ab13): the layer-presentation gate was a bare
+// bool, so a route swap that builds its replacement before dropping the old
+// output cleared it while presenting; and its bound was 2 where windows x
+// swap overlap is 32. Rule: for any number of windows up to the window cap,
+// each doing route swaps in either order (build-then-drop or drop-then-build)
+// interleaved arbitrarily with the others, the gate is active iff some output
+// is retained, the counter equals the retained outputs and never exceeds
+// kMaxConcurrentLayerPresentations, and it returns to zero once all release.
+//
+// Scope: the process-global counter; the once-only release latch inside
+// NativeLayerVideoOutput::State needs a real layer output.
+void layerPresentationGateCountsOverlaps() {
+  using namespace wam::macos;
+  forAll("O-03 the layer-presentation gate counts overlapping outputs",
+         0xB4401, 2000, [](Random& random, std::ostream& describe) {
+    if (nativeLayerPresentationCounter().load() != 0) {
+      describe << "counter not zero at start";
+      return false;
+    }
+    const auto windows = static_cast<std::size_t>(
+        random.range(1, kMaximumConcurrentPlayerWindows));
+    // Outputs each window holds: 0 (closed), 1, or 2 mid-swap.
+    std::vector<int> held(windows, 0);
+    int outstanding = 0;
+    describe << windows << " windows:";
+    const auto check = [&] {
+      const int counter = nativeLayerPresentationCounter().load();
+      return counter == outstanding &&
+             counter <= kMaxConcurrentLayerPresentations &&
+             nativeLayerPresentationActive() == (outstanding > 0);
+    };
+    const int steps = static_cast<int>(random.range(10, 200));
+    for (int step = 0; step < steps; ++step) {
+      const auto window = static_cast<std::size_t>(
+          random.range(0, static_cast<std::int64_t>(windows) - 1));
+      // Build when the window has room and either wants it or must.
+      const bool build =
+          held[window] == 0 || (held[window] == 1 && random.chance(1, 2));
+      describe << ' ' << (build ? '+' : '-') << window;
+      if (build) {
+        retainNativeLayerPresentation();
+        ++held[window];
+        ++outstanding;
+      } else {
+        releaseNativeLayerPresentation();
+        --held[window];
+        --outstanding;
+      }
+      if (!check()) {
+        describe << " -> counter " << nativeLayerPresentationCounter().load()
+                 << " for " << outstanding << " outputs";
+        while (nativeLayerPresentationCounter().load() > 0) {
+          releaseNativeLayerPresentation();
+        }
+        nativeLayerPresentationCounter().store(0);
+        return false;
+      }
+    }
+    for (std::size_t window = 0; window < windows; ++window) {
+      for (; held[window] > 0; --held[window]) {
+        releaseNativeLayerPresentation();
+        --outstanding;
+        if (!check()) {
+          describe << " -> teardown counter "
+                   << nativeLayerPresentationCounter().load();
+          nativeLayerPresentationCounter().store(0);
+          return false;
+        }
+      }
+    }
+    return nativeLayerPresentationCounter().load() == 0;
+  });
+}
 }  // namespace
 
 int main() {
@@ -357,6 +736,9 @@ int main() {
   isoColourCodesAgreeWithCoreVideo();
   untaggedDefaultIsOneRule();
   presentationVerdictIsColourAndTurnSafe();
+  trackedOutputProtocolKeepsTheContract();
+  wakeGateNeverWraps();
+  layerPresentationGateCountsOverlaps();
   if (failures != 0) {
     std::cerr << failures << " platform bug propert(ies) failed\n";
     return EXIT_FAILURE;
