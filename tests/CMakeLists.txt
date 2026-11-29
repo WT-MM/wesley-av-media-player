@@ -306,6 +306,21 @@ if(TARGET wam_native_core)
   target_link_libraries(wam_native_pcm_ring_test PRIVATE wam_native_core_test_seams)
   add_test(NAME native_pcm_ring COMMAND wam_native_pcm_ring_test)
 
+  # Implicit-invariant checks catalogued in docs/invariants.md: exhaustive
+  # enumerations of small domains plus seeded property sweeps.
+  foreach(WAM_INVARIANT_AREA IN ITEMS time)
+    add_executable(wam_invariants_${WAM_INVARIANT_AREA}_test
+      invariants_${WAM_INVARIANT_AREA}_test.cpp)
+    target_link_libraries(wam_invariants_${WAM_INVARIANT_AREA}_test PRIVATE
+      wam_native_core_test_seams)
+    target_compile_features(wam_invariants_${WAM_INVARIANT_AREA}_test PRIVATE
+      cxx_std_20)
+    target_compile_options(wam_invariants_${WAM_INVARIANT_AREA}_test PRIVATE
+      -Wall -Wextra -Wpedantic)
+    add_test(NAME invariants_${WAM_INVARIANT_AREA}
+      COMMAND wam_invariants_${WAM_INVARIANT_AREA}_test)
+  endforeach()
+
   add_executable(wam_native_audio_render_core_test
     native_audio_render_core_test.cpp)
   target_link_libraries(wam_native_audio_render_core_test PRIVATE
@@ -389,6 +404,22 @@ add_test(NAME jobs COMMAND wam_jobs_test)
 add_executable(wam_state_test state_store_test.cpp)
 target_link_libraries(wam_state_test PRIVATE wam_app_core)
 add_test(NAME state_store COMMAND wam_state_test)
+
+# Implicit-invariant checks for the state store (docs/invariants.md S1..S5).
+add_executable(wam_invariants_state_test invariants_state_test.cpp)
+target_link_libraries(wam_invariants_state_test PRIVATE wam_app_core)
+target_compile_options(wam_invariants_state_test PRIVATE
+  -Wall -Wextra -Wpedantic)
+add_test(NAME invariants_state
+  COMMAND wam_invariants_state_test ${CMAKE_CURRENT_BINARY_DIR})
+# A counterexample is a test that FAILS today. WILL_FAIL keeps the suite green
+# and turns the entry red the day the defect is fixed, which is the cue to
+# move it into the passing set and update docs/invariants.md.
+add_test(NAME invariants_counterexample_state_position_precision
+  COMMAND wam_invariants_state_test ${CMAKE_CURRENT_BINARY_DIR}
+          position-precision)
+set_tests_properties(invariants_counterexample_state_position_precision
+  PROPERTIES WILL_FAIL TRUE)
 
 # The pointer-scroll gesture model links no Qt at all: normalization, axis
 # lock and the 100% detent are decided there and proved here without a GUI.
