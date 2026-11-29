@@ -2238,6 +2238,7 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
             // header, or past what the probe holds); the bytes before it end a
             // frame that began before the stream did.
             std::size_t first = 0;
+            bool headerInView = true;
             if (audioIsAdts) {
               for (; first + 7 <= unit.size(); ++first) {
                 AdtsHeader adts{};
@@ -2255,17 +2256,20 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
                   break;
                 }
               }
-              if (first + 7 > unit.size()) {
-                first = 0;  // no header: the refusal below names the stream
-              }
+              // No whole header in this PES (it may end inside one): the
+              // next PES is asked instead, and if none in the bounded scan
+              // has one, the refusal names the stream.
+              headerInView = first + 7 <= unit.size();
             }
-            const std::size_t take =
-                std::min<std::size_t>(facts.audioHeaderBytes.size(),
-                                      unit.size() - first);
-            std::memcpy(facts.audioHeaderBytes.data(), unit.data() + first,
-                        take);
-            facts.audioHeaderSize = static_cast<std::uint32_t>(take);
-            facts.hasAudioHeader = true;
+            if (headerInView) {
+              const std::size_t take =
+                  std::min<std::size_t>(facts.audioHeaderBytes.size(),
+                                        unit.size() - first);
+              std::memcpy(facts.audioHeaderBytes.data(), unit.data() + first,
+                          take);
+              facts.audioHeaderSize = static_cast<std::uint32_t>(take);
+              facts.hasAudioHeader = true;
+            }
           }
           // LATM's configuration is not in a fixed-size header the way ADTS's
           // is -- it lives in a StreamMuxConfig that a mux emits periodically

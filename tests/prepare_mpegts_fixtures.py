@@ -97,7 +97,7 @@ def pes_list(data, pid):
     return units
 
 
-def resplit(source, target, skip=0, jump=0):
+def resplit(source, target, skip=0, jump=0, header_cut=None):
     """Re-cut a one-unit-per-PES mux so access units straddle PES packets.
 
     Video: every PES boundary falls a few bytes INTO an access unit (some of
@@ -107,7 +107,8 @@ def resplit(source, target, skip=0, jump=0):
     carries the timestamps of the first unit commencing in it (13818-1
     2.4.3.7), and none when no unit commences in it; `jump` ticks are added
     to the audio timestamps of the later PES packets, a discontinuity the
-    source must refuse."""
+    source must refuse. `header_cut` ends the first audio PES that many bytes
+    into the header of the first frame commencing in it."""
     data = source.read_bytes()
     video, audio = pes_list(data, 256), pes_list(data, 257)
     stream, starts = bytearray(), []
@@ -128,7 +129,10 @@ def resplit(source, target, skip=0, jump=0):
     elementary = elementary[skip:]
     audio_units, at = [], 0
     while at < len(elementary):
-        end = min(at + 600 + (len(audio_units) * 97) % 400, len(elementary))
+        size = 600 + (len(audio_units) * 97) % 400
+        if not audio_units and header_cut is not None:
+            size = min(f for f in frame_starts if f > 0) + header_cut
+        end = min(at + size, len(elementary))
         commencing = [i for i, f in enumerate(frame_starts) if at <= f < end]
         pts = audio[0][0] + 1920 * commencing[0] if commencing else None  # 1024 frames at 48 kHz
         if pts is not None and len(audio_units) >= 40:
@@ -250,6 +254,7 @@ def generate(root, ffmpeg):
     derive(root)
     resplit(root/'h264-aac.ts', root/'split.ts', skip=100)
     resplit(root/'h264-aac.ts', root/'split-jump.ts', jump=9000)
+    resplit(root/'h264-aac.ts', root/'split-header.ts', skip=100, header_cut=3)
     resplit(root/'hevc-aac.ts', root/'split-hevc.ts')
     truths = []
     for name, frames, keys in [('h264-aac.ts',75,3), ('h264-only.ts',75,3),
