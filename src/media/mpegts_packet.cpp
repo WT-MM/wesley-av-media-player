@@ -676,18 +676,28 @@ AccessUnitScan scanMpeg2AccessUnit(std::span<const std::byte> unit) noexcept {
 bool nextAnnexBNal(std::span<const std::byte> unit, std::uint32_t from,
                    MediaCodec codec, AnnexBNal& nal) noexcept {
   nal = AnnexBNal{};
-  const std::size_t start = findStartCode(unit, from);
-  if (start + 3 >= unit.size()) {
-    return false;
-  }
-  const std::size_t payload = start + 3;
-  const std::size_t next = findStartCode(unit, payload);
-  // A NAL never ends in a zero byte (H.264 7.4.1, H.265 7.4.2), so zeros
-  // before the next start code or the end of the unit are the start code's
-  // zero_byte or trailing_zero_8bits, never payload.
-  std::size_t end = next;
-  while (end > payload && unit[end - 1] == std::byte{0x00}) {
-    --end;
+  std::size_t start = findStartCode(unit, from);
+  std::size_t payload = 0;
+  std::size_t end = 0;
+  // An empty NAL (a start code straight after a start code) carries nothing;
+  // skip it so every caller sees the same NALs and none stops early.
+  for (;;) {
+    if (start + 3 >= unit.size()) {
+      return false;
+    }
+    payload = start + 3;
+    const std::size_t next = findStartCode(unit, payload);
+    // A NAL never ends in a zero byte (H.264 7.4.1, H.265 7.4.2), so zeros
+    // before the next start code or the end of the unit are the start code's
+    // zero_byte or trailing_zero_8bits, never payload.
+    end = next;
+    while (end > payload && unit[end - 1] == std::byte{0x00}) {
+      --end;
+    }
+    if (end > payload) {
+      break;
+    }
+    start = next;
   }
   nal.offset = static_cast<std::uint32_t>(payload);
   nal.size = static_cast<std::uint32_t>(end - payload);

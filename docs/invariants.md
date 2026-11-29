@@ -32,8 +32,8 @@ run.
 | PROVED-EXHAUSTIVE | 11 |
 | PROVED-BY-ARGUMENT | 41 |
 | TESTED | 14 |
-| COUNTEREXAMPLE | 6 |
-| FIXED | 9 |
+| COUNTEREXAMPLE | 5 |
+| FIXED | 10 |
 | UNKNOWN | 26 |
 
 ## Counterexamples
@@ -93,7 +93,7 @@ entry (`invariants_counterexample_<name>`).
 
 ### P9. Key-frame verdict and converted sample agree on the NALs present
 - Relied on between `scanAccessUnit` and `annexBToAvcc`.
-- Verdict: **COUNTEREXAMPLE** (`annexb-zero-length-nal-drops-slice`).
+- Verdict: **FIXED** (was COUNTEREXAMPLE `annexb-zero-length-nal-drops-slice`; fixed by "Skip empty Annex B NALs in the shared walker": `nextAnnexBNal` now skips a start code followed directly by another, so it never returns an empty NAL; the scanner no longer reads the next start code's byte as a NAL type (in HEVC that was type 0, a slice) and the AVCC repack and avcC/hvcC builders, which stopped at an empty NAL, now see the rest of the unit).
 - An empty NAL stops the converter (`mpegts_packet.cpp:799-801`) but not the scanner. `00 00 01 09 F0 | 00 00 01 | 00 00 01 65 88 80` scans as a key frame and converts to a sample holding only the AUD.
 - Reachability: crafted input only.
 
