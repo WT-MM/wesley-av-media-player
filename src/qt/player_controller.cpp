@@ -206,8 +206,10 @@ PlayerController::PlayerController(QObject *parent)
     emit chaptersChanged();
     updateCurrentChapter();
   });
-  connect(this, &PlayerController::positionChanged, this,
-          [this] { updateCurrentChapter(); });
+  connect(this, &PlayerController::positionChanged, this, [this] {
+    updateCurrentChapter();
+    checkAbLoop();
+  });
 }
 
 PlayerController::~PlayerController() {
@@ -1596,7 +1598,7 @@ void PlayerController::updateSubtitleBitmapForPosition() {
                    subtitles_->activeIsGenerated();
   const SubtitleSources::BitmapFrame &frame =
       off ? subtitles_->bitmapFrameAt(std::numeric_limits<double>::quiet_NaN())
-          : subtitles_->bitmapFrameAt(position_);
+          : subtitles_->bitmapFrameAt(position_ - subtitle_delay_);
   const QString url =
       frame.visible
           ? SubtitleBitmapProvider::urlFor(
@@ -1641,7 +1643,7 @@ void PlayerController::updateSubtitleForPosition() {
     publishSubtitleText({});
     return;
   }
-  publishSubtitleText(subtitles_->textAt(position_));
+  publishSubtitleText(subtitles_->textAt(position_ - subtitle_delay_));
 }
 
 void PlayerController::resetSubtitlesForMediaChange() {
@@ -1652,6 +1654,7 @@ void PlayerController::resetSubtitlesForMediaChange() {
     caption_feed_->clear();
   subtitles_->clear();
   subtitle_list_built_.reset();
+  sidecars_attached_for_.clear();
   publishSubtitleText({});
   emit subtitleTracksChanged();
   emit activeSubtitleTrackChanged();
@@ -1797,6 +1800,9 @@ void PlayerController::refreshSubtitleSources() {
   if (mpv_.opening()) return; // refreshed after first-frame startup completion
   if (!subtitles_ || source_.isEmpty())
     return;
+  // A file mpv just loaded (a first open or a route flip) gets this window's
+  // delay; sub-delay is an mpv option and is otherwise whatever it last was.
+  applyMpvSubtitleDelay();
   const bool native = nativeRouteActive();
   const bool same_media =
       subtitle_list_built_ && subtitle_list_built_->source == source_;
@@ -1829,10 +1835,12 @@ void PlayerController::refreshSubtitleSources() {
       subtitles_->noteSelected(remapped);
       emit activeSubtitleTrackChanged();
     }
+    attachSidecarSubtitles();
     return;
   }
   applySubtitleDefaultPolicy();
   emit activeSubtitleTrackChanged();
+  attachSidecarSubtitles();
 }
 
 void PlayerController::refreshEngineChapters() {
@@ -1890,6 +1898,62 @@ bool PlayerController::goToTime(const QString &text) {
     return false;
   seekTo(duration_ > 0.0 ? std::min(*seconds, duration_) : *seconds);
   return true;
+}
+
+int PlayerController::cycleAbLoop() {
+  if (!hasMedia())
+    return 0;
+  const transport::AbLoop next = transport::cycleAbLoop(ab_loop_, position_);
+  const int outcome = next.active() ? 2 : next.hasStart() ? (ab_loop_.hasStart() ? 3 : 1) : 0;
+  if (outcome != 3) {
+    ab_loop_ = next;
+    ab_loop_wraps_ = 0;
+    ab_previous_position_ = position_;
+    emit abLoopChanged();
+  }
+  return outcome;
+}
+
+void PlayerController::setSubtitleDelay(double seconds) {
+  const double value = transport::clampSubtitleDelay(seconds);
+  if (value == subtitle_delay_)
+    return;
+  subtitle_delay_ = value;
+  applyMpvSubtitleDelay();
+  emit subtitleDelayChanged();
+  // The native lookup re-reads at the shifted time even while paused.
+  updateSubtitleForPosition();
+}
+
+void PlayerController::applyMpvSubtitleDelay() {
+  if (nativeRouteActive() || !engineReady())
+    return;
+  double value = subtitle_delay_;
+  mpv_.setPropertyAsync("sub-delay", MPV_FORMAT_DOUBLE, &value);
+}
+
+void PlayerController::clearAbLoop() {
+  if (!ab_loop_.hasStart())
+    return;
+  ab_loop_ = {};
+  ab_loop_wraps_ = 0;
+  emit abLoopChanged();
+}
+
+void PlayerController::checkAbLoop() {
+  const double previous = ab_previous_position_;
+  ab_previous_position_ = position_;
+  // A drag owns the playhead; the loop resumes once it lets go.
+  if (!ab_loop_.active() || mpv_.scrubbing() ||
+      std::holds_alternative<NativeScrubbing>(native_gesture_))
+    return;
+  // About one second of playback per update is the most a position step can
+  // be and still be playback rather than a seek (updates come per frame).
+  const double maximum_step = std::max(1.0, rate_);
+  if (!transport::abLoopShouldWrap(ab_loop_, previous, position_, maximum_step))
+    return;
+  ++ab_loop_wraps_;
+  seekTo(ab_loop_.a);
 }
 
 int PlayerController::nextChapter() {
@@ -1953,8 +2017,46 @@ bool PlayerController::loadSubtitleFile(const QUrl &file) {
                               {});
 }
 
+bool PlayerController::openDropped(const QUrl &file) {
+  const auto path = localPath(file);
+  if (!path || !SubtitleSources::isSubtitleFileName(*path))
+    return open(file);
+  if (!hasMedia()) {
+    showError(QStringLiteral(
+        "Open a video first, then drop the subtitle file onto it."));
+    return false;
+  }
+  return loadSubtitleFile(file);
+}
+
+void PlayerController::attachSidecarSubtitles() {
+  if (sidecars_attached_for_ == source_)
+    return;
+  // mpv refuses sub-add until its file has loaded; an early list build (a
+  // track-list observation) waits for the next one.
+  if (!nativeRouteActive() &&
+      mpv_.intProperty("track-list/count").value_or(0) <= 0)
+    return;
+  sidecars_attached_for_ = source_;
+  const auto media = localPath(source_);
+  if (!media)
+    return;
+  // findSidecars lists the exact-stem files first; only the first of those
+  // is selected, the rest are listed.
+  bool selected = false;
+  for (const std::filesystem::path &sidecar :
+       SubtitleSources::findSidecars(*media)) {
+    const bool select = !selected && sidecar.stem() == media->stem();
+    selected |= select;
+    static_cast<void>(attachSubtitleSource(
+        sidecar, static_cast<int>(SubtitleSources::Origin::External), {},
+        select));
+  }
+}
+
 bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
-                                            int origin, const QString &label) {
+                                            int origin, const QString &label,
+                                            bool select) {
   if (!subtitles_ || path.empty())
     return false;
   const auto kind = static_cast<SubtitleSources::Origin>(origin);
@@ -1968,12 +2070,12 @@ bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
     // Compatibility route: hand it to mpv, which then reports it in
     // track-list and times it for us. The TrackListCount observation turns
     // that into a menu entry.
-    if (!mpv_.attachSubtitleFile(path))
+    if (!mpv_.attachSubtitleFile(path, select))
       return false;
     refreshSubtitleSources();
     const int id = subtitles_->idForMpvSid(
         mpv_.currentTrackSelection("sid"));
-    if (id != SubtitleSources::kOffId)
+    if (select && id != SubtitleSources::kOffId)
       selectSubtitleTrack(id);
     return true;
   }
@@ -1986,6 +2088,8 @@ bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
     return false;
   }
   emit subtitleTracksChanged();
+  if (!select)
+    return true;
   QString error;
   if (!subtitles_->loadFileCues(path, &error)) {
     showError(error);
@@ -2733,6 +2837,8 @@ void PlayerController::updateSource(const QUrl &source) {
   // The file's chapters are read whichever route ends up playing it; mpv's
   // own list arrives separately (refreshEngineChapters).
   chapters_->reset(source_.isEmpty() ? std::nullopt : localPath(source_));
+  clearAbLoop();
+  setSubtitleDelay(0.0);
   emit sourceChanged();
   if (had_media != hasMedia()) {
     emit hasMediaChanged();

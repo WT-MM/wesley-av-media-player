@@ -468,6 +468,45 @@ bool SubtitleSources::loadFileCues(const std::filesystem::path &path,
   return true;
 }
 
+bool SubtitleSources::isSubtitleFileName(const std::filesystem::path &path) {
+  const QString extension =
+      QString::fromStdString(path.extension().string()).toLower();
+  return extension == QStringLiteral(".srt") || extension == QStringLiteral(".vtt") ||
+         extension == QStringLiteral(".ass") || extension == QStringLiteral(".ssa");
+}
+
+std::vector<std::filesystem::path>
+SubtitleSources::findSidecars(const std::filesystem::path &media) {
+  std::vector<std::filesystem::path> exact;
+  std::vector<std::filesystem::path> tagged;
+  const std::string stem = media.stem().string();
+  if (stem.empty())
+    return {};
+  std::error_code error;
+  std::filesystem::directory_iterator entries(media.parent_path(), error);
+  std::size_t scanned = 0;
+  for (; !error && entries != std::filesystem::directory_iterator() &&
+         scanned < kMaximumSidecarScanEntries;
+       entries.increment(error), ++scanned) {
+    const std::filesystem::path &candidate = entries->path();
+    if (!isSubtitleFileName(candidate) || !entries->is_regular_file(error))
+      continue;
+    const std::string name = candidate.stem().string();
+    if (name == stem) {
+      exact.push_back(candidate);
+    } else if (name.size() > stem.size() + 1 && name.size() <= stem.size() + 33 &&
+               name.compare(0, stem.size(), stem) == 0 && name[stem.size()] == '.') {
+      tagged.push_back(candidate);
+    }
+  }
+  std::sort(exact.begin(), exact.end());
+  std::sort(tagged.begin(), tagged.end());
+  exact.insert(exact.end(), tagged.begin(), tagged.end());
+  if (exact.size() > kMaximumSidecars)
+    exact.resize(kMaximumSidecars);
+  return exact;
+}
+
 QString SubtitleSources::textAt(double seconds) noexcept {
   if (!std::isfinite(seconds))
     return {};

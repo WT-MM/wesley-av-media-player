@@ -100,6 +100,9 @@ Platform.MenuBar {
             command: root.commands.goToTime
             shortcut: "Ctrl+J"
         }
+        Platform.MenuSeparator {}
+        ActionMenuItem { command: root.commands.setLoopPoint }
+        ActionMenuItem { command: root.commands.clearLoop }
 
         // Built like the Subtitles menu below, for the same reasons: a fixed
         // pool of items re-synced imperatively, a radio mark on the chapter
@@ -310,6 +313,11 @@ Platform.MenuBar {
         Platform.MenuSeparator {}
 
         ActionMenuItem { command: root.commands.loadSubtitles }
+
+        Platform.MenuSeparator {}
+        ActionMenuItem { command: root.commands.subtitleDelayLater }
+        ActionMenuItem { command: root.commands.subtitleDelayEarlier }
+        ActionMenuItem { command: root.commands.subtitleDelayReset }
     }
 
     // Keeps the Subtitles menu's items following the focused controller: their

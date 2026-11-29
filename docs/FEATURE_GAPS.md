@@ -16,10 +16,10 @@ records what branch feat/player-features did about it.
 | 1 | Play queue: auto-advance to the next sibling file (natural sort), Next/Previous File, drop several files to queue them, repeat | missing (every open is its own window; EOF just stops) | high | M / low (route-agnostic: drives `open`) | |
 | 2 | Chapters: menu, next/previous chapter, marks on the scrubber, chapter title OSD | missing (the Matroska parser only *notices* chapters, to refuse ordered editions) | high | M / low (read on a side lane like subtitles; navigation is `seekTo`) | done: MKV/WebM, MP4/MOV (chapter track, chpl) read natively, mpv `chapter-list` otherwise; menu, ⌘⇧→/⌘⇧←, scrubber ticks, OSD |
 | 3 | Now Playing / media keys / Control Center (MPNowPlayingInfoCenter, MPRemoteCommandCenter) | missing | high | M / medium (must not hijack media keys during tests) | |
-| 4 | External subtitles: drag-drop a subtitle file onto the video, auto-load a same-named sidecar | partial (Load Subtitle File… only; dropping an .srt tries to open it as media) | med-high | S / low | |
+| 4 | External subtitles: drag-drop a subtitle file onto the video, auto-load a same-named sidecar | partial (Load Subtitle File… only; dropping an .srt tries to open it as media) | med-high | S / low | done: drop attaches .srt/.vtt/.ass/.ssa; `<stem>[.<tag>].<ext>` sidecars auto-attached (≤8), exact stem selected |
 | 5 | Go to time | missing | med | S / low | done: Playback > Go to Time… (⌘J), h:m:s / m:s / seconds, clamped |
-| 6 | Loop file and A–B loop | missing | med | S–M / low (`seekTo` on both routes) | |
-| 7 | Subtitle delay | missing | med | S–M / low (native cues are looked up by the controller; mpv has `sub-delay`) | |
+| 6 | Loop file and A–B loop | missing | med | S–M / low (`seekTo` on both routes) | A–B loop done (L, Playback menu, scrubber band, OSD); loop file is the queue branch's |
+| 7 | Subtitle delay | missing | med | S–M / low (native cues are looked up by the controller; mpv has `sub-delay`) | done: Z/X ±100 ms, reset, ±60 s, OSD, per window |
 | 8 | Screenshot to file / clipboard | missing | med | M / medium (the native route presents outside the Qt scene) | |
 | 9 | Media info inspector (codecs, size, bitrate, colour, HDR, audio layout, container, route and why) | missing (refusal reasons only reach the log/notice) | med | M / low | |
 | 10 | Always on top (float window) | missing | med | S / low | |

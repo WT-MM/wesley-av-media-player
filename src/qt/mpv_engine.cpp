@@ -2748,12 +2748,12 @@ void MpvEngine::selectSubtitleTrack(std::int64_t sid) {
 }
 
 bool MpvEngine::attachSubtitleFile(
-    const std::filesystem::path &subtitle) {
+    const std::filesystem::path &subtitle, bool select) {
   if (!ready() || subtitle.empty())
     return false;
   const QByteArray path = displayPath(subtitle).toUtf8();
-  std::array<const char *, 4> arguments{"sub-add", path.constData(), "select",
-                                        nullptr};
+  std::array<const char *, 4> arguments{"sub-add", path.constData(),
+                                        select ? "select" : "auto", nullptr};
   const int result =
       commandNow(arguments.data());
   if (result < 0)

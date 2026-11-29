@@ -213,6 +213,18 @@ public:
   // why the embedded path is asynchronous and this one is not.
   bool loadFileCues(const std::filesystem::path &path, QString *error);
 
+  // A sidecar subtitle file by name: .srt, .vtt, .ass or .ssa (any case).
+  [[nodiscard]] static bool isSubtitleFileName(const std::filesystem::path &path);
+  // Subtitle files next to `media` named "<stem>.<ext>" or
+  // "<stem>.<tag>.<ext>" (a language tag, "forced", ...), the exact-stem one
+  // first, the rest by name; at most kMaximumSidecars, and the directory scan
+  // itself is bounded (kMaximumSidecarScanEntries) so a huge folder costs a
+  // fixed amount.
+  static constexpr std::size_t kMaximumSidecars{8};
+  static constexpr std::size_t kMaximumSidecarScanEntries{4096};
+  [[nodiscard]] static std::vector<std::filesystem::path>
+  findSidecars(const std::filesystem::path &media);
+
 signals:
   // The cue set changed (a load finished, or was cleared). The controller
   // re-evaluates the current line on this.

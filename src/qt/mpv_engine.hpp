@@ -564,7 +564,9 @@ public:
   void seek(double target);
   // `sid` 0 deselects.
   void selectSubtitleTrack(std::int64_t sid);
-  bool attachSubtitleFile(const std::filesystem::path &subtitle);
+  // `select` false adds the track without selecting it (sub-add's "auto").
+  bool attachSubtitleFile(const std::filesystem::path &subtitle,
+                          bool select = true);
 
   // --- Observation gate -------------------------------------------------
   // True when an mpv property event describes the committed file of the

@@ -481,6 +481,27 @@ ApplicationWindow {
         volumeOsd.show(root.positionOsdLine(), "position");
     }
 
+    // The A-B loop's OSD line for what cycleAbLoop() did (0 cleared, 1 start
+    // set, 2 loop set, 3 refused).
+    function showLoopOsd(outcome) {
+        const c = root.controller;
+        const at = seconds => {
+            const whole = Math.floor(seconds);
+            return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0")
+                + "." + Math.floor((seconds - whole) * 10);
+        };
+        const lines = ["A–B loop cleared",
+                       "Loop start " + at(c.loopStart),
+                       "Loop " + at(c.loopStart) + " – " + at(c.loopEnd),
+                       "Loop too short"];
+        volumeOsd.show(lines[outcome] || "", "loop");
+        root.revealControls();
+    }
+
+    function showSubtitleDelayOsd() {
+        volumeOsd.show("Subtitle delay " + root.actions.subtitleDelayLabel(root.controller.subtitleDelay), "subdelay");
+    }
+
     readonly property bool goToTimeOpen: goToTimeSheet.shown
 
     function showGoToTime() {
@@ -1447,8 +1468,10 @@ ApplicationWindow {
             keys: ["text/uri-list"]
             onEntered: drag => drag.acceptProposedAction()
             onDropped: drop => {
+                // A subtitle file attaches to what is playing; see
+                // PlayerController::openDropped.
                 if (drop.urls.length > 0)
-                    root.controller.open(drop.urls[0]);
+                    root.controller.openDropped(drop.urls[0]);
                 root.revealControls();
             }
         }

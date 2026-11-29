@@ -26,6 +26,10 @@ Slider {
     // the first gets a tick on the track, and the chapter under the pointer
     // (or under a drag) is named above it.
     property var chapters: []
+    // The A-B loop (seconds, -1 unset): a band over the track between them,
+    // or a single mark at A while only A is set.
+    property real loopStart: -1
+    property real loopEnd: -1
     readonly property real hoverSeconds: scrubbing ? previewPosition : valueForPointer(scrubArea.mouseX)
     readonly property string hoverChapterTitle: chapterTitleAt(hoverSeconds)
     readonly property real previewCadenceSeconds: 0.016
@@ -251,6 +255,20 @@ Slider {
             height: parent.height
             radius: height / 2
             color: control.accentColor
+        }
+
+        Rectangle {
+            objectName: "abLoopBand"
+            readonly property real span: Math.max(1e-9, control.to - control.from)
+            visible: control.loopStart >= 0
+            x: Math.round((control.loopStart - control.from) / span * parent.width) - (control.loopEnd >= 0 ? 0 : 1)
+            width: control.loopEnd >= 0
+                ? Math.max(2, Math.round((control.loopEnd - control.loopStart) / span * parent.width))
+                : 2
+            y: -2
+            height: 6
+            radius: 2
+            color: "#d9f5b942"
         }
 
         // Chapter ticks: taller than the track, so they read over both its

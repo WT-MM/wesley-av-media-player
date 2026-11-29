@@ -300,5 +300,71 @@ elif case == 'gototime':
         (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
         run('gototime-shot-' + theme, media, f'pause:0@1800,gototime:0:1:2:3:4@200,grab:0:{root}/gototime-{theme}.png@300',
             ms=3000, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
+elif case == 'abloop':
+    # A at 3 s, B at 5 s, play: it must wrap at B on both routes. A manual
+    # seek outside the loop keeps it (mpv's rule) and plays on; the third
+    # press clears it.
+    script = ('pause:0@1800,gototime:0:3@100,key:0:L@700,gototime:0:5@100,action:0:setLoopPoint@700,'
+              'report@1,gototime:0:3.5@100,play:0@500,report@3500,gototime:0:12@100,report@700,report@800,'
+              'key:0:L@100,report@100')
+    for name, source in [('native', media), ('fallback', fallback)]:
+        _, reports, samples = run('abloop-' + name, source, script, ms=12000)
+        loops = of(reports, 'test_abloop')
+        check(not samples or any(s['backend'] == ('mpv' if name == 'fallback' else 'native') for s in samples),
+              f'{name} route')
+        check(abs(loops[0]['a'] - 3) < 0.05 and abs(loops[0]['b'] - 5) < 0.05, f'{name}: L then Set Loop End set A and B')
+        check(loops[1]['wraps'] >= 1 and 3 - 0.1 <= loops[1]['pos'] <= 5.1, f'{name}: playback wrapped from B to A')
+        check(loops[3]['b'] > 0 and loops[3]['pos'] > loops[2]['pos'] > 12 and loops[3]['wraps'] == loops[2]['wraps'],
+              f'{name}: a seek outside keeps the loop, plays on and does not wrap')
+        check(loops[4]['a'] < 0 and loops[4]['b'] < 0, f'{name}: the third press clears the loop')
+    for theme in ('light', 'dark'):
+        home = root / f'home-{theme}'
+        (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
+        (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
+        run('abloop-shot-' + theme, media, f'pause:0@1800,gototime:0:4@100,key:0:L@600,gototime:0:11@100,key:0:L@600,'
+            f'controls:0:1@100,grab:0:{root}/abloop-{theme}.png@400,menu@1', ms=4500, home=home,
+            WAM_TEST_GEOMETRY='800x450+2400+1000')
+elif case == 'subdelay':
+    # A cue at 2-3 s: X x10 shows it at 3-4 s, Z x20 at 1-2 s, on both routes.
+    (root / 'delay.srt').write_text('1\n00:00:02,000 --> 00:00:03,000\nShifted cue\n')
+    script = (f'subsload:0:{root}/delay.srt@1600,pause:0@100,gototime:0:2.5@200,report@900,'
+              + 'key:0:X@40,' * 10 + 'report@500,gototime:0:3.5@100,report@900,'
+              + 'key:0:Z@40,' * 20 + 'gototime:0:1.5@100,report@900,gototime:0:2.5@100,report@900,menu@1')
+    for name, source in [('native', media), ('fallback', fallback)]:
+        _, reports, _ = run('subdelay-' + name, source, script, ms=10000)
+        subs = of(reports, 'test_subtitles')
+        texts = [r['text'] for r in subs]
+        check([round(r['delay'], 3) for r in subs] == [0, 1, 1, -1, -1], f'{name}: 100 ms steps, exact')
+        check(texts == ['Shifted cue', '', 'Shifted cue', 'Shifted cue', ''],
+              f'{name}: the cue shows at the shifted time: {texts}')
+        items = [i for m in of(reports, 'test_menu') if m['title'] == 'Subtitles' for i in m['items']]
+        check('Reset Subtitle Delay (−1.0 s)' in items, f'{name}: the menu names the delay')
+elif case == 'subdrop':
+    # Sidecars next to the media are attached on open, the exact-stem one
+    # selected; a dropped subtitle file attaches instead of opening as media.
+    folder = root / 'sidecars'
+    folder.mkdir(exist_ok=True)
+    for name, source in [('native', media), ('fallback', fallback)]:
+        clip = folder / ('movie' + source.suffix)
+        shutil.copyfile(source, clip)
+        (folder / 'movie.srt').write_text('1\n00:00:00,000 --> 00:00:19,900\nExact sidecar\n')
+        (folder / 'movie.en.srt').write_text('1\n00:00:00,000 --> 00:00:19,900\nEnglish sidecar\n')
+        (folder / 'movie.fr.vtt').write_text('WEBVTT\n\n00:00.000 --> 00:19.900\nFrench sidecar\n')
+        (folder / 'other.srt').write_text('1\n00:00:00,000 --> 00:00:19,900\nNot a sidecar\n')
+        (root / 'dropped.srt').write_text('1\n00:00:00,000 --> 00:00:19,900\nDropped cue\n')
+        _, reports, _ = run('subdrop-' + name, clip, f'report@2400,drop:0:{root}/dropped.srt@100,report@900', ms=4500)
+        subs, rows = of(reports, 'test_subtitles'), windows(reports)
+        labels = [t['label'] for t in subs[0]['tracks'] if t['origin'] == 'external']
+        check(len(labels) == 3 and not any('other' in l for l in labels), f'{name}: three sidecars, not other.srt: {labels}')
+        check(subs[0]['text'] == 'Exact sidecar', f'{name}: the exact-stem sidecar is selected')
+        check(subs[1]['text'] == 'Dropped cue' and rows[1]['source'] == clip.name,
+              f'{name}: a dropped .srt is attached, the media keeps playing')
+        for leftover in ('movie.srt', 'movie.en.srt', 'movie.fr.vtt'):
+            (folder / leftover).unlink()
+        clip.unlink()
+    # Dropped on an empty window it is refused with a reason, not opened.
+    _, reports, _ = run('subdrop-empty', [], f'drop:0:{root}/dropped.srt@1500,report@500', ms=2500)
+    check(windows(reports)[-1]['media'] == 0 and any('subtitle' in n['error'] for n in notices(reports)),
+          'A subtitle dropped on an empty window says why it did nothing')
 else:
     raise AssertionError(case)

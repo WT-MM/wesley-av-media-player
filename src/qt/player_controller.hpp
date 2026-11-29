@@ -9,6 +9,7 @@
 #include "media/live_caption_feed.hpp"
 #include "playback_policy.hpp"
 #include "scroll_gesture.hpp"
+#include "transport_math.hpp"
 
 #include <QObject>
 #include <QPointer>
@@ -202,6 +203,15 @@ class PlayerController final : public QObject,
   // playhead is in (-1 before the first chapter or with none).
   Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
   Q_PROPERTY(int currentChapter READ currentChapter NOTIFY currentChapterChanged)
+  // The A-B loop, in seconds; -1 while unset. Per window, cleared on every
+  // media change. See transport::abLoopShouldWrap for when it wraps.
+  Q_PROPERTY(double loopStart READ loopStart NOTIFY abLoopChanged)
+  Q_PROPERTY(double loopEnd READ loopEnd NOTIFY abLoopChanged)
+  // Seconds the subtitles are shifted by (positive: later), clamped to
+  // +-transport::kMaximumSubtitleDelaySeconds. Per window, reset on every
+  // media change. Native route: applied to the controller's own cue lookup;
+  // compatibility route: mpv's sub-delay.
+  Q_PROPERTY(double subtitleDelay READ subtitleDelay NOTIFY subtitleDelayChanged)
 
 public:
   // What one wheel event over the video surface was spent on. Returned as an
@@ -299,6 +309,11 @@ public:
   [[nodiscard]] QString lastNotice() const { return last_notice_; }
   [[nodiscard]] QVariantList chapters() const;
   [[nodiscard]] int currentChapter() const { return current_chapter_; }
+  [[nodiscard]] double loopStart() const { return ab_loop_.a; }
+  [[nodiscard]] double loopEnd() const { return ab_loop_.active() ? ab_loop_.b : -1.0; }
+  // How many times the loop has wrapped since it was set (test seam).
+  [[nodiscard]] int abLoopWraps() const { return ab_loop_wraps_; }
+  [[nodiscard]] double subtitleDelay() const { return subtitle_delay_; }
 
   void setSource(const QUrl &source);
 
@@ -334,6 +349,15 @@ public:
   // transport::parseTimecode), clamped to the duration. False, without
   // seeking, when there is no media or the text is not a time.
   Q_INVOKABLE bool goToTime(const QString &text);
+  // "Set Loop Start/End": no loop -> A at the playhead; A -> B (a B before A
+  // swaps); a loop -> cleared. Returns what it did: 0 cleared, 1 start set,
+  // 2 loop set, 3 refused (B within transport::kMinimumLoopSeconds of A).
+  Q_INVOKABLE int cycleAbLoop();
+  Q_INVOKABLE void clearAbLoop();
+  Q_INVOKABLE void setSubtitleDelay(double seconds);
+  Q_INVOKABLE void adjustSubtitleDelay(double delta) {
+    setSubtitleDelay(subtitle_delay_ + delta);
+  }
   Q_INVOKABLE void toggleMute();
   Q_INVOKABLE void setMuted(bool muted);
   Q_INVOKABLE void setVolume(double volume);
@@ -366,6 +390,9 @@ public:
   Q_INVOKABLE void selectSubtitleTrack(int id);
   // Adds a subtitle file as a source and selects it.
   Q_INVOKABLE bool loadSubtitleFile(const QUrl &file);
+  // A file dropped on the window: a subtitle file (.srt .vtt .ass .ssa) is
+  // attached to the media playing here; anything else is opened as media.
+  Q_INVOKABLE bool openDropped(const QUrl &file);
   void setPreservePitch(bool preserve);
   Q_INVOKABLE void setTrimIn(double seconds);
   Q_INVOKABLE void setTrimOut(double seconds);
@@ -452,6 +479,8 @@ signals:
   void lastNoticeChanged();
   void chaptersChanged();
   void currentChapterChanged();
+  void abLoopChanged();
+  void subtitleDelayChanged();
 
   // The QML shell owns platform dialogs/window state. These requests keep the
   // playback core independent of Qt Widgets and native-window assumptions.
@@ -710,6 +739,7 @@ private:
   void refreshSubtitleSources() override;
   void refreshEngineChapters() override;
   void updateCurrentChapter();
+  void checkAbLoop();
   void buildMpvSubtitleSources();
   void buildNativeSubtitleSources();
   void applySubtitleDefaultPolicy();
@@ -725,7 +755,12 @@ private:
   [[nodiscard]] bool nativeRouteActive() const;
   // Adds a sidecar subtitle file on whichever route is live and selects it.
   bool attachSubtitleSource(const std::filesystem::path &path, int origin,
-                            const QString &label);
+                            const QString &label, bool select = true);
+  // Once per media, on the first subtitle-list build: same-folder sidecars
+  // (SubtitleSources::findSidecars) are attached and the exact-stem one is
+  // selected.
+  void attachSidecarSubtitles();
+  QUrl sidecars_attached_for_;
   [[nodiscard]] bool engineReady() const override;
   [[nodiscard]] std::uint64_t requestSerial() const override {
     return request_serial_;
@@ -845,6 +880,11 @@ private:
   std::unique_ptr<SubtitleSources> subtitles_;
   std::unique_ptr<ChapterList> chapters_;
   int current_chapter_ = -1;
+  transport::AbLoop ab_loop_;
+  double ab_previous_position_ = 0.0;
+  int ab_loop_wraps_ = 0;
+  double subtitle_delay_ = 0.0;
+  void applyMpvSubtitleDelay();
   // The live closed-caption tap the native video consumer feeds for this
   // window. Owned here so it outlives any one session; handed to the session
   // at creation.

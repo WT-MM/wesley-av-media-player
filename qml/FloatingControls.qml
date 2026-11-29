@@ -264,6 +264,8 @@ FocusScope {
         source: root.player.source
         accentColor: root.accentColor
         chapters: root.player.chapters
+        loopStart: root.player.loopStart
+        loopEnd: root.player.loopEnd
         onPreviewSeekRequested: seconds => {
             root.player.previewSeekTo(seconds);
         }

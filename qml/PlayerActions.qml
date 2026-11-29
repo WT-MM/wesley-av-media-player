@@ -296,13 +296,76 @@ QtObject {
         enabled: actions.mediaLoaded
         onActivated: actions.window.showGoToTime()
     }
+    // A-B loop. "L" (free here; mpv's is lower-case l) cycles A -> B ->
+    // cleared. Playback wraps to A at B on both routes (the controller
+    // seeks); a manual seek outside the loop keeps it, as mpv does.
+    readonly property bool loopHasStart: actions.hasWindow && actions.controller.loopStart >= 0
+    readonly property bool loopActive: actions.hasWindow && actions.controller.loopEnd >= 0
+    readonly property Command setLoopPoint: Command {
+        text: actions.loopActive ? "Clear A–B Loop" : actions.loopHasStart ? "Set Loop End" : "Set Loop Start"
+        key: "L"
+        keyCode: Qt.Key_L
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.mediaLoaded
+        onActivated: actions.window.showLoopOsd(actions.controller.cycleAbLoop())
+    }
+    readonly property Command clearLoop: Command {
+        text: "Clear A–B Loop"
+        enabled: actions.mediaLoaded && actions.loopHasStart
+        onActivated: {
+            actions.controller.clearAbLoop();
+            actions.window.showLoopOsd(0);
+        }
+    }
+    // Subtitle delay, 100 ms a press within +-60 s. VLC's G/H would collide
+    // with Hide and Pause All (H), so these are mpv's: Z earlier, X later.
+    function subtitleDelayLabel(seconds) {
+        const tenths = Math.round(seconds * 10) / 10;
+        return (tenths > 0 ? "+" : tenths < 0 ? "−" : "") + Math.abs(tenths).toFixed(1) + " s";
+    }
+    readonly property Command subtitleDelayLater: Command {
+        text: "Subtitle Delay +100 ms"
+        key: "X"
+        keyCode: Qt.Key_X
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.mediaLoaded
+        onActivated: {
+            actions.controller.adjustSubtitleDelay(0.1);
+            actions.window.showSubtitleDelayOsd();
+        }
+    }
+    readonly property Command subtitleDelayEarlier: Command {
+        text: "Subtitle Delay −100 ms"
+        key: "Z"
+        keyCode: Qt.Key_Z
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.mediaLoaded
+        onActivated: {
+            actions.controller.adjustSubtitleDelay(-0.1);
+            actions.window.showSubtitleDelayOsd();
+        }
+    }
+    readonly property Command subtitleDelayReset: Command {
+        text: actions.hasWindow && actions.controller.subtitleDelay !== 0
+            ? "Reset Subtitle Delay (" + actions.subtitleDelayLabel(actions.controller.subtitleDelay) + ")"
+            : "Reset Subtitle Delay"
+        enabled: actions.mediaLoaded && actions.controller.subtitleDelay !== 0
+        onActivated: {
+            actions.controller.setSubtitleDelay(0);
+            actions.window.showSubtitleDelayOsd();
+        }
+    }
 
     readonly property var all: [
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
         leaveFullScreen, actualSize, fitToScreen, fillScreenPadded, windowHugsVideo, vivid,
         theater, hideAndPauseAll, closeWindow,
-        nextChapter, previousChapter, goToTime
+        nextChapter, previousChapter, goToTime, setLoopPoint, clearLoop,
+        subtitleDelayLater, subtitleDelayEarlier, subtitleDelayReset
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

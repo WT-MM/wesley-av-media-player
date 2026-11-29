@@ -285,7 +285,8 @@ void reportWindows(const WindowManager &windows) {
                  .arg(player->subtitleBitmapX(), 0, 'f', 4).arg(player->subtitleBitmapY(), 0, 'f', 4)
                  .arg(player->subtitleBitmapWidth(), 0, 'f', 4).arg(player->subtitleBitmapHeight(), 0, 'f', 4),
              QJsonArray{player->subtitleBitmapX(), player->subtitleBitmapY(),
-                        player->subtitleBitmapWidth(), player->subtitleBitmapHeight()});
+                        player->subtitleBitmapWidth(), player->subtitleBitmapHeight()})
+        .add("delay", player->subtitleDelay(), 3);
 
     // Chapters: the list the menu and scrubber show, and the current one.
     QJsonArray chapterStarts;
@@ -295,6 +296,12 @@ void reportWindows(const WindowManager &windows) {
       chapterStarts.append(chapter.value(QStringLiteral("start")).toDouble());
       chapterTitles.append(chapter.value(QStringLiteral("title")).toString());
     }
+    Report(QLatin1StringView("ABLOOP"))
+        .add("idx", index)
+        .add("a", player->loopStart(), 3)
+        .add("b", player->loopEnd(), 3)
+        .add("wraps", player->abLoopWraps())
+        .add("pos", player->position(), 4);
     Report(QLatin1StringView("CHAPTERS"))
         .add("idx", index)
         .add("count", int(chapterStarts.size()))
@@ -373,6 +380,13 @@ constexpr Verb kVerbs[] = {
        if (PlayerWindow *window = c.window()) {
          const QUrl target = c.resolve(c.tail(2));
          if (target.isValid()) static_cast<void>(window->controller()->open(target));
+       }
+     }},
+    // drop:<i>:<path>: what the window's DropArea does with a dropped file.
+    {QLatin1StringView("drop"), [](const VerbContext &c) {
+       if (PlayerWindow *window = c.window()) {
+         const QUrl target = c.resolve(c.tail(2));
+         if (target.isValid()) static_cast<void>(window->controller()->openDropped(target));
        }
      }},
     // close:<i>: the user close path, including playback teardown.

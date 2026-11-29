@@ -78,6 +78,9 @@ Apple silicon only. To build from source, see
 | Close window | ⌘W |
 | Next / previous chapter | ⇧⌘→ / ⇧⌘← (Playback > Chapters) |
 | Go to time | ⌘J (`1:02:03`, `2:03`, `93`) |
+| A–B loop | L (set start, set end, clear) |
+| Subtitle delay | Z / X (−/+100 ms) |
+| Load subtitles | Drop a .srt/.vtt/.ass/.ssa on the video; same-named files next to the video load automatically |
 
 ## Embedding (WAMKit)
 
