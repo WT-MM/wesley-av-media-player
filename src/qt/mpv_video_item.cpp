@@ -432,7 +432,11 @@ void MpvVideoItem::resolveEffects() {
   for (int i = 0; i < 4 && i < crop.size(); ++i) c[i] = std::int32_t(crop[i].toInt());
   const auto rotation = std::int32_t(num("rotation", 0));
   const bool flip_h = effects_.value(QStringLiteral("flipH")).toBool(), flip_v = effects_.value(QStringLiteral("flipV")).toBool();
-  if ((c[0] || c[1] || c[2] || c[3] || rotation || flip_h || flip_v) && width() > 0 && height() > 0) {
+  // A grade comes with the identity transform and the picture's own rect as
+  // its mask, so only the picture is graded -- never the letterbox, which
+  // the export pads after its LUT.
+  if ((c[0] || c[1] || c[2] || c[3] || rotation || flip_h || flip_v || !state.cube.empty()) && width() > 0 &&
+      height() > 0) {
     std::array<double, 10> t{};
     if (wam_effect_view(num("srcW", 0), num("srcH", 0), width(), height(), c, rotation, flip_h, flip_v, t.data(),
                         t.data() + 6, nullptr))

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editor/export_plan.hpp"
+#include "editor_clip_model.hpp"
 #include "editor_media_art.hpp"
 #include "editor/timeline.hpp"
 #include "jobs.hpp"
@@ -16,6 +17,7 @@
 
 #include <filesystem>
 #include <optional>
+#include <unordered_map>
 
 class QQuickWindow;
 class QTimer;
@@ -36,6 +38,10 @@ class WindowManager;
 class EditorController final : public QObject {
   Q_OBJECT
   Q_PROPERTY(QVariantList tracks READ tracks NOTIFY timelineChanged)
+  // The tracks without their clips (name, kind, index, id, switches,
+  // dissolves with their cut times), notified only when one of those
+  // changes -- the lanes' model; each lane's clips come from clipModel().
+  Q_PROPERTY(QVariantList trackSummaries READ trackSummaries NOTIFY trackStructureChanged)
   Q_PROPERTY(QVariantList media READ media NOTIFY timelineChanged)
   Q_PROPERTY(double duration READ duration NOTIFY timelineChanged)
   Q_PROPERTY(double frameDuration READ frameDuration NOTIFY timelineChanged)
@@ -123,6 +129,10 @@ public:
   ~EditorController() override;
 
   [[nodiscard]] QVariantList tracks() const;
+  [[nodiscard]] QVariantList trackSummaries() const { return summaries_; }
+  // The incremental clip model of the track at `index` (stable per track id).
+  Q_INVOKABLE QObject *clipModel(int index);
+  Q_INVOKABLE bool isEdge(double seconds, int excludeClip) const;
   [[nodiscard]] QVariantList media() const;
   [[nodiscard]] double duration() const;
   [[nodiscard]] double frameDuration() const;
@@ -352,6 +362,7 @@ signals:
   void compositeChanged();
   void targetsChanged();
   void selectionInfoChanged();
+  void trackStructureChanged();
   void placementChanged();
   void overlayChanged();
   void recoveryChanged();
@@ -520,6 +531,9 @@ private:
   std::vector<QueuedExport> queue_;
   // tracks() built once per change (every QML binding reads it).
   mutable std::optional<QVariantList> tracks_cache_;
+  QVariantList summaries_;
+  std::unordered_map<std::uint32_t, ClipLaneModel *> lane_models_;  // by track id
+  void refreshLanes();
   mutable std::uint64_t tracks_revision_ = 0;
   QVariantList buildTracks() const;
   // Finder drops waiting for their probes: path -> (track, start).

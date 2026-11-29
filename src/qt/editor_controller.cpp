@@ -320,6 +320,71 @@ int EditorController::clipCount() const {
   return n;
 }
 
+// After any change: the lanes' summaries (re-announced only when they
+// differ) and each lane model's clips (diffed by the model itself).
+void EditorController::refreshLanes() {
+  const ed::Timeline &t = project_.timeline();
+  const QVariantList all = tracks();
+  QVariantList summaries;
+  for (int i = 0; i < all.size(); ++i) {
+    QVariantMap track = all[i].toMap();
+    const QVariantList clips = track.take(QStringLiteral("clips")).toList();
+    const ed::Track &model = t.tracks[std::size_t(i)];
+    QVariantList dissolves;
+    for (const ed::Transition &transition : model.transitions)
+      if (const auto ref = t.findClip(transition.after))
+        dissolves.append(QVariantMap{{QStringLiteral("after"), int(transition.after)},
+                                     {QStringLiteral("duration"), ed::toSeconds(transition.duration)},
+                                     {QStringLiteral("cut"), ed::toSeconds(model.clips[ref->index].end())}});
+    track.insert(QStringLiteral("dissolves"), dissolves);
+    track.insert(QStringLiteral("id"), int(model.id));
+    track.insert(QStringLiteral("clipCount"), int(model.clips.size()));
+    summaries.append(track);
+    auto &lane = lane_models_[model.id];
+    if (lane == nullptr)
+      lane = new ClipLaneModel(this);
+    lane->update(clips);
+  }
+  // Lanes of tracks that are gone.
+  for (auto it = lane_models_.begin(); it != lane_models_.end();) {
+    const bool live = std::any_of(t.tracks.begin(), t.tracks.end(), [&](const ed::Track &tr) { return tr.id == it->first; });
+    if (live) {
+      ++it;
+    } else {
+      it->second->deleteLater();
+      it = lane_models_.erase(it);
+    }
+  }
+  if (summaries != summaries_) {
+    summaries_ = summaries;
+    emit trackStructureChanged();
+  }
+}
+
+QObject *EditorController::clipModel(int index) {
+  const auto &model = project_.timeline().tracks;
+  if (index < 0 || std::size_t(index) >= model.size())
+    return nullptr;
+  auto &lane = lane_models_[model[std::size_t(index)].id];
+  if (lane == nullptr) {
+    lane = new ClipLaneModel(this);
+    lane->update(tracks().value(index).toMap().value(QStringLiteral("clips")).toList());
+  }
+  return lane;
+}
+
+bool EditorController::isEdge(double seconds, int excludeClip) const {
+  const Ticks at = Ticks(std::llround(seconds * double(ed::kTicksPerSecond)));
+  const Ticks slack = ed::kTicksPerSecond / 1000000;
+  if (std::abs(at - playhead_) <= slack)
+    return true;
+  for (const ed::Track &track : project_.timeline().tracks)
+    for (const ed::Clip &clip : track.clips)
+      if (int(clip.id) != excludeClip && (std::abs(clip.start - at) <= slack || std::abs(clip.end() - at) <= slack))
+        return true;
+  return false;
+}
+
 QVariantList EditorController::buildTracks() const {
   QVariantList result;
   const ed::Timeline &t = project_.timeline();
@@ -517,6 +582,7 @@ void EditorController::edited() {
       *target = -1;
       emit targetsChanged();
     }
+  refreshLanes();
   emit timelineChanged();
   emit selectionInfoChanged();
   emit projectChanged();
@@ -857,6 +923,7 @@ bool EditorController::moveSelection(double deltaSeconds) {
   const double frames = std::round(deltaSeconds * double(ed::kTicksPerSecond) / double(frame));
   if (!std::isfinite(frames) || !project_.moveMany(selection_, Ticks(frames) * frame)) {
     setStatus(QStringLiteral("The clips would overlap others or start before zero."));
+    refreshLanes();
     emit timelineChanged();
     return false;
   }
@@ -970,6 +1037,7 @@ void EditorController::setTrackFlag(int track, const QString &flag, bool value) 
   // Saved with the project, so they mark it changed; never an undo step.
   if (!project_.setTrackFlags(std::size_t(track), f))
     return;
+  refreshLanes();
   emit timelineChanged();
   emit projectChanged();
   updateOverlays();
@@ -1019,6 +1087,7 @@ bool EditorController::trimClipStart(int clipId, double startSeconds) {
   if (!editable(std::uint32_t(clipId)))
     return false;
   if (!project_.trimStart(std::uint32_t(clipId), ed::snapToFrame(startSeconds, project_.timeline().rate))) {
+    refreshLanes();
     emit timelineChanged();
     return false;
   }
@@ -1030,6 +1099,7 @@ bool EditorController::trimClipEnd(int clipId, double endSeconds) {
   if (!editable(std::uint32_t(clipId)))
     return false;
   if (!project_.trimEnd(std::uint32_t(clipId), ed::snapToFrame(endSeconds, project_.timeline().rate))) {
+    refreshLanes();
     emit timelineChanged();
     return false;
   }

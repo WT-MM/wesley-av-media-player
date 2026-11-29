@@ -752,7 +752,7 @@ elif case == 'editoredit':
 elif case == 'editorfxagree':
     # Effects live in the program monitor must match the exported frame:
     # the same Rust LUT and view transform drive both. A mid-tone split
-    # (128,96,64 | 64,96,128) graded and transformed four ways; at interior
+    # (128,96,64 | 64,96,128), 4:3, graded and transformed five ways; at interior
     # points of each half (away from the colour edge, whose blur differs
     # between decoders) preview and export must agree within 8 levels per
     # channel (LUT interpolation: trilinear on screen, tetrahedral in lut3d;
@@ -761,7 +761,7 @@ elif case == 'editorfxagree':
     # while the screen is locked.
     mid = root / 'fx-mid.mp4'
     subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i',
-                    'color=c=0x806040:size=320x360:rate=30[l];color=c=0x406080:size=320x360:rate=30[r];[l][r]hstack',
+                    'color=c=0x806040:size=240x360:rate=30[l];color=c=0x406080:size=240x360:rate=30[r];[l][r]hstack',
                     '-t', '4', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-x264-params', 'keyint=1',
                     str(mid)], check=True, timeout=60)
     midwmv = root / 'fx-mid.wmv'
@@ -773,7 +773,8 @@ elif case == 'editorfxagree':
         raw = subprocess.run(args, capture_output=True).stdout
         return tuple(raw[:3]) if len(raw) >= 3 else None
     sets = [('none', 'contrast:100'), ('grade-flip', 'temperature:60:contrast:130:flipH:true'),
-            ('grey', 'saturation:0:exposure:0.5'), ('crop-rotate', 'cropL:20:rotation:180')]
+            ('grey', 'saturation:0:exposure:0.5'), ('crop-rotate', 'cropL:20:rotation:180'),
+            ('low-contrast', 'contrast:50')]
     points = [(0.3, 0.5), (0.7, 0.5), (0.42, 0.8), (0.58, 0.25)]
     for source, grab in ((midwmv, 'editorgrab'), (mid, 'editorvideograb')):
         route = source.suffix[1:]
@@ -806,7 +807,14 @@ elif case == 'editorfxagree':
                 d = max(abs(u - v) for u, v in zip(p, e)) if p and e else 999
                 worst = max(worst, d)
                 check(d <= 8, f'{route}/{name} at {px},{py}: preview {p} vs export {e}')
-            print(f'fx-{route}-{name}: worst channel difference {worst}', flush=True)
+            # The letterbox (the viewer's pillarbox beside the 16:9 frame) is
+            # never graded: the export pads after its LUT, so must the preview.
+            # (A 4:3 source in the 16:9 frame: its pillarbox, 5 % in.)
+            bar = pixel(preview, (fx0 + fw * 0.05) * scale, (fy0 + fh * 0.5) * scale)
+            ebar = pixel(exported, 1920 * 0.05, 540, 1.0)
+            check(bar is not None and max(bar) <= 8, f'{route}/{name}: the letterbox stays black in preview: {bar}')
+            check(ebar is not None and max(ebar) <= 8, f'{route}/{name}: the letterbox is black in the export: {ebar}')
+            print(f'fx-{route}-{name}: worst channel difference {worst}; letterbox {bar}', flush=True)
 elif case == 'editordocs':
     # docs/EDITOR.md's shortcut table is generated from the command registry
     # (EditorActions.all): it must match what the running editor binds.
@@ -869,8 +877,11 @@ elif case == 'editorscale':
     project.write_text('\n'.join(lines + [f'next {nid}', f'media 1 {7300 * T} 1 1 320 180 {src}'] + body + ['end']) + '\n')
     log, reports, _ = run(case, [], ','.join(['action:0:openEditor@1500', f'editorperf:open:{project}@3000',
                                                'editoraction:zoomToFit@1000', 'editorperf:autosave@300',
-                                               'editorbench:3000@4500', 'editorperf:edits:1@2000', 'editorreport@200']), ms=18000)
-    perf = {r['what']: r for r in of(reports, 'test_editor_perf')}
+                                               'editorbench:3000@4500', 'editorperf:edits:1@2000', 'editorreport@200',
+                                               'editorperf:edits:100@3000', 'editorperf:edits:500@9000']), ms=32000)
+    runs = of(reports, 'test_editor_perf')
+    perf = {r['what']: r for r in runs}
+    edits = [r for r in runs if r['what'] == 'edits']
     bench = of(reports, 'test_editor_bench')
     print('scale:', {k: (v['ms'], v['rss_mb'], v['history_mb']) for k, v in perf.items()}, bench[:1], flush=True)
     loaded = of(reports, 'test_editor')
@@ -879,7 +890,19 @@ elif case == 'editorscale':
     check(perf['open']['rss_mb'] < 800, f'memory after open under 800 MB: {perf["open"]["rss_mb"]}')
     check(perf['autosave']['ms'] < 100, f'an autosave write under 100 ms: {perf["autosave"]["ms"]}')
     check(bench and bench[0]['frames'] > 0, 'the bench ran')
-    check(perf['edits']['ms'] < 2000, f'one edit under 2 s: {perf["edits"]["ms"]}')
+    check(len(edits) == 3, f'all edit runs reported: {len(edits)}')
+    if len(edits) == 3:
+        single, warm, steady = edits
+        # Each edit diffs into the lane models (ClipLaneModel): one row, not
+        # every lane. Steady-state memory: past a 100-edit warm-up, 500 more
+        # may only grow by what the byte-bounded undo history (64 MB) holds.
+        per_edit = steady['ms'] / 500
+        grown = steady['rss_mb'] - warm['rss_mb']
+        print(f'scale: {per_edit:.2f} ms per edit over 500; resident {warm["rss_mb"]:.0f} -> {steady["rss_mb"]:.0f} MB; '
+              f'history {steady["history_mb"]:.1f} MB', flush=True)
+        check(per_edit < 16, f'an edit under 16 ms on average over 500: {per_edit:.2f} ms')
+        check(steady['history_mb'] <= 64.5, f'the undo history stays within its 64 MB: {steady["history_mb"]}')
+        check(grown < 120, f'steady-state memory: {grown:.0f} MB growth over 500 edits')
 elif case == 'editorcuts':
     # Gap-free preview: four 2 s clips from three sources play through; every
     # cut must be taken by the pre-cued second session (WAM_TEST_EDITOR_CUT

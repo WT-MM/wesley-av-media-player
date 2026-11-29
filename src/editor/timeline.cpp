@@ -787,6 +787,8 @@ static void fitKeys(const Timeline& before, Timeline& after) {
     }
 }
 
+static std::size_t timelineBytes(const Timeline& t);
+
 template <typename Edit>
 bool Project::apply(Edit&& edit) {
   Timeline next = timeline_;
@@ -795,12 +797,21 @@ bool Project::apply(Edit&& edit) {
   fitKeys(timeline_, next);
   pruneTransitions(next);
   if (next == timeline_ || !validate(next).empty()) return false;
+  history_bytes_ += timelineBytes(timeline_);
   past_.push_back(std::move(timeline_));
-  if (past_.size() > kHistoryDepth) past_.erase(past_.begin());
+  for (const Timeline& t : future_) history_bytes_ -= timelineBytes(t);
   future_.clear();
   timeline_ = std::move(next);
+  trimHistory();
   ++revision_;
   return true;
+}
+
+void Project::trimHistory() {
+  while (!past_.empty() && (past_.size() > kHistoryDepth || history_bytes_ > kHistoryBytes)) {
+    history_bytes_ -= timelineBytes(past_.front());
+    past_.erase(past_.begin());
+  }
 }
 
 std::optional<std::uint32_t> Project::addMedia(Media media) {
@@ -1038,6 +1049,8 @@ void Project::carryTrackFlags(const Timeline& from) {
 
 bool Project::undo() {
   if (past_.empty()) return false;
+  history_bytes_ += timelineBytes(timeline_);
+  history_bytes_ -= timelineBytes(past_.back());
   future_.push_back(std::move(timeline_));
   timeline_ = std::move(past_.back());
   past_.pop_back();
@@ -1048,6 +1061,8 @@ bool Project::undo() {
 
 bool Project::redo() {
   if (future_.empty()) return false;
+  history_bytes_ += timelineBytes(timeline_);
+  history_bytes_ -= timelineBytes(future_.back());
   past_.push_back(std::move(timeline_));
   timeline_ = std::move(future_.back());
   future_.pop_back();
@@ -1060,6 +1075,7 @@ void Project::reset(Timeline timeline) {
   timeline_ = std::move(timeline);
   past_.clear();
   future_.clear();
+  history_bytes_ = 0;
   ++revision_;
 }
 
@@ -1077,16 +1093,13 @@ static std::size_t timelineBytes(const Timeline& t) {
   return bytes;
 }
 
-std::size_t Project::historyBytes() const {
-  std::size_t bytes = 0;
-  for (const Timeline& t : past_) bytes += timelineBytes(t);
-  for (const Timeline& t : future_) bytes += timelineBytes(t);
-  return bytes;
-}
+std::size_t Project::historyBytes() const { return history_bytes_; }
 
 bool Project::squash(std::size_t steps) {
   if (steps == 0 || steps > past_.size()) return false;
   // past_ holds the state before each edit: keep the oldest of the folded.
+  for (auto it = past_.end() - static_cast<std::ptrdiff_t>(steps) + 1; it != past_.end(); ++it)
+    history_bytes_ -= timelineBytes(*it);
   past_.erase(past_.end() - static_cast<std::ptrdiff_t>(steps) + 1, past_.end());
   return true;
 }

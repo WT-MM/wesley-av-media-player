@@ -346,9 +346,9 @@ Rectangle {
                         if (!leading)
                             block.editor.rollEdit(m.id, by);
                         else {
-                            const before = block.lane.modelData.clips.find(c => Math.abs(c.start + c.duration - m.start) < 1e-6);
-                            if (before)
-                                block.editor.rollEdit(before.id, by);
+                            const before = block.lane.clipModel.clipEndingAt(m.start);
+                            if (before > 0)
+                                block.editor.rollEdit(before, by);
                         }
                     }
                 } else if (ripple) {

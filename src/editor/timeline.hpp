@@ -386,6 +386,11 @@ class Project {
   // projects. A project with thousands of clips would want command-based
   // (inverse-operation) history instead.
   static constexpr std::size_t kHistoryDepth = 200;
+  // And at most this much memory of snapshots: a long project's history is
+  // the newest steps that fit. KNOWN CEILING: whole-timeline snapshots;
+  // structural sharing (copy-on-write tracks) would keep 200 steps of a
+  // 2,000-clip project in a few MB instead of trimming to ~120.
+  static constexpr std::size_t kHistoryBytes = std::size_t{64} << 20;
   // Bumped by every change (edits, undo/redo, track switches): a cheap
   // "something changed" for autosave.
   [[nodiscard]] std::uint64_t revision() const { return revision_; }
@@ -405,6 +410,8 @@ class Project {
   std::vector<Timeline> past_;
   std::vector<Timeline> future_;
   std::uint64_t revision_ = 0;
+  std::size_t history_bytes_ = 0;  // past_ + future_, kept as they change
+  void trimHistory();
 };
 
 // The part of `timeline` between `from` and `to`, moved to start at zero:

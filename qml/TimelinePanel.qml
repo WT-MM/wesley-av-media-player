@@ -53,8 +53,8 @@ Item {
     // Display order, the genre's: video tracks with the topmost (the last)
     // first, then audio tracks in order.
     readonly property var displayTracks: {
-        const video = editor.tracks.filter(t => t.kind === "video").reverse();
-        const audio = editor.tracks.filter(t => t.kind === "audio");
+        const video = editor.trackSummaries.filter(t => t.kind === "video").reverse();
+        const audio = editor.trackSummaries.filter(t => t.kind === "audio");
         return video.concat(audio);
     }
     function laneHeight(track) {
@@ -104,13 +104,7 @@ Item {
         return s;
     }
     function isEdge(seconds, exclude) {
-        if (Math.abs(seconds - editor.playhead) < 1e-6)
-            return true;
-        for (const t of displayTracks)
-            for (const c of t.clips)
-                if (c.id !== exclude && (Math.abs(c.start - seconds) < 1e-6 || Math.abs(c.start + c.duration - seconds) < 1e-6))
-                    return true;
-        return false;
+        return editor.isEdge(seconds, exclude);
     }
     function signedTimecode(seconds) {
         return (seconds < 0 ? "−" : "+") + theme.timecode(Math.abs(seconds), fps);
@@ -792,12 +786,23 @@ Item {
                         // quantized visibleStart/End, half a view either side),
                         // so a 2,000-clip project builds a screenful of
                         // delegates, not all of them.
-                    readonly property var shown: lane.modelData.clips.filter(c => c.start + c.duration >= view.visibleStart && c.start <= view.visibleEnd)
-                    // Overview: too many clips in view to edit one by one (a
-                    // whole long project zoomed out) -- drawn as one canvas of
-                    // blocks instead of a delegate each; zoom in to edit.
-                    // KNOWN CEILING: 300 delegates per lane.
-                    readonly property bool overview: shown.length > 300
+                    // This lane's clips, incrementally (ClipLaneModel): only the
+                    // loaded span's, and an edit changes the rows it touched.
+                    // Past 300 in view the model is an overview instead --
+                    // drawn as one canvas of blocks; zoom in to edit.
+                    readonly property var clipModel: view.editor.clipModel(lane.modelData.index)
+                    readonly property bool overview: clipModel !== null && clipModel.overview
+                    function pushSpan() {
+                        if (clipModel !== null)
+                            clipModel.setSpan(view.visibleStart, view.visibleEnd);
+                    }
+                    Component.onCompleted: pushSpan()
+                    onClipModelChanged: pushSpan()
+                    Connections {
+                        target: view
+                        function onVisibleStartChanged() { lane.pushSpan(); }
+                        function onVisibleEndChanged() { lane.pushSpan(); }
+                    }
                     Canvas {
                         id: overviewCanvas
                         visible: lane.overview
@@ -807,8 +812,8 @@ Item {
                         onVisibleChanged: requestPaint()
                         onWidthChanged: requestPaint()
                         Connections {
-                            target: lane
-                            function onShownChanged() { if (lane.overview) overviewCanvas.requestPaint(); }
+                            target: lane.clipModel
+                            function onOverviewChanged() { if (lane.overview) overviewCanvas.requestPaint(); }
                         }
                         Connections {
                             target: view.theme
@@ -819,17 +824,18 @@ Item {
                             g.reset();
                             g.fillStyle = lane.video ? view.theme.videoFill : view.theme.audioFill;
                             g.strokeStyle = lane.video ? view.theme.videoEdge : view.theme.audioEdge;
-                            for (const c of lane.shown) {
-                                const x0 = (c.start - view.visibleStart) * view.pixelsPerSecond;
-                                const w = Math.max(1, c.duration * view.pixelsPerSecond - 1);
+                            const b = lane.clipModel ? lane.clipModel.blocks : [];
+                            for (let i = 0; i + 1 < b.length; i += 2) {
+                                const x0 = (b[i] - view.visibleStart) * view.pixelsPerSecond;
+                                const w = Math.max(1, b[i + 1] * view.pixelsPerSecond - 1);
                                 g.fillRect(x0, 3, w, height - 6);
                             }
                         }
                         Accessible.role: Accessible.StaticText
-                        Accessible.name: lane.modelData.name + ", " + lane.shown.length + " clips; zoom in to edit them"
+                        Accessible.name: lane.modelData.name + ", " + (lane.clipModel ? lane.clipModel.spanCount : 0) + " clips; zoom in to edit them"
                     }
                     Repeater {
-                        model: lane.overview ? [] : lane.shown
+                        model: lane.clipModel
                         delegate: TimelineClip {
                             timeline: view
                             lane: lane
@@ -841,12 +847,7 @@ Item {
                         Rectangle {
                             id: dissolve
                             required property var modelData
-                            readonly property real cut: {
-                                for (const c of lane.modelData.clips)
-                                    if (c.id === modelData.after)
-                                        return c.start + c.duration;
-                                return 0;
-                            }
+                            readonly property real cut: modelData.cut
                             x: (cut - modelData.duration / 2) * view.pixelsPerSecond
                             y: lane.height - height - 5
                             z: 4

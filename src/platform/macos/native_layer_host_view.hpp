@@ -61,9 +61,11 @@ class NativeLayerHostView final {
   // main thread or for a detached view.
   bool bringToFront() noexcept;
 
-  // A colour grade for the whole picture: a 3D lookup table of `dimension`
-  // cubed RGB float triples (red varying fastest, values 0..1, sRGB-encoded),
-  // applied by CoreImage's colour cube in WindowServer's compositing pass.
+  // A colour grade for the picture: a 3D lookup table of `dimension` cubed
+  // RGB float triples (red varying fastest, values 0..1, sRGB-encoded),
+  // applied by CoreImage's colour cube on the video layer (composed with any
+  // Vivid filter) in WindowServer's compositing pass. Mask the layer to the
+  // picture (setContentTransform) to keep the letterbox ungraded.
   // Null or dimension 0 removes it. A host never given one is unchanged.
   // False (nothing changed) off the main thread or for a bad dimension.
   bool setColorCube(const float* rgb, int dimension) noexcept;

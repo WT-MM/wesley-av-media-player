@@ -177,6 +177,19 @@ void unitVersion3() {
   EXPECT(!p.link(*v, *a));  // no longer aligned
   EXPECT(validate(p.timeline()).empty());
 
+  // The history's byte count follows every push, undo, redo and squash
+  // (it is what bounds memory on a long project).
+  {
+    Project hb;
+    const auto mm = hb.addMedia(media("/m/h.mp4", 10 * kSecond));
+    for (int i = 0; i < 6; ++i) hb.appendClip(0, *mm, 0, kSecond);
+    const std::size_t six = hb.historyBytes();
+    EXPECT(six > 0);
+    EXPECT(hb.undo() && hb.historyBytes() > 0 && hb.redo() && hb.historyBytes() == six);
+    hb.reset(hb.timeline());
+    EXPECT(hb.historyBytes() == 0);
+  }
+
   // squash folds edits into one undo step.
   {
     Project sq;

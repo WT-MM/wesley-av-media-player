@@ -91,6 +91,20 @@ double vividBoostForWindow(NSWindow* window) noexcept {
   return std::isfinite(boost) && boost > 1.0 ? boost : 1.0;
 }
 
+// The editor's colour cube on a display layer (NativeLayerHostView::
+// setColorCube), kept as an association so the Vivid filter and it compose
+// instead of replacing one another.
+const void* colorCubeAssociationKey() {
+  static const char key = 0;
+  return &key;
+}
+
+NSArray* withColorCube(CALayer* layer, NSArray* filters) {
+  id cube = objc_getAssociatedObject(layer, colorCubeAssociationKey());
+  if (cube == nil) return filters;
+  return filters == nil ? @[ cube ] : [filters arrayByAddingObject:cube];
+}
+
 void applyVividBoostToLayer(CALayer* layer, double boost) noexcept {
   if (layer == nil) {
     return;
@@ -101,7 +115,7 @@ void applyVividBoostToLayer(CALayer* layer, double boost) noexcept {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   if (!(std::isfinite(boost)) || boost < kVividBoostOffThreshold) {
-    layer.filters = nil;
+    layer.filters = withColorCube(layer, nil);
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     if (@available(macOS 14.0, *)) {
@@ -118,7 +132,7 @@ void applyVividBoostToLayer(CALayer* layer, double boost) noexcept {
     // two of the luminance -- which is why this is a transfer-function-correct
     // brightness change and not a gamma shift.
     [exposure setValue:@(std::log2(boost)) forKey:@"inputEV"];
-    layer.filters = @[ exposure ];
+    layer.filters = withColorCube(layer, @[ exposure ]);
   }
   // Both opt-ins, each behind its own availability check. The macOS 14 one is
   // deprecated as of macOS 26 and the macOS 26 one does not exist below it;
@@ -679,12 +693,21 @@ bool NativeLayerHostView::setColorCube(const float* rgb, int dimension) noexcept
     return false;
   }
   @autoreleasepool {
-    CALayer* container = impl_->hostView.layer;
-    if (container == nil) return false;
+    CALayer* video = impl_->layer;
+    if (video == nil) return false;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    // The cube goes on the video layer, beside any Vivid exposure, so it
+    // grades the picture only; the caller masks that layer to the picture's
+    // rectangle (setContentTransform), so the letterbox -- the container's
+    // own black -- is never graded.
+    id previous = objc_getAssociatedObject(video, colorCubeAssociationKey());
+    NSMutableArray* kept = [NSMutableArray array];
+    for (id filter in video.filters)
+      if (filter != previous) [kept addObject:filter];
     if (dimension < 2) {
-      container.filters = nil;
+      objc_setAssociatedObject(video, colorCubeAssociationKey(), nil, OBJC_ASSOCIATION_RETAIN);
+      video.filters = kept.count > 0 ? kept : nil;
     } else {
       // CoreImage wants RGBA floats; alpha passes through as 1.
       const std::size_t count = std::size_t(dimension) * dimension * dimension;
@@ -703,10 +726,9 @@ bool NativeLayerHostView::setColorCube(const float* rgb, int dimension) noexcept
         CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         [cube setValue:(__bridge id)srgb forKey:@"inputColorSpace"];
         CGColorSpaceRelease(srgb);
-        // On the container, so it grades the composited video (after any
-        // Vivid exposure on the video layer itself) and never fights the
-        // video layer's own filters.
-        container.filters = @[ cube ];
+        objc_setAssociatedObject(video, colorCubeAssociationKey(), cube, OBJC_ASSOCIATION_RETAIN);
+        [kept addObject:cube];
+        video.filters = kept;
       }
     }
     [CATransaction commit];
