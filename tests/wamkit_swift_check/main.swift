@@ -26,6 +26,20 @@ func fail(_ message: String) -> Never {
     } catch { fail("line \(line): unexpected \(error)") }
 }
 
+// wait(until:) that logs every snapshot it sees, so a hang shows what the
+// player was reporting instead of only where it stopped.
+@MainActor func waitTraced(_ player: WAMKitPlayer, _ label: String,
+                           _ predicate: @escaping (WAMKitPlayer.Snapshot) -> Bool) async throws {
+    let began = ProcessInfo.processInfo.systemUptime
+    func trace(_ s: WAMKitPlayer.Snapshot) {
+        print(String(format: "trace %@ +%.3f state=%@ seconds=%.3f clock=%@ drawn=%llu gen=%llu", label,
+                     ProcessInfo.processInfo.systemUptime - began, "\(s.state)", s.displaySeconds,
+                     s.clockRate.map { "\($0)" } ?? "nil", s.drawnFrames, s.generation))
+    }
+    trace(player.snapshot)
+    try await player.wait { trace($0); return predicate($0) }
+}
+
 @MainActor func run(media: URL, refused: URL) async throws {
     expect(WAMKitPlayer.abiVersion == 1, "ABI version")
     expect(WAMKitPlayer.capabilities().maximum_sessions > 0, "capabilities")
@@ -59,7 +73,10 @@ func fail(_ message: String) -> Never {
     player.metricsEnabled = true
     try await player.play()
     expect(player.state == .playing, "playing after play(), got \(player.state)")
-    try await player.wait { $0.displaySeconds >= 0.5 }
+    try await waitTraced(player, "position") { $0.displaySeconds >= 0.5 }
+    // A rate change while running must be reported (it once kept naming 1.0).
+    let running = try await player.setRate(1.25)
+    try await waitTraced(player, "running rate") { $0.clockRate == running }
 
     // Exact off-grid seek: T = 1001/30000, A = ceil(T*48000)/48000 = 267/8000.
     let seek = try await player.seek(to: WAMTime(value: 1001, timescale: 30000))
@@ -73,7 +90,7 @@ func fail(_ message: String) -> Never {
     // A newer seek supersedes an outstanding one.
     let first = Task { @MainActor in try await player.seek(to: WAMTime(value: 2, timescale: 1)) }
     await Task.yield()
-    // Lands early so the rate check below has media left at 1.5x.
+    // Lands early so the rate check below still has media to play at 1.5x.
     let second = try await player.seek(to: WAMTime(value: 1, timescale: 2))
     expect(second.requested == WAMTime(value: 1, timescale: 2), "second seek target")
     await rejects(.superseded) { _ = try await first.value }
@@ -82,7 +99,7 @@ func fail(_ message: String) -> Never {
     try await player.setMuted(true)
     let rate = try await player.setRate(1.51)
     expect(rate == 97.0 / 64, "quantized rate \(rate)")
-    try await player.wait { $0.clockRate == rate }
+    try await waitTraced(player, "rate") { $0.clockRate == rate }
     try await player.pause()
     expect(player.state == .paused, "paused, got \(player.state)")
 
@@ -171,6 +188,7 @@ func fail(_ message: String) -> Never {
     }
 }
 
+setvbuf(stdout, nil, _IOLBF, 0) // A killed or crashed run keeps its progress lines.
 let arguments = CommandLine.arguments
 guard arguments.count == 5 else { fail("usage: WAMKitSwiftCheck <av.mp4> <refused.m4a> <tracks.mp4> <tracks.mkv>") }
 let app = NSApplication.shared
