@@ -32,8 +32,8 @@ run.
 | PROVED-EXHAUSTIVE | 11 |
 | PROVED-BY-ARGUMENT | 41 |
 | TESTED | 14 |
-| COUNTEREXAMPLE | 10 |
-| FIXED | 5 |
+| COUNTEREXAMPLE | 9 |
+| FIXED | 6 |
 | UNKNOWN | 26 |
 
 ## Counterexamples
@@ -69,7 +69,7 @@ entry (`invariants_counterexample_<name>`).
 
 ### P5. tx3g style spans index the returned text
 - Relied on by consumers of `Tx3gSample::styles`, documented as "UTF-8 byte offsets into `text`".
-- Verdict: **COUNTEREXAMPLE** (`tx3g-spans-ignore-trimmed-prefix`).
+- Verdict: **FIXED** (was COUNTEREXAMPLE `tx3g-spans-ignore-trimmed-prefix`; fixed by "Move tx3g style spans to where normalisation put their bytes": `normalizeCueText` can now report where each input byte landed, and `decodeTx3gSample` maps every span through that table, so a trimmed prefix, a BOM, a CRLF before the span or the byte cap all keep spans on the same characters; a span with nothing left is dropped).
 - Spans are computed on the raw text and only dropped when they run past the end (`src/media/tx3g_text.cpp:196`); they are not shifted when normalisation trims a leading BOM, whitespace or CR. `" Hello"` with characters [1, 2) bold yields text `"Hello"` and a span selecting `"e"`.
 - Reachability: ordinary files, only when a styled sample starts with whitespace, a BOM or CRLF. Wrong characters styled; no memory effect.
 

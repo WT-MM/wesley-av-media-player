@@ -276,10 +276,17 @@ TextCodec textCodecFromMatroskaCodecId(std::string_view codecId) noexcept {
   return TextCodec::Unknown;
 }
 
-std::string normalizeCueText(std::string_view text) {
+std::string normalizeCueText(std::string_view text,
+                             std::vector<std::size_t>* offsets) {
   std::string out;
   out.reserve(text.size());
+  if (offsets != nullptr) {
+    offsets->clear();
+    offsets->reserve(text.size() + 1);
+  }
   for (std::size_t i = 0; i < text.size(); ++i) {
+    if (offsets != nullptr)
+      offsets->push_back(out.size());
     const char c = text[i];
     if (c == '\r') {
       // CRLF collapses to one break; a lone CR is still a break.
@@ -298,6 +305,12 @@ std::string normalizeCueText(std::string_view text) {
   }
   view = trim(view);
   view = view.substr(0, utf8SafeLength(view, kMaximumCueTextBytes));
+  if (offsets != nullptr) {
+    offsets->push_back(out.size());
+    const auto front = static_cast<std::size_t>(view.data() - out.data());
+    for (std::size_t& offset : *offsets)
+      offset = std::min(offset - std::min(offset, front), view.size());
+  }
   return std::string(view);
 }
 
