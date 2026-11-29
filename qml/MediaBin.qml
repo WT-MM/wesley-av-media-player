@@ -89,8 +89,6 @@ Item {
             spacing: 2
             EditorButton { theme: bin.theme; command: bin.actions.binList; glyph: "list" }
             EditorButton { theme: bin.theme; command: bin.actions.binGrid; glyph: "grid" }
-            Item { width: 4; height: 1 }
-            EditorButton { theme: bin.theme; command: bin.actions.importMedia; glyph: "importMedia" }
         }
     }
 
@@ -191,7 +189,7 @@ Item {
             if (currentItem)
                 bin.editor.appendToTimeline(currentItem.modelData.id);
         }
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: ScrollBar { Accessible.name: "Media list scroll bar" }
 
         delegate: Rectangle {
             id: row
@@ -290,7 +288,7 @@ Item {
             if (currentItem)
                 bin.editor.appendToTimeline(currentItem.modelData.id);
         }
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: ScrollBar { Accessible.name: "Media grid scroll bar" }
 
         delegate: Item {
             id: tile

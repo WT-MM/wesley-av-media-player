@@ -64,7 +64,7 @@ Item {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         visible: panel.clip !== null
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: ScrollBar { Accessible.name: "Inspector scroll bar" }
     Column {
         id: details
         width: scroller.width - 8
@@ -291,6 +291,21 @@ Item {
                 return isNaN(n) ? spin.value : Math.round(n * number.scale);
             }
             validator: RegularExpressionValidator { regularExpression: /[-+]?[0-9]*[.,]?[0-9]*\s*[a-zA-Z%]*/ }
+            // Its own text field, named, so VoiceOver does not meet an
+            // anonymous one inside the stepper.
+            contentItem: TextInput {
+                text: spin.displayText
+                font: spin.font
+                color: panel.theme.text
+                selectionColor: panel.theme.accentSoft
+                horizontalAlignment: Qt.AlignHCenter
+                verticalAlignment: Qt.AlignVCenter
+                readOnly: !spin.editable
+                validator: spin.validator
+                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                selectByMouse: true
+                Accessible.name: number.label + " value"
+            }
             onValueModified: number.commit(value / number.scale)
             Accessible.name: number.label
             Accessible.description: number.hint
@@ -332,6 +347,15 @@ Item {
             currentIndex: titleEditor.look && titleEditor.look.font !== "" ? Math.max(0, model.indexOf(titleEditor.look.font)) : 0
             font.pixelSize: panel.theme.small
             Accessible.name: "Title font"
+            contentItem: Text {
+                leftPadding: 8
+                rightPadding: family.indicator ? family.indicator.width + 4 : 8
+                text: family.displayText
+                font: family.font
+                color: panel.theme.text
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
             onActivated: index => titleEditor.set("font", index === 0 ? "" : model[index])
         }
         NumberField {

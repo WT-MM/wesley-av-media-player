@@ -8,6 +8,13 @@ import QtQuick
 // player tokens (QuickEditSheet, PreferencesWindow), extended for density.
 QtObject {
     required property bool dark
+    // macOS Increase Contrast (appHost, when the host provides it): text
+    // steps up a weight and separators darken. Every text token meets 4.5:1
+    // on every surface either way (tests/ui_regression_test.py editora11y).
+    readonly property bool highContrast: typeof appHost !== "undefined" && appHost !== null
+                                         && appHost.increaseContrast === true
+    readonly property bool reduceTransparency: typeof appHost !== "undefined" && appHost !== null
+                                               && appHost.reduceTransparency === true
 
     // Surfaces, back to front.
     readonly property color window: dark ? "#141518" : "#e3e6ea"
@@ -15,22 +22,22 @@ QtObject {
     readonly property color raised: dark ? "#25282d" : "#fbfbfc"
     readonly property color sunken: dark ? "#17181b" : "#e9ebee"
     readonly property color laneAlt: dark ? "#1a1c1f" : "#e5e8eb"
-    readonly property color hairline: dark ? "#2e3137" : "#d4d8de"
-    readonly property color hairlineStrong: dark ? "#3b3f46" : "#c2c7cf"
+    readonly property color hairline: highContrast ? hairlineStrong : dark ? "#2e3137" : "#d4d8de"
+    readonly property color hairlineStrong: highContrast ? (dark ? "#6b717b" : "#8a909b") : dark ? "#3b3f46" : "#c2c7cf"
 
     // Text.
     readonly property color text: dark ? "#e7e9ed" : "#1d2026"
-    readonly property color text2: dark ? "#a4aab4" : "#5b626e"
-    readonly property color text3: dark ? "#737985" : "#8a909b"
+    readonly property color text2: highContrast ? text : dark ? "#a4aab4" : "#454b55"
+    readonly property color text3: highContrast ? (dark ? "#a4aab4" : "#454b55") : dark ? "#8f95a0" : "#5d6470"
     readonly property color disabled: dark ? "#50555d" : "#b5bac2"
 
     // Interaction.
-    readonly property color accent: dark ? "#5c8ff2" : "#2d68dc"
+    readonly property color accent: dark ? "#5c8ff2" : "#2a5fcc"
     readonly property color accentText: "#ffffff"
     readonly property color accentSoft: dark ? "#335c8ff2" : "#262d68dc"
     readonly property color hover: dark ? "#14ffffff" : "#0d1d2333"
     readonly property color pressed: dark ? "#26ffffff" : "#1f1d2333"
-    readonly property color focusRing: dark ? "#8fb2f7" : "#2d68dc"
+    readonly property color focusRing: dark ? "#8fb2f7" : "#2a5fcc"
     readonly property color field: dark ? "#16181b" : "#ffffff"
 
     // Clips.

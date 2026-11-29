@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 import subprocess
@@ -443,6 +444,120 @@ elif case == 'editortracks':
                             'stream=nb_read_frames', '-of', 'csv=p=0', str(exported)], capture_output=True, text=True, timeout=60)
     check(probe.stdout.strip() == '375', f'12.5 s of frames (the bed runs longest): {probe.stdout}')
     check('rejected an internal lifecycle command' not in log, 'no native route failure')
+elif case in ('editorv3', 'editora11y'):
+    # Project format 3 end to end: a picture with linked sound at half
+    # speed, its sound's gain and fades, a placed overlay, a title; the saved
+    # file, an export of exactly the timeline's frames, track switches that
+    # survive undo, and autosave recovery in a second launch (editorv3). The
+    # accessibility contract over the editor's own tree and theme
+    # (editora11y; docs/ACCESSIBILITY.md, "Checking a new window").
+    names = []
+    for name, video, audio, seconds in [('a.mp4', 'testsrc2', True, 4), ('pip.mp4', 'color=c=green', False, 2)]:
+        path = root / name
+        args = [a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', f'{video}:size=320x180:rate=30'.replace('testsrc2:', 'testsrc2=')]
+        if audio:
+            args += ['-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000']
+        args += ['-t', str(seconds), '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-pix_fmt', 'yuv420p']
+        args += (['-c:a', 'aac'] if audio else []) + [str(path)]
+        subprocess.run(args, check=True, timeout=60)
+        names.append(path)
+    imports = [f'editorimport:{p}@400' for p in names]
+    edits = ['editordrop:0:0:0@1500', 'editoraction:addVideoTrack@300', 'editordrop:1:1:1@300',
+             'editorclip:1:0:place:0.25:-0.25:0.5:0.5@200', 'editorclip:0:0:speed:50@200',
+             'editorclip:2:0:sound:-6:0.5:0.5@200', 'editorplayhead:4@200', 'editortitle:Hello|world@400']
+    if case == 'editora11y':
+        script = ','.join(['action:0:openEditor@1500'] + imports + edits + [
+            'editorselect:0:0@300', 'editoraxtree@500', 'editorselect:1:0@300', 'editoraxtree@500',
+            'editorselect:1:1@300', 'editoraxtree@500'])
+        log, reports, _ = run(case, [], script, ms=16000)
+        trees = of(reports, 'test_editor_axtree')
+        check(len(trees) == 3, f'three trees: {len(trees)}')
+        INTERACTIVE = {'Button', 'CheckBox', 'RadioButton', 'Slider', 'SpinBox', 'ComboBox', 'EditableText',
+                       'PageTab', 'Link', 'MenuItem', 'ButtonMenu', 'ScrollBar'}
+        # The rules of feat/accessibility's window_problems, over the same
+        # record shape, so the editor already satisfies them when it lands.
+        for k, tree in enumerate(trees):
+            problems, seen = [], set()
+            for n in (n for n in tree['nodes'] if n['role'] in INTERACTIVE):
+                where = f'tree {k}: {n["role"]} {n["name"]!r} ({n.get("type")})'
+                if not n['name'].strip():
+                    problems.append(where + ' has no name')
+                if (n['container'], n['name']) in seen:
+                    problems.append(where + ' repeats a name')
+                seen.add((n['container'], n['name']))
+                if n['role'] in ('Slider', 'SpinBox', 'ScrollBar') and 'value' not in n:
+                    problems.append(where + ' exposes no value')
+                if n['role'] == 'Slider' and not n.get('valueText'):
+                    problems.append(where + ' has no accessibleValueText')
+                if n['role'] in ('Slider', 'SpinBox') and not {'Increase', 'Decrease'} <= set(n.get('actions', [])):
+                    problems.append(where + ' lacks Increase/Decrease')
+                if n['role'] in ('CheckBox', 'RadioButton') and not n['checkable']:
+                    problems.append(where + ' is not checkable')
+                if n['role'] == 'Button' and 'Press' not in n.get('actions', []):
+                    problems.append(where + ' has no Press action')
+            check(not problems, '\n'.join(problems))
+        names_of = lambda t: {n['name'] for n in t['nodes']}
+        check({'Gain', 'Fade In', 'Fade Out', 'Speed'} <= names_of(trees[0]), 'the sound and speed controls are reachable')
+        check({'Position X', 'Scale', 'Opacity'} <= names_of(trees[1]), 'the placement controls are reachable')
+        check({'Title text', 'Title font', 'Align Left', 'White'} <= names_of(trees[2]), 'the title controls are reachable')
+        check(not re.search(r'Accessible.*(Popup|Menu|Dialog)|(Popup|Menu|Dialog).*Accessible', log),
+              'no Accessible properties on popups')
+        # Contrast: every text token on every surface, both themes, >= 4.5:1.
+        theme = (Path(__file__).resolve().parents[1] / 'qml/EditorTheme.qml').read_text()
+        def token(name, dark):
+            # The ordinary (not Increase Contrast) value: the line's last
+            # `dark ? "#.." : "#.."`.
+            line = re.search(r'readonly property color ' + name + r': (.*)', theme).group(1)
+            pair = re.findall(r'dark \? "(#\w+)" : "(#\w+)"', line)[-1]
+            return pair[0 if dark else 1]
+        def lum(h):
+            c = [int(h[-6:][i:i + 2], 16) / 255 for i in (0, 2, 4)]
+            c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        ratio = lambda f, b: (max(lum(f), lum(b)) + 0.05) / (min(lum(f), lum(b)) + 0.05)
+        for dark in (False, True):
+            for fg in ('text', 'text2', 'text3', 'accent'):
+                for bg in ('window', 'panel', 'raised', 'sunken', 'laneAlt'):
+                    r = ratio(token(fg, dark), token(bg, dark))
+                    check(r >= 4.5, f'{"dark" if dark else "light"} {fg} on {bg}: {r:.2f}:1 < 4.5:1')
+            for fg, bg in (('videoText', 'videoFill'), ('audioText', 'audioFill'), ('titleText', 'titleFill')):
+                r = ratio(token(fg, dark), token(bg, dark))
+                check(r >= 4.5, f'{"dark" if dark else "light"} {fg} on {bg}: {r:.2f}:1')
+    else:
+        home = root / 'v3-home'
+        shutil.rmtree(home, ignore_errors=True)
+        project, exported = root / 'v3.wamedit', root / 'v3.mp4'
+        exported.unlink(missing_ok=True)
+        script = ','.join(['action:0:openEditor@1500'] + imports + edits + [
+            'editorreport@300', 'editorflag:2:muted:1@200', 'editoraction:undo@200', 'editorreport@300', 'editoraction:redo@200',
+            'editorflag:2:muted:0@200', f'editorsave:{project}@200', 'editorformat:0@100',
+            f'editorexport:{exported}@300', 'editorclip:0:0:speed:100@4000', 'editorreport@300'])
+        log, reports, _ = run(case, [], script, ms=16000, home=home)
+        rows = of(reports, 'test_editor')
+        check(len(rows) >= 3, f'reports arrived: {len(rows)}')
+        v1, v2, a1 = rows[0]['tracks'][0], rows[0]['tracks'][1], rows[0]['tracks'][2]
+        check(len(v1) == 1 and v1[0]['dur'] == 8 and v1[0]['speed'] == 50, f'half speed doubles the clip: {v1}')
+        check(len(a1) == 1 and a1[0]['dur'] == 8 and a1[0]['link'] == v1[0]['id'] and a1[0]['gainDb'] == -6
+              and a1[0]['fadeIn'] == 0.5, f'its linked sound follows, with gain and fades: {a1}')
+        check([c['title'] for c in v2] == [False, True] and v2[0]['scale'] == 0.5, f'V2: placed overlay, then a title: {v2}')
+        check(re.search(r'tracks=V1\[\S+\] V2\[[^]]*\] A1m\[', log), 'a track switch survives undo, which undid the title')
+        text = project.read_text()
+        check(text.startswith('wam-timeline 3\n') and 'speed=32' in text and 'gain=-600' in text and 'link=' in text
+              and '\ntitle ' in text and 'scale=5000' in text, 'the project saves format 3: ' + text)
+        done = of(reports, 'test_editor_export')
+        check(done and done[0]['ok'] == 1, f'export finishes: {done}')
+        ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
+        probe = subprocess.run([ffprobe, '-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries',
+                                'stream=nb_read_frames', '-of', 'csv=p=0', str(exported)], capture_output=True, text=True, timeout=60)
+        check(probe.stdout.strip() == '240', f'8 s of frames at half speed: {probe.stdout}')
+        check(rows[-1]['dirty'] == 1 and rows[-1]['tracks'][0][0]['dur'] == 4, 'an unsaved edit after saving')
+        # Second launch, same HOME: the unsaved edit comes back.
+        log2, reports2, _ = run(case + '-recover', [], ','.join([
+            'action:0:openEditor@1500', 'editorreport@300', 'editorrecover:1@1500', 'editorreport@300']), ms=6000, home=home)
+        again = of(reports2, 'test_editor')
+        check(again and again[0]['recovery'] == 1, f'recovery is offered: {again}')
+        check(len(again) == 2 and again[1]['recovery'] == 0 and again[1]['dirty'] == 1
+              and again[1]['tracks'][0][0]['dur'] == 4, f'the autosave restores the unsaved edit: {again}')
 elif case == 'editorcuts':
     # Gap-free preview: four 2 s clips from three sources play through; every
     # cut must be taken by the pre-cued second session (WAM_TEST_EDITOR_CUT

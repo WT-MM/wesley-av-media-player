@@ -35,6 +35,14 @@ AbstractButton {
         if (command)
             command.trigger();
     }
+    // A focused button owns Space and Return, so a window shortcut (Space is
+    // Play) cannot take them from it.
+    Keys.onShortcutOverride: event => {
+        if (activeFocus && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter))
+            event.accepted = true;
+    }
+    Keys.onReturnPressed: clicked()
+    Keys.onEnterPressed: clicked()
 
     ToolTip.visible: hovered && tip.length > 0
     ToolTip.delay: 600

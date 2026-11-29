@@ -216,6 +216,7 @@ Item {
                 value: Math.log(view.pixelsPerSecond)
                 onMoved: view.zoomAt(Math.exp(value) / view.pixelsPerSecond, -1)
                 Accessible.name: "Timeline zoom"
+                readonly property string accessibleValueText: Math.round(view.pixelsPerSecond) + " pixels per second"
                 background: Rectangle {
                     x: zoomSlider.leftPadding
                     y: zoomSlider.topPadding + zoomSlider.availableHeight / 2 - 1.5
@@ -378,8 +379,15 @@ Item {
         focusPolicy: Qt.TabFocus
         Accessible.role: Accessible.CheckBox
         Accessible.name: tip
-        Accessible.checked: on
-        onClicked: flipped()
+        // Bound, and the binding put back after a click toggles it, so
+        // AppKit reads an on/off value (docs/ACCESSIBILITY.md).
+        checkable: true
+        checked: on
+        onToggled: {
+            flipped();
+            checked = Qt.binding(() => toggle.on);
+        }
+        Accessible.onPressAction: toggle()
         ToolTip.visible: hovered
         ToolTip.delay: 600
         ToolTip.text: tip
@@ -418,7 +426,9 @@ Item {
         width: lanes.width
         height: view.rulerHeight
         clip: true
-        Accessible.role: Accessible.Slider
+        // Read-only to assistive clients: the playhead moves by the arrow keys
+        // and the transport commands, which VoiceOver users drive directly.
+        Accessible.role: Accessible.StaticText
         Accessible.name: "Timeline ruler, playhead at " + view.theme.timecode(view.editor.playhead, view.fps)
 
         Rectangle {
@@ -522,9 +532,11 @@ Item {
         interactive: false // the wheel and the scroll bars scroll; drags edit
         ScrollBar.horizontal: ScrollBar {
             policy: ScrollBar.AsNeeded
+            Accessible.name: "Timeline horizontal scroll bar"
         }
         ScrollBar.vertical: ScrollBar {
             policy: ScrollBar.AsNeeded
+            Accessible.name: "Timeline vertical scroll bar"
         }
 
         // Cmd/Ctrl + wheel and pinch zoom at the cursor; a wheel scrolls.

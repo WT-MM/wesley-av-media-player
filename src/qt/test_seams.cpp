@@ -9,7 +9,9 @@
 #include "player_controller.hpp"
 #include "window_manager.hpp"
 
+#include <QAccessible>
 #include <QCoreApplication>
+#include <QMetaEnum>
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -403,6 +405,54 @@ void reportEditor(const EditorController &editor) {
       .add("markin", editor.markIn(), 4)
       .add("markout", editor.markOut(), 4)
       .add("status", editor.status());
+}
+
+// The editor window's accessibility tree as an assistive client reaches it,
+// in the record shape of feat/accessibility's `axtree` verb (role, name,
+// container, checkable, value, valueText, actions...), so the same
+// window_problems rules run over it (docs/ACCESSIBILITY.md, "Checking a new
+// window"). Like the Cocoa bridge it prunes invisible/offscreen subtrees and
+// flattens container roles. Named apart so the two branches can meet.
+bool editorAxFlattens(QAccessible::Role role) {
+  return role == QAccessible::NoRole || role == QAccessible::Client || role == QAccessible::Pane ||
+         role == QAccessible::Border || role == QAccessible::ToolBar || role == QAccessible::Application ||
+         role == QAccessible::Window;
+}
+
+void editorAxCollect(QAccessibleInterface *iface, const QString &container, QJsonArray &nodes) {
+  for (int i = 0; i < iface->childCount(); ++i) {
+    QAccessibleInterface *child = iface->child(i);
+    if (child == nullptr || !child->isValid() || child->state().invisible || child->state().offscreen)
+      continue;
+    if (editorAxFlattens(child->role())) {
+      editorAxCollect(child, container, nodes);
+      continue;
+    }
+    const QAccessible::State state = child->state();
+    const char *role = QMetaEnum::fromType<QAccessible::Role>().valueToKey(child->role());
+    QJsonObject node{{"role", role != nullptr ? QString::fromLatin1(role) : QString::number(int(child->role()))},
+                     {"name", child->text(QAccessible::Name)},
+                     {"description", child->text(QAccessible::Description)},
+                     {"container", container},
+                     {"focusable", bool(state.focusable)},
+                     {"disabled", bool(state.disabled)},
+                     {"checkable", bool(state.checkable)},
+                     {"checked", bool(state.checked)}};
+    if (QObject *object = child->object()) {
+      node.insert("type", QString::fromLatin1(object->metaObject()->className()));
+      if (!object->objectName().isEmpty())
+        node.insert("objectName", object->objectName());
+      if (object->property("accessibleValueText").isValid())
+        node.insert("valueText", object->property("accessibleValueText").toString());
+    }
+    if (QAccessibleValueInterface *value = child->valueInterface())
+      node.insert("value", QJsonValue::fromVariant(value->currentValue()));
+    if (QAccessibleActionInterface *actions = child->actionInterface())
+      node.insert("actions", QJsonArray::fromStringList(actions->actionNames()));
+    nodes.append(node);
+    const QString name = child->text(QAccessible::Name);
+    editorAxCollect(child, name.isEmpty() ? container : container + QLatin1Char('/') + name, nodes);
+  }
 }
 
 struct Verb {
@@ -799,6 +849,27 @@ constexpr Verb kVerbs[] = {
        if (!ref) return;
        const auto media = e->timeline().tracks[ref->track].clips[ref->index].media;
        e->setTitle(int(media), QVariantMap{{QStringLiteral("text"), c.fields.mid(1).join(QLatin1Char(':')).replace(QLatin1Char('|'), QLatin1Char('\n'))}});
+     }},
+    // editoraxtree: one test_editor_axtree record (see editorAxCollect).
+    {QLatin1StringView("editoraxtree"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr || e->window() == nullptr) return;
+       QAccessible::setActive(true);
+       QAccessibleInterface *root = QAccessible::queryAccessibleInterface(e->window());
+       if (root == nullptr) return;
+       QJsonArray nodes;
+       editorAxCollect(root, QString(), nodes);
+       qInfo().noquote() << QJsonDocument(QJsonObject{{"record", "test_editor_axtree"},
+                                                      {"window", root->text(QAccessible::Name)},
+                                                      {"nodes", nodes}})
+                                .toJson(QJsonDocument::Compact);
+     }},
+    // editorrecover:<1|0>: answer the recovery prompt (recover / discard).
+    {QLatin1StringView("editorrecover"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) {
+         if (c.fields.value(1) == QLatin1String("1")) e->recoverAutosave();
+         else e->discardAutosave();
+       }
      }},
     // editorflag:<track>:locked|muted|solo|hidden:<0|1>
     {QLatin1StringView("editorflag"), [](const VerbContext &c) {
