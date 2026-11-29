@@ -30,9 +30,6 @@ notices continue to apply; WAM does not relicense them.
 - libplacebo and the codec/font/network libraries included transitively by mpv
   and FFmpeg retain the licenses shipped by their projects.
 
-Dear ImGui, SDL, and portable-file-dialogs remain in the non-shipping legacy
-prototype source but are not linked into WAM.
-
 Anyone distributing WAM must satisfy the source, notice, replacement/relinking,
 and corresponding-source terms of the exact libraries in that artifact. The
 current default mpv and GPL-enabled FFmpeg inputs are not compatible with

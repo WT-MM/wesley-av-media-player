@@ -204,9 +204,6 @@ public:
   // Recomputes only when the set of covering cues turns over; steady playback
   // costs a lookup and a comparison.
   [[nodiscard]] const BitmapFrame &bitmapFrameAt(double seconds);
-  [[nodiscard]] bool hasBitmapCues() const noexcept {
-    return !bitmap_.cues.empty();
-  }
 
   // Load a sidecar file's cues synchronously. Subtitle files are small enough
   // that a worker would only add a race; a media container is not, which is

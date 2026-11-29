@@ -84,7 +84,6 @@ static_assert(sizeof(MatroskaCompressedSample) <=
 // suites construct byte-identical structures from the same primitives.
 // ---------------------------------------------------------------------------
 
-constexpr std::uint32_t kEbmlHeaderId{0x1A45DFA3};
 constexpr std::uint32_t kSegmentId{0x18538067};
 constexpr std::uint32_t kInfoId{0x1549A966};
 constexpr std::uint32_t kTimestampScaleId{0x2AD7B1};
@@ -1222,7 +1221,6 @@ class ProbeReader final : public SeekableByteReader {
   void restore() noexcept {
     reportedSize_ = static_cast<std::uint64_t>(bytes_.size());
   }
-  [[nodiscard]] const Bytes& bytes() const noexcept { return bytes_; }
 
   std::size_t reads{0};
   std::size_t totalRead{0};

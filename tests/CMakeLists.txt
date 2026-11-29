@@ -1442,9 +1442,6 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
     set_tests_properties(libavformat_differential_${container} PROPERTIES FIXTURES_REQUIRED avformat_media TIMEOUT 30)
   endforeach()
 
-  add_executable(wam_libavformat_decode_test libavformat_decode_test.mm)
-  target_link_libraries(wam_libavformat_decode_test PRIVATE wam_macos_native_backend)
-
   add_executable(wam_libavformat_contract_test libavformat_contract_test.cpp)
   target_link_libraries(wam_libavformat_contract_test PRIVATE wam_avcodec_worker)
   add_test(NAME libavformat_contract COMMAND wam_libavformat_contract_test)
