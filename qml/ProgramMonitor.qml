@@ -71,7 +71,7 @@ Item {
         // A placed clip leaves the rest of the frame black: four bands around
         // it (an opaque fill over it would hide the layer beneath the window).
         Repeater {
-            model: monitor.editor.previewPlacement.placed && viewer.showing && layerPresentation ? 4 : 0
+            model: monitor.editor.previewPlacement.placed && !monitor.editor.composite.active && viewer.showing && layerPresentation ? 4 : 0
             Rectangle {
                 required property int index
                 readonly property var p: monitor.editor.previewPlacement
@@ -95,15 +95,23 @@ Item {
             MpvVideo {
                 required property int index
                 objectName: "programVideo" + index
-                // A placed upper-track clip shows at its place in the frame
-                // (alone: what lies beneath and its opacity are composited
-                // by the export only -- docs/EDITOR.md, "Compositing").
+                // The program session fills the frame (or, a placed clip with
+                // nothing beneath, its place on black). In a composite the
+                // other session is the upper layer: raised over it, at its
+                // place and opacity (docs/EDITOR.md, "Compositing"). The
+                // session in neither role is collapsed, which hides it.
                 readonly property bool active: monitor.editor.activePreview === index
-                readonly property var place: monitor.editor.previewPlacement
-                x: active && place.placed ? picture.x + place.x * picture.width : 0
-                y: active && place.placed ? picture.y + place.y * picture.height : 0
-                width: !active ? 0 : place.placed ? place.w * picture.width : viewer.width
-                height: !active ? 0 : place.placed ? place.h * picture.height : viewer.height
+                readonly property var comp: monitor.editor.composite
+                readonly property bool upper: comp.active && comp.top === index && !active
+                readonly property var place: upper ? comp : active ? monitor.editor.previewPlacement : null
+                readonly property bool placed: place !== null && place.placed
+                x: placed ? picture.x + place.x * picture.width : 0
+                y: placed ? picture.y + place.y * picture.height : 0
+                width: place === null ? 0 : placed ? place.w * picture.width : viewer.width
+                height: place === null ? 0 : placed ? place.h * picture.height : viewer.height
+                z: upper ? 1 : 0
+                layerOnTop: upper
+                layerOpacity: upper ? comp.opacity : 1
                 controller: index === 0 ? monitor.editor.previewA : monitor.editor.previewB
                 followsItemRect: true
                 Accessible.ignored: true

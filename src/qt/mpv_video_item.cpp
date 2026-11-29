@@ -17,6 +17,8 @@
 
 #include <QOpenGLExtraFunctions>
 
+#include <algorithm>
+#include <cmath>
 #include <mutex>
 #include <optional>
 
@@ -29,7 +31,7 @@ class MpvRenderNode final : public QSGRenderNode {
 
   void synchronize(std::shared_ptr<PlayerCore> core, QQuickWindow* window,
                    const QRectF& rect, bool render_requested,
-                   std::optional<QRectF> confined = std::nullopt) {
+                   std::optional<QRectF> confined = std::nullopt, qreal opacity = 1.0) {
     if (core_ != core) {
       releaseCore();
       core_ = std::move(core);
@@ -38,6 +40,7 @@ class MpvRenderNode final : public QSGRenderNode {
     rect_ = rect;
     render_requested_ = render_requested;
     confined_ = confined;
+    opacity_ = opacity;
   }
 
   QRectF rect() const override { return rect_; }
@@ -107,7 +110,9 @@ class MpvRenderNode final : public QSGRenderNode {
   // libmpv's render API draws into the whole of the framebuffer it is given
   // and has no offset, so a confined picture is rendered into a framebuffer
   // of exactly the item's pixel size and blitted into place: one extra copy,
-  // paid only by the editor's viewer, never by the player window.
+  // paid only by the editor's viewer, never by the player window. Below full
+  // opacity the copy is a textured quad blended at that opacity instead (a
+  // blit cannot blend).
   void renderConfined(QOpenGLFunctions& gl, GLint framebuffer, GLint height) {
     auto* extra = QOpenGLContext::currentContext()->extraFunctions();
     const qreal dpr = window_->effectiveDevicePixelRatio();
@@ -117,31 +122,117 @@ class MpvRenderNode final : public QSGRenderNode {
     if (target_size_ != device.size()) {
       releaseTarget();
       gl.glGenFramebuffers(1, &target_fbo_);
-      gl.glGenRenderbuffers(1, &target_color_);
-      gl.glBindRenderbuffer(GL_RENDERBUFFER, target_color_);
-      gl.glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, device.width(), device.height());
+      gl.glGenTextures(1, &target_color_);
+      gl.glBindTexture(GL_TEXTURE_2D, target_color_);
+      gl.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, device.width(), device.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                      nullptr);
+      gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
       gl.glBindFramebuffer(GL_FRAMEBUFFER, target_fbo_);
-      gl.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, target_color_);
+      gl.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target_color_, 0);
       target_size_ = device.size();
     }
     // Rendered with the default framebuffer's flip: the blit copies rows
     // unchanged, so the orientation is the one direct rendering would give.
     core_->render(int(target_fbo_), device.width(), device.height(), true);
+    const GLint bottom = height - device.y() - device.height();
+    if (opacity_ < 0.999 && drawBlended(gl, *extra, framebuffer, QRect(device.x(), bottom, device.width(),
+                                                                          device.height())))
+      return;
     extra->glBindFramebuffer(GL_READ_FRAMEBUFFER, target_fbo_);
     extra->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(framebuffer));
-    const GLint bottom = height - device.y() - device.height();
     extra->glBlitFramebuffer(0, 0, device.width(), device.height(), device.x(), bottom,
                              device.x() + device.width(), bottom + device.height(),
                              GL_COLOR_BUFFER_BIT, GL_NEAREST);
     extra->glBindFramebuffer(GL_FRAMEBUFFER, GLuint(framebuffer));
   }
 
+  // The target texture drawn into `framebuffer` over `rect` (bottom-left
+  // device pixels) at opacity_, source-over. False if the program cannot be
+  // built (the caller then blits, opaque).
+  bool drawBlended(QOpenGLFunctions& gl, QOpenGLExtraFunctions& extra, GLint framebuffer, const QRect& rect) {
+    QOpenGLContext* context = QOpenGLContext::currentContext();
+    const bool core = context->format().profile() == QSurfaceFormat::CoreProfile;
+    if (program_ == 0) {
+      const QByteArray head = core ? "#version 150\n#define IN in\n#define OUTV out\n"
+                                   : "#version 120\n#define IN attribute\n#define OUTV varying\n";
+      const QByteArray vs = head + "IN vec2 p; OUTV vec2 t; void main() { t = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }";
+      const QByteArray fs = (core ? QByteArray("#version 150\nin vec2 t; out vec4 c;\n#define OUT c\n#define TEX texture\n")
+                                  : QByteArray("#version 120\nvarying vec2 t;\n#define OUT gl_FragColor\n#define TEX texture2D\n")) +
+                            "uniform sampler2D s; uniform float a; void main() { OUT = vec4(TEX(s, t).rgb * a, a); }";
+      const auto compile = [&gl](GLenum kind, const QByteArray& source) {
+        const GLuint shader = gl.glCreateShader(kind);
+        const char* text = source.constData();
+        gl.glShaderSource(shader, 1, &text, nullptr);
+        gl.glCompileShader(shader);
+        GLint ok = 0;
+        gl.glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+        return ok ? shader : (gl.glDeleteShader(shader), 0u);
+      };
+      const GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
+      if (v == 0 || f == 0) return false;
+      program_ = gl.glCreateProgram();
+      gl.glAttachShader(program_, v);
+      gl.glAttachShader(program_, f);
+      gl.glBindAttribLocation(program_, 0, "p");
+      gl.glLinkProgram(program_);
+      gl.glDeleteShader(v);
+      gl.glDeleteShader(f);
+      GLint ok = 0;
+      gl.glGetProgramiv(program_, GL_LINK_STATUS, &ok);
+      if (!ok) {
+        gl.glDeleteProgram(program_);
+        program_ = 0;
+        return false;
+      }
+      static const GLfloat quad[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+      gl.glGenBuffers(1, &quad_);
+      gl.glBindBuffer(GL_ARRAY_BUFFER, quad_);
+      gl.glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STATIC_DRAW);
+    }
+    gl.glBindFramebuffer(GL_FRAMEBUFFER, GLuint(framebuffer));
+    gl.glViewport(rect.x(), rect.y(), rect.width(), rect.height());
+    gl.glDisable(GL_SCISSOR_TEST);
+    gl.glDisable(GL_DEPTH_TEST);
+    gl.glEnable(GL_BLEND);
+    // Premultiplied source-over (Qt's own convention): colour blends by the
+    // opacity, and the window stays opaque where the base is.
+    gl.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    gl.glUseProgram(program_);
+    gl.glActiveTexture(GL_TEXTURE0);
+    gl.glBindTexture(GL_TEXTURE_2D, target_color_);
+    gl.glUniform1i(gl.glGetUniformLocation(program_, "s"), 0);
+    gl.glUniform1f(gl.glGetUniformLocation(program_, "a"), GLfloat(std::clamp<qreal>(opacity_, 0, 1)));
+    GLuint vao = 0;
+    if (core) {
+      extra.glGenVertexArrays(1, &vao);
+      extra.glBindVertexArray(vao);
+    }
+    gl.glBindBuffer(GL_ARRAY_BUFFER, quad_);
+    gl.glEnableVertexAttribArray(0);
+    gl.glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+    gl.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    gl.glDisableVertexAttribArray(0);
+    if (core) {
+      extra.glBindVertexArray(0);
+      extra.glDeleteVertexArrays(1, &vao);
+    }
+    gl.glUseProgram(0);
+    return true;
+  }
+
   void releaseTarget() {
     QOpenGLContext* context = QOpenGLContext::currentContext();
     if (context != nullptr && target_fbo_ != 0) {
       context->functions()->glDeleteFramebuffers(1, &target_fbo_);
-      context->functions()->glDeleteRenderbuffers(1, &target_color_);
+      context->functions()->glDeleteTextures(1, &target_color_);
     }
+    if (context != nullptr && program_ != 0) {
+      context->functions()->glDeleteProgram(program_);
+      context->functions()->glDeleteBuffers(1, &quad_);
+    }
+    program_ = 0;
+    quad_ = 0;
     target_fbo_ = 0;
     target_color_ = 0;
     target_size_ = {};
@@ -158,7 +249,10 @@ class MpvRenderNode final : public QSGRenderNode {
   bool render_requested_ = false;
   std::optional<QRectF> confined_;
   GLuint target_fbo_ = 0;
-  GLuint target_color_ = 0;
+  GLuint target_color_ = 0;  // a texture: blitted, or drawn blended
+  GLuint program_ = 0;
+  GLuint quad_ = 0;
+  qreal opacity_ = 1.0;
   QSize target_size_;
 };
 
@@ -222,12 +316,32 @@ QSGNode* MpvVideoItem::updatePaintNode(QSGNode* old_node,
   node->synchronize(controller ? controller->coreForRendering() : nullptr,
                     window(), boundingRect(),
                     controller && controller->needsRenderContext(),
-                    follows_item_rect_ ? std::optional(confinedRect()) : std::nullopt);
+                    follows_item_rect_ ? std::optional(confinedRect()) : std::nullopt, layer_opacity_);
   return node;
 }
 
 QRectF MpvVideoItem::confinedRect() const {
   return follows_item_rect_ ? mapRectToScene(boundingRect()) : QRectF();
+}
+
+void MpvVideoItem::setLayerOpacity(qreal opacity) {
+  opacity = std::clamp<qreal>(std::isfinite(opacity) ? opacity : 1.0, 0.0, 1.0);
+  if (layer_opacity_ == opacity) return;
+  layer_opacity_ = opacity;
+#if defined(Q_OS_MACOS)
+  native_video_item_->setLayerOpacity(opacity);
+#endif
+  emit layerOpacityChanged();
+  update();
+}
+
+void MpvVideoItem::setLayerOnTop(bool on_top) {
+  if (layer_on_top_ == on_top) return;
+  layer_on_top_ = on_top;
+#if defined(Q_OS_MACOS)
+  native_video_item_->setLayerOnTop(on_top);
+#endif
+  emit layerOnTopChanged();
 }
 
 void MpvVideoItem::setFollowsItemRect(bool follows) {

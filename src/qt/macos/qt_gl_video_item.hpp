@@ -174,6 +174,12 @@ class QtGlVideoItem final : public QQuickItem {
   // GUI thread.
   void setLayerHost(const std::shared_ptr<NativeLayerHostView>& host);
   void setLayerViewport(std::optional<QRectF> viewport);
+  // Compositing two confined layers (the editor's program viewer): the
+  // picture's opacity, and whether this item's host is kept above the
+  // window's other hosts. Both carry over to a later host. Defaults (1,
+  // false) leave a host exactly as it always was.
+  void setLayerOpacity(double opacity);
+  void setLayerOnTop(bool on_top);
 
   explicit QtGlVideoItem(QQuickItem* parent = nullptr);
   ~QtGlVideoItem() override;
@@ -267,6 +273,8 @@ class QtGlVideoItem final : public QQuickItem {
   std::shared_ptr<SharedState> state_;
   std::weak_ptr<NativeLayerHostView> layer_host_;
   std::optional<QRectF> layer_viewport_;
+  double layer_opacity_ = 1.0;
+  bool layer_on_top_ = false;
 };
 
 }  // namespace wam::macos

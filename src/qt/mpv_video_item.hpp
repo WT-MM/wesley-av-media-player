@@ -29,6 +29,13 @@ class MpvVideoItem : public QQuickItem {
   // item-sized framebuffer that is blitted into place.
   Q_PROPERTY(bool followsItemRect READ followsItemRect WRITE setFollowsItemRect
                  NOTIFY followsItemRectChanged)
+  // A confined picture's opacity (0..1) and, on the native layer route,
+  // whether its layer is kept above the window's other video layers -- so the
+  // editor can lay one session over another. On the libmpv route the item's
+  // own z order stacks it; opacity is a blended draw of its framebuffer.
+  // Defaults (1, false) change nothing.
+  Q_PROPERTY(qreal layerOpacity READ layerOpacity WRITE setLayerOpacity NOTIFY layerOpacityChanged)
+  Q_PROPERTY(bool layerOnTop READ layerOnTop WRITE setLayerOnTop NOTIFY layerOnTopChanged)
 
  public:
   explicit MpvVideoItem(QQuickItem* parent = nullptr);
@@ -40,6 +47,10 @@ class MpvVideoItem : public QQuickItem {
   void setController(PlayerController* controller);
   [[nodiscard]] bool followsItemRect() const { return follows_item_rect_; }
   void setFollowsItemRect(bool follows);
+  [[nodiscard]] qreal layerOpacity() const { return layer_opacity_; }
+  void setLayerOpacity(qreal opacity);
+  [[nodiscard]] bool layerOnTop() const { return layer_on_top_; }
+  void setLayerOnTop(bool on_top);
   // The rectangle the picture is confined to, in window coordinates, or null
   // when it is not confined. For the test seam.
   [[nodiscard]] QRectF confinedRect() const;
@@ -56,6 +67,8 @@ class MpvVideoItem : public QQuickItem {
  signals:
   void controllerChanged();
   void followsItemRectChanged();
+  void layerOpacityChanged();
+  void layerOnTopChanged();
 
  protected:
   void itemChange(ItemChange change, const ItemChangeData& value) override;
@@ -71,6 +84,8 @@ class MpvVideoItem : public QQuickItem {
 
   QPointer<PlayerController> controller_;
   bool follows_item_rect_ = false;
+  qreal layer_opacity_ = 1.0;
+  bool layer_on_top_ = false;
   QMetaObject::Connection follow_connection_;
 #if defined(Q_OS_MACOS)
   // The visual/QObject parent and exclusive owner are this stage. Qt

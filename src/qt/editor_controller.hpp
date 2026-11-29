@@ -74,6 +74,11 @@ class EditorController final : public QObject {
   // Where the clip in the viewer sits in the frame (fractions x, y, w, h):
   // the whole frame, or an upper-track clip's placement (Rust core's place).
   Q_PROPERTY(QVariantMap previewPlacement READ previewPlacement NOTIFY previewPlayerChanged)
+  // Two layers live in the program viewer: {"active", "top" (session index
+  // 0/1 of the upper layer), "opacity", "placed", "x", "y", "w", "h"
+  // (fractions of the frame)} -- a cross-dissolve, or an upper-track clip
+  // over the one beneath it. See docs/EDITOR.md, "Compositing".
+  Q_PROPERTY(QVariantMap composite READ composite NOTIFY compositeChanged)
   // Media whose file is gone (ids), for the relink dialog.
   Q_PROPERTY(QVariantList missingMedia READ missingMedia NOTIFY timelineChanged)
   // An autosave left by a session that did not close cleanly.
@@ -121,6 +126,7 @@ public:
   [[nodiscard]] double meterDb() const { return meter_db_; }
   [[nodiscard]] QVariantList titleOverlays() const { return title_overlays_; }
   [[nodiscard]] QVariantMap previewPlacement() const;
+  [[nodiscard]] QVariantMap composite() const;
   [[nodiscard]] QVariantList missingMedia() const;
   [[nodiscard]] bool recoveryAvailable() const { return recovery_available_; }
   // Native sessions the editor holds (counted against the window cap).
@@ -253,6 +259,7 @@ signals:
   void editModeChanged();
   void exportProgressChanged();
   void meterChanged();
+  void compositeChanged();
   void overlayChanged();
   void recoveryChanged();
   // One line per finished import and export, for the test seam's receipts.
@@ -302,6 +309,27 @@ private:
   // The first video track's clip under timeline time `at`.
   [[nodiscard]] std::optional<::wam::editor::Clip> videoClipAt(Ticks at) const;
   [[nodiscard]] std::optional<::wam::editor::Clip> videoClipAfter(Ticks at) const;
+  // Two layers at `at`: `top` over `base`, with the top's opacity -- an
+  // upper-track clip that does not cover the frame (placed, or translucent)
+  // over the clip beneath it, or a V1 cross-dissolve (base the outgoing
+  // clip, playing on into its handle until `end`).
+  struct Composite {
+    ::wam::editor::Clip base;
+    ::wam::editor::Clip top;
+    double opacity = 1.0;
+    bool dissolve = false;
+    Ticks end = 0;
+  };
+  [[nodiscard]] std::optional<Composite> compositeAt(Ticks at) const;
+  // The clip the program session shows at `at`: a composite's base, else
+  // the topmost picture.
+  [[nodiscard]] std::optional<::wam::editor::Clip> pictureAt(Ticks at) const;
+  // Where a picture stops: its end, or the end of the dissolve after it.
+  [[nodiscard]] Ticks pictureEnd(const ::wam::editor::Clip &clip) const;
+  // The spare session on `clip` at `source`, paused or playing.
+  void cueSpare(const ::wam::editor::Clip &clip, Ticks source, bool paused);
+  void showComposite(const Composite &spec, bool play);
+  void endComposite();
   void cueViewer(const ::wam::editor::Clip &clip, Ticks source_time, bool play);
   // A cut while playing: the spare session if it waits on this frame,
   // otherwise an ordinary cue; then the spare is cued for the cut after.
@@ -329,6 +357,8 @@ private:
     bool needsSeek = false;  // the compatibility route ignores openAt's start
   };
   std::optional<SpareCue> spare_cue_;
+  // The composite on screen (its top playing in spare_), if any.
+  std::optional<Composite> composite_;
   QElapsedTimer cut_clock_;
   bool cut_pending_ = false;
   bool cut_swapped_ = false;

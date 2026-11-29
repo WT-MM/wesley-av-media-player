@@ -9,6 +9,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <dlfcn.h>
 #include <utility>
@@ -456,6 +457,9 @@ struct NativeLayerHostView::Impl {
   AVSampleBufferDisplayLayer* layer{nil};
   // The Qt view create() was given, for setFrameInQtView's conversion.
   __weak NSView* qtView{nil};
+  // The view the host was installed beneath (Qt's view or its ancestor that
+  // shares the host's parent), for bringToFront.
+  __weak NSView* sibling{nil};
 };
 
 NativeLayerHostView::NativeLayerHostView(std::unique_ptr<Impl> impl) noexcept
@@ -529,6 +533,7 @@ std::shared_ptr<NativeLayerHostView> NativeLayerHostView::create(
     NSView* hostView = result->impl_->hostView;
     AVSampleBufferDisplayLayer* layer = result->impl_->layer;
     result->impl_->qtView = qtView;
+    result->impl_->sibling = sibling;
     // sibling.frame is already in siblingParent's coordinates, so this covers
     // exactly the area Qt covers whichever level the insertion landed on.
     hostView.frame = sibling.frame;
@@ -648,6 +653,47 @@ void* NativeLayerHostView::displayLayer() const noexcept {
     return nullptr;
   }
   return (__bridge void*)impl_->layer;
+}
+
+bool NativeLayerHostView::setOpacity(double opacity) noexcept {
+  if (impl_ == nullptr || ![NSThread isMainThread] || !std::isfinite(opacity)) {
+    return false;
+  }
+  @autoreleasepool {
+    AVSampleBufferDisplayLayer* layer = impl_->layer;
+    if (layer == nil) return false;
+    const float value = static_cast<float>(std::clamp(opacity, 0.0, 1.0));
+    if (layer.opacity != value) {
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      layer.opacity = value;
+      [CATransaction commit];
+    }
+    return true;
+  }
+}
+
+bool NativeLayerHostView::bringToFront() noexcept {
+  if (impl_ == nullptr || ![NSThread isMainThread]) {
+    return false;
+  }
+  @autoreleasepool {
+    NSView* hostView = impl_->hostView;
+    NSView* sibling = impl_->sibling;
+    NSView* parent = hostView.superview;
+    if (hostView == nil || sibling == nil || parent == nil || sibling.superview != parent) {
+      return false;
+    }
+    NSArray<NSView*>* views = parent.subviews;
+    const NSUInteger hostIndex = [views indexOfObject:hostView];
+    const NSUInteger qtIndex = [views indexOfObject:sibling];
+    if (hostIndex != NSNotFound && qtIndex != NSNotFound && hostIndex + 1 == qtIndex) {
+      return true;  // already directly beneath Qt
+    }
+    // Moving a view within its superview keeps its layer tree and contents.
+    [parent addSubview:hostView positioned:NSWindowBelow relativeTo:sibling];
+    return true;
+  }
 }
 
 bool NativeLayerHostView::setFrameInQtView(double x, double y, double width,

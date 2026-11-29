@@ -3244,6 +3244,23 @@ QSGNode* QtGlVideoItem::updatePaintNode(QSGNode* oldNode,
 void QtGlVideoItem::setLayerHost(const std::shared_ptr<NativeLayerHostView>& host) {
   layer_host_ = host;
   applyLayerViewport();
+  if (host != nullptr) {
+    if (layer_opacity_ != 1.0) static_cast<void>(host->setOpacity(layer_opacity_));
+    if (layer_on_top_) static_cast<void>(host->bringToFront());
+  }
+}
+
+void QtGlVideoItem::setLayerOpacity(double opacity) {
+  if (layer_opacity_ == opacity) return;
+  layer_opacity_ = opacity;
+  if (const auto host = layer_host_.lock()) static_cast<void>(host->setOpacity(opacity));
+}
+
+void QtGlVideoItem::setLayerOnTop(bool on_top) {
+  if (layer_on_top_ == on_top) return;
+  layer_on_top_ = on_top;
+  if (const auto host = layer_host_.lock(); host != nullptr && on_top)
+    static_cast<void>(host->bringToFront());
 }
 
 void QtGlVideoItem::setLayerViewport(std::optional<QRectF> viewport) {

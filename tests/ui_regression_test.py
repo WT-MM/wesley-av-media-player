@@ -62,6 +62,12 @@ def check(condition, why):
     if not a.record_only:
         assert condition, why + '; evidence: ' + str(root)
 
+def screen_locked():
+    # While the login session is locked the window server returns no window
+    # captures; tests that read composited pixels report a skip, never pass.
+    out = subprocess.run(['ioreg', '-n', 'Root', '-d1', '-a'], capture_output=True).stdout
+    return b'CGSSessionScreenIsLocked' in out and b'<true/>' in out.split(b'CGSSessionScreenIsLocked', 1)[1][:40]
+
 def menu_items(reports):
     return [item for menu in of(reports, 'test_menu') for item in menu['items']]
 
@@ -304,12 +310,18 @@ elif case == 'editorviewer':
             (home / 'Library/Application Support/WAM').mkdir(parents=True)
             (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
             shots = [root / f'viewer-{source.suffix[1:]}-{theme}-{n}.png' for n in (0, 1)]
+            for shot in shots:
+                shot.unlink(missing_ok=True)  # a capture left by an earlier run must not pass this one
             script = ','.join(['action:0:openEditor@1500', f'editoradd:{source}@400', 'editorplayhead:1@1800',
                                'editorgeometry@600', f'editorvideograb:{shots[0]}@100', 'editorresize:1300:820@200',
                                'editorplayhead:2@1200', 'editorgeometry@800', f'editorvideograb:{shots[1]}@100'])
             _, reports, _ = run(f'viewer-{source.suffix[1:]}-{theme}', [], script, ms=9000, home=home)
             rows = of(reports, 'test_editor_geometry')
             check(len(rows) == 2 and rows[0]['window'] != rows[1]['window'], 'Exercise a resize')
+            if screen_locked() and not all(s.exists() for s in shots):
+                print(f'viewer-{source.suffix[1:]}-{theme}: SKIPPED the capture checks -- the screen is locked, so '
+                      'the window server gives no capture', flush=True)
+                continue
             for row, shot in zip(rows, shots):
                 px, py, pw, ph = row['panel']
                 check(row['video'] == row['panel'], f'The picture is confined to the panel: {row}')
@@ -558,6 +570,77 @@ elif case in ('editorv3', 'editora11y'):
         check(again and again[0]['recovery'] == 1, f'recovery is offered: {again}')
         check(len(again) == 2 and again[1]['recovery'] == 0 and again[1]['dirty'] == 1
               and again[1]['tracks'][0][0]['dur'] == 4, f'the autosave restores the unsaved edit: {again}')
+elif case == 'editorlayers':
+    # Two live layers in the program viewer (docs/EDITOR.md, "Compositing"):
+    # a half-size, half-opacity overlay over V1, and a cross-dissolve paused
+    # at its midpoint, must show the export's blend -- on the libmpv route
+    # (WMV; Qt's own grab holds its pixels) and the native layer route (MP4;
+    # only a window-server capture does, unavailable while the screen is
+    # locked, when that leg is reported as skipped). Then playback through
+    # both, with the late/discarded frame counts reported.
+    fixtures = {}
+    for colour in ('red', 'blue'):
+        mp4 = root / f'layer-{colour}.mp4'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', f'color=c={colour}:size=640x360:rate=30',
+                        '-t', '6', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', str(mp4)],
+                       check=True, timeout=60)
+        wmv = root / f'layer-{colour}.wmv'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(mp4), '-c:v', 'wmv2', str(wmv)], check=True, timeout=60)
+        fixtures[colour] = {'mp4': mp4, 'wmv': wmv}
+    locked = screen_locked()
+
+    def pixel(png, x, y):
+        raw = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(png), '-vf', f'crop=2:2:{int(x)}:{int(y)}',
+                              '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True).stdout
+        return tuple(raw[:3]) if len(raw) >= 3 else None
+    purple = lambda c: c is not None and 95 < c[0] < 165 and c[1] < 40 and 95 < c[2] < 165
+    red = lambda c: c is not None and c[0] > 200 and c[1] < 40 and c[2] < 40
+
+    for ext in ('wmv', 'mp4'):
+        r, b = fixtures['red'][ext], fixtures['blue'][ext]
+        grab = 'editorgrab' if ext == 'wmv' else 'editorvideograb'
+        overlay, dissolve = root / f'layers-overlay-{ext}.png', root / f'layers-dissolve-{ext}.png'
+        script = ','.join(['action:0:openEditor@1500', f'editorimport:{r}@300', f'editorimport:{b}@300',
+                           'editordrop:0:0:0@2000', 'editoraction:addVideoTrack@300', 'editordrop:1:1:1@400',
+                           'editorclip:1:0:place:0:0:0.5:0.5@300', 'editorplayhead:2@2500', 'editorreport@200',
+                           'editorgeometry@200', f'{grab}:{overlay}@800',
+                           # The dissolve: V2 hidden, V1 = red 0-3 s then blue (in 1 s), 1 s at 3 s.
+                           'editorflag:1:hidden:1@200', 'editortrim:0:0:end:3@200', 'editordrop:1:0:3@400',
+                           'editortrim:0:1:start:4@200', 'editormove:0:1:3@200', 'editorselect:0:0@200',
+                           'editoraction:addDissolve@300', 'editorplayhead:3@2500', 'editorreport@200',
+                           f'{grab}:{dissolve}@800',
+                           # Playback through the dissolve, then the overlay.
+                           'editorflag:1:hidden:0@200', 'editorplayhead:0.5@800', 'editoraction:playPause@300',
+                           'editorreport@1500', 'editorreport@1200', 'editoraction:playPause@300'])
+        log, reports, samples = run(f'layers-{ext}', [], script, ms=26000)
+        rows = of(reports, 'test_editor')
+        check(len(rows) == 4, f'{ext}: reports arrived: {len(rows)}')
+        check(rows[0]['composite'].endswith('@0.500'), f'{ext}: the overlay composites at its opacity: {rows[0]["composite"]}')
+        check(rows[1]['composite'].endswith('@0.500'), f'{ext}: the dissolve is half way at its cut: {rows[1]["composite"]}')
+        check(rows[2]['composite'] != '' or rows[3]['composite'] != '', f'{ext}: composites while playing: {rows[2:]}')
+        # Cumulative counters per session: the increase over the run.
+        def grew(key):
+            values = [s[key] for s in samples if isinstance(s.get(key), (int, float))]
+            return (max(values) - min(values)) if values else 0
+        late = grew('late'), grew('discarded_late_frames')
+        print(f'layers-{ext}: late frames {late[0]}, discarded late frames {late[1]} over {len(samples)} samples', flush=True)
+        geometry = of(reports, 'test_editor_geometry')[0]
+        video = geometry['video']
+        vx, vy, vw, vh = [float(v) for v in (video if isinstance(video, list) else video.split(','))]
+        scale = float(geometry['scale'])
+        centre, edge = (vx + vw / 2, vy + vh / 2), (vx + vw / 2, vy + vh * 0.1)
+        captured = of(reports, 'test_editor_videograb' if ext == 'mp4' else 'test_editor_grab')
+        if ext == 'mp4' and locked and not all(c.get('saved') for c in captured):
+            print('layers-mp4: SKIPPED the pixel checks -- the screen is locked, so the window server gives no '
+                  'capture of the native layers (the state checks above still ran)', flush=True)
+            continue
+        check(all(c.get('saved') for c in captured) and len(captured) == 2, f'{ext}: captured: {captured}')
+        o_centre, o_edge = pixel(overlay, centre[0] * scale, centre[1] * scale), pixel(overlay, edge[0] * scale, edge[1] * scale)
+        d_centre = pixel(dissolve, centre[0] * scale, centre[1] * scale)
+        print(f'layers-{ext}: overlay centre {o_centre} edge {o_edge}, dissolve centre {d_centre}', flush=True)
+        check(purple(o_centre), f'{ext}: half-opacity blue over red at the centre: {o_centre}')
+        check(red(o_edge), f'{ext}: red beside the half-size overlay: {o_edge}')
+        check(purple(d_centre), f'{ext}: red and blue half and half mid-dissolve: {d_centre}')
 elif case == 'editorcuts':
     # Gap-free preview: four 2 s clips from three sources play through; every
     # cut must be taken by the pre-cued second session (WAM_TEST_EDITOR_CUT
