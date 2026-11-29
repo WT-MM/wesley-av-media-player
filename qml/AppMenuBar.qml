@@ -95,6 +95,11 @@ Platform.MenuBar {
         ActionMenuItem { command: root.commands.previousFrame }
         Platform.MenuSeparator {}
         ActionMenuItem { command: root.commands.seekToStart }
+        // Cmd-J is VLC's; nothing else binds it.
+        ActionMenuItem {
+            command: root.commands.goToTime
+            shortcut: "Ctrl+J"
+        }
 
         // Built like the Subtitles menu below, for the same reasons: a fixed
         // pool of items re-synced imperatively, a radio mark on the chapter

@@ -280,5 +280,25 @@ elif case == 'chapters':
         run('chapters-shot-' + theme, clips['mp4'],
             f'pause:0@2000,action:0:nextChapter@100,controls:0:1@300,grab:0:{root}/chapters-{theme}.png@400,menu@1',
             ms=4000, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
+elif case == 'gototime':
+    # Go to Time on both routes: valid forms seek, junk keeps the sheet open
+    # with a message, a time past the end clamps to it.
+    script = ('pause:0@1800,gototime:0:0:07.5@200,report@900,gototime:0:12@100,report@900,'
+              'gototime:0:abc@100,report@300,gototime:0:9.25@100,report@900,gototime:0:99:00@100,report@900')
+    for name, source in [('native', media), ('fallback', fallback)]:
+        _, reports, _ = run('gototime-' + name, source, script, ms=8000)
+        rows, sheets = windows(reports), of(reports, 'test_gototime')
+        check([s['went'] for s in sheets] == [1, 1, 0, 1, 1], f'{name}: valid times go, junk does not')
+        check(sheets[2]['open'] == 1 and sheets[2]['message'] != '' and sheets[3]['open'] == 0,
+              f'{name}: junk keeps the sheet open with a message; a good time closes it')
+        check([round(r['pos'], 2) for r in rows[:3]] == [7.5, 12, 12] and abs(rows[3]['pos'] - 9.25) < 0.05,
+              f'{name}: seeks land where typed')
+        check(rows[4]['pos'] > 19, f'{name}: a time past the end clamps to it')
+    for theme in ('light', 'dark'):
+        home = root / f'home-{theme}'
+        (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
+        (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
+        run('gototime-shot-' + theme, media, f'pause:0@1800,gototime:0:1:2:3:4@200,grab:0:{root}/gototime-{theme}.png@300',
+            ms=3000, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
 else:
     raise AssertionError(case)

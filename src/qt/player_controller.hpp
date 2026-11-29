@@ -330,6 +330,10 @@ public:
   Q_INVOKABLE int nextChapter();
   Q_INVOKABLE int previousChapter();
   Q_INVOKABLE int seekToChapter(int index);
+  // Go to Time: seeks to `text` ("1:02:03.5", "2:03", "93", "93.25"; see
+  // transport::parseTimecode), clamped to the duration. False, without
+  // seeking, when there is no media or the text is not a time.
+  Q_INVOKABLE bool goToTime(const QString &text);
   Q_INVOKABLE void toggleMute();
   Q_INVOKABLE void setMuted(bool muted);
   Q_INVOKABLE void setVolume(double volume);

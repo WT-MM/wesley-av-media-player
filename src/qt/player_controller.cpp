@@ -12,6 +12,7 @@
 #include "subtitle_bitmap_provider.hpp"
 #include "subtitle_sources.hpp"
 #include "chapter_list.hpp"
+#include "transport_math.hpp"
 
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
 #include "qt/native_playback_owner.hpp"
@@ -1880,6 +1881,15 @@ int PlayerController::seekToChapter(int index) {
     return -1;
   seekTo(chapters_->starts()[static_cast<std::size_t>(index)]);
   return index;
+}
+
+bool PlayerController::goToTime(const QString &text) {
+  const std::optional<double> seconds =
+      transport::parseTimecode(text.toStdString());
+  if (!hasMedia() || !seconds)
+    return false;
+  seekTo(duration_ > 0.0 ? std::min(*seconds, duration_) : *seconds);
+  return true;
 }
 
 int PlayerController::nextChapter() {

@@ -403,6 +403,12 @@ target_compile_options(wam_scroll_gesture_test PRIVATE
   -Wall -Wextra -Wpedantic)
 add_test(NAME scroll_gesture COMMAND wam_scroll_gesture_test)
 
+# Go to Time, the A-B loop and the subtitle delay clamp: pure arithmetic.
+add_executable(wam_transport_math_test transport_math_test.cpp)
+target_link_libraries(wam_transport_math_test PRIVATE wam_app_core)
+target_compile_options(wam_transport_math_test PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME transport_math COMMAND wam_transport_math_test)
+
 # The app's sources once, with the Qt-side test seams (WAM_QT_TEST_SEAMS) and
 # without the macOS native playback owner, which these controller and core
 # tests replace with injected mpv and preview seams. The window manager needs
@@ -1178,7 +1184,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

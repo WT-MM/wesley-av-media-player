@@ -539,6 +539,21 @@ constexpr Verb kVerbs[] = {
        }
        qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no menu item" << label;
      }},
+    // gototime:<i>:<text>: open Go to Time, type <text>, press Enter; then
+    // report whether it went and what the sheet says.
+    {QLatin1StringView("gototime"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       QVariant went;
+       if (window == nullptr ||
+           !QMetaObject::invokeMethod(window->qmlRoot(), "submitGoToTime", Q_RETURN_ARG(QVariant, went),
+                                      Q_ARG(QVariant, c.tail(2))))
+         return;
+       const QObject *sheet = window->qmlRoot()->findChild<QObject *>(QStringLiteral("goToTimeSheet"));
+       Report(QLatin1StringView("GOTOTIME"))
+           .add("idx", c.index()).add("went", went.toBool())
+           .add("open", sheet != nullptr && sheet->property("shown").toBool())
+           .add("message", sheet != nullptr ? sheet->property("message").toString() : QString());
+     }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},
 };

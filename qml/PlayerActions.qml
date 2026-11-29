@@ -205,7 +205,7 @@ QtObject {
     readonly property Command leaveFullScreen: Command {
         key: "Escape"
         scope: "window"
-        enabled: actions.fullScreen && !actions.window.quickEditOpen
+        enabled: actions.fullScreen && !actions.window.quickEditOpen && !actions.window.goToTimeOpen
         onActivated: {
             actions.window.visibility = Window.Windowed;
             actions.window.revealControls();
@@ -290,13 +290,19 @@ QtObject {
         enabled: actions.hasChapters
         onActivated: actions.window.showChapterOsd(actions.controller.previousChapter())
     }
+    // Cmd-J, VLC's, as a menu key equivalent (AppMenuBar.qml).
+    readonly property Command goToTime: Command {
+        text: "Go to Time…"
+        enabled: actions.mediaLoaded
+        onActivated: actions.window.showGoToTime()
+    }
 
     readonly property var all: [
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
         leaveFullScreen, actualSize, fitToScreen, fillScreenPadded, windowHugsVideo, vivid,
         theater, hideAndPauseAll, closeWindow,
-        nextChapter, previousChapter
+        nextChapter, previousChapter, goToTime
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

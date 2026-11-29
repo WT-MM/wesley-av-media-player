@@ -77,6 +77,7 @@ Apple silicon only. To build from source, see
 | Quick Edit | E |
 | Close window | ⌘W |
 | Next / previous chapter | ⇧⌘→ / ⇧⌘← (Playback > Chapters) |
+| Go to time | ⌘J (`1:02:03`, `2:03`, `93`) |
 
 ## Embedding (WAMKit)
 

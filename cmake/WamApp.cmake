@@ -94,7 +94,8 @@ qt_add_qml_module(wam
     qml/AppMenu.qml
     qml/PlayerActions.qml
     qml/ActionMenuItem.qml
-    qml/RateSlider.qml)
+    qml/RateSlider.qml
+    qml/GoToTimeSheet.qml)
 
 target_include_directories(wam PRIVATE src)
 target_compile_definitions(wam PRIVATE WAM_VERSION="${PROJECT_VERSION}")

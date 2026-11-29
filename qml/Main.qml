@@ -481,6 +481,18 @@ ApplicationWindow {
         volumeOsd.show(root.positionOsdLine(), "position");
     }
 
+    readonly property bool goToTimeOpen: goToTimeSheet.shown
+
+    function showGoToTime() {
+        root.revealControls();
+        goToTimeSheet.open();
+    }
+
+    // The test seam's way in (the `gototime` verb): type and press Enter.
+    function submitGoToTime(text) {
+        return goToTimeSheet.submit(text);
+    }
+
     // "Chapter 3: Title" after a chapter command; `index` is where it went
     // (-1: nowhere to go, nothing to say).
     function chapterLabel(index) {
@@ -1657,6 +1669,18 @@ ApplicationWindow {
             referenceWidth: stage.width
             referenceHeight: stage.height
             z: 2
+        }
+
+        // Go to Time (Cmd-J). Over the picture, above the transport.
+        GoToTimeSheet {
+            id: goToTimeSheet
+            objectName: "goToTimeSheet"
+            anchors.horizontalCenter: stage.horizontalCenter
+            anchors.verticalCenter: stage.verticalCenter
+            player: root.controller
+            dark: root.darkAppearance
+            z: 3
+            onClosed: stage.forceActiveFocus()
         }
 
         NoticeToast {
