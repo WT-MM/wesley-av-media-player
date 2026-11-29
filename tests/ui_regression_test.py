@@ -225,5 +225,42 @@ elif case == 'playlisttitle':
     check(any(s['backend']=='mpv' for s in samples), 'Playlist must use fallback')
     check(of(reports, 'test_loading')[-1]['title'] == 'Synthetic Entry Title',
           'A redirected entry must show its own title')
+elif case == 'editor':
+    # The timeline editor, end to end through its seams: opened from the
+    # command registry, three clips imported, a frame-accurate seek, a split,
+    # undo/redo, a project save, and an export measured with ffprobe.
+    clips = []
+    for n, pattern in enumerate(['testsrc2', 'testsrc', 'smptebars']):
+        clip = root / f'clip{n}.mp4'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', f'{pattern}=size=320x180:rate=30',
+                        '-t', '2', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-bf', '0',
+                        str(clip)], check=True, timeout=60)
+        clips.append(clip)
+    exported, project = root / 'timeline.mp4', root / 'timeline.wamedit'
+    exported.unlink(missing_ok=True)
+    script = ','.join(['action:0:openEditor@1500'] + [f'editoradd:{c}@400' for c in clips] + [
+        'editorreport@1500', 'editorplayhead:3.5@100', 'editorreport@1500',
+        'editoraction:split@100', 'editorreport@300', 'editoraction:undo@100', 'editorreport@100',
+        'editoraction:redo@100', f'editorsave:{project}@100', f'editorexport:{exported}@100',
+        f'editorgrab:{root}/editor.png@300'])
+    log, reports, _ = run(case, [], script, ms=16000)
+    rows = of(reports, 'test_editor')
+    check(len(of(reports, 'test_editor_import', ok=True)) == 3, 'All three clips import')
+    check(rows[0]['duration'] == 6 and [len(t) for t in rows[0]['tracks']] == [3, 0], 'Three clips on V1')
+    check(rows[1]['vsource'] == 'clip1.mp4' and abs(rows[1]['vpos'] - 1.5) < 0.017 and rows[1]['vpaused'] == 1,
+          'The viewer shows the exact frame under the playhead')
+    split = rows[2]['tracks'][0]
+    check(len(split) == 4 and split[1]['dur'] == 1.5 and split[2]['start'] == 3.5 and split[2]['in'] == 1.5,
+          'Split at the playhead cuts the clip under it')
+    check(len(rows[3]['tracks'][0]) == 3 and rows[3]['redo'] == 1, 'Undo restores the clip')
+    done = of(reports, 'test_editor_export')
+    check(done and done[0]['ok'] == 1, 'The export finishes: ' + str(done))
+    check(project.read_text().startswith('wam-timeline 1\n'), 'The project saves')
+    ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
+    probe = subprocess.run([ffprobe, '-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries',
+                            'stream=nb_read_frames', '-of', 'csv=p=0', str(exported)],
+                           capture_output=True, text=True, timeout=60)
+    check(probe.stdout.strip() == '180', 'The export holds exactly 6 s of frames: ' + probe.stdout)
+    check(of(reports, 'test_editor_grab', saved=True), 'The editor window draws')
 else:
     raise AssertionError(case)
