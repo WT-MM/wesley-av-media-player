@@ -190,7 +190,7 @@ struct MpvReplyTag {
 static_assert([] {
   for (const MpvReply kind : {MpvReply::Open, MpvReply::Scrub,
                               MpvReply::RenderRecovery, MpvReply::FallbackStop}) {
-    for (const std::uint64_t id : {1ULL, mpvReplyIdMask(kind)}) {
+    for (const std::uint64_t id : {std::uint64_t{1}, mpvReplyIdMask(kind)}) {
       const MpvReplyTag tag = parseMpvReply(mpvReplyUserdata(kind, id));
       if (tag.kind != kind || tag.id != id)
         return false;
