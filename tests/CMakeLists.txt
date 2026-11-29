@@ -308,7 +308,7 @@ if(TARGET wam_native_core)
 
   # Implicit-invariant checks catalogued in docs/invariants.md: exhaustive
   # enumerations of small domains plus seeded property sweeps.
-  foreach(WAM_INVARIANT_AREA IN ITEMS time ring bitreader router)
+  foreach(WAM_INVARIANT_AREA IN ITEMS time ring bitreader router fuzz)
     add_executable(wam_invariants_${WAM_INVARIANT_AREA}_test
       invariants_${WAM_INVARIANT_AREA}_test.cpp)
     target_link_libraries(wam_invariants_${WAM_INVARIANT_AREA}_test PRIVATE
