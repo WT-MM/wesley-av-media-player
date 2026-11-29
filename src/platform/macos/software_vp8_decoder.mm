@@ -32,18 +32,6 @@ namespace {
 // refuses any container Colour element that is not BT.709, so an admitted VP8
 // track is either untagged or explicitly BT.709. Tagging with the presenters'
 // own untagged default makes the CALayer and scene-graph routes agree.
-CFDictionaryRef createColorAttachments(std::int32_t width,
-                                       std::int32_t height) {
-  const UntaggedSurfaceTags tags = untaggedSurfaceTags(
-      static_cast<std::size_t>(width), static_cast<std::size_t>(height));
-  const void *keys[] = {kCVImageBufferYCbCrMatrixKey,
-                        kCVImageBufferColorPrimariesKey,
-                        kCVImageBufferTransferFunctionKey};
-  const void *values[] = {tags.matrix, tags.primaries, tags.transfer};
-  return CFDictionaryCreate(kCFAllocatorDefault, keys, values, 3,
-                            &kCFTypeDictionaryKeyCallBacks,
-                            &kCFTypeDictionaryValueCallBacks);
-}
 
 } // namespace
 
@@ -78,12 +66,7 @@ struct SoftwareVp8Decoder::Impl {
   std::uint64_t deliveredFrames{0};
   std::uint64_t droppedFrames{0};
   std::uint64_t backpressuredSubmissions{0};
-  std::uint64_t endOfStreamBackpressureRetries{0};
   std::uint64_t surfaceBudgetRejections{0};
-  // Submissions refused because the bounded pool had no surface to vend.
-  // Nonzero means the depth in software_vp8_decoder.hpp is paced tighter than
-  // this machine's renderer retention; it costs a retry, never a frame.
-  std::uint64_t poolBackpressure{0};
   std::uint64_t directSubmissions{0};
   std::uint64_t directBytes{0};
   std::uint64_t currentCompressedBytes{0};
@@ -118,6 +101,21 @@ struct SoftwareVp8Decoder::Impl {
       CFRelease(colorAttachments);
       colorAttachments = nullptr;
     }
+  }
+
+  // Leaves the stage unconfigured on `next` after invalidating the sink.
+  void shutDown(std::uint64_t next) noexcept {
+    pending.reset();
+    if (sink != nullptr) {
+      sink->flush(next);
+      sink = nullptr;
+    }
+    generation = next;
+    releaseCodec();
+    releasePool();
+    configured = false;
+    awaitingKeyFrame = true;
+    endOfStream = EndOfStream::Streaming;
   }
 
   ~Impl() {
@@ -199,7 +197,7 @@ bool SoftwareVp8Decoder::configure(const VideoStreamConfiguration &configuration
     impl.latch("software VP8 surface pool could not be created", error);
     return false;
   }
-  impl.colorAttachments = createColorAttachments(configuration.codedSize.width,
+  impl.colorAttachments = createUntaggedColorAttachments(configuration.codedSize.width,
                                                  configuration.codedSize.height);
   if (impl.colorAttachments == nullptr) {
     impl.releaseCodec();
@@ -304,7 +302,6 @@ SoftwareVp8Decoder::submitCMSampleBuffer(CMSampleBufferRef sample,
   // output releases a surface.
   CVPixelBufferRef destination = impl.pool.acquire();
   if (destination == nullptr) {
-    ++impl.poolBackpressure;
     ++impl.backpressuredSubmissions;
     return VideoDecodeSubmitResult::Backpressure;
   }
@@ -416,10 +413,6 @@ SoftwareVp8Decoder::drainPresentation(std::uint64_t generation,
   if (!impl.pending) {
     return VideoDecodeDrainProgress::Quiescing;
   }
-  if (impl.sink == nullptr) {
-    impl.latch("software VP8 decoder has no sink", error);
-    return VideoDecodeDrainProgress::Failed;
-  }
   switch (impl.sink->enqueue(*impl.pending, error)) {
   case FrameEnqueueResult::Accepted:
     impl.pending.reset();
@@ -451,16 +444,7 @@ SoftwareVp8Decoder::drainEndOfStream(std::uint64_t generation,
     return VideoDecodeDrainProgress::Failed;
   }
   if (impl.pending) {
-    const VideoDecodeDrainProgress progress =
-        drainPresentation(generation, error);
-    if (progress == VideoDecodeDrainProgress::Quiescing) {
-      ++impl.endOfStreamBackpressureRetries;
-    }
-    return progress;
-  }
-  if (impl.sink == nullptr) {
-    impl.latch("software VP8 decoder has no sink", error);
-    return VideoDecodeDrainProgress::Failed;
+    return drainPresentation(generation, error);
   }
   if (impl.endOfStream != Impl::EndOfStream::SinkNotified) {
     impl.sink->endOfStream(generation);
@@ -500,17 +484,7 @@ SoftwareVp8Decoder::retire(std::uint64_t retiredGeneration,
   }
   impl.retirement =
       VideoDecoderRetirement{retiredGeneration, invalidationGeneration};
-  impl.pending.reset();
-  if (impl.sink != nullptr) {
-    impl.sink->flush(invalidationGeneration);
-    impl.sink = nullptr;
-  }
-  impl.generation = invalidationGeneration;
-  impl.releaseCodec();
-  impl.releasePool();
-  impl.configured = false;
-  impl.awaitingKeyFrame = true;
-  impl.endOfStream = Impl::EndOfStream::Streaming;
+  impl.shutDown(invalidationGeneration);
   return VideoDecoderRetireProgress::Done;
 }
 
@@ -523,17 +497,7 @@ void SoftwareVp8Decoder::close() noexcept {
     return;
   }
   const std::uint64_t retired = impl.generation + 1;
-  impl.pending.reset();
-  if (impl.sink != nullptr) {
-    impl.sink->flush(retired);
-    impl.sink = nullptr;
-  }
-  impl.generation = retired;
-  impl.releaseCodec();
-  impl.releasePool();
-  impl.configured = false;
-  impl.awaitingKeyFrame = true;
-  impl.endOfStream = Impl::EndOfStream::Streaming;
+  impl.shutDown(retired);
 }
 
 VideoDecoderStats SoftwareVp8Decoder::stats() const noexcept {
@@ -566,15 +530,10 @@ VideoDecoderStats SoftwareVp8Decoder::stats() const noexcept {
   result.deliveredFrames = impl.deliveredFrames;
   result.droppedFrames = impl.droppedFrames;
   result.backpressuredSubmissions = impl.backpressuredSubmissions;
-  result.endOfStreamBackpressureRetries = impl.endOfStreamBackpressureRetries;
   result.surfaceBudgetRejections = impl.surfaceBudgetRejections;
   result.outOfOrderDrops = 0;
   result.pendingPresentationFrames = impl.pending ? 1U : 0U;
   result.peakPendingPresentationFrames = impl.pending ? 1U : 0U;
-  result.endOfStreamBegun = impl.endOfStream != Impl::EndOfStream::Streaming;
-  result.endOfStreamCallbacksFinalized = result.endOfStreamBegun;
-  result.endOfStreamSinkNotified =
-      impl.endOfStream == Impl::EndOfStream::SinkNotified;
   result.outputInterop = impl.options.outputInterop;
   result.requestedOutputPixelFormat =
       kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
@@ -591,8 +550,6 @@ SoftwareVp8Decoder::memoryFacts() const noexcept {
   result.presentationFrames = impl.pending ? 1U : 0U;
   result.currentDirectCompressedBytes = impl.currentCompressedBytes;
   result.peakDirectCompressedBytes = impl.peakCompressedBytes;
-  result.currentCopiedCompressedBytes = 0;
-  result.peakCopiedCompressedBytes = 0;
   result.currentCompressedBytes = impl.currentCompressedBytes;
   result.peakCompressedBytes = impl.peakCompressedBytes;
   return result;

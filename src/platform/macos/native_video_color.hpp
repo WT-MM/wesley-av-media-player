@@ -148,6 +148,21 @@ struct UntaggedSurfaceTags {
           kCVImageBufferTransferFunction_ITU_R_709_2};
 }
 
+// The untagged default as a +1 pixel-buffer attachment dictionary, shared by
+// the software decoders whose bitstreams state no colour description.
+[[nodiscard]] inline CFDictionaryRef createUntaggedColorAttachments(
+    std::int32_t width, std::int32_t height) {
+  const UntaggedSurfaceTags tags = untaggedSurfaceTags(
+      static_cast<std::size_t>(width), static_cast<std::size_t>(height));
+  const void *keys[] = {kCVImageBufferYCbCrMatrixKey,
+                        kCVImageBufferColorPrimariesKey,
+                        kCVImageBufferTransferFunctionKey};
+  const void *values[] = {tags.matrix, tags.primaries, tags.transfer};
+  return CFDictionaryCreate(kCFAllocatorDefault, keys, values, 3,
+                            &kCFTypeDictionaryKeyCallBacks,
+                            &kCFTypeDictionaryValueCallBacks);
+}
+
 // The video-range biplanar YCbCr format for a 4:2:0 or 4:2:2 surface.
 [[nodiscard]] constexpr OSType biplanarVideoRangeFormat(bool chroma422,
                                                         bool tenBit) noexcept {

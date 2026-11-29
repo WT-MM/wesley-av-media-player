@@ -976,11 +976,6 @@ struct NativeMediaSession::Impl final {
     return publishedStop.has_value();
   }
 
-  [[nodiscard]] bool commitPublished() const noexcept {
-    std::lock_guard lock(mutex);
-    return commitPendingLocked();
-  }
-
   // Linearization permit for every live child mutation. Public Stop and the
   // worker contend on the same mutex: Stop accepted first makes the issue
   // impossible; a permit acquired first proves the child issue preceded Stop
@@ -1420,19 +1415,6 @@ struct NativeMediaSession::Impl final {
     publicPreviewLane = PublicPreviewLane::Failed;
     publicPreviewPending = false;
     return publishedFailure;
-  }
-
-  void failPreviewHandoff() noexcept {
-    bool publishedFailure = false;
-    {
-      std::lock_guard lock(mutex);
-      if (!previewTerminalLocked(endPhase == EndPhase::Ended)) {
-        publishedFailure = failPreviewHandoffLocked();
-      }
-    }
-    if (publishedFailure) {
-      queueObservations();
-    }
   }
 
   enum class PreviewChildCompletionPoint : std::uint8_t {
@@ -4212,15 +4194,12 @@ NativeMediaSessionFacts NativeMediaSessionTestAccess::facts(
       impl_->publishedStop.has_value()
           ? impl_->publishedStop->invalidationGeneration.value
           : 0;
-  result.workerRunning = impl_->worker.joinable() && !impl_->exitRequested;
-  result.prepareAccepted = impl_->publishedPrepare.has_value();
   result.prepared = impl_->published.prepared;
   result.started = impl_->published.started;
   result.dispatcherObservedVideo = impl_->published.dispatcherObservedVideo;
   result.directVideoRetired = impl_->published.directVideoRetired;
   result.directAudioRetired = impl_->published.directAudioRetired;
   result.factPending = impl_->factMailbox.has_value();
-  result.stopLatched = impl_->publishedStop.has_value();
   result.stoppedProofPublished = impl_->published.stopped;
   result.ending = impl_->published.ending;
   result.endedProofPublished = impl_->published.ended;
