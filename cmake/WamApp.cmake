@@ -68,6 +68,8 @@ set(WAM_APP_SOURCES
   src/qt/window_manager.hpp
   src/qt/media_url.cpp
   src/qt/media_url.hpp
+  src/qt/play_queue_controller.cpp
+  src/qt/play_queue_controller.hpp
 )
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})

@@ -24,6 +24,7 @@ namespace wam::qt {
 
 class MacWindowChrome;
 class PlayerController;
+class PlayQueueController;
 class WindowManager;
 
 // Process-wide cap on simultaneously open player windows.
@@ -118,6 +119,7 @@ public:
 
   [[nodiscard]] bool valid() const { return qml_root_ != nullptr; }
   [[nodiscard]] PlayerController *controller() const { return controller_; }
+  [[nodiscard]] PlayQueueController *queue() const { return queue_; }
   [[nodiscard]] QQuickWindow *window() const { return window_; }
   [[nodiscard]] QObject *qmlRoot() const { return qml_root_; }
 
@@ -145,6 +147,7 @@ private:
   WindowManager &manager_;
   QQmlContext *context_ = nullptr;
   PlayerController *controller_ = nullptr;
+  PlayQueueController *queue_ = nullptr;
   MacWindowChrome *chrome_ = nullptr;
   QObject *qml_root_ = nullptr;
   QQuickWindow *window_ = nullptr;
@@ -263,6 +266,8 @@ public:
   // round proves the native menu was actually built -- the alternative, a
   // screenshot, cannot see a menu bar that is set to auto-hide.
   [[nodiscard]] QObject *menuBarObject() const noexcept { return menu_bar_; }
+  // The Preferences window once shown, for the test seam's `prefsgrab` verb.
+  [[nodiscard]] QWindow *preferencesWindow() const noexcept { return preferences_; }
 
 private:
   QWindow *preferences_ = nullptr;

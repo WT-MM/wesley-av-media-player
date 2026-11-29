@@ -35,7 +35,10 @@ Window {
     // The Math.max floor covers the one frame before the column's children
     // have been laid out, where implicitHeight is still 0 and a zero-height
     // window would be shown.
-    height: Math.max(480, Math.round(settingsColumn.implicitHeight + 48))
+    // Capped at the screen: the sections outgrew a 982-point-tall laptop
+    // screen, and past the cap the column scrolls rather than running off it.
+    height: Math.min(Math.max(480, Math.round(settingsColumn.implicitHeight + 48)),
+                     Math.max(480, Screen.desktopAvailableHeight - 60))
     minimumWidth: width
     minimumHeight: height
     maximumWidth: width
@@ -55,10 +58,19 @@ Window {
         onActivated: prefs.close()
     }
 
+    Flickable {
+        id: settingsScroll
+        anchors.fill: parent
+        contentHeight: settingsColumn.implicitHeight + 48
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+        ScrollBar.vertical: ScrollBar {}
+
     Column {
         id: settingsColumn
-        anchors.fill: parent
-        anchors.margins: 24
+        x: 24
+        y: 24
+        width: settingsScroll.width - 48
         spacing: 14
 
         Text {
@@ -354,5 +366,52 @@ Window {
                 }
             }
         }
+
+        Item {
+            width: 1
+            height: 8
+        }
+
+        Text {
+            text: "NEXT FILE"
+            color: prefs.secondary
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+            font.letterSpacing: 0.8
+        }
+
+        Text {
+            width: parent.width
+            text: "When a file you opened on its own ends, play the next one in its folder, in name order (Episode 2 before Episode 10). Off stops at the end; Next File and Previous File still step through the folder."
+            color: prefs.secondary
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
+        }
+
+        Item {
+            width: 1
+            height: 2
+        }
+
+        CheckBox {
+            id: autoAdvanceCheck
+            objectName: "autoAdvanceCheck"
+            text: "Play next file in folder automatically"
+            Accessible.name: "Play next file in folder automatically"
+            // Same binding hazard, same guard as the boxes above.
+            checked: appSettings.autoAdvance
+            onToggled: appSettings.autoAdvance = checked
+
+            palette.text: prefs.foreground
+            palette.windowText: prefs.foreground
+
+            Connections {
+                target: appSettings
+                function onAutoAdvanceChanged() {
+                    autoAdvanceCheck.checked = appSettings.autoAdvance;
+                }
+            }
+        }
+    }
     }
 }

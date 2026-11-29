@@ -10,6 +10,9 @@ ApplicationWindow {
 
     // `player` is supplied as a QML context property by the application host.
     readonly property var controller: player
+    // This window's play queue (src/qt/play_queue_controller.hpp), also a
+    // context property.
+    readonly property var queue: playQueue
     // Every command this window offers; see PlayerActions.qml.
     readonly property PlayerActions actions: PlayerActions { window: root }
 
@@ -763,6 +766,13 @@ ApplicationWindow {
         }
     }
 
+    // Several media files dropped at once become this window's queue, in drop
+    // order, and the first plays. False for anything else, which the drop
+    // handler then treats as before. Also the test seam's `drop` verb.
+    function dropMediaUrls(urls) {
+        return urls.length > 1 && root.queue.openUrls(urls);
+    }
+
     // Up/Down: one wheel notch, with the scroll gesture's OSD and flash.
     function nudgeVolume(delta) {
         // setVolume clamps to [0, the configured maximum].
@@ -1418,6 +1428,10 @@ ApplicationWindow {
             keys: ["text/uri-list"]
             onEntered: drag => drag.acceptProposedAction()
             onDropped: drop => {
+                if (root.dropMediaUrls(drop.urls)) {
+                    root.revealControls();
+                    return;
+                }
                 if (drop.urls.length > 0)
                     root.controller.open(drop.urls[0]);
                 root.revealControls();

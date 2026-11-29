@@ -38,6 +38,9 @@ class AppSettings final : public QObject {
   // 100% (no amplification) and 4.0 is the engines' own gain ceiling.
   Q_PROPERTY(double maximumVolume READ maximumVolume WRITE setMaximumVolume
                  NOTIFY maximumVolumeChanged)
+  // At the end of a file opened on its own, play the next file in its folder.
+  Q_PROPERTY(bool autoAdvance READ autoAdvance WRITE setAutoAdvance NOTIFY
+                 autoAdvanceChanged)
 
 public:
   explicit AppSettings(::wam::StateStore &store, QObject *parent = nullptr);
@@ -54,6 +57,7 @@ public:
   [[nodiscard]] bool preservePitch() const;
   [[nodiscard]] bool scrollGesturesEnabled() const;
   [[nodiscard]] double maximumVolume() const;
+  [[nodiscard]] bool autoAdvance() const;
 
   void setAppearance(int appearance);
   void setSeekStepSeconds(int seconds);
@@ -61,6 +65,7 @@ public:
   void setPreservePitch(bool preserve);
   void setScrollGesturesEnabled(bool enabled);
   void setMaximumVolume(double maximum);
+  void setAutoAdvance(bool enabled);
 
   // Volume is per window and deliberately not a live setting: each window
   // keeps its own level, and the store records whichever window set one
@@ -76,6 +81,7 @@ signals:
   void preservePitchChanged();
   void scrollGesturesEnabledChanged();
   void maximumVolumeChanged();
+  void autoAdvanceChanged();
   // Any persisted value changed; the store needs a checkpoint.
   void edited();
 

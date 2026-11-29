@@ -203,6 +203,7 @@ int main() {
   first.state().preserve_pitch = false;
   first.state().scroll_gestures = false;
   first.state().maximum_volume = 400;
+  first.state().auto_advance = false;
   first.remember("/tmp/a file.mp4", 42.5);
   first.remember("https://example.com/live", 30.0);
   expect(first.dirty(), "state mutation becomes dirty");
@@ -225,6 +226,7 @@ int main() {
          "scroll gestures round trips");
   expect(second.state().maximum_volume == 400,
          "maximum volume round trips");
+  expect(second.state().auto_advance == false, "auto advance round trips");
   expect(second.positionFor("/tmp/a file.mp4") == 42.5, "position round trips");
   expect(second.positionFor("https://example.com/live") == 0.0,
          "network positions are not persisted");
@@ -247,6 +249,8 @@ int main() {
          "legacy state without scroll_gestures defaults on");
   expect(legacy.state().maximum_volume == 200,
          "legacy state without max_volume defaults to 200 percent");
+  expect(legacy.state().auto_advance == true,
+         "legacy state without auto_advance defaults on");
 
   {
     std::ofstream out_of_range(path, std::ios::trunc);

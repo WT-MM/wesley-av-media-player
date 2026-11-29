@@ -4,6 +4,7 @@
 #include "native_benchmark_telemetry.hpp"
 #include "qt/native_playback_owner.hpp"
 #include "platform/macos/native_embedding_support.hpp"
+#include "play_queue_controller.hpp"
 #include "player_controller.hpp"
 #include "window_manager.hpp"
 
@@ -147,6 +148,39 @@ QString videoNaturalSize(const PlayerWindow *window) {
   return QStringLiteral("%1x%2").arg(size.width(), 0, 'f', 0).arg(size.height(), 0, 'f', 0);
 }
 
+// One WAM_TEST_MENU line for every submenu of `menu` (Up Next, Open Recent),
+// titled "<parent> > <submenu>", in the same item format as reportMenus.
+void reportSubmenus(QObject *menu) {
+  const QQmlListReference entries(menu, "items");
+  for (qsizetype index = 0; entries.isValid() && index < entries.count(); ++index) {
+    QObject *item = entries.at(index);
+    QObject *submenu = item != nullptr ? item->property("subMenu").value<QObject *>() : nullptr;
+    if (submenu == nullptr)
+      continue;
+    QStringList items;
+    const QQmlListReference rows(submenu, "items");
+    for (qsizetype row = 0; rows.isValid() && row < rows.count(); ++row) {
+      QObject *entry = rows.at(row);
+      if (entry == nullptr || !entry->property("visible").toBool())
+        continue;
+      QString label = entry->property("text").toString();
+      if (label.isEmpty())
+        label = QStringLiteral("-");
+      if (entry->property("checkable").toBool())
+        label = (entry->property("checked").toBool() ? QStringLiteral("[x] ") : QStringLiteral("[ ] ")) + label;
+      if (!entry->property("enabled").toBool())
+        label += QStringLiteral(" (disabled)");
+      items.append(label);
+    }
+    Report(QLatin1StringView("MENU"))
+        .add("title", menu->property("title").toString() + QStringLiteral(" > ") +
+                          submenu->property("title").toString())
+        .add("enabled", submenu->property("enabled").toBool())
+        .add("items", QLatin1Char('[') + items.join(QStringLiteral(" | ")) + QLatin1Char(']'),
+             QJsonArray::fromStringList(items));
+  }
+}
+
 // Qt.labs.platform exposes `menus` and `items` only as QQmlListProperty, so
 // the walk goes through QQmlListReference.
 void reportMenus(const WindowManager &windows) {
@@ -186,6 +220,7 @@ void reportMenus(const WindowManager &windows) {
         .add("title", menu->property("title").toString())
         .add("items", QLatin1Char('[') + items.join(QStringLiteral(" | ")) + QLatin1Char(']'),
              QJsonArray::fromStringList(items));
+    reportSubmenus(menu);
   }
 }
 
@@ -245,6 +280,25 @@ void reportWindows(const WindowManager &windows) {
 
     Report(QLatin1StringView("DIALOG"))
         .add("idx", index).add("visible", rootFlag(window, "nativeDialogVisible"));
+
+    // The window's play queue: entry file names, the playing index, repeat
+    // mode (0 off, 1 one, 2 all), whether it is an explicit (dropped) queue
+    // and whether its folder listing is still running.
+    if (const PlayQueueController *queue = window->queue()) {
+      QStringList names;
+      for (int entry = 0; entry < queue->count(); ++entry)
+        names.append(queue->titleAt(entry));
+      Report(QLatin1StringView("QUEUE"))
+          .add("idx", index)
+          .add("count", queue->count())
+          .add("current", queue->currentIndex())
+          .add("repeat", queue->repeatMode())
+          .add("explicit", queue->isExplicit())
+          .add("scanning", queue->scanning())
+          .add("autoadvance", windows.settings().autoAdvance())
+          .add("entries", QLatin1Char('[') + names.join(QLatin1Char('|')) + QLatin1Char(']'),
+               QJsonArray::fromStringList(names));
+    }
 
     // Subtitles get their own line: track labels are free text. `text` is the
     // line on screen, read from the property the overlay binds.
@@ -508,9 +562,50 @@ constexpr Verb kVerbs[] = {
              QMetaObject::invokeMethod(item, "activate");
              return;
            }
+           // One level of submenus (Up Next, Open Recent), visible rows only.
+           if (QObject *submenu = item->property("subMenu").value<QObject *>()) {
+             const QQmlListReference rows(submenu, "items");
+             for (qsizetype r = 0; rows.isValid() && r < rows.count(); ++r) {
+               QObject *row = rows.at(r);
+               if (row->property("visible").toBool() && row->property("text").toString().startsWith(label)) {
+                 QMetaObject::invokeMethod(row, "activate");
+                 return;
+               }
+             }
+           }
          }
        }
        qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no menu item" << label;
+     }},
+    // drop:<i>:<path>|<path>...: drop several files on the window, through
+    // its QML drop handler (Main.qml dropMediaUrls).
+    {QLatin1StringView("drop"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       QVariantList urls;
+       for (const QString &path : c.tail(2).split(QLatin1Char('|')))
+         urls.append(QVariant::fromValue(c.resolve(path)));
+       QVariant taken;
+       QMetaObject::invokeMethod(window->qmlRoot(), "dropMediaUrls", Q_RETURN_ARG(QVariant, taken),
+                                 Q_ARG(QVariant, QVariant(urls)));
+       if (!taken.toBool())
+         qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: drop not queued:" << c.tail(2);
+     }},
+    // prefs: show Preferences (without activating, under the background
+    // seam). prefsgrab:<path>: its QML scene to a PNG.
+    {QLatin1StringView("prefs"), [](const VerbContext &c) { c.windows.showPreferences(); }},
+    {QLatin1StringView("prefsgrab"), [](const VerbContext &c) {
+       auto *quick = qobject_cast<QQuickWindow *>(c.windows.preferencesWindow());
+       if (quick == nullptr) return;
+       const QImage image = quick->grabWindow();
+       const QString path = c.tail(1);
+       Report(QLatin1StringView("GRAB"))
+           .add("idx", -1).add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
+           .add("saved", !image.isNull() && image.save(path)).add("path", path);
+     }},
+    // autoadvance:<0|1>: the "Play next file in folder automatically" preference.
+    {QLatin1StringView("autoadvance"), [](const VerbContext &c) {
+       c.windows.settings().setAutoAdvance(c.fields.value(1).toInt() != 0);
      }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},

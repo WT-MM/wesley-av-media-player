@@ -431,6 +431,11 @@ signals:
   void captionStatusChanged();
   void lastErrorChanged();
   void lastNoticeChanged();
+  // `source` played to its end: the end arrived while the user's intent was
+  // to play. Reaching the end by seeking there while paused does not count
+  // (Play at the last frame restarts the file instead). Queued, so a handler
+  // may open the next file without re-entering the engine that reported it.
+  void endReached(const QUrl &source);
 
   // The QML shell owns platform dialogs/window state. These requests keep the
   // playback core independent of Qt Widgets and native-window assumptions.
@@ -743,6 +748,7 @@ private:
   void updateIdle(bool idle) override;
   void updateLoading(bool loading) override;
   void updateEof(bool eof_reached) override;
+  void noteEofEdge(bool was_reached);
   void updateDuration(double duration) override;
   // The native route's presentable ceiling (NativeMediaSession::
   // seekCeilingSeconds); 0 while no native session is prepared. Read only by
@@ -866,6 +872,10 @@ private:
   bool paused_ = true;
   bool idle_ = true;
   bool eof_reached_ = false;
+  // The user's last transport intent: true after open/play, false after
+  // pause. Engines report paused at the end on both routes, so this, not
+  // paused_, says whether an end was a play-through (endReached).
+  bool play_intent_ = true;
   bool muted_ = false;
   bool captions_visible_ = true;
   bool preserve_pitch_ = true;

@@ -95,6 +95,107 @@ Platform.MenuBar {
         ActionMenuItem { command: root.commands.previousFrame }
         Platform.MenuSeparator {}
         ActionMenuItem { command: root.commands.seekToStart }
+        Platform.MenuSeparator {}
+        ActionMenuItem { command: root.commands.nextFile }
+        ActionMenuItem { command: root.commands.previousFile }
+
+        // The focused window's queue, as a fixed pool of rows for the same
+        // reasons as the Subtitles menu below: a window of slotCount entries
+        // around the playing one, the playing one checked, and a row saying
+        // how many are not listed. A click plays that entry.
+        Platform.Menu {
+            id: upNextMenu
+            title: "Up Next"
+            enabled: root.queue !== null && root.queue.count > 0
+
+            readonly property int slotCount: 20
+            property int firstIndex: 0
+            readonly property var upNextSlots: [
+                upNext0, upNext1, upNext2, upNext3, upNext4, upNext5, upNext6, upNext7, upNext8, upNext9,
+                upNext10, upNext11, upNext12, upNext13, upNext14, upNext15, upNext16, upNext17, upNext18, upNext19
+            ]
+
+            function select(slot) {
+                const queue = root.queue;
+                if (queue !== null)
+                    queue.jumpTo(upNextMenu.firstIndex + slot);
+                root.rebuildUpNextItems();
+            }
+
+            Platform.MenuItem { id: upNext0; checkable: true; visible: false; onTriggered: upNextMenu.select(0) }
+            Platform.MenuItem { id: upNext1; checkable: true; visible: false; onTriggered: upNextMenu.select(1) }
+            Platform.MenuItem { id: upNext2; checkable: true; visible: false; onTriggered: upNextMenu.select(2) }
+            Platform.MenuItem { id: upNext3; checkable: true; visible: false; onTriggered: upNextMenu.select(3) }
+            Platform.MenuItem { id: upNext4; checkable: true; visible: false; onTriggered: upNextMenu.select(4) }
+            Platform.MenuItem { id: upNext5; checkable: true; visible: false; onTriggered: upNextMenu.select(5) }
+            Platform.MenuItem { id: upNext6; checkable: true; visible: false; onTriggered: upNextMenu.select(6) }
+            Platform.MenuItem { id: upNext7; checkable: true; visible: false; onTriggered: upNextMenu.select(7) }
+            Platform.MenuItem { id: upNext8; checkable: true; visible: false; onTriggered: upNextMenu.select(8) }
+            Platform.MenuItem { id: upNext9; checkable: true; visible: false; onTriggered: upNextMenu.select(9) }
+            Platform.MenuItem { id: upNext10; checkable: true; visible: false; onTriggered: upNextMenu.select(10) }
+            Platform.MenuItem { id: upNext11; checkable: true; visible: false; onTriggered: upNextMenu.select(11) }
+            Platform.MenuItem { id: upNext12; checkable: true; visible: false; onTriggered: upNextMenu.select(12) }
+            Platform.MenuItem { id: upNext13; checkable: true; visible: false; onTriggered: upNextMenu.select(13) }
+            Platform.MenuItem { id: upNext14; checkable: true; visible: false; onTriggered: upNextMenu.select(14) }
+            Platform.MenuItem { id: upNext15; checkable: true; visible: false; onTriggered: upNextMenu.select(15) }
+            Platform.MenuItem { id: upNext16; checkable: true; visible: false; onTriggered: upNextMenu.select(16) }
+            Platform.MenuItem { id: upNext17; checkable: true; visible: false; onTriggered: upNextMenu.select(17) }
+            Platform.MenuItem { id: upNext18; checkable: true; visible: false; onTriggered: upNextMenu.select(18) }
+            Platform.MenuItem { id: upNext19; checkable: true; visible: false; onTriggered: upNextMenu.select(19) }
+
+            Platform.MenuItem {
+                id: upNextOverflowItem
+                enabled: false
+                visible: false
+            }
+        }
+
+        Platform.MenuSeparator {}
+        ActionMenuItem { command: root.commands.repeatOff }
+        ActionMenuItem { command: root.commands.repeatOne }
+        ActionMenuItem { command: root.commands.repeatAll }
+    }
+
+    // The focused window's queue, or null.
+    readonly property var queue: root.hasWindow ? root.appRoot.queue : null
+
+    // Re-writes the Up Next rows from the queue: labels, visibility and the
+    // check mark (which a click flips on its own, see ActionMenuItem.qml).
+    // Reads appRoot directly for the ordering reason rebuildSubtitleItems
+    // gives.
+    function rebuildUpNextItems() {
+        const queue = root.appRoot ? root.appRoot.queue : null;
+        const count = queue ? queue.count : 0;
+        const current = queue ? queue.currentIndex : -1;
+        const slots = upNextMenu.upNextSlots;
+        // Two rows of context before the playing entry, then what follows.
+        const first = Math.max(0, Math.min(current - 2, count - slots.length));
+        upNextMenu.firstIndex = first;
+        for (let i = 0; i < slots.length; ++i) {
+            const index = first + i;
+            const item = slots[i];
+            if (index >= count) {
+                item.visible = false;
+                item.text = "";
+                item.checked = false;
+                continue;
+            }
+            item.visible = true;
+            item.text = queue.titleAt(index);
+            item.checked = index === current;
+        }
+        const hidden = count - Math.min(count, slots.length);
+        upNextOverflowItem.visible = hidden > 0;
+        upNextOverflowItem.text = hidden > 0
+            ? (hidden === 1 ? "1 more file is not listed" : hidden + " more files are not listed")
+            : "";
+    }
+
+    Connections {
+        target: root.queue
+        function onChanged() {
+            root.rebuildUpNextItems();
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -300,6 +401,7 @@ Platform.MenuBar {
         // windows must show each one's own tracks and its own selection.
         root.rebuildSubtitleItems();
     }
+    onAppRootChanged: root.rebuildUpNextItems()
 
     Platform.MessageDialog {
         id: aboutDialog

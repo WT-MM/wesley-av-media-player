@@ -187,6 +187,12 @@ bool parseRecord(std::string_view line, PersistentState& state,
     state.preserve_pitch = value != 0;
     return true;
   }
+  if (key == "auto_advance") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.auto_advance = value != 0;
+    return true;
+  }
   if (key == "scroll_gestures") {
     int value = 0;
     if (!parseNumber(line, value)) return false;
@@ -341,6 +347,7 @@ bool StateStore::save() const {
     output << "scroll_gestures " << (snapshot.scroll_gestures ? 1 : 0)
            << '\n';
     output << "max_volume " << snapshot.maximum_volume << '\n';
+    output << "auto_advance " << (snapshot.auto_advance ? 1 : 0) << '\n';
     for (const auto* entry : oldest_first)
       output << "position " << std::quoted(entry->first) << ' '
              << entry->second.seconds << '\n';

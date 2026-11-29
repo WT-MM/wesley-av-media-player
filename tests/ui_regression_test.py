@@ -183,7 +183,11 @@ elif case == 'menu':
     items = menu_items(reports)
     check('Skip Forward 1 Second' in items and 'Skip Forward 5 Seconds' in items, 'Menu singular/plural')
 elif case == 'metrics':
-    _, _, samples = run(case, media, 'rate:0:4@1200,report@6000', ms=8000)
+    # On its own in a folder: with siblings, the end would auto-advance.
+    solo = root / 'solo'
+    solo.mkdir(exist_ok=True)
+    (solo / 'fixture.mp4').write_bytes(media.read_bytes())
+    _, _, samples = run(case, solo / 'fixture.mp4', 'rate:0:4@1200,report@6000', ms=8000)
     check(any(s['clock_rate']==4 and not s['paused'] for s in samples), 'Metrics report actual configured rate')
     check(samples[-1]['paused'] is True, 'Metrics report paused at EOF')
 elif case == 'badscript':
@@ -225,5 +229,80 @@ elif case == 'playlisttitle':
     check(any(s['backend']=='mpv' for s in samples), 'Playlist must use fallback')
     check(of(reports, 'test_loading')[-1]['title'] == 'Synthetic Entry Title',
           'A redirected entry must show its own title')
+elif case in ('queue', 'repeat', 'queuenav'):
+    # A folder of short clips. ep2.wmv goes to the mpv fallback; natural
+    # order puts ep10 last; the subtitle and the hidden file are skipped.
+    clips = root / 'queue'
+    clips.mkdir(exist_ok=True)
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30', '-t', '3',
+                    '-an', '-c:v', 'libx264', '-preset', 'ultrafast', str(clips / 'ep1.mp4')], check=True, timeout=60)
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(clips / 'ep1.mp4'), '-an', '-c:v', 'wmv2',
+                    str(clips / 'ep2.wmv')], check=True, timeout=60)
+    (clips / 'ep10.mp4').write_bytes((clips / 'ep1.mp4').read_bytes())
+    (clips / '.hidden.mp4').write_bytes((clips / 'ep1.mp4').read_bytes())
+    (clips / 'ep2.srt').write_text('1\n00:00:00,000 --> 00:00:02,000\nx\n')
+    queues = lambda reports: of(reports, 'test_queue')
+    seen = lambda reports: [r['source'] for r in windows(reports)]
+    order = ['ep1.mp4', 'ep2.wmv', 'ep10.mp4']
+    if case == 'queue':
+        # Auto-advance native -> fallback -> native, then Repeat Off stops.
+        _, reports, samples = run(case, clips / 'ep1.mp4', 'report@1500' + ',report@700' * 22, ms=19000)
+        check(queues(reports)[-1]['entries'] == order, 'The folder is queued in natural order, media only')
+        sources = [s for i, s in enumerate(seen(reports)) if i == 0 or seen(reports)[i - 1] != s]
+        check(sources == order, 'Every sibling plays in order: ' + str(sources))
+        check(any(s['backend'] == 'mpv' for s in samples), 'The .wmv entry plays on the fallback route')
+        last = windows(reports)[-1]
+        check(last['source'] == 'ep10.mp4' and last['playing'] == 0 and last['media'] == 1,
+              'Repeat Off stops at the end of the last entry and keeps it open')
+        check(queues(reports)[-1]['current'] == 2, 'The queue follows the playing entry')
+        # The preference off: the end of a folder file stops there.
+        _, reports, _ = run('queue-off', clips / 'ep1.mp4', 'autoadvance:0@100,report@1400' + ',report@700' * 6,
+                            ms=8000)
+        check(set(seen(reports)) == {'ep1.mp4'} and windows(reports)[-1]['playing'] == 0,
+              'Play next file in folder off stops at the end')
+        check(queues(reports)[-1]['count'] == 3, 'The folder is still queued for Next File')
+    elif case == 'repeat':
+        # Repeat One replays the last entry; Repeat All then wraps to the first.
+        _, reports, _ = run(case, clips / 'ep10.mp4', 'action:0:repeatOne@1400,menu@1,report@1,'
+                            + 'report@700,' * 7 + 'action:0:repeatAll@1,menu@1' + ',report@700' * 7, ms=14000)
+        playback = [m for m in of(reports, 'test_menu') if m['title'] == 'Playback']
+        check('[x] Repeat One' in playback[0]['items'] and '[ ] Repeat Off' in playback[0]['items'],
+              'Repeat One is the checked radio item')
+        check('[x] Repeat All' in playback[1]['items'] and '[ ] Repeat One' in playback[1]['items'],
+              'Repeat All replaces it')
+        rows = windows(reports)
+        one = rows[:8]
+        check(all(r['source'] == 'ep10.mp4' for r in one), 'Repeat One stays on its file')
+        check(any(later['pos'] < earlier['pos'] for earlier, later in zip(one, one[1:])) and one[-1]['playing'] == 1,
+              'Repeat One restarts at the end and keeps playing')
+        check('ep1.mp4' in seen(reports)[8:], 'Repeat All wraps from the last entry to the first')
+        check(queues(reports)[-1]['repeat'] == 2, 'The queue reports Repeat All')
+    else:
+        # Next/previous through the action verb, the keys and the Up Next
+        # menu; disabled states at the ends; several files dropped.
+        script = ('menu@1500,action:0:nextFile@1,report@900,windowkey:0:>@1,report@900,menu@1,'
+                  'action:0:previousFile@1,report@900,windowkey:0:<@1,report@900,menu@1,'
+                  'menuclick:ep10@1,report@1200,action:0:repeatAll@1,menu@1,'
+                  f'drop:0:{clips}/ep10.mp4|{clips}/ep2.srt|{clips}/ep1.mp4@1,report@900')
+        _, reports, _ = run(case, clips / 'ep1.mp4', script, ms=11000)
+        rows = windows(reports)
+        check([r['source'] for r in rows[:5]] == ['ep2.wmv', 'ep10.mp4', 'ep2.wmv', 'ep1.mp4', 'ep10.mp4'],
+              'Next/Previous File by command, by key and by Up Next: ' + str([r['source'] for r in rows[:5]]))
+        check(all(r['playing'] == 1 or r['pos'] < 0.5 for r in rows[:5]), 'Every jump keeps playing')
+        menus = [m for m in of(reports, 'test_menu') if m['title'] in ('Playback', 'Playback > Up Next')]
+        first_playback, first_upnext = menus[0], menus[1]
+        check('Previous File  < (disabled)' in first_playback['items'] and 'Next File  >' in first_playback['items'],
+              'At the first entry Previous File is disabled')
+        check(first_upnext['items'] == ['[x] ep1.mp4', '[ ] ep2.wmv', '[ ] ep10.mp4'],
+              'Up Next lists the queue with the playing entry checked: ' + str(first_upnext['items']))
+        at_end = menus[2]
+        check('Next File  > (disabled)' in at_end['items'], 'At the last entry Next File is disabled')
+        wrapped = menus[-2]
+        check('Next File  >' in wrapped['items'] and '[x] Repeat All' in wrapped['items'],
+              'Repeat All enables Next File at the end')
+        dropped = queues(reports)[-1]
+        check(dropped['entries'] == ['ep10.mp4', 'ep1.mp4'] and dropped['explicit'] == 1 and dropped['current'] == 0,
+              'Dropped files queue in drop order, media only: ' + str(dropped))
+        check(rows[-1]['source'] == 'ep10.mp4' and rows[-1]['playing'] == 1, 'The first dropped file plays')
 else:
     raise AssertionError(case)

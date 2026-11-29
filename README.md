@@ -72,6 +72,7 @@ Apple silicon only. To build from source, see
 | Speed | The `1×` control, presets or slider |
 | Fit window to screen | Double-click the video or title bar |
 | Fullscreen | F |
+| Next / previous file in the folder or queue | > / < (Previous File more than 3 s in restarts the file) |
 | Vivid mode | V |
 | Theater mode | T |
 | Quick Edit | E |

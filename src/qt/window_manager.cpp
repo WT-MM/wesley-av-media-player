@@ -1,6 +1,7 @@
 #include "media/startup_benchmark.hpp"
 #include "window_manager.hpp"
 
+#include "play_queue_controller.hpp"
 #include "player_controller.hpp"
 #include "state_store.hpp"
 #include "test_seams.hpp"
@@ -98,6 +99,8 @@ PlayerWindow::PlayerWindow(WindowManager &manager, QQmlComponent &component,
   controller_->bindSettings(manager_.settings());
   controller_->setVolume(manager_.settings().initialVolume());
   context_->setContextProperty(QStringLiteral("player"), controller_);
+  queue_ = new PlayQueueController(*controller_, manager_.settings(), this);
+  context_->setContextProperty(QStringLiteral("playQueue"), queue_);
 
   qml_root_ = component.create(context_);
   WAM_STARTUP_STAMP(QmlRootLoaded);
@@ -176,6 +179,8 @@ PlayerWindow::~PlayerWindow() {
   window_ = nullptr;
   delete chrome_;
   chrome_ = nullptr;
+  delete queue_;
+  queue_ = nullptr;
   delete controller_;
   controller_ = nullptr;
 }
@@ -565,6 +570,14 @@ void WindowManager::showPreferences() {
     }
   }
   preferences_->show();
+#if defined(Q_OS_MACOS)
+  // Same rule as PlayerWindow::raiseWindow: a background test launch must
+  // never activate the app.
+  if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
+    ::wam::macos_window_chrome::orderFrontWithoutActivating(preferences_);
+    return;
+  }
+#endif
   preferences_->raise();
   preferences_->requestActivate();
 }

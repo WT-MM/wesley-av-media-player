@@ -25,6 +25,8 @@ QtObject {
     readonly property var controller: hasWindow ? window.controller : null
     readonly property bool mediaLoaded: hasWindow && controller.hasMedia
     readonly property bool fullScreen: hasWindow && window.visibility === Window.FullScreen
+    // The window's play queue (src/qt/play_queue_controller.hpp).
+    readonly property var queue: hasWindow ? window.queue : null
 
     component Command: QtObject {
         property string text
@@ -276,11 +278,63 @@ QtObject {
         onActivated: actions.window.close()
     }
 
+    // Next File / Previous File: ">" and "<", mpv's playlist keys, beside the
+    // "." / "," frame step. Both are disabled at the queue's ends unless
+    // Repeat All wraps. Previous File more than three seconds into a file
+    // restarts it instead (PlayQueueController::kRestartThresholdSeconds).
+    readonly property Command nextFile: Command {
+        text: "Next File"
+        key: ">"
+        keyInMenu: true
+        scope: "window"
+        autoRepeat: false
+        enabled: actions.hasWindow && actions.queue.canNext
+        onActivated: {
+            actions.queue.next();
+            actions.window.revealControls();
+        }
+    }
+    readonly property Command previousFile: Command {
+        text: "Previous File"
+        key: "<"
+        keyInMenu: true
+        scope: "window"
+        autoRepeat: false
+        enabled: actions.hasWindow && actions.queue.canPrevious
+        onActivated: {
+            actions.queue.previous();
+            actions.window.revealControls();
+        }
+    }
+    // Per window, radio items in the Playback menu.
+    readonly property Command repeatOff: Command {
+        text: "Repeat Off"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.queue.repeatMode === 0
+        onActivated: actions.queue.repeatMode = 0
+    }
+    readonly property Command repeatOne: Command {
+        text: "Repeat One"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.queue.repeatMode === 1
+        onActivated: actions.queue.repeatMode = 1
+    }
+    readonly property Command repeatAll: Command {
+        text: "Repeat All"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.queue.repeatMode === 2
+        onActivated: actions.queue.repeatMode = 2
+    }
+
     readonly property var all: [
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
         leaveFullScreen, actualSize, fitToScreen, fillScreenPadded, windowHugsVideo, vivid,
-        theater, hideAndPauseAll, closeWindow
+        theater, hideAndPauseAll, closeWindow,
+        nextFile, previousFile, repeatOff, repeatOne, repeatAll
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

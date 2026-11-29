@@ -69,6 +69,10 @@ struct PersistentState {
   // 100 disables amplification entirely and 400 is the native gain stage's
   // own kMaximumGain (+12 dB), which nothing may exceed.
   int maximum_volume = 200;
+  // At the end of a file opened on its own, play the next media file in its
+  // folder (natural order). Default on. Off still lists the folder for Next
+  // File / Previous File; only the automatic advance stops.
+  bool auto_advance = true;
   std::unordered_map<std::string, ResumePosition> positions;
 
   bool operator==(const PersistentState&) const = default;

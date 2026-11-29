@@ -398,6 +398,12 @@ target_compile_options(wam_scroll_gesture_test PRIVATE
   -Wall -Wextra -Wpedantic)
 add_test(NAME scroll_gesture COMMAND wam_scroll_gesture_test)
 
+# The play queue and natural filename order, Qt-free (src/play_queue.hpp).
+add_executable(wam_play_queue_test play_queue_test.cpp)
+target_link_libraries(wam_play_queue_test PRIVATE wam_app_core)
+target_compile_options(wam_play_queue_test PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME play_queue COMMAND wam_play_queue_test)
+
 # The app's sources once, with the Qt-side test seams (WAM_QT_TEST_SEAMS) and
 # without the macOS native playback owner, which these controller and core
 # tests replace with injected mpv and preview seams. The window manager needs
@@ -1180,6 +1186,18 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
         --output "${PROJECT_BINARY_DIR}/ui-evidence/${ui_case}")
     # The harness bounds every launch (and samples a hung one), so a hang
     # fails there with evidence well before this backstop.
+    set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE LABELS gui)
+  endforeach()
+endif()
+
+# Play queue: folder auto-advance across routes, repeat, next/previous/Up Next
+# and multi-file drops (src/qt/play_queue_controller.hpp).
+if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
+  foreach(ui_case queue repeat queuenav)
+    add_test(NAME ui_${ui_case}
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
+        --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
+        --output "${PROJECT_BINARY_DIR}/ui-evidence/${ui_case}")
     set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE LABELS gui)
   endforeach()
 endif()

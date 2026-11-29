@@ -142,6 +142,16 @@ void AppSettings::setMaximumVolume(double maximum) {
   emit edited();
 }
 
+bool AppSettings::autoAdvance() const { return store_.state().auto_advance; }
+
+void AppSettings::setAutoAdvance(bool enabled) {
+  if (store_.state().auto_advance == enabled)
+    return;
+  store_.state().auto_advance = enabled;
+  emit autoAdvanceChanged();
+  emit edited();
+}
+
 double AppSettings::initialVolume() const {
   return std::clamp(store_.state().volume, 0, ::wam::kUnityVolumePercent) /
          100.0;
