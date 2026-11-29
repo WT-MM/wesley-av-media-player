@@ -292,12 +292,93 @@ void declaredSilenceAdvancesToTheEnd() {
   });
 }
 
+
+// RC-04 (B152, e3ced2a): rate frame budgets were rounded per block, so a
+// stream rate or block size off the assumed grid accumulated drift.
+// Rule: for any stream rate, any rate on the 1/64 grid and any sequence of
+// output block sizes, the media frames consumed after N blocks are exactly
+// floor(totalOutputFrames * gridNumerator / 64) -- the carried remainder makes
+// the cumulative error < 1 frame at every block, never growing -- and the
+// stretch stage pulls exactly each block's budget.
+void rateBudgetsCarryTheirRemainder() {
+  forAll("RC-04 rate frame budgets track the exact rational total", 0xB4001,
+         300, [](Random& random, std::ostream& describe) {
+    const std::uint32_t rate = random.pick(kRates);
+    std::uint32_t grid = 64;
+    while (grid == 64) {  // unity bypasses the stretch stage
+      grid = static_cast<std::uint32_t>(random.range(16, 256));
+    }
+    std::uint32_t denominator = 64;
+    std::uint32_t numerator = grid;
+    while (numerator % 2 == 0 && denominator % 2 == 0) {
+      numerator /= 2;
+      denominator /= 2;
+    }
+    describe << "rate " << rate << " Hz, speed " << numerator << '/'
+             << denominator << ", blocks";
+    RateFixture fixture(rate);
+    FakeStretchStage stage;
+    fixture.core.setAccepting(false);
+    if (!fixture.ready || !fixture.core.attachStretchStage(stage.seam()) ||
+        !fixture.core.setRate({numerator, denominator})) {
+      describe << " (fixture refused)";
+      return false;
+    }
+    fixture.core.setAccepting(true);
+    std::uint64_t output = 0;
+    std::uint64_t consumed = 0;
+    const int blocks = static_cast<int>(random.range(20, 80));
+    for (int block = 0; block < blocks; ++block) {
+      while (fixture.ring.readableFrames(1).frames < 2 * 4096) {
+        if (!publishConstant(fixture.ring, 1, 4096, 0.25F)) {
+          break;
+        }
+      }
+      // Up to 1024 output frames keeps a 4x budget within one slab pull.
+      constexpr std::int64_t kDeviceBlocks[] = {1, 64, 512, 940, 941, 1024};
+      const auto frames = static_cast<std::uint32_t>(
+          random.chance(1, 3) ? random.pick(kDeviceBlocks)
+                              : random.range(1, 1024));
+      describe << ' ' << frames;
+      std::vector<float> samples(frames * NativePcmRing::kChannels);
+      fixture.host.ticks.store(output);
+      stage.lastPull = 0;
+      const NativeAudioRenderResult result = fixture.core.render(
+          rateInput(consumed, frames, output, rate), samples);
+      output += frames;
+      const std::uint64_t exact = output * grid / 64U;
+      // A block whose carried budget is zero media frames (one output frame
+      // at a slow rate) legitimately publishes nothing; the frames it covers
+      // stay in the carry.
+      if ((exact != consumed && !result.committed) ||
+          result.silentFrames != 0 || stage.lastPull != result.pcmFrames) {
+        describe << " -> not committed, silent or pull mismatch";
+        return false;
+      }
+      consumed += result.pcmFrames;
+      if (consumed != exact || stage.pulledFrames != consumed) {
+        describe << " -> consumed " << consumed << ", exact " << exact;
+        return false;
+      }
+      const auto end = wam::media::mediaTimeSecondsAtFrame(MediaTime{0, 1},
+                                                           exact, rate);
+      if (!end ||
+          fixture.clock.sample().segmentEndMediaSeconds != *end) {
+        describe << " -> clock end is not the exact frame " << exact;
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
 }  // namespace
 
 int main() {
   continuityAndPositionFollowTheCursor();
   retirementKeepsTheRefillFloor();
   declaredSilenceAdvancesToTheEnd();
+  rateBudgetsCarryTheirRemainder();
   if (failures != 0) {
     std::cerr << failures << " render-core bug propert(ies) failed\n";
     return EXIT_FAILURE;
