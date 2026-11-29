@@ -24,18 +24,33 @@ records what branch feat/player-features did about it.
 | 9 | Media info inspector (codecs, size, bitrate, colour, HDR, audio layout, container, route and why) | missing (refusal reasons only reach the log/notice) | med | M / low | done: View > Media Info (⌘I), selectable card with Copy, rows from the playing engine, compatibility route names the native refusal |
 | 10 | Always on top (float window) | missing | med | S / low | done: View > Float on Top, per window (NSFloatingWindowLevel), normal level in full screen |
 | 11 | Open Recent | missing | med | S–M / low | done: File > Open Recent (10, newest first, missing files greyed, Clear Menu), persisted in the state store, also noted with macOS outside tests |
-| 12 | Audio track selection | missing | high | L / high on native (the native pipeline admits one audio track at open; switching needs a re-open with a track preference through the dispatcher) | |
-| 13 | Remember per-file audio/subtitle track and volume | missing (resume position only) | low-med | M / low | |
-| 14 | Queue panel with drag-to-reorder, shuffle | missing | low-med | M–L / low | |
-| 15 | Subtitle size / position | missing | low-med | S–M / low | |
-| 16 | Audio delay | missing | low | S on mpv / L on native (audio is the master clock) | |
-| 17 | Audio output device selection | missing (follows the system default) | low-med | L / medium (native AudioUnit device binding) | |
-| 18 | Video rotate / flip | missing (container rotation is honoured) | low | M / medium | |
-| 19 | Deinterlace | missing on native; mpv could | low | M / medium | |
-| 20 | Trackpad gestures beyond scroll (pinch to fit/full screen) | partial (scroll volume/seek) | low | S / low | |
+| 12 | Audio track selection | missing | high | L / high on native (the native pipeline admits one audio track at open; switching needs a re-open with a track preference through the dispatcher) | not done: next on the list; needs a native re-open with a track preference through the dispatcher (mpv `aid` alone would be one-route) |
+| 13 | Remember per-file audio/subtitle track and volume | missing (resume position only) | low-med | M / low | not done: depends on 12 |
+| 14 | Queue panel with drag-to-reorder, shuffle | missing | low-med | M–L / low | not done: Up Next menu covers jump-to; a panel with reordering is its own UI project |
+| 15 | Subtitle size / position | missing | low-med | S–M / low | not done |
+| 16 | Audio delay | missing | low | S on mpv / L on native (audio is the master clock) | not done: one-route only (native audio is the master clock) |
+| 17 | Audio output device selection | missing (follows the system default) | low-med | L / medium (native AudioUnit device binding) | not done |
+| 18 | Video rotate / flip | missing (container rotation is honoured) | low | M / medium | not done |
+| 19 | Deinterlace | missing on native; mpv could | low | M / medium | not done |
+| 20 | Trackpad gestures beyond scroll (pinch to fit/full screen) | partial (scroll volume/seek) | low | S / low | not done |
 | — | Playback-speed presets with pitch correction | **have** (0.25–4×, presets, Preferences toggle) | | | — |
 | — | Resume position | **have** (state store, 200 entries) | | | — |
 | — | Frame step, volume boost, scrub previews, full screen, multiple windows | **have** | | | — |
 | — | Touch Bar | obsolete hardware | | | skipped |
 | — | AirPlay (AVRoutePickerView) | missing | low | M / high (native audio is AudioUnit, not AVPlayer) | skipped |
 | — | Equalizer | missing | low | L | skipped |
+
+## Notes from building them
+
+- Chapters, Go to Time, the A–B loop and subtitle delay all navigate through
+  `seekTo`, so both routes serve them; chapter data is read by WAM's own
+  parsers on a side lane (Matroska EBML; MP4 chapter text track and Nero
+  `chpl`) and from mpv's `chapter-list` for containers those do not cover.
+- The play queue drives `open`, so it crosses routes freely (a native file,
+  then an mpv-only one, then native again).
+- Screenshots: the native route reads the layer output's newest admitted
+  frame (exact while paused); the scene-graph presentation path keeps no
+  frame and reports so. "With subtitles" is not offered: WAM draws subtitles
+  in its own overlay on both routes, so neither engine's frame has them.
+- No new parser was needed (all chapter parsing extends the existing C++
+  Matroska and MP4 readers), so no Rust component was added.
