@@ -368,9 +368,10 @@ WindowManager::WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
   connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
           &WindowManager::darkAppearanceChanged);
   // A test launch gets the recording fake: a scripted run must never take
-  // the owner's media keys or Now Playing.
+  // the owner's media keys or Now Playing, seams armed or not.
   now_playing_ = new NowPlayingBridge(
-      testSeams() != nullptr ? std::make_unique<RecordingNowPlayingCenter>()
+      testSeams() != nullptr || nowPlayingTestEnvironment()
+          ? std::make_unique<RecordingNowPlayingCenter>()
                              : makeSystemNowPlayingCenter(),
       settings_, this);
   component_ = new QQmlComponent(&engine, QStringLiteral("Wam"),

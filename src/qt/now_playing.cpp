@@ -4,6 +4,9 @@
 #include "play_queue_controller.hpp"
 #include "player_controller.hpp"
 
+#include <QProcessEnvironment>
+
+#include <algorithm>
 #include <cmath>
 
 namespace wam::qt {
@@ -34,6 +37,14 @@ std::optional<RemoteCommand> remoteCommandNamed(QStringView name) {
     if (name == QLatin1StringView(row.name))
       return row.command;
   return std::nullopt;
+}
+
+bool nowPlayingTestEnvironment() {
+  const QStringList names = QProcessEnvironment::systemEnvironment().keys();
+  return std::any_of(names.begin(), names.end(), [](const QString &name) {
+    return name.startsWith(QLatin1String("WAM_TEST_")) ||
+           name.startsWith(QLatin1String("WAM_NATIVE_BENCHMARK_"));
+  });
 }
 
 #if !defined(Q_OS_MACOS)

@@ -64,6 +64,10 @@ public:
 // launch (WindowManager hands those the fake): the owner's media keys must
 // not be taken by a scripted run.
 [[nodiscard]] std::unique_ptr<NowPlayingCenter> makeSystemNowPlayingCenter();
+// True when any WAM_TEST_* or WAM_NATIVE_BENCHMARK_* variable is set: a test
+// or probe launch even when its seams are off (no valid run identity), so it
+// gets the fake rather than the owner's media keys.
+[[nodiscard]] bool nowPlayingTestEnvironment();
 
 class RecordingNowPlayingCenter final : public NowPlayingCenter {
 public:
