@@ -4406,10 +4406,16 @@ void testContainerColourMapping() {
        MediaTransferFunction::Bt709, MediaMatrixCoefficients::Bt601},
       {"unspecified triple", {2, 2, 2}, true, MediaColorPrimaries::Unknown,
        MediaTransferFunction::Unknown, MediaMatrixCoefficients::Unknown},
+      // BT.2020's 10/12-bit transfers are the BT.709 curve; CoreMedia names
+      // them ITU_R_709_2 and the same stream is admitted from MP4.
+      {"BT.2020 SDR, transfer 14", {9, 14, 9}, true, MediaColorPrimaries::Bt2020,
+       MediaTransferFunction::Bt709, MediaMatrixCoefficients::Bt2020Ncl},
+      {"BT.2020 SDR, transfer 15", {9, 15, 9}, true, MediaColorPrimaries::Bt2020,
+       MediaTransferFunction::Bt709, MediaMatrixCoefficients::Bt2020Ncl},
       // Refusals, each for its own reason.
       {"sRGB transfer", {1, 13, 1}, false, {}, {}, {}},
       {"BT.601 primaries", {1, 1, 5}, false, {}, {}, {}},
-      {"unknown transfer 14", {9, 14, 9}, false, {}, {}, {}},
+      {"unknown transfer 17", {9, 17, 9}, false, {}, {}, {}},
   };
   for (const Case &c : cases) {
     FixtureSpec spec;
