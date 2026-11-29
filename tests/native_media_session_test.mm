@@ -3101,7 +3101,17 @@ void testMetricsReportRequestedRate() {
   waitUntil([&] { return session->metrics().clockValid; }, "metrics publishes a clock");
   expect(session->metrics().clockRate == 1.0,
          "metrics reports the requested rate, preserving drift in the scheduling clock");
-  expect(session->stop(stopCommand(4)) == NativeMediaSessionCommandStatus::Accepted,
+  // A rate change while the clock already runs reaches the stretch stage
+  // without re-anchoring the clock, whose own state rate (this fixture's
+  // requestedRate 1.0) therefore stays stale. The metric must follow the
+  // transport rate the audio route accepted instead.
+  expect(session->setRunState({{{1}, {4}}, {7}, true, 1.5}) == NativeMediaSessionCommandStatus::Accepted,
+         "metrics fixture changes rate");
+  waitUntil([&] {
+    wake->video().signal(wake->video().context);
+    return session->metrics().clockRate == 1.5;
+  }, "metrics reports a rate changed while the clock runs");
+  expect(session->stop(stopCommand(5)) == NativeMediaSessionCommandStatus::Accepted,
          "metrics fixture stops");
   static_cast<void>(waitFact<protocol::Stopped>(*session, "metrics Stopped"));
 }
