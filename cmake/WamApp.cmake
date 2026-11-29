@@ -298,7 +298,9 @@ if(APPLE)
       src/qt/native_playback_owner.hpp
       src/qt/native_playback_owner.mm
       src/qt/native_media_session_adapter.hpp
-      src/qt/macos/qt_native_presentation_adapter.mm)
+      src/qt/macos/qt_native_presentation_adapter.mm
+      src/platform/macos/media_service_prewarm.hpp
+      src/platform/macos/media_service_prewarm.mm)
     target_compile_definitions(wam PRIVATE
       WAM_HAS_MACOS_NATIVE_PLAYBACK=1)
     if(WAM_NATIVE_BENCHMARK_TELEMETRY)

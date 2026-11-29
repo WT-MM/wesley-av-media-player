@@ -13,6 +13,7 @@
 #include "test_seams.hpp"
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
 #include "native_benchmark_telemetry.hpp"
+#include "platform/macos/media_service_prewarm.hpp"
 #include "platform/macos/native_embedding_support.hpp"
 #endif
 #if defined(Q_OS_MACOS)
@@ -85,6 +86,9 @@ class FileOpenRelay final : public QObject {
       return QObject::eventFilter(watched, event);
     }
     WAM_STARTUP_STAMP(FileOpenReceived);
+#if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
+    wam::macos::prewarmMediaServices();
+#endif
     const auto *open_event = static_cast<QFileOpenEvent *>(event);
     QUrl url = open_event->url();
     if (url.isEmpty() && !open_event->file().isEmpty())
@@ -222,6 +226,15 @@ static int runApplication(int argc, char *argv[]) {
   (void)wam::qt::NativeBenchmarkTelemetry::instance();
 #endif
   WAM_STARTUP_STAMP(MainEntered);
+#if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
+  // A launch carrying media (argv here, an Apple Event in FileOpenRelay) is
+  // about to open it: warm the decoder and audio services while Qt starts.
+  for (int index = 1; index < argc; ++index)
+    if (argv[index] != nullptr && argv[index][0] != '-' && argv[index][0] != '\0') {
+      wam::macos::prewarmMediaServices();
+      break;
+    }
+#endif
   // libmpv's public high-performance render API is OpenGL. Keep Qt Quick on
   // the same device so video can render directly into the scene graph target,
   // without a full-frame intermediate texture or CPU readback.
@@ -486,6 +499,7 @@ static int runApplication(int argc, char *argv[]) {
   }
 
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
+  wam::macos::finishMediaServicePrewarm();
   wam::macos::NativeEmbeddingSupport::drainRetirementsForProcessExit();
   // The event loop and QML surface are gone, so no later production callsite
   // can append a playback fact after this terminal stream commit.
