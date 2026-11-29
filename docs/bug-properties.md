@@ -14,13 +14,13 @@ commits, so one commit can contribute many rows.
 |---|---|
 | Fixed bugs in the ledger | 398 |
 | Covered by a property test, mutation-checked | 75 |
-| Covered in part (the pure half of the fix; each row says which) | 18 |
+| Covered in part (the pure half of the fix; each row says which) | 19 |
 | Duplicate of another row | 2 |
 | Not expressible as a property (GUI, hardware, device, timing, process, packaging) | 92 |
 | Needs a seam or fake before it can be driven | 119 |
-| Drivable today, property not written yet | 92 |
+| Drivable today, property not written yet | 91 |
 
-64 properties cover those 93 rows; one property often
+65 properties cover those 94 rows; one property often
 restates several fixes of the same rule, and two (TS-05, TS-06) are controls
 keyed to no row. Deduplication was a reading pass plus a lexical one and found
 only the 2 duplicates marked; a bug fixed in stages still appears once
@@ -194,6 +194,7 @@ this way and the worktree restored.
 | P-02 | For every ISO/IEC 23091-2 code 0..255 on each axis, code 2 alone reads as Unknown; every named value the decoder route spells round-trips through its CoreMedia extension; and wherever CoreVideo names a code point, the decoder route reads that name as the ISO mapping's value. Exhaustive; transfers 14 and 15 are a stated exception (see findings). | `tests/bug_properties_platform_test.cpp` | Primaries 2 mapped to OtherExplicit (B368): fails. Primaries 5 (EBU 3213) admitted as BT.601 (B242's too-wide mapping): fails. Primaries 9 mapped to BT.709: fails. |
 | P-03 | For every size, the untagged default is BT.601 matrix with SMPTE-C primaries exactly when the surface fits 1024x576, BT.709 otherwise, BT.709 transfer either way. | `tests/bug_properties_platform_test.cpp` | SD bound back to width <= 704 (the libavcodec route's rule, B088): 765/6000 fail. |
 | P-04 | For any track and output, an output that does not convert transfer and gamut refuses every transfer and primaries other than unknown/BT.709, and the verdict at rotation r is the verdict at r + 360k. A static_assert pins that the codec has no default. | `tests/bug_properties_platform_test.cpp` | PQ/HLG let through the scene-graph route (B203): 90/6000 fail. Primaries check removed: 162/6000. Rotation not normalised (B098): 747/6000. Codec defaulted to Unknown again (B068): the test no longer compiles. |
+| V-03 | For any 12-byte vpcC, the parser admits it exactly when it is version 1 with no flags or init data, profile 0 at 8 bits or 2 at 10, 4:2:0, with a supported SDR (or admitted HDR) colour description; it then reports exactly the record's profile, depth, range and colour, and the record built for the decoder reads back to the same facts. | `tests/bug_properties_config_test.cpp` | Range bit not read: 351/6000 fail. Range bit not written into the decoder's record: 351/6000. Description-present rule inverted: 1175/6000. |
 
 Two generator limits are deliberate and stated in the tests:
 
@@ -312,7 +313,7 @@ and the diff stat.
 | B098 | 7e69533 | nativePresentationRefusal re-laid out the layer as a side effect of being asked and did not normalise rotation | src/platform/macos/native_presentation_admission.hpp:nativePresentationRefusal | refusal is a pure function of (track, capabilities); rotation r and r mod 360 give the same answer | **Property P-04**, in part: the verdict is identical for every rotation r + 360k; the layer side effect is gone by construction (const arguments) and not observable |
 | B099 | 7e69533 | new presentation capabilities could be silently answered by a base-class default (arbiter forwarded nothing) | src/platform/macos/native_tracked_video_output.hpp (presentationCapabilities pure virtual) | arbiter's capabilities == active output's capabilities, field for field | Not written; needs a seam or fake first (needs fake outputs). Example tests today: tests/native_tracked_video_arbiter_test.mm |
 | B100 | 7e69533 | layer host/output error was dropped when the adapter fell back to the scene-graph GL route (silent regression to the costlier route) | src/qt/macos/qt_native_presentation_adapter.mm | every route fallback logs its cause | Not expressible (GUI layer host) |
-| B101 | 7e69533 | VideoToolbox reorder depth / bit depth / chroma came from separate raw hvcC/vpcC/av1C byte readers guarded by call order rather than the one parsed record | src/media/video_codec_configuration.cpp (neutral parser); src/platform/macos/video_toolbox_decoder.mm | decoder facts == parser facts for every valid record | Not written; drivable (parser takes bytes; generate avcC/hvcC/vpcC/av1C records). Example tests today: tests/video_codec_configuration_test.cpp; tests/video_toolbox_decoder_test.mm |
+| B101 | 7e69533 | VideoToolbox reorder depth / bit depth / chroma came from separate raw hvcC/vpcC/av1C byte readers guarded by call order rather than the one parsed record | src/media/video_codec_configuration.cpp (neutral parser); src/platform/macos/video_toolbox_decoder.mm | decoder facts == parser facts for every valid record | **Property V-03**, in part: the one vpcC parser reports exactly the record's facts and the record built for the decoder reads back the same; the VideoToolbox side (Objective-C++) and the hvcC/av1C records are not generated here |
 | B102 | f1d9f0b | nothing in production called recoverQuarantined(), so an audio graph quarantined while a device callback was inside it kept its envelope slot for the life of the process | src/platform/macos/native_audio_session.mm:create (quarantine drain); native_audio_output.mm | quarantined graphs whose callback has exited are released on the next create(); quarantine count does not grow monotonically | Not expressible (CoreAudio device callbacks; test seams exist). Example tests today: tests/native_audio_session_test.mm; tests/native_audio_output_test.mm |
 | B103 | f1d9f0b | clock, audio output, stop and silent-timebase activation failures were published without any stderr record | src/platform/macos/native_media_session.mm:publishFailure | every terminal failure emits exactly one stderr failure line naming its stage | Not written; needs a seam or fake first (session test with fake graph; capture stderr). Example tests today: tests/native_media_session_test.mm |
 | B104 | f1d9f0b | observationsPresentLocked() omitted the diagnostic and exact-draw slots that takeObservations()/Observations::empty() include, so presence and drain disagreed | src/platform/macos/native_media_session.mm:observationsPresentLocked | observationsPresent() == !takeObservations().empty() for every slot combination | Not written; needs a seam or fake first (session internals; needs test access). Example tests today: tests/native_media_session_test.mm |

@@ -103,11 +103,100 @@ void hevcRecordConventionsDoNotChangeAdmission() {
   });
 }
 
+
+// V-03 (B101, parser half): VideoToolbox's bit depth and chroma came from a
+// separate raw vpcC reader guarded by call order instead of the one parsed
+// record. Rule: for any 12-byte vpcC, the one parser admits it exactly when
+// it is version 1 with no flags or init data, profile 0 at 8 bits or profile
+// 2 at 10 bits, 4:2:0 siting, and a supported SDR (or, when HDR is admitted,
+// HDR) colour description; it then reports exactly the record's profile,
+// depth, range and colour; and the record the native decoder is configured
+// with (buildVp9CodecConfiguration) reads back to the same facts.
+void vpcCFactsAreTheRecordsFacts() {
+  forAll("V-03 a vpcC's facts are its fields, both ways", 0xE301, 6000,
+         [](Random& random, std::ostream& describe) {
+    std::array<std::uint8_t, kVideoCodecVpcCBytes> record{};
+    constexpr std::uint8_t kPrimaries[] = {1, 2, 5, 6, 9, 22};
+    constexpr std::uint8_t kTransfers[] = {1, 2, 6, 13, 14, 16, 18};
+    constexpr std::uint8_t kMatrices[] = {0, 1, 2, 5, 6, 9};
+    record[0] = random.chance(15, 16) ? 1U : 0U;
+    record[3] = random.chance(15, 16) ? 0U : 1U;
+    const auto depth = static_cast<std::uint8_t>(random.pick({8, 8, 10, 10, 12}));
+    // Mostly the legal pairing, so most records reach the fact comparison.
+    const auto profile = static_cast<std::uint8_t>(
+        random.chance(3, 4) ? (depth == 8 ? 0 : 2) : random.range(0, 3));
+    const auto chroma = static_cast<std::uint8_t>(
+        random.chance(3, 4) ? random.range(0, 1) : random.range(0, 3));
+    const bool full = random.chance(1, 2);
+    record[4] = profile;
+    record[5] = static_cast<std::uint8_t>(random.range(10, 62));
+    record[6] = static_cast<std::uint8_t>((depth << 4U) | (chroma << 1U) | (full ? 1U : 0U));
+    record[7] = random.pick(kPrimaries);
+    record[8] = random.pick(kTransfers);
+    record[9] = random.pick(kMatrices);
+    const bool hdr = random.chance(1, 2);
+    std::array<std::byte, kVideoCodecVpcCBytes> bytes{};
+    for (std::size_t index = 0; index < bytes.size(); ++index) {
+      bytes[index] = std::byte{record[index]};
+    }
+    VideoCodecConfigurationLimits limits;
+    limits.admitHighDynamicRangeColor = hdr;
+    const auto inspection = inspectVideoCodecConfiguration(
+        MediaCodec::Vp9, MediaCodecConfigurationKind::VpcC, bytes, limits);
+    // Model. SDR: the BT.709 or BT.601 families or unspecified.
+    const std::uint8_t p = record[7], t = record[8], m = record[9];
+    const bool sdr = (p == 1 || p == 2 || p == 6) && (t == 1 || t == 2 || t == 6) &&
+                     (m == 1 || m == 2 || m == 5 || m == 6);
+    const bool hdrOk = (p == 1 || p == 2 || p == 9) &&
+                       (t == 1 || t == 2 || t == 16 || t == 18) &&
+                       (m == 1 || m == 2 || m == 5 || m == 6 || m == 9);
+    const bool want = record[0] == 1U && record[3] == 0U &&
+                      ((profile == 0 && depth == 8) || (profile == 2 && depth == 10)) &&
+                      chroma <= 1 && (sdr || (hdr && hdrOk));
+    describe << "profile " << int(profile) << " depth " << int(depth) << " chroma "
+             << int(chroma) << " colour " << int(p) << "/" << int(t) << "/" << int(m)
+             << (hdr ? " hdr" : "") << " -> " << inspection.admitted()
+             << ", model " << want;
+    if (inspection.admitted() != want) {
+      return false;
+    }
+    if (!want) {
+      return true;
+    }
+    const VideoCodecConfigurationFacts& facts = *inspection.facts;
+    if (facts.profile != profile || facts.bitDepth != depth ||
+        facts.sampleFormat != (depth == 10 ? MediaVideoSampleFormat::Yuv420TenBit
+                                           : MediaVideoSampleFormat::Yuv420EightBit) ||
+        facts.color.fullRange != full || facts.color.colorPrimaries != p ||
+        facts.color.transferCharacteristics != t ||
+        facts.color.matrixCoefficients != m ||
+        facts.color.colorDescriptionPresent != (p != 2 || t != 2 || m != 2)) {
+      describe << "; facts differ from the record";
+      return false;
+    }
+    VideoCodecConfigurationFacts sized = facts;
+    sized.width = static_cast<std::uint32_t>(random.range(16, 4096));
+    sized.height = static_cast<std::uint32_t>(random.range(16, 2304));
+    std::array<std::byte, kVideoCodecVpcCBytes> rebuilt{};
+    if (!buildVp9CodecConfiguration(sized, rebuilt)) {
+      describe << "; decoder record not built";
+      return false;
+    }
+    const auto again = inspectVideoCodecConfiguration(
+        MediaCodec::Vp9, MediaCodecConfigurationKind::VpcC, rebuilt, limits);
+    describe << "; rebuilt " << again.admitted();
+    return again.admitted() && again.facts->profile == facts.profile &&
+           again.facts->bitDepth == facts.bitDepth &&
+           again.facts->sampleFormat == facts.sampleFormat &&
+           again.facts->color == facts.color;
+  });
+}
 }  // namespace
 
 int main() {
   inferredReorderDepthNeverRefuses();
   hevcRecordConventionsDoNotChangeAdmission();
+  vpcCFactsAreTheRecordsFacts();
   if (failures != 0) {
     std::cerr << failures << " codec configuration bug propert(ies) failed\n";
     return EXIT_FAILURE;
