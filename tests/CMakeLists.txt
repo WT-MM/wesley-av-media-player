@@ -438,6 +438,16 @@ add_test(NAME jobs COMMAND wam_jobs_test)
 add_executable(wam_bug_properties_app_test bug_properties_app_test.cpp)
 target_link_libraries(wam_bug_properties_app_test PRIVATE wam_app_core)
 add_test(NAME bug_properties_app COMMAND wam_bug_properties_app_test)
+add_executable(wam_bug_properties_qt_test bug_properties_qt_test.cpp)
+target_link_libraries(wam_bug_properties_qt_test PRIVATE wam_app_test_seams)
+if(APPLE)
+  # The metrics formatter is compiled only into the macOS app.
+  target_sources(wam_bug_properties_qt_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/qt/native_playback_metrics.cpp)
+  target_compile_definitions(wam_bug_properties_qt_test PRIVATE
+    WAM_BUG_PROPERTIES_METRICS=1)
+endif()
+add_test(NAME bug_properties_qt COMMAND wam_bug_properties_qt_test)
 
 add_executable(wam_state_test state_store_test.cpp)
 target_link_libraries(wam_state_test PRIVATE wam_app_core)
