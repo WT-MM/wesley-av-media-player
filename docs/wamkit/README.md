@@ -199,6 +199,13 @@ Public types: `wam_player_t`, `wam_request_id_t`, `wam_status_t`, `wam_state_t`,
 
 Initialize snapshot/capability `struct_size` to `sizeof` before copying. Initialize reserved fields to zero. All strings are UTF-8. Callback event/error strings are inline arrays; copying the complete event extends its lifetime. ABI v1 layouts and explicit numeric values are fixed; unknown future event kinds must be ignored. No public header imports Qt, C++ containers, native source contracts or decoder types.
 
+## Versioning
+
+- **ABI version** (`wam_abi_version()`, `WAM_CAPTION_*_v1`) changes only for a binary-incompatible change: a removed or re-signatured function, a changed struct layout, or a renumbered constant. Such a change ships as a new major framework version (`Versions/B`, `SOVERSION 2`) with new symbol names; v1 symbols are never silently repurposed.
+- **Additive changes stay v1:** new functions (added to `exports.txt` in the same change), new enum values, new event kinds (hosts already ignore unknown kinds), new fields appended to `struct_size`-versioned structs, and new Objective-C methods. The framework's minor version moves (`VERSION 1.x.0`).
+- **Swift overlay** (`WAMKitSwift`) is source, compiled into the host; it follows Swift semantic versioning on its own and may add API freely. Renaming or removing public overlay API is a breaking source change and is listed in release notes.
+- **Enforced in CTest:** `wamkit_abi` requires the exported symbol set to equal `exports.txt`; `wamkit_headers` requires each public header to compile alone in C11, C++17, Objective-C and Objective-C++ with `-Wall -Wextra -pedantic -Werror`, and compiles [wamkit_abi_layout.c](../../tests/wamkit_abi_layout.c), which freezes every v1 struct size, alignment, field offset, constant and function prototype. A failure there is an ABI break: revert it, or follow the major-version rule above. Never edit a frozen value to make it pass.
+
 ## Ordering, threads and time
 
 Every player operation, view access, observation change and handle retain/release requires AppKit main. Wrong-thread calls return `WAM_WRONG_THREAD`. The three global query functions are the exception. Source work runs on bounded native workers; graph destruction/join runs off main, with AppKit cleanup returned to main.
