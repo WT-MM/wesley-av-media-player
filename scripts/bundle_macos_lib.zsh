@@ -858,7 +858,7 @@ if [[ -e "$MEDIA_MANIFEST" || -L "$MEDIA_MANIFEST" ]]; then
 fi
 mkdir -p "$FRAMEWORKS" "$PLUGINS" "$RESOURCES" "$TOOLS" "$MODELS" ||
   return 1
-/bin/rm -f -- "$TOOLS/ffmpeg" "$TOOLS/whisper-cli" || return 1
+/bin/rm -f -- "$TOOLS/ffmpeg" "$TOOLS/ffprobe" "$TOOLS/whisper-cli" || return 1
 cp -f README.md THIRD_PARTY_NOTICES.md "$RESOURCES/" || return 1
 WAM_NATIVE_AVCODEC_PRESENT=0
 if [[ -f "$RESOURCES/native-ffmpeg/stage-built" ]]; then
@@ -899,6 +899,20 @@ if [[ -n "$FFMPEG_SOURCE" && -x "$FFMPEG_SOURCE" ]]; then
   cp -f "$FFMPEG_SOURCE" "$TOOLS/ffmpeg" || return 1
   chmod u+w "$TOOLS/ffmpeg" || return 1
   SOURCE_ORIGINS[$TOOLS/ffmpeg]="$FFMPEG_SOURCE"
+  # ffprobe ships with the ffmpeg it was built beside (the timeline editor
+  # probes imports with it), so the two tools are one FFmpeg build under one
+  # licence notice. WAM_FFPROBE_EXECUTABLE overrides the sibling.
+  FFPROBE_SOURCE="${WAM_FFPROBE_EXECUTABLE:-${FFMPEG_SOURCE:h}/ffprobe}"
+  if [[ ! -x "$FFPROBE_SOURCE" ]]; then
+    print -u2 "FFprobe not found beside FFmpeg at $FFPROBE_SOURCE"
+    print -u2 "Set WAM_FFPROBE_EXECUTABLE to the ffprobe of the same FFmpeg build"
+    return 1
+  fi
+  FFPROBE_SOURCE="${FFPROBE_SOURCE:A}"
+  validate_root_macho "$FFPROBE_SOURCE" "FFprobe source" || return 1
+  cp -f "$FFPROBE_SOURCE" "$TOOLS/ffprobe" || return 1
+  chmod u+w "$TOOLS/ffprobe" || return 1
+  SOURCE_ORIGINS[$TOOLS/ffprobe]="$FFPROBE_SOURCE"
 fi
 if [[ -x "$WHISPER_SOURCE" ]]; then
   WHISPER_SOURCE="${WHISPER_SOURCE:A}"
@@ -914,9 +928,9 @@ fi
 if [[ -s "$MODEL_SOURCE" && "${MODEL_SOURCE:A}" != "${MODELS:A}/ggml-base.en.bin" ]]; then
   cp -f "$MODEL_SOURCE" "$MODELS/ggml-base.en.bin" || return 1
 fi
-if [[ ! -x "$TOOLS/ffmpeg" || ! -x "$TOOLS/whisper-cli" ||
+if [[ ! -x "$TOOLS/ffmpeg" || ! -x "$TOOLS/ffprobe" || ! -x "$TOOLS/whisper-cli" ||
       ! -s "$MODELS/ggml-base.en.bin" ]]; then
-  print -u2 "Standalone package is missing FFmpeg, whisper-cli, or the caption model"
+  print -u2 "Standalone package is missing FFmpeg, FFprobe, whisper-cli, or the caption model"
   return 1
 fi
 typeset -A EDGE_DESTINATIONS
@@ -1028,6 +1042,10 @@ enqueue_load_context "$MPV_FALLBACK_DESTINATION" "$MPV_FALLBACK_SOURCE" \
 if [[ -x "$TOOLS/ffmpeg" ]]; then
   enqueue_load_context "$TOOLS/ffmpeg" "${SOURCE_ORIGINS[$TOOLS/ffmpeg]}" \
     "${SOURCE_ORIGINS[$TOOLS/ffmpeg]}"
+fi
+if [[ -x "$TOOLS/ffprobe" ]]; then
+  enqueue_load_context "$TOOLS/ffprobe" "${SOURCE_ORIGINS[$TOOLS/ffprobe]}" \
+    "${SOURCE_ORIGINS[$TOOLS/ffprobe]}"
 fi
 if [[ -x "$TOOLS/whisper-cli" ]]; then
   enqueue_load_context "$TOOLS/whisper-cli" \
@@ -1613,7 +1631,7 @@ if (( WAM_NATIVE_AVCODEC_PRESENT )); then
   fi
 fi
 
-if [[ ! -x "$TOOLS/ffmpeg" || ! -x "$TOOLS/whisper-cli" ]]; then
+if [[ ! -x "$TOOLS/ffmpeg" || ! -x "$TOOLS/ffprobe" || ! -x "$TOOLS/whisper-cli" ]]; then
   print -u2 "Packaging mutation removed a required tool's executable mode"
   return 1
 fi

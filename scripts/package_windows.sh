@@ -103,6 +103,10 @@ for compiler_dll in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
 done
 
 cp -f "$FFMPEG_EXECUTABLE" "$PACKAGE_DIR/tools/ffmpeg.exe"
+# The timeline editor probes imports with the ffprobe of the same build.
+FFPROBE_EXECUTABLE="${FFPROBE_EXECUTABLE:-$(dirname "$FFMPEG_EXECUTABLE")/ffprobe.exe}"
+test -f "$FFPROBE_EXECUTABLE"
+cp -f "$FFPROBE_EXECUTABLE" "$PACKAGE_DIR/tools/ffprobe.exe"
 cp -f "$WHISPER_EXECUTABLE" "$PACKAGE_DIR/tools/whisper-cli.exe"
 cp -f "$MODEL" "$PACKAGE_DIR/models/ggml-base.en.bin"
 cp -f README.md THIRD_PARTY_NOTICES.md "$PACKAGE_DIR/"
@@ -126,6 +130,7 @@ copy_mingw_dependencies() {
 
 copy_mingw_dependencies "$PACKAGE_DIR/WAM.exe" "$PACKAGE_DIR"
 copy_mingw_dependencies "$PACKAGE_DIR/tools/ffmpeg.exe" "$PACKAGE_DIR/tools"
+copy_mingw_dependencies "$PACKAGE_DIR/tools/ffprobe.exe" "$PACKAGE_DIR/tools"
 copy_mingw_dependencies "$PACKAGE_DIR/tools/whisper-cli.exe" "$PACKAGE_DIR/tools"
 
 # Qt loads platform, image, style, and QML plugins dynamically, so they do not
@@ -200,6 +205,7 @@ rm -f "$package_binary_list"
 
 echo "Verifying packaged FFmpeg runtime"
 "$PACKAGE_DIR/tools/ffmpeg.exe" -hide_banner -version >/dev/null
+"$PACKAGE_DIR/tools/ffprobe.exe" -hide_banner -version >/dev/null
 echo "Verifying packaged Whisper runtime"
 "$PACKAGE_DIR/tools/whisper-cli.exe" --help >/dev/null 2>&1
 echo "Verifying packaged WAM Qt/QML runtime"

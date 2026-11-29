@@ -200,7 +200,24 @@ if(WAM_DEV_FFMPEG_EXECUTABLE)
     DEPENDS "${WAM_DEV_FFMPEG_EXECUTABLE}"
     COMMENT "Staging FFmpeg into build/runtime for the development app"
     VERBATIM)
-  add_custom_target(wam_stage_ffmpeg DEPENDS "${WAM_STAGED_FFMPEG}")
+  # ffprobe from the same build, for the timeline editor's imports, staged
+  # the same way when it sits beside the staged ffmpeg.
+  get_filename_component(wam_ffmpeg_dir "${WAM_DEV_FFMPEG_EXECUTABLE}" DIRECTORY)
+  set(WAM_DEV_FFPROBE_EXECUTABLE "${wam_ffmpeg_dir}/ffprobe${CMAKE_EXECUTABLE_SUFFIX}")
+  set(wam_staged_tools "${WAM_STAGED_FFMPEG}")
+  if(EXISTS "${WAM_DEV_FFPROBE_EXECUTABLE}")
+    set(WAM_STAGED_FFPROBE "${CMAKE_CURRENT_BINARY_DIR}/runtime/ffprobe${CMAKE_EXECUTABLE_SUFFIX}")
+    add_custom_command(
+      OUTPUT "${WAM_STAGED_FFPROBE}"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/runtime"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${WAM_DEV_FFPROBE_EXECUTABLE}" "${WAM_STAGED_FFPROBE}"
+      DEPENDS "${WAM_DEV_FFPROBE_EXECUTABLE}"
+      COMMENT "Staging ffprobe into build/runtime for the development app"
+      VERBATIM)
+    list(APPEND wam_staged_tools "${WAM_STAGED_FFPROBE}")
+  endif()
+  add_custom_target(wam_stage_ffmpeg DEPENDS ${wam_staged_tools})
   add_dependencies(wam wam_stage_ffmpeg)
 else()
   # Not an error: WAM runs without FFmpeg and only export needs it, so a

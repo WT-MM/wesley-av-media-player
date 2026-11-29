@@ -37,7 +37,7 @@ set -euo pipefail
 target="${@: -1}"
 if [[ "$1" == -b ]]; then target="$2"; fi
 case "${target:t}" in
-  WAM|ffmpeg|whisper-cli)
+  WAM|ffmpeg|ffprobe|whisper-cli)
     print -r -- "Mach-O 64-bit arm64 executable"
     ;;
   *.dylib|QtFixture)
@@ -238,6 +238,8 @@ write_image() {
 
 write_image "$source_root/ffmpeg" \
   'LOAD=/usr/lib/libSystem.B.dylib' 'MINOS=13.0'
+write_image "$source_root/ffprobe" \
+  'LOAD=/usr/lib/libSystem.B.dylib' 'MINOS=13.0'
 write_image "$source_root/whisper-cli" \
   'LOAD=/usr/lib/libSystem.B.dylib' 'MINOS=13.0'
 write_image "$source_root/libmpv.2.dylib" \
@@ -248,7 +250,7 @@ write_image "$source_root/libmpv.2.dylib" \
 write_image "$source_root/libfixture.1.dylib" \
   'ID=/fixture/libfixture.1.dylib' \
   'LOAD=/usr/lib/libSystem.B.dylib' 'MINOS=13.0'
-chmod +x "$source_root/ffmpeg" "$source_root/whisper-cli"
+chmod +x "$source_root/ffmpeg" "$source_root/ffprobe" "$source_root/whisper-cli"
 
 export PATH="$fake_bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export WAM_FIXTURE_BIN="$fake_bin"
@@ -539,6 +541,7 @@ old_success_id="$(stat -f '%d:%i' "$success_app")"
 [[ "$(stat -f '%d:%i' "$success_app")" != "$old_success_id" ]]
 [[ -x "$success_app/Contents/MacOS/WAM" ]]
 [[ -x "$success_app/Contents/Resources/tools/ffmpeg" ]]
+[[ -x "$success_app/Contents/Resources/tools/ffprobe" ]]
 [[ -x "$success_app/Contents/Resources/tools/whisper-cli" ]]
 grep -qxF "$WAM_MPV_FALLBACK_DYLIB" \
   "$success_app/Contents/Resources/wam-media-libraries.manifest"

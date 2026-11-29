@@ -8,7 +8,8 @@ notices continue to apply; WAM does not relicense them.
   https://www.qt.io/licensing
 - mpv / libmpv — GPL-2.0-or-later by default; LGPL configurations require a
   deliberately different build: https://github.com/mpv-player/mpv
-- FFmpeg — LGPL-2.1-or-later, or GPL-2.0-or-later when GPL components are
+- FFmpeg (the bundled `ffmpeg` and `ffprobe` executables, one build) —
+  LGPL-2.1-or-later, or GPL-2.0-or-later when GPL components are
   enabled. The package-manager builds used during development may enable GPL
   codecs: https://ffmpeg.org/legal.html
 - wam-wmcodecs (`third_party/wam-wmcodecs`, built as `libwam-wmcodecs.dylib`)
