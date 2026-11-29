@@ -353,7 +353,11 @@ public final class WAMKitPlayer: ObservableObject {
             return event.result == WAM_QUARANTINED ? CloseOutcome.quarantined : .completed
         }
         closeTask = task
-        return try await task.value
+        do { return try await task.value } catch {
+            // A close that was never accepted (e.g. backpressure) may be retried.
+            if let error = error as? WAMKitError, ![.failed, .superseded, .cancelled].contains(error.kind) { closeTask = nil }
+            throw error
+        }
     }
 
     /// A new ordered stream of every later event. It finishes when the player

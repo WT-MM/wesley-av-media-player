@@ -67,9 +67,21 @@ subtitles, thumbnails/frame export, network URLs, preview scrubbing.
 
 | # | Increment | Status |
 |---|---|---|
-| 1 | Swift overlay `WAMKitSwift`: `@MainActor WAMKitPlayer` with async commands resolved by request id, typed `WAMKitError` with stable codes, `WAMTime`, observable state, `AsyncStream` events, `WAMVideoView` SwiftUI representable; a behavioural check that runs it against synthetic media | planned |
-| 2 | Minimal SwiftUI quick-start sample in `examples/WAMKitQuickStart`, an external package consumer; README quick-start that a test proves is byte-identical to the sample and builds it | planned |
-| 3 | ABI stability tooling: frozen struct layout and enum values test, per-header self-containment (C, C++, ObjC, pedantic), versioning policy | planned |
-| 4 | Distribution: zipped XCFramework plus checksum and a remote-style manifest snippet | planned |
-| 5 | Objective-C facade completeness (volume, mute, rate, stop, snapshot) | planned |
+| 1 | Swift overlay `WAMKitSwift`: `@MainActor WAMKitPlayer` with async commands resolved by request id, typed `WAMKitError` with stable codes, `WAMTime`, observable state, `AsyncStream` events, `WAMVideoView` SwiftUI representable; a behavioural check that runs it against synthetic media | done — `WAMKitSwift`, `wamkit_swift_check` |
+| 2 | Minimal SwiftUI quick-start sample in `examples/WAMKitQuickStart`, an external package consumer; README quick-start that a test proves is byte-identical to the sample and builds it | done — `examples/WAMKitQuickStart`, `wamkit_quickstart` |
+| 3 | ABI stability tooling: frozen struct layout and enum values test, per-header self-containment (C, C++, ObjC, pedantic), versioning policy | done — `tests/wamkit_abi_layout.c`, `wamkit_headers`, README "Versioning" |
+| 4 | Distribution: zipped XCFramework plus checksum and a remote-style manifest snippet | done — `scripts/archive_wamkit.py`, `wamkit_distribution` (local zip binary target; remote URL form generated, not exercised) |
+| 5 | Objective-C facade completeness (volume, mute, rate, stop, snapshot) | done — `wamkit_objc` |
 | — | Track selection, subtitles, thumbnails, network URLs | not planned here (engine work) |
+
+## Next, in order
+
+1. Fold `WAMKitSwiftHost` onto the overlay (it still drives the raw C ABI) once
+   its metrics harness can be expressed through `events()`.
+2. Track selection, as DESIGN.md specifies: item-scoped stable track ids in a
+   prepared-item snapshot, selection plumbed through preparation, and
+   `TrackSwitchRequiresReopen` until live switching exists. Needs
+   `src/platform/macos` session work.
+3. Thumbnails / frame capture through a bounded, off-main request API.
+4. Clean-machine and macOS 14 validation of the package (currently arm64,
+   macOS 26 floor from the bundled libvpx).
