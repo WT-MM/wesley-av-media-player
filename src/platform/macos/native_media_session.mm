@@ -2141,8 +2141,14 @@ if (result != NativeAudioSessionProgress::Done) {
       // render callback publishes, not from this command. The live
       // preserve-pitch preference rides on the same command because it is
       // part of the same decision, and it is equally soft.
-      static_cast<void>(authority->setRate(
-          protocol::nativeRateRatio(issued.rate), issued.preservePitch));
+      // The metric reports this accepted intent. The clock's own state rate
+      // is only refreshed on anchor/run, so after a rate change while running
+      // it would keep naming the previous speed.
+      if (authority->setRate(protocol::nativeRateRatio(issued.rate),
+                             issued.preservePitch) ==
+          NativeAudioSessionProgress::Done) {
+        acceptedRate = protocol::nativeRateRatio(issued.rate).toDouble();
+      }
       const NativeAudioSessionProgress result = authority->setPaused(issued.paused);
 #if defined(WAM_NATIVE_BENCHMARK_TELEMETRY)
       if (!issued.paused && silentTimebase == nullptr &&
@@ -2951,7 +2957,7 @@ if (result != NativeAudioSessionProgress::Done) {
       static_assert(sizeof(mediaSecondsBits) == sizeof(clock.mediaSeconds));
       std::memcpy(&mediaSecondsBits, &clock.mediaSeconds,
                   sizeof(mediaSecondsBits));
-      std::memcpy(&rateBits, &clock.requestedRate, sizeof(rateBits));
+      std::memcpy(&rateBits, &acceptedRate, sizeof(rateBits));
       metricsMediaSecondsBits.store(mediaSecondsBits,
                                     std::memory_order_relaxed);
       metricsClockRateBits.store(rateBits, std::memory_order_relaxed);
@@ -3425,6 +3431,8 @@ if (result != NativeAudioSessionProgress::Done) {
   std::atomic<std::uint64_t> metricsAudioRenderedFrames{0};
   std::atomic<std::uint64_t> metricsMediaSecondsBits{0};
   std::atomic<std::uint64_t> metricsClockRateBits{0};
+  // Worker only: the transport rate the audio route last accepted.
+  double acceptedRate{1.0};
   protocol::Prepare prepareCommand{};
   protocol::Start startCommand{};
   protocol::SetRunState runCommand{};
