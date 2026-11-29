@@ -318,6 +318,13 @@ Item {
                             tip: "Lock " + header.modelData.name
                             onFlipped: view.editor.setTrackFlag(header.modelData.index, "locked", !header.modelData.locked)
                         }
+                        // Sync lock: ripple edits elsewhere move this track too.
+                        TrackToggle {
+                            glyph: "sync"
+                            on: header.modelData.syncLocked === true
+                            tip: "Sync-lock " + header.modelData.name
+                            onFlipped: view.editor.setTrackFlag(header.modelData.index, "synclock", !header.modelData.syncLocked)
+                        }
                         TrackToggle {
                             visible: header.video
                             glyph: header.modelData.hidden ? "eyeOff" : "eye"

@@ -128,6 +128,13 @@ class EditorController final : public QObject {
   // seconds, -1 when unset), and which of its picture and sound an edit
   // takes. Insert / Overwrite resolve those marks with the timeline's
   // In/Out (or the playhead) by the Rust core's three-point rules.
+  // The two-up trim view while a roll or ripple trim is dragged: the
+  // outgoing clip's last frame (left) beside the incoming clip's first
+  // (right), live, in the program monitor's two sessions -- {"active",
+  // "left", "right" (whether each side has a clip), "leftName",
+  // "rightName", "leftAt", "rightAt" (source seconds), "top" (the session
+  // index showing the right side)}.
+  Q_PROPERTY(QVariantMap trimView READ trimView NOTIFY trimViewChanged)
   Q_PROPERTY(int sourceMedia READ sourceMedia NOTIFY sourceChanged)
   Q_PROPERTY(QString sourceName READ sourceName NOTIFY sourceChanged)
   Q_PROPERTY(bool sourceHasVideo READ sourceHasVideo NOTIFY sourceChanged)
@@ -358,6 +365,13 @@ public:
   [[nodiscard]] int targetAudio() const { return target_audio_; }
   Q_INVOKABLE void setTarget(int track);
 
+  // The two-up trim view for a drag of `clipId`'s leading or trailing edge
+  // by `deltaSeconds` (a roll moves the neighbour's edge too; a ripple trim
+  // leaves it); endTrimView restores the program picture.
+  Q_INVOKABLE void showTrimView(int clipId, bool leading, double deltaSeconds, bool roll);
+  Q_INVOKABLE void endTrimView();
+  [[nodiscard]] QVariantMap trimView() const;
+
   // Source monitor. loadSource opens a bin item there (titles excepted) and
   // shows the Source tab, back at its remembered marks and position.
   Q_INVOKABLE bool loadSource(int mediaId);
@@ -420,6 +434,7 @@ signals:
   void overlayChanged();
   void recoveryChanged();
   void sourceChanged();
+  void trimViewChanged();
   void sourcePositionChanged();
   void sourceMarksChanged();
   // One line per finished import and export, for the test seam's receipts.
@@ -599,6 +614,12 @@ private:
   int queue_running_ = -1;
   void startQueued();
   bool startExport(QueuedExport &job);
+  struct TrimView {
+    bool left = false, right = false;
+    double left_at = 0, right_at = 0;
+    QString left_name, right_name;
+  };
+  std::optional<TrimView> trim_view_;
   // The Source monitor's state (see the properties).
   PlayerController *source_ = nullptr;
   std::uint32_t source_media_ = 0;
