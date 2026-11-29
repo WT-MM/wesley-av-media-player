@@ -21,6 +21,17 @@ namespace {
 constexpr std::size_t kMaxLineBytes =
     2U * StateStore::kMaxSourceBytes + 128U;
 constexpr std::size_t kMaxRecords = StateStore::kMaxPositions + 32U;
+// save() writes nine preference records plus one record per position, each
+// position as `position "<escaped source>" <seconds>`. Everything it can emit
+// must fit the budgets load() enforces, or a file this build wrote would be
+// refused by this build.
+constexpr std::size_t kSavedPreferenceRecords = 9U;
+static_assert(kMaxRecords >= StateStore::kMaxPositions + kSavedPreferenceRecords);
+static_assert(kMaxLineBytes >=
+              9U + 2U + 2U * StateStore::kMaxSourceBytes + 1U + 32U);
+static_assert(StateStore::kMaxFileBytes >=
+              (StateStore::kMaxPositions + kSavedPreferenceRecords) *
+                  (kMaxLineBytes + 1U));
 
 bool lineSafeSource(std::string_view source) noexcept {
   return std::none_of(source.begin(), source.end(), [](char character) {
@@ -341,6 +352,10 @@ bool StateStore::save() const {
     output << "scroll_gestures " << (snapshot.scroll_gestures ? 1 : 0)
            << '\n';
     output << "max_volume " << snapshot.maximum_volume << '\n';
+    // Enough digits to read back the same double. The number keeps the
+    // stream's general notation, which every earlier build's `>> double`
+    // reader parses, and at most 24 characters fits kMaxLineBytes.
+    output << std::setprecision(std::numeric_limits<double>::max_digits10);
     for (const auto* entry : oldest_first)
       output << "position " << std::quoted(entry->first) << ' '
              << entry->second.seconds << '\n';

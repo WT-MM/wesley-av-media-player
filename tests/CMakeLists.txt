@@ -306,6 +306,59 @@ if(TARGET wam_native_core)
   target_link_libraries(wam_native_pcm_ring_test PRIVATE wam_native_core_test_seams)
   add_test(NAME native_pcm_ring COMMAND wam_native_pcm_ring_test)
 
+  # Implicit-invariant checks catalogued in docs/invariants.md: exhaustive
+  # enumerations of small domains plus seeded property sweeps.
+  foreach(WAM_INVARIANT_AREA IN ITEMS time ring bitreader router fuzz)
+    add_executable(wam_invariants_${WAM_INVARIANT_AREA}_test
+      invariants_${WAM_INVARIANT_AREA}_test.cpp)
+    target_link_libraries(wam_invariants_${WAM_INVARIANT_AREA}_test PRIVATE
+      wam_native_core_test_seams)
+    target_compile_features(wam_invariants_${WAM_INVARIANT_AREA}_test PRIVATE
+      cxx_std_20)
+    target_compile_options(wam_invariants_${WAM_INVARIANT_AREA}_test PRIVATE
+      -Wall -Wextra -Wpedantic)
+    add_test(NAME invariants_${WAM_INVARIANT_AREA}
+      COMMAND wam_invariants_${WAM_INVARIANT_AREA}_test)
+  endforeach()
+
+  add_executable(wam_invariants_counterexamples_test
+    invariants_counterexamples_test.cpp)
+  target_link_libraries(wam_invariants_counterexamples_test PRIVATE
+    wam_native_core_test_seams)
+  target_compile_features(wam_invariants_counterexamples_test PRIVATE
+    cxx_std_20)
+  target_compile_options(wam_invariants_counterexamples_test PRIVATE
+    -Wall -Wextra -Wpedantic)
+  # Counterexamples, all fixed (docs/invariants.md), kept as ordinary
+  # regression tests.
+  foreach(WAM_COUNTEREXAMPLE IN ITEMS
+      vorbis-lacing-reads-past-span
+      mp4-largesize-wrap-never-terminates
+      matroska-subtitle-time-overflows
+      cue-lookup-depends-on-hint
+      cue-lookup-misses-covering-cue
+      tx3g-spans-ignore-trimmed-prefix
+      tx3g-style-cap-is-per-box
+      running-clock-rate-fails-its-own-proof
+      annexb-keeps-trailing-zeros
+      annexb-zero-length-nal-drops-slice
+      pes-header-length-above-246-refused
+      router-drops-ended-after-rate-change
+      router-swallows-open-after-failed-stop)
+    add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
+      COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
+  endforeach()
+
+  # Machine-checked proofs, run only where z3 is already installed.
+  find_program(WAM_Z3 z3)
+  if(WAM_Z3)
+    add_test(NAME invariants_proof_matroska_frames_no_overflow
+      COMMAND ${WAM_Z3} -T:300
+        ${CMAKE_CURRENT_SOURCE_DIR}/invariants_proofs/matroska_frames_no_overflow.smt2)
+    set_tests_properties(invariants_proof_matroska_frames_no_overflow
+      PROPERTIES PASS_REGULAR_EXPRESSION "^unsat")
+  endif()
+
   add_executable(wam_native_audio_render_core_test
     native_audio_render_core_test.cpp)
   target_link_libraries(wam_native_audio_render_core_test PRIVATE
@@ -389,6 +442,23 @@ add_test(NAME jobs COMMAND wam_jobs_test)
 add_executable(wam_state_test state_store_test.cpp)
 target_link_libraries(wam_state_test PRIVATE wam_app_core)
 add_test(NAME state_store COMMAND wam_state_test)
+
+# Implicit-invariant checks for the state store (docs/invariants.md S1..S5).
+add_executable(wam_invariants_state_test invariants_state_test.cpp)
+target_link_libraries(wam_invariants_state_test PRIVATE wam_app_core)
+target_compile_options(wam_invariants_state_test PRIVATE
+  -Wall -Wextra -Wpedantic)
+add_test(NAME invariants_state
+  COMMAND wam_invariants_state_test ${CMAKE_CURRENT_BINARY_DIR})
+# Fixed state counterexamples (docs/invariants.md S1b, S5b), kept as ordinary
+# regression tests.
+foreach(WAM_STATE_COUNTEREXAMPLE IN ITEMS
+    position-precision
+    gate-exception-leaves-phantom-timer)
+  add_test(NAME invariants_counterexample_state-${WAM_STATE_COUNTEREXAMPLE}
+    COMMAND wam_invariants_state_test ${CMAKE_CURRENT_BINARY_DIR}
+            ${WAM_STATE_COUNTEREXAMPLE})
+endforeach()
 
 # The pointer-scroll gesture model links no Qt at all: normalization, axis
 # lock and the 100% detent are decided there and proved here without a GUI.

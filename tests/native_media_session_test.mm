@@ -3569,6 +3569,48 @@ void testStopWinsEndedPreviewPresentationCompletion() {
          "late ended-preview completion cannot resurrect after exact Stop");
 }
 
+// M7 (docs/invariants.md). The Router mints a newer run-state serial (a speed,
+// pause or pitch change) after the worker publishes Ended but before the owner
+// drains it. The session answers that command Ignored, so the Ended it still
+// holds must carry the newer stamp: the Router matches Ended exactly and would
+// otherwise discard it as stale, and EOF would never reach the controller.
+void testUndrainedEndedTakesNewerRunStamp() {
+  auto state = std::make_shared<GraphState>();
+  state->descriptor = descriptor();
+  std::shared_ptr<NativeMediaSessionWake> wake;
+  auto session = sessionFor(&state, &wake);
+  prepareStartedPausedForPreview(*session);
+
+  state->clockPosition.store(9.5, std::memory_order_release);
+  state->blockCapacity.store(false, std::memory_order_release);
+  wake->video().signal(wake->video().context);
+  waitUntil(
+      [&] {
+        const NativeMediaSessionFacts facts =
+            NativeMediaSessionTestAccess::facts(*session);
+        return facts.endedProofPublished && facts.factPending;
+      },
+      "undrained-Ended fixture holds Ended in the outbox");
+  expect(session->setRunState({{{1}, {4}}, {7}, true, 1.5}) ==
+             NativeMediaSessionCommandStatus::Ignored,
+         "a run command after Ended stays inert");
+  const protocol::Ended ended = waitFact<protocol::Ended>(
+      *session, "undrained-Ended fixture publishes Ended");
+  expect(ended.stamp == protocol::Stamp{{1}, {4}} &&
+             ended.generation == protocol::Generation{7} &&
+             ended.finalPositionSeconds == 9.5,
+         "undrained Ended carries the newer run stamp the Router minted");
+  expect(session->setRunState({{{1}, {5}}, {7}, true, 1.0}) ==
+                 NativeMediaSessionCommandStatus::Ignored &&
+             !NativeMediaSessionTestAccess::facts(*session).factPending,
+         "a drained Ended is not republished by a later command");
+  expect(session->stop(stopCommand(6)) ==
+             NativeMediaSessionCommandStatus::Accepted,
+         "undrained-Ended fixture Stop accepted");
+  static_cast<void>(waitFact<protocol::Stopped>(
+      *session, "undrained-Ended fixture retires"));
+}
+
 void testStopPrecedesQuiescingNaturalEnd() {
   auto state = std::make_shared<GraphState>();
   state->descriptor = descriptor();
@@ -3810,12 +3852,14 @@ void testDispatcherFailureUsesLatestQueuedStamp() {
   concurrentCommand.join();
   const protocol::Failed failed = waitFact<protocol::Failed>(
       *session, "queued dispatcher failure publishes");
-  expect(failed.stamp == protocol::Stamp{{1}, {4}},
-         "dispatcher failure uses latest accepted queued run stamp");
+  // The racing {1,5} reached the session while Failed was still undrained,
+  // so the Router has already moved to serial 5: Failed must carry it (M7).
+  expect(failed.stamp == protocol::Stamp{{1}, {5}},
+         "an undrained dispatcher failure takes the newer run stamp");
   expect(commandStatus.load(std::memory_order_acquire) ==
              static_cast<int>(NativeMediaSessionCommandStatus::Ignored),
          "command blocked on failure transaction becomes inert");
-  expect(session->stop(stopCommand(5)) ==
+  expect(session->stop(stopCommand(6)) ==
              NativeMediaSessionCommandStatus::Accepted,
          "queued dispatcher failure Stop accepted");
   static_cast<void>(waitFact<protocol::Stopped>(
@@ -3993,6 +4037,7 @@ int main(int argc, char** argv) {
   testExhaustionStopsAudioBeforeOneEnded();
   testNearEndCommitHoldsEndingUntilItsRunStateLands();
   testStopWinsEndedPreviewPresentationCompletion();
+  testUndrainedEndedTakesNewerRunStamp();
   testStopPrecedesQuiescingNaturalEnd();
   testStopAcceptedBeforeLiveIssuePreventsMutation();
   testPendingAtStartSetsBaselineAndPreRunDrawRetains();

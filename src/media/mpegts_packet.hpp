@@ -468,7 +468,7 @@ struct PesHeader {
   // which ISO/IEC 13818-1 permits only for video elementary streams.
   std::uint16_t packetLength{0};
   std::uint8_t streamId{0};
-  std::uint8_t headerBytes{0};  // total bytes before the payload begins
+  std::uint16_t headerBytes{0};  // total bytes before the payload, 6..264
   bool hasPts{false};
   bool hasDts{false};
   bool dataAlignment{false};
@@ -572,7 +572,8 @@ struct AnnexBNal {
   std::uint8_t type{0};         // H.264 nal_unit_type or HEVC nal type
 };
 
-// Locates the NAL beginning at or after `from`. Returns false at end of span.
+// Locates the NAL beginning at or after `from`, skipping empty ones, so a
+// returned NAL always has size > 0. Returns false at end of span.
 [[nodiscard]] bool nextAnnexBNal(std::span<const std::byte> unit,
                                  std::uint32_t from, MediaCodec codec,
                                  AnnexBNal& nal) noexcept;

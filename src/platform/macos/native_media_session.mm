@@ -866,6 +866,48 @@ struct NativeMediaSession::Impl final {
     return true;
   }
 
+  // A terminal Ended or Failed the owner has not taken yet has not reached the
+  // Router either, and the Router has just minted `command` past the stamp it
+  // carries, so it would discard the fact as stale. Restamp the held fact with
+  // the newer command, as the `ending` branch of setRunState does for
+  // endingStamp. Owner commands and takeObservations() both run under `mutex`
+  // (and on the main thread), so "still held here" means "not yet seen".
+  void restampUndrainedTerminalLocked(
+      const protocol::SetRunState &command) noexcept {
+    const protocol::Stamp held = latestAcceptedStamp;
+    if (!protocol::follows(held, command.stamp)) {
+      return;
+    }
+    bool restamped = false;
+    const auto restampFailed = [&](protocol::Failed &failed) noexcept {
+      if (failed.stamp == held) {
+        failed.stamp = command.stamp;
+        restamped = true;
+      }
+    };
+    if (factMailbox.has_value()) {
+      if (auto *ended = std::get_if<protocol::Ended>(&*factMailbox)) {
+        if (ended->stamp == held && ended->generation == command.generation) {
+          ended->stamp = command.stamp;
+          endingStamp = command.stamp;
+          restamped = true;
+        }
+      } else if (auto *failed = std::get_if<protocol::Failed>(&*factMailbox)) {
+        restampFailed(*failed);
+      }
+    }
+    if (pendingFailure.has_value()) {
+      restampFailed(*pendingFailure);
+    }
+    if (!restamped) {
+      return;
+    }
+    if (diagnosticSlot.has_value() && diagnosticSlot->stamp == held) {
+      diagnosticSlot->stamp = command.stamp;
+    }
+    latestAcceptedStamp = command.stamp;
+  }
+
   void publishPendingFailure() noexcept {
     bool inserted = false;
     {
@@ -3009,10 +3051,13 @@ if (result != NativeAudioSessionProgress::Done) {
     if (!clock.valid || clock.generation != runGeneration.value) {
       return;
     }
+    // The proof states the transport rate, as a paused proof does. A running
+    // snapshot's `rate` is the measured slope of a whole-tick host span, which
+    // can land just outside the admitted window at exactly 0.25x or 4x.
     const protocol::AudioClockProof proof{
         runStamp, runGeneration,
         protocol::AudioClockAnchorId{clock.publicationSerial},
-        clock.mediaSeconds, false, clock.rate};
+        clock.mediaSeconds, false, clock.requestedRate};
     if (!protocol::valid(proof)) {
       return;
     }
@@ -3771,6 +3816,7 @@ NativeMediaSessionCommandStatus NativeMediaSession::setRunState(
       return NativeMediaSessionCommandStatus::Ignored;
     }
     if (impl_->published.liveFailed || impl_->published.ended) {
+      impl_->restampUndrainedTerminalLocked(command);
       return NativeMediaSessionCommandStatus::Ignored;
     }
     if (impl_->commitPendingLocked() || impl_->commitReadySlot.has_value()) {

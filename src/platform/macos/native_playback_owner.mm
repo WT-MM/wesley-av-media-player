@@ -759,6 +759,16 @@ void NativePlaybackOwner::consumeLifecycle(const NativeMediaSessionFact& fact, b
       if (event.reason == native_protocol::FailureReason::Preparation &&
           transition.action && transition.action->kind == playback_router::ActionKind::CreateFallback) {
         retireNativeSession([this, transition] { execute(transition); });
+      } else if (router_.snapshot().state ==
+                 playback_router::State::NativeStopFailed) {
+        // The exact Stopped proof can no longer arrive. Retire the session the
+        // way the stop watchdog does, then release the lineage so an open
+        // queued behind the failed Stop is started rather than swallowed.
+        execute(std::move(transition));
+        retireNativeSession([this] {
+          nativeStop_.reset();
+          execute(router_.retireStoppingAfterSynchronousTeardown(nextTick()));
+        });
       } else {
         execute(std::move(transition));
       }
