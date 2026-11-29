@@ -300,6 +300,15 @@ public:
   void bindSettings(const AppSettings &settings);
 
   Q_INVOKABLE bool open(const QUrl &source);
+  // Opens at `seconds`, paused or playing, as one request: the native route
+  // starts there and never plays from zero first. True only when the native
+  // route took it; on the compatibility route (or with no native engine)
+  // nothing happens and the caller opens and seeks as usual. For the
+  // timeline editor, whose cues are always "this frame of this file".
+  bool openAt(const QUrl &source, double seconds, bool paused);
+  // Whether the native engine owns transport right now (otherwise the
+  // compatibility route does, or nothing is open).
+  [[nodiscard]] bool playingNatively() const { return nativeRouteActive(); }
   Q_INVOKABLE void play();
   Q_INVOKABLE void pause();
   Q_INVOKABLE void togglePlayPause();

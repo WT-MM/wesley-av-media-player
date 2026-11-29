@@ -402,6 +402,32 @@ constexpr Verb kVerbs[] = {
          if (target.isValid()) static_cast<void>(window->controller()->open(target));
        }
      }},
+    // openseek:<i>:<seconds>:<path>: open, pause in the same turn, and seek to
+    // <seconds> once the open has landed (duration known, not loading, has
+    // media) -- the public-API sequence behind docs/EDITOR.md's open/seek
+    // race. Reports WAM_TEST_OPENSEEK when the seek is issued.
+    {QLatin1StringView("openseek"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       const QUrl target = c.resolve(c.tail(3));
+       if (window == nullptr || !target.isValid()) return;
+       PlayerController *player = window->controller();
+       const double seconds = c.number(2);
+       auto issued = std::make_shared<bool>(false);
+       auto connections = std::make_shared<std::vector<QMetaObject::Connection>>();
+       const auto attempt = [player, seconds, issued, connections] {
+         if (*issued || player->duration() <= 0.0 || player->loading() || !player->hasMedia()) return;
+         *issued = true;
+         for (const auto &connection : *connections) QObject::disconnect(connection);
+         player->pause();
+         player->seekTo(seconds);
+         Report(QLatin1StringView("OPENSEEK")).add("seconds", seconds);
+       };
+       connections->push_back(QObject::connect(player, &PlayerController::durationChanged, player, attempt));
+       connections->push_back(QObject::connect(player, &PlayerController::loadingChanged, player, attempt));
+       connections->push_back(QObject::connect(player, &PlayerController::hasMediaChanged, player, attempt));
+       static_cast<void>(player->open(target));
+       player->pause();
+     }},
     // close:<i>: the user close path, including playback teardown.
     {QLatin1StringView("close"), [](const VerbContext &c) {
        if (PlayerWindow *window = c.window())

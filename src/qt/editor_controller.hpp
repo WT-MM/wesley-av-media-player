@@ -251,6 +251,8 @@ private:
     QUrl source;
     Ticks seconds_ticks = 0;
     bool play = false;
+    // Opened by openAt (already at the frame, paused or playing as asked).
+    bool openedAt = false;
   };
   std::optional<PendingCue> pending_cue_;
   // Wall-clock playback across a gap in the video track.

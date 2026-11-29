@@ -1003,6 +1003,7 @@ PlayerController *EditorController::ensureViewer() {
     connect(preview_, &PlayerController::durationChanged, this, &EditorController::applyPendingCue);
     connect(preview_, &PlayerController::playingChanged, this, &EditorController::applyPendingCue);
     connect(preview_, &PlayerController::loadingChanged, this, &EditorController::applyPendingCue);
+    connect(preview_, &PlayerController::hasMediaChanged, this, &EditorController::applyPendingCue);
     emit previewPlayerChanged();
   }
   return preview_;
@@ -1042,6 +1043,14 @@ void EditorController::cueViewer(const ed::Clip &clip, Ticks source_time, bool p
   current_clip_ = clip.id;
   const QUrl source = QUrl::fromLocalFile(fromUtf8(media->path));
   if (player->source() != source || !player->hasMedia()) {
+    // One request -- this file, this frame, paused or playing -- so nothing
+    // races the open's own start (docs/EDITOR.md, "open/seek race").
+    if (player->openAt(source, ed::toSeconds(source_time), !play)) {
+      // Kept armed for the compatibility route, which does not apply an
+      // open's start position; a native open lands on the frame itself.
+      pending_cue_ = PendingCue{source, source_time, play, true};
+      return;
+    }
     pending_cue_ = PendingCue{source, source_time, play};
     static_cast<void>(player->open(source));
     if (!play)
@@ -1060,15 +1069,21 @@ void EditorController::applyPendingCue() {
   if (!pending_cue_ || preview_ == nullptr)
     return;
   PlayerController *player = preview_;
-  if (player->source() != pending_cue_->source || player->duration() <= 0.0 || player->loading())
+  if (player->source() != pending_cue_->source || player->duration() <= 0.0 || player->loading() ||
+      !player->hasMedia())
     return;
   // A seek issued before a playing open has started replaces the start
   // instead of following it (PlayerWindow::applyPendingResume has the same
   // rule), so a playing cue waits for the transport to run.
-  if (pending_cue_->play && (!player->playing() || player->position() <= 0.0))
+  if (!pending_cue_->openedAt && pending_cue_->play && (!player->playing() || player->position() <= 0.0))
     return;
   const PendingCue cue = *pending_cue_;
   pending_cue_.reset();
+  // A native openAt is never followed by a seek: its own (paused) start is
+  // still being routed, and a commit seek now would race it (docs/EDITOR.md,
+  // "open/seek race").
+  if (cue.openedAt && player->playingNatively())
+    return;
   if (!cue.play)
     player->pause();
   player->seekTo(ed::toSeconds(cue.seconds_ticks));

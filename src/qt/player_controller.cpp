@@ -319,6 +319,22 @@ bool PlayerController::open(const QUrl &source) {
   return mpv_.beginOpen(source);
 }
 
+bool PlayerController::openAt(const QUrl &source, double seconds, bool paused) {
+  if (source.isEmpty() || !native_ || !std::isfinite(seconds) || seconds < 0.0)
+    return false;
+  cancelScrollGesture();
+  invalidateNativeSeekIntents();
+  const bool accepted = native_->open(source, exactNativeSeekTarget(seconds), paused);
+  if (accepted) {
+    setLastError({});
+    setLastNotice({});
+    setMediaPhase(MediaOpening{source});
+    updateSource(source);
+    updateMediaTitle(source.fileName());
+  }
+  return accepted;
+}
+
 void PlayerController::prepareRoutedOpenIntent(const QUrl &source) {
   beginMediaTransaction(source);
   mpv_.finishScrubGesture(true);
