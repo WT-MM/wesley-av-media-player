@@ -159,6 +159,9 @@ pub(crate) struct EncV2 {
     index: Vec<u64>,
     acc: Vec<u32>,
     prev_table: AnchorTable,
+    /// Anchor table of the long-term reference (kept when it is saved), so a window that has
+    /// scrolled a little since it was last in front is still found by motion search.
+    ltr_table: AnchorTable,
     slices: Vec<SliceState>,
 }
 
@@ -194,6 +197,7 @@ impl EncV2 {
             index: Vec::new(),
             acc: vec![0; NCTX2 * 256],
             prev_table: AnchorTable::default(),
+            ltr_table: AnchorTable::default(),
             slices: Vec::new(),
         }
     }
@@ -215,18 +219,18 @@ impl EncV2 {
         self.cur.extend_from_slice(pixels);
         if key {
             self.ltr_valid = false;
-            self.prev_table.reset(0);
+            self.ltr_table.reset(0);
         }
         // Phase A (parallel per tile row): change detection, long-term-reference equality and the
         // previous-frame hash lookups (with propagation along the row). Votes give this frame's
         // popular vectors, which every changed tile then tries (a scroll moves everything alike).
         let ntiles = g.tw * g.th;
-        let (changed, ltr_eq, hits_prev, popular) = if key {
-            (vec![1u8; ntiles], vec![0u8; ntiles], vec![[None; 2]; ntiles], Vec::new())
+        let (changed, ltr_eq, hits_prev, popular, scene) = if key {
+            (vec![1u8; ntiles], vec![0u8; ntiles], vec![[None; 2]; ntiles], Vec::new(), false)
         } else {
             let refp: &[u8] = if near > 0 { &self.prev_src } else { &self.prev };
             let ltr = if self.ltr_valid && self.cfg.ltr { Some(&self.ltr[..]) } else { None };
-            let (cur, prev, table) = (&self.cur, &self.prev, &self.prev_table);
+            let (cur, prev) = (&self.cur, &self.prev);
             let z = Mv { dx: 0, dy: 0 };
             let rows = par_map((0..g.th).collect(), threads, |_, ty| {
                 let mut c = Vec::with_capacity(g.tw);
@@ -245,9 +249,20 @@ impl EncV2 {
             let nch = changed.iter().filter(|&&c| c != 0).count();
             let mut hits = vec![[None; 2]; ntiles];
             let mut popular = Vec::new();
+            let mut scene = false;
             if self.cfg.motion_search && nch >= 4 && g.w >= L {
+                // Lazy, row-parallel anchor table of the previous frame (only when needed).
+                let rows = par_map((0..g.h.div_ceil(S)).collect(), threads, |_, ri| anchors_row(&g, prev, ri * S));
+                self.prev_table.reset(rows.iter().map(Vec::len).sum());
+                for row in &rows {
+                    for &(k, at) in row {
+                        self.prev_table.insert(k, at);
+                    }
+                }
                 let chg = &changed;
-                let rows = par_map((0..g.th).collect(), threads, |_, ty| lookup_row(&g, cur, prev, table, chg, ty));
+                let table = &self.prev_table;
+                let lt = if ltr.is_some() { Some((&self.ltr[..], &self.ltr_table)) } else { None };
+                let rows = par_map((0..g.th).collect(), threads, |_, ty| lookup_row(&g, cur, prev, table, lt, chg, ty));
                 let mut votes: Vec<(V3, u32)> = Vec::new();
                 for (ty, (rh, rv)) in rows.into_iter().enumerate() {
                     hits[ty * g.tw..(ty + 1) * g.tw].copy_from_slice(&rh);
@@ -260,12 +275,16 @@ impl EncV2 {
                 }
                 votes.sort_by(|a, b| b.1.cmp(&a.1).then((a.0.dy, a.0.dx).cmp(&(b.0.dy, b.0.dx))));
                 popular = votes.iter().take(4).map(|e| e.0).collect();
+                // Scene change = most tiles changed and few are explained by motion (a scroll is not).
+                let moved = hits.iter().filter(|h| h[0].is_some_and(|v| v.r == REF_PREV)).count();
+                scene = nch * 2 > ntiles && moved * 4 < nch;
+            } else if nch * 2 > ntiles {
+                scene = true;
             }
-            (changed, ltr_eq, hits, popular)
+            (changed, ltr_eq, hits, popular, scene)
         };
-        let nchanged = changed.iter().filter(|&&c| c != 0).count();
-        // Long-term reference: on a scene change (> 1/2 of the tiles), keep the outgoing frame.
-        let ltr_save = self.cfg.ltr && !key && nchanged * 2 > ntiles;
+        // Long-term reference: on a scene change (window/app switch), keep the outgoing frame.
+        let ltr_save = self.cfg.ltr && !key && scene;
         lap(0, &mut t0);
 
         // Phase B (parallel): everything per slice, on the slice's own band of the frame.
@@ -415,20 +434,13 @@ impl EncV2 {
                 st.tiles[k] += sl.modes[m];
             }
         }
-        // Next frame's motion-search table comes from this frame's anchors (already extracted).
-        let entries: usize = self.slices.iter().take(ns).map(|s| s.anchors.len()).sum();
-        self.prev_table.reset(entries);
-        for sl in self.slices.iter().take(ns) {
-            for &(k, at) in &sl.anchors {
-                self.prev_table.insert(k, at);
-            }
-        }
         lap(4, &mut t0);
         st.seconds = tsec;
         self.index.push(self.pos | if key { 1 << 63 } else { 0 });
         self.pos += u64::from(st.bytes);
         if ltr_save {
             std::mem::swap(&mut self.ltr, &mut self.prev); // LTR := the frame this one referenced
+            std::mem::swap(&mut self.ltr_table, &mut self.prev_table); // and its anchors
             self.ltr_valid = true;
         }
         std::mem::swap(&mut self.prev, &mut self.cur);
@@ -538,10 +550,11 @@ fn model_slice(fr: &FrameV2<'_>, st: &mut SliceState, band: &mut [u8], ya: usize
     st.tilevec.clear();
     st.tilevec.resize((r1 - r0) * g.tw, None);
 
-    // Anchors of this band (for this frame's IBC and the next frame's motion search).
+    // Anchors of this band for intra block copy (only if something in the band changed).
     st.anchors.clear();
     let bl = bl();
-    if g.w >= L {
+    let band_changed = fr.key || fr.changed[r0 * g.tw..r1 * g.tw].iter().any(|&c| c != 0);
+    if cfg.ibc && band_changed && g.w >= L {
         let mut y = ya.div_ceil(S) * S;
         while y < ya + band.len() / (g.w * ch) {
             let mut h = 0u64;
@@ -1014,6 +1027,7 @@ fn lookup_row(
     cur: &[u8],
     prev: &[u8],
     table: &AnchorTable,
+    ltr: Option<(&[u8], &AnchorTable)>,
     changed: &[u8],
     ty: usize,
 ) -> (Vec<Hits>, Vec<(V3, u32)>) {
@@ -1034,7 +1048,8 @@ fn lookup_row(
         if tx > 0 {
             if let Some(v) = out[tx - 1][0] {
                 let m = Mv { dx: v.dx, dy: v.dy };
-                if ref_in_bounds(g, x0, y0, tw, th, m) && block_eq(g, cur, prev, x0, y0, tw, th, m) {
+                let src = if v.r == REF_LTR { ltr.map_or(prev, |l| l.0) } else { prev };
+                if ref_in_bounds(g, x0, y0, tw, th, m) && block_eq(g, cur, src, x0, y0, tw, th, m) {
                     out[tx][0] = Some(v);
                     vote(v);
                     continue;
@@ -1062,19 +1077,45 @@ fn lookup_row(
                 if !anchor(h) || flat(g, cur, x, y) {
                     continue;
                 }
-                if let Some(at) = table.get(h | 1) {
-                    let v = V3 { dx: (at & 0xffff) as i32 - x as i32, dy: (at >> 16) as i32 - y as i32, r: REF_PREV };
-                    if v != ZERO_PREV && out[tx][0] != Some(v) {
+                let found = [
+                    table.get(h | 1).map(|at| (at, REF_PREV)),
+                    ltr.and_then(|l| l.1.get(h | 1)).map(|at| (at, REF_LTR)),
+                ];
+                for (at, r) in found.into_iter().flatten() {
+                    let v = V3 { dx: (at & 0xffff) as i32 - x as i32, dy: (at >> 16) as i32 - y as i32, r };
+                    if v != ZERO_PREV && out[tx][0] != Some(v) && n < 2 {
                         out[tx][n] = Some(v);
                         vote(v);
                         n += 1;
-                        if n == 2 {
-                            break 'rows;
-                        }
                     }
+                }
+                if n == 2 {
+                    break 'rows;
                 }
             }
         }
     }
     (out, votes)
+}
+
+/// Anchors of one frame row (every S-th row), for the lazily built motion-search tables.
+fn anchors_row(g: &Geo, f: &[u8], y: usize) -> Vec<(u64, u32)> {
+    let mut out = Vec::new();
+    if y >= g.h || g.w < L {
+        return out;
+    }
+    let bl = bl();
+    let mut h = 0u64;
+    for x in 0..g.w {
+        let p = u64::from(pix(g, f, x, y));
+        h = if x >= L {
+            h.wrapping_sub(u64::from(pix(g, f, x - L, y)).wrapping_mul(bl)).wrapping_mul(HB).wrapping_add(p)
+        } else {
+            h.wrapping_mul(HB).wrapping_add(p)
+        };
+        if x + 1 >= L && anchor(h) && !flat(g, f, x + 1 - L, y) {
+            out.push((h | 1, ((y as u32) << 16) | (x + 1 - L) as u32));
+        }
+    }
+    out
 }

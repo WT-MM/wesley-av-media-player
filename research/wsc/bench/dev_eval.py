@@ -52,11 +52,28 @@ def main():
         brk = re.search(r"bytes (side=.*)", st).group(1)
         ok = "-"
         lossy = "--near" in " ".join(flags)
-        if not a.no_verify and not lossy:
+        extra = {}
+        if not a.no_verify:
             d = subprocess.run([a.bin, "decode", "-i", out, "-o", os.path.join(a.dir, "eval.out")], capture_output=True)
-            ok = "ok" if d.returncode == 0 and md5_file(os.path.join(a.dir, "eval.out")) == md5_file(raw) else "MISMATCH"
+            if not lossy:
+                ok = "ok" if d.returncode == 0 and md5_file(os.path.join(a.dir, "eval.out")) == md5_file(raw) else "MISMATCH"
+            elif d.returncode == 0:
+                import numpy as np
+                se, n, worst = 0.0, 0, 0
+                with open(raw, "rb") as fa, open(os.path.join(a.dir, "eval.out"), "rb") as fb:
+                    while True:
+                        x, y = fa.read(1 << 24), fb.read(1 << 24)
+                        if not x:
+                            break
+                        dx = np.frombuffer(x, np.uint8).astype(np.int16) - np.frombuffer(y, np.uint8).astype(np.int16)
+                        se += float((dx.astype(np.int64) ** 2).sum())
+                        n += dx.size
+                        worst = max(worst, int(np.abs(dx).max()))
+                mse = se / n
+                extra = {"psnr": 99.0 if mse == 0 else 10 * np.log10(255 ** 2 / mse), "max_err": worst}
+                ok = f"psnr={extra['psnr']:.2f}dB max_err={worst}"
         tot += b
-        rows.append({"clip": name, "bytes": b, "fps": fps, "label": a.label, "flags": flags, "ok": ok})
+        rows.append({"clip": name, "bytes": b, "fps": fps, "label": a.label, "flags": flags, "ok": ok, **extra})
         print(f"{name:12s} {b / 1e3:9.1f} KB  {fps:7.1f} fps  rt={ok}  {brk}", flush=True)
     print(f"{'TOTAL':12s} {tot / 1e3:9.1f} KB  [{a.label}] {' '.join(flags)}")
     for f in ("eval.wsc", "eval.out"):

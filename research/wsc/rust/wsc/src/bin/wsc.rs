@@ -182,6 +182,7 @@ fn encode(args: &[String]) {
     });
     let (mut t_codec, mut total, mut nframes) = (0f64, buf.len() as u64, 0u64);
     let (mut modes, mut coded, mut secs, mut tables) = ([0u64; 6], [0f64; 5], [0f64; 5], 0u64);
+    let (mut modes2, mut refs, mut saves) = ([0u64; 8], [0u64; 3], 0u64);
     for frame in rx {
         buf.clear();
         let t0 = Instant::now();
@@ -195,6 +196,13 @@ fn encode(args: &[String]) {
             secs[k] += st.seconds[k];
         }
         tables += u64::from(st.table_bytes);
+        for (a, &b) in modes2.iter_mut().zip(&st.modes_v2) {
+            *a += u64::from(b);
+        }
+        for (a, &b) in refs.iter_mut().zip(&st.ref_uses) {
+            *a += u64::from(b);
+        }
+        saves += u64::from(st.ltr_saved);
         out.write_all(&buf).unwrap_or_else(|e| die(&e.to_string()));
         total += buf.len() as u64;
         nframes += 1;
@@ -214,6 +222,10 @@ fn encode(args: &[String]) {
         eprintln!(
             "bytes side={:.0} solid={:.0} palette={:.0} intra={:.0} mix={:.0} tables={tables}",
             coded[0], coded[1], coded[2], coded[3], coded[4]
+        );
+        eprintln!(
+            "v2 tiles skip={} move={} solid={} pal={} intra={} mix={} blend={} near={} refs prev={} ltr={} cur={} ltr_saves={saves}",
+            modes2[0], modes2[1], modes2[2], modes2[3], modes2[4], modes2[5], modes2[6], modes2[7], refs[0], refs[1], refs[2]
         );
         eprintln!(
             "seconds detect={:.3} search={:.3} model={:.3} tables={:.3} entropy+assembly={:.3}",
