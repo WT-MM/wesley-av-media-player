@@ -35,6 +35,9 @@ Window {
     property bool safeMargins: false
     property string binMode: "list"
     property bool inspectorShown: true
+    // The Getting started card: shown on an empty editor until dismissed.
+    property bool welcomeDismissed: false
+    property bool welcomeAsked: false
 
     // The test seam's way in (src/qt/test_seams.cpp `editoraction`).
     function triggerAction(name) {
@@ -58,6 +61,10 @@ Window {
     }
     function showExportSheet() {
         exportSheet.open();
+    }
+    function showGettingStarted() {
+        root.welcomeAsked = true;
+        welcome.forceActiveFocus();
     }
     function showMarkerList() {
         markerList.open();
@@ -105,6 +112,7 @@ Window {
         property alias binMode: root.binMode
         property alias inspectorShown: root.inspectorShown
         property alias snapping: root.snapping
+        property alias welcomeDismissed: root.welcomeDismissed
     }
     Component.onCompleted: {
         if (remembered.topSplit)
@@ -181,6 +189,7 @@ Window {
             anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
             spacing: 4
+            EditorButton { theme: root.theme; command: root.actions.gettingStarted; label: "?" }
             EditorButton { theme: root.theme; command: root.actions.importMedia; glyph: "importMedia"; label: "Import" }
             EditorButton { theme: root.theme; command: root.actions.inspector; glyph: "inspector" }
             AbstractButton {
@@ -412,6 +421,93 @@ Window {
             color: root.theme.text
             font.pixelSize: root.theme.small
             elide: Text.ElideMiddle
+        }
+    }
+
+    // ---- Getting started ------------------------------------------------------
+    Rectangle {
+        id: welcome
+        objectName: "gettingStarted"
+        readonly property bool wanted: root.welcomeAsked || (!root.welcomeDismissed && root.model.media.length === 0)
+        visible: wanted
+        z: 50
+        anchors.centerIn: parent
+        width: Math.min(440, root.width - 40)
+        height: steps.implicitHeight + 36
+        radius: 12
+        color: root.theme.raised
+        border.color: root.theme.hairlineStrong
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Dialog
+        Accessible.name: "Getting started"
+        Keys.onEscapePressed: close()
+        function close() {
+            root.welcomeAsked = false;
+            root.welcomeDismissed = true;
+        }
+        Column {
+            id: steps
+            x: 18
+            y: 18
+            width: parent.width - 36
+            spacing: 8
+            Text {
+                text: "Getting started"
+                color: root.theme.text
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+            }
+            Repeater {
+                model: ["Import media: ⌘I, or drop files on the window (on a track to place them there).",
+                        "Put clips on the timeline: drag from the bin, or select one and press Return.",
+                        "Play with Space; cut with ⌘K or the Blade tool (B); trim by dragging a clip's edges.",
+                        "Shape clips in the inspector: sound, speed, picture, colour, keyframes.",
+                        "Export with ⌘E. Exports queue, so you can add more while one renders."]
+                Row {
+                    required property string modelData
+                    required property int index
+                    width: steps.width
+                    spacing: 8
+                    Rectangle {
+                        width: 20
+                        height: 20
+                        radius: 10
+                        color: root.theme.accentSoft
+                        Text {
+                            anchors.centerIn: parent
+                            text: index + 1
+                            color: root.theme.accent
+                            font.pixelSize: root.theme.small
+                            font.weight: Font.DemiBold
+                        }
+                    }
+                    Text {
+                        width: steps.width - 28
+                        text: modelData
+                        wrapMode: Text.WordWrap
+                        color: root.theme.text2
+                        font.pixelSize: root.theme.body
+                    }
+                }
+            }
+            Row {
+                spacing: 6
+                EditorButton {
+                    theme: root.theme
+                    label: "Import Media…"
+                    tip: "Import media to start"
+                    onClicked: {
+                        welcome.close();
+                        root.actions.importMedia.trigger();
+                    }
+                }
+                EditorButton {
+                    theme: root.theme
+                    label: "Got It"
+                    tip: "Close Getting Started"
+                    onClicked: welcome.close()
+                }
+            }
         }
     }
 

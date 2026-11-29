@@ -452,19 +452,27 @@ QtObject {
     }
     // Cmd-W reaches this through the menu bar's Close item (AppMenuBar.qml),
     // which follows the editor while it has focus.
+    readonly property PlayerActions.Command gettingStarted: PlayerActions.Command {
+        text: "Getting Started"
+        onActivated: actions.view.showGettingStarted()
+    }
     readonly property PlayerActions.Command closeEditor: PlayerActions.Command {
         text: "Close Editor"
         onActivated: actions.view.close()
     }
 
+    // Every command, in declaration order: the window's key bindings, the
+    // test seam and docs/EDITOR.md's shortcut table (generated from this,
+    // checked by ui_editordocs) all come from it.
     readonly property var all: [
         playPause, shuttleBack, shuttleStop, shuttleForward, previousFrame, nextFrame, backSecond,
-        forwardSecond, previousEdit, nextEdit, goToStart, goToEnd, loop, markIn, markOut, goToIn,
-        goToOut, clearMarks, selectTool, bladeTool, snapping, rippleMode, overwriteMode, split,
-        rippleDelete, lift, selectAll, deselect, moveEarlier, moveLater, addDissolve, removeDissolve,
-        addVideoTrack, addAudioTrack, undo, redo, importMedia,
-        newProject, openProject, saveProject, saveProjectAs, exportMovie, zoomIn, zoomOut, zoomToFit,
-        safeMargins, binList, binGrid, inspector, closeEditor
+        forwardSecond, previousEdit, nextEdit, goToStart, goToEnd, loop, markIn, markOut, goToIn, goToOut,
+        clearMarks, selectTool, bladeTool, slipTool, slideTool, rollTool, addMarker, addClipMarker, nextMarker,
+        previousMarker, markerList, snapping, rippleMode, overwriteMode, split, rippleDelete, lift, selectAll,
+        deselect, moveEarlier, moveLater, addDissolve, removeDissolve, linkClips, unlinkClips, addTitle,
+        addVideoTrack, addAudioTrack, undo, redo, importMedia, newProject, openProject, saveProject,
+        saveProjectAs, relinkMedia, collectFiles, exportMovie, zoomIn, zoomOut, zoomToFit, safeMargins,
+        binList, binGrid, inspector, closeEditor, gettingStarted
     ]
     readonly property var keyed: all.filter(command => command.key.length > 0)
 }

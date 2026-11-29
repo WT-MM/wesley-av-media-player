@@ -125,6 +125,11 @@ Platform.MenuBar {
         }
     }
     Platform.Menu {
+        title: "Help"
+        visible: root.editorMenus
+        EditorMenuItem { name: "gettingStarted" }
+    }
+    Platform.Menu {
         title: "Edit"
         visible: root.editorMenus
         EditorMenuItem { name: "undo" }

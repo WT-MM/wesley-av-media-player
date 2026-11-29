@@ -807,6 +807,19 @@ elif case == 'editorfxagree':
                 worst = max(worst, d)
                 check(d <= 8, f'{route}/{name} at {px},{py}: preview {p} vs export {e}')
             print(f'fx-{route}-{name}: worst channel difference {worst}', flush=True)
+elif case == 'editordocs':
+    # docs/EDITOR.md's shortcut table is generated from the command registry
+    # (EditorActions.all): it must match what the running editor binds.
+    import editor_shortcuts
+    log, reports, _ = run(case, [], 'action:0:openEditor@1500,editorcommands@500', ms=5000)
+    record = of(reports, 'test_editor_commands')
+    check(record, 'the registry was dumped')
+    want = editor_shortcuts.render(record[0]['commands'])
+    doc = (Path(__file__).resolve().parents[1] / 'docs/EDITOR.md').read_text()
+    have = editor_shortcuts.section(doc)
+    check(have == want, 'docs/EDITOR.md shortcut table drifted from EditorActions.all; replace it with:\n' + want)
+    keys = [c['key'] for c in record[0]['commands'] if c['key']]
+    check(len(keys) == len(set(keys)), f'no two commands share a key: {sorted(k for k in keys if keys.count(k) > 1)}')
 elif case == 'editorcuts':
     # Gap-free preview: four 2 s clips from three sources play through; every
     # cut must be taken by the pre-cued second session (WAM_TEST_EDITOR_CUT

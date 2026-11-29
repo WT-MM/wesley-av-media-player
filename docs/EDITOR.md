@@ -94,6 +94,75 @@ project it came from); saving removes it. If the editor finds one at launch
 — the last session ended with unsaved work, crashed or not — it offers to
 recover it, unsaved, or discard it.
 
+## User guide
+
+**Getting started.** An empty editor shows a short overlay with the first
+steps; it goes away once there is a clip, and **Help > Getting Started**
+(or the ? button in the title band) brings it back:
+1. Import media: ⌘I, or drop files on the window. Drop them on a track to
+   place them there.
+2. Put clips on the timeline: drag from the bin, or select a bin item and
+   press Return.
+3. Play with Space. Cut with ⌘K at the playhead or the Blade tool. Trim by
+   dragging a clip's edges.
+4. Shape clips in the inspector: sound, speed, picture, colour and
+   keyframes.
+5. Export with ⌘E. Exports queue, so you can add more while one renders.
+
+**Shortcuts.** Generated from the command registry (`EditorActions.all`).
+`ui_editordocs` fails if this table and the registry differ.
+
+<!-- shortcuts:begin (generated from EditorActions.all; ui_editordocs checks it) -->
+| Shortcut | Command |
+| --- | --- |
+| Space | Play |
+| J | Shuttle Back (steps one second; reverse play is not supported) |
+| K | Stop |
+| L | Shuttle Forward (again: faster) |
+| ← | Step Back One Frame |
+| → | Step Forward One Frame |
+| ⇧← | Back One Second |
+| ⇧→ | Forward One Second |
+| ↑ | Go to Previous Edit |
+| ↓ | Go to Next Edit |
+| Home | Go to Start |
+| End | Go to End |
+| ⌘L | Loop Playback |
+| I | Mark In |
+| O | Mark Out |
+| ⇧I | Go to In |
+| ⇧O | Go to Out |
+| ⌥X | Clear In and Out |
+| V | Selection Tool |
+| B or C | Blade Tool |
+| Y | Slip Tool (drag a clip to change its content, not its place) |
+| U | Slide Tool (drag a clip between its neighbours) |
+| N | Rolling Edit Tool (drag a cut) |
+| M | Add Marker |
+| ⇧M | Add Clip Marker |
+| ⇧⌘→ | Go to Next Marker |
+| ⇧⌘← | Go to Previous Marker |
+| S | Snapping |
+| ⌘K | Split at Playhead |
+| ⌫ | Ripple Delete |
+| ⇧⌫ | Delete, Leaving a Gap |
+| ⌘A | Select All |
+| ⇧⌘A | Deselect All |
+| ⌥← | Move Clip Earlier |
+| ⌥→ | Move Clip Later |
+| ⌘D | Add Cross-Dissolve |
+| ⌘T | Add Title |
+| ⌘Z | Undo |
+| ⇧⌘Z | Redo |
+| ⌘I | Import Media… |
+| ⌘S | Save Project |
+| ⇧⌘S | Save Project As… |
+| ⌘E | Export… |
+| + | Zoom In |
+| - | Zoom Out |
+| \ | Zoom to Fit |
+<!-- shortcuts:end -->
+
 ## What it is made of
 
 | Piece | Where | Tested by |

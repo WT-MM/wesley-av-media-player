@@ -791,6 +791,24 @@ constexpr Verb kVerbs[] = {
          QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(
              c.fields.value(1).toInt() != 0 ? e->window() : nullptr);
      }},
+    // editorcommands: the editor's command registry (EditorActions.all) as
+    // a test_editor_commands record of {name, text, key}.
+    {QLatin1StringView("editorcommands"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr || e->window() == nullptr) return;
+       QObject *actions = e->window()->property("actions").value<QObject *>();
+       if (actions == nullptr) return;
+       QJsonArray out;
+       for (const QVariant &v : actions->property("all").toList()) {
+         QObject *command = v.value<QObject *>();
+         if (command == nullptr) continue;
+         out.append(QJsonObject{{"text", command->property("text").toString()},
+                                {"key", command->property("key").toString()},
+                                {"keyName", command->property("keyName").toString()}});
+       }
+       qInfo().noquote() << QJsonDocument(QJsonObject{{"record", "test_editor_commands"}, {"commands", out}})
+                                .toJson(QJsonDocument::Compact);
+     }},
     // editorkey:<Key>: a key press and release delivered to the editor
     // window (focus navigation, Escape, Return), as typed -- the window has
     // Qt's focus, the app is never activated. editortabs:<n> first turns on
