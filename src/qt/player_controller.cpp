@@ -39,6 +39,14 @@ namespace {
 
 using ::wam::playback::mpv::MpvApi;
 
+// The largest point of the 1/grid lattice STRICTLY below `value`. For an
+// on-grid value that is one step back; otherwise it is floor(value * grid).
+// Exact for a power-of-two grid: the scaling, the ceil and the step are all
+// exact in binary64 at any seekable magnitude.
+[[nodiscard]] double gridPointBelow(double value, double grid) noexcept {
+  return (std::ceil(value * grid) - 1.0) / grid;
+}
+
 using media::native_playback::kMaximumNativeRate;
 using media::native_playback::kMinimumNativeRate;
 using media::native_playback::kNativeRateGrid;
@@ -527,7 +535,7 @@ double PlayerController::exactNativeSeekTarget(double seconds) const noexcept {
   // the last grid point below nativeSeekLimit(), never the limit itself.
   const double limit = nativeSeekLimit();
   if (limit > 0.0 && target >= limit)
-    target = std::floor((limit - 1.0 / kSeekGrid) * kSeekGrid) / kSeekGrid;
+    target = gridPointBelow(limit, kSeekGrid);
   if (!(target > 0.0))
     return 0.0;
   return target;
@@ -577,18 +585,15 @@ double PlayerController::frameStepSeekTarget(double seconds,
   // 0.5); at 120 fps every fifteenth too. `(ceil(x) - 1)` is the uniform
   // answer: for an integral x it steps one grid point back, and for a
   // non-integral x it is exactly floor(x).
-  double target =
-      round_up
-          ? std::ceil(bounded * kFrameStepGrid) / kFrameStepGrid
-          : (std::ceil(bounded * kFrameStepGrid) - 1.0) / kFrameStepGrid;
+  double target = round_up
+                      ? std::ceil(bounded * kFrameStepGrid) / kFrameStepGrid
+                      : gridPointBelow(bounded, kFrameStepGrid);
   // Same strictly-inside-the-limit rule exactNativeSeekTarget applies, on
   // this grid: the last admissible target is the last grid point below
   // nativeSeekLimit(), never the limit itself.
   const double limit = nativeSeekLimit();
-  if (limit > 0.0 && target >= limit) {
-    target = std::floor((limit - 1.0 / kFrameStepGrid) * kFrameStepGrid) /
-             kFrameStepGrid;
-  }
+  if (limit > 0.0 && target >= limit)
+    target = gridPointBelow(limit, kFrameStepGrid);
   if (!(target > 0.0))
     return 0.0;
   return target;

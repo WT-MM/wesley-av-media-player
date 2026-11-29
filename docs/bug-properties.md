@@ -54,10 +54,15 @@ predates that merge, so their `WILL_FAIL` tests still fail here as intended;
 after `git merge origin/main` they pass and their `WILL_FAIL` registrations
 in `tests/CMakeLists.txt` must be deleted.
 
-Pass 4 found four more. None is fixed; each is a `WILL_FAIL` test.
+Pass 4 found four more. Each was a `WILL_FAIL` test; a fixed one has moved
+into its executable's main run and says so below.
 
 **NEW-3: the native seek snap lands two grid points short below an off-grid
-limit.** `bug_properties_controller_known_failure_seek_limit`.
+limit.** **Fixed** (branch fix/property-findings): `exactNativeSeekTarget` and
+`frameStepSeekTarget` clamp through one helper, `gridPointBelow`, the largest
+grid point strictly below the limit. K-01 now demands that point exactly; the
+old expression restored fails it from seed 749571, and the separate
+`known_failure_seek_limit` registration is gone.
 
 - Rule (the function's own comment): the target is the last 1/64 s grid
   point strictly inside `nativeSeekLimit()`.
@@ -298,7 +303,7 @@ this way and the worktree restored.
 | Q-01 | Under any sequence of keyboard seeks, drags, position updates and source changes, the Scrubber handle shows the media position exactly when idle; a source change ends settling at once; every commit emits the handle it leaves. Headless qmltestrunner, seeded sequence against a model. | `tests/tst_bug_properties_scrubber.qml` | `onSourceChanged` no longer ends settling: 211/400 fail. |
 | Q-02 | For any timeline span and pointer position the scrub target is the exact linear interpolation, not quantized to the keyboard step. | `tests/tst_bug_properties_scrubber.qml` | `valueForPointer` through `valueAt()`: 400/400 fail. |
 | Q-03 | For any span and position, each arrow key commits exactly five seconds from the handle, clamped. | `tests/tst_bug_properties_scrubber.qml` | `stepSize` duration-relative: 200/200 fail. |
-| K-01 | For any duration, presentable ceiling and request, the native target is an exact k/64 time strictly below the seek limit, at most one grid step under the last such point at or below the request. | `tests/bug_properties_controller_test.cpp` | 1/8 s end guard (B328): 1778/4000 fail. No snap (B330): 1461/4000 fail. |
+| K-01 | For any duration, presentable ceiling and request, the native target is exactly the last k/64 time at or below the request and strictly below the seek limit. | `tests/bug_properties_controller_test.cpp` | 1/8 s end guard (B328): 1778/4000 fail. No snap (B330): 1461/4000 fail. Pre-fix limit clamp (NEW-3): fails from seed 749571. |
 | K-02 | At any frame rate below 4096 fps and any frame, a backward step from its start lands strictly inside the previous frame and a forward step inside the next, on the 2^-12 s grid. | `tests/bug_properties_controller_test.cpp` | Backward step floors (the B265 defect): 912/4000 fail. |
 | K-03 | Dispatching any sequence of opens, completions and stops the way WindowManager does, a window is claimable for u exactly when empty or already opening u, and no pending open of another file is superseded. | `tests/bug_properties_controller_test.cpp` | Any Opening window claimable (the B038 defect): 266/300 fail. |
 | K-04 | For any wheel deltas, opens and stops, no scroll sweep is live after an open or stop, and settling then requests no seek. | `tests/bug_properties_controller_test.cpp` | `open()` keeps the sweep: 200/300 fail. `stop()` keeps it: 204/300 fail. |

@@ -61,12 +61,9 @@ bool onGrid(double value, double grid) {
 // (clamped) request and strictly below the seek limit -- so it is always an
 // exactly representable media time, and a request at or past the end lands
 // on the last grid point before the limit.
-void nativeTargetIsLargestGridPointBelowLimit(PlayerController& controller,
-                                              bool exactOnly) {
-  forAll(exactOnly ? "NEW-3 native seek target is exactly the last 1/64 s "
-                     "point inside the limit"
-                   : "K-01 native seek target is the last 1/64 s point "
-                     "inside the limit",
+void nativeTargetIsLargestGridPointBelowLimit(PlayerController& controller) {
+  forAll("K-01 native seek target is exactly the last 1/64 s point inside "
+         "the limit",
          0xB7001, 4000, [&](Random& random, std::ostream& describe) {
     const double duration = randomDuration(random);
     const double ceiling =
@@ -93,12 +90,9 @@ void nativeTargetIsLargestGridPointBelowLimit(PlayerController& controller,
       best -= 1.0L;
     }
     const double wanted = best > 0 ? static_cast<double>(best / 64.0L) : 0.0;
-    // The documented rule is exactly `wanted`; the snap below an off-grid
-    // limit steps one grid point further (NEW-3, a known failure below), so
-    // the ordinary property allows that one step and no more.
-    const bool exact = target == wanted;
-    if (exactOnly ? !exact
-                  : !(target <= wanted && target >= wanted - 1.0 / 64.0)) {
+    // Exactly `wanted`: below an off-grid limit the snap once stepped one
+    // grid point further (NEW-3).
+    if (target != wanted) {
       describe << ", wanted " << wanted;
       return false;
     }
@@ -714,14 +708,9 @@ int main(int argc, char** argv) {
     subtitleLabelsAreDistinct(true);
     return failures != 0 ? EXIT_FAILURE : EXIT_SUCCESS;
   }
-  if (argc > 1 && std::string_view(argv[1]) == "--known-failure-seek-limit") {
-    PlayerController controller;
-    nativeTargetIsLargestGridPointBelowLimit(controller, true);
-    return failures != 0 ? EXIT_FAILURE : EXIT_SUCCESS;
-  }
   {
     PlayerController controller;
-    nativeTargetIsLargestGridPointBelowLimit(controller, false);
+    nativeTargetIsLargestGridPointBelowLimit(controller);
     frameStepsLandInTheNeighbouringFrame(controller);
   }
   everyOpenGetsItsOwnWindow();
