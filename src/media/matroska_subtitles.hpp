@@ -1,5 +1,6 @@
 #pragma once
 
+#include "media/chapters.hpp"
 #include "media/matroska_ebml.hpp"
 #include "media/subtitle_bitmap.hpp"
 #include "media/subtitle_text.hpp"
@@ -130,5 +131,23 @@ struct BitmapSubtitleTrackLoad {
 [[nodiscard]] BitmapSubtitleTrackLoad loadMatroskaBitmapSubtitleTrack(
     SeekableByteReader& reader, std::uint64_t trackNumber,
     subtitles::BitmapCodec codec, CancellationToken cancellation = {}) noexcept;
+
+// ---------------------------------------------------------------------------
+// Chapters.
+// ---------------------------------------------------------------------------
+
+// The chapter list of the edition a player shows (see
+// ChapterFeatures::atoms): top-level atoms only, nested sub-chapters ignored,
+// titles from the first ChapterDisplay. Walks the Segment's top level --
+// Clusters are skipped by declared size, no Block is read -- and stops at the
+// Chapters element, so it is cheap where muxers put Chapters (before the first
+// Cluster) and bounded where they do not. An ordered edition anywhere sets
+// deferToEngine. Same private-descriptor rule as the subtitle lanes; run it
+// on a worker thread.
+[[nodiscard]] chapters::ChapterLoad loadMatroskaChapters(
+    const std::filesystem::path& path, CancellationToken cancellation = {}) noexcept;
+
+[[nodiscard]] chapters::ChapterLoad loadMatroskaChapters(
+    SeekableByteReader& reader, CancellationToken cancellation = {}) noexcept;
 
 }  // namespace wam::media::matroska

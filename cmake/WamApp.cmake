@@ -56,6 +56,8 @@ set(WAM_APP_SOURCES
   src/qt/mpv_engine.hpp
   src/qt/subtitle_sources.cpp
   src/qt/subtitle_sources.hpp
+  src/qt/chapter_list.cpp
+  src/qt/chapter_list.hpp
   src/qt/subtitle_bitmap_provider.cpp
   src/qt/subtitle_bitmap_provider.hpp
   src/qt/player_core.cpp

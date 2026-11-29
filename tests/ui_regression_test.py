@@ -225,5 +225,60 @@ elif case == 'playlisttitle':
     check(any(s['backend']=='mpv' for s in samples), 'Playlist must use fallback')
     check(of(reports, 'test_loading')[-1]['title'] == 'Synthetic Entry Title',
           'A redirected entry must show its own title')
+elif case == 'chapters':
+    # Chapters read by the neutral readers (MP4 chapter track/chpl, Matroska)
+    # on the native route, a route flip that must neither lose nor duplicate
+    # them, and mpv's chapter-list for a container the readers do not cover.
+    meta = root / 'chapters.ffmeta'
+    meta.write_text(';FFMETADATA1\n' + ''.join(
+        f'[CHAPTER]\nTIMEBASE=1/1000\nSTART={s}\nEND={e}\ntitle={t}\n'
+        for s, e, t in [(0, 4000, 'Opening'), (4000, 9000, 'Café Ünïcødé 章'), (9000, 20000, 'Finale')]),
+        encoding='utf-8')
+    titles = ['Opening', 'Café Ünïcødé 章', 'Finale']
+    clips = {}
+    for ext in ('mp4', 'mkv'):
+        clips[ext] = root / f'chapters.{ext}'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-i', str(meta), '-map', '0',
+                        '-map_chapters', '1', '-c', 'copy', str(clips[ext])], check=True, timeout=60)
+    clips['wmv'] = root / 'chapters.wmv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(fallback), '-i', str(meta), '-map', '0',
+                    '-map_chapters', '1', '-c', 'copy', str(clips['wmv'])], check=True, timeout=60)
+    chapters = lambda reports: of(reports, 'test_chapters')
+    # pause, then Next, Next, Previous (inside 2 s: back one), skip 3 s,
+    # Previous (past 2 s: restart this chapter).
+    nav = ('report@2200,pause:0@1,action:0:nextChapter@200,report@900,action:0:nextChapter@100,report@900,'
+           'action:0:previousChapter@100,report@900,skip:0:3@100,report@900,action:0:previousChapter@100,'
+           'report@900,menu@1')
+    for ext, backend in [('mp4', 'native'), ('mkv', 'native'), ('wmv', 'mpv')]:
+        _, reports, samples = run('chapters-' + ext, clips[ext], nav, ms=9000)
+        rows = chapters(reports)
+        check(any(s['backend'] == backend for s in samples), f'{ext} plays on the {backend} route')
+        check(rows[0]['titles'] == titles and [round(t, 2) for t in rows[0]['starts']] == [0, 4, 9],
+              f'{ext}: the chapter list is read, non-ASCII title intact')
+        check([r['current'] for r in rows[1:6]] == [1, 2, 1, 1, 1], f'{ext}: next/previous land in the right chapters')
+        check(abs(rows[5]['pos'] - 4) < 0.25, f'{ext}: Previous past 2 s restarts the chapter')
+        sub = [m for m in of(reports, 'test_menu') if m['title'] == 'Playback > Chapters']
+        check(sub and '[x] ' + titles[1] in sub[-1]['items'] and 'Next Chapter' in sub[-1]['items'],
+              f'{ext}: the Chapters menu lists them with a radio mark on the current one')
+    # A native refusal mid-play re-opens through mpv: same three chapters.
+    _, reports, samples = run('chapters-flip', clips['mkv'], 'report@2000,nativefail:0@1,report@2500,'
+                              'pause:0@1,action:0:nextChapter@100,report@900', ms=7000)
+    rows = chapters(reports)
+    check(any(s['backend'] == 'mpv' for s in samples), 'The refusal really flips to mpv')
+    check(all(r['titles'] == titles for r in rows), 'A route flip neither loses nor duplicates chapters')
+    check(rows[-1]['current'] >= 1, 'Next Chapter works after the flip')
+    # An unchaptered file: an empty, disabled submenu.
+    _, reports, _ = run('chapters-none', media, 'report@2000,menu@1', ms=3000)
+    check(chapters(reports)[-1]['count'] == 0, 'No chapters in a file without them')
+    check('Chapters (disabled)' in [i for m in of(reports, 'test_menu') if m['title'] == 'Playback' for i in m['items']],
+          'The Chapters submenu is disabled without chapters')
+    # Captures (not assertions): the transport with chapter ticks, both themes.
+    for theme in ('light', 'dark'):
+        home = root / f'home-{theme}'
+        (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
+        (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
+        run('chapters-shot-' + theme, clips['mp4'],
+            f'pause:0@2000,action:0:nextChapter@100,controls:0:1@300,grab:0:{root}/chapters-{theme}.png@400,menu@1',
+            ms=4000, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
 else:
     raise AssertionError(case)

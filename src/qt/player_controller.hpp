@@ -38,6 +38,7 @@ class PlayerControllerTestAccess;
 class PlayerCoreTestAccess;
 #endif
 class SubtitleSources;
+class ChapterList;
 
 } // namespace wam::qt
 
@@ -196,6 +197,11 @@ class PlayerController final : public QObject,
   // lastError, which QML still presents as a blocking dialog for genuine
   // failures where playback did not continue.
   Q_PROPERTY(QString lastNotice READ lastNotice NOTIFY lastNoticeChanged)
+  // The current media's chapters, [{start (seconds), title}], ascending, from
+  // whichever route plays it (see ChapterList), and the index of the one the
+  // playhead is in (-1 before the first chapter or with none).
+  Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
+  Q_PROPERTY(int currentChapter READ currentChapter NOTIFY currentChapterChanged)
 
 public:
   // What one wheel event over the video surface was spent on. Returned as an
@@ -291,6 +297,8 @@ public:
   [[nodiscard]] QString captionStatus() const { return caption_status_; }
   [[nodiscard]] QString lastError() const { return last_error_; }
   [[nodiscard]] QString lastNotice() const { return last_notice_; }
+  [[nodiscard]] QVariantList chapters() const;
+  [[nodiscard]] int currentChapter() const { return current_chapter_; }
 
   void setSource(const QUrl &source);
 
@@ -315,6 +323,13 @@ public:
   // first if the transport is running, which is the editor convention for
   // "." / ",". Exactness rules live in stepFrame's definition.
   Q_INVOKABLE void stepFrame(int direction);
+  // Chapter navigation through seekTo, so it serves both routes. Each returns
+  // the chapter it went to, or -1 when there was nowhere to go. Previous
+  // restarts the current chapter when more than 2 s into it, else goes to
+  // the one before (media::chapters::previousChapterIndex).
+  Q_INVOKABLE int nextChapter();
+  Q_INVOKABLE int previousChapter();
+  Q_INVOKABLE int seekToChapter(int index);
   Q_INVOKABLE void toggleMute();
   Q_INVOKABLE void setMuted(bool muted);
   Q_INVOKABLE void setVolume(double volume);
@@ -431,6 +446,8 @@ signals:
   void captionStatusChanged();
   void lastErrorChanged();
   void lastNoticeChanged();
+  void chaptersChanged();
+  void currentChapterChanged();
 
   // The QML shell owns platform dialogs/window state. These requests keep the
   // playback core independent of Qt Widgets and native-window assumptions.
@@ -687,6 +704,8 @@ private:
   // it. Idempotent and cheap to call again; it does nothing when the route and
   // the media have not changed since the last successful build.
   void refreshSubtitleSources() override;
+  void refreshEngineChapters() override;
+  void updateCurrentChapter();
   void buildMpvSubtitleSources();
   void buildNativeSubtitleSources();
   void applySubtitleDefaultPolicy();
@@ -820,6 +839,8 @@ private:
   // job on success, so the committed cues keep arriving after it ends.
   std::shared_ptr<CaptionLiveBridge> caption_live_bridge_;
   std::unique_ptr<SubtitleSources> subtitles_;
+  std::unique_ptr<ChapterList> chapters_;
+  int current_chapter_ = -1;
   // The live closed-caption tap the native video consumer feeds for this
   // window. Owned here so it outlives any one session; handed to the session
   // at creation.

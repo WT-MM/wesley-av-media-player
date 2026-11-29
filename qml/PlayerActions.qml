@@ -276,11 +276,27 @@ QtObject {
         onActivated: actions.window.close()
     }
 
+    // Chapters (Playback > Chapters). Their keys are Cmd-Shift-Right/Left,
+    // QuickTime's, set as menu key equivalents in AppMenuBar.qml. Both go
+    // through seekTo, so both routes serve them; the OSD names where it went.
+    readonly property bool hasChapters: actions.mediaLoaded && actions.controller.chapters.length > 0
+    readonly property Command nextChapter: Command {
+        text: "Next Chapter"
+        enabled: actions.hasChapters
+        onActivated: actions.window.showChapterOsd(actions.controller.nextChapter())
+    }
+    readonly property Command previousChapter: Command {
+        text: "Previous Chapter"
+        enabled: actions.hasChapters
+        onActivated: actions.window.showChapterOsd(actions.controller.previousChapter())
+    }
+
     readonly property var all: [
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
         leaveFullScreen, actualSize, fitToScreen, fillScreenPadded, windowHugsVideo, vivid,
-        theater, hideAndPauseAll, closeWindow
+        theater, hideAndPauseAll, closeWindow,
+        nextChapter, previousChapter
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

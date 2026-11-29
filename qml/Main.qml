@@ -481,6 +481,23 @@ ApplicationWindow {
         volumeOsd.show(root.positionOsdLine(), "position");
     }
 
+    // "Chapter 3: Title" after a chapter command; `index` is where it went
+    // (-1: nowhere to go, nothing to say).
+    function chapterLabel(index) {
+        const list = root.controller.chapters;
+        if (index < 0 || index >= list.length)
+            return "";
+        const title = list[index].title;
+        return "Chapter " + (index + 1) + (title.length > 0 ? ": " + title : "");
+    }
+
+    function showChapterOsd(index) {
+        const line = root.chapterLabel(index);
+        if (line.length > 0)
+            volumeOsd.show(line, "chapter");
+        root.revealControls();
+    }
+
     // ---------------------------------------------------------------------
     // "Fill Screen (Padded)" -- View menu, Cmd-Shift-F.
     //

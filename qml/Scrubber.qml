@@ -22,6 +22,12 @@ Slider {
     property real previewCadenceElapsed: 0
     property color accentColor: "#f1f1f2"
     property string accessibleName: "Playback position"
+    // PlayerController.chapters: [{start, title}], ascending. Each start after
+    // the first gets a tick on the track, and the chapter under the pointer
+    // (or under a drag) is named above it.
+    property var chapters: []
+    readonly property real hoverSeconds: scrubbing ? previewPosition : valueForPointer(scrubArea.mouseX)
+    readonly property string hoverChapterTitle: chapterTitleAt(hoverSeconds)
     readonly property real previewCadenceSeconds: 0.016
     readonly property bool scrubbing: scrubArea.pressed
     readonly property real displayPosition: phase === "idle"
@@ -44,7 +50,9 @@ Slider {
 
     Accessible.role: Accessible.Slider
     Accessible.name: accessibleName
-    Accessible.description: "Use Left and Right Arrow to seek."
+    Accessible.description: chapters.length > 0
+        ? "Use Left and Right Arrow to seek. Chapter: " + chapterTitleAt(displayPosition)
+        : "Use Left and Right Arrow to seek."
     Accessible.onIncreaseAction: adjustBy(stepSize)
     Accessible.onDecreaseAction: adjustBy(-stepSize)
 
@@ -67,6 +75,17 @@ Slider {
         // pointer is. Keyboard stepping uses stepSize; only pointer scrubbing
         // is continuous.
         return from + (to - from) * normalized;
+    }
+
+    // The title of the chapter containing `seconds` ("Chapter N" when the
+    // file names none), or "" before the first chapter or with none.
+    function chapterTitleAt(seconds) {
+        let index = -1;
+        for (let i = 0; i < chapters.length && chapters[i].start <= seconds; ++i)
+            index = i;
+        if (index < 0)
+            return "";
+        return chapters[index].title.length > 0 ? chapters[index].title : "Chapter " + (index + 1);
     }
 
     function samePreviewTarget(left, right) {
@@ -232,6 +251,53 @@ Slider {
             height: parent.height
             radius: height / 2
             color: control.accentColor
+        }
+
+        // Chapter ticks: taller than the track, so they read over both its
+        // played and unplayed parts.
+        Repeater {
+            model: control.chapters
+            delegate: Rectangle {
+                required property var modelData
+                readonly property real fraction: (modelData.start - control.from) / Math.max(1e-9, control.to - control.from)
+                visible: fraction > 0 && fraction < 1
+                x: Math.round(fraction * parent.width) - 1
+                y: -4
+                width: 2
+                height: 10
+                radius: 1
+                color: "#ffffff"
+            }
+        }
+    }
+
+    // The hovered chapter's name, above the pointer.
+    Rectangle {
+        objectName: "chapterHoverLabel"
+        visible: control.chapters.length > 0 && control.hoverChapterTitle.length > 0
+            && (scrubArea.containsMouse || control.scrubbing)
+        readonly property real anchorX: control.leftPadding
+            + (control.hoverSeconds - control.from) / Math.max(1e-9, control.to - control.from) * control.availableWidth
+        x: Math.max(0, Math.min(control.width - width, anchorX - width / 2))
+        y: -height - 2
+        width: Math.min(hoverText.implicitWidth + 12, Math.max(60, control.width))
+        height: hoverText.implicitHeight + 6
+        radius: 5
+        color: "#e01b1c20"
+        border.width: 0.5
+        border.color: "#40ffffff"
+        Accessible.ignored: true
+
+        Text {
+            id: hoverText
+            anchors.centerIn: parent
+            width: parent.width - 12
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            text: control.hoverChapterTitle
+            color: "#ffffff"
+            font.pixelSize: 11
+            font.weight: Font.Medium
         }
     }
 

@@ -83,6 +83,8 @@ public:
   // Forgets the previous file's timeline (position, duration, size, trims).
   virtual void resetTimeline() = 0;
   virtual void refreshSubtitleSources() = 0;
+  // mpv's chapter-list may have changed (a file loaded, or the count moved).
+  virtual void refreshEngineChapters() = 0;
   virtual void requestVideoUpdate() = 0;
 
   // The native router, which this engine tells about fallback opens, stops,
@@ -715,6 +717,8 @@ private:
     DisplayWidth,
     DisplayHeight,
     VideoGamma,
+    // Same idiom as TrackListCount, for the Chapters menu on this route.
+    ChapterListCount,
   };
 
   // The capacity-one command slot: free, one seek in flight, or an

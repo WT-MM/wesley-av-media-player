@@ -95,6 +95,99 @@ Platform.MenuBar {
         ActionMenuItem { command: root.commands.previousFrame }
         Platform.MenuSeparator {}
         ActionMenuItem { command: root.commands.seekToStart }
+
+        // Built like the Subtitles menu below, for the same reasons: a fixed
+        // pool of items re-synced imperatively, a radio mark on the chapter
+        // the playhead is in, and an honest overflow line. Cmd-Shift-Right/
+        // Left are QuickTime's chapter keys; nothing else binds them.
+        Platform.Menu {
+            id: chaptersMenu
+            title: "Chapters"
+            enabled: root.commands.hasChapters
+
+            readonly property int slotCount: 16
+            readonly property var list: root.hasController ? root.controller.chapters : []
+            readonly property var chapterSlots: [
+                chapter0, chapter1, chapter2, chapter3, chapter4, chapter5, chapter6, chapter7,
+                chapter8, chapter9, chapter10, chapter11, chapter12, chapter13, chapter14, chapter15
+            ]
+
+            // Every path out of a click re-syncs, because the item has
+            // already flipped its own check mark (see subtitlesMenu.selectSlot).
+            function selectSlot(index) {
+                const controller = root.controller;
+                if (controller && root.appRoot)
+                    root.appRoot.showChapterOsd(controller.seekToChapter(index));
+                root.rebuildChapterItems();
+            }
+
+            ActionMenuItem {
+                command: root.commands.nextChapter
+                shortcut: "Ctrl+Shift+Right"
+            }
+            ActionMenuItem {
+                command: root.commands.previousChapter
+                shortcut: "Ctrl+Shift+Left"
+            }
+            Platform.MenuSeparator {}
+
+            Platform.MenuItem { id: chapter0; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(0) }
+            Platform.MenuItem { id: chapter1; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(1) }
+            Platform.MenuItem { id: chapter2; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(2) }
+            Platform.MenuItem { id: chapter3; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(3) }
+            Platform.MenuItem { id: chapter4; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(4) }
+            Platform.MenuItem { id: chapter5; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(5) }
+            Platform.MenuItem { id: chapter6; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(6) }
+            Platform.MenuItem { id: chapter7; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(7) }
+            Platform.MenuItem { id: chapter8; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(8) }
+            Platform.MenuItem { id: chapter9; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(9) }
+            Platform.MenuItem { id: chapter10; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(10) }
+            Platform.MenuItem { id: chapter11; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(11) }
+            Platform.MenuItem { id: chapter12; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(12) }
+            Platform.MenuItem { id: chapter13; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(13) }
+            Platform.MenuItem { id: chapter14; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(14) }
+            Platform.MenuItem { id: chapter15; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(15) }
+
+            Platform.MenuItem {
+                enabled: false
+                visible: chaptersMenu.list.length > chaptersMenu.slotCount
+                text: visible
+                    ? (chaptersMenu.list.length - chaptersMenu.slotCount) + " more chapters not listed"
+                    : ""
+            }
+        }
+    }
+
+    // The Chapters submenu's labels and radio mark, from the focused
+    // controller directly (the ordering reason rebuildSubtitleItems gives).
+    function rebuildChapterItems() {
+        const controller = root.controller;
+        const list = controller ? controller.chapters : [];
+        const current = controller ? controller.currentChapter : -1;
+        for (let i = 0; i < chaptersMenu.chapterSlots.length; ++i) {
+            const item = chaptersMenu.chapterSlots[i];
+            if (i >= list.length) {
+                item.visible = false;
+                item.text = "";
+                item.checked = false;
+                continue;
+            }
+            item.visible = true;
+            item.text = list[i].title.length > 0 ? list[i].title : "Chapter " + (i + 1);
+            item.checked = i === current;
+        }
+    }
+
+    Connections {
+        target: root.controller
+
+        function onChaptersChanged() {
+            root.rebuildChapterItems();
+        }
+
+        function onCurrentChapterChanged() {
+            root.rebuildChapterItems();
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -265,7 +358,10 @@ Platform.MenuBar {
         }
     }
 
-    Component.onCompleted: root.rebuildSubtitleItems()
+    Component.onCompleted: {
+        root.rebuildSubtitleItems();
+        root.rebuildChapterItems();
+    }
 
     Platform.Menu {
         title: "View"
@@ -299,6 +395,7 @@ Platform.MenuBar {
         // The Subtitles menu is per focused window: moving focus between two
         // windows must show each one's own tracks and its own selection.
         root.rebuildSubtitleItems();
+        root.rebuildChapterItems();
     }
 
     Platform.MessageDialog {

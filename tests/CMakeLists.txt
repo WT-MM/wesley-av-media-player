@@ -173,6 +173,10 @@ if(TARGET wam_native_core)
   target_link_libraries(wam_matroska_subtitles_test PRIVATE wam_native_core)
   add_test(NAME matroska_subtitles COMMAND wam_matroska_subtitles_test)
 
+  add_executable(wam_chapters_test chapters_test.cpp)
+  target_link_libraries(wam_chapters_test PRIVATE wam_native_core)
+  add_test(NAME chapters COMMAND wam_chapters_test)
+
   add_executable(wam_matroska_aac_test
     matroska_aac_test.cpp)
   target_link_libraries(wam_matroska_aac_test PRIVATE wam_native_core)
@@ -320,6 +324,7 @@ if(TARGET wam_native_core)
       wam_embedded_captions_test
       wam_subtitle_bitmap_test
       wam_matroska_subtitles_test
+      wam_chapters_test
       wam_matroska_opus_test
       wam_matroska_vorbis_test
       wam_matroska_ac3_test
@@ -1173,7 +1178,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

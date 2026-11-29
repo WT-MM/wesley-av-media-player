@@ -11,6 +11,7 @@
 #include "player_core_p.hpp"
 #include "subtitle_bitmap_provider.hpp"
 #include "subtitle_sources.hpp"
+#include "chapter_list.hpp"
 
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
 #include "qt/native_playback_owner.hpp"
@@ -199,6 +200,13 @@ PlayerController::PlayerController(QObject *parent)
   // so it never dirties the scene graph between cue boundaries.
   connect(this, &PlayerController::positionChanged, this,
           [this] { updateSubtitleForPosition(); });
+  chapters_ = std::make_unique<ChapterList>(this);
+  connect(chapters_.get(), &ChapterList::changed, this, [this] {
+    emit chaptersChanged();
+    updateCurrentChapter();
+  });
+  connect(this, &PlayerController::positionChanged, this,
+          [this] { updateCurrentChapter(); });
 }
 
 PlayerController::~PlayerController() {
@@ -1826,6 +1834,64 @@ void PlayerController::refreshSubtitleSources() {
   emit activeSubtitleTrackChanged();
 }
 
+void PlayerController::refreshEngineChapters() {
+  // Only mpv's list for the file it has actually loaded: while it opens, or
+  // while the native route owns the window, chapter-list describes nothing
+  // this window plays. FILE_LOADED calls back here once it is settled.
+  if (mpv_.opening() || nativeRouteActive() || source_.isEmpty() ||
+      !engineReady())
+    return;
+  const std::int64_t count = std::min<std::int64_t>(
+      mpv_.intProperty("chapter-list/count").value_or(0),
+      static_cast<std::int64_t>(media::chapters::kMaximumChapters));
+  std::vector<media::chapters::Chapter> list;
+  for (std::int64_t index = 0; index < count; ++index) {
+    const QByteArray prefix =
+        QByteArrayLiteral("chapter-list/") + QByteArray::number(index) + '/';
+    const std::optional<double> time =
+        mpv_.doubleProperty((prefix + "time").constData());
+    if (!time || !std::isfinite(*time) || *time < 0.0 || *time > 1.0e9)
+      continue;
+    media::chapters::Chapter chapter;
+    chapter.startNanoseconds = static_cast<std::int64_t>(*time * 1.0e9);
+    chapter.title = media::chapters::sanitizeTitle(
+        mpv_.stringProperty((prefix + "title").constData())
+            .value_or(QString())
+            .toStdString());
+    list.push_back(std::move(chapter));
+  }
+  chapters_->setEngineChapters(std::move(list));
+}
+
+QVariantList PlayerController::chapters() const {
+  return chapters_->toVariantList();
+}
+
+void PlayerController::updateCurrentChapter() {
+  const int index = media::chapters::chapterIndexAt(chapters_->starts(), position_);
+  if (index == current_chapter_)
+    return;
+  current_chapter_ = index;
+  emit currentChapterChanged();
+}
+
+int PlayerController::seekToChapter(int index) {
+  if (!hasMedia() || index < 0 || index >= chapters_->count())
+    return -1;
+  seekTo(chapters_->starts()[static_cast<std::size_t>(index)]);
+  return index;
+}
+
+int PlayerController::nextChapter() {
+  return seekToChapter(
+      media::chapters::nextChapterIndex(chapters_->starts(), position_));
+}
+
+int PlayerController::previousChapter() {
+  return seekToChapter(
+      media::chapters::previousChapterIndex(chapters_->starts(), position_));
+}
+
 void PlayerController::selectSubtitleTrack(int id) {
   if (!subtitles_)
     return;
@@ -2495,6 +2561,7 @@ void PlayerController::updateDuration(double duration) {
   }
   if (trim_out_ <= 0.0 || nearlyEqual(trim_out_, old_duration))
     setTrimOut(value);
+  chapters_->setDuration(value);
 }
 
 void PlayerController::updateVideoFacts(media::MediaRational width,
@@ -2653,6 +2720,9 @@ void PlayerController::updateSource(const QUrl &source) {
   else if (std::holds_alternative<MediaEmpty>(media_phase_))
     setMediaPhase(MediaLoaded{});
   resetSubtitlesForMediaChange();
+  // The file's chapters are read whichever route ends up playing it; mpv's
+  // own list arrives separately (refreshEngineChapters).
+  chapters_->reset(source_.isEmpty() ? std::nullopt : localPath(source_));
   emit sourceChanged();
   if (had_media != hasMedia()) {
     emit hasMediaChanged();

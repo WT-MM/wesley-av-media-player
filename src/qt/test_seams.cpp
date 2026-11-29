@@ -160,10 +160,17 @@ void reportMenus(const WindowManager &windows) {
     qInfo().noquote() << QStringLiteral("WAM_TEST_MENU unreadable");
     return;
   }
-  for (qsizetype menuIndex = 0; menuIndex < menus.count(); ++menuIndex) {
-    QObject *menu = menus.at(menuIndex);
+  // A submenu is its own MENU line, titled "Parent > Child", after its parent.
+  std::vector<std::pair<QObject *, QString>> pending;
+  for (qsizetype menuIndex = 0; menuIndex < menus.count(); ++menuIndex)
+    pending.emplace_back(menus.at(menuIndex), QString());
+  for (std::size_t next = 0; next < pending.size(); ++next) {
+    QObject *menu = pending[next].first;
     if (menu == nullptr)
       continue;
+    const QString title = pending[next].second.isEmpty()
+                              ? menu->property("title").toString()
+                              : pending[next].second;
     QStringList items;
     const QQmlListReference entries(menu, "items");
     for (qsizetype itemIndex = 0; entries.isValid() && itemIndex < entries.count(); ++itemIndex) {
@@ -181,9 +188,11 @@ void reportMenus(const WindowManager &windows) {
       if (!item->property("enabled").toBool())
         label += QStringLiteral(" (disabled)");
       items.append(label);
+      if (QObject *sub = item->property("subMenu").value<QObject *>())
+        pending.emplace_back(sub, title + QStringLiteral(" > ") + sub->property("title").toString());
     }
     Report(QLatin1StringView("MENU"))
-        .add("title", menu->property("title").toString())
+        .add("title", title)
         .add("items", QLatin1Char('[') + items.join(QStringLiteral(" | ")) + QLatin1Char(']'),
              QJsonArray::fromStringList(items));
   }
@@ -277,6 +286,24 @@ void reportWindows(const WindowManager &windows) {
                  .arg(player->subtitleBitmapWidth(), 0, 'f', 4).arg(player->subtitleBitmapHeight(), 0, 'f', 4),
              QJsonArray{player->subtitleBitmapX(), player->subtitleBitmapY(),
                         player->subtitleBitmapWidth(), player->subtitleBitmapHeight()});
+
+    // Chapters: the list the menu and scrubber show, and the current one.
+    QJsonArray chapterStarts;
+    QJsonArray chapterTitles;
+    for (const QVariant &entry : player->chapters()) {
+      const QVariantMap chapter = entry.toMap();
+      chapterStarts.append(chapter.value(QStringLiteral("start")).toDouble());
+      chapterTitles.append(chapter.value(QStringLiteral("title")).toString());
+    }
+    Report(QLatin1StringView("CHAPTERS"))
+        .add("idx", index)
+        .add("count", int(chapterStarts.size()))
+        .add("current", player->currentChapter())
+        .add("pos", player->position(), 4)
+        .add("starts", QString::fromUtf8(QJsonDocument(chapterStarts).toJson(QJsonDocument::Compact)),
+             chapterStarts)
+        .add("titles", QString::fromUtf8(QJsonDocument(chapterTitles).toJson(QJsonDocument::Compact)),
+             chapterTitles);
   }
 }
 

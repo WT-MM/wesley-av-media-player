@@ -2139,6 +2139,7 @@ void MpvEngine::handlePlaybackReady(bool file_loaded) {
   // so it is where the Subtitles menu learns what this file offers.
   if (file_loaded) {
     host_.refreshSubtitleSources();
+    host_.refreshEngineChapters();
     // And the moment the picture's size is knowable, for the same reason: it
     // is the one hook that fires on a first open and on every fallback the
     // router takes. The dwidth/dheight observations usually land just before
@@ -2332,6 +2333,8 @@ void MpvEngine::observeProperties() {
   observe(ObservedProperty::DisplayWidth, "dwidth", MPV_FORMAT_INT64);
   observe(ObservedProperty::DisplayHeight, "dheight", MPV_FORMAT_INT64);
   observe(ObservedProperty::VideoGamma, "video-params/gamma", MPV_FORMAT_STRING);
+  observe(ObservedProperty::ChapterListCount, "chapter-list/count",
+          MPV_FORMAT_INT64);
 }
 
 void MpvEngine::drainMpvEvents() {
@@ -2523,6 +2526,9 @@ void MpvEngine::drainMpvEvents() {
         // Any of them means "the picture may have changed"; each reads all
         // three back (see the enum comment).
         applyObservedVideoFacts();
+        break;
+      case ObservedProperty::ChapterListCount:
+        host_.refreshEngineChapters();
         break;
       }
       continue;

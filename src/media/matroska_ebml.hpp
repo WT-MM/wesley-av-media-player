@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace wam::media::matroska {
 
@@ -183,6 +184,9 @@ struct ParseOptions {
   // Default true: a caller that has not said which tracks it will read gets
   // every cue proven.
   bool proveUnselectedTrackCues{true};
+  // Collect ChapterFeatures::atoms (the chapter reader; the demuxer only
+  // needs the ordered/linked refusal facts and leaves this off).
+  bool collectChapterAtoms{false};
 };
 
 struct ElementHeader {
@@ -428,9 +432,29 @@ struct CueTrackPosition {
   bool cueReferencePresent{false};
 };
 
+// One ChapterAtom as the chapter reader needs it. The title stays a range in
+// the reader's bytes, like TrackEntry/Name: the parser borrows nothing.
+struct ChapterAtomRecord {
+  // ChapterTimeStart: nanoseconds, NOT scaled by TimestampScale.
+  std::uint64_t startNanoseconds{0};
+  // The first ChapterDisplay's ChapString, when there is one.
+  std::optional<ByteRange> title;
+};
+
 struct ChapterFeatures {
+  static constexpr std::size_t kHardMaximumAtoms{1'024};
+
   bool orderedEditionPresent{false};
   bool linkedSegmentPresent{false};
+  // Filled only with ParseOptions::collectChapterAtoms. The direct-child
+  // atoms of the edition a player shows -- the first EditionFlagDefault
+  // edition that is not ordered, else the first edition that is not ordered
+  // -- in file order, without hidden (ChapterFlagHidden) or disabled
+  // (ChapterFlagEnabled = 0) atoms and without any atom lacking a
+  // ChapterTimeStart. Nested sub-chapters are not collected. At most
+  // kHardMaximumAtoms; `atomsTruncated` says when more were present.
+  std::vector<ChapterAtomRecord> atoms;
+  bool atomsTruncated{false};
 };
 
 struct DocumentSummary {

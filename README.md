@@ -76,6 +76,7 @@ Apple silicon only. To build from source, see
 | Theater mode | T |
 | Quick Edit | E |
 | Close window | ⌘W |
+| Next / previous chapter | ⇧⌘→ / ⇧⌘← (Playback > Chapters) |
 
 ## Embedding (WAMKit)
 

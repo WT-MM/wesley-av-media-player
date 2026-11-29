@@ -263,6 +263,7 @@ FocusScope {
         mediaPosition: root.visible ? root.player.position : 0
         source: root.player.source
         accentColor: root.accentColor
+        chapters: root.player.chapters
         onPreviewSeekRequested: seconds => {
             root.player.previewSeekTo(seconds);
         }
