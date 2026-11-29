@@ -513,6 +513,90 @@ void nearEndCommitHoldsEndingForItsRunCommand() {
          });
 }
 
+// B064 (4ca0360): every metrics() read re-armed publication, and the seek
+// watchdog shared the host stream's switch, so a host disabling metrics
+// mid-seek stopped the watchdog's counter. Rule: over any sequence of
+// metrics() reads, host and seek switch changes and worker passes, a session
+// whose host-or-seek reason was never on never publishes, and one whose final
+// host-or-seek reason is on does publish.
+void metricsPublishIffAReasonIsArmed() {
+  forAll("SS-04 metrics publish iff the host or the seek reason is armed",
+         0xB5700, 16, [](Random& random, std::ostream& describe) {
+           auto state = std::make_shared<GraphState>();
+           state->descriptor = descriptor();
+           std::shared_ptr<NativeMediaSessionWake> wake;
+           auto session = sessionFor(&state, &wake);
+           startPaused(*session);
+           if (session->setRunState({{{1}, {3}}, {7}, true, 1.0}) !=
+                   NativeMediaSessionCommandStatus::Accepted ||
+               !within([&] { return state->clockCurrent.load(); })) {
+             describe << "run state did not apply";
+             return false;
+           }
+           // Half the cases never arm a reason; the other half end with one
+           // reason on, the other possibly switched off after it.
+           const bool armable = random.chance(1, 2);
+           bool host = false;
+           bool seek = false;
+           bool everArmed = false;
+           for (auto n = random.range(2, 10); n != 0; --n) {
+             switch (random.range(0, 3)) {
+             case 0:
+               describe << " read";
+               static_cast<void>(session->metrics());
+               break;
+             case 1:
+               host = armable && random.chance(1, 2);
+               describe << " host=" << host;
+               session->setMetricsEnabled(host);
+               break;
+             case 2:
+               seek = armable && random.chance(1, 2);
+               describe << " seek=" << seek;
+               session->setSeekMetricsEnabled(seek);
+               break;
+             default:
+               describe << " pass";
+               wake->video().signal(wake->video().context);
+               std::this_thread::sleep_for(std::chrono::milliseconds(1));
+               break;
+             }
+             everArmed |= host || seek;
+           }
+           if (armable) {
+             const bool viaSeek = random.chance(1, 2);
+             (viaSeek ? seek : host) = true;
+             describe << (viaSeek ? " seek=1" : " host=1");
+             (viaSeek ? session->setSeekMetricsEnabled(true)
+                      : session->setMetricsEnabled(true));
+             if (random.chance(1, 2)) {
+               (viaSeek ? host : seek) = false;
+               describe << (viaSeek ? " host=0" : " seek=0");
+               (viaSeek ? session->setMetricsEnabled(false)
+                        : session->setSeekMetricsEnabled(false));
+             }
+           }
+           const auto published = [&] {
+             wake->video().signal(wake->video().context);
+             static_cast<void>(session->metrics());
+             return session->metrics().clockValid;
+           };
+           if (host || seek) {
+             return within(published, 1000);
+           }
+           if (!everArmed) {
+             for (int pass = 0; pass != 10; ++pass) {
+               if (published()) {
+                 describe << " published while never armed";
+                 return false;
+               }
+               std::this_thread::sleep_for(std::chrono::milliseconds(1));
+             }
+           }
+           return true;
+         });
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -527,6 +611,7 @@ int main(int argc, char** argv) {
   playIsRefusedWhileThePreviewLaneHoldsVideo();
   previewLaneFailureNeverBlocksTheTransport();
   nearEndCommitHoldsEndingForItsRunCommand();
+  metricsPublishIffAReasonIsArmed();
   if (failures != 0) {
     std::cerr << failures << " session bug propert(ies) failed\n";
     return EXIT_FAILURE;
