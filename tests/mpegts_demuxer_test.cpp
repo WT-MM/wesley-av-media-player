@@ -1652,8 +1652,13 @@ Bytes makeLoasFrame(const Bytes& payload, bool withConfig,
     }
     mux.put(options.otherDataPresent ? 1U : 0U, 1);
     if (options.otherDataPresent) {
-      mux.put(0, 1);  // escape: no continuation
-      mux.put(0, 8);
+      if (options.audioMuxVersion == 1U) {
+        mux.put(0, 2);  // otherDataLenBits as a LatmGetValue: one byte
+        mux.put(0, 8);
+      } else {
+        mux.put(0, 1);  // escape: no continuation
+        mux.put(0, 8);
+      }
     }
     mux.put(options.crcCheckPresent ? 1U : 0U, 1);
     if (options.crcCheckPresent) {
@@ -1826,18 +1831,21 @@ void testLatmFraming() {
   // otherDataPresent and crcCheckPresent are legal and MUST be carried: both
   // sit between the config and the payload length, so skipping them wrongly
   // moves the access unit.
-  for (bool other : {false, true}) {
-    for (bool crc : {false, true}) {
-      LatmFixtureOptions o;
-      o.otherDataPresent = other;
-      o.crcCheckPresent = crc;
-      const Bytes f = makeLoasFrame(payload, true, o);
-      LatmFrame fx{};
-      expect(parseLatmFrame(f, nullptr, fx) == LatmStatus::Ok,
-             "otherData and crcCheck fields are carried");
-      Bytes out(fx.payloadBytes, std::byte{});
-      expect(latmCopyPayload(f, fx, out) && out == payload,
-             "the access unit survives optional StreamMuxConfig fields");
+  for (std::uint32_t version : {0U, 1U}) {
+    for (bool other : {false, true}) {
+      for (bool crc : {false, true}) {
+        LatmFixtureOptions o;
+        o.audioMuxVersion = version;
+        o.otherDataPresent = other;
+        o.crcCheckPresent = crc;
+        const Bytes f = makeLoasFrame(payload, true, o);
+        LatmFrame fx{};
+        expect(parseLatmFrame(f, nullptr, fx) == LatmStatus::Ok,
+               "otherData and crcCheck fields are carried");
+        Bytes out(fx.payloadBytes, std::byte{});
+        expect(latmCopyPayload(f, fx, out) && out == payload,
+               "the access unit survives optional StreamMuxConfig fields");
+      }
     }
   }
 
