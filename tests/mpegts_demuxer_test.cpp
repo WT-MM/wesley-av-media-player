@@ -354,6 +354,22 @@ void testTimestampRollover() {
   resync.resynchronize();
   expect(resync.extend(0) == 0,
          "a signalled discontinuity reseeds instead of wrapping");
+
+  // A walk that starts after a wrap (a seek) takes the epoch nearest its seed.
+  TimestampUnwrapper seeded;
+  seeded.seedNear(kTimestampModulus + 37'433);
+  expect(seeded.extend(10'433) == kTimestampModulus + 10'433,
+         "a seeded walk past the wrap lands in the wrapped epoch");
+  expect(seeded.extend(13'433) == kTimestampModulus + 13'433,
+         "the seeded epoch persists");
+  TimestampUnwrapper seededBefore;
+  seededBefore.seedNear(kTimestampModulus + 100);
+  expect(seededBefore.extend(static_cast<std::uint64_t>(kTimestampModulus - 500)) ==
+             kTimestampModulus - 500,
+         "a seed just past the wrap still places a pre-wrap timestamp before it");
+  TimestampUnwrapper seededOrigin;
+  seededOrigin.seedNear(900);
+  expect(seededOrigin.extend(900) == 900, "a seed at the origin keeps epoch zero");
 }
 
 void testExactTicks() {
@@ -2568,7 +2584,8 @@ void testAccessUnitsSplitAcrossPes() {
     std::vector<std::int64_t> targetsMs;
   };
   const Pair pairs[] = {{"h264-aac.ts", "split.ts", 75, {0, 500, 1300, 2100}},
-                        {"hevc-aac.ts", "split-hevc.ts", 500, {0, 7000, 12500}}};
+                        {"hevc-aac.ts", "split-hevc.ts", 500, {0, 7000, 12500}},
+                        {"hevc-still.ts", "split-hevc-still.ts", 50, {0, 1500}}};
   for (const Pair& pair : pairs) {
     const MpegTsPrepareOutcome original =
         prepareMpegTsLocalFile(root / pair.original, {});

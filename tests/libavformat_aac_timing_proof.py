@@ -296,7 +296,13 @@ with tempfile.TemporaryDirectory(prefix='aac-proof-', dir=a.scratch) as tmp:
                 assert np.max(np.abs(actual-expected[first:]))<.002, (probe,first,result.stderr)
 
     # An exact container skip is not restricted to an encoder-specific list.
-    # Changing the edit by one sample must change the retained count by one.
+    # Moving the edit's media time by one sample must retain exactly what
+    # CoreMedia retains. That count is the edit's own segment duration or the
+    # media left after the skip, whichever is shorter -- which one depends on
+    # how the installed ffmpeg states aac_at's end trim (9.1 ends the edit at
+    # the source's last sample; 9.0 let it run 512 frames past), so the
+    # oracle, not a literal, states it. A skip honoured one sample off would
+    # misalign the chirp far beyond the PCM tolerance.
     data = bytearray(apple.read_bytes())
     edits = []; pos = 0
     while True:
@@ -307,8 +313,11 @@ with tempfile.TemporaryDirectory(prefix='aac-proof-', dir=a.scratch) as tmp:
     assert len(edits)==1
     data[edits[0]+16:edits[0]+20]=(2113).to_bytes(4,'big')
     refused = root/'unproved.mov'; refused.write_bytes(data)
+    run([a.oracle,refused,root/'unproved-reference.f32'])
+    skipped = np.fromfile(root/'unproved-reference.f32',dtype='<f4').reshape(-1,2)
     refusal = run([a.probe,refused,root/'refused.f32','0'])
-    assert 'frames=192511 first=0' in refusal.stderr and 'exact=1 drained=1' in refusal.stderr, refusal.stderr
+    assert f'frames={len(skipped)} first=0' in refusal.stderr and 'exact=1 drained=1' in refusal.stderr, refusal.stderr
+    assert np.max(np.abs(np.fromfile(root/'refused.f32',dtype='<f4').reshape(-1,2)-skipped)) < .002, refusal.stderr
     # Retimed edits remain refused; a leading empty edit declares silence.
     retimed_data = bytearray(apple.read_bytes())
     retimed_data[edits[0]+20:edits[0]+24] = (2 << 16).to_bytes(4,'big')

@@ -121,14 +121,12 @@ inline constexpr std::size_t kFramingConfirmations{10};
 
 inline constexpr std::uint16_t kPatPid{0x0000};
 inline constexpr std::uint16_t kNullPid{0x1FFF};
-inline constexpr std::uint16_t kMaximumPid{0x1FFF};
 
 // ---------------------------------------------------------------------------
 // Timestamps
 // ---------------------------------------------------------------------------
 
 inline constexpr std::int32_t kTimestampHz{90'000};
-inline constexpr std::int64_t kPcrHz{27'000'000};
 inline constexpr std::int64_t kTimestampModulus{INT64_C(1) << 33};
 // Half the modulus. A gap larger than this in either direction is read as a
 // wrap rather than as a jump, which is correct because no legal reordering or
@@ -154,6 +152,15 @@ class TimestampUnwrapper {
     if (!primed_) {
       primed_ = true;
       last_ = value;
+      if (seeded_) {
+        // Nearest epoch to the seed: floor((seed - value) / M + 1/2).
+        seeded_ = false;
+        const std::int64_t offset = seed_ - value + kTimestampModulus / 2;
+        epoch_ = (offset >= 0 ? offset / kTimestampModulus
+                              : -((-offset + kTimestampModulus - 1) /
+                                  kTimestampModulus)) *
+                 kTimestampModulus;
+      }
       return epoch_ + value;
     }
     const std::int64_t difference = value - last_;
@@ -171,10 +178,15 @@ class TimestampUnwrapper {
   // A signalled discontinuity invalidates the wrap state but NOT the epoch:
   // the next timestamp reseeds `last_` without being read as a wrap.
   constexpr void resynchronize() noexcept { primed_ = false; }
-  [[nodiscard]] constexpr bool primed() const noexcept { return primed_; }
-  [[nodiscard]] constexpr std::int64_t epoch() const noexcept {
-    return epoch_;
+  // A walk that starts mid-stream (a seek) has not seen the wraps before it.
+  // The next timestamp takes the epoch that puts it nearest `extended`, the
+  // already-extended tick the walk is expected to start at.
+  constexpr void seedNear(std::int64_t extended) noexcept {
+    primed_ = false;
+    seeded_ = true;
+    seed_ = extended;
   }
+  [[nodiscard]] constexpr bool primed() const noexcept { return primed_; }
   [[nodiscard]] constexpr std::uint32_t forwardWraps() const noexcept {
     return forwardWraps_;
   }
@@ -183,6 +195,8 @@ class TimestampUnwrapper {
   }
 
  private:
+  std::int64_t seed_{0};
+  bool seeded_{false};
   std::int64_t epoch_{0};
   std::int64_t last_{0};
   std::uint32_t forwardWraps_{0};

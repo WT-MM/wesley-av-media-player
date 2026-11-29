@@ -11,16 +11,6 @@
 
 namespace wam::macos {
 
-// The AVFoundation context counts reader creations because one AVAssetReader
-// is the unit of streaming state there. The equivalent unit for a custom
-// demuxer is a cursor, so the same two facts are stated against cursors: one
-// attempt per makeVideoCursor()/makeAudioCursor() call and one start per
-// cursor that was actually produced.
-struct CustomAssetContextFacts {
-  std::uint64_t cursorCreationAttempts{0};
-  std::uint64_t cursorsStarted{0};
-};
-
 // Immutable, session-scoped identity and admitted asset state for a custom
 // demuxer (Matroska, MPEG-TS). The context owns no cursor and has no operation
 // generation: every main seek and preview request plans and creates its own
@@ -33,11 +23,6 @@ class CustomAssetContext final : public media::MediaSourcePreparedContext {
  public:
   CustomAssetContext(const CustomAssetContext&) = delete;
   CustomAssetContext& operator=(const CustomAssetContext&) = delete;
-
-  [[nodiscard]] CustomAssetContextFacts facts() const noexcept {
-    return {cursorCreationAttempts_.load(std::memory_order_relaxed),
-            cursorsStarted_.load(std::memory_order_relaxed)};
-  }
 
   // The prepared asset is const and internally re-verifies file identity at
   // every entry point, so planning, cursor creation, and payload reads remain
@@ -79,14 +64,6 @@ class CustomAssetContext final : public media::MediaSourcePreparedContext {
     }
   }
 
-  static void noteCursorCreationAttempt(
-      const CustomAssetContext& context) noexcept {
-    saturatingIncrement(context.cursorCreationAttempts_);
-  }
-  static void noteCursorStarted(const CustomAssetContext& context) noexcept {
-    saturatingIncrement(context.cursorsStarted_);
-  }
-
  private:
   CustomAssetContext(std::filesystem::path path,
                      const media::MediaSourceOpenOptions& options,
@@ -115,8 +92,6 @@ class CustomAssetContext final : public media::MediaSourcePreparedContext {
   }
 
   std::shared_ptr<const PreparedAsset> asset_;
-  mutable std::atomic<std::uint64_t> cursorCreationAttempts_{0};
-  mutable std::atomic<std::uint64_t> cursorsStarted_{0};
 };
 
 }  // namespace wam::macos

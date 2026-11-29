@@ -287,9 +287,6 @@ std::mutex& gQuarantineMutex = gQuarantineMutexStorage.get();
 // not whether the process is paying for it. The invariant is
 // 0 <= gRetainedGraphs <= kMaximumConcurrentPlayerWindows.
 int gRetainedGraphs{0};
-std::atomic<std::uint64_t> gRejectedCreates{0};
-std::atomic<std::uint64_t> gQuarantineTransfers{0};
-std::atomic<std::uint64_t> gQuarantineRecoveries{0};
 
 // Exact ceiling on decoded-surface ownership for one compressed admission.
 // kMaximumDecodedSurfaceOwnership is the documented share of the per-session
@@ -1340,7 +1337,6 @@ struct NativeVideoConsumer::Impl {
   media::MediaTime firstDrawPts{};
   std::uint64_t discardedPrerollFrames{0};
   std::uint64_t discardedLateFrames{0};
-  std::uint64_t discardedLeadingPictures{0};
   // Exact presentation time of the random-access sample this decode started
   // on. It is set by the first admitted key frame and cleared by every
   // operation that empties VideoToolbox: configure, seek flush, and the
@@ -1397,7 +1393,6 @@ std::unique_ptr<NativeVideoConsumer> NativeVideoConsumer::create(
       assignError(error, "native video consumer dependencies are invalid");
     } catch (...) {
     }
-    gRejectedCreates.fetch_add(1, std::memory_order_relaxed);
     return {};
   }
   {
@@ -1409,7 +1404,6 @@ std::unique_ptr<NativeVideoConsumer> NativeVideoConsumer::create(
     // kMaximumConcurrentPlayerWindows exists to bound, and the owner is
     // expected to surface this as "no more windows", not to retry.
     if (gRetainedGraphs >= kMaximumConcurrentPlayerWindows) {
-      gRejectedCreates.fetch_add(1, std::memory_order_relaxed);
       try {
         assignError(error, "a native video graph is already retained");
       } catch (...) {
@@ -1431,7 +1425,6 @@ std::unique_ptr<NativeVideoConsumer> NativeVideoConsumer::create(
       std::lock_guard lock(gQuarantineMutex);
       --gRetainedGraphs;
     }
-    gRejectedCreates.fetch_add(1, std::memory_order_relaxed);
     try {
       assignError(error, "native video consumer allocation failed");
     } catch (...) {
@@ -1457,7 +1450,6 @@ NativeVideoConsumer::~NativeVideoConsumer() {
   for (std::unique_ptr<Impl>& slot : quarantineSlots()) {
     if (slot == nullptr) {
       slot = std::move(impl_);
-      gQuarantineTransfers.fetch_add(1, std::memory_order_relaxed);
       return;
     }
   }
@@ -1486,7 +1478,6 @@ NativeVideoConsumer::recoverQuarantined() noexcept {
     try {
       auto result = std::unique_ptr<NativeVideoConsumer>(
           new NativeVideoConsumer(std::move(recovered)));
-      gQuarantineRecoveries.fetch_add(1, std::memory_order_relaxed);
       // gRetainedGraphs is unchanged: the graph moves from registry ownership
       // back to owner ownership and stays charged until it closes Done.
       return result;
@@ -1501,12 +1492,6 @@ NativeVideoConsumer::recoverQuarantined() noexcept {
 NativeVideoConsumerQuarantineFacts
 NativeVideoConsumer::quarantineFacts() noexcept {
   NativeVideoConsumerQuarantineFacts result;
-  result.rejectedCreates =
-      gRejectedCreates.load(std::memory_order_relaxed);
-  result.transfers =
-      gQuarantineTransfers.load(std::memory_order_relaxed);
-  result.recoveries =
-      gQuarantineRecoveries.load(std::memory_order_relaxed);
   std::lock_guard lock(gQuarantineMutex);
   // "Any slot occupied": is there a graph the owner still has to drive to
   // Done? Callers
@@ -2004,7 +1989,6 @@ media::NativeMediaConsumeResult NativeVideoConsumer::trySample(
                                           sample.keyFrame,
                                           impl.generationStartPresentation)) {
     static_cast<void>(delivery.take());
-    ++impl.discardedLeadingPictures;
     return media::NativeMediaConsumeResult::Accepted;
   }
   const auto borrowed = sample.payload.borrowNative<
@@ -2540,9 +2524,7 @@ NativeVideoConsumerFacts NativeVideoConsumer::facts() const noexcept {
   result.firstDrawPts = impl.firstDrawPts;
   result.discardedPrerollFrames = impl.discardedPrerollFrames;
   result.discardedLateFrames = impl.discardedLateFrames;
-  result.discardedLeadingPictures = impl.discardedLeadingPictures;
   if (impl.nextDue) {
-    result.nextDueMediaTime = impl.nextDue->mediaTime;
     result.nextDueHostTicks = impl.nextDue->hostTicks;
   }
   result.decodedQueueDepth = impl.sink.size();
@@ -2552,12 +2534,8 @@ NativeVideoConsumerFacts NativeVideoConsumer::facts() const noexcept {
   result.endOfStreamBegun =
       running != nullptr &&
       running->endOfStream != route::Running::EndOfStream::NotBegun;
-  result.endOfStreamDone =
-      running != nullptr &&
-      running->endOfStream == route::Running::EndOfStream::Done;
   result.heldFrame = impl.heldFrame.has_value();
   result.outputBlocked = impl.awaitingDraw || impl.heldFrame;
-  result.nextDueKnown = impl.nextDue.has_value();
   result.previewQuiesceStarted = impl.previewAdmissionGated();
   result.previewQuiesceGeneration =
       result.previewQuiesceStarted ? impl.generation : 0;
