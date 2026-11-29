@@ -375,8 +375,11 @@ std::optional<Selection> selectFormats(const QByteArray &json, int maxHeight,
     format.url = QUrl::fromEncoded(
         object.value(QStringLiteral("url")).toString().toUtf8(),
         QUrl::StrictMode);
+    // Only web URLs reach mpv's EDL: yt-dlp's output is YouTube's answer,
+    // and a file:, edl: or other mpv protocol in it is not a YouTube stream.
+    const QString url_scheme = format.url.scheme().toLower();
     if (format.id.isEmpty() || !format.url.isValid() ||
-        format.url.scheme().isEmpty())
+        (url_scheme != QLatin1String("https") && url_scheme != QLatin1String("http")))
       continue;
     format.progressive = protocol.startsWith(QLatin1String("http"));
     format.vcodec = object.value(QStringLiteral("vcodec")).toString();
@@ -404,6 +407,9 @@ std::optional<Selection> selectFormats(const QByteArray &json, int maxHeight,
 
   Selection selection;
   selection.videoId = root.value(QStringLiteral("id")).toString();
+  // The id names cache files and work directories; only a real video id may.
+  if (!validVideoId(selection.videoId))
+    return fail(QStringLiteral("yt-dlp returned no valid video id."));
   selection.title = root.value(QStringLiteral("title")).toString();
   selection.durationSeconds = numberOr(root.value(QStringLiteral("duration")), 0.0);
   selection.live = root.value(QStringLiteral("is_live")).toBool();

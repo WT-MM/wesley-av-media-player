@@ -73,7 +73,8 @@ struct Selection {
 // Picks formats from `yt-dlp -J` output. Video: the tallest stream no taller
 // than `maxHeight` (or the shortest above it when none fits), then higher fps,
 // then -- the quality being equal -- H.264 over HEVC over VP9 over AV1, then
-// bitrate. Audio: the original-language track, then, among tracks within 25%
+// bitrate. Only http(s) format URLs are considered, and the output must carry
+// a valid 11-character video id (it names cache files). Audio: the original-language track, then, among tracks within 25%
 // of the best bitrate, AAC first. A combined format wins when it is as tall as
 // the separate video would be (or nothing separate exists).
 [[nodiscard]] std::optional<Selection>

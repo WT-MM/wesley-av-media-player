@@ -140,9 +140,30 @@ void testSelection() {
   expect(!yt::selectFormats("{not json", 1080, &error) && !error.isEmpty(),
          "malformed output is an error");
   error.clear();
-  expect(!yt::selectFormats(R"({"id":"x","formats":[]})", 1080, &error) &&
+  expect(!yt::selectFormats(R"({"id":"aaaaaaaaaaa","formats":[]})", 1080, &error) &&
              !error.isEmpty(),
          "no formats is an error");
+
+  // The id names cache paths (<id>.mp4, .part-<id>): a traversal is refused.
+  const QByteArray one_format =
+      R"(,"formats":[{"format_id":"18","protocol":"https","url":"https://r.googlevideo.com/v",)"
+      R"("vcodec":"avc1","acodec":"mp4a","height":360}]})";
+  expect(yt::selectFormats(R"({"id":"aaaaaaaaaaa")" + one_format, 1080).has_value(),
+         "a valid id with one format selects");
+  for (const char *bad_id : {"../../../xx", "", "aaaaaaaaaa/"}) {
+    error.clear();
+    expect(!yt::selectFormats(QByteArray(R"({"id":")") + bad_id + '"' + one_format, 1080, &error) &&
+               !error.isEmpty(),
+           (std::string("an invalid video id is refused: ") + bad_id).c_str());
+  }
+  // Only web URLs reach the EDL; any other mpv protocol is not a stream.
+  for (const char *scheme : {"file:///etc/passwd", "edl://x", "memory://y", "lavf://z"}) {
+    const QByteArray json = QByteArray(R"({"id":"aaaaaaaaaaa","formats":[{"format_id":"18",)"
+                                       R"("protocol":"https","url":")") + scheme +
+                            R"(","vcodec":"avc1","acodec":"mp4a","height":360}]})";
+    expect(!yt::selectFormats(json, 1080).has_value(),
+           (std::string("a non-http format URL is skipped: ") + scheme).c_str());
+  }
 }
 
 void testEdl() {
