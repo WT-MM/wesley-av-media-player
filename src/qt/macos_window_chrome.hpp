@@ -6,6 +6,7 @@
 #include <QRectF>
 #include <QSizeF>
 #include <QUrl>
+#include <QVariantMap>
 
 #include <functional>
 #include <memory>
@@ -99,6 +100,37 @@ void installApplicationReopenHandler(std::function<void()> handler);
 // matter which of them the user reached for. Installs once; later calls only
 // replace the handler.
 void installApplicationHideObserver(std::function<void()> handler);
+
+// System Settings > Accessibility > Display, as AppKit reports it right now.
+// Qt 6 surfaces only the contrast preference (QAccessibilityHints), so the
+// rest is read from NSWorkspace directly.
+struct AccessibilityDisplayOptions {
+  bool reduceMotion = false;
+  bool reduceTransparency = false;
+  bool increaseContrast = false;
+  bool differentiateWithoutColor = false;
+};
+[[nodiscard]] AccessibilityDisplayOptions accessibilityDisplayOptions();
+
+// Lets a QML control give VoiceOver words for its value: an
+// `accessibleValueText` property on the control becomes its
+// AXValueDescription ("0:10 of 0:30" rather than "10.07"). Call once, after
+// QGuiApplication exists; a Qt whose bridge does not match is left alone.
+void installAccessibleValueDescriptions();
+
+// The system caption style (System Settings > Accessibility > Captions),
+// reduced to what WAM's text subtitle renderer can draw: keys `color`,
+// `background`, `window` (QColor, opacity folded in), `scale` (relative
+// character size), `edge` ("none", "raised", "depressed", "uniform",
+// "shadow") and `font` (family). A key is present only when the user's style
+// says to use its value rather than "allow video to override" -- WAM's own
+// look is the video's styling, so a user on the default style sees no change.
+[[nodiscard]] QVariantMap captionAppearance();
+
+// Calls `handler` whenever any of those options (or the caption style)
+// changes. Installs once; later
+// calls only replace the handler.
+void installAccessibilityDisplayObserver(std::function<void()> handler);
 
 // Configures `window`'s NSWindow for QuickTime-Player-style chrome: a
 // full-size content view with a transparent titlebar and permanently hidden

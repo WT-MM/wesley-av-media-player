@@ -357,6 +357,13 @@ WindowManager::WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
   // setting changing.
   connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
           &WindowManager::darkAppearanceChanged);
+  QAccessible::installActivationObserver(this);
+  refreshAccessibilityDisplay();
+#if defined(Q_OS_MACOS)
+  ::wam::macos_window_chrome::installAccessibilityDisplayObserver(
+      [this] { refreshAccessibilityDisplay(); });
+  ::wam::macos_window_chrome::installAccessibleValueDescriptions();
+#endif
   component_ = new QQmlComponent(&engine, QStringLiteral("Wam"),
                                  QStringLiteral("Main"), this);
   WAM_STARTUP_STAMP(QmlComponentLoaded);
@@ -379,6 +386,10 @@ WindowManager::~WindowManager() {
   // Same reasoning as ~PlayerWindow: everything that resolves `appHost` out of
   // the QML root context has to be gone before this object is, or its bindings
   // re-evaluate against a half-destroyed manager on the way out.
+  QAccessible::removeActivationObserver(this);
+#if defined(Q_OS_MACOS)
+  ::wam::macos_window_chrome::installAccessibilityDisplayObserver({});
+#endif
   closeAllWindows();
   delete preferences_;
   preferences_ = nullptr;
@@ -540,6 +551,38 @@ QObject *WindowManager::focusedControllerObject() const {
 QObject *WindowManager::focusedWindowObject() const {
   PlayerWindow *window = focusedPlayerWindow();
   return window == nullptr ? nullptr : window->qmlRoot();
+}
+
+void WindowManager::refreshAccessibilityDisplay() {
+  decltype(display_) next;
+  QVariantMap captions;
+#if defined(Q_OS_MACOS)
+  const auto system = ::wam::macos_window_chrome::accessibilityDisplayOptions();
+  next = {system.reduceMotion, system.reduceTransparency,
+          system.increaseContrast, system.differentiateWithoutColor};
+  captions = ::wam::macos_window_chrome::captionAppearance();
+#endif
+  // WAM_TEST_ACCESSIBILITY_DISPLAY forces options on: a test must never
+  // flip the machine's own System Settings.
+  if (const TestSeams *seams = testSeams()) {
+    const QStringList &forced = seams->accessibilityDisplay;
+    next.reduceMotion |= forced.contains(QStringLiteral("reduceMotion"));
+    next.reduceTransparency |= forced.contains(QStringLiteral("reduceTransparency"));
+    next.increaseContrast |= forced.contains(QStringLiteral("increaseContrast"));
+    next.differentiateWithoutColor |=
+        forced.contains(QStringLiteral("differentiateWithoutColor"));
+    for (auto it = seams->captionAppearance.cbegin(); it != seams->captionAppearance.cend(); ++it)
+      captions.insert(it.key(), it.value());
+  }
+  if (next.reduceMotion == display_.reduceMotion &&
+      next.reduceTransparency == display_.reduceTransparency &&
+      next.increaseContrast == display_.increaseContrast &&
+      next.differentiateWithoutColor == display_.differentiateWithoutColor &&
+      captions == caption_appearance_)
+    return;
+  display_ = next;
+  caption_appearance_ = captions;
+  emit accessibilityChanged();
 }
 
 bool WindowManager::darkAppearance() const {

@@ -7,6 +7,8 @@
 #include "player_controller.hpp"
 #include "window_manager.hpp"
 
+#include <QAccessible>
+#include <QColor>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QElapsedTimer>
@@ -18,14 +20,19 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QKeySequence>
+#include <QMetaEnum>
 #include <QQmlListReference>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QStyleHints>
 #include <QTimer>
 #include <QVariantMap>
 #include <QWheelEvent>
+#include <qpa/qplatformaccessibility.h>
+#include <qpa/qplatformintegration.h>
 #include <qpa/qwindowsysteminterface.h>
+#include <private/qguiapplication_p.h>
 
 #include <algorithm>
 #include <cmath>
@@ -324,6 +331,136 @@ void triggerAction(const VerbContext &c, const QString &name) {
     qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: command not taken:" << name;
 }
 
+// ---- Accessibility (the `ax*` verbs) ------------------------------------
+//
+// The tree an assistive client sees, read through Qt's own QAccessible
+// interfaces from inside the process, so it needs no Accessibility grant and
+// no System Events. The Cocoa bridge (qcocoaaccessibility.mm) prunes an
+// invisible or offscreen interface WITH its subtree, and flattens the
+// container roles below into their children; the dump applies the same two
+// rules, so what it lists is what VoiceOver can reach.
+bool cocoaFlattens(QAccessible::Role role) {
+  switch (role) {
+  case QAccessible::NoRole:
+  case QAccessible::Client:
+  case QAccessible::Pane:
+  case QAccessible::Border:
+  case QAccessible::ToolBar:
+  case QAccessible::Application:
+  case QAccessible::Window:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool cocoaPrunes(QAccessibleInterface *iface) {
+  const QAccessible::State state = iface->state();
+  return state.invisible || state.offscreen;
+}
+
+QString roleName(QAccessible::Role role) {
+  const char *key = QMetaEnum::fromType<QAccessible::Role>().valueToKey(role);
+  return key != nullptr ? QString::fromLatin1(key) : QString::number(int(role));
+}
+
+QJsonObject describe(QAccessibleInterface *iface, const QString &container) {
+  const QAccessible::State state = iface->state();
+  QJsonObject node{{QStringLiteral("role"), roleName(iface->role())},
+                   {QStringLiteral("name"), iface->text(QAccessible::Name)},
+                   {QStringLiteral("description"), iface->text(QAccessible::Description)},
+                   {QStringLiteral("container"), container},
+                   {QStringLiteral("focusable"), bool(state.focusable)},
+                   {QStringLiteral("focused"), bool(state.focused)},
+                   {QStringLiteral("disabled"), bool(state.disabled)},
+                   {QStringLiteral("checkable"), bool(state.checkable)},
+                   {QStringLiteral("checked"), bool(state.checked)}};
+  if (QObject *object = iface->object()) {
+    node.insert(QStringLiteral("type"), QString::fromLatin1(object->metaObject()->className()));
+    if (!object->objectName().isEmpty())
+      node.insert(QStringLiteral("objectName"), object->objectName());
+  }
+  if (QAccessibleValueInterface *value = iface->valueInterface()) {
+    node.insert(QStringLiteral("value"), QJsonValue::fromVariant(value->currentValue()));
+    node.insert(QStringLiteral("minimum"), QJsonValue::fromVariant(value->minimumValue()));
+    node.insert(QStringLiteral("maximum"), QJsonValue::fromVariant(value->maximumValue()));
+  }
+  if (QObject *object = iface->object(); object != nullptr && object->property("accessibleValueText").isValid())
+    node.insert(QStringLiteral("valueText"), object->property("accessibleValueText").toString());
+  if (QAccessibleActionInterface *actions = iface->actionInterface())
+    node.insert(QStringLiteral("actions"), QJsonArray::fromStringList(actions->actionNames()));
+  const QRect rect = iface->rect();
+  node.insert(QStringLiteral("rect"), QJsonArray{rect.x(), rect.y(), rect.width(), rect.height()});
+  return node;
+}
+
+// Depth-first, in the order the bridge hands children to the client.
+// `container` is the nearest unflattened ancestor's name: the scope inside
+// which a VoiceOver user tells siblings apart.
+void collect(QAccessibleInterface *iface, const QString &container, QJsonArray &nodes,
+             const std::function<void(QAccessibleInterface *)> &visit = {}) {
+  for (int i = 0; i < iface->childCount(); ++i) {
+    QAccessibleInterface *child = iface->child(i);
+    if (child == nullptr || !child->isValid() || cocoaPrunes(child))
+      continue;
+    if (cocoaFlattens(child->role())) {
+      collect(child, container, nodes, visit);
+      continue;
+    }
+    nodes.append(describe(child, container));
+    if (visit)
+      visit(child);
+    const QString name = child->text(QAccessible::Name);
+    collect(child, name.isEmpty() ? container : container + QLatin1Char('/') + name, nodes, visit);
+  }
+}
+
+QAccessibleInterface *windowAccessible(const VerbContext &c);
+
+// Every reachable interface named `name`, depth-first.
+QAccessibleInterface *findAccessible(QAccessibleInterface *root, const QString &name) {
+  QAccessibleInterface *found = nullptr;
+  QJsonArray scratch;
+  collect(root, QString(), scratch, [&](QAccessibleInterface *iface) {
+    if (found == nullptr && iface->text(QAccessible::Name) == name)
+      found = iface;
+  });
+  return found;
+}
+
+// Announcements and focus moves, logged and then handed to the platform
+// exactly as Qt would have, so VoiceOver still hears them.
+void traceAccessibilityUpdate(QAccessibleEvent *event) {
+  if (event->type() == QAccessible::Announcement) {
+    const auto *announcement = static_cast<QAccessibleAnnouncementEvent *>(event);
+    qInfo().noquote() << QJsonDocument(QJsonObject{
+        {QStringLiteral("record"), QStringLiteral("test_ax_announcement")},
+        {QStringLiteral("message"), announcement->message()},
+        {QStringLiteral("assertive"), announcement->politeness() == QAccessible::AnnouncementPoliteness::Assertive}})
+                             .toJson(QJsonDocument::Compact);
+  } else if (event->type() == QAccessible::Focus) {
+    QAccessibleInterface *iface = event->accessibleInterface();
+    qInfo().noquote() << QJsonDocument(QJsonObject{
+        {QStringLiteral("record"), QStringLiteral("test_ax_focus")},
+        {QStringLiteral("name"), iface != nullptr ? iface->text(QAccessible::Name) : QString()},
+        {QStringLiteral("role"), iface != nullptr ? roleName(iface->role()) : QString()}})
+                             .toJson(QJsonDocument::Compact);
+  }
+  if (QPlatformIntegration *platform = QGuiApplicationPrivate::platformIntegration())
+    if (QPlatformAccessibility *accessibility = platform->accessibility())
+      accessibility->notifyAccessibilityUpdate(event);
+}
+
+// What an assistive client's first query does, plus the trace above.
+void activateAccessibility() {
+  static bool installed = false;
+  if (!installed) {
+    QAccessible::installUpdateHandler(traceAccessibilityUpdate);
+    installed = true;
+  }
+  QAccessible::setActive(true);
+}
+
 struct Verb {
   QLatin1StringView name;
   void (*run)(const VerbContext &);
@@ -404,7 +541,8 @@ constexpr Verb kVerbs[] = {
     {QLatin1StringView("layout"), [](const VerbContext &c) {
        PlayerWindow *window = c.window();
        if (window == nullptr) return;
-       for (const char *name : {"subtitleLayer", "transport", "playCluster", "utilityCluster", "volumeOsd", "loadingLabel"}) {
+       for (const char *name : {"subtitleLayer", "transport", "playCluster", "utilityCluster", "volumeOsd", "loadingLabel",
+                                "elapsedLabel", "durationLabel", "titleLabel"}) {
          if (auto *item = window->qmlRoot()->findChild<QQuickItem *>(QString::fromLatin1(name))) {
            const QPointF origin = item->mapToScene(QPointF());
            Report(QLatin1StringView("LAYOUT"))
@@ -512,9 +650,107 @@ constexpr Verb kVerbs[] = {
        }
        qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no menu item" << label;
      }},
+    // axon: activate Qt accessibility the way a client's first query does
+    // (and trace announcements/focus as test_ax_announcement/test_ax_focus).
+    {QLatin1StringView("axon"), [](const VerbContext &) { activateAccessibility(); }},
+    // axtree:<i>: one test_axtree record, the window's reachable
+    // accessibility tree (see collect()).
+    {QLatin1StringView("axtree"), [](const VerbContext &c) {
+       activateAccessibility();
+       QAccessibleInterface *root = windowAccessible(c);
+       if (root == nullptr) return;
+       QJsonArray nodes;
+       collect(root, QString(), nodes);
+       qInfo().noquote() << QJsonDocument(QJsonObject{{QStringLiteral("record"), QStringLiteral("test_axtree")},
+                                                      {QStringLiteral("idx"), c.index()},
+                                                      {QStringLiteral("window"), root->text(QAccessible::Name)},
+                                                      {QStringLiteral("nodes"), nodes}})
+                                .toJson(QJsonDocument::Compact);
+     }},
+    // axaction:<i>:<action>:<name>: perform an accessibility action (Press,
+    // Increase, Decrease, Toggle, SetFocus) on the reachable element named
+    // <name>, the way VoiceOver's VO-Space or VO-arrows would.
+    {QLatin1StringView("axaction"), [](const VerbContext &c) {
+       activateAccessibility();
+       QAccessibleInterface *root = windowAccessible(c);
+       const QString action = c.fields.value(2);
+       const QString name = c.tail(3);
+       QAccessibleInterface *target = root != nullptr ? findAccessible(root, name) : nullptr;
+       QAccessibleActionInterface *actions = target != nullptr ? target->actionInterface() : nullptr;
+       const QString qtAction = action == QLatin1String("Press") ? QAccessibleActionInterface::pressAction()
+           : action == QLatin1String("Increase") ? QAccessibleActionInterface::increaseAction()
+           : action == QLatin1String("Decrease") ? QAccessibleActionInterface::decreaseAction()
+           : action == QLatin1String("Toggle") ? QAccessibleActionInterface::toggleAction()
+           : QAccessibleActionInterface::setFocusAction();
+       const bool offered = actions != nullptr && actions->actionNames().contains(qtAction);
+       if (offered)
+         actions->doAction(qtAction);
+       Report(QLatin1StringView("AXACTION"))
+           .add("name", name).add("action", action).add("found", target != nullptr).add("offered", offered);
+     }},
+    // press:<i>:<Key>: a real key press + release through the window system
+    // interface -- shortcut map first, then the focus item, then Qt Quick's
+    // Tab focus chain -- on Qt's focus only; the app is never activated.
+    {QLatin1StringView("press"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr || window->window() == nullptr) return;
+       const QKeyCombination key = QKeySequence::fromString(c.fields.value(2))[0];
+       QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(window->window());
+       const QString text = key.key() == Qt::Key_Space ? QStringLiteral(" ")
+           : key.key() == Qt::Key_Tab || key.key() == Qt::Key_Backtab ? QStringLiteral("\t")
+           : key.key() == Qt::Key_Escape ? QStringLiteral("\x1b")
+           : key.key() == Qt::Key_Return ? QStringLiteral("\r") : QString();
+       for (QEvent::Type type : {QEvent::KeyPress, QEvent::KeyRelease})
+         QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
+             window->window(), type, key.key(), key.keyboardModifiers(), text);
+     }},
+    // focusreport:<i>: test_focus, the active focus item and its accessible
+    // name, plus whether the transport is on screen.
+    {QLatin1StringView("focusreport"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       QQuickWindow *quick = window != nullptr ? window->window() : nullptr;
+       if (quick == nullptr) return;
+       QQuickItem *item = quick->activeFocusItem();
+       QAccessibleInterface *iface = item != nullptr ? QAccessible::queryAccessibleInterface(item) : nullptr;
+       const auto *bar = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("transport"));
+       Report(QLatin1StringView("FOCUS"))
+           .add("type", item != nullptr ? QString::fromLatin1(item->metaObject()->className()) : QString())
+           .add("objectName", item != nullptr ? item->objectName() : QString())
+           .add("name", iface != nullptr ? iface->text(QAccessible::Name) : QString())
+           .add("role", iface != nullptr ? roleName(iface->role()) : QString())
+           .add("transportOpacity", bar != nullptr ? bar->opacity() : -1.0)
+           .add("chrome", window->qmlRoot()->property("chromeState").toString());
+     }},
+    // commands:<i>: test_commands, the window's command registry
+    // (qml/PlayerActions.qml) as label/enabled/checkable rows.
+    {QLatin1StringView("commands"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       const auto *actions = window->qmlRoot()->property("actions").value<QObject *>();
+       QJsonArray rows;
+       for (const QVariant &entry : actions != nullptr ? actions->property("all").toList() : QVariantList()) {
+         const QObject *command = entry.value<QObject *>();
+         if (command == nullptr) continue;
+         rows.append(QJsonObject{{QStringLiteral("text"), command->property("text").toString()},
+                                 {QStringLiteral("enabled"), command->property("enabled").toBool()},
+                                 {QStringLiteral("checkable"), command->property("checkable").toBool()},
+                                 {QStringLiteral("key"), command->property("key").toString()}});
+       }
+       qInfo().noquote() << QJsonDocument(QJsonObject{{QStringLiteral("record"), QStringLiteral("test_commands")},
+                                                      {QStringLiteral("idx"), c.index()},
+                                                      {QStringLiteral("commands"), rows}})
+                                .toJson(QJsonDocument::Compact);
+     }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},
 };
+
+QAccessibleInterface *windowAccessible(const VerbContext &c) {
+  PlayerWindow *window = c.window();
+  return window != nullptr && window->window() != nullptr
+             ? QAccessible::queryAccessibleInterface(window->window())
+             : nullptr;
+}
 
 const Verb *findVerb(QStringView text) {
   const qsizetype colon = text.indexOf(QLatin1Char(':'));
@@ -762,8 +998,27 @@ bool loadTestSeams() {
   seams.capturePhysical = qEnvironmentVariableIntValue("WAM_TEST_CAPTURE_PHYSICAL") == 1;
   seams.openDelayMilliseconds = std::min(qEnvironmentVariableIntValue("WAM_TEST_OPEN_DELAY_MS"), 15000);
   seams.quitAfterMilliseconds = std::max(qEnvironmentVariableIntValue("WAM_TEST_QUIT_AFTER_MS"), 0);
+  seams.fullKeyboardAccess = wamEnvironmentTruth("WAM_TEST_FULL_KEYBOARD_ACCESS");
+  for (const QString &pair : qEnvironmentVariable("WAM_TEST_CAPTION_APPEARANCE").split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+    const QString key = pair.section(QLatin1Char('='), 0, 0).trimmed();
+    const QString value = pair.section(QLatin1Char('='), 1).trimmed();
+    if (key == QLatin1String("scale"))
+      seams.captionAppearance.insert(key, value.toDouble());
+    else if (key == QLatin1String("color") || key == QLatin1String("background") || key == QLatin1String("window"))
+      seams.captionAppearance.insert(key, QColor::fromString(value));
+    else
+      seams.captionAppearance.insert(key, value);
+  }
   seams.quitThroughMenu = qEnvironmentVariable("WAM_TEST_QUIT_MODE") == QStringLiteral("menu");
   ScriptParser parser;
+  for (const QString &option : qEnvironmentVariable("WAM_TEST_ACCESSIBILITY_DISPLAY").split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+    static const QStringList known{QStringLiteral("reduceMotion"), QStringLiteral("reduceTransparency"),
+                                   QStringLiteral("increaseContrast"), QStringLiteral("differentiateWithoutColor")};
+    if (known.contains(option.trimmed()))
+      seams.accessibilityDisplay.append(option.trimmed());
+    else
+      parser.reject("WAM_TEST_ACCESSIBILITY_DISPLAY", option.toUtf8(), "unknown option");
+  }
   seams.seekScript = parser.seeks("WAM_TEST_SEEK_SCRIPT");
   seams.reopenScript = parser.timed("WAM_TEST_REOPEN_SCRIPT", true);
   seams.windowScript = parser.timed("WAM_TEST_WINDOW_SCRIPT", false);
@@ -803,6 +1058,10 @@ void armTestSeamsAfterApplication() {
   // visible activation flicker here.
   if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background)
     macos_window_chrome::adoptBackgroundLaunchPolicy();
+  // System Settings > Keyboard > Keyboard navigation, for this process only:
+  // AppKit reads it from the global domain, which a test must not write.
+  if (const TestSeams *seams = testSeams(); seams != nullptr && seams->fullKeyboardAccess)
+    QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
 }
 
 void startTestSeams(QGuiApplication &app, WindowManager &windows, PlayerWindow &first, UrlResolver resolve) {

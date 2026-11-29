@@ -3,11 +3,13 @@
 #include "app_settings.hpp"
 #include "state_store.hpp"
 
+#include <QAccessible>
 #include <QList>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QUrl>
+#include <QVariantMap>
 
 #include <cmath>
 #include <cstdint>
@@ -160,7 +162,8 @@ private:
 // the state store and the app-level settings backed by it, the single desktop
 // menu bar, the single Preferences window, and focus routing.
 // ---------------------------------------------------------------------------
-class WindowManager final : public QObject {
+class WindowManager final : public QObject,
+                            public QAccessible::ActivationObserver {
   Q_OBJECT
 
   // The focused window's controller and QML root. The desktop menu bar binds
@@ -173,6 +176,25 @@ class WindowManager final : public QObject {
   Q_PROPERTY(int windowCount READ windowCount NOTIFY windowCountChanged)
   Q_PROPERTY(
       bool darkAppearance READ darkAppearance NOTIFY darkAppearanceChanged)
+  // An assistive client (VoiceOver, Switch Control, UI scripting) is reading
+  // the accessibility tree. Qt activates on the client's first query. While
+  // true the faded chrome stays IN the tree (see FloatingControls.qml): AppKit
+  // drops invisible items, and controls that vanish every three seconds are
+  // controls a VoiceOver user cannot find.
+  Q_PROPERTY(bool accessibilityActive READ accessibilityActive NOTIFY
+                 accessibilityChanged)
+  // System Settings > Accessibility > Display.
+  Q_PROPERTY(bool reduceMotion READ reduceMotion NOTIFY accessibilityChanged)
+  Q_PROPERTY(bool reduceTransparency READ reduceTransparency NOTIFY
+                 accessibilityChanged)
+  Q_PROPERTY(
+      bool increaseContrast READ increaseContrast NOTIFY accessibilityChanged)
+  Q_PROPERTY(bool differentiateWithoutColor READ differentiateWithoutColor
+                 NOTIFY accessibilityChanged)
+  // System Settings > Accessibility > Captions, the parts the user has told
+  // video not to override (macos_window_chrome::captionAppearance()).
+  Q_PROPERTY(QVariantMap captionAppearance READ captionAppearance NOTIFY
+                 accessibilityChanged)
 
 public:
   WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
@@ -211,6 +233,25 @@ public:
   [[nodiscard]] QObject *focusedControllerObject() const;
   [[nodiscard]] QObject *focusedWindowObject() const;
   [[nodiscard]] bool darkAppearance() const;
+  [[nodiscard]] bool accessibilityActive() const {
+    return QAccessible::isActive();
+  }
+  [[nodiscard]] bool reduceMotion() const { return display_.reduceMotion; }
+  [[nodiscard]] bool reduceTransparency() const {
+    return display_.reduceTransparency;
+  }
+  [[nodiscard]] bool increaseContrast() const {
+    return display_.increaseContrast;
+  }
+  [[nodiscard]] bool differentiateWithoutColor() const {
+    return display_.differentiateWithoutColor;
+  }
+  [[nodiscard]] QVariantMap captionAppearance() const {
+    return caption_appearance_;
+  }
+  void accessibilityActiveChanged(bool) override {
+    emit accessibilityChanged();
+  }
 
   // The window an "open" would claim rather than displace, or nullptr.
   [[nodiscard]] PlayerWindow *claimableWindow(const QUrl &source) const;
@@ -247,13 +288,23 @@ signals:
   void focusChanged();
   void windowCountChanged();
   void darkAppearanceChanged();
+  void accessibilityChanged();
 
 private:
+  void refreshAccessibilityDisplay();
+
   QQmlEngine &engine_;
   ::wam::StateStore &store_;
   AppSettings settings_;
   QQmlComponent *component_ = nullptr;
   QTimer *checkpoint_timer_ = nullptr;
+  struct {
+    bool reduceMotion = false;
+    bool reduceTransparency = false;
+    bool increaseContrast = false;
+    bool differentiateWithoutColor = false;
+  } display_;
+  QVariantMap caption_appearance_;
   ::wam::StateCheckpointGate checkpoint_;
   QObject *menu_bar_ = nullptr;
 

@@ -2,7 +2,9 @@
 
 #include <QRect>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
+#include <QVariantMap>
 
 #include <optional>
 #include <vector>
@@ -50,6 +52,13 @@ struct TestSeams {
   std::vector<SeekStep> seekScript;     // WAM_TEST_SEEK_SCRIPT
   std::vector<TimedStep> reopenScript;  // WAM_TEST_REOPEN_SCRIPT
   std::vector<TimedStep> windowScript;  // WAM_TEST_WINDOW_SCRIPT
+  // WAM_TEST_ACCESSIBILITY_DISPLAY: comma-separated reduceMotion,
+  // reduceTransparency, increaseContrast, differentiateWithoutColor, forced on.
+  QStringList accessibilityDisplay;
+  bool fullKeyboardAccess = false;      // WAM_TEST_FULL_KEYBOARD_ACCESS
+  // WAM_TEST_CAPTION_APPEARANCE "key=value,...": a system caption style
+  // (keys as macos_window_chrome::captionAppearance()); colours as #aarrggbb.
+  QVariantMap captionAppearance;
 };
 
 using UrlResolver = QUrl (*)(const QString &);

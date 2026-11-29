@@ -1,5 +1,7 @@
 #include "macos_window_chrome.hpp"
 
+#include <QAccessible>
+#include <QColor>
 #include <QDebug>
 #include <QFileInfo>
 #include <QPointer>
@@ -9,6 +11,7 @@
 #include <QWindow>
 
 #import <AppKit/AppKit.h>
+#import <MediaAccessibility/MediaAccessibility.h>
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -19,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <optional>
 
@@ -377,7 +381,11 @@ bool applyWindowFrameAnimated(NSWindow *nsWindow, NSRect frame,
   const NSRect target = *normalized;
   [NSAnimationContext
       runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = kZoomAnimationDuration;
+        // Reduce Motion: the frame still lands in one step, and the
+        // completion still clears `inFlight`.
+        context.duration = accessibilityDisplayOptions().reduceMotion
+                               ? 0
+                               : kZoomAnimationDuration;
         context.timingFunction = easeInEaseOutTimingFunction();
         context.allowsImplicitAnimation = YES;
         [nsWindow.animator setFrame:target display:YES];
@@ -740,6 +748,117 @@ void installApplicationHideObserver(std::function<void()> handler) {
                         applicationHideHandler())
                   hidden();
               }];
+}
+
+void installAccessibleValueDescriptions() {
+  // Qt's bridge element (qcocoaaccessibilityelement.mm) answers AXValue with
+  // the raw number and has no AXValueDescription, so VoiceOver would read the
+  // scrubber as "10.07" and the speed slider as "0.5". Attaching
+  // -accessibilityValueDescription to that class lets a QML control publish
+  // the words through an `accessibleValueText` property instead.
+  //
+  // The element keeps its QAccessible::Id in the ivar `axid`. Both names are
+  // Qt internals, so each is checked before use and a mismatch (a future Qt
+  // renaming them) leaves the element exactly as Qt built it: numbers only.
+  Class element = NSClassFromString(@"QMacAccessibilityElement");
+  Ivar axid = element != nil ? class_getInstanceVariable(element, "axid") : nullptr;
+  if (axid == nullptr ||
+      std::strcmp(ivar_getTypeEncoding(axid), @encode(QAccessible::Id)) != 0)
+    return;
+  static ptrdiff_t offset = 0;
+  offset = ivar_getOffset(axid);
+  IMP describe = imp_implementationWithBlock(^NSString *(id self) {
+    const QAccessible::Id id = *reinterpret_cast<const QAccessible::Id *>(
+        static_cast<const char *>((__bridge const void *)self) + offset);
+    QAccessibleInterface *iface = QAccessible::accessibleInterface(id);
+    QObject *object = iface != nullptr && iface->isValid() ? iface->object() : nullptr;
+    const QString text = object != nullptr
+                             ? object->property("accessibleValueText").toString()
+                             : QString();
+    return text.isEmpty() ? nil : text.toNSString();
+  });
+  class_addMethod(element, @selector(accessibilityValueDescription), describe,
+                  "@@:");
+}
+
+AccessibilityDisplayOptions accessibilityDisplayOptions() {
+  NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+  return {workspace.accessibilityDisplayShouldReduceMotion == YES,
+          workspace.accessibilityDisplayShouldReduceTransparency == YES,
+          workspace.accessibilityDisplayShouldIncreaseContrast == YES,
+          workspace.accessibilityDisplayShouldDifferentiateWithoutColor == YES};
+}
+
+QVariantMap captionAppearance() {
+  constexpr MACaptionAppearanceDomain user = kMACaptionAppearanceDomainUser;
+  QVariantMap style;
+  const auto colour = [&](const char *key, CGColorRef (*copy)(MACaptionAppearanceDomain, MACaptionAppearanceBehavior *),
+                          CGFloat (*opacity)(MACaptionAppearanceDomain, MACaptionAppearanceBehavior *)) {
+    MACaptionAppearanceBehavior behavior = kMACaptionAppearanceBehaviorUseContentIfAvailable;
+    CGColorRef cg = copy(user, &behavior);
+    NSColor *ns = cg != nullptr ? [[NSColor colorWithCGColor:cg] colorUsingColorSpace:NSColorSpace.sRGBColorSpace] : nil;
+    if (cg != nullptr)
+      CFRelease(cg);
+    if (ns == nil || behavior != kMACaptionAppearanceBehaviorUseValue)
+      return;
+    MACaptionAppearanceBehavior alphaBehavior = kMACaptionAppearanceBehaviorUseContentIfAvailable;
+    const CGFloat alpha = opacity(user, &alphaBehavior);
+    style.insert(QString::fromLatin1(key),
+                 QColor::fromRgbF(float(ns.redComponent), float(ns.greenComponent), float(ns.blueComponent),
+                                  float(alphaBehavior == kMACaptionAppearanceBehaviorUseValue ? alpha : ns.alphaComponent)));
+  };
+  colour("color", MACaptionAppearanceCopyForegroundColor, MACaptionAppearanceGetForegroundOpacity);
+  colour("background", MACaptionAppearanceCopyBackgroundColor, MACaptionAppearanceGetBackgroundOpacity);
+  colour("window", MACaptionAppearanceCopyWindowColor, MACaptionAppearanceGetWindowOpacity);
+
+  MACaptionAppearanceBehavior behavior = kMACaptionAppearanceBehaviorUseContentIfAvailable;
+  const CGFloat scale = MACaptionAppearanceGetRelativeCharacterSize(user, &behavior);
+  if (behavior == kMACaptionAppearanceBehaviorUseValue && scale > 0)
+    style.insert(QStringLiteral("scale"), double(scale));
+  behavior = kMACaptionAppearanceBehaviorUseContentIfAvailable;
+  const MACaptionAppearanceTextEdgeStyle edge = MACaptionAppearanceGetTextEdgeStyle(user, &behavior);
+  if (behavior == kMACaptionAppearanceBehaviorUseValue) {
+    static const char *const names[] = {"undefined", "none", "raised", "depressed", "uniform", "shadow"};
+    if (edge >= kMACaptionAppearanceTextEdgeStyleNone && edge <= kMACaptionAppearanceTextEdgeStyleDropShadow)
+      style.insert(QStringLiteral("edge"), QString::fromLatin1(names[edge]));
+  }
+  behavior = kMACaptionAppearanceBehaviorUseContentIfAvailable;
+  if (CTFontDescriptorRef font = MACaptionAppearanceCopyFontDescriptorForStyle(user, &behavior,
+                                                                              kMACaptionAppearanceFontStyleDefault)) {
+    NSString *family = CFBridgingRelease(CTFontDescriptorCopyAttribute(font, kCTFontFamilyNameAttribute));
+    CFRelease(font);
+    if (behavior == kMACaptionAppearanceBehaviorUseValue && family.length > 0)
+      style.insert(QStringLiteral("font"), QString::fromNSString(family));
+  }
+  return style;
+}
+
+void installAccessibilityDisplayObserver(std::function<void()> handler) {
+  static std::function<void()> current;
+  current = std::move(handler);
+  // Same lifetime rule as the hide observer above: app-long, never removed.
+  static id observer = nil;
+  if (observer != nil)
+    return;
+  observer = [NSWorkspace.sharedWorkspace.notificationCenter
+      addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+                  object:nil
+                   queue:[NSOperationQueue mainQueue]
+              usingBlock:^(NSNotification *) {
+                if (current)
+                  current();
+              }];
+  // MediaAccessibility posts its change on the local CF centre only.
+  CFNotificationCenterAddObserver(
+      CFNotificationCenterGetLocalCenter(), nullptr,
+      [](CFNotificationCenterRef, void *, CFNotificationName, const void *, CFDictionaryRef) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (current)
+            current();
+        });
+      },
+      kMACaptionAppearanceSettingsChangedNotification, nullptr,
+      CFNotificationSuspensionBehaviorDeliverImmediately);
 }
 
 void orderFrontWithoutActivating(QWindow *window) {

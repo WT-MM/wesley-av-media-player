@@ -272,7 +272,9 @@ if(APPLE)
   target_link_libraries(wam PRIVATE
     "${WAM_APPKIT_FRAMEWORK}"
     "${WAM_QUARTZCORE_FRAMEWORK}"
-    "${WAM_AVFOUNDATION_FRAMEWORK}")
+    "${WAM_AVFOUNDATION_FRAMEWORK}"
+    # The system caption style (macos_window_chrome.mm captionAppearance()).
+    "-framework MediaAccessibility")
   set_target_properties(wam PROPERTIES LINKER_LANGUAGE OBJCXX)
 
   # The AppKit consent alert shown before a caption engine download.
