@@ -22,9 +22,11 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QTimer>
 #include <QVariantMap>
 #include <QWheelEvent>
+#include <QWindow>
 #include <qpa/qwindowsysteminterface.h>
 
 #include <algorithm>
@@ -515,6 +517,30 @@ constexpr Verb kVerbs[] = {
          }
        }
        qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no menu item" << label;
+     }},
+    // prefs: show Preferences (without activating under the background seam)
+    // and report its height against the screen's, then scroll to the end and
+    // report whether the last YouTube control is inside the visible area.
+    {QLatin1StringView("prefs"), [](const VerbContext &c) {
+       c.windows.showPreferences();
+       QWindow *prefs = c.windows.preferencesWindow();
+       auto *flick = prefs != nullptr ? prefs->findChild<QQuickItem *>(QStringLiteral("prefsFlick")) : nullptr;
+       auto *combo = prefs != nullptr ? prefs->findChild<QQuickItem *>(QStringLiteral("youtubeCookiesCombo")) : nullptr;
+       if (flick == nullptr || combo == nullptr) {
+         qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no Preferences content";
+         return;
+       }
+       const double room = flick->property("contentHeight").toDouble() - flick->height();
+       flick->setProperty("contentY", std::max(0.0, room));
+       const double comboY = combo->mapToItem(flick, QPointF()).y();
+       Report(QLatin1StringView("PREFS"))
+           .add("h", prefs->height())
+           .add("screen", prefs->screen() != nullptr ? prefs->screen()->availableGeometry().height() : -1)
+           .add("content", flick->property("contentHeight").toDouble(), 0)
+           .add("view", flick->height(), 0)
+           .add("scrolled", flick->property("contentY").toDouble(), 0)
+           .add("combo", comboY, 0)
+           .add("reachable", comboY >= 0 && comboY + combo->height() <= flick->height());
      }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},

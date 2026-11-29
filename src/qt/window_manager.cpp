@@ -607,6 +607,13 @@ void WindowManager::showPreferences() {
     }
   }
   preferences_->show();
+#if defined(Q_OS_MACOS)
+  // Same rule as PlayerWindow::raiseWindow under the background-launch seam.
+  if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
+    ::wam::macos_window_chrome::orderFrontWithoutActivating(preferences_);
+    return;
+  }
+#endif
   preferences_->raise();
   preferences_->requestActivate();
 }

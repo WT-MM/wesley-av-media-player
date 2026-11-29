@@ -34,12 +34,19 @@ Window {
     // appended (which is the whole point of the one-column shape).
     // The Math.max floor covers the one frame before the column's children
     // have been laid out, where implicitHeight is still 0 and a zero-height
-    // window would be shown.
-    height: Math.max(480, Math.round(settingsColumn.implicitHeight + 48))
+    // window would be shown. Taller than the screen, the window is capped to
+    // it and the column scrolls; every size reads `fittedHeight`, never
+    // `height`, which AppKit may clamp and so feed back into the binding.
+    readonly property int contentHeight: Math.max(480, Math.round(settingsColumn.implicitHeight + 48))
+    // Room on this screen below the menu bar and above the Dock, less the
+    // titlebar and a margin; 0 before the window has a screen.
+    readonly property int screenRoom: Math.min(Screen.height, Screen.desktopAvailableHeight) - 60
+    readonly property int fittedHeight: screenRoom > 240 ? Math.min(contentHeight, screenRoom) : contentHeight
+    height: fittedHeight
     minimumWidth: width
-    minimumHeight: height
+    minimumHeight: fittedHeight
     maximumWidth: width
-    maximumHeight: height
+    maximumHeight: fittedHeight
     color: dark ? "#1d1e22" : "#f5f5f3"
     // A utility panel, not a resizable document window -- matches QuickTime
     // Player's own Preferences window chrome (title bar, close button, no
@@ -51,485 +58,499 @@ Window {
         onActivated: prefs.close()
     }
     Shortcut {
-        sequence: StandardKey.Close
+        // StandardKey.Close can name several key sequences.
+        sequences: [StandardKey.Close]
         onActivated: prefs.close()
     }
 
-    Column {
-        id: settingsColumn
+    Flickable {
+        id: settingsFlick
+        objectName: "prefsFlick"
         anchors.fill: parent
-        anchors.margins: 24
-        spacing: 14
+        contentWidth: width
+        contentHeight: prefs.contentHeight
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+        ScrollBar.vertical: ScrollBar {}
 
-        Text {
-            text: "SEEK STEP"
-            color: prefs.secondary
-            font.pixelSize: 11
-            font.weight: Font.DemiBold
-            font.letterSpacing: 0.8
-        }
-
-        Text {
-            width: parent.width
-            text: "How far the Left/Right arrow keys and the transport's skip buttons move."
-            color: prefs.secondary
-            font.pixelSize: 12
-            wrapMode: Text.WordWrap
-        }
-
-        Item {
-            width: 1
-            height: 2
-        }
-
-        RowLayout {
-            width: parent.width
-            spacing: 6
-
-            Repeater {
-                model: prefs.stepPresets
-
-                QuietButton {
-                    required property int modelData
-                    Layout.fillWidth: true
-                    text: modelData + "s"
-                    accessibleName: "Set seek step to " + modelData + " seconds"
-                    foreground: prefs.foreground
-                    selectedForeground: prefs.dark ? "#17181b" : "#ffffff"
-                    selectedColor: prefs.accentColor
-                    hoverColor: prefs.quietSurface
-                    pressedColor: prefs.dark ? "#38ffffff" : "#18000000"
-                    selected: appSettings.seekStepSeconds === modelData
-                    onClicked: appSettings.seekStepSeconds = modelData
-                }
-            }
-        }
-
-        RowLayout {
-            width: parent.width
-            spacing: 10
+        Column {
+            id: settingsColumn
+            x: 24
+            y: 24
+            width: settingsFlick.width - 48
+            spacing: 14
 
             Text {
-                text: "Custom"
-                color: prefs.foreground
-                font.pixelSize: 13
-                Layout.fillWidth: true
+                text: "SEEK STEP"
+                color: prefs.secondary
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.8
             }
 
-            SpinBox {
-                id: customSpin
-                from: appSettings.minimumSeekStepSeconds
-                to: appSettings.maximumSeekStepSeconds
-                stepSize: 1
-                editable: true
-                focusPolicy: Qt.StrongFocus
-                Accessible.name: "Custom seek step in seconds"
+            Text {
+                width: parent.width
+                text: "How far the Left/Right arrow keys and the transport's skip buttons move."
+                color: prefs.secondary
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
 
-                textFromValue: (value, locale) => value + "s"
-                valueFromText: (text, locale) => {
-                    const parsed = parseInt(text, 10);
-                    return isNaN(parsed) ? customSpin.value : Math.max(customSpin.from, Math.min(customSpin.to, parsed));
+            Item {
+                width: 1
+                height: 2
+            }
+
+            RowLayout {
+                width: parent.width
+                spacing: 6
+
+                Repeater {
+                    model: prefs.stepPresets
+
+                    QuietButton {
+                        required property int modelData
+                        Layout.fillWidth: true
+                        text: modelData + "s"
+                        accessibleName: "Set seek step to " + modelData + " seconds"
+                        foreground: prefs.foreground
+                        selectedForeground: prefs.dark ? "#17181b" : "#ffffff"
+                        selectedColor: prefs.accentColor
+                        hoverColor: prefs.quietSurface
+                        pressedColor: prefs.dark ? "#38ffffff" : "#18000000"
+                        selected: appSettings.seekStepSeconds === modelData
+                        onClicked: appSettings.seekStepSeconds = modelData
+                    }
                 }
-                onValueModified: appSettings.seekStepSeconds = value
+            }
+
+            RowLayout {
+                width: parent.width
+                spacing: 10
+
+                Text {
+                    text: "Custom"
+                    color: prefs.foreground
+                    font.pixelSize: 13
+                    Layout.fillWidth: true
+                }
+
+                SpinBox {
+                    id: customSpin
+                    from: appSettings.minimumSeekStepSeconds
+                    to: appSettings.maximumSeekStepSeconds
+                    stepSize: 1
+                    editable: true
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.name: "Custom seek step in seconds"
+
+                    textFromValue: (value, locale) => value + "s"
+                    valueFromText: (text, locale) => {
+                        const parsed = parseInt(text, 10);
+                        return isNaN(parsed) ? customSpin.value : Math.max(customSpin.from, Math.min(customSpin.to, parsed));
+                    }
+                    onValueModified: appSettings.seekStepSeconds = value
+
+                    palette.text: prefs.foreground
+                    palette.windowText: prefs.foreground
+                    palette.buttonText: prefs.foreground
+                    palette.base: prefs.quietSurface
+                    palette.window: prefs.quietSurface
+
+                    Binding {
+                        target: customSpin
+                        property: "value"
+                        value: appSettings.seekStepSeconds
+                        when: !customSpin.activeFocus
+                        restoreMode: Binding.RestoreNone
+                    }
+                }
+            }
+
+            Item {
+                width: 1
+                height: 8
+            }
+
+            Text {
+                text: "WINDOW"
+                color: prefs.secondary
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.8
+            }
+
+            Text {
+                width: parent.width
+                text: "Keep the window hugging the video with no letterbox bars, the way QuickTime Player does. Off allows free-form resizing that can show bars."
+                color: prefs.secondary
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            Item {
+                width: 1
+                height: 2
+            }
+
+            CheckBox {
+                id: hugsVideoCheck
+                text: "Window hugs the video"
+                Accessible.name: "Window hugs the video"
+                // Initial declarative binding for the value at creation time.
+                // AbstractButton's own click handling does a direct imperative
+                // write to `checked` on every toggle, which -- per ordinary QML
+                // property semantics -- detaches this binding the first time the
+                // box is clicked (the same hazard the seek-step SpinBox above
+                // guards against for its own `value` via a `when` clause). A
+                // plain Binding element would stay
+                // detached forever after that first click. The Connections below
+                // is what keeps this box honest afterward: it does not depend on
+                // any binding surviving, it just re-writes `checked` imperatively
+                // every time the setting's real value changes, including
+                // changes made from the View menu while this window is open.
+                checked: appSettings.windowHugsVideo
+                onToggled: appSettings.windowHugsVideo = checked
 
                 palette.text: prefs.foreground
                 palette.windowText: prefs.foreground
-                palette.buttonText: prefs.foreground
-                palette.base: prefs.quietSurface
-                palette.window: prefs.quietSurface
 
-                Binding {
-                    target: customSpin
-                    property: "value"
-                    value: appSettings.seekStepSeconds
-                    when: !customSpin.activeFocus
-                    restoreMode: Binding.RestoreNone
+                Connections {
+                    target: appSettings
+                    function onWindowHugsVideoChanged() {
+                        hugsVideoCheck.checked = appSettings.windowHugsVideo;
+                    }
                 }
             }
-        }
 
-        Item {
-            width: 1
-            height: 8
-        }
-
-        Text {
-            text: "WINDOW"
-            color: prefs.secondary
-            font.pixelSize: 11
-            font.weight: Font.DemiBold
-            font.letterSpacing: 0.8
-        }
-
-        Text {
-            width: parent.width
-            text: "Keep the window hugging the video with no letterbox bars, the way QuickTime Player does. Off allows free-form resizing that can show bars."
-            color: prefs.secondary
-            font.pixelSize: 12
-            wrapMode: Text.WordWrap
-        }
-
-        Item {
-            width: 1
-            height: 2
-        }
-
-        CheckBox {
-            id: hugsVideoCheck
-            text: "Window hugs the video"
-            Accessible.name: "Window hugs the video"
-            // Initial declarative binding for the value at creation time.
-            // AbstractButton's own click handling does a direct imperative
-            // write to `checked` on every toggle, which -- per ordinary QML
-            // property semantics -- detaches this binding the first time the
-            // box is clicked (the same hazard the seek-step SpinBox above
-            // guards against for its own `value` via a `when` clause). A
-            // plain Binding element would stay
-            // detached forever after that first click. The Connections below
-            // is what keeps this box honest afterward: it does not depend on
-            // any binding surviving, it just re-writes `checked` imperatively
-            // every time the setting's real value changes, including
-            // changes made from the View menu while this window is open.
-            checked: appSettings.windowHugsVideo
-            onToggled: appSettings.windowHugsVideo = checked
-
-            palette.text: prefs.foreground
-            palette.windowText: prefs.foreground
-
-            Connections {
-                target: appSettings
-                function onWindowHugsVideoChanged() {
-                    hugsVideoCheck.checked = appSettings.windowHugsVideo;
-                }
-            }
-        }
-
-        Item {
-            width: 1
-            height: 8
-        }
-
-        Text {
-            text: "PLAYBACK SPEED"
-            color: prefs.secondary
-            font.pixelSize: 11
-            font.weight: Font.DemiBold
-            font.letterSpacing: 0.8
-        }
-
-        Text {
-            width: parent.width
-            text: "Keep voices and music at their natural pitch when you play faster or slower. Off sounds like classic varispeed, where the pitch rises and falls with the speed. Applies while you watch; exporting has its own setting."
-            color: prefs.secondary
-            font.pixelSize: 12
-            wrapMode: Text.WordWrap
-        }
-
-        Item {
-            width: 1
-            height: 2
-        }
-
-        CheckBox {
-            id: preservePitchCheck
-            text: "Preserve pitch at other speeds"
-            Accessible.name: "Preserve pitch at other speeds"
-            // Same binding hazard, same guard as the box above: the first
-            // click detaches the declarative binding, so the Connections
-            // below re-writes `checked` from the setting's real value
-            // whenever it changes for any other reason.
-            checked: appSettings.preservePitch
-            onToggled: appSettings.preservePitch = checked
-
-            palette.text: prefs.foreground
-            palette.windowText: prefs.foreground
-
-            Connections {
-                target: appSettings
-                function onPreservePitchChanged() {
-                    preservePitchCheck.checked = appSettings.preservePitch;
-                }
-            }
-        }
-
-        Item {
-            width: 1
-            height: 8
-        }
-
-        Text {
-            text: "MAXIMUM VOLUME"
-            color: prefs.secondary
-            font.pixelSize: 11
-            font.weight: Font.DemiBold
-            font.letterSpacing: 0.8
-        }
-
-        Text {
-            width: parent.width
-            text: "How far above 100% any window's volume can be pushed. Above 100% this is amplification and loud material can distort. The volume sliders re-scale to match, so the track always spans the whole range with 100% marked on it."
-            color: prefs.secondary
-            font.pixelSize: 12
-            wrapMode: Text.WordWrap
-        }
-
-        Item {
-            width: 1
-            height: 2
-        }
-
-        // Two rows of three rather than one row of six: at this panel's fixed
-        // 360pt width, six pill buttons wide enough for "125%" do not fit on
-        // one line and the labels elide. Three per row leaves every one of
-        // them comfortably wider than its text.
-        GridLayout {
-            width: parent.width
-            columns: 3
-            rowSpacing: 6
-            columnSpacing: 6
-
-            Repeater {
-                model: prefs.maxVolumePresets
-
-                QuietButton {
-                    required property int modelData
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    text: modelData + "%"
-                    accessibleName: "Set maximum volume to " + modelData + " percent"
-                    foreground: prefs.foreground
-                    selectedForeground: prefs.dark ? "#17181b" : "#ffffff"
-                    selectedColor: prefs.accentColor
-                    hoverColor: prefs.quietSurface
-                    pressedColor: prefs.dark ? "#38ffffff" : "#18000000"
-                    // The setting is a normalized multiplier (1.0 = 100%);
-                    // these buttons speak percent.
-                    selected: Math.round(appSettings.maximumVolume * 100) === modelData
-                    onClicked: appSettings.maximumVolume = modelData / 100
-                }
-            }
-        }
-
-        Item {
-            width: 1
-            height: 8
-        }
-
-        Text {
-            text: "SCROLLING"
-            color: prefs.secondary
-            font.pixelSize: 11
-            font.weight: Font.DemiBold
-            font.letterSpacing: 0.8
-        }
-
-        Text {
-            width: parent.width
-            text: "Scroll up and down over the picture to change that window's volume, and sideways to sweep through the timeline. Each window keeps its own level. The controls on the transport bar work the same either way."
-            color: prefs.secondary
-            font.pixelSize: 12
-            wrapMode: Text.WordWrap
-        }
-
-        Item {
-            width: 1
-            height: 2
-        }
-
-        CheckBox {
-            id: scrollGesturesCheck
-            text: "Scroll over video adjusts volume and seeks"
-            Accessible.name: "Scroll over video adjusts volume and seeks"
-            // Same binding hazard, same guard as the boxes above.
-            checked: appSettings.scrollGesturesEnabled
-            onToggled: appSettings.scrollGesturesEnabled = checked
-
-            palette.text: prefs.foreground
-            palette.windowText: prefs.foreground
-
-            Connections {
-                target: appSettings
-                function onScrollGesturesEnabledChanged() {
-                    scrollGesturesCheck.checked = appSettings.scrollGesturesEnabled;
-                }
-            }
-        }
-
-        Item {
-            width: 1
-            height: 8
-        }
-
-        // The cache usage and Clear Cache live on the `youtube` context
-        // property (src/qt/youtube_service.hpp).
-        Text {
-            text: "YOUTUBE"
-            color: prefs.secondary
-            font.pixelSize: 11
-            font.weight: Font.DemiBold
-            font.letterSpacing: 0.8
-        }
-
-        Text {
-            width: parent.width
-            text: "YouTube links play at once and are saved in the background, so watching again needs no network. Needs yt-dlp (brew install yt-dlp)."
-            color: prefs.secondary
-            font.pixelSize: 12
-            wrapMode: Text.WordWrap
-        }
-
-        CheckBox {
-            id: youtubeCacheCheck
-            text: "Cache YouTube videos"
-            Accessible.name: "Cache YouTube videos"
-            // Same binding hazard, same guard as the boxes above.
-            checked: appSettings.youtubeCacheEnabled
-            onToggled: appSettings.youtubeCacheEnabled = checked
-            palette.text: prefs.foreground
-            palette.windowText: prefs.foreground
-
-            Connections {
-                target: appSettings
-                function onYoutubeCacheEnabledChanged() {
-                    youtubeCacheCheck.checked = appSettings.youtubeCacheEnabled;
-                }
-            }
-        }
-
-        GridLayout {
-            width: parent.width
-            columns: 2
-            rowSpacing: 6
-            columnSpacing: 10
-
-            Text {
-                text: "Keep downloads for"
-                color: prefs.foreground
-                font.pixelSize: 13
-                Layout.fillWidth: true
-            }
-            SpinBox {
-                id: keepDaysSpin
-                from: 1
-                to: 365
-                editable: true
-                Accessible.name: "Keep YouTube downloads for this many days"
-                textFromValue: (value, locale) => value + (value === 1 ? " day" : " days")
-                valueFromText: (text, locale) => {
-                    const parsed = parseInt(text, 10);
-                    return isNaN(parsed) ? keepDaysSpin.value : Math.max(1, Math.min(365, parsed));
-                }
-                onValueModified: appSettings.youtubeKeepDays = value
-                palette.text: prefs.foreground
-                palette.base: prefs.quietSurface
-                Binding {
-                    target: keepDaysSpin
-                    property: "value"
-                    value: appSettings.youtubeKeepDays
-                    when: !keepDaysSpin.activeFocus
-                    restoreMode: Binding.RestoreNone
-                }
+            Item {
+                width: 1
+                height: 8
             }
 
             Text {
-                text: "Cache size limit"
-                color: prefs.foreground
-                font.pixelSize: 13
-                Layout.fillWidth: true
-            }
-            // Half-gigabyte steps: the spin value counts halves (15 = 7.5 GB).
-            SpinBox {
-                id: cacheLimitSpin
-                from: 1
-                to: 2000
-                editable: true
-                Accessible.name: "YouTube cache size limit in gigabytes"
-                textFromValue: (value, locale) => (value / 2).toFixed(1) + " GB"
-                valueFromText: (text, locale) => {
-                    const parsed = parseFloat(text);
-                    return isNaN(parsed) ? cacheLimitSpin.value
-                                         : Math.max(1, Math.min(2000, Math.round(parsed * 2)));
-                }
-                onValueModified: appSettings.youtubeCacheLimitGb = value / 2
-                palette.text: prefs.foreground
-                palette.base: prefs.quietSurface
-                Binding {
-                    target: cacheLimitSpin
-                    property: "value"
-                    value: Math.round(appSettings.youtubeCacheLimitGb * 2)
-                    when: !cacheLimitSpin.activeFocus
-                    restoreMode: Binding.RestoreNone
-                }
+                text: "PLAYBACK SPEED"
+                color: prefs.secondary
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.8
             }
 
             Text {
-                text: "yt-dlp location"
-                color: prefs.foreground
-                font.pixelSize: 13
-                Layout.fillWidth: true
-            }
-            TextField {
-                id: ytDlpField
-                Layout.preferredWidth: 170
-                placeholderText: "Automatic"
-                text: appSettings.youtubeYtDlpPath
-                selectByMouse: true
-                Accessible.name: "Path to yt-dlp, empty to search automatically"
-                color: prefs.foreground
-                onEditingFinished: appSettings.youtubeYtDlpPath = text
-            }
-
-            Text {
-                text: "Use cookies from browser"
-                color: prefs.foreground
-                font.pixelSize: 13
-                Layout.fillWidth: true
-            }
-            ComboBox {
-                id: cookiesBrowserCombo
-                Layout.preferredWidth: 170
-                // "" is Off; the rest are the browser names yt-dlp takes.
-                readonly property var values: [""].concat(appSettings.youtubeCookieBrowsers)
-                model: values.map(name => name.length === 0 ? "Off" : name.charAt(0).toUpperCase() + name.slice(1))
-                Accessible.name: "Use YouTube cookies from this browser"
-                onActivated: index => appSettings.youtubeCookiesBrowser = values[index]
-                // Same binding hazard as the check boxes: a selection detaches
-                // a plain binding, so the Binding below keeps it honest.
-                Binding {
-                    target: cookiesBrowserCombo
-                    property: "currentIndex"
-                    value: Math.max(0, cookiesBrowserCombo.values.indexOf(appSettings.youtubeCookiesBrowser))
-                    restoreMode: Binding.RestoreNone
-                }
-            }
-        }
-
-        Text {
-            width: parent.width
-            text: "Lets yt-dlp use your YouTube sign-in when YouTube asks to confirm you’re not a bot."
-            color: prefs.secondary
-            font.pixelSize: 12
-            wrapMode: Text.WordWrap
-        }
-
-        RowLayout {
-            width: parent.width
-            spacing: 10
-
-            Text {
-                text: youtube.cacheUsage + " cached"
+                width: parent.width
+                text: "Keep voices and music at their natural pitch when you play faster or slower. Off sounds like classic varispeed, where the pitch rises and falls with the speed. Applies while you watch; exporting has its own setting."
                 color: prefs.secondary
                 font.pixelSize: 12
-                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
             }
-            QuietButton {
-                text: "Clear Cache"
-                accessibleName: "Clear the YouTube cache"
-                compact: true
-                foreground: prefs.foreground
-                hoverColor: prefs.quietSurface
-                pressedColor: prefs.dark ? "#38ffffff" : "#18000000"
-                onClicked: youtube.clearCache()
+
+            Item {
+                width: 1
+                height: 2
+            }
+
+            CheckBox {
+                id: preservePitchCheck
+                text: "Preserve pitch at other speeds"
+                Accessible.name: "Preserve pitch at other speeds"
+                // Same binding hazard, same guard as the box above: the first
+                // click detaches the declarative binding, so the Connections
+                // below re-writes `checked` from the setting's real value
+                // whenever it changes for any other reason.
+                checked: appSettings.preservePitch
+                onToggled: appSettings.preservePitch = checked
+
+                palette.text: prefs.foreground
+                palette.windowText: prefs.foreground
+
+                Connections {
+                    target: appSettings
+                    function onPreservePitchChanged() {
+                        preservePitchCheck.checked = appSettings.preservePitch;
+                    }
+                }
+            }
+
+            Item {
+                width: 1
+                height: 8
+            }
+
+            Text {
+                text: "MAXIMUM VOLUME"
+                color: prefs.secondary
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.8
+            }
+
+            Text {
+                width: parent.width
+                text: "How far above 100% any window's volume can be pushed. Above 100% this is amplification and loud material can distort. The volume sliders re-scale to match, so the track always spans the whole range with 100% marked on it."
+                color: prefs.secondary
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            Item {
+                width: 1
+                height: 2
+            }
+
+            // Two rows of three rather than one row of six: at this panel's fixed
+            // 360pt width, six pill buttons wide enough for "125%" do not fit on
+            // one line and the labels elide. Three per row leaves every one of
+            // them comfortably wider than its text.
+            GridLayout {
+                width: parent.width
+                columns: 3
+                rowSpacing: 6
+                columnSpacing: 6
+
+                Repeater {
+                    model: prefs.maxVolumePresets
+
+                    QuietButton {
+                        required property int modelData
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        text: modelData + "%"
+                        accessibleName: "Set maximum volume to " + modelData + " percent"
+                        foreground: prefs.foreground
+                        selectedForeground: prefs.dark ? "#17181b" : "#ffffff"
+                        selectedColor: prefs.accentColor
+                        hoverColor: prefs.quietSurface
+                        pressedColor: prefs.dark ? "#38ffffff" : "#18000000"
+                        // The setting is a normalized multiplier (1.0 = 100%);
+                        // these buttons speak percent.
+                        selected: Math.round(appSettings.maximumVolume * 100) === modelData
+                        onClicked: appSettings.maximumVolume = modelData / 100
+                    }
+                }
+            }
+
+            Item {
+                width: 1
+                height: 8
+            }
+
+            Text {
+                text: "SCROLLING"
+                color: prefs.secondary
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.8
+            }
+
+            Text {
+                width: parent.width
+                text: "Scroll up and down over the picture to change that window's volume, and sideways to sweep through the timeline. Each window keeps its own level. The controls on the transport bar work the same either way."
+                color: prefs.secondary
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            Item {
+                width: 1
+                height: 2
+            }
+
+            CheckBox {
+                id: scrollGesturesCheck
+                text: "Scroll over video adjusts volume and seeks"
+                Accessible.name: "Scroll over video adjusts volume and seeks"
+                // Same binding hazard, same guard as the boxes above.
+                checked: appSettings.scrollGesturesEnabled
+                onToggled: appSettings.scrollGesturesEnabled = checked
+
+                palette.text: prefs.foreground
+                palette.windowText: prefs.foreground
+
+                Connections {
+                    target: appSettings
+                    function onScrollGesturesEnabledChanged() {
+                        scrollGesturesCheck.checked = appSettings.scrollGesturesEnabled;
+                    }
+                }
+            }
+
+            Item {
+                width: 1
+                height: 8
+            }
+
+            // The cache usage and Clear Cache live on the `youtube` context
+            // property (src/qt/youtube_service.hpp).
+            Text {
+                text: "YOUTUBE"
+                color: prefs.secondary
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.8
+            }
+
+            Text {
+                width: parent.width
+                text: "YouTube links play at once and are saved in the background, so watching again needs no network. Needs yt-dlp (brew install yt-dlp)."
+                color: prefs.secondary
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            CheckBox {
+                id: youtubeCacheCheck
+                text: "Cache YouTube videos"
+                Accessible.name: "Cache YouTube videos"
+                // Same binding hazard, same guard as the boxes above.
+                checked: appSettings.youtubeCacheEnabled
+                onToggled: appSettings.youtubeCacheEnabled = checked
+                palette.text: prefs.foreground
+                palette.windowText: prefs.foreground
+
+                Connections {
+                    target: appSettings
+                    function onYoutubeCacheEnabledChanged() {
+                        youtubeCacheCheck.checked = appSettings.youtubeCacheEnabled;
+                    }
+                }
+            }
+
+            GridLayout {
+                width: parent.width
+                columns: 2
+                rowSpacing: 6
+                columnSpacing: 10
+
+                Text {
+                    text: "Keep downloads for"
+                    color: prefs.foreground
+                    font.pixelSize: 13
+                    Layout.fillWidth: true
+                }
+                SpinBox {
+                    id: keepDaysSpin
+                    from: 1
+                    to: 365
+                    editable: true
+                    Accessible.name: "Keep YouTube downloads for this many days"
+                    textFromValue: (value, locale) => value + (value === 1 ? " day" : " days")
+                    valueFromText: (text, locale) => {
+                        const parsed = parseInt(text, 10);
+                        return isNaN(parsed) ? keepDaysSpin.value : Math.max(1, Math.min(365, parsed));
+                    }
+                    onValueModified: appSettings.youtubeKeepDays = value
+                    palette.text: prefs.foreground
+                    palette.base: prefs.quietSurface
+                    Binding {
+                        target: keepDaysSpin
+                        property: "value"
+                        value: appSettings.youtubeKeepDays
+                        when: !keepDaysSpin.activeFocus
+                        restoreMode: Binding.RestoreNone
+                    }
+                }
+
+                Text {
+                    text: "Cache size limit"
+                    color: prefs.foreground
+                    font.pixelSize: 13
+                    Layout.fillWidth: true
+                }
+                // Half-gigabyte steps: the spin value counts halves (15 = 7.5 GB).
+                SpinBox {
+                    id: cacheLimitSpin
+                    from: 1
+                    to: 2000
+                    editable: true
+                    Accessible.name: "YouTube cache size limit in gigabytes"
+                    textFromValue: (value, locale) => (value / 2).toFixed(1) + " GB"
+                    valueFromText: (text, locale) => {
+                        const parsed = parseFloat(text);
+                        return isNaN(parsed) ? cacheLimitSpin.value
+                                             : Math.max(1, Math.min(2000, Math.round(parsed * 2)));
+                    }
+                    onValueModified: appSettings.youtubeCacheLimitGb = value / 2
+                    palette.text: prefs.foreground
+                    palette.base: prefs.quietSurface
+                    Binding {
+                        target: cacheLimitSpin
+                        property: "value"
+                        value: Math.round(appSettings.youtubeCacheLimitGb * 2)
+                        when: !cacheLimitSpin.activeFocus
+                        restoreMode: Binding.RestoreNone
+                    }
+                }
+
+                Text {
+                    text: "yt-dlp location"
+                    color: prefs.foreground
+                    font.pixelSize: 13
+                    Layout.fillWidth: true
+                }
+                TextField {
+                    id: ytDlpField
+                    Layout.preferredWidth: 170
+                    placeholderText: "Automatic"
+                    text: appSettings.youtubeYtDlpPath
+                    selectByMouse: true
+                    Accessible.name: "Path to yt-dlp, empty to search automatically"
+                    color: prefs.foreground
+                    onEditingFinished: appSettings.youtubeYtDlpPath = text
+                }
+
+                Text {
+                    text: "Use cookies from browser"
+                    color: prefs.foreground
+                    font.pixelSize: 13
+                    Layout.fillWidth: true
+                }
+                ComboBox {
+                    id: cookiesBrowserCombo
+                    objectName: "youtubeCookiesCombo"
+                    Layout.preferredWidth: 170
+                    // "" is Off; the rest are the browser names yt-dlp takes.
+                    readonly property var values: [""].concat(appSettings.youtubeCookieBrowsers)
+                    model: values.map(name => name.length === 0 ? "Off" : name.charAt(0).toUpperCase() + name.slice(1))
+                    Accessible.name: "Use YouTube cookies from this browser"
+                    onActivated: index => appSettings.youtubeCookiesBrowser = values[index]
+                    // Same binding hazard as the check boxes: a selection detaches
+                    // a plain binding, so the Binding below keeps it honest.
+                    Binding {
+                        target: cookiesBrowserCombo
+                        property: "currentIndex"
+                        value: Math.max(0, cookiesBrowserCombo.values.indexOf(appSettings.youtubeCookiesBrowser))
+                        restoreMode: Binding.RestoreNone
+                    }
+                }
+            }
+
+            Text {
+                width: parent.width
+                text: "Lets yt-dlp use your YouTube sign-in when YouTube asks to confirm you’re not a bot."
+                color: prefs.secondary
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            RowLayout {
+                width: parent.width
+                spacing: 10
+
+                Text {
+                    text: youtube.cacheUsage + " cached"
+                    color: prefs.secondary
+                    font.pixelSize: 12
+                    Layout.fillWidth: true
+                }
+                QuietButton {
+                    text: "Clear Cache"
+                    accessibleName: "Clear the YouTube cache"
+                    compact: true
+                    foreground: prefs.foreground
+                    hoverColor: prefs.quietSurface
+                    pressedColor: prefs.dark ? "#38ffffff" : "#18000000"
+                    onClicked: youtube.clearCache()
+                }
             }
         }
     }

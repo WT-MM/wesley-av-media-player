@@ -283,6 +283,8 @@ public:
   // round proves the native menu was actually built -- the alternative, a
   // screenshot, cannot see a menu bar that is set to auto-hide.
   [[nodiscard]] QObject *menuBarObject() const noexcept { return menu_bar_; }
+  // The Preferences window once shown, for the `prefs` verb.
+  [[nodiscard]] QWindow *preferencesWindow() const noexcept { return preferences_; }
 
 private:
   QWindow *preferences_ = nullptr;
