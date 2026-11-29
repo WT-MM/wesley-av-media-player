@@ -188,6 +188,10 @@ Window {
                 implicitWidth: 78
                 implicitHeight: 24
                 focusPolicy: Qt.TabFocus
+                // A focused button owns Space and Return (docs/ACCESSIBILITY.md).
+                Keys.onShortcutOverride: event => event.accepted = activeFocus && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                Keys.onReturnPressed: clicked()
+                Keys.onEnterPressed: clicked()
                 hoverEnabled: true
                 Accessible.role: Accessible.Button
                 Accessible.name: root.model.exporting ? "Export in progress" : "Export the timeline"
@@ -450,6 +454,10 @@ Window {
         width: Math.min(520, root.width - 40)
         standardButtons: Dialog.Close
         property int locating: 0
+        // Closing hands focus back to whatever opened it.
+        property Item opener: null
+        onAboutToShow: opener = root.activeFocusItem
+        onClosed: if (opener) opener.forceActiveFocus(Qt.TabFocusReason)
         property bool shownFor: false
         readonly property var missing: root.model.media.filter(m => m.missing)
         onMissingChanged: if (missing.length === 0 && visible) close()

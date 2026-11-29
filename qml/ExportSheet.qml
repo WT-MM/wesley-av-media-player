@@ -23,6 +23,10 @@ Popup {
     padding: 18
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     readonly property real length: range && hasRange ? editor.markOut - editor.markIn : editor.duration
+    // Escape (or any close) hands focus back to the control that opened it.
+    property Item opener: null
+    onAboutToShow: opener = Window.window ? Window.window.activeFocusItem : null
+    onClosed: if (opener) opener.forceActiveFocus(Qt.TabFocusReason)
 
     background: Rectangle {
         radius: 10
@@ -72,6 +76,10 @@ Popup {
                     height: 44
                     hoverEnabled: true
                     focusPolicy: Qt.TabFocus
+                    // A focused button owns Space and Return (docs/ACCESSIBILITY.md).
+                    Keys.onShortcutOverride: event => event.accepted = activeFocus && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
                     enabled: modelData.value !== 9 || sheet.length <= 30
                     // A radio: bound, and the binding put back after a click.
                     checkable: true
@@ -241,6 +249,10 @@ Popup {
                 implicitWidth: sheet.editor.exporting ? 118 : 88
                 implicitHeight: 26
                 focusPolicy: Qt.TabFocus
+                // A focused button owns Space and Return (docs/ACCESSIBILITY.md).
+                Keys.onShortcutOverride: event => event.accepted = activeFocus && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                Keys.onReturnPressed: clicked()
+                Keys.onEnterPressed: clicked()
                 Accessible.role: Accessible.Button
                 Accessible.name: "Choose a file and export"
                 onClicked: saveDialog.open()

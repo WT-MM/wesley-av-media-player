@@ -671,6 +671,35 @@ elif case == 'editorqueue':
     gif = subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'stream=codec_name,width', '-of', 'csv=p=0', str(outs[2])],
                          capture_output=True, text=True, timeout=60).stdout.strip()
     check(gif == 'gif,640', f'the GIF preset: {gif}')
+elif case == 'editorkeyboard':
+    # Keyboard reach (docs/ACCESSIBILITY.md): with full keyboard navigation
+    # on, Tab visits every control once per cycle and wraps; Return on a
+    # focused button runs it (Space is Play elsewhere); Escape closes the
+    # sheet it opened and hands focus back to that button.
+    clip = root / 'keys-src.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30', '-t', '3',
+                    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', str(clip)], check=True, timeout=60)
+    script = ','.join(['action:0:openEditor@1500', f'editorimport:{clip}@1500', 'editordrop:0:0:0@1500',
+                       'editortabs:80@400', 'editortabto:Export the timeline@300', 'editorpress:Return@800',
+                       'editorpress:Escape@800'])
+    log, reports, _ = run(case, [], script, ms=12000)
+    tabs = of(reports, 'test_editor_tabs')
+    check(len(tabs) == 1, f'the tab walk arrived: {len(tabs)}')
+    names = tabs[0]['names']
+    first = names[0]
+    wrap = names.index(first, 1) if first in names[1:] else -1
+    check(wrap > 0, f'Tab wraps back to {first!r}: {names}')
+    cycle = names[:wrap] if wrap > 0 else names
+    check(len(set(cycle)) == len(cycle), f'each control once per cycle, uniquely named: {cycle}')
+    for want in ['Import Media…', 'Export the timeline', 'Search media', 'Play', 'Selection Tool', 'Blade Tool',
+                 'Split at Playhead', 'Timeline zoom', 'Lock V1', 'Mute A1']:
+        check(want in cycle, f'Tab reaches {want!r}: {cycle}')
+    check(any(n.startswith('V1 clip') for n in cycle), 'Tab reaches the clip')
+    check('<none>' not in cycle, f'focus never lands on nothing: {cycle}')
+    focus = of(reports, 'test_editor_focus')
+    check(len(focus) == 3 and focus[0]['name'] == 'Export the timeline', f'Tab reaches the Export button: {focus}')
+    check(focus[1]['name'] != 'Export the timeline', f'Return opened the sheet, which took focus: {focus[1]}')
+    check(focus[2]['name'] == 'Export the timeline', f'Escape closes it and returns focus to Export: {focus[2]}')
 elif case == 'editorcuts':
     # Gap-free preview: four 2 s clips from three sources play through; every
     # cut must be taken by the pre-cued second session (WAM_TEST_EDITOR_CUT

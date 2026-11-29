@@ -301,28 +301,28 @@ Item {
                         TrackToggle {
                             glyph: header.modelData.locked ? "lock" : "unlock"
                             on: header.modelData.locked
-                            tip: header.modelData.locked ? "Unlock Track" : "Lock Track"
+                            tip: "Lock " + header.modelData.name
                             onFlipped: view.editor.setTrackFlag(header.modelData.index, "locked", !header.modelData.locked)
                         }
                         TrackToggle {
                             visible: header.video
                             glyph: header.modelData.hidden ? "eyeOff" : "eye"
                             on: header.modelData.hidden
-                            tip: header.modelData.hidden ? "Show Track in Export" : "Hide Track from Export"
+                            tip: "Hide " + header.modelData.name
                             onFlipped: view.editor.setTrackFlag(header.modelData.index, "hidden", !header.modelData.hidden)
                         }
                         TrackToggle {
                             visible: !header.video
                             letter: "M"
                             on: header.modelData.muted
-                            tip: header.modelData.muted ? "Unmute Track" : "Mute Track (export)"
+                            tip: "Mute " + header.modelData.name
                             onFlipped: view.editor.setTrackFlag(header.modelData.index, "muted", !header.modelData.muted)
                         }
                         TrackToggle {
                             visible: !header.video
                             letter: "S"
                             on: header.modelData.solo
-                            tip: header.modelData.solo ? "Unsolo Track" : "Solo Track (export)"
+                            tip: "Solo " + header.modelData.name
                             onFlipped: view.editor.setTrackFlag(header.modelData.index, "solo", !header.modelData.solo)
                         }
                     }
@@ -377,6 +377,10 @@ Item {
         height: 20
         hoverEnabled: true
         focusPolicy: Qt.TabFocus
+        // A focused button owns Space and Return (docs/ACCESSIBILITY.md).
+        Keys.onShortcutOverride: event => event.accepted = activeFocus && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+        Keys.onReturnPressed: { toggle(); toggled(); }
+        Keys.onEnterPressed: { toggle(); toggled(); }
         Accessible.role: Accessible.CheckBox
         Accessible.name: tip
         // Bound, and the binding put back after a click toggles it, so

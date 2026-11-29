@@ -26,6 +26,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QStyleHints>
 #include <QTimer>
 #include <QVariantMap>
 #include <QWheelEvent>
@@ -771,6 +772,64 @@ constexpr Verb kVerbs[] = {
        if (EditorController *e = editorOf(c))
          QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(
              c.fields.value(1).toInt() != 0 ? e->window() : nullptr);
+     }},
+    // editorkey:<Key>: a key press and release delivered to the editor
+    // window (focus navigation, Escape, Return), as typed -- the window has
+    // Qt's focus, the app is never activated. editortabs:<n> first turns on
+    // full keyboard navigation (macOS's setting) and then reports, after
+    // each of <n> Tabs, the focused item's accessible name
+    // (WAM_TEST_EDITOR_FOCUS).
+    {QLatin1StringView("editorpress"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr || e->window() == nullptr) return;
+       QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(e->window());
+       const QKeyCombination key = QKeySequence::fromString(c.fields.value(1))[0];
+       QKeyEvent press(QEvent::KeyPress, key.key(), key.keyboardModifiers());
+       QKeyEvent release(QEvent::KeyRelease, key.key(), key.keyboardModifiers());
+       QCoreApplication::sendEvent(e->window(), &press);
+       QCoreApplication::sendEvent(e->window(), &release);
+       QQuickItem *focus = e->window()->activeFocusItem();
+       QAccessibleInterface *iface = focus != nullptr ? QAccessible::queryAccessibleInterface(focus) : nullptr;
+       Report(QLatin1StringView("EDITOR_FOCUS"))
+           .add("name", iface != nullptr ? iface->text(QAccessible::Name) : QString())
+           .add("type", focus != nullptr ? QString::fromLatin1(focus->metaObject()->className()) : QString());
+     }},
+    // editortabto:<name>: Tab (at most 300 times) until the control of that
+    // accessible name has focus; reports WAM_TEST_EDITOR_FOCUS.
+    {QLatin1StringView("editortabto"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr || e->window() == nullptr) return;
+       QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
+       QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(e->window());
+       const QString want = c.tail(1);
+       QString name;
+       for (int i = 0; i < 300 && name != want; ++i) {
+         QKeyEvent press(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+         QCoreApplication::sendEvent(e->window(), &press);
+         QQuickItem *focus = e->window()->activeFocusItem();
+         QAccessibleInterface *iface = focus != nullptr ? QAccessible::queryAccessibleInterface(focus) : nullptr;
+         name = iface != nullptr ? iface->text(QAccessible::Name) : QString();
+       }
+       Report(QLatin1StringView("EDITOR_FOCUS")).add("name", name).add("type", QStringLiteral("tab"));
+     }},
+    {QLatin1StringView("editortabs"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr || e->window() == nullptr) return;
+       QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
+       QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(e->window());
+       QStringList names;
+       for (int i = 0, n = c.fields.value(1).toInt(); i < n; ++i) {
+         QKeyEvent press(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+         QKeyEvent release(QEvent::KeyRelease, Qt::Key_Tab, Qt::NoModifier);
+         QCoreApplication::sendEvent(e->window(), &press);
+         QCoreApplication::sendEvent(e->window(), &release);
+         QQuickItem *focus = e->window()->activeFocusItem();
+         QAccessibleInterface *iface = focus != nullptr ? QAccessible::queryAccessibleInterface(focus) : nullptr;
+         names.append(iface != nullptr ? iface->text(QAccessible::Name) : QStringLiteral("<none>"));
+       }
+       qInfo().noquote() << QJsonDocument(QJsonObject{{"record", "test_editor_tabs"},
+                                                      {"names", QJsonArray::fromStringList(names)}})
+                                .toJson(QJsonDocument::Compact);
      }},
     // editorbench:<ms>[:scroll]: for <ms>, scroll the timeline a little every
     // 16 ms and (unless `scroll`) zoom it every half second, timing each frame the window swaps;
