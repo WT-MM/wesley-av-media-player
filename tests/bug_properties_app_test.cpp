@@ -1,12 +1,16 @@
 // Property tests for fixed bugs in the application core (no Qt, no GUI).
 // Ledger: docs/bug-properties.md.
 
+#include "caption_backend.hpp"
 #include "jobs.hpp"
+#include "qt/macos_video_service_identity.hpp"
 #include "media/environment_truth.hpp"
 #include "state_store.hpp"
 
 #include "support/property.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <map>
@@ -18,6 +22,7 @@ namespace {
 
 using wam::test::Random;
 using wam::test::forAll;
+using wam::CaptionSegment;
 
 std::filesystem::path scratch(const char* name) {
   return std::filesystem::temp_directory_path() /
@@ -213,9 +218,195 @@ void optInVariablesAgreeOnTruth() {
   });
 }
 
+// A-05 (B136 identity half, 61b8571): a VideoToolbox helper leaked per launch
+// because cleanup could not name the helper this process owns. Rule: the
+// launchctl parser returns a pid only for this process's own videodecoder
+// service running the real executable, and then exactly the pid stated in the
+// domain block -- never self, never 0 or 1, never a pid that an inherited
+// environment value spells out, and nothing for another process's service.
+void videoServiceIdentityIsOwnedBySelf() {
+  forAll("A-05 the helper pid parsed is one this process owns", 0xB3100, 6000,
+         [](Random& random, std::ostream& describe) {
+    const int self = static_cast<int>(random.range(2, 99999));
+    const int other = static_cast<int>(random.range(2, 99999));
+    const bool ownHeader = random.chance(4, 5);
+    const bool ownDomain = random.chance(4, 5);
+    const bool realProgram = random.chance(5, 6);
+    const int pid = random.chance(1, 8)
+                        ? random.pick((const int[]){0, 1, -4})
+                        : random.chance(1, 10) ? self
+                                               : static_cast<int>(random.range(2, 99999));
+    const std::string service(wam::qt::videoServiceName);
+    std::string text = "pid/" + std::to_string(ownHeader ? self : other) + "/" +
+                       service + " = {\n\tactive count = 1\n";
+    // Inherited environment values may hold anything, newlines included.
+    const int noise = static_cast<int>(random.range(0, 3));
+    for (int i = 0; i < noise; ++i) {
+      text += "\tenvironment = {\n\t\tVAR" + std::to_string(i) + " => x";
+      if (random.chance(1, 2)) {
+        text += "\n\tpid = " + std::to_string(random.range(2, 99999));
+      }
+      if (random.chance(1, 2)) {
+        text += "\n\tdomain = pid/" + std::to_string(self) + " [spoof]\n\tpid = " +
+                std::to_string(random.range(2, 99999));
+      }
+      text += "\n\t}\n";
+    }
+    text += "\tprogram = " +
+            (realProgram ? std::string(wam::qt::videoServiceExecutable)
+                         : std::string("/tmp/VTDecoderXPCService")) +
+            "\n";
+    text += "\tdomain = pid/" + std::to_string(ownDomain ? self : other) +
+            " [100004]\n\tstate = running\n\tpid = " + std::to_string(pid) +
+            "\n}\n";
+    const bool owned = (ownHeader || other == self) && (ownDomain || other == self);
+    const std::optional<int> want =
+        owned && realProgram && pid > 1 && pid != self ? std::optional{pid}
+                                                       : std::nullopt;
+    const auto got = wam::qt::ownedVideoServicePid(text, self);
+    describe << "self " << self << " header " << ownHeader << " domain "
+             << ownDomain << " program " << realProgram << " pid " << pid
+             << " noise " << noise << " -> " << got.value_or(-1);
+    return got == want;
+  });
+}
+
+// A-06 (B165 revision half, aba6c6f): live caption text regressed -- a late
+// volatile result replaced final text. Rule: over any stream of segment
+// updates (volatile or final, half-open ranges, multi-byte text, some
+// invalid), the store stays sorted and pairwise disjoint; a final segment
+// once stored is never removed or changed; an invalid update or one that
+// overlaps final text changes nothing; any other update removes exactly the
+// volatile segments it overlaps and is stored itself unless empty.
+void captionRevisionsNeverRegressFinalText() {
+  forAll("A-06 caption revisions never replace final text", 0xB3110, 2000,
+         [](Random& random, std::ostream& describe) {
+    std::vector<CaptionSegment> store;
+    const int steps = static_cast<int>(random.range(1, 60));
+    const auto overlaps = [](const CaptionSegment& a, const CaptionSegment& b) {
+      return a.start < b.end && a.end > b.start;
+    };
+    for (int step = 0; step < steps; ++step) {
+      CaptionSegment update;
+      update.start = static_cast<double>(random.range(0, 20)) +
+                     (random.chance(1, 4) ? 0.5 : 0.0);
+      update.end = update.start + static_cast<double>(random.range(0, 4)) +
+                   (random.chance(1, 4) ? 0.25 : 0.0);
+      if (random.chance(1, 20)) update.start = -1;
+      if (random.chance(1, 30)) update.end = std::nan("");
+      update.final = random.chance(1, 3);
+      update.text = random.chance(1, 8)
+                        ? std::string()
+                        : random.pick((const char* const[]){"ok", "caf\xC3\xA9",
+                                                            "\xE6\x97\xA5\xE6\x9C\xAC",
+                                                            "a\xF0\x9F\x99\x82"}) +
+                              std::to_string(step);
+      describe << '[' << update.start << ',' << update.end << ')'
+               << (update.final ? "F" : "v") << update.text.size() << ' ';
+      const bool validUpdate = std::isfinite(update.start) &&
+                               std::isfinite(update.end) && update.start >= 0 &&
+                               update.end > update.start;
+      const bool blocked = std::any_of(store.begin(), store.end(), [&](auto& s) {
+        return s.final && overlaps(s, update);
+      });
+      std::vector<CaptionSegment> want;
+      if (!validUpdate || blocked) {
+        want = store;
+      } else {
+        for (const auto& s : store) {
+          if (s.final || !overlaps(s, update)) want.push_back(s);
+        }
+        if (!update.text.empty()) want.push_back(update);
+        std::stable_sort(want.begin(), want.end(),
+                         [](auto& a, auto& b) { return a.start < b.start; });
+      }
+      reviseCaptionSegments(store, update);
+      const auto same = [](const CaptionSegment& a, const CaptionSegment& b) {
+        return a.start == b.start && a.end == b.end && a.text == b.text &&
+               a.final == b.final;
+      };
+      if (!std::equal(store.begin(), store.end(), want.begin(), want.end(), same)) {
+        describe << "-> store differs";
+        return false;
+      }
+      for (std::size_t i = 1; i < store.size(); ++i) {
+        if (store[i - 1].end > store[i].start) {
+          describe << "-> overlap";
+          return false;
+        }
+      }
+    }
+    return true;
+  });
+}
+
+// A-07 (B335 string half, e81b5e7): the varispeed export filter used an
+// asetrate expression ffmpeg cannot evaluate (sample_rate*N), so every
+// pitch-shifted export exited 234. Rule: for any requested speed the export
+// retimes by the clamped speed alone: the varispeed chain pins 48 kHz and
+// relabels it as round(48000 * speed) with a plain integer, the
+// pitch-preserving chain is atempo stages each within [0.5, 2] whose product
+// is the speed, and the export command carries the chain its pitch choice
+// names.
+void exportAudioRetimeIsAPlainFilterChain() {
+  forAll("A-07 export audio retime is a plain ffmpeg filter chain", 0xB3120,
+         3000, [](Random& random, std::ostream& describe) {
+    double speed = std::exp2(random.unit() * 10.0 - 5.0);
+    if (random.chance(1, 8)) speed = random.pick((const double[]){1.0, 2.0, 0.5, 16.0, 0.0625});
+    const double clamped = std::clamp(speed, 0.0625, 16.0);
+    describe << "speed " << speed;
+    const std::string vari = wam::varispeedFilter(speed);
+    const std::string want =
+        "aresample=48000,asetrate=" +
+        std::to_string(std::lround(48000.0 * clamped)) + ",aresample=48000";
+    if (vari != want) {
+      describe << " -> varispeed '" << vari << "'";
+      return false;
+    }
+    const std::string tempo = wam::atempoFilter(speed);
+    double product = 1.0;
+    std::size_t at = 0;
+    while (at < tempo.size()) {
+      if (tempo.compare(at, 7, "atempo=") != 0) {
+        describe << " -> atempo '" << tempo << "'";
+        return false;
+      }
+      std::size_t used = 0;
+      const double stage = std::stod(tempo.substr(at + 7), &used);
+      if (stage < 0.5 || stage > 2.0) {
+        describe << " -> stage " << stage;
+        return false;
+      }
+      product *= stage;
+      at += 7 + used;
+      if (at < tempo.size() && tempo[at++] != ',') return false;
+    }
+    if (std::abs(product / clamped - 1.0) > 1e-4) {
+      describe << " -> atempo product " << product;
+      return false;
+    }
+    wam::EditOptions options;
+    options.input = "/media/in.mov";
+    options.output = "/media/out.mp4";
+    options.in_seconds = 1.0;
+    options.out_seconds = 5.0;
+    options.speed = speed;
+    options.preserve_pitch = random.chance(1, 2);
+    if (wam::exportUsesStreamCopy(options)) return true;
+    const auto command = wam::buildExportProcess("/usr/bin/ffmpeg", options);
+    const auto audio = std::find(command.arguments.begin(),
+                                 command.arguments.end(), "-filter:a");
+    return audio != command.arguments.end() && audio + 1 != command.arguments.end() &&
+           *(audio + 1) == (options.preserve_pitch ? tempo : vari);
+  });
+}
+
 }  // namespace
 
 int main() {
+  videoServiceIdentityIsOwnedBySelf();
+  captionRevisionsNeverRegressFinalText();
+  exportAudioRetimeIsAPlainFilterChain();
   optInVariablesAgreeOnTruth();
   resumeCacheEvictsLeastRecentlyUsed();
   toolsResolveWithoutThePath();
