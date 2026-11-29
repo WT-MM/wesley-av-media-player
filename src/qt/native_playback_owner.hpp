@@ -221,6 +221,11 @@ private:
   std::uint64_t nextSourceKey_{0};
   std::uint64_t nextFallbackStopReplyId_{0};
   std::uint64_t latestOpenPreflightRequest_{0};
+  // A pause or play requested while the open preflight is in flight. The
+  // preflight captured the open's paused flag when it was enqueued, and the
+  // router does not know the open yet, so this is the only place the newer
+  // intent lives until the open is routed.
+  std::optional<bool> preflightPausedIntent_;
   NativeBenchmarkTelemetry *telemetry_{nullptr};
   // This window's hold on the process-wide activity assertion.
   QMetaObject::Connection activityConnection_;

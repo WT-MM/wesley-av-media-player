@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <string_view>
 #include <tuple>
@@ -649,7 +650,6 @@ namespace {
 
 struct BlockPrefix {
   BlockHeader header;
-  std::uint64_t frameDataOffset{0};
 };
 
 // Reads only the bounded Block prefix: TrackNumber, signed relative timestamp,
@@ -720,7 +720,6 @@ struct BlockPrefix {
   if (cursor >= blockEnd) {
     return access.fail(ParseError::Truncated, cursor);
   }
-  prefix.frameDataOffset = cursor;
   return true;
 }
 
@@ -1167,8 +1166,11 @@ class Parser final {
     ElementHeader header;
   };
   static constexpr std::size_t kSegmentChildCacheCapacity = 256;
-  std::array<SegmentChildCacheEntry, kSegmentChildCacheCapacity>
-      segment_child_cache_{};
+  // Allocated by the first Segment child proof. A Parser is also built for
+  // every Cluster child the cursors and admission walks read, which never
+  // prove one and must not zero 14 KiB of cache per Block.
+  std::unique_ptr<std::array<SegmentChildCacheEntry, kSegmentChildCacheCapacity>>
+      segment_child_cache_;
   std::size_t segment_child_cache_count_{0};
   struct CueClusterDirectoryEntry {
     std::uint64_t offset{0};
@@ -1502,7 +1504,6 @@ bool Parser::parseEbmlHeader(const ElementHeader& header) noexcept {
         }
         break;
       case kDocTypeExtension:
-        parsed.documentTypeExtensionPresent = true;
         break;
       default:
         static_cast<void>(value);
@@ -1608,7 +1609,6 @@ bool Parser::parseSeek(const ElementHeader& header,
                         entry.absoluteTargetOffset);
   }
   entry.targetEncoded = target.encoded;
-  entry.targetUnknownSize = target.unknownSize;
   ++seek_count_;
   if (seek_count_ > access_.options().maximumSeekEntries) {
     return access_.fail(ParseError::ElementLimit, header.encoded.offset);
@@ -1694,7 +1694,6 @@ bool Parser::parseInfo(const ElementHeader& header,
       if (field.data.size != 16) {
         return access_.fail(ParseError::InvalidValue, field.data.offset);
       }
-      info.previousSegmentPresent = true;
     } else if (field.id == kNextUuid) {
       if (seenNext) {
         return access_.fail(ParseError::DuplicateElement,
@@ -1704,7 +1703,6 @@ bool Parser::parseInfo(const ElementHeader& header,
       if (field.data.size != 16) {
         return access_.fail(ParseError::InvalidValue, field.data.offset);
       }
-      info.nextSegmentPresent = true;
     }
     position = rangeEnd(field.encoded);
   }
@@ -2478,8 +2476,8 @@ bool Parser::proveSegmentChild(std::uint64_t segmentDataOffset,
     return access_.fail(ParseError::ParentBoundary, requestedOffset);
   }
   for (std::size_t index = 0; index < segment_child_cache_count_; ++index) {
-    if (segment_child_cache_[index].offset == requestedOffset) {
-      child = segment_child_cache_[index].header;
+    if ((*segment_child_cache_)[index].offset == requestedOffset) {
+      child = (*segment_child_cache_)[index].header;
       return true;
     }
   }
@@ -2505,8 +2503,15 @@ bool Parser::proveSegmentChild(std::uint64_t segmentDataOffset,
     if (!account(candidate, 1)) {
       return false;
     }
-    if (segment_child_cache_count_ < segment_child_cache_.size()) {
-      segment_child_cache_[segment_child_cache_count_++] = {cursor, candidate};
+    if (!segment_child_cache_) {
+      // The cache only saves rescans, so a failed allocation is not an error.
+      segment_child_cache_.reset(new (std::nothrow) std::array<
+          SegmentChildCacheEntry, kSegmentChildCacheCapacity>);
+    }
+    if (segment_child_cache_ &&
+        segment_child_cache_count_ < kSegmentChildCacheCapacity) {
+      (*segment_child_cache_)[segment_child_cache_count_++] = {cursor,
+                                                               candidate};
     }
     if (cursor == requestedOffset) {
       child = candidate;
