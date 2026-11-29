@@ -1,5 +1,7 @@
 // Property tests for fixed MPEG-TS demuxer bugs. Ledger: docs/bug-properties.md.
 
+#include "media/media_container_probe.hpp"
+#include "media/media_container_routing.hpp"
 #include "media/mpegts_demuxer.hpp"
 
 #include "support/property.hpp"
@@ -572,6 +574,108 @@ bool audioSeekKeepsTheTimeline(Random& random, std::ostream& describe,
          got.pts[0] > absolute - kTimestampHz;
 }
 
+
+// TS-08 (B131): the routing probe used its own three-sync check, so a file
+// whose first bytes repeated 0x47 at three strides routed to the TS demuxer
+// that then disagreed, and sync runs at a non-zero start were missed. Rule:
+// for any probe window holding a run of sync bytes at any stride (188, 192,
+// 204) from any first offset within one stride, possibly broken, among bytes
+// that are never 0x47, framing is detected exactly when the window holds at
+// least two whole packets and every packet boundary in view among the first
+// ten carries its sync -- at that offset and stride; and container routing
+// picks the TS demuxer exactly then.
+void tsFramingIsOneRuleForRoutingAndDemux() {
+  forAll("TS-08 TS framing is one rule for routing and the demuxer", 0x7808,
+         4000, [](Random& random, std::ostream& describe) {
+    constexpr std::uint32_t kStrides[] = {188, 192, 204};
+    const std::uint32_t stride = random.pick(kStrides);
+    const auto start = static_cast<std::size_t>(
+        random.chance(1, 3) ? 0 : random.range(0, stride - 1));
+    const auto length = static_cast<std::size_t>(
+        random.range(static_cast<std::int64_t>(start) + 1, start + 14 * stride));
+    Bytes probe(length);
+    for (std::byte& value : probe) {
+      value = static_cast<std::byte>(random.range(0, 0x45));  // never 0x47
+    }
+    const std::size_t packets = (length - start) / stride + ((length - start) % stride != 0);
+    const auto broken = random.chance(1, 3)
+                            ? static_cast<std::size_t>(random.range(1, 12))
+                            : std::size_t{1000};
+    std::size_t run = 0;  // syncs from the start until the first gap
+    for (std::size_t k = 0; k < packets; ++k) {
+      if (k == broken) {
+        continue;
+      }
+      probe[start + k * stride] = std::byte{0x47};
+      if (run == k) {
+        ++run;
+      }
+    }
+    const std::size_t holds = (length - start) / stride;
+    const std::size_t required = std::min<std::size_t>(10, holds);
+    // Every packet boundary in view (a partial last packet included) among
+    // the first ten must carry its sync.
+    const bool want = required >= 2 && run >= std::min<std::size_t>(10, packets);
+    MpegTsFraming framing;
+    const bool found = detectMpegTsFraming(probe, probe.size(), framing);
+    const auto routed = containerBackendForBytes(probe, "probe.bin");
+    describe << "stride " << stride << " from " << start << ", " << length
+             << " bytes, gap at " << broken << " -> " << found << " (at "
+             << framing.firstSyncOffset << "/" << framing.packetStride
+             << "), routed " << static_cast<int>(routed) << ", model " << want;
+    if (found != want ||
+        (routed == MediaSourceBackendKind::MpegTs) != want) {
+      return false;
+    }
+    return !want || (framing.firstSyncOffset == start && framing.packetStride == stride);
+  });
+}
+
+// TS-09 (B218, B133 in part): .m2t and .mpegts did not reach the MPEG-TS
+// backend because several routing tables disagreed. Rule: every transport
+// stream suffix (.ts .m2ts .mts .m2t .mpegts), in any letter case and after
+// any stem, routes to the MPEG-TS demuxer; every other row of the one
+// extension table routes to its own backend the same way; and a suffix not in
+// the table routes nowhere.
+void everyTransportSuffixRoutesToTheDemuxer() {
+  forAll("TS-09 every transport-stream suffix routes to the TS demuxer", 0x7809,
+         4000, [](Random& random, std::ostream& describe) {
+    std::string stem;
+    const auto stemLength = random.range(1, 12);
+    for (std::int64_t index = 0; index < stemLength; ++index) {
+      stem.push_back(static_cast<char>(random.chance(1, 8) ? '.' : random.range('a', 'z')));
+    }
+    if (stem.back() == '.') {
+      stem.back() = 'x';
+    }
+    constexpr std::string_view kTransport[] = {".ts", ".m2ts", ".mts", ".m2t", ".mpegts"};
+    const bool transport = random.chance(1, 2);
+    const bool unknown = !transport && random.chance(1, 6);
+    std::string extension;
+    std::optional<MediaSourceBackendKind> want;
+    if (transport) {
+      extension = std::string(random.pick(kTransport));
+      want = MediaSourceBackendKind::MpegTs;
+    } else if (unknown) {
+      extension = ".zz" + std::to_string(random.range(0, 99));
+    } else {
+      const auto& row = kMediaFileExtensions[random.range(
+          0, static_cast<std::int64_t>(std::size(kMediaFileExtensions)) - 1)];
+      extension = std::string(row.extension);
+      want = row.backend;
+    }
+    for (char& character : extension) {
+      if (random.chance(1, 2) && character >= 'a' && character <= 'z') {
+        character = static_cast<char>(character - 'a' + 'A');
+      }
+    }
+    const std::string name = stem + extension;
+    const auto got = containerBackendForExtension(name);
+    describe << name << " -> " << (got ? static_cast<int>(*got) : -1)
+             << ", want " << (want ? static_cast<int>(*want) : -1);
+    return got == want;
+  });
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -592,6 +696,8 @@ int main(int argc, char** argv) {
          });
   accessUnitsSurviveAnyPesCut();
   seeksStartOnTheTargetKeyframeUnlessItIsTheLastUnit();
+  tsFramingIsOneRuleForRoutingAndDemux();
+  everyTransportSuffixRoutesToTheDemuxer();
   if (failures != 0) {
     std::cerr << failures << " MPEG-TS bug propert(ies) failed\n";
     return EXIT_FAILURE;
