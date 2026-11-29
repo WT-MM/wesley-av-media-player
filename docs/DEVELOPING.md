@@ -28,7 +28,6 @@ provides playback on other platforms, broad container/subtitle/network-stream
 support, background exports, and — via whisper.cpp — private, on-device
 captions. Deeper reading:
 [ARCHITECTURE.md](ARCHITECTURE.md), [PRODUCT.md](PRODUCT.md),
-[QT_QUICK_MIGRATION.md](QT_QUICK_MIGRATION.md),
 [AGENT_PERFORMANCE_PRINCIPLES.md](AGENT_PERFORMANCE_PRINCIPLES.md).
 
 The presentation route is runtime-selectable: the CALayer presenter is the
