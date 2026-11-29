@@ -435,6 +435,29 @@ pub(crate) fn history_add(acc: &mut [u32], h: &[u32]) {
 }
 
 // ------------------------------------------------------------------ rANS
+/// rANS-encode the concatenation `a ++ b` without materialising it.
+pub(crate) fn rans_encode2(a: &[u16], b: &[u16], tabs: &[Table], out: &mut Vec<u8>) {
+    let mut buf: Vec<u8> = Vec::with_capacity((a.len() + b.len()) / 4 + 16);
+    let mut x = RANS_L;
+    for &v in a.iter().chain(b).rev() {
+        let t = &tabs[usize::from(v >> 8)];
+        let s = usize::from(v & 255);
+        let f = u32::from(t.freq[s]);
+        let xmax = ((RANS_L >> PROB_BITS) << 8) * f;
+        while x >= xmax {
+            buf.push(x as u8);
+            x >>= 8;
+        }
+        x = ((x / f) << PROB_BITS) + (x % f) + u32::from(t.cum[s]);
+    }
+    out.clear();
+    if buf.is_empty() && x == RANS_L {
+        return;
+    }
+    buf.extend_from_slice(&[(x >> 24) as u8, (x >> 16) as u8, (x >> 8) as u8, x as u8]);
+    out.extend(buf.iter().rev());
+}
+
 pub(crate) fn rans_encode(syms: &[u16], tabs: &[Table], out: &mut Vec<u8>) {
     let mut buf: Vec<u8> = Vec::with_capacity(syms.len() / 4 + 16);
     let mut x = RANS_L;

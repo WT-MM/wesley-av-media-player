@@ -148,7 +148,7 @@ fn encode(args: &[String]) {
     let px = s.width as usize * s.height as usize;
     let fb = s.frame_bytes();
     // Reader thread: file I/O overlaps encoding (like ffmpeg's demuxer thread).
-    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(2);
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(0); // rendezvous: one frame read ahead, like the C++ CLI
     let reader = std::thread::spawn(move || {
         let mut planar = vec![0u8; if y4m { px * 3 } else { 0 }];
         loop {

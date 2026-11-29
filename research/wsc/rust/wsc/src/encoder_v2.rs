@@ -215,8 +215,10 @@ impl EncV2 {
             tsec[k] += (t - *t0).as_secs_f64();
             *t0 = t;
         };
-        self.cur.clear();
-        self.cur.extend_from_slice(pixels);
+        if near > 0 {
+            self.cur.clear();
+            self.cur.extend_from_slice(pixels); // closed-loop reconstruction buffer
+        }
         if key {
             self.ltr_valid = false;
             self.ltr_table.reset(0);
@@ -230,7 +232,7 @@ impl EncV2 {
         } else {
             let refp: &[u8] = if near > 0 { &self.prev_src } else { &self.prev };
             let ltr = if self.ltr_valid && self.cfg.ltr { Some(&self.ltr[..]) } else { None };
-            let (cur, prev) = (&self.cur, &self.prev);
+            let (cur, prev) = (pixels, &self.prev);
             let z = Mv { dx: 0, dy: 0 };
             let rows = par_map((0..g.th).collect(), threads, |_, ty| {
                 let mut c = Vec::with_capacity(g.tw);
@@ -303,18 +305,12 @@ impl EncV2 {
             near,
             popular: &popular,
         };
-        let row_bytes = g.w * g.c;
-        let mut items = Vec::with_capacity(ns);
-        let mut rest: &mut [u8] = &mut self.cur;
-        for (s, st) in self.slices.iter_mut().take(ns).enumerate() {
-            let ya = slice_row(s, ns, g.th) * g.t;
-            let yb = (slice_row(s + 1, ns, g.th) * g.t).min(g.h);
-            let (a, b) = rest.split_at_mut((yb - ya) * row_bytes);
-            items.push((st, a, ya));
-            rest = b;
-        }
         let fref = &fr;
-        par_map(items, threads, |s, (st, band, ya)| model_slice(fref, st, band, ya, s, ns));
+        if near > 0 {
+            run_slices(fref, &mut self.slices, split_bands_mut(&g, &mut self.cur, ns), threads, ns);
+        } else {
+            run_slices(fref, &mut self.slices, split_bands(&g, pixels, ns), threads, ns);
+        }
         lap(2, &mut t0);
 
         // Tables (serial, cheap): backward-adaptive defaults unless an explicit table pays off.
@@ -361,9 +357,7 @@ impl EncV2 {
         // Phase C (parallel): rANS per slice.
         let tref = &tabs;
         par_map(self.slices.iter_mut().take(ns).collect(), threads, |_, st| {
-            let syms = std::mem::take(&mut st.syms);
-            rans_encode(&syms, tref, &mut st.out);
-            st.syms = syms;
+            rans_encode2(&st.syms, &st.tsyms, tref, &mut st.out);
         });
 
         let mut pay = Vec::new();
@@ -443,7 +437,13 @@ impl EncV2 {
             std::mem::swap(&mut self.ltr_table, &mut self.prev_table); // and its anchors
             self.ltr_valid = true;
         }
-        std::mem::swap(&mut self.prev, &mut self.cur);
+        if near > 0 {
+            std::mem::swap(&mut self.prev, &mut self.cur);
+        } else {
+            // the reference is the source itself (lossless): one copy, in place (as v1)
+            self.prev.clear();
+            self.prev.extend_from_slice(pixels);
+        }
         if near > 0 {
             self.prev_src.clear();
             self.prev_src.extend_from_slice(pixels);
@@ -513,7 +513,30 @@ fn exact(fr: &FrameV2<'_>, band: &[u8], ya: usize, x0: usize, y0: usize, tw: usi
     })
 }
 
-fn model_slice(fr: &FrameV2<'_>, st: &mut SliceState, band: &mut [u8], ya: usize, s: usize, ns: usize) {
+/// A slice's rows of the frame being coded: read-only (lossless: the caller's frame, no copy) or
+/// writable (near-lossless: the closed-loop reconstruction replaces lossy tiles).
+pub(crate) trait BandBuf {
+    fn r(&self) -> &[u8];
+    fn w(&mut self) -> Option<&mut [u8]>;
+}
+impl BandBuf for &[u8] {
+    fn r(&self) -> &[u8] {
+        self
+    }
+    fn w(&mut self) -> Option<&mut [u8]> {
+        None
+    }
+}
+impl BandBuf for &mut [u8] {
+    fn r(&self) -> &[u8] {
+        self
+    }
+    fn w(&mut self) -> Option<&mut [u8]> {
+        Some(self)
+    }
+}
+
+fn model_slice<B: BandBuf>(fr: &FrameV2<'_>, st: &mut SliceState, bandv: &mut B, ya: usize, s: usize, ns: usize) {
     let g = fr.g;
     let (ch, t) = (g.c, g.t);
     let tt = t * t;
@@ -550,37 +573,39 @@ fn model_slice(fr: &FrameV2<'_>, st: &mut SliceState, band: &mut [u8], ya: usize
     st.tilevec.clear();
     st.tilevec.resize((r1 - r0) * g.tw, None);
 
-    // Anchors of this band for intra block copy (only if something in the band changed).
-    st.anchors.clear();
     let bl = bl();
-    let band_changed = fr.key || fr.changed[r0 * g.tw..r1 * g.tw].iter().any(|&c| c != 0);
-    if cfg.ibc && band_changed && g.w >= L {
-        let mut y = ya.div_ceil(S) * S;
-        while y < ya + band.len() / (g.w * ch) {
-            let mut h = 0u64;
-            for x in 0..g.w {
-                let p = u64::from(pix(&g, band, x, y - ya));
-                h = if x >= L {
-                    h.wrapping_sub(u64::from(pix(&g, band, x - L, y - ya)).wrapping_mul(bl))
-                        .wrapping_mul(HB)
-                        .wrapping_add(p)
-                } else {
-                    h.wrapping_mul(HB).wrapping_add(p)
-                };
-                if x + 1 >= L && anchor(h) && !flat(&g, band, x + 1 - L, y - ya) {
-                    st.anchors.push((h | 1, ((y as u32) << 16) | (x + 1 - L) as u32));
+    {
+        let band = bandv.r();
+        // Anchors of this band for intra block copy (only if something in the band changed).
+        st.anchors.clear();
+        let band_changed = fr.key || fr.changed[r0 * g.tw..r1 * g.tw].iter().any(|&c| c != 0);
+        if cfg.ibc && band_changed && g.w >= L {
+            let mut y = ya.div_ceil(S) * S;
+            while y < ya + band.len() / (g.w * ch) {
+                let mut h = 0u64;
+                for x in 0..g.w {
+                    let p = u64::from(pix(&g, band, x, y - ya));
+                    h = if x >= L {
+                        h.wrapping_sub(u64::from(pix(&g, band, x - L, y - ya)).wrapping_mul(bl))
+                            .wrapping_mul(HB)
+                            .wrapping_add(p)
+                    } else {
+                        h.wrapping_mul(HB).wrapping_add(p)
+                    };
+                    if x + 1 >= L && anchor(h) && !flat(&g, band, x + 1 - L, y - ya) {
+                        st.anchors.push((h | 1, ((y as u32) << 16) | (x + 1 - L) as u32));
+                    }
                 }
+                y += S;
             }
-            y += S;
+        }
+        if cfg.ibc {
+            st.ibc.reset(st.anchors.len());
+            for &(k, at) in &st.anchors {
+                st.ibc.insert(k, at);
+            }
         }
     }
-    if cfg.ibc {
-        st.ibc.reset(st.anchors.len());
-        for &(k, at) in &st.anchors {
-            st.ibc.insert(k, at);
-        }
-    }
-
     let mut prevmode = SKIP;
     let hslot = |col: u32| (col.wrapping_mul(0x9E37_79B1) >> 22) as usize & (HS - 1);
     let mut upvec: Vec<Option<V3>> = vec![None; g.tw];
@@ -601,10 +626,13 @@ fn model_slice(fr: &FrameV2<'_>, st: &mut SliceState, band: &mut [u8], ya: usize
                     for y in 0..th {
                         let o = ((y0 + y) * g.w + x0) * ch;
                         let d = ((y0 + y - ya) * g.w + x0) * ch;
-                        band[d..d + tw * ch].copy_from_slice(&fr.prev[o..o + tw * ch]);
+                        if let Some(bw) = bandv.w() {
+                            bw[d..d + tw * ch].copy_from_slice(&fr.prev[o..o + tw * ch]);
+                        }
                     }
                 }
             }
+            let band = bandv.r();
             // --- candidate vectors: LTR, neighbours, slice MRU, motion-search and IBC hits
             let mut hits: [Option<V3>; 4] = [None; 4];
             if mode == usize::MAX {
@@ -979,9 +1007,11 @@ fn model_slice(fr: &FrameV2<'_>, st: &mut SliceState, band: &mut [u8], ya: usize
                     st.b_near.clear();
                     let _ = near_tile(&mut EncIo(&mut st.b_near), &mut st.pxbuf, fr.near, tw, th, ch);
                     // closed loop: the reconstruction replaces the source in this frame
-                    for y in 0..th {
-                        let ro = ((y0 + y - ya) * g.w + x0) * ch;
-                        band[ro..ro + tw * ch].copy_from_slice(&st.pxbuf[y * tw * ch..(y + 1) * tw * ch]);
+                    if let Some(bw) = bandv.w() {
+                        for y in 0..th {
+                            let ro = ((y0 + y - ya) * g.w + x0) * ch;
+                            bw[ro..ro + tw * ch].copy_from_slice(&st.pxbuf[y * tw * ch..(y + 1) * tw * ch]);
+                        }
                     }
                     let b = std::mem::take(&mut st.b_near);
                     st.tsyms.extend_from_slice(&b);
@@ -1013,8 +1043,9 @@ fn model_slice(fr: &FrameV2<'_>, st: &mut SliceState, band: &mut [u8], ya: usize
         push(C_VEC + 4, u32::from(dy >> 8));
         push(C_VEC + 5, u32::from(v.r));
     }
-    syms.extend_from_slice(&st.tsyms);
-    for &v in &syms {
+    // `syms` holds only the short vector-list prefix; the tile symbols stay in `tsyms` and the
+    // rANS coder walks both (no concatenated copy of a slice's symbols).
+    for &v in syms.iter().chain(&st.tsyms) {
         st.hist[usize::from(v)] += 1;
     }
     st.syms = syms;
@@ -1118,4 +1149,43 @@ fn anchors_row(g: &Geo, f: &[u8], y: usize) -> Vec<(u64, u32)> {
         }
     }
     out
+}
+
+fn split_bands<'a>(g: &Geo, f: &'a [u8], ns: usize) -> Vec<(&'a [u8], usize)> {
+    let row_bytes = g.w * g.c;
+    let mut out = Vec::with_capacity(ns);
+    let mut rest = f;
+    for s in 0..ns {
+        let ya = slice_row(s, ns, g.th) * g.t;
+        let yb = (slice_row(s + 1, ns, g.th) * g.t).min(g.h);
+        let (a, b) = rest.split_at((yb - ya) * row_bytes);
+        out.push((a, ya));
+        rest = b;
+    }
+    out
+}
+
+fn split_bands_mut<'a>(g: &Geo, f: &'a mut [u8], ns: usize) -> Vec<(&'a mut [u8], usize)> {
+    let row_bytes = g.w * g.c;
+    let mut out = Vec::with_capacity(ns);
+    let mut rest = f;
+    for s in 0..ns {
+        let ya = slice_row(s, ns, g.th) * g.t;
+        let yb = (slice_row(s + 1, ns, g.th) * g.t).min(g.h);
+        let (a, b) = rest.split_at_mut((yb - ya) * row_bytes);
+        out.push((a, ya));
+        rest = b;
+    }
+    out
+}
+
+fn run_slices<B: BandBuf + Send>(
+    fr: &FrameV2<'_>,
+    slices: &mut [SliceState],
+    bands: Vec<(B, usize)>,
+    threads: usize,
+    ns: usize,
+) {
+    let items: Vec<_> = slices.iter_mut().zip(bands).collect();
+    par_map(items, threads, |s, (st, (mut band, ya))| model_slice(fr, st, &mut band, ya, s, ns));
 }
