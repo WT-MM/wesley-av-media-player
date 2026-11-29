@@ -180,6 +180,11 @@ std::string atempoFilter(double speed);
 std::string varispeedFilter(double speed);
 ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
                                   const EditOptions& options);
+// The video and audio encoder arguments a re-encoding export of `format`
+// uses (MkvCopy here means its re-encode fallback; Gif has none). Shared by
+// buildExportProcess and the timeline editor's planner (src/editor).
+void appendEncoderArguments(ExportFormat format,
+                            std::vector<std::string>& arguments);
 
 // Export transactions encode into a reserved same-directory file, then use a
 // single filesystem replacement only after a non-empty result is verified.

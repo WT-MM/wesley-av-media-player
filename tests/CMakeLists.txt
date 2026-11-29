@@ -391,6 +391,9 @@ add_test(NAME jobs COMMAND wam_jobs_test)
 add_executable(wam_timeline_test timeline_test.cpp)
 target_link_libraries(wam_timeline_test PRIVATE wam_app_core)
 add_test(NAME timeline COMMAND wam_timeline_test)
+add_executable(wam_timeline_export_test timeline_export_test.cpp)
+target_link_libraries(wam_timeline_export_test PRIVATE wam_app_core)
+add_test(NAME timeline_export_plan COMMAND wam_timeline_export_test)
 
 add_executable(wam_state_test state_store_test.cpp)
 target_link_libraries(wam_state_test PRIVATE wam_app_core)
@@ -462,6 +465,15 @@ if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE)
   endif()
   add_test(NAME export_duration COMMAND wam_export_integration_test
     "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}")
+endif()
+# A 3-clip synthetic timeline exported both ways (stream copy, re-encode),
+# measured with ffprobe. Fixtures need the GPL test encoder (libx264); the
+# export runs the same FFmpeg the development app stages.
+if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE AND WAM_TEST_FFMPEG)
+  add_test(NAME timeline_export_e2e COMMAND wam_timeline_export_test --e2e
+    "${WAM_TEST_FFMPEG}" "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}"
+    "${CMAKE_CURRENT_BINARY_DIR}/timeline-export-e2e")
+  set_tests_properties(timeline_export_e2e PROPERTIES TIMEOUT 120)
 endif()
 
 if(APPLE)

@@ -1,0 +1,344 @@
+// The timeline export planner. With no arguments: pure checks of the plans it
+// produces. With `--e2e <fixture-ffmpeg> <ffmpeg> <ffprobe> <dir>`: synthesizes three sources
+// into <dir>, probes them through the planner's own probe parsers, exports a
+// 3-clip timeline both ways (re-encode with a gap and a mixed audio clip, and
+// concat stream copy) and verifies the results' duration and exact frame
+// count with ffprobe.
+#include "editor/export_plan.hpp"
+
+#include "support/expect.hpp"
+#include "support/property.hpp"
+
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+
+using namespace wam::editor;
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr Ticks kSecond = kTicksPerSecond;
+
+bool contains(const std::vector<std::string>& args, const std::string& value) {
+  return std::find(args.begin(), args.end(), value) != args.end();
+}
+
+std::string graphOf(const ExportPlan& plan) {
+  const auto& a = plan.command.arguments;
+  const auto it = std::find(a.begin(), a.end(), "-filter_complex");
+  return it == a.end() || it + 1 == a.end() ? std::string() : *(it + 1);
+}
+
+SourceFacts copyable(Ticks duration) {
+  SourceFacts f;
+  f.duration = duration;
+  f.has_video = f.has_audio = true;
+  f.width = 320;
+  f.height = 180;
+  f.video_rate = {30, 1};
+  f.video_signature = "h264|High|320x180|yuv420p|1:1|30/1|1/15360";
+  f.audio_signature = "aac|LC|48000|2|stereo|1/48000";
+  f.b_frames = false;
+  f.zero_start = true;
+  for (Ticks t = 0; t < duration; t += kSecond) f.keyframes.push_back(t);
+  return f;
+}
+
+struct Fixture {
+  Project project;
+  FactsByMedia facts;
+  std::uint32_t a = 0, b = 0, silent = 0;
+  Fixture() {
+    a = *project.addMedia(mediaFromFacts("/m/it's a.mp4", copyable(4 * kSecond)));
+    b = *project.addMedia(mediaFromFacts("/m/b.mp4", copyable(4 * kSecond)));
+    SourceFacts other = copyable(4 * kSecond);
+    other.has_audio = false;
+    other.audio_signature.clear();
+    other.video_signature = "h264|High|640x360|yuv420p|1:1|30/1|1/15360";
+    silent = *project.addMedia(mediaFromFacts("/m/silent.mp4", other));
+    facts[a] = copyable(4 * kSecond);
+    facts[b] = copyable(4 * kSecond);
+    facts[silent] = other;
+  }
+  ExportPlan plan(wam::ExportFormat format) const {
+    return planExport(project.timeline(), facts, format, "/bin/ffmpeg", "/out/x.mkv", "/out/list.ffconcat");
+  }
+};
+
+void pure() {
+  {
+    Fixture f;
+    EXPECT(!f.plan(wam::ExportFormat::Mp4H264).error.empty());  // empty timeline
+    f.project.appendClip(0, f.a, kSecond, 3 * kSecond);
+    f.project.appendClip(0, f.b, 0, 2 * kSecond);
+    f.project.appendClip(0, f.a, 3 * kSecond, 4 * kSecond);
+    const ExportPlan copy = f.plan(wam::ExportFormat::MkvCopy);
+    REQUIRE_DETAIL(copy.error.empty() && copy.stream_copy, copy.error + copy.copy_refusal);
+    EXPECT(copy.concat_list ==
+           "ffconcat version 1.0\n"
+           "file '/m/it'\\''s a.mp4'\ninpoint 1.000000\noutpoint 3.000000\n"
+           "file '/m/b.mp4'\noutpoint 2.000000\n"
+           "file '/m/it'\\''s a.mp4'\ninpoint 3.000000\n");
+    EXPECT(contains(copy.command.arguments, "/out/list.ffconcat") && contains(copy.command.arguments, "copy"));
+    EXPECT(copy.command.arguments.back() == "/out/x.mkv");
+
+    // The same timeline as H.264 is a re-encode with three segments.
+    const ExportPlan encode = f.plan(wam::ExportFormat::Mp4H264);
+    REQUIRE(encode.error.empty() && !encode.stream_copy);
+    EXPECT(encode.video_frames == 150 && encode.duration == 5 * kSecond);
+    EXPECT(graphOf(encode).find("concat=n=3:v=1:a=1") != std::string::npos);
+    EXPECT(contains(encode.command.arguments, "h264_videotoolbox") || contains(encode.command.arguments, "libx264"));
+    EXPECT(contains(encode.command.arguments, "/m/it's a.mp4"));  // a path is one argument, unquoted
+
+    // Each refusal names itself and falls back to a re-encode.
+    const auto refusedBy = [](Fixture& g) { return g.plan(wam::ExportFormat::MkvCopy); };
+    {
+      Fixture g = f;
+      g.facts[g.b].video_signature += "x";
+      const ExportPlan p = refusedBy(g);
+      EXPECT(!p.stream_copy && p.copy_refusal.find("parameters") != std::string::npos && p.error.empty());
+    }
+    {
+      Fixture g = f;
+      g.facts[g.a].b_frames = true;
+      EXPECT(refusedBy(g).copy_refusal.find("B-frames") != std::string::npos);
+    }
+    {
+      Fixture g = f;
+      g.project.trimStart(g.project.timeline().tracks[0].clips[0].id, kSecond / 30);
+      EXPECT(refusedBy(g).copy_refusal.find("gap") != std::string::npos);
+    }
+    {
+      Fixture g = f;
+      g.project.appendClip(1, g.a, 0, kSecond);
+      const ExportPlan p = refusedBy(g);
+      EXPECT(p.copy_refusal.find("more than one track") != std::string::npos);
+      EXPECT(graphOf(p).find("adelay=delays=0S:all=1") != std::string::npos);
+      EXPECT(graphOf(p).find("amix=inputs=2") != std::string::npos);
+    }
+    {
+      Fixture g = f;
+      g.project.rippleDelete(g.project.timeline().tracks[0].clips[2].id);
+      g.project.appendClip(0, g.a, kSecond / 2, kSecond);
+      EXPECT(refusedBy(g).copy_refusal.find("start on a keyframe") != std::string::npos);
+    }
+    {
+      Fixture g = f;
+      g.facts.erase(g.b);
+      EXPECT(refusedBy(g).copy_refusal.find("probed") != std::string::npos);
+    }
+    EXPECT(!f.plan(wam::ExportFormat::Gif).error.empty());
+  }
+  {
+    // A gap, a video-only clip and a tail: black and silence fill them, and
+    // the frame count follows the timeline exactly.
+    Fixture f;
+    f.project.insertClip(0, f.silent, 0, kSecond, kSecond / 2);
+    f.project.appendClip(1, f.a, 0, 3 * kSecond);
+    const ExportPlan p = f.plan(wam::ExportFormat::Mp4H264);
+    REQUIRE(p.error.empty());
+    EXPECT(p.video_frames == 90);
+    const std::string g = graphOf(p);
+    EXPECT(g.find("color=c=black:s=1920x1080:r=30/1,trim=end_frame=15") != std::string::npos);
+    EXPECT(g.find("trim=end_frame=30") != std::string::npos);
+    EXPECT(g.find("anullsrc=r=48000:cl=stereo,atrim=end_sample=24000") != std::string::npos);
+    EXPECT(g.find("concat=n=3") != std::string::npos);  // gap, clip, tail
+  }
+  {
+    // Two video tracks with clips are refused by name, not silently dropped.
+    Project p;
+    Timeline t = p.timeline();
+    t.tracks.push_back(Track{TrackKind::Video, {}});
+    p.reset(t);
+    const auto m = *p.addMedia(mediaFromFacts("/m/a.mp4", copyable(2 * kSecond)));
+    p.appendClip(0, m, 0, kSecond);
+    p.appendClip(2, m, 0, kSecond);
+    EXPECT(planExport(p.timeline(), {}, wam::ExportFormat::Mp4H264, "f", "o", "l").error.find("one video track") !=
+           std::string::npos);
+  }
+
+  // Frame accounting: the output is exactly round(duration / frame) frames,
+  // whatever the arrangement.
+  wam::test::forAll("re-encode frame count follows the timeline", 0x7500, 200,
+                    [](wam::test::Random& r, std::ostream& describe) {
+    Fixture f;
+    const Ticks frame = kSecond / 30;
+    for (int i = 0, n = static_cast<int>(r.range(1, 6)); i < n; ++i) {
+      const std::uint32_t m = r.chance(1, 2) ? f.a : f.silent;
+      const Ticks in = r.range(0, 60) * frame;
+      const Ticks out = std::min<Ticks>(4 * kSecond, in + r.range(1, 60) * frame);
+      if (r.chance(1, 3)) f.project.appendClip(1, f.a, in, out);
+      else f.project.insertClip(0, m, in, out, r.range(0, 200) * frame);
+    }
+    const ExportPlan p = f.plan(wam::ExportFormat::Mp4H264);
+    const std::int64_t want = (f.project.timeline().duration() + frame / 2) / frame;
+    describe << "frames " << p.video_frames << " want " << want << ' ' << p.error;
+    return p.error.empty() && p.video_frames == want;
+  });
+
+  // Probe parsing, on ffprobe 9's actual shapes.
+  const std::string flat =
+      "streams.stream.0.index=0\nstreams.stream.0.codec_name=\"h264\"\nstreams.stream.0.profile=\"High\"\n"
+      "streams.stream.0.codec_type=\"video\"\nstreams.stream.0.width=320\nstreams.stream.0.height=180\n"
+      "streams.stream.0.pix_fmt=\"yuv420p\"\nstreams.stream.0.has_b_frames=0\n"
+      "streams.stream.0.r_frame_rate=\"30/1\"\nstreams.stream.0.time_base=\"1/15360\"\n"
+      "streams.stream.0.start_pts=0\nstreams.stream.0.duration_ts=61440\n"
+      "streams.stream.0.disposition.attached_pic=0\n"
+      "streams.stream.1.index=1\nstreams.stream.1.codec_name=\"aac\"\nstreams.stream.1.codec_type=\"audio\"\n"
+      "streams.stream.1.sample_rate=\"48000\"\nstreams.stream.1.channels=2\nstreams.stream.1.start_pts=0\n"
+      "streams.stream.1.time_base=\"1/48000\"\nstreams.stream.1.duration_ts=192000\n"
+      "format.start_time=\"0.000000\"\nformat.duration=\"4.010000\"\n";
+  const auto facts = parseStreamProbe(flat);
+  REQUIRE(facts);
+  EXPECT(facts->duration == 4 * kSecond && facts->has_video && facts->has_audio && !facts->b_frames &&
+         facts->zero_start && facts->width == 320 && facts->video_rate == (FrameRate{30, 1}));
+  SourceFacts keyed = *facts;
+  EXPECT(parseKeyframeProbe("0,K__\n512,___\n15360,K__\nN/A,K__\n7,K__\n30720,K_\n", keyed) == 3);
+  EXPECT((keyed.keyframes == std::vector<Ticks>{0, kSecond, 2 * kSecond}));  // pts 7 is not a whole tick
+  EXPECT(!parseStreamProbe("format.duration=\"3\"\n"));
+  std::string error;
+  EXPECT(!parseStreamProbe("", &error) && !error.empty());
+  EXPECT(decimalSecondsToTicks("1.5") == kSecond * 3 / 2 && decimalSecondsToTicks("0") == 0);
+  EXPECT(!decimalSecondsToTicks("-1") && !decimalSecondsToTicks("1.") && !decimalSecondsToTicks("1e3") &&
+         !decimalSecondsToTicks("N/A") && !decimalSecondsToTicks(""));
+}
+
+// ---- end to end --------------------------------------------------------
+
+std::string slurp(const fs::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), {}};
+}
+
+bool run(const char* label, wam::ProcessCommand command) {
+  wam::BackgroundJob job;
+  if (!job.start(label, std::move(command))) return false;
+  job.wait();
+  if (!job.succeeded()) std::cerr << label << " exited " << job.exitCode() << '\n';
+  return job.succeeded();
+}
+
+std::optional<SourceFacts> probe(const fs::path& ffprobe, const fs::path& input, const fs::path& dir) {
+  auto stream = buildStreamProbe(ffprobe, input);
+  stream.arguments.insert(stream.arguments.begin(), {"-o", (dir / "probe.txt").string()});
+  auto keys = buildKeyframeProbe(ffprobe, input);
+  keys.arguments.insert(keys.arguments.begin(), {"-o", (dir / "keys.txt").string()});
+  if (!run("probe", std::move(stream)) || !run("keyframes", std::move(keys))) return std::nullopt;
+  std::string error;
+  auto facts = parseStreamProbe(slurp(dir / "probe.txt"), &error);
+  if (!facts) {
+    std::cerr << "probe parse: " << error << '\n';
+    return std::nullopt;
+  }
+  parseKeyframeProbe(slurp(dir / "keys.txt"), *facts);
+  return facts;
+}
+
+// Exact decoded frame count and container duration of `file`.
+bool measure(const fs::path& ffprobe, const fs::path& file, const fs::path& dir, long* frames, double* seconds,
+             bool* audio) {
+  wam::ProcessCommand count{ffprobe,
+                            {"-v", "error", "-o", (dir / "count.txt").string(), "-count_frames", "-show_entries",
+                             "stream=codec_type,nb_read_frames:format=duration", "-of", "flat", file.string()}};
+  if (!run("measure", std::move(count))) return false;
+  const std::string text = slurp(dir / "count.txt");
+  *audio = text.find("codec_type=\"audio\"") != std::string::npos;
+  const auto frames_at = text.find("nb_read_frames=\"", text.find("codec_type=\"video\""));
+  const auto duration_at = text.find("format.duration=\"");
+  if (frames_at == std::string::npos || duration_at == std::string::npos) return false;
+  *frames = std::stol(text.substr(frames_at + 16));
+  *seconds = std::stod(text.substr(duration_at + 17));
+  return true;
+}
+
+int endToEnd(const fs::path& fixture_ffmpeg, const fs::path& ffmpeg, const fs::path& ffprobe,
+             const fs::path& dir) {
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  // Keyframe every second, no B-frames, so whole-second cuts can be copied.
+  const auto make = [&](const std::string& name, const std::string& video, bool audio) {
+    std::vector<std::string> args{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i", video};
+    if (audio) args.insert(args.end(), {"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4"});
+    args.insert(args.end(), {"-t", "4", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-keyint_min", "30",
+                             "-sc_threshold", "0", "-bf", "0", "-pix_fmt", "yuv420p"});
+    if (audio) args.insert(args.end(), {"-c:a", "aac", "-b:a", "96k"});
+    args.push_back((dir / name).string());
+    return run("fixture", wam::ProcessCommand{fixture_ffmpeg, args});
+  };
+  require(make("one.mp4", "testsrc2=size=320x180:rate=30", true) &&
+              make("two.mp4", "testsrc=size=320x180:rate=30", true) &&
+              make("three's.mp4", "smptebars=size=640x360:rate=30", false),
+          "fixture generation");
+
+  Project project;
+  FactsByMedia facts;
+  std::vector<std::uint32_t> ids;
+  for (const char* name : {"one.mp4", "two.mp4", "three's.mp4"}) {
+    const auto f = probe(ffprobe, dir / name, dir);
+    require(f.has_value(), "probe");
+    const auto id = project.addMedia(mediaFromFacts(fs::absolute(dir / name).string(), *f));
+    require(id.has_value(), "addMedia");
+    facts[*id] = *f;
+    ids.push_back(*id);
+  }
+  expect(facts[ids[0]].keyframes.size() == 4, "one keyframe per second");
+  expect(facts[ids[0]].duration == 4 * kSecond, "4 s fixture");
+
+  const auto exportAndMeasure = [&](const char* name, wam::ExportFormat format, bool want_copy, long want_frames) {
+    const fs::path output = dir / name;
+    const fs::path list = dir / (std::string(name) + ".ffconcat");
+    const ExportPlan plan = planExport(project.timeline(), facts, format, ffmpeg, output, list);
+    require(plan.error.empty(), plan.error);
+    expect(plan.stream_copy == want_copy, std::string(name) + ": copy decision (" + plan.copy_refusal + ")");
+    if (plan.stream_copy) std::ofstream(list, std::ios::binary) << plan.concat_list;
+    require(run(name, plan.command), std::string(name) + ": ffmpeg");
+    long frames = 0;
+    double seconds = 0;
+    bool audio = false;
+    require(measure(ffprobe, output, dir, &frames, &seconds, &audio), "measure");
+    std::cout << name << ": " << frames << " frames, " << seconds << " s, audio " << audio << '\n';
+    expect(frames == want_frames, std::string(name) + ": exact frame count");
+    // A copy ends its audio on a whole AAC packet past the last cut (up to
+    // ~21 ms per cut, three cuts here); a re-encode is cut by sample count.
+    const double slack = plan.stream_copy ? 0.1 : 0.02;
+    expect(std::abs(seconds - want_frames / 30.0) <= slack, std::string(name) + ": duration");
+    expect(audio, std::string(name) + ": has audio");
+  };
+
+  // Copy: [one 1-3 s][two 0-2 s][one 3-4 s] = 5 s, 150 frames.
+  project.appendClip(0, ids[0], kSecond, 3 * kSecond);
+  project.appendClip(0, ids[1], 0, 2 * kSecond);
+  project.appendClip(0, ids[0], 3 * kSecond, 4 * kSecond);
+  exportAndMeasure("copy.mkv", wam::ExportFormat::MkvCopy, true, 150);
+
+  // Re-encode: [one 0.5-2.5 s][three 1-2 s, other size, silent][gap 0.5 s]
+  // [two 0-1.5 s], plus one's audio mixed in at 1 s = 5 s, 150 frames.
+  const Ticks frame = kSecond / 30;
+  Timeline cleared = project.timeline();
+  for (Track& track : cleared.tracks) track.clips.clear();
+  project.reset(cleared);
+  project.appendClip(0, ids[0], 15 * frame, 75 * frame);
+  project.appendClip(0, ids[2], kSecond, 2 * kSecond);
+  project.insertClip(0, ids[1], 0, 45 * frame, 105 * frame);
+  project.insertClip(1, ids[0], 0, kSecond, kSecond);
+  expect(project.timeline().duration() == 5 * kSecond, "re-encode timeline is 5 s");
+  exportAndMeasure("encoded.mp4", wam::ExportFormat::Mp4H264, false, 150);
+  return failures == 0 ? 0 : 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc == 6 && std::string(argv[1]) == "--e2e") return endToEnd(argv[2], argv[3], argv[4], argv[5]);
+  if (argc != 1) {
+    std::cerr << "usage: wam_timeline_export_test [--e2e <fixture-ffmpeg> <ffmpeg> <ffprobe> <dir>]\n";
+    return 2;
+  }
+  pure();
+  if (failures == 0) std::cout << "timeline export: all checks passed\n";
+  return failures == 0 ? 0 : 1;
+}

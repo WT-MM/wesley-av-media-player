@@ -576,6 +576,56 @@ std::string cropFilter(const CropRect& crop) {
   return filter.str();
 }
 
+void appendEncoderArguments(ExportFormat format,
+                            std::vector<std::string>& args) {
+  switch (format) {
+    case ExportFormat::Mp4Hevc:
+      args.insert(args.end(), {"-c:v", "hevc_videotoolbox", "-allow_sw", "1",
+                               "-realtime", "1", "-q:v", "65", "-pix_fmt",
+                               "yuv420p",
+                               // Apple's players refuse the `hev1` sample
+                               // entry FFmpeg writes by default; `hvc1` is the
+                               // tag QuickTime, Safari and Photos accept.
+                               "-tag:v", "hvc1"});
+      args.insert(args.end(), {"-c:a", "aac", "-b:a", "192k", "-movflags",
+                               "+faststart"});
+      break;
+    case ExportFormat::WebmVp9:
+      // Software only -- there is no VP9 hardware encoder on this platform.
+      // `-b:v 0` is what puts libvpx in constant-quality mode; without it the
+      // CRF is ignored and the result is a very low default bitrate.
+      args.insert(args.end(), {"-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32",
+                               "-row-mt", "1", "-pix_fmt", "yuv420p"});
+      args.insert(args.end(), {"-c:a", "libopus", "-b:a", "128k"});
+      break;
+    case ExportFormat::MkvCopy:
+      // MkvCopy that reached here needs pixels (a retime or a crop), so it is
+      // an MKV RE-ENCODE. Same video settings as the default preset; Matroska
+      // takes AAC happily and has no faststart concept.
+      args.insert(args.end(), {"-c:v", "h264_videotoolbox", "-allow_sw", "1",
+                               "-realtime", "1", "-q:v", "65", "-pix_fmt",
+                               "yuv420p"});
+      args.insert(args.end(), {"-c:a", "aac", "-b:a", "192k"});
+      break;
+    case ExportFormat::Gif:
+    case ExportFormat::Mp4H264:
+    default:
+#ifdef __APPLE__
+      // VideoToolbox permits software encoding too, keeping both preferences
+      // available with the LGPL macOS media closure.
+      args.insert(args.end(), {"-c:v", "h264_videotoolbox", "-allow_sw", "1",
+                               "-realtime", "1", "-q:v", "65", "-pix_fmt",
+                               "yuv420p"});
+#else
+      args.insert(args.end(), {"-c:v", "libx264", "-preset", "veryfast",
+                               "-crf", "18", "-pix_fmt", "yuv420p"});
+#endif
+      args.insert(args.end(), {"-c:a", "aac", "-b:a", "192k", "-movflags",
+                               "+faststart"});
+      break;
+  }
+}
+
 ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
                                   const EditOptions& o) {
   const double speed = std::clamp(o.speed, 0.0625, 16.0);
@@ -658,52 +708,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   args.push_back(o.preserve_pitch ? atempoFilter(speed)
                                   : varispeedFilter(speed));
 
-  switch (o.format) {
-    case ExportFormat::Mp4Hevc:
-      args.insert(args.end(), {"-c:v", "hevc_videotoolbox", "-allow_sw", "1",
-                               "-realtime", "1", "-q:v", "65", "-pix_fmt",
-                               "yuv420p",
-                               // Apple's players refuse the `hev1` sample
-                               // entry FFmpeg writes by default; `hvc1` is the
-                               // tag QuickTime, Safari and Photos accept.
-                               "-tag:v", "hvc1"});
-      args.insert(args.end(), {"-c:a", "aac", "-b:a", "192k", "-movflags",
-                               "+faststart"});
-      break;
-    case ExportFormat::WebmVp9:
-      // Software only -- there is no VP9 hardware encoder on this platform.
-      // `-b:v 0` is what puts libvpx in constant-quality mode; without it the
-      // CRF is ignored and the result is a very low default bitrate.
-      args.insert(args.end(), {"-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "32",
-                               "-row-mt", "1", "-pix_fmt", "yuv420p"});
-      args.insert(args.end(), {"-c:a", "libopus", "-b:a", "128k"});
-      break;
-    case ExportFormat::MkvCopy:
-      // MkvCopy that reached here needs pixels (a retime or a crop), so it is
-      // an MKV RE-ENCODE. Same video settings as the default preset; Matroska
-      // takes AAC happily and has no faststart concept.
-      args.insert(args.end(), {"-c:v", "h264_videotoolbox", "-allow_sw", "1",
-                               "-realtime", "1", "-q:v", "65", "-pix_fmt",
-                               "yuv420p"});
-      args.insert(args.end(), {"-c:a", "aac", "-b:a", "192k"});
-      break;
-    case ExportFormat::Gif:
-    case ExportFormat::Mp4H264:
-    default:
-#ifdef __APPLE__
-      // VideoToolbox permits software encoding too, keeping both preferences
-      // available with the LGPL macOS media closure.
-      args.insert(args.end(), {"-c:v", "h264_videotoolbox", "-allow_sw", "1",
-                               "-realtime", "1", "-q:v", "65", "-pix_fmt",
-                               "yuv420p"});
-#else
-      args.insert(args.end(), {"-c:v", "libx264", "-preset", "veryfast",
-                               "-crf", "18", "-pix_fmt", "yuv420p"});
-#endif
-      args.insert(args.end(), {"-c:a", "aac", "-b:a", "192k", "-movflags",
-                               "+faststart"});
-      break;
-  }
+  appendEncoderArguments(o.format, args);
   args.push_back(pathArgument(o.output));
   return command;
 }
