@@ -333,8 +333,7 @@ if(TARGET wam_native_core)
     -Wall -Wextra -Wpedantic)
   foreach(WAM_COUNTEREXAMPLE IN ITEMS
       router-drops-ended-after-rate-change
-      router-swallows-open-after-failed-stop
-      pes-header-length-above-246-refused)
+      router-swallows-open-after-failed-stop)
     add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
       COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
     set_tests_properties(invariants_counterexample_${WAM_COUNTEREXAMPLE}
@@ -352,7 +351,8 @@ if(TARGET wam_native_core)
       tx3g-style-cap-is-per-box
       running-clock-rate-fails-its-own-proof
       annexb-keeps-trailing-zeros
-      annexb-zero-length-nal-drops-slice)
+      annexb-zero-length-nal-drops-slice
+      pes-header-length-above-246-refused)
     add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
       COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
   endforeach()

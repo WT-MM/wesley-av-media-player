@@ -468,7 +468,7 @@ struct PesHeader {
   // which ISO/IEC 13818-1 permits only for video elementary streams.
   std::uint16_t packetLength{0};
   std::uint8_t streamId{0};
-  std::uint8_t headerBytes{0};  // total bytes before the payload begins
+  std::uint16_t headerBytes{0};  // total bytes before the payload, 6..264
   bool hasPts{false};
   bool hasDts{false};
   bool dataAlignment{false};

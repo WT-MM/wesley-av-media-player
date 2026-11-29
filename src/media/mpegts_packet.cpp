@@ -555,7 +555,7 @@ PesStatus decodePesHeader(std::span<const std::byte> bytes,
   header.streamId = byteAt(bytes, 3);
   header.packetLength = readBigEndian16(bytes, 4);
   if (!pesStreamIdHasHeader(header.streamId)) {
-    header.headerBytes = static_cast<std::uint8_t>(kMinimumPesHeaderBytes);
+    header.headerBytes = static_cast<std::uint16_t>(kMinimumPesHeaderBytes);
     return PesStatus::Ok;
   }
   if (bytes.size() < 9) {
@@ -571,13 +571,10 @@ PesStatus decodePesHeader(std::span<const std::byte> bytes,
   const std::uint8_t flags2 = byteAt(bytes, 7);
   const std::uint8_t optionalLength = byteAt(bytes, 8);
   const std::size_t total = 9U + static_cast<std::size_t>(optionalLength);
-  if (total > std::numeric_limits<std::uint8_t>::max()) {
-    return PesStatus::Malformed;
-  }
   if (bytes.size() < total) {
     return PesStatus::Incomplete;
   }
-  header.headerBytes = static_cast<std::uint8_t>(total);
+  header.headerBytes = static_cast<std::uint16_t>(total);
 
   const std::uint8_t timestampFlags =
       static_cast<std::uint8_t>((flags2 >> 6) & 0x03U);
