@@ -419,6 +419,7 @@ void reportEditor(const EditorController &editor) {
       .add("markers", int(editor.markers().size()))
       .add("markin", editor.markIn(), 4)
       .add("markout", editor.markOut(), 4)
+      .add("dropped", int(editor.interchangeDropped().size()))
       .add("status", editor.status());
 }
 

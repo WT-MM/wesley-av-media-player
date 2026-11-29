@@ -750,8 +750,61 @@ Window {
         title: "Collect Files Into"
         onAccepted: root.model.collectFiles(selectedFolder)
     }
+    // What an imported edit list could not carry (EditorController::
+    // interchangeDropped): opens after any import that left something out.
+    Dialog {
+        id: droppedDialog
+        // The editor's own surfaces, not the default style's.
+        palette.window: root.theme.raised
+        palette.windowText: root.theme.text
+        palette.base: root.theme.field
+        palette.text: root.theme.text
+        palette.button: root.theme.panel
+        palette.buttonText: root.theme.text
+        palette.highlight: root.theme.accent
+        background: Rectangle {
+            radius: 10
+            color: root.theme.raised
+            border.color: root.theme.hairlineStrong
+        }
+        objectName: "interchangeDroppedDialog"
+        title: "Not Carried by the Edit List"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(480, root.width - 40)
+        standardButtons: Dialog.Ok
+        // Closing hands focus back to whatever opened it.
+        property Item opener: null
+        onAboutToShow: opener = root.activeFocusItem
+        onClosed: if (opener) opener.forceActiveFocus(Qt.TabFocusReason)
+        contentItem: Column {
+            spacing: 6
+            Text {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: "The import kept everything else. These were left out or approximated:"
+                color: root.theme.text
+                font.pixelSize: root.theme.body
+            }
+            Repeater {
+                model: root.model.interchangeDropped
+                Text {
+                    required property string modelData
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: "• " + modelData
+                    color: root.theme.text2
+                    font.pixelSize: root.theme.small
+                }
+            }
+        }
+    }
     Connections {
         target: root.model
+        function onInterchangeDroppedChanged() {
+            if (root.model.interchangeDropped.length > 0)
+                droppedDialog.open();
+        }
         function onProjectChanged() {
             if (root.model.missingMedia.length > 0 && !relinkDialog.visible && !relinkDialog.shownFor)
                 relinkDialog.open();
