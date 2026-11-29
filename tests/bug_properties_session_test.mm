@@ -1,19 +1,23 @@
 // Bug properties over the native session's stateful pieces: the video
-// consumer (fake clock + fake tracked output), docs/bug-properties.md.
+// consumer (fake clock + fake tracked output) and the media session (fake
+// source, consumers, ports and preview lane), docs/bug-properties.md.
 // ObjC++: the rigs in tests/support/ are lifted from the example tests.
 
 #include "media/media_time.hpp"
 
 #include "support/property.hpp"
+#include "support/session_rig.hpp"
 #include "support/video_consumer_rig.hpp"
 
 #include <CoreMedia/CoreMedia.h>
 
 #include <cmath>
+#include <chrono>
 #include <cstdlib>
 #include <deque>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -299,6 +303,216 @@ bool blockedFrameLeavesADeadline(Random& random, std::ostream& describe) {
          fixture.clock.snapshot.sampledHostTicks;
 }
 
+
+// ---- media session ------------------------------------------------------
+
+// Bounded, non-fatal wait for the property bodies; the rig's waitUntil is
+// fatal and is used only for fixture setup.
+template <typename Predicate>
+bool within(Predicate predicate, int milliseconds = 1000) {
+  return ::waitUntil(predicate, std::chrono::milliseconds(milliseconds));
+}
+
+// Prepared and Started, paused, on generation 7 (serials 1 and 2).
+void startPaused(NativeMediaSession& session) {
+  require(prepare(session, prepareCommand()) ==
+              NativeMediaSessionCommandStatus::Accepted,
+          "property fixture Prepare accepted");
+  static_cast<void>(waitFact<protocol::Prepared>(session, "property Prepared"));
+  require(session.start({{{1}, {2}}, {7}, true}) ==
+              NativeMediaSessionCommandStatus::Accepted,
+          "property fixture Start accepted");
+  static_cast<void>(waitFact<protocol::Started>(session, "property Started"));
+}
+
+// Commits generation 8 at `seconds` and waits for CommitReady (non-fatal).
+bool commitLands(NativeMediaSession& session, GraphState& state,
+                 NativeMediaSessionWake& wake, std::uint64_t serial,
+                 double seconds) {
+  const auto target = session.preflightCommitTarget(secondsTime(seconds));
+  if (!target) return false;
+  state.beginCommitLifecycle(8);
+  if (session.commitSeek({{{1}, {serial}}, {7}, {8}, {1}, {1}, seconds},
+                         *target) != NativeMediaSessionCommandStatus::Accepted ||
+      !within([&] { return state.sourceSeeks.load() == 1; })) {
+    return false;
+  }
+  wake.video().signal(wake.video().context);
+  publishCommitDraw(state, 8, 1, seconds);
+  wake.video().signal(wake.video().context);
+  return within([&] {
+    return NativeMediaSessionTestAccess::facts(session).commitReadyPending &&
+           session.takeObservations().commitReady.has_value();
+  });
+}
+
+bool stopRetires(NativeMediaSession& session, std::uint64_t serial) {
+  return session.stop({{{1}, {serial}}, {9}}) ==
+             NativeMediaSessionCommandStatus::Accepted &&
+         within([&] {
+           return NativeMediaSessionTestAccess::facts(session)
+               .stoppedProofPublished;
+         });
+}
+
+// B054 (0e4a901): a scrub whose commit never reached the session left the
+// preview lane holding main video, and a later SetRunState(play) was accepted
+// and ran audio over a frozen picture. Rule: from the preview handoff (pending
+// or ready) until a commit lands, every playing run command is refused and
+// every pausing one admitted, at any rate and worker timing; the commit then
+// recovers and play is admitted again.
+void playIsRefusedWhileThePreviewLaneHoldsVideo() {
+  forAll("SS-01 play is refused while the preview lane holds main video",
+         0xB5400, 16, [](Random& random, std::ostream& describe) {
+           auto state = std::make_shared<GraphState>();
+           state->descriptor = descriptor();
+           state->blockCapacity.store(true);
+           std::shared_ptr<NativeMediaSessionWake> wake;
+           auto session = sessionFor(&state, &wake);
+           startPaused(*session);
+           std::uint64_t serial = 3;
+           if (session->setRunState({{{1}, {serial++}}, {7}, true, 1.0}) !=
+                   NativeMediaSessionCommandStatus::Accepted ||
+               session->preparePreviewHandoff() !=
+                   NativeMediaSessionCommandStatus::Accepted) {
+             describe << "scrub setup refused";
+             return false;
+           }
+           const bool ready = random.chance(1, 2);
+           describe << (ready ? "ready" : "pending");
+           if (ready &&
+               !within([&] {
+                 return NativeMediaSessionTestAccess::facts(*session)
+                     .previewHandoffReady;
+               })) {
+             describe << " handoff never ready";
+             return false;
+           }
+           const double rates[] = {0.5, 1.0, 1.25, 2.0};
+           bool held = true;
+           for (auto n = random.range(1, 6); n != 0; --n) {
+             const bool paused = ready && random.chance(1, 3);
+             const double rate = random.pick(rates);
+             if (random.chance(1, 2)) wake->video().signal(wake->video().context);
+             const auto status =
+                 session->setRunState({{{1}, {serial++}}, {7}, paused, rate});
+             describe << (paused ? " pause" : " play") << '@' << rate << '='
+                      << static_cast<int>(status);
+             held &= paused ? status == NativeMediaSessionCommandStatus::Accepted
+                            : status == NativeMediaSessionCommandStatus::Invalid;
+           }
+           if (!held) return false;
+           if (!commitLands(*session, *state, *wake, serial++, 2.0)) {
+             describe << " commit did not land";
+             return false;
+           }
+           const auto play =
+               session->setRunState({{{1}, {serial++}}, {8}, false, 1.0});
+           describe << " post-commit play=" << static_cast<int>(play);
+           return play == NativeMediaSessionCommandStatus::Accepted &&
+                  stopRetires(*session, serial++);
+         });
+}
+
+// B223 (7d8900e): a failed thumbnail lane vetoed a commit seek or a stop.
+// Rule: whether the lane's own terminal stop fails or not, with or without a
+// preview handoff first, a commit seek still seeks the source and lands, and a
+// Stop still retires.
+void previewLaneFailureNeverBlocksTheTransport() {
+  forAll("SS-02 a failed preview lane never blocks commit or stop", 0xB5500,
+         16, [](Random& random, std::ostream& describe) {
+           auto state = std::make_shared<GraphState>();
+           state->descriptor = descriptor();
+           state->blockCapacity.store(true);
+           state->previewStopFails.store(random.chance(2, 3));
+           state->quiesceFirstVideoFlush.store(random.chance(1, 2));
+           const bool handoff = random.chance(1, 2);
+           const bool commit = random.chance(2, 3);
+           describe << "laneStopFails " << state->previewStopFails.load()
+                    << " quiesceFlush " << state->quiesceFirstVideoFlush.load()
+                    << " handoff " << handoff << (commit ? " commit" : " stop");
+           std::shared_ptr<NativeMediaSessionWake> wake;
+           auto session = sessionFor(&state, &wake);
+           startPaused(*session);
+           std::uint64_t serial = 3;
+           if (handoff &&
+               (session->setRunState({{{1}, {serial++}}, {7}, true, 1.0}) !=
+                    NativeMediaSessionCommandStatus::Accepted ||
+                session->preparePreviewHandoff() !=
+                    NativeMediaSessionCommandStatus::Accepted)) {
+             describe << " handoff refused";
+             return false;
+           }
+           if (commit && !commitLands(*session, *state, *wake, serial++,
+                                      static_cast<double>(random.range(1, 8)))) {
+             describe << " commit blocked";
+             return false;
+           }
+           if (!stopRetires(*session, serial++)) {
+             describe << " stop blocked";
+             return false;
+           }
+           return true;
+         });
+}
+
+// B327 (15122a0): near-EOF commit. Ending used to be suppressed only while
+// the commit was pending, which clears at publication, so media running out
+// inside the handshake latched Ended, the promised SetRunState was Ignored and
+// escalated to a Protocol failure. Rule: for any commit target near the end
+// and any moment of exhaustion after CommitReady, Ending never latches before
+// the promised run command, that command is admitted, and the session never
+// fails live.
+void nearEndCommitHoldsEndingForItsRunCommand() {
+  forAll("SS-03 a near-end commit holds Ending until its run command lands",
+         0xB5600, 10, [](Random& random, std::ostream& describe) {
+           auto state = std::make_shared<GraphState>();
+           state->descriptor = descriptor();
+           state->blockCapacity.store(true);
+           std::shared_ptr<NativeMediaSessionWake> wake;
+           auto session = sessionFor(&state, &wake);
+           startPaused(*session);
+           // Eighths of a second: exact as MediaTime and in the 600 Hz proof.
+           const double target = 10.0 - static_cast<double>(random.range(1, 16)) / 8.0;
+           const auto holdMs = random.range(5, 40);
+           const bool paused = random.chance(1, 3);
+           describe << "target " << target << " hold " << holdMs << "ms"
+                    << (paused ? " pause" : " play");
+           if (!commitLands(*session, *state, *wake, 3, target)) {
+             describe << " commit did not land";
+             return false;
+           }
+           state->clockPosition.store(target, std::memory_order_release);
+           state->blockCapacity.store(false, std::memory_order_release);
+           const auto until = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(holdMs);
+           while (std::chrono::steady_clock::now() < until) {
+             wake->video().signal(wake->video().context);
+             wake->audio().signal(wake->audio().context);
+             const auto facts = NativeMediaSessionTestAccess::facts(*session);
+             if (facts.ending || facts.endedProofPublished || facts.liveFailed) {
+               describe << " ending latched inside the handshake";
+               return false;
+             }
+             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+           }
+           const auto run =
+               session->setRunState({{{1}, {4}}, {8}, paused, 1.0});
+           describe << " run=" << static_cast<int>(run);
+           if (run != NativeMediaSessionCommandStatus::Accepted) return false;
+           for (int pass = 0; pass != 10; ++pass) {
+             wake->video().signal(wake->video().context);
+             wake->audio().signal(wake->audio().context);
+             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+           }
+           if (NativeMediaSessionTestAccess::facts(*session).liveFailed) {
+             describe << " live failure";
+             return false;
+           }
+           return stopRetires(*session, 5);
+         });
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -310,6 +524,9 @@ int main(int argc, char** argv) {
   pausedTargetBeforeFirstPictureDraws();
   pausedTargetInsideTheStreamDrawsTheCoveringFrame();
   noFlushIsDoneAfterTermination();
+  playIsRefusedWhileThePreviewLaneHoldsVideo();
+  previewLaneFailureNeverBlocksTheTransport();
+  nearEndCommitHoldsEndingForItsRunCommand();
   if (failures != 0) {
     std::cerr << failures << " session bug propert(ies) failed\n";
     return EXIT_FAILURE;
