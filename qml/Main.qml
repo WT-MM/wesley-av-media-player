@@ -1894,6 +1894,20 @@ ApplicationWindow {
             dark: root.darkAppearance
             onCloseRequested: root.closeQueuePanel()
         }
+        // View > Rotate / Flip: the native layer's transform (the mpv route
+        // takes it inside the controller), then the window follows a
+        // quarter turn's new shape.
+        Connections {
+            target: root.controller
+            function onVideoTransformChanged() {
+                if (root.windowChrome)
+                    root.windowChrome.setVideoTransform(root.controller.videoRotation,
+                        root.controller.videoFlipHorizontal, root.controller.videoFlipVertical);
+                root.applyWindowAspectLock();
+                if (root.windowHugsVideoActive)
+                    hugsVideoResnapTimer.restart();
+            }
+        }
         Connections {
             target: root.queue
             function onRestored() {

@@ -782,6 +782,31 @@ constexpr Verb kVerbs[] = {
            .add("scale", c.windows.settings().subtitleScale())
            .add("raise", c.windows.settings().subtitleRaise());
      }},
+    // videotransform:<i>: View > Rotate / Flip and Deinterlace as the
+    // controller holds them, the size the window shapes itself to, the turn
+    // the native display layer really carries (-1: no layer) and what mpv
+    // holds (empty on the native route).
+    {QLatin1StringView("videotransform"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       const PlayerController *player = window->controller();
+       QQuickWindow *quick = window->window();
+       const QVariantMap mpv = player->mpvVideoTransformState();
+       Report(QLatin1StringView("VIDEOTRANSFORM"))
+           .add("idx", c.index())
+           .add("rotation", player->videoRotation())
+           .add("fliph", player->videoFlipHorizontal())
+           .add("flipv", player->videoFlipVertical())
+           .add("deinterlace", player->deinterlace())
+           .add("native", player->property("nativeRoute").toBool())
+           .add("size", QStringLiteral("%1x%2").arg(player->videoDisplaySize().width())
+                            .arg(player->videoDisplaySize().height()))
+           .add("layerturn", quick != nullptr ? macos_window_chrome::appliedVideoTurn(quick) : -1)
+           .add("geom", quick != nullptr ? QStringLiteral("%1x%2").arg(quick->width()).arg(quick->height())
+                                         : QString())
+           .add("mpv", QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(mpv)).toJson(QJsonDocument::Compact)),
+                QJsonObject::fromVariantMap(mpv));
+     }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},
 };

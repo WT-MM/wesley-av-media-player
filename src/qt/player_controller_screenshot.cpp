@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTimer>
+#include <QTransform>
 
 namespace wam::qt {
 
@@ -67,6 +68,10 @@ void PlayerController::mpvScreenshotFinished(std::uint64_t id, int error) {
   if (error >= 0)
     image.load(pending.staging, "PNG");
   QFile::remove(pending.staging);
+  // mpv's screenshot carries the vf chain (the flips) but not video-rotate,
+  // which it applies only at output: turn it here, as the window shows it.
+  if (!image.isNull() && video_rotation_ != 0)
+    image = image.transformed(QTransform().rotate(video_rotation_));
   if (image.isNull())
     return setLastNotice((pending.copy ? QStringLiteral("Screenshot not copied")
                                        : QStringLiteral("Screenshot not saved")) +

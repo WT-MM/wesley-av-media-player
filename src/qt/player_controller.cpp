@@ -1807,6 +1807,8 @@ void PlayerController::refreshSubtitleSources() {
   // A file mpv just loaded (a first open or a route flip) gets this window's
   // delay; sub-delay is an mpv option and is otherwise whatever it last was.
   applyMpvSubtitleDelay();
+  applyMpvVideoTransform();
+  publishRouteState();
   const bool native = nativeRouteActive();
   const bool same_media =
       subtitle_list_built_ && subtitle_list_built_->source == source_;
@@ -2718,13 +2720,13 @@ void PlayerController::updateVideoFacts(media::MediaRational width,
   // nothing, and vice versa.
   if (width.numerator <= 0 || height.numerator <= 0 || !width.denominator || !height.denominator)
     return;
-  exact_video_display_size_ = {width, height};
-  const QSizeF value(media::displayScalar(width), media::displayScalar(height));
-  if (video_display_size_ == value && video_hdr_ == hdr)
-    return;
-  video_display_size_ = value;
-  video_hdr_ = hdr;
-  emit videoDisplaySizeChanged();
+  engine_video_display_size_ = {width, height};
+  publishRouteState();
+  if (video_hdr_ != hdr) {
+    video_hdr_ = hdr;
+    video_display_size_ = QSizeF(); // forces the emit below
+  }
+  publishVideoDisplaySize();
 }
 
 void PlayerController::attachVideoItem(MpvVideoItem *item) {
@@ -2882,6 +2884,9 @@ void PlayerController::updateSource(const QUrl &source) {
   chapters_->reset(source_.isEmpty() ? std::nullopt : localPath(source_));
   clearAbLoop();
   setSubtitleDelay(0.0);
+  resetVideoTransform();
+  setDeinterlace(false);
+  publishRouteState();
   emit sourceChanged();
   if (had_media != hasMedia()) {
     emit hasMediaChanged();
@@ -2910,6 +2915,7 @@ void PlayerController::resetTimeline() {
   if (!video_display_size_.isEmpty() || video_hdr_) {
     video_display_size_ = QSizeF();
     exact_video_display_size_ = {};
+    engine_video_display_size_ = {};
     video_hdr_ = false;
     emit videoDisplaySizeChanged();
   }

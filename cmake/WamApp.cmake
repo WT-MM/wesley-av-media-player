@@ -80,6 +80,7 @@ set(WAM_APP_SOURCES
   src/qt/media_info.cpp
   src/qt/media_info.hpp
   src/qt/player_controller_media_info.cpp
+  src/qt/player_controller_video_transform.cpp
 )
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})

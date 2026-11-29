@@ -585,6 +585,25 @@ Platform.MenuBar {
             shortcut: "Ctrl+I"
         }
         ActionMenuItem { command: root.commands.queuePanel }
+        Platform.MenuSeparator {}
+        ActionMenuItem {
+            command: root.commands.rotateLeft
+            shortcut: "Ctrl+L"
+        }
+        ActionMenuItem {
+            command: root.commands.rotateRight
+            shortcut: "Ctrl+R"
+        }
+        ActionMenuItem {
+            command: root.commands.flipHorizontal
+            shortcut: "Ctrl+Shift+H"
+        }
+        ActionMenuItem {
+            command: root.commands.flipVertical
+            shortcut: "Ctrl+Shift+V"
+        }
+        ActionMenuItem { command: root.commands.resetTransform }
+        ActionMenuItem { command: root.commands.deinterlace }
     }
 
     onControllerChanged: {

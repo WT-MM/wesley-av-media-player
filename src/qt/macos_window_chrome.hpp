@@ -233,6 +233,9 @@ qreal setVividBoost(QWindow *window, qreal boost);
 // process currently has on screen, across every player window.
 [[nodiscard]] qreal appliedVividBoost(QWindow *window);
 [[nodiscard]] int theaterDimOverlayCount();
+// The native display layer's total clockwise turn (+1000 when mirrored), or
+// -1 with no display layer (the compatibility route). For the seam.
+[[nodiscard]] int appliedVideoTurn(QWindow *window);
 // The NSWindow level AppKit holds for `window` (0 normal, 3 floating), or -1
 // for a null or not-yet-native window. For the window report's Float on Top.
 [[nodiscard]] int windowLevel(QWindow *window);
@@ -320,6 +323,12 @@ public:
   // headroom clamp, so QML reports the real number rather than the request.
   // Passing 1.0 turns the mode off and stops the headroom watch.
   Q_INVOKABLE qreal setVividBoost(qreal boost);
+
+  // --- Rotate / flip ----------------------------------------------------
+  // The viewer's turn (0/90/180/270 clockwise) and mirrors for the native
+  // display layer, on top of the track's own rotation. The compatibility
+  // route takes the same values through mpv (PlayerController).
+  Q_INVOKABLE void setVideoTransform(int degrees, bool flipHorizontal, bool flipVertical);
 
   // --- Theater dim ------------------------------------------------------
   // Shows or hides this window's theater overlay: a borderless, click-through

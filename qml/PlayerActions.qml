@@ -538,6 +538,58 @@ QtObject {
         }
     }
 
+    // View > Rotate / Flip (QuickTime's keys, Cmd-L/Cmd-R and Cmd-Shift-H/V,
+    // set in AppMenuBar.qml). Per window, reset when another file opens.
+    // The native scene-graph presentation (WAM_PRESENTATION=scenegraph)
+    // cannot turn its picture, so the commands say so there.
+    readonly property bool transformUnavailable: actions.mediaLoaded && actions.controller.nativeRoute
+        && !layerPresentation
+    function transformText(label) {
+        return actions.transformUnavailable ? label + " (unavailable with scene-graph presentation)" : label;
+    }
+    readonly property bool canTransform: actions.hasVideo && !actions.transformUnavailable
+    readonly property Command rotateLeft: Command {
+        text: actions.transformText("Rotate Left")
+        enabled: actions.canTransform
+        onActivated: actions.controller.rotateVideo(-1)
+    }
+    readonly property Command rotateRight: Command {
+        text: actions.transformText("Rotate Right")
+        enabled: actions.canTransform
+        onActivated: actions.controller.rotateVideo(1)
+    }
+    readonly property Command flipHorizontal: Command {
+        text: actions.transformText("Flip Horizontal")
+        enabled: actions.canTransform
+        checkable: true
+        checked: actions.hasWindow && actions.controller.videoFlipHorizontal
+        onActivated: actions.controller.flipVideo(true)
+    }
+    readonly property Command flipVertical: Command {
+        text: actions.transformText("Flip Vertical")
+        enabled: actions.canTransform
+        checkable: true
+        checked: actions.hasWindow && actions.controller.videoFlipVertical
+        onActivated: actions.controller.flipVideo(false)
+    }
+    readonly property Command resetTransform: Command {
+        text: "Reset Rotation and Flip"
+        enabled: actions.hasWindow && (actions.controller.videoRotation !== 0
+            || actions.controller.videoFlipHorizontal || actions.controller.videoFlipVertical)
+        onActivated: actions.controller.resetVideoTransform()
+    }
+    // mpv's deinterlacer on the compatibility route. The native route has
+    // none (VideoToolbox decodes fields as they are), so it is disabled there
+    // and says why.
+    readonly property Command deinterlace: Command {
+        text: actions.mediaLoaded && actions.controller.nativeRoute
+            ? "Deinterlace (compatibility route only)" : "Deinterlace"
+        enabled: actions.mediaLoaded && !actions.controller.nativeRoute
+        checkable: true
+        checked: actions.hasWindow && actions.controller.deinterlace
+        onActivated: actions.controller.setDeinterlace(!actions.controller.deinterlace)
+    }
+
     readonly property var all: [
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
@@ -549,7 +601,8 @@ QtObject {
         floatOnTop,
         saveScreenshot, copyScreenshot, mediaInfo, closeMediaInfo,
         queuePanel,
-        subtitleBigger, subtitleSmaller, subtitleSizeReset, subtitleRaise, subtitleLower, subtitlePositionReset
+        subtitleBigger, subtitleSmaller, subtitleSizeReset, subtitleRaise, subtitleLower, subtitlePositionReset,
+        rotateLeft, rotateRight, flipHorizontal, flipVertical, resetTransform, deinterlace
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

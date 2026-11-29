@@ -860,6 +860,13 @@ qreal appliedVividBoost(QWindow *window) {
       wam::macos::NativeEmbeddingSupport::appliedVividBoost((__bridge void *)nsWindow));
 }
 
+int appliedVideoTurn(QWindow *window) {
+  NSWindow *nsWindow = nsWindowFor(window);
+  if (nsWindow == nil)
+    return -1;
+  return wam::macos::NativeEmbeddingSupport::appliedVideoTurn((__bridge void *)nsWindow);
+}
+
 } // namespace wam::macos_window_chrome
 
 // ---------------------------------------------------------------------------
@@ -1196,6 +1203,13 @@ qreal MacWindowChrome::setVividBoost(qreal boost) {
     headroomWatch_->stop();
   }
   return applied;
+}
+
+void MacWindowChrome::setVideoTransform(int degrees, bool flipHorizontal, bool flipVertical) {
+  NSWindow *nsWindow = wam::macos_window_chrome::nsWindowFor(window_);
+  if (nsWindow != nil)
+    wam::macos::NativeEmbeddingSupport::setUserVideoTransform((__bridge void *)nsWindow, degrees,
+                                                              flipHorizontal, flipVertical);
 }
 
 void MacWindowChrome::reclampVividBoost() {

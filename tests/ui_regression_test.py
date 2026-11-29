@@ -753,5 +753,84 @@ elif case == 'subappearance':
         run('subappearance-shot-' + theme, media, f'subsload:0:{root}/cue.srt@1600,pause:0@200,controls:0:1@200,'
             f'grab:0:{shots}/raised-150-{theme}.png@400,prefs@1,prefsscroll@600,prefsgrab:{shots}/prefs-{theme}.png@300',
             ms=4500, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
+elif case == 'rotate':
+    # View > Rotate / Flip on both routes, composing with a container
+    # rotation, the window following a quarter turn, a rotated screenshot,
+    # reset on the next file; Deinterlace only on the compatibility route.
+    transforms = lambda reports: of(reports, 'test_videotransform')
+    turned = root / 'turned.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-display_rotation', '90', '-i', str(media), '-c', 'copy',
+                    str(turned)], check=True, timeout=60)
+    shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'rotate'
+    shots.mkdir(parents=True, exist_ok=True)
+    for route, source in (('native', media), ('mpv', fallback), ('turned', turned)):
+        shotdir = root / f'rotate-shots-{route}'
+        shutil.rmtree(shotdir, ignore_errors=True)
+        shotdir.mkdir()
+        # Seam launches hold the window still (benchmark mode suppresses the
+        # hug), so the check is the size the window's aspect lock, hug and
+        # Fit to Screen all work from (videoNaturalSize, `vnat`).
+        script = ('pause:0@2200,videotransform:0@200,action:0:rotateRight@1,videotransform:0@600,report@1,'
+                  'action:0:flipHorizontal@1,videotransform:0@500,action:0:saveScreenshot@200,'
+                  f'videograb:0:{shots}/{route}-rotated.png@600,'
+                  'action:0:deinterlace@1,videotransform:0@300,menu@1,'
+                  'action:0:rotateLeft@1,action:0:rotateLeft@1,videotransform:0@500,'
+                  f'load:0:{root}/last.mp4@1,videotransform:0@2200')
+        _, reports, _ = run(f'rotate-{route}', source, script, ms=9500, WAM_TEST_SCREENSHOT_DIR=shotdir,
+                            WAM_TEST_GEOMETRY='640x360+2400+300')
+        t = transforms(reports)
+        print(route, [(r['rotation'], r['fliph'], r['size'], r['layerturn'], r['geom'], r['mpv']) for r in t], flush=True)
+        native = route != 'mpv'
+        base = '180x320' if route == 'turned' else '320x180'
+        side = '320x180' if route == 'turned' else '180x320'
+        check(t[0]['size'] == base and t[0]['native'] == (1 if native else 0), f'{route}: starts at {base}: {t[0]}')
+        check(t[1]['rotation'] == 90 and t[1]['size'] == side, f'{route}: Rotate Right turns the display size: {t[1]}')
+        check(windows(reports)[0]['vnat'] == side, f'{route}: the window shapes itself to the turned picture: '
+              + windows(reports)[0]['vnat'])
+        if native:
+            # The track's own turn (ffmpeg's display_rotation 90 is 270
+            # clockwise) plus the user's quarter turn; a mirror reads >= 1000.
+            first_turn = (t[0]['layerturn'] + 90) % 360
+            check(t[0]['layerturn'] == (270 if route == 'turned' else 0) and t[1]['layerturn'] == first_turn
+                  and t[2]['layerturn'] >= 1000,
+                  f'{route}: the layer carries track + user turn, then the mirror: {t[1]} {t[2]}')
+        else:
+            # A screen left-right mirror under a quarter turn is a source
+            # top-bottom one (vf runs before video-rotate).
+            check(t[1]['mpv']['rotate'] == 90 and 'vflip' in str(t[2]['mpv']['vf']),
+                  f'mpv: video-rotate 90 and the mirror in the vf chain: {t[1]["mpv"]} {t[2]["mpv"]}')
+            check(t[1]['layerturn'] == -1, 'mpv: no native layer')
+        files = list(shotdir.glob('*.png'))
+        check(len(files) == 1, f'{route}: one screenshot: {files}')
+        if files:
+            wh = subprocess.run([a.ffmpeg.replace('ffmpeg', 'ffprobe'), '-v', 'error', '-select_streams', 'v',
+                                 '-show_entries', 'stream=width,height', '-of', 'csv=p=0', str(files[0])],
+                                check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+            check(wh == side.replace('x', ','), f'{route}: the screenshot is the turned picture {side}: {wh}')
+            shutil.copyfile(files[0], shots / f'{route}-screenshot.png')
+            pixels = {}
+            for name in ('native', 'mpv'):
+                if (shots / f'{name}-screenshot.png').exists() and name != route:
+                    pixels[name] = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(shots / f'{name}-screenshot.png'),
+                                                   '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                                                  check=True, capture_output=True, timeout=60).stdout
+            if route == 'mpv' and 'native' in pixels:
+                mine = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(files[0]), '-f', 'rawvideo', '-pix_fmt',
+                                       'rgb24', '-'], check=True, capture_output=True, timeout=60).stdout
+                # The same turn and mirror on both routes (the frames differ by
+                # a few ms at most, so compare coarsely).
+                diff = sum(abs(x - y) for x, y in zip(mine[::97], pixels['native'][::97])) / len(mine[::97])
+                check(diff < 40, f'mpv and native screenshots show the same orientation: {diff}')
+        items = [i for m in of(reports, 'test_menu') if m['title'] == 'View' for i in m['items']]
+        if native:
+            check(t[3]['deinterlace'] == 0 and '[ ] Deinterlace (compatibility route only) (disabled)' in items,
+                  f'{route}: Deinterlace is disabled with its reason: {items}')
+        else:
+            check(t[3]['deinterlace'] == 1 and t[3]['mpv']['deinterlace'] == 'yes', f'mpv: deinterlace on: {t[3]}')
+        check(t[4]['rotation'] == 270 and t[4]['size'] == side, f'{route}: two Rotate Left steps: {t[4]}')
+        check(t[5]['rotation'] == 0 and not t[5]['fliph'] and t[5]['size'] == '320x180',
+              f'{route}: the next file starts unturned: {t[5]}')
+        grabs = of(reports, 'test_videograb')
+        print(route, 'videograb saved', grabs and grabs[0]['saved'], flush=True)
 else:
     raise AssertionError(case)
