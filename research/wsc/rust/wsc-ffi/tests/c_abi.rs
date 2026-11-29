@@ -19,7 +19,16 @@ fn c_program_links_and_round_trips() {
         .arg(root.join("include"))
         .arg(root.join("tests/ffi_test.c"))
         .arg(&lib)
-        .args(["-framework", "VideoToolbox", "-framework", "CoreMedia", "-framework", "CoreVideo", "-framework", "CoreFoundation"])
+        .args([
+            "-framework",
+            "VideoToolbox",
+            "-framework",
+            "CoreMedia",
+            "-framework",
+            "CoreVideo",
+            "-framework",
+            "CoreFoundation",
+        ])
         .arg("-o")
         .arg(&bin)
         .status()

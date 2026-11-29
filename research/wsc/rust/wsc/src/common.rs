@@ -122,6 +122,9 @@ impl<'a> Reader<'a> {
     pub fn left(&self) -> usize {
         self.d.len() - self.p
     }
+    pub fn pos(&self) -> usize {
+        self.p
+    }
     pub fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         if self.left() < n {
             return Err(Error("truncated payload"));
@@ -1206,4 +1209,79 @@ pub(crate) fn rect_pixels(g: &Geo, r: &crate::region::RegionRect) -> (usize, usi
     let w = (usize::from(r.w) * g.t).min(g.w - x0);
     let h = (usize::from(r.h) * g.t).min(g.h - y0);
     (x0, y0, w, h)
+}
+
+// ------------------------------------------------------------------ banded frames (decoder)
+/// A frame stored as one buffer per slice band, so pool jobs can own the band they write while
+/// sharing the reference frames (`Arc<Bands>`) read-only; a decoded frame becomes the next
+/// reference without a copy.
+#[derive(Default)]
+pub(crate) struct Bands {
+    pub bands: Vec<Vec<u8>>,
+    /// per frame row: (band index, byte offset of the row in that band)
+    rows: Vec<(u32, u32)>,
+    row_bytes: usize,
+}
+impl Bands {
+    /// Build from band buffers whose first rows are `starts` (frame rows) — consecutive bands.
+    pub fn from_bands(bands: Vec<Vec<u8>>, starts: &[usize], row_bytes: usize) -> Self {
+        let mut rows = Vec::new();
+        for (b, buf) in bands.iter().enumerate() {
+            let n = buf.len() / row_bytes.max(1);
+            for r in 0..n {
+                rows.push((b as u32, (r * row_bytes) as u32));
+            }
+            debug_assert_eq!(starts[b], rows.len() - n);
+        }
+        Bands { bands, rows, row_bytes }
+    }
+    pub fn blank(g: &Geo) -> Self {
+        let rb = g.w * g.c;
+        Self::from_bands(vec![vec![0u8; rb * g.h]], &[0], rb)
+    }
+    #[inline]
+    pub fn row_mut(&mut self, y: usize) -> &mut [u8] {
+        let (b, o) = self.rows[y];
+        &mut self.bands[b as usize][o as usize..o as usize + self.row_bytes]
+    }
+    #[inline]
+    pub fn row(&self, y: usize) -> &[u8] {
+        let (b, o) = self.rows[y];
+        &self.bands[b as usize][o as usize..o as usize + self.row_bytes]
+    }
+    pub fn copy_to(&self, out: &mut [u8]) {
+        let mut o = 0;
+        for b in &self.bands {
+            out[o..o + b.len()].copy_from_slice(b);
+            o += b.len();
+        }
+    }
+}
+
+/// `load_planes` reading rows of a banded frame.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_planes_rows(
+    g: &Geo,
+    f: &Bands,
+    x0: usize,
+    y0: usize,
+    tw: usize,
+    th: usize,
+    pl: &mut [u8],
+    ps: usize,
+) {
+    let c = g.c;
+    for y in 0..th {
+        let row = &f.row(y0 + y)[x0 * c..(x0 + tw) * c];
+        for (x, q) in row.chunks_exact(c).enumerate() {
+            let i = y * tw + x;
+            let gr = q[1];
+            pl[i] = gr;
+            pl[ps + i] = q[0].wrapping_sub(gr).wrapping_add(128);
+            pl[2 * ps + i] = q[2].wrapping_sub(gr).wrapping_add(128);
+            if c == 4 {
+                pl[3 * ps + i] = q[3];
+            }
+        }
+    }
 }
