@@ -122,14 +122,11 @@ class MemoryReader final : public SeekableByteReader {
     std::memcpy(destination.data(),
                 bytes_.data() + static_cast<std::size_t>(offset),
                 destination.size());
-    ++reads_;
     return true;
   }
-  [[nodiscard]] std::uint64_t reads() const noexcept { return reads_; }
 
  private:
   Bytes bytes_;
-  std::uint64_t reads_{0};
 };
 
 bool atomicCancellation(const void* context) noexcept {
@@ -2271,42 +2268,46 @@ MpegTsPrepareOutcome prepareSyntheticVideoStream(
 // the end-of-file timestamp probe must all read past it.
 void testPesHeaderLongerThanAPacket() {
   const MpegTsPrepareOutcome plain = prepareSyntheticVideoStream(0);
-  const MpegTsPrepareOutcome stuffed = prepareSyntheticVideoStream(191);
-  expect(plain.asset != nullptr && stuffed.asset != nullptr,
-         "a stream whose PES headers outgrow a packet prepares");
-  if (!plain.asset || !stuffed.asset) {
-    std::cerr << "  " << stuffed.message << '\n';
-    return;
-  }
-  expect(stuffed.asset->descriptor()->duration ==
-             plain.asset->descriptor()->duration,
-         "the duration probe reads the last PTS past a long header");
-  const auto read = [](const MpegTsPreparedAsset& asset, std::int64_t frame) {
-    std::vector<std::pair<std::int64_t, Bytes>> units;
-    const MpegTsPlanOutcome plan = asset.planGeneration(
-        MediaTime{frame * 3'000, kTimestampHz}, MediaSeekMode::Accurate);
-    std::unique_ptr<MpegTsCursor> cursor =
-        plan.plan ? asset.makeVideoCursor(*plan.plan) : nullptr;
-    while (cursor != nullptr) {
-      MpegTsCursorReadResult result = cursor->readNext();
-      const auto* sample = std::get_if<MpegTsCompressedSample>(&result);
-      if (sample == nullptr) break;
-      Bytes payload(sample->payloadBytes);
-      const auto ticks = mediaTimeToTicks(sample->presentationTime);
-      if (!asset.copyAccessUnit(*sample, payload) || !ticks ||
-          !sample->decodableFromCold) {
-        payload.clear();
-      }
-      units.emplace_back(ticks.value_or(-1), std::move(payload));
+  // 191 outgrows the opening packet; 250 also takes the header to 264 bytes,
+  // past what an 8-bit header size could hold.
+  for (const std::size_t stuffing : {std::size_t{191}, std::size_t{250}}) {
+    const MpegTsPrepareOutcome stuffed = prepareSyntheticVideoStream(stuffing);
+    expect(plain.asset != nullptr && stuffed.asset != nullptr,
+           "a stream whose PES headers outgrow a packet prepares");
+    if (!plain.asset || !stuffed.asset) {
+      std::cerr << "  " << stuffed.message << '\n';
+      return;
     }
-    return units;
-  };
-  for (const std::int64_t frame : {0, 20}) {
-    const auto want = read(*plain.asset, frame);
-    const auto got = read(*stuffed.asset, frame);
-    expect(want.size() == static_cast<std::size_t>(30 - frame) && got == want,
-           "every unit after a long PES header walks, times and copies "
-           "exactly as with a short one");
+    expect(stuffed.asset->descriptor()->duration ==
+               plain.asset->descriptor()->duration,
+           "the duration probe reads the last PTS past a long header");
+    const auto read = [](const MpegTsPreparedAsset& asset, std::int64_t frame) {
+      std::vector<std::pair<std::int64_t, Bytes>> units;
+      const MpegTsPlanOutcome plan = asset.planGeneration(
+          MediaTime{frame * 3'000, kTimestampHz}, MediaSeekMode::Accurate);
+      std::unique_ptr<MpegTsCursor> cursor =
+          plan.plan ? asset.makeVideoCursor(*plan.plan) : nullptr;
+      while (cursor != nullptr) {
+        MpegTsCursorReadResult result = cursor->readNext();
+        const auto* sample = std::get_if<MpegTsCompressedSample>(&result);
+        if (sample == nullptr) break;
+        Bytes payload(sample->payloadBytes);
+        const auto ticks = mediaTimeToTicks(sample->presentationTime);
+        if (!asset.copyAccessUnit(*sample, payload) || !ticks ||
+            !sample->decodableFromCold) {
+          payload.clear();
+        }
+        units.emplace_back(ticks.value_or(-1), std::move(payload));
+      }
+      return units;
+    };
+    for (const std::int64_t frame : {0, 20}) {
+      const auto want = read(*plain.asset, frame);
+      const auto got = read(*stuffed.asset, frame);
+      expect(want.size() == static_cast<std::size_t>(30 - frame) && got == want,
+             "every unit after a long PES header walks, times and copies "
+             "exactly as with a short one");
+    }
   }
 }
 

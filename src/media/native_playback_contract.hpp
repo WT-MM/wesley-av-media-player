@@ -208,6 +208,12 @@ static_assert(kMinimumNativeRateGridTicks ==
               kMaximumNativeRateGridTicks ==
                   kMaximumNativeRate * kNativeRateGrid,
               "both window endpoints lie on the admission grid");
+// A power-of-two grid is what makes every admitted rate binary-exact, and the
+// window keeps a reduced ratio's terms small enough that the media clock's
+// 128-bit host-tick products (2^64 ticks x numerator x a 2^31 timescale)
+// cannot overflow.
+static_assert((kNativeRateGrid & (kNativeRateGrid - 1U)) == 0U &&
+              kMaximumNativeRateGridTicks <= (1U << 16U));
 
 // An exact playback rate as the reduced rational numerator/denominator. This
 // is the only representation permitted past the protocol boundary; the media

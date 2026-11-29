@@ -119,7 +119,8 @@ enum class TickRounding : std::uint8_t {
   if (!time.valid() || tickRateNumerator <= 0 || tickRateDenominator <= 0) {
     return std::nullopt;
   }
-  // |value| < 2^63 and every factor < 2^63, so neither product overflows.
+  // |value| <= 2^63 and every factor < 2^63, so each product is at most
+  // 2^126 in magnitude and neither overflows.
   const __int128_t numerator =
       static_cast<__int128_t>(time.value) * tickRateNumerator;
   const __int128_t denominator =

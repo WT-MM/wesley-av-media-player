@@ -276,10 +276,17 @@ TextCodec textCodecFromMatroskaCodecId(std::string_view codecId) noexcept {
   return TextCodec::Unknown;
 }
 
-std::string normalizeCueText(std::string_view text) {
+std::string normalizeCueText(std::string_view text,
+                             std::vector<std::size_t>* offsets) {
   std::string out;
   out.reserve(text.size());
+  if (offsets != nullptr) {
+    offsets->clear();
+    offsets->reserve(text.size() + 1);
+  }
   for (std::size_t i = 0; i < text.size(); ++i) {
+    if (offsets != nullptr)
+      offsets->push_back(out.size());
     const char c = text[i];
     if (c == '\r') {
       // CRLF collapses to one break; a lone CR is still a break.
@@ -298,6 +305,12 @@ std::string normalizeCueText(std::string_view text) {
   }
   view = trim(view);
   view = view.substr(0, utf8SafeLength(view, kMaximumCueTextBytes));
+  if (offsets != nullptr) {
+    offsets->push_back(out.size());
+    const auto front = static_cast<std::size_t>(view.data() - out.data());
+    for (std::size_t& offset : *offsets)
+      offset = std::min(offset - std::min(offset, front), view.size());
+  }
   return std::string(view);
 }
 
@@ -623,8 +636,12 @@ std::ptrdiff_t cueIndexAt(const std::vector<Cue>& cues, std::int64_t t,
   const std::ptrdiff_t count = static_cast<std::ptrdiff_t>(cues.size());
   if (count == 0)
     return -1;
-  // Sequential playback: the hint is usually still current.
-  if (hint >= 0 && hint < count && cues[static_cast<std::size_t>(hint)].covers(t))
+  // Sequential playback: the hint is usually still current. It is the answer
+  // only if no later-starting cue has begun, or the result would depend on it.
+  if (hint >= 0 && hint < count &&
+      cues[static_cast<std::size_t>(hint)].covers(t) &&
+      (hint + 1 == count ||
+       cues[static_cast<std::size_t>(hint + 1)].startNanoseconds > t))
     return hint;
 
   // Last cue starting at or before t, then a coverage check. Overlapping cues
@@ -638,11 +655,12 @@ std::ptrdiff_t cueIndexAt(const std::vector<Cue>& cues, std::int64_t t,
   if (upper == cues.begin())
     return -1;
   std::ptrdiff_t index = (upper - cues.begin()) - 1;
-  // Walk back over cues that already ended, bounded by a small window so a
-  // pathological stack of expired overlaps cannot make this a linear scan.
-  constexpr std::ptrdiff_t kOverlapWindow = 8;
-  for (std::ptrdiff_t step = 0; step < kOverlapWindow && index >= 0;
-       ++step, --index) {
+  // Walk back over cues that already ended. Unbounded, so a long cue under
+  // any number of short ones is still found. Ceiling: a lookup that finds
+  // nothing scans every earlier cue, at most kMaximumCues comparisons; if that
+  // ever matters, keep a running maximum end per index in finalizeCues and
+  // stop where it falls to t.
+  for (; index >= 0; --index) {
     if (cues[static_cast<std::size_t>(index)].covers(t))
       return index;
   }

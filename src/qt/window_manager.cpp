@@ -207,12 +207,6 @@ void PlayerWindow::raiseWindow() {
   window_->requestActivate();
 }
 
-void PlayerWindow::placeAt(int x, int y, int width, int height) {
-  if (window_ == nullptr)
-    return;
-  window_->setGeometry(x, y, width, height);
-}
-
 void PlayerWindow::cascadeFrom(const PlayerWindow &previous) {
   if (window_ == nullptr || previous.window_ == nullptr)
     return;
@@ -438,7 +432,6 @@ PlayerWindow *WindowManager::createWindow() {
 
   window->raiseWindow();
   noteFocused(window);
-  emit windowCountChanged();
   return window;
 }
 
@@ -506,7 +499,6 @@ void WindowManager::noteClosed(PlayerWindow *window) {
   // chrome bridge and the native playback session down, none of which may
   // unwind through AppKit's in-progress close.
   window->deleteLater();
-  emit windowCountChanged();
 }
 
 void WindowManager::closeAllWindows() {
@@ -522,7 +514,6 @@ void WindowManager::closeAllWindows() {
     // native sessions to retire rather than be abandoned at process exit.
     delete window;
   }
-  emit windowCountChanged();
 }
 
 PlayerWindow *WindowManager::focusedPlayerWindow() const {

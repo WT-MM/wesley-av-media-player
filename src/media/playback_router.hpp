@@ -262,7 +262,9 @@ public:
   // exactly as abandonNativeAfterSynchronousRetirement requires. No Stopped
   // proof is fabricated: the stop invalidation generation is already burned, so
   // this only releases the retired lineage and routes the queued replacement,
-  // which is what an occluded window would otherwise wait for forever.
+  // which is what an occluded window would otherwise wait for forever. It also
+  // releases NativeStopFailed, without a deadline, once the caller has retired
+  // the session whose Stop failed.
   [[nodiscard]] Transition
   retireStoppingAfterSynchronousTeardown(Tick now) noexcept;
   [[nodiscard]] Transition setPaused(bool paused, Tick now) noexcept;
