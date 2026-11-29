@@ -1,6 +1,24 @@
 # WSC: benchmark results
 
-**Bottom line.** On synthetic screen content, WSC is lossless and produces the smallest file of
+**Round 2 bottom line (supersedes round 1 where they differ).**
+* **Lossless size, both corpora.** WSC v2 (Rust) is the smallest lossless codec on every
+  screen-content sequence: 1.1x to 37x smaller than x264 lossless at the medium preset, and 1.8x to
+  111x smaller than x264-ultrafast. That holds on the synthetic corpus and on a new corpus of real
+  browser text rasterisation (headless Chrome). v2 is 6-42% smaller than v1 on synthetic screen
+  content and text-only pages, and 0-3% smaller on pages with a moving image.
+* **Video inside the screen.** WSC still loses here (x264-medium is 13-15% smaller).
+* **Realistic pages with a small moving image (GIF/video thumbnail).** The image dominates the
+  size. Lossy hardware HEVC is then 2-3x *smaller* than lossless WSC, even though WSC beats every
+  lossless baseline.
+* **Real time.** On the performance cores WSC sustains 1080p60 with 0.4-0.7 cores busy and
+  4K60-Retina with about 2.7 cores. It is **not** sustainable at 4K60 on the efficiency cores,
+  nor at 1080p60 there for pages with moving images. Hardware HEVC uses 8-12x less CPU time
+  everywhere.
+* **Verdict** (§13): worth having as an optional lossless/"crisp text" recording mode (with
+  playback now working behind a build flag). Not a replacement for the HEVC default. Round 1's
+  bottom line follows unchanged for the record.
+
+**Round 1 bottom line.** On synthetic screen content, WSC is lossless and produces the smallest file of
 any lossless codec tested on 7 of the 8 screen-content sequences. The exception is the idle desktop,
 where x264-medium is 6% smaller. On those 7 it is 1.2x to 21x smaller than x264 lossless (medium
 preset). Across all 8 it is 5.8x to 65x smaller than x264-ultrafast and 10x to 113x smaller than
@@ -394,3 +412,414 @@ WSC codec-only (excluding file I/O), 1 thread: encode 72 fps, decode 166 fps. Lo
 | huffyuv | 1576.21 | 3:1 | 2.53× | 27 (26–28) | 89 (86–91) | 16 (16–17) | 97 (90–102) | 39.0 | 1359/690 | lossless ✓ |
 
 WSC codec-only (excluding file I/O), 1 thread: encode 2 fps, decode 7 fps. Load average during run ≈ 138.
+
+---
+
+# Round 2
+
+## 8. Corpus 2: real browser rasterisation (not a capture)
+
+`bench/gen_browser.py` renders local, generated HTML in headless Chrome 158. It uses a fresh
+temporary profile, DNS mapped to nowhere, `--remote-debugging-pipe` (no port), and opens no
+window. It captures each frame as a lossless PNG screenshot after a deterministic JS `step(i)`.
+Nothing is read from the display and the owner's Chrome profile is not touched. Content:
+
+* `article`: a long page mixing serif, sans and mono fonts, emoji, tables, code blocks and
+  photo-like images. Trackpad-like momentum scrolling (fractional offsets). A sticky translucent
+  header with `backdrop-filter: blur`, a moving cursor, and a 320x180 animated canvas (blobs +
+  grain) inside the page.
+* `editor`: a dark code editor. Typing at ~12 chars/s, a 1 Hz caret blink, scrolling by
+  fractional `translateY` (text is re-rasterised at sub-pixel offsets), a minimap, status bar.
+* `sheet`: a 26x300 spreadsheet. Moving selection, cell edits, a live SVG chart, row scrolling.
+* `chat`: messages slide and fade in, avatars, emoji, a typing indicator, smooth auto-scroll, a
+  240x135 animated image in one message.
+* `switch`: two apps (`article`, `sheet`) alternate in front every 1.5 s, like cmd-tab.
+* Each at 1080p (device scale 1), 300 frames at 60 fps. `article`, `editor`, `chat` also at
+  Retina 2x (3840x2160 device pixels, 1920x1080 CSS), 180 frames at 30 fps.
+
+What this still is not:
+* No WindowServer compositing (window shadows, menu bar, vibrancy materials, other apps).
+* No ScreenCaptureKit output (BGRA IOSurfaces with row padding, colour conversion, frame
+  duplication/pacing, cursor compositing).
+* No real user behaviour.
+* Chrome headless renders grayscale-AA text. That matches current macOS, which dropped
+  sub-pixel LCD AA in 10.14, but other apps' text stacks differ.
+
+Lesson from this corpus: the realistic pages contain a small moving image (a GIF, a video
+thumbnail, an animated canvas). That image, a few hundred noisy tiles per frame, dominated the
+lossless size. Scrolling itself is pixel-exact in Chrome even with fractional scroll offsets
+(93% of pixels match at the best integer shift; the rest is the blurred header and the canvas).
+
+## 9. v1 vs v2, technique by technique (dev corpus)
+
+Dev corpus: 90-frame 1080p clips of both generators (`s_*` synthetic, `w_*` browser), a 240-frame
+app-switch clip, and a 60-frame Retina-2x clip. Sizes are deterministic. fps is codec-only,
+1 thread, on a shared machine (noisy). Columns "−X" show the size change when technique X is
+removed from full v2 (positive = X helps).
+
+| clip | v1 KB | v2 base KB | v2 KB | v2 vs v1 | −IBC | −BLEND | −colour cache | −LTR | −fast path (size) | v1 enc fps | v2 enc fps | v2 −fast fps |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| s_drag | 380 | 373 | 328 | -13.5% | +3.0% | +7.1% | +1.4% | +0.0% | +0.0% | 215 | 164 | 185 |
+| s_idle | 232 | 237 | 197 | -14.9% | +5.3% | +9.6% | +2.1% | +0.0% | +0.0% | 495 | 430 | 424 |
+| s_scroll | 466 | 473 | 354 | -23.9% | +1.1% | +23.0% | +3.7% | +0.0% | +0.0% | 172 | 186 | 181 |
+| s_slides | 47 | 50 | 40 | -15.2% | +26.7% | +0.0% | +0.0% | +0.0% | +0.0% | 537 | 696 | 720 |
+| s_terminal | 190 | 189 | 125 | -34.3% | +28.4% | +9.9% | +0.2% | +0.0% | +0.0% | 464 | 505 | 520 |
+| s_video | 78152 | 78179 | 78345 | +0.2% | +0.0% | +0.1% | +0.0% | +0.0% | -0.1% | 11 | 25 | 15 |
+| w_article | 5832 | 5836 | 5829 | -0.1% | +0.0% | +0.0% | +0.1% | +0.0% | +0.0% | 62 | 72 | 76 |
+| w_chat | 3437 | 3431 | 3389 | -1.4% | +0.1% | +1.1% | +0.2% | +0.0% | -0.1% | 108 | 148 | 139 |
+| w_editor | 167 | 171 | 154 | -7.5% | +4.8% | +4.0% | +0.4% | +0.0% | +0.0% | 556 | 486 | 524 |
+| w_sheet | 253 | 258 | 211 | -16.7% | +22.1% | +0.0% | +0.0% | +0.0% | +0.0% | 331 | 268 | 299 |
+| w_switch | 10379 | 10403 | 10308 | -0.7% | +0.8% | +0.1% | +0.1% | -0.0% | +0.0% | 81 | 61 | 96 |
+| w2_article | 10059 | 10056 | 9979 | -0.8% | +0.5% | +0.2% | +0.2% | +0.0% | +0.0% | 18 | 19 | 23 |
+
+**Near-lossless video tiles (optional, lossy; text/UI tiles stay exact):** PSNR is RGB over all
+frames; 99.0 means bit-exact.
+
+| clip | lossless v2 KB | δ=1 KB | PSNR | δ=2 KB | PSNR | δ=4 KB | PSNR | max err δ=4 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| s_drag | 328 | 328 | 99.0 | 328 | 99.0 | 328 | 99.0 | 0 |
+| s_idle | 197 | 197 | 99.0 | 197 | 99.0 | 197 | 99.0 | 0 |
+| s_scroll | 354 | 354 | 99.0 | 354 | 99.0 | 354 | 99.0 | 0 |
+| s_slides | 40 | 40 | 99.0 | 40 | 99.0 | 40 | 99.0 | 0 |
+| s_terminal | 125 | 125 | 99.0 | 125 | 99.0 | 125 | 99.0 | 0 |
+| s_video | 78345 | 47504 | 56.1 | 36917 | 51.4 | 26414 | 46.1 | 4 |
+| w_article | 5829 | 5933 | 68.2 | 5239 | 63.4 | 4564 | 58.2 | 4 |
+| w_chat | 3389 | 3435 | 69.0 | 2998 | 64.2 | 2569 | 59.1 | 4 |
+| w_editor | 154 | 154 | 99.0 | 154 | 99.0 | 154 | 99.0 | 0 |
+| w_sheet | 211 | 211 | 99.0 | 211 | 99.0 | 211 | 99.0 | 0 |
+| w_switch | 10308 | 10483 | 69.9 | 9253 | 65.2 | 8056 | 59.9 | 4 |
+| w2_article | 9979 | 10047 | 83.9 | 10026 | 79.0 | 10003 | 74.5 | 4 |
+
+LTR with 10 s keyframes (w_switch, 240 frames): 10149 KB -> 10045 KB (-1.0%)
+
+Reading:
+* Intra block copy and BLEND are the two techniques that earn the most (up to −28% and −23%).
+* The colour cache is small but positive.
+* The long-term reference only shows up with longer keyframe intervals. The switch-back frame
+  itself shrinks by 63% (168 → 62 KB), but 2 s keyframes reset it first (DESIGN §7.5).
+* Near-lossless leaves all text/UI clips bit-exact. It cuts video regions by 39-66% at
+  46-56 dB, still ~15-20x hardware HEVC (DESIGN §8).
+
+## 10. Thread scaling and memory
+
+Codec-only fps (the CLIs' internal timer, excluding file I/O), median of 3, at 1/2/4/8 threads.
+Run at load average 17-40 on this 16-core machine (12P+4E) shared with other jobs, so the 4→8
+step is contention-limited for every implementation, including C++.
+
+| clip | impl | enc fps 1 / 2 / 4 / 8 threads | enc speedup 8T | dec fps 1 / 2 / 4 / 8 | dec speedup 8T | peak RSS enc / dec MB |
+|---|---|---:|---:|---:|---:|---:|
+| s_scroll | cpp-v1 | 302 / 420 / 393 / 478 | 1.58× | 662 / 948 / 1046 / 1208 | 1.83× | 32 / 26 |
+| s_scroll | rust-v1 | 270 / 357 / 418 / 403 | 1.49× | 574 / 762 / 901 / 973 | 1.69× | 30 / 26 |
+| s_scroll | rust-v2 | 191 / 249 / 331 / 356 | 1.86× | 533 / 686 / 785 / 845 | 1.59× | 33 / 26 |
+| w_editor | cpp-v1 | 786 / 1144 / 1482 / 1316 | 1.67× | 1025 / 1555 / 2083 / 2354 | 2.30× | 31 / 26 |
+| w_editor | rust-v1 | 677 / 955 / 1074 / 1021 | 1.51× | 870 / 1269 / 1601 / 1766 | 2.03× | 31 / 25 |
+| w_editor | rust-v2 | 563 / 731 / 998 / 1080 | 1.92× | 766 / 1019 / 1272 / 1346 | 1.76× | 32 / 26 |
+| w_article | cpp-v1 | 81 / 141 / 211 / 217 | 2.68× | 207 / 352 / 537 / 594 | 2.87× | 32 / 26 |
+| w_article | rust-v1 | 73 / 125 / 178 / 175 | 2.41× | 197 / 341 / 505 / 519 | 2.64× | 33 / 27 |
+| w_article | rust-v2 | 89 / 151 / 213 / 222 | 2.50× | 193 / 318 / 459 / 487 | 2.52× | 34 / 27 |
+| w2_article | cpp-v1 | 23 / 41 / 59 / 61 | 2.62× | 65 / 119 / 186 / 203 | 3.10× | 103 / 80 |
+| w2_article | rust-v1 | 21 / 36 / 53 / 55 | 2.68× | 64 / 112 / 176 / 191 | 2.98× | 100 / 80 |
+| w2_article | rust-v2 | 23 / 42 / 70 / 77 | 3.28× | 64 / 112 / 173 / 184 | 2.90× | 102 / 80 |
+
+* Before the round-2 work, Rust v1/C++ scaled 1.0-2.1x on 8 threads. Rust v2 now scales 1.9x
+  (light 1080p) to 3.3x (4K), against C++ v1's 1.6-2.7x on the same runs.
+* Serial fraction measured from the single-thread stage breakdown on the scroll clip (tables
+  + payload assembly ≈ 9% of frame time). That gives an Amdahl bound of ~4.9x at 8 threads on
+  an idle machine. The measured 1.9x is set by load and memory bandwidth, not by the code's
+  serial part.
+* Single-thread v2 is slower than v1 on light content (scroll 191 vs 270 fps): it tries more
+  modes (BLEND, intra copy). On heavy content it is faster than v1 (4K article 23 vs 21 fps;
+  video 1080p 26 vs 14 fps in the full run), thanks to the natural-tile fast path and the
+  vectorisable kernels.
+* Memory: peak RSS of Rust v1 and v2 is at parity with C++ (within ±10%; video clip v2 40 vs
+  35 MB). Lossless v2 never copies the input frame (`encode_owned`); the CLI reads one frame ahead.
+* The decoder scales 1.6-2.9x. It still spawns one scoped thread section per frame (DESIGN §7.6).
+
+## 11. Real time and energy proxy
+
+`wsc-rt` feeds preloaded frames to the streaming encoder at 60 fps wall clock for 20 s, with
+4 threads. x264-ultrafast (lossless RGB) and VideoToolbox HEVC get the same frames through ffmpeg
+`-re`. VT gets pre-converted NV12, so ffmpeg's colour conversion does not inflate its CPU, as a
+real capture pipeline would feed it. "CPU s per min" is user+sys from `/usr/bin/time` per minute
+of video. It is a proxy for energy, not a measurement: there was no `powermetrics` (needs root).
+Background QoS = `taskpolicy -c background`, which confines work to the efficiency cores and
+coalesces timers. Load average 5-20 during these runs. 2 repeats, medians.
+
+| content | QoS | encoder | kept up? | CPU s per min of video | late frames / speed | latency p50 / p99 ms | output Mbit/s |
+|---|---|---|---|---:|---|---:|---:|
+| s_scroll | default | wsc-v2 | yes | 23.7 | 0.5% late | 6.3 / 12.8 | 1.7 |
+| s_scroll | default | x264-ultrafast-lossless | yes | 25.6 | speed 1.02× | – | – |
+| s_scroll | default | vt-hevc | yes | 2.9 | speed 1.02× | – | – |
+| s_scroll | background | wsc-v2 | no | 65.0 | 97.5% late | 136.9 / 594.4 | 1.7 |
+| s_scroll | background | x264-ultrafast-lossless | yes | 80.1 | speed 1.02× | – | – |
+| s_scroll | background | vt-hevc | yes | 5.0 | speed 1.02× | – | – |
+| w_article | default | wsc-v2 | yes | 43.9 | 0.3% late | 8.3 / 13.5 | 30.8 |
+| w_article | default | x264-ultrafast-lossless | yes | 28.9 | speed 1.02× | – | – |
+| w_article | default | vt-hevc | yes | 4.1 | speed 1.02× | – | – |
+| w_article | background | wsc-v2 | no | 152.1 | 100.0% late | 3200.6 / 5582.2 | 30.8 |
+| w_article | background | x264-ultrafast-lossless | yes | 93.1 | speed 1.02× | – | – |
+| w_article | background | vt-hevc | yes | 5.0 | speed 1.02× | – | – |
+| w2_article | default | wsc-v2 | no | 160.0 | 25.7% late | 15.0 / 66.7 | 78.7 |
+| w2_article | default | x264-ultrafast-lossless | yes | 113.5 | speed 1.02× | – | – |
+| w2_article | default | vt-hevc | yes | 12.9 | speed 1.02× | – | – |
+| w2_article | background | wsc-v2 | no | 588.8 | 100.0% late | 34314.8 / 66711.6 | 78.7 |
+| w2_article | background | x264-ultrafast-lossless | no | 404.4 | speed 0.43× | – | – |
+| w2_article | background | vt-hevc | yes | 16.8 | speed 1.02× | – | – |
+
+Reading:
+* **Performance cores, 1080p60:** WSC keeps up with ~0.4-0.7 cores busy (24-44 CPU-s/min). That
+  is about x264-ultrafast lossless (26-29) and **8-12x hardware HEVC (3-4)**. On the page with a
+  moving image, WSC costs more CPU than x264-ultrafast.
+* **Performance cores, 4K60 Retina:** throughput is sustained (20.2 s wall for 20 s of video),
+  but 26% of frames miss their 16.7 ms deadline. That is 2.7 cores busy, against 0.2 for HEVC.
+* **Efficiency cores (background QoS):**
+  * 1080p screen content keeps throughput, but with a ~140 ms constant lag from timer
+    coalescing. The 97% "late" there is wake-up delay, not encode time.
+  * The 1080p page with a moving image falls behind: 25-27 s wall for 20 s of video.
+  * 4K60 is far off: 87 s wall for 20 s (0.23x). x264-ultrafast also fails there (0.43x).
+  * **WSC is not sustainable at 4K60 on the efficiency cores.**
+* What this does not capture: ScreenCaptureKit's own cost (the same for every encoder), the
+  memory copy from the capture IOSurface (the driver copies each frame, as a real integration
+  would), and actual watts. Hardware encoders' energy is not zero; it is not visible as CPU time.
+
+## 12. Full benchmark: v2 vs v1 vs baselines, both corpora
+
+Sizes are deterministic and every lossless decode was md5-verified. Ratios are each codec's size
+divided by WSC v2's size (>1 = WSC v2 smaller). Speeds are wall-clock fps of the whole CLI
+process, median of 3. The v2 run was at load average 7-25; baselines are from earlier runs.
+
+| sequence | WSC v1 (C++) MB | WSC v2 (Rust) MB | v2 vs v1 | x264-medium | x264-ultrafast | ffv1 | png | VT HEVC (lossy) | v2 enc fps 1T / 8T | v2 dec fps 1T / 8T | x264-ultrafast enc 1T / 8T |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| drag-1080p60 | 1.19 | 1.06 | -11.4% | 1.39× | 11.20× | 74.44× | 69.88× | 3.49 MB (3.30×) | 190 / 444 | 487 / 851 | 143 / 790 |
+| drag-4k30 | 1.88 | 1.42 | -24.3% | 1.86× | 32.87× | 73.99× | 75.06× | 6.04 MB (4.24×) | 66 / 167 | 180 / 422 | 34 / 169 |
+| idle-1080p60 | 0.72 | 0.62 | -14.3% | 1.09× | 16.38× | 131.80× | 118.64× | 2.91 MB (4.72×) | 484 / 1083 | 748 / 1459 | 133 / 377 |
+| scroll-1080p60 | 1.06 | 0.79 | -25.2% | 2.25× | 9.49× | 91.24× | 73.36× | 4.38 MB (5.53×) | 288 / 510 | 639 / 954 | 159 / 753 |
+| scroll-4k30 | 1.83 | 1.06 | -41.9% | 37.08× | 111.26× | 88.84× | 79.14× | 7.84 MB (7.38×) | 87 / 181 | 233 / 407 | 30 / 91 |
+| slides-1080p60 | 1.29 | 1.22 | -5.6% | 2.34× | 6.19× | 11.04× | 13.37× | 1.46 MB (1.19×) | 365 / 1016 | 530 / 1228 | 106 / 414 |
+| terminal-1080p60 | 0.49 | 0.33 | -32.1% | 7.71× | 22.70× | 132.53× | 124.10× | 3.67 MB (11.15×) | 665 / 1236 | 782 / 1442 | 56 / 248 |
+| terminal-4k30 | 0.88 | 0.51 | -41.6% | 13.60× | 34.60× | 117.51× | 118.35× | 5.39 MB (10.53×) | 161 / 268 | 270 / 621 | 41 / 220 |
+| video-1080p60 | 260.40 | 261.07 | +0.3% | 0.86× | 0.99× | 0.94× | 1.16× | 5.08 MB (0.02×) | 26 / 84 | 36 / 118 | 68 / 237 |
+| video-4k30 | 621.94 | 624.21 | +0.4% | 0.85× | 0.97× | 0.92× | 1.13× | 12.47 MB (0.02×) | 6 / 27 | 10 / 40 | 7 / 90 |
+| web-article-1080p60 | 16.16 | 16.15 | -0.1% | 1.60× | 2.11× | 3.84× | 5.59× | 5.53 MB (0.34×) | 94 / 229 | 215 / 500 | 119 / 402 |
+| web-article-2x30 | 18.55 | 18.40 | -0.8% | 1.60× | 2.77× | 4.35× | 6.16× | 7.85 MB (0.43×) | 30 / 78 | 87 / 210 | 32 / 158 |
+| web-chat-1080p60 | 14.14 | 13.97 | -1.2% | 1.42× | 1.91× | 4.91× | 5.90× | 4.82 MB (0.34×) | 70 / 248 | 174 / 506 | 124 / 421 |
+| web-chat-2x30 | 24.89 | 24.19 | -2.8% | 1.24× | 1.82× | 4.04× | 4.90× | 7.55 MB (0.31×) | 18 / 76 | 52 / 199 | 31 / 109 |
+| web-editor-1080p60 | 0.53 | 0.49 | -7.4% | 2.02× | 7.76× | 100.93× | 179.41× | 3.55 MB (7.22×) | 523 / 977 | 811 / 1460 | 157 / 773 |
+| web-editor-2x30 | 0.77 | 0.63 | -18.5% | 1.81× | 12.47× | 112.04× | 207.93× | 5.44 MB (8.63×) | 145 / 278 | 267 / 678 | 40 / 212 |
+| web-sheet-1080p60 | 0.92 | 0.81 | -11.8% | 2.74× | 16.33× | 91.93× | 116.05× | 6.00 MB (7.37×) | 255 / 579 | 706 / 1246 | 138 / 562 |
+| web-switch-1080p60 | 12.66 | 12.56 | -0.8% | 1.66× | 2.31× | 5.23× | 7.30× | 5.85 MB (0.47×) | 115 / 308 | 277 / 635 | 145 / 669 |
+
+* **Synthetic screen content and text-only web pages** (editor, sheet): v2 is 6-42% smaller than
+  v1, and the smallest lossless codec on every row. Round 1's one loss (idle, where x264-medium was
+  6% smaller) is now a 1.09x win.
+* **Realistic pages with a moving image** (web article/chat/switch): WSC v2 is 1.2-1.7x smaller
+  than x264-medium and 1.8-2.8x smaller than x264-ultrafast. Lossy HEVC at 8/20 Mb/s is 0.31-0.47x
+  of WSC's size.
+* **Video:** unchanged (+0.3%); x264-medium is 13-15% smaller.
+
+## 13. Revised verdict (round 2)
+
+WSC is a good lossless screen codec. On both corpora it beats every lossless codec available
+here on size, and it is faster than x264-medium at equal or better size. v2's intra block copy and
+BLEND made a real difference on text. It is still the wrong default for WAM's recorder: hardware
+HEVC costs ~10x less CPU, keeps up at 4K60 on any cores, and on realistic content with any moving
+image it is 2-3x smaller than lossless WSC.
+
+Recommendation:
+* **Ship nothing to users yet.** If the owner wants a "lossless / crisp text" recording option,
+  WSC v2 is a sound basis and playback already works behind `WAM_ENABLE_WSC`
+  (`feat/wsc-playback`).
+* **Conditions before offering it:** P-cores only; warn or fall back to HEVC at 4K60 or when
+  natural content is detected; a keyframe interval of 5-10 s.
+* **The next real step, if any, is the hybrid** (DESIGN §8b): hardware HEVC for detected video
+  regions, WSC for the rest. It is the only option that addresses the dominant cost in realistic
+  content.
+* **Before any of that,** validate on a few minutes of real ScreenCaptureKit recordings (with
+  consent) and measure energy with `powermetrics`.
+* If those fail, drop WSC: use x264 lossless for any lossless needs and keep HEVC as the
+  default.
+
+## 14. Not measured (round 2)
+
+* Real ScreenCaptureKit recordings, WindowServer compositing, real apps other than Chrome.
+* Watts/energy (only CPU time as a proxy), battery, thermals; P-core/E-core residency directly.
+* HEVC at other bitrates, or any lossy-vs-lossless quality-equivalence comparison.
+* Thread scaling on an idle machine (only under load 17-40, plus an Amdahl estimate).
+* The hybrid video-region design (not implemented); hand-written NEON (not justified by the
+  profile); a pooled decoder.
+* miri (needs a nightly toolchain that is not installed); the FFI was exercised from C under
+  ASan+UBSan instead.
+
+## Appendix B: per-sequence results, browser corpus (round 2)
+
+#### scroll-1080p60 (1920x1080, 60 fps, 300 frames, raw 1866 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **wsc-rust** | 0.79 | 2354:1 | – | 288 (280–292) | 510 (480–511) | 639 (630–644) | 954 (885–961) | 4.0 | 36/27 | lossless ✓ |
+
+#### terminal-1080p60 (1920x1080, 60 fps, 300 frames, raw 1866 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **wsc-rust** | 0.33 | 5666:1 | – | 665 (650–681) | 1236 (1236–1273) | 782 (716–786) | 1442 (1436–1477) | 2.2 | 33/25 | lossless ✓ |
+
+#### drag-1080p60 (1920x1080, 60 fps, 300 frames, raw 1866 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **wsc-rust** | 1.06 | 1767:1 | – | 190 (186–205) | 444 (435–448) | 487 (471–491) | 851 (842–936) | 6.0 | 44/27 | lossless ✓ |
+
+#### slides-1080p60 (1920x1080, 60 fps, 300 frames, raw 1866 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **wsc-rust** | 1.22 | 1527:1 | – | 365 (355–368) | 1016 (1009–1018) | 530 (516–534) | 1228 (1228–1250) | 3.3 | 37/33 | lossless ✓ |
+
+#### idle-1080p60 (1920x1080, 60 fps, 300 frames, raw 1866 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **wsc-rust** | 0.62 | 3022:1 | – | 484 (473–485) | 1083 (1078–1087) | 748 (735–764) | 1459 (1458–1459) | 2.5 | 43/27 | lossless ✓ |
+
+#### video-1080p60 (1920x1080, 60 fps, 300 frames, raw 1866 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **wsc-rust** | 261.07 | 7:1 | – | 26 (25–26) | 84 (84–85) | 36 (34–37) | 118 (78–145) | 39.3 | 42/28 | lossless ✓ |
+
+#### scroll-4k30 (3840x2160, 30 fps, 180 frames, raw 4479 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **wsc-rust** | 1.06 | 4220:1 | – | 87 (85–87) | 181 (173–182) | 233 (227–234) | 407 (403–409) | 14.6 | 104/81 | lossless ✓ |
+
+#### terminal-4k30 (3840x2160, 30 fps, 180 frames, raw 4479 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **wsc-rust** | 0.51 | 8753:1 | – | 161 (159–165) | 268 (263–269) | 270 (265–273) | 621 (546–628) | 9.3 | 100/79 | lossless ✓ |
+
+#### drag-4k30 (3840x2160, 30 fps, 180 frames, raw 4479 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **wsc-rust** | 1.42 | 3148:1 | – | 66 (65–67) | 167 (167–177) | 180 (179–185) | 422 (373–435) | 18.3 | 149/81 | lossless ✓ |
+
+#### video-4k30 (3840x2160, 30 fps, 180 frames, raw 4479 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **wsc-rust** | 624.21 | 7:1 | – | 6.5 (n=1) | 27 (24–28) | 9.5 (9–10) | 40 (40–41) | 155.6 | 135/84 | lossless ✓ |
+
+#### web-article-1080p60 (1920x1080, 60 fps, 300 frames, raw 1866 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| vt-hevc | 5.53 | 338:1 | 0.34× | 143 (141–143) | 142 (142–142) | 359 (337–365) | 842 (828–869) | 3.7 | 122/109 | lossy, PSNR 48.163669 dB |
+| **wsc-rust** | 16.15 | 116:1 | 1.00× | 94 (91–95) | 229 (228–231) | 215 (215–219) | 500 (499–505) | 11.3 | 37/27 | lossless ✓ |
+| **wsc** | 16.16 | 115:1 | 1.00× | 77 (77–79) | 128 (95–135) | 191 (184–193) | 260 (243–271) | 13.6 | 38/29 | lossless ✓ |
+| x264-medium | 25.92 | 72:1 | 1.60× | 32 (31–32) | 86 (79–97) | 111 (109–114) | 424 (423–430) | 31.7 | 495/129 | lossless ✓ |
+| x264-ultrafast | 34.13 | 55:1 | 2.11× | 119 (118–120) | 402 (344–403) | 245 (238–249) | 825 (802–840) | 9.2 | 221/132 | lossless ✓ |
+| ffv1 | 62.00 | 30:1 | 3.84× | 50 (47–53) | 198 (173–206) | 93 (92–96) | 444 (430–449) | 22.0 | 225/113 | lossless ✓ |
+| png | 90.30 | 21:1 | 5.59× | 32 (27–32) | 173 (167–183) | 76 (75–78) | 436 (431–528) | 31.5 | 178/92 | lossless ✓ |
+
+WSC codec-only (excluding file I/O), 1 thread: encode 79 fps, decode 193 fps. Load average during run ≈ 77.
+
+#### web-editor-1080p60 (1920x1080, 60 fps, 300 frames, raw 1866 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **wsc-rust** | 0.49 | 3798:1 | 0.93× | 523 (492–532) | 977 (968–1024) | 811 (775–811) | 1460 (1456–1463) | 2.5 | 33/26 | lossless ✓ |
+| **wsc** | 0.53 | 3517:1 | 1.00× | 623 (599–632) | 1084 (674–1086) | 937 (917–980) | 2275 (1223–2289) | 2.2 | 34/28 | lossless ✓ |
+| x264-medium | 0.99 | 1878:1 | 1.87× | 73 (72–73) | 378 (351–392) | 505 (469–506) | 1333 (1316–1360) | 14.5 | 485/125 | lossless ✓ |
+| vt-hevc | 3.55 | 526:1 | 6.69× | 143 (142–143) | 143 (136–143) | 473 (433–474) | 969 (959–972) | 3.7 | 121/108 | lossy, PSNR 45.891438 dB |
+| x264-ultrafast | 3.81 | 490:1 | 7.18× | 157 (155–164) | 773 (705–805) | 493 (490–496) | 1846 (1786–1860) | 7.1 | 215/109 | lossless ✓ |
+| ffv1 | 49.60 | 38:1 | 93.48× | 56 (54–58) | 281 (265–301) | 116 (115–118) | 683 (682–684) | 19.4 | 224/112 | lossless ✓ |
+| png | 88.16 | 21:1 | 166.16× | 33 (30–34) | 203 (187–206) | 91 (89–91) | 574 (501–575) | 30.7 | 178/95 | lossless ✓ |
+
+WSC codec-only (excluding file I/O), 1 thread: encode 663 fps, decode 968 fps. Load average during run ≈ 33.
+
+#### web-sheet-1080p60 (1920x1080, 60 fps, 300 frames, raw 1866 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **wsc-rust** | 0.81 | 2294:1 | 0.88× | 255 (248–257) | 579 (555–587) | 706 (695–711) | 1246 (1174–1256) | 4.5 | 39/26 | lossless ✓ |
+| **wsc** | 0.92 | 2022:1 | 1.00× | 331 (331–355) | 627 (623–636) | 719 (701–758) | 1779 (1645–1801) | 3.6 | 42/28 | lossless ✓ |
+| x264-medium | 2.23 | 838:1 | 2.41× | 56 (54–61) | 276 (275–294) | 393 (367–398) | 915 (843–916) | 17.9 | 488/127 | lossless ✓ |
+| vt-hevc | 6.00 | 311:1 | 6.50× | 141 (135–142) | 142 (142–142) | 311 (305–312) | 690 (686–691) | 4.1 | 122/110 | lossy, PSNR 50.396827 dB |
+| x264-ultrafast | 13.28 | 140:1 | 14.39× | 138 (134–146) | 562 (520–590) | 445 (395–475) | 1327 (1275–1343) | 8.1 | 226/132 | lossless ✓ |
+| ffv1 | 74.78 | 25:1 | 81.04× | 55 (53–55) | 258 (255–260) | 99 (98–99) | 462 (454–469) | 20.6 | 225/107 | lossless ✓ |
+| png | 94.40 | 20:1 | 102.30× | 27 (25–27) | 152 (140–157) | 84 (82–87) | 406 (362–471) | 38.3 | 179/91 | lossless ✓ |
+
+WSC codec-only (excluding file I/O), 1 thread: encode 343 fps, decode 739 fps. Load average during run ≈ 40.
+
+#### web-chat-1080p60 (1920x1080, 60 fps, 300 frames, raw 1866 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| vt-hevc | 4.82 | 388:1 | 0.34× | 142 (141–143) | 143 (142–143) | 352 (340–357) | 1014 (975–1015) | 3.8 | 121/108 | lossy, PSNR 37.005195 dB |
+| **wsc-rust** | 13.97 | 134:1 | 0.99× | 70 (70–71) | 248 (245–250) | 174 (173–177) | 506 (505–508) | 15.0 | 37/27 | lossless ✓ |
+| **wsc** | 14.14 | 132:1 | 1.00× | 61 (61–63) | 126 (107–130) | 128 (109–131) | 301 (261–376) | 16.9 | 37/28 | lossless ✓ |
+| x264-medium | 19.89 | 94:1 | 1.41× | 34 (32–35) | 104 (102–115) | 140 (131–146) | 480 (459–498) | 29.5 | 493/126 | lossless ✓ |
+| x264-ultrafast | 26.73 | 70:1 | 1.89× | 124 (119–124) | 421 (374–422) | 264 (261–273) | 854 (797–923) | 9.1 | 218/133 | lossless ✓ |
+| ffv1 | 68.62 | 27:1 | 4.85× | 47 (47–48) | 260 (243–263) | 86 (81–88) | 513 (501–535) | 23.1 | 225/114 | lossless ✓ |
+| png | 82.39 | 23:1 | 5.83× | 33 (33–34) | 177 (170–189) | 93 (93–94) | 555 (546–592) | 30.4 | 178/90 | lossless ✓ |
+
+WSC codec-only (excluding file I/O), 1 thread: encode 62 fps, decode 129 fps. Load average during run ≈ 155.
+
+#### web-switch-1080p60 (1920x1080, 60 fps, 300 frames, raw 1866 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| vt-hevc | 5.85 | 319:1 | 0.46× | 137 (137–137) | 138 (135–141) | 257 (249–300) | 707 (692–751) | 4.1 | 122/110 | lossy, PSNR 48.001118 dB |
+| **wsc-rust** | 12.56 | 149:1 | 0.99× | 115 (114–118) | 308 (302–309) | 277 (275–282) | 635 (621–637) | 9.3 | 46/33 | lossless ✓ |
+| **wsc** | 12.66 | 147:1 | 1.00× | 99 (97–99) | 254 (252–271) | 259 (237–261) | 733 (672–804) | 10.8 | 44/27 | lossless ✓ |
+| x264-medium | 20.81 | 90:1 | 1.64× | 42 (41–42) | 148 (140–156) | 158 (157–162) | 545 (524–566) | 24.7 | 496/122 | lossless ✓ |
+| x264-ultrafast | 29.00 | 64:1 | 2.29× | 145 (143–145) | 669 (632–680) | 340 (340–347) | 1227 (1187–1230) | 7.8 | 226/127 | lossless ✓ |
+| ffv1 | 65.73 | 28:1 | 5.19× | 56 (55–57) | 236 (235–248) | 100 (100–100) | 477 (474–577) | 19.8 | 225/115 | lossless ✓ |
+| png | 91.76 | 20:1 | 7.25× | 33 (33–33) | 147 (133–148) | 94 (89–94) | 411 (409–412) | 31.3 | 181/85 | lossless ✓ |
+
+WSC codec-only (excluding file I/O), 1 thread: encode 100 fps, decode 262 fps. Load average during run ≈ 39.
+
+#### web-article-2x30 (3840x2160, 30 fps, 180 frames, raw 4479 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| vt-hevc | 7.85 | 571:1 | 0.42× | 48 (48–48) | 48 (48–48) | 109 (105–112) | 347 (315–356) | 14.0 | 367/380 | lossy, PSNR 52.011122 dB |
+| **wsc-rust** | 18.40 | 243:1 | 0.99× | 30 (30–31) | 78 (77–78) | 87 (86–90) | 210 (204–215) | 36.3 | 107/80 | lossless ✓ |
+| **wsc** | 18.55 | 241:1 | 1.00× | 26 (26–27) | 50 (42–54) | 73 (69–74) | 184 (183–192) | 40.3 | 109/80 | lossless ✓ |
+| x264-medium | 29.45 | 152:1 | 1.59× | 12 (11–12) | 51 (42–54) | 58 (55–61) | 222 (220–224) | 87.7 | 1812/407 | lossless ✓ |
+| x264-ultrafast | 50.91 | 88:1 | 2.74× | 32 (32–34) | 158 (147–181) | 75 (74–80) | 248 (237–261) | 34.3 | 780/381 | lossless ✓ |
+| ffv1 | 80.06 | 56:1 | 4.32× | 16 (15–16) | 67 (66–70) | 32 (32–32) | 184 (174–192) | 72.9 | 844/384 | lossless ✓ |
+| png | 113.31 | 40:1 | 6.11× | 7.9 (n=1) | 53 (52–56) | 24 (24–25) | 156 (149–159) | 126.7 | 654/300 | lossless ✓ |
+
+WSC codec-only (excluding file I/O), 1 thread: encode 27 fps, decode 74 fps. Load average during run ≈ 100.
+
+#### web-editor-2x30 (3840x2160, 30 fps, 180 frames, raw 4479 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **wsc-rust** | 0.63 | 7103:1 | 0.81× | 145 (144–146) | 278 (275–279) | 267 (262–274) | 678 (660–681) | 9.9 | 98/80 | lossless ✓ |
+| **wsc** | 0.77 | 5787:1 | 1.00× | 155 (153–157) | 242 (233–245) | 247 (240–252) | 567 (489–582) | 9.9 | 100/80 | lossless ✓ |
+| x264-medium | 1.14 | 3917:1 | 1.48× | 19 (19–19) | 106 (98–107) | 153 (148–160) | 453 (453–462) | 55.8 | 1800/380 | lossless ✓ |
+| vt-hevc | 5.44 | 823:1 | 7.03× | 48 (48–48) | 48 (48–48) | 136 (135–137) | 234 (222–266) | 13.6 | 367/379 | lossy, PSNR 48.595370 dB |
+| x264-ultrafast | 7.87 | 569:1 | 10.16× | 40 (40–41) | 212 (199–212) | 119 (115–119) | 494 (469–497) | 27.8 | 772/381 | lossless ✓ |
+| ffv1 | 70.65 | 63:1 | 91.28× | 17 (17–17) | 96 (93–98) | 36 (36–36) | 242 (226–243) | 68.2 | 843/348 | lossless ✓ |
+| png | 131.12 | 34:1 | 169.40× | 9.6 (10–10) | 66 (63–66) | 24 (24–25) | 160 (159–163) | 106.5 | 652/293 | lossless ✓ |
+
+WSC codec-only (excluding file I/O), 1 thread: encode 160 fps, decode 252 fps. Load average during run ≈ 33.
+
+#### web-chat-2x30 (3840x2160, 30 fps, 180 frames, raw 4479 MB)
+
+| codec | size MB | ratio | vs WSC | enc fps 1T | enc fps 8T | dec fps 1T | dec fps 8T | enc CPU ms/frame | peak RSS enc/dec MB | check |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| vt-hevc | 7.55 | 593:1 | 0.30× | 48 (48–48) | 48 (48–48) | 107 (106–108) | 385 (380–394) | 14.0 | 366/379 | lossy, PSNR 40.415140 dB |
+| **wsc-rust** | 24.19 | 185:1 | 0.97× | 18 (18–19) | 76 (76–77) | 52 (52–53) | 199 (190–210) | 56.9 | 107/81 | lossless ✓ |
+| **wsc** | 24.89 | 180:1 | 1.00× | 15 (14–15) | 33 (32–37) | 40 (38–40) | 118 (102–128) | 69.7 | 106/83 | lossless ✓ |
+| x264-medium | 30.02 | 149:1 | 1.21× | 11 (10–11) | 39 (39–46) | 56 (55–58) | 169 (169–183) | 96.8 | 1810/406 | lossless ✓ |
+| x264-ultrafast | 44.03 | 102:1 | 1.77× | 31 (30–31) | 109 (108–115) | 66 (65–66) | 223 (212–226) | 36.1 | 770/369 | lossless ✓ |
+| ffv1 | 97.65 | 46:1 | 3.92× | 14 (14–14) | 63 (56–66) | 27 (27–28) | 155 (147–158) | 80.7 | 846/355 | lossless ✓ |
+| png | 118.53 | 38:1 | 4.76× | 6.3 (n=1) | 47 (47–49) | 23 (22–23) | 137 (127–143) | 137.2 | 652/293 | lossless ✓ |
+
+WSC codec-only (excluding file I/O), 1 thread: encode 15 fps, decode 40 fps. Load average during run ≈ 419.

@@ -1,29 +1,38 @@
 # WSC: WAM Screen Codec (research), design
 
-Status: research prototype. Not wired into the player or the recorder. Bitstream version 1.
+Status: research prototype. Not wired into the recorder. Bitstream versions 1 and 2. Playback
+support lives on the separate branch `feat/wsc-playback`, behind `WAM_ENABLE_WSC` (off by default).
 
 ## 0. Implementations
 
-* **Rust (`rust/`) is the implementation going forward.** It is a workspace with two crates.
-  `wsc` (library + `wsc` CLI) is std-only and `#![forbid(unsafe_code)]`. `wsc-ffi` is the
-  C ABI (`cdylib` + `staticlib`, header `rust/wsc-ffi/include/wsc.h`) and is the only crate
-  that contains `unsafe`, confined to turning C pointers into slices. Keeping the FFI in its
-  own crate means the codec crate's `forbid` is real: it cannot be overridden by an `allow`.
-  There are no dependencies. rayon would have been acceptable for the threaded encoder, but it
-  is not in the offline cargo cache and nothing could be installed. `std::thread::scope` with a
-  shared work queue gives dynamic slice scheduling in about 30 lines.
-* **C++ (`src/`, `tools/`, `tests/`) is kept only as the cross-check reference.** The Rust
-  encoder is byte-identical to the C++ encoder, and each decoder decodes the other's streams.
-  This is checked over the real benchmark clips and over the seeded property corpus
-  (`rust/wsc/tests/cross_cpp.rs` with `WSC_CPP_CLI` set; 150 random sequences covering tile
-  sizes 16/32/64, 3/4 channels, 1-9 slices, keyint 0-6, palette limits 2-254 and search on/off).
-  New format work should land in Rust first. The C++ decoder is v1-only.
-* **Why the bitstream stayed at v1 during the port.** The results suggested improvements
-  (intra block copy for repeated glyphs, a long-term reference, a cheaper encoder path for video
-  tiles; see §3.4 and §6). None of them is small, and none "clearly helps" without its own
-  measurement campaign. Changing the format while porting would also have thrown away the most
-  valuable check of the port, byte-identity with an independent implementation. So the port is
-  a faithful v1. A v2 is described as future work rather than shipped half-measured.
+* **Rust (`rust/`) is the implementation.** It is a workspace with two crates:
+  * `wsc` is the library plus the `wsc` and `wsc-rt` CLIs. It is std-only, has no dependencies
+    and is `#![forbid(unsafe_code)]`.
+  * `wsc-ffi` is the C ABI (`cdylib` + `staticlib`, header `rust/wsc-ffi/include/wsc.h`). It is
+    the only crate that contains `unsafe`, confined to turning C pointers into slices. Keeping
+    the FFI in its own crate means the codec crate's `forbid` is real: it cannot be overridden
+    by an `allow`.
+
+  rayon would have been acceptable for threading, but it is not in the offline cargo cache and
+  nothing could be installed. A ~70-line persistent pool (`common.rs`, safe: `'static` jobs, data
+  in `Arc`) does the job (§7.6). No SIMD module needed `unsafe` (§7.7).
+* **The Rust encoder writes v2 by default.** `--format 1` (or `StreamInfo::version = 1`) writes
+  the frozen v1 bitstream, byte-identical to the C++ encoder. The Rust decoder reads both versions.
+* **C++ (`src/`, `tools/`, `tests/`) is the v1-only cross-check reference.** The Rust v1 encoder
+  is byte-identical to the C++ encoder, and each decoder decodes the other's v1 streams. This is
+  checked over the real benchmark clips and over the seeded property corpus
+  (`rust/wsc/tests/cross_cpp.rs` with `WSC_CPP_CLI` set; random sequences covering tile sizes
+  16/32/64, 3/4 channels, 1-9 slices, keyint 0-6, palette limits 2-254 and search on/off).
+  The C++ code does not implement v2 and is not developed further.
+* **v2 correctness rests on Rust tests** (`rust/wsc/tests/roundtrip.rs`):
+  * Property round trips with randomised technique switches. Every v2 tile mode and every
+    vector reference kind (previous frame, long-term reference, current frame) must actually
+    occur.
+  * A near-lossless test: every pixel within ±δ.
+  * A differential test: a single-threaded reference decoder path against the threaded path,
+    on clean and mutated streams. Both must agree on success/failure and on every pixel.
+  * Fast vs generic encoder kernels must give identical output (`fastenc.rs`, unit test).
+  * Truncation, bit-flip and CRC-fixing mutation fuzz tests.
 
 Build and test (build directories live outside the repo, e.g. `../wsc-codec-build`):
 
@@ -39,8 +48,9 @@ cmake -S research/wsc -B $BUILD/asan -G Ninja -DWSC_SANITIZE=ON && ninja -C $BUI
 python3 research/wsc/bench/run_bench.py --build $BUILD --out $BUILD/results.jsonl
 ```
 
-The code is the normative definition of version 1 (both implementations agree byte for byte);
-this document describes it.
+The code is the normative definition. For v1 both implementations agree byte for byte; v2 is
+defined by the Rust code. §1-§6 describe v1, §7 the v2 changes and their measured value, and §8
+video regions.
 
 ## 1. Goal and non-goals
 
@@ -296,9 +306,176 @@ displays. WSC v1 is 8-bit only. A v2 would need:
 None of this is implemented or measured.
 
 ## 6. Known limitations
-* Single reference frame. Content that disappears and comes back (switching tabs, window
-  raise/lower) is re-coded. A long-term reference would help, at the cost of memory.
-* No intra block copy / glyph cache (§3.4).
-* Encoder speed on natural video inside the screen is poor: about 15 fps single-threaded at
-  1080p when half the screen is video, because each tile is trial-coded 2-3 ways.
+* (v1) Single reference frame; no intra block copy. Both are addressed in v2 (§7.2, §7.5).
+* The long-term reference only lives within a keyframe interval (§7.5).
+* Video regions are the dominant cost of realistic recordings and are only trimmed, not solved
+  (§8).
+* The decoder runs one scoped thread section per frame (no persistent pool) (§7.6).
 * Memory: encoder ≈ 2 frames + per-slice symbol buffers; decoder ≈ 2 frames + 1.9 MB of LUTs.
+
+## 7. Bitstream v2: what changed and what each change earned
+
+Every change was measured on its own against v1, on two dev corpora: 90-frame 1080p60 clips of
+the synthetic generator (`s_*`) and of the browser-rendered generator (`w_*`, headless Chrome;
+plus a 60-frame Retina-2x clip `w2_article` and a 240-frame app-switch clip `w_switch`). A change
+was kept only if it earned its place. The table shows the size change when each technique is
+*removed* from full v2 (positive = the technique helps). Generated by `bench/dev_eval.py`; the
+full table, with fps, is in RESULTS.md §9.
+
+| clip | v1 → v2 | −intra block copy | −BLEND | −colour cache | −long-term ref | −fast path |
+|---|---:|---:|---:|---:|---:|---:|
+| s_drag | −13.5% | +3.0% | +7.1% | +1.4% | 0.0% | 0.0% |
+| s_idle | −14.9% | +5.3% | +9.6% | +2.1% | 0.0% | 0.0% |
+| s_scroll | −23.9% | +1.1% | +23.0% | +3.7% | 0.0% | 0.0% |
+| s_slides | −15.2% | +26.7% | 0.0% | 0.0% | 0.0% | 0.0% |
+| s_terminal | −34.3% | +28.4% | +9.9% | +0.2% | 0.0% | 0.0% |
+| s_video | +0.2% | 0.0% | +0.1% | 0.0% | 0.0% | −0.1% |
+| w_article | −0.1% | 0.0% | 0.0% | +0.1% | 0.0% | 0.0% |
+| w_chat | −1.4% | +0.1% | +1.1% | +0.2% | 0.0% | −0.1% |
+| w_editor | −7.5% | +4.8% | +4.0% | +0.4% | 0.0% | 0.0% |
+| w_sheet | −16.7% | +22.1% | 0.0% | 0.0% | 0.0% | 0.0% |
+| w_switch | −0.7% | +0.8% | +0.1% | +0.1% | 0.0% (−1.0% at 10 s keyframes) | 0.0% |
+| w2_article | −0.8% | +0.5% | +0.2% | +0.2% | 0.0% | 0.0% |
+
+The browser clips with an embedded moving image (article, chat, switch) barely move: their bytes
+are dominated by that image, a few hundred noisy tiles per frame that no lossless technique
+compresses. That is the subject of §8.
+
+### 7.1 Per-slice vector lists (enabler, costs ~1.5%)
+v1 carried one global vector list per frame, built by a serial vote over all tiles. v2 puts a
+vector list at the start of each slice's rANS stream (count, then dx/dy/ref as bytes under six
+contexts). Each entry carries a **reference id**: 0 = previous frame, 1 = long-term reference,
+2 = current frame (intra block copy). Analysis that does not need global information moves into
+the parallel slice jobs. The previous-frame hash lookups still run before the slices, but per tile
+row in parallel, so the most-voted vectors of *this* frame can be tried on every changed tile (a
+scroll moves everything by the same vector). An early version used last frame's popular vectors
+instead and was 2x worse on momentum scrolling, where the vector changes every frame. With all
+other techniques off, v2 is within 1.5% of v1 (the cost of the per-slice lists).
+
+### 7.2 Intra block copy (kept: up to −28%)
+Vectors with reference 2 point into the already-decoded part of the *current* slice. The block
+must lie in tile rows above the current one, or in the current tile row strictly to its left
+(`ibc_valid`). The encoder indexes the slice's own rows with the same content-defined hash
+anchors as motion search. Both MOVE (exact copy) and MIX (per-pixel predictor switching, which
+tolerates partial matches) can use these vectors. It pays off on repeated UI structure and text:
+terminal −28%, slides −27%, spreadsheet −22%, editor −5%. Keyframes may use it, since it needs no
+previous frame.
+
+### 7.3 BLEND tiles for anti-aliased text (kept: up to −23%)
+A tile's pixels are modelled as `bg + α·(fg − bg)` (per channel, integer, rounded), plus a
+residual. The tile stores two colours (through the colour cache), an α plane (MED-predicted,
+eight activity contexts) and per-channel residuals (contexts by channel and α class 0 / 255 /
+other). The encoder picks bg = most frequent colour, fg = the frequent colour farthest from bg,
+α = least-squares projection. Residuals are mostly 0 or ±1. It is a trial mode like the others,
+chosen by estimated cost. Grayscale-AA text on flat backgrounds is exactly this model: scroll −23%,
+idle −10%, terminal −10%. On real Chrome text the gain is smaller (editor −4%, chat −1%), because
+coloured syntax spans put several foreground colours in one tile.
+
+### 7.4 Colour cache (kept: small)
+A per-slice move-to-front cache of 63 recent palette/BLEND colours. A colour costs one symbol
+when it hits, instead of three or four explicit bytes. Gains are 1-4% on synthetic UI and ~0 on
+the browser corpus. It stays because it is ~40 lines and costs nothing when it misses.
+
+### 7.5 Long-term reference (kept, but only matters within a keyframe interval)
+A frame flag (frame header, bit 0 of the formerly reserved field) means "after this frame,
+LTR := the previous frame". Tiles can then copy or MIX from the LTR (reference 1), and motion
+search also looks in the LTR's anchor table, which is kept when the LTR is saved. That way a
+window that scrolled a little while it was in the background is still found. The encoder saves
+on a *scene change*: more than half the tiles changed and fewer than a quarter are explained by
+motion (a first version saved on any frame with half the tiles changed, so scrolling kept
+overwriting it). On the app-switch clip, the switch-back frame shrinks from 168 KB to 62 KB
+(−63%). But keyframes reset all references so that any keyframe is seekable, and with the
+default 2 s keyframe interval the LTR had already been dropped when the user switched back.
+Net effect: 0.0% at keyint 120, −1.0% at keyint 600. **A recorder that wants this should use a
+longer keyframe interval** (5-10 s; seeking then decodes up to 10 s of frames, which is under a
+second at WSC decode speeds). That would also cut the keyframe cost itself (−1.5% on the switch
+clip going from 2 s to 10 s).
+
+### 7.6 Threading that scales (encoder)
+The profile showed:
+* a serial vote/lookup phase (now row-parallel, §7.1);
+* per-frame scoped thread spawns, about 0.13 ms per parallel section with 8 threads, 5 sections
+  per frame, so about 17% of a 1080p screen frame at 8 threads (now a persistent pool);
+* per-frame allocation of large per-slice histograms and buffers (now persistent per-slice
+  state);
+* small per-tile allocations in the slice loop (now fixed-size arrays).
+
+The remaining serial work per frame is table selection (~0.3 ms), payload assembly and the
+reference bookkeeping. Measured scaling at 1/2/4/8 threads is in RESULTS.md §10. It is
+confounded by the shared machine (load average 20-40 on 16 cores during the runs), so RESULTS
+also gives the Amdahl bound from the measured serial fraction. The decoder still uses one scoped
+section per frame (one spawn per frame, ~12% of a 1080p decode at 8 threads): moving it to the
+pool needs per-band frame storage, which was not done.
+
+Memory: lossless v2 never copies the input frame. `encode_owned` moves it in, it becomes the
+reference, and the retired buffer is handed back for the next capture. Peak RSS is at parity with
+C++ v1 (RESULTS.md §10).
+
+### 7.7 SIMD
+In the decoder every prediction depends on decoded neighbours, so INTRA/MIX/PAL/BLEND decoding
+is inherently serial per tile. In the encoder all source pixels are known, so prediction, error
+and context computation are data-parallel. `fastenc.rs` rewrites the encoder-side INTRA and MIX
+trial kernels as per-row array passes that LLVM auto-vectorises (NEON on arm64). It is safe Rust
+with no intrinsics, and a unit test checks it is identical to the generic kernels over 3,000
+random tiles. Measured: +25% encode on the synthetic video clip, +10% on the web article, ~0 on
+screen content (dominated by compares and hashing, which are already `memcmp`/SIMD).
+Hand-written NEON intrinsics would need `unsafe`; the measured headroom did not justify it.
+
+### 7.8 Encoder fast path for natural tiles (kept: speed)
+A tile with more than ¾ distinct colours (16x16: >192) is "natural". It skips the palette and
+BLEND trials, and tries MIX from the previous frame only if a sampled SAD says the previous frame
+is already close. Size change ≤0.1%. Encode speed on the synthetic video clip goes from 15 to
+25 fps. On the browser clips the fps differences were within this shared machine's timing noise,
+in both directions.
+
+### 7.9 v2 bitstream summary
+* File header: version 2. The flags field is `near_delta << 8` (low byte 0; δ ≤ 31; 0 = lossless).
+* Frame header: the reserved u16 becomes flags. Bit 0 = LTR save (invalid on keyframes); other
+  bits must be 0.
+* Payload: there is no global vector list. Then the table bitmap, now 193 bits (25 bytes);
+  contexts 0-115 are the v1 ones, unchanged. Then explicit tables, varint slice sizes and slices.
+* Slice: vector list (count, then per vector dx lo, dx hi, dy lo, dy hi, ref), then tiles.
+  Tile modes 0-7 (6 = BLEND, 7 = NEAR). Mode contexts for previous mode 6/7 are 116/117.
+* New contexts: vectors 118-123, colour cache 124, BLEND α 125-132, BLEND residual 133-144,
+  NEAR 145-192.
+* Vector validity: previous-frame and LTR references need an inter frame and a block inside the
+  frame; LTR also needs a valid LTR; current-frame references need `ibc_valid`.
+* MIX uses the previous-frame zero vector as its second predictor whenever the frame is inter
+  and the vector is not itself that.
+* PAL/BLEND colours are coded through the colour cache: symbol 0 = explicit bytes, k = cache
+  slot k−1.
+* NEAR tiles are only valid if the header declares δ > 0.
+
+## 8. Video regions: measured options
+
+A video, GIF or animated canvas inside the captured screen is natural content. Losslessly it
+costs about 40 KB per 320x180 region per frame, and it dominated the realistic web corpus.
+
+**(a) Implemented and measured: NEAR tiles (near-lossless, optional, lossy).** With δ > 0 in the
+header, tiles the fast-path detector calls natural are coded with closed-loop, near-lossless MED
+per RGB channel, with error ≤ δ per channel. JPEG-LS-style quantisation is
+`q = sign(r)·⌊(|r|+δ)/(2δ+1)⌋` and the reconstruction is clamped to 0-255. Text and UI tiles
+are untouched (decoded bit-exactly in every run). The encoder keeps the reconstruction as its
+reference, so encoder and decoder never drift. Its SKIP test compares against the previous
+*source* frame and then copies the previous *reconstruction*, exactly as the decoder does. A
+first version did not copy it, and the near-lossless property test caught the desync. Results
+(RESULTS.md §9):
+* Synthetic video: −39% at δ=1 (56 dB), −53% at δ=2 (51 dB), −66% at δ=4 (46 dB PSNR).
+* Web pages with a moving image: −10% to −24% at δ=2-4. δ=1 is slightly *larger* than lossless
+  there (+1-2%).
+
+Even at δ=4 a video region costs ~15-20x what hardware HEVC spends on it. Near-lossless is a
+bandwidth trim, not an answer for video.
+
+**(b) Designed, not implemented: hybrid tiles.** Mark the natural region (the same detector,
+made spatially coherent: a rectangle of natural tiles stable for N frames) and code it with
+hardware HEVC as a second video track. WSC would get a tile mode "EXTERNAL" that the decoder fills
+by compositing the decoded HEVC frame region. What it would take:
+* a container with two video tracks and a region map per frame (Matroska BlockAdditions, or a
+  WSC side channel), plus timestamps shared exactly;
+* a VideoToolbox session per region, at a resolution that changes as the region moves or
+  resizes; on a resize, restart the session at the next keyframe;
+* compositing in the player (the playback branch already converts WSC frames to BGRA).
+Expected effect from these measurements: video regions would cost about what the HEVC
+reference does (~0.1 bits/px), and the screen part stays lossless. It is the only option that
+fixes the dominant cost in realistic content, and the most work. It was left as a design.
