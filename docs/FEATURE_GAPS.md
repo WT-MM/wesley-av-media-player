@@ -1,0 +1,41 @@
+# Everyday-player feature gaps
+
+What a daily user expects from a modern Mac video player, against what WAM
+has. Surveyed on main at f8fc179 (v0.4.50): README, docs/PRODUCT.md, the
+command registry (qml/PlayerActions.qml, qml/AppMenuBar.qml), Preferences,
+src/qt/player_controller.*, subtitle sources, state_store, Quick Edit and the
+test seams.
+
+Status: **have** / **partial** / **missing**. Value is to a daily user; effort
+and risk are for both playback routes (native VideoToolbox and the mpv
+fallback). Rank = value ÷ (effort + risk), highest first. The last column
+records what branch feat/player-features did about it.
+
+| # | Feature | Before | Value | Effort / risk | This branch |
+|---|---------|--------|-------|---------------|-------------|
+| 1 | Play queue: auto-advance to the next sibling file (natural sort), Next/Previous File, drop several files to queue them, repeat | missing (every open is its own window; EOF just stops) | high | M / low (route-agnostic: drives `open`) | |
+| 2 | Chapters: menu, next/previous chapter, marks on the scrubber, chapter title OSD | missing (the Matroska parser only *notices* chapters, to refuse ordered editions) | high | M / low (read on a side lane like subtitles; navigation is `seekTo`) | |
+| 3 | Now Playing / media keys / Control Center (MPNowPlayingInfoCenter, MPRemoteCommandCenter) | missing | high | M / medium (must not hijack media keys during tests) | |
+| 4 | External subtitles: drag-drop a subtitle file onto the video, auto-load a same-named sidecar | partial (Load Subtitle File… only; dropping an .srt tries to open it as media) | med-high | S / low | |
+| 5 | Go to time | missing | med | S / low | |
+| 6 | Loop file and A–B loop | missing | med | S–M / low (`seekTo` on both routes) | |
+| 7 | Subtitle delay | missing | med | S–M / low (native cues are looked up by the controller; mpv has `sub-delay`) | |
+| 8 | Screenshot to file / clipboard | missing | med | M / medium (the native route presents outside the Qt scene) | |
+| 9 | Media info inspector (codecs, size, bitrate, colour, HDR, audio layout, container, route and why) | missing (refusal reasons only reach the log/notice) | med | M / low | |
+| 10 | Always on top (float window) | missing | med | S / low | |
+| 11 | Open Recent | missing | med | S–M / low | |
+| 12 | Audio track selection | missing | high | L / high on native (the native pipeline admits one audio track at open; switching needs a re-open with a track preference through the dispatcher) | |
+| 13 | Remember per-file audio/subtitle track and volume | missing (resume position only) | low-med | M / low | |
+| 14 | Queue panel with drag-to-reorder, shuffle | missing | low-med | M–L / low | |
+| 15 | Subtitle size / position | missing | low-med | S–M / low | |
+| 16 | Audio delay | missing | low | S on mpv / L on native (audio is the master clock) | |
+| 17 | Audio output device selection | missing (follows the system default) | low-med | L / medium (native AudioUnit device binding) | |
+| 18 | Video rotate / flip | missing (container rotation is honoured) | low | M / medium | |
+| 19 | Deinterlace | missing on native; mpv could | low | M / medium | |
+| 20 | Trackpad gestures beyond scroll (pinch to fit/full screen) | partial (scroll volume/seek) | low | S / low | |
+| — | Playback-speed presets with pitch correction | **have** (0.25–4×, presets, Preferences toggle) | | | — |
+| — | Resume position | **have** (state store, 200 entries) | | | — |
+| — | Frame step, volume boost, scrub previews, full screen, multiple windows | **have** | | | — |
+| — | Touch Bar | obsolete hardware | | | skipped |
+| — | AirPlay (AVRoutePickerView) | missing | low | M / high (native audio is AudioUnit, not AVPlayer) | skipped |
+| — | Equalizer | missing | low | L | skipped |
