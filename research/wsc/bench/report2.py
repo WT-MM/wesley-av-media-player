@@ -65,8 +65,8 @@ def scaling_table(b):
         print(f"| {clip} | {impl} | {e} | {se:.2f}× | {dd} | {sd:.2f}× | {rss} |")
 
 
-def rt_table(b):
-    rows = load(os.path.join(b, "rt.jsonl"))
+def rt_table(b, name="rt.jsonl"):
+    rows = load(os.path.join(b, name))
     by = collections.defaultdict(list)
     for r in rows:
         by[(r["case"], r["qos"], r["codec"])].append(r)
@@ -75,7 +75,7 @@ def rt_table(b):
     print("|---|---|---|---|---:|---|---:|---:|")
     for (case, qos, codec), rs in by.items():
         cpu = statistics.median([r["cpu_s_per_min"] for r in rs if r.get("cpu_s_per_min")])
-        if codec == "wsc-v2":
+        if codec in ("wsc-v2", "wsc-hybrid"):
             late = statistics.median([r["late_pct"] for r in rs])
             kept = "yes" if late < 1 else ("mostly" if late < 5 else "no")
             lat = f"{statistics.median([r['lat_ms_p50'] for r in rs]):.1f} / {statistics.median([r['lat_ms_p99'] for r in rs]):.1f}"

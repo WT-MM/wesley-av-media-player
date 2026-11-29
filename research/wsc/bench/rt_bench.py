@@ -16,6 +16,9 @@ import subprocess
 import time
 
 CASES = [("s_scroll", 1920, 1080, 60), ("w_article", 1920, 1080, 60), ("w2_article", 3840, 2160, 60)]
+# round 3 (hybrid): video in a window at 1080p and 4K, plus the browser pages with a moving image
+CASES3 = [("s_video", 1920, 1080, 60), ("w_article", 1920, 1080, 60), ("w2_article", 3840, 2160, 60),
+          ("s_video4k", 3840, 2160, 60)]
 QOS = {"default": [], "background": ["/usr/sbin/taskpolicy", "-c", "background"]}
 
 
@@ -36,10 +39,12 @@ def main():
     ap.add_argument("--seconds", type=float, default=20)
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--round3", action="store_true", help="hybrid cases and the wsc-hybrid encoder")
     a = ap.parse_args()
     dev = os.path.join(a.build, "dev")
     rt = os.path.join(a.build, "cargo", "release", "wsc-rt")
-    for name, W, H, fps in CASES:
+    vt = os.path.join(a.build, "cargo", "release", "wsc-vt")
+    for name, W, H, fps in (CASES3 if a.round3 else CASES):
         raw = os.path.join(dev, name + ".raw")
         nv12 = os.path.join(dev, name + ".nv12")
         if not os.path.exists(nv12):
@@ -60,12 +65,15 @@ def main():
                         "-t", str(a.seconds), "-c:v", "hevc_videotoolbox", "-realtime", "1",
                         "-b:v", "8M" if W <= 1920 else "20M", "-f", "null", "-"],
                 }
+                if a.round3:
+                    cmds["wsc-hybrid"] = pre + [vt, "rt", "-s", f"{W}x{H}", "-r", str(fps), "-i", raw, "--frames",
+                                                str(min(nframes, 90)), "--seconds", str(a.seconds), "-t", str(a.threads)]
                 for codec, cmd in cmds.items():
                     r = timed(cmd)
                     rec = {"case": name, "W": W, "H": H, "fps": fps, "qos": qos, "codec": codec, "rep": rep,
                            "seconds": a.seconds, "wall": r["wall"], "cpu": r["cpu"], "invcsw": r["invcsw"],
                            "rc": r["rc"], "loadavg": os.getloadavg()[0]}
-                    if codec == "wsc-v2":
+                    if codec in ("wsc-v2", "wsc-hybrid"):
                         m = dict(kv.split("=") for kv in r["stdout"].split())
                         rec.update({k: float(v) for k, v in m.items()})
                     else:

@@ -302,6 +302,7 @@ impl EncV2 {
         // previous-frame hash lookups (with propagation along the row). Votes give this frame's
         // popular vectors, which every changed tile then tries (a scroll moves everything alike).
         let ntiles = g.tw * g.th;
+        let mut dominant: Option<V3> = None; // a vector that explains >= 1/4 of the changed tiles
         let (changed, ltr_eq, hits_prev, popular, scene) = if key {
             (vec![1u8; ntiles], vec![0u8; ntiles], vec![[None; 2]; ntiles], Vec::new(), false)
         } else {
@@ -360,6 +361,11 @@ impl EncV2 {
                 }
                 votes.sort_by(|a, b| b.1.cmp(&a.1).then((a.0.dy, a.0.dx).cmp(&(b.0.dy, b.0.dx))));
                 popular = votes.iter().take(4).map(|e| e.0).collect();
+                if let Some(&(v, n)) = votes.first() {
+                    if (n as usize) * 4 >= nch {
+                        dominant = Some(v);
+                    }
+                }
                 // Scene change = most tiles changed and few are explained by motion (a scroll is not).
                 let moved = hits.iter().filter(|h| h[0].is_some_and(|v| v.r == REF_PREV)).count();
                 scene = nch * 2 > ntiles && moved * 4 < nch;
@@ -374,7 +380,7 @@ impl EncV2 {
         // v3 hybrid: natural-content regions go to the platform codec (§9 of DESIGN.md).
         let mut hy = self.hy.take();
         let (plan, cur_mask, prev_mask, ltr_mask) =
-            hybrid_regions(hy.as_mut(), pool, g, &cur, &changed, key, self.frame_no);
+            hybrid_regions(hy.as_mut(), pool, g, &cur, &changed, &hits_prev, key, self.frame_no, dominant);
         lap(0, &mut t0);
 
         // Phase B (parallel): everything per slice, on the slice's own band of the frame.
@@ -1343,11 +1349,13 @@ fn anchors_row(g: &Geo, f: &[u8], y: usize) -> Vec<(u64, u32)> {
     out
 }
 
-/// Distinct-colour test for one tile: true if more than 3/4 of its pixels have distinct colours
-/// (the same "natural" rule as the encoder fast path). Early exit.
+/// Distinct-colour test for one tile: more than 1/4 of its pixels have distinct colours. Lower
+/// than the encoder fast path's 3/4 because video shown upscaled (Retina) repeats pixels; only
+/// changed tiles that motion search could not explain are tested, and a region needs 4x4 tiles
+/// that stay natural for 2+ frames, so anti-aliased text and moved images do not qualify.
 fn tile_natural(g: &Geo, f: &[u8], tx: usize, ty: usize) -> bool {
     let (tw, th) = g.tile_dims(tx, ty);
-    let need = tw * th * 3 / 4;
+    let need = tw * th / 4;
     // 8192 slots: at least 2x the largest tile (64x64), so probing always terminates
     let mut keys = [0u32; 8192];
     let mut used = [false; 8192];
@@ -1431,8 +1439,10 @@ fn hybrid_regions(
     g: Geo,
     cur: &Arc<Vec<u8>>,
     changed: &[u8],
+    hits: &[Hits],
     key: bool,
     frame_no: u32,
+    scroll: Option<V3>,
 ) -> (Vec<Plan>, Vec<u8>, Vec<u8>, Vec<u8>) {
     {
         let Some(hy) = hy else { return (Vec::new(), Vec::new(), Vec::new(), Vec::new()) };
@@ -1444,9 +1454,34 @@ fn hybrid_regions(
             }
             return (Vec::new(), Vec::new(), prev_mask, ltr_mask);
         }
+        // content that scrolls carries its heat along: shift the heat map by the frame's dominant
+        // vector (rounded to tiles), so a video inside a scrolling page is still detected
+        if let Some(v) = scroll.filter(|v| v.r == REF_PREV) {
+            let (sx, sy) = ((-v.dx as f64 / g.t as f64).round() as i64, (-v.dy as f64 / g.t as f64).round() as i64);
+            if sx != 0 || sy != 0 {
+                let (tw, th) = (g.tw as i64, g.th as i64);
+                let (old_h, old_a) = (hy.heat.clone(), hy.active.clone());
+                for ty in 0..th {
+                    for tx in 0..tw {
+                        let (ox, oy) = (tx - sx, ty - sy);
+                        let t = (ty * tw + tx) as usize;
+                        if ox >= 0 && oy >= 0 && ox < tw && oy < th {
+                            let o = (oy * tw + ox) as usize;
+                            hy.heat[t] = old_h[o];
+                            hy.active[t] = old_a[o];
+                        } else {
+                            hy.heat[t] = 0;
+                            hy.active[t] = 0;
+                        }
+                    }
+                }
+            }
+        }
         // natural-content heat with hysteresis, only changed tiles can be natural
         let c2 = cur.clone();
-        let chg: Vec<u8> = changed.to_vec();
+        // candidates: changed tiles that motion search could not explain (scrolled photos and
+        // emoji are moved content, not video)
+        let chg: Vec<u8> = changed.iter().zip(hits).map(|(&c, h)| u8::from(c != 0 && h[0].is_none())).collect();
         let nat = pmap(pool, (0..g.th).collect(), move |_, ty| {
             (0..g.tw).map(|tx| u8::from(chg[ty * g.tw + tx] != 0 && tile_natural(&g, &c2, tx, ty))).collect::<Vec<u8>>()
         })
