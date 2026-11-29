@@ -1083,48 +1083,124 @@ bool EditorController::saveProjectAs(const QUrl &file) {
 // ---------------------------------------------------------------------------
 
 void EditorController::setExportFormat(int format) {
-  if (format < 0 || format > int(::wam::ExportFormat::MkvCopy) || format == exportFormat())
+  if (format < 0 || format >= ed::kTimelinePresets || format == exportFormat())
     return;
-  export_format_ = static_cast<::wam::ExportFormat>(format);
+  export_format_ = static_cast<ed::TimelinePreset>(format);
   emit exportFormatChanged();
 }
 
 QString EditorController::exportSuffix() const {
-  return QString::fromLatin1(::wam::exportFormatExtension(export_format_));
+  return QString::fromLatin1(ed::timelinePresetExtension(export_format_));
 }
 
 void EditorController::exportTo(const QUrl &destination, bool range) {
-  if (exporting() || !destination.isLocalFile())
+  if (!destination.isLocalFile())
     return;
-  QString target = destination.toLocalFile();
+  QueuedExport job;
+  job.destination = destination;
+  job.preset = export_format_;
+  job.timeline = project_.timeline();
+  if (range && mark_in_ && mark_out_) {
+    job.from = mark_in_;
+    job.to = mark_out_;
+  }
+  queue_.push_back(std::move(job));
+  emit exportQueueChanged();
+  if (exporting())
+    setStatus(QStringLiteral("Added to the render queue (%1 waiting).")
+                  .arg(std::count_if(queue_.begin(), queue_.end(),
+                                     [](const QueuedExport &j) { return j.state == QLatin1String("waiting"); })));
+  else
+    startQueued();
+}
+
+void EditorController::startQueued() {
+  if (exporting())
+    return;
+  for (std::size_t i = 0; i < queue_.size(); ++i) {
+    if (queue_[i].state != QLatin1String("waiting"))
+      continue;
+    queue_running_ = int(i);
+    queue_[i].state = QStringLiteral("running");
+    if (!startExport(queue_[i])) {
+      queue_[i].state = QStringLiteral("failed");
+      queue_[i].message = status_;
+      queue_running_ = -1;
+      continue;
+    }
+    emit exportQueueChanged();
+    return;
+  }
+  queue_running_ = -1;
+  emit exportQueueChanged();
+}
+
+QVariantList EditorController::exportQueue() const {
+  static const char *kNames[] = {"MP4 · H.264", "MP4 · HEVC", "WebM · VP9", "MKV · Copy", "YouTube 1080p",
+                                 "YouTube 4K",  "ProRes 422 HQ", "Audio · AAC", "Audio · WAV", "GIF"};
+  QVariantList out;
+  for (const QueuedExport &job : queue_)
+    out.append(QVariantMap{{QStringLiteral("name"), QFileInfo(job.destination.toLocalFile()).fileName()},
+                           {QStringLiteral("preset"), QString::fromUtf8(kNames[int(job.preset)])},
+                           {QStringLiteral("state"), job.state},
+                           {QStringLiteral("progress"), job.progress},
+                           {QStringLiteral("message"), job.message}});
+  return out;
+}
+
+void EditorController::cancelQueued(int index) {
+  if (index < 0 || std::size_t(index) >= queue_.size())
+    return;
+  if (index == queue_running_) {
+    cancelExport();
+    return;
+  }
+  if (queue_[std::size_t(index)].state == QLatin1String("waiting")) {
+    queue_[std::size_t(index)].state = QStringLiteral("cancelled");
+    emit exportQueueChanged();
+  }
+}
+
+void EditorController::clearFinishedExports() {
+  if (queue_running_ >= 0)
+    return;  // indexes must stay stable while one runs
+  queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
+                              [](const QueuedExport &j) { return j.state != QLatin1String("waiting"); }),
+               queue_.end());
+  emit exportQueueChanged();
+}
+
+bool EditorController::startExport(QueuedExport &job) {
+  const ed::Timeline &snapshot = job.timeline;
+  QString target = job.destination.toLocalFile();
   if (QFileInfo(target).suffix().isEmpty())
-    target += exportSuffix();
+    target += QString::fromLatin1(ed::timelinePresetExtension(job.preset));
   const std::filesystem::path output = filesystemPath(QFileInfo(target).absoluteFilePath());
-  for (const ed::Media &m : project_.timeline().media)
+  for (const ed::Media &m : snapshot.media)
     if (QFileInfo(fromUtf8(m.path)) == QFileInfo(target)) {
       setStatus(QStringLiteral("Choose a different file name so a source is not overwritten."));
-      return;
+      return false;
     }
   QString error;
   const auto ffmpeg = resolveTool("FFmpeg", "ffmpeg", &error);
   if (ffmpeg.empty()) {
     setStatus(error);
-    return;
+    return false;
   }
   std::string staging_error;
   auto staging = ::wam::reserveExportStagingFile(output, &staging_error);
   if (staging.empty()) {
     setStatus(QStringLiteral("Could not prepare the export: %1").arg(fromUtf8(staging_error)));
-    return;
+    return false;
   }
   std::filesystem::path list = staging;
   list += ".ffconcat";
-  for (const ed::Media &m : project_.timeline().media)
+  for (const ed::Media &m : snapshot.media)
     if (m.isTitle()) {
       const QString image = titleImage(m);
       if (image.isEmpty()) {
         setStatus(QStringLiteral("Could not draw a title."));
-        return;
+        return false;
       }
       ed::SourceFacts &f = facts_[m.id];
       f.duration = m.duration;
@@ -1133,7 +1209,7 @@ void EditorController::exportTo(const QUrl &destination, bool range) {
     }
   // Colour effects: the Rust grade as a LUT per clip, cached by its values.
   ed::LutsByClip luts;
-  for (const ed::Track &track : project_.timeline().tracks)
+  for (const ed::Track &track : snapshot.tracks)
     for (const ed::Clip &clip : track.clips)
       if (clip.effects.colour()) {
         const ed::ClipEffects &fx = clip.effects;
@@ -1144,14 +1220,14 @@ void EditorController::exportTo(const QUrl &destination, bool range) {
         std::string why;
         if (!QFileInfo::exists(path) && !ed::writeColourLut(fx, filesystemPath(path), &why)) {
           setStatus(QStringLiteral("Could not prepare a colour effect: %1").arg(fromUtf8(why)));
-          return;
+          return false;
         }
         luts[clip.id] = filesystemPath(path);
       }
-  ed::Timeline source = exportedTimeline();
-  if (range && mark_in_ && mark_out_)
-    source = ed::extractRange(source, *mark_in_, *mark_out_);
-  ed::ExportPlan plan = ed::planExport(source, facts_, export_format_, ffmpeg, staging, list, luts);
+  ed::Timeline source = snapshot;
+  if (job.from && job.to)
+    source = ed::extractRange(source, *job.from, *job.to);
+  ed::ExportPlan plan = ed::planTimelineExport(source, facts_, job.preset, ffmpeg, staging, list, luts);
   std::filesystem::path progress = staging;
   progress += ".progress";
   // FFmpeg's machine-readable progress (out_time_us=...) for the export bar.
@@ -1162,6 +1238,7 @@ void EditorController::exportTo(const QUrl &destination, bool range) {
     std::error_code ignored;
     std::filesystem::remove(list, ignored);
     setStatus(why);
+    return false;
   };
   if (!plan.error.empty())
     return abandon(fromUtf8(plan.error));
@@ -1185,6 +1262,7 @@ void EditorController::exportTo(const QUrl &destination, bool range) {
                 ? QStringLiteral("Exporting %1 frames…").arg(plan.video_frames)
                 : QStringLiteral("Re-encoding (no stream copy: %1)…").arg(fromUtf8(plan.copy_refusal)));
   export_timer_->start();
+  return true;
 }
 
 void EditorController::cancelExport() {
@@ -1224,6 +1302,10 @@ void EditorController::pollExport() {
         if (fraction > export_progress_) {
           export_progress_ = fraction;
           emit exportProgressChanged();
+          if (queue_running_ >= 0 && fraction - queue_[std::size_t(queue_running_)].progress >= 0.01) {
+            queue_[std::size_t(queue_running_)].progress = fraction;
+            emit exportQueueChanged();
+          }
         }
       }
     }
@@ -1253,7 +1335,17 @@ void EditorController::pollExport() {
   }
   endExport();
   setStatus(message);
+  if (queue_running_ >= 0) {
+    QueuedExport &done = queue_[std::size_t(queue_running_)];
+    done.state = ok ? QStringLiteral("done") : job.cancel_requested ? QStringLiteral("cancelled") : QStringLiteral("failed");
+    done.progress = ok ? 1.0 : done.progress;
+    done.message = message;
+    queue_running_ = -1;
+    emit exportQueueChanged();
+  }
   emit exportFinished(ok, message);
+  // The next in the queue, once this one has fully unwound.
+  QTimer::singleShot(0, this, &EditorController::startQueued);
 }
 
 // ---------------------------------------------------------------------------

@@ -406,6 +406,12 @@ void reportEditor(const EditorController &editor) {
                                   .arg(editor.composite().value(QStringLiteral("opacity")).toDouble(), 0, 'f', 3)
                             : QString())
       .add("active", editor.activePreview())
+      .add("queue", [&editor] {
+        QStringList states;
+        for (const QVariant &job : editor.exportQueue())
+          states.append(job.toMap().value(QStringLiteral("state")).toString());
+        return states.join(QLatin1Char(','));
+      }())
       .add("missing", int(editor.missingMedia().size()))
       .add("recovery", editor.recoveryAvailable())
       .add("markin", editor.markIn(), 4)
@@ -722,6 +728,10 @@ constexpr Verb kVerbs[] = {
     // editorexport:<path> / editorsave:<path> / editoropen:<path>, without panels.
     {QLatin1StringView("editorexport"), [](const VerbContext &c) {
        if (EditorController *e = editorOf(c)) e->exportTo(QUrl::fromLocalFile(c.tail(1)));
+     }},
+    // editorcancel:<index>: cancel a queued (or the running) export.
+    {QLatin1StringView("editorcancel"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) e->cancelQueued(c.fields.value(1).toInt());
      }},
     {QLatin1StringView("editorsave"), [](const VerbContext &c) {
        if (EditorController *e = editorOf(c)) e->saveProjectAs(QUrl::fromLocalFile(c.tail(1)));

@@ -641,6 +641,36 @@ elif case == 'editorlayers':
         check(purple(o_centre), f'{ext}: half-opacity blue over red at the centre: {o_centre}')
         check(red(o_edge), f'{ext}: red beside the half-size overlay: {o_edge}')
         check(purple(d_centre), f'{ext}: red and blue half and half mid-dissolve: {d_centre}')
+elif case == 'editorqueue':
+    # The render queue: three exports asked at once (H.264, AAC, GIF), the
+    # middle one cancelled while it waits; the others render one after the
+    # other, each in its own container, and the queue says so.
+    clip = root / 'queue-src.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30', '-f', 'lavfi',
+                    '-i', 'sine=frequency=440:sample_rate=48000', '-t', '2', '-c:v', 'libx264', '-preset', 'ultrafast',
+                    '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(clip)], check=True, timeout=60)
+    outs = [root / 'queue-a.mp4', root / 'queue-b.m4a', root / 'queue-c.gif']
+    for out in outs:
+        out.unlink(missing_ok=True)
+    script = ','.join(['action:0:openEditor@1500', f'editorimport:{clip}@1500', 'editordrop:0:0:0@1500',
+                       'editorformat:0@100', f'editorexport:{outs[0]}@100', 'editorformat:7@100',
+                       f'editorexport:{outs[1]}@100', 'editorformat:9@100', f'editorexport:{outs[2]}@100',
+                       'editorcancel:1@100', 'editorreport@100', 'editorreport@9000'])
+    log, reports, _ = run(case, [], script, ms=16000)
+    # The first and last reports that show the queue (finishing an export
+    # reports too, so they are not counted).
+    queued = [r for r in of(reports, 'test_editor') if r.get('queue')]
+    check(len(queued) >= 2, f'reports arrived: {len(queued)}')
+    rows = [queued[0], queued[-1]]
+    check(rows[0]['queue'] == 'running,cancelled,waiting', f'one runs, one is cancelled, one waits: {rows[0]["queue"]}')
+    check(rows[1]['queue'] == 'done,cancelled,done', f'the queue ran to the end: {rows[1]["queue"]}')
+    done = of(reports, 'test_editor_export')
+    check([d['ok'] for d in done] == [1, 1], f'two exports finished: {done}')
+    check(outs[0].exists() and not outs[1].exists() and outs[2].exists(), 'the cancelled one wrote nothing')
+    ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
+    gif = subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'stream=codec_name,width', '-of', 'csv=p=0', str(outs[2])],
+                         capture_output=True, text=True, timeout=60).stdout.strip()
+    check(gif == 'gif,640', f'the GIF preset: {gif}')
 elif case == 'editorcuts':
     # Gap-free preview: four 2 s clips from three sources play through; every
     # cut must be taken by the pre-cued second session (WAM_TEST_EDITOR_CUT

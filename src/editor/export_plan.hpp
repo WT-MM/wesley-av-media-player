@@ -102,7 +102,25 @@ using LutsByClip = std::map<std::uint32_t, std::filesystem::path>;
 // then renamed). False with `error` set on failure.
 bool writeColourLut(const ClipEffects& effects, const std::filesystem::path& path, std::string* error = nullptr);
 
-// GIF is not offered for timelines (its caps would silently cut a sequence).
+// The editor's output presets. The first four are the player's formats;
+// the rest are the editor's own (docs/EDITOR.md, "Export presets").
+enum class TimelinePreset : int {
+  H264 = 0, Hevc = 1, Vp9 = 2, Copy = 3,
+  YouTube1080 = 4,  // H.264 1920x1080, YouTube's recommended bitrate and GOP
+  YouTube2160 = 5,  // H.264 3840x2160
+  ProRes = 6,       // ProRes 422 HQ, 10-bit 4:2:2, PCM, .mov
+  AudioAac = 7,     // sound only: AAC .m4a
+  AudioWav = 8,     // sound only: 16-bit PCM .wav
+  Gif = 9,          // 15 fps, 640 wide, palette-optimised; at most 30 s
+};
+inline constexpr int kTimelinePresets = 10;
+inline constexpr Ticks kMaximumGifTicks = Ticks{30} * kTicksPerSecond;
+[[nodiscard]] const char* timelinePresetExtension(TimelinePreset preset);
+[[nodiscard]] ExportPlan planTimelineExport(const Timeline& timeline, const FactsByMedia& facts, TimelinePreset preset,
+                                            const std::filesystem::path& ffmpeg, const std::filesystem::path& output,
+                                            const std::filesystem::path& concat_list_path, const LutsByClip& luts = {});
+
+// The player-format entry (GIF there is refused: use TimelinePreset::Gif).
 [[nodiscard]] ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts,
                                     ExportFormat format,
                                     const std::filesystem::path& ffmpeg,

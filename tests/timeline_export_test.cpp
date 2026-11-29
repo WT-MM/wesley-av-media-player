@@ -656,6 +656,94 @@ int endToEnd(const fs::path& fixture_ffmpeg, const fs::path& ffmpeg, const fs::p
              "gain keys become a per-frame volume expression in dB");
     }
   }
+  // Every timeline preset, for accuracy: a 2 s, 30 fps project of the red
+  // fixture, exported and probed -- codec, frame size, exact frame count,
+  // duration (and, for the sound-only presets, no picture at all).
+  {
+    Project p;
+    {
+      Timeline t = p.timeline();
+      t.width = 320;
+      t.height = 180;
+      p.reset(t);
+    }
+    FactsByMedia f;
+    const auto probed = probe(ffprobe, dir / "red.mp4", dir);
+    const auto id = p.addMedia(mediaFromFacts(fs::absolute(dir / "red.mp4").string(), *probed));
+    f[*id] = *probed;
+    p.appendClip(0, *id, 0, 2 * kSecond);
+    struct Want {
+      TimelinePreset preset;
+      const char* vcodec;  // empty: no picture
+      int width, height;
+      long frames;
+      const char* acodec;
+    };
+    const Want wants[] = {
+        {TimelinePreset::H264, "h264", 320, 180, 60, "aac"},
+        {TimelinePreset::Hevc, "hevc", 320, 180, 60, "aac"},
+        {TimelinePreset::Vp9, "vp9", 320, 180, 60, "opus"},
+        {TimelinePreset::Copy, "h264", 320, 180, 60, "aac"},
+        {TimelinePreset::YouTube1080, "h264", 1920, 1080, 60, "aac"},
+        {TimelinePreset::YouTube2160, "h264", 3840, 2160, 60, "aac"},
+        {TimelinePreset::ProRes, "prores", 320, 180, 60, "pcm_s16le"},
+        {TimelinePreset::AudioAac, "", 0, 0, 0, "aac"},
+        {TimelinePreset::AudioWav, "", 0, 0, 0, "pcm_s16le"},
+        {TimelinePreset::Gif, "gif", 640, 360, 30, ""},
+    };
+    for (const Want& want : wants) {
+      const std::string name = "preset" + std::to_string(int(want.preset)) + timelinePresetExtension(want.preset);
+      const fs::path out = dir / name;
+      fs::remove(out);
+      const ExportPlan pp = planTimelineExport(p.timeline(), f, want.preset, ffmpeg, out, dir / (name + ".ffconcat"));
+      require(pp.error.empty(), name + ": " + pp.error);
+      if (pp.stream_copy) std::ofstream(dir / (name + ".ffconcat"), std::ios::binary) << pp.concat_list;
+      if (!run(name.c_str(), pp.command)) {
+        expect(false, name + ": ffmpeg");
+        continue;
+      }
+      run("probe", wam::ProcessCommand{ffprobe, {"-v", "error", "-o", (dir / "preset.txt").string(), "-count_frames",
+                                                 "-show_entries", "stream=codec_type,codec_name,width,height,nb_read_frames:format=duration",
+                                                 "-of", "flat", out.string()}});
+      const std::string text = slurp(dir / "preset.txt");
+      const auto field = [&text](const std::string& type, const std::string& key) -> std::string {
+        // flat output: streams.stream.N.<key>=...; find the stream of `type`.
+        for (std::size_t at = text.find("codec_type=\"" + type + "\""); at != std::string::npos;) {
+          const std::size_t head = text.rfind("streams.stream.", at);
+          const std::string prefix = text.substr(head, text.find('.', head + 15) - head + 1);
+          const std::size_t k = text.find(prefix + key + "=");
+          if (k == std::string::npos) return {};
+          std::string v = text.substr(k + prefix.size() + key.size() + 1);
+          v = v.substr(0, v.find('\n'));
+          if (!v.empty() && v.front() == '"') v = v.substr(1, v.size() - 2);
+          return v;
+        }
+        return {};
+      };
+      const std::string vcodec = field("video", "codec_name"), acodec = field("audio", "codec_name");
+      const auto duration_at = text.find("format.duration=\"");
+      const double seconds = duration_at == std::string::npos ? -1 : std::stod(text.substr(duration_at + 17));
+      std::cout << name << ": video " << vcodec << ' ' << field("video", "width") << 'x' << field("video", "height")
+                << " frames " << field("video", "nb_read_frames") << ", audio " << acodec << ", " << seconds << " s\n";
+      expect(vcodec == want.vcodec, name + ": video codec " + vcodec);
+      expect(acodec == want.acodec, name + ": audio codec " + acodec);
+      if (*want.vcodec != '\0') {
+        expect(field("video", "width") == std::to_string(want.width) && field("video", "height") == std::to_string(want.height),
+               name + ": frame size");
+        expect(field("video", "nb_read_frames") == std::to_string(want.frames), name + ": exact frame count");
+      }
+      // Compressed sound ends on a whole packet (AAC 21 ms, Opus 20 ms); GIF
+      // has no sound and frame-rounds to 1/15 s.
+      expect(std::abs(seconds - 2.0) <= 0.05, name + ": duration " + std::to_string(seconds));
+    }
+    // GIF: refused past 30 s.
+    Project longer = p;
+    longer.appendClip(0, *id, 0, 4 * kSecond);
+    for (int i = 0; i < 8; ++i) longer.appendClip(0, *id, 0, 4 * kSecond);
+    expect(planTimelineExport(longer.timeline(), f, TimelinePreset::Gif, ffmpeg, dir / "long.gif", dir / "x").error.find("30 seconds") !=
+               std::string::npos,
+           "GIF longer than 30 s is refused");
+  }
   return failures == 0 ? 0 : 1;
 }
 

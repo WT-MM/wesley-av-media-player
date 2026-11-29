@@ -373,16 +373,55 @@ std::string decibels(std::int32_t cdb) {
 
 }  // namespace
 
+const char* timelinePresetExtension(TimelinePreset preset) {
+  switch (preset) {
+    case TimelinePreset::H264: return exportFormatExtension(ExportFormat::Mp4H264);
+    case TimelinePreset::Hevc: return exportFormatExtension(ExportFormat::Mp4Hevc);
+    case TimelinePreset::Vp9: return exportFormatExtension(ExportFormat::WebmVp9);
+    case TimelinePreset::Copy: return exportFormatExtension(ExportFormat::MkvCopy);
+    case TimelinePreset::YouTube1080:
+    case TimelinePreset::YouTube2160: return ".mp4";
+    case TimelinePreset::ProRes: return ".mov";
+    case TimelinePreset::AudioAac: return ".m4a";
+    case TimelinePreset::AudioWav: return ".wav";
+    case TimelinePreset::Gif: return ".gif";
+  }
+  return ".mp4";
+}
+
 ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, ExportFormat format,
                       const std::filesystem::path& ffmpeg, const std::filesystem::path& output,
                       const std::filesystem::path& concat_list_path, const LutsByClip& luts) {
+  if (format == ExportFormat::Gif) {
+    ExportPlan plan;
+    plan.error = "GIF export is not available for timelines.";
+    return plan;
+  }
+  return planTimelineExport(timeline, facts, TimelinePreset(int(format)), ffmpeg, output, concat_list_path, luts);
+}
+
+ExportPlan planTimelineExport(const Timeline& requested, const FactsByMedia& facts, TimelinePreset preset,
+                              const std::filesystem::path& ffmpeg, const std::filesystem::path& output,
+                              const std::filesystem::path& concat_list_path, const LutsByClip& luts) {
   ExportPlan plan;
-  if (const std::string why = validate(timeline); !why.empty()) {
+  if (const std::string why = validate(requested); !why.empty()) {
     plan.error = "The project is not valid: " + why + '.';
     return plan;
   }
-  if (format == ExportFormat::Gif) {
-    plan.error = "GIF export is not available for timelines.";
+  // The YouTube presets conform to their own frame size (every placement
+  // is a fraction of the frame, so the composition scales with it).
+  Timeline sized = requested;
+  if (preset == TimelinePreset::YouTube1080) {
+    sized.width = 1920;
+    sized.height = 1080;
+  } else if (preset == TimelinePreset::YouTube2160) {
+    sized.width = 3840;
+    sized.height = 2160;
+  }
+  const Timeline& timeline = sized;
+  const ExportFormat format = preset == TimelinePreset::Copy ? ExportFormat::MkvCopy : ExportFormat::Mp4H264;
+  if (preset == TimelinePreset::Gif && requested.duration() > kMaximumGifTicks) {
+    plan.error = "A GIF can hold at most 30 seconds: mark a shorter range.";
     return plan;
   }
   plan.duration = timeline.duration();
@@ -757,8 +796,51 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
     graph << "amix=inputs=" << (mixed + 1) << ":duration=first:dropout_transition=0:normalize=0[aout]";
   }
 
-  args.insert(args.end(), {"-filter_complex", graph.str(), "-map", "[vout]", "-map", mixed > 0 ? "[aout]" : "[amain]"});
-  appendEncoderArguments(format, args);
+  const std::string mixLabel = mixed > 0 ? "[aout]" : "[amain]";
+  const int fps = std::max(1, int(std::lround(double(rate.num) / rate.den)));
+  switch (preset) {
+    case TimelinePreset::AudioAac:
+    case TimelinePreset::AudioWav:
+      // The picture is planned (it is what fixes the length) and discarded.
+      graph << ";[vout]nullsink";
+      args.insert(args.end(), {"-filter_complex", graph.str(), "-map", mixLabel, "-vn"});
+      if (preset == TimelinePreset::AudioAac)
+        args.insert(args.end(), {"-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"});
+      else
+        args.insert(args.end(), {"-c:a", "pcm_s16le"});
+      plan.video_frames = 0;
+      break;
+    case TimelinePreset::Gif: {
+      graph << ";[vout]fps=15,scale=640:-2:flags=lanczos,split[g0][g1];[g0]palettegen=stats_mode=diff[gp];"
+               "[g1][gp]paletteuse=dither=sierra2_4a[gif];"
+            << mixLabel << "anullsink";
+      args.insert(args.end(), {"-filter_complex", graph.str(), "-map", "[gif]", "-loop", "0", "-f", "gif"});
+      plan.video_frames = mulDivRound(plan.duration, 15, kTicksPerSecond);
+      break;
+    }
+    case TimelinePreset::ProRes:
+      args.insert(args.end(), {"-filter_complex", graph.str(), "-map", "[vout]", "-map", mixLabel, "-c:v", "prores_ks",
+                               "-profile:v", "3", "-vendor", "apl0", "-pix_fmt", "yuv422p10le", "-c:a", "pcm_s16le"});
+      break;
+    case TimelinePreset::YouTube1080:
+    case TimelinePreset::YouTube2160: {
+      // YouTube's upload recommendations: H.264 High, closed GOP of half
+      // the frame rate, ~12 Mbps at 1080p and ~45 at 2160p (30 fps), AAC.
+      const bool uhd = preset == TimelinePreset::YouTube2160;
+      args.insert(args.end(), {"-filter_complex", graph.str(), "-map", "[vout]", "-map", mixLabel, "-c:v",
+                               "h264_videotoolbox", "-allow_sw", "1", "-profile:v", "high", "-b:v",
+                               uhd ? "45M" : "12M", "-maxrate", uhd ? "68M" : "18M", "-bufsize", uhd ? "90M" : "24M",
+                               "-g", std::to_string(std::max(1, fps / 2)), "-pix_fmt", "yuv420p", "-c:a", "aac",
+                               "-b:a", "384k", "-ar", "48000", "-movflags", "+faststart"});
+      break;
+    }
+    default:
+      args.insert(args.end(), {"-filter_complex", graph.str(), "-map", "[vout]", "-map", mixLabel});
+      appendEncoderArguments(preset == TimelinePreset::Hevc  ? ExportFormat::Mp4Hevc
+                             : preset == TimelinePreset::Vp9 ? ExportFormat::WebmVp9
+                                                             : format,
+                             args);
+  }
   args.push_back(detail::pathArgument(output));
   return plan;
 }

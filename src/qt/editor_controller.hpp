@@ -98,6 +98,7 @@ class EditorController final : public QObject {
   Q_PROPERTY(bool overwriteMode READ overwriteMode WRITE setOverwriteMode NOTIFY editModeChanged)
   Q_PROPERTY(double exportProgress READ exportProgress NOTIFY exportProgressChanged)
   Q_PROPERTY(QString formatText READ formatText NOTIFY timelineChanged)
+  Q_PROPERTY(QVariantList exportQueue READ exportQueue NOTIFY exportQueueChanged)
 
 public:
   explicit EditorController(WindowManager &windows, QObject *parent = nullptr);
@@ -258,6 +259,10 @@ public:
   // `range`: only the part between the In and Out marks.
   Q_INVOKABLE void exportTo(const QUrl &destination, bool range = false);
   Q_INVOKABLE void cancelExport();
+  // The render queue: [{"name", "preset", "state", "progress", "message"}].
+  Q_INVOKABLE void cancelQueued(int index);
+  Q_INVOKABLE void clearFinishedExports();
+  [[nodiscard]] QVariantList exportQueue() const;
 
 signals:
   void timelineChanged();
@@ -276,6 +281,7 @@ signals:
   void loopChanged();
   void editModeChanged();
   void exportProgressChanged();
+  void exportQueueChanged();
   void meterChanged();
   void compositeChanged();
   void placementChanged();
@@ -431,7 +437,22 @@ private:
   QElapsedTimer gap_clock_;
   Ticks gap_origin_ = 0;
 
-  ::wam::ExportFormat export_format_ = ::wam::ExportFormat::Mp4H264;
+  ::wam::editor::TimelinePreset export_format_ = ::wam::editor::TimelinePreset::H264;
+  // The render queue: each export as asked (a snapshot of the project, its
+  // preset and range), run one at a time in order.
+  struct QueuedExport {
+    QUrl destination;
+    ::wam::editor::TimelinePreset preset = ::wam::editor::TimelinePreset::H264;
+    ::wam::editor::Timeline timeline;
+    std::optional<Ticks> from, to;  // the range, when one was asked
+    QString state = QStringLiteral("waiting");  // running, done, failed, cancelled
+    double progress = 0;
+    QString message;
+  };
+  std::vector<QueuedExport> queue_;
+  int queue_running_ = -1;
+  void startQueued();
+  bool startExport(QueuedExport &job);
   ::wam::BackgroundJob export_job_;
   struct ExportJob {
     std::filesystem::path output;
