@@ -141,6 +141,12 @@ PlayerWindow::PlayerWindow(WindowManager &manager, QQmlComponent &component,
   connect(controller_, &PlayerController::volumeChanged, this, [this] {
     manager_.settings().rememberVolume(controller_->volume());
   });
+  // Per-file memory (audio/subtitle choice, delays, volume, speed), keyed
+  // like the resume position.
+  connect(controller_, &PlayerController::fileMemoryChanged, this, [this] {
+    manager_.settings().rememberFileMemory(controller_->source(), controller_->fileMemory());
+    manager_.requestCheckpoint();
+  });
 
   if (window_ != nullptr) {
     connect(window_, &QWindow::activeChanged, this, [this] {

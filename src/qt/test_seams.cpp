@@ -649,6 +649,15 @@ constexpr Verb kVerbs[] = {
            .add("idx", -1).add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
            .add("saved", !image.isNull() && image.save(path)).add("path", path);
      }},
+    // prefsscroll:<fraction>: scroll Preferences to that fraction of its
+    // height (0 top, 1 bottom), for captures of the lower sections.
+    {QLatin1StringView("prefsscroll"), [](const VerbContext &c) {
+       QObject *window = c.windows.preferencesWindow();
+       QObject *scroll = window != nullptr ? window->findChild<QObject *>(QStringLiteral("settingsScroll")) : nullptr;
+       if (scroll == nullptr) return;
+       const double range = scroll->property("contentHeight").toDouble() - scroll->property("height").toDouble();
+       scroll->setProperty("contentY", std::max(0.0, range * std::clamp(c.number(1), 0.0, 1.0)));
+     }},
     // remote:<command>[:<arg>]: a system remote command (media key, Control
     // Center) through the Now Playing fake: play, pause, toggle, next,
     // previous, position:<seconds>, skipforward, skipbackward.

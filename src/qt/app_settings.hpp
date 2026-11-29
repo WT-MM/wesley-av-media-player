@@ -4,6 +4,9 @@
 
 #include <QObject>
 #include <QStringList>
+#include <QUrl>
+
+#include <optional>
 
 namespace wam::qt {
 
@@ -44,6 +47,11 @@ class AppSettings final : public QObject {
                  autoAdvanceChanged)
   // File > Open Recent: absolute local paths, newest first.
   Q_PROPERTY(QStringList recentFiles READ recentFiles NOTIFY recentFilesChanged)
+  // Per-file memory restores volume / speed too (FileMemory; default off).
+  Q_PROPERTY(bool rememberVolume READ rememberVolume WRITE setRememberVolume NOTIFY
+                 rememberVolumeChanged)
+  Q_PROPERTY(bool rememberSpeed READ rememberSpeed WRITE setRememberSpeed NOTIFY
+                 rememberSpeedChanged)
 
 public:
   explicit AppSettings(::wam::StateStore &store, QObject *parent = nullptr);
@@ -86,6 +94,15 @@ public:
   // keeps its own level, and the store records whichever window set one
   // last, boost included. A NEW window starts at that level capped at 100%,
   // so it never blasts at a boost chosen in another window or session.
+  [[nodiscard]] bool rememberVolume() const;
+  [[nodiscard]] bool rememberSpeed() const;
+  void setRememberVolume(bool enabled);
+  void setRememberSpeed(bool enabled);
+  // A local file's per-file memory, keyed like its resume position (the
+  // absolute path). Empty for anything that is not a local file.
+  [[nodiscard]] std::optional<::wam::FileMemory> fileMemory(const QUrl &source) const;
+  void rememberFileMemory(const QUrl &source, const ::wam::FileMemory &memory);
+
   [[nodiscard]] double initialVolume() const;
   void rememberVolume(double volume);
 
@@ -98,6 +115,8 @@ signals:
   void maximumVolumeChanged();
   void autoAdvanceChanged();
   void recentFilesChanged();
+  void rememberVolumeChanged();
+  void rememberSpeedChanged();
   // Any persisted value changed; the store needs a checkpoint.
   void edited();
 

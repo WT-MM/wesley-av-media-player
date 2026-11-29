@@ -37,6 +37,42 @@ struct ResumePosition {
   bool operator==(const ResumePosition&) const = default;
 };
 
+// What WAM remembers about one file besides its resume position: the audio
+// and subtitle choice, the subtitle delay and (behind their preferences) the
+// volume and speed. Every field has an "unset" value, so a record only says
+// what was actually chosen. `used` is LRU order, as ResumePosition's.
+struct FileMemory {
+  enum class Subtitle : int {
+    Unset = 0,
+    Off = 1,
+    // The `subtitle_index`-th track the file itself carries.
+    Embedded = 2,
+    // A subtitle file beside the media, by file name (`subtitle_file`).
+    File = 3,
+  };
+  // Audio track ordinal in the file, and the native backend's id for it
+  // (0: not known). -1: unset.
+  int audio_track = -1;
+  std::uint64_t audio_native_id = 0;
+  Subtitle subtitle = Subtitle::Unset;
+  int subtitle_index = 0;
+  std::string subtitle_file;
+  double subtitle_delay = 0.0;
+  // Percent, -1 unset.
+  int volume = -1;
+  // Playback rate, 0 unset.
+  double speed = 0.0;
+  std::uint64_t used = 0;
+
+  bool operator==(const FileMemory&) const = default;
+};
+
+// The bounds a FileMemory is clamped to, stated once.
+inline constexpr int kMaximumRememberedTrack = 63;
+inline constexpr double kMaximumRememberedSubtitleDelay = 60.0;
+inline constexpr double kMinimumRememberedSpeed = 0.25;
+inline constexpr double kMaximumRememberedSpeed = 4.0;
+
 struct PersistentState {
   int volume = 100;
   int performance_profile = 1;
@@ -74,10 +110,16 @@ struct PersistentState {
   // folder (natural order). Default on. Off still lists the folder for Next
   // File / Previous File; only the automatic advance stops.
   bool auto_advance = true;
+  // Per-file memory (FileMemory) also restores the volume and the speed
+  // when these are on. Both default off: a quiet file should not make the
+  // next one quiet, and a lecture at 1.5x is not how a film should open.
+  bool remember_volume = false;
+  bool remember_speed = false;
   // File > Open Recent: absolute local paths, newest first, at most
   // StateStore::kMaxRecentFiles, each within kMaxSourceBytes.
   std::vector<std::string> recent_files;
   std::unordered_map<std::string, ResumePosition> positions;
+  std::unordered_map<std::string, FileMemory> file_memories;
 
   bool operator==(const PersistentState&) const = default;
 };
@@ -165,6 +207,10 @@ class StateStore {
   static constexpr std::size_t kMaxPositions = 200;
   static constexpr std::size_t kMaxSourceBytes = 4096;
   static constexpr std::size_t kMaxRecentFiles = 10;
+  // Per-file memories: at most this many, and at most this many bytes of
+  // their keys and file names together; the least recently used go first.
+  static constexpr std::size_t kMaxFileMemories = 200;
+  static constexpr std::size_t kMaxFileMemoryBytes = 256U * 1024U;
   static constexpr std::uintmax_t kMaxFileBytes = 2U * 1024U * 1024U;
 
   explicit StateStore(std::filesystem::path path = defaultPath());
@@ -181,6 +227,14 @@ class StateStore {
   void noteRecent(const std::string& source);
   void forgetRecent(const std::string& source);
   void clearRecent() { state_.recent_files.clear(); }
+  // nullptr when nothing is remembered for `source`.
+  const FileMemory* memoryFor(const std::string& source) const;
+  // Stores `memory` (clamped) as the newest entry; network URLs and
+  // unstorable keys are ignored.
+  void rememberFile(const std::string& source, FileMemory memory);
+  void forgetFile(const std::string& source) { state_.file_memories.erase(source); }
+  // The same clamps load() applies: what a stored memory may hold.
+  static FileMemory clamped(FileMemory memory);
 
   PersistentState& state() { return state_; }
   const PersistentState& state() const { return state_; }
@@ -192,6 +246,7 @@ class StateStore {
   mutable PersistentState persisted_state_;
   mutable bool rewrite_required_ = false;
   std::uint64_t next_use_ = 1;
+  std::uint64_t next_memory_use_ = 1;
 };
 
 }  // namespace wam

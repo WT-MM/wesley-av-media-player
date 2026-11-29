@@ -9,6 +9,7 @@
 #include "media/live_caption_feed.hpp"
 #include "playback_policy.hpp"
 #include "scroll_gesture.hpp"
+#include "state_store.hpp"
 #include "transport_math.hpp"
 
 #include <QObject>
@@ -329,6 +330,9 @@ public:
   // The native id of audio track `index` (AudioTrackInfo::nativeId), 0 when
   // none is known.
   [[nodiscard]] std::uint64_t audioTrackNativeId(int index) const;
+  // What the per-file memory keeps for the current file right now (the
+  // window stores it on fileMemoryChanged).
+  [[nodiscard]] ::wam::FileMemory fileMemory() const;
 
   void setSource(const QUrl &source);
 
@@ -520,6 +524,9 @@ signals:
   void subtitleDelayChanged();
   void audioTracksChanged();
   void activeAudioTrackChanged();
+  // Something the per-file memory keeps changed for a loaded local file,
+  // and no remembered choice is still waiting to be restored.
+  void fileMemoryChanged();
   // `source` played to its end: the end arrived while the user's intent was
   // to play. Reaching the end by seeking there while paused does not count
   // (Play at the last frame restarts the file instead). Queued, so a handler
@@ -953,6 +960,22 @@ private:
   void resetAudioTracksForMediaChange();
   void refreshAudioTracks();
   void finishNativeAudioSwitch();
+  // --- per-file memory (player_controller_audio.cpp) ----------------------
+  // The memory read at open(), and which parts still wait for the file's
+  // lists (the audio tracks, the subtitle sources and their sidecars).
+  struct PendingMemory {
+    std::string key;
+    ::wam::FileMemory memory;
+    bool audio = false;
+    bool subtitle = false;
+  };
+  std::optional<PendingMemory> pending_memory_;
+  // Reads the memory for `source`, applies volume/speed (when their
+  // preferences are on) and returns the native audio preference.
+  std::optional<std::uint64_t> beginMemoryRestore(const QUrl &source);
+  void restoreRememberedDelay();
+  void restoreRememberedSubtitle();
+  void noteFileMemoryChange();
   int current_chapter_ = -1;
   transport::AbLoop ab_loop_;
   double ab_previous_position_ = 0.0;

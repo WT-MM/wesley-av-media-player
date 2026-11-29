@@ -1,12 +1,17 @@
 // Audio track selection (player_controller.hpp, audio_tracks.hpp).
 #include "player_controller.hpp"
 
+#include "app_settings.hpp"
 #include "audio_tracks.hpp"
+#include "subtitle_sources.hpp"
+
+#include <QFileInfo>
 
 #include <QFile>
 #include <QVariantMap>
 
 #include <algorithm>
+#include <cmath>
 
 namespace wam::qt {
 namespace {
@@ -34,6 +39,13 @@ std::optional<std::filesystem::path> localFile(const QUrl &url) {
   if (!url.isLocalFile() || url.toLocalFile().isEmpty())
     return std::nullopt;
   return std::filesystem::path(QFile::encodeName(url.toLocalFile()).constData());
+}
+
+// AppSettings' memory key: the absolute path, as the resume position's.
+std::string memoryKey(const QUrl &url) {
+  return url.isLocalFile() && !url.toLocalFile().isEmpty()
+             ? QFileInfo(url.toLocalFile()).absoluteFilePath().toUtf8().toStdString()
+             : std::string();
 }
 
 } // namespace
@@ -81,6 +93,9 @@ void PlayerController::refreshAudioTracks() {
       if (selected && *selected == track.nativeId)
         active = static_cast<int>(i);
     }
+    // The remembered track was the open's preference; nothing more to do.
+    if (pending_memory_ && descriptor)
+      pending_memory_->audio = false;
     // The reader saw nothing it knows (or has not finished): the session's
     // own track is the one there is.
     if (next.empty() && selected && descriptor) {
@@ -119,6 +134,14 @@ void PlayerController::refreshAudioTracks() {
                       aid, 0});
       if (aid == playing)
         active = ordinal;
+    }
+    // The remembered track, once mpv has listed the file's tracks.
+    if (pending_memory_ && pending_memory_->audio && count > 0) {
+      pending_memory_->audio = false;
+      const int wanted = pending_memory_->memory.audio_track;
+      if (wanted >= 0 && wanted < static_cast<int>(next.size()) && wanted != active &&
+          mpv_.setTrackSelection("aid", next[static_cast<std::size_t>(wanted)].mpvAid))
+        active = wanted;
     }
     // The file reader numbers the same tracks in the same order; its native
     // ids ride along when both agree on how many there are.
@@ -212,3 +235,101 @@ void PlayerController::finishNativeAudioSwitch() {
 }
 
 } // namespace wam::qt
+
+namespace wam::qt {
+
+std::optional<std::uint64_t> PlayerController::beginMemoryRestore(const QUrl &source) {
+  pending_memory_.reset();
+  const std::optional<::wam::FileMemory> memory =
+      settings_ ? settings_->fileMemory(source) : std::nullopt;
+  if (!memory)
+    return std::nullopt;
+  pending_memory_ = PendingMemory{memoryKey(source), *memory, memory->audio_track >= 0,
+                                  memory->subtitle != ::wam::FileMemory::Subtitle::Unset};
+  // Before the open: the speed decides which route may take the file.
+  if (settings_->rememberVolume() && memory->volume >= 0)
+    setVolume(memory->volume / 100.0);
+  if (settings_->rememberSpeed() && memory->speed > 0.0)
+    setRate(memory->speed);
+  if (memory->audio_track >= 0 && memory->audio_native_id != 0)
+    return memory->audio_native_id;
+  return std::nullopt;
+}
+
+void PlayerController::restoreRememberedDelay() {
+  if (pending_memory_ && !source_.isEmpty() && pending_memory_->key == memoryKey(source_))
+    setSubtitleDelay(pending_memory_->memory.subtitle_delay);
+}
+
+void PlayerController::restoreRememberedSubtitle() {
+  if (!pending_memory_ || !pending_memory_->subtitle || !subtitles_ ||
+      pending_memory_->key != memoryKey(source_))
+    return;
+  pending_memory_->subtitle = false;
+  const ::wam::FileMemory &memory = pending_memory_->memory;
+  using Kind = ::wam::FileMemory::Subtitle;
+  if (memory.subtitle == Kind::Off) {
+    selectSubtitleTrack(SubtitleSources::kOffId);
+    return;
+  }
+  int embedded = 0;
+  for (const SubtitleSources::Source &candidate : subtitles_->sources()) {
+    const bool match =
+        memory.subtitle == Kind::Embedded
+            ? candidate.origin == SubtitleSources::Origin::Embedded &&
+                  embedded++ == memory.subtitle_index
+            : candidate.origin == SubtitleSources::Origin::External &&
+                  candidate.filePath.filename().string() == memory.subtitle_file;
+    if (match) {
+      selectSubtitleTrack(candidate.id);
+      return;
+    }
+  }
+  // Gone (the sidecar was deleted, the file was re-muxed): the file's own
+  // default stands, and the next change is what gets remembered.
+  noteFileMemoryChange();
+}
+
+::wam::FileMemory PlayerController::fileMemory() const {
+  ::wam::FileMemory memory;
+  memory.audio_track = active_audio_track_;
+  memory.audio_native_id = audioTrackNativeId(active_audio_track_);
+  const int active = activeSubtitleTrack();
+  if (active == SubtitleSources::kOffId) {
+    memory.subtitle = ::wam::FileMemory::Subtitle::Off;
+  } else if (subtitles_) {
+    int embedded = 0;
+    for (const SubtitleSources::Source &candidate : subtitles_->sources()) {
+      const bool isEmbedded = candidate.origin == SubtitleSources::Origin::Embedded;
+      if (candidate.id == active) {
+        if (isEmbedded) {
+          memory.subtitle = ::wam::FileMemory::Subtitle::Embedded;
+          memory.subtitle_index = embedded;
+        } else if (candidate.origin == SubtitleSources::Origin::External &&
+                   !candidate.filePath.empty()) {
+          memory.subtitle = ::wam::FileMemory::Subtitle::File;
+          memory.subtitle_file = candidate.filePath.filename().string();
+        }
+        break;
+      }
+      embedded += isEmbedded ? 1 : 0;
+    }
+  }
+  memory.subtitle_delay = subtitle_delay_;
+  memory.volume = static_cast<int>(std::lround(volume_ * 100.0));
+  memory.speed = rate_;
+  return ::wam::StateStore::clamped(memory);
+}
+
+void PlayerController::noteFileMemoryChange() {
+  // Not while a file is opening or re-opening (its lists are being rebuilt),
+  // and not while a remembered choice still waits to be put back: the
+  // default it would otherwise record is exactly what restoring replaces.
+  if (!hasMedia() || loading() || audio_switch_ || !source_.isLocalFile() ||
+      (pending_memory_ && (pending_memory_->audio || pending_memory_->subtitle)))
+    return;
+  emit fileMemoryChanged();
+}
+
+} // namespace wam::qt
+

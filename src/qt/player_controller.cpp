@@ -215,6 +215,12 @@ PlayerController::PlayerController(QObject *parent)
   audio_list_ = std::make_unique<AudioTrackList>(this);
   connect(audio_list_.get(), &AudioTrackList::changed, this,
           [this] { refreshAudioTracks(); });
+  for (const auto signal : {&PlayerController::activeAudioTrackChanged,
+                            &PlayerController::activeSubtitleTrackChanged,
+                            &PlayerController::subtitleDelayChanged,
+                            &PlayerController::volumeChanged,
+                            &PlayerController::rateChanged})
+    connect(this, signal, this, [this] { noteFileMemoryChange(); });
 }
 
 PlayerController::~PlayerController() {
@@ -311,7 +317,8 @@ bool PlayerController::open(const QUrl &source) {
     invalidateNativeSeekIntents();
     // Preparing/retiring a previous file can temporarily pause the engine.
     // A user open always carries fresh autoplay intent.
-    const bool accepted = native_->open(source, 0.0, false);
+    const auto preferred_audio = beginMemoryRestore(source);
+    const bool accepted = native_->open(source, 0.0, false, preferred_audio);
     if (accepted) {
       setLastError({});
       setLastNotice({});
@@ -329,6 +336,7 @@ bool PlayerController::open(const QUrl &source) {
   // A render context is generation-bound: Qt can tear it down while libmpv's
   // asynchronous loadfile command is queued. Keep the newest intent until a
   // command reply confirms that the same renderer generation is still live.
+  static_cast<void>(beginMemoryRestore(source));
   beginMediaTransaction(source);
   mpv_.finishScrubGesture(true);
   updateEof(false);
@@ -2086,6 +2094,11 @@ void PlayerController::attachSidecarSubtitles() {
   for (const std::filesystem::path &file : dropped)
     static_cast<void>(attachSubtitleSource(
         file, static_cast<int>(SubtitleSources::Origin::External), {}, true));
+  // Every source this file will list is listed now; a dropped file wins.
+  if (dropped.empty())
+    restoreRememberedSubtitle();
+  else if (pending_memory_)
+    pending_memory_->subtitle = false;
 }
 
 bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
@@ -2891,6 +2904,7 @@ void PlayerController::updateSource(const QUrl &source) {
   resetAudioTracksForMediaChange();
   clearAbLoop();
   setSubtitleDelay(0.0);
+  restoreRememberedDelay();
   emit sourceChanged();
   if (had_media != hasMedia()) {
     emit hasMediaChanged();

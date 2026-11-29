@@ -20,7 +20,14 @@ namespace {
 
 constexpr std::size_t kMaxLineBytes =
     2U * StateStore::kMaxSourceBytes + 128U;
-constexpr std::size_t kMaxRecords = StateStore::kMaxPositions + 32U;
+constexpr std::size_t kMaxRecords =
+    StateStore::kMaxPositions + StateStore::kMaxFileMemories + 32U;
+
+// What one memory costs against kMaxFileMemoryBytes: its key, its subtitle
+// file name and a fixed allowance for the numbers.
+std::size_t memoryBytes(const std::string& source, const FileMemory& memory) {
+  return source.size() + memory.subtitle_file.size() + 64U;
+}
 
 bool lineSafeSource(std::string_view source) noexcept {
   return std::none_of(source.begin(), source.end(), [](char character) {
@@ -137,8 +144,48 @@ bool parseTheme(std::string_view value, AppearanceTheme& theme) {
   return false;
 }
 
+bool parseMemory(std::string_view line, PersistentState& state,
+                 std::size_t& memory_records, std::size_t& memory_bytes) {
+  if (memory_records == StateStore::kMaxFileMemories) return false;
+  ++memory_records;
+  std::string source;
+  if (!parseQuotedSource(line, source) || source.empty() || !lineSafeSource(source))
+    return false;
+  FileMemory memory;
+  long long audio = 0;
+  unsigned long long audio_id = 0;
+  int subtitle = 0;
+  int subtitle_index = 0;
+  int volume = 0;
+  double delay = 0.0;
+  double speed = 0.0;
+  const auto number = [&line](auto& value) { return parseNumber(takeToken(line), value); };
+  if (!number(audio) || !number(audio_id) || !number(subtitle) || !number(subtitle_index) ||
+      !number(delay) || !number(volume) || !number(speed) ||
+      !std::isfinite(delay) || !std::isfinite(speed))
+    return false;
+  if (!parseQuotedSource(line, memory.subtitle_file) || !lineSafeSource(memory.subtitle_file))
+    return false;
+  trim(line);
+  if (!line.empty()) return false;
+  memory.audio_track = static_cast<int>(std::clamp<long long>(audio, -1, kMaximumRememberedTrack));
+  memory.audio_native_id = audio_id;
+  memory.subtitle = static_cast<FileMemory::Subtitle>(std::clamp(subtitle, 0, 3));
+  memory.subtitle_index = subtitle_index;
+  memory.subtitle_delay = delay;
+  memory.volume = volume;
+  memory.speed = speed;
+  memory.used = memory_records;
+  memory = StateStore::clamped(std::move(memory));
+  memory_bytes += memoryBytes(source, memory);
+  if (memory_bytes > StateStore::kMaxFileMemoryBytes) return false;
+  state.file_memories.insert_or_assign(std::move(source), std::move(memory));
+  return true;
+}
+
 bool parseRecord(std::string_view line, PersistentState& state,
-                 std::size_t& position_records) {
+                 std::size_t& position_records, std::size_t& memory_records,
+                 std::size_t& memory_bytes) {
   const std::string_view key = takeToken(line);
   if (key.empty()) return true;
 
@@ -193,6 +240,14 @@ bool parseRecord(std::string_view line, PersistentState& state,
     state.auto_advance = value != 0;
     return true;
   }
+  if (key == "remember_volume" || key == "remember_speed") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    (key == "remember_volume" ? state.remember_volume : state.remember_speed) = value != 0;
+    return true;
+  }
+  if (key == "memory")
+    return parseMemory(line, state, memory_records, memory_bytes);
   if (key == "scroll_gestures") {
     int value = 0;
     if (!parseNumber(line, value)) return false;
@@ -270,6 +325,8 @@ bool StateStore::load() {
 
   PersistentState loaded;
   std::size_t position_records = 0;
+  std::size_t memory_records = 0;
+  std::size_t memory_bytes = 0;
   std::size_t record_count = 0;
   std::uintmax_t bytes_read = 0;
   std::array<char, kMaxLineBytes + 1U> line_buffer{};
@@ -303,7 +360,7 @@ bool StateStore::load() {
     ++record_count;
     if (!parseRecord(
             std::string_view(line_buffer.data(), line_size), loaded,
-            position_records))
+            position_records, memory_records, memory_bytes))
       valid = false;
   }
 
@@ -318,9 +375,11 @@ bool StateStore::load() {
   if (!valid) {
     loaded.positions.clear();
     loaded.recent_files.clear();
+    loaded.file_memories.clear();
   }
   state_ = std::move(loaded);
   next_use_ = position_records + 1;
+  next_memory_use_ = memory_records + 1;
   rewrite_required_ = !valid;
   if (valid) persisted_state_ = state_;
   return valid;
@@ -350,6 +409,19 @@ bool StateStore::save() const {
             [](const auto* a, const auto* b) {
               return a->second.used < b->second.used;
             });
+  if (snapshot.file_memories.size() > kMaxFileMemories) return false;
+  std::vector<const std::pair<const std::string, FileMemory>*> memories;
+  memories.reserve(snapshot.file_memories.size());
+  for (const auto& entry : snapshot.file_memories) {
+    if (entry.first.empty() || entry.first.size() > kMaxSourceBytes ||
+        !lineSafeSource(entry.first) || !lineSafeSource(entry.second.subtitle_file) ||
+        entry.second.subtitle_file.size() > kMaxSourceBytes)
+      return false;
+    memories.push_back(&entry);
+  }
+  std::sort(memories.begin(), memories.end(), [](const auto* a, const auto* b) {
+    return a->second.used < b->second.used;
+  });
 
   std::error_code error;
   std::filesystem::create_directories(path_.parent_path(), error);
@@ -370,11 +442,20 @@ bool StateStore::save() const {
            << '\n';
     output << "max_volume " << snapshot.maximum_volume << '\n';
     output << "auto_advance " << (snapshot.auto_advance ? 1 : 0) << '\n';
+    output << "remember_volume " << (snapshot.remember_volume ? 1 : 0) << '\n';
+    output << "remember_speed " << (snapshot.remember_speed ? 1 : 0) << '\n';
     for (const std::string& source : snapshot.recent_files)
       output << "recent " << std::quoted(source) << '\n';
     for (const auto* entry : oldest_first)
       output << "position " << std::quoted(entry->first) << ' '
              << entry->second.seconds << '\n';
+    for (const auto* entry : memories) {
+      const FileMemory& m = entry->second;
+      output << "memory " << std::quoted(entry->first) << ' ' << m.audio_track << ' '
+             << m.audio_native_id << ' ' << static_cast<int>(m.subtitle) << ' '
+             << m.subtitle_index << ' ' << m.subtitle_delay << ' ' << m.volume << ' '
+             << m.speed << ' ' << std::quoted(m.subtitle_file) << '\n';
+    }
     output.flush();
     if (!output) return false;
     output.close();
@@ -423,6 +504,62 @@ void StateStore::remember(const std::string& source, double seconds) {
 }
 
 void StateStore::forget(const std::string& source) { state_.positions.erase(source); }
+
+FileMemory StateStore::clamped(FileMemory m) {
+  m.audio_track = std::clamp(m.audio_track, -1, kMaximumRememberedTrack);
+  if (m.audio_track < 0) m.audio_native_id = 0;
+  if (m.subtitle < FileMemory::Subtitle::Unset || m.subtitle > FileMemory::Subtitle::File)
+    m.subtitle = FileMemory::Subtitle::Unset;
+  m.subtitle_index = std::clamp(m.subtitle_index, 0, kMaximumRememberedTrack);
+  // Only a plain name in the media's own folder, as the sidecar search finds.
+  if (m.subtitle != FileMemory::Subtitle::File ||
+      m.subtitle_file.find_first_of("/\\") != std::string::npos ||
+      m.subtitle_file == "." || m.subtitle_file == ".." ||
+      m.subtitle_file.size() > 255U)
+    m.subtitle_file.clear();
+  if (m.subtitle == FileMemory::Subtitle::File && m.subtitle_file.empty())
+    m.subtitle = FileMemory::Subtitle::Unset;
+  if (m.subtitle != FileMemory::Subtitle::Embedded) m.subtitle_index = 0;
+  m.subtitle_delay = std::isfinite(m.subtitle_delay)
+                         ? std::clamp(m.subtitle_delay, -kMaximumRememberedSubtitleDelay,
+                                      kMaximumRememberedSubtitleDelay)
+                         : 0.0;
+  m.volume = m.volume < 0 ? -1 : std::min(m.volume, kMaximumVolumePercent);
+  m.speed = std::isfinite(m.speed) && m.speed > 0.0
+                ? std::clamp(m.speed, kMinimumRememberedSpeed, kMaximumRememberedSpeed)
+                : 0.0;
+  return m;
+}
+
+const FileMemory* StateStore::memoryFor(const std::string& source) const {
+  const auto found = state_.file_memories.find(source);
+  return found == state_.file_memories.end() ? nullptr : &found->second;
+}
+
+void StateStore::rememberFile(const std::string& source, FileMemory memory) {
+  if (source.empty() || source.size() > kMaxSourceBytes ||
+      !lineSafeSource(source) || source.find("://") != std::string::npos)
+    return;
+  memory = clamped(std::move(memory));
+  auto& memories = state_.file_memories;
+  const auto [found, inserted] = memories.try_emplace(source);
+  memory.used = found->second.used;
+  // Re-stamp only when another entry became newer, as remember() does.
+  if (inserted || memory.used + 1 != next_memory_use_) memory.used = next_memory_use_++;
+  found->second = std::move(memory);
+  // Linear scans: bounded by kMaxFileMemories and run only on a change.
+  const auto bytes = [&memories] {
+    std::size_t total = 0;
+    for (const auto& [key, value] : memories) total += memoryBytes(key, value);
+    return total;
+  };
+  while (memories.size() > 1 &&
+         (memories.size() > kMaxFileMemories || bytes() > kMaxFileMemoryBytes)) {
+    memories.erase(std::min_element(
+        memories.begin(), memories.end(),
+        [](const auto& a, const auto& b) { return a.second.used < b.second.used; }));
+  }
+}
 
 void StateStore::noteRecent(const std::string& source) {
   if (source.empty() || source.size() > kMaxSourceBytes ||

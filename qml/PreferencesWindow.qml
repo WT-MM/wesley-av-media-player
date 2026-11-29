@@ -60,6 +60,7 @@ Window {
 
     Flickable {
         id: settingsScroll
+        objectName: "settingsScroll"
         anchors.fill: parent
         contentHeight: settingsColumn.implicitHeight + 48
         boundsBehavior: Flickable.StopAtBounds
@@ -409,6 +410,71 @@ Window {
                 target: appSettings
                 function onAutoAdvanceChanged() {
                     autoAdvanceCheck.checked = appSettings.autoAdvance;
+                }
+            }
+        }
+
+        Item {
+            width: 1
+            height: 8
+        }
+
+        Text {
+            text: "PER-FILE MEMORY"
+            color: prefs.secondary
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+            font.letterSpacing: 0.8
+        }
+
+        Text {
+            width: parent.width
+            text: "Each file remembers its audio track, its subtitle choice and its subtitle delay, and gets them back when you open it again. It can remember its volume and speed too."
+            color: prefs.secondary
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
+        }
+
+        Item {
+            width: 1
+            height: 2
+        }
+
+        CheckBox {
+            id: rememberVolumeCheck
+            objectName: "rememberVolumeCheck"
+            text: "Remember each file's volume"
+            Accessible.name: "Remember each file's volume"
+            // Same binding hazard, same guard as the boxes above.
+            checked: appSettings.rememberVolume
+            onToggled: appSettings.rememberVolume = checked
+
+            palette.text: prefs.foreground
+            palette.windowText: prefs.foreground
+
+            Connections {
+                target: appSettings
+                function onRememberVolumeChanged() {
+                    rememberVolumeCheck.checked = appSettings.rememberVolume;
+                }
+            }
+        }
+
+        CheckBox {
+            id: rememberSpeedCheck
+            objectName: "rememberSpeedCheck"
+            text: "Remember each file's speed"
+            Accessible.name: "Remember each file's speed"
+            checked: appSettings.rememberSpeed
+            onToggled: appSettings.rememberSpeed = checked
+
+            palette.text: prefs.foreground
+            palette.windowText: prefs.foreground
+
+            Connections {
+                target: appSettings
+                function onRememberSpeedChanged() {
+                    rememberSpeedCheck.checked = appSettings.rememberSpeed;
                 }
             }
         }

@@ -151,6 +151,45 @@ void AppSettings::setMaximumVolume(double maximum) {
 
 bool AppSettings::autoAdvance() const { return store_.state().auto_advance; }
 
+bool AppSettings::rememberVolume() const { return store_.state().remember_volume; }
+bool AppSettings::rememberSpeed() const { return store_.state().remember_speed; }
+
+void AppSettings::setRememberVolume(bool enabled) {
+  if (store_.state().remember_volume == enabled)
+    return;
+  store_.state().remember_volume = enabled;
+  emit rememberVolumeChanged();
+  emit edited();
+}
+
+void AppSettings::setRememberSpeed(bool enabled) {
+  if (store_.state().remember_speed == enabled)
+    return;
+  store_.state().remember_speed = enabled;
+  emit rememberSpeedChanged();
+  emit edited();
+}
+
+namespace {
+// The resume position's key (window_manager.cpp's localStateKey).
+std::string memoryKey(const QUrl &source) {
+  if (!source.isLocalFile() || source.toLocalFile().isEmpty())
+    return {};
+  return QFileInfo(source.toLocalFile()).absoluteFilePath().toUtf8().toStdString();
+}
+} // namespace
+
+std::optional<::wam::FileMemory> AppSettings::fileMemory(const QUrl &source) const {
+  const std::string key = memoryKey(source);
+  const ::wam::FileMemory *memory = key.empty() ? nullptr : store_.memoryFor(key);
+  return memory ? std::optional(*memory) : std::nullopt;
+}
+
+void AppSettings::rememberFileMemory(const QUrl &source, const ::wam::FileMemory &memory) {
+  if (const std::string key = memoryKey(source); !key.empty())
+    store_.rememberFile(key, memory);
+}
+
 void AppSettings::setAutoAdvance(bool enabled) {
   if (store_.state().auto_advance == enabled)
     return;

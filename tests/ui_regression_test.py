@@ -653,5 +653,82 @@ elif case == 'audiotracks':
         shots.mkdir(parents=True, exist_ok=True)
         run('audiotracks-shot-' + theme, clips['mkv'], f'pause:0@2400,controls:0:1@100,menuclick:Track 2@100,'
             f'grab:0:{shots}/switching-{theme}.png@150', ms=5000, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
+elif case == 'filememory':
+    # Per-file memory: a file opened again gets its audio track, subtitle
+    # choice and subtitle delay back on both routes (embedded and sidecar
+    # subtitles); volume and speed only with their preferences on. The A-B
+    # loop is not remembered.
+    folder = root / 'memory'
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    base = root / 'memory-base.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30',
+                    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
+                    '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=48000', '-t', '20',
+                    '-map', '0', '-map', '1', '-map', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '60',
+                    '-c:a', 'aac', '-ac', '2', '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=fre',
+                    str(base)], check=True, timeout=120)
+    for lang, text in (('eng', 'English line'), ('ger', 'German line')):
+        (root / f'memory-{lang}.srt').write_text(f'1\n00:00:00,000 --> 00:00:19,900\n{text}\n')
+    mkv = folder / 'movie.mkv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(base), '-i', str(root / 'memory-eng.srt'),
+                    '-i', str(root / 'memory-ger.srt'), '-map', '0', '-map', '1', '-map', '2', '-c', 'copy',
+                    '-c:s', 'srt', '-metadata:s:s:0', 'language=eng', '-metadata:s:s:1', 'language=ger',
+                    str(mkv)], check=True, timeout=60)
+    wmv = folder / 'clip.wmv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(base), '-map', '0', '-c:v', 'wmv2', '-c:a', 'wmav2',
+                    str(wmv)], check=True, timeout=120)
+    (folder / 'clip.fr.srt').write_text('1\n00:00:00,000 --> 00:00:19,900\nFrench sidecar\n')
+    subs = lambda reports: of(reports, 'test_subtitles')
+    audio = lambda reports: of(reports, 'test_audio')
+    def active_label(row):
+        return next((t['label'] for t in row['tracks'] if t['id'] == row['active']), None)
+    plans = [('native', mkv, 'menuclick:German@100,' + 'key:0:X@40,' * 5, 'German', 0.5),
+             ('mpv', wmv, 'menuclick:clip.fr.srt@100,' + 'key:0:Z@40,' * 3, 'clip.fr.srt', -0.3)]
+    for route, clip, choose, label, delay in plans:
+        home = root / f'memory-home-{route}'
+        shutil.rmtree(home, ignore_errors=True)
+        state_dir = home / 'Library' / 'Application Support' / 'WAM'
+        state_dir.mkdir(parents=True)
+        (state_dir / 'state.tsv').write_text('remember_volume 1\n')
+        _, reports, samples = run(f'{case}-{route}-first', clip,
+                                  'report@2600,menuclick:Track 2@100,' + choose +
+                                  'volume:0:0.45@3000,rate:0:1.5@100,gototime:0:4@100,key:0:L@600,'
+                                  'gototime:0:6@100,key:0:L@600,report@400', ms=9000, home=home)
+        check(any(s['backend'] == route for s in samples), f'{route}: plays on the {route} route')
+        first = subs(reports)[-1]
+        check(audio(reports)[-1]['active'] == 1 and active_label(first) == label and
+              abs(first['delay'] - delay) < 1e-6, f'{route}: the choices were made: {audio(reports)[-1]} {first}')
+        saved = (state_dir / 'state.tsv').read_text()
+        check('memory "' in saved, f'{route}: the memory is saved: {saved}')
+        _, reports, samples = run(f'{case}-{route}-second', clip, 'report@3400', ms=4500, home=home)
+        again, track, row = subs(reports)[-1], audio(reports)[-1], windows(reports)[-1]
+        check(track['active'] == 1, f'{route}: the audio track comes back: {track}')
+        check(active_label(again) == label and abs(again['delay'] - delay) < 1e-6,
+              f'{route}: the subtitle choice and delay come back: {again}')
+        check(abs(row['volume'] - 0.45) < 0.01, f'{route}: the volume comes back with its preference on: {row}')
+        check(abs(row['rate'] - 1) < 1e-6, f'{route}: the speed does not without its preference: {row}')
+        check(of(reports, 'test_abloop')[-1]['a'] < 0, f'{route}: the A-B loop is not remembered')
+    # With "remember speed" on, the speed comes back too.
+    home = root / 'memory-home-native'
+    state = home / 'Library' / 'Application Support' / 'WAM' / 'state.tsv'
+    state.write_text(state.read_text().replace('remember_speed 0', 'remember_speed 1'))
+    _, reports, _ = run(f'{case}-speed', mkv, 'rate:0:1.5@2600,report@1500', ms=4500, home=home)
+    _, reports, _ = run(f'{case}-speed-again', mkv, 'report@3000', ms=4000, home=home)
+    check(abs(windows(reports)[-1]['rate'] - 1.5) < 1e-6, 'The speed comes back with its preference on')
+    # A corrupt memory record costs only the cache data.
+    state.write_text('volume 61\nmemory "' + str(mkv) + '" 1 2 3\n')
+    _, reports, _ = run(f'{case}-corrupt', mkv, 'report@2600', ms=3500, home=home)
+    check(audio(reports)[-1]['active'] == 0 and subs(reports)[-1]['delay'] == 0,
+          'A corrupt memory record is ignored')
+    # Preferences, both themes: the new section.
+    shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'file-memory'
+    shots.mkdir(parents=True, exist_ok=True)
+    for theme in ('light', 'dark'):
+        home = root / f'memory-prefs-{theme}'
+        (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
+        (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\nremember_volume 1\n')
+        run(f'{case}-prefs-{theme}', [], f'prefs@1200,prefsscroll:1@800,prefsgrab:{shots}/preferences-{theme}.png@400', ms=3500,
+            home=home)
 else:
     raise AssertionError(case)
