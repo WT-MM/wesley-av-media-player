@@ -5,6 +5,7 @@
 #include "support/property.hpp"
 #include "support/ts_builder.hpp"
 
+#include <algorithm>
 #include <memory>
 #include <variant>
 #include <vector>
@@ -392,6 +393,127 @@ void seeksPastTheTimestampWrapKeepTheTimeline() {
   });
 }
 
+constexpr std::uint16_t kAudioPid = 0x101;
+constexpr std::uint64_t kAudioFrameTicks = 1'920;  // 1024 frames at 48 kHz
+
+// One ADTS AAC-LC 48 kHz stereo frame of `size` bytes.
+Bytes adtsFrame(Random& random, std::size_t size) {
+  Bytes frame;
+  ts::put(frame, {0xFF, 0xF1, 0x4C,
+                  0x80U | static_cast<unsigned>((size >> 11) & 3U),
+                  static_cast<unsigned>((size >> 3) & 0xFFU),
+                  static_cast<unsigned>(((size & 7U) << 5) | 0x1FU), 0xFC});
+  while (frame.size() < size) {
+    frame.push_back(static_cast<std::byte>(random.range(1, 0xFE)));
+  }
+  return frame;
+}
+
+struct AudioWalk {
+  std::vector<std::int64_t> pts;
+  std::string failure;
+};
+
+// Video and one-frame-per-PES ADTS audio, interleaved in time order.
+Bytes muxWithAudio(Random& random, const Stream& stream) {
+  ts::Mux out;
+  out.tables(kVideoPid, {{0x1B, kVideoPid}, {0x0F, kAudioPid}});
+  const std::uint64_t end =
+      stream.firstPts + stream.units.size() * kFrameTicks;
+  std::uint64_t audio = stream.firstPts;
+  for (std::size_t k = 0; k < stream.units.size(); ++k) {
+    const std::uint64_t pts = stream.firstPts + k * kFrameTicks;
+    out.write(kVideoPid,
+              ts::pes(0xE0, pts % kWrap, std::nullopt, stream.units[k].bytes),
+              (pts - 63'000) % kWrap, stream.units[k].key);
+    for (; audio < pts + kFrameTicks && audio < end; audio += kAudioFrameTicks) {
+      const Bytes frame =
+          adtsFrame(random, static_cast<std::size_t>(random.range(60, 400)));
+      out.write(kAudioPid, ts::pes(0xC0, audio % kWrap, std::nullopt, frame));
+    }
+  }
+  return out.take();
+}
+
+AudioWalk walkAudio(const Bytes& file, MediaTime target, std::size_t limit) {
+  AudioWalk result;
+  const MpegTsPrepareOutcome prepared = prepareMpegTs(
+      std::make_shared<ts::MemoryReader>(file), "property.ts", {});
+  if (prepared.asset == nullptr) {
+    result.failure = "prepare: " + prepared.message;
+    return result;
+  }
+  const MpegTsPlanOutcome plan =
+      prepared.asset->planGeneration(target, MediaSeekMode::Accurate);
+  std::unique_ptr<MpegTsCursor> cursor =
+      plan.plan ? prepared.asset->makeAudioCursor(*plan.plan) : nullptr;
+  if (cursor == nullptr) {
+    result.failure = "plan: " + plan.message;
+    return result;
+  }
+  while (result.pts.size() < limit) {
+    MpegTsCursorReadResult read = cursor->readNext();
+    const auto* sample = std::get_if<MpegTsCompressedSample>(&read);
+    if (sample == nullptr) {
+      break;
+    }
+    const auto ticks = mediaTimeToTicks(sample->presentationTime, kTimestampHz,
+                                        1, TickRounding::Exact);
+    result.pts.push_back(ticks ? *ticks + prepared.asset->originTick() : -1);
+  }
+  return result;
+}
+
+// TS-05 (control for NEW-2): on a stream that does not wrap, the audio units a
+// seek reads are units of the origin walk, stamped identically. This is the
+// rule NEW-2 breaks; it holding here shows the generator and oracle are sound.
+// NEW-2: KNOWN FAILURE, the audio half of NEW-1. makeAudioCursor also starts a
+// fresh unwrapper, so audio read after a seek past the wrap is stamped 2^33
+// ticks early too.
+bool audioSeekKeepsTheTimeline(Random& random, std::ostream& describe,
+                               bool wrap) {
+  Stream stream = makeStream(random);
+  const std::size_t count = stream.units.size();
+  std::size_t key = count - 1;
+  while (!stream.units[key].key) {
+    --key;
+  }
+  if (key == 0) {
+    return true;
+  }
+  stream.firstPts =
+      wrap ? kWrap - static_cast<std::uint64_t>(random.range(
+                         1, static_cast<std::int64_t>(key * kFrameTicks)))
+           : static_cast<std::uint64_t>(random.range(100'000, 1 << 30));
+  const Bytes file = muxWithAudio(random, stream);
+  const MediaTime target{static_cast<std::int64_t>(key * kFrameTicks),
+                         kTimestampHz};
+  describe << count << " video units, first PTS " << stream.firstPts
+           << ", seek to keyframe unit " << key;
+  const AudioWalk all = walkAudio(file, MediaTime{0, 1}, 100'000);
+  const AudioWalk got = walkAudio(file, target, 3);
+  if (all.pts.empty() || got.pts.empty()) {
+    describe << "; no audio read " << all.failure << ' ' << got.failure;
+    return false;
+  }
+  for (std::size_t i = 0; i < got.pts.size(); ++i) {
+    const auto found = std::find(all.pts.begin(), all.pts.end(), got.pts[i]);
+    if (found == all.pts.end()) {
+      describe << "; audio unit after the seek is stamped " << got.pts[i]
+               << ", which no unit of the origin walk carries (those run "
+               << all.pts.front() << ".." << all.pts.back() << ")";
+      return false;
+    }
+  }
+  // The audio generation starts where the video one does in the file, so its
+  // first unit is near the target on either side, never a second away.
+  const std::int64_t absolute =
+      static_cast<std::int64_t>(stream.firstPts + key * kFrameTicks);
+  describe << "; first audio unit " << got.pts[0];
+  return got.pts[0] < absolute + kTimestampHz &&
+         got.pts[0] > absolute - kTimestampHz;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -399,6 +521,17 @@ int main(int argc, char** argv) {
     seeksPastTheTimestampWrapKeepTheTimeline();
     return failures != 0 ? EXIT_FAILURE : EXIT_SUCCESS;
   }
+  if (argc == 2 && std::string(argv[1]) == "--known-failure-audio") {
+    forAll("NEW-2 an audio seek past the 33-bit wrap keeps the timeline",
+           0x9101, 100, [](Random& random, std::ostream& describe) {
+             return audioSeekKeepsTheTimeline(random, describe, true);
+           });
+    return failures != 0 ? EXIT_FAILURE : EXIT_SUCCESS;
+  }
+  forAll("TS-05 an audio seek reads units of the origin walk", 0x7505, 100,
+         [](Random& random, std::ostream& describe) {
+           return audioSeekKeepsTheTimeline(random, describe, false);
+         });
   accessUnitsSurviveAnyPesCut();
   if (failures != 0) {
     std::cerr << failures << " MPEG-TS bug propert(ies) failed\n";

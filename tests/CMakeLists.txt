@@ -254,8 +254,10 @@ if(TARGET wam_native_core)
   # run and delete this registration.
   add_test(NAME bug_properties_mpegts_known_failures
     COMMAND wam_bug_properties_mpegts_test --known-failures)
-  set_tests_properties(bug_properties_mpegts_known_failures PROPERTIES
-    WILL_FAIL TRUE)
+  add_test(NAME bug_properties_mpegts_known_failure_audio
+    COMMAND wam_bug_properties_mpegts_test --known-failure-audio)
+  set_tests_properties(bug_properties_mpegts_known_failures
+    bug_properties_mpegts_known_failure_audio PROPERTIES WILL_FAIL TRUE)
   add_executable(wam_bug_properties_time_test bug_properties_time_test.cpp)
   target_link_libraries(wam_bug_properties_time_test PRIVATE wam_native_core)
   add_test(NAME bug_properties_time COMMAND wam_bug_properties_time_test)
@@ -763,6 +765,14 @@ if(APPLE)
     set_tests_properties(macos_matroska_media_source PROPERTIES
       TIMEOUT 120
       SKIP_RETURN_CODE 77)
+
+    # Bug properties over the backend's pure helpers (docs/bug-properties.md).
+    add_executable(wam_bug_properties_platform_test
+      bug_properties_platform_test.cpp)
+    target_link_libraries(wam_bug_properties_platform_test PRIVATE
+      wam_macos_native_backend)
+    add_test(NAME bug_properties_platform
+      COMMAND wam_bug_properties_platform_test)
 
     add_executable(wam_mpegts_media_source_test mpegts_media_source_test.mm)
     target_link_libraries(wam_mpegts_media_source_test PRIVATE wam_macos_native_backend)
