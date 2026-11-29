@@ -14,6 +14,8 @@
 #include "support/vorbis_builder.hpp"
 #include "support/property.hpp"
 
+#include <cmath>
+
 namespace {
 
 using wam::test::Random;

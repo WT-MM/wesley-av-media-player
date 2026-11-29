@@ -28,6 +28,23 @@ constexpr std::size_t kMaximumBitmapBlockBytes{1024U * 1024U};
 // pathological file from being walked forever.
 constexpr std::size_t kMaximumBitmapBlocks{32'768};
 
+// Latest block time admitted, ~73 years. Deliberately far below INT64_MAX so
+// that start + duration, and the decoders' later small offsets, cannot
+// overflow either; a time past it is refused rather than wrapped.
+constexpr std::int64_t kMaximumBlockNanoseconds{INT64_MAX / 4};
+
+// ticks * scale in nanoseconds, exact in 128 bits like the demuxer's own
+// timing, or empty when negative or past kMaximumBlockNanoseconds.
+[[nodiscard]] std::optional<std::int64_t>
+blockNanoseconds(__int128 ticks, std::int64_t scale) noexcept {
+  if (ticks < 0 || scale <= 0 || ticks > kMaximumBlockNanoseconds)
+    return std::nullopt;
+  const __int128 value = ticks * scale;
+  if (value > kMaximumBlockNanoseconds)
+    return std::nullopt;
+  return static_cast<std::int64_t>(value);
+}
+
 // A subtitle read opens its own reader, so it shares no descriptor and no
 // state with playback. An empty file has no subtitles to read.
 [[nodiscard]] std::shared_ptr<StableFileReader> openSubtitleFile(
@@ -95,14 +112,12 @@ class HeaderVisitor final : public Visitor {
 
   // The whole point of the header pass: stop before any Cluster is entered.
   VisitorAction onCluster(const Cluster&) noexcept override {
-    reachedCluster = true;
     return stopAtFirstCluster ? VisitorAction::Stop : VisitorAction::Continue;
   }
 
   std::vector<SubtitleTrackInfo> tracks;
   std::vector<TrackShape> shapes;
   std::uint64_t timestampScaleNanoseconds{1'000'000};
-  bool reachedCluster{false};
   bool allocationFailure{false};
   bool stopAtFirstCluster{true};
   // Set by the bitmap loader before parsing: the one track whose CodecPrivate
@@ -168,16 +183,14 @@ class CueVisitor final : public Visitor {
 
     // Ticks are signed on the relative side; a Block may legally precede its
     // Cluster's own timestamp.
-    const std::int64_t tick =
-        static_cast<std::int64_t>(*clusterTimestampTick_) +
-        static_cast<std::int64_t>(header.relativeTimestamp);
-    if (tick < 0)
-      return VisitorAction::Continue;
     const std::int64_t scale =
         static_cast<std::int64_t>(timestampScaleNanoseconds_);
-    if (scale <= 0)
+    const auto startTime = blockNanoseconds(
+        static_cast<__int128>(*clusterTimestampTick_) + header.relativeTimestamp,
+        scale);
+    if (!startTime)
       return VisitorAction::Continue;
-    const std::int64_t start = tick * scale;
+    const std::int64_t start = *startTime;
 
     // Refuse to show rather than fail: a text Block with no stateable duration
     // has no honest on-screen lifetime, and guessing one puts a stale line
@@ -185,9 +198,9 @@ class CueVisitor final : public Visitor {
     // muxed as BlockGroups), then the track's DefaultDuration.
     std::int64_t duration = 0;
     if (group.duration) {
-      duration = static_cast<std::int64_t>(*group.duration) * scale;
+      duration = blockNanoseconds(*group.duration, scale).value_or(0);
     } else if (defaultDurationNanoseconds_ && *defaultDurationNanoseconds_ > 0) {
-      duration = static_cast<std::int64_t>(*defaultDurationNanoseconds_);
+      duration = blockNanoseconds(*defaultDurationNanoseconds_, 1).value_or(0);
     }
     if (duration <= 0) {
       ++skippedWithoutDuration;
@@ -278,16 +291,14 @@ class BitmapCueVisitor final : public Visitor {
     if (!clusterTimestampTick_)
       return VisitorAction::Continue;
 
-    const std::int64_t tick =
-        static_cast<std::int64_t>(*clusterTimestampTick_) +
-        static_cast<std::int64_t>(header.relativeTimestamp);
-    if (tick < 0)
-      return VisitorAction::Continue;
     const std::int64_t scale =
         static_cast<std::int64_t>(timestampScaleNanoseconds_);
-    if (scale <= 0)
+    const auto startTime = blockNanoseconds(
+        static_cast<__int128>(*clusterTimestampTick_) + header.relativeTimestamp,
+        scale);
+    if (!startTime)
       return VisitorAction::Continue;
-    const std::int64_t start = tick * scale;
+    const std::int64_t start = *startTime;
 
     // Unlike a text Block, a bitmap Block with no duration is NOT dropped: both
     // formats carry their own end -- PGS as a later display set that clears the
@@ -296,9 +307,9 @@ class BitmapCueVisitor final : public Visitor {
     // ignores it.
     std::int64_t duration = 0;
     if (group.duration) {
-      duration = static_cast<std::int64_t>(*group.duration) * scale;
+      duration = blockNanoseconds(*group.duration, scale).value_or(0);
     } else if (defaultDurationNanoseconds_ && *defaultDurationNanoseconds_ > 0) {
-      duration = static_cast<std::int64_t>(*defaultDurationNanoseconds_);
+      duration = blockNanoseconds(*defaultDurationNanoseconds_, 1).value_or(0);
     }
 
     const ByteRange payload = frames.front().bytes;

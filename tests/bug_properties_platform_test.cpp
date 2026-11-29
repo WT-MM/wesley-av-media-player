@@ -184,8 +184,8 @@ std::string spelled(CFStringRef value) {
 // route can spell round-trips through its CoreMedia extension; and wherever
 // CoreVideo itself names a code point, the decoder route reads that name as
 // exactly the value the ISO mapping gives -- so no container is wider or
-// narrower than the AVFoundation route on any code. One stated exception:
-// transfers 14 and 15, below.
+// narrower than the AVFoundation route on any code, transfers 14 and 15
+// included (CoreVideo names them ITU_R_709_2; the ISO mapping reads Bt709).
 void isoColourCodesAgreeWithCoreVideo() {
   using namespace wam::macos;
   int failed = 0;
@@ -237,12 +237,7 @@ void isoColourCodesAgreeWithCoreVideo() {
             static_cast<int>(primaries),
             colorPrimariesExtension(primaries) != nullptr);
     }
-    // Stated exception: CoreVideo names the BT.2020 transfers 14 and 15
-    // ITU_R_709_2, but media_iso_color.hpp deliberately leaves them refused
-    // until a fixture proves how they present (see the findings in
-    // docs/bug-properties.md).
-    if (CFStringRef name = CVTransferFunctionGetStringForIntegerCodePoint(code);
-        name != nullptr && code != 14 && code != 15) {
+    if (CFStringRef name = CVTransferFunctionGetStringForIntegerCodePoint(code)) {
       check("transfer", name, value(transferFunctionForExtension(name)),
             static_cast<int>(transfer),
             transferFunctionExtension(transfer) != nullptr);

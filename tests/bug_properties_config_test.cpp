@@ -120,7 +120,7 @@ void vpcCFactsAreTheRecordsFacts() {
          [](Random& random, std::ostream& describe) {
     std::array<std::uint8_t, kVideoCodecVpcCBytes> record{};
     constexpr std::uint8_t kPrimaries[] = {1, 2, 5, 6, 9, 22};
-    constexpr std::uint8_t kTransfers[] = {1, 2, 6, 13, 14, 16, 18};
+    constexpr std::uint8_t kTransfers[] = {1, 2, 6, 13, 14, 15, 16, 18};
     constexpr std::uint8_t kMatrices[] = {0, 1, 2, 5, 6, 9};
     record[0] = random.chance(15, 16) ? 1U : 0U;
     record[3] = random.chance(15, 16) ? 0U : 1U;
@@ -146,12 +146,14 @@ void vpcCFactsAreTheRecordsFacts() {
     limits.admitHighDynamicRangeColor = hdr;
     const auto inspection = inspectVideoCodecConfiguration(
         MediaCodec::Vp9, MediaCodecConfigurationKind::VpcC, bytes, limits);
-    // Model. SDR: the BT.709 or BT.601 families or unspecified.
+    // Model. SDR: the BT.709 or BT.601 families or unspecified; the BT.709
+    // curve is transfer 1, 6 or BT.2020's 10/12-bit forms 14 and 15.
     const std::uint8_t p = record[7], t = record[8], m = record[9];
-    const bool sdr = (p == 1 || p == 2 || p == 6) && (t == 1 || t == 2 || t == 6) &&
+    const bool curve709 = t == 1 || t == 6 || t == 14 || t == 15;
+    const bool sdr = (p == 1 || p == 2 || p == 6) && (curve709 || t == 2) &&
                      (m == 1 || m == 2 || m == 5 || m == 6);
     const bool hdrOk = (p == 1 || p == 2 || p == 9) &&
-                       (t == 1 || t == 2 || t == 16 || t == 18) &&
+                       (curve709 || t == 2 || t == 16 || t == 18) &&
                        (m == 1 || m == 2 || m == 5 || m == 6 || m == 9);
     const bool want = record[0] == 1U && record[3] == 0U &&
                       ((profile == 0 && depth == 8) || (profile == 2 && depth == 10)) &&
@@ -463,14 +465,16 @@ bool colourAdmitted(const VideoCodecColorFacts& color, bool hdr) {
   const unsigned p = color.colorPrimaries, t = color.transferCharacteristics,
                  m = color.matrixCoefficients;
   const bool matrix = m == 1 || m == 2 || m == 5 || m == 6;
-  if ((p == 1 || p == 2 || p == 6) && (t == 1 || t == 2 || t == 6) && matrix) return true;
-  return hdr && (p == 1 || p == 2 || p == 9) && (t == 1 || t == 2 || t == 16 || t == 18) &&
+  // The BT.709 curve: 1, 6, and BT.2020's 10/12-bit forms 14 and 15.
+  const bool curve709 = t == 1 || t == 6 || t == 14 || t == 15;
+  if ((p == 1 || p == 2 || p == 6) && (curve709 || t == 2) && matrix) return true;
+  return hdr && (p == 1 || p == 2 || p == 9) && (curve709 || t == 2 || t == 16 || t == 18) &&
          (matrix || m == 9);
 }
 
 VideoCodecColorFacts randomColour(Random& random) {
   constexpr std::uint8_t kPrimaries[] = {1, 2, 5, 6, 9};
-  constexpr std::uint8_t kTransfers[] = {1, 2, 6, 14, 16, 18};
+  constexpr std::uint8_t kTransfers[] = {1, 2, 6, 14, 15, 16, 18};
   constexpr std::uint8_t kMatrices[] = {1, 2, 5, 6, 9};
   VideoCodecColorFacts color;
   color.colorDescriptionPresent = random.chance(2, 3);

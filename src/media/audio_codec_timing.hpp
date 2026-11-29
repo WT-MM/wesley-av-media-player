@@ -73,6 +73,11 @@ inline constexpr std::size_t kAacSeekBackoffPackets{4};
 // AacPacketTimeline separately proves explicit edit boundaries and their exact
 // trim/silence extents; ordinary jitter cannot re-anchor cumulative drift.
 inline constexpr std::int64_t kAacPacketGridResidualFrames = 256;
+// AacPacketTimeline::append relies on this: a stamp later than its
+// predecessor's lies less than one access unit before that predecessor's grid
+// slot, so a re-anchor can shorten at most the one preceding packet.
+static_assert(kAacPacketGridResidualFrames > 0 &&
+              kAacPacketGridResidualFrames < codec::kAacLcSamplesPerAccessUnit);
 [[nodiscard]] constexpr std::optional<MediaTime> projectAacPacketGrid(
     MediaTime observed, std::int64_t originFrame, std::uint64_t ordinal,
     std::uint32_t rate) noexcept {

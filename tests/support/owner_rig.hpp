@@ -17,6 +17,7 @@
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <variant>
 #include <vector>
 
 namespace wam::macos {
@@ -42,6 +43,28 @@ struct NativePlaybackOwnerRouterTestAccess {
                          owner.nextTick())
         .action->runState;
   }
+  // The router through Prepared only, for a test that delivers Started itself.
+  static media::native_playback::Start prepare(NativePlaybackOwner& owner) {
+    namespace router = media::playback_router;
+    auto& route = owner.router_;
+    const auto prepare =
+        route.open({{1}, router::Route::NativeEligibleLocal, 0, false},
+                   owner.nextTick())
+            .action->prepare;
+    return route
+        .onNativePrepared({prepare.stamp, prepare.sourceKey,
+                           {30, true, true}, prepare.reservedGeneration},
+                          owner.nextTick())
+        .action->start;
+  }
+  // The router half of a seek issued from a Started handler.
+  static bool seek(NativePlaybackOwner& owner) {
+    namespace router = media::playback_router;
+    auto transition = owner.router_.commitSeek(
+        {{1}, {1}, media::MediaTime{5, 2}, 0}, owner.nextTick());
+    return transition.action &&
+           transition.action->kind == router::ActionKind::NativeCommitSeek;
+  }
   // What beginNativePrepare does on success, minus the factory: reserve the
   // retirement slot, then own the session. No observation edge is bound, so
   // the session's own facts never reach the owner; the test delivers facts.
@@ -61,8 +84,19 @@ class OwnerHost final : public wam::macos::NativePlaybackOwner {
  public:
   using Owner = wam::macos::NativePlaybackOwner;
   std::vector<char> events;
+  // When set, the host reenters on Started the way a controller handler does
+  // when it seeks as the open lands.
+  bool seekOnStarted{false};
   wam::media::native_playback::SetRunState activate() {
     return wam::macos::NativePlaybackOwnerRouterTestAccess::activate(*this);
+  }
+  wam::media::native_playback::Start prepareOnly() {
+    return wam::macos::NativePlaybackOwnerRouterTestAccess::prepare(*this);
+  }
+  void reenterWithSeek() {
+    if (!wam::macos::NativePlaybackOwnerRouterTestAccess::seek(*this)) {
+      events.push_back('x');
+    }
   }
   void deliver(wam::macos::NativeMediaSessionObservations observations) {
     consumeObservations(std::move(observations));
@@ -135,9 +169,13 @@ class OwnerHost final : public wam::macos::NativePlaybackOwner {
   void ownerNotice(const char*) override {}
   void seekProgress(std::uint64_t) override {}
   void commitFailed(std::uint64_t, std::uint64_t) override {}
-  void publishLifecycle(const wam::macos::NativeMediaSessionFact&,
+  void publishLifecycle(const wam::macos::NativeMediaSessionFact& fact,
                         bool) override {
     events.push_back('L');
+    if (seekOnStarted &&
+        std::holds_alternative<wam::media::native_playback::Started>(fact)) {
+      reenterWithSeek();
+    }
   }
   void publishRunState(
       const wam::macos::NativeMediaSessionRunStateApplied&) override {

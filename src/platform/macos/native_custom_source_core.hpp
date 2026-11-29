@@ -725,7 +725,6 @@ class NativeSourceCore {
 //   prepare(path, options, token)  (unless Derived supplies prepareAsset with
 //                          the same shape)
 //   adoptContext(path, options, asset)
-//   noteCursorCreationAttempt(context) / noteCursorStarted(context)
 //   videoOrigin(asset)     the first video access unit's time, or empty when
 //                          the container states none
 //   mergeOrderKey(sample)  THE A/V MERGE KEY (see readNext)
@@ -1063,7 +1062,6 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
     // a selected video track; one that requires video always asks, and takes
     // the demuxer's refusal as its own.
     if (descriptor->selectedVideo || Traits::kVideoRequired) {
-      Traits::noteCursorCreationAttempt(*context);
       videoCursor = asset->makeVideoCursor(plan);
       if (videoCursor == nullptr) {
         started.status = media::MediaSourceOpenStatus::Failed;
@@ -1071,10 +1069,8 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
         withdrawFailedOperation();
         return started;
       }
-      Traits::noteCursorStarted(*context);
     }
     if (descriptor->selectedAudio) {
-      Traits::noteCursorCreationAttempt(*context);
       audioCursor = asset->makeAudioCursor(plan);
       if (audioCursor == nullptr) {
         started.status = media::MediaSourceOpenStatus::Failed;
@@ -1082,7 +1078,6 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
         withdrawFailedOperation();
         return started;
       }
-      Traits::noteCursorStarted(*context);
     }
 
     if (!this->stageAdmissionHeads(&started.error)) {

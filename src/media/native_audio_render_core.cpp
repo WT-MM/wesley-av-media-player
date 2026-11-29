@@ -773,7 +773,6 @@ NativeAudioRenderResult NativeAudioRenderCore::render(
       running_ = false;
       pause_fact_published_ = true;
       result.pauseBoundary = true;
-      saturatingAdd(pause_boundaries_, 1);
     }
     next_discontinuous_ = true;
     prior_sample_time_valid_ = false;
@@ -1245,7 +1244,6 @@ NativeAudioRenderResult NativeAudioRenderCore::render(
     result.committed = true;
     segment_serial_ = segment.serial;
     silenceAll();
-    saturatingAdd(metadata_corrections_, 1);
     next_discontinuous_ = true;
     prior_sample_time_valid_ = false;
     return result;
@@ -1342,7 +1340,6 @@ NativeAudioRenderResult NativeAudioRenderCore::render(
   result.declaredSilenceFrames = result.advancedSilentFrames;
   result.bufferedPcmFramesAfter -= result.pcmFrames;
   if (declaredSilenceFrames != 0) {
-    saturatingAdd(declared_silence_callbacks_, 1);
     saturatingAdd(declared_silence_frames_, declaredSilenceFrames);
   }
   applyGain(interleavedStereoOutput.first(outputSamples),
@@ -1387,15 +1384,10 @@ NativeAudioRenderStats NativeAudioRenderCore::stats() const noexcept {
       underrun_callbacks_.load(std::memory_order_relaxed);
   result.clockAdvancedUnderruns =
       clock_advanced_underruns_.load(std::memory_order_relaxed);
-  result.declaredSilenceCallbacks =
-      declared_silence_callbacks_.load(std::memory_order_relaxed);
   result.declaredSilenceFrames =
       declared_silence_frames_.load(std::memory_order_relaxed);
   result.retiredLateFrames =
       retired_late_frames_.load(std::memory_order_relaxed);
-  result.metadataCorrections =
-      metadata_corrections_.load(std::memory_order_relaxed);
-  result.pauseBoundaries = pause_boundaries_.load(std::memory_order_relaxed);
   result.endOfStreamFacts = eof_facts_.load(std::memory_order_relaxed);
   result.stretchedCallbacks =
       stretched_callbacks_.load(std::memory_order_relaxed);

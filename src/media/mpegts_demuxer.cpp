@@ -155,6 +155,11 @@ struct StreamWalk {
   // bytes before the first boundary are the tail of an unseen unit.
   std::optional<std::uint32_t> anchorSkip;
   bool synced{false};
+  // Synced, but the first PES's ES bytes are not yet in view (its header is
+  // longer than the packet that opened it).
+  bool opening{false};
+  // Bytes of the current PES header still to skip in the following packets.
+  std::uint32_t pesHeaderRemaining{0};
   std::uint64_t anchorEs{0};
   bool awaitingAnchor{false};
   // A unit whose start was found by guessing what came before it is dropped
@@ -195,6 +200,12 @@ struct StreamWalk {
   };
   std::array<PacketSpan, 8> spans{};
   std::uint32_t spanCount{0};
+  // A second unit finished by the same packet, which every caller takes
+  // before it feeds the next one. It happens when the first unit's successor
+  // began with a start code straddling the PES boundary -- so that successor
+  // commenced in, and owns the timestamp of, the PREVIOUS PES -- and is short
+  // enough that the next boundary falls in the same TS packet.
+  std::optional<MpegTsCompressedSample> held;
 
   void beginUnit(std::uint64_t offset) noexcept {
     firstPacketOffset = offset;
@@ -979,6 +990,36 @@ void appendAccessUnitBytes(StreamWalk& walk,
       static_cast<std::uint64_t>(walk.rawBytes) + bytes.size()));
 }
 
+// decodePesHeader needs the whole header in view, but PES_header_data_length
+// may exceed what one TS packet carries. PTS and DTS come first among the
+// optional fields, so they decode from the packet that opens the PES; the
+// returned headerBytes may then exceed that payload, and the caller skips the
+// rest in the packets that follow. Ceiling: an opening payload too short to
+// hold the timestamp fields stays Incomplete.
+[[nodiscard]] PesStatus decodeOpeningPesHeader(
+    std::span<const std::byte> payload, PesHeader& header) noexcept {
+  const PesStatus status = decodePesHeader(payload, header);
+  if (status != PesStatus::Incomplete || payload.size() < 9) {
+    return status;
+  }
+  std::array<std::byte, 19> prefix{};  // fixed fields + PTS + DTS
+  const std::size_t kept = std::min(payload.size(), prefix.size());
+  std::copy_n(payload.begin(), kept, prefix.begin());
+  const std::size_t total =
+      9U + std::to_integer<std::size_t>(payload[8]);
+  if (total > std::numeric_limits<decltype(header.headerBytes)>::max()) {
+    return PesStatus::Malformed;
+  }
+  prefix[8] = static_cast<std::byte>(kept - 9U);
+  const PesStatus truncated =
+      decodePesHeader(std::span<const std::byte>(prefix.data(), kept), header);
+  if (truncated != PesStatus::Ok) {
+    return kept == prefix.size() ? truncated : PesStatus::Incomplete;
+  }
+  header.headerBytes = static_cast<decltype(header.headerBytes)>(total);
+  return PesStatus::Ok;
+}
+
 // One PID packet in access-unit mode. At most one unit completes per packet:
 // a second boundary inside the same packet is a second unit commencing in the
 // same PES, which has no timestamp of its own (13818-1 2.4.3.7).
@@ -988,15 +1029,16 @@ void appendAccessUnitBytes(StreamWalk& walk,
     std::optional<MpegTsCompressedSample>& out, MpegTsCursorFailure& failure) {
   std::span<const std::byte> payload =
       packet.subspan(header.payloadOffset, header.payloadSize);
-  std::uint32_t payloadSkip = 0;
+  std::uint32_t payloadSkip = walk.pesHeaderRemaining;
   if (header.payloadUnitStart) {
     PesHeader pesHeader{};
-    if (decodePesHeader(payload, pesHeader) != PesStatus::Ok) {
+    if (decodeOpeningPesHeader(payload, pesHeader) != PesStatus::Ok) {
       // Unlocatable ES bytes: drop what is open and take the stream up again
       // at the next PES as if the walk had just started.
       walk.discardUnit();
       walk.synced = false;
       walk.anchorSkip.reset();
+      walk.pesHeaderRemaining = 0;
       return FeedStatus::None;
     }
     payloadSkip = pesHeader.headerBytes;
@@ -1019,40 +1061,45 @@ void appendAccessUnitBytes(StreamWalk& walk,
       walk.zeros = 0;
       walk.inNalHeader = false;
       walk.discardUnit();
-      const std::span<const std::byte> es = payload.subspan(
-          std::min<std::size_t>(payloadSkip, payload.size()));
-      const auto byteAt = [&](std::size_t i) {
-        return std::to_integer<std::uint8_t>(es[i]);
-      };
-      const bool opensWithStartCode =
-          (es.size() >= 3 && byteAt(0) == 0 && byteAt(1) == 0 &&
-           byteAt(2) == 1) ||
-          (es.size() >= 4 && byteAt(0) == 0 && byteAt(1) == 0 &&
-           byteAt(2) == 0 && byteAt(3) == 1);
-      walk.awaitingAnchor = false;
-      if (walk.anchorSkip) {
-        walk.awaitingAnchor = true;
-        walk.anchorEs = walk.esPosition + *walk.anchorSkip;
-        walk.anchorSkip.reset();
-      } else if (opensWithStartCode) {
-        walk.awaitingAnchor = true;
-        walk.anchorEs = walk.esPosition;
-      } else {
-        // The bytes before the first boundary finish a unit this walk never
-        // saw begin; assume it held a picture so its successor's prefix
-        // NAL units are recognized, and distrust the first cut.
-        walk.seenVcl = true;
-        walk.unitTrusted = false;
-      }
+      walk.opening = true;
     }
   }
   if (!walk.synced) {
     return FeedStatus::None;
   }
-  if (payloadSkip > payload.size()) {
-    walk.discardUnit();
-    walk.synced = false;
-    return FeedStatus::None;
+  // A PES header longer than this packet's payload continues into the next.
+  walk.pesHeaderRemaining =
+      payloadSkip > payload.size()
+          ? payloadSkip - static_cast<std::uint32_t>(payload.size())
+          : 0U;
+  payloadSkip = std::min(payloadSkip,
+                         static_cast<std::uint32_t>(payload.size()));
+  if (walk.opening && walk.pesHeaderRemaining == 0) {
+    walk.opening = false;
+    const std::span<const std::byte> es = payload.subspan(payloadSkip);
+    const auto byteAt = [&](std::size_t i) {
+      return std::to_integer<std::uint8_t>(es[i]);
+    };
+    const bool opensWithStartCode =
+        (es.size() >= 3 && byteAt(0) == 0 && byteAt(1) == 0 &&
+         byteAt(2) == 1) ||
+        (es.size() >= 4 && byteAt(0) == 0 && byteAt(1) == 0 &&
+         byteAt(2) == 0 && byteAt(3) == 1);
+    walk.awaitingAnchor = false;
+    if (walk.anchorSkip) {
+      walk.awaitingAnchor = true;
+      walk.anchorEs = walk.esPosition + *walk.anchorSkip;
+      walk.anchorSkip.reset();
+    } else if (opensWithStartCode) {
+      walk.awaitingAnchor = true;
+      walk.anchorEs = walk.esPosition;
+    } else {
+      // The bytes before the first boundary finish a unit this walk never
+      // saw begin; assume it held a picture so its successor's prefix
+      // NAL units are recognized, and distrust the first cut.
+      walk.seenVcl = true;
+      walk.unitTrusted = false;
+    }
   }
   const std::span<const std::byte> es = payload.subspan(payloadSkip);
   if (walk.spanCount < walk.spans.size()) {
@@ -1142,13 +1189,16 @@ void appendAccessUnitBytes(StreamWalk& walk,
           std::optional<MpegTsCompressedSample> finished =
               finishUnit(state, walk, walk.pid, packetOffset);
           if (finished && trusted) {
-            if (out) {
+            if (!out) {
+              out = finished;
+            } else if (!walk.held && finished->presentationTime.valid()) {
+              walk.held = finished;
+            } else {
               failure = {MediaRefusalClass::InvalidTimeline,
                          "mpeg-ts video access unit has no attributable "
                          "timestamp"};
               return FeedStatus::Failed;
             }
-            out = finished;
           }
         }
         // Only the first cut after a guessed start is in doubt.
@@ -1274,6 +1324,17 @@ MpegTsCursor::readNext(CancellationToken cancellation) noexcept {
   std::uint64_t probes = 0;
 
   while (true) {
+    if (walk.held) {
+      MpegTsCompressedSample held = std::move(*walk.held);
+      walk.held.reset();
+      if (held.payloadBytes > kMaximumMpegTsAccessUnitBytes) {
+        return MpegTsCursorFailure{
+            MediaRefusalClass::SampleLimit,
+            "mpeg-ts access unit exceeds the admitted sample size"};
+      }
+      held.track = walk.pid;
+      return held;
+    }
     // A cancellation probe every 1,024 packets bounds the latency of a stop
     // request to ~192 KiB of walking without paying a function call per packet.
     if ((++probes & 0x3FFU) == 0 && cancellation.cancelled()) {
@@ -1444,10 +1505,16 @@ bool MpegTsPreparedAsset::copyAccessUnit(const MpegTsCompressedSample& sample,
           break;
         }
         PesHeader pesHeader{};
-        if (decodePesHeader(payload, pesHeader) != PesStatus::Ok) {
+        if (decodeOpeningPesHeader(payload, pesHeader) != PesStatus::Ok) {
           break;
         }
-        payload = payload.subspan(pesHeader.headerBytes);
+        // A header longer than this payload ends in a later packet; the skip
+        // below carries the rest.
+        const std::size_t headerHere =
+            std::min<std::size_t>(pesHeader.headerBytes, payload.size());
+        skipRemaining = static_cast<std::uint32_t>(pesHeader.headerBytes -
+                                                   headerHere);
+        payload = payload.subspan(headerHere);
         if (payload.empty()) {
           continue;
         }
@@ -1498,6 +1565,23 @@ bool MpegTsPreparedAsset::copyAccessUnit(const MpegTsCompressedSample& sample,
 // ---------------------------------------------------------------------------
 // Generation planning
 // ---------------------------------------------------------------------------
+
+namespace {
+
+// A walk that starts mid-stream (a cursor, or a seek's refine scan) has not
+// seen the timestamp wraps before its start. Seed both unwrappers with where
+// the start sits on the origin walk's timeline: the stream origin plus the PCR
+// time elapsed since the first index entry.
+void seedWalkEpoch(StreamWalk& walk, const AssetState& state,
+                   std::int64_t startTick) noexcept {
+  const std::int64_t first =
+      state.index.empty() ? startTick : state.index.front().tick;
+  const std::int64_t expected = state.originTick + (startTick - first);
+  walk.pts.seedNear(expected);
+  walk.dts.seedNear(expected);
+}
+
+}  // namespace
 
 MpegTsPlanOutcome
 MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
@@ -1638,11 +1722,34 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
         walk.codec = state.video.codec;
         walk.video = true;
         walk.splitsAccessUnits = splitsAccessUnits(state.video.codec);
+        seedWalkEpoch(walk, state, entries[startIndex].tick);
         std::uint64_t position = alignPacketOffset(
             state.framing, entries[startIndex].packetOffset);
         const std::uint64_t scanLimit = std::min<std::uint64_t>(
             state.readerSize, position + kMpegTsSeekScanBytes);
 
+        // Returns true once nothing later in this round can improve on the
+        // candidates.
+        const auto consider = [&](const MpegTsCompressedSample& unit) {
+          const auto unitTicks = mediaTimeToTicks(
+              unit.presentationTime, kTimestampHz, 1, TickRounding::Floor);
+          if (!unit.decodableFromCold || !unitTicks) {
+            return false;
+          }
+          const std::int64_t unitTick = state.originTick + *unitTicks;
+          if (unitTick <= targetTick) {
+            atOrBefore = unit;
+            atOrBeforeTick = unitTick;
+            return false;
+          }
+          if (!firstAfter || unitTick < firstAfterTick) {
+            firstAfter = unit;
+            firstAfterTick = unitTick;
+          }
+          return true;  // nothing later is a better at-or-before candidate
+        };
+        bool passedTarget = false;
+        bool reachedEnd = false;
         while (position < scanLimit) {
           if ((++refinePackets & 0x3FFU) == 0 && cancellation.cancelled()) {
             result.status = MediaSourceOpenStatus::Cancelled;
@@ -1653,6 +1760,7 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
           std::span<const std::byte> packet;
           const WalkStatus status = walker.next(position, packet);
           if (status == WalkStatus::End) {
+            reachedEnd = true;
             break;
           }
           if (status == WalkStatus::Io) {
@@ -1675,25 +1783,28 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
             result.message = std::move(failure.message);
             return result;
           }
-          if (fed != FeedStatus::Unit) {
-            continue;
+          if (fed == FeedStatus::Unit && consider(*unit)) {
+            passedTarget = true;
+            break;
           }
-          const auto unitTicks =
-              mediaTimeToTicks(unit->presentationTime, kTimestampHz, 1,
-                               TickRounding::Floor);
-          if (unit->decodableFromCold && unitTicks) {
-            const std::int64_t unitTick = state.originTick + *unitTicks;
-            if (unitTick <= targetTick) {
-              atOrBefore = *unit;
-              atOrBeforeTick = unitTick;
-            } else {
-              if (!firstAfter || unitTick < firstAfterTick) {
-                firstAfter = *unit;
-                firstAfterTick = unitTick;
-              }
-              // Nothing later can be a better at-or-before candidate.
+          // A packet can finish a second, separately timed unit (held by the
+          // walk); it follows the first in decode order.
+          if (walk.held) {
+            const MpegTsCompressedSample held = std::move(*walk.held);
+            walk.held.reset();
+            if (consider(held)) {
+              passedTarget = true;
               break;
             }
+          }
+        }
+        // A unit completes only when its successor begins, so the file's last
+        // access unit is still open at end of stream; finish it like the
+        // cursor does, or the final keyframe is never a landing point.
+        if (!passedTarget && (reachedEnd || position >= state.readerSize)) {
+          if (const std::optional<MpegTsCompressedSample> tail =
+                  finishTail(state, walk, position)) {
+            (void)consider(*tail);
           }
         }
         probeEndedBeforeSlice =
@@ -1744,7 +1855,6 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
 
     plan.videoPacketOffset = videoStart;
     plan.audioPacketOffset = videoStart;
-    plan.refineScanPackets = refinePackets;
     const std::optional<MediaTime> decodeStart =
         rebasedTime(videoStartTick, state.originTick);
     if (!decodeStart) {
@@ -1777,23 +1887,6 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
   }
 }
 
-namespace {
-
-// A cursor starts wherever the plan landed, so its walk has not seen the
-// timestamp wraps before that point. Seed both unwrappers with where the
-// landing sits on the origin walk's timeline: the stream origin plus the PCR
-// time elapsed since the first index entry.
-void seedWalkEpoch(StreamWalk& walk, const AssetState& state,
-                   const MpegTsGenerationPlan& plan) noexcept {
-  const std::int64_t first =
-      state.index.empty() ? plan.landedTick : state.index.front().tick;
-  const std::int64_t expected = state.originTick + (plan.landedTick - first);
-  walk.pts.seedNear(expected);
-  walk.dts.seedNear(expected);
-}
-
-}  // namespace
-
 std::unique_ptr<MpegTsCursor>
 MpegTsPreparedAsset::makeVideoCursor(const MpegTsGenerationPlan& plan) const
     noexcept {
@@ -1811,7 +1904,7 @@ MpegTsPreparedAsset::makeVideoCursor(const MpegTsGenerationPlan& plan) const
     impl->walk.video = true;
     impl->walk.splitsAccessUnits = splitsAccessUnits(state.video.codec);
     impl->walk.anchorSkip = plan.videoUnitSkipBytes;
-    seedWalkEpoch(impl->walk, state, plan);
+    seedWalkEpoch(impl->walk, state, plan.landedTick);
     impl->position =
         alignPacketOffset(state.framing, plan.videoPacketOffset);
     return std::unique_ptr<MpegTsCursor>(new MpegTsCursor(std::move(impl)));
@@ -1835,7 +1928,7 @@ MpegTsPreparedAsset::makeAudioCursor(const MpegTsGenerationPlan& plan) const
     impl->walk.pid = state.audio.pid;
     impl->walk.codec = state.audio.codec;
     impl->walk.video = false;
-    seedWalkEpoch(impl->walk, state, plan);
+    seedWalkEpoch(impl->walk, state, plan.landedTick);
     impl->position =
         alignPacketOffset(state.framing, plan.audioPacketOffset);
     return std::unique_ptr<MpegTsCursor>(new MpegTsCursor(std::move(impl)));
@@ -2045,7 +2138,6 @@ struct FirstUnitFacts {
   // emission (decode) order. StreamWalk always populates a decode tick, using
   // the presentation timestamp for streams that carry no explicit DTS.
   std::array<std::int64_t, kMpegTsTimingUnits> videoDecodeTicks{};
-  std::uint64_t firstVideoPacket{0};
   std::int64_t firstVideoPts{0};
   std::int64_t firstAudioPts{0};
   std::uint32_t audioHeaderSize{0};
@@ -2164,7 +2256,6 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
           if (!facts.hasVideoPts && walk->ptsTick) {
             facts.firstVideoPts = *walk->ptsTick;
             facts.hasVideoPts = true;
-            facts.firstVideoPacket = walk->firstPacketOffset;
           }
           if (walk->ptsTick &&
               facts.videoDecodeTickCount < kMpegTsTimingUnits) {
@@ -2194,6 +2285,7 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
             // header, or past what the probe holds); the bytes before it end a
             // frame that began before the stream did.
             std::size_t first = 0;
+            bool headerInView = true;
             if (audioIsAdts) {
               for (; first + 7 <= unit.size(); ++first) {
                 AdtsHeader adts{};
@@ -2211,17 +2303,20 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
                   break;
                 }
               }
-              if (first + 7 > unit.size()) {
-                first = 0;  // no header: the refusal below names the stream
-              }
+              // No whole header in this PES (it may end inside one): the
+              // next PES is asked instead, and if none in the bounded scan
+              // has one, the refusal names the stream.
+              headerInView = first + 7 <= unit.size();
             }
-            const std::size_t take =
-                std::min<std::size_t>(facts.audioHeaderBytes.size(),
-                                      unit.size() - first);
-            std::memcpy(facts.audioHeaderBytes.data(), unit.data() + first,
-                        take);
-            facts.audioHeaderSize = static_cast<std::uint32_t>(take);
-            facts.hasAudioHeader = true;
+            if (headerInView) {
+              const std::size_t take =
+                  std::min<std::size_t>(facts.audioHeaderBytes.size(),
+                                        unit.size() - first);
+              std::memcpy(facts.audioHeaderBytes.data(), unit.data() + first,
+                          take);
+              facts.audioHeaderSize = static_cast<std::uint32_t>(take);
+              facts.hasAudioHeader = true;
+            }
           }
           // LATM's configuration is not in a fixed-size header the way ADTS's
           // is -- it lives in a StreamMuxConfig that a mux emits periodically
@@ -2408,9 +2503,9 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
         continue;
       }
       PesHeader pes{};
-      if (decodePesHeader(packet.subspan(header.payloadOffset,
-                                         header.payloadSize),
-                          pes) != PesStatus::Ok ||
+      if (decodeOpeningPesHeader(packet.subspan(header.payloadOffset,
+                                                header.payloadSize),
+                                 pes) != PesStatus::Ok ||
           !pes.hasPts) {
         continue;
       }
@@ -2524,6 +2619,9 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
       } else if (stream.kind == MediaTrackKind::Audio) {
         if (inventory.audio < std::numeric_limits<std::uint8_t>::max()) {
           ++inventory.audio;
+        }
+        if (requested.selection.ignoreAudio) {
+          continue;
         }
         if (audioStream == nullptr && stream.codec != MediaCodec::Unknown) {
           audioStream = &stream;
@@ -2657,9 +2755,10 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
 
     // --- timeline ----------------------------------------------------------
     state->videoOriginTick = facts.firstVideoPts;
-    state->originTick = facts.hasAudioPts
-                            ? std::min(facts.firstVideoPts, facts.firstAudioPts)
-                            : facts.firstVideoPts;
+    const auto originFrom = [&](std::int64_t video, std::int64_t audio) {
+      return facts.hasAudioPts ? std::min(video, audio) : video;
+    };
+    state->originTick = originFrom(facts.firstVideoPts, facts.firstAudioPts);
 
     std::uint64_t firstPcrBase = 0;
     std::uint64_t lastPcrBase = 0;
@@ -2672,6 +2771,17 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
       TimestampUnwrapper pcrUnwrap;
       const std::int64_t first = pcrUnwrap.extend(firstPcrBase);
       const std::int64_t last = pcrUnwrap.extend(lastPcrBase);
+      // The index and the tail probe live on the PCR's epoch, and the first
+      // PTS of either stream may sit across a 33-bit wrap from the first PCR
+      // (a PTS runs up to a buffer delay ahead). Lift the origins onto it so
+      // every comparison between the two timelines is a plain integer one.
+      const auto lift = [&](std::int64_t tick) {
+        return liftNearAnchor(
+            static_cast<std::uint64_t>(tick % kTimestampModulus), first);
+      };
+      state->videoOriginTick = lift(facts.firstVideoPts);
+      state->originTick =
+          originFrom(state->videoOriginTick, lift(facts.firstAudioPts));
       std::int64_t endTick = last;
       // The last PCR is a floor on the end of the media, never the end itself.
       // Prefer the highest presentation timestamp either selected stream

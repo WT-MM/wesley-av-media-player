@@ -104,9 +104,7 @@ struct QtGlVideoItemStats {
   std::uint64_t acceptedRenderedFrames{0};
   std::uint64_t fatalErrorSerial{0};
   std::uint64_t lastDrawSequence{0};
-  std::uint64_t lastDrawDeliverySequence{0};
   std::uint64_t renderInvalidationSequence{0};
-  std::uint64_t renderInvalidatedGeneration{0};
   std::uint64_t renderRejectionSequence{0};
   std::uint64_t backpressuredImports{0};
   std::uint64_t rejectedFrames{0};
@@ -216,9 +214,6 @@ class QtGlVideoItem final : public QQuickItem {
   // destruction or fail-closed quarantine publication.
   void holdRetirementCompletionForTesting(bool hold) noexcept;
   [[nodiscard]] bool retirementCompletionHeldForTesting() const noexcept;
-  // Forces the impossible no-service teardown branch. The gate verifies that
-  // its IOSurface lease is quarantined rather than released unsafely.
-  void strandRetirementServiceForTesting();
   [[nodiscard]] static std::size_t quarantinedJobsForTesting() noexcept;
   [[nodiscard]] static std::size_t
   quarantinedResourceSetsForTesting() noexcept;

@@ -19,6 +19,24 @@
 #include <vector>
 
 namespace {
+// setenv/unsetenv are POSIX; MinGW has only the _putenv_s family.
+void setVariable(const char* name, const char* value) {
+#ifdef _WIN32
+  _putenv_s(name, value);
+#else
+  setenv(name, value, 1);
+#endif
+}
+void unsetVariable(const char* name) {
+#ifdef _WIN32
+  _putenv_s(name, "");
+#else
+  unsetenv(name);
+#endif
+}
+}  // namespace
+
+namespace {
 
 using wam::test::Random;
 using wam::test::forAll;
@@ -99,6 +117,8 @@ void resumeCacheEvictsLeastRecentlyUsed() {
   std::filesystem::remove(path);
 }
 
+#ifndef _WIN32
+// POSIX paths and PATH syntax: the rule is about a macOS GUI launch.
 // A-02 (2680b9d): a GUI launch could not find ffmpeg or whisper -- the search
 // fell back to a bare name resolved through PATH, and LaunchServices gives an
 // app a PATH with no Homebrew prefix. Rule: whatever PATH and argv[0] are, a
@@ -120,7 +140,7 @@ void toolsResolveWithoutThePath() {
     const char* tool = random.pick(kTools);
     const std::filesystem::path installed =
         std::filesystem::path(random.pick(kPrefixes)) / tool;
-    setenv("PATH", environment, 1);
+    setVariable("PATH", environment);
     describe << tool << " installed at " << installed << ", PATH=\""
              << environment << "\", argv0 " << argv0;
     const wam::ToolSearch search = wam::executableSearch("Tool", tool, argv0);
@@ -156,6 +176,7 @@ void toolsResolveWithoutThePath() {
                : chosen == search.candidates[first];
   });
 }
+#endif
 
 // A-03 (3aab57e): the export staging file was always ".mp4", and FFmpeg picks
 // its muxer from the path it is handed, so a WebM export would have been
@@ -211,9 +232,9 @@ void optInVariablesAgreeOnTruth() {
     const bool yes = random.chance(1, 2);
     const char* value = yes ? random.pick(kYes) : random.pick(kNo);
     describe << name << "=\"" << value << '"';
-    setenv(name, value, 1);
+    setVariable(name, value);
     const bool read = wam::wamEnvironmentTruth(name);
-    unsetenv(name);
+    unsetVariable(name);
     return read == yes && !wam::wamEnvironmentTruth(name);
   });
 }
@@ -409,7 +430,9 @@ int main() {
   exportAudioRetimeIsAPlainFilterChain();
   optInVariablesAgreeOnTruth();
   resumeCacheEvictsLeastRecentlyUsed();
+#ifndef _WIN32
   toolsResolveWithoutThePath();
+#endif
   stagingFilesKeepTheDestinationExtension();
   if (failures != 0) {
     std::cerr << failures << " application bug propert(ies) failed\n";

@@ -291,6 +291,10 @@ struct TrackRuntime {
   bool audioTailBlockKnown{false};
   std::uint64_t audioTailBlockOffset{0};
   std::int64_t audioTailDiscardPaddingNanoseconds{0};
+  // Nonzero only for an AAC end trim spanning the last two Blocks: the Block
+  // before the tail, and the remainder it must carry.
+  std::uint64_t audioPenultimateBlockOffset{0};
+  std::int64_t audioPenultimateDiscardPaddingNanoseconds{0};
   // Set only for a track whose packets differ in length; it then replaces the
   // constant grid above for every tick projection and presentation time.
   std::shared_ptr<const AudioPacketTimeline> audioPacketTimeline;
@@ -595,6 +599,16 @@ static_assert(matroskaCodecTableConsistent());
   }
   const auto first = std::find_if(tracks.begin(), tracks.end(), admitted);
   return first == tracks.end() ? nullptr : &*first;
+}
+
+[[nodiscard]] const TrackEntry* chooseAudioTrack(
+    const std::vector<TrackEntry>& tracks,
+    const MediaSourceOpenOptions& requested,
+    EbmlDocumentType documentType) noexcept {
+  return requested.selection.ignoreAudio
+             ? nullptr
+             : chooseTrack(tracks, 2, requested.selection.preferredAudio,
+                           documentType);
 }
 
 // CodecDelay and SeekPreRoll are refused by default (allowCodecDelay false):
@@ -1174,6 +1188,13 @@ struct OpusPacketGridProbe {
   std::int64_t tailBlockTick{0};
   std::uint16_t tailBlockFrameCount{0};
   std::int64_t tailDiscardPaddingNanoseconds{0};
+  // The Block before the tail, as it stood when the tail was found. Only an
+  // AAC end trim longer than one access unit puts DiscardPadding here (see
+  // exactAudioDurationFromTail).
+  std::uint64_t penultimateBlockOffset{0};
+  std::int64_t penultimateBlockTick{0};
+  std::uint16_t penultimateBlockFrameCount{0};
+  std::int64_t penultimateDiscardPaddingNanoseconds{0};
   bool found{false};
 };
 
@@ -1291,6 +1312,13 @@ template <typename OnBlock>
               if (!tick || block.frameCount == 0) {
                 failed = true;
                 return false;
+              }
+              if (probe->found) {
+                probe->penultimateBlockOffset = probe->tailBlockOffset;
+                probe->penultimateBlockTick = probe->tailBlockTick;
+                probe->penultimateBlockFrameCount = probe->tailBlockFrameCount;
+                probe->penultimateDiscardPaddingNanoseconds =
+                    probe->tailDiscardPaddingNanoseconds;
               }
               probe->tailBlockOffset = block.header.containerEncoded.offset;
               probe->tailBlockTick = *tick;
@@ -1448,33 +1476,64 @@ struct ExactAudioDuration {
     std::uint32_t samplesPerAccessUnit,
     std::uint64_t timestampScaleNanoseconds, std::uint32_t codecDelayFrames,
     std::uint32_t decoderTailShortfallFrames, std::int64_t tickTolerance,
-    ExactAudioDuration* out) noexcept {
+    ExactAudioDuration* out, bool trimMaySpanTwoBlocks = false) noexcept {
   if (sampleRate == 0U || samplesPerAccessUnit == 0U) {
     return false;
   }
+  // Normally only the final Block carries DiscardPadding, and less than one
+  // access unit of it. An encoder whose end trim exceeds one access unit
+  // (ffmpeg 9.1's aac_at mux: 1344 frames) states it as the penultimate
+  // Block's remainder plus a final, unlaced Block discarded whole -- stamped
+  // where the kept audio ends, off the AU grid. That Block contributes no
+  // PCM, so the grid is proved on the penultimate one and the tail must
+  // merely follow it within one access unit. Admitted only where the
+  // caller's cursor admits that shape too (see blockFeaturesSupported).
+  const bool twoBlocks =
+      trimMaySpanTwoBlocks && probe.penultimateDiscardPaddingNanoseconds != 0;
   const auto tailProjection = nearestAudioPacketForMatroskaTick(
-      probe.tailBlockTick, MediaTime{0, 1}, sampleRate,
-      timestampScaleNanoseconds, samplesPerAccessUnit);
+      twoBlocks ? probe.penultimateBlockTick : probe.tailBlockTick,
+      MediaTime{0, 1}, sampleRate, timestampScaleNanoseconds,
+      samplesPerAccessUnit);
   if (!aacProjectionOnGrid(tailProjection, tickTolerance)) {
     return false;
   }
-  // A DiscardPadding of a whole access unit or more would mean the final Block
-  // contributes nothing, which no muxer emits and the ordinal arithmetic below
-  // does not model.
-  const auto discardFrames = matroskaFramesFromNanoseconds(
-      probe.tailDiscardPaddingNanoseconds, sampleRate,
-      samplesPerAccessUnit - 1U);
+  std::optional<std::uint32_t> discardFrames;
+  std::uint32_t wholeBlockFrames = 0;
+  std::uint32_t endBlockFrames = probe.tailBlockFrameCount;
+  if (twoBlocks) {
+    const auto whole = matroskaFramesFromNanoseconds(
+        probe.tailDiscardPaddingNanoseconds, sampleRate, samplesPerAccessUnit);
+    const auto follower = nearestAudioPacketForMatroskaTick(
+        probe.tailBlockTick, MediaTime{0, 1}, sampleRate,
+        timestampScaleNanoseconds, samplesPerAccessUnit);
+    if (probe.tailBlockFrameCount != 1U || probe.penultimateBlockFrameCount != 1U ||
+        whole != samplesPerAccessUnit || !follower ||
+        probe.tailBlockTick <= probe.penultimateBlockTick ||
+        follower->accessUnitOrdinal > tailProjection->accessUnitOrdinal + 1U) {
+      return false;
+    }
+    wholeBlockFrames = samplesPerAccessUnit;
+    endBlockFrames = 2U;
+    discardFrames = matroskaFramesFromNanoseconds(
+        probe.penultimateDiscardPaddingNanoseconds, sampleRate,
+        samplesPerAccessUnit - 1U);
+  } else {
+    discardFrames = matroskaFramesFromNanoseconds(
+        probe.tailDiscardPaddingNanoseconds, sampleRate,
+        samplesPerAccessUnit - 1U);
+  }
   if (!discardFrames) {
     return false;
   }
-  const std::uint32_t tailTrim =
+  const std::uint32_t partialTrim =
       std::max(*discardFrames, decoderTailShortfallFrames);
-  if (tailTrim >= samplesPerAccessUnit) {
+  if (partialTrim >= samplesPerAccessUnit) {
     return false;
   }
+  const std::uint32_t tailTrim = wholeBlockFrames + partialTrim;
   const __int128 endOrdinal =
       static_cast<__int128>(tailProjection->accessUnitOrdinal) +
-      static_cast<__int128>(probe.tailBlockFrameCount);
+      static_cast<__int128>(endBlockFrames);
   const __int128 endFrame =
       endOrdinal * static_cast<__int128>(samplesPerAccessUnit) -
       static_cast<__int128>(codecDelayFrames) -
@@ -1488,7 +1547,7 @@ struct ExactAudioDuration {
     return false;
   }
   out->duration = *duration;
-  out->discardFrames = *discardFrames;
+  out->discardFrames = wholeBlockFrames + *discardFrames;
   out->endFrame = static_cast<std::uint64_t>(endFrame);
   return true;
 }
@@ -1524,6 +1583,8 @@ struct AudioDescriptorFields {
   bool tailBlockKnown{false};
   std::uint64_t tailBlockOffset{0};
   std::int64_t tailDiscardPaddingNanoseconds{0};
+  std::uint64_t penultimateBlockOffset{0};
+  std::int64_t penultimateDiscardPaddingNanoseconds{0};
 };
 
 void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
@@ -1569,6 +1630,9 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   runtime->audioTailBlockOffset = fields.tailBlockOffset;
   runtime->audioTailDiscardPaddingNanoseconds =
       fields.tailDiscardPaddingNanoseconds;
+  runtime->audioPenultimateBlockOffset = fields.penultimateBlockOffset;
+  runtime->audioPenultimateDiscardPaddingNanoseconds =
+      fields.penultimateDiscardPaddingNanoseconds;
 }
 
 // Common admission gates for the AudioDescriptorFields-based codecs.
@@ -2611,7 +2675,8 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   if (!exactAudioDurationFromTail(probe, sampleRate,
                                   kAacLcSamplesPerAccessUnit,
                                   timestampScaleNanoseconds, *codecDelayFrames,
-                                  0U, kMaximumOpusGridTickResidual, &exact)) {
+                                  0U, kMaximumOpusGridTickResidual, &exact,
+                                  true)) {
     return false;
   }
   MediaTime origin;
@@ -2632,6 +2697,9 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   fields.tailBlockKnown = true;
   fields.tailBlockOffset = probe.tailBlockOffset;
   fields.tailDiscardPaddingNanoseconds = probe.tailDiscardPaddingNanoseconds;
+  fields.penultimateBlockOffset = probe.penultimateBlockOffset;
+  fields.penultimateDiscardPaddingNanoseconds =
+      probe.penultimateDiscardPaddingNanoseconds;
   fillAudioDescriptor(entry, *id, fields, result, runtime);
   // Retain the first present AU; a positive timestamp is declared leading
   // silence, not a promise that an earlier ordinal exists in the file.
@@ -2689,7 +2757,8 @@ cursorConstraints(const AssetState& state, MediaTrackId selected) {
 
 // DiscardPadding is honoured for exactly one Block per file: the last Block of
 // the selected audio track, whose offset and value were both proven at
-// preparation. It is
+// preparation -- or, for an AAC end trim longer than one access unit, the
+// last two, both proven the same way. It is
 // a PCM tail trim, so admitting it anywhere else -- or admitting a value the
 // stated duration was not derived from -- would let decoded audio outrun the
 // timeline the clock counts.
@@ -2702,11 +2771,17 @@ cursorConstraints(const AssetState& state, MediaTrackId selected) {
   if (!block.group.discardPaddingNanoseconds) {
     return true;
   }
-  return audio && audio->audioTailBlockKnown &&
-         block.header.trackNumber == audio->entry.number &&
-         block.header.containerEncoded.offset == audio->audioTailBlockOffset &&
-         *block.group.discardPaddingNanoseconds ==
-             audio->audioTailDiscardPaddingNanoseconds;
+  if (!audio || !audio->audioTailBlockKnown ||
+      block.header.trackNumber != audio->entry.number) {
+    return false;
+  }
+  const std::uint64_t offset = block.header.containerEncoded.offset;
+  const std::int64_t padding = *block.group.discardPaddingNanoseconds;
+  return (offset == audio->audioTailBlockOffset &&
+          padding == audio->audioTailDiscardPaddingNanoseconds) ||
+         (audio->audioPenultimateDiscardPaddingNanoseconds != 0 &&
+          offset == audio->audioPenultimateBlockOffset &&
+          padding == audio->audioPenultimateDiscardPaddingNanoseconds);
 }
 
 // Element id of Cluster>Timestamp (Matroska calls it ClusterTimestamp; older
@@ -3184,8 +3259,14 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
           const bool softwareAudio = softwareAudioCodec(state.audio->codec);
           const AudioPacketTimeline* timeline =
               state.audio->audioPacketTimeline.get();
+          const bool wholeDiscardTail =
+              state.audio->audioPenultimateDiscardPaddingNanoseconds != 0 &&
+              visitor.header.containerEncoded.offset ==
+                  state.audio->audioTailBlockOffset;
           const auto projection = timeline
               ? timeline->project(visitor.header.containerEncoded.offset)
+              : wholeDiscardTail
+              ? std::optional<AacTickGridProjection>(AacTickGridProjection{impl_->expectedAudioOrdinal})
               : softwareAudio
               ? (softwareAudioTickAdmitted(*tick, impl_->expectedAudioOrdinal, samplesPerAccessUnit,
                                    state.timestampScaleNanoseconds)
@@ -3953,6 +4034,7 @@ namespace {
   // A file with no audio track at all is a different thing entirely and
   // stays admitted video-only, which is the correct silent-video path.
   const bool audioTrackPresent =
+      !requested.selection.ignoreAudio &&
       std::any_of(tracks.begin(), tracks.end(), [](const TrackEntry& track) {
         return track.enabled && track.type == 2;
       });
@@ -4130,8 +4212,7 @@ inline constexpr AudioHeaderVerdictRow kAudioHeaderVerdicts[] = {
   }
   const TrackEntry* video =
       chooseTrack(tracks, 1, requested.selection.preferredVideo, documentType);
-  const TrackEntry* audio =
-      chooseTrack(tracks, 2, requested.selection.preferredAudio, documentType);
+  const TrackEntry* audio = chooseAudioTrack(tracks, requested, documentType);
   if (auto refusal =
           trackSelectionRefusal(tracks, video, audio, requested)) {
     return refusal;
@@ -4458,8 +4539,7 @@ MatroskaPrepareOutcome prepareMatroska(
           probe.tracks,
           chooseTrack(probe.tracks, 1, requested.selection.preferredVideo,
                       probeType),
-          chooseTrack(probe.tracks, 2, requested.selection.preferredAudio,
-                      probeType),
+          chooseAudioTrack(probe.tracks, requested, probeType),
           state->limits);
       directoryDriven =
           prepareFromSegmentDirectory(metadata, probe, provisional,
@@ -4536,8 +4616,8 @@ MatroskaPrepareOutcome prepareMatroska(
                         : EbmlDocumentType::Matroska;
     const TrackEntry* video = chooseTrack(
         document.tracks, 1, requested.selection.preferredVideo, documentType);
-    const TrackEntry* audio = chooseTrack(
-        document.tracks, 2, requested.selection.preferredAudio, documentType);
+    const TrackEntry* audio =
+        chooseAudioTrack(document.tracks, requested, documentType);
     if (auto refusal = trackSelectionRefusal(document.tracks, video, audio,
                                              requested)) {
       return *refusal;
