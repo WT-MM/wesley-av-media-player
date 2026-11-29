@@ -39,6 +39,14 @@ class NativeLayerHostView final {
   // destructor.
   void detach() noexcept;
 
+  // Confines an attached host view to a rectangle of the Qt view it was
+  // created for, in that view's top-left-origin points, instead of covering
+  // it. From the first call on the view no longer autoresizes with the
+  // window; whoever confines it keeps it current. A view that is never
+  // confined behaves exactly as before. False (nothing changed) off the main
+  // thread, for a detached view, or for a non-finite rectangle.
+  bool setFrameInQtView(double x, double y, double width, double height) noexcept;
+
  private:
   struct Impl;
   explicit NativeLayerHostView(std::unique_ptr<Impl> impl) noexcept;

@@ -2,6 +2,7 @@
 
 #include "editor_controller.hpp"
 #include "macos_window_chrome.hpp"
+#include "mpv_video_item.hpp"
 #include "native_benchmark_telemetry.hpp"
 #include "qt/native_playback_owner.hpp"
 #include "platform/macos/native_embedding_support.hpp"
@@ -356,8 +357,7 @@ void reportEditor(const EditorController &editor) {
     summary.append(map.value(QStringLiteral("name")).toString() + QLatin1Char('[') + names.join(QLatin1Char(' ')) +
                    QLatin1Char(']'));
   }
-  const PlayerWindow *viewer = editor.viewer();
-  const PlayerController *player = viewer != nullptr ? viewer->controller() : nullptr;
+  const PlayerController *player = editor.previewPlayer();
   Report(QLatin1StringView("EDITOR"))
       .add("duration", editor.duration(), 4)
       .add("playhead", editor.playhead(), 4)
@@ -619,6 +619,42 @@ constexpr Verb kVerbs[] = {
     // editorreport: one WAM_TEST_EDITOR line.
     {QLatin1StringView("editorreport"), [](const VerbContext &c) {
        if (EditorController *e = editorOf(c)) reportEditor(*e);
+     }},
+    // editorgeometry: the program viewer's rectangle and where its picture is
+    // confined, in window points, with the window's size and scale.
+    {QLatin1StringView("editorgeometry"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       QQuickWindow *quick = e != nullptr ? e->window() : nullptr;
+       if (quick == nullptr) return;
+       const auto *viewer = quick->findChild<QQuickItem *>(QStringLiteral("programViewer"));
+       const auto *video = quick->findChild<MpvVideoItem *>(QStringLiteral("programVideo"));
+       if (viewer == nullptr || video == nullptr) return;
+       const QRectF panel = viewer->mapRectToScene(viewer->boundingRect());
+       const QRectF confined = video->confinedRect();
+       const auto rect = [](const QRectF &r) {
+         return QStringLiteral("%1,%2,%3,%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());
+       };
+       Report(QLatin1StringView("EDITOR_GEOMETRY"))
+           .add("window", QStringLiteral("%1x%2").arg(quick->width()).arg(quick->height()))
+           .add("scale", quick->effectiveDevicePixelRatio())
+           .add("panel", rect(panel), QJsonArray{panel.x(), panel.y(), panel.width(), panel.height()})
+           .add("video", rect(confined), QJsonArray{confined.x(), confined.y(), confined.width(), confined.height()})
+           .add("layer", macos::NativeEmbeddingSupport::layerRouteSelected());
+     }},
+    // editorresize:<w>:<h>: resize the editor window.
+    {QLatin1StringView("editorresize"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e != nullptr && e->window() != nullptr)
+         e->window()->resize(c.fields.value(1).toInt(), c.fields.value(2).toInt());
+     }},
+    // editorvideograb:<path>: the editor window AS COMPOSITED, its video
+    // layer included, from the window server (needs Screen Recording).
+    {QLatin1StringView("editorvideograb"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr || e->window() == nullptr) return;
+       const QString path = c.tail(1);
+       Report(QLatin1StringView("EDITOR_VIDEOGRAB"))
+           .add("saved", macos_window_chrome::captureWindowToFile(e->window(), path)).add("path", path);
      }},
     // editorgrab:<path>: the editor window's QML scene to a PNG.
     {QLatin1StringView("editorgrab"), [](const VerbContext &c) {

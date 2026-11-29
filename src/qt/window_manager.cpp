@@ -182,7 +182,7 @@ PlayerWindow::~PlayerWindow() {
 }
 
 bool PlayerWindow::claimableFor(const QUrl &source) const {
-  return !editor_viewer_ && controller_ != nullptr && controller_->claimableFor(source);
+  return controller_ != nullptr && controller_->claimableFor(source);
 }
 
 bool PlayerWindow::open(const QUrl &source) {
@@ -235,7 +235,7 @@ void PlayerWindow::cascadeFrom(const PlayerWindow &previous) {
 }
 
 void PlayerWindow::rememberPosition(const ResumeSnapshot &snapshot) {
-  if (editor_viewer_ || snapshot.local_source.isEmpty() || !snapshot.position_observed)
+  if (snapshot.local_source.isEmpty() || !snapshot.position_observed)
     return;
   ::wam::StateStore &store = manager_.stateStore();
   const std::string key = persistentKey(snapshot.local_source);
@@ -330,7 +330,7 @@ void PlayerWindow::wireResumeTracking() {
         tracked_local_source.isEmpty()
             ? 0.0
             : store.positionFor(persistentKey(tracked_local_source));
-    if (remembered >= kResumeMarginSeconds && !editor_viewer_) {
+    if (remembered >= kResumeMarginSeconds) {
       pending_resume_ = remembered;
       applyPendingResume();
     }
@@ -404,7 +404,8 @@ void WindowManager::flushPersistence() {
 }
 
 PlayerWindow *WindowManager::createWindow() {
-  if (windows_.size() >= kMaximumPlayerWindows)
+  const bool preview = editor_ != nullptr && editor_->previewPlayer() != nullptr;
+  if (windows_.size() + (preview ? 1 : 0) >= kMaximumPlayerWindows)
     return nullptr;
 
   auto *window = new PlayerWindow(*this, *component_, engine_);
@@ -617,11 +618,8 @@ void WindowManager::noteEditorActive(bool active) {
   emit focusChanged();
 }
 
-PlayerWindow *WindowManager::createViewerWindow() {
-  PlayerWindow *window = createWindow();
-  if (window != nullptr)
-    window->setEditorViewer(true);
-  return window;
+bool WindowManager::reservePreviewSession() const {
+  return windows_.size() < kMaximumPlayerWindows;
 }
 
 void WindowManager::pauseAll() {

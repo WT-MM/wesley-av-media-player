@@ -17,7 +17,6 @@
 #include <QQmlEngine>
 #include <QQuickWindow>
 #include <QSaveFile>
-#include <QScreen>
 #include <QTimer>
 #include <QVariantMap>
 
@@ -114,13 +113,23 @@ EditorController::~EditorController() {
     export_job_.wait();
     endExport();
   }
-  if (viewer_ && viewer_->window())
-    viewer_->window()->close();
+  // The ordinary stop path first, while the scene still stands, then the
+  // scene (whose video item detaches from a live controller), then the
+  // controller -- PlayerWindow's teardown order.
+  if (preview_ != nullptr) {
+    preview_->beginTeardown();
+    preview_->stop();
+  }
   delete window_;
+  window_ = nullptr;
+  delete preview_;
+  preview_ = nullptr;
 }
 
 void EditorController::show() {
   if (window_ == nullptr) {
+    // Before the scene, so the viewer's MpvVideo binds a controller at once.
+    static_cast<void>(ensureViewer());
     auto *context = new QQmlContext(windows_.engine().rootContext(), this);
     context->setContextProperty(QStringLiteral("editor"), this);
     QQmlComponent component(&windows_.engine(), QStringLiteral("Wam"), QStringLiteral("EditorWindow"));
@@ -135,17 +144,20 @@ void EditorController::show() {
     connect(window_, &QWindow::visibleChanged, this, [this] {
       if (window_->isVisible())
         return;
-      // Closing the editor closes its monitor too; the project stays.
+      // Closing the editor stops its preview; the project stays.
       pause();
       windows_.noteEditorActive(false);
-      if (viewer_ && viewer_->window())
-        viewer_->window()->close();
     });
     if (testSeams() != nullptr)
       watchEditorForTests(*this);
   }
   window_->show();
 #if defined(Q_OS_MACOS)
+  // A transparent window (for the program viewer) needs the player's chrome:
+  // AppKit's own title would lose its material and overlap the traffic
+  // lights, so the titlebar goes transparent and EditorWindow.qml draws the
+  // title in its band.
+  ::wam::macos_window_chrome::installFullSizeContentView(window_);
   // Under the background-launch seam: to the front without activating.
   if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
     ::wam::macos_window_chrome::orderFrontWithoutActivating(window_);
@@ -695,28 +707,24 @@ void EditorController::pollExport() {
 // Preview: the viewer follows the playhead
 // ---------------------------------------------------------------------------
 
-PlayerWindow *EditorController::ensureViewer() {
-  if (!viewer_) {
-    viewer_ = windows_.createViewerWindow();
-    // Beside the editor when the screen has room, so neither covers the other.
-    if (viewer_ && window_ != nullptr && viewer_->window() != nullptr) {
-      const QRect editor = window_->frameGeometry();
-      const QRect screen = window_->screen() != nullptr ? window_->screen()->availableGeometry() : QRect();
-      if (editor.right() + 16 + 480 <= screen.right())
-        viewer_->placeAt(editor.right() + 16, editor.top(), std::min(640, screen.right() - editor.right() - 16), 360);
+PlayerController *EditorController::ensureViewer() {
+  if (preview_ == nullptr) {
+    // The program viewer's own player, counted against the window cap like
+    // a player window (it holds the same native session resources).
+    if (!windows_.reservePreviewSession()) {
+      setStatus(QStringLiteral("Close a player window to preview: the session limit is reached."));
+      return nullptr;
     }
+    preview_ = new PlayerController(this);
+    preview_->bindSettings(windows_.settings());
+    preview_->setVolume(windows_.settings().initialVolume());
+    connect(preview_, &PlayerController::positionChanged, this, &EditorController::followViewer);
+    connect(preview_, &PlayerController::durationChanged, this, &EditorController::applyPendingCue);
+    connect(preview_, &PlayerController::playingChanged, this, &EditorController::applyPendingCue);
+    connect(preview_, &PlayerController::loadingChanged, this, &EditorController::applyPendingCue);
+    emit previewPlayerChanged();
   }
-  if (!viewer_)
-    return nullptr;
-  if (!viewer_->property("wamEditorWired").toBool()) {
-    viewer_->setProperty("wamEditorWired", true);
-    PlayerController *player = viewer_->controller();
-    connect(player, &PlayerController::positionChanged, this, &EditorController::followViewer);
-    connect(player, &PlayerController::durationChanged, this, &EditorController::applyPendingCue);
-    connect(player, &PlayerController::playingChanged, this, &EditorController::applyPendingCue);
-    connect(player, &PlayerController::loadingChanged, this, &EditorController::applyPendingCue);
-  }
-  return viewer_.data();
+  return preview_;
 }
 
 std::optional<ed::Clip> EditorController::videoClipAt(Ticks at) const {
@@ -744,10 +752,9 @@ std::optional<ed::Clip> EditorController::videoClipAfter(Ticks at) const {
 }
 
 void EditorController::cueViewer(const ed::Clip &clip, Ticks source_time, bool play) {
-  PlayerWindow *viewer = ensureViewer();
-  if (viewer == nullptr)
+  PlayerController *player = ensureViewer();
+  if (player == nullptr)
     return;
-  PlayerController *player = viewer->controller();
   const ed::Media *media = project_.timeline().findMedia(clip.media);
   if (media == nullptr)
     return;
@@ -769,9 +776,9 @@ void EditorController::cueViewer(const ed::Clip &clip, Ticks source_time, bool p
 }
 
 void EditorController::applyPendingCue() {
-  if (!pending_cue_ || !viewer_)
+  if (!pending_cue_ || preview_ == nullptr)
     return;
-  PlayerController *player = viewer_->controller();
+  PlayerController *player = preview_;
   if (player->source() != pending_cue_->source || player->duration() <= 0.0 || player->loading())
     return;
   // A seek issued before a playing open has started replaces the start
@@ -788,7 +795,7 @@ void EditorController::applyPendingCue() {
 
 void EditorController::followViewer() {
   applyPendingCue();
-  if (!playing_ || pending_cue_ || !viewer_ || current_clip_ == 0)
+  if (!playing_ || pending_cue_ || preview_ == nullptr || current_clip_ == 0)
     return;
   const auto ref = project_.timeline().findClip(current_clip_);
   if (!ref) {
@@ -796,7 +803,7 @@ void EditorController::followViewer() {
     return;
   }
   const ed::Clip clip = project_.timeline().tracks[ref->track].clips[ref->index];
-  const double position = viewer_->controller()->position();
+  const double position = preview_->position();
   const Ticks source = Ticks(std::llround(position * double(ed::kTicksPerSecond)));
   setPlayheadTicks(std::clamp(clip.start + (source - clip.in), clip.start, clip.end()), false);
   // A position is a frame's start time, so the clip's last frame reports
@@ -830,7 +837,7 @@ void EditorController::advanceFrom(std::uint32_t id) {
       pause();
       return;
     }
-    viewer_->controller()->pause();
+    preview_->pause();
     current_clip_ = 0;
     gap_origin_ = clip.end();
     gap_clock_.start();
@@ -884,8 +891,8 @@ void EditorController::play() {
     cueViewer(*clip, clip->in + (playhead_ - clip->start), true);
     return;
   }
-  if (viewer_)
-    viewer_->controller()->pause();
+  if (preview_ != nullptr)
+    preview_->pause();
   current_clip_ = 0;
   gap_origin_ = playhead_;
   gap_clock_.start();
@@ -896,8 +903,8 @@ void EditorController::pause() {
   gap_timer_->stop();
   if (pending_cue_)
     pending_cue_->play = false;
-  if (viewer_ && playing_)
-    viewer_->controller()->pause();
+  if (preview_ != nullptr && playing_)
+    preview_->pause();
   setPlaying(false);
 }
 

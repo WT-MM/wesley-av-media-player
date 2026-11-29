@@ -3,6 +3,7 @@
 #include "platform/macos/native_video_presenter.hpp"
 
 #include <QQuickItem>
+#include <QRectF>
 #include <QString>
 
 #include <cstddef>
@@ -157,11 +158,22 @@ static_assert(std::is_trivially_copyable_v<QtGlVideoItemMemoryFacts>);
 // submitTrackedFrame() belongs on the GUI thread. OpenGL imports, draws, fences, and
 // destruction happen on the scene-graph render thread or the private shared-
 // context retirement service.
+class NativeLayerHostView;
+
 class QtGlVideoItem final : public QQuickItem {
   Q_OBJECT
 
  public:
   struct SharedState;
+
+  // Layer-route geometry. The presentation factory hands over the host view
+  // it installed for this item's session; a viewport, once set, confines it
+  // (and every later host, e.g. after opening another file) to that
+  // rectangle of the window, in the window's logical, top-left coordinates.
+  // Without a viewport the host keeps covering its window, as it always has.
+  // GUI thread.
+  void setLayerHost(const std::shared_ptr<NativeLayerHostView>& host);
+  void setLayerViewport(std::optional<QRectF> viewport);
 
   explicit QtGlVideoItem(QQuickItem* parent = nullptr);
   ~QtGlVideoItem() override;
@@ -250,7 +262,11 @@ class QtGlVideoItem final : public QQuickItem {
                            UpdatePaintNodeData* data) override;
 
  private:
+  void applyLayerViewport();
+
   std::shared_ptr<SharedState> state_;
+  std::weak_ptr<NativeLayerHostView> layer_host_;
+  std::optional<QRectF> layer_viewport_;
 };
 
 }  // namespace wam::macos

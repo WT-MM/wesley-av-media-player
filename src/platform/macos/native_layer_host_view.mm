@@ -454,6 +454,8 @@ double nativeLayerVividBoost(void* nsWindow) noexcept {
 struct NativeLayerHostView::Impl {
   NSView* hostView{nil};
   AVSampleBufferDisplayLayer* layer{nil};
+  // The Qt view create() was given, for setFrameInQtView's conversion.
+  __weak NSView* qtView{nil};
 };
 
 NativeLayerHostView::NativeLayerHostView(std::unique_ptr<Impl> impl) noexcept
@@ -526,6 +528,7 @@ std::shared_ptr<NativeLayerHostView> NativeLayerHostView::create(
     if (!result) return {};
     NSView* hostView = result->impl_->hostView;
     AVSampleBufferDisplayLayer* layer = result->impl_->layer;
+    result->impl_->qtView = qtView;
     // sibling.frame is already in siblingParent's coordinates, so this covers
     // exactly the area Qt covers whichever level the insertion landed on.
     hostView.frame = sibling.frame;
@@ -645,6 +648,34 @@ void* NativeLayerHostView::displayLayer() const noexcept {
     return nullptr;
   }
   return (__bridge void*)impl_->layer;
+}
+
+bool NativeLayerHostView::setFrameInQtView(double x, double y, double width,
+                                           double height) noexcept {
+  if (impl_ == nullptr || ![NSThread isMainThread] || !std::isfinite(x) ||
+      !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height) ||
+      width < 0 || height < 0) {
+    return false;
+  }
+  @autoreleasepool {
+    NSView* hostView = impl_->hostView;
+    NSView* qtView = impl_->qtView;
+    if (hostView == nil || qtView == nil || hostView.superview == nil) {
+      return false;
+    }
+    // Qt's rectangle is top-left-origin; AppKit converts through each view's
+    // own flippedness from there.
+    const NSRect inQt = qtView.isFlipped
+        ? NSMakeRect(x, y, width, height)
+        : NSMakeRect(x, qtView.bounds.size.height - y - height, width, height);
+    const NSRect frame = [qtView convertRect:inQt toView:hostView.superview];
+    hostView.autoresizingMask = NSViewNotSizable;
+    if (!NSEqualRects(hostView.frame, frame)) {
+      // A size change lands in setFrameSize:, which re-lays the video out.
+      hostView.frame = frame;
+    }
+    return true;
+  }
 }
 
 void NativeLayerHostView::detach() noexcept {

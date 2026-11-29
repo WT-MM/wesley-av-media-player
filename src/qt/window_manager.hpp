@@ -138,12 +138,6 @@ public:
   // store. Called for every window at each persistence checkpoint.
   void rememberTrackedPosition();
 
-  // The timeline editor's monitor (EditorController). It is never claimed
-  // by an open, and it neither remembers nor restores resume positions: its
-  // source and position belong to the timeline, not to the user's viewing.
-  void setEditorViewer(bool viewer) { editor_viewer_ = viewer; }
-  [[nodiscard]] bool editorViewer() const { return editor_viewer_; }
-
 private:
   void wireResumeTracking();
   void applyPendingResume();
@@ -160,7 +154,6 @@ private:
   // The remembered position to resume this media at, until it applies or the
   // user seeks first.
   std::optional<double> pending_resume_;
-  bool editor_viewer_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -262,8 +255,9 @@ public:
   [[nodiscard]] EditorController *editor() const { return editor_; }
   [[nodiscard]] bool editorActive() const { return editor_active_; }
   void noteEditorActive(bool active);
-  // A player window for the editor to drive; see PlayerWindow::setEditorViewer.
-  PlayerWindow *createViewerWindow();
+  // The editor's preview player holds a native session like a window does,
+  // so it takes one of the kMaximumPlayerWindows slots. False at the cap.
+  [[nodiscard]] bool reservePreviewSession() const;
 
 signals:
   void focusChanged();

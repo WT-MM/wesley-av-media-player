@@ -15,7 +15,10 @@
 #include <QQuickWindow>
 #include <QSGRenderNode>
 
+#include <QOpenGLExtraFunctions>
+
 #include <mutex>
+#include <optional>
 
 namespace wam::qt {
 namespace {
@@ -25,7 +28,8 @@ class MpvRenderNode final : public QSGRenderNode {
   ~MpvRenderNode() override { releaseCore(); }
 
   void synchronize(std::shared_ptr<PlayerCore> core, QQuickWindow* window,
-                   const QRectF& rect, bool render_requested) {
+                   const QRectF& rect, bool render_requested,
+                   std::optional<QRectF> confined = std::nullopt) {
     if (core_ != core) {
       releaseCore();
       core_ = std::move(core);
@@ -33,6 +37,7 @@ class MpvRenderNode final : public QSGRenderNode {
     window_ = window;
     rect_ = rect;
     render_requested_ = render_requested;
+    confined_ = confined;
   }
 
   QRectF rect() const override { return rect_; }
@@ -83,7 +88,10 @@ class MpvRenderNode final : public QSGRenderNode {
       // Consume startup updates before hasMedia becomes true. mpv waits for
       // this first render before publishing playback restart. Playback state
       // therefore cannot be a prerequisite for consuming the render update.
-      core_->render(framebuffer, viewport[2], viewport[3], true);
+      if (confined_)
+        renderConfined(*gl, framebuffer, viewport[3]);
+      else
+        core_->render(framebuffer, viewport[2], viewport[3], true);
     }
     QQuickOpenGLUtils::resetOpenGLState();
   }
@@ -92,9 +100,53 @@ class MpvRenderNode final : public QSGRenderNode {
     // Qt may reuse this node after scene-graph invalidation. Release the GL
     // context while it is current, but retain the shared mpv client core.
     if (core_) core_->releaseRenderContext();
+    releaseTarget();
   }
 
  private:
+  // libmpv's render API draws into the whole of the framebuffer it is given
+  // and has no offset, so a confined picture is rendered into a framebuffer
+  // of exactly the item's pixel size and blitted into place: one extra copy,
+  // paid only by the editor's viewer, never by the player window.
+  void renderConfined(QOpenGLFunctions& gl, GLint framebuffer, GLint height) {
+    auto* extra = QOpenGLContext::currentContext()->extraFunctions();
+    const qreal dpr = window_->effectiveDevicePixelRatio();
+    const QRect device(qRound(confined_->x() * dpr), qRound(confined_->y() * dpr),
+                       qRound(confined_->width() * dpr), qRound(confined_->height() * dpr));
+    if (extra == nullptr || device.width() <= 0 || device.height() <= 0) return;
+    if (target_size_ != device.size()) {
+      releaseTarget();
+      gl.glGenFramebuffers(1, &target_fbo_);
+      gl.glGenRenderbuffers(1, &target_color_);
+      gl.glBindRenderbuffer(GL_RENDERBUFFER, target_color_);
+      gl.glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, device.width(), device.height());
+      gl.glBindFramebuffer(GL_FRAMEBUFFER, target_fbo_);
+      gl.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, target_color_);
+      target_size_ = device.size();
+    }
+    // Rendered with the default framebuffer's flip: the blit copies rows
+    // unchanged, so the orientation is the one direct rendering would give.
+    core_->render(int(target_fbo_), device.width(), device.height(), true);
+    extra->glBindFramebuffer(GL_READ_FRAMEBUFFER, target_fbo_);
+    extra->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(framebuffer));
+    const GLint bottom = height - device.y() - device.height();
+    extra->glBlitFramebuffer(0, 0, device.width(), device.height(), device.x(), bottom,
+                             device.x() + device.width(), bottom + device.height(),
+                             GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    extra->glBindFramebuffer(GL_FRAMEBUFFER, GLuint(framebuffer));
+  }
+
+  void releaseTarget() {
+    QOpenGLContext* context = QOpenGLContext::currentContext();
+    if (context != nullptr && target_fbo_ != 0) {
+      context->functions()->glDeleteFramebuffers(1, &target_fbo_);
+      context->functions()->glDeleteRenderbuffers(1, &target_color_);
+    }
+    target_fbo_ = 0;
+    target_color_ = 0;
+    target_size_ = {};
+  }
+
   void releaseCore() {
     if (core_) core_->releaseRenderContext();
     core_.reset();
@@ -104,6 +156,10 @@ class MpvRenderNode final : public QSGRenderNode {
   QQuickWindow* window_ = nullptr;
   QRectF rect_;
   bool render_requested_ = false;
+  std::optional<QRectF> confined_;
+  GLuint target_fbo_ = 0;
+  GLuint target_color_ = 0;
+  QSize target_size_;
 };
 
 }  // namespace
@@ -154,6 +210,7 @@ void MpvVideoItem::geometryChange(const QRectF& new_geometry,
   QQuickItem::geometryChange(new_geometry, old_geometry);
   native_video_item_->setPosition(QPointF{});
   native_video_item_->setSize(new_geometry.size());
+  if (follows_item_rect_) native_video_item_->setLayerViewport(confinedRect());
 }
 #endif
 
@@ -164,8 +221,43 @@ QSGNode* MpvVideoItem::updatePaintNode(QSGNode* old_node,
   PlayerController *controller = controller_.data();
   node->synchronize(controller ? controller->coreForRendering() : nullptr,
                     window(), boundingRect(),
-                    controller && controller->needsRenderContext());
+                    controller && controller->needsRenderContext(),
+                    follows_item_rect_ ? std::optional(confinedRect()) : std::nullopt);
   return node;
+}
+
+QRectF MpvVideoItem::confinedRect() const {
+  return follows_item_rect_ ? mapRectToScene(boundingRect()) : QRectF();
+}
+
+void MpvVideoItem::setFollowsItemRect(bool follows) {
+  if (follows_item_rect_ == follows) return;
+  follows_item_rect_ = follows;
+  trackItemRect();
+  emit followsItemRectChanged();
+  update();
+}
+
+// The item's window rectangle moves with every layout pass, not only with
+// this item's own geometry, so it is re-read after each animation tick the
+// window renders (a compare when nothing moved). Only while confined.
+void MpvVideoItem::trackItemRect() {
+  QObject::disconnect(follow_connection_);
+  if (follows_item_rect_ && window() != nullptr)
+    follow_connection_ = connect(window(), &QQuickWindow::afterAnimating, this, [this] {
+#if defined(Q_OS_MACOS)
+      native_video_item_->setLayerViewport(confinedRect());
+#endif
+      update();
+    });
+#if defined(Q_OS_MACOS)
+  native_video_item_->setLayerViewport(follows_item_rect_ ? std::optional(confinedRect()) : std::nullopt);
+#endif
+}
+
+void MpvVideoItem::itemChange(ItemChange change, const ItemChangeData& value) {
+  QQuickItem::itemChange(change, value);
+  if (change == ItemSceneChange && follows_item_rect_) trackItemRect();
 }
 
 void registerWamQtTypes() {

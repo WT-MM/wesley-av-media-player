@@ -48,6 +48,9 @@ NativeMediaSessionPresentation createPresentation(
       if (layerHost != nullptr) {
         trackedOutput = NativeLayerVideoOutput::createTracked(
             layerHost->displayLayer(), wake, &layerError);
+        // An item confined to a viewport (MpvVideo.followsItemRect) confines
+        // this host before its first frame; otherwise this is a no-op.
+        if (trackedOutput != nullptr) videoItem->setLayerHost(layerHost);
       }
       if (trackedOutput == nullptr) {
         // A layer route that cannot be installed is not a session failure: the

@@ -3,6 +3,7 @@
 #include "editor/export_plan.hpp"
 #include "editor/timeline.hpp"
 #include "jobs.hpp"
+#include "player_controller.hpp"
 
 #include <QElapsedTimer>
 #include <QObject>
@@ -19,19 +20,14 @@ class QTimer;
 
 namespace wam::qt {
 
-class PlayerWindow;
 class WindowManager;
 
 // The timeline editor's QML-facing model (qml/EditorWindow.qml binds it as
 // `editor`). It owns the Qt-free project (src/editor/timeline.hpp), probes
 // imported media with ffprobe, exports through the shared BackgroundJob and
-// staging-file commit, and previews the timeline by driving a dedicated
-// player window -- the "viewer" -- at clip boundaries.
-//
-// The viewer is an ordinary PlayerWindow rather than a video item inside the
-// editor window: the native presentation route composites video in a layer
-// that covers its whole window (src/platform/macos/native_layer_host_view),
-// so one window can show exactly one picture, edge to edge. See docs/EDITOR.md.
+// staging-file commit, and previews the timeline by driving its own
+// PlayerController -- the program viewer, an MpvVideo with followsItemRect
+// inside the editor window -- at clip boundaries.
 //
 // Times cross into QML as seconds (double) and come back snapped to the
 // project's frame grid, so every edit lands on an exact tick.
@@ -53,6 +49,8 @@ class EditorController final : public QObject {
   Q_PROPERTY(bool exporting READ exporting NOTIFY exportingChanged)
   Q_PROPERTY(int exportFormat READ exportFormat WRITE setExportFormat NOTIFY exportFormatChanged)
   Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
+  // Null until the first preview; QML binds the viewer's MpvVideo to it.
+  Q_PROPERTY(wam::qt::PlayerController *previewPlayer READ previewPlayer NOTIFY previewPlayerChanged)
 
 public:
   explicit EditorController(WindowManager &windows, QObject *parent = nullptr);
@@ -75,7 +73,7 @@ public:
   [[nodiscard]] int exportFormat() const { return static_cast<int>(export_format_); }
   [[nodiscard]] bool playing() const { return playing_; }
   [[nodiscard]] const ::wam::editor::Timeline &timeline() const { return project_.timeline(); }
-  [[nodiscard]] PlayerWindow *viewer() const { return viewer_.data(); }
+  [[nodiscard]] PlayerController *previewPlayer() const { return preview_; }
   [[nodiscard]] QQuickWindow *window() const { return window_; }
 
   // The editor window, created on first use.
@@ -131,6 +129,7 @@ signals:
   void exportingChanged();
   void exportFormatChanged();
   void playingChanged();
+  void previewPlayerChanged();
   // One line per finished import and export, for the test seam's receipts.
   void importFinished(const QString &path, bool ok);
   void exportFinished(bool ok, const QString &message);
@@ -148,7 +147,7 @@ private:
   void endExport();
 
   // Viewer driving.
-  PlayerWindow *ensureViewer();
+  PlayerController *ensureViewer();
   struct Cue {
     std::uint32_t clip = 0;
     Ticks source = 0;
@@ -164,7 +163,7 @@ private:
 
   WindowManager &windows_;
   QQuickWindow *window_ = nullptr;
-  QPointer<PlayerWindow> viewer_;
+  PlayerController *preview_ = nullptr;
 
   ::wam::editor::Project project_;
   ::wam::editor::Timeline saved_;

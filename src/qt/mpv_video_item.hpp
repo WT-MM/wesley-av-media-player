@@ -21,6 +21,14 @@ class MpvVideoItem : public QQuickItem {
   Q_OBJECT
   Q_PROPERTY(PlayerController* controller READ controller WRITE setController
                  NOTIFY controllerChanged)
+  // Off (the player window): the picture covers the whole window, exactly as
+  // it always has -- the native layer fills its window and libmpv renders
+  // straight into Qt's target. On (the timeline editor's program viewer):
+  // the picture is confined to this item's rectangle -- the native layer is
+  // kept on the item's window rectangle, and libmpv renders into an
+  // item-sized framebuffer that is blitted into place.
+  Q_PROPERTY(bool followsItemRect READ followsItemRect WRITE setFollowsItemRect
+                 NOTIFY followsItemRectChanged)
 
  public:
   explicit MpvVideoItem(QQuickItem* parent = nullptr);
@@ -30,6 +38,11 @@ class MpvVideoItem : public QQuickItem {
     return controller_.data();
   }
   void setController(PlayerController* controller);
+  [[nodiscard]] bool followsItemRect() const { return follows_item_rect_; }
+  void setFollowsItemRect(bool follows);
+  // The rectangle the picture is confined to, in window coordinates, or null
+  // when it is not confined. For the test seam.
+  [[nodiscard]] QRectF confinedRect() const;
 
 #if defined(Q_OS_MACOS)
   // Non-null C++-only access to the native presenter owned by this stage.
@@ -42,8 +55,10 @@ class MpvVideoItem : public QQuickItem {
 
  signals:
   void controllerChanged();
+  void followsItemRectChanged();
 
  protected:
+  void itemChange(ItemChange change, const ItemChangeData& value) override;
   QSGNode* updatePaintNode(QSGNode* old_node,
                            UpdatePaintNodeData* data) override;
 #if defined(Q_OS_MACOS)
@@ -52,7 +67,11 @@ class MpvVideoItem : public QQuickItem {
 #endif
 
  private:
+  void trackItemRect();
+
   QPointer<PlayerController> controller_;
+  bool follows_item_rect_ = false;
+  QMetaObject::Connection follow_connection_;
 #if defined(Q_OS_MACOS)
   // The visual/QObject parent and exclusive owner are this stage. Qt
   // propagates effective visibility and window changes without a second

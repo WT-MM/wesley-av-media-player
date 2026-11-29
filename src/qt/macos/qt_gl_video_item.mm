@@ -1,5 +1,6 @@
 #include "qt_gl_video_item.hpp"
 #include "platform/macos/native_video_color.hpp"
+#include "platform/macos/native_layer_host_view.hpp"
 
 #import <OpenGL/CGLIOSurface.h>
 #import <OpenGL/OpenGL.h>
@@ -3238,6 +3239,24 @@ QSGNode* QtGlVideoItem::updatePaintNode(QSGNode* oldNode,
         QtGlFatalReason::SynchronizationFailure);
     return oldNode;
   }
+}
+
+void QtGlVideoItem::setLayerHost(const std::shared_ptr<NativeLayerHostView>& host) {
+  layer_host_ = host;
+  applyLayerViewport();
+}
+
+void QtGlVideoItem::setLayerViewport(std::optional<QRectF> viewport) {
+  if (layer_viewport_ == viewport) return;
+  layer_viewport_ = viewport;
+  applyLayerViewport();
+}
+
+void QtGlVideoItem::applyLayerViewport() {
+  const std::shared_ptr<NativeLayerHostView> host = layer_host_.lock();
+  if (host == nullptr || !layer_viewport_) return;
+  const QRectF& r = *layer_viewport_;
+  static_cast<void>(host->setFrameInQtView(r.x(), r.y(), r.width(), r.height()));
 }
 
 }  // namespace wam::macos

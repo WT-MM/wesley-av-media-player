@@ -43,7 +43,71 @@ Window {
     height: 700
     minimumWidth: 860
     minimumHeight: 560
-    color: dark ? "#1d1e22" : "#f5f5f3"
+    // The player's chrome (see EditorController::show): content runs under a
+    // transparent titlebar, whose band this window paints and titles itself.
+    flags: Qt.Window | Qt.WindowTitleHint | Qt.WindowSystemMenuHint | Qt.WindowMinMaxButtonsHint
+        | Qt.WindowCloseButtonHint | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
+    readonly property real titlebarHeight: Math.max(28, SafeArea.margins.top)
+    // Transparent so the native video layer beneath the window can show
+    // through the program viewer; everything else is painted by the bands
+    // below, which leave exactly the viewer's rectangle open.
+    color: "transparent"
+    readonly property color windowColor: dark ? "#1d1e22" : "#f5f5f3"
+
+    // The viewer's rectangle in window coordinates. Re-read after every
+    // animation tick the window renders (a compare when nothing moved):
+    // layouts move it without moving any one item a binding could follow.
+    property rect hole: Qt.rect(0, 0, 0, 0)
+    function updateHole() {
+        const r = viewer.mapToItem(null, 0, 0, viewer.width, viewer.height);
+        if (r.x !== hole.x || r.y !== hole.y || r.width !== hole.width || r.height !== hole.height)
+            hole = Qt.rect(r.x, r.y, r.width, r.height);
+        const o = programCard.mapToItem(null, 0, 0);
+        programCard.originX = o.x;
+        programCard.originY = o.y;
+    }
+    onAfterAnimating: updateHole()
+
+    // Paints `color` over this item except `hole` (in this item's
+    // coordinates), rounding the item's outer corners by `radius`. Blended
+    // (alpha 0.99): WAM's surface has no depth buffer, and an opaque
+    // rectangle (including an antialiased one without a radius) is drawn in
+    // the opaque pass and lost under the blended items behind it.
+    component HoleFill: Item {
+        id: fill
+        property rect hole
+        property color color
+        property real radius: 0
+        // Just under opaque, so every band is drawn in the blended pass.
+        readonly property color blended: Qt.alpha(color, 0.99)
+        readonly property real holeTop: Math.max(0, Math.min(height, hole.y))
+        readonly property real holeBottom: Math.max(holeTop, Math.min(height, hole.y + hole.height))
+        readonly property real holeLeft: Math.max(0, Math.min(width, hole.x))
+        readonly property real holeRight: Math.max(holeLeft, Math.min(width, hole.x + hole.width))
+        Rectangle {
+            width: fill.width; height: fill.holeTop
+            color: fill.blended
+            topLeftRadius: fill.radius; topRightRadius: fill.radius
+        }
+        Rectangle {
+            y: fill.holeBottom; width: fill.width; height: fill.height - fill.holeBottom
+            color: fill.blended
+            bottomLeftRadius: fill.radius; bottomRightRadius: fill.radius
+        }
+        Rectangle {
+            y: fill.holeTop; width: fill.holeLeft; height: fill.holeBottom - fill.holeTop
+            color: fill.blended
+        }
+        Rectangle {
+            x: fill.holeRight; y: fill.holeTop; width: fill.width - fill.holeRight; height: fill.holeBottom - fill.holeTop
+            color: fill.blended
+        }
+    }
+    HoleFill {
+        anchors.fill: parent
+        hole: root.hole
+        color: root.windowColor
+    }
 
     function zoomBy(factor) {
         timeline.zoomBy(factor);
@@ -108,9 +172,26 @@ Window {
         font.letterSpacing: 0.8
     }
 
+    Text {
+        y: 0
+        height: root.titlebarHeight
+        width: parent.width
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        text: root.title
+        color: root.secondary
+        font.pixelSize: 13
+        font.weight: Font.DemiBold
+        elide: Text.ElideMiddle
+        leftPadding: 80
+        rightPadding: 80
+        Accessible.ignored: true
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 14
+        anchors.topMargin: root.titlebarHeight + 4
         spacing: 12
 
         // ---- Toolbar ---------------------------------------------------------
@@ -165,6 +246,9 @@ Window {
 
             Rectangle {
                 id: bin
+                Layout.fillWidth: true
+                Layout.minimumWidth: 200
+                Layout.maximumWidth: 300
                 Layout.preferredWidth: 300
                 Layout.fillHeight: true
                 radius: 10
@@ -308,12 +392,31 @@ Window {
                 }
             }
 
-            Rectangle {
+            Item {
+                id: programCard
+                objectName: "programCard"
                 Layout.fillWidth: true
+                Layout.horizontalStretchFactor: 3
+                Layout.minimumWidth: 560
                 Layout.fillHeight: true
-                radius: 10
-                color: root.panelColor
-                border.color: root.separator
+
+                // The card's fill, around the viewer's hole; then its outline.
+                HoleFill {
+                    anchors.fill: parent
+                    hole: Qt.rect(root.hole.x - programCard.originX, root.hole.y - programCard.originY,
+                                  root.hole.width, root.hole.height)
+                    color: root.panelColor
+                    radius: 10
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 10
+                    color: "transparent"
+                    border.color: root.separator
+                }
+                // Window coordinates of the card, refreshed with the hole.
+                property real originX: 0
+                property real originY: 0
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -323,29 +426,64 @@ Window {
                     SectionTitle {
                         text: "PROGRAM"
                     }
+                    // The program viewer. On the native layer route the
+                    // picture is composited beneath this window and shows
+                    // through the hole; on the scene-graph and libmpv routes
+                    // it is drawn here. Either way it is confined to exactly
+                    // this rectangle (MpvVideo.followsItemRect).
                     Item {
+                        id: viewer
+                        objectName: "programViewer"
+                        Layout.fillWidth: true
                         Layout.fillHeight: true
-                    }
-                    Text {
-                        Layout.alignment: Qt.AlignHCenter
-                        text: timeline.timecode(editor.playhead)
-                        color: root.foreground
-                        font.pixelSize: 34
-                        font.weight: Font.Light
-                        font.family: "Menlo"
-                        Accessible.role: Accessible.StaticText
-                        Accessible.name: "Playhead at " + text
-                    }
-                    Text {
-                        Layout.alignment: Qt.AlignHCenter
-                        text: "of " + timeline.timecode(editor.duration)
-                        color: root.secondary
-                        font.pixelSize: 12
-                        font.family: "Menlo"
+                        Layout.minimumHeight: 120
+                        Accessible.role: Accessible.Graphic
+                        Accessible.name: "Program viewer"
+                        readonly property var player: root.model.previewPlayer
+                        readonly property bool showing: player !== null && player.hasMedia
+                        Rectangle {
+                            anchors.fill: parent
+                            color: viewer.showing && layerPresentation ? "transparent" : "#000000"
+                            antialiasing: true
+                        }
+                        MpvVideo {
+                            id: programVideo
+                            objectName: "programVideo"
+                            anchors.fill: parent
+                            controller: viewer.player
+                            followsItemRect: true
+                            visible: viewer.player !== null
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            visible: !viewer.showing
+                            text: root.model.duration > 0 ? "Move the playhead over a clip to see it here." : "The program plays here."
+                            color: "#9a9ca3"
+                            font.pixelSize: 13
+                        }
                     }
                     RowLayout {
-                        Layout.alignment: Qt.AlignHCenter
+                        Layout.fillWidth: true
                         spacing: 4
+                        Column {
+                            Text {
+                                text: timeline.timecode(editor.playhead)
+                                color: root.foreground
+                                font.pixelSize: 20
+                                font.family: "Menlo"
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: "Playhead at " + text
+                            }
+                            Text {
+                                text: "of " + timeline.timecode(editor.duration)
+                                color: root.secondary
+                                font.pixelSize: 11
+                                font.family: "Menlo"
+                            }
+                        }
+                        Item {
+                            Layout.fillWidth: true
+                        }
                         ToolButton { command: root.actions.goToStart; text: "Start" }
                         ToolButton { command: root.actions.previousFrame; text: "−1 frame" }
                         QuietButton {
@@ -358,22 +496,15 @@ Window {
                             selectedColor: root.accentColor
                             hoverColor: root.accentColor
                             selected: true
-                            Layout.preferredWidth: 96
+                            compact: true
+                            Layout.preferredWidth: 84
                             onClicked: root.actions.playPause.trigger()
                         }
                         ToolButton { command: root.actions.nextFrame; text: "+1 frame" }
                         ToolButton { command: root.actions.goToEnd; text: "End" }
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        horizontalAlignment: Text.AlignHCenter
-                        text: "The picture plays in the Viewer window. ← → step frames, ↑ ↓ jump between edits."
-                        color: root.secondary
-                        font.pixelSize: 11
-                        wrapMode: Text.WordWrap
-                    }
-                    Item {
-                        Layout.fillHeight: true
+                        Item {
+                            Layout.fillWidth: true
+                        }
                     }
                     Rectangle {
                         Layout.fillWidth: true

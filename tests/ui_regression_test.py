@@ -262,5 +262,68 @@ elif case == 'editor':
                            capture_output=True, text=True, timeout=60)
     check(probe.stdout.strip() == '180', 'The export holds exactly 6 s of frames: ' + probe.stdout)
     check(of(reports, 'test_editor_grab', saved=True), 'The editor window draws')
+elif case == 'editorviewer':
+    # The program viewer is INSIDE the editor window: the picture, captured
+    # as composited by the window server, must fill exactly the letterboxed
+    # rectangle of the viewer panel -- on the native layer route (MP4) and
+    # the libmpv fallback (WMV), in light and dark, before and after a resize.
+    red = root / 'red.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:size=640x360:rate=30', '-t', '3',
+                    '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', str(red)],
+                   check=True, timeout=60)
+    redwmv = root / 'red.wmv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(red), '-c:v', 'wmv2', str(redwmv)], check=True, timeout=60)
+
+    def red_box(png, region):
+        ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
+        w, h = [int(v) for v in subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'stream=width,height',
+                                                '-of', 'csv=p=0', str(png)], capture_output=True, text=True,
+                                               check=True).stdout.strip().split(',')]
+        raw = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(png), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                             capture_output=True, check=True).stdout
+        if not w:
+            return None
+        # Only around the panel: the timeline's playhead is red too.
+        scale = w / region[4]
+        x0, y0 = max(0, int((region[0] - 12) * scale)), max(0, int((region[1] - 12) * scale))
+        x1, y1 = min(w, int((region[0] + region[2] + 12) * scale)), min(h, int((region[1] + region[3] + 12) * scale))
+        xs, ys = [], []
+        for y in range(y0, y1):
+            row = raw[y * w * 3:(y + 1) * w * 3]
+            for x in range(x0, x1):
+                r, g, b = row[3 * x], row[3 * x + 1], row[3 * x + 2]
+                if r > 170 and g < 110 and b < 110:
+                    xs.append(x); ys.append(y)
+        return (min(xs), min(ys), max(xs) + 1, max(ys) + 1, w, h) if xs else None
+
+    for source in (red, redwmv):
+        for theme in ('light', 'dark'):
+            home = root / f'viewer-{source.suffix[1:]}-{theme}'
+            shutil.rmtree(home, ignore_errors=True)
+            (home / 'Library/Application Support/WAM').mkdir(parents=True)
+            (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
+            shots = [root / f'viewer-{source.suffix[1:]}-{theme}-{n}.png' for n in (0, 1)]
+            script = ','.join(['action:0:openEditor@1500', f'editoradd:{source}@400', 'editorplayhead:1@1800',
+                               'editorgeometry@600', f'editorvideograb:{shots[0]}@100', 'editorresize:1300:820@200',
+                               'editorplayhead:2@1200', 'editorgeometry@800', f'editorvideograb:{shots[1]}@100'])
+            _, reports, _ = run(f'viewer-{source.suffix[1:]}-{theme}', [], script, ms=9000, home=home)
+            rows = of(reports, 'test_editor_geometry')
+            check(len(rows) == 2 and rows[0]['window'] != rows[1]['window'], 'Exercise a resize')
+            for row, shot in zip(rows, shots):
+                px, py, pw, ph = row['panel']
+                check(row['video'] == row['panel'], f'The picture is confined to the panel: {row}')
+                box = red_box(shot, (px, py, pw, ph, int(row['window'].split('x')[0])))
+                check(box is not None, f'The picture is in the capture {shot}')
+                if box is None:
+                    continue
+                scale = box[4] / int(row['window'].split('x')[0])
+                # 16:9 letterboxed inside the panel.
+                fit = min(pw / 640, ph / 360)
+                ew, eh = 640 * fit, 360 * fit
+                ex, ey = px + (pw - ew) / 2, py + (ph - eh) / 2
+                got = [v / scale for v in box[:4]]
+                want = [ex, ey, ex + ew, ey + eh]
+                check(all(abs(g - w) <= 2.5 for g, w in zip(got, want)),
+                      f'{shot.name}: picture {got} fills the letterboxed panel {want} ({row["layer"]=})')
 else:
     raise AssertionError(case)
