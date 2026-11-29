@@ -44,6 +44,9 @@
 #include "platform/macos/mpegts_sample_builder.hpp"
 #include "platform/macos/software_vp8_decoder.hpp"
 #include "platform/macos/software_wmv3_decoder.hpp"
+#if defined(WAM_ENABLE_WSC)
+#include "media/wsc_stream.hpp"
+#endif
 
 // matroska_sample_builder.mm gates its VP8 branch on a RUNTIME call rather than
 // on WAM_ENABLE_SOFTWARE_VP8, so the symbol is referenced whatever the build
@@ -342,6 +345,59 @@ CGImageRef DecodeOneAccessUnit(CMSampleBufferRef sample,
 // Matroska
 // ---------------------------------------------------------------------------
 
+#if defined(WAM_ENABLE_WSC)
+// WSC has no VideoToolbox decoder; the codec is a static, std-only archive
+// already in wam_native_core, so the planned key record is decoded here and
+// wrapped as an sRGB CGImage. A key record decodes alone, so this is one
+// decode, like the VideoToolbox path.
+CGImageRef DecodeWscKeyframe(
+    const wam::media::matroska::MatroskaPreparedAsset& asset,
+    const wam::media::matroska::MatroskaCompressedSample& keyframe,
+    const MediaTrackDescriptor& track, wam::media::CancellationToken token,
+    std::string* error) {
+  namespace wsc = wam::media::wsc;
+  wsc::Decoder decoder;
+  if (!decoder.open(track.codecConfiguration)) {
+    if (error) *error = std::string("WSC header refused: ") + decoder.error();
+    return nullptr;
+  }
+  std::vector<std::byte> record(keyframe.aggregateBytes);
+  if (!asset.copyRanges({keyframe.frames.data(), keyframe.frameCount}, record,
+                        token)) {
+    if (error) *error = "WSC key record could not be read";
+    return nullptr;
+  }
+  const wsc::StreamInfo& info = decoder.info();
+  CFMutableDataRef pixels =
+      CFDataCreateMutable(kCFAllocatorDefault, static_cast<CFIndex>(info.frameBytes()));
+  if (pixels == nullptr) {
+    if (error) *error = "WSC frame allocation failed";
+    return nullptr;
+  }
+  CFDataSetLength(pixels, static_cast<CFIndex>(info.frameBytes()));
+  if (!decoder.decode(record, {CFDataGetMutableBytePtr(pixels), info.frameBytes()})) {
+    CFRelease(pixels);
+    if (error) *error = std::string("WSC decode failed: ") + decoder.error();
+    return nullptr;
+  }
+  CGDataProviderRef provider = CGDataProviderCreateWithCFData(pixels);
+  CFRelease(pixels);
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGImageRef image =
+      provider && space
+          ? CGImageCreate(info.width, info.height, 8, 8 * info.channels,
+                          std::size_t{info.width} * info.channels, space,
+                          info.channels == 4 ? kCGImageAlphaNoneSkipLast
+                                             : kCGImageAlphaNone,
+                          provider, nullptr, false, kCGRenderingIntentDefault)
+          : nullptr;
+  if (space) CGColorSpaceRelease(space);
+  if (provider) CGDataProviderRelease(provider);
+  if (image == nullptr && error) *error = "WSC CGImage creation failed";
+  return image;
+}
+#endif
+
 bool CopyMatroskaKeyframe(const std::filesystem::path& path,
                           const Deadline& deadline,
                           wam::quicklook::ThumbnailFrame* out,
@@ -415,6 +471,15 @@ bool CopyMatroskaKeyframe(const std::filesystem::path& path,
     if (error) *error = "no keyframe at the planned position";
     return false;
   }
+
+#if defined(WAM_ENABLE_WSC)
+  if (track->codec == MediaCodec::Wsc) {
+    out->image = DecodeWscKeyframe(asset, keyframe, *track, token, error);
+    if (out->image == nullptr) return false;
+    out->displaySize = DisplaySize(*track);
+    return true;
+  }
+#endif
 
   CMVideoFormatDescriptionRef format =
       wam::macos::createVideoFormatDescription(*track);
