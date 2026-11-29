@@ -32,8 +32,8 @@ run.
 | PROVED-EXHAUSTIVE | 11 |
 | PROVED-BY-ARGUMENT | 41 |
 | TESTED | 14 |
-| COUNTEREXAMPLE | 4 |
-| FIXED | 11 |
+| COUNTEREXAMPLE | 3 |
+| FIXED | 12 |
 | UNKNOWN | 26 |
 
 ## Counterexamples
@@ -126,7 +126,7 @@ entry (`invariants_counterexample_<name>`).
 - Reachability: ordinary use. Error is at most 0.5 ms for positions below 1000 s, 5 ms below 10 000 s and 50 ms below 100 000 s. A second save and load is stable.
 
 ### S5b. The checkpoint gate reports a timer only when one was requested
-- Verdict: **COUNTEREXAMPLE** (`state-gate-exception-leaves-phantom-timer`).
+- Verdict: **FIXED** (was COUNTEREXAMPLE `state-gate-exception-leaves-phantom-timer`; fixed by "Leave the checkpoint timer disarmed when a save throws": the catch path in `StateCheckpointGate::checkpoint` no longer sets `timer_armed_`, so after a throwing save the gate is dirty with no timer, the same state a failed `flushNow` leaves, and the next `request()` returns true and arms one).
 - When the save throws, `checkpoint` sets `timer_armed_ = true` and rethrows (`src/state_store.hpp:105`); the caller never receives the `true` asking it to arm, and every later `request()` returns false.
 - Reachability: the only caller (`src/qt/window_manager.cpp:373`) has no catch and `StateStore::save` can only throw on allocation failure, so practically out-of-memory only.
 
