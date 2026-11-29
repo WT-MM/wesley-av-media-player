@@ -32,8 +32,8 @@ run.
 | PROVED-EXHAUSTIVE | 11 |
 | PROVED-BY-ARGUMENT | 41 |
 | TESTED | 14 |
-| COUNTEREXAMPLE | 2 |
-| FIXED | 13 |
+| COUNTEREXAMPLE | 1 |
+| FIXED | 14 |
 | UNKNOWN | 26 |
 
 ## Counterexamples
@@ -104,7 +104,7 @@ entry (`invariants_counterexample_<name>`).
 
 ### M7. A published Ended or Failed is never lost
 - Relied on by the controller for EOF and for fallback after a failure.
-- Verdict: **COUNTEREXAMPLE** (`router-drops-ended-after-rate-change`) — the router half is tested; the session half is by reading.
+- Verdict: **FIXED** (was COUNTEREXAMPLE `router-drops-ended-after-rate-change`; fixed by "Restamp an undrained Ended or Failed with the newer run command": fixed on the session side; the router keeps its exact-match rule. When a run-state command arrives after Ended or Failed is published but before the owner has taken it, `NativeMediaSession::setRunState` restamps the held fact (mailbox or pending-failure holder, plus its diagnostic) with the command's stamp, as its `ending` branch already does, and still answers Ignored. Safe because the owner drives the router, setRunState and takeObservations from the main thread and the session serializes both under its mutex, so a fact still held has not reached the router. Session tests `testUndrainedEndedTakesNewerRunStamp` and `testDispatcherFailureUsesLatestQueuedStamp` fail without it; the counterexample now pins the router half (restamped Ended accepted, stale one refused))
 - The session stamps Ended with the run-state command it observed (serial S). `PlaybackRouter::setRate` (`src/media/playback_router.cpp:331`), `setPaused` and `setPreservePitch` mint serial S + 1 while `NativeActive`. The session answers that command `Ignored` once it has ended (`src/platform/macos/native_media_session.mm:3773`) and never publishes again; `onNativeEnded` (`playback_router.cpp:651`) then discards Ended{S} as stale.
 - Reachability: an ordinary action (a speed or pitch change) landing between the worker publishing end-of-stream and the main thread draining it. The window is main-queue latency. Effect: the router stays `NativeActive`, EOF never reaches the controller; for Failed, it stays active over a dead session until the user seeks or stops.
 

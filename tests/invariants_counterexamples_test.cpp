@@ -274,21 +274,26 @@ native::SetRunState activate(router::PlaybackRouter& machine) {
 
 // M7. An Ended the backend has published is never lost. The session stamps
 // Ended with the run-state command it observed (serial S). If the host
-// changes the rate before that fact is drained, the router moves to S + 1,
-// the session answers the new command with Ignored because it has already
-// ended (native_media_session.mm, setRunState: `if (published.liveFailed ||
-// published.ended) return Ignored;`) and never re-publishes, and the router
-// then discards Ended{S} as stale. The same holds for Failed. This case
-// exercises the router half; the session half is by reading.
+// changes the rate before that fact is drained, the router moves to S + 1.
+// The fix is on the session side: an Ended (or Failed) the owner has not
+// taken yet is restamped with the newer command (native_media_session_test.mm,
+// testUndrainedEndedTakesNewerRunStamp, is the case that fails without it).
+// This case pins the router half of that protocol: the router keeps its
+// exact-match rule, so the restamped Ended{S + 1} ends the route and the
+// stale Ended{S} is still refused.
 void routerDropsEndedAfterRateChange() {
   router::PlaybackRouter machine;
   const auto running = activate(machine);
   // The backend reaches end of stream while executing `running`...
-  const native::Ended ended{running.stamp, running.generation, 120.0};
+  const native::Ended stale{running.stamp, running.generation, 120.0};
   // ...and the user nudges the speed before the main thread drains it.
   const auto rated = machine.setRate(1.5, {4});
-  REQUIRE(rated.status == router::Status::Applied && rated.action);
-  const auto delivered = machine.onNativeEnded(ended, {5});
+  REQUIRE(rated.status == router::Status::Applied && rated.action &&
+          rated.action->kind == router::ActionKind::NativeSetRunState);
+  CHECK(machine.onNativeEnded(stale, {5}).status == router::Status::Ignored);
+  const native::Ended restamped{rated.action->runState.stamp,
+                                rated.action->runState.generation, 120.0};
+  const auto delivered = machine.onNativeEnded(restamped, {6});
   CHECK(delivered.status == router::Status::Applied);
   CHECK(machine.snapshot().state == router::State::NativeEnded);
 }

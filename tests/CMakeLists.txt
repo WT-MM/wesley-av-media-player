@@ -332,7 +332,6 @@ if(TARGET wam_native_core)
   target_compile_options(wam_invariants_counterexamples_test PRIVATE
     -Wall -Wextra -Wpedantic)
   foreach(WAM_COUNTEREXAMPLE IN ITEMS
-      router-drops-ended-after-rate-change
       router-swallows-open-after-failed-stop)
     add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
       COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
@@ -352,7 +351,8 @@ if(TARGET wam_native_core)
       running-clock-rate-fails-its-own-proof
       annexb-keeps-trailing-zeros
       annexb-zero-length-nal-drops-slice
-      pes-header-length-above-246-refused)
+      pes-header-length-above-246-refused
+      router-drops-ended-after-rate-change)
     add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
       COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
   endforeach()
