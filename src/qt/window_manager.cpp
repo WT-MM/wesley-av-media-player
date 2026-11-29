@@ -12,6 +12,7 @@
 #include "platform/macos/native_embedding_support.hpp"
 #endif
 
+#include <QCryptographicHash>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QMetaObject>
@@ -71,6 +72,17 @@ private:
 #endif
 
 QString localStateKey(const QUrl &source) {
+  const QString scheme = source.scheme().toLower();
+  if (scheme == QLatin1String("http") || scheme == QLatin1String("https")) {
+    // Network sources resume too, keyed without anything secret: never the
+    // URL's credentials, and for a URL with a query (which often carries a
+    // token) only a SHA-256 of it.
+    const QUrl clean = source.adjusted(QUrl::RemoveUserInfo | QUrl::RemoveFragment);
+    if (clean.hasQuery())
+      return QStringLiteral("url-sha256:") +
+             QString::fromLatin1(QCryptographicHash::hash(clean.toEncoded(), QCryptographicHash::Sha256).toHex());
+    return QString::fromUtf8(clean.toEncoded());
+  }
   if (!source.isLocalFile())
     return {};
   return QFileInfo(source.toLocalFile()).absoluteFilePath();

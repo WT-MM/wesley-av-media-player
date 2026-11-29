@@ -67,7 +67,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         server = self.server
-        parts = self.path.split('/', 2)
+        parts = self.path.split('?', 1)[0].split('/', 2)  # a query never names the file
         mode = parts[1] if len(parts) > 1 else ''
         name = parts[2] if len(parts) > 2 else ''
         with server.lock:

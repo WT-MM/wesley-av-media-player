@@ -104,6 +104,43 @@ elif case == 'resume':
             break
     check(rows[0]['playing'] == 0, 'Exercise a paused open')
     check(rows[-1]['playing'] == 1 and rows[-1]['pos'] < 6, "The user's seek wins over the resume point")
+elif case == 'network':
+    # Progressive http(s) through the native Range reader, mpv for what it
+    # refuses; loopback only, servers started and shut down here.
+    import wamkit_http_server
+    server = wamkit_http_server.Server(root).start()
+    try:
+        _, reports, samples = run('network-native', f'{server.base}/range/fixture.mp4', 'report@2500', ms=3500)
+        check(any(s['backend'] == 'native' for s in samples) and not any(s['backend'] == 'mpv' for s in samples),
+              'A Range-capable progressive URL plays natively')
+        check(windows(reports)[-1]['playing'] == 1 and windows(reports)[-1]['pos'] > 0.5, 'Network playback advances')
+        check(not any(n['error'] for n in notices(reports)), 'Native network playback is quiet')
+        # A scrubber gesture over a network source (preview, then commit).
+        log, reports, _ = run('network-scrub', f'{server.base}/range/fixture.mp4', 'report@3000', ms=4000,
+                              WAM_TEST_SEEK_SCRIPT='8@1')
+        check(windows(reports)[-1]['pos'] >= 8 and not any(n['error'] for n in notices(reports)),
+              'Scrubbing a network source lands quietly')
+        _, reports, samples = run('network-mpv', f'{server.base}/norange/fixture.mp4', 'report@3500', ms=4500)
+        check(any(s['backend'] == 'mpv' for s in samples), 'A server without Range support falls back to mpv')
+        _, reports, _ = run('network-slow', f'{server.base}/slow/fixture.mp4', 'layout:0@300,layout:0@300,layout:0@300',
+                            ms=2500)
+        check(of(reports, 'test_loading', loading=True), 'Waiting on a slow server shows the loading indicator')
+        _, reports, _ = run('network-missing', f'{server.base}/status/404', 'report@3000', ms=4000)
+        check(any(n['error'] for n in notices(reports)), 'An unplayable URL reports through the notice path')
+        # Resume keys never persist credentials or query secrets.
+        home = root / 'network-home'
+        port = server.server_address[1]
+        run('network-resume', f'http://viewer:hunter2@127.0.0.1:{port}/range/fixture.mp4?token=s3cret',
+            'skip:0:5@1500,pause:0@300,report@300', ms=3000, home=home)
+        state = (home / 'Library/Application Support/WAM/state.tsv').read_text()
+        check('url-sha256:' in state, 'A URL with a query resumes under a hash key: ' + state)
+        check(not any(secret in state for secret in ('hunter2', 's3cret', 'viewer')),
+              'Credentials and query secrets are never persisted: ' + state)
+        _, reports, _ = run('network-resume-second', f'http://viewer:hunter2@127.0.0.1:{port}/range/fixture.mp4?token=s3cret',
+                            'report@2200', ms=3000, home=home)
+        check(windows(reports)[-1]['pos'] >= 6, 'The same URL resumes from its hashed key')
+    finally:
+        server.shutdown()
 elif case == 'failed':
     _, reports, _ = run(case, root/'garbage.mp4', f'report@1800,menu@1,load:0:{media}@50,report@3000')
     rows = windows(reports)

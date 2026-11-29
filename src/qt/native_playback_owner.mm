@@ -14,6 +14,7 @@
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QMetaObject>
+#include <QPointer>
 #include <QThread>
 #include <QTimer>
 
@@ -311,8 +312,12 @@ void NativePlaybackOwner::completeOpenPreflight(
     return;
   }
 
+  if (beginNetworkProbe(result)) return;
   SourceRecord record;
   record.url = QUrl::fromEncoded(QByteArray::fromStdString(result.canonicalSource));
+  if (pendingNetwork_ && networkProbeRequest_ == result.requestId) record.network = std::move(pendingNetwork_);
+  pendingNetwork_.reset();
+  activeNetwork_ = record.network;
   record.localPath = std::move(result.absoluteLocalPath);
   record.initialPosition = std::move(result.initialPosition);
   record.sourceClass = result.sourceClass;
@@ -399,7 +404,7 @@ NativePlaybackOwner::preparationFor(native_protocol::SourceKey sourceKey) {
   return Preparation{record->localPath, *record->initialPosition,
       macos::qtNativePresentationFactory(&surface_->nativeVideoItem()),
       controller_.captionFeed(), static_cast<float>(controller_.volume()), controller_.muted(),
-      record->sourceClass == PlaybackSourceClass::BufferedLocal};
+      record->sourceClass == PlaybackSourceClass::BufferedLocal, std::nullopt, record->network};
 }
 
 std::optional<playback_router::Transition>
@@ -508,6 +513,71 @@ void NativePlaybackOwner::publishDiagnostic(
   // separately so a generic fallback decoder error cannot erase it.
   if (diagnostic.refusal == media::MediaRefusalClass::MissingInitialization)
     sourceFailureDetail_ = QStringLiteral("This recording is incomplete: information needed to open it is missing.");
+  // A network source's own failure is the cause of the read failure after it.
+  if (const auto failure = activeNetwork_ ? activeNetwork_->failure() : std::nullopt) {
+    const QString name = QString::fromStdString(failure->name);
+    sourceFailureDetail_ =
+        name == QLatin1String("ResourceChanged") ? QStringLiteral("The file on the server changed while it was playing.")
+        : name == QLatin1String("NetworkTimeout") ? QStringLiteral("The server stopped responding.")
+        : name == QLatin1String("TlsCertificateRefused") ? QStringLiteral("The server's certificate is not valid.")
+        : name == QLatin1String("HttpStatus") ? QStringLiteral("The server refused the request (%1).").arg(QString::fromStdString(failure->detail))
+        : QStringLiteral("The network source could not be read.");
+  }
+}
+
+// Progressive http(s) files the native demuxers read through the Range
+// reader. Streaming manifests (HLS, DASH) and everything else stay on mpv.
+// Heuristic by extension (ceiling: a progressive file served without one
+// goes to mpv, as before).
+static bool isNativeNetworkCandidate(const QUrl &url) {
+  const QString scheme = url.scheme().toLower();
+  if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) return false;
+  static const QStringList kExtensions{QStringLiteral("mp4"), QStringLiteral("m4v"), QStringLiteral("mov"),
+                                       QStringLiteral("m4a"), QStringLiteral("mkv"), QStringLiteral("webm"),
+                                       QStringLiteral("mka"), QStringLiteral("ts"), QStringLiteral("m2ts"),
+                                       QStringLiteral("mts")};
+  return kExtensions.contains(QFileInfo(url.path()).suffix().toLower());
+}
+
+bool NativePlaybackOwner::beginNetworkProbe(macos::NativeOpenPreflightResult &result) {
+  const QUrl url = QUrl::fromEncoded(QByteArray::fromStdString(result.canonicalSource));
+  if (result.sourceClass != PlaybackSourceClass::Network || networkProbeRequest_ == result.requestId ||
+      !host_.nativeRouteAdmissionAllowed() || !isNativeNetworkCandidate(url))
+    return false;
+  networkProbeRequest_ = result.requestId;
+  QPointer<PlayerController> controller(&controller_);
+  auto reader = macos::HttpReader::create(result.canonicalSource, {}, [this, controller] {
+    // Buffering reuses the existing loading indicator.
+    QMetaObject::invokeMethod(&controller_, [this, controller] {
+      if (controller && activeNetwork_) host_.updateLoading(activeNetwork_->status().buffering);
+    }, Qt::QueuedConnection);
+  });
+  if (!reader) return false;
+  host_.updateLoading(true);
+  auto pending = std::make_shared<macos::NativeOpenPreflightResult>(std::move(result));
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    const bool ok = reader->probe();
+    QMetaObject::invokeMethod(&controller_, [this, controller, reader, pending, ok] {
+      if (!controller || pending->requestId != latestOpenPreflightRequest_) return;
+      if (ok) {
+        // Native, like a local file the preflight cleared; the URL stays the
+        // source identity, the hint path only names the container.
+        const auto exact = media::exactNonnegativeMediaTime(pending->initialPositionSeconds);
+        pending->initialPosition = exact ? macos::NativeMediaSession::preflightInitialPosition(*exact) : std::nullopt;
+        if (pending->initialPosition) {
+          pending->absoluteLocalPath = "/wam-network/" + reader->name();
+          pending->sourceClass = PlaybackSourceClass::FastLocal;
+          pending->route = playback_router::Route::NativeEligibleLocal;
+          pendingNetwork_ = reader;
+        }
+      } else if (const auto failure = reader->failure()) {
+        qWarning().noquote() << "WAM: network source refused natively:" << QString::fromStdString(failure->name)
+                             << QString::fromStdString(failure->detail) << "- trying mpv";
+      }
+      completeOpenPreflight(*pending);
+    }, Qt::QueuedConnection);
+  });
+  return true;
 }
 
 QString NativePlaybackOwner::playbackFailureText(const QString &fallback) const {

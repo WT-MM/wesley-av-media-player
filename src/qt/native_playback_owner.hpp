@@ -1,5 +1,7 @@
 #pragma once
 
+#include "platform/macos/native_http_reader.hpp"
+
 #include "platform/macos/native_playback_owner.hpp"
 
 #include "media/playback_router.hpp"
@@ -141,7 +143,15 @@ private:
     std::optional<::wam::macos::NativeMediaSessionInitialPosition>
         initialPosition;
     PlaybackSourceClass sourceClass{PlaybackSourceClass::Network};
+    // A progressive http(s) source read natively through the Range reader.
+    std::shared_ptr<::wam::macos::HttpReader> network;
   };
+  // Probes a progressive http(s) open off the GUI thread; on success the open
+  // continues natively through the reader, otherwise through mpv as before.
+  bool beginNetworkProbe(::wam::macos::NativeOpenPreflightResult &result);
+  std::uint64_t networkProbeRequest_{0};
+  std::shared_ptr<::wam::macos::HttpReader> pendingNetwork_;
+  std::shared_ptr<::wam::macos::HttpReader> activeNetwork_;
 
   // One fallback Stop transaction: the command is in flight, or it replied
   // and waits for mpv to report idle, or it was given up on and the core is

@@ -255,7 +255,7 @@ if(APPLE)
   set_target_properties(wam_macos_native_qt_tracked PROPERTIES
     AUTOMOC ON
     LINKER_LANGUAGE OBJCXX)
-  target_link_libraries(wam PRIVATE wam_macos_native_qt_tracked)
+  target_link_libraries(wam PRIVATE wam_macos_native_qt_tracked wam_macos_http_reader)
 
   # QuickTime-style window chrome (transparent full-size-content titlebar,
   # aspect-ratio-locked interactive resizing, double-click Actual Size) is a
