@@ -1,6 +1,7 @@
 #include "jobs.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cctype>
 #include <chrono>
@@ -400,9 +401,30 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
 #else
 
 int runProcessCommand(const detail::CancellationFlag& cancellation,
-                      const ProcessCommand& command) {
+                      const ProcessCommand& command,
+                      const BackgroundJob::StdinFeed& feed = {}) {
   if (cancellation.requested()) return 130;
   if (command.executable.empty()) return ENOENT;
+#if !defined(F_SETNOSIGPIPE)
+  // A write to a dead reader must be EPIPE, never SIGPIPE.
+  if (feed) return ENOTSUP;
+#endif
+  int input[2] = {-1, -1};
+  if (feed) {
+    if (pipe(input) != 0) return errno ? errno : 1;
+    fcntl(input[0], F_SETFD, FD_CLOEXEC);
+    fcntl(input[1], F_SETFD, FD_CLOEXEC);
+    fcntl(input[1], F_SETFL, fcntl(input[1], F_GETFL) | O_NONBLOCK);
+#if defined(F_SETNOSIGPIPE)
+    fcntl(input[1], F_SETNOSIGPIPE, 1);
+#endif
+  }
+  const auto closeInput = [&input] {
+    for (int& fd : input) {
+      if (fd >= 0) close(fd);
+      fd = -1;
+    }
+  };
 
   std::vector<std::string> storage;
   storage.reserve(command.arguments.size() + 1);
@@ -415,11 +437,42 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
   arguments.push_back(nullptr);
 
   const pid_t child = fork();
-  if (child < 0) return errno ? errno : 1;
+  if (child < 0) {
+    const int error = errno ? errno : 1;
+    closeInput();
+    return error;
+  }
   if (child == 0) {
     if (setpgid(0, 0) != 0) _exit(125);
+    if (input[0] >= 0 && dup2(input[0], STDIN_FILENO) < 0) _exit(126);
     execvp(arguments.front(), arguments.data());
     _exit(errno == ENOENT ? 127 : 126);
+  }
+  // The feed runs beside the supervision loop and is told to stop once the
+  // child has ended, so a child that never drains its stdin cannot wedge it.
+  std::atomic<bool> childEnded{false};
+  int fed = 0;
+  std::thread writer;
+  if (feed) {
+    close(input[0]);
+    input[0] = -1;
+    try {
+      writer = std::thread([&] {
+        const std::function<bool()> stopped = [&] {
+          return childEnded.load() || cancellation.requested();
+        };
+        try {
+          fed = feed(input[1], stopped);
+        } catch (...) {
+          fed = EIO;
+        }
+        close(input[1]);
+        input[1] = -1;
+      });
+    } catch (...) {
+      fed = EAGAIN;
+      closeInput();
+    }
   }
   // Cancellation is the canonical public outcome even if a cooperative TERM
   // handler made the leader exit zero.
@@ -436,9 +489,16 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
     }
     int operator()(const ChildLost& lost) const { return lost.error; }
   };
-  return std::visit(
+  const int code = std::visit(
       ExportExitCode{cancellation},
       superviseChildGroup(child, cancellation, kGracefulShutdownTimeout, {}));
+  childEnded = true;
+  if (writer.joinable()) writer.join();
+  closeInput();
+  // A child that exited 0 after it stopped reading (an ffmpeg -t trim) leaves
+  // the feed with EPIPE or a stop; only the feed's own failure fails the job.
+  if (code != 0 || fed == EPIPE || fed == ECANCELED) return code;
+  return fed;
 }
 
 #endif
@@ -543,7 +603,7 @@ const char* exportFormatExtension(ExportFormat format) {
 }
 
 bool exportUsesStreamCopy(const EditOptions& options) {
-  if (options.format != ExportFormat::MkvCopy) return false;
+  if (options.format != ExportFormat::MkvCopy || options.raw_video) return false;
   // Copying never decodes, so it can neither retime nor crop. There is no
   // partial version of this: either both are absent and the export is a pure
   // remux, or the request needs pixels and a re-encode is the honest answer.
@@ -586,29 +646,51 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   command.executable = ffmpeg;
   auto& args = command.arguments;
   args = {"-hide_banner", "-loglevel", "warning", "-nostdin", "-y"};
-  if (o.in_seconds > 0.001) {
-    args.emplace_back("-ss");
-    args.push_back(formatNumber(o.in_seconds));
-  }
-  // `-t` is deliberately an input option. If it is placed after `-i`, FFmpeg
-  // limits the already-retimed output and a 2x export reads twice as much of
-  // the source as the selected trim range.
-  if (o.out_seconds > o.in_seconds + 0.001) {
-    double window = o.out_seconds - o.in_seconds;
-    if (gif) {
-      // The cap is on the GIF's own playing time, so the amount of SOURCE it
-      // may consume scales with the retime: a 2x export fits twice as much
-      // source into the same capped output.
-      window = std::min(window, kGifMaximumOutputSeconds * speed);
+  const auto appendTrim = [&] {
+    if (o.in_seconds > 0.001) {
+      args.emplace_back("-ss");
+      args.push_back(formatNumber(o.in_seconds));
     }
-    args.emplace_back("-t");
-    args.push_back(formatNumber(window));
-  } else if (gif) {
-    args.emplace_back("-t");
-    args.push_back(formatNumber(kGifMaximumOutputSeconds * speed));
+    // `-t` is deliberately an input option. If it is placed after `-i`, FFmpeg
+    // limits the already-retimed output and a 2x export reads twice as much of
+    // the source as the selected trim range.
+    if (o.out_seconds > o.in_seconds + 0.001) {
+      double window = o.out_seconds - o.in_seconds;
+      if (gif) {
+        // The cap is on the GIF's own playing time, so the amount of SOURCE it
+        // may consume scales with the retime: a 2x export fits twice as much
+        // source into the same capped output.
+        window = std::min(window, kGifMaximumOutputSeconds * speed);
+      }
+      args.emplace_back("-t");
+      args.push_back(formatNumber(window));
+    } else if (gif) {
+      args.emplace_back("-t");
+      args.push_back(formatNumber(kGifMaximumOutputSeconds * speed));
+    }
+  };
+  if (o.raw_video) {
+    // Input 0 is the decoded frames on stdin. A pipe cannot seek, so `-ss`
+    // there makes ffmpeg read and drop the leading frames; the trim is exact
+    // either way. Audio, when the container has any, is input 1.
+    args.insert(args.end(),
+                {"-f", "rawvideo", "-pix_fmt", o.raw_video->pixel_format,
+                 "-video_size",
+                 std::to_string(o.raw_video->width) + "x" +
+                     std::to_string(o.raw_video->height),
+                 "-framerate", o.raw_video->frame_rate});
+    appendTrim();
+    args.insert(args.end(), {"-i", "pipe:0"});
+    if (o.raw_video->audio_from_input) {
+      appendTrim();
+      args.emplace_back("-i");
+      args.push_back(pathArgument(o.input));
+    }
+  } else {
+    appendTrim();
+    args.emplace_back("-i");
+    args.push_back(pathArgument(o.input));
   }
-  args.emplace_back("-i");
-  args.push_back(pathArgument(o.input));
 
   if (gif) {
     // GIF has no audio and a 256-colour palette per frame. A default export
@@ -635,7 +717,13 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     return command;
   }
 
-  args.insert(args.end(), {"-map", "0:v:0?", "-map", "0:a:0?"});
+  if (!o.raw_video) {
+    args.insert(args.end(), {"-map", "0:v:0?", "-map", "0:a:0?"});
+  } else {
+    args.insert(args.end(), {"-map", "0:v:0"});
+    if (o.raw_video->audio_from_input)
+      args.insert(args.end(), {"-map", "1:a:0?"});
+  }
 
   if (copy) {
     // A pure remux: no filters (they would require decoding), no pixel format,
@@ -849,6 +937,23 @@ bool BackgroundJob::start(std::string label, ProcessCommand command) {
           const detail::CancellationFlag& cancellation) {
         return runProcessCommand(cancellation, command);
       });
+}
+
+bool BackgroundJob::start(std::string label, ProcessCommand command,
+                          StdinFeed feed) {
+#ifdef _WIN32
+  (void)label;
+  (void)command;
+  (void)feed;
+  return false;
+#else
+  return startWorker(
+      std::move(label),
+      [command = std::move(command), feed = std::move(feed)](
+          const detail::CancellationFlag& cancellation) {
+        return runProcessCommand(cancellation, command, feed);
+      });
+#endif
 }
 
 bool BackgroundJob::startWorker(

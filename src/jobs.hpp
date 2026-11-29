@@ -53,6 +53,17 @@ struct CropRect {
   [[nodiscard]] bool active() const;
 };
 
+// Video ffmpeg cannot decode itself (WSC): the frames arrive decoded, as
+// packed raw video on the child's stdin (BackgroundJob::start's `feed`), while
+// any audio is still read from EditOptions::input.
+struct RawVideoInput {
+  int width = 0;
+  int height = 0;
+  std::string pixel_format;  // ffmpeg's name: "rgb24", "rgba"
+  std::string frame_rate;    // "num/den"
+  bool audio_from_input = false;
+};
+
 struct EditOptions {
   std::filesystem::path input;
   std::filesystem::path output;
@@ -63,6 +74,7 @@ struct EditOptions {
   bool prefer_hardware_encoder = true;
   ExportFormat format = ExportFormat::Mp4H264;
   CropRect crop{};
+  std::optional<RawVideoInput> raw_video;
 };
 
 // The filename extension the muxer for `format` is selected by. FFmpeg picks
@@ -72,7 +84,8 @@ struct EditOptions {
 
 // True when the request can be satisfied without re-encoding a single frame.
 // Stream copy cannot retime and cannot crop, because it never decodes; those
-// two conditions are the whole rule.
+// two conditions are the whole rule -- plus raw video, which has no stream to
+// copy.
 //
 // CAVEAT that must reach the user, not just this header: a copied trim starts
 // at the nearest keyframe at or before the in point, because the first packet
@@ -199,6 +212,14 @@ class BackgroundJob {
   BackgroundJob& operator=(const BackgroundJob&) = delete;
 
   bool start(std::string label, ProcessCommand command);
+  // Writes the child's stdin from `feed` on a second thread while the child
+  // runs. The descriptor is non-blocking; `stopped()` turns true on
+  // cancellation or once the child has ended, and the feed must then return.
+  // A feed failure fails the job even when the child exits 0 (a child that
+  // stops reading early is not a failure). POSIX only.
+  using StdinFeed =
+      std::function<int(int fd, const std::function<bool()>& stopped)>;
+  bool start(std::string label, ProcessCommand command, StdinFeed feed);
   bool running() const { return state_.load() == State::Running; }
   bool succeeded() const { return finished() && exit_code_.load() == 0; }
   bool finished() const { return state_.load() == State::Finished; }

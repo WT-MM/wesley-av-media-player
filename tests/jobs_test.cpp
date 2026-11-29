@@ -248,6 +248,30 @@ int main(int argc, char** argv) {
                contains(gif_command, "-an"),
            "GIF builds one filter_complex chain and mutes the export");
 
+    // Raw video (WSC): decoded frames on stdin are input 0, the file's audio
+    // is input 1 under the same trim, and there is never a stream copy.
+    wam::EditOptions raw = copy_options;
+    raw.input = "/media/in.mkv";
+    raw.in_seconds = 1.0;
+    raw.out_seconds = 2.5;
+    raw.raw_video = wam::RawVideoInput{96, 64, "rgb24", "30/1", true};
+    expect(!wam::exportUsesStreamCopy(raw), "raw video is never a stream copy");
+    const auto raw_command = wam::buildExportProcess("ffmpeg", raw);
+    const std::vector<std::string> raw_inputs = {
+        "-hide_banner", "-loglevel", "warning", "-nostdin", "-y",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-video_size", "96x64",
+        "-framerate", "30/1", "-ss", "1", "-t", "1.5", "-i", "pipe:0",
+        "-ss", "1", "-t", "1.5", "-i", "/media/in.mkv",
+        "-map", "0:v:0", "-map", "1:a:0?", "-filter:v"};
+    expect(raw_command.arguments.size() > raw_inputs.size() &&
+               std::equal(raw_inputs.begin(), raw_inputs.end(),
+                          raw_command.arguments.begin()),
+           "raw video reads frames from stdin and audio from the file");
+    raw.raw_video->audio_from_input = false;
+    expect(!contains(wam::buildExportProcess("ffmpeg", raw), "/media/in.mkv") &&
+               !contains(wam::buildExportProcess("ffmpeg", raw), "1:a:0?"),
+           "a raw stream without audio never opens the file in ffmpeg");
+
     // Crop: normalized fractions multiplied out by FFmpeg against iw/ih, with
     // every term floored to an even number of pixels for 4:2:0 chroma.
     expect(wam::cropFilter(wam::CropRect{}).empty(),
@@ -353,6 +377,42 @@ int main(int argc, char** argv) {
            "structured process preserves percent-delimited arguments literally");
     std::filesystem::remove(output);
   }
+
+#if defined(__APPLE__)
+  // A stdin feed: what it writes is what the child reads; its own failure
+  // fails the job even though the child exits 0; and a child that never
+  // reads ends the feed with EPIPE, which is not a failure.
+  {
+    const auto feedText = [](std::string text, int result) {
+      return [text, result](int fd, const std::function<bool()>& stopped) {
+        std::size_t done = 0;
+        while (done < text.size() && !stopped()) {
+          const ssize_t n = write(fd, text.data() + done, text.size() - done);
+          if (n > 0) done += static_cast<std::size_t>(n);
+          else if (errno == EPIPE) return EPIPE;
+          else std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return result;
+      };
+    };
+    const wam::ProcessCommand reader{"/bin/sh",
+                                     {"-c", "test \"$(cat)\" = hello"}};
+    wam::BackgroundJob job;
+    expect(job.start("feed", reader, feedText("hello", 0)), "fed job starts");
+    job.wait();
+    expect(job.succeeded(), "the child reads exactly what the feed wrote");
+    job.reset();
+    expect(job.start("feed", reader, feedText("hello", EIO)), "fed job starts");
+    job.wait();
+    expect(job.exitCode() == EIO, "a failed feed fails a job whose child exited 0");
+    job.reset();
+    expect(job.start("feed", wam::ProcessCommand{"/usr/bin/true", {}},
+                     feedText(std::string(8U << 20, 'x'), 0)),
+           "fed job starts");
+    job.wait();
+    expect(job.succeeded(), "a child that stops reading early is not a failure");
+  }
+#endif
 
   {
     const auto stamp =

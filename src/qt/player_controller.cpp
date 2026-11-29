@@ -15,6 +15,9 @@
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
 #include "qt/native_playback_owner.hpp"
 #endif
+#if defined(WAM_ENABLE_WSC)
+#include "media/wsc_stream.hpp"
+#endif
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -2125,6 +2128,20 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
   options.prefer_hardware_encoder = true;
   options.format = export_format_;
   options.crop = crop_;
+#if defined(WAM_ENABLE_WSC)
+  // ffmpeg cannot decode WSC, so this player decodes it and pipes raw frames
+  // in; audio still comes from the file (media/wsc_stream.hpp).
+  const auto wsc_source = ::wam::media::wsc::probeExportSource(*input);
+  if (wsc_source) {
+    options.raw_video = ::wam::RawVideoInput{
+        static_cast<int>(wsc_source->info.width),
+        static_cast<int>(wsc_source->info.height),
+        wsc_source->info.channels == 4 ? "rgba" : "rgb24",
+        std::to_string(wsc_source->info.fpsNumerator) + "/" +
+            std::to_string(wsc_source->info.fpsDenominator),
+        !wsc_source->rawFile};
+  }
+#endif
 
 #ifdef _WIN32
   const auto ffmpeg_search =
@@ -2157,7 +2174,25 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
 
   try {
     export_job_.reset();
-    const bool started = export_job_.start(
+    bool started = false;
+#if defined(WAM_ENABLE_WSC)
+    if (options.raw_video) {
+      started = export_job_.start(
+          "Video export", ::wam::buildExportProcess(ffmpeg, options),
+          [source = options.input](
+              int fd, const std::function<bool()>& stopped) {
+            std::string ignored;
+            return ::wam::media::wsc::writeRawFrames(
+                source, fd,
+                [](const void* context) noexcept {
+                  return (*static_cast<const std::function<bool()>*>(
+                      context))();
+                },
+                &stopped, &ignored);
+          });
+    } else
+#endif
+    started = export_job_.start(
         "Video export", ::wam::buildExportProcess(ffmpeg, options));
     if (!started) {
       ::wam::removeExportStagingFile(staging);
