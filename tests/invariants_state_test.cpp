@@ -390,8 +390,11 @@ void counterexampleGateExceptionLeavesPhantomTimer() {
 int main(int argc, char** argv) {
   REQUIRE(argc == 2 || argc == 3);
   if (argc == 3) {
+    // One directory per case: ctest runs both cases in parallel and each
+    // removes its directory on exit.
     const std::filesystem::path scratch =
-        std::filesystem::path(argv[1]) / "invariants_state_counterexample.d";
+        std::filesystem::path(argv[1]) /
+        ("invariants_state_counterexample_" + std::string(argv[2]) + ".d");
     std::filesystem::create_directories(scratch);
     if (std::string(argv[2]) == "position-precision") {
       counterexamplePositionPrecision(scratch);
