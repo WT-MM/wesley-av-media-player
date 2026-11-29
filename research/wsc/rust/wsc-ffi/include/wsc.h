@@ -52,6 +52,28 @@ int wsc_decoder_decode(wsc_decoder* d, const uint8_t* rec, size_t len, uint8_t* 
 void wsc_decoder_reset(wsc_decoder* d);
 const char* wsc_decoder_error(const wsc_decoder* d);
 
+/* ---- v3 hybrid streams: natural-content ("video in a window") regions carried as hardware HEVC.
+ * Pixels outside regions are exact; region pixels are lossy. WSC never references region pixels,
+ * so the WSC part is bit-exact whichever HEVC decoder fills the regions. */
+typedef struct {
+  uint32_t slot, x, y, width, height; /* pixels; width/height even */
+  int32_t idr;                        /* random access point (parameter sets present) */
+  const uint8_t* data;                /* HEVC AU, 4-byte length-prefixed NAL units */
+  size_t data_len;
+  uint32_t param_count;               /* VPS/SPS/PPS on IDR */
+  const uint8_t* params[8];
+  size_t param_len[8];
+} wsc_region;
+
+/* Encoder (stream version 3 only): 0 = regions enabled (VideoToolbox), -1 = unavailable (pure WSC).
+ * bits_per_pixel: per-frame budget for region pixels; 0 = default (8 Mb/s at 1080p60 equivalent). */
+int wsc_encoder_enable_regions(wsc_encoder* e, double bits_per_pixel);
+/* Decoder: composite regions with VideoToolbox (else region pixels are grey; see wsc_decoder_region). */
+int wsc_decoder_enable_videotoolbox(wsc_decoder* d);
+/* Regions of the last decoded frame (valid until the next call on the decoder). */
+uint32_t wsc_decoder_region_count(const wsc_decoder* d);
+int wsc_decoder_region(const wsc_decoder* d, uint32_t i, wsc_region* out); /* 0 ok, -1 out of range */
+
 #ifdef __cplusplus
 }
 #endif

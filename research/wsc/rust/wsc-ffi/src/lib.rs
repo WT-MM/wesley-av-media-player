@@ -292,3 +292,103 @@ pub unsafe extern "C" fn wsc_decoder_error(d: *const WscDecoder) -> *const c_cha
         None => c"null decoder".as_ptr(),
     }
 }
+
+// ------------------------------------------------------------------ v3 hybrid regions
+/// One video region of the last decoded frame (pixels). Pointers are owned by the decoder and
+/// valid until the next call on it.
+#[repr(C)]
+pub struct WscRegion {
+    pub slot: u32,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// 1 if this access unit is a random access point (then `param_count` > 0)
+    pub idr: i32,
+    /// HEVC access unit: 4-byte length-prefixed NAL units
+    pub data: *const u8,
+    pub data_len: usize,
+    /// HEVC parameter sets (VPS, SPS, PPS) on IDR access units
+    pub param_count: u32,
+    pub params: [*const u8; 8],
+    pub param_len: [usize; 8],
+}
+
+/// v3 encoders: carry natural-content regions with hardware HEVC (VideoToolbox) at
+/// `bits_per_pixel` per frame (0 = default, same rate per pixel as 8 Mb/s at 1080p60).
+/// Returns 0 if enabled, -1 if the stream is not v3 or no hardware encoder is available (the
+/// stream then stays pure WSC).
+#[no_mangle]
+pub unsafe extern "C" fn wsc_encoder_enable_regions(e: *mut WscEncoder, bits_per_pixel: f64) -> i32 {
+    let Some(e) = (unsafe { e.as_mut() }) else { return -1 };
+    #[cfg(target_os = "macos")]
+    {
+        if !wsc_vt::VtEncoder::available() {
+            return -1;
+        }
+        let fps = f64::from(e.enc.info().fps_num) / f64::from(e.enc.info().fps_den.max(1));
+        let bpp = if bits_per_pixel > 0.0 { bits_per_pixel } else { 8e6 / (1920.0 * 1080.0 * 60.0) };
+        match e.enc.set_region_encoder(Box::new(wsc_vt::VtEncoder::new(fps, bpp))) {
+            Ok(()) => 0,
+            Err(_) => -1,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (e, bits_per_pixel);
+        -1
+    }
+}
+
+/// v3 decoders: decode region sub-streams with VideoToolbox and composite them into the output
+/// frame. Without this, region pixels are grey and the application can composite them itself
+/// from `wsc_decoder_region`. Returns 0 on success, -1 if unavailable.
+#[no_mangle]
+pub unsafe extern "C" fn wsc_decoder_enable_videotoolbox(d: *mut WscDecoder) -> i32 {
+    let Some(d) = (unsafe { d.as_mut() }) else { return -1 };
+    #[cfg(target_os = "macos")]
+    {
+        d.dec.set_region_decoder(Box::new(wsc_vt::VtDecoder::new()));
+        0
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = d;
+        -1
+    }
+}
+
+/// Number of video regions in the last decoded frame (0 for v1/v2 streams).
+#[no_mangle]
+pub unsafe extern "C" fn wsc_decoder_region_count(d: *const WscDecoder) -> u32 {
+    unsafe { d.as_ref() }.map_or(0, |d| d.dec.last_regions().len() as u32)
+}
+
+/// Fill `*out` with region `i` of the last decoded frame. 0 ok, -1 if out of range.
+#[no_mangle]
+pub unsafe extern "C" fn wsc_decoder_region(d: *const WscDecoder, i: u32, out: *mut WscRegion) -> i32 {
+    let (Some(d), Some(out)) = (unsafe { d.as_ref() }, unsafe { out.as_mut() }) else { return -1 };
+    let Some((r, au)) = d.dec.last_regions().get(i as usize) else { return -1 };
+    let s = d.dec.info();
+    let t = 1u32 << s.tile_log2;
+    let (x, y) = (u32::from(r.x) * t, u32::from(r.y) * t);
+    let mut o = WscRegion {
+        slot: u32::from(r.slot),
+        x,
+        y,
+        width: (u32::from(r.w) * t).min(s.width - x),
+        height: (u32::from(r.h) * t).min(s.height - y),
+        idr: i32::from(au.idr),
+        data: au.data.as_ptr(),
+        data_len: au.data.len(),
+        param_count: au.params.len().min(8) as u32,
+        params: [ptr::null(); 8],
+        param_len: [0; 8],
+    };
+    for (k, p) in au.params.iter().take(8).enumerate() {
+        o.params[k] = p.as_ptr();
+        o.param_len[k] = p.len();
+    }
+    *out = o;
+    0
+}

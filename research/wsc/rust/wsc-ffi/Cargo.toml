@@ -12,3 +12,6 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 wsc = { path = "../wsc" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wsc-vt = { path = "../wsc-vt" }
