@@ -12,6 +12,7 @@
 #include "subtitle_bitmap_provider.hpp"
 #include "subtitle_sources.hpp"
 #include "chapter_list.hpp"
+#include "audio_tracks.hpp"
 #include "transport_math.hpp"
 
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
@@ -211,6 +212,9 @@ PlayerController::PlayerController(QObject *parent)
     updateCurrentChapter();
     checkAbLoop();
   });
+  audio_list_ = std::make_unique<AudioTrackList>(this);
+  connect(audio_list_.get(), &AudioTrackList::changed, this,
+          [this] { refreshAudioTracks(); });
 }
 
 PlayerController::~PlayerController() {
@@ -1804,6 +1808,7 @@ void PlayerController::refreshSubtitleSources() {
   if (mpv_.opening()) return; // refreshed after first-frame startup completion
   if (!subtitles_ || source_.isEmpty())
     return;
+  refreshAudioTracks();
   // A file mpv just loaded (a first open or a route flip) gets this window's
   // delay; sub-delay is an mpv option and is otherwise whatever it last was.
   applyMpvSubtitleDelay();
@@ -2846,8 +2851,11 @@ void PlayerController::noteEofEdge(bool was_reached) {
 
 void PlayerController::updateLoading(bool loading) {
   // Only the end of an open is reported; the start is open() itself.
-  if (!loading && this->loading())
+  if (!loading && this->loading()) {
     setMediaPhase(MediaLoaded{});
+    finishNativeAudioSwitch();
+    refreshAudioTracks();
+  }
 }
 
 void PlayerController::setMediaPhase(MediaPhase phase) {
@@ -2880,6 +2888,7 @@ void PlayerController::updateSource(const QUrl &source) {
   // The file's chapters are read whichever route ends up playing it; mpv's
   // own list arrives separately (refreshEngineChapters).
   chapters_->reset(source_.isEmpty() ? std::nullopt : localPath(source_));
+  resetAudioTracksForMediaChange();
   clearAbLoop();
   setSubtitleDelay(0.0);
   emit sourceChanged();

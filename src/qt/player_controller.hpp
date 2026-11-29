@@ -40,6 +40,7 @@ class PlayerCoreTestAccess;
 #endif
 class SubtitleSources;
 class ChapterList;
+class AudioTrackList;
 
 } // namespace wam::qt
 
@@ -212,6 +213,14 @@ class PlayerController final : public QObject,
   // media change. Native route: applied to the controller's own cue lookup;
   // compatibility route: mpv's sub-delay.
   Q_PROPERTY(double subtitleDelay READ subtitleDelay NOTIFY subtitleDelayChanged)
+  // The current media's audio tracks, [{id, label}] in file order (id is the
+  // index selectAudioTrack takes), from the engine that plays it: the native
+  // route's file inventory (AudioTrackList) or mpv's track-list. The active
+  // one is what the playing engine reports, -1 when there is none.
+  Q_PROPERTY(QVariantList audioTracks READ audioTracks NOTIFY audioTracksChanged)
+  Q_PROPERTY(int activeAudioTrack READ activeAudioTrack NOTIFY activeAudioTrackChanged)
+  // True while a native re-open for an audio track switch is in flight.
+  Q_PROPERTY(bool audioTrackSwitching READ audioTrackSwitching NOTIFY activeAudioTrackChanged)
 
 public:
   // What one wheel event over the video surface was spent on. Returned as an
@@ -314,6 +323,12 @@ public:
   // How many times the loop has wrapped since it was set (test seam).
   [[nodiscard]] int abLoopWraps() const { return ab_loop_wraps_; }
   [[nodiscard]] double subtitleDelay() const { return subtitle_delay_; }
+  [[nodiscard]] QVariantList audioTracks() const;
+  [[nodiscard]] int activeAudioTrack() const { return active_audio_track_; }
+  [[nodiscard]] bool audioTrackSwitching() const { return audio_switch_.has_value(); }
+  // The native id of audio track `index` (AudioTrackInfo::nativeId), 0 when
+  // none is known.
+  [[nodiscard]] std::uint64_t audioTrackNativeId(int index) const;
 
   void setSource(const QUrl &source);
 
@@ -355,6 +370,12 @@ public:
   Q_INVOKABLE int cycleAbLoop();
   Q_INVOKABLE void clearAbLoop();
   Q_INVOKABLE void setSubtitleDelay(double seconds);
+  // Selects audio track `index` of audioTracks. mpv switches `aid`; the
+  // native route, which admits one audio track at open, re-opens the file at
+  // the current position and play state with that track preferred, then
+  // reports (a notice, and the radio mark back on the playing track) when
+  // the new session did not take it.
+  Q_INVOKABLE void selectAudioTrack(int index);
   Q_INVOKABLE void adjustSubtitleDelay(double delta) {
     setSubtitleDelay(subtitle_delay_ + delta);
   }
@@ -497,6 +518,8 @@ signals:
   void currentChapterChanged();
   void abLoopChanged();
   void subtitleDelayChanged();
+  void audioTracksChanged();
+  void activeAudioTrackChanged();
   // `source` played to its end: the end arrived while the user's intent was
   // to play. Reaching the end by seeking there while paused does not count
   // (Play at the last frame restarts the file instead). Queued, so a handler
@@ -908,6 +931,28 @@ private:
   std::shared_ptr<CaptionLiveBridge> caption_live_bridge_;
   std::unique_ptr<SubtitleSources> subtitles_;
   std::unique_ptr<ChapterList> chapters_;
+  // --- audio tracks (player_controller_audio.cpp) -------------------------
+  struct AudioTrackEntry {
+    QString label;
+    std::int64_t mpvAid = 0;
+    std::uint64_t nativeId = 0;
+    bool operator==(const AudioTrackEntry &) const = default;
+  };
+  std::unique_ptr<AudioTrackList> audio_list_;
+  std::vector<AudioTrackEntry> audio_tracks_;
+  int active_audio_track_ = -1;
+  // A native audio-track re-open in flight: what was asked for, and where
+  // and how the file was playing.
+  struct AudioSwitch {
+    int index = -1;
+    std::uint64_t nativeId = 0;
+    double position = 0.0;
+    bool paused = false;
+  };
+  std::optional<AudioSwitch> audio_switch_;
+  void resetAudioTracksForMediaChange();
+  void refreshAudioTracks();
+  void finishNativeAudioSwitch();
   int current_chapter_ = -1;
   transport::AbLoop ab_loop_;
   double ab_previous_position_ = 0.0;

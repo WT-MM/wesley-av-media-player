@@ -427,6 +427,10 @@ set_tests_properties(screenshot PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_D
 add_executable(wam_media_info_test media_info_test.cpp)
 target_link_libraries(wam_media_info_test PRIVATE wam_app_test_seams)
 add_test(NAME media_info COMMAND wam_media_info_test)
+# The Audio menu's track labels (src/qt/audio_tracks.hpp).
+add_executable(wam_audio_tracks_test audio_tracks_test.cpp)
+target_link_libraries(wam_audio_tracks_test PRIVATE wam_app_test_seams)
+add_test(NAME audio_tracks COMMAND wam_audio_tracks_test)
 
 # The play queue's Unicode-form dedupe and Open Recent's network-path rule.
 add_executable(wam_queue_recent_test queue_recent_test.cpp)
@@ -1241,6 +1245,18 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
         --output "${PROJECT_BINARY_DIR}/ui-evidence/${ui_case}")
     set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE LABELS gui)
+  endforeach()
+endif()
+
+# The Audio menu on both routes: track switching (a native re-open with a
+# track preference), per-file memory, audio delay and the output device.
+if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
+  foreach(ui_case audiotracks)
+    add_test(NAME ui_${ui_case}
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
+        --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
+        --output "${PROJECT_BINARY_DIR}/ui-evidence/${ui_case}")
+    set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 400 RUN_SERIAL TRUE LABELS gui)
   endforeach()
 endif()
 

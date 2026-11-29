@@ -312,6 +312,24 @@ void reportWindows(const WindowManager &windows) {
                         player->subtitleBitmapWidth(), player->subtitleBitmapHeight()})
         .add("delay", player->subtitleDelay(), 3);
 
+    // Audio tracks: the Audio menu's labels, the playing one, each track's
+    // native id (0 when unknown) and whether a native switch is in flight.
+    QStringList audioLabels;
+    QJsonArray audioIds;
+    const QVariantList audio = player->audioTracks();
+    for (int track = 0; track < int(audio.size()); ++track) {
+      audioLabels.append(audio.at(track).toMap().value(QStringLiteral("label")).toString());
+      audioIds.append(qint64(player->audioTrackNativeId(track)));
+    }
+    Report(QLatin1StringView("AUDIO"))
+        .add("idx", index)
+        .add("active", player->activeAudioTrack())
+        .add("count", int(audio.size()))
+        .add("switching", player->audioTrackSwitching())
+        .add("ids", QString::fromUtf8(QJsonDocument(audioIds).toJson(QJsonDocument::Compact)), audioIds)
+        .add("labels", QLatin1Char('[') + audioLabels.join(QLatin1Char('|')) + QLatin1Char(']'),
+             QJsonArray::fromStringList(audioLabels));
+
     // Chapters: the list the menu and scrubber show, and the current one.
     QJsonArray chapterStarts;
     QJsonArray chapterTitles;

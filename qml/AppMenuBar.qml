@@ -541,6 +541,92 @@ Platform.MenuBar {
     Component.onCompleted: {
         root.rebuildSubtitleItems();
         root.rebuildChapterItems();
+        root.rebuildAudioItems();
+    }
+
+    // ---------------------------------------------------------------------
+    // Audio: one radio item per audio track of the focused window's file,
+    // built like the Subtitles menu above (a fixed pool re-synced
+    // imperatively) for the same reasons. On the native route a switch
+    // re-opens the file; the mark moves once the engine reports the track it
+    // actually plays, and goes back (with a notice) when it did not take it.
+    Platform.Menu {
+        id: audioMenu
+        title: "Audio"
+
+        readonly property int slotCount: 16
+        readonly property var tracks: root.hasController ? root.controller.audioTracks : []
+        readonly property var audioSlots: [
+            audio0, audio1, audio2, audio3, audio4, audio5, audio6, audio7,
+            audio8, audio9, audio10, audio11, audio12, audio13, audio14, audio15
+        ]
+
+        // Every path out of a click re-syncs (see subtitlesMenu.selectSlot).
+        function selectSlot(index) {
+            if (root.controller && index !== root.controller.activeAudioTrack && root.appRoot)
+                root.appRoot.showAudioTrackOsd(index);
+            if (root.controller)
+                root.controller.selectAudioTrack(index);
+            root.rebuildAudioItems();
+        }
+
+        Platform.MenuItem {
+            id: noAudioItem
+            text: "No Audio Tracks"
+            enabled: false
+            visible: audioMenu.tracks.length === 0
+        }
+        Platform.MenuItem { id: audio0; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(0) }
+        Platform.MenuItem { id: audio1; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(1) }
+        Platform.MenuItem { id: audio2; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(2) }
+        Platform.MenuItem { id: audio3; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(3) }
+        Platform.MenuItem { id: audio4; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(4) }
+        Platform.MenuItem { id: audio5; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(5) }
+        Platform.MenuItem { id: audio6; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(6) }
+        Platform.MenuItem { id: audio7; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(7) }
+        Platform.MenuItem { id: audio8; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(8) }
+        Platform.MenuItem { id: audio9; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(9) }
+        Platform.MenuItem { id: audio10; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(10) }
+        Platform.MenuItem { id: audio11; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(11) }
+        Platform.MenuItem { id: audio12; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(12) }
+        Platform.MenuItem { id: audio13; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(13) }
+        Platform.MenuItem { id: audio14; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(14) }
+        Platform.MenuItem { id: audio15; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(15) }
+        Platform.MenuItem {
+            enabled: false
+            visible: audioMenu.tracks.length > audioMenu.slotCount
+            text: visible ? (audioMenu.tracks.length - audioMenu.slotCount) + " more tracks are not listed" : ""
+        }
+    }
+
+    // The Audio menu's labels and radio mark, from the focused controller
+    // directly (the ordering reason rebuildSubtitleItems gives). Disabled
+    // while a native switch is re-opening the file.
+    function rebuildAudioItems() {
+        const controller = root.controller;
+        const list = controller ? controller.audioTracks : [];
+        const active = controller ? controller.activeAudioTrack : -1;
+        const usable = controller ? controller.hasMedia && !controller.audioTrackSwitching : false;
+        for (let i = 0; i < audioMenu.audioSlots.length; ++i) {
+            const item = audioMenu.audioSlots[i];
+            if (i >= list.length) {
+                item.visible = false;
+                item.text = "";
+                item.checked = false;
+                continue;
+            }
+            item.visible = true;
+            item.enabled = usable;
+            item.text = list[i].label;
+            item.checked = i === active;
+        }
+    }
+
+    Connections {
+        target: root.controller
+        function onAudioTracksChanged() { root.rebuildAudioItems(); }
+        function onActiveAudioTrackChanged() { root.rebuildAudioItems(); }
+        function onHasMediaChanged() { root.rebuildAudioItems(); }
     }
 
     Platform.Menu {
@@ -583,6 +669,7 @@ Platform.MenuBar {
         // windows must show each one's own tracks and its own selection.
         root.rebuildSubtitleItems();
         root.rebuildChapterItems();
+        root.rebuildAudioItems();
     }
     onAppRootChanged: root.rebuildUpNextItems()
 

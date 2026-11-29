@@ -80,6 +80,9 @@ set(WAM_APP_SOURCES
   src/qt/media_info.cpp
   src/qt/media_info.hpp
   src/qt/player_controller_media_info.cpp
+  src/qt/player_controller_audio.cpp
+  src/qt/audio_tracks.cpp
+  src/qt/audio_tracks.hpp
 )
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
@@ -313,7 +316,8 @@ if(APPLE)
       src/qt/native_playback_owner.hpp
       src/qt/native_playback_owner.mm
       src/qt/native_media_session_adapter.hpp
-      src/qt/macos/qt_native_presentation_adapter.mm)
+      src/qt/macos/qt_native_presentation_adapter.mm
+      src/qt/macos/audio_track_probe.mm)
     target_compile_definitions(wam PRIVATE
       WAM_HAS_MACOS_NATIVE_PLAYBACK=1)
     if(WAM_NATIVE_BENCHMARK_TELEMETRY)

@@ -592,5 +592,66 @@ elif case == 'mediainfo':
           mpv.get('Display size') == '320 × 180', 'mpv rows come from mpv: ' + str(mpv))
     check(mpv.get('Why not native', 'not stated') != 'not stated',
           'The compatibility route names the native refusal: ' + str(mpv))
+elif case == 'audiotracks':
+    # Two audio tracks (English 440 Hz, French 880 Hz). The Audio menu lists
+    # both on every route; a switch on the native route re-opens the file at
+    # the same position and play state and the engine then reports the new
+    # track; on mpv it is `aid`.
+    clips = {}
+    clips['mp4'] = root / 'dual.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30',
+                    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
+                    '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=48000', '-t', '20',
+                    '-map', '0', '-map', '1', '-map', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '60',
+                    '-c:a', 'aac', '-ac', '2', '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=fre',
+                    '-metadata:s:a:1', 'title=Commentary', str(clips['mp4'])], check=True, timeout=120)
+    for ext in ('mkv', 'ts'):
+        clips[ext] = root / f'dual.{ext}'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(clips['mp4']), '-map', '0', '-c', 'copy',
+                        '-metadata:s:a:1', 'title=Commentary', str(clips[ext])], check=True, timeout=60)
+    clips['wmv'] = root / 'dual.wmv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(clips['mp4']), '-map', '0', '-c:v', 'wmv2',
+                    '-c:a', 'wmav2', str(clips['wmv'])], check=True, timeout=120)
+    audio = lambda reports: of(reports, 'test_audio')
+    # Paused at 6 s, switch, then play: still paused, still at 6 s, new track.
+    script = ('pause:0@2400,gototime:0:6@300,report@700,menu@1,menuclick:Track 2@100,report@3500,menu@1,'
+              'play:0@100,report@1200')
+    for ext, backend in [('mp4', 'native'), ('mkv', 'native'), ('ts', 'native'), ('wmv', 'mpv')]:
+        _, reports, samples = run('audiotracks-' + ext, clips[ext], script, ms=10000)
+        rows, tracks = windows(reports), audio(reports)
+        check(any(s['backend'] == backend for s in samples), f'{ext} plays on the {backend} route')
+        check(tracks[0]['count'] == 2 and tracks[0]['active'] == 0, f'{ext}: both tracks listed, the first playing: {tracks[0]}')
+        check(tracks[0]['labels'][0].startswith('Track 1: English — ') and 'French' in tracks[0]['labels'][1],
+              f'{ext}: labels name the language and codec: {tracks[0]["labels"]}')
+        if ext == 'mkv':
+            check(tracks[0]['labels'][1] == 'Track 2: Commentary (French) — AAC Stereo',
+                  f'mkv: a track name leads the label: {tracks[0]["labels"]}')
+        check(tracks[1]['active'] == 1 and tracks[1]['switching'] == 0, f'{ext}: the engine reports the new track: {tracks[1]}')
+        check(rows[1]['paused'] == 1 and abs(rows[1]['pos'] - 6) < 0.3, f'{ext}: the switch keeps position and pause: {rows[1]}')
+        check(rows[2]['playing'] == 1 and rows[2]['pos'] > 6.3, f'{ext}: plays on after the switch')
+        menus = [m['items'] for m in of(reports, 'test_menu') if m['title'] == 'Audio']
+        check(len(menus) == 2 and menus[0][0].startswith('[x] Track 1') and menus[0][1].startswith('[ ] Track 2')
+              and menus[1][0].startswith('[ ] Track 1') and menus[1][1].startswith('[x] Track 2'),
+              f'{ext}: the radio mark follows: {menus}')
+        check(not any(n['notice'] for n in notices(reports)), f'{ext}: a taken switch is quiet')
+    # A track the native engines cannot play (MP2 in Matroska): the open is
+    # refused and handed to mpv, which plays that track from where it was.
+    mixed = root / 'mixed.mkv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(clips['mp4']), '-map', '0', '-c:v', 'copy',
+                    '-c:a:0', 'copy', '-c:a:1', 'mp2', str(mixed)], check=True, timeout=60)
+    _, reports, samples = run('audiotracks-flip', mixed, script, ms=10000)
+    rows, tracks = windows(reports), audio(reports)
+    routes = [s['backend'] for s in samples if s['backend']]
+    check(routes and routes[0] == 'native' and routes[-1] == 'mpv', 'The refused track moves the file to mpv')
+    check(tracks[1]['active'] == 1 and rows[1]['paused'] == 1 and abs(rows[1]['pos'] - 6) < 0.3,
+          f'mpv plays the asked-for track from the same place: {tracks[1]} {rows[1]}')
+    for theme in ('light', 'dark'):
+        home = root / f'home-{theme}'
+        (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
+        (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
+        shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'audio-tracks'
+        shots.mkdir(parents=True, exist_ok=True)
+        run('audiotracks-shot-' + theme, clips['mkv'], f'pause:0@2400,controls:0:1@100,menuclick:Track 2@100,'
+            f'grab:0:{shots}/switching-{theme}.png@150', ms=5000, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
 else:
     raise AssertionError(case)

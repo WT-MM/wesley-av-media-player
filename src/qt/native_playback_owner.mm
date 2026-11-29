@@ -263,7 +263,8 @@ void NativePlaybackOwner::pruneSourceRecords() {
 }
 
 bool NativePlaybackOwner::open(const QUrl &source,
-                               double initialPositionSeconds, bool paused) {
+                               double initialPositionSeconds, bool paused,
+                               std::optional<std::uint64_t> preferredAudio) {
   Q_ASSERT(QThread::currentThread() == controller_.thread());
   if (source.isEmpty()) {
     return false;
@@ -295,6 +296,7 @@ bool NativePlaybackOwner::open(const QUrl &source,
   }
   sourceFailureDetail_.clear();
   latestOpenPreflightRequest_ = *request;
+  openPreferredAudio_ = preferredAudio;
   if (telemetry_ != nullptr) {
     telemetry_->openRequested(*sourceKey, host_.engineReady());
   }
@@ -320,6 +322,7 @@ void NativePlaybackOwner::completeOpenPreflight(
   record.localPath = std::move(result.absoluteLocalPath);
   record.initialPosition = std::move(result.initialPosition);
   record.sourceClass = result.sourceClass;
+  record.preferredAudio = openPreferredAudio_;
   sourceFailureDetail_.clear();
   fallbackReason_.clear();
   if (result.route == playback_router::Route::FallbackOnly) {
@@ -415,7 +418,11 @@ NativePlaybackOwner::preparationFor(native_protocol::SourceKey sourceKey) {
   return Preparation{record->localPath, *record->initialPosition,
       macos::NativeMediaSessionPresentationFactory{this, &NativePlaybackOwner::createPresentation},
       controller_.captionFeed(), static_cast<float>(controller_.volume()), controller_.muted(),
-      record->sourceClass == PlaybackSourceClass::BufferedLocal};
+      record->sourceClass == PlaybackSourceClass::BufferedLocal, record->preferredAudio};
+}
+
+AudioTrackProbe NativePlaybackOwner::audioTrackProbe() const noexcept {
+  return &probeNativeAudioTracks;
 }
 
 std::optional<playback_router::Transition>

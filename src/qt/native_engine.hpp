@@ -2,6 +2,7 @@
 
 #include "media/native_media_source.hpp"
 #include "media/playback_router.hpp"
+#include "qt/audio_tracks.hpp"
 #include "qt/playback_policy.hpp"
 
 #include <QImage>
@@ -10,6 +11,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace wam::qt {
 
@@ -33,9 +35,13 @@ public:
 
   virtual ~NativeEngine() = default;
 
-  [[nodiscard]] virtual bool open(const QUrl &source,
-                                  double initialPositionSeconds,
-                                  bool paused) = 0;
+  // `preferredAudio` is the native id (AudioTrackInfo::nativeId) of the
+  // audio track the session should select; the backend falls back to its own
+  // choice when the file has no such track, so the caller verifies it against
+  // mediaDescriptor()->selectedAudio.
+  [[nodiscard]] virtual bool
+  open(const QUrl &source, double initialPositionSeconds, bool paused,
+       std::optional<std::uint64_t> preferredAudio = std::nullopt) = 0;
   [[nodiscard]] virtual bool stop() = 0;
   [[nodiscard]] virtual PauseDisposition setPaused(bool paused) = 0;
   [[nodiscard]] virtual PreviewHandoffDisposition preparePreviewHandoff() = 0;
@@ -73,6 +79,9 @@ public:
   // Why this window's current file is on the compatibility route, as the
   // native route stated it before handing over; empty when it said nothing.
   [[nodiscard]] virtual QString fallbackReason() const = 0;
+  // The native route's audio track inventory reader (a stateless function,
+  // safe on any thread); null when this build cannot list tracks.
+  [[nodiscard]] virtual AudioTrackProbe audioTrackProbe() const noexcept = 0;
   virtual void attachSurface(MpvVideoItem *item) noexcept = 0;
   virtual void detachSurface(MpvVideoItem *item) noexcept = 0;
 

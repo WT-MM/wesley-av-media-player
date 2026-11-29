@@ -550,6 +550,13 @@ ApplicationWindow {
         return "Chapter " + (index + 1) + (title.length > 0 ? ": " + title : "");
     }
 
+    // "Audio: Track 2: French — AAC Stereo" after an Audio menu choice.
+    function showAudioTrackOsd(index) {
+        const list = root.controller.audioTracks;
+        if (index >= 0 && index < list.length)
+            volumeOsd.show("Audio: " + list[index].label, "audio");
+    }
+
     function showChapterOsd(index) {
         const line = root.chapterLabel(index);
         if (line.length > 0)

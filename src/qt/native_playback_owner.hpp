@@ -69,7 +69,8 @@ public:
   using PreviewHandoffDisposition = NativeEngine::PreviewHandoffDisposition;
 
   [[nodiscard]] bool open(const QUrl &source, double initialPositionSeconds,
-                          bool paused) override;
+                          bool paused,
+                          std::optional<std::uint64_t> preferredAudio) override;
   [[nodiscard]] bool stop() override;
   [[nodiscard]] QString
   playbackFailureText(const QString &fallback) const override;
@@ -136,6 +137,7 @@ public:
   }
   void attachSurface(MpvVideoItem *item) noexcept override;
   void detachSurface(MpvVideoItem *item) noexcept override;
+  [[nodiscard]] AudioTrackProbe audioTrackProbe() const noexcept override;
 
 private:
   void publishDiagnostic(const ::wam::macos::NativeMediaSessionDiagnostic &) override;
@@ -156,7 +158,10 @@ private:
     std::optional<::wam::macos::NativeMediaSessionInitialPosition>
         initialPosition;
     PlaybackSourceClass sourceClass{PlaybackSourceClass::Network};
+    std::optional<media::MediaTrackId> preferredAudio;
   };
+  // The latest open()'s audio track preference, for its preflight result.
+  std::optional<media::MediaTrackId> openPreferredAudio_;
 
   // One fallback Stop transaction: the command is in flight, or it replied
   // and waits for mpv to report idle, or it was given up on and the core is
