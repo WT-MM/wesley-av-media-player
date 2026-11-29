@@ -277,6 +277,25 @@ find_library(WAM_QUICKLOOKTHUMBNAILING_FRAMEWORK QuickLookThumbnailing REQUIRED)
     set_target_properties(wam_macos_native_backend PROPERTIES
       LINKER_LANGUAGE OBJCXX)
 
+    # The HTTP(S) Range-request byte source for network playback (WAMKit and
+    # the app); its Content-Range parser and block cache are the wamnet crate.
+    include(cmake/RustCrate.cmake)
+    wam_add_rust_crate(wamnet "${PROJECT_SOURCE_DIR}/src/wamkit/rust/wamnet")
+    add_library(wam_macos_http_reader STATIC
+      src/platform/macos/native_http_reader.hpp
+      src/platform/macos/native_http_reader.mm)
+    target_include_directories(wam_macos_http_reader PUBLIC src)
+    target_compile_features(wam_macos_http_reader PUBLIC cxx_std_20)
+    target_compile_options(wam_macos_http_reader PRIVATE -fobjc-arc -Wall -Wextra)
+    target_link_libraries(wam_macos_http_reader PUBLIC wam_rust_wamnet
+      "${WAM_FOUNDATION_FRAMEWORK}" "-framework Security")
+    # The HTTPS test seam (an extra trust anchor) exists only in test-support
+    # builds; product builds of the reader cannot add anchors at all.
+    if(WAMKIT_ENABLE_TEST_SUPPORT)
+      target_compile_definitions(wam_macos_http_reader PRIVATE WAMKIT_ENABLE_TEST_SUPPORT=1)
+    endif()
+    set_target_properties(wam_macos_http_reader PROPERTIES LINKER_LANGUAGE OBJCXX)
+
     add_library(wam_macos_native_session_system STATIC
       src/platform/macos/native_media_session_system.hpp
       src/platform/macos/native_media_session_system.mm

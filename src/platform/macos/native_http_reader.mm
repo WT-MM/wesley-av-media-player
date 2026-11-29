@@ -1,5 +1,5 @@
-#import "wamkit_http_reader.hpp"
-#include "rust/wamnet.h"
+#import "platform/macos/native_http_reader.hpp"
+#include "wamkit/rust/wamnet.h"
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 
@@ -12,7 +12,7 @@
 
 using namespace std::chrono_literals;
 
-namespace wamkit {
+namespace wam::macos {
 
 struct HttpReader::Core {
   NSURL* url{nil};             // without credentials
@@ -65,14 +65,14 @@ struct HttpReader::Core {
   bool fetch(std::uint64_t offset, std::uint64_t length, bool probing);
 };
 
-}  // namespace wamkit
+}  // namespace wam::macos
 
 @interface WAMHttpReaderDelegate : NSObject <NSURLSessionDataDelegate>
 @end
 @implementation WAMHttpReaderDelegate {
-  std::weak_ptr<wamkit::HttpReader::Core> _core;
+  std::weak_ptr<wam::macos::HttpReader::Core> _core;
 }
-- (instancetype)initWithCore:(std::shared_ptr<wamkit::HttpReader::Core>)core {
+- (instancetype)initWithCore:(std::shared_ptr<wam::macos::HttpReader::Core>)core {
   if ((self = [super init])) _core = core;
   return self;
 }
@@ -92,7 +92,7 @@ struct HttpReader::Core {
   }
   // Credentials never leave the origin they were given for.
   NSMutableURLRequest* next = [request mutableCopy];
-  if (![wamkit::HttpReader::Core::originOf(request.URL) isEqualToString:core->origin]) {
+  if (![wam::macos::HttpReader::Core::originOf(request.URL) isEqualToString:core->origin]) {
     [next setValue:nil forHTTPHeaderField:@"Authorization"];
     if (core->credentialName) [next setValue:nil forHTTPHeaderField:core->credentialName];
   }
@@ -165,7 +165,7 @@ struct HttpReader::Core {
 }
 @end
 
-namespace wamkit {
+namespace wam::macos {
 
 bool HttpReader::Core::fetch(std::uint64_t offset, std::uint64_t length, bool probing) {
   NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:url
@@ -398,4 +398,4 @@ std::string HttpReader::name() const {
   return last.length && ![last isEqualToString:@"/"] ? last.UTF8String : "media";
 }
 
-}  // namespace wamkit
+}  // namespace wam::macos

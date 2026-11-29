@@ -16,13 +16,7 @@ target_compile_options(wamkit_public_layer PRIVATE -fobjc-arc)
 target_compile_definitions(wamkit_public_layer PRIVATE WAM_PUBLIC_PRESENTATION_API=1)
 target_link_libraries(wamkit_public_layer PUBLIC wam_macos_native_video_core${wamkit_native}
   "-framework AppKit" "-framework AVFoundation" "-framework QuartzCore" "-framework CoreImage")
-# wamnet: the std-only Rust crate behind the network reader (Content-Range
-# parsing and the bounded block cache), linked statically. Its C symbols stay
-# private: exports.txt admits none.
-include("${PROJECT_SOURCE_DIR}/cmake/RustCrate.cmake")
-wam_add_rust_crate(wamnet "${CMAKE_CURRENT_SOURCE_DIR}/rust/wamnet")
-
-add_library(WAMKit SHARED wamkit.mm wamkit_http_reader.mm "${PROJECT_SOURCE_DIR}/packaging/quicklook/wam_thumbnail_frame.mm" include/WAMKit/WAMKit.h include/WAMKit/WAMKitObjC.h include/WAMKit/WAMCaption.h)
+add_library(WAMKit SHARED wamkit.mm "${PROJECT_SOURCE_DIR}/packaging/quicklook/wam_thumbnail_frame.mm" include/WAMKit/WAMKit.h include/WAMKit/WAMKitObjC.h include/WAMKit/WAMCaption.h)
 set_target_properties(WAMKit PROPERTIES FRAMEWORK TRUE FRAMEWORK_VERSION A
   MACOSX_FRAMEWORK_IDENTIFIER org.wam.WAMKit VERSION 1.1.0 SOVERSION 1
   PUBLIC_HEADER "include/WAMKit/WAMKit.h;include/WAMKit/WAMKitObjC.h;include/WAMKit/WAMCaption.h"
@@ -33,7 +27,7 @@ target_include_directories(WAMKit PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT
 set_source_files_properties("${PROJECT_SOURCE_DIR}/packaging/quicklook/wam_thumbnail_frame.mm" PROPERTIES
   COMPILE_DEFINITIONS WAM_THUMBNAIL_LINKS_NATIVE_DECODERS=1 COMPILE_OPTIONS "-fobjc-arc")
 target_compile_options(WAMKit PRIVATE -fobjc-arc -Wall -Wextra)
-target_link_libraries(WAMKit PRIVATE wam_rust_wamnet wam_macos_native_session_system${wamkit_native} wamkit_public_layer
+target_link_libraries(WAMKit PRIVATE wam_macos_http_reader wam_macos_native_session_system${wamkit_native} wamkit_public_layer
   wam_caption_runtime "-framework AppKit" "-framework AVFoundation" "-framework CoreMedia" "-framework VideoToolbox" "-framework Foundation" "-framework Security")
 target_link_options(WAMKit PRIVATE "LINKER:-u,_wam_caption_create_v1" "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/exports.txt")
 set_property(TARGET WAMKit APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/exports.txt" "${PROJECT_SOURCE_DIR}/scripts/package_wamkit.py")
@@ -46,10 +40,9 @@ add_custom_command(TARGET WAMKit POST_BUILD
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/package_wamkit.py"
     --framework "$<TARGET_BUNDLE_DIR:WAMKit>" --source "${PROJECT_SOURCE_DIR}" --ffmpeg "${WAM_FFMPEG_LGPL_ROOT}")
 if(BUILD_TESTING)
-  add_executable(wamkit_http_reader_check "${PROJECT_SOURCE_DIR}/tests/wamkit_http_reader_test.mm" wamkit_http_reader.mm)
-  target_include_directories(wamkit_http_reader_check PRIVATE "${PROJECT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
+  add_executable(wamkit_http_reader_check "${PROJECT_SOURCE_DIR}/tests/wamkit_http_reader_test.mm")
   target_compile_options(wamkit_http_reader_check PRIVATE -fobjc-arc)
-  target_link_libraries(wamkit_http_reader_check PRIVATE wam_rust_wamnet "-framework Foundation" "-framework Security")
+  target_link_libraries(wamkit_http_reader_check PRIVATE wam_macos_http_reader)
   add_test(NAME wamkit_http_reader COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/wamkit_http_reader_test.py"
     "$<TARGET_FILE:wamkit_http_reader_check>" "${WAMKIT_TEST_FIXTURE_DIR}/long.mkv")
   set_tests_properties(wamkit_http_reader PROPERTIES TIMEOUT 150 FIXTURES_REQUIRED wamkit_media)

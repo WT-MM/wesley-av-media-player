@@ -17,7 +17,7 @@
 #include "media/libavformat_cursor.hpp"
 #include "media/subtitle_bitmap.hpp"
 #include "wam_thumbnail_frame.hpp"
-#include "wamkit_http_reader.hpp"
+#include "platform/macos/native_http_reader.hpp"
 #import <AVFoundation/AVFoundation.h>
 #include <algorithm>
 #include <array>
@@ -401,14 +401,14 @@ public:
   wam_subtitle_t subtitle=emptySubtitle(0);
   std::vector<std::uint32_t> subtitlePixels;
   // The current item's network source, when it is one.
-  std::shared_ptr<wamkit::HttpReader> network;
+  std::shared_ptr<wam::macos::HttpReader> network;
   std::string testTrustAnchor;  // test-support seam only
   // CEA-608 closed captions read from H.264 SEI as pictures present, on any
   // route; listed as a subtitle track once the first caption byte is seen.
   std::shared_ptr<media::captions::LiveCaptionFeed> captions=std::make_shared<media::captions::LiveCaptionFeed>();
   bool captionsListed{false}, captionsShown{false};
   std::string captionText;
-  std::vector<std::shared_ptr<wamkit::HttpReader>> retiredReaders;
+  std::vector<std::shared_ptr<wam::macos::HttpReader>> retiredReaders;
   void cancelRetiredReaders(){for(auto& reader:retiredReaders)reader->cancel();retiredReaders.clear();}
   Engine() {
 #if defined(WAMKIT_ENABLE_TEST_SUPPORT)
@@ -698,7 +698,7 @@ private:
     return failure.has_value();
   }
   void openNetwork(const Command& command){
-    wamkit::HttpReaderOptions options;
+    wam::macos::HttpReaderOptions options;
     if(command.timeoutSeconds>0)options.timeoutSeconds=command.timeoutSeconds;
     if(command.maximumBufferBytes)options.maximumBufferBytes=command.maximumBufferBytes;
     if(const char* colon=std::strchr(command.credentialHeader.data(),':')){
@@ -708,7 +708,7 @@ private:
     }
     options.testTrustAnchorPem=testTrustAnchor;
     std::weak_ptr<Engine> weak=shared_from_this();
-    auto reader=wamkit::HttpReader::create(command.path.data(),options,[weak]{
+    auto reader=wam::macos::HttpReader::create(command.path.data(),options,[weak]{
       dispatch_async(dispatch_get_main_queue(),^{if(auto self=weak.lock())self->event(WAM_EVENT_NETWORK);});
     });
     if(!reader){reject("UnsupportedSourceScheme");finish(opening,WAM_RESULT_FAILED);return;}
@@ -740,7 +740,7 @@ private:
     opened(std::move(result));
   }
 public:
-  wamkit::HttpReaderStatus networkStatus() const{return network?network->status():wamkit::HttpReaderStatus{};}
+  wam::macos::HttpReaderStatus networkStatus() const{return network?network->status():wam::macos::HttpReaderStatus{};}
 private:
   // ---- Tracks and subtitles ----
   void beginItem(const Command& command){
@@ -1005,11 +1005,11 @@ wam_status_t wam_copy_frame_image(const char* path,wam_time_t at,uint32_t flags,
   const auto refuse=[&](const std::string& detail){if(error)*error=errorValue("FrameUnavailable",detail.c_str());return WAM_REFUSED;};
   *info={};info->struct_size=sizeof(*info);
   std::string file(path);
-  std::shared_ptr<wamkit::HttpReader> network;
+  std::shared_ptr<wam::macos::HttpReader> network;
   if(isHttpUrl(path)){
     // A network file: the same validated Range reader as playback.
-    wamkit::HttpReaderOptions options;options.testTrustAnchorPem=testTrustAnchorFromEnvironment();
-    network=wamkit::HttpReader::create(path,options,{});
+    wam::macos::HttpReaderOptions options;options.testTrustAnchorPem=testTrustAnchorFromEnvironment();
+    network=wam::macos::HttpReader::create(path,options,{});
     if(!network)return failure(error,"UnsupportedSourceScheme");
     if(!network->probe()){
       const auto why=network->failure();

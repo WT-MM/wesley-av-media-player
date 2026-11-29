@@ -47,9 +47,13 @@ public:
           const MediaSourceOpenOptions &options,
           std::shared_ptr<const MediaSourceDescriptor> descriptor)
       : MediaSourcePreparedContext(MediaSourceBackendKind::Libavformat, path,
-                                   options, std::move(descriptor)) {
+                                   options, std::move(descriptor)),
+        reader(options.reader) {
     raps.reserve(kMaximumRaps);
   }
+  // A network source's bytes (MediaSourceOpenOptions::reader), for the
+  // preview cursor, which opens its own reader of the same source.
+  std::shared_ptr<SeekableByteReader> reader;
   std::vector<MediaTime> raps;
   unsigned selectedStream{};
   FileIdentity identity{};
@@ -1161,7 +1165,7 @@ public:
       reader_ = std::make_unique<PacketReader>();
       ++facts_.backend.readersCreated;
       if (!reader_->cursor.open(
-              context_->localPath(),
+              context_->localPath(), context_->reader,
               CancellationToken{
                   this,
                   [](const void *value) noexcept {

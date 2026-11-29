@@ -2,7 +2,7 @@
 // file several times the cache cap, compared byte for byte with the file,
 // while the cache never exceeds its cap and the process's resident memory
 // stays bounded. Usage: wamkit_http_reader_test <url> <local copy> <cap bytes>
-#import "wamkit_http_reader.hpp"
+#import "platform/macos/native_http_reader.hpp"
 #import <Foundation/Foundation.h>
 #include <mach/mach.h>
 
@@ -30,9 +30,9 @@ int main(int argc, char** argv) {
   if (argc != 4) fail("usage: <url> <local copy> <cap bytes>");
   @autoreleasepool {
     const std::uint64_t cap = std::strtoull(argv[3], nullptr, 10);
-    wamkit::HttpReaderOptions options;
+    wam::macos::HttpReaderOptions options;
     options.maximumBufferBytes = cap;
-    auto reader = wamkit::HttpReader::create(argv[1], options, {});
+    auto reader = wam::macos::HttpReader::create(argv[1], options, {});
     if (!reader || !reader->probe()) fail("probe");
     const int local = ::open(argv[2], O_RDONLY);
     const std::uint64_t size = reader->size();

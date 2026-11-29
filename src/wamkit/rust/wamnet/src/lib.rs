@@ -7,7 +7,7 @@
 //! * [`BlockCache`]: fixed-size blocks of one resource with LRU eviction under
 //!   a hard byte cap, answering "copy what is cached" and "what to fetch next".
 //!
-//! The Objective-C++ reader (src/wamkit/wamkit_http_reader.mm) owns the
+//! The Objective-C++ reader (src/platform/macos/native_http_reader.mm) owns the
 //! network, locking and timeouts; it holds its own mutex around every call.
 
 use std::collections::HashMap;

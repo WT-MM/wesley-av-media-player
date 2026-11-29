@@ -1,5 +1,5 @@
 #pragma once
-// HTTP(S) range-request byte source for WAMKit's network playback.
+// HTTP(S) range-request byte source for network playback (WAMKit and the app).
 //
 // A SeekableByteReader over NSURLSession: every read is served from a bounded
 // block cache (the wamnet Rust crate) and missing blocks are fetched with
@@ -16,7 +16,7 @@
 #include <optional>
 #include <string>
 
-namespace wamkit {
+namespace wam::macos {
 
 struct HttpReaderOptions {
   double timeoutSeconds{15};           // idle timeout of one request
@@ -78,4 +78,4 @@ class HttpReader final : public wam::media::SeekableByteReader {
   std::shared_ptr<Core> core_;
 };
 
-}  // namespace wamkit
+}  // namespace wam::macos
