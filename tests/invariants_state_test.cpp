@@ -350,19 +350,6 @@ void testCheckpointGate() {
   }
   // Reachable joint states: clean, dirty-with-timer, dirty-after-failed-flush.
   CHECK(transitions == 19 && seen.size() == 3);
-  // The exception path: the gate records a timer as armed although the
-  // caller received no return value telling it to arm one. Recorded here so
-  // a change to it is visible; see S5b in docs/invariants.md.
-  StateCheckpointGate gate;
-  CHECK(gate.request());
-  bool threw = false;
-  try {
-    static_cast<void>(gate.checkpoint([]() -> bool { throw 1; }));
-  } catch (int) {
-    threw = true;
-  }
-  CHECK(threw && gate.dirty() && gate.timerArmed() && !gate.saving());
-  CHECK(!gate.request());  // nothing asks the caller to arm again
 }
 
 // COUNTEREXAMPLE S1b (expected to fail; registered WILL_FAIL in CMake):
@@ -379,6 +366,25 @@ void counterexamplePositionPrecision(const std::filesystem::path& directory) {
   CHECK(reloaded.positionFor("/movie.mkv") == 3723.456);
 }
 
+// COUNTEREXAMPLE S5b (expected to fail; registered WILL_FAIL in CMake):
+// timerArmed() is true only when the caller was told to arm a timer. When
+// the save throws, checkpoint() records the timer as armed and rethrows, so
+// the caller never receives the `true` that asks for it, and every later
+// request() returns false: nothing checkpoints again until shutdown.
+void counterexampleGateExceptionLeavesPhantomTimer() {
+  StateCheckpointGate gate;
+  REQUIRE(gate.request());
+  bool told_to_arm = false;
+  try {
+    told_to_arm = gate.checkpoint([]() -> bool { throw 1; });
+  } catch (int) {
+  }
+  REQUIRE(gate.dirty());
+  // Either the gate is honest that no timer is running, or the next mutation
+  // asks for one.
+  CHECK(told_to_arm || !gate.timerArmed() || gate.request());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -387,8 +393,12 @@ int main(int argc, char** argv) {
     const std::filesystem::path scratch =
         std::filesystem::path(argv[1]) / "invariants_state_counterexample.d";
     std::filesystem::create_directories(scratch);
-    REQUIRE(std::string(argv[2]) == "position-precision");
-    counterexamplePositionPrecision(scratch);
+    if (std::string(argv[2]) == "position-precision") {
+      counterexamplePositionPrecision(scratch);
+    } else {
+      REQUIRE(std::string(argv[2]) == "gate-exception-leaves-phantom-timer");
+      counterexampleGateExceptionLeavesPhantomTimer();
+    }
     std::error_code ignored;
     std::filesystem::remove_all(scratch, ignored);
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

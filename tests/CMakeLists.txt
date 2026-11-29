@@ -351,6 +351,16 @@ if(TARGET wam_native_core)
       PROPERTIES WILL_FAIL TRUE)
   endforeach()
 
+  # Machine-checked proofs, run only where z3 is already installed.
+  find_program(WAM_Z3 z3)
+  if(WAM_Z3)
+    add_test(NAME invariants_proof_matroska_frames_no_overflow
+      COMMAND ${WAM_Z3} -T:300
+        ${CMAKE_CURRENT_SOURCE_DIR}/invariants_proofs/matroska_frames_no_overflow.smt2)
+    set_tests_properties(invariants_proof_matroska_frames_no_overflow
+      PROPERTIES PASS_REGULAR_EXPRESSION "^unsat")
+  endif()
+
   add_executable(wam_native_audio_render_core_test
     native_audio_render_core_test.cpp)
   target_link_libraries(wam_native_audio_render_core_test PRIVATE
@@ -445,11 +455,15 @@ add_test(NAME invariants_state
 # A counterexample is a test that FAILS today. WILL_FAIL keeps the suite green
 # and turns the entry red the day the defect is fixed, which is the cue to
 # move it into the passing set and update docs/invariants.md.
-add_test(NAME invariants_counterexample_state_position_precision
-  COMMAND wam_invariants_state_test ${CMAKE_CURRENT_BINARY_DIR}
-          position-precision)
-set_tests_properties(invariants_counterexample_state_position_precision
-  PROPERTIES WILL_FAIL TRUE)
+foreach(WAM_STATE_COUNTEREXAMPLE IN ITEMS
+    position-precision
+    gate-exception-leaves-phantom-timer)
+  add_test(NAME invariants_counterexample_state-${WAM_STATE_COUNTEREXAMPLE}
+    COMMAND wam_invariants_state_test ${CMAKE_CURRENT_BINARY_DIR}
+            ${WAM_STATE_COUNTEREXAMPLE})
+  set_tests_properties(invariants_counterexample_state-${WAM_STATE_COUNTEREXAMPLE}
+    PROPERTIES WILL_FAIL TRUE)
+endforeach()
 
 # The pointer-scroll gesture model links no Qt at all: normalization, axis
 # lock and the 100% detent are decided there and proved here without a GUI.
