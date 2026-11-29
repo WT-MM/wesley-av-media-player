@@ -847,12 +847,6 @@ if(APPLE)
       wam_macos_native_backend_test_seams)
     add_test(NAME bug_properties_session
       COMMAND wam_bug_properties_session_test)
-    # A property that fails on current code (a new bug): expected to fail;
-    # when the bug is fixed, move it into the main run and drop this.
-    add_test(NAME bug_properties_session_known_failure_due_hint
-      COMMAND wam_bug_properties_session_test --known-failures-due-hint)
-    set_tests_properties(bug_properties_session_known_failure_due_hint
-      PROPERTIES WILL_FAIL TRUE)
     # Owner bug properties: the owner rig (tests/support/owner_rig.hpp) over
     # the session rig's fake graph, and WAMKit's Engine compiled from
     # src/wamkit/wamkit.mm by the second source.

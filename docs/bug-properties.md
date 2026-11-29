@@ -13,15 +13,15 @@ commits, so one commit can contribute many rows.
 | | Rows |
 |---|---|
 | Fixed bugs in the ledger | 398 |
-| Covered by a property test, mutation-checked | 153 |
+| Covered by a property test, mutation-checked | 154 |
 | Covered in part (each row says which half) | 59 |
 | Duplicate of another row | 2 |
 | Superseded (the fixed code was later deleted; its successor's rule is covered) | 3 |
 | Not expressible as a property (GUI, hardware, device, timing, process, packaging) | 90 |
-| Needs a seam or fake before it can be driven | 81 |
+| Needs a seam or fake before it can be driven | 80 |
 | Drivable today, property not written yet | 10 |
 
-169 properties cover those 212 rows (pass 4 added 101 properties and 114 rows);
+170 properties cover those 213 rows (pass 4 added 101 properties and 114 rows);
 one property often restates several fixes of the same rule, and two (TS-05,
 TS-06) are controls keyed to no row. Deduplication was a reading pass plus a
 lexical one and found only the 2 duplicates marked; a bug fixed in stages
@@ -93,7 +93,12 @@ of its own (mpv's `aid` only), so it neither shares the code nor the bug.
   looks like a suffix the pass writes.
 
 **NEW-5: a frame blocked as not yet due can store no due deadline.**
-`bug_properties_session_known_failure_due_hint` (seed base 0xB5300).
+**Fixed** (branch fix/property-findings): `setDueHint` no longer re-decides the
+sign in doubles. The caller's exact comparison decides "later"; the double
+estimate only sizes the wait, floored at one host tick (the earliest tick
+after the sample). The property is now VC-05 in the session executable's main
+run, and it also kills B357's mutant (the deleted `*seconds <= mediaSeconds`
+check restored fails from seed 742160), so B357 is claimed.
 
 - Rule: when the scheduler blocks a frame as not yet due under a running
   clock, it stores a deadline later than the clock's sample.
@@ -384,6 +389,7 @@ this way and the worktree restored.
 | VC-02 | For a paused target inside non-tiling ms frames, exactly the covering (or gap-extended) frame is presented. | `tests/bug_properties_session_test.mm` | Preroll retired unconditionally: 56/200 fail. |
 | VC-03 | No flush answers Done once close or retire has. | `tests/bug_properties_session_test.mm` | Non-running flush Done: 16/150 fail. |
 | VC-04 | A flush refused for a target past the track still exposes its target for exact retirement. | `tests/bug_properties_session_test.mm` | Early exposure removed: 150/150 fail. |
+| VC-05 | A frame blocked as not yet due under a running clock always leaves a due deadline later than the clock's sample. | `tests/bug_properties_session_test.mm` | B357's double recompare restored: fails from seed 742160. Pre-fix `ticks <= 0` guard (NEW-5): fails from seed 742160. |
 | SS-01 | From the preview handoff until a commit lands, play is refused and pause admitted. | `tests/bug_properties_session_test.mm` | Play refusal disabled: 16/16 fail. |
 | SS-02 | A failing preview stop never vetoes a commit seek or Stop. | `tests/bug_properties_session_test.mm` | Failed stop vetoes: 12/16 fail. |
 | SS-03 | After a near-end CommitReady, Ending never latches before the promised run command. | `tests/bug_properties_session_test.mm` | Suppression only by commitPendingLocked: 10/10 fail. |
@@ -780,7 +786,7 @@ and the diff stat.
 | B354 | bce41ae | NV12 destination for 10-bit content was a silent-downconvert hazard; record validation tightened | src/media/video_codec_configuration.cpp | 10-bit configuration records never validate against an 8-bit destination format | **Property V-07**, **V-08**, in part: the parser reports a sample format of the record's depth; the destination-format check in video_toolbox_decoder.mm is not driven |
 | B355 | 49e4e78 | MKV opens failed intermittently (8/8 under an xattr storm): StableFileReader::unchanged() included st_ctimespec, which moves on any xattr write/chmod/rename | src/media/byte_source.cpp:StableFileReader::unchanged | File identity is dev+ino+size+mtime only; metadata-only changes never report "changed" | Not written; needs a seam or fake first (needs a real temp file and xattr/chmod syscalls; no media or timing). Example tests today: tests/matroska_ebml_test.cpp |
 | B356 | 49e4e78 | Dispatcher discarded every error out-param, so terminal failures showed only a generic Protocol message | src/media/native_media_dispatcher.cpp (failure message retention) | Failure text survives from the failing port to the terminal diagnostic line unchanged | **Properties D-01, D-02** (teeth shown) |
-| B357 | e56a6f5 | setDueHint used a lossy recompare that could silently drop the due deadline | src/platform/macos/native_video_consumer.mm:setDueHint | A due hint is stored iff it differs under the exact comparison; no distinct deadline is ever dropped | Not written; needs a seam or fake first (in the consumer .mm; comparison itself is pure). Example tests today: tests/native_video_consumer_test.mm (pass 4: the fix only removed a check equivalent to the remaining `ticks <= 0` guard, so its mutant survives; that guard is NEW-5) |
+| B357 | e56a6f5 | setDueHint used a lossy recompare that could silently drop the due deadline | src/platform/macos/native_video_consumer.mm:setDueHint | A due hint is stored iff it differs under the exact comparison; no distinct deadline is ever dropped | **Property VC-05** (teeth shown; it needed NEW-5 fixed first: the fix only removed a check equivalent to the remaining `ticks <= 0` guard, so its mutant survived until that guard went) |
 | B358 | e56a6f5 | Cue-gap check used long double (binary64 on arm64), inexact; replaced with __int128 | src/media/matroska_demuxer.cpp (cue-gap check) | Gap comparison is exact for all 64-bit tick x timescale products | Superseded: the long-double cue-gap check was deleted by 6097fda (B194) |
 | B359 | e56a6f5 | Read-ahead lane byte cap advertised 12MiB but was structurally 192MiB, held only by an unchecked ordering invariant | src/media/native_media_dispatcher.hpp (lane caps) | Lane bytes <= the advertised cap for any sample sequence | Duplicate of B112 (the same defect, fixed in two commits) |
 | B360 | e56a6f5 | Reorder cap 8 exceeded what surface-ownership arithmetic could cover; cap 8->4, deeper streams fail configure to fallback | src/platform/macos/native_video_limits.hpp | reorder depth + leases + in-flight <= owned surface count; streams over the cap refuse at configure | Not written; drivable (static arithmetic / config parser). Example tests today: tests/native_video_consumer_test.mm, tests/video_codec_configuration_test.cpp (pass 4: the arithmetic is already a static_assert beside kMaximumPresentationReorderFrames; the refusal is in the ObjC++ consumer) |

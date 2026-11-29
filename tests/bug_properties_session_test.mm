@@ -257,8 +257,8 @@ void noFlushIsDoneAfterTermination() {
          "VC-03 generator reaches an exact replay answered Done while running");
 }
 
-// NEW (found while writing B357's property, e56a6f5): setDueHint still drops
-// the deadline the exact comparison proved. The scheduler decides a frame is
+// VC-05, B357 (e56a6f5) and NEW-5: setDueHint dropped the deadline the exact
+// comparison proved. The scheduler decides a frame is
 // not yet due by an exact rational-vs-double comparison, but setDueHint then
 // computes the delay in double seconds; when the frame's start rounds to the
 // very double the running clock reads (T = p/q just above double(T)), the
@@ -1054,11 +1054,8 @@ void audioOutputBugProperties();  // bug_properties_session_audio_test.mm
 }  // namespace wam::test
 
 int main(int argc, char** argv) {
-  if (argc == 2 && std::string(argv[1]) == "--known-failures-due-hint") {
-    forAll("NEW-VC a not-yet-due frame always leaves a due deadline", 0xB5300,
-           200, blockedFrameLeavesADeadline);
-    return failures != 0 ? EXIT_FAILURE : EXIT_SUCCESS;
-  }
+  forAll("VC-05 a not-yet-due frame always leaves a due deadline", 0xB5300,
+         200, blockedFrameLeavesADeadline);
   pausedTargetBeforeFirstPictureDraws();
   pausedTargetInsideTheStreamDrawsTheCoveringFrame();
   noFlushIsDoneAfterTermination();
