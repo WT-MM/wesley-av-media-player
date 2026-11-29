@@ -255,7 +255,7 @@ elif case == 'editor':
     check(len(rows[3]['tracks'][0]) == 3 and rows[3]['redo'] == 1, 'Undo restores the clip')
     done = of(reports, 'test_editor_export')
     check(done and done[0]['ok'] == 1, 'The export finishes: ' + str(done))
-    check(project.read_text().startswith('wam-timeline 1\n'), 'The project saves')
+    check(project.read_text().startswith('wam-timeline 2\n'), 'The project saves')
     ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
     probe = subprocess.run([ffprobe, '-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries',
                             'stream=nb_read_frames', '-of', 'csv=p=0', str(exported)],
@@ -384,5 +384,54 @@ elif case == 'editorgestures':
     check(starts(rows[5], 0) == [(0, 4), (5, 4), (9, 6)], f'both selected clips move +1 s: {starts(rows[5], 0)}')
     check(len(rows[6]['selection']) == 3, f'the rubber band selects across tracks: {rows[6]["selection"]}')
     check(rows[7]['markin'] == 1 and rows[7]['markout'] == 3, 'I/O marks')
+elif case == 'editortracks':
+    # Tracks, a dissolve and A1 preview sound: V1 = two clips joined by a
+    # 1 s cross-dissolve (each trimmed to leave handles), V2 = an overlay
+    # clip, A1 = a sound bed that must play, near the playhead, while the
+    # timeline plays; then an export with exactly the timeline's frames.
+    names = []
+    for name, video, audio, seconds in [('a.mp4', 'testsrc2', True, 6), ('b.mp4', 'smptehdbars', True, 6),
+                                        ('pip.mp4', 'testsrc', False, 3), ('bed.m4a', None, True, 12)]:
+        path = root / name
+        args = [a.ffmpeg, '-v', 'error', '-y']
+        if video:
+            args += ['-f', 'lavfi', '-i', f'{video}=size=320x180:rate=30']
+        if audio:
+            args += ['-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000']
+        args += ['-t', str(seconds)]
+        args += (['-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-pix_fmt', 'yuv420p'] if video else [])
+        args += (['-c:a', 'aac'] if audio else []) + [str(path)]
+        subprocess.run(args, check=True, timeout=60)
+        names.append(path)
+    exported = root / 'tracks.mp4'
+    exported.unlink(missing_ok=True)
+    script = ','.join(['action:0:openEditor@1500'] + [f'editorimport:{p}@400' for p in names] + [
+        'editordrop:0:0:0@1500', 'editortrim:0:0:end:4@200',            # a: 0-4 s, 2 s handle after
+        'editordrop:1:0:4@200', 'editortrim:0:1:start:5@200',          # b: in 1 s
+        'editormove:0:1:4@200',                                         # b back to 4 s: 4-9 s
+        'editordrop:3:1:0.5@200',                                       # bed on A1 at 0.5 s
+        'editoraction:addVideoTrack@200', 'editordrop:2:1:6@200',       # pip on V2 at 6 s
+        'editorselect:0:0@200', 'editoraction:addDissolve@200', 'editorreport@300',
+        'editorplayhead:1@300', 'editoraction:playPause@300', 'editorreport@1600',
+        'editoraction:playPause@100', f'editorsave:{root}/tracks.wamedit@100', 'editorformat:0@100',
+        f'editorexport:{exported}@300'])
+    log, reports, _ = run(case, [], script, ms=20000)
+    rows = of(reports, 'test_editor')
+    check(len(rows) >= 2, 'reports arrived')
+    first = rows[0]['tracks']
+    check([(round(c['start'], 2), round(c['dur'], 2)) for c in first[0]] == [(0, 4), (4, 5)], f'V1 layout: {first[0]}')
+    check(len(first[1]) == 1 and round(first[1][0]['start'], 2) == 6, f'V2 holds the overlay: {first[1]}')
+    check(len(first[2]) == 1, f'A1 holds the bed: {first[2]}')
+    playing = rows[1]
+    check(playing['aplaying'] == 1 and playing['asource'] == 'bed.m4a', f'A1 sounds while playing: {playing}')
+    check(abs(playing['apos'] - (playing['playhead'] - 0.5)) < 0.25,
+          f'A1 follows the playhead: apos {playing["apos"]} playhead {playing["playhead"]}')
+    done = of(reports, 'test_editor_export')
+    check(done and done[0]['ok'] == 1, f'export finishes: {done}')
+    ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
+    probe = subprocess.run([ffprobe, '-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries',
+                            'stream=nb_read_frames', '-of', 'csv=p=0', str(exported)], capture_output=True, text=True, timeout=60)
+    check(probe.stdout.strip() == '375', f'12.5 s of frames (the bed runs longest): {probe.stdout}')
+    check('rejected an internal lifecycle command' not in log, 'no native route failure')
 else:
     raise AssertionError(case)

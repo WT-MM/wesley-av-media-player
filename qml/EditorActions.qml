@@ -234,6 +234,38 @@ QtObject {
         enabled: actions.editor.selectedClip > 0 && actions.idle
         onActivated: actions.editor.nudgeSelected(1)
     }
+    // The selected clip's cut to the next one on V1.
+    readonly property var selectedTrack: {
+        for (const t of actions.editor.tracks)
+            for (const c of t.clips)
+                if (c.id === actions.editor.selectedClip)
+                    return t;
+        return null;
+    }
+    readonly property bool selectedHasDissolve: selectedTrack !== null
+        && selectedTrack.dissolves.some(d => d.after === actions.editor.selectedClip)
+    readonly property PlayerActions.Command addDissolve: PlayerActions.Command {
+        text: "Add Cross-Dissolve"
+        key: "Ctrl+D"
+        keyName: "⌘D"
+        enabled: actions.editor.selectedClip > 0 && actions.idle
+        onActivated: actions.editor.addDissolve(actions.editor.selectedClip, 1.0)
+    }
+    readonly property PlayerActions.Command removeDissolve: PlayerActions.Command {
+        text: "Remove Cross-Dissolve"
+        enabled: actions.selectedHasDissolve && actions.idle
+        onActivated: actions.editor.removeDissolve(actions.editor.selectedClip)
+    }
+    readonly property PlayerActions.Command addVideoTrack: PlayerActions.Command {
+        text: "Add Video Track"
+        enabled: actions.editor.tracks.length < 16 && actions.idle
+        onActivated: actions.editor.addTrack(true)
+    }
+    readonly property PlayerActions.Command addAudioTrack: PlayerActions.Command {
+        text: "Add Audio Track"
+        enabled: actions.editor.tracks.length < 16 && actions.idle
+        onActivated: actions.editor.addTrack(false)
+    }
     readonly property PlayerActions.Command undo: PlayerActions.Command {
         text: "Undo"
         key: "Ctrl+Z"
@@ -343,7 +375,8 @@ QtObject {
         playPause, shuttleBack, shuttleStop, shuttleForward, previousFrame, nextFrame, backSecond,
         forwardSecond, previousEdit, nextEdit, goToStart, goToEnd, loop, markIn, markOut, goToIn,
         goToOut, clearMarks, selectTool, bladeTool, snapping, rippleMode, overwriteMode, split,
-        rippleDelete, lift, selectAll, deselect, moveEarlier, moveLater, undo, redo, importMedia,
+        rippleDelete, lift, selectAll, deselect, moveEarlier, moveLater, addDissolve, removeDissolve,
+        addVideoTrack, addAudioTrack, undo, redo, importMedia,
         newProject, openProject, saveProject, saveProjectAs, exportMovie, zoomIn, zoomOut, zoomToFit,
         safeMargins, binList, binGrid, inspector, closeEditor
     ]

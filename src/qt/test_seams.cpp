@@ -371,6 +371,12 @@ void reportEditor(const EditorController &editor) {
       .add("vsource", player != nullptr ? QFileInfo(player->source().toLocalFile()).fileName() : QString())
       .add("vpos", player != nullptr ? player->position() : -1.0, 4)
       .add("vpaused", player != nullptr ? player->paused() : true)
+      .add("asource", editor.audioPlayer() != nullptr ? QFileInfo(editor.audioPlayer()->source().toLocalFile()).fileName() : QString())
+      .add("apos", editor.audioPlayer() != nullptr ? editor.audioPlayer()->position() : -1.0, 3)
+      .add("aplaying", editor.audioPlayer() != nullptr && editor.audioPlayer()->playing())
+      .add("amedia", editor.audioPlayer() != nullptr && editor.audioPlayer()->hasMedia())
+      .add("adur", editor.audioPlayer() != nullptr ? editor.audioPlayer()->duration() : -1.0, 3)
+      .add("anative", editor.audioPlayer() != nullptr && editor.audioPlayer()->playingNatively())
       .add("tracks", summary.join(QLatin1Char(' ')), tracks)
       .add("selection", QString::number(editor.selection().size()), QJsonArray::fromVariantList(editor.selection()))
       .add("markin", editor.markIn(), 4)
@@ -726,6 +732,28 @@ constexpr Verb kVerbs[] = {
              .add("p95_ms", at(0.95), 2).add("max_ms", gaps.empty() ? 0.0 : gaps.back(), 2);
          Q_UNUSED(quick);
        });
+     }},
+    // editordrop:<bin index>:<track>:<seconds>: what a drop from the bin does.
+    {QLatin1StringView("editordrop"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) {
+         const QVariantList media = e->media();
+         const int index = c.fields.value(1).toInt();
+         if (index >= 0 && index < media.size())
+           e->dropMedia(media[index].toMap().value(QStringLiteral("id")).toInt(), c.fields.value(2).toInt(), c.number(3));
+       }
+     }},
+    // editortrim:<track>:<index>:<start|end>:<seconds>: drag that clip edge there.
+    {QLatin1StringView("editortrim"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) {
+         const auto &tracks = e->timeline().tracks;
+         const auto t = std::size_t(c.fields.value(1).toInt());
+         const auto i = std::size_t(c.fields.value(2).toInt());
+         if (t < tracks.size() && i < tracks[t].clips.size()) {
+           const int id = int(tracks[t].clips[i].id);
+           if (c.fields.value(3) == QLatin1String("start")) e->trimClipStart(id, c.number(4));
+           else e->trimClipEnd(id, c.number(4));
+         }
+       }
      }},
     // editorimport:<path>: import into the bin only.
     {QLatin1StringView("editorimport"), [](const VerbContext &c) {

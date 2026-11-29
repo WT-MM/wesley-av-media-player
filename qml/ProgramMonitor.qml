@@ -111,6 +111,20 @@ Item {
         }
     }
 
+    // The A1 preview's player has no picture, but the native engine starts a
+    // session only for a controller with a video item: a 1x1 one, confined
+    // (followsItemRect), so its layer covers one point under the transport.
+    MpvVideo {
+        objectName: "audioVideo"
+        x: 1
+        y: parent.height - 2
+        width: 1
+        height: 1
+        controller: monitor.editor.audioPlayer
+        followsItemRect: true
+        Accessible.ignored: true
+    }
+
     // ---- Transport ------------------------------------------------------------
     Item {
         id: transport

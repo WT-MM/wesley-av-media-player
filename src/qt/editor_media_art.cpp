@@ -131,9 +131,15 @@ void EditorMediaArt::run(const Job &job) {
   if (job.filmstrip) {
     process->setStandardOutputFile(QProcess::nullDevice());
     const double rate = job.frames / job.seconds;
-    args << QStringLiteral("-y") << QStringLiteral("-skip_frame") << QStringLiteral("nokey") << QStringLiteral("-i")
+    // Keyframes only for long sources (seconds of work, not minutes); a
+    // short one is decoded whole, so every tile gets its own frame -- the
+    // keyframe-only decode delivers too few frames near the end for that.
+    args << QStringLiteral("-y");
+    if (job.seconds > 120.0)
+      args << QStringLiteral("-skip_frame") << QStringLiteral("nokey");
+    args << QStringLiteral("-i")
          << job.path << QStringLiteral("-an") << QStringLiteral("-vf")
-         << QStringLiteral("fps=%1,scale=-2:%2:flags=bilinear,tile=%3x1")
+         << QStringLiteral("fps=%1:eof_action=pass,scale=-2:%2:flags=bilinear,tile=%3x1")
                 .arg(rate, 0, 'f', 6).arg(kStripHeight).arg(job.frames)
          << QStringLiteral("-frames:v") << QStringLiteral("1") << QStringLiteral("-q:v") << QStringLiteral("5")
          << job.output;

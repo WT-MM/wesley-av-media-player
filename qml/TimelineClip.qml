@@ -329,6 +329,8 @@ Rectangle {
     Menu {
         id: menu
         MenuItem { text: "Split at Playhead"; enabled: block.timeline.actions.split.enabled; onTriggered: block.timeline.actions.split.trigger() }
+        MenuItem { text: "Add Cross-Dissolve to Next Clip"; enabled: block.timeline.actions.addDissolve.enabled; onTriggered: block.timeline.actions.addDissolve.trigger() }
+        MenuItem { text: "Remove Cross-Dissolve"; enabled: block.timeline.actions.removeDissolve.enabled; onTriggered: block.timeline.actions.removeDissolve.trigger() }
         MenuItem { text: "Ripple Delete"; enabled: block.timeline.actions.rippleDelete.enabled; onTriggered: block.timeline.actions.rippleDelete.trigger() }
         MenuItem { text: "Delete, Leaving a Gap"; enabled: block.timeline.actions.lift.enabled; onTriggered: block.timeline.actions.lift.trigger() }
         MenuSeparator {}

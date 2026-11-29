@@ -119,14 +119,17 @@ EditorController::~EditorController() {
   // The ordinary stop path first, while the scene still stands, then the
   // scene (whose video item detaches from a live controller), then the
   // controller -- PlayerWindow's teardown order.
-  if (preview_ != nullptr) {
-    preview_->beginTeardown();
-    preview_->stop();
-  }
+  for (PlayerController *player : {preview_, audio_})
+    if (player != nullptr) {
+      player->beginTeardown();
+      player->stop();
+    }
   delete window_;
   window_ = nullptr;
   delete preview_;
   preview_ = nullptr;
+  delete audio_;
+  audio_ = nullptr;
 }
 
 void EditorController::show() {
@@ -205,8 +208,13 @@ QVariantList EditorController::tracks() const {
                                {QStringLiteral("sourceDuration"), media ? ed::toSeconds(media->duration) : 0.0}});
     }
     const TrackFlags flags = i < track_flags_.size() ? track_flags_[i] : TrackFlags{};
+    QVariantList dissolves;
+    for (const ed::Transition &transition : track.transitions)
+      dissolves.append(QVariantMap{{QStringLiteral("after"), int(transition.after)},
+                                   {QStringLiteral("duration"), ed::toSeconds(transition.duration)}});
     result.append(QVariantMap{
         {QStringLiteral("index"), int(i)},
+        {QStringLiteral("dissolves"), dissolves},
         {QStringLiteral("locked"), flags.locked},
         {QStringLiteral("muted"), flags.muted},
         {QStringLiteral("solo"), flags.solo},
@@ -273,7 +281,10 @@ void EditorController::edited() {
     selected_ = selection_.empty() ? 0 : selection_.back();
   if (pruned)
     emit selectionChanged();
-  track_flags_.resize(t.tracks.size());
+  // Track flags are by position; a track added or removed by undo/redo
+  // shifts them, so they reset (KNOWN LIMIT: tracks have no identity yet).
+  if (track_flags_.size() != t.tracks.size())
+    track_flags_.assign(t.tracks.size(), TrackFlags{});
   if (current_clip_ != 0 && !t.findClip(current_clip_))
     current_clip_ = 0;
   emit timelineChanged();
@@ -459,19 +470,50 @@ void EditorController::selectAll() {
 
 void EditorController::clearSelection() { selectClip(0, 0); }
 
-void EditorController::selectRange(int firstTrack, int lastTrack, double from, double to, bool add) {
+void EditorController::selectRange(const QVariantList &indices, double from, double to, bool add) {
   if (!add)
     selection_.clear();
   const Ticks a = ed::snapToFrame(std::min(from, to), project_.timeline().rate);
   const Ticks b = ed::snapToFrame(std::max(from, to), project_.timeline().rate);
   const auto &tracks = project_.timeline().tracks;
-  for (int t = std::max(0, std::min(firstTrack, lastTrack)); t <= std::max(firstTrack, lastTrack) && t < int(tracks.size()); ++t)
+  for (const QVariant &index : indices) {
+    const int t = index.toInt();
+    if (t < 0 || t >= int(tracks.size()))
+      continue;
     for (const ed::Clip &clip : tracks[std::size_t(t)].clips)
       if (clip.start < std::max(b, a + 1) && clip.end() > a &&
           std::find(selection_.begin(), selection_.end(), clip.id) == selection_.end())
         selection_.push_back(clip.id);
+  }
   selected_ = selection_.empty() ? 0 : selection_.back();
   emit selectionChanged();
+}
+
+bool EditorController::addDissolve(int clipId, double seconds) {
+  if (!editable(std::uint32_t(clipId)))
+    return false;
+  if (!project_.addTransition(std::uint32_t(clipId), ed::snapToFrame(seconds, project_.timeline().rate))) {
+    setStatus(QStringLiteral("A dissolve needs a clip right after this one on V1, and source to spare on both sides."));
+    return false;
+  }
+  edited();
+  return true;
+}
+
+bool EditorController::removeDissolve(int clipId) {
+  if (!editable(std::uint32_t(clipId)) || !project_.removeTransition(std::uint32_t(clipId)))
+    return false;
+  edited();
+  return true;
+}
+
+bool EditorController::addTrack(bool video) {
+  const auto at = project_.addTrack(video ? ed::TrackKind::Video : ed::TrackKind::Audio);
+  if (!at)
+    return false;
+  track_flags_.insert(track_flags_.begin() + std::ptrdiff_t(std::min(*at, track_flags_.size())), TrackFlags{});
+  edited();
+  return true;
 }
 
 QVariantList EditorController::selection() const {
@@ -1009,28 +1051,31 @@ PlayerController *EditorController::ensureViewer() {
   return preview_;
 }
 
+// The picture under `at`: the topmost video track's clip there (upper
+// tracks cover lower ones, as on export).
 std::optional<ed::Clip> EditorController::videoClipAt(Ticks at) const {
-  for (const ed::Track &track : project_.timeline().tracks) {
-    if (track.kind != ed::TrackKind::Video)
+  const auto &tracks = project_.timeline().tracks;
+  for (std::size_t i = tracks.size(); i-- > 0;) {
+    if (tracks[i].kind != ed::TrackKind::Video)
       continue;
-    for (const ed::Clip &clip : track.clips)
+    for (const ed::Clip &clip : tracks[i].clips)
       if (clip.start <= at && at < clip.end())
         return clip;
-    return std::nullopt;
   }
   return std::nullopt;
 }
 
+// The earliest video clip starting at or after `at`, on any video track.
 std::optional<ed::Clip> EditorController::videoClipAfter(Ticks at) const {
+  std::optional<ed::Clip> best;
   for (const ed::Track &track : project_.timeline().tracks) {
     if (track.kind != ed::TrackKind::Video)
       continue;
     for (const ed::Clip &clip : track.clips)
-      if (clip.start >= at)
-        return clip;
-    return std::nullopt;
+      if (clip.start >= at && (!best || clip.start < best->start))
+        best = clip;
   }
-  return std::nullopt;
+  return best;
 }
 
 void EditorController::cueViewer(const ed::Clip &clip, Ticks source_time, bool play) {
@@ -1106,6 +1151,11 @@ void EditorController::followViewer() {
     restartLoop();
     return;
   }
+  // An upper track's clip starting under the playhead takes the picture.
+  if (const auto top = videoClipAt(playhead_); top && top->id != clip.id && playhead_ < clip.end() - project_.timeline().rate.frameTicks()) {
+    cueViewer(*top, top->in + (playhead_ - top->start), true);
+    return;
+  }
   // A position is a frame's start time, so the clip's last frame reports
   // out - 1 frame (and a source's last frame is where the player halts).
   // Once it is up, hold it for one frame, then cut to whatever follows.
@@ -1130,28 +1180,29 @@ void EditorController::advanceFrom(std::uint32_t id) {
   }
   const ed::Clip clip = project_.timeline().tracks[ref->track].clips[ref->index];
   setPlayheadTicks(clip.end(), false);
-  const auto next = videoClipAfter(clip.end());
-  if (!next || next->start > clip.end()) {
-    // A gap, or audio running past the last picture: wall-clock time.
-    if (project_.timeline().duration() <= clip.end()) {
-      if (loop_)
-        restartLoop();
-      else
-        pause();
+  // Whatever picture is under the cut: a clip on this track or below.
+  if (const auto under = videoClipAt(clip.end())) {
+    if (under->media == clip.media && under->in == clip.out && under->start == clip.end()) {
+      current_clip_ = under->id;  // a split: the source simply plays on
       return;
     }
-    preview_->pause();
-    current_clip_ = 0;
-    gap_origin_ = clip.end();
-    gap_clock_.start();
-    gap_timer_->start();
+    cueViewer(*under, under->in + (clip.end() - under->start), true);
     return;
   }
-  if (next->media == clip.media && next->in == clip.out) {
-    current_clip_ = next->id;  // a split: the source simply plays on
+  // No picture under the cut: a gap, or sound running past the last
+  // picture -- wall-clock time until the next picture or the end.
+  if (project_.timeline().duration() <= clip.end()) {
+    if (loop_)
+      restartLoop();
+    else
+      pause();
     return;
   }
-  cueViewer(*next, next->in, true);
+  preview_->pause();
+  current_clip_ = 0;
+  gap_origin_ = clip.end();
+  gap_clock_.start();
+  gap_timer_->start();
 }
 
 void EditorController::tickGap() {
@@ -1164,7 +1215,9 @@ void EditorController::tickGap() {
   if (next && now >= next->start) {
     gap_timer_->stop();
     setPlayheadTicks(next->start, false);
-    cueViewer(*next, next->in, true);
+    const auto top = videoClipAt(next->start);
+    const ed::Clip &cue = top ? *top : *next;
+    cueViewer(cue, cue.in + (next->start - cue.start), true);
     return;
   }
   const Ticks end = loop_ && mark_in_ && mark_out_ ? *mark_out_ : project_.timeline().duration();
@@ -1193,6 +1246,78 @@ void EditorController::setPlaying(bool playing) {
     return;
   playing_ = playing;
   emit playingChanged();
+  if (playing)
+    followAudio();
+  else
+    stopAudio();
+}
+
+// The first audio track's clip under the playhead plays in a second player
+// whose sound the system mixes with the program's: two native audio sessions,
+// no engine change. It follows the playhead (which the picture drives): it is
+// opened at the right offset when the clip changes and re-seeked only if it
+// drifts past 150 ms -- a preview, not a sample-accurate mix (export is).
+// Muted, and not-soloed-while-another-is, tracks stay silent, as on export.
+void EditorController::followAudio() {
+  const ed::Timeline &t = project_.timeline();
+  std::optional<ed::Clip> clip;
+  bool soloed = false;
+  for (std::size_t i = 0; i < t.tracks.size() && i < track_flags_.size(); ++i)
+    soloed |= t.tracks[i].kind == ed::TrackKind::Audio && track_flags_[i].solo;
+  for (std::size_t i = 0; i < t.tracks.size(); ++i) {
+    if (t.tracks[i].kind != ed::TrackKind::Audio)
+      continue;
+    const TrackFlags flags = i < track_flags_.size() ? track_flags_[i] : TrackFlags{};
+    if (!flags.muted && (!soloed || flags.solo))
+      for (const ed::Clip &c : t.tracks[i].clips)
+        if (c.start <= playhead_ && playhead_ < c.end())
+          clip = c;
+    break;  // the first audio track only
+  }
+  if (!clip) {
+    stopAudio();
+    return;
+  }
+  const ed::Media *media = t.findMedia(clip->media);
+  if (media == nullptr)
+    return;
+  if (audio_ == nullptr) {
+    if (!windows_.reservePreviewSession())
+      return;
+    audio_ = new PlayerController(this);
+    audio_->bindSettings(windows_.settings());
+    audio_->setVolume(windows_.settings().initialVolume());
+    emit audioPlayerChanged();  // QML attaches its video item, synchronously
+  }
+  const Ticks source = clip->in + (playhead_ - clip->start);
+  const QUrl url = QUrl::fromLocalFile(fromUtf8(media->path));
+  if (audio_->source() == url && audio_->hasMedia() && !audio_->loading() && audio_clip_ != clip->id) {
+    // Same file (a resume, or the next piece of a split): no reopen.
+    audio_clip_ = clip->id;
+    audio_->seekTo(ed::toSeconds(source));
+    audio_->play();
+    return;
+  }
+  if (audio_clip_ != clip->id || audio_->source() != url) {
+    audio_clip_ = clip->id;
+    if (!audio_->openAt(url, ed::toSeconds(source), false)) {
+      static_cast<void>(audio_->open(url));
+      audio_->seekTo(ed::toSeconds(source));
+    }
+    return;
+  }
+  if (!audio_->hasMedia() || audio_->loading())
+    return;
+  if (!audio_->playing())
+    audio_->play();
+  if (std::abs(audio_->position() - ed::toSeconds(source)) > 0.15)
+    audio_->seekTo(ed::toSeconds(source));
+}
+
+void EditorController::stopAudio() {
+  if (audio_ != nullptr && audio_->playing())
+    audio_->pause();
+  audio_clip_ = 0;
 }
 
 void EditorController::play() {
@@ -1294,6 +1419,8 @@ void EditorController::setPlayheadTicks(Ticks ticks, bool seekViewer) {
     playhead_ = ticks;
     emit playheadChanged();
   }
+  if (playing_)
+    followAudio();
   if (!seekViewer)
     return;
   if (const auto clip = videoClipAt(playhead_))

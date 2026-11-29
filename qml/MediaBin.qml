@@ -138,8 +138,8 @@ Item {
         height: visible ? 20 : 0
         readonly property real nameWidth: Math.max(80, width - durationWidth - resolutionWidth - codecWidth - 12)
         readonly property real durationWidth: 54
-        readonly property real resolutionWidth: width > 300 ? 72 : 0
-        readonly property real codecWidth: width > 360 ? 52 : 0
+        readonly property real resolutionWidth: width > 250 ? 72 : 0
+        readonly property real codecWidth: width > 320 ? 48 : 0
         Row {
             x: 10
             anchors.verticalCenter: parent.verticalCenter

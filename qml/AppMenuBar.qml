@@ -138,6 +138,9 @@ Platform.MenuBar {
         title: "Clip"
         visible: root.editorMenus
         EditorMenuItem { name: "split" }
+        EditorMenuItem { name: "addDissolve" }
+        EditorMenuItem { name: "removeDissolve" }
+        Platform.MenuSeparator {}
         EditorMenuItem { name: "moveEarlier" }
         EditorMenuItem { name: "moveLater" }
         Platform.MenuSeparator {}
@@ -159,6 +162,9 @@ Platform.MenuBar {
         EditorMenuItem { name: "rippleMode" }
         EditorMenuItem { name: "overwriteMode" }
         EditorMenuItem { name: "snapping" }
+        Platform.MenuSeparator {}
+        EditorMenuItem { name: "addVideoTrack" }
+        EditorMenuItem { name: "addAudioTrack" }
     }
 
     Platform.Menu {

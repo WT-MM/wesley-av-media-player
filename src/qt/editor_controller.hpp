@@ -52,6 +52,9 @@ class EditorController final : public QObject {
   Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
   // Null until the first preview; QML binds the viewer's MpvVideo to it.
   Q_PROPERTY(wam::qt::PlayerController *previewPlayer READ previewPlayer NOTIFY previewPlayerChanged)
+  // The A1 preview's player (sound only); QML gives it a 1x1 video item,
+  // which the native engine needs to start a session.
+  Q_PROPERTY(wam::qt::PlayerController *audioPlayer READ audioPlayer NOTIFY audioPlayerChanged)
   // Every selected clip id; selectedClip is the last one picked.
   Q_PROPERTY(QVariantList selection READ selection NOTIFY selectionChanged)
   // Filmstrips and waveforms by media id (EditorMediaArt::art).
@@ -87,6 +90,9 @@ public:
   [[nodiscard]] bool playing() const { return playing_; }
   [[nodiscard]] const ::wam::editor::Timeline &timeline() const { return project_.timeline(); }
   [[nodiscard]] PlayerController *previewPlayer() const { return preview_; }
+  [[nodiscard]] PlayerController *audioPlayer() const { return audio_; }
+  // Native sessions the editor holds (counted against the window cap).
+  [[nodiscard]] int sessionCount() const { return (preview_ ? 1 : 0) + (audio_ ? 1 : 0); }
   [[nodiscard]] QVariantList selection() const;
   [[nodiscard]] QVariantMap art() const { return art_->art(); }
   [[nodiscard]] double markIn() const;
@@ -126,8 +132,13 @@ public:
   Q_INVOKABLE void selectClip(int clipId, int mode);
   Q_INVOKABLE void selectAll();
   Q_INVOKABLE void clearSelection();
-  // Every clip on tracks [firstTrack, lastTrack] overlapping [from, to).
-  Q_INVOKABLE void selectRange(int firstTrack, int lastTrack, double from, double to, bool add);
+  // Every clip on the listed tracks (model indices) overlapping [from, to).
+  Q_INVOKABLE void selectRange(const QVariantList &tracks, double from, double to, bool add);
+  // A cross-dissolve at the cut after the clip (default 1 s, clamped to its
+  // handles), or none.
+  Q_INVOKABLE bool addDissolve(int clipId, double seconds);
+  Q_INVOKABLE bool removeDissolve(int clipId);
+  Q_INVOKABLE bool addTrack(bool video);
   Q_INVOKABLE bool moveSelection(double deltaSeconds);
   Q_INVOKABLE bool removeSelection(bool ripple);
   // The blade: cut one clip at a time.
@@ -176,6 +187,7 @@ signals:
   void exportFormatChanged();
   void playingChanged();
   void previewPlayerChanged();
+  void audioPlayerChanged();
   void artChanged();
   void marksChanged();
   void loopChanged();
@@ -215,11 +227,17 @@ private:
   void applyPendingCue();
   void followViewer();
   void advanceFrom(std::uint32_t clip);
+  // A1 preview: a second, video-less player follows the playhead through the
+  // first audio track's clips while the timeline plays.
+  void followAudio();
+  void stopAudio();
   void tickGap();
 
   WindowManager &windows_;
   QQuickWindow *window_ = nullptr;
   PlayerController *preview_ = nullptr;
+  PlayerController *audio_ = nullptr;
+  std::uint32_t audio_clip_ = 0;
 
   ::wam::editor::Project project_;
   ::wam::editor::Timeline saved_;

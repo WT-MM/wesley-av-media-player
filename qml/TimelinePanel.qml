@@ -50,6 +50,13 @@ Item {
     property string gestureText: ""
     property point gesturePoint: Qt.point(0, 0)
 
+    // Display order, the genre's: video tracks with the topmost (the last)
+    // first, then audio tracks in order.
+    readonly property var displayTracks: {
+        const video = editor.tracks.filter(t => t.kind === "video").reverse();
+        const audio = editor.tracks.filter(t => t.kind === "audio");
+        return video.concat(audio);
+    }
     function laneHeight(track) {
         const h = laneHeights[String(track.index)];
         return h !== undefined ? h : (track.kind === "video" ? 92 : 64);
@@ -108,15 +115,17 @@ Item {
         gestureText = "";
         snapTime = -1;
     }
-    function trackIndexAt(y) {
+    // The model indices of the tracks a band from y0 to y1 covers.
+    function tracksBetween(y0, y1) {
+        const result = [];
         let top = 0;
-        for (const t of editor.tracks) {
+        for (const t of displayTracks) {
             const h = laneHeight(t);
-            if (y < top + h)
-                return t.index;
+            if (top + h > Math.min(y0, y1) && top < Math.max(y0, y1))
+                result.push(t.index);
             top += h;
         }
-        return editor.tracks.length - 1;
+        return result;
     }
 
     // The first clips on an empty timeline are shown whole.
@@ -259,7 +268,7 @@ Item {
             y: -lanes.contentY
             width: parent.width
             Repeater {
-                model: view.editor.tracks
+                model: view.displayTracks
                 Rectangle {
                     id: header
                     required property var modelData
@@ -328,6 +337,10 @@ Item {
                         height: parent.height
                         color: view.theme.hairline
                     }
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: trackMenu.popup()
+                    }
                     // Drag the bottom edge to resize the track.
                     MouseArea {
                         anchors.bottom: parent.bottom
@@ -346,6 +359,11 @@ Item {
                 }
             }
         }
+    }
+    Menu {
+        id: trackMenu
+        MenuItem { text: view.actions.addVideoTrack.text; enabled: view.actions.addVideoTrack.enabled; onTriggered: view.actions.addVideoTrack.trigger() }
+        MenuItem { text: view.actions.addAudioTrack.text; enabled: view.actions.addAudioTrack.enabled; onTriggered: view.actions.addAudioTrack.trigger() }
     }
     component TrackToggle: AbstractButton {
         id: toggle
@@ -560,7 +578,7 @@ Item {
             }
             onReleased: mouse => {
                 if (banding) {
-                    view.editor.selectRange(view.trackIndexAt(band.y), view.trackIndexAt(band.y + band.height),
+                    view.editor.selectRange(view.tracksBetween(band.y, band.y + band.height),
                                             band.x / view.pixelsPerSecond, (band.x + band.width) / view.pixelsPerSecond,
                                             (mouse.modifiers & Qt.ShiftModifier) !== 0);
                 } else {
@@ -575,7 +593,7 @@ Item {
             id: laneColumn
             width: lanes.contentWidth
             Repeater {
-                model: view.editor.tracks
+                model: view.displayTracks
                 Item {
                     id: lane
                     required property var modelData
@@ -640,6 +658,67 @@ Item {
                         delegate: TimelineClip {
                             timeline: view
                             lane: lane
+                        }
+                    }
+                    // Cross-dissolves, centred on their cuts.
+                    Repeater {
+                        model: lane.modelData.dissolves
+                        Rectangle {
+                            id: dissolve
+                            required property var modelData
+                            readonly property real cut: {
+                                for (const c of lane.modelData.clips)
+                                    if (c.id === modelData.after)
+                                        return c.start + c.duration;
+                                return 0;
+                            }
+                            x: (cut - modelData.duration / 2) * view.pixelsPerSecond
+                            y: lane.height - height - 5
+                            z: 4
+                            width: Math.max(10, modelData.duration * view.pixelsPerSecond)
+                            height: 14
+                            radius: 3
+                            color: view.theme.raised
+                            border.color: view.theme.accent
+                            Accessible.role: Accessible.Button
+                            Accessible.name: "Cross-dissolve, " + modelData.duration.toFixed(2) + " seconds"
+                            Shape {
+                                anchors.fill: parent
+                                anchors.margins: 3
+                                preferredRendererType: Shape.CurveRenderer
+                                ShapePath {
+                                    strokeColor: "transparent"
+                                    fillColor: view.theme.accentSoft
+                                    PathSvg {
+                                        path: "M 0 0 L " + (dissolve.width - 6) + " " + (dissolve.height - 6) + " L 0 " + (dissolve.height - 6) + " Z"
+                                    }
+                                }
+                                ShapePath {
+                                    strokeColor: view.theme.accent
+                                    strokeWidth: 1
+                                    fillColor: "transparent"
+                                    PathSvg {
+                                        path: "M 0 0 L " + (dissolve.width - 6) + " " + (dissolve.height - 6) + " M 0 " + (dissolve.height - 6) + " L " + (dissolve.width - 6) + " 0"
+                                    }
+                                }
+                            }
+                            HoverHandler {
+                                id: dissolveHover
+                            }
+                            ToolTip.visible: dissolveHover.hovered
+                            ToolTip.text: "Cross-dissolve  " + view.theme.timecode(modelData.duration, view.fps)
+                            TapHandler {
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                onTapped: (point, button) => {
+                                    view.editor.selectClip(dissolve.modelData.after, 0);
+                                    if (button === Qt.RightButton)
+                                        dissolveMenu.popup();
+                                }
+                            }
+                            Menu {
+                                id: dissolveMenu
+                                MenuItem { text: "Remove Cross-Dissolve"; onTriggered: view.editor.removeDissolve(dissolve.modelData.after) }
+                            }
                         }
                     }
                 }

@@ -404,8 +404,8 @@ void WindowManager::flushPersistence() {
 }
 
 PlayerWindow *WindowManager::createWindow() {
-  const bool preview = editor_ != nullptr && editor_->previewPlayer() != nullptr;
-  if (windows_.size() + (preview ? 1 : 0) >= kMaximumPlayerWindows)
+  const int editorSessions = editor_ != nullptr ? editor_->sessionCount() : 0;
+  if (windows_.size() + editorSessions >= kMaximumPlayerWindows)
     return nullptr;
 
   auto *window = new PlayerWindow(*this, *component_, engine_);
@@ -633,7 +633,8 @@ void WindowManager::noteEditorActive(bool active) {
 }
 
 bool WindowManager::reservePreviewSession() const {
-  return windows_.size() < kMaximumPlayerWindows;
+  const int editorSessions = editor_ != nullptr ? editor_->sessionCount() : 0;
+  return windows_.size() + editorSessions < kMaximumPlayerWindows;
 }
 
 void WindowManager::pauseAll() {

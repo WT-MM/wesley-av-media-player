@@ -17,8 +17,9 @@ namespace wam::qt {
 // Filmstrips and waveforms for the editor's timeline and bin, made once per
 // source and cached on disk:
 //
-//  * a filmstrip: one image of K frames side by side, decoded by FFmpeg from
-//    keyframes only (`-skip_frame nokey`) so a long source costs seconds;
+//  * a filmstrip: one image of K frames side by side, decoded by FFmpeg --
+//    from keyframes only (`-skip_frame nokey`) for a source over two
+//    minutes, so a long one costs seconds;
 //  * a waveform: FFmpeg decodes mono 4 kHz PCM to a pipe, the Rust core
 //    (src/editor/rust) reduces it to min/max peaks as it streams and draws
 //    them into a strip, once in a light-theme and once in a dark-theme ink.
