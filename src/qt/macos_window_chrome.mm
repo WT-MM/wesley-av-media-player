@@ -383,9 +383,7 @@ bool applyWindowFrameAnimated(NSWindow *nsWindow, NSRect frame,
       runAnimationGroup:^(NSAnimationContext *context) {
         // Reduce Motion: the frame still lands in one step, and the
         // completion still clears `inFlight`.
-        context.duration = accessibilityDisplayOptions().reduceMotion
-                               ? 0
-                               : kZoomAnimationDuration;
+        context.duration = zoomAnimationSeconds();
         context.timingFunction = easeInEaseOutTimingFunction();
         context.allowsImplicitAnimation = YES;
         [nsWindow.animator setFrame:target display:YES];
@@ -781,12 +779,28 @@ void installAccessibleValueDescriptions() {
                   "@@:");
 }
 
+double zoomAnimationSeconds() {
+  return accessibilityDisplayOptions().reduceMotion ? 0.0 : kZoomAnimationDuration;
+}
+
 AccessibilityDisplayOptions accessibilityDisplayOptions() {
   NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
-  return {workspace.accessibilityDisplayShouldReduceMotion == YES,
-          workspace.accessibilityDisplayShouldReduceTransparency == YES,
-          workspace.accessibilityDisplayShouldIncreaseContrast == YES,
-          workspace.accessibilityDisplayShouldDifferentiateWithoutColor == YES};
+  AccessibilityDisplayOptions options{
+      workspace.accessibilityDisplayShouldReduceMotion == YES,
+      workspace.accessibilityDisplayShouldReduceTransparency == YES,
+      workspace.accessibilityDisplayShouldIncreaseContrast == YES,
+      workspace.accessibilityDisplayShouldDifferentiateWithoutColor == YES};
+  // WAM_TEST_ACCESSIBILITY_DISPLAY forces options on, here, so every reader
+  // (QML through appHost, and the window zoom below) sees the same values:
+  // a test must never flip the machine's own System Settings.
+  if (const qt::TestSeams *seams = qt::testSeams()) {
+    const QStringList &forced = seams->accessibilityDisplay;
+    options.reduceMotion |= forced.contains(QStringLiteral("reduceMotion"));
+    options.reduceTransparency |= forced.contains(QStringLiteral("reduceTransparency"));
+    options.increaseContrast |= forced.contains(QStringLiteral("increaseContrast"));
+    options.differentiateWithoutColor |= forced.contains(QStringLiteral("differentiateWithoutColor"));
+  }
+  return options;
 }
 
 QVariantMap captionAppearance() {
@@ -830,6 +844,12 @@ QVariantMap captionAppearance() {
     if (behavior == kMACaptionAppearanceBehaviorUseValue && family.length > 0)
       style.insert(QStringLiteral("font"), QString::fromNSString(family));
   }
+  // "Prefer closed captions and SDH".
+  if (MACaptionAppearanceGetDisplayType(user) == kMACaptionAppearanceDisplayTypeAlwaysOn)
+    style.insert(QStringLiteral("alwaysOn"), true);
+  if (const qt::TestSeams *seams = qt::testSeams())
+    for (auto it = seams->captionAppearance.cbegin(); it != seams->captionAppearance.cend(); ++it)
+      style.insert(it.key(), it.value());
   return style;
 }
 

@@ -112,6 +112,10 @@ struct AccessibilityDisplayOptions {
 };
 [[nodiscard]] AccessibilityDisplayOptions accessibilityDisplayOptions();
 
+// How long the animated window zooms (Fit to Screen, Actual Size, Fill
+// Screen) take: 0 under Reduce Motion, which lands the frame in one step.
+[[nodiscard]] double zoomAnimationSeconds();
+
 // Lets a QML control give VoiceOver words for its value: an
 // `accessibleValueText` property on the control becomes its
 // AXValueDescription ("0:10 of 0:30" rather than "10.07"). Call once, after
@@ -125,6 +129,7 @@ void installAccessibleValueDescriptions();
 // "shadow") and `font` (family). A key is present only when the user's style
 // says to use its value rather than "allow video to override" -- WAM's own
 // look is the video's styling, so a user on the default style sees no change.
+// `alwaysOn` is present (true) when the user prefers closed captions and SDH.
 [[nodiscard]] QVariantMap captionAppearance();
 
 // Calls `handler` whenever any of those options (or the caption style)

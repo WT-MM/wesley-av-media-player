@@ -274,6 +274,10 @@ public:
 
   // QML-facing, from qml/Main.qml and the desktop menu bar.
   Q_INVOKABLE void showPreferences();
+  // A container that sets `accessibleKeepsChildren` calls this once built:
+  // items created while accessibility was active got Qt Quick's interface
+  // before their parent chain existed, and are given the kept one instead.
+  Q_INVOKABLE void keepInAccessibilityTree(QObject *container);
   Q_INVOKABLE void openMedia();
   // The "h" macro and the View menu's Hide and Pause All: pause every window's
   // playback, then hide the whole application. Unhiding restores the windows

@@ -63,6 +63,10 @@ struct PersistentState {
   // matching VLC and IINA. Off leaves the video surface inert to the wheel;
   // the transport's own controls are unaffected either way.
   bool scroll_gestures = true;
+  // Speak each new subtitle line through VoiceOver (an accessibility
+  // announcement). Only ever acts while an assistive client is running, so
+  // the default can be on.
+  bool speak_subtitles = true;
   // The ceiling every window's volume may be raised to, in percent. The
   // Preferences window offers 100/125/150/200/300/400 and the default is 200.
   // Bounded to [100, 400]:

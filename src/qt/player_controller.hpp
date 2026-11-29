@@ -116,6 +116,11 @@ class PlayerController final : public QObject,
   Q_PROPERTY(double rate READ rate WRITE setRate NOTIFY rateChanged)
   Q_PROPERTY(bool captionsVisible READ captionsVisible WRITE setCaptionsVisible
                  NOTIFY captionsVisibleChanged)
+  // "Prefer closed captions and SDH" (System Settings > Accessibility >
+  // Captions), bound by the window from appHost. When the file asserts no
+  // default track, the open turns on one labelled SDH / CC / for the hard of
+  // hearing, or failing that one in the user's language.
+  Q_PROPERTY(bool preferAccessibleCaptions MEMBER prefer_accessible_captions_)
   // The one line of subtitle text that should be on screen right now, or an
   // empty string. Both engines feed this: the native route from cues this
   // process read out of the container, the compatibility route from mpv's
@@ -868,6 +873,7 @@ private:
   bool eof_reached_ = false;
   bool muted_ = false;
   bool captions_visible_ = true;
+  bool prefer_accessible_captions_ = false;
   bool preserve_pitch_ = true;
   double position_ = 0.0;
   double duration_ = 0.0;

@@ -108,6 +108,10 @@ target_link_libraries(wam PRIVATE
   Qt6::LabsPlatform
   wam_mpv_headers
   wam_caption_runtime)
+# QAccessibleQuickItem, so scrolled-away panel content stays in the
+# accessibility tree (window_manager.cpp, docs/ACCESSIBILITY.md).
+find_package(Qt6 REQUIRED COMPONENTS QuickPrivate)
+target_link_libraries(wam PRIVATE Qt6::QuickPrivate)
 
 if(MSVC)
   target_compile_options(wam PRIVATE /W4 /permissive-)

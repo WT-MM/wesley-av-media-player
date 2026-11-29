@@ -231,6 +231,7 @@ void reportWindows(const WindowManager &windows) {
         .add("volume", player->volume(), 4)
         .add("muted", player->muted())
         .add("gestures", windows.settings().scrollGesturesEnabled())
+        .add("speak", windows.settings().speakSubtitles())
         .add("pos", player->position(), 4)
         .add("dur", player->duration(), 4)
         .add("chrome", rootFlag(window, "controlsRevealed"))
@@ -245,6 +246,7 @@ void reportWindows(const WindowManager &windows) {
         .add("vivid", rootFlag(window, "vividActive"))
         .add("vboost", quick != nullptr ? macos_window_chrome::appliedVividBoost(quick) : -1.0, 3)
         .add("hdr", rootFlag(window, "sourceIsHdr"))
+        .add("zoomms", int(std::lround(macos_window_chrome::zoomAnimationSeconds() * 1000)))
         .add("edr", quick != nullptr ? macos_window_chrome::screenEdrHeadroom(quick) : -1.0, 3)
         .add("theater", rootFlag(window, "theaterDimEnabled"))
         .add("dims", macos_window_chrome::theaterDimOverlayCount())
@@ -401,8 +403,15 @@ void collect(QAccessibleInterface *iface, const QString &container, QJsonArray &
              const std::function<void(QAccessibleInterface *)> &visit = {}) {
   for (int i = 0; i < iface->childCount(); ++i) {
     QAccessibleInterface *child = iface->child(i);
-    if (child == nullptr || !child->isValid() || cocoaPrunes(child))
+    if (child == nullptr || !child->isValid())
       continue;
+    if (cocoaPrunes(child)) {
+      // Listed, so a test can say WHY an expected control is missing.
+      if (qEnvironmentVariableIsSet("WAM_TEST_AX_PRUNED"))
+        qInfo().noquote() << "WAM_TEST_AX_PRUNED" << child->text(QAccessible::Name)
+                          << (child->state().invisible ? "invisible" : "offscreen") << child->rect();
+      continue;
+    }
     if (cocoaFlattens(child->role())) {
       collect(child, container, nodes, visit);
       continue;
@@ -416,6 +425,7 @@ void collect(QAccessibleInterface *iface, const QString &container, QJsonArray &
 }
 
 QAccessibleInterface *windowAccessible(const VerbContext &c);
+QQuickWindow *targetWindow(const VerbContext &c);
 
 // Every reachable interface named `name`, depth-first.
 QAccessibleInterface *findAccessible(QAccessibleInterface *root, const QString &name) {
@@ -575,8 +585,7 @@ constexpr Verb kVerbs[] = {
     // spoiled by anything the live user raises; this is what WAM drew. On the
     // layer route the video is composited below Qt's view and is not in it.
     {QLatin1StringView("grab"), [](const VerbContext &c) {
-       PlayerWindow *window = c.window();
-       QQuickWindow *quick = window != nullptr ? window->window() : nullptr;
+       QQuickWindow *quick = targetWindow(c);
        if (quick == nullptr) return;
        const QImage image = quick->grabWindow();
        const QString path = c.tail(2);
@@ -661,8 +670,11 @@ constexpr Verb kVerbs[] = {
        if (root == nullptr) return;
        QJsonArray nodes;
        collect(root, QString(), nodes);
+       const QRect frame = targetWindow(c)->geometry();
        qInfo().noquote() << QJsonDocument(QJsonObject{{QStringLiteral("record"), QStringLiteral("test_axtree")},
                                                       {QStringLiteral("idx"), c.index()},
+                                                      {QStringLiteral("target"), c.fields.value(1)},
+                                                      {QStringLiteral("geom"), QJsonArray{frame.x(), frame.y(), frame.width(), frame.height()}},
                                                       {QStringLiteral("window"), root->text(QAccessible::Name)},
                                                       {QStringLiteral("nodes"), nodes}})
                                 .toJson(QJsonDocument::Compact);
@@ -692,34 +704,35 @@ constexpr Verb kVerbs[] = {
     // interface -- shortcut map first, then the focus item, then Qt Quick's
     // Tab focus chain -- on Qt's focus only; the app is never activated.
     {QLatin1StringView("press"), [](const VerbContext &c) {
-       PlayerWindow *window = c.window();
-       if (window == nullptr || window->window() == nullptr) return;
+       QQuickWindow *quick = targetWindow(c);
+       if (quick == nullptr) return;
        const QKeyCombination key = QKeySequence::fromString(c.fields.value(2))[0];
-       QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(window->window());
+       QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(quick);
        const QString text = key.key() == Qt::Key_Space ? QStringLiteral(" ")
            : key.key() == Qt::Key_Tab || key.key() == Qt::Key_Backtab ? QStringLiteral("\t")
            : key.key() == Qt::Key_Escape ? QStringLiteral("\x1b")
            : key.key() == Qt::Key_Return ? QStringLiteral("\r") : QString();
        for (QEvent::Type type : {QEvent::KeyPress, QEvent::KeyRelease})
          QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
-             window->window(), type, key.key(), key.keyboardModifiers(), text);
+             quick, type, key.key(), key.keyboardModifiers(), text);
      }},
     // focusreport:<i>: test_focus, the active focus item and its accessible
     // name, plus whether the transport is on screen.
     {QLatin1StringView("focusreport"), [](const VerbContext &c) {
-       PlayerWindow *window = c.window();
-       QQuickWindow *quick = window != nullptr ? window->window() : nullptr;
+       QQuickWindow *quick = targetWindow(c);
        if (quick == nullptr) return;
+       PlayerWindow *window = c.window();
+       QObject *qmlRoot = window != nullptr && window->window() == quick ? window->qmlRoot() : nullptr;
        QQuickItem *item = quick->activeFocusItem();
        QAccessibleInterface *iface = item != nullptr ? QAccessible::queryAccessibleInterface(item) : nullptr;
-       const auto *bar = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("transport"));
+       const auto *bar = qmlRoot != nullptr ? qmlRoot->findChild<QQuickItem *>(QStringLiteral("transport")) : nullptr;
        Report(QLatin1StringView("FOCUS"))
            .add("type", item != nullptr ? QString::fromLatin1(item->metaObject()->className()) : QString())
            .add("objectName", item != nullptr ? item->objectName() : QString())
            .add("name", iface != nullptr ? iface->text(QAccessible::Name) : QString())
            .add("role", iface != nullptr ? roleName(iface->role()) : QString())
            .add("transportOpacity", bar != nullptr ? bar->opacity() : -1.0)
-           .add("chrome", window->qmlRoot()->property("chromeState").toString());
+           .add("chrome", qmlRoot != nullptr ? qmlRoot->property("chromeState").toString() : QString());
      }},
     // commands:<i>: test_commands, the window's command registry
     // (qml/PlayerActions.qml) as label/enabled/checkable rows.
@@ -745,11 +758,27 @@ constexpr Verb kVerbs[] = {
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},
 };
 
+// The ax/press/focusreport verbs' target: `<i>` is a player window by
+// creation order, as everywhere else; anything else is the first visible
+// top-level window whose title contains it ("Preferences", or a window
+// another branch adds), so the same verbs walk every window the app shows.
+QQuickWindow *targetWindow(const VerbContext &c) {
+  bool numeric = false;
+  c.fields.value(1).toInt(&numeric);
+  if (numeric || c.fields.size() < 2) {
+    PlayerWindow *window = c.window();
+    return window != nullptr ? window->window() : nullptr;
+  }
+  for (QWindow *window : QGuiApplication::topLevelWindows())
+    if (auto *quick = qobject_cast<QQuickWindow *>(window); quick != nullptr && quick->isVisible() &&
+        quick->title().contains(c.fields.value(1)))
+      return quick;
+  return nullptr;
+}
+
 QAccessibleInterface *windowAccessible(const VerbContext &c) {
-  PlayerWindow *window = c.window();
-  return window != nullptr && window->window() != nullptr
-             ? QAccessible::queryAccessibleInterface(window->window())
-             : nullptr;
+  QQuickWindow *window = targetWindow(c);
+  return window != nullptr ? QAccessible::queryAccessibleInterface(window) : nullptr;
 }
 
 const Verb *findVerb(QStringView text) {
@@ -1004,6 +1033,8 @@ bool loadTestSeams() {
     const QString value = pair.section(QLatin1Char('='), 1).trimmed();
     if (key == QLatin1String("scale"))
       seams.captionAppearance.insert(key, value.toDouble());
+    else if (key == QLatin1String("alwaysOn"))
+      seams.captionAppearance.insert(key, value == QLatin1String("1"));
     else if (key == QLatin1String("color") || key == QLatin1String("background") || key == QLatin1String("window"))
       seams.captionAppearance.insert(key, QColor::fromString(value));
     else
