@@ -2775,7 +2775,8 @@ void testAccessUnitsSplitAcrossPes() {
     std::vector<std::int64_t> targetsMs;
   };
   const Pair pairs[] = {{"h264-aac.ts", "split.ts", 75, {0, 500, 1300, 2100}},
-                        {"hevc-aac.ts", "split-hevc.ts", 500, {0, 7000, 12500}}};
+                        {"hevc-aac.ts", "split-hevc.ts", 500, {0, 7000, 12500}},
+                        {"hevc-still.ts", "split-hevc-still.ts", 50, {0, 1500}}};
   for (const Pair& pair : pairs) {
     const MpegTsPrepareOutcome original =
         prepareMpegTsLocalFile(root / pair.original, {});

@@ -200,6 +200,12 @@ struct StreamWalk {
   };
   std::array<PacketSpan, 8> spans{};
   std::uint32_t spanCount{0};
+  // A second unit finished by the same packet, which every caller takes
+  // before it feeds the next one. It happens when the first unit's successor
+  // began with a start code straddling the PES boundary -- so that successor
+  // commenced in, and owns the timestamp of, the PREVIOUS PES -- and is short
+  // enough that the next boundary falls in the same TS packet.
+  std::optional<MpegTsCompressedSample> held;
 
   void beginUnit(std::uint64_t offset) noexcept {
     firstPacketOffset = offset;
@@ -1183,13 +1189,16 @@ void appendAccessUnitBytes(StreamWalk& walk,
           std::optional<MpegTsCompressedSample> finished =
               finishUnit(state, walk, walk.pid, packetOffset);
           if (finished && trusted) {
-            if (out) {
+            if (!out) {
+              out = finished;
+            } else if (!walk.held && finished->presentationTime.valid()) {
+              walk.held = finished;
+            } else {
               failure = {MediaRefusalClass::InvalidTimeline,
                          "mpeg-ts video access unit has no attributable "
                          "timestamp"};
               return FeedStatus::Failed;
             }
-            out = finished;
           }
         }
         // Only the first cut after a guessed start is in doubt.
@@ -1315,6 +1324,17 @@ MpegTsCursor::readNext(CancellationToken cancellation) noexcept {
   std::uint64_t probes = 0;
 
   while (true) {
+    if (walk.held) {
+      MpegTsCompressedSample held = std::move(*walk.held);
+      walk.held.reset();
+      if (held.payloadBytes > kMaximumMpegTsAccessUnitBytes) {
+        return MpegTsCursorFailure{
+            MediaRefusalClass::SampleLimit,
+            "mpeg-ts access unit exceeds the admitted sample size"};
+      }
+      held.track = walk.pid;
+      return held;
+    }
     // A cancellation probe every 1,024 packets bounds the latency of a stop
     // request to ~192 KiB of walking without paying a function call per packet.
     if ((++probes & 0x3FFU) == 0 && cancellation.cancelled()) {
@@ -1766,6 +1786,16 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
           if (fed == FeedStatus::Unit && consider(*unit)) {
             passedTarget = true;
             break;
+          }
+          // A packet can finish a second, separately timed unit (held by the
+          // walk); it follows the first in decode order.
+          if (walk.held) {
+            const MpegTsCompressedSample held = std::move(*walk.held);
+            walk.held.reset();
+            if (consider(held)) {
+              passedTarget = true;
+              break;
+            }
           }
         }
         // A unit completes only when its successor begins, so the file's last

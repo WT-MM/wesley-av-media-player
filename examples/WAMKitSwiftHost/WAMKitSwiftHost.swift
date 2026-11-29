@@ -129,7 +129,7 @@ final class PlayerModel: ObservableObject {
                 "requested_value": event.requested_target.value, "requested_timescale": event.requested_target.timescale,
                 "audio_start_value": event.audio_presentation_start.value, "audio_start_timescale": event.audio_presentation_start.timescale,
                 "retiring": event.snapshot.retiring, "charged_sessions": capabilities.charged_sessions,
-                "refusal": refusal, "related_refusals": related,
+                "refusal": refusal, "detail": text(&event.error.detail), "related_refusals": related,
                 "run_id": env["WAM_NATIVE_BENCHMARK_RUN_ID"]!, "asset_sha256": env["WAM_NATIVE_BENCHMARK_ASSET_SHA256"]!,
                 "candidate_id": env["WAM_NATIVE_BENCHMARK_CANDIDATE_ID"]!]
             pendingWrites += 1
