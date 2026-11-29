@@ -24,6 +24,7 @@
 #include <string>
 #include <type_traits>
 #include <variant>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -2160,6 +2161,52 @@ std::optional<std::int64_t> mediaTimeToTicks(MediaTime time) {
   return static_cast<std::int64_t>(scaled / time.timescale);
 }
 
+// The index is built lazily: prepare takes its first probe, each plan only
+// as many more as its target needs. Planning must be indistinguishable from
+// planning against the complete index, in any target order and with two
+// threads planning one asset at once.
+void testLazyIndexPlansMatchEager() {
+  auto same = [](const MpegTsPlanOutcome& a, const MpegTsPlanOutcome& b) {
+    if (a.status != b.status || a.error != b.error || a.plan.has_value() != b.plan.has_value()) return false;
+    if (!a.plan) return true;
+    const MpegTsGenerationPlan& x = *a.plan;
+    const MpegTsGenerationPlan& y = *b.plan;
+    return x.videoPacketOffset == y.videoPacketOffset && x.audioPacketOffset == y.audioPacketOffset &&
+           x.videoUnitSkipBytes == y.videoUnitSkipBytes && x.landedTick == y.landedTick &&
+           x.refineScanPackets == y.refineScanPackets &&
+           compareMediaTime(x.actualDecodeStart, y.actualDecodeStart) == MediaTimeOrder::Equal;
+  };
+  for (const char* file : {"long.ts", "seek.ts", "hevc-aac.ts", "hevc-ac3.m2ts"}) {
+    const auto eager = prepareMpegTsLocalFile(fixtureRoot() / file, {});
+    const auto lazy = prepareMpegTsLocalFile(fixtureRoot() / file, {});
+    expect(eager.asset && lazy.asset, "lazy-index fixture prepares");
+    if (!eager.asset || !lazy.asset) continue;
+    const std::size_t entries = eager.asset->index().size();  // completes it
+    if (std::string_view(file) == "long.ts")
+      expect(entries > 8, "long.ts spans many index probes (else laziness is untested)");
+    std::vector<MediaTime> targets;
+    for (std::int64_t tenths : {165, 15, 350, 138, 0, 255, 92, 57, 390, 111, 33, 74, 1000000})
+      targets.push_back({tenths, 10});
+    for (const MediaSeekMode mode : {MediaSeekMode::KeyFrame, MediaSeekMode::Accurate}) {
+      std::vector<MpegTsPlanOutcome> lazyPlans(targets.size());
+      // Two planners on the one lazily indexed asset, in opposite orders.
+      std::thread other([&] {
+        for (std::size_t i = targets.size(); i-- > 0;) lazyPlans[i] = lazy.asset->planGeneration(targets[i], mode);
+      });
+      for (std::size_t i = 0; i < targets.size(); ++i) {
+        const auto mine = lazy.asset->planGeneration(targets[i], mode);
+        expect(same(mine, eager.asset->planGeneration(targets[i], mode)),
+               "a lazily indexed plan equals the complete-index plan");
+      }
+      other.join();
+      for (std::size_t i = 0; i < targets.size(); ++i)
+        expect(same(lazyPlans[i], eager.asset->planGeneration(targets[i], mode)),
+               "a concurrently planned lazy plan equals the complete-index plan");
+    }
+    expect(lazy.asset->index().size() == entries, "the completed lazy index has every entry");
+  }
+}
+
 void testSeekAccuracy() {
   for (const char* file : {"seek.ts", "hevc-aac.ts", "hevc-main10.ts", "hevc-ac3.m2ts"}) {
     const auto outcome = prepareMpegTsLocalFile(fixtureRoot() / file, {});
@@ -2658,6 +2705,7 @@ int main(int argc, char** argv) {
     testMultiProgramSelection();
     testRolloverFixture();
     testCorruptionResync();
+    testLazyIndexPlansMatchEager();
     testSeekAccuracy();
     testFileIdentityAndCancellation();
     testUnsupportedStreamTypeVerdicts();

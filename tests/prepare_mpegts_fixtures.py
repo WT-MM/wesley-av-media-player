@@ -192,8 +192,8 @@ def resplit(source, target, skip=0, jump=0):
 
 
 def generate(root, ffmpeg):
-    def mux(name, seconds=3, rate=25, gop=25, video='libx264', audio='aac', depth=8, pq=False, hlg=False, audio_rate=48000):
-        args = ['-f', 'lavfi', '-i', f'testsrc2=size=128x72:rate={rate}:duration={seconds}']
+    def mux(name, seconds=3, rate=25, gop=25, video='libx264', audio='aac', depth=8, pq=False, hlg=False, audio_rate=48000, size='128x72'):
+        args = ['-f', 'lavfi', '-i', f'testsrc2=size={size}:rate={rate}:duration={seconds}']
         if audio:
             args += ['-f', 'lavfi', '-i', f'sine=frequency=440:sample_rate={audio_rate}:duration={seconds}']
         args += ['-c:v', video, '-threads:v', '1', '-pix_fmt', 'yuv420p10le' if depth == 10 else 'yuv420p', '-g', str(gop), '-bf', '2']
@@ -218,6 +218,9 @@ def generate(root, ffmpeg):
         'video.ts': {'seconds': 6, 'rate': 30, 'gop': 180},
         'L_video.ts': {'seconds': 20, 'rate': 30, 'gop': 250},
         'seek.ts': {'seconds': 20},
+        # Several megabytes, so the sparse PCR index spans many probe windows
+        # (the lazy-index test needs more than the first two).
+        'long.ts': {'seconds': 40, 'gop': 50, 'size': '640x360'},
         'hevc-aac.ts': {'seconds': 20, 'video': 'libx265', 'gop': 250},
         'hevc-main10.ts': {'seconds': 20, 'video': 'libx265', 'gop': 250, 'depth': 10},
         'hevc-main10-pq.ts': {'seconds': 3, 'video': 'libx265', 'depth': 10, 'pq': True},
