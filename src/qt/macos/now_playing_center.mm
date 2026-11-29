@@ -28,6 +28,8 @@ public:
     // Commands are registered with the first real publish, so a WAM that
     // never plays anything never asks for the media keys.
     registerCommands();
+    for (const auto &[command, token] : targets_)
+      command.enabled = YES;
     MPRemoteCommandCenter *commands = [MPRemoteCommandCenter sharedCommandCenter];
     commands.nextTrackCommand.enabled = state.canNext;
     commands.previousTrackCommand.enabled = state.canPrevious;
@@ -52,6 +54,10 @@ public:
     MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
     center.nowPlayingInfo = nil;
     center.playbackState = MPNowPlayingPlaybackStateStopped;
+    // With nothing to control, stop claiming the media keys; publish()
+    // enables them again.
+    for (const auto &[command, token] : targets_)
+      command.enabled = NO;
   }
 
 private:

@@ -9,6 +9,8 @@
 #include <QPointer>
 #include <QSet>
 
+#include <algorithm>
+#include <mutex>
 #include <thread>
 #include <utility>
 
@@ -81,13 +83,44 @@ void PlayQueueController::followSource() {
     startScan(entry);
 }
 
+namespace {
+// Worker threads post their listing to the application object, which a quit
+// can destroy at any moment; the post and the teardown share this lock, so a
+// listing that finishes late is simply dropped.
+struct ApplicationGate {
+  std::mutex mutex;
+  bool open = true;
+};
+ApplicationGate &applicationGate() {
+  static ApplicationGate gate;
+  return gate;
+}
+} // namespace
+
+std::vector<std::string> nfcSiblingMediaFiles(const std::string &path) {
+  std::vector<std::string> entries = ::wam::siblingMediaFiles(path);
+  for (std::string &entry : entries)
+    entry = QString::fromStdString(entry).normalized(QString::NormalizationForm_C).toStdString();
+  std::sort(entries.begin(), entries.end(), [](const std::string &a, const std::string &b) {
+    return ::wam::naturalLess(a, b);
+  });
+  entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
+  return entries;
+}
+
 void PlayQueueController::startScan(const std::string &path) {
-  if (scan_in_flight_) {
-    pending_scan_ = path;
-    return;
-  }
-  scan_in_flight_ = true;
+  ++scans_in_flight_;
   const quint64 generation = scan_generation_;
+  if (QCoreApplication *app = QCoreApplication::instance()) {
+    static const bool connected = [app] {
+      QObject::connect(app, &QCoreApplication::aboutToQuit, [] {
+        std::lock_guard lock(applicationGate().mutex);
+        applicationGate().open = false;
+      });
+      return true;
+    }();
+    Q_UNUSED(connected);
+  }
   // Off the GUI thread: a network volume can take seconds to list, and the
   // listing itself is bounded (wam::siblingMediaFiles). Detached rather than
   // pooled so a hung volume can never hold up quitting; the result returns
@@ -95,8 +128,9 @@ void PlayQueueController::startScan(const std::string &path) {
   // window is gone by then.
   QPointer<PlayQueueController> self(this);
   std::thread([self = std::move(self), generation, path]() mutable {
-    std::vector<std::string> entries = ::wam::siblingMediaFiles(path);
-    if (QCoreApplication *app = QCoreApplication::instance())
+    std::vector<std::string> entries = nfcSiblingMediaFiles(path);
+    std::lock_guard lock(applicationGate().mutex);
+    if (QCoreApplication *app = applicationGate().open ? QCoreApplication::instance() : nullptr)
       QMetaObject::invokeMethod(
           app,
           [self = std::move(self), generation, path,
@@ -110,13 +144,7 @@ void PlayQueueController::startScan(const std::string &path) {
 
 void PlayQueueController::adoptScan(quint64 generation, const std::string &path,
                                     std::vector<std::string> entries) {
-  scan_in_flight_ = false;
-  if (pending_scan_) {
-    const std::string next = std::move(*pending_scan_);
-    pending_scan_.reset();
-    startScan(next);
-    return;
-  }
+  --scans_in_flight_;
   // Adopt only if the queue is still the one file this listing was for.
   const std::string *current = queue_.currentEntry();
   if (generation != scan_generation_ || explicit_ || queue_.size() != 1 ||

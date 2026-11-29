@@ -413,6 +413,12 @@ add_executable(wam_media_info_test media_info_test.cpp)
 target_link_libraries(wam_media_info_test PRIVATE wam_app_test_seams)
 add_test(NAME media_info COMMAND wam_media_info_test)
 
+# The play queue's Unicode-form dedupe and Open Recent's network-path rule.
+add_executable(wam_queue_recent_test queue_recent_test.cpp)
+target_link_libraries(wam_queue_recent_test PRIVATE wam_app_test_seams)
+add_test(NAME queue_recent COMMAND wam_queue_recent_test)
+set_tests_properties(queue_recent PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+
 # The app's sources once, with the Qt-side test seams (WAM_QT_TEST_SEAMS) and
 # without the macOS native playback owner, which these controller and core
 # tests replace with injected mpv and preview seams. The window manager needs

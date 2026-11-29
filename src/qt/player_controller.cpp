@@ -2629,6 +2629,9 @@ void PlayerController::updateEof(bool eof_reached) {
 void PlayerController::noteEofEdge(bool was_reached) {
   if (was_reached || !eof_reached_ || !play_intent_ || source_.isEmpty())
     return;
+  // The engine paused itself at the end: from here a drag to the end while
+  // paused is not a play-through, until play() or an open says otherwise.
+  play_intent_ = false;
   QMetaObject::invokeMethod(
       this, [this, source = source_] { emit endReached(source); },
       Qt::QueuedConnection);

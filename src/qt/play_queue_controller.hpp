@@ -57,7 +57,7 @@ public:
   [[nodiscard]] bool canPrevious() const { return queue_.previousIndex() >= 0; }
   [[nodiscard]] int repeatMode() const { return static_cast<int>(queue_.repeat()); }
   [[nodiscard]] bool isExplicit() const { return explicit_; }
-  [[nodiscard]] bool scanning() const { return scan_in_flight_; }
+  [[nodiscard]] bool scanning() const { return scans_in_flight_ > 0; }
   [[nodiscard]] const ::wam::PlayQueue &queue() const { return queue_; }
 
   void setRepeatMode(int mode);
@@ -86,11 +86,17 @@ private:
   const AppSettings &settings_;
   ::wam::PlayQueue queue_;
   bool explicit_ = false;
-  // One listing per window at a time; a newer request waits here and
-  // supersedes any older waiting one.
-  bool scan_in_flight_ = false;
-  std::optional<std::string> pending_scan_;
+  // Listings run in parallel, one thread each, so a hung volume blocks only
+  // its own listing; scan_generation_ discards every reply but the newest.
+  int scans_in_flight_ = 0;
   quint64 scan_generation_ = 0;
 };
+
+// wam::siblingMediaFiles with every path in Unicode NFC, sorted and
+// de-duplicated. Qt hands the opened file over in NFC while the directory
+// listing returns the bytes on disk (often NFD on macOS), so without this an
+// accented file name would appear twice. macOS file systems look names up
+// normalization-insensitively, so an NFC path still opens the file.
+[[nodiscard]] std::vector<std::string> nfcSiblingMediaFiles(const std::string &path);
 
 } // namespace wam::qt

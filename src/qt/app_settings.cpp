@@ -2,12 +2,18 @@
 
 #include "scroll_gesture.hpp"
 
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QStyleHints>
 
 #include <algorithm>
 #include <cmath>
+#if defined(Q_OS_MACOS)
+#include <sys/mount.h>
+#include <sys/param.h>
+#endif
 
 namespace wam::qt {
 
@@ -177,8 +183,37 @@ void AppSettings::clearRecentFiles() {
   emit edited();
 }
 
+bool AppSettings::recentPathCheapToCheck(const QString &path, const QString &home,
+                                         bool homeIsLocal) {
+  static const char *const kMountedPrefixes[] = {"/Volumes/", "/net/", "/Network/",
+                                                 "/System/Volumes/", "/private/var/automount/",
+                                                 "/automount/", "/private/Network/"};
+  if (!path.startsWith(QLatin1Char('/')))
+    return false;
+  for (const char *prefix : kMountedPrefixes)
+    if (path.startsWith(QLatin1String(prefix)))
+      return false;
+  if (!homeIsLocal && !home.isEmpty() &&
+      (path == home || path.startsWith(home + QLatin1Char('/'))))
+    return false;
+  return true;
+}
+
 bool AppSettings::recentFileAvailable(const QString &path) const {
-  if (path.startsWith(QLatin1String("/Volumes/")))
+  // The home directory's own volume, asked once: the state store already
+  // lives there, so this cannot block longer than starting WAM did.
+  static const bool homeIsLocal = [] {
+#if defined(Q_OS_MACOS)
+    struct statfs info {};
+    return ::statfs(QFile::encodeName(QDir::homePath()).constData(), &info) != 0 ||
+           (info.f_flags & MNT_LOCAL) != 0;
+#else
+    return true;
+#endif
+  }();
+  // A path that might be on a network volume is shown as present rather
+  // than stalling the menu; opening it reports a missing file honestly.
+  if (!recentPathCheapToCheck(path, QDir::homePath(), homeIsLocal))
     return true;
   return QFileInfo(path).isFile();
 }

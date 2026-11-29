@@ -68,6 +68,11 @@ public:
   // (external and network mounts) are assumed present rather than stat()ed
   // on the GUI thread, where an unreachable server would freeze the menu.
   Q_INVOKABLE bool recentFileAvailable(const QString &path) const;
+  // Whether `path` may be stat()ed on the GUI thread: not under a mount
+  // point or automounter (/Volumes, /net, /Network, /System/Volumes, autofs),
+  // and not under a home directory that is itself on a network volume.
+  [[nodiscard]] static bool recentPathCheapToCheck(const QString &path, const QString &home,
+                                                   bool homeIsLocal);
 
   void setAppearance(int appearance);
   void setSeekStepSeconds(int seconds);
