@@ -2,7 +2,6 @@
 
 #include "audio_output.hpp"
 #include "macos_window_chrome.hpp"
-#include "platform/macos/native_audio_output.hpp"
 #include "native_benchmark_telemetry.hpp"
 #include "qt/native_playback_owner.hpp"
 #include "platform/macos/native_embedding_support.hpp"
@@ -719,7 +718,7 @@ constexpr Verb kVerbs[] = {
            .add("selected", model->selectedUid())
            .add("missing", model->selectedMissing())
            .add("mpvdevice", model->mpvDevice())
-           .add("native", qint64(macos::nativeAudioOutputDevice()))
+           .add("native", qint64(macos::NativeEmbeddingSupport::audioOutputDevice()))
            .add("windows", QString::fromUtf8(QJsonDocument(mpv).toJson(QJsonDocument::Compact)), mpv)
            .add("devices", QLatin1Char('[') + names.join(QLatin1Char('|')) + QLatin1Char(']'),
                 QJsonArray::fromStringList(names));

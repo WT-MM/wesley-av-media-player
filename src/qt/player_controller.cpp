@@ -2872,6 +2872,10 @@ void PlayerController::updateLoading(bool loading) {
     setMediaPhase(MediaLoaded{});
     finishNativeAudioSwitch();
     refreshAudioTracks();
+    // An output-device change made while this open (or a track switch's
+    // re-open) was in flight was deferred by setAudioOutput: apply it now.
+    if (nativeRouteActive() && session_output_device_ != native_output_device_)
+      setAudioOutput(mpv_audio_device_, native_output_device_);
   }
 }
 

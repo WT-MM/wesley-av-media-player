@@ -716,6 +716,14 @@ elif case == 'filememory':
     _, reports, _ = run(f'{case}-speed', mkv, 'rate:0:1.5@2600,report@1500', ms=4500, home=home)
     _, reports, _ = run(f'{case}-speed-again', mkv, 'report@3000', ms=4000, home=home)
     check(abs(windows(reports)[-1]['rate'] - 1.5) < 1e-6, 'The speed comes back with its preference on')
+    # Opening that file over another one restores its speed while the
+    # window still holds the other file: the other file must not inherit it.
+    other = root / 'memory-other.mp4'
+    other.write_bytes(media.read_bytes())
+    run(f'{case}-speed-over', other, f'load:0:{mkv}@2600,report@2000', ms=5500, home=home)
+    filed = [l for l in state.read_text().splitlines() if l.startswith(f'memory "{other}"')]
+    check(not any(' 1.5 ' in l for l in filed),
+          'Restoring a memory never files its speed under the previous file: ' + str(filed))
     # A corrupt memory record costs only the cache data.
     state.write_text('volume 61\nmemory "' + str(mkv) + '" 1 2 3\n')
     _, reports, _ = run(f'{case}-corrupt', mkv, 'report@2600', ms=3500, home=home)

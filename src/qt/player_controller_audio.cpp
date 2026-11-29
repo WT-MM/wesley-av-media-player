@@ -356,8 +356,11 @@ void PlayerController::noteFileMemoryChange() {
   // Not while a file is opening or re-opening (its lists are being rebuilt),
   // and not while a remembered choice still waits to be put back: the
   // default it would otherwise record is exactly what restoring replaces.
+  // A pending memory for a DIFFERENT file is the next open restoring its
+  // volume/speed while source_ still names this one: never file it here.
   if (!hasMedia() || loading() || audio_switch_ || !source_.isLocalFile() ||
-      (pending_memory_ && (pending_memory_->audio || pending_memory_->subtitle)))
+      (pending_memory_ && (pending_memory_->key != memoryKey(source_) ||
+                           pending_memory_->audio || pending_memory_->subtitle)))
     return;
   emit fileMemoryChanged();
 }

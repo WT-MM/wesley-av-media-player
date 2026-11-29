@@ -1972,8 +1972,12 @@ ApplicationWindow {
         // The "stage" scope commands' keys (PlayerActions.qml). This filter
         // only runs while no text field holds focus, so typing those letters
         // into Quick Edit or Preferences is unaffected.
+        // A Cmd/Ctrl/Option chord whose menu item is disabled falls through
+        // to here as its bare letter (Shift+Cmd+H would hide the app): stage
+        // keys answer only bare or Shift-modified presses.
         Keys.onPressed: event => {
-            if (root.actions.triggerStageKey(event.key))
+            if (!(event.modifiers & (Qt.ControlModifier | Qt.MetaModifier | Qt.AltModifier))
+                    && root.actions.triggerStageKey(event.key))
                 event.accepted = true;
         }
     }
