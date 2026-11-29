@@ -1,6 +1,7 @@
 #import "wamkit_http_reader.hpp"
 #include "rust/wamnet.h"
 #import <Foundation/Foundation.h>
+#import <Security/Security.h>
 
 #include <algorithm>
 #include <chrono>
@@ -17,6 +18,10 @@ struct HttpReader::Core {
   NSURL* url{nil};             // without credentials
   NSString* origin{nil};       // scheme://host:port of `url`
   NSString* authorization{nil};  // Basic credentials, origin requests only
+  NSString* credentialName{nil};   // the host's credential header, origin only
+  NSString* credentialValue{nil};
+  id anchor{nil};                  // SecCertificateRef; test-support seam only
+  std::string tlsFailure;          // why the seam's trust evaluation refused
   HttpReaderOptions options;
   Observer observer;
   NSURLSession* session{nil};
@@ -89,9 +94,37 @@ struct HttpReader::Core {
   NSMutableURLRequest* next = [request mutableCopy];
   if (![wamkit::HttpReader::Core::originOf(request.URL) isEqualToString:core->origin]) {
     [next setValue:nil forHTTPHeaderField:@"Authorization"];
+    if (core->credentialName) [next setValue:nil forHTTPHeaderField:core->credentialName];
   }
   completion(next);
 }
+#if defined(WAMKIT_ENABLE_TEST_SUPPORT)
+// Test seam: evaluates server trust with the test CA as an extra anchor. The
+// system's own checks (hostname, validity, usage) all still apply.
+- (void)URLSession:(NSURLSession*)session task:(NSURLSessionTask*)task
+    didReceiveChallenge:(NSURLAuthenticationChallenge*)challenge
+      completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential*))completion {
+  auto core = _core.lock();
+  SecTrustRef trust = challenge.protectionSpace.serverTrust;
+  if (!core || !core->anchor || !trust ||
+      ![challenge.protectionSpace.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust])
+    return completion(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+  SecTrustSetAnchorCertificates(trust, (__bridge CFArrayRef)@[ core->anchor ]);
+  SecTrustSetAnchorCertificatesOnly(trust, false);
+  CFErrorRef error = nullptr;
+  if (SecTrustEvaluateWithError(trust, &error))
+    return completion(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:trust]);
+  {
+    std::lock_guard lock(core->mutex);
+    NSError* reason = (__bridge_transfer NSError*)error;
+    const char* kind = reason.code == errSecCertificateExpired ? "CertificateExpired"
+                     : reason.code == errSecHostNameMismatch ? "CertificateHostMismatch"
+                     : "CertificateUntrusted";
+    core->tlsFailure = std::string(kind) + ": " + (reason.localizedDescription.UTF8String ?: "");
+  }
+  completion(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+}
+#endif
 - (void)URLSession:(NSURLSession*)session dataTask:(NSURLSessionDataTask*)task
     didReceiveResponse:(NSURLResponse*)response
      completionHandler:(void (^)(NSURLSessionResponseDisposition))completion {
@@ -143,6 +176,7 @@ bool HttpReader::Core::fetch(std::uint64_t offset, std::uint64_t length, bool pr
   // A transfer encoding would change what the byte offsets mean.
   [request setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
   if (authorization) [request setValue:authorization forHTTPHeaderField:@"Authorization"];
+  if (credentialName) [request setValue:credentialValue forHTTPHeaderField:credentialName];
   {
     std::lock_guard lock(mutex);
     if (cancelled || failure) return false;
@@ -152,6 +186,7 @@ bool HttpReader::Core::fetch(std::uint64_t offset, std::uint64_t length, bool pr
     response = nil;
     error = nil;
     done = overflow = redirectRefused = rangeIgnored = false;
+    tlsFailure.clear();
     redirects = 0;
     task = [session dataTaskWithRequest:request];
   }
@@ -190,6 +225,14 @@ bool HttpReader::Core::fetch(std::uint64_t offset, std::uint64_t length, bool pr
     if (!failure) failure = HttpReaderFailure{name, std::move(detail)};
     return false;
   };
+  if (!tlsFailure.empty()) return refuse("TlsCertificateRefused", tlsFailure);
+  if (error && error.code <= NSURLErrorSecureConnectionFailed && error.code >= NSURLErrorClientCertificateRequired) {
+    const char* kind = error.code == NSURLErrorServerCertificateHasBadDate ||
+                               error.code == NSURLErrorServerCertificateNotYetValid
+                           ? "CertificateExpired"
+                           : "CertificateUntrusted";
+    return refuse("TlsCertificateRefused", std::string(kind) + ": " + error.localizedDescription.UTF8String);
+  }
   if (error && error.code == NSURLErrorTimedOut) return refuse("NetworkTimeout", error.localizedDescription.UTF8String);
   if (redirectRefused) return refuse("RedirectRefused", "a redirect left http(s) or exceeded the limit");
   if (rangeIgnored) return refuse("RangeRequestsUnsupported", "the server answered a Range request with the whole resource");
@@ -247,6 +290,22 @@ std::shared_ptr<HttpReader> HttpReader::create(const std::string& text, HttpRead
   }
   components.user = nil;
   components.password = nil;
+  if (!options.credentialHeaderName.empty()) {
+    core->credentialName = @(options.credentialHeaderName.c_str());
+    core->credentialValue = @(options.credentialHeaderValue.c_str());
+  }
+#if defined(WAMKIT_ENABLE_TEST_SUPPORT)
+  if (!options.testTrustAnchorPem.empty()) {
+    NSString* pem = @(options.testTrustAnchorPem.c_str());
+    NSRange begin = [pem rangeOfString:@"-----BEGIN CERTIFICATE-----"];
+    NSRange end = [pem rangeOfString:@"-----END CERTIFICATE-----"];
+    if (begin.location != NSNotFound && end.location != NSNotFound && end.location > begin.location) {
+      NSString* body = [pem substringWithRange:NSMakeRange(NSMaxRange(begin), end.location - NSMaxRange(begin))];
+      NSData* der = [[NSData alloc] initWithBase64EncodedString:body options:NSDataBase64DecodingIgnoreUnknownCharacters];
+      if (der) core->anchor = (__bridge_transfer id)SecCertificateCreateWithData(nullptr, (__bridge CFDataRef)der);
+    }
+  }
+#endif
   core->url = components.URL;
   if (!core->url) return nullptr;
   core->origin = Core::originOf(core->url);

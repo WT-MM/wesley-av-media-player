@@ -34,7 +34,7 @@ set_source_files_properties("${PROJECT_SOURCE_DIR}/packaging/quicklook/wam_thumb
   COMPILE_DEFINITIONS WAM_THUMBNAIL_LINKS_NATIVE_DECODERS=1 COMPILE_OPTIONS "-fobjc-arc")
 target_compile_options(WAMKit PRIVATE -fobjc-arc -Wall -Wextra)
 target_link_libraries(WAMKit PRIVATE wam_rust_wamnet wam_macos_native_session_system${wamkit_native} wamkit_public_layer
-  wam_caption_runtime "-framework AppKit" "-framework AVFoundation" "-framework CoreMedia" "-framework VideoToolbox" "-framework Foundation")
+  wam_caption_runtime "-framework AppKit" "-framework AVFoundation" "-framework CoreMedia" "-framework VideoToolbox" "-framework Foundation" "-framework Security")
 target_link_options(WAMKit PRIVATE "LINKER:-u,_wam_caption_create_v1" "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/exports.txt")
 set_property(TARGET WAMKit APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/exports.txt" "${PROJECT_SOURCE_DIR}/scripts/package_wamkit.py")
 add_custom_command(TARGET WAMKit POST_BUILD
@@ -46,6 +46,13 @@ add_custom_command(TARGET WAMKit POST_BUILD
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/package_wamkit.py"
     --framework "$<TARGET_BUNDLE_DIR:WAMKit>" --source "${PROJECT_SOURCE_DIR}" --ffmpeg "${WAM_FFMPEG_LGPL_ROOT}")
 if(BUILD_TESTING)
+  add_executable(wamkit_http_reader_check "${PROJECT_SOURCE_DIR}/tests/wamkit_http_reader_test.mm" wamkit_http_reader.mm)
+  target_include_directories(wamkit_http_reader_check PRIVATE "${PROJECT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_options(wamkit_http_reader_check PRIVATE -fobjc-arc)
+  target_link_libraries(wamkit_http_reader_check PRIVATE wam_rust_wamnet "-framework Foundation" "-framework Security")
+  add_test(NAME wamkit_http_reader COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/wamkit_http_reader_test.py"
+    "$<TARGET_FILE:wamkit_http_reader_check>" "${WAMKIT_TEST_FIXTURE_DIR}/long.mkv")
+  set_tests_properties(wamkit_http_reader PROPERTIES TIMEOUT 150 FIXTURES_REQUIRED wamkit_media)
   add_test(NAME wamkit_abi COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/wamkit_abi_test.py"
     "$<TARGET_FILE:WAMKit>" "${CMAKE_CURRENT_SOURCE_DIR}/exports.txt")
   add_test(NAME wamkit_headers COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/wamkit_header_test.py"
@@ -139,7 +146,7 @@ if(WAMKIT_SWIFT AND WAMKIT_XCODEBUILD AND WAMKIT_XCODE_STATUS EQUAL 0 AND WAMKIT
         --check "${PROJECT_BINARY_DIR}/swift-package/arm64-apple-macosx/release/WAMKitSwiftCheck"
         --media "${WAMKIT_TEST_FIXTURE_DIR}/av.mp4" --refused "${WAMKIT_TEST_FIXTURE_DIR}/refused.m4a" --tracks "${WAMKIT_TEST_FIXTURE_DIR}/tracks.mp4" "${WAMKIT_TEST_FIXTURE_DIR}/tracks.mkv"
         --output "${PROJECT_BINARY_DIR}/wamkit-test-scratch/swift-check")
-      set_tests_properties(wamkit_swift_check PROPERTIES RUN_SERIAL TRUE TIMEOUT 150 FIXTURES_REQUIRED "wamkit_swift;wamkit_media" LABELS gui)
+      set_tests_properties(wamkit_swift_check PROPERTIES RUN_SERIAL TRUE TIMEOUT 240 FIXTURES_REQUIRED "wamkit_swift;wamkit_media" LABELS gui)
     endif()
   endif()
 endif()

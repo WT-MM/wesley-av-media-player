@@ -35,6 +35,28 @@ commands+=[['-i',str(a.output/'tracks.mp4'),'-copyts','-i',str(a.output/'vobsub.
  ['-i',str(a.output/'tracks.mp4'),'-map','0:v','-map','0:a:0','-map','0:a:1','-c','copy','-metadata:s:a:0','language=eng','-metadata:s:a:1','language=fre',str(a.output/'tracks.ts')],
  # Fragmented MP4 routes through libavformat (exact demux timeline).
  ['-i',str(a.output/'tracks.mp4'),'-map','0:v','-map','0:a:0','-map','0:a:1','-c:v','libx264','-preset','ultrafast','-bf','0','-pix_fmt','yuv420p','-c:a','copy','-movflags','empty_moov+frag_keyframe','-metadata:s:a:0','language=eng','-metadata:s:a:0','title=English','-metadata:s:a:1','language=fre','-metadata:s:a:1','title=French',str(a.output/'tracks-fragmented.mp4')]]
+# Closed captions: CEA-608 pop-on "HI" carried in H.264 A/53 SEI, shown from
+# frame 29 (1.16 s) to frame 75 (3.0 s), in MPEG-TS and fragmented MP4 (video
+# only: the caption lane is all these test).
+subprocess.run([a.ffmpeg,'-v','error','-y','-f','lavfi','-i','testsrc2=size=320x180:rate=25:duration=6','-c:v','libx264','-preset','ultrafast','-bf','0','-g','25','-pix_fmt','yuv420p','-x264-params','aud=1','-f','h264',str(a.output/'plain.h264')],check=True)
+def cc_sei(b1,b2):
+ payload=bytes([0xB5,0x00,0x31])+b'GA94'+bytes([0x03,0x41,0x00,0xFC,b1,b2,0xFF])
+ return b'\x00\x00\x00\x01'+bytes([0x06,0x04,len(payload)])+payload+b'\x80'
+script={25:(0x94,0x20),26:(0x94,0xAE),27:(0x94,0xE0),28:(0xC8,0x49),29:(0x94,0x2F),75:(0x94,0x2C)}
+stream=(a.output/'plain.h264').read_bytes();out=bytearray();frame=-1;i=0
+starts=[m for m in range(len(stream)-3) if stream[m:m+3]==b'\x00\x00\x01']
+for n,start in enumerate(starts):
+ begin=start-1 if start>0 and stream[start-1]==0 else start
+ end=(starts[n+1]-1 if starts[n+1]>0 and stream[starts[n+1]-1]==0 else starts[n+1]) if n+1<len(starts) else len(stream)
+ nal=stream[begin:end];out+=nal
+ if stream[start+3]&0x1F==9:
+  frame+=1
+  if frame in script:out+=cc_sei(*script[frame])
+(a.output/'captions.h264').write_bytes(bytes(out))
+commands+=[['-f','h264','-framerate','25','-i',str(a.output/'captions.h264'),'-c:v','copy',str(a.output/'captions.ts')],
+ ['-f','h264','-framerate','25','-i',str(a.output/'captions.h264'),'-c:v','copy','-movflags','empty_moov+frag_keyframe',str(a.output/'captions-fragmented.mp4')],
+ # Larger than the network stress test's 2 MiB cache several times over.
+ ['-f','lavfi','-i','testsrc2=size=320x180:rate=25:duration=24,noise=alls=60:allf=t+u','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=24','-c:v','libx264','-preset','ultrafast','-qp','12','-g','25','-pix_fmt','yuv420p','-c:a','pcm_s16le',str(a.output/'long.mkv')]]
 for command in commands:subprocess.run([a.ffmpeg,'-v','error','-y',*command],check=True)
 for asset in a.output.iterdir():shutil.copy2(asset,output/asset.name)
 (output/'manifest.json').write_text(json.dumps({'commands':commands,'assets':{path.name:hashlib.sha256(path.read_bytes()).hexdigest() for path in a.output.iterdir() if path.suffix in ('.mp4','.mkv','.m4a')}},indent=2)+'\n')

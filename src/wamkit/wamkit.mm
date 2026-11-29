@@ -7,10 +7,12 @@
 #include "platform/macos/native_test_seams.hpp"
 #include "platform/macos/native_embedding_support.hpp"
 #include "platform/macos/native_surface_budget.hpp"
+#include "platform/macos/libavformat_aac_timing.hpp"
 #include "media/matroska_ebml.hpp"
 #include "media/matroska_subtitles.hpp"
 #include "media/media_container_probe.hpp"
 #include "media/mp4_subtitles.hpp"
+#include "media/live_caption_feed.hpp"
 #include "media/mpegts_packet.hpp"
 #include "media/libavformat_cursor.hpp"
 #include "media/subtitle_bitmap.hpp"
@@ -24,6 +26,8 @@
 #include <cstring>
 #include <fcntl.h>
 #include <limits>
+#include <fstream>
+#include <sstream>
 #include <unistd.h>
 
 #if defined(WAMKIT_ENABLE_TEST_SUPPORT) && !defined(WAM_NATIVE_TEST_SEAMS)
@@ -75,7 +79,8 @@ constexpr ReasonName names[] = {
  {WAM_REASON_RESOURCE_CHANGED, "ResourceChanged"},
  {WAM_REASON_RESOURCE_TRUNCATED, "ResourceTruncated"},
  {WAM_REASON_REDIRECT_REFUSED, "RedirectRefused"},
- {WAM_REASON_NETWORK_RESPONSE_INVALID, "NetworkResponseInvalid"}};
+ {WAM_REASON_NETWORK_RESPONSE_INVALID, "NetworkResponseInvalid"},
+ {WAM_REASON_TLS_CERTIFICATE_REFUSED, "TlsCertificateRefused"}};
 wam_time_t timeValue(media::MediaTime value) { return {value.value,value.timescale,0}; }
 media::MediaTime timeValue(wam_time_t value) { return {value.value,value.timescale}; }
 wam_error_t errorValue(const char* name, const char* detail = "") {
@@ -298,6 +303,14 @@ std::vector<TrackSource> probeTracks(const std::string& path,std::uint64_t item,
     result=probeTransportStream(path,item,network);
   }else if(container==Container::Libavformat){
     result=probeLibavformat(path,item,network);
+    // MP4 routed through libavformat (exact timeline, or a network source)
+    // still carries its tx3g tracks in moov; the MP4 cue reader handles them.
+    const auto inventory=network?media::mp4::inspectMp4SubtitleTracks(*network):media::mp4::inspectMp4SubtitleTracks(path);
+    for(const auto& info:inventory.tracks){
+      if(info.kind!=media::mp4::SubtitleTrackKind::Tx3gText)continue;
+      result.push_back(trackValue(WAM_TRACK_SUBTITLE,info.trackId,item,info.language,info.name,"tx3g",info.enabled,false));
+      result.back().container=Container::AVFoundation;  // read by the MP4 cue reader
+    }
   }else if(container==Container::Matroska){
     auto reader=sourceFor(path,network);
     if(reader){
@@ -326,8 +339,11 @@ SubtitleLoad loadSubtitles(const std::string& path,const TrackSource& source,con
       auto load=media::matroska::loadMatroskaSubtitleTrack(*network,source.track.id,source.text);
       result.ok=load.ok;result.error=load.error;result.text=std::move(load.cues);
     }
+  }else if(network && source.container==Container::AVFoundation){
+    auto load=media::mp4::loadMp4SubtitleTrack(*network,std::uint32_t(source.track.id));
+    result.ok=load.ok;result.error=load.error;result.text=std::move(load.cues);
   }else if(network){
-    result.error="subtitle cues are loaded for network Matroska sources only";
+    result.error="no cue reader for this network source's subtitles";
   }else if(source.container==Container::AVFoundation){
     auto load=media::mp4::loadMp4SubtitleTrack(path,std::uint32_t(source.track.id));
     result.ok=load.ok;result.error=load.error;result.text=std::move(load.cues);
@@ -354,6 +370,8 @@ template<class Cues> std::vector<std::size_t> covering(const Cues& cues,std::int
   return result;
 }
 wam_time_t nanoseconds(std::int64_t value){return {value,1000000000,0};}
+// The id of the live closed-caption track: beyond any container track id.
+constexpr std::uint64_t kClosedCaptionsTrack=0xCC6080000000ULL;
 wam_subtitle_t emptySubtitle(std::uint64_t serial){wam_subtitle_t value{};value.struct_size=sizeof(value);value.serial=serial;return value;}
 enum class Operation { Open, Pause, Seek, Volume, Mute, Rate, Stop, Close, SelectAudio, SelectSubtitle };
 struct Command {
@@ -362,6 +380,7 @@ struct Command {
   std::uint64_t item{0}, track{0}; bool reopen{false};
   // A network open: `path` holds the http(s) URL.
   bool network{false}; double timeoutSeconds{0}; std::uint64_t maximumBufferBytes{0};
+  std::array<char,4096> credentialHeader{};
 };
 class Engine final : public NativePlaybackOwner, public std::enable_shared_from_this<Engine> {
 public:
@@ -383,6 +402,12 @@ public:
   std::vector<std::uint32_t> subtitlePixels;
   // The current item's network source, when it is one.
   std::shared_ptr<wamkit::HttpReader> network;
+  std::string testTrustAnchor;  // test-support seam only
+  // CEA-608 closed captions read from H.264 SEI as pictures present, on any
+  // route; listed as a subtitle track once the first caption byte is seen.
+  std::shared_ptr<media::captions::LiveCaptionFeed> captions=std::make_shared<media::captions::LiveCaptionFeed>();
+  bool captionsListed{false}, captionsShown{false};
+  std::string captionText;
   std::vector<std::shared_ptr<wamkit::HttpReader>> retiredReaders;
   void cancelRetiredReaders(){for(auto& reader:retiredReaders)reader->cancel();retiredReaders.clear();}
   Engine() {
@@ -394,6 +419,10 @@ public:
        hex(std::getenv("WAM_NATIVE_BENCHMARK_ASSET_SHA256"),64) &&
        hex(std::getenv("WAM_NATIVE_BENCHMARK_CANDIDATE_ID"),64)){
       NativeEmbeddingSupport::setTestMuted(true);
+      // HTTPS tests: a throwaway CA, trusted by this player's network reads only.
+      if(const char* anchor=std::getenv("WAM_TEST_TRUSTED_CERTIFICATE")){
+        std::ifstream file(anchor);std::stringstream text;text<<file.rdbuf();testTrustAnchor=text.str();
+      }
       const char* stall=std::getenv("WAM_TEST_RETIRE_STALL");
       if(stall && !std::strcmp(stall,"1"))NativeRetirement::setTestPaused(true);
     }
@@ -525,7 +554,7 @@ private:
       finish(seeking,WAM_SUPERSEDED);seeking=command;
       if(commitSeek(timeValue(command.time),command.id,command.id,bool(snapshot.requested_paused))!=SeekDisposition::NativeHandled){
         refusal=errorValue("SeekOutOfRange");finish(seeking,WAM_RESULT_FAILED);
-      }else state(WAM_SEEKING);
+      }else{state(WAM_SEEKING);captions->resetForSeek();}
       return;
     case Operation::Volume: gain=command.gain; if(nativeOwnsTransport())static_cast<void>(setGain(gain));break;
     case Operation::Mute: muted=command.value; if(nativeOwnsTransport())static_cast<void>(setMuted(muted));break;
@@ -578,7 +607,7 @@ private:
   }
   std::optional<Preparation> preparationFor(protocol::SourceKey key) override{
     if(!source || !initial || source->sourceKey!=key)return {};
-    return Preparation{source->absoluteLocalPath,*initial,{this,presentation},{},gain,muted,false,preferredAudio,network};
+    return Preparation{source->absoluteLocalPath,*initial,{this,presentation},captions,gain,muted,false,preferredAudio,network};
   }
   std::optional<router::Transition> beginFallbackCreate(const router::Action& action) override{
     networkRefusal();
@@ -644,7 +673,13 @@ private:
   // The same two position observations the WAM app's subtitle overlay uses.
   void publishVideoDraw(const protocol::VideoDrawProof& proof,bool) override{
     if(opening)return;
-    position=proof.frameStartSeconds;showSubtitle();
+    position=proof.frameStartSeconds;
+    if(!captionsListed && item && tracksReady && captions->sawCaptions()){
+      captionsListed=true;
+      auto source=trackValue(WAM_TRACK_SUBTITLE,kClosedCaptionsTrack,item,"und","Closed Captions","CEA-608",false,false);
+      tracks.push_back(source);event(WAM_EVENT_TRACKS);
+    }
+    showSubtitle();
   }
   void publishExactDraw(const NativeMediaSessionExactDraw& draw) override{
     if(snapshot.first_pts.timescale)return;snapshot.first_pts=timeValue(draw.start);event(WAM_EVENT_FIRST_FRAME);
@@ -666,6 +701,12 @@ private:
     wamkit::HttpReaderOptions options;
     if(command.timeoutSeconds>0)options.timeoutSeconds=command.timeoutSeconds;
     if(command.maximumBufferBytes)options.maximumBufferBytes=command.maximumBufferBytes;
+    if(const char* colon=std::strchr(command.credentialHeader.data(),':')){
+      options.credentialHeaderName.assign(command.credentialHeader.data(),colon);
+      options.credentialHeaderValue=colon+1;
+      while(!options.credentialHeaderValue.empty() && options.credentialHeaderValue.front()==' ')options.credentialHeaderValue.erase(0,1);
+    }
+    options.testTrustAnchorPem=testTrustAnchor;
     std::weak_ptr<Engine> weak=shared_from_this();
     auto reader=wamkit::HttpReader::create(command.path.data(),options,[weak]{
       dispatch_async(dispatch_get_main_queue(),^{if(auto self=weak.lock())self->event(WAM_EVENT_NETWORK);});
@@ -704,6 +745,7 @@ private:
   // ---- Tracks and subtitles ----
   void beginItem(const Command& command){
     endItem();item=command.id;currentPath=command.path.data();preferredAudio.reset();
+    captions->clear();captionsListed=false;
     if(command.network)return;  // listed by openNetwork once the source is probed
     auto self=shared_from_this();const auto path=currentPath;const auto listed=item;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
@@ -763,6 +805,10 @@ private:
     for(auto& t:tracks)if(t.track.kind==WAM_TRACK_SUBTITLE)t.track.selected=t.track.id==command.track;
     event(WAM_EVENT_TRACKS);
     if(!source){event(WAM_EVENT_RESULT,command.id);return;}
+    if(source->track.id==kClosedCaptionsTrack){
+      subtitleTrack=kClosedCaptionsTrack;captionsShown=true;captionText.clear();
+      event(WAM_EVENT_RESULT,command.id);showSubtitle();return;
+    }
     subtitling=command;
     auto self=shared_from_this();const auto path=currentPath;const auto copy=*source;const auto generation=subtitleGeneration;
     std::shared_ptr<media::SeekableByteReader> reader=network;
@@ -780,6 +826,7 @@ private:
   }
   void clearSubtitles(){
     ++subtitleGeneration;finish(subtitling,WAM_CANCELLED);cues={};subtitleTrack=0;shown.clear();subtitlePixels.clear();
+    captionsShown=false;captionText.clear();
     for(auto& t:tracks)if(t.track.kind==WAM_TRACK_SUBTITLE)t.track.selected=0;
     if(subtitle.visible){const auto serial=subtitle.serial;subtitle=emptySubtitle(serial+1);event(WAM_EVENT_SUBTITLE);}
   }
@@ -787,6 +834,15 @@ private:
   void showSubtitle(){
     if(!subtitleTrack)return;
     const auto t=std::int64_t(std::max(0.0,position)*1e9);
+    if(captionsShown){
+      auto text=captions->textAt(t);
+      if(text==captionText)return;
+      captionText=std::move(text);
+      const auto serial=subtitle.serial;subtitle=emptySubtitle(serial+1);subtitlePixels.clear();
+      subtitle.track=subtitleTrack;subtitle.visible=!captionText.empty();
+      if(subtitle.visible){copyText(subtitle.text,sizeof(subtitle.text),captionText);subtitle.start=nanoseconds(t);}
+      event(WAM_EVENT_SUBTITLE);return;
+    }
     const bool bitmap=!cues.bitmap.cues.empty();
     auto now=bitmap?covering(cues.bitmap.cues,t):covering(cues.text,t);
     if(now==shown)return;
@@ -888,7 +944,17 @@ wam_status_t wam_player_open_url(wam_player_t player,const char* url,wam_time_t 
   if(time.reserved || !media::canonicalNonnegativeTime(timeValue(time)))return failure(error,"InvalidTime");
   Command command;command.operation=Operation::Open;command.network=true;command.time=time;command.flag=paused;
   std::memcpy(command.path.data(),url,length);command.path[length]=0;
-  if(options){command.timeoutSeconds=options->timeout_ms/1000.0;command.maximumBufferBytes=options->maximum_buffer_bytes;}
+  if(options){
+    command.timeoutSeconds=options->timeout_ms/1000.0;command.maximumBufferBytes=options->maximum_buffer_bytes;
+    if(const char* header=options->credential_header){
+      // "Name: value" with a token-character name; no CR/LF anywhere.
+      const auto size=strnlen(header,4096);const char* colon=std::strchr(header,':');
+      bool ok=size<4096 && colon && colon>header && !std::strpbrk(header,"\r\n");
+      for(const char* c=header;ok && c<colon;++c)ok=std::isalnum(static_cast<unsigned char>(*c)) || std::strchr("!#$%&'*+-.^_`|~",*c);
+      if(!ok)return failure(error,"InternalProtocolViolation");
+      std::memcpy(command.credentialHeader.data(),header,size);
+    }
+  }
   return submit(player,command,request,error);
 }
 wam_status_t wam_player_copy_network_status(wam_player_t player,wam_network_status_t* status){
@@ -920,29 +986,55 @@ wam_status_t wam_player_copy_subtitle_bitmap(wam_player_t player,uint32_t* bgra,
   if(!bgra || !engine.subtitle.visible || !engine.subtitle.bitmap || pixels.empty() || capacity<pixels.size())return WAM_INVALID_ARGUMENT;
   std::memcpy(bgra,pixels.data(),pixels.size()*sizeof(uint32_t));return WAM_OK;
 }
+bool isHttpUrl(const char* text){return text && (strncasecmp(text,"http://",7)==0 || strncasecmp(text,"https://",8)==0);}
+// The HTTPS test seam outside a player (frame capture), gated like the rest.
+std::string testTrustAnchorFromEnvironment(){
+#if defined(WAMKIT_ENABLE_TEST_SUPPORT)
+  if(wam::wamEnvironmentTruth("WAM_NATIVE_BENCHMARK_TELEMETRY") && wam::wamEnvironmentTruth("WAM_TEST_MUTED"))
+    if(const char* anchor=std::getenv("WAM_TEST_TRUSTED_CERTIFICATE")){
+      std::ifstream file(anchor);std::stringstream text;text<<file.rdbuf();return text.str();
+    }
+#endif
+  return {};
+}
 wam_status_t wam_copy_frame_image(const char* path,wam_time_t at,uint32_t flags,void** image,wam_frame_info_t* info,wam_error_t* error){
   if(!image || !info || info->struct_size<sizeof(*info))return WAM_INVALID_ARGUMENT;
   *image=nullptr;
-  if(!path || path[0]!='/' || strnlen(path,4096)>=4096)return failure(error,"UnsupportedSourceScheme");
+  if(!path || (path[0]!='/' && !isHttpUrl(path)) || strnlen(path,4096)>=4096)return failure(error,"UnsupportedSourceScheme");
   if(at.reserved || !media::canonicalNonnegativeTime(timeValue(at)))return failure(error,"InvalidTime");
   const auto refuse=[&](const std::string& detail){if(error)*error=errorValue("FrameUnavailable",detail.c_str());return WAM_REFUSED;};
   *info={};info->struct_size=sizeof(*info);
-  const std::string file(path);
+  std::string file(path);
+  std::shared_ptr<wamkit::HttpReader> network;
+  if(isHttpUrl(path)){
+    // A network file: the same validated Range reader as playback.
+    wamkit::HttpReaderOptions options;options.testTrustAnchorPem=testTrustAnchorFromEnvironment();
+    network=wamkit::HttpReader::create(path,options,{});
+    if(!network)return failure(error,"UnsupportedSourceScheme");
+    if(!network->probe()){
+      const auto why=network->failure();
+      if(error)*error=errorValue(why?why->name.c_str():"NetworkUnavailable",why?why->detail.c_str():"");
+      return WAM_REFUSED;
+    }
+    file="/wamkit-network/"+network->name();
+  }
   if(flags & ~uint32_t(WAM_FRAME_KEYFRAME))return failure(error,"FrameUnavailable");
   const bool keyframe=flags & WAM_FRAME_KEYFRAME;
-  const auto container=containerOf(file);
+  const auto container=containerOf(file,network);
   if(container==Container::Matroska || container==Container::MpegTs){
     // The QuickLook extension's bounded pipeline: the keyframe, or forward
     // from it to the frame presented at `at`.
     wam::quicklook::ThumbnailFrame frame;std::string detail;
-    if(!wam::quicklook::copyKeyframeImageAt(file,timeValue(at),&frame,&detail,!keyframe))return refuse(detail);
+    if(!wam::quicklook::copyKeyframeImageAt(file,timeValue(at),&frame,&detail,!keyframe,network))return refuse(detail);
     *image=frame.image;info->width=uint32_t(CGImageGetWidth(frame.image));info->height=uint32_t(CGImageGetHeight(frame.image));
     info->display_width=frame.displaySize.width;info->display_height=frame.displaySize.height;
     info->exact=frame.exact;if(frame.presentationTime.valid())info->actual=timeValue(frame.presentationTime);
     if(error)*error={};return WAM_OK;
   }
   @autoreleasepool{
-    AVURLAsset* asset=[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(path)] options:@{AVURLAssetPreferPreciseDurationAndTimingKey:@YES}];
+    id keepAlive=nil;
+    AVURLAsset* asset=network?wam::macos::readerBackedAsset(network,&keepAlive)
+        :[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(path)] options:@{AVURLAssetPreferPreciseDurationAndTimingKey:@YES}];
     AVAssetImageGenerator* generator=[AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
     generator.appliesPreferredTrackTransform=YES;
     if(!keyframe){generator.requestedTimeToleranceBefore=kCMTimeZero;generator.requestedTimeToleranceAfter=kCMTimeZero;}

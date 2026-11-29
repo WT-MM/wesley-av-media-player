@@ -16,6 +16,7 @@ Serves one directory on 127.0.0.1. The first path segment picks a behaviour:
 Every request's Authorization header (or None) is recorded per path.
 """
 import http.server
+import ssl
 import pathlib
 import re
 import threading
@@ -25,17 +26,27 @@ import time
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, root):
+    def __init__(self, root, tls=None):
         super().__init__(('127.0.0.1', 0), Handler)
+        self.scheme = 'http'
+        if tls:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(*map(str, tls))
+            self.socket = context.wrap_socket(self.socket, server_side=True)
+            self.scheme = 'https'
         self.root = pathlib.Path(root)
         self.partner = None
         self.lock = threading.Lock()
         self.counts = {}
         self.authorization = []
+        self.api_keys = []
 
     @property
     def base(self):
-        return f'http://127.0.0.1:{self.server_address[1]}'
+        return f'{self.scheme}://127.0.0.1:{self.server_address[1]}'
+
+    def handle_error(self, request, client_address):
+        pass  # refused handshakes and cancelled transfers are the point
 
     def start(self):
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -61,6 +72,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         name = parts[2] if len(parts) > 2 else ''
         with server.lock:
             server.authorization.append((self.path, self.headers.get('Authorization')))
+            server.api_keys.append((self.path, self.headers.get('X-Api-Key')))
             count = server.counts.get(self.path, 0) + 1
             server.counts[self.path] = count
         try:

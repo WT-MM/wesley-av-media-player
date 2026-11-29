@@ -26,7 +26,7 @@ if(APPLE)
     "${PROJECT_SOURCE_DIR}/scripts/generate_wamkit_fixtures.py"
     --ffmpeg "${WAM_TEST_FFMPEG}" --output "${WAMKIT_TEST_FIXTURE_DIR}")
   set_tests_properties(wamkit_fixtures PROPERTIES
-    FIXTURES_SETUP wamkit_media TIMEOUT 60)
+    FIXTURES_SETUP wamkit_media TIMEOUT 180)
 endif()
 
 add_executable(wam_caption_test caption_service_test.cpp)

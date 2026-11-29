@@ -87,6 +87,7 @@ public struct WAMKitError: Error, Hashable, Sendable, CustomStringConvertible {
         public static let resourceTruncated = Code(rawValue: UInt32(WAM_REASON_RESOURCE_TRUNCATED))
         public static let redirectRefused = Code(rawValue: UInt32(WAM_REASON_REDIRECT_REFUSED))
         public static let networkResponseInvalid = Code(rawValue: UInt32(WAM_REASON_NETWORK_RESPONSE_INVALID))
+        public static let tlsCertificateRefused = Code(rawValue: UInt32(WAM_REASON_TLS_CERTIFICATE_REFUSED))
         public static let nativeDetail = Code(rawValue: UInt32(WAM_REASON_NATIVE_DETAIL))
     }
 
@@ -226,9 +227,19 @@ public final class WAMKitPlayer: ObservableObject {
     public struct NetworkOptions: Sendable, Equatable {
         public var timeout: TimeInterval?
         public var maximumBufferBytes: UInt64?
-        public init(timeout: TimeInterval? = nil, maximumBufferBytes: UInt64? = nil) {
+        /// One credential header (name, value), e.g. ("Authorization",
+        /// "Bearer …") or an API key: sent to the URL's origin only.
+        public var credentialHeader: (name: String, value: String)?
+        public init(timeout: TimeInterval? = nil, maximumBufferBytes: UInt64? = nil,
+                    credentialHeader: (name: String, value: String)? = nil) {
             self.timeout = timeout
             self.maximumBufferBytes = maximumBufferBytes
+            self.credentialHeader = credentialHeader
+        }
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.timeout == rhs.timeout && lhs.maximumBufferBytes == rhs.maximumBufferBytes
+                && lhs.credentialHeader?.name == rhs.credentialHeader?.name
+                && lhs.credentialHeader?.value == rhs.credentialHeader?.value
         }
     }
 
@@ -400,9 +411,13 @@ public final class WAMKitPlayer: ObservableObject {
             raw.struct_size = UInt32(MemoryLayout<wam_network_options_t>.size)
             raw.timeout_ms = options.timeout.map { UInt32(min(max($0, 0.001), 3600) * 1000) } ?? 0
             raw.maximum_buffer_bytes = options.maximumBufferBytes ?? 0
+            let header = options.credentialHeader.map { "\($0.name): \($0.value)" } ?? ""
             _ = try await submit { request, error in
-                url.absoluteString.withCString {
-                    wam_player_open_url(handle, $0, position.raw, paused ? 1 : 0, &raw, request, error)
+                header.withCString { headerText in
+                    raw.credential_header = header.isEmpty ? nil : headerText
+                    return url.absoluteString.withCString {
+                        wam_player_open_url(handle, $0, position.raw, paused ? 1 : 0, &raw, request, error)
+                    }
                 }
             }
             return
@@ -476,7 +491,8 @@ public final class WAMKitPlayer: ObservableObject {
         _ = try await submit { wam_player_select_track(handle, UInt32(WAM_TRACK_SUBTITLE), item, 0, $0, $1) }
     }
 
-    /// Decodes the frame of a local file presented at `time`, off the main
+    /// Decodes the frame of a local file (or progressive http(s) file, read
+    /// through the same validated Range reader as playback) presented at `time`, off the main
     /// actor. `keyframeOnly` returns the keyframe at or before `time` instead,
     /// which skips decoding forward (faster, for coarse thumbnails).
     public nonisolated static func frameImage(of url: URL, at time: WAMTime,
@@ -487,8 +503,10 @@ public final class WAMKitPlayer: ObservableObject {
             var info = wam_frame_info_t()
             info.struct_size = UInt32(MemoryLayout<wam_frame_info_t>.size)
             var error = wam_error_t()
+            let network = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
             let status = url.isFileURL
                 ? url.withUnsafeFileSystemRepresentation { wam_copy_frame_image($0, time.raw, flags, &image, &info, &error) }
+                : network ? url.absoluteString.withCString { wam_copy_frame_image($0, time.raw, flags, &image, &info, &error) }
                 : wam_copy_frame_image(nil, time.raw, flags, &image, &info, &error)
             guard status == WAM_OK, let image else { throw WAMKitError(status: status, error) }
             return FrameImage(image: Unmanaged<CGImage>.fromOpaque(image).takeRetainedValue(),

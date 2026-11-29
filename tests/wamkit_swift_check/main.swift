@@ -207,7 +207,30 @@ func difference(_ a: CGImage, _ b: CGImage) -> Double {
 }
 
 // Network playback against the two loopback origins the runner started.
-@MainActor func runNetwork(base: String, partner: String) async throws {
+struct TlsBases { let valid, expired, wrongHost, untrusted: String }
+
+// CEA-608 captions from H.264 SEI on the MPEG-TS and libavformat routes.
+@MainActor func runCaptions(fixtures: URL) async throws {
+    let player = try WAMKitPlayer()
+    player.metricsEnabled = true
+    for name in ["captions.ts", "captions-fragmented.mp4"] {
+        try await player.open(fixtures.appendingPathComponent(name), paused: false)
+        try await player.wait { player in true }
+        var listed: WAMKitPlayer.Track?
+        for await event in player.events() {
+            if case .tracks(let tracks) = event, let cc = tracks.first(where: { $0.codec == "CEA-608" }) { listed = cc; break }
+        }
+        guard let cc = listed else { fail("\(name): no closed-caption track") }
+        try await player.select(cc)
+        let shownAt = try await waitSubtitle(player, "\(name) cc") { $0?.text == "HI" }
+        expect(shownAt >= 0.9 && shownAt < 3.0, "\(name) caption shown at \(shownAt)")
+        let clearedAt = try await waitSubtitle(player, "\(name) cc clear") { $0 == nil }
+        expect(clearedAt >= 2.7 && clearedAt < 3.6, "\(name) caption cleared at \(clearedAt)")
+    }
+    _ = try await player.close()
+}
+
+@MainActor func runNetwork(base: String, partner: String, tls: TlsBases) async throws {
     let player = try WAMKitPlayer()
     player.metricsEnabled = true
     func url(_ path: String) -> URL { URL(string: base + path)! }
@@ -271,6 +294,51 @@ func difference(_ a: CGImage, _ b: CGImage) -> Double {
         expect(error.code == .resourceChanged, "changing resource \(error)")
     }
     expect(player.lastRefusal?.code == .resourceChanged, "changed refusal \(String(describing: player.lastRefusal))")
+
+    // MP4 tx3g cues over the network, read through the reader.
+    try await player.open(url("/range/tracks.mp4"), paused: true)
+    let mp4Text = player.subtitleTracks.filter { $0.codec == "tx3g" }
+    expect(mp4Text.count == 1, "network MP4 tx3g track \(player.subtitleTracks)")
+    try await player.select(mp4Text[0])
+    expect(try await subtitleText(player, at: 15) == "First cue", "network tx3g cue")
+
+    // The cache cap under seeks back and forth over a file seven times its size.
+    let cap: UInt64 = 2 << 20
+    try await player.open(url("/range/long.mkv"), paused: false, network: .init(maximumBufferBytes: cap))
+    for seconds: Int64 in [2, 20, 5, 18, 1, 22, 9] {
+        try await player.seek(to: WAMTime(value: seconds, timescale: 1))
+        let target = Double(seconds)
+        try await waitTraced(player, "stress \(seconds)") { $0.displaySeconds >= target + 0.2 }
+        expect(player.network.bufferedBytes <= cap, "cache within its cap: \(player.network)")
+    }
+    expect(player.network.downloadedBytes > 3 * cap, "the stress read well past the cap: \(player.network)")
+
+    // HTTPS: a certificate from the test CA (trusted through the test-only
+    // seam) plays; expired, wrong-host and untrusted ones are refused by name.
+    try await player.open(URL(string: tls.valid + "/range/tracks.mkv")!, paused: true)
+    expect(player.audioTracks.count == 2, "HTTPS playback")
+    for (base, reason) in [(tls.expired, "CertificateExpired"), (tls.wrongHost, "CertificateHostMismatch"),
+                           (tls.untrusted, "CertificateUntrusted")] {
+        do {
+            try await player.open(URL(string: base + "/range/tracks.mkv")!)
+            fail("\(reason) certificate accepted")
+        } catch let error as WAMKitError {
+            expect(error.code == .tlsCertificateRefused && error.relatedNames.contains(reason), "\(reason): \(error)")
+        }
+    }
+
+    // Frames over the network: exact, through the reader.
+    let networkFrame = try await WAMKitPlayer.frameImage(of: url("/range/tracks.mkv"), at: WAMTime(value: 21, timescale: 10))
+    expect(networkFrame.isExact && networkFrame.image.width == 320, "network Matroska frame")
+    let networkMp4 = try await WAMKitPlayer.frameImage(of: url("/range/av.mp4"), at: WAMTime(value: 1001, timescale: 30000))
+    expect(networkMp4.isExact && networkMp4.image.width == 320, "network MP4 frame")
+    await rejects(.refused, .httpStatus) { _ = try await WAMKitPlayer.frameImage(of: url("/status/404"), at: .zero) }
+
+    // A credential header the host set itself (no automatic stripping applies
+    // to it) also stays on its origin (the runner checks the partner).
+    try await player.open(url("/cross/tracks.mp4"), paused: true,
+                          network: .init(credentialHeader: ("X-Api-Key", "test-key-123")))
+    expect(player.audioTracks.count == 2, "cross-origin redirect with a credential header played")
 
     // URL credentials go to their origin only (the runner checks the servers).
     var credentialed = URLComponents(string: base + "/cross/tracks.mkv")!
@@ -358,20 +426,23 @@ func difference(_ a: CGImage, _ b: CGImage) -> Double {
 
 setvbuf(stdout, nil, _IOLBF, 0) // A killed or crashed run keeps its progress lines.
 let arguments = CommandLine.arguments
-guard arguments.count == 7 else {
-    fail("usage: WAMKitSwiftCheck <av.mp4> <refused.m4a> <tracks.mp4> <tracks.mkv> <origin> <partner>")
+guard arguments.count == 11 else {
+    fail("usage: WAMKitSwiftCheck <av.mp4> <refused.m4a> <tracks.mp4> <tracks.mkv> <origin> <partner> <https valid> <expired> <wrong host> <untrusted>")
 }
 let fixturesPath = URL(fileURLWithPath: arguments[1]).deletingLastPathComponent().path
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
-DispatchQueue.main.asyncAfter(deadline: .now() + 110) { fail("timed out") }
+DispatchQueue.main.asyncAfter(deadline: .now() + 170) { fail("timed out") }
 Task { @MainActor in
     do {
         try await run(media: URL(fileURLWithPath: arguments[1]), refused: URL(fileURLWithPath: arguments[2]))
         try await runTracks(mp4: URL(fileURLWithPath: arguments[3]), mkv: URL(fileURLWithPath: arguments[4]),
                             media: URL(fileURLWithPath: arguments[1]))
         try await runRoutes(fixtures: URL(fileURLWithPath: arguments[3]).deletingLastPathComponent())
-        try await runNetwork(base: arguments[5], partner: arguments[6])
+        try await runCaptions(fixtures: URL(fileURLWithPath: arguments[3]).deletingLastPathComponent())
+        try await runNetwork(base: arguments[5], partner: arguments[6],
+                             tls: TlsBases(valid: arguments[7], expired: arguments[8], wrongHost: arguments[9],
+                                           untrusted: arguments[10]))
         print("WAMKitSwift checks passed: \(checks)")
         exit(0)
     } catch { fail("\(error)") }

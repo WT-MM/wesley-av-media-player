@@ -24,12 +24,20 @@ struct HttpReaderOptions {
   std::uint32_t blockBytes{256u << 10};
   std::uint64_t readAheadBytes{1u << 20};
   unsigned maximumRedirects{5};
+  // One credential header ("Name", "value"), e.g. an API key or bearer token
+  // the host supplies; like URL credentials it is sent to the URL's origin
+  // only and removed from any cross-origin redirect.
+  std::string credentialHeaderName, credentialHeaderValue;
+  // Test-support builds only (identity-gated seam): an extra trust anchor in
+  // PEM, added beside the system roots for server-trust evaluation. Hostname,
+  // validity and usage checks are unchanged. Empty in product use.
+  std::string testTrustAnchorPem;
 };
 
 struct HttpReaderFailure {
   // A WAMKit refusal name: NetworkUnavailable, NetworkTimeout, HttpStatus,
   // RangeRequestsUnsupported, ResourceChanged, ResourceTruncated,
-  // RedirectRefused or NetworkResponseInvalid.
+  // RedirectRefused, NetworkResponseInvalid or TlsCertificateRefused.
   std::string name;
   std::string detail;
 };

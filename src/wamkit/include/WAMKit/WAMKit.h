@@ -166,17 +166,24 @@ enum { WAM_EVENT_NETWORK = 8 };
 enum { WAM_REASON_NETWORK_UNAVAILABLE = 21, WAM_REASON_NETWORK_TIMEOUT = 22,
        WAM_REASON_HTTP_STATUS = 23, WAM_REASON_RANGE_REQUESTS_UNSUPPORTED = 24,
        WAM_REASON_RESOURCE_CHANGED = 25, WAM_REASON_RESOURCE_TRUNCATED = 26,
-       WAM_REASON_REDIRECT_REFUSED = 27, WAM_REASON_NETWORK_RESPONSE_INVALID = 28 };
+       WAM_REASON_REDIRECT_REFUSED = 27, WAM_REASON_NETWORK_RESPONSE_INVALID = 28,
+       WAM_REASON_TLS_CERTIFICATE_REFUSED = 29 };
 /* Zero fields take the defaults: 15 s idle timeout per request, 32 MiB of
-   buffered bytes. */
+   buffered bytes. `credential_header` ("Name: value", e.g. an API key or
+   "Authorization: Bearer ...") is copied on entry and, like credentials in
+   the URL, sent only to the URL's own origin. */
 typedef struct {
   uint32_t struct_size; uint32_t timeout_ms;
   uint64_t maximum_buffer_bytes;
+  const char *credential_header;
 } wam_network_options_t;
 /* Opens a progressive http(s) file (MP4, Matroska/WebM, MPEG-TS) read with
    HTTP Range requests through a bounded cache. The server must support Range
    (RangeRequestsUnsupported otherwise); a resource whose length or validators
    (ETag, Last-Modified) change mid-play fails with ResourceChanged.
+   Certificates get the system's full validation; a refused one fails with
+   TlsCertificateRefused, its related name naming CertificateExpired,
+   CertificateHostMismatch or CertificateUntrusted.
    Redirects stay on http(s) and are limited; URL credentials are sent only to
    their own origin; cookies are never sent. Otherwise exactly like
    wam_player_open_file; options may be NULL. HLS and DASH are not supported. */
