@@ -160,10 +160,17 @@ struct SampleEntry {
   if (stsc.begin + 8 > stsc.end) return false;
   const std::uint32_t stscCount = readU32(d, stsc.begin + 4);
   std::vector<std::uint32_t> perChunk(chunks.size(), 0);
+  std::uint32_t previousFirstChunk = 0;
   for (std::uint32_t i = 0; i < stscCount; ++i) {
     const std::size_t entry = stsc.begin + 8 + 12ULL * i;
     if (entry + 12 > stsc.end) break;
     const std::uint32_t firstChunk = readU32(d, entry);
+    // first_chunk strictly increases (ISO/IEC 14496-12 8.7.4), which keeps the
+    // runs below disjoint and the whole pass linear. A table that repeats or
+    // rewinds ends here: entries alternating 1 and N+1 otherwise rewrote every
+    // chunk per entry, O(entries x chunks) inside a 64 MB moov.
+    if (firstChunk <= previousFirstChunk) break;
+    previousFirstChunk = firstChunk;
     const std::uint32_t samples = readU32(d, entry + 4);
     std::uint32_t lastChunk = static_cast<std::uint32_t>(chunks.size());
     if (i + 1 < stscCount && entry + 24 <= stsc.end) {

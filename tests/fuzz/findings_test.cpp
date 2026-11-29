@@ -8,7 +8,9 @@
 #include "media/mp4_subtitles.hpp"
 
 
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -16,6 +18,7 @@
 #include <new>
 #include <string>
 #include <string_view>
+#include <vector>
 
 void* operator new(std::size_t bytes) {
   if (bytes > (std::size_t{1} << 30)) {
@@ -155,11 +158,69 @@ int mp4CueTimeWrap() {
   return 0;
 }
 
+// F3: stsc entries alternating first_chunk 1 and N+1 each re-covered every
+// chunk, O(entries x chunks). Too large to embed (the bad case needs a
+// multi-megabyte moov), so it is generated: 800,000 chunks and entries, which
+// took ~16 s in a Release build before the fix and ~0.1 s after it.
+void appendU32(std::string& out, std::uint32_t v) {
+  for (int shift = 24; shift >= 0; shift -= 8) out.push_back(static_cast<char>(v >> shift));
+}
+std::string box(const char* type, const std::string& payload, bool full = false) {
+  std::string out;
+  appendU32(out, static_cast<std::uint32_t>(8 + (full ? 4 : 0) + payload.size()));
+  out.append(type, 4);
+  if (full) appendU32(out, 0);
+  return out + payload;
+}
+
+int mp4StscQuadratic() {
+  constexpr std::uint32_t kChunks = 800'000;
+  std::string tkhd(16, '\0'), mdhd, hdlr(4, '\0'), stts, stsz, stsc, stco;
+  tkhd[11] = 1;  // track_ID 1 (after creation and modification times)
+  tkhd.append(68, '\0');
+  for (const std::uint32_t v : {0U, 0U, 1000U, 1000U}) appendU32(mdhd, v);
+  appendU32(mdhd, 0x55C4'0000U);
+  hdlr += "sbtl" + std::string(12, '\0') + "x";
+  hdlr.push_back('\0');
+  for (const std::uint32_t v : {1U, 1U, 100U}) appendU32(stts, v);
+  for (const std::uint32_t v : {4U, 1U}) appendU32(stsz, v);
+  appendU32(stsc, kChunks);
+  for (std::uint32_t i = 0; i < kChunks; ++i) {
+    for (const std::uint32_t v : {i % 2 == 0 ? 1U : kChunks + 1, 1U, 1U}) appendU32(stsc, v);
+  }
+  appendU32(stco, kChunks);
+  stco.append(4ULL * kChunks, '\0');
+  std::string stsd;
+  appendU32(stsd, 1);
+  stsd += box("tx3g", std::string(38, '\0'));
+  const std::string stbl = box("stbl", box("stsd", stsd, true) + box("stts", stts, true) +
+                                           box("stsz", stsz, true) + box("stsc", stsc, true) +
+                                           box("stco", stco, true));
+  const std::string trak =
+      box("trak", box("tkhd", tkhd, true) +
+                      box("mdia", box("mdhd", mdhd, true) + box("hdlr", hdlr, true) +
+                                      box("minf", stbl)));
+  const std::string file = box("ftyp", std::string("isom\0\0\0\0", 8)) + box("moov", trak);
+  const auto path = std::filesystem::current_path() / "fuzz-finding-mp4-stsc-quadratic.mp4";
+  std::ofstream(path, std::ios::binary).write(file.data(), static_cast<std::streamsize>(file.size()));
+
+  const auto started = std::chrono::steady_clock::now();
+  const auto load = wam::media::mp4::loadMp4SubtitleTrack(path, 1);
+  const auto elapsed = std::chrono::steady_clock::now() - started;
+  std::filesystem::remove(path);
+  if (!load.error.empty() && load.error != "track sample table is unreadable") {
+    std::fprintf(stderr, "load error: %s\n", load.error.c_str());
+    return fail("the generated track was not reached");
+  }
+  return elapsed < std::chrono::seconds(2) ? 0 : fail("the sample table pass is not linear");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   const std::string_view name = argc > 1 ? argv[1] : "";
   if (name == "mp4-stco-reserve") return mp4StcoReserve();
   if (name == "mp4-cue-time-wrap") return mp4CueTimeWrap();
+  if (name == "mp4-stsc-quadratic") return mp4StscQuadratic();
   return fail("unknown case");
 }
