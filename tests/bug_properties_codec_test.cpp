@@ -5,6 +5,7 @@
 #include "media/codec/ac3.hpp"
 #include "media/codec/mpeg_audio.hpp"
 #include "media/codec/opus.hpp"
+#include "media/matroska_apple_audio.hpp"
 #include "media/native_video_admission.hpp"
 #include "media/mjpeg_admission.hpp"
 #include "media/subtitle_text.hpp"
@@ -637,6 +638,174 @@ void lsfGaplessIsExact() {
            got->retainedFrames == total - delay - pad;
   });
 }
+
+// C-11 (B060): Matroska A_MS/ACM re-derived ADPCM geometry, missed the stereo
+// IMA eight-byte group rule, and admitted tracks the ADPCM backend then
+// refused. Rule: for any WAVEFORMATEX record near the valid shape, the
+// Matroska route admits it exactly when the shared parser does, which is
+// exactly when its geometry is the standard one (block at least the channel
+// headers, stereo IMA data in 8-byte groups, frames = 1 or 2 + data nibbles
+// per channel, the standard MS coefficient table); and an admitted geometry
+// decodes a well-formed block.
+void adpcmAdmissionIsTheBackendsAdmission() {
+  forAll("C-11 Matroska ADPCM admission is the backend's", 0xCB01, 6000,
+         [](Random& random, std::ostream& describe) {
+    const bool ima = random.chance(1, 2);
+    const auto channels = static_cast<std::uint32_t>(random.range(1, 2));
+    const auto rate = static_cast<std::uint32_t>(random.pick(
+        {8'000, 11'025, 22'050, 44'100, 48'000}));
+    const std::uint32_t header = (ima ? 4U : 7U) * channels;
+    // Block sizes around the valid geometry, frame counts off by a little.
+    const auto blockBytes = static_cast<std::uint32_t>(
+        random.chance(1, 8) ? random.range(0, 2 * header)
+                            : random.range(header, 4096));
+    const std::uint32_t data = blockBytes >= header ? blockBytes - header : 0;
+    const std::uint32_t standardFrames = (ima ? 1U : 2U) + data * 2U / channels;
+    const auto blockFrames = static_cast<std::uint32_t>(
+        random.chance(3, 4) ? standardFrames
+                            : std::max<std::int64_t>(0, standardFrames + random.range(-3, 3)));
+    const bool standardTable = random.chance(7, 8);
+    Bytes record;
+    const auto word = [&record](std::uint32_t value) {
+      record.push_back(octet(value));
+      record.push_back(octet(value >> 8U));
+    };
+    word(ima ? 0x11U : 0x02U);
+    word(channels);
+    word(rate & 0xFFFFU);
+    word(rate >> 16U);
+    word(0);  // average bytes per second: never read
+    word(0);
+    word(blockBytes);
+    word(4);  // bits per sample
+    word(ima ? 2U : 32U);  // cbSize
+    word(blockFrames);
+    if (!ima) {
+      word(7);
+      for (std::size_t index = 0; index < kAdpcmMsCoefficients.size(); ++index) {
+        const std::int16_t value = standardTable || index != 3
+                                       ? kAdpcmMsCoefficients[index]
+                                       : static_cast<std::int16_t>(-255);
+        word(static_cast<std::uint16_t>(value));
+      }
+    }
+    describe << (ima ? "IMA" : "MS") << " " << channels << " ch, block "
+             << blockBytes << " bytes / " << blockFrames << " frames"
+             << (standardTable ? "" : ", odd table");
+    const auto parsed = parseAdpcmWaveFormat(record, rate, channels);
+    const auto matroska =
+        matroska::appleAudioPacketFormat("A_MS/ACM", record, rate, channels, 0);
+    const bool want = blockBytes > 7U * channels && blockBytes >= header &&
+                      blockFrames != 0 && blockFrames == standardFrames &&
+                      !(ima && channels == 2 && data % 8U != 0) &&
+                      (ima || standardTable);
+    const bool matroskaAdmits = matroska.codec != MediaCodec::Unknown;
+    describe << " -> parsed " << parsed.has_value() << ", Matroska "
+             << matroskaAdmits << ", model " << want;
+    if (parsed.has_value() != want || matroskaAdmits != want) {
+      return false;
+    }
+    if (!want) {
+      return true;
+    }
+    Bytes block(blockBytes, std::byte{0});
+    if (!ima) {
+      for (std::uint32_t channel = 0; channel < channels; ++channel) {
+        block[channels + 2U * channel] = std::byte{16};  // initial delta
+      }
+    }
+    std::vector<float> pcm(static_cast<std::size_t>(blockFrames) * channels);
+    const char* error = decodeAdpcmBlock(*parsed, block, pcm);
+    describe << "; decode " << (error == nullptr ? "ok" : error);
+    return error == nullptr && matroska.format.framesPerPacket == blockFrames &&
+           matroska.format.bytesPerPacket == blockBytes;
+  });
+}
+
+// C-12 (B187): 8-bit PCM in Matroska was published with the signed-integer
+// flag, though Matroska 8-bit PCM is unsigned. Rule: for every depth, rate and
+// channel count, A_PCM/INT/LIT is admitted exactly at 8, 16, 24 and 32 bits
+// and A_PCM/FLOAT/IEEE exactly at 32; the format is packed, float only for
+// FLOAT, signed exactly when integer and wider than 8 bits, and its frame is
+// channels x depth / 8 bytes.
+void matroskaPcmSignednessFollowsDepth() {
+  int failed = 0;
+  for (const bool floating : {false, true}) {
+    for (std::uint32_t depth = 0; depth <= 64; ++depth) {
+      for (std::uint32_t channels = 1; channels <= 2; ++channels) {
+        for (const std::uint32_t rate : {8'000U, 44'100U, 48'000U, 96'000U}) {
+          const auto format = matroska::appleAudioPacketFormat(
+              floating ? "A_PCM/FLOAT/IEEE" : "A_PCM/INT/LIT", {}, rate,
+              channels, depth);
+          const bool want = floating ? depth == 32
+                                     : depth == 8 || depth == 16 ||
+                                           depth == 24 || depth == 32;
+          constexpr std::uint32_t kFloat = 1U, kSigned = 4U, kPacked = 8U;
+          bool ok = (format.codec == MediaCodec::Pcm) == want;
+          if (ok && want) {
+            ok = format.format.formatFlags ==
+                     (kPacked | (floating ? kFloat : 0U) |
+                      (!floating && depth > 8 ? kSigned : 0U)) &&
+                 format.format.bitsPerChannel == depth &&
+                 format.format.bytesPerFrame == channels * depth / 8U &&
+                 format.format.sampleRate == rate &&
+                 format.format.channels == channels;
+          }
+          if (!ok && ++failed <= 3) {
+            std::cerr << "FAIL: C-12 " << (floating ? "float" : "int") << " "
+                      << depth << "-bit " << channels << " ch " << rate
+                      << " Hz -> codec " << static_cast<int>(format.codec)
+                      << " flags " << format.format.formatFlags << '\n';
+          }
+        }
+      }
+    }
+  }
+  expect(failed == 0, "C-12 Matroska PCM signedness follows depth: " +
+                          std::to_string(failed) + " failing case(s)");
+}
+
+// C-13 (B370): 10-bit admission required explicit BT.709 primaries and
+// transfer while 8-bit accepted unspecified, so real HEVC Main10 fell back.
+// Rule: for every colour triple, range and chroma siting, a 4:2:0 track's
+// colour verdict at 10 bits is its verdict at 8 bits (outside the HLG
+// ambient-environment rule, which is 10-bit by definition and not generated).
+void colourVerdictIsDepthIndependent() {
+  int failed = 0;
+  for (int primaries = 0; primaries <= 4; ++primaries) {
+    for (int transfer = 0; transfer <= 5; ++transfer) {
+      for (int matrix = 0; matrix <= 4; ++matrix) {
+        for (int full = 0; full <= 1; ++full) {
+          for (int siting = 0; siting <= 3; ++siting) {
+            MediaVideoFormat video;
+            video.colorPrimaries = static_cast<MediaColorPrimaries>(primaries);
+            video.transferFunction = static_cast<MediaTransferFunction>(transfer);
+            video.matrixCoefficients = static_cast<MediaMatrixCoefficients>(matrix);
+            video.fullRangeVideo = full != 0;
+            video.topFieldChromaLocation = static_cast<MediaChromaLocation>(siting);
+            video.bottomFieldChromaLocation = video.topFieldChromaLocation;
+            MediaVideoFormat eight = video;
+            eight.bitsPerComponent = 8;
+            eight.sampleFormat = MediaVideoSampleFormat::Yuv420EightBit;
+            MediaVideoFormat ten = video;
+            ten.bitsPerComponent = 10;
+            ten.sampleFormat = MediaVideoSampleFormat::Yuv420TenBit;
+            if (mediaVideoColorAdmitted(eight) != mediaVideoColorAdmitted(ten) &&
+                ++failed <= 3) {
+              std::cerr << "FAIL: C-13 primaries " << primaries << " transfer "
+                        << transfer << " matrix " << matrix << " full " << full
+                        << " siting " << siting << ": 8-bit "
+                        << mediaVideoColorAdmitted(eight) << ", 10-bit "
+                        << mediaVideoColorAdmitted(ten) << '\n';
+            }
+          }
+        }
+      }
+    }
+  }
+  expect(failed == 0, "C-13 colour verdict is depth independent: " +
+                          std::to_string(failed) + " failing case(s)");
+}
 }  // namespace
 
 int main() {
@@ -650,6 +819,9 @@ int main() {
   vorbisPacketsFollowTheirMode();
   everyMpegAudioHeaderReadsByTheStandard();
   lsfGaplessIsExact();
+  adpcmAdmissionIsTheBackendsAdmission();
+  matroskaPcmSignednessFollowsDepth();
+  colourVerdictIsDepthIndependent();
   if (failures != 0) {
     std::cerr << failures << " codec bug propert(ies) failed\n";
     return EXIT_FAILURE;
