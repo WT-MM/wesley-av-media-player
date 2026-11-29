@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -103,6 +104,22 @@ struct ClipEffects {
   bool operator==(const ClipEffects&) const = default;
 };
 
+// Keyframes animate a clip property over the clip. `at` is clip-relative
+// timeline time; between two keys the value moves linearly, or -- `ease` on
+// the earlier key -- along smoothstep (3p^2 - 2p^3); before the first and
+// after the last it holds. The Rust core's keyframe evaluation
+// (src/editor/rust/src/keys.rs) is the definition the preview samples and
+// the export's ffmpeg expressions transcribe.
+enum class KeyParam : std::uint8_t { Opacity, PosX, PosY, Scale, Gain };
+inline constexpr std::size_t kKeyParams = 5;
+inline constexpr std::size_t kMaximumKeysPerParam = 64;
+struct Keyframe {
+  Ticks at = 0;
+  std::int32_t value = 0;  // the property's own units (Clip fields)
+  bool ease = false;
+  bool operator==(const Keyframe&) const = default;
+};
+
 // A clip plays source range [in, out) of `media` from timeline time
 // `start`, at `speed`/64 of real time, so it lasts (out - in) * 64 / speed
 // on the timeline (rounded down to a tick).
@@ -126,6 +143,8 @@ struct Clip {
   std::int32_t scale = kPlacementUnity;
   std::int32_t opacity = kPlacementUnity;
   ClipEffects effects;  // pictures only
+  // Per KeyParam, sorted by `at`, distinct times; empty = the static field.
+  std::array<std::vector<Keyframe>, kKeyParams> keys;
   [[nodiscard]] Ticks toTimeline(Ticks source) const { return source * kSpeedUnity / speed; }
   [[nodiscard]] Ticks toSource(Ticks timeline) const { return timeline * speed / kSpeedUnity; }
   [[nodiscard]] Ticks duration() const { return toTimeline(out - in); }
@@ -214,8 +233,8 @@ inline constexpr std::size_t kMaximumClips = 10000;
 inline constexpr std::size_t kMaximumPathBytes = 4096;
 inline constexpr Ticks kMaximumTransitionTicks = Ticks{10} * kTicksPerSecond;
 
-// The project file: a small line-oriented text format, version 4 (versions
-// 1 to 3 still load and migrate). See docs/EDITOR.md for the grammar.
+// The project file: a small line-oriented text format, version 5 (versions
+// 1 to 4 still load and migrate). See docs/EDITOR.md for the grammar.
 // serialize() and parse() round-trip exactly.
 [[nodiscard]] std::string serialize(const Timeline& timeline);
 // Never throws. nullopt, with `error` set, for anything malformed, over a
@@ -295,6 +314,12 @@ class Project {
                         std::int32_t opacity);
   // A picture's effect stack (validated: ranges, crop leaving at least 10 %).
   bool setClipEffects(std::uint32_t clip, ClipEffects effects);
+  // Sets (adds or replaces at `at`) or removes one keyframe; values in the
+  // property's units, validated like the static field.
+  bool setKeyframe(std::uint32_t clip, KeyParam param, Keyframe key);
+  bool removeKeyframe(std::uint32_t clip, KeyParam param, Ticks at);
+  // Moves a keyframe in time (refused onto another key or off the clip).
+  bool moveKeyframe(std::uint32_t clip, KeyParam param, Ticks from, Ticks to);
   // Links two clips -- one video, one sound, same media, same start, length
   // and in point -- so they move, trim, split and delete together; or
   // unlinks a clip from its partner.

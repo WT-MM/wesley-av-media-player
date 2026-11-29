@@ -857,6 +857,18 @@ constexpr Verb kVerbs[] = {
          }
        }
      }},
+    // editorkey:<track>:<index>:<param>:<value>: a keyframe at the playhead,
+    // the value in the inspector's units (percent; dB for gain).
+    {QLatin1StringView("editorkey"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr) return;
+       const auto &tracks = e->timeline().tracks;
+       const auto t = std::size_t(c.fields.value(1).toInt()), i = std::size_t(c.fields.value(2).toInt());
+       if (t >= tracks.size() || i >= tracks[t].clips.size()) return;
+       const QString param = c.fields.value(3);
+       e->setKeyedValue(int(tracks[t].clips[i].id), param,
+                        param == QLatin1String("gain") ? c.number(4) : c.number(4) / 100.0);
+     }},
     // editortitle:<text>: a title at the playhead ("|" = newline).
     {QLatin1StringView("editortitle"), [](const VerbContext &c) {
        EditorController *e = editorOf(c);

@@ -8,6 +8,7 @@
 pub mod cache;
 pub mod color;
 mod ffi;
+pub mod keys;
 pub mod mix;
 pub mod peaks;
 pub mod waveform;

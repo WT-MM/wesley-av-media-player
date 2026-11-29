@@ -64,6 +64,39 @@ double previewRate(const ed::Clip &clip, double shuttle) {
   return std::clamp(shuttle * clip.speed / ed::kSpeedUnity, 0.25, 4.0);
 }
 
+// Keyframe parameters by name, with the factor from the model's units to
+// the UI's (fractions for picture properties, dB for gain).
+struct KeyName {
+  const char *name;
+  ed::KeyParam param;
+  double factor;
+};
+constexpr KeyName kKeyNames[] = {{"opacity", ed::KeyParam::Opacity, 1.0 / ed::kPlacementUnity},
+                                 {"x", ed::KeyParam::PosX, 1.0 / ed::kPlacementUnity},
+                                 {"y", ed::KeyParam::PosY, 1.0 / ed::kPlacementUnity},
+                                 {"scale", ed::KeyParam::Scale, 1.0 / ed::kPlacementUnity},
+                                 {"gain", ed::KeyParam::Gain, 0.01}};
+const KeyName *keyName(const QString &name) {
+  for (const KeyName &k : kKeyNames)
+    if (name == QLatin1String(k.name))
+      return &k;
+  return nullptr;
+}
+
+QVariantMap keyMaps(const ed::Clip &clip) {
+  QVariantMap out;
+  for (const KeyName &k : kKeyNames) {
+    QVariantList list;
+    for (const ed::Keyframe &key : clip.keys[std::size_t(k.param)])
+      list.append(QVariantMap{{QStringLiteral("at"), ed::toSeconds(key.at)},
+                              {QStringLiteral("value"), key.value * k.factor},
+                              {QStringLiteral("ease"), key.ease}});
+    if (!list.isEmpty())
+      out.insert(QLatin1String(k.name), list);
+  }
+  return out;
+}
+
 QString rgbaName(std::uint32_t rgba) { return QStringLiteral("#%1").arg(rgba, 8, 16, QLatin1Char('0')); }
 
 std::filesystem::path resolveTool(const char *name, const char *file, QString *error) {
@@ -271,7 +304,8 @@ QVariantList EditorController::tracks() const {
                                {QStringLiteral("rotation"), clip.effects.rotation_cdeg / 100.0},
                                {QStringLiteral("flipH"), clip.effects.flip_h},
                                {QStringLiteral("flipV"), clip.effects.flip_v},
-                               {QStringLiteral("effects"), clip.effects.any()}});
+                               {QStringLiteral("effects"), clip.effects.any()},
+                               {QStringLiteral("keys"), keyMaps(clip)}});
     }
     const ed::TrackFlags flags = track.flags;
     QVariantList dissolves;
@@ -325,10 +359,14 @@ QVariantMap EditorController::previewPlacement() const {
     return whole;
   const ed::Clip &clip = t.tracks[ref->track].clips[ref->index];
   const ed::Media *m = t.findMedia(clip.media);
-  if (m == nullptr || (clip.pos_x == 0 && clip.pos_y == 0 && clip.scale == ed::kPlacementUnity))
+  const Ticks local = std::clamp(playhead_ - clip.start, Ticks{0}, clip.duration());
+  const auto keyed = [&](ed::KeyParam param) { return std::int32_t(std::lround(ed::keyedAt(clip, param, local))); };
+  const std::int32_t pos_x = keyed(ed::KeyParam::PosX), pos_y = keyed(ed::KeyParam::PosY),
+                     scale = keyed(ed::KeyParam::Scale);
+  if (m == nullptr || (pos_x == 0 && pos_y == 0 && scale == ed::kPlacementUnity))
     return whole;
   double r[4] = {0, 0, 0, 0};
-  wam_place(t.width, t.height, m->width, m->height, clip.scale, clip.pos_x, clip.pos_y, r);
+  wam_place(t.width, t.height, m->width, m->height, scale, pos_x, pos_y, r);
   return {{QStringLiteral("x"), r[0] / t.width}, {QStringLiteral("y"), r[1] / t.height},
           {QStringLiteral("w"), r[2] / t.width}, {QStringLiteral("h"), r[3] / t.height},
           {QStringLiteral("placed"), true}};
@@ -393,7 +431,7 @@ void EditorController::edited() {
     current_clip_ = 0;
   emit timelineChanged();
   emit projectChanged();
-  emit previewPlayerChanged();  // a placement may have changed
+  emit placementChanged();
   updateOverlays();
   if (playhead_ > t.duration())
     setPlayheadTicks(t.duration(), !playing_);
@@ -1415,11 +1453,15 @@ std::optional<EditorController::Composite> EditorController::compositeAt(Ticks a
   const ed::Clip &top = layers[0].second;
   if (layers[0].first != first_video) {
     // KNOWN CEILING: two layers. A third visible track's clip is not shown.
-    const bool covers = top.pos_x == 0 && top.pos_y == 0 && top.scale >= ed::kPlacementUnity &&
-                        top.opacity == ed::kPlacementUnity;
+    const Ticks local = at - top.start;
+    const auto keyed = [&](ed::KeyParam param) { return std::int32_t(std::lround(ed::keyedAt(top, param, local))); };
+    const std::int32_t opacity = keyed(ed::KeyParam::Opacity), pos_x = keyed(ed::KeyParam::PosX),
+                       pos_y = keyed(ed::KeyParam::PosY), scale = keyed(ed::KeyParam::Scale);
+    const bool covers = pos_x == 0 && pos_y == 0 && scale >= ed::kPlacementUnity && opacity == ed::kPlacementUnity;
     if (covers || layers.size() < 2)
       return std::nullopt;
-    return Composite{layers[1].second, top, double(top.opacity) / ed::kPlacementUnity, false, top.end()};
+    return Composite{layers[1].second, top, double(opacity) / ed::kPlacementUnity, false, top.end(), pos_x, pos_y,
+                     scale};
   }
   // A dissolve on V1 with nothing over it.
   const ed::Track &v1 = t.tracks[*first_video];
@@ -1465,7 +1507,8 @@ QVariantMap EditorController::composite() const {
   if (!composite_->dissolve) {
     const ed::Media *m = t.findMedia(top.media);
     double r[4] = {0, 0, 0, 0};
-    wam_place(t.width, t.height, m ? m->width : 0, m ? m->height : 0, top.scale, top.pos_x, top.pos_y, r);
+    wam_place(t.width, t.height, m ? m->width : 0, m ? m->height : 0, composite_->scale, composite_->pos_x,
+              composite_->pos_y, r);
     map.insert(QStringLiteral("placed"), true);
     map.insert(QStringLiteral("x"), r[0] / t.width);
     map.insert(QStringLiteral("y"), r[1] / t.height);
@@ -1572,7 +1615,8 @@ void EditorController::cueViewer(const ed::Clip &clip, Ticks source_time, bool p
     return;
   if (current_clip_ != clip.id) {
     current_clip_ = clip.id;
-    emit previewPlayerChanged();  // its placement
+    emit placementChanged();
+    emit previewPlayerChanged();  // effectsUnpreviewed
   }
   if (const double rate = previewRate(clip, shuttle_rate_); player->rate() != rate)
     player->setRate(rate);
@@ -1653,8 +1697,9 @@ void EditorController::followViewer() {
     if (!composite_ || composite_->top.id != spec->top.id) {
       showComposite(*spec, true);
     } else {
-      if (std::abs(spec->opacity - composite_->opacity) > 0.004) {
-        composite_->opacity = spec->opacity;
+      if (std::abs(spec->opacity - composite_->opacity) > 0.004 || spec->pos_x != composite_->pos_x ||
+          spec->pos_y != composite_->pos_y || spec->scale != composite_->scale) {
+        *composite_ = *spec;  // keyframes and dissolves move every frame
         emit compositeChanged();
       }
       // The top runs on its own clock; pull it back only on a real slip.
@@ -1784,8 +1829,9 @@ double EditorController::soundGain(const ed::Clip &clip, std::size_t track) cons
   // Clamped into the clip: a dissolve plays a clip's handle beyond its ends,
   // at its gain (the export's acrossfade does the fading there).
   const Ticks at = std::clamp(playhead_, clip.start, clip.end() - 1);
+  const auto gain = std::int32_t(std::lround(ed::keyedAt(clip, ed::KeyParam::Gain, at - clip.start)));
   return wam_clip_gain(ed::toSeconds(at - clip.start), ed::toSeconds(clip.duration()),
-                       ed::toSeconds(clip.fade_in), ed::toSeconds(clip.fade_out), clip.gain_cdb);
+                       ed::toSeconds(clip.fade_in), ed::toSeconds(clip.fade_out), gain);
 }
 
 // Every audio track's clip under the playhead plays in its own player, the
@@ -2000,6 +2046,13 @@ void EditorController::setPlayheadTicks(Ticks ticks, bool seekViewer) {
     playhead_ = ticks;
     emit playheadChanged();
     updateOverlays();
+    // A keyed placement moves with the playhead.
+    if (const auto ref = project_.timeline().findClip(current_clip_)) {
+      const auto &keys = project_.timeline().tracks[ref->track].clips[ref->index].keys;
+      if (!keys[std::size_t(ed::KeyParam::PosX)].empty() || !keys[std::size_t(ed::KeyParam::PosY)].empty() ||
+          !keys[std::size_t(ed::KeyParam::Scale)].empty())
+        emit placementChanged();
+    }
   }
   if (playing_)
     followAudio();
@@ -2105,6 +2158,108 @@ bool EditorController::setClipEffects(int clipId, const QVariantMap &map) {
   }
   edited();
   return true;
+}
+
+namespace {
+// The clip-relative key time for the playhead, snapped to a frame and kept
+// on the clip.
+ed::Ticks keyTime(const ed::Timeline &t, const ed::Clip &clip, ed::Ticks playhead) {
+  const ed::Ticks frame = t.rate.frameTicks();
+  const ed::Ticks local = std::clamp(playhead - clip.start, ed::Ticks{0}, clip.duration());
+  return std::min(clip.duration(), (local + frame / 2) / frame * frame);
+}
+} // namespace
+
+bool EditorController::toggleKeyframe(int clipId, const QString &param) {
+  const KeyName *k = keyName(param);
+  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  if (k == nullptr || !ref || !editable(std::uint32_t(clipId)))
+    return false;
+  const ed::Clip clip = project_.timeline().tracks[ref->track].clips[ref->index];
+  const Ticks at = keyTime(project_.timeline(), clip, playhead_);
+  const bool removed = project_.removeKeyframe(clip.id, k->param, at);
+  if (!removed &&
+      !project_.setKeyframe(clip.id, k->param,
+                            {at, std::int32_t(std::lround(ed::keyedAt(clip, k->param, at))), false})) {
+    setStatus(QStringLiteral("Picture keyframes apply to clips on V2 and above."));
+    return false;
+  }
+  edited();
+  return true;
+}
+
+bool EditorController::setKeyframeEase(int clipId, const QString &param, double atSeconds, bool ease) {
+  const KeyName *k = keyName(param);
+  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  if (k == nullptr || !ref || !editable(std::uint32_t(clipId)))
+    return false;
+  for (ed::Keyframe key : project_.timeline().tracks[ref->track].clips[ref->index].keys[std::size_t(k->param)])
+    if (std::abs(ed::toSeconds(key.at) - atSeconds) < 1e-6) {
+      key.ease = ease;
+      if (!project_.setKeyframe(std::uint32_t(clipId), k->param, key))
+        return false;
+      edited();
+      return true;
+    }
+  return false;
+}
+
+bool EditorController::moveKeyframe(int clipId, const QString &param, double fromSeconds, double toSeconds) {
+  const KeyName *k = keyName(param);
+  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  if (k == nullptr || !ref || !editable(std::uint32_t(clipId)))
+    return false;
+  const ed::Clip &clip = project_.timeline().tracks[ref->track].clips[ref->index];
+  for (const ed::Keyframe &key : clip.keys[std::size_t(k->param)])
+    if (std::abs(ed::toSeconds(key.at) - fromSeconds) < 1e-6) {
+      const Ticks to = keyTime(project_.timeline(), clip, clip.start + secondsToTicks(toSeconds));
+      if (!project_.moveKeyframe(clip.id, k->param, key.at, to))
+        return false;
+      edited();
+      return true;
+    }
+  return false;
+}
+
+bool EditorController::setKeyedValue(int clipId, const QString &param, double value) {
+  const KeyName *k = keyName(param);
+  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  if (k == nullptr || !ref || !editable(std::uint32_t(clipId)) || !std::isfinite(value))
+    return false;
+  const ed::Clip &clip = project_.timeline().tracks[ref->track].clips[ref->index];
+  const Ticks at = keyTime(project_.timeline(), clip, playhead_);
+  bool ease = false;
+  for (const ed::Keyframe &key : clip.keys[std::size_t(k->param)])
+    if (key.at == at)
+      ease = key.ease;
+  if (!project_.setKeyframe(clip.id, k->param, {at, std::int32_t(std::lround(value / k->factor)), ease})) {
+    setStatus(QStringLiteral("That value is out of range."));
+    return false;
+  }
+  edited();
+  return true;
+}
+
+double EditorController::keyedValue(int clipId, const QString &param) const {
+  const KeyName *k = keyName(param);
+  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  if (k == nullptr || !ref)
+    return 0;
+  const ed::Clip &clip = project_.timeline().tracks[ref->track].clips[ref->index];
+  return ed::keyedAt(clip, k->param, std::clamp(playhead_ - clip.start, Ticks{0}, clip.duration())) * k->factor;
+}
+
+bool EditorController::hasKeyAtPlayhead(int clipId, const QString &param) const {
+  const KeyName *k = keyName(param);
+  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  if (k == nullptr || !ref)
+    return false;
+  const ed::Clip &clip = project_.timeline().tracks[ref->track].clips[ref->index];
+  const Ticks at = keyTime(project_.timeline(), clip, playhead_);
+  for (const ed::Keyframe &key : clip.keys[std::size_t(k->param)])
+    if (key.at == at)
+      return true;
+  return false;
 }
 
 bool EditorController::effectsUnpreviewed() const {

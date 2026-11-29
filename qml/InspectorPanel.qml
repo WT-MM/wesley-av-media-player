@@ -121,6 +121,7 @@ Item {
         NumberField {
             visible: details.hasSound
             label: "Gain"; unit: "dB"; from: -60; to: 12; step: 0.5; decimals: 1
+            keyParam: "gain"
             value: panel.clip ? panel.clip.gainDb : 0
             onCommit: v => panel.editor.setClipSound(panel.clip.id, v, panel.clip.fadeIn, panel.clip.fadeOut)
         }
@@ -153,24 +154,28 @@ Item {
         NumberField {
             visible: panel.clip !== null && panel.clip.upper
             label: "Position X"; unit: "%"; from: -100; to: 100; step: 1; decimals: 1
+            keyParam: "x"; keyScale: 100
             value: panel.clip ? panel.clip.x * 100 : 0
             onCommit: v => panel.editor.setClipPlacement(panel.clip.id, v / 100, panel.clip.y, panel.clip.scale, panel.clip.opacity)
         }
         NumberField {
             visible: panel.clip !== null && panel.clip.upper
             label: "Position Y"; unit: "%"; from: -100; to: 100; step: 1; decimals: 1
+            keyParam: "y"; keyScale: 100
             value: panel.clip ? panel.clip.y * 100 : 0
             onCommit: v => panel.editor.setClipPlacement(panel.clip.id, panel.clip.x, v / 100, panel.clip.scale, panel.clip.opacity)
         }
         NumberField {
             visible: panel.clip !== null && panel.clip.upper
             label: "Scale"; unit: "%"; from: 5; to: 400; step: 5; decimals: 0
+            keyParam: "scale"; keyScale: 100
             value: panel.clip ? panel.clip.scale * 100 : 100
             onCommit: v => panel.editor.setClipPlacement(panel.clip.id, panel.clip.x, panel.clip.y, v / 100, panel.clip.opacity)
         }
         NumberField {
             visible: panel.clip !== null && panel.clip.upper
             label: "Opacity"; unit: "%"; from: 0; to: 100; step: 5; decimals: 0
+            keyParam: "opacity"; keyScale: 100
             value: panel.clip ? panel.clip.opacity * 100 : 100
             onCommit: v => panel.editor.setClipPlacement(panel.clip.id, panel.clip.x, panel.clip.y, panel.clip.scale, v / 100)
         }
@@ -372,6 +377,24 @@ Item {
         property int decimals: 0
         property real value
         signal commit(real v)
+        // Keyframes: the property name (EditorController::toggleKeyframe) and
+        // the factor from its keyed value to this field's units. Once keyed,
+        // the field shows the value at the playhead and edits the key there.
+        property string keyParam: ""
+        property real keyScale: 1
+        readonly property bool keyed: keyParam !== "" && panel.clip !== null && panel.clip.keys[keyParam] !== undefined
+        readonly property bool keyHere: keyed && (panel.editor.playhead, panel.editor.hasKeyAtPlayhead(panel.clip.id, keyParam))
+        readonly property real shown: keyed ? (panel.editor.playhead, panel.editor.keyedValue(panel.clip.id, keyParam)) * keyScale : value
+        readonly property var keyHereData: {
+            if (!keyHere)
+                return null;
+            const local = panel.editor.playhead - panel.clip.start;
+            let best = null;
+            for (const k of panel.clip.keys[keyParam])
+                if (best === null || Math.abs(k.at - local) < Math.abs(best.at - local))
+                    best = k;
+            return best;
+        }
         readonly property real scale: Math.pow(10, Math.max(decimals, 2))
         width: parent ? parent.width : 0
         height: 26
@@ -381,18 +404,43 @@ Item {
             color: panel.theme.text2
             font.pixelSize: panel.theme.small
         }
+        // The keyframe diamond (filled: a key here) and, on a key, its ease.
+        EditorButton {
+            id: diamond
+            visible: number.keyParam !== ""
+            anchors.right: spin.left
+            anchors.rightMargin: 2
+            anchors.verticalCenter: parent.verticalCenter
+            theme: panel.theme
+            glyph: number.keyHere ? "keyframeOn" : "keyframe"
+            tip: (number.keyHere ? "Remove the " : "Add a ") + number.label + " keyframe at the playhead"
+            active: number.keyHere
+            onClicked: panel.editor.toggleKeyframe(panel.clip.id, number.keyParam)
+        }
+        EditorButton {
+            visible: number.keyHere && number.keyHereData !== null
+            anchors.right: diamond.left
+            anchors.rightMargin: 2
+            anchors.verticalCenter: parent.verticalCenter
+            theme: panel.theme
+            label: "Ease"
+            tip: number.label + " keyframe: ease into the next"
+            checkable: true
+            checked: number.keyHereData !== null && number.keyHereData.ease
+            onClicked: panel.editor.setKeyframeEase(panel.clip.id, number.keyParam, number.keyHereData.at, !number.keyHereData.ease)
+        }
         SpinBox {
             id: spin
             objectName: "inspector" + number.label.replace(/ /g, "")
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            width: 140
+            width: number.keyParam !== "" ? 112 : 140
             height: 24
             editable: true
             from: Math.round(number.from * number.scale)
             to: Math.round(Math.max(number.from, number.to) * number.scale)
             stepSize: Math.max(1, Math.round(number.step * number.scale))
-            value: Math.round(number.value * number.scale)
+            value: Math.round(number.shown * number.scale)
             font.pixelSize: panel.theme.small
             textFromValue: (v, locale) => Number(v / number.scale).toLocaleString(locale, "f", number.decimals) + " " + number.unit
             valueFromText: (text, locale) => {
@@ -415,7 +463,8 @@ Item {
                 selectByMouse: true
                 Accessible.name: number.label + " value"
             }
-            onValueModified: number.commit(value / number.scale)
+            onValueModified: number.keyed ? panel.editor.setKeyedValue(panel.clip.id, number.keyParam, value / number.scale / number.keyScale)
+                                          : number.commit(value / number.scale)
             Accessible.name: number.label
             Accessible.description: number.hint
             ToolTip.visible: number.hint !== "" && hovered

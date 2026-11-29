@@ -436,6 +436,76 @@ Rectangle {
         }
     }
 
+    // ---- Keyframes: a diamond per key along the clip's bottom edge ------------
+    // Drag one to move it in time (snapped to frames); click to put the
+    // playhead on it. Each property has its own shade.
+    readonly property var keyList: {
+        const out = [];
+        const names = { opacity: "Opacity", x: "Position X", y: "Position Y", scale: "Scale", gain: "Gain" };
+        for (const param in modelData.keys)
+            for (const k of modelData.keys[param])
+                out.push({ param: param, label: names[param], at: k.at, ease: k.ease });
+        return out;
+    }
+    Repeater {
+        model: block.width > 20 ? block.keyList : []
+        MouseArea {
+            id: keyHandle
+            required property var modelData
+            property real dragBy: 0
+            readonly property real at: Math.max(0, Math.min(block.length, modelData.at + dragBy))
+            objectName: "keyframe_" + modelData.param
+            width: 12
+            height: 12
+            x: at * block.timeline.pixelsPerSecond - width / 2
+            y: block.height - height - 2
+            z: 4
+            hoverEnabled: true
+            preventStealing: true
+            cursorShape: Qt.SizeHorCursor
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: modelData.label + " keyframe at " + block.theme.timecode(block.modelData.start + modelData.at, block.timeline.fps)
+                             + (modelData.ease ? ", eased" : "")
+            Accessible.onPressAction: block.editor.setPlayhead(block.modelData.start + modelData.at)
+            Keys.onSpacePressed: block.editor.setPlayhead(block.modelData.start + modelData.at)
+            property real pressX: 0
+            property bool moved: false
+            onPressed: mouse => {
+                pressX = mapToItem(block.lane, mouse.x, 0).x;
+                moved = false;
+            }
+            onPositionChanged: mouse => {
+                if (!pressed)
+                    return;
+                const frame = block.editor.frameDuration;
+                const dx = (mapToItem(block.lane, mouse.x, 0).x - pressX) / block.timeline.pixelsPerSecond;
+                moved = moved || Math.abs(dx * block.timeline.pixelsPerSecond) > 2;
+                dragBy = Math.round(dx / frame) * frame;
+                block.timeline.showGesture(modelData.label + " key  " + block.theme.timecode(block.modelData.start + at, block.timeline.fps),
+                                           keyHandle, mouse.x, 0);
+            }
+            onReleased: {
+                if (moved && dragBy !== 0)
+                    block.editor.moveKeyframe(block.modelData.id, modelData.param, modelData.at, at);
+                else
+                    block.editor.setPlayhead(block.modelData.start + modelData.at);
+                dragBy = 0;
+                block.timeline.endGesture();
+            }
+            Rectangle {
+                anchors.centerIn: parent
+                width: 8
+                height: 8
+                rotation: 45
+                antialiasing: true
+                color: ({ opacity: "#f5a524", x: "#5c8ff2", y: "#5c8ff2", scale: "#30a46c", gain: "#e5484d" })[keyHandle.modelData.param]
+                border.color: keyHandle.containsMouse || keyHandle.pressed || keyHandle.activeFocus ? block.theme.text : "#80000000"
+                border.width: keyHandle.activeFocus ? 2 : 1
+            }
+        }
+    }
+
     Menu {
         id: menu
         MenuItem { text: "Split at Playhead"; enabled: block.timeline.actions.split.enabled; onTriggered: block.timeline.actions.split.trigger() }

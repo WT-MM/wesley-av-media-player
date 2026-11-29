@@ -90,6 +90,14 @@ using FactsByMedia = std::map<std::uint32_t, SourceFacts>;
 // A `.cube` file per clip with colour effects (by clip id), made from the
 // Rust core's LUT (wam_color_lut); the export applies it with lut3d.
 using LutsByClip = std::map<std::uint32_t, std::filesystem::path>;
+// A keyed clip property at clip-relative time `at`, in the property's own
+// units (the static field when it has no keys) -- the Rust core's eval.
+[[nodiscard]] double keyedAt(const Clip& clip, KeyParam param, Ticks at);
+// The same as an FFmpeg expression of `var` (seconds since the clip's
+// start), each value multiplied by `factor`; empty when the property has no
+// keys.
+[[nodiscard]] std::string keyedExpression(const Clip& clip, KeyParam param, const std::string& var, double factor);
+
 // Writes `effects`' colour grade as a 33^3 `.cube` file (atomically: beside,
 // then renamed). False with `error` set on failure.
 bool writeColourLut(const ClipEffects& effects, const std::filesystem::path& path, std::string* error = nullptr);

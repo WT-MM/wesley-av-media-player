@@ -4,7 +4,7 @@
 //! boundary (panic = "abort" in Cargo.toml in any case).
 #![allow(unsafe_code)]
 
-use crate::{cache, color, mix, peaks, waveform};
+use crate::{cache, color, keys, mix, peaks, waveform};
 use std::slice;
 
 /// Opaque to C: an in-progress peak extraction.
@@ -266,6 +266,84 @@ pub unsafe extern "C" fn wam_color_lut(
     let values = color::lut(size, &grade);
     unsafe { slice::from_raw_parts_mut(out, out_len) }.copy_from_slice(&values);
     true
+}
+
+/// # Safety
+/// `ats`, `values`, `eases` each null or valid for `count` reads.
+unsafe fn key_list(
+    ats: *const f64,
+    values: *const f64,
+    eases: *const u8,
+    count: usize,
+) -> Vec<keys::Key> {
+    if ats.is_null() || values.is_null() || eases.is_null() || count == 0 {
+        return Vec::new();
+    }
+    let (a, v, e) = unsafe {
+        (
+            slice::from_raw_parts(ats, count),
+            slice::from_raw_parts(values, count),
+            slice::from_raw_parts(eases, count),
+        )
+    };
+    (0..count)
+        .map(|i| keys::Key {
+            at: a[i],
+            value: v[i],
+            ease: e[i] != 0,
+        })
+        .collect()
+}
+
+/// See [`keys::eval`].
+///
+/// # Safety
+/// As [`key_list`].
+#[no_mangle]
+pub unsafe extern "C" fn wam_keys_eval(
+    ats: *const f64,
+    values: *const f64,
+    eases: *const u8,
+    count: usize,
+    t: f64,
+    fallback: f64,
+) -> f64 {
+    keys::eval(&unsafe { key_list(ats, values, eases, count) }, t, fallback)
+}
+
+/// See [`keys::expression`]: written into `out` (NUL-terminated) when it
+/// fits; returns the expression's length either way (call again with a
+/// buffer of length + 1 if it did not fit).
+///
+/// # Safety
+/// As [`key_list`]; `var` a NUL-terminated string; `out` valid for `capacity`
+/// writes (or null with capacity 0).
+#[no_mangle]
+pub unsafe extern "C" fn wam_keys_expression(
+    ats: *const f64,
+    values: *const f64,
+    eases: *const u8,
+    count: usize,
+    var: *const std::ffi::c_char,
+    fallback: f64,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    if var.is_null() {
+        return 0;
+    }
+    let var = unsafe { std::ffi::CStr::from_ptr(var) }.to_string_lossy();
+    let text = keys::expression(
+        &unsafe { key_list(ats, values, eases, count) },
+        &var,
+        fallback,
+    );
+    if !out.is_null() && text.len() < capacity {
+        let dest = unsafe { slice::from_raw_parts_mut(out, text.len() + 1) };
+        dest[..text.len()].copy_from_slice(text.as_bytes());
+        dest[text.len()] = 0;
+    }
+    text.len()
 }
 
 #[cfg(test)]

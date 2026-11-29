@@ -40,6 +40,12 @@ void wam_place(double frame_w, double frame_h, double src_w, double src_h, int32
 bool wam_color_lut(int32_t exposure_cev, int32_t contrast, int32_t saturation, int32_t temperature, uint32_t size,
                    float *out, size_t out_len);
 
+/* Keyframes: the value at t, and the same function as an FFmpeg expression of `var`. */
+double wam_keys_eval(const double *ats, const double *values, const uint8_t *eases, size_t count, double t,
+                     double fallback);
+size_t wam_keys_expression(const double *ats, const double *values, const uint8_t *eases, size_t count,
+                           const char *var, double fallback, uint8_t *out, size_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

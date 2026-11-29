@@ -112,6 +112,26 @@ std::string validate(const Timeline& timeline) {
                           clip.opacity != kPlacementUnity;
       if (placed && (track.kind != TrackKind::Video || &track == firstVideo))
         return "placement is only for upper video tracks";
+      // Keyframes: sorted, distinct, on the clip, in the static field's range,
+      // and only where that field applies.
+      for (std::size_t k = 0; k < kKeyParams; ++k) {
+        const auto& keys = clip.keys[k];
+        if (keys.size() > kMaximumKeysPerParam) return "too many keyframes";
+        const auto param = KeyParam(k);
+        const bool picture = param != KeyParam::Gain;
+        if (!keys.empty() && picture && (track.kind != TrackKind::Video || &track == firstVideo))
+          return "picture keyframes are only for upper video tracks";
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+          const Keyframe& key = keys[i];
+          if (key.at < 0 || key.at > clip.duration() || (i > 0 && key.at <= keys[i - 1].at))
+            return "keyframes out of order or off the clip";
+          const auto [lo, hi] = param == KeyParam::Opacity ? std::pair{0, kPlacementUnity}
+                              : param == KeyParam::Scale   ? std::pair{500, 4 * kPlacementUnity}
+                              : param == KeyParam::Gain    ? std::pair{-6000, 1200}
+                                                           : std::pair{-kPlacementUnity, kPlacementUnity};
+          if (key.value < lo || key.value > hi) return "keyframe value out of range";
+        }
+      }
       const ClipEffects& fx = clip.effects;
       if (fx.any() && track.kind != TrackKind::Video) return "effects are only for pictures";
       if (fx.exposure_cev < -400 || fx.exposure_cev > 400 || fx.contrast < 0 || fx.contrast > 200 ||
@@ -180,7 +200,8 @@ std::string validate(const Timeline& timeline) {
 namespace {
 
 constexpr std::string_view kMagic = "wam-timeline";
-constexpr int kVersion = 4;
+constexpr int kVersion = 5;
+constexpr std::string_view kKeyNames[kKeyParams] = {"opacity", "x", "y", "scale", "gain"};
 // A title source's length: long enough that a title clip can be any length.
 constexpr Ticks kTitleSourceTicks = Ticks{3600} * kTicksPerSecond;
 
@@ -335,6 +356,10 @@ std::string serialize(const Timeline& timeline) {
       field("fliph", fx.flip_h ? 1 : 0, 0);
       field("flipv", fx.flip_v ? 1 : 0, 0);
       line(text);
+      for (std::size_t k = 0; k < kKeyParams; ++k)
+        for (const Keyframe& key : c.keys[k])
+          line("key " + std::to_string(c.id) + ' ' + std::string(kKeyNames[k]) + ' ' + std::to_string(key.at) + ' ' +
+               std::to_string(key.value) + ' ' + (key.ease ? "ease" : "linear"));
     }
     for (const Transition& t : track.transitions)
       line("dissolve " + std::to_string(t.after) + ' ' + std::to_string(t.duration));
@@ -492,6 +517,20 @@ std::optional<Timeline> parse(std::string_view text, std::string* error) {
           std::abs(c.start) > kMaximumTicks)
         return refuse("clip time out of range");
       timeline.tracks.back().clips.push_back(c);
+    } else if (f[0] == "key" && file_version >= 5) {
+      // A keyframe of the clip on the line(s) above, on this track.
+      if (!saw_track || timeline.tracks.back().clips.empty()) return refuse("keyframe before any clip");
+      Clip& clip = timeline.tracks.back().clips.back();
+      std::uint32_t id = 0;
+      Keyframe key;
+      const auto param = std::find(std::begin(kKeyNames), std::end(kKeyNames), f.size() > 2 ? f[2] : "");
+      if (f.size() != 6 || !number(f[1], &id) || id != clip.id || param == std::end(kKeyNames) ||
+          !number(f[3], &key.at) || !number(f[4], &key.value) || (f[5] != "ease" && f[5] != "linear"))
+        return refuse("expected: key <clip> <opacity|x|y|scale|gain> <at> <value> <linear|ease>");
+      key.ease = f[5] == "ease";
+      auto& keys = clip.keys[std::size_t(param - std::begin(kKeyNames))];
+      if (keys.size() >= kMaximumKeysPerParam) return refuse("too many keyframes");
+      keys.push_back(key);  // order and range are validate()'s
     } else if (f[0] == "dissolve" && file_version >= 2) {
       if (!saw_track) return refuse("dissolve before any track");
       if (timeline.tracks.back().transitions.size() >= kMaximumClips) return refuse("too many transitions");
@@ -553,6 +592,17 @@ std::uint32_t splitClip(Timeline& timeline, Track& track, std::size_t i, Ticks a
   right.start = at;
   right.link = 0;
   clip.out = right.in;
+  // Keyframes go with the content: each piece keeps those on it.
+  const Ticks offset = at - clip.start;
+  for (std::size_t k = 0; k < kKeyParams; ++k) {
+    auto& left = clip.keys[k];
+    auto& rk = right.keys[k];
+    rk.clear();
+    for (const Keyframe& key : left)
+      if (key.at >= offset) rk.push_back({key.at - offset, key.value, key.ease});
+    left.erase(std::remove_if(left.begin(), left.end(), [offset](const Keyframe& key) { return key.at > offset; }),
+               left.end());
+  }
   // Fades stay at the outer ends.
   right.fade_in = 0;
   clip.fade_out = 0;
@@ -660,11 +710,34 @@ static void repairLinks(const Timeline& before, Timeline& after) {
     for (Track& track : after.tracks) sortTrack(track);
 }
 
+// Keyframes are clip-relative: a trim from the start (start and in point
+// both moved) shifts them so they stay on the same content, and any an edit
+// left off the clip are dropped.
+static void fitKeys(const Timeline& before, Timeline& after) {
+  std::unordered_map<std::uint32_t, const Clip*> was;
+  for (const Track& track : before.tracks)
+    for (const Clip& clip : track.clips) was.emplace(clip.id, &clip);
+  for (Track& track : after.tracks)
+    for (Clip& clip : track.clips) {
+      const auto found = was.find(clip.id);
+      const Ticks shift = found != was.end() && found->second->in != clip.in && found->second->start != clip.start
+                              ? found->second->start - clip.start
+                              : 0;
+      for (auto& keys : clip.keys) {
+        for (Keyframe& key : keys) key.at += shift;
+        keys.erase(std::remove_if(keys.begin(), keys.end(),
+                                  [&clip](const Keyframe& key) { return key.at < 0 || key.at > clip.duration(); }),
+                   keys.end());
+      }
+    }
+}
+
 template <typename Edit>
 bool Project::apply(Edit&& edit) {
   Timeline next = timeline_;
   if (!edit(next)) return false;
   repairLinks(timeline_, next);
+  fitKeys(timeline_, next);
   pruneTransitions(next);
   if (next == timeline_ || !validate(next).empty()) return false;
   past_.push_back(std::move(timeline_));
@@ -995,6 +1068,47 @@ bool Project::setClipEffects(std::uint32_t clip, ClipEffects effects) {
   });
 }
 
+bool Project::setKeyframe(std::uint32_t clip, KeyParam param, Keyframe key) {
+  return apply([&](Timeline& t) {
+    Clip* c = clipById(t, clip);
+    if (c == nullptr) return false;
+    auto& keys = c->keys[std::size_t(param)];
+    const auto at = std::lower_bound(keys.begin(), keys.end(), key.at,
+                                     [](const Keyframe& k, Ticks when) { return k.at < when; });
+    if (at != keys.end() && at->at == key.at)
+      *at = key;
+    else
+      keys.insert(at, key);
+    return true;
+  });
+}
+
+bool Project::removeKeyframe(std::uint32_t clip, KeyParam param, Ticks at) {
+  return apply([&](Timeline& t) {
+    Clip* c = clipById(t, clip);
+    if (c == nullptr) return false;
+    auto& keys = c->keys[std::size_t(param)];
+    const auto it = std::find_if(keys.begin(), keys.end(), [at](const Keyframe& k) { return k.at == at; });
+    if (it == keys.end()) return false;
+    keys.erase(it);
+    return true;
+  });
+}
+
+bool Project::moveKeyframe(std::uint32_t clip, KeyParam param, Ticks from, Ticks to) {
+  return apply([&](Timeline& t) {
+    Clip* c = clipById(t, clip);
+    if (c == nullptr) return false;
+    auto& keys = c->keys[std::size_t(param)];
+    const auto it = std::find_if(keys.begin(), keys.end(), [from](const Keyframe& k) { return k.at == from; });
+    if (it == keys.end() || std::any_of(keys.begin(), keys.end(), [to](const Keyframe& k) { return k.at == to; }))
+      return false;
+    it->at = to;
+    std::sort(keys.begin(), keys.end(), [](const Keyframe& a, const Keyframe& b) { return a.at < b.at; });
+    return true;  // validate() refuses one off the clip
+  });
+}
+
 bool Project::link(std::uint32_t video, std::uint32_t audio) {
   return apply([&](Timeline& t) {
     Clip* v = clipById(t, video);
@@ -1057,6 +1171,13 @@ Timeline extractRange(const Timeline& timeline, Ticks from, Ticks to) {
       const Ticks start = std::max(clip.start, from);
       const Ticks end = std::min(clip.end(), to);
       if (start >= end) continue;
+      const Ticks cut = start - clip.start;  // timeline ticks trimmed off the front
+      for (auto& keys : clip.keys) {
+        for (Keyframe& key : keys) key.at -= cut;
+        keys.erase(std::remove_if(keys.begin(), keys.end(),
+                                  [&](const Keyframe& key) { return key.at < 0 || key.at > end - start; }),
+                   keys.end());
+      }
       clip.in = clip.sourceAt(start);
       clip.out = clip.in + clip.toSource(end - start);
       clip.start = start - from;

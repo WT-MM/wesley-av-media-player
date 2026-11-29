@@ -204,6 +204,50 @@ std::size_t parseKeyframeProbe(std::string_view csv, SourceFacts& facts) {
   return facts.keyframes.size();
 }
 
+namespace {
+double staticValue(const Clip& clip, KeyParam param) {
+  switch (param) {
+    case KeyParam::Opacity: return clip.opacity;
+    case KeyParam::PosX: return clip.pos_x;
+    case KeyParam::PosY: return clip.pos_y;
+    case KeyParam::Scale: return clip.scale;
+    case KeyParam::Gain: return clip.gain_cdb;
+  }
+  return 0;
+}
+struct KeyArrays {
+  std::vector<double> ats, values;
+  std::vector<std::uint8_t> eases;
+};
+KeyArrays arrays(const Clip& clip, KeyParam param, double factor) {
+  KeyArrays k;
+  for (const Keyframe& key : clip.keys[std::size_t(param)]) {
+    k.ats.push_back(toSeconds(key.at));
+    k.values.push_back(key.value * factor);
+    k.eases.push_back(key.ease ? 1 : 0);
+  }
+  return k;
+}
+}  // namespace
+
+double keyedAt(const Clip& clip, KeyParam param, Ticks at) {
+  const KeyArrays k = arrays(clip, param, 1.0);
+  return wam_keys_eval(k.ats.data(), k.values.data(), k.eases.data(), k.ats.size(), toSeconds(at),
+                       staticValue(clip, param));
+}
+
+std::string keyedExpression(const Clip& clip, KeyParam param, const std::string& var, double factor) {
+  if (clip.keys[std::size_t(param)].empty()) return {};
+  const KeyArrays k = arrays(clip, param, factor);
+  const std::size_t length = wam_keys_expression(k.ats.data(), k.values.data(), k.eases.data(), k.ats.size(),
+                                                 var.c_str(), 0.0, nullptr, 0);
+  std::string text(length + 1, '\0');
+  wam_keys_expression(k.ats.data(), k.values.data(), k.eases.data(), k.ats.size(), var.c_str(), 0.0,
+                      reinterpret_cast<std::uint8_t*>(text.data()), text.size());
+  text.resize(length);
+  return text;
+}
+
 bool writeColourLut(const ClipEffects& effects, const std::filesystem::path& path, std::string* error) {
   constexpr std::uint32_t kSize = 33;
   std::vector<float> values(std::size_t{kSize} * kSize * kSize * 3);
@@ -309,6 +353,17 @@ bool filterSafe(const std::filesystem::path& path) {
   return path.string().find_first_of("'\\:") == std::string::npos;
 }
 std::string filterPath(const std::filesystem::path& path) { return "'" + path.string() + "'"; }
+
+// An expression inside a filter option: its commas escaped for the graph
+// parser (quoted, the option parser then sees them plain).
+std::string commas(const std::string& expr) {
+  std::string out;
+  for (const char c : expr) {
+    if (c == ',') out += "\\,";
+    else out += c;
+  }
+  return out;
+}
 
 std::string decibels(std::int32_t cdb) {
   char buffer[32];
@@ -464,7 +519,11 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
     std::ostringstream chain;
     chain << '[' << in << ":a:0]atrim=start=" << micros(lead, false) << ",asetpts=PTS-STARTPTS," << tempo(clip.speed)
           << audio_format << ",apad,atrim=end_sample=" << samples << ",asetpts=PTS-STARTPTS";
-    if (clip.gain_cdb != 0) chain << ",volume=" << decibels(clip.gain_cdb);
+    // Gain keyframes: dB along the keys, per frame of samples.
+    if (const std::string db = keyedExpression(clip, KeyParam::Gain, "t", 0.01); !db.empty())
+      chain << ",volume=eval=frame:volume='pow(10\\,(" << commas(db) << ")/20)'";
+    else if (clip.gain_cdb != 0)
+      chain << ",volume=" << decibels(clip.gain_cdb);
     if (clip.fade_in > 0)
       chain << ",afade=t=in:ss=" << offset << ":ns=" << std::max<std::int64_t>(1, sampleAt(clip.fade_in)) << ":curve=tri";
     if (clip.fade_out > 0) {
@@ -640,15 +699,36 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
         const auto box = [&clip](int side) {
           return std::max<std::int64_t>(2, (std::int64_t{side} * clip.scale / kPlacementUnity) / 2 * 2);
         };
-        graph << picture(in, clip, b - a) << ",scale=" << box(timeline.width) << ':' << box(timeline.height)
-              << ":force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
-        if (clip.opacity != kPlacementUnity)
+        // Keyframes: the scaled box, the alpha and the position as per-frame
+        // expressions of the clip's own time (T, t) or the sequence's (t in
+        // overlay, offset by the clip's start).
+        const std::string scaleKeys = keyedExpression(clip, KeyParam::Scale, "t", 1.0 / kPlacementUnity);
+        if (scaleKeys.empty())
+          graph << picture(in, clip, b - a) << ",scale=" << box(timeline.width) << ':' << box(timeline.height)
+                << ":force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
+        else
+          graph << picture(in, clip, b - a) << ",scale=w='max(2\\,2*trunc(" << timeline.width << "*(" << commas(scaleKeys)
+                << ")/2))':h='max(2\\,2*trunc(" << timeline.height << "*(" << commas(scaleKeys)
+                << ")/2))':force_original_aspect_ratio=decrease:force_divisible_by=2:eval=frame,setsar=1";
+        if (const std::string alpha = keyedExpression(clip, KeyParam::Opacity, "T", 1.0 / kPlacementUnity);
+            !alpha.empty())
+          graph << ",format=rgba,geq=r='r(X\\,Y)':g='g(X\\,Y)':b='b(X\\,Y)':a='alpha(X\\,Y)*(" << commas(alpha) << ")'";
+        else if (clip.opacity != kPlacementUnity)
           graph << ",format=rgba,colorchannelmixer=aa=" << (clip.opacity / 10000.0);
         graph << ",format=yuva420p,tpad=start=" << a << ":color=black@0,settb=AVTB[" << o << "];";
         const std::int64_t dx = std::int64_t{timeline.width} * clip.pos_x / kPlacementUnity;
         const std::int64_t dy = std::int64_t{timeline.height} * clip.pos_y / kPlacementUnity;
-        graph << '[' << vcur << "][" << o << "]overlay=x=(W-w)/2" << (dx < 0 ? "" : "+") << dx << ":y=(H-h)/2"
-              << (dy < 0 ? "" : "+") << dy << ":eof_action=pass:format=yuv420[" << out << "];";
+        const std::string since = "(t-" + micros(std::int64_t(a) * frame, false) + ")";
+        const std::string kx = keyedExpression(clip, KeyParam::PosX, since, double(timeline.width) / kPlacementUnity);
+        const std::string ky = keyedExpression(clip, KeyParam::PosY, since, double(timeline.height) / kPlacementUnity);
+        graph << '[' << vcur << "][" << o << "]overlay=x=";
+        if (kx.empty()) graph << "(W-w)/2" << (dx < 0 ? "" : "+") << dx;
+        else graph << "'(W-w)/2+(" << commas(kx) << ")'";
+        graph << ":y=";
+        if (ky.empty()) graph << "(H-h)/2" << (dy < 0 ? "" : "+") << dy;
+        else graph << "'(H-h)/2+(" << commas(ky) << ")'";
+        graph << ":eof_action=pass:format=yuv420" << (kx.empty() && ky.empty() ? "" : ":eval=frame") << '[' << out
+              << "];";
         vcur = out;
       }
       if (ownSound(clip) && audible(*track)) {

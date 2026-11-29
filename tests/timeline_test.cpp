@@ -227,7 +227,7 @@ void unitVersion3() {
   EXPECT(card.has_value());
   EXPECT(!q.appendClip(q.timeline().tracks.size() - 1, *title, 0, kSecond));  // a title has no sound
   const std::string text = serialize(q.timeline());
-  EXPECT(text.rfind("wam-timeline 4\n", 0) == 0);
+  EXPECT(text.rfind("wam-timeline 5\n", 0) == 0);
   const auto back = parse(text);
   EXPECT(back && *back == q.timeline());
 
@@ -244,7 +244,7 @@ void unitVersion3() {
     REQUIRE_DETAIL(loaded.has_value(), error);
     EXPECT(loaded->tracks[0].id == 9 && loaded->tracks[1].id == 10 && loaded->next_id == 11);
     const std::string upgraded = serialize(*loaded);
-    EXPECT(upgraded.rfind("wam-timeline 4\n", 0) == 0);
+    EXPECT(upgraded.rfind("wam-timeline 5\n", 0) == 0);
     EXPECT(parse(upgraded) == loaded);
   }
   // Effects (version 4): set, saved, refused on sound, refused out of range;
@@ -268,9 +268,40 @@ void unitVersion3() {
     const auto migrated = parse(v3);
     REQUIRE(migrated.has_value());
     EXPECT(migrated->tracks[0].clips[0].effects == ClipEffects{});
-    EXPECT(serialize(*migrated).rfind("wam-timeline 4\n", 0) == 0);
+    EXPECT(serialize(*migrated).rfind("wam-timeline 5\n", 0) == 0);
     EXPECT(!parse("wam-timeline 3\nrate 30 1\nsize 1920 1080\nnext 9\nmedia 1 3528000000 1 1 320 180 /a.mp4\n"
                   "track video 5 -\nclip 2 1 0 705600000 0 sat=0\ntrack audio 6 -\nend\n"));
+  }
+  // Keyframes (version 5): kept on their content by split and trim, saved.
+  {
+    Project kp;
+    const auto m = kp.addMedia(media("/m/k.mp4", 10 * kSecond));
+    const auto base = kp.appendClip(0, *m, 0, 4 * kSecond);
+    const auto v2 = kp.addTrack(TrackKind::Video);
+    const auto c = kp.appendClip(*v2, *m, 0, 4 * kSecond);
+    REQUIRE(base && c);
+    EXPECT(kp.setKeyframe(*c, KeyParam::Opacity, {kSecond, 0, true}));
+    EXPECT(kp.setKeyframe(*c, KeyParam::Opacity, {3 * kSecond, 10000, false}));
+    EXPECT(!kp.setKeyframe(*base, KeyParam::Opacity, {kSecond, 0, false}));  // V1: no picture keys
+    EXPECT(!kp.setKeyframe(*c, KeyParam::Opacity, {5 * kSecond, 0, false}));  // off the clip
+    const auto right = kp.split(*c, 2 * kSecond);
+    REQUIRE(right);
+    const auto keysOf = [&kp](std::uint32_t id) {
+      const auto ref = kp.timeline().findClip(id);
+      return kp.timeline().tracks[ref->track].clips[ref->index].keys[std::size_t(KeyParam::Opacity)];
+    };
+    EXPECT(keysOf(*c).size() == 1 && keysOf(*c)[0].at == kSecond);
+    EXPECT(keysOf(*right).size() == 1 && keysOf(*right)[0].at == kSecond);  // 3 s - 2 s
+    EXPECT(kp.trimStart(*right, 2 * kSecond + kSecond / 2));
+    EXPECT(keysOf(*right).size() == 1 && keysOf(*right)[0].at == kSecond / 2);  // same content
+    const auto back = parse(serialize(kp.timeline()));
+    EXPECT(back && *back == kp.timeline());
+    const std::string v4 = "wam-timeline 4\nrate 30 1\nsize 1920 1080\nnext 9\nmedia 1 3528000000 1 1 320 180 /a.mp4\n"
+                           "track video 5 -\nclip 2 1 0 705600000 0 sat=50\ntrack audio 6 -\nend\n";
+    const auto migrated = parse(v4);
+    EXPECT(migrated && migrated->tracks[0].clips[0].effects.saturation == 50);
+    EXPECT(!parse("wam-timeline 4\nrate 30 1\nsize 1920 1080\nnext 9\nmedia 1 3528000000 1 1 320 180 /a.mp4\n"
+                  "track video 5 -\nclip 2 1 0 705600000 0\nkey 2 gain 0 0 linear\ntrack audio 6 -\nend\n"));
   }
   // Version-3 syntax is refused in older files, and malformed fields always.
   const std::string head3 = "wam-timeline 3\nrate 30 1\nsize 1920 1080\nnext 9\nmedia 1 3528000000 1 1 320 180 /a.mp4\n";
@@ -310,7 +341,7 @@ void unitFormat() {
   const std::string head2 = "wam-timeline 2\nrate 30 1\nsize 1920 1080\nnext 9\n";
   const std::string m = "media 1 3528000000 1 1 320 180 /a.mp4\n";
   rejects("", "empty");
-  rejects("wam-timeline 5\nrate 30 1\nsize 1920 1080\nnext 9\nend\n", "future version");
+  rejects("wam-timeline 6\nrate 30 1\nsize 1920 1080\nnext 9\nend\n", "future version");
   const std::string two = "clip 2 1 705600000 1411200000 0\nclip 3 1 1411200000 2116800000 705600000\n";
   EXPECT(parse(head2 + m + "track video\n" + two + "dissolve 2 23520000\ntrack audio\nend\n").has_value());
   rejects(head + m + "track video\n" + two + "dissolve 2 23520000\nend\n", "dissolve in a version-1 file");
@@ -367,7 +398,7 @@ struct Walk {
   void step(Random& r) {
     const Timeline before = project.timeline();
     const Ticks horizon = before.duration() + 4 * kSecond;
-    const auto op = r.range(0, 23);
+    const auto op = r.range(0, 24);
     const std::size_t track = static_cast<std::size_t>(r.range(0, static_cast<std::int64_t>(before.tracks.size()) - 1));
     const std::uint32_t clip = someClip(r);
     trace += std::to_string(op) + ' ';
@@ -520,6 +551,18 @@ struct Walk {
         fx.flip_h = r.chance(1, 2);
         fx.flip_v = r.chance(1, 3);
         project.setClipEffects(clip, fx);
+        break;
+      }
+      case 23: {  // a keyframe (refused where its property does not apply)
+        if (clip == 0) break;
+        const auto ref = project.timeline().findClip(clip);
+        const Ticks length = project.timeline().tracks[ref->track].clips[ref->index].duration();
+        const auto param = KeyParam(r.range(0, 4));
+        const std::int32_t value = param == KeyParam::Gain ? std::int32_t(r.range(-6000, 1200))
+                                 : param == KeyParam::Scale ? std::int32_t(r.range(500, 40000))
+                                 : param == KeyParam::Opacity ? std::int32_t(r.range(0, 10000))
+                                                              : std::int32_t(r.range(-10000, 10000));
+        project.setKeyframe(clip, param, {r.range(0, length), value, r.chance(1, 2)});
         break;
       }
       case 21: {  // track switches: survive the next undo

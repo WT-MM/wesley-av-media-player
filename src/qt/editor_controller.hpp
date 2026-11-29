@@ -76,7 +76,7 @@ class EditorController final : public QObject {
   Q_PROPERTY(bool effectsUnpreviewed READ effectsUnpreviewed NOTIFY previewPlayerChanged)
   // Where the clip in the viewer sits in the frame (fractions x, y, w, h):
   // the whole frame, or an upper-track clip's placement (Rust core's place).
-  Q_PROPERTY(QVariantMap previewPlacement READ previewPlacement NOTIFY previewPlayerChanged)
+  Q_PROPERTY(QVariantMap previewPlacement READ previewPlacement NOTIFY placementChanged)
   // Two layers live in the program viewer: {"active", "top" (session index
   // 0/1 of the upper layer), "opacity", "placed", "x", "y", "w", "h"
   // (fractions of the frame)} -- a cross-dissolve, or an upper-track clip
@@ -230,6 +230,16 @@ public:
   //  "cropL/T/R/B" %, "rotation" degrees, "flipH", "flipV"}; keys absent
   //  keep their value.
   Q_INVOKABLE bool setClipEffects(int clipId, const QVariantMap &effects);
+  // Keyframes. `param`: "opacity", "x", "y", "scale" (fractions, as the
+  // placement setter) or "gain" (dB). toggleKeyframe adds one at the
+  // playhead with the current value, or removes the one there.
+  Q_INVOKABLE bool toggleKeyframe(int clipId, const QString &param);
+  Q_INVOKABLE bool setKeyframeEase(int clipId, const QString &param, double atSeconds, bool ease);
+  Q_INVOKABLE bool moveKeyframe(int clipId, const QString &param, double fromSeconds, double toSeconds);
+  // Sets the keyed property's value at the playhead (a new or replaced key).
+  Q_INVOKABLE bool setKeyedValue(int clipId, const QString &param, double value);
+  Q_INVOKABLE double keyedValue(int clipId, const QString &param) const;
+  Q_INVOKABLE bool hasKeyAtPlayhead(int clipId, const QString &param) const;
   // Links the selected picture and sound clip, or unlinks the selection.
   Q_INVOKABLE bool linkSelection();
   Q_INVOKABLE bool unlinkSelection();
@@ -268,6 +278,7 @@ signals:
   void exportProgressChanged();
   void meterChanged();
   void compositeChanged();
+  void placementChanged();
   void overlayChanged();
   void recoveryChanged();
   // One line per finished import and export, for the test seam's receipts.
@@ -327,6 +338,8 @@ private:
     double opacity = 1.0;
     bool dissolve = false;
     Ticks end = 0;
+    // The top's placement at that instant (keyframes evaluated).
+    std::int32_t pos_x = 0, pos_y = 0, scale = 10000;
   };
   [[nodiscard]] std::optional<Composite> compositeAt(Ticks at) const;
   // The clip the program session shows at `at`: a composite's base, else

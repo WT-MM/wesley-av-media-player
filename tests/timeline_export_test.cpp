@@ -593,6 +593,69 @@ int endToEnd(const fs::path& fixture_ffmpeg, const fs::path& ffmpeg, const fs::p
          "saturation 0: red becomes its luma grey (~54)");
   expect(near(fl, 0, 0, 255), "a horizontal flip puts the blue half on the left");
   expect(near(cr, 0, 0, 0), "the cropped picture is narrower: black where the red half was");
+
+  // Keyframes on pixels (the Rust-generated expressions): blue on V2 over
+  // red fades in 0 -> 1 over the first second, and a half-size copy slides
+  // from left to right; gain keys reach the plan as a volume expression.
+  {
+    Project p;
+    {
+      Timeline t = p.timeline();
+      t.width = 320;
+      t.height = 180;
+      p.reset(t);
+    }
+    FactsByMedia f;
+    std::vector<std::uint32_t> ids;
+    for (const char* name : {"red.mp4", "blue.mp4"}) {
+      const auto probed = probe(ffprobe, dir / name, dir);
+      const auto id = p.addMedia(mediaFromFacts(fs::absolute(dir / name).string(), *probed));
+      f[*id] = *probed;
+      ids.push_back(*id);
+    }
+    p.appendClip(0, ids[0], 0, 2 * kSecond);
+    require(p.addTrack(TrackKind::Video) == 1u, "V2 for keys");
+    const auto top = p.appendClip(1, ids[1], 0, 2 * kSecond);
+    require(top && p.setKeyframe(*top, KeyParam::Opacity, {0, 0, false}) &&
+                p.setKeyframe(*top, KeyParam::Opacity, {kSecond, kPlacementUnity, false}),
+            "opacity keys");
+    const fs::path out = dir / "keys.mp4";
+    const ExportPlan kp = planExport(p.timeline(), f, wam::ExportFormat::Mp4H264, ffmpeg, out, dir / "k");
+    require(kp.error.empty(), kp.error);
+    require(run("keys", kp.command), "keyframe export");
+    composite_path = out;
+    const auto half = pixel(0.5, 160, 90), full = pixel(1.5, 160, 90);
+    std::cout << "keys: 0.5 s " << half[0] << ',' << half[2] << "  1.5 s " << full[0] << ',' << full[2] << '\n';
+    expect(half[0] > 80 && half[0] < 180 && half[2] > 80 && half[2] < 180, "keyed opacity half way at 0.5 s");
+    expect(near(full, 0, 0, 255), "keyed opacity held at 1 after the last key");
+
+    // Position: half size, x from -0.25 to +0.25 of the frame over 2 s.
+    Project slide = p;
+    require(slide.removeKeyframe(*top, KeyParam::Opacity, 0) && slide.removeKeyframe(*top, KeyParam::Opacity, kSecond) &&
+                slide.setClipPlacement(*top, 0, 0, 5000, kPlacementUnity) &&
+                slide.setKeyframe(*top, KeyParam::PosX, {0, -2500, false}) &&
+                slide.setKeyframe(*top, KeyParam::PosX, {2 * kSecond, 2500, false}),
+            "position keys");
+    const fs::path out2 = dir / "slide.mp4";
+    const ExportPlan sp = planExport(slide.timeline(), f, wam::ExportFormat::Mp4H264, ffmpeg, out2, dir / "s");
+    require(sp.error.empty(), sp.error);
+    require(run("slide", sp.command), "slide export");
+    composite_path = out2;
+    const auto early = pixel(0.1, 60, 90), late = pixel(1.9, 60, 90);
+    std::cout << "slide: left at 0.1 s " << early[2] << ", at 1.9 s " << late[2] << '\n';
+    expect(near(early, 0, 0, 255), "keyed position: on the left early");
+    expect(near(late, 255, 0, 0), "keyed position: gone from the left late");
+
+    Project loud = p;
+    const auto sound = loud.appendClip(loud.timeline().tracks.size() - 1, ids[0], 0, kSecond);
+    // (red.mp4 has silent audio: the plan is what is checked.)
+    if (sound && loud.setKeyframe(*sound, KeyParam::Gain, {0, -6000, true}) &&
+        loud.setKeyframe(*sound, KeyParam::Gain, {kSecond / 2, 0, false})) {
+      const std::string g = graphOf(planExport(loud.timeline(), f, wam::ExportFormat::Mp4H264, ffmpeg, dir / "l.mp4", dir / "l"));
+      expect(g.find("volume=eval=frame:volume='pow(10\\,(if(lte(t\\,0.000000)\\,-60.000000") != std::string::npos,
+             "gain keys become a per-frame volume expression in dB");
+    }
+  }
   return failures == 0 ? 0 : 1;
 }
 

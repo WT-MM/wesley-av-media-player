@@ -45,6 +45,8 @@ Item {
         safe: { s: "M1.5 3.5 H14.5 V12.5 H1.5 Z M4 5.5 H12 V10.5 H4 Z" },
         export: { s: "M8 1.8 V9.5 M5 4.8 L8 1.8 L11 4.8 M3 8.5 V13.8 H13 V8.5" },
         importMedia: { s: "M8 1.8 V9.5 M5 6.5 L8 9.5 L11 6.5 M3 8.5 V13.8 H13 V8.5" },
+        keyframe: { s: "M8 2.5 L13.5 8 L8 13.5 L2.5 8 Z" },
+        keyframeOn: { s: "M8 2.5 L13.5 8 L8 13.5 L2.5 8 Z M8 5 L11 8 L8 11 L5 8 Z" },
         trash: { s: "M2.8 4.5 H13.2 M6 4.5 V2.8 H10 V4.5 M4.4 4.5 L5.2 13.6 H10.8 L11.6 4.5" },
         inspector: { s: "M2.5 2.5 H13.5 V13.5 H2.5 Z M10 2.5 V13.5" },
         plus: { s: "M8 3 V13 M3 8 H13" },
