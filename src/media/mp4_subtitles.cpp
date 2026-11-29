@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <optional>
 
 namespace wam::media::mp4 {
 namespace {
@@ -404,11 +405,16 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
     return load;
   }
 
-  const auto toNanoseconds = [&timing](std::uint64_t ticks) -> std::int64_t {
-    // Truncating integer scaling. ticks * 1e9 wraps once ticks exceeds ~1.8e10
-    // (about 2.3 days at a 90 kHz timescale), far past any subtitle track.
-    return static_cast<std::int64_t>(ticks * 1'000'000'000ULL /
-                                     timing.timescale);
+  // Truncating scaling, exact in 128 bits like the Matroska cue loader, or
+  // empty past ~73 years (INT64_MAX / 4, the same ceiling): stts deltas are
+  // untrusted 32-bit values, and 64-bit ticks * 1e9 wrapped within a few
+  // samples into a cue ending before it starts.
+  const auto toNanoseconds =
+      [&timing](std::uint64_t ticks) -> std::optional<std::int64_t> {
+    const unsigned __int128 value =
+        static_cast<unsigned __int128>(ticks) * 1'000'000'000U / timing.timescale;
+    if (value > static_cast<unsigned __int128>(INT64_MAX / 4)) return std::nullopt;
+    return static_cast<std::int64_t>(value);
   };
 
   std::size_t totalTextBytes = 0;
@@ -446,13 +452,16 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
     if (i + 1 < samples.size()) {
       endTicks = std::min(endTicks, samples[i + 1].startTicks);
     }
-    if (endTicks <= entry.startTicks) {
+    const auto start = toNanoseconds(entry.startTicks);
+    const auto end = toNanoseconds(endTicks);
+    // A timescale above 1 GHz can also truncate a one-tick cue to nothing.
+    if (endTicks <= entry.startTicks || !start || !end || *end <= *start) {
       ++load.skipped;
       continue;
     }
     subtitles::Cue cue;
-    cue.startNanoseconds = toNanoseconds(entry.startTicks);
-    cue.endNanoseconds = toNanoseconds(endTicks);
+    cue.startNanoseconds = *start;
+    cue.endNanoseconds = *end;
     totalTextBytes += sample.text.size();
     cue.text = std::move(sample.text);
     load.cues.push_back(std::move(cue));
