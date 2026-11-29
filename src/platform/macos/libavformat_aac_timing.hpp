@@ -1,5 +1,8 @@
 #pragma once
 #include "media/libavformat_cursor.hpp"
+#ifdef __OBJC__
+@class AVURLAsset;  // not imported: AVMediaType collides with FFmpeg's
+#endif
 namespace wam::macos {
 struct LibavformatAacTiming {
   media::MediaTime origin, demuxOrigin, end;
@@ -16,4 +19,9 @@ std::optional<LibavformatAacTiming> proveLibavformatAacTiming(
     const std::filesystem::path&, int trackId,
     const media::LibavformatCursor::Packet&,
     std::shared_ptr<media::SeekableByteReader> reader = nullptr);
+#ifdef __OBJC__
+// An AVURLAsset reading every byte through `reader` (WAMKit's network frame
+// capture). *keepAlive must be retained as long as the asset is used.
+AVURLAsset* readerBackedAsset(std::shared_ptr<media::SeekableByteReader> reader, id* keepAlive);
+#endif
 }

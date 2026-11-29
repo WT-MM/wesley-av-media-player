@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <span>
 
 namespace wam::media::mp4 {
 namespace {
@@ -259,25 +260,46 @@ struct TrackTiming {
       d.substr(name.begin, name.end - name.begin));
 }
 
+// Random access over a file or a SeekableByteReader (network sources).
+class Bytes {
+ public:
+  explicit Bytes(const std::filesystem::path& path) : file_(path, std::ios::binary) {
+    if (file_) {
+      file_.seekg(0, std::ios::end);
+      size_ = static_cast<std::uint64_t>(file_.tellg());
+    }
+  }
+  explicit Bytes(SeekableByteReader& reader) : reader_(&reader), size_(reader.size()) {}
+  [[nodiscard]] bool usable() const { return reader_ || static_cast<bool>(file_); }
+  [[nodiscard]] std::uint64_t size() const { return size_; }
+  [[nodiscard]] bool read(std::uint64_t offset, char* out, std::size_t count) {
+    if (reader_) return reader_->readAt(offset, std::as_writable_bytes(std::span(out, count)));
+    file_.clear();
+    file_.seekg(static_cast<std::streamoff>(offset));
+    return static_cast<bool>(file_.read(out, static_cast<std::streamsize>(count)));
+  }
+
+ private:
+  SeekableByteReader* reader_{nullptr};
+  std::ifstream file_;
+  std::uint64_t size_{0};
+};
+
 // Reads the whole moov box into `out`. Returns false when there is none, when
 // it is larger than kMaximumMoovBytes, or when the file cannot be read.
-[[nodiscard]] bool readMoov(const std::filesystem::path& path,
-                            std::string* out) {
-  std::ifstream file(path, std::ios::binary);
-  if (!file) return false;
-  file.seekg(0, std::ios::end);
-  const auto fileSize = static_cast<std::uint64_t>(file.tellg());
+[[nodiscard]] bool readMoov(Bytes& file, std::string* out) {
+  if (!file.usable()) return false;
+  const auto fileSize = file.size();
   std::uint64_t offset = 0;
   while (offset + kBoxHeader <= fileSize) {
     char header[16];
-    file.seekg(static_cast<std::streamoff>(offset));
-    if (!file.read(header, kBoxHeader)) return false;
+    if (!file.read(offset, header, kBoxHeader)) return false;
     const std::string_view view(header, kBoxHeader);
     std::uint64_t size = readU32(view, 0);
     const std::string_view type = view.substr(4, 4);
     std::uint64_t headerBytes = kBoxHeader;
     if (size == 1) {
-      if (!file.read(header + kBoxHeader, 8)) return false;
+      if (!file.read(offset + kBoxHeader, header + kBoxHeader, 8)) return false;
       size = readU64(std::string_view(header, 16), 8);
       headerBytes = 16;
     } else if (size == 0) {
@@ -287,9 +309,7 @@ struct TrackTiming {
     if (type == "moov") {
       if (size > kMaximumMoovBytes) return false;
       out->assign(static_cast<std::size_t>(size), '\0');
-      file.seekg(static_cast<std::streamoff>(offset));
-      return static_cast<bool>(
-          file.read(out->data(), static_cast<std::streamsize>(size)));
+      return file.read(offset, out->data(), static_cast<std::size_t>(size));
     }
     offset += size;
   }
@@ -345,19 +365,41 @@ SubtitleTrackInventory inspectMp4SubtitleTracksInMemory(
   return inventory;
 }
 
-SubtitleTrackInventory inspectMp4SubtitleTracks(
-    const std::filesystem::path& path) noexcept {
+namespace {
+SubtitleTrackInventory inspect(Bytes& file) noexcept {
   std::string moov;
-  if (!readMoov(path, &moov)) return {};
+  if (!readMoov(file, &moov)) return {};
   return inspectMp4SubtitleTracksInMemory(moov);
 }
+SubtitleTrackLoad load(Bytes& file, std::uint32_t trackId, CancellationToken cancellation) noexcept;
+}  // namespace
 
+SubtitleTrackInventory inspectMp4SubtitleTracks(
+    const std::filesystem::path& path) noexcept {
+  Bytes file(path);
+  return inspect(file);
+}
+SubtitleTrackInventory inspectMp4SubtitleTracks(SeekableByteReader& reader) noexcept {
+  Bytes file(reader);
+  return inspect(file);
+}
 SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
                                        std::uint32_t trackId,
                                        CancellationToken cancellation) noexcept {
+  Bytes file(path);
+  return load(file, trackId, cancellation);
+}
+SubtitleTrackLoad loadMp4SubtitleTrack(SeekableByteReader& reader, std::uint32_t trackId,
+                                       CancellationToken cancellation) noexcept {
+  Bytes file(reader);
+  return load(file, trackId, cancellation);
+}
+
+namespace {
+SubtitleTrackLoad load(Bytes& file, std::uint32_t trackId, CancellationToken cancellation) noexcept {
   SubtitleTrackLoad load;
   std::string moov;
-  if (!readMoov(path, &moov)) {
+  if (!readMoov(file, &moov)) {
     load.error = "no readable moov box";
     return load;
   }
@@ -396,12 +438,6 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
     return load;
   }
 
-  std::ifstream file(path, std::ios::binary);
-  if (!file) {
-    load.error = "file could not be reopened for sample reads";
-    return load;
-  }
-
   const auto toNanoseconds = [&timing](std::uint64_t ticks) -> std::int64_t {
     // Truncating integer scaling. ticks * 1e9 wraps once ticks exceeds ~1.8e10
     // (about 2.3 days at a 90 kHz timescale), far past any subtitle track.
@@ -422,8 +458,7 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
       continue;
     }
     buffer.assign(entry.size, '\0');
-    file.seekg(static_cast<std::streamoff>(entry.offset));
-    if (!file.read(buffer.data(), static_cast<std::streamsize>(entry.size))) {
+    if (!file.read(entry.offset, buffer.data(), entry.size)) {
       ++load.skipped;
       continue;
     }
@@ -460,5 +495,6 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
   load.ok = true;
   return load;
 }
+}  // namespace
 
 }  // namespace wam::media::mp4

@@ -15,9 +15,11 @@
 #include <CoreGraphics/CoreGraphics.h>
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 
+#include "media/byte_source.hpp"
 #include "media/media_time.hpp"
 
 namespace wam::quicklook {
@@ -52,6 +54,7 @@ struct ThumbnailFrame {
 [[nodiscard]] bool copyKeyframeImageAt(const std::filesystem::path& path,
                                        std::optional<media::MediaTime> target,
                                        ThumbnailFrame* out, std::string* error,
-                                       bool exact = false);
+                                       bool exact = false,
+                                       std::shared_ptr<media::SeekableByteReader> reader = nullptr);
 
 }  // namespace wam::quicklook

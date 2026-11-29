@@ -71,6 +71,9 @@ bool SoftwareWmv3Decoder::available() noexcept { return false; }
 #endif
 
 namespace {
+// The byte source of the current copyKeyframeImageAt call when it is not the
+// path (WAMKit's network frames). Per thread, since calls may run in parallel.
+thread_local std::shared_ptr<wam::media::SeekableByteReader> tFrameReader;
 
 using wam::quicklook::ThumbnailFrame;
 using wam::media::MediaCodec;
@@ -484,6 +487,7 @@ bool CopyMatroskaKeyframe(const std::filesystem::path& path,
   MediaSourceOpenOptions options{};
   options.selection.requireVideo = true;
   options.selection.requireAudio = false;
+  options.reader = tFrameReader;
 
   const auto token = DeadlineToken(deadline);
   auto outcome = mkv::prepareMatroskaLocalFile(path, options, token);
@@ -619,6 +623,7 @@ bool CopyMpegTsKeyframe(const std::filesystem::path& path,
   MediaSourceOpenOptions options{};
   options.selection.requireVideo = true;
   options.selection.requireAudio = false;
+  options.reader = tFrameReader;
 
   const auto token = DeadlineToken(deadline);
   auto outcome = ts::prepareMpegTsLocalFile(path, options, token);
@@ -755,8 +760,13 @@ bool copyKeyframeImage(const std::filesystem::path& path, ThumbnailFrame* out,
 
 bool copyKeyframeImageAt(const std::filesystem::path& path,
                          std::optional<media::MediaTime> target,
-                         ThumbnailFrame* out, std::string* error, bool exact) {
+                         ThumbnailFrame* out, std::string* error, bool exact,
+                         std::shared_ptr<media::SeekableByteReader> reader) {
   const Deadline deadline{SteadyClock::now() + kThumbnailBudget};
+  struct Scope {
+    explicit Scope(std::shared_ptr<media::SeekableByteReader> r) { tFrameReader = std::move(r); }
+    ~Scope() { tFrameReader.reset(); }
+  } scope(std::move(reader));
 
   if (const std::optional<media::MediaSourceBackendKind> backend =
           media::containerBackendForExtension(path)) {

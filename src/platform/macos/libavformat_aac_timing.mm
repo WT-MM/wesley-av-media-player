@@ -66,6 +66,14 @@ AVURLAsset* assetFor(const std::filesystem::path& path,
 }
 }  // namespace
 
+AVURLAsset* readerBackedAsset(std::shared_ptr<media::SeekableByteReader> reader, id* keepAlive) {
+  WAMReaderResourceLoader* loader = nil;
+  dispatch_queue_t queue = nil;
+  AVURLAsset* asset = assetFor({}, reader, &loader, &queue);
+  *keepAlive = @[ loader, queue ];
+  return asset;
+}
+
 std::optional<LibavformatAacEdit> inspectLibavformatAacEdit(
     const std::filesystem::path& path, int trackId,
     std::shared_ptr<media::SeekableByteReader> reader) {

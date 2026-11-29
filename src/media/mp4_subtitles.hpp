@@ -104,6 +104,13 @@ struct SubtitleTrackLoad {
     const std::filesystem::path& path, std::uint32_t trackId,
     CancellationToken cancellation = {}) noexcept;
 
+// The same passes over a caller-supplied reader (network sources).
+[[nodiscard]] SubtitleTrackInventory inspectMp4SubtitleTracks(
+    SeekableByteReader& reader) noexcept;
+[[nodiscard]] SubtitleTrackLoad loadMp4SubtitleTrack(
+    SeekableByteReader& reader, std::uint32_t trackId,
+    CancellationToken cancellation = {}) noexcept;
+
 // Unpacks mdhd's 15-bit ISO-639-2 packing (three 5-bit letters, 0x60 based).
 // Exposed for testing.
 [[nodiscard]] std::string unpackIso639Language(std::uint16_t packed);
