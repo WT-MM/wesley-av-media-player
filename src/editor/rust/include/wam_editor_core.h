@@ -1,0 +1,34 @@
+/* The C ABI of src/editor/rust (crate wam-editor-core). Hand-written; the
+ * crate's ffi.rs is the implementation and its tests drive every entry. */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Streaming audio peaks over mono little-endian s16 PCM. */
+typedef struct WamPeaks WamPeaks;
+WamPeaks *wam_peaks_new(uint32_t samples_per_bucket, uint32_t max_buckets);
+void wam_peaks_push(WamPeaks *peaks, const uint8_t *data, size_t len);
+size_t wam_peaks_finish(WamPeaks *peaks);
+/* (min, max) byte pairs, 128 = silence; returns buckets copied. */
+size_t wam_peaks_copy(const WamPeaks *peaks, uint8_t *out, size_t capacity);
+void wam_peaks_free(WamPeaks *peaks);
+
+/* Draws peak pairs into a width x height premultiplied RGBA strip. */
+bool wam_waveform_render(const uint8_t *pairs, size_t buckets, uint32_t width, uint32_t height,
+                         uint32_t rgba, uint8_t *out, size_t out_len);
+
+/* Derived-media cache. */
+enum { WAM_CACHE_FILMSTRIP = 1, WAM_CACHE_PEAKS = 2 };
+uint64_t wam_cache_key(const uint8_t *path, size_t len, uint64_t size, int64_t mtime_ns, uint32_t kind);
+size_t wam_cache_evict(const uint64_t *sizes, const int64_t *last_used, size_t count, uint64_t budget,
+                       uint8_t *marks);
+
+#ifdef __cplusplus
+}
+#endif

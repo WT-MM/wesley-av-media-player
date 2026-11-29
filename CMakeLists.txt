@@ -144,6 +144,7 @@ else()
 endif()
 target_link_libraries(wam_app_core PUBLIC wam_caption_runtime)
 
+include(cmake/EditorRust.cmake)
 include(cmake/NativeTargets.cmake)
 if(APPLE)
   add_subdirectory(third_party/wam-wmcodecs)

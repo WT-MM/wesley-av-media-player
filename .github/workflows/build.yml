@@ -29,6 +29,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      # The timeline editor's Rust core (src/editor/rust). The hosted runners
+      # ship rustup; pin the channel and the lint components ctest runs.
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - uses: ./.github/actions/macos-setup
         with:
           qt: "true"
@@ -167,6 +171,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      # The timeline editor's Rust core (src/editor/rust). The hosted runners
+      # ship rustup; pin the channel and the lint components ctest runs.
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - uses: ./.github/actions/macos-setup
         with:
           qt: "true"
@@ -196,6 +204,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      # The timeline editor's Rust core (src/editor/rust). The hosted runners
+      # ship rustup; pin the channel and the lint components ctest runs.
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - run: grep '^WAM_' packaging/pins.env >> "$GITHUB_ENV"
       - name: Install pinned Qt
         uses: jurplel/install-qt-action@v4
@@ -305,6 +317,7 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-tools
             mingw-w64-ucrt-x86_64-mpv
             mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-rust
       - name: Select Qt SDK and verify media development package
         run: |
           echo "QT_ROOT_DIR=$(cygpath -w /ucrt64)" >> "$GITHUB_ENV"

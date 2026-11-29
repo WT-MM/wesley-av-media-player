@@ -1,0 +1,19 @@
+[package]
+name = "wam-editor-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Low-level compute for WAM's timeline editor: audio peaks, waveform strips, cache keys and eviction."
+
+[lib]
+name = "wam_editor_core"
+crate-type = ["staticlib", "rlib"]
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+debug = false
+
+[profile.dev]
+panic = "abort"

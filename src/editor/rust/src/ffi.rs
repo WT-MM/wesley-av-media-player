@@ -1,0 +1,230 @@
+//! The C ABI (include/wam_editor_core.h). The only module allowed `unsafe`:
+//! each function turns its pointers into slices after checking them for
+//! null and the length for overflow, and nothing here panics across the
+//! boundary (panic = "abort" in Cargo.toml in any case).
+#![allow(unsafe_code)]
+
+use crate::{cache, peaks, waveform};
+use std::slice;
+
+/// Opaque to C: an in-progress peak extraction.
+pub struct WamPeaks {
+    acc: peaks::PeakAccumulator,
+    carry: Option<u8>,
+    done: Option<Vec<peaks::Peak>>,
+}
+
+/// # Safety
+/// `ptr` must be null or valid for `len` reads.
+unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(ptr, len) }
+    }
+}
+
+/// A new extraction over buckets of `samples_per_bucket` samples, keeping at
+/// most `max_buckets`. Free it with wam_peaks_free.
+#[no_mangle]
+pub extern "C" fn wam_peaks_new(samples_per_bucket: u32, max_buckets: u32) -> *mut WamPeaks {
+    Box::into_raw(Box::new(WamPeaks {
+        acc: peaks::PeakAccumulator::new(samples_per_bucket as usize, max_buckets as usize),
+        carry: None,
+        done: None,
+    }))
+}
+
+/// Feeds little-endian s16 mono PCM bytes. Ignored after wam_peaks_finish.
+///
+/// # Safety
+/// `peaks` from wam_peaks_new; `data` valid for `len` reads (or null).
+#[no_mangle]
+pub unsafe extern "C" fn wam_peaks_push(p: *mut WamPeaks, data: *const u8, len: usize) {
+    let Some(p) = (unsafe { p.as_mut() }) else {
+        return;
+    };
+    if p.done.is_none() {
+        let data = unsafe { bytes(data, len) };
+        p.acc.push_bytes(&mut p.carry, data);
+    }
+}
+
+/// Ends the stream; returns the bucket count. Idempotent.
+///
+/// # Safety
+/// `p` from wam_peaks_new.
+#[no_mangle]
+pub unsafe extern "C" fn wam_peaks_finish(p: *mut WamPeaks) -> usize {
+    let Some(p) = (unsafe { p.as_mut() }) else {
+        return 0;
+    };
+    if p.done.is_none() {
+        let acc = std::mem::replace(&mut p.acc, peaks::PeakAccumulator::new(1, 0));
+        p.done = Some(acc.finish());
+    }
+    p.done.as_ref().map_or(0, Vec::len)
+}
+
+/// Copies up to `capacity` buckets as (min, max) byte pairs into `out`
+/// (2 * capacity bytes). Returns the buckets copied; 0 before finish.
+///
+/// # Safety
+/// `p` from wam_peaks_new; `out` valid for 2 * capacity writes.
+#[no_mangle]
+pub unsafe extern "C" fn wam_peaks_copy(
+    p: *const WamPeaks,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    let (Some(p), false) = (unsafe { p.as_ref() }, out.is_null()) else {
+        return 0;
+    };
+    let Some(done) = &p.done else { return 0 };
+    let n = done.len().min(capacity);
+    let Some(len) = n.checked_mul(2) else {
+        return 0;
+    };
+    let out = unsafe { slice::from_raw_parts_mut(out, len) };
+    for (pair, peak) in out.chunks_exact_mut(2).zip(done) {
+        pair[0] = peak.min;
+        pair[1] = peak.max;
+    }
+    n
+}
+
+/// # Safety
+/// `p` from wam_peaks_new, or null; not used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn wam_peaks_free(p: *mut WamPeaks) {
+    if !p.is_null() {
+        drop(unsafe { Box::from_raw(p) });
+    }
+}
+
+/// Renders `buckets` (min, max) pairs into a width x height premultiplied
+/// RGBA strip in `rgba` (0xRRGGBBAA). False when sizes disagree.
+///
+/// # Safety
+/// `pairs` valid for 2 * buckets reads; `out` for `out_len` writes.
+#[no_mangle]
+pub unsafe extern "C" fn wam_waveform_render(
+    pairs: *const u8,
+    buckets: usize,
+    width: u32,
+    height: u32,
+    rgba: u32,
+    out: *mut u8,
+    out_len: usize,
+) -> bool {
+    let Some(pair_len) = buckets.checked_mul(2) else {
+        return false;
+    };
+    if out.is_null() || (pairs.is_null() && buckets != 0) {
+        return false;
+    }
+    let raw = unsafe { bytes(pairs, pair_len) };
+    let peaks: Vec<peaks::Peak> = raw
+        .chunks_exact(2)
+        .map(|p| peaks::Peak {
+            min: p[0],
+            max: p[1],
+        })
+        .collect();
+    let out = unsafe { slice::from_raw_parts_mut(out, out_len) };
+    waveform::render(&peaks, width as usize, height as usize, rgba, out)
+}
+
+/// See cache::key.
+///
+/// # Safety
+/// `path` valid for `len` reads.
+#[no_mangle]
+pub unsafe extern "C" fn wam_cache_key(
+    path: *const u8,
+    len: usize,
+    size: u64,
+    mtime_ns: i64,
+    kind: u32,
+) -> u64 {
+    cache::key(unsafe { bytes(path, len) }, size, mtime_ns, kind)
+}
+
+/// See cache::evict: sets marks[i] to 1 for each entry to delete.
+///
+/// # Safety
+/// Each array valid for `count` elements.
+#[no_mangle]
+pub unsafe extern "C" fn wam_cache_evict(
+    sizes: *const u64,
+    last_used: *const i64,
+    count: usize,
+    budget: u64,
+    marks: *mut u8,
+) -> usize {
+    if count == 0 || sizes.is_null() || last_used.is_null() || marks.is_null() {
+        return 0;
+    }
+    let sizes = unsafe { slice::from_raw_parts(sizes, count) };
+    let last_used = unsafe { slice::from_raw_parts(last_used, count) };
+    let marks = unsafe { slice::from_raw_parts_mut(marks, count) };
+    let mut flags = vec![false; count];
+    let n = cache::evict(sizes, last_used, budget, &mut flags);
+    for (m, f) in marks.iter_mut().zip(flags) {
+        *m = u8::from(f);
+    }
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_through_the_abi() {
+        let pcm: Vec<u8> = [0i16, 1000, -1000, 0]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        unsafe {
+            let p = wam_peaks_new(2, 100);
+            wam_peaks_push(p, pcm.as_ptr(), 3); // split mid-sample
+            wam_peaks_push(p, pcm.as_ptr().add(3), pcm.len() - 3);
+            assert_eq!(wam_peaks_finish(p), 2);
+            assert_eq!(wam_peaks_finish(p), 2);
+            let mut out = [0u8; 4];
+            assert_eq!(wam_peaks_copy(p, out.as_mut_ptr(), 2), 2);
+            assert_eq!(
+                out,
+                [
+                    peaks::level(0),
+                    peaks::level(1000),
+                    peaks::level(-1000),
+                    peaks::level(0)
+                ]
+            );
+            let mut strip = vec![0u8; 2 * 4 * 4];
+            assert!(wam_waveform_render(
+                out.as_ptr(),
+                2,
+                2,
+                4,
+                0x000000ff,
+                strip.as_mut_ptr(),
+                strip.len()
+            ));
+            assert!(!wam_waveform_render(
+                out.as_ptr(),
+                2,
+                2,
+                4,
+                0,
+                strip.as_mut_ptr(),
+                3
+            ));
+            wam_peaks_free(p);
+            wam_peaks_free(std::ptr::null_mut());
+            assert_eq!(wam_peaks_copy(std::ptr::null(), out.as_mut_ptr(), 2), 0);
+        }
+    }
+}
