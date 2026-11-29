@@ -12,6 +12,10 @@
 #include "media/matroska_subtitles.hpp"
 #include "media/matroska_vorbis.hpp"
 #include "media/mp4_subtitles.hpp"
+#include "media/mpegts_packet.hpp"
+#include "media/native_media_clock.hpp"
+#include "media/native_playback_contract.hpp"
+#include "media/playback_router.hpp"
 #include "media/subtitle_text.hpp"
 #include "media/tx3g_text.hpp"
 
@@ -29,6 +33,7 @@
 
 #include "support/ebml_builder.hpp"
 #include "support/expect.hpp"
+#include "support/fake_host_clock.hpp"
 
 #define CHECK(...) EXPECT((__VA_ARGS__))
 
@@ -246,6 +251,137 @@ void matroskaSubtitleTimeOverflows() {
   CHECK(load.cues.empty());
 }
 
+namespace router = playback_router;
+namespace native = native_playback;
+
+// Drives a fresh router to NativeActive and returns the run-state command
+// the backend is executing.
+native::SetRunState activate(router::PlaybackRouter& machine) {
+  const auto prepare = machine.open(
+      {{7}, router::Route::NativeEligibleLocal, 0.0, false}, {1});
+  REQUIRE(prepare.action);
+  const auto start = machine.onNativePrepared(
+      {prepare.action->prepare.stamp, prepare.action->prepare.sourceKey,
+       {120.0, true, true}, prepare.action->prepare.reservedGeneration},
+      {2});
+  REQUIRE(start.action);
+  const auto run = machine.onNativeStarted(
+      {start.action->start.stamp, start.action->start.preparedGeneration, 0},
+      {3});
+  REQUIRE(run.action && machine.snapshot().state == router::State::NativeActive);
+  return run.action->runState;
+}
+
+// M7. An Ended the backend has published is never lost. The session stamps
+// Ended with the run-state command it observed (serial S). If the host
+// changes the rate before that fact is drained, the router moves to S + 1,
+// the session answers the new command with Ignored because it has already
+// ended (native_media_session.mm, setRunState: `if (published.liveFailed ||
+// published.ended) return Ignored;`) and never re-publishes, and the router
+// then discards Ended{S} as stale. The same holds for Failed. This case
+// exercises the router half; the session half is by reading.
+void routerDropsEndedAfterRateChange() {
+  router::PlaybackRouter machine;
+  const auto running = activate(machine);
+  // The backend reaches end of stream while executing `running`...
+  const native::Ended ended{running.stamp, running.generation, 120.0};
+  // ...and the user nudges the speed before the main thread drains it.
+  const auto rated = machine.setRate(1.5, {4});
+  REQUIRE(rated.status == router::Status::Applied && rated.action);
+  const auto delivered = machine.onNativeEnded(ended, {5});
+  CHECK(delivered.status == router::Status::Applied);
+  CHECK(machine.snapshot().state == router::State::NativeEnded);
+}
+
+// M8. An open the router reports as Applied is eventually started. In
+// NativeStopFailed it is queued and nothing ever serves the queue: the only
+// exit, abandonNativeAfterSynchronousRetirement, discards it.
+void routerSwallowsOpenAfterFailedStop() {
+  router::PlaybackRouter machine;
+  static_cast<void>(activate(machine));
+  const auto stop = machine.stop({4});
+  REQUIRE(stop.action && stop.action->kind == router::ActionKind::NativeStop);
+  REQUIRE(machine.onNativeFailed(
+              {stop.action->stop.stamp, native::FailureReason::Stop}, {5})
+              .status == router::Status::Applied);
+  REQUIRE(machine.snapshot().state == router::State::NativeStopFailed);
+  const auto open = machine.open(
+      {{8}, router::Route::NativeEligibleLocal, 0.0, false}, {6});
+  REQUIRE(open.status == router::Status::Applied);
+  const auto abandoned = machine.abandonNativeAfterSynchronousRetirement({7});
+  // Either the abandon starts the queued open, or the queue survives it.
+  CHECK(abandoned.action.has_value() || machine.snapshot().hasPendingOpen);
+}
+
+// M9. A running clock snapshot is a valid AudioClockProof. valid() requires
+// routeForRate(rate) == NativeVersion1 with no tolerance, but a running
+// snapshot's rate is the measured slope of a segment whose host span is
+// quantised to whole ticks, so at exactly 4.0x it can read 4.00000025 and
+// the session drops the position proof.
+void runningClockRateFailsItsOwnProof() {
+  FakeHostClock host;
+  NativeMediaClock clock(host.seam(1'000'000'000));
+  const native::PlaybackRateRatio fourTimes{4, 1};
+  REQUIRE(clock.anchor(1, {0, 1}, fourTimes, false));
+  REQUIRE(clock.runAtHostTicks(1, 1000, fourTimes));
+  // 2048 media frames at 48 kHz played at 4x last 10'666'666.67 ns.
+  const auto mediaEnd = mediaTimeSecondsAtFrame({0, 1}, 2048, 48000);
+  REQUIRE(mediaEnd);
+  const auto admission = clock.observeSegment(
+      1, {1, 1000, 1000 + 10'666'666, 0.0, *mediaEnd,
+          NativeMediaSegmentContinuity::Discontinuous});
+  REQUIRE(nativeMediaSegmentAccepted(admission));
+  host.ticks.store(5'001'000);
+  const auto snapshot = clock.sample();
+  REQUIRE(snapshot.valid && snapshot.running);
+  CHECK(native::routeForRate(snapshot.rate) == native::RateRoute::NativeVersion1);
+}
+
+using namespace wam::media::mpegts;
+
+std::vector<std::byte> bytesOf(std::initializer_list<unsigned> values) {
+  std::vector<std::byte> bytes;
+  for (const auto value : values) bytes.push_back(static_cast<std::byte>(value));
+  return bytes;
+}
+
+// P8. A NAL ends where the next start code's zero run begins. Annex B allows
+// any number of trailing_zero_8bits before a start code; only one is trimmed
+// (mpegts_packet.cpp:688), so a parameter set followed by `00 00 00 00 01`
+// keeps a trailing zero and the strict RBSP check later refuses the stream.
+void annexBKeepsTrailingZeros() {
+  const auto unit = bytesOf({0x00, 0x00, 0x01, 0x67, 0xAA, 0x00, 0x00, 0x00,
+                             0x00, 0x01, 0x68, 0xBB});
+  AnnexBNal nal;
+  REQUIRE(nextAnnexBNal(unit, 0, MediaCodec::H264, nal));
+  CHECK(nal.size == 2);  // 67 AA
+}
+
+// P9. The key-frame verdict and the converted sample agree on which NALs an
+// access unit holds. An empty NAL (`00 00 01` directly followed by another
+// start code) stops the converter but not the scanner, so a unit reported as
+// a key frame converts to a sample without its IDR slice.
+void annexBZeroLengthNalDropsSlice() {
+  const auto unit = bytesOf({0x00, 0x00, 0x01, 0x09, 0xF0, 0x00, 0x00, 0x01,
+                             0x00, 0x00, 0x01, 0x65, 0x88, 0x80});
+  const auto scan = scanAccessUnit(unit, MediaCodec::H264);
+  const auto converted = annexBToAvccSize(unit, MediaCodec::H264);
+  // AUD (4 + 2) plus IDR slice (4 + 3) when the slice is kept.
+  CHECK(!scan.keyFrame || converted >= 13);
+}
+
+// P10. Every legal PES header is decoded. PES_header_data_length is an
+// eight-bit field (0..255); values above 246 are refused as Malformed
+// because the total header size is stored in a uint8.
+void pesHeaderLengthAbove246Refused() {
+  std::vector<std::byte> pes = bytesOf({0x00, 0x00, 0x01, 0xE0, 0x00, 0x00,
+                                        0x80, 0x80, 250, 0x21, 0x00, 0x01,
+                                        0x00, 0x01});
+  pes.resize(9 + 250 + 4, std::byte{0xFF});  // stuffing, then payload
+  PesHeader header;
+  CHECK(decodePesHeader(pes, header) == PesStatus::Ok);
+}
+
 struct Case {
   const char* name;
   void (*run)();
@@ -259,6 +395,12 @@ constexpr Case kCases[] = {
     {"tx3g-spans-ignore-trimmed-prefix", tx3gSpansIgnoreTrimmedPrefix},
     {"tx3g-style-cap-is-per-box", tx3gStyleCapIsPerBox},
     {"matroska-subtitle-time-overflows", matroskaSubtitleTimeOverflows},
+    {"router-drops-ended-after-rate-change", routerDropsEndedAfterRateChange},
+    {"router-swallows-open-after-failed-stop", routerSwallowsOpenAfterFailedStop},
+    {"running-clock-rate-fails-its-own-proof", runningClockRateFailsItsOwnProof},
+    {"annexb-keeps-trailing-zeros", annexBKeepsTrailingZeros},
+    {"annexb-zero-length-nal-drops-slice", annexBZeroLengthNalDropsSlice},
+    {"pes-header-length-above-246-refused", pesHeaderLengthAbove246Refused},
 };
 
 }  // namespace

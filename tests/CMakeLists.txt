@@ -308,7 +308,7 @@ if(TARGET wam_native_core)
 
   # Implicit-invariant checks catalogued in docs/invariants.md: exhaustive
   # enumerations of small domains plus seeded property sweeps.
-  foreach(WAM_INVARIANT_AREA IN ITEMS time ring bitreader)
+  foreach(WAM_INVARIANT_AREA IN ITEMS time ring bitreader router)
     add_executable(wam_invariants_${WAM_INVARIANT_AREA}_test
       invariants_${WAM_INVARIANT_AREA}_test.cpp)
     target_link_libraries(wam_invariants_${WAM_INVARIANT_AREA}_test PRIVATE
@@ -338,7 +338,13 @@ if(TARGET wam_native_core)
       cue-lookup-misses-covering-cue
       tx3g-spans-ignore-trimmed-prefix
       tx3g-style-cap-is-per-box
-      matroska-subtitle-time-overflows)
+      matroska-subtitle-time-overflows
+      router-drops-ended-after-rate-change
+      router-swallows-open-after-failed-stop
+      running-clock-rate-fails-its-own-proof
+      annexb-keeps-trailing-zeros
+      annexb-zero-length-nal-drops-slice
+      pes-header-length-above-246-refused)
     add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
       COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
     set_tests_properties(invariants_counterexample_${WAM_COUNTEREXAMPLE}
