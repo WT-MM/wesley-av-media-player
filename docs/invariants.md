@@ -32,8 +32,8 @@ run.
 | PROVED-EXHAUSTIVE | 11 |
 | PROVED-BY-ARGUMENT | 41 |
 | TESTED | 14 |
-| COUNTEREXAMPLE | 14 |
-| FIXED | 1 |
+| COUNTEREXAMPLE | 13 |
+| FIXED | 2 |
 | UNKNOWN | 26 |
 
 ## Counterexamples
@@ -50,7 +50,7 @@ entry (`invariants_counterexample_<name>`).
 
 ### P2. Every MP4 box walk terminates
 - Relied on by `inspectMp4SubtitleTracks`, `inspectMp4SubtitleTracksInMemory`, `loadMp4SubtitleTrack` (all `noexcept`, no cancellation probe inside the walk).
-- Verdict: **COUNTEREXAMPLE** (`mp4-largesize-wrap-never-terminates`).
+- Verdict: **FIXED** (was COUNTEREXAMPLE `mp4-largesize-wrap-never-terminates`; fixed by "Check MP4 box sizes against the remaining extent": both box walks, `forEachBox` and the file-level `readMoov` walk, now test `size > end - offset`, which cannot wrap because the loop condition keeps `offset <= end`).
 - `src/media/mp4_subtitles.cpp:56`: `if (size < header || offset + size > end) return;` adds two 64-bit values. A `largesize` of 2^64 - 16 at offset 16 wraps the sum to 0, passes, and `offset += size` rewinds to the first box.
 - Input: 32 bytes — a 16-byte `free` box, then `00 00 00 01 "free" FF FF FF FF FF FF FF F0`. The call never returns (the test gives it 3 s under a watchdog thread).
 - Reachability: hostile file only. Effect is a hung worker, with the file's subtitle inventory never arriving. `src/media/libavformat_cursor.cpp:256` does the same check without the wrap.

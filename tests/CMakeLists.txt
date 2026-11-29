@@ -332,7 +332,6 @@ if(TARGET wam_native_core)
   target_compile_options(wam_invariants_counterexamples_test PRIVATE
     -Wall -Wextra -Wpedantic)
   foreach(WAM_COUNTEREXAMPLE IN ITEMS
-      mp4-largesize-wrap-never-terminates
       cue-lookup-depends-on-hint
       cue-lookup-misses-covering-cue
       tx3g-spans-ignore-trimmed-prefix
@@ -352,7 +351,8 @@ if(TARGET wam_native_core)
 
   # Fixed counterexamples, kept as ordinary regression tests.
   foreach(WAM_COUNTEREXAMPLE IN ITEMS
-      vorbis-lacing-reads-past-span)
+      vorbis-lacing-reads-past-span
+      mp4-largesize-wrap-never-terminates)
     add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
       COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
   endforeach()
