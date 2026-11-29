@@ -16,7 +16,10 @@ import QtQuick.Window
 // the menu items themselves (AppMenuBar.qml).
 //
 // With `window` null (no window open) every command is disabled and unchecked
-// and keeps its label, which is what the app-level menu bar shows then.
+// and keeps its label, which is what the app-level menu bar shows then --
+// except openEditor, which is app-level and needs no window.
+//
+// `Command` is also the timeline editor's command type (EditorActions.qml).
 QtObject {
     id: actions
 
@@ -30,6 +33,8 @@ QtObject {
         property string text
         // The Shortcut sequence ("window") or the key's name ("stage").
         property string key
+        // Further sequences bound to the same command (Delete and Backspace).
+        property var alternateKeys: []
         // The key as people call it, for tooltips.
         property string keyName: key
         // Shown after the menu label, for keys only the menu can teach.
@@ -270,6 +275,11 @@ QtObject {
         enabled: actions.hasWindow
         onActivated: appHost.hideAndPauseAll()
     }
+    // The timeline editor is one app-level window (WindowManager::showEditor).
+    readonly property Command openEditor: Command {
+        text: "Timeline Editor"
+        onActivated: appHost.showEditor()
+    }
     readonly property Command closeWindow: Command {
         text: "Close Window"
         enabled: actions.hasWindow
@@ -280,7 +290,7 @@ QtObject {
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
         leaveFullScreen, actualSize, fitToScreen, fillScreenPadded, windowHugsVideo, vivid,
-        theater, hideAndPauseAll, closeWindow
+        theater, hideAndPauseAll, openEditor, closeWindow
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

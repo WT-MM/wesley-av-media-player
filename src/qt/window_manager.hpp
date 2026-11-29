@@ -22,6 +22,7 @@ class QTimer;
 
 namespace wam::qt {
 
+class EditorController;
 class MacWindowChrome;
 class PlayerController;
 class WindowManager;
@@ -137,6 +138,12 @@ public:
   // store. Called for every window at each persistence checkpoint.
   void rememberTrackedPosition();
 
+  // The timeline editor's monitor (EditorController). It is never claimed
+  // by an open, and it neither remembers nor restores resume positions: its
+  // source and position belong to the timeline, not to the user's viewing.
+  void setEditorViewer(bool viewer) { editor_viewer_ = viewer; }
+  [[nodiscard]] bool editorViewer() const { return editor_viewer_; }
+
 private:
   void wireResumeTracking();
   void applyPendingResume();
@@ -153,6 +160,7 @@ private:
   // The remembered position to resume this media at, until it applies or the
   // user seeks first.
   std::optional<double> pending_resume_;
+  bool editor_viewer_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -173,6 +181,9 @@ class WindowManager final : public QObject {
   Q_PROPERTY(int windowCount READ windowCount NOTIFY windowCountChanged)
   Q_PROPERTY(
       bool darkAppearance READ darkAppearance NOTIFY darkAppearanceChanged)
+  // The timeline editor window has focus: the per-window menu items then
+  // stand down (focusedWindow is null) and File > Close closes the editor.
+  Q_PROPERTY(bool editorActive READ editorActive NOTIFY focusChanged)
 
 public:
   WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
@@ -183,6 +194,7 @@ public:
   WindowManager &operator=(const WindowManager &) = delete;
 
   [[nodiscard]] ::wam::StateStore &stateStore() { return store_; }
+  [[nodiscard]] QQmlEngine &engine() { return engine_; }
 
   // Installs the one desktop menu bar (qml/AppMenu.qml). It belongs to the
   // application rather than to any window, so it survives the last window
@@ -243,6 +255,16 @@ public:
   // gesture are indistinguishable.
   Q_INVOKABLE void pauseAll();
 
+  // The one timeline editor (qml/EditorWindow.qml), created on first use and
+  // kept, with its project, until quit.
+  Q_INVOKABLE void showEditor();
+  Q_INVOKABLE void closeEditor();
+  [[nodiscard]] EditorController *editor() const { return editor_; }
+  [[nodiscard]] bool editorActive() const { return editor_active_; }
+  void noteEditorActive(bool active);
+  // A player window for the editor to drive; see PlayerWindow::setEditorViewer.
+  PlayerWindow *createViewerWindow();
+
 signals:
   void focusChanged();
   void windowCountChanged();
@@ -270,6 +292,8 @@ private:
   QPointer<PlayerWindow> focused_;
   PlayerWindow *last_created_ = nullptr;
   bool tearing_down_ = false;
+  EditorController *editor_ = nullptr;
+  bool editor_active_ = false;
 };
 
 } // namespace wam::qt

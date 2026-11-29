@@ -1,5 +1,6 @@
 #include "test_seams.hpp"
 
+#include "editor_controller.hpp"
 #include "macos_window_chrome.hpp"
 #include "native_benchmark_telemetry.hpp"
 #include "qt/native_playback_owner.hpp"
@@ -324,6 +325,56 @@ void triggerAction(const VerbContext &c, const QString &name) {
     qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: command not taken:" << name;
 }
 
+// The editor verbs need the editor; a script that drives one before `editor`
+// gets a named error, not a crash.
+EditorController *editorOf(const VerbContext &c) {
+  EditorController *editor = c.windows.editor();
+  if (editor == nullptr)
+    qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no editor for" << c.fields.join(QLatin1Char(':'));
+  return editor;
+}
+
+// The editor's model as one line: every clip (seconds), the transport and
+// what its viewer is showing.
+void reportEditor(const EditorController &editor) {
+  QJsonArray tracks;
+  QStringList summary;
+  for (const QVariant &track : editor.tracks()) {
+    const QVariantMap map = track.toMap();
+    QJsonArray clips;
+    QStringList names;
+    for (const QVariant &clip : map.value(QStringLiteral("clips")).toList()) {
+      const QVariantMap c = clip.toMap();
+      clips.append(QJsonObject{{"id", c.value("id").toInt()}, {"media", c.value("mediaId").toInt()},
+                               {"name", c.value("name").toString()}, {"start", c.value("start").toDouble()},
+                               {"dur", c.value("duration").toDouble()}, {"in", c.value("inPoint").toDouble()},
+                               {"out", c.value("outPoint").toDouble()}});
+      names.append(QStringLiteral("%1@%2+%3").arg(c.value("id").toInt()).arg(c.value("start").toDouble())
+                       .arg(c.value("duration").toDouble()));
+    }
+    tracks.append(clips);
+    summary.append(map.value(QStringLiteral("name")).toString() + QLatin1Char('[') + names.join(QLatin1Char(' ')) +
+                   QLatin1Char(']'));
+  }
+  const PlayerWindow *viewer = editor.viewer();
+  const PlayerController *player = viewer != nullptr ? viewer->controller() : nullptr;
+  Report(QLatin1StringView("EDITOR"))
+      .add("duration", editor.duration(), 4)
+      .add("playhead", editor.playhead(), 4)
+      .add("selected", editor.selectedClip())
+      .add("undo", editor.canUndo())
+      .add("redo", editor.canRedo())
+      .add("dirty", editor.dirty())
+      .add("media", int(editor.media().size()))
+      .add("exporting", editor.exporting())
+      .add("playing", editor.playing())
+      .add("vsource", player != nullptr ? QFileInfo(player->source().toLocalFile()).fileName() : QString())
+      .add("vpos", player != nullptr ? player->position() : -1.0, 4)
+      .add("vpaused", player != nullptr ? player->paused() : true)
+      .add("tracks", summary.join(QLatin1Char(' ')), tracks)
+      .add("status", editor.status());
+}
+
 struct Verb {
   QLatin1StringView name;
   void (*run)(const VerbContext &);
@@ -511,6 +562,73 @@ constexpr Verb kVerbs[] = {
          }
        }
        qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no menu item" << label;
+     }},
+    // editor: open the timeline editor (WindowManager::showEditor).
+    {QLatin1StringView("editor"), [](const VerbContext &c) { c.windows.showEditor(); }},
+    // editoradd:<path>: import into the bin and append to the timeline.
+    {QLatin1StringView("editoradd"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) e->importMedia(c.resolve(c.tail(1)), true);
+     }},
+    // editorplayhead:<seconds>: put the playhead there (the viewer follows).
+    {QLatin1StringView("editorplayhead"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) e->setPlayhead(c.number(1));
+     }},
+    // editoraction:<name>: trigger an EditorActions command (qml/EditorActions.qml).
+    {QLatin1StringView("editoraction"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       QVariant taken;
+       if (e != nullptr && (e->window() == nullptr ||
+                            !QMetaObject::invokeMethod(e->window(), "triggerAction", Q_RETURN_ARG(QVariant, taken),
+                                                       Q_ARG(QVariant, c.fields.value(1))) ||
+                            !taken.toBool()))
+         qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: editor command not taken:" << c.fields.value(1);
+     }},
+    // editorselect:<track>:<index>: select a clip by its place.
+    {QLatin1StringView("editorselect"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) {
+         const auto &tracks = e->timeline().tracks;
+         const auto t = std::size_t(c.fields.value(1).toInt());
+         const auto i = std::size_t(c.fields.value(2).toInt());
+         e->select(t < tracks.size() && i < tracks[t].clips.size() ? int(tracks[t].clips[i].id) : 0);
+       }
+     }},
+    // editormove:<track>:<index>:<seconds>: drop that clip at <seconds>.
+    {QLatin1StringView("editormove"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) {
+         const auto &tracks = e->timeline().tracks;
+         const auto t = std::size_t(c.fields.value(1).toInt());
+         const auto i = std::size_t(c.fields.value(2).toInt());
+         if (t < tracks.size() && i < tracks[t].clips.size())
+           e->moveClip(int(tracks[t].clips[i].id), int(t), c.number(3));
+       }
+     }},
+    // editorformat:<n>: the export preset (ExportFormat's value).
+    {QLatin1StringView("editorformat"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) e->setExportFormat(c.fields.value(1).toInt());
+     }},
+    // editorexport:<path> / editorsave:<path> / editoropen:<path>, without panels.
+    {QLatin1StringView("editorexport"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) e->exportTo(QUrl::fromLocalFile(c.tail(1)));
+     }},
+    {QLatin1StringView("editorsave"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) e->saveProjectAs(QUrl::fromLocalFile(c.tail(1)));
+     }},
+    {QLatin1StringView("editoropen"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) e->openProject(QUrl::fromLocalFile(c.tail(1)));
+     }},
+    // editorreport: one WAM_TEST_EDITOR line.
+    {QLatin1StringView("editorreport"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) reportEditor(*e);
+     }},
+    // editorgrab:<path>: the editor window's QML scene to a PNG.
+    {QLatin1StringView("editorgrab"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr || e->window() == nullptr) return;
+       const QImage image = e->window()->grabWindow();
+       const QString path = c.tail(1);
+       Report(QLatin1StringView("EDITOR_GRAB"))
+           .add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
+           .add("saved", !image.isNull() && image.save(path)).add("path", path);
      }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},
@@ -745,6 +863,16 @@ void startCaptionHeartbeat(QGuiApplication &app, PlayerController *player) {
 }
 
 } // namespace
+
+void watchEditorForTests(EditorController &editor) {
+  QObject::connect(&editor, &EditorController::importFinished, &editor, [](const QString &path, bool ok) {
+    Report(QLatin1StringView("EDITOR_IMPORT")).add("ok", ok).add("name", QFileInfo(path).fileName());
+  });
+  QObject::connect(&editor, &EditorController::exportFinished, &editor, [&editor](bool ok, const QString &message) {
+    Report(QLatin1StringView("EDITOR_EXPORT")).add("ok", ok).add("message", message);
+    reportEditor(editor);
+  });
+}
 
 bool loadTestSeams() {
   if (!NativeBenchmarkTelemetry::instance().enabled())

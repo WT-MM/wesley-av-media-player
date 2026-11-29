@@ -1,6 +1,7 @@
 #include "media/startup_benchmark.hpp"
 #include "window_manager.hpp"
 
+#include "editor_controller.hpp"
 #include "player_controller.hpp"
 #include "state_store.hpp"
 #include "test_seams.hpp"
@@ -181,7 +182,7 @@ PlayerWindow::~PlayerWindow() {
 }
 
 bool PlayerWindow::claimableFor(const QUrl &source) const {
-  return controller_ != nullptr && controller_->claimableFor(source);
+  return !editor_viewer_ && controller_ != nullptr && controller_->claimableFor(source);
 }
 
 bool PlayerWindow::open(const QUrl &source) {
@@ -234,7 +235,7 @@ void PlayerWindow::cascadeFrom(const PlayerWindow &previous) {
 }
 
 void PlayerWindow::rememberPosition(const ResumeSnapshot &snapshot) {
-  if (snapshot.local_source.isEmpty() || !snapshot.position_observed)
+  if (editor_viewer_ || snapshot.local_source.isEmpty() || !snapshot.position_observed)
     return;
   ::wam::StateStore &store = manager_.stateStore();
   const std::string key = persistentKey(snapshot.local_source);
@@ -329,7 +330,7 @@ void PlayerWindow::wireResumeTracking() {
         tracked_local_source.isEmpty()
             ? 0.0
             : store.positionFor(persistentKey(tracked_local_source));
-    if (remembered >= kResumeMarginSeconds) {
+    if (remembered >= kResumeMarginSeconds && !editor_viewer_) {
       pending_resume_ = remembered;
       applyPendingResume();
     }
@@ -475,9 +476,11 @@ bool WindowManager::openUrl(const QUrl &source) {
 }
 
 void WindowManager::noteFocused(PlayerWindow *window) {
-  if (focused_.data() == window)
+  if (focused_.data() == window && !(window != nullptr && editor_active_))
     return;
   focused_ = window;
+  if (window != nullptr)
+    editor_active_ = false;
   emit focusChanged();
 }
 
@@ -511,6 +514,11 @@ void WindowManager::noteClosed(PlayerWindow *window) {
 
 void WindowManager::closeAllWindows() {
   tearing_down_ = true;
+  // The editor first: it closes its viewer and cancels its export while the
+  // windows it refers to still exist.
+  delete editor_;
+  editor_ = nullptr;
+  editor_active_ = false;
   const QList<PlayerWindow *> doomed = windows_;
   windows_.clear();
   focused_ = nullptr;
@@ -528,6 +536,8 @@ void WindowManager::closeAllWindows() {
 PlayerWindow *WindowManager::focusedPlayerWindow() const {
   if (focused_)
     return focused_.data();
+  if (editor_active_)
+    return nullptr;
   return windows_.isEmpty() ? nullptr : windows_.constLast();
 }
 
@@ -585,6 +595,33 @@ void WindowManager::openMedia() {
   if (window == nullptr || window->qmlRoot() == nullptr)
     return;
   QMetaObject::invokeMethod(window->qmlRoot(), "openMediaInNewWindow");
+}
+
+void WindowManager::showEditor() {
+  if (editor_ == nullptr)
+    editor_ = new EditorController(*this, this);
+  editor_->show();
+}
+
+void WindowManager::closeEditor() {
+  if (editor_ != nullptr && editor_->window() != nullptr)
+    editor_->window()->close();
+}
+
+void WindowManager::noteEditorActive(bool active) {
+  if (active == editor_active_ && (!active || focused_.isNull()))
+    return;
+  editor_active_ = active;
+  if (active)
+    focused_ = nullptr;
+  emit focusChanged();
+}
+
+PlayerWindow *WindowManager::createViewerWindow() {
+  PlayerWindow *window = createWindow();
+  if (window != nullptr)
+    window->setEditorViewer(true);
+  return window;
 }
 
 void WindowManager::pauseAll() {

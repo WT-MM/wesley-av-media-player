@@ -35,6 +35,10 @@ Platform.MenuBar {
     // The focused window's commands, or every command disabled with no window.
     readonly property PlayerActions commands: root.hasWindow ? root.appRoot.actions : idleCommands
     readonly property PlayerActions idleCommands: PlayerActions { window: null }
+    readonly property PlayerActions.Command editorClose: PlayerActions.Command {
+        text: "Close Editor"
+        onActivated: root.host.closeEditor()
+    }
 
     Platform.Menu {
         // macOS replaces this title with the application's real name in the
@@ -76,9 +80,16 @@ Platform.MenuBar {
             // player's own click.
             onTriggered: root.host.openMedia()
         }
-        Platform.MenuSeparator {}
         ActionMenuItem {
-            command: root.commands.closeWindow
+            command: root.commands.openEditor
+            shortcut: "Ctrl+Shift+E"
+        }
+        Platform.MenuSeparator {}
+        // Follows the editor while it has focus: Cmd-W is a menu key
+        // equivalent, so it never reaches a window shortcut, and with the
+        // editor in front it must close the editor, not a player behind it.
+        ActionMenuItem {
+            command: root.host.editorActive ? root.editorClose : root.commands.closeWindow
             shortcut: StandardKey.Close
         }
     }

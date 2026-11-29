@@ -11,6 +11,7 @@ class QGuiApplication;
 
 namespace wam::qt {
 
+class EditorController;
 class PlayerWindow;
 class WindowManager;
 
@@ -68,6 +69,9 @@ void armTestSeamsAfterApplication();
 // Starts the scripted drivers and reports against the first window.
 void startTestSeams(QGuiApplication &app, WindowManager &windows,
                     PlayerWindow &first, UrlResolver resolve);
+// Reports each finished editor import and export (WAM_TEST_EDITOR_IMPORT,
+// WAM_TEST_EDITOR_EXPORT), so a script can wait on them.
+void watchEditorForTests(EditorController &editor);
 #else
 [[nodiscard]] inline bool loadTestSeams() { return true; }
 [[nodiscard]] inline const TestSeams *testSeams() noexcept { return nullptr; }
@@ -75,6 +79,7 @@ inline void armTestSeamsBeforeApplication() {}
 inline void armTestSeamsAfterApplication() {}
 inline void startTestSeams(QGuiApplication &, WindowManager &, PlayerWindow &,
                            UrlResolver) {}
+inline void watchEditorForTests(EditorController &) {}
 #endif
 
 } // namespace wam::qt

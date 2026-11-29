@@ -412,7 +412,7 @@ add_test(NAME scroll_gesture COMMAND wam_scroll_gesture_test)
 # tests replace with injected mpv and preview seams. The window manager needs
 # the app's platform window chrome, which no test here drives.
 list(TRANSFORM WAM_APP_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/")
-list(FILTER WAM_APP_SOURCES EXCLUDE REGEX "/window_manager\\.(cpp|hpp)$")
+list(FILTER WAM_APP_SOURCES EXCLUDE REGEX "/(window_manager|editor_controller)\\.(cpp|hpp)$")
 add_library(wam_app_test_seams STATIC EXCLUDE_FROM_ALL ${WAM_APP_SOURCES})
 target_include_directories(wam_app_test_seams PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(wam_app_test_seams PUBLIC WAM_QT_TEST_SEAMS=1)

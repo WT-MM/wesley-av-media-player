@@ -1,0 +1,958 @@
+#include "editor_controller.hpp"
+
+#include "player_controller.hpp"
+#include "test_seams.hpp"
+#include "window_manager.hpp"
+
+#if defined(Q_OS_MACOS)
+#include "macos_window_chrome.hpp"
+#endif
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QProcess>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQuickWindow>
+#include <QSaveFile>
+#include <QScreen>
+#include <QTimer>
+#include <QVariantMap>
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+
+namespace wam::qt {
+namespace {
+
+namespace ed = ::wam::editor;
+
+// A probe that has not answered in this long is killed; a keyframe list is
+// dropped (copy export then re-encodes) past this many bytes.
+constexpr int kProbeTimeoutMs = 60'000;
+constexpr qint64 kKeyframeProbeLimitBytes = 64 << 20;
+
+std::filesystem::path filesystemPath(const QString &path) {
+  return std::filesystem::path(path.toUtf8().toStdString());
+}
+
+QString fromUtf8(const std::string &text) { return QString::fromUtf8(text.data(), qsizetype(text.size())); }
+
+QString displayName(const ed::Media &media) {
+  return QFileInfo(fromUtf8(media.path)).fileName();
+}
+
+std::filesystem::path resolveTool(const char *name, const char *file, QString *error) {
+  const auto search = ::wam::executableSearch(name, file, nullptr);
+  const auto found = ::wam::resolveTool(search, ::wam::toolIsExecutable);
+  if (found.empty() && error != nullptr)
+    *error = fromUtf8(::wam::toolSearchFailure(search));
+  return found;
+}
+
+// Runs a ProcessCommand through QProcess (argument list, never a shell) and
+// hands its stdout to `done`, or an empty optional on failure.
+void runProbe(QObject *owner, const ::wam::ProcessCommand &command, qint64 limit,
+              std::function<void(std::optional<QByteArray>)> done) {
+  auto *process = new QProcess(owner);
+  QStringList arguments;
+  for (const std::string &argument : command.arguments)
+    arguments << fromUtf8(argument);
+  process->setProgram(fromUtf8(command.executable.string()));
+  process->setArguments(arguments);
+  process->setStandardInputFile(QProcess::nullDevice());
+  process->setProcessChannelMode(QProcess::SeparateChannels);
+  auto buffer = std::make_shared<QByteArray>();
+  auto finished = std::make_shared<bool>(false);
+  auto finish = [process, done, finished](std::optional<QByteArray> result) {
+    if (std::exchange(*finished, true))
+      return;
+    done(std::move(result));
+    process->deleteLater();
+  };
+  QObject::connect(process, &QProcess::readyReadStandardOutput, process, [process, buffer, limit, finish] {
+    buffer->append(process->readAllStandardOutput());
+    if (buffer->size() > limit) {
+      process->kill();
+      finish(std::nullopt);
+    }
+  });
+  QObject::connect(process, &QProcess::finished, process, [process, buffer, finish](int code, QProcess::ExitStatus status) {
+    buffer->append(process->readAllStandardOutput());
+    finish(status == QProcess::NormalExit && code == 0 ? std::optional(*buffer) : std::nullopt);
+  });
+  QObject::connect(process, &QProcess::errorOccurred, process, [finish](QProcess::ProcessError error) {
+    if (error == QProcess::FailedToStart)
+      finish(std::nullopt);
+  });
+  QTimer::singleShot(kProbeTimeoutMs, process, [process, finish] {
+    process->kill();
+    finish(std::nullopt);
+  });
+  process->start();
+}
+
+} // namespace
+
+EditorController::EditorController(WindowManager &windows, QObject *parent)
+    : QObject(parent), windows_(windows), saved_(project_.timeline()) {
+  gap_timer_ = new QTimer(this);
+  gap_timer_->setInterval(33);
+  gap_timer_->setTimerType(Qt::PreciseTimer);
+  connect(gap_timer_, &QTimer::timeout, this, &EditorController::tickGap);
+  export_timer_ = new QTimer(this);
+  export_timer_->setInterval(200);
+  connect(export_timer_, &QTimer::timeout, this, &EditorController::pollExport);
+}
+
+EditorController::~EditorController() {
+  if (export_) {
+    export_job_.cancel();
+    export_job_.wait();
+    endExport();
+  }
+  if (viewer_ && viewer_->window())
+    viewer_->window()->close();
+  delete window_;
+}
+
+void EditorController::show() {
+  if (window_ == nullptr) {
+    auto *context = new QQmlContext(windows_.engine().rootContext(), this);
+    context->setContextProperty(QStringLiteral("editor"), this);
+    QQmlComponent component(&windows_.engine(), QStringLiteral("Wam"), QStringLiteral("EditorWindow"));
+    QObject *root = component.create(context);
+    window_ = qobject_cast<QQuickWindow *>(root);
+    if (window_ == nullptr) {
+      qWarning() << "WAM could not create the editor window:" << component.errorString();
+      delete root;
+      return;
+    }
+    connect(window_, &QWindow::activeChanged, this, [this] { windows_.noteEditorActive(window_->isActive()); });
+    connect(window_, &QWindow::visibleChanged, this, [this] {
+      if (window_->isVisible())
+        return;
+      // Closing the editor closes its monitor too; the project stays.
+      pause();
+      windows_.noteEditorActive(false);
+      if (viewer_ && viewer_->window())
+        viewer_->window()->close();
+    });
+    if (testSeams() != nullptr)
+      watchEditorForTests(*this);
+  }
+  window_->show();
+#if defined(Q_OS_MACOS)
+  // Under the background-launch seam: to the front without activating.
+  if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
+    ::wam::macos_window_chrome::orderFrontWithoutActivating(window_);
+    return;
+  }
+#endif
+  window_->raise();
+  window_->requestActivate();
+}
+
+// ---------------------------------------------------------------------------
+// Model -> QML
+// ---------------------------------------------------------------------------
+
+QVariantList EditorController::tracks() const {
+  QVariantList result;
+  const ed::Timeline &t = project_.timeline();
+  int video = 0;
+  int audio = 0;
+  for (std::size_t i = 0; i < t.tracks.size(); ++i) {
+    const ed::Track &track = t.tracks[i];
+    const bool isVideo = track.kind == ed::TrackKind::Video;
+    QVariantList clips;
+    for (const ed::Clip &clip : track.clips) {
+      const ed::Media *media = t.findMedia(clip.media);
+      clips.append(QVariantMap{{QStringLiteral("id"), int(clip.id)},
+                               {QStringLiteral("mediaId"), int(clip.media)},
+                               {QStringLiteral("name"), media ? displayName(*media) : QString()},
+                               {QStringLiteral("start"), ed::toSeconds(clip.start)},
+                               {QStringLiteral("duration"), ed::toSeconds(clip.duration())},
+                               {QStringLiteral("inPoint"), ed::toSeconds(clip.in)},
+                               {QStringLiteral("outPoint"), ed::toSeconds(clip.out)},
+                               {QStringLiteral("sourceDuration"), media ? ed::toSeconds(media->duration) : 0.0}});
+    }
+    result.append(QVariantMap{
+        {QStringLiteral("index"), int(i)},
+        {QStringLiteral("kind"), isVideo ? QStringLiteral("video") : QStringLiteral("audio")},
+        {QStringLiteral("name"), isVideo ? QStringLiteral("V%1").arg(++video) : QStringLiteral("A%1").arg(++audio)},
+        {QStringLiteral("clips"), clips}});
+  }
+  return result;
+}
+
+QVariantList EditorController::media() const {
+  QVariantList result;
+  for (const ed::Media &m : project_.timeline().media)
+    result.append(QVariantMap{{QStringLiteral("id"), int(m.id)},
+                              {QStringLiteral("name"), displayName(m)},
+                              {QStringLiteral("path"), fromUtf8(m.path)},
+                              {QStringLiteral("duration"), ed::toSeconds(m.duration)},
+                              {QStringLiteral("hasVideo"), m.has_video},
+                              {QStringLiteral("hasAudio"), m.has_audio},
+                              {QStringLiteral("width"), m.width},
+                              {QStringLiteral("height"), m.height}});
+  return result;
+}
+
+double EditorController::duration() const { return ed::toSeconds(project_.timeline().duration()); }
+double EditorController::frameDuration() const { return ed::toSeconds(project_.timeline().rate.frameTicks()); }
+double EditorController::playhead() const { return ed::toSeconds(playhead_); }
+
+QString EditorController::projectName() const {
+  return project_path_.isEmpty() ? QStringLiteral("Untitled") : QFileInfo(project_path_).completeBaseName();
+}
+
+void EditorController::setStatus(const QString &status) {
+  if (status_ == status)
+    return;
+  status_ = status;
+  emit statusChanged();
+}
+
+void EditorController::edited() {
+  const ed::Timeline &t = project_.timeline();
+  if (selected_ != 0 && !t.findClip(selected_)) {
+    selected_ = 0;
+    emit selectionChanged();
+  }
+  if (current_clip_ != 0 && !t.findClip(current_clip_))
+    current_clip_ = 0;
+  emit timelineChanged();
+  emit projectChanged();
+  if (playhead_ > t.duration())
+    setPlayheadTicks(t.duration(), !playing_);
+}
+
+// ---------------------------------------------------------------------------
+// Media bin
+// ---------------------------------------------------------------------------
+
+void EditorController::importMediaList(const QList<QUrl> &files) {
+  for (const QUrl &file : files)
+    importMedia(file, false);
+}
+
+void EditorController::importMedia(const QUrl &file, bool append) {
+  if (!file.isLocalFile()) {
+    setStatus(QStringLiteral("Only local files can be edited."));
+    return;
+  }
+  const QString path = QFileInfo(file.toLocalFile()).absoluteFilePath();
+  if (!QFileInfo(path).isFile()) {
+    setStatus(QStringLiteral("%1 is not a readable file.").arg(QFileInfo(path).fileName()));
+    return;
+  }
+  const std::string utf8 = path.toUtf8().toStdString();
+  for (const ed::Media &m : project_.timeline().media)
+    if (m.path == utf8) {
+      if (append)
+        appendToTimeline(int(m.id));
+      return;
+    }
+  QString error;
+  const auto ffprobe = resolveTool("FFprobe", "ffprobe", &error);
+  if (ffprobe.empty()) {
+    setStatus(error);
+    emit importFinished(path, false);
+    return;
+  }
+  ++pending_imports_;
+  emit pendingImportsChanged();
+  setStatus(QStringLiteral("Reading %1…").arg(QFileInfo(path).fileName()));
+  QPointer<EditorController> self(this);
+  runProbe(this, ed::buildStreamProbe(ffprobe, filesystemPath(path)), 4 << 20,
+           [self, path, utf8, append](std::optional<QByteArray> output) {
+    if (!self)
+      return;
+    std::string why = "ffprobe could not read it";
+    std::optional<ed::SourceFacts> facts;
+    if (output)
+      facts = ed::parseStreamProbe(std::string_view(output->constData(), size_t(output->size())), &why);
+    const QString name = QFileInfo(path).fileName();
+    std::optional<std::uint32_t> id;
+    if (facts) {
+      id = self->project_.addMedia(ed::mediaFromFacts(utf8, *facts));
+      if (!id)
+        why = "its duration or streams are out of range";
+    }
+    if (!id) {
+      self->setStatus(QStringLiteral("Could not import %1: %2.").arg(name, fromUtf8(why)));
+      emit self->importFinished(path, false);
+      self->finishImport();
+      return;
+    }
+    self->facts_[*id] = *facts;
+    self->edited();
+    self->setStatus(QStringLiteral("Imported %1.").arg(name));
+    if (append)
+      self->appendToTimeline(int(*id));
+    if (facts->has_video)
+      self->probeKeyframes(*id, path);
+    emit self->importFinished(path, true);
+    self->finishImport();
+  });
+}
+
+void EditorController::finishImport() {
+  pending_imports_ = std::max(0, pending_imports_ - 1);
+  emit pendingImportsChanged();
+}
+
+void EditorController::probeKeyframes(std::uint32_t media, const QString &path) {
+  QString error;
+  const auto ffprobe = resolveTool("FFprobe", "ffprobe", &error);
+  if (ffprobe.empty())
+    return;
+  QPointer<EditorController> self(this);
+  runProbe(this, ed::buildKeyframeProbe(ffprobe, filesystemPath(path)), kKeyframeProbeLimitBytes,
+           [self, media](std::optional<QByteArray> output) {
+    if (!self || !output)
+      return;
+    const auto found = self->facts_.find(media);
+    if (found != self->facts_.end())
+      ed::parseKeyframeProbe(std::string_view(output->constData(), size_t(output->size())), found->second);
+  });
+}
+
+bool EditorController::appendToTimeline(int mediaId) {
+  const ed::Timeline &t = project_.timeline();
+  const ed::Media *m = t.findMedia(std::uint32_t(mediaId));
+  if (m == nullptr)
+    return false;
+  // The first track of the kind the media has, video preferred.
+  for (std::size_t i = 0; i < t.tracks.size(); ++i) {
+    const bool fits = t.tracks[i].kind == ed::TrackKind::Video ? m->has_video : !m->has_video && m->has_audio;
+    if (!fits)
+      continue;
+    const auto id = project_.appendClip(i, m->id, 0, m->duration);
+    if (!id)
+      return false;
+    selected_ = *id;
+    emit selectionChanged();
+    edited();
+    return true;
+  }
+  return false;
+}
+
+bool EditorController::insertAtPlayhead(int mediaId) {
+  const ed::Timeline &t = project_.timeline();
+  const ed::Media *m = t.findMedia(std::uint32_t(mediaId));
+  if (m == nullptr)
+    return false;
+  for (std::size_t i = 0; i < t.tracks.size(); ++i) {
+    const bool fits = t.tracks[i].kind == ed::TrackKind::Video ? m->has_video : !m->has_video && m->has_audio;
+    if (!fits)
+      continue;
+    const auto id = project_.insertClip(i, m->id, 0, m->duration, playhead_);
+    if (!id)
+      return false;
+    selected_ = *id;
+    emit selectionChanged();
+    edited();
+    return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Editing
+// ---------------------------------------------------------------------------
+
+void EditorController::select(int clipId) {
+  const std::uint32_t id = clipId > 0 && project_.timeline().findClip(std::uint32_t(clipId)) ? std::uint32_t(clipId) : 0;
+  if (id == selected_)
+    return;
+  selected_ = id;
+  emit selectionChanged();
+}
+
+bool EditorController::splitAtPlayhead() {
+  // The selected clip when the playhead is inside it, else everything under
+  // the playhead (Premiere's "add edit to all tracks").
+  bool split = false;
+  if (const auto ref = project_.timeline().findClip(selected_)) {
+    const ed::Clip &clip = project_.timeline().tracks[ref->track].clips[ref->index];
+    if (clip.start < playhead_ && playhead_ < clip.end())
+      split = project_.split(selected_, playhead_).has_value();
+  }
+  if (!split)
+    split = project_.splitAll(playhead_) > 0;
+  if (split)
+    edited();
+  else
+    setStatus(QStringLiteral("Nothing to split under the playhead."));
+  return split;
+}
+
+bool EditorController::rippleDeleteSelected() {
+  if (selected_ == 0 || !project_.rippleDelete(selected_))
+    return false;
+  edited();
+  return true;
+}
+
+bool EditorController::moveClip(int clipId, int track, double startSeconds) {
+  if (track < 0 || !project_.move(std::uint32_t(clipId), std::size_t(track),
+                                  ed::snapToFrame(startSeconds, project_.timeline().rate))) {
+    setStatus(QStringLiteral("A clip cannot overlap another clip on its track."));
+    emit timelineChanged();  // let a refused drag spring back
+    return false;
+  }
+  edited();
+  return true;
+}
+
+bool EditorController::trimClipStart(int clipId, double startSeconds) {
+  if (!project_.trimStart(std::uint32_t(clipId), ed::snapToFrame(startSeconds, project_.timeline().rate))) {
+    emit timelineChanged();
+    return false;
+  }
+  edited();
+  return true;
+}
+
+bool EditorController::trimClipEnd(int clipId, double endSeconds) {
+  if (!project_.trimEnd(std::uint32_t(clipId), ed::snapToFrame(endSeconds, project_.timeline().rate))) {
+    emit timelineChanged();
+    return false;
+  }
+  edited();
+  return true;
+}
+
+bool EditorController::nudgeSelected(int direction) {
+  const auto ref = project_.timeline().findClip(selected_);
+  if (!ref || direction == 0)
+    return false;
+  if (direction < 0 && ref->index == 0)
+    return false;
+  const std::size_t target = direction < 0 ? ref->index - 1 : ref->index + 1;
+  if (!project_.reorder(selected_, target))
+    return false;
+  edited();
+  return true;
+}
+
+void EditorController::undo() {
+  if (project_.undo())
+    edited();
+}
+
+void EditorController::redo() {
+  if (project_.redo())
+    edited();
+}
+
+double EditorController::snapTime(double seconds, double tolerance, int excludeClip) const {
+  const ed::Timeline &t = project_.timeline();
+  const Ticks snapped = ed::snapToFrame(seconds, t.rate);
+  Ticks best = snapped;
+  double distance = tolerance;
+  const auto consider = [&](Ticks edge) {
+    const double d = std::abs(ed::toSeconds(edge) - seconds);
+    if (d <= distance) {
+      distance = d;
+      best = edge;
+    }
+  };
+  consider(0);
+  consider(playhead_);
+  for (const ed::Track &track : t.tracks)
+    for (const ed::Clip &clip : track.clips)
+      if (int(clip.id) != excludeClip) {
+        consider(clip.start);
+        consider(clip.end());
+      }
+  return ed::toSeconds(best);
+}
+
+// ---------------------------------------------------------------------------
+// Project files
+// ---------------------------------------------------------------------------
+
+void EditorController::newProject() {
+  pause();
+  project_.reset(ed::emptyTimeline());
+  saved_ = project_.timeline();
+  facts_.clear();
+  project_path_.clear();
+  selected_ = 0;
+  current_clip_ = 0;
+  emit selectionChanged();
+  edited();
+  setPlayheadTicks(0, false);
+  setStatus({});
+}
+
+bool EditorController::openProject(const QUrl &file) {
+  QFile in(file.toLocalFile());
+  if (!file.isLocalFile() || !in.open(QIODevice::ReadOnly)) {
+    setStatus(QStringLiteral("Could not open the project file."));
+    return false;
+  }
+  // One byte past the limit is enough to know it is over the limit.
+  const QByteArray bytes = in.read(qint64(ed::kMaximumProjectBytes) + 1);
+  std::string error;
+  auto timeline = ed::parse(std::string_view(bytes.constData(), size_t(bytes.size())), &error);
+  if (!timeline) {
+    setStatus(QStringLiteral("%1 is not a valid WAM project (%2).").arg(QFileInfo(in).fileName(), fromUtf8(error)));
+    return false;
+  }
+  newProject();
+  project_.reset(*timeline);
+  saved_ = project_.timeline();
+  project_path_ = QFileInfo(in).absoluteFilePath();
+  edited();
+  // Re-probe every source: the file may have changed or gone since it was
+  // saved, and stream copy needs current keyframes.
+  int missing = 0;
+  for (const ed::Media &m : project_.timeline().media) {
+    const QString path = fromUtf8(m.path);
+    if (!QFileInfo(path).isFile()) {
+      ++missing;
+      continue;
+    }
+    QString toolError;
+    const auto ffprobe = resolveTool("FFprobe", "ffprobe", &toolError);
+    if (ffprobe.empty())
+      break;
+    const std::uint32_t id = m.id;
+    QPointer<EditorController> self(this);
+    runProbe(this, ed::buildStreamProbe(ffprobe, filesystemPath(path)), 4 << 20,
+             [self, id, path](std::optional<QByteArray> output) {
+      if (!self || !output)
+        return;
+      if (auto facts = ed::parseStreamProbe(std::string_view(output->constData(), size_t(output->size())))) {
+        self->facts_[id] = *facts;
+        if (facts->has_video)
+          self->probeKeyframes(id, path);
+      }
+    });
+  }
+  setStatus(missing == 0 ? QStringLiteral("Opened %1.").arg(projectName())
+                         : QStringLiteral("Opened %1; %2 source file(s) are missing.").arg(projectName()).arg(missing));
+  return true;
+}
+
+bool EditorController::saveProject() {
+  if (project_path_.isEmpty())
+    return false;
+  return saveProjectAs(QUrl::fromLocalFile(project_path_));
+}
+
+bool EditorController::saveProjectAs(const QUrl &file) {
+  if (!file.isLocalFile())
+    return false;
+  QString path = file.toLocalFile();
+  if (QFileInfo(path).suffix().isEmpty())
+    path += QStringLiteral(".wamedit");
+  // QSaveFile: write beside, then atomically replace, so a failed save never
+  // truncates the previous project.
+  QSaveFile out(path);
+  const std::string text = ed::serialize(project_.timeline());
+  if (!out.open(QIODevice::WriteOnly) || out.write(text.data(), qint64(text.size())) != qint64(text.size()) ||
+      !out.commit()) {
+    setStatus(QStringLiteral("Could not save the project: %1").arg(out.errorString()));
+    return false;
+  }
+  project_path_ = QFileInfo(path).absoluteFilePath();
+  saved_ = project_.timeline();
+  emit projectChanged();
+  setStatus(QStringLiteral("Saved %1.").arg(QFileInfo(path).fileName()));
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Export
+// ---------------------------------------------------------------------------
+
+void EditorController::setExportFormat(int format) {
+  if (format < 0 || format > int(::wam::ExportFormat::MkvCopy) || format == exportFormat())
+    return;
+  export_format_ = static_cast<::wam::ExportFormat>(format);
+  emit exportFormatChanged();
+}
+
+QString EditorController::exportSuffix() const {
+  return QString::fromLatin1(::wam::exportFormatExtension(export_format_));
+}
+
+void EditorController::exportTo(const QUrl &destination) {
+  if (exporting() || !destination.isLocalFile())
+    return;
+  QString target = destination.toLocalFile();
+  if (QFileInfo(target).suffix().isEmpty())
+    target += exportSuffix();
+  const std::filesystem::path output = filesystemPath(QFileInfo(target).absoluteFilePath());
+  for (const ed::Media &m : project_.timeline().media)
+    if (QFileInfo(fromUtf8(m.path)) == QFileInfo(target)) {
+      setStatus(QStringLiteral("Choose a different file name so a source is not overwritten."));
+      return;
+    }
+  QString error;
+  const auto ffmpeg = resolveTool("FFmpeg", "ffmpeg", &error);
+  if (ffmpeg.empty()) {
+    setStatus(error);
+    return;
+  }
+  std::string staging_error;
+  auto staging = ::wam::reserveExportStagingFile(output, &staging_error);
+  if (staging.empty()) {
+    setStatus(QStringLiteral("Could not prepare the export: %1").arg(fromUtf8(staging_error)));
+    return;
+  }
+  std::filesystem::path list = staging;
+  list += ".ffconcat";
+  const ed::ExportPlan plan = ed::planExport(project_.timeline(), facts_, export_format_, ffmpeg, staging, list);
+  const auto abandon = [&](const QString &why) {
+    ::wam::removeExportStagingFile(staging);
+    std::error_code ignored;
+    std::filesystem::remove(list, ignored);
+    setStatus(why);
+  };
+  if (!plan.error.empty())
+    return abandon(fromUtf8(plan.error));
+  if (plan.stream_copy) {
+    std::ofstream file(list, std::ios::binary | std::ios::trunc);
+    file << plan.concat_list;
+    if (!file.good())
+      return abandon(QStringLiteral("Could not write the export's clip list."));
+  }
+  export_job_.reset();
+  if (!export_job_.start("Timeline export", plan.command))
+    return abandon(QStringLiteral("Another export is already running."));
+  pause();
+  export_ = ExportJob{output, std::move(staging), plan.stream_copy ? list : std::filesystem::path(), false};
+  emit exportingChanged();
+  setStatus(plan.stream_copy ? QStringLiteral("Exporting by stream copy…")
+            : plan.copy_refusal.empty()
+                ? QStringLiteral("Exporting %1 frames…").arg(plan.video_frames)
+                : QStringLiteral("Re-encoding (no stream copy: %1)…").arg(fromUtf8(plan.copy_refusal)));
+  export_timer_->start();
+}
+
+void EditorController::cancelExport() {
+  if (!export_)
+    return;
+  export_->cancel_requested = true;
+  export_job_.cancel();
+  setStatus(QStringLiteral("Cancelling export…"));
+}
+
+void EditorController::endExport() {
+  if (!export_)
+    return;
+  ::wam::removeExportStagingFile(export_->staging);
+  if (!export_->list.empty()) {
+    std::error_code ignored;
+    std::filesystem::remove(export_->list, ignored);
+  }
+  export_.reset();
+  export_timer_->stop();
+  emit exportingChanged();
+}
+
+void EditorController::pollExport() {
+  if (!export_ || !export_job_.finished())
+    return;
+  const bool succeeded = export_job_.succeeded();
+  const int code = export_job_.exitCode();
+  export_job_.wait();
+  export_job_.reset();
+  const ExportJob job = *export_;
+  QString message;
+  bool ok = false;
+  if (job.cancel_requested) {
+    message = QStringLiteral("Export cancelled.");
+  } else if (!succeeded) {
+    message = QStringLiteral("Export failed (media tool exit code %1).").arg(code);
+  } else {
+    std::string commit_error;
+    if (::wam::commitExportStagingFile(job.staging, job.output, &commit_error)) {
+      export_->staging.clear();
+      ok = true;
+      message = QStringLiteral("Saved %1").arg(QFileInfo(fromUtf8(job.output.string())).fileName());
+    } else {
+      message = QStringLiteral("The export could not be saved: %1").arg(fromUtf8(commit_error));
+    }
+  }
+  endExport();
+  setStatus(message);
+  emit exportFinished(ok, message);
+}
+
+// ---------------------------------------------------------------------------
+// Preview: the viewer follows the playhead
+// ---------------------------------------------------------------------------
+
+PlayerWindow *EditorController::ensureViewer() {
+  if (!viewer_) {
+    viewer_ = windows_.createViewerWindow();
+    // Beside the editor when the screen has room, so neither covers the other.
+    if (viewer_ && window_ != nullptr && viewer_->window() != nullptr) {
+      const QRect editor = window_->frameGeometry();
+      const QRect screen = window_->screen() != nullptr ? window_->screen()->availableGeometry() : QRect();
+      if (editor.right() + 16 + 480 <= screen.right())
+        viewer_->placeAt(editor.right() + 16, editor.top(), std::min(640, screen.right() - editor.right() - 16), 360);
+    }
+  }
+  if (!viewer_)
+    return nullptr;
+  if (!viewer_->property("wamEditorWired").toBool()) {
+    viewer_->setProperty("wamEditorWired", true);
+    PlayerController *player = viewer_->controller();
+    connect(player, &PlayerController::positionChanged, this, &EditorController::followViewer);
+    connect(player, &PlayerController::durationChanged, this, &EditorController::applyPendingCue);
+    connect(player, &PlayerController::playingChanged, this, &EditorController::applyPendingCue);
+    connect(player, &PlayerController::loadingChanged, this, &EditorController::applyPendingCue);
+  }
+  return viewer_.data();
+}
+
+std::optional<ed::Clip> EditorController::videoClipAt(Ticks at) const {
+  for (const ed::Track &track : project_.timeline().tracks) {
+    if (track.kind != ed::TrackKind::Video)
+      continue;
+    for (const ed::Clip &clip : track.clips)
+      if (clip.start <= at && at < clip.end())
+        return clip;
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+std::optional<ed::Clip> EditorController::videoClipAfter(Ticks at) const {
+  for (const ed::Track &track : project_.timeline().tracks) {
+    if (track.kind != ed::TrackKind::Video)
+      continue;
+    for (const ed::Clip &clip : track.clips)
+      if (clip.start >= at)
+        return clip;
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+void EditorController::cueViewer(const ed::Clip &clip, Ticks source_time, bool play) {
+  PlayerWindow *viewer = ensureViewer();
+  if (viewer == nullptr)
+    return;
+  PlayerController *player = viewer->controller();
+  const ed::Media *media = project_.timeline().findMedia(clip.media);
+  if (media == nullptr)
+    return;
+  current_clip_ = clip.id;
+  const QUrl source = QUrl::fromLocalFile(fromUtf8(media->path));
+  if (player->source() != source || !player->hasMedia()) {
+    pending_cue_ = PendingCue{source, source_time, play};
+    static_cast<void>(player->open(source));
+    if (!play)
+      player->pause();
+    return;
+  }
+  pending_cue_.reset();
+  if (!play)
+    player->pause();
+  player->seekTo(ed::toSeconds(source_time));
+  if (play)
+    player->play();
+}
+
+void EditorController::applyPendingCue() {
+  if (!pending_cue_ || !viewer_)
+    return;
+  PlayerController *player = viewer_->controller();
+  if (player->source() != pending_cue_->source || player->duration() <= 0.0 || player->loading())
+    return;
+  // A seek issued before a playing open has started replaces the start
+  // instead of following it (PlayerWindow::applyPendingResume has the same
+  // rule), so a playing cue waits for the transport to run.
+  if (pending_cue_->play && (!player->playing() || player->position() <= 0.0))
+    return;
+  const PendingCue cue = *pending_cue_;
+  pending_cue_.reset();
+  if (!cue.play)
+    player->pause();
+  player->seekTo(ed::toSeconds(cue.seconds_ticks));
+}
+
+void EditorController::followViewer() {
+  applyPendingCue();
+  if (!playing_ || pending_cue_ || !viewer_ || current_clip_ == 0)
+    return;
+  const auto ref = project_.timeline().findClip(current_clip_);
+  if (!ref) {
+    pause();
+    return;
+  }
+  const ed::Clip clip = project_.timeline().tracks[ref->track].clips[ref->index];
+  const double position = viewer_->controller()->position();
+  const Ticks source = Ticks(std::llround(position * double(ed::kTicksPerSecond)));
+  setPlayheadTicks(std::clamp(clip.start + (source - clip.in), clip.start, clip.end()), false);
+  // A position is a frame's start time, so the clip's last frame reports
+  // out - 1 frame (and a source's last frame is where the player halts).
+  // Once it is up, hold it for one frame, then cut to whatever follows.
+  const Ticks frame = project_.timeline().rate.frameTicks();
+  if (source < clip.out - frame - frame / 4 || advance_pending_ == clip.id)
+    return;
+  advance_pending_ = clip.id;
+  QTimer::singleShot(int(std::max<Ticks>(1, frame * 1000 / ed::kTicksPerSecond)), this, [this, id = clip.id] {
+    if (advance_pending_ != id)
+      return;
+    advance_pending_ = 0;
+    if (playing_ && current_clip_ == id)
+      advanceFrom(id);
+  });
+}
+
+void EditorController::advanceFrom(std::uint32_t id) {
+  const auto ref = project_.timeline().findClip(id);
+  if (!ref) {
+    pause();
+    return;
+  }
+  const ed::Clip clip = project_.timeline().tracks[ref->track].clips[ref->index];
+  setPlayheadTicks(clip.end(), false);
+  const auto next = videoClipAfter(clip.end());
+  if (!next || next->start > clip.end()) {
+    // A gap, or audio running past the last picture: wall-clock time.
+    if (project_.timeline().duration() <= clip.end()) {
+      pause();
+      return;
+    }
+    viewer_->controller()->pause();
+    current_clip_ = 0;
+    gap_origin_ = clip.end();
+    gap_clock_.start();
+    gap_timer_->start();
+    return;
+  }
+  if (next->media == clip.media && next->in == clip.out) {
+    current_clip_ = next->id;  // a split: the source simply plays on
+    return;
+  }
+  cueViewer(*next, next->in, true);
+}
+
+void EditorController::tickGap() {
+  if (!playing_) {
+    gap_timer_->stop();
+    return;
+  }
+  const Ticks now = gap_origin_ + Ticks(gap_clock_.elapsed()) * (ed::kTicksPerSecond / 1000);
+  const auto next = videoClipAfter(gap_origin_);
+  if (next && now >= next->start) {
+    gap_timer_->stop();
+    setPlayheadTicks(next->start, false);
+    cueViewer(*next, next->in, true);
+    return;
+  }
+  if (now >= project_.timeline().duration()) {
+    gap_timer_->stop();
+    setPlayheadTicks(project_.timeline().duration(), false);
+    pause();
+    return;
+  }
+  setPlayheadTicks(now, false);
+}
+
+void EditorController::setPlaying(bool playing) {
+  if (playing_ == playing)
+    return;
+  playing_ = playing;
+  emit playingChanged();
+}
+
+void EditorController::play() {
+  const Ticks end = project_.timeline().duration();
+  if (end <= 0 || exporting())
+    return;
+  if (playhead_ >= end - project_.timeline().rate.frameTicks())
+    setPlayheadTicks(0, false);
+  setPlaying(true);
+  if (const auto clip = videoClipAt(playhead_)) {
+    cueViewer(*clip, clip->in + (playhead_ - clip->start), true);
+    return;
+  }
+  if (viewer_)
+    viewer_->controller()->pause();
+  current_clip_ = 0;
+  gap_origin_ = playhead_;
+  gap_clock_.start();
+  gap_timer_->start();
+}
+
+void EditorController::pause() {
+  gap_timer_->stop();
+  if (pending_cue_)
+    pending_cue_->play = false;
+  if (viewer_ && playing_)
+    viewer_->controller()->pause();
+  setPlaying(false);
+}
+
+void EditorController::togglePlay() {
+  if (playing_)
+    pause();
+  else
+    play();
+}
+
+void EditorController::setPlayhead(double seconds) {
+  if (playing_)
+    pause();
+  setPlayheadTicks(ed::snapToFrame(seconds, project_.timeline().rate), true);
+}
+
+void EditorController::stepFrames(int frames) {
+  if (playing_)
+    pause();
+  setPlayheadTicks(playhead_ + Ticks(frames) * project_.timeline().rate.frameTicks(), true);
+}
+
+void EditorController::jumpToEdit(int direction) {
+  std::vector<Ticks> edits{0, project_.timeline().duration()};
+  for (const ed::Track &track : project_.timeline().tracks)
+    for (const ed::Clip &clip : track.clips) {
+      edits.push_back(clip.start);
+      edits.push_back(clip.end());
+    }
+  std::sort(edits.begin(), edits.end());
+  Ticks target = playhead_;
+  if (direction > 0) {
+    const auto it = std::upper_bound(edits.begin(), edits.end(), playhead_);
+    if (it != edits.end())
+      target = *it;
+  } else {
+    const auto it = std::lower_bound(edits.begin(), edits.end(), playhead_);
+    if (it != edits.begin())
+      target = *std::prev(it);
+  }
+  if (playing_)
+    pause();
+  setPlayheadTicks(target, true);
+}
+
+void EditorController::setPlayheadTicks(Ticks ticks, bool seekViewer) {
+  ticks = std::clamp<Ticks>(ticks, 0, project_.timeline().duration());
+  if (ticks != playhead_) {
+    playhead_ = ticks;
+    emit playheadChanged();
+  }
+  if (!seekViewer)
+    return;
+  if (const auto clip = videoClipAt(playhead_))
+    cueViewer(*clip, clip->in + (playhead_ - clip->start), false);
+}
+
+} // namespace wam::qt
