@@ -96,14 +96,12 @@ class HeaderVisitor final : public Visitor {
 
   // The whole point of the header pass: stop before any Cluster is entered.
   VisitorAction onCluster(const Cluster&) noexcept override {
-    reachedCluster = true;
     return stopAtFirstCluster ? VisitorAction::Stop : VisitorAction::Continue;
   }
 
   std::vector<SubtitleTrackInfo> tracks;
   std::vector<TrackShape> shapes;
   std::uint64_t timestampScaleNanoseconds{1'000'000};
-  bool reachedCluster{false};
   bool allocationFailure{false};
   bool stopAtFirstCluster{true};
   // Set by the bitmap loader before parsing: the one track whose CodecPrivate

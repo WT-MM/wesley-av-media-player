@@ -153,7 +153,6 @@ class StateCheckpointGate {
 
   [[nodiscard]] bool timerArmed() const noexcept { return timer_armed_; }
   [[nodiscard]] bool dirty() const noexcept { return dirty_; }
-  [[nodiscard]] bool saving() const noexcept { return saving_; }
 
  private:
   bool dirty_ = false;

@@ -23,19 +23,13 @@ struct NativeLayerVideoOutputHealth {
   // measured as dropped. This is the drop audit made truthful in the proof
   // stream rather than merely reported alongside it.
   std::uint64_t supersededByDropFrames{0};
-  std::uint64_t observedDroppedFrames{0};
-  std::uint64_t optimizedCompositingFrames{0};
-  std::uint64_t observedTotalFrames{0};
   std::uint64_t metricsLoads{0};
   std::uint64_t metricsUnavailable{0};
   std::uint64_t flushes{0};
-  std::uint64_t decodeFailureNotifications{0};
-  std::uint64_t requiresFlushNotifications{0};
   // Highest surface retention the presenter itself held, in FrameLeases. The
   // surface-budget arithmetic in native_video_consumer.hpp depends on this
   // staying at or below kRetainedFrameLeaseCeiling.
   std::size_t peakRetainedLeases{0};
-  double totalAccumulatedFrameDelaySeconds{0.0};
 };
 
 // NativeTrackedVideoOutput implemented over AVSampleBufferDisplayLayer's
