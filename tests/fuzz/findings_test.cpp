@@ -5,8 +5,12 @@
 // operator new is replaced so an allocation of more than 1 GiB aborts: macOS
 // overcommits, so a 32 GB reserve "succeeds" in a Release build and an OOM
 // finding would otherwise pass here without the fix.
+#include "media/codec/wma.hpp"
 #include "media/mp4_subtitles.hpp"
 
+#if defined(__APPLE__)
+#include <wam_wmcodecs.h>
+#endif
 
 #include <chrono>
 #include <cstddef>
@@ -16,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <new>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -215,6 +220,33 @@ int mp4StscQuadratic() {
   return elapsed < std::chrono::seconds(2) ? 0 : fail("the sample table pass is not linear");
 }
 
+#if defined(__APPLE__)
+// F4: a WAVEFORMATEX stating nAvgBytesPerSec = 2^30 made bits per frame a
+// float far past int, converted without a check (undefined; arm64 happens to
+// saturate, which the byte-offset check then refused). The stream must be
+// refused. The undefined conversion itself only shows in a UBSan build, where
+// tests/fuzz/corpus/wma replays this input.
+const unsigned char kWmaBitrateOverflow[] = {
+    0x61, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00,  // WMA v2, mono, 1 Hz
+    0x00, 0x00, 0x00, 0x40, 0xb9, 0x00, 0x00, 0x00,  // 2^30 B/s, align 185
+    0x00, 0x00};                                      // no codec data
+
+int wmaBitrateOverflow() {
+  const auto format = wam::media::codec::parseWmaWaveFormat(
+      std::as_bytes(std::span(kWmaBitrateOverflow)));
+  if (!format) return fail("the WAVEFORMATEX no longer parses");
+  const wam_wma_config config{format->channels, static_cast<int>(format->sampleRate),
+                              static_cast<std::int64_t>(format->averageBytesPerSecond) * 8,
+                              format->blockAlign, nullptr, 0};
+  wam_wma_decoder* decoder = wam_wma_create(&config);
+  if (decoder != nullptr) {
+    wam_wma_destroy(decoder);
+    return fail("an impossible bit rate was admitted");
+  }
+  return 0;
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -222,5 +254,8 @@ int main(int argc, char** argv) {
   if (name == "mp4-stco-reserve") return mp4StcoReserve();
   if (name == "mp4-cue-time-wrap") return mp4CueTimeWrap();
   if (name == "mp4-stsc-quadratic") return mp4StscQuadratic();
+#if defined(__APPLE__)
+  if (name == "wma-bitrate-overflow") return wmaBitrateOverflow();
+#endif
   return fail("unknown case");
 }

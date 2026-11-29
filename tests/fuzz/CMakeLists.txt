@@ -90,6 +90,12 @@ else()
   target_link_libraries(wam_fuzz_findings_test PRIVATE wam_native_core)
   target_compile_features(wam_fuzz_findings_test PRIVATE cxx_std_20)
   set(findings mp4-stco-reserve mp4-cue-time-wrap mp4-stsc-quadratic)
+  if(APPLE)
+    target_link_libraries(wam_fuzz_findings_test PRIVATE wam_wmcodecs)
+    set_target_properties(wam_fuzz_findings_test PROPERTIES
+      BUILD_RPATH "${CMAKE_BINARY_DIR}/native-codecs")
+    list(APPEND findings wma-bitrate-overflow)
+  endif()
   foreach(finding IN LISTS findings)
     add_test(NAME fuzz_finding_${finding} COMMAND wam_fuzz_findings_test ${finding})
     set_tests_properties(fuzz_finding_${finding} PROPERTIES

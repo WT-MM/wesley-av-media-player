@@ -286,7 +286,12 @@ bool Decoder::init(const wam_wma_config& cfg) {
   else if (sample_rate1 >= 8000) sample_rate1 = 8000;
 
   float bps = float(cfg.bit_rate) / float(channels * sample_rate);
-  byte_offset_bits = log2_floor(unsigned(int(bps * frame_len / 8.0 + 0.5))) + 2;
+  // nAvgBytesPerSec is untrusted and reaches 2^35 bits/s, past int. Anything
+  // at or above 2^21 bytes per frame fails the byte_offset_bits check below
+  // anyway, so refuse it before the float-to-int conversion is undefined.
+  const double frame_bytes = bps * frame_len / 8.0 + 0.5;
+  if (!(frame_bytes < double(1 << 21))) return false;
+  byte_offset_bits = log2_floor(unsigned(int(frame_bytes))) + 2;
   if (byte_offset_bits + 3 > 25) return false;
 
   float bps1 = bps;
