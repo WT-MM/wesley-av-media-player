@@ -112,6 +112,14 @@ std::string validate(const Timeline& timeline) {
                           clip.opacity != kPlacementUnity;
       if (placed && (track.kind != TrackKind::Video || &track == firstVideo))
         return "placement is only for upper video tracks";
+      const ClipEffects& fx = clip.effects;
+      if (fx.any() && track.kind != TrackKind::Video) return "effects are only for pictures";
+      if (fx.exposure_cev < -400 || fx.exposure_cev > 400 || fx.contrast < 0 || fx.contrast > 200 ||
+          fx.saturation < 0 || fx.saturation > 200 || fx.temperature < -100 || fx.temperature > 100 ||
+          fx.rotation_cdeg < -18000 || fx.rotation_cdeg > 18000)
+        return "clip effect out of range";
+      for (const std::int32_t edge : {fx.crop_l, fx.crop_t, fx.crop_r, fx.crop_b})
+        if (edge < 0 || edge > 4500) return "clip crop out of range";
       const auto found = media.find(clip.media);
       if (found == media.end()) return "clip refers to missing media";
       const Media& source = *found->second;
@@ -172,7 +180,7 @@ std::string validate(const Timeline& timeline) {
 namespace {
 
 constexpr std::string_view kMagic = "wam-timeline";
-constexpr int kVersion = 3;
+constexpr int kVersion = 4;
 // A title source's length: long enough that a title clip can be any length.
 constexpr Ticks kTitleSourceTicks = Ticks{3600} * kTicksPerSecond;
 
@@ -239,6 +247,24 @@ bool number(std::string_view token, Integer* value) {
   return error == std::errc() && end == token.data() + token.size();
 }
 
+// Version 4's effect fields; false for any other key (or a bad flip).
+bool effectField(std::string_view key, long long v, ClipEffects& fx) {
+  const auto narrow = [v] { return std::int32_t(std::clamp<long long>(v, INT32_MIN, INT32_MAX)); };
+  if (key == "exp") fx.exposure_cev = narrow();
+  else if (key == "con") fx.contrast = narrow();
+  else if (key == "sat") fx.saturation = narrow();
+  else if (key == "temp") fx.temperature = narrow();
+  else if (key == "cropl") fx.crop_l = narrow();
+  else if (key == "cropt") fx.crop_t = narrow();
+  else if (key == "cropr") fx.crop_r = narrow();
+  else if (key == "cropb") fx.crop_b = narrow();
+  else if (key == "rot") fx.rotation_cdeg = narrow();
+  else if (key == "fliph" && (v == 0 || v == 1)) fx.flip_h = v == 1;
+  else if (key == "flipv" && (v == 0 || v == 1)) fx.flip_v = v == 1;
+  else return false;
+  return true;
+}
+
 bool flag(std::string_view token, bool* value) {
   if (token != "0" && token != "1") return false;
   *value = token == "1";
@@ -296,6 +322,18 @@ std::string serialize(const Timeline& timeline) {
       field("y", c.pos_y, 0);
       field("scale", c.scale, kPlacementUnity);
       field("opacity", c.opacity, kPlacementUnity);
+      const ClipEffects& fx = c.effects;
+      field("exp", fx.exposure_cev, 0);
+      field("con", fx.contrast, 100);
+      field("sat", fx.saturation, 100);
+      field("temp", fx.temperature, 0);
+      field("cropl", fx.crop_l, 0);
+      field("cropt", fx.crop_t, 0);
+      field("cropr", fx.crop_r, 0);
+      field("cropb", fx.crop_b, 0);
+      field("rot", fx.rotation_cdeg, 0);
+      field("fliph", fx.flip_h ? 1 : 0, 0);
+      field("flipv", fx.flip_v ? 1 : 0, 0);
       line(text);
     }
     for (const Transition& t : track.transitions)
@@ -446,6 +484,7 @@ std::optional<Timeline> parse(std::string_view text, std::string* error) {
         else if (key == "y") c.pos_y = std::int32_t(std::clamp<long long>(v, INT32_MIN, INT32_MAX));
         else if (key == "scale") c.scale = std::int32_t(std::clamp<long long>(v, INT32_MIN, INT32_MAX));
         else if (key == "opacity") c.opacity = std::int32_t(std::clamp<long long>(v, INT32_MIN, INT32_MAX));
+        else if (file_version >= 4 && effectField(key, v, c.effects)) {}
         else return refuse("unknown clip field");
       }
       // Bounded before validate() computes end() from them.
@@ -943,6 +982,15 @@ bool Project::setClipPlacement(std::uint32_t clip, std::int32_t pos_x, std::int3
     c->pos_y = pos_y;
     c->scale = scale;
     c->opacity = opacity;
+    return true;
+  });
+}
+
+bool Project::setClipEffects(std::uint32_t clip, ClipEffects effects) {
+  return apply([&](Timeline& t) {
+    Clip* c = clipById(t, clip);
+    if (c == nullptr) return false;
+    c->effects = effects;
     return true;
   });
 }

@@ -4,7 +4,7 @@
 //! boundary (panic = "abort" in Cargo.toml in any case).
 #![allow(unsafe_code)]
 
-use crate::{cache, mix, peaks, waveform};
+use crate::{cache, color, mix, peaks, waveform};
 use std::slice;
 
 /// Opaque to C: an in-progress peak extraction.
@@ -234,6 +234,38 @@ pub unsafe extern "C" fn wam_place(
     }
     let r = mix::place(frame_w, frame_h, src_w, src_h, scale, pos_x, pos_y);
     unsafe { slice::from_raw_parts_mut(out, 4) }.copy_from_slice(&r);
+}
+
+/// The colour grade sampled on a `size`-cubed lattice (red fastest), as
+/// `size^3 * 3` floats into `out`; false if `out_len` is not exactly that or
+/// `size` is outside 2..=65. Exposure in centi-EV, contrast and saturation in
+/// percent, temperature -100..100 (the project file's units).
+///
+/// # Safety
+/// `out` valid for `out_len` writes (or null, which fails).
+#[no_mangle]
+pub unsafe extern "C" fn wam_color_lut(
+    exposure_cev: i32,
+    contrast: i32,
+    saturation: i32,
+    temperature: i32,
+    size: u32,
+    out: *mut f32,
+    out_len: usize,
+) -> bool {
+    let size = size as usize;
+    if out.is_null() || !(2..=65).contains(&size) || out_len != size * size * size * 3 {
+        return false;
+    }
+    let grade = color::Grade {
+        exposure_ev: f64::from(exposure_cev) / 100.0,
+        contrast: f64::from(contrast) / 100.0,
+        saturation: f64::from(saturation) / 100.0,
+        temperature: f64::from(temperature) / 100.0,
+    };
+    let values = color::lut(size, &grade);
+    unsafe { slice::from_raw_parts_mut(out, out_len) }.copy_from_slice(&values);
+    true
 }
 
 #[cfg(test)]

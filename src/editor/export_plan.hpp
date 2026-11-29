@@ -87,13 +87,20 @@ struct ExportPlan {
 };
 
 using FactsByMedia = std::map<std::uint32_t, SourceFacts>;
+// A `.cube` file per clip with colour effects (by clip id), made from the
+// Rust core's LUT (wam_color_lut); the export applies it with lut3d.
+using LutsByClip = std::map<std::uint32_t, std::filesystem::path>;
+// Writes `effects`' colour grade as a 33^3 `.cube` file (atomically: beside,
+// then renamed). False with `error` set on failure.
+bool writeColourLut(const ClipEffects& effects, const std::filesystem::path& path, std::string* error = nullptr);
 
 // GIF is not offered for timelines (its caps would silently cut a sequence).
 [[nodiscard]] ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts,
                                     ExportFormat format,
                                     const std::filesystem::path& ffmpeg,
                                     const std::filesystem::path& output,
-                                    const std::filesystem::path& concat_list_path);
+                                    const std::filesystem::path& concat_list_path,
+                                    const LutsByClip& luts = {});
 
 // Re-encoded audio is conformed to this rate and to stereo.
 inline constexpr std::int64_t kExportSampleRate = 48000;

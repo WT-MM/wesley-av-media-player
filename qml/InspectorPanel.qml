@@ -182,6 +182,115 @@ Item {
             width: parent.width
         }
 
+        Item { width: 1; height: 8; visible: panel.source !== null && panel.source.title }
+        // Effects (pictures): colour, then transform. Export applies them; the
+        // preview shows a badge instead of a mismatched picture.
+        readonly property bool picture: panel.clip !== null && panel.clip.trackKind === "video"
+        function fx(key, v) {
+            const change = {};
+            change[key] = v;
+            panel.editor.setClipEffects(panel.clip.id, change);
+        }
+        Section { label: "COLOUR"; visible: details.picture }
+        NumberField {
+            visible: details.picture
+            label: "Exposure"; unit: "EV"; from: -4; to: 4; step: 0.1; decimals: 2
+            value: panel.clip ? panel.clip.exposure : 0
+            onCommit: v => details.fx("exposure", v)
+        }
+        NumberField {
+            visible: details.picture
+            label: "Contrast"; unit: "%"; from: 0; to: 200; step: 5; decimals: 0
+            value: panel.clip ? panel.clip.contrast : 100
+            onCommit: v => details.fx("contrast", v)
+        }
+        NumberField {
+            visible: details.picture
+            label: "Saturation"; unit: "%"; from: 0; to: 200; step: 5; decimals: 0
+            value: panel.clip ? panel.clip.saturation : 100
+            onCommit: v => details.fx("saturation", v)
+        }
+        NumberField {
+            visible: details.picture
+            label: "Temperature"; unit: ""; from: -100; to: 100; step: 5; decimals: 0
+            value: panel.clip ? panel.clip.temperature : 0
+            onCommit: v => details.fx("temperature", v)
+            hint: "Negative is cooler, positive warmer."
+        }
+        Item { width: 1; height: 8; visible: details.picture }
+        Section { label: "TRANSFORM"; visible: details.picture }
+        NumberField {
+            visible: details.picture
+            label: "Crop Left"; unit: "%"; from: 0; to: 45; step: 1; decimals: 1
+            value: panel.clip ? panel.clip.cropL : 0
+            onCommit: v => details.fx("cropL", v)
+        }
+        NumberField {
+            visible: details.picture
+            label: "Crop Top"; unit: "%"; from: 0; to: 45; step: 1; decimals: 1
+            value: panel.clip ? panel.clip.cropT : 0
+            onCommit: v => details.fx("cropT", v)
+        }
+        NumberField {
+            visible: details.picture
+            label: "Crop Right"; unit: "%"; from: 0; to: 45; step: 1; decimals: 1
+            value: panel.clip ? panel.clip.cropR : 0
+            onCommit: v => details.fx("cropR", v)
+        }
+        NumberField {
+            visible: details.picture
+            label: "Crop Bottom"; unit: "%"; from: 0; to: 45; step: 1; decimals: 1
+            value: panel.clip ? panel.clip.cropB : 0
+            onCommit: v => details.fx("cropB", v)
+        }
+        NumberField {
+            visible: details.picture
+            label: "Rotation"; unit: "°"; from: -180; to: 180; step: 1; decimals: 1
+            value: panel.clip ? panel.clip.rotation : 0
+            onCommit: v => details.fx("rotation", v)
+        }
+        Item {
+            visible: details.picture
+            width: parent.width
+            height: 26
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Flip"
+                color: panel.theme.text2
+                font.pixelSize: panel.theme.small
+            }
+            Row {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+                EditorButton {
+                    theme: panel.theme
+                    label: "Horizontal"
+                    tip: "Flip Horizontal"
+                    checkable: true
+                    checked: panel.clip !== null && panel.clip.flipH
+                    onClicked: details.fx("flipH", !panel.clip.flipH)
+                }
+                EditorButton {
+                    theme: panel.theme
+                    label: "Vertical"
+                    tip: "Flip Vertical"
+                    checkable: true
+                    checked: panel.clip !== null && panel.clip.flipV
+                    onClicked: details.fx("flipV", !panel.clip.flipV)
+                }
+            }
+        }
+        Text {
+            visible: details.picture && panel.clip.effects
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: "Colour and transform effects show in the export; the preview shows the clip without them."
+            color: panel.theme.text3
+            font.pixelSize: panel.theme.small
+        }
+        Item { width: 1; height: 8; visible: details.picture }
+
         Section { label: "LINK"; visible: panel.clip !== null && !panel.clip.title }
         Item {
             visible: panel.clip !== null && !panel.clip.title

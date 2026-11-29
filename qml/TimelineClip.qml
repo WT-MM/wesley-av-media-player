@@ -50,7 +50,7 @@ Rectangle {
     Accessible.name: lane.modelData.name + " clip " + modelData.name + ", at " + theme.timecode(modelData.start, timeline.fps)
         + ", " + theme.timecode(modelData.duration, timeline.fps) + " long"
         + (modelData.speed !== 100 ? ", speed " + Math.round(modelData.speed) + " percent" : "")
-        + (modelData.link ? ", linked" : "") + (selected ? ", selected" : "")
+        + (modelData.link ? ", linked" : "") + (modelData.effects ? ", with effects" : "") + (selected ? ", selected" : "")
     Accessible.onPressAction: editor.selectClip(modelData.id, 0)
 
     // Keyboard focus selects; a press selects by its own rules (modifiers).
@@ -153,7 +153,8 @@ Rectangle {
             width: Math.max(0, parent.width - 10 - lengthLabel.width)
             anchors.verticalCenter: parent.verticalCenter
             // A link and a speed show as small marks before the name.
-            text: (block.modelData.link ? "∞ " : "") + (block.modelData.speed !== 100 ? Math.round(block.modelData.speed) + "% · " : "")
+            text: (block.modelData.link ? "∞ " : "") + (block.modelData.effects ? "fx · " : "")
+                  + (block.modelData.speed !== 100 ? Math.round(block.modelData.speed) + "% · " : "")
                   + block.modelData.name
             color: block.title ? block.theme.titleText : block.video ? block.theme.videoText : block.theme.audioText
             font.pixelSize: block.theme.small

@@ -262,7 +262,7 @@ elif case == 'editor':
     check(len(rows[3]['tracks'][0]) == 3 and rows[3]['redo'] == 1, 'Undo restores the clip')
     done = of(reports, 'test_editor_export')
     check(done and done[0]['ok'] == 1, 'The export finishes: ' + str(done))
-    check(project.read_text().startswith('wam-timeline 3\n'), 'The project saves')
+    check(project.read_text().startswith('wam-timeline 4\n'), 'The project saves')
     ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
     probe = subprocess.run([ffprobe, '-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries',
                             'stream=nb_read_frames', '-of', 'csv=p=0', str(exported)],
@@ -554,8 +554,8 @@ elif case in ('editorv3', 'editora11y'):
         check([c['title'] for c in v2] == [False, True] and v2[0]['scale'] == 0.5, f'V2: placed overlay, then a title: {v2}')
         check(re.search(r'tracks=V1\[\S+\] V2\[[^]]*\] A1m\[', log), 'a track switch survives undo, which undid the title')
         text = project.read_text()
-        check(text.startswith('wam-timeline 3\n') and 'speed=32' in text and 'gain=-600' in text and 'link=' in text
-              and '\ntitle ' in text and 'scale=5000' in text, 'the project saves format 3: ' + text)
+        check(text.startswith('wam-timeline 4\n') and 'speed=32' in text and 'gain=-600' in text and 'link=' in text
+              and '\ntitle ' in text and 'scale=5000' in text, 'the project saves format 4: ' + text)
         done = of(reports, 'test_editor_export')
         check(done and done[0]['ok'] == 1, f'export finishes: {done}')
         ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'

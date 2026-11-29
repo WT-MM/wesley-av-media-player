@@ -230,6 +230,23 @@ void pure() {
     EXPECT(g.find("overlay=x=(W-w)/2+480:y=(H-h)/2-270") != std::string::npos);
     EXPECT(g.find("fade=t=in:st=0:d=0.250000:alpha=1,fade=t=out:st=0.750000:d=0.250000:alpha=1") != std::string::npos);
     const auto& args = p.command.arguments;
+    // Effects: refused for copy, the stack in order, and a LUT required.
+    ClipEffects fx;
+    fx.crop_l = 1000;
+    fx.flip_h = true;
+    fx.rotation_cdeg = 9000;
+    fx.saturation = 50;
+    REQUIRE(f.project.setClipEffects(*v, fx));
+    EXPECT(f.plan(wam::ExportFormat::Mp4H264).error == "A colour effect has not been prepared.");
+    const ExportPlan withLut = planExport(f.project.timeline(), f.facts, wam::ExportFormat::Mp4H264, "/bin/ffmpeg",
+                                          "/out/x.mkv", "/out/list.ffconcat", {{*v, "/cache/grade.cube"}});
+    REQUIRE_DETAIL(withLut.error.empty(), withLut.error);
+    const std::string fxg = graphOf(withLut);
+    const auto at = [&fxg](const char* what) { return fxg.find(what); };
+    EXPECT(at("crop=w=iw*(1-0.100000-0.000000)") < at(",hflip") && at(",hflip") < at(",rotate=a=1.570796") &&
+           at(",rotate=") < at(",lut3d=file='/cache/grade.cube'"));
+    EXPECT(planExport(f.project.timeline(), f.facts, wam::ExportFormat::Mp4H264, "/bin/ffmpeg", "/out/x.mkv",
+                      "/out/l", {{*v, "/odd:path.cube"}}).error == "A colour effect has not been prepared.");
     const auto loop = std::find(args.begin(), args.end(), "-loop");
     EXPECT(loop != args.end() && loop + 1 != args.end() && *(loop + 1) == "1");
   }
@@ -527,6 +544,55 @@ int endToEnd(const fs::path& fixture_ffmpeg, const fs::path& ffmpeg, const fs::p
   expect(near(clear, 255, 0, 0), "outside the scaled picture: red");
   expect(near(box, 255, 255, 0), "the title's pixels");
   expect(near(under, 0, 0, 255), "the title's transparency shows V1");
+
+  // Version 4 effects on pixels: saturation 0 turns red into its Rec.709
+  // grey (the Rust grade, through lut3d); on a red|blue split, a flip puts
+  // blue on the left, and cropping 45 % from the left leaves a 176-wide
+  // picture, letterboxed: black where red was.
+  require(make2(fixture_ffmpeg, dir, "split.mp4", "color=c=red:size=160x180:rate=30[l];color=c=blue:size=160x180:rate=30[r];[l][r]hstack"),
+          "split fixture");
+  const auto effectsRun = [&](const char* name, const ClipEffects& fx, double at, int x, int y) {
+    Project p;
+    {
+      Timeline t = p.timeline();
+      t.width = 320;
+      t.height = 180;
+      p.reset(t);
+    }
+    FactsByMedia f;
+    const char* source = std::string(name) == "grey" ? "red.mp4" : "split.mp4";
+    const auto probed = probe(ffprobe, dir / source, dir);
+    const auto id = p.addMedia(mediaFromFacts(fs::absolute(dir / source).string(), *probed));
+    f[*id] = *probed;
+    const auto clip = p.appendClip(0, *id, 0, kSecond);
+    require(clip && p.setClipEffects(*clip, fx), std::string(name) + ": effects");
+    LutsByClip luts;
+    if (fx.colour()) {
+      luts[*clip] = fs::absolute(dir / (std::string(name) + ".cube"));
+      require(writeColourLut(fx, luts[*clip]), "lut");
+    }
+    const fs::path out = dir / (std::string(name) + ".mp4");
+    const ExportPlan plan4 = planExport(p.timeline(), f, wam::ExportFormat::Mp4H264, ffmpeg, out, dir / "z", luts);
+    require(plan4.error.empty(), plan4.error);
+    require(run(name, plan4.command), std::string(name) + " export");
+    composite_path = out;
+    return pixel(at, x, y);
+  };
+  ClipEffects grey;
+  grey.saturation = 0;
+  ClipEffects flipped;
+  flipped.flip_h = true;
+  ClipEffects cropped;
+  cropped.crop_l = 4500;
+  const auto g = effectsRun("grey", grey, 0.5, 160, 90);
+  const auto fl = effectsRun("flip", flipped, 0.5, 20, 90);
+  const auto cr = effectsRun("crop", cropped, 0.5, 40, 90);
+  std::cout << "effects: grey " << g[0] << ',' << g[1] << ',' << g[2] << "  flip-left " << fl[2] << "  crop-right "
+            << cr[0] << '\n';
+  expect(std::abs(g[0] - g[1]) < 12 && std::abs(g[1] - g[2]) < 12 && g[0] > 30 && g[0] < 80,
+         "saturation 0: red becomes its luma grey (~54)");
+  expect(near(fl, 0, 0, 255), "a horizontal flip puts the blue half on the left");
+  expect(near(cr, 0, 0, 0), "the cropped picture is narrower: black where the red half was");
   return failures == 0 ? 0 : 1;
 }
 

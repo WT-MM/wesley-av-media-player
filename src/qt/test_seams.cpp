@@ -822,7 +822,7 @@ constexpr Verb kVerbs[] = {
        }
      }},
     // editortrim:<track>:<index>:<start|end>:<seconds>: drag that clip edge there.
-    // editorclip:<track>:<index>:sound|speed|place|link|unlink[:values...]
+    // editorclip:<track>:<index>:sound|speed|place|fx|link|unlink[:values...]
     // -- the inspector's edits on one clip (link: with the clip at
     // <track2>:<index2>, given as the values).
     {QLatin1StringView("editorclip"), [](const VerbContext &c) {
@@ -838,6 +838,15 @@ constexpr Verb kVerbs[] = {
        if (what == QLatin1String("sound")) e->setClipSound(id, c.number(4), c.number(5), c.number(6));
        else if (what == QLatin1String("speed")) e->setClipSpeed(id, c.number(4));
        else if (what == QLatin1String("place")) e->setClipPlacement(id, c.number(4), c.number(5), c.number(6), c.number(7));
+       // fx:<key>:<value>[:<key>:<value>...] -- setClipEffects's keys.
+       else if (what == QLatin1String("fx")) {
+         QVariantMap map;
+         for (int k = 4; k + 1 < c.fields.size(); k += 2)
+           map.insert(c.fields.value(k), c.fields.value(k + 1) == QLatin1String("true") ? QVariant(true)
+                                          : c.fields.value(k + 1) == QLatin1String("false") ? QVariant(false)
+                                                                                             : QVariant(c.number(k + 1)));
+         e->setClipEffects(id, map);
+       }
        else if (what == QLatin1String("link") || what == QLatin1String("unlink")) {
          e->selectClip(id, 0);
          if (what == QLatin1String("link")) {

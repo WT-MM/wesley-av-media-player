@@ -259,7 +259,19 @@ QVariantList EditorController::tracks() const {
                                {QStringLiteral("y"), double(clip.pos_y) / ed::kPlacementUnity},
                                {QStringLiteral("scale"), double(clip.scale) / ed::kPlacementUnity},
                                {QStringLiteral("opacity"), double(clip.opacity) / ed::kPlacementUnity},
-                               {QStringLiteral("title"), media != nullptr && media->isTitle()}});
+                               {QStringLiteral("title"), media != nullptr && media->isTitle()},
+                               {QStringLiteral("exposure"), clip.effects.exposure_cev / 100.0},
+                               {QStringLiteral("contrast"), double(clip.effects.contrast)},
+                               {QStringLiteral("saturation"), double(clip.effects.saturation)},
+                               {QStringLiteral("temperature"), double(clip.effects.temperature)},
+                               {QStringLiteral("cropL"), clip.effects.crop_l / 100.0},
+                               {QStringLiteral("cropT"), clip.effects.crop_t / 100.0},
+                               {QStringLiteral("cropR"), clip.effects.crop_r / 100.0},
+                               {QStringLiteral("cropB"), clip.effects.crop_b / 100.0},
+                               {QStringLiteral("rotation"), clip.effects.rotation_cdeg / 100.0},
+                               {QStringLiteral("flipH"), clip.effects.flip_h},
+                               {QStringLiteral("flipV"), clip.effects.flip_v},
+                               {QStringLiteral("effects"), clip.effects.any()}});
     }
     const ed::TrackFlags flags = track.flags;
     QVariantList dissolves;
@@ -1081,10 +1093,27 @@ void EditorController::exportTo(const QUrl &destination, bool range) {
       f.has_video = true;
       f.image = filesystemPath(image);
     }
+  // Colour effects: the Rust grade as a LUT per clip, cached by its values.
+  ed::LutsByClip luts;
+  for (const ed::Track &track : project_.timeline().tracks)
+    for (const ed::Clip &clip : track.clips)
+      if (clip.effects.colour()) {
+        const ed::ClipEffects &fx = clip.effects;
+        const QString dir = QDir::cleanPath(autosaveDirectory() + QStringLiteral("/../Editor Grades"));
+        QDir().mkpath(dir);
+        const QString path = QStringLiteral("%1/grade-%2_%3_%4_%5.cube")
+                                 .arg(dir).arg(fx.exposure_cev).arg(fx.contrast).arg(fx.saturation).arg(fx.temperature);
+        std::string why;
+        if (!QFileInfo::exists(path) && !ed::writeColourLut(fx, filesystemPath(path), &why)) {
+          setStatus(QStringLiteral("Could not prepare a colour effect: %1").arg(fromUtf8(why)));
+          return;
+        }
+        luts[clip.id] = filesystemPath(path);
+      }
   ed::Timeline source = exportedTimeline();
   if (range && mark_in_ && mark_out_)
     source = ed::extractRange(source, *mark_in_, *mark_out_);
-  ed::ExportPlan plan = ed::planExport(source, facts_, export_format_, ffmpeg, staging, list);
+  ed::ExportPlan plan = ed::planExport(source, facts_, export_format_, ffmpeg, staging, list, luts);
   std::filesystem::path progress = staging;
   progress += ".progress";
   // FFmpeg's machine-readable progress (out_time_us=...) for the export bar.
@@ -2043,6 +2072,47 @@ bool EditorController::setClipPlacement(int clipId, double x, double y, double s
   }
   edited();
   return true;
+}
+
+bool EditorController::setClipEffects(int clipId, const QVariantMap &map) {
+  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  if (!ref || !editable(std::uint32_t(clipId)))
+    return false;
+  ed::ClipEffects fx = project_.timeline().tracks[ref->track].clips[ref->index].effects;
+  const auto number = [&map](const char *key, double scale, std::int32_t lo, std::int32_t hi, std::int32_t &field) {
+    if (!map.contains(QLatin1String(key)))
+      return;
+    const double v = map.value(QLatin1String(key)).toDouble();
+    if (std::isfinite(v))
+      field = std::int32_t(std::lround(std::clamp(v * scale, double(lo), double(hi))));
+  };
+  number("exposure", 100, -400, 400, fx.exposure_cev);
+  number("contrast", 1, 0, 200, fx.contrast);
+  number("saturation", 1, 0, 200, fx.saturation);
+  number("temperature", 1, -100, 100, fx.temperature);
+  number("cropL", 100, 0, 4500, fx.crop_l);
+  number("cropT", 100, 0, 4500, fx.crop_t);
+  number("cropR", 100, 0, 4500, fx.crop_r);
+  number("cropB", 100, 0, 4500, fx.crop_b);
+  number("rotation", 100, -18000, 18000, fx.rotation_cdeg);
+  if (map.contains(QStringLiteral("flipH")))
+    fx.flip_h = map.value(QStringLiteral("flipH")).toBool();
+  if (map.contains(QStringLiteral("flipV")))
+    fx.flip_v = map.value(QStringLiteral("flipV")).toBool();
+  if (!project_.setClipEffects(std::uint32_t(clipId), fx)) {
+    setStatus(QStringLiteral("Effects apply to pictures only."));
+    return false;
+  }
+  edited();
+  return true;
+}
+
+bool EditorController::effectsUnpreviewed() const {
+  const ed::Timeline &t = project_.timeline();
+  for (const std::uint32_t id : {current_clip_, composite_ ? composite_->top.id : 0u})
+    if (const auto ref = t.findClip(id); ref && t.tracks[ref->track].clips[ref->index].effects.any())
+      return true;
+  return false;
 }
 
 bool EditorController::linkSelection() {

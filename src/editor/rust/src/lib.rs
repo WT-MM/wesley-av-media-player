@@ -6,6 +6,7 @@
 #![deny(unsafe_code)]
 
 pub mod cache;
+pub mod color;
 mod ffi;
 pub mod mix;
 pub mod peaks;

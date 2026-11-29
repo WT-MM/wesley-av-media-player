@@ -1,8 +1,11 @@
 #include "editor/export_plan.hpp"
 
+#include "wam_editor_core.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <fstream>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -201,6 +204,35 @@ std::size_t parseKeyframeProbe(std::string_view csv, SourceFacts& facts) {
   return facts.keyframes.size();
 }
 
+bool writeColourLut(const ClipEffects& effects, const std::filesystem::path& path, std::string* error) {
+  constexpr std::uint32_t kSize = 33;
+  std::vector<float> values(std::size_t{kSize} * kSize * kSize * 3);
+  if (!wam_color_lut(effects.exposure_cev, effects.contrast, effects.saturation, effects.temperature, kSize,
+                     values.data(), values.size())) {
+    if (error) *error = "the colour grade could not be computed";
+    return false;
+  }
+  std::filesystem::path partial = path;
+  partial += ".partial";
+  {
+    std::ofstream out(partial, std::ios::binary | std::ios::trunc);
+    out << "LUT_3D_SIZE " << kSize << '\n';
+    char line[64];
+    for (std::size_t i = 0; i < values.size(); i += 3) {
+      std::snprintf(line, sizeof line, "%.6f %.6f %.6f\n", values[i], values[i + 1], values[i + 2]);
+      out << line;
+    }
+    if (!out.good()) {
+      if (error) *error = "the colour LUT could not be written";
+      return false;
+    }
+  }
+  std::error_code code;
+  std::filesystem::rename(partial, path, code);
+  if (code && error) *error = code.message();
+  return !code;
+}
+
 Media mediaFromFacts(std::string path, const SourceFacts& facts) {
   Media media;
   media.path = std::move(path);
@@ -232,6 +264,7 @@ std::string copyRefusal(const Timeline& timeline, const Track& main, const Facts
     if (timeline.findMedia(clip.media)->isTitle()) return "a title needs new pixels";
     if (clip.speed != kSpeedUnity) return "a speed change needs new pixels";
     if (clip.gain_cdb != 0 || clip.fade_in != 0 || clip.fade_out != 0) return "a gain or fade needs new sound";
+    if (clip.effects.any()) return "an effect needs new pixels";
     if (first == nullptr) first = &f;
     if (f.video_signature != first->video_signature || f.audio_signature != first->audio_signature ||
         f.has_audio != first->has_audio)
@@ -269,6 +302,14 @@ std::string stretch(std::int32_t speed) {
   return "*" + std::to_string(kSpeedUnity) + "/" + std::to_string(speed);
 }
 
+// A path as a filter-graph option value, single-quoted. Only for paths the
+// app made itself (the LUT cache); one with a quote, backslash or colon is
+// refused by planExport rather than escaped through two parsers.
+bool filterSafe(const std::filesystem::path& path) {
+  return path.string().find_first_of("'\\:") == std::string::npos;
+}
+std::string filterPath(const std::filesystem::path& path) { return "'" + path.string() + "'"; }
+
 std::string decibels(std::int32_t cdb) {
   char buffer[32];
   std::snprintf(buffer, sizeof buffer, "%s%d.%02ddB", cdb < 0 ? "-" : "", std::abs(cdb) / 100, std::abs(cdb) % 100);
@@ -279,7 +320,7 @@ std::string decibels(std::int32_t cdb) {
 
 ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, ExportFormat format,
                       const std::filesystem::path& ffmpeg, const std::filesystem::path& output,
-                      const std::filesystem::path& concat_list_path) {
+                      const std::filesystem::path& concat_list_path, const LutsByClip& luts) {
   ExportPlan plan;
   if (const std::string why = validate(timeline); !why.empty()) {
     plan.error = "The project is not valid: " + why + '.';
@@ -324,11 +365,16 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
     return found == facts.end() || found->second.image.empty() ? nullptr : &found->second.image;
   };
   for (const Track& track : timeline.tracks)
-    for (const Clip& clip : track.clips)
+    for (const Clip& clip : track.clips) {
       if (timeline.findMedia(clip.media)->isTitle() && image(clip) == nullptr) {
         plan.error = "A title has not been drawn.";
         return plan;
       }
+      if (clip.effects.colour() && (luts.find(clip.id) == luts.end() || !filterSafe(luts.at(clip.id)))) {
+        plan.error = "A colour effect has not been prepared.";
+        return plan;
+      }
+    }
 
   ProcessCommand& command = plan.command;
   command.executable = ffmpeg;
@@ -434,6 +480,23 @@ ExportPlan planExport(const Timeline& timeline, const FactsByMedia& facts, Expor
     std::ostringstream chain;
     chain << '[' << in << ":v:0]setpts=(PTS-STARTPTS)" << stretch(clip.speed) << ",fps=" << formatRate(rate)
           << ",tpad=stop_mode=clone:stop=-1,trim=end_frame=" << frames << ",setpts=PTS-STARTPTS";
+    // The effect stack: crop, flip, rotate (the corners it uncovers are
+    // transparent, black once flattened), colour (the Rust LUT).
+    const ClipEffects& fx = clip.effects;
+    const auto fraction = [](std::int32_t v) { return std::to_string(v / 10000.0); };
+    if (fx.crop_l != 0 || fx.crop_t != 0 || fx.crop_r != 0 || fx.crop_b != 0)
+      chain << ",crop=w=iw*(1-" << fraction(fx.crop_l) << '-' << fraction(fx.crop_r) << "):h=ih*(1-"
+            << fraction(fx.crop_t) << '-' << fraction(fx.crop_b) << "):x=iw*" << fraction(fx.crop_l) << ":y=ih*"
+            << fraction(fx.crop_t) << ":exact=1";
+    if (fx.flip_h) chain << ",hflip";
+    if (fx.flip_v) chain << ",vflip";
+    if (fx.rotation_cdeg != 0) {
+      char angle[32];
+      std::snprintf(angle, sizeof angle, "%.6f", fx.rotation_cdeg / 100.0 * 3.14159265358979323846 / 180.0);
+      chain << ",format=rgba,rotate=a=" << angle << ":ow=rotw(" << angle << "):oh=roth(" << angle
+            << "):c=black@0";
+    }
+    if (fx.colour()) chain << ",lut3d=file=" << filterPath(luts.at(clip.id)) << ":interp=tetrahedral";
     if (timeline.findMedia(clip.media)->isTitle()) {
       chain << ",format=yuva420p";
       if (clip.fade_in > 0) chain << ",fade=t=in:st=0:d=" << micros(clip.fade_in, false) << ":alpha=1";

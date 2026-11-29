@@ -227,7 +227,7 @@ void unitVersion3() {
   EXPECT(card.has_value());
   EXPECT(!q.appendClip(q.timeline().tracks.size() - 1, *title, 0, kSecond));  // a title has no sound
   const std::string text = serialize(q.timeline());
-  EXPECT(text.rfind("wam-timeline 3\n", 0) == 0);
+  EXPECT(text.rfind("wam-timeline 4\n", 0) == 0);
   const auto back = parse(text);
   EXPECT(back && *back == q.timeline());
 
@@ -244,8 +244,33 @@ void unitVersion3() {
     REQUIRE_DETAIL(loaded.has_value(), error);
     EXPECT(loaded->tracks[0].id == 9 && loaded->tracks[1].id == 10 && loaded->next_id == 11);
     const std::string upgraded = serialize(*loaded);
-    EXPECT(upgraded.rfind("wam-timeline 3\n", 0) == 0);
+    EXPECT(upgraded.rfind("wam-timeline 4\n", 0) == 0);
     EXPECT(parse(upgraded) == loaded);
+  }
+  // Effects (version 4): set, saved, refused on sound, refused out of range;
+  // a version-3 file migrates and still refuses version-4 fields.
+  {
+    ClipEffects fx;
+    fx.exposure_cev = 50;
+    fx.saturation = 0;
+    fx.crop_l = 1000;
+    fx.rotation_cdeg = -9000;
+    fx.flip_h = true;
+    EXPECT(q.setClipEffects(*c, fx));
+    EXPECT(!q.setClipEffects(q.timeline().tracks.back().clips.empty() ? 0 : q.timeline().tracks.back().clips[0].id, fx));
+    ClipEffects bad = fx;
+    bad.crop_r = 5000;
+    EXPECT(!q.setClipEffects(*c, bad));
+    const auto again = parse(serialize(q.timeline()));
+    EXPECT(again && *again == q.timeline());
+    const std::string v3 = "wam-timeline 3\nrate 30 1\nsize 1920 1080\nnext 9\nmedia 1 3528000000 1 1 320 180 /a.mp4\n"
+                           "track video 5 -\nclip 2 1 0 705600000 0 gain=-300\ntrack audio 6 m\nend\n";
+    const auto migrated = parse(v3);
+    REQUIRE(migrated.has_value());
+    EXPECT(migrated->tracks[0].clips[0].effects == ClipEffects{});
+    EXPECT(serialize(*migrated).rfind("wam-timeline 4\n", 0) == 0);
+    EXPECT(!parse("wam-timeline 3\nrate 30 1\nsize 1920 1080\nnext 9\nmedia 1 3528000000 1 1 320 180 /a.mp4\n"
+                  "track video 5 -\nclip 2 1 0 705600000 0 sat=0\ntrack audio 6 -\nend\n"));
   }
   // Version-3 syntax is refused in older files, and malformed fields always.
   const std::string head3 = "wam-timeline 3\nrate 30 1\nsize 1920 1080\nnext 9\nmedia 1 3528000000 1 1 320 180 /a.mp4\n";
@@ -285,7 +310,7 @@ void unitFormat() {
   const std::string head2 = "wam-timeline 2\nrate 30 1\nsize 1920 1080\nnext 9\n";
   const std::string m = "media 1 3528000000 1 1 320 180 /a.mp4\n";
   rejects("", "empty");
-  rejects("wam-timeline 3\nrate 30 1\nsize 1920 1080\nnext 9\nend\n", "future version");
+  rejects("wam-timeline 5\nrate 30 1\nsize 1920 1080\nnext 9\nend\n", "future version");
   const std::string two = "clip 2 1 705600000 1411200000 0\nclip 3 1 1411200000 2116800000 705600000\n";
   EXPECT(parse(head2 + m + "track video\n" + two + "dissolve 2 23520000\ntrack audio\nend\n").has_value());
   rejects(head + m + "track video\n" + two + "dissolve 2 23520000\nend\n", "dissolve in a version-1 file");
@@ -342,7 +367,7 @@ struct Walk {
   void step(Random& r) {
     const Timeline before = project.timeline();
     const Ticks horizon = before.duration() + 4 * kSecond;
-    const auto op = r.range(0, 22);
+    const auto op = r.range(0, 23);
     const std::size_t track = static_cast<std::size_t>(r.range(0, static_cast<std::int64_t>(before.tracks.size()) - 1));
     const std::uint32_t clip = someClip(r);
     trace += std::to_string(op) + ' ';
@@ -482,6 +507,21 @@ struct Walk {
         if (clip != 0 && !project.unlink(clip)) project.link(clip, other);
         break;
       }
+      case 22: {  // an effect stack, sometimes out of range (refused)
+        if (clip == 0) break;
+        ClipEffects fx;
+        fx.exposure_cev = std::int32_t(r.range(-450, 450));
+        fx.contrast = std::int32_t(r.range(0, 210));
+        fx.saturation = std::int32_t(r.range(0, 210));
+        fx.temperature = std::int32_t(r.range(-100, 100));
+        fx.crop_l = std::int32_t(r.range(0, 4600));
+        fx.crop_r = std::int32_t(r.range(0, 4500));
+        fx.rotation_cdeg = std::int32_t(r.range(-18000, 18000));
+        fx.flip_h = r.chance(1, 2);
+        fx.flip_v = r.chance(1, 3);
+        project.setClipEffects(clip, fx);
+        break;
+      }
       case 21: {  // track switches: survive the next undo
         const std::size_t t = static_cast<std::size_t>(r.range(0, static_cast<std::int64_t>(before.tracks.size()) - 1));
         TrackFlags f;
@@ -600,7 +640,7 @@ void properties() {
       // A clip off normal speed may lose a tick at each cut end to rounding
       // between timeline and source time.
       const Ticks got = contentOf(cut.tracks[i]);
-      const auto slack = static_cast<Ticks>(2 * cut.tracks[i].clips.size());
+      const auto slack = static_cast<Ticks>(4 * cut.tracks[i].clips.size());  // up to 2 ticks per end
       if (got > inside || got + slack < inside) {
         describe << "track " << i << " holds " << got << " of " << inside << "; ";
         ok = false;

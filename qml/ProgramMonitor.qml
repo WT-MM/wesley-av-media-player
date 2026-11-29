@@ -175,6 +175,27 @@ Item {
         }
     }
 
+    // Effects the preview does not show: said, not faked.
+    Rectangle {
+        objectName: "effectsBadge"
+        visible: monitor.editor.effectsUnpreviewed && viewer.showing
+        x: viewer.x + 8
+        y: viewer.y + 8
+        width: badgeText.implicitWidth + 16
+        height: 22
+        radius: 11
+        color: "#cc1d2026"
+        Accessible.role: Accessible.StaticText
+        Accessible.name: badgeText.text
+        Text {
+            id: badgeText
+            anchors.centerIn: parent
+            text: "Effects preview unavailable · shown in export"
+            color: "#ffffff"
+            font.pixelSize: monitor.theme.small
+        }
+    }
+
     // The program level, from EditorController::meterDb: -60..0 dBFS, green
     // to -12, amber to -3, red above; a hairline marks 0 dB.
     Item {

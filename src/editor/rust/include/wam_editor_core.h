@@ -36,6 +36,10 @@ double wam_meter_step(double shown_db, double input_db, double dt, double fall_d
 void wam_place(double frame_w, double frame_h, double src_w, double src_h, int32_t scale, int32_t pos_x,
                int32_t pos_y, double *out);
 
+/* Colour effects as a 3D LUT (red fastest); the export's and preview's one grade. */
+bool wam_color_lut(int32_t exposure_cev, int32_t contrast, int32_t saturation, int32_t temperature, uint32_t size,
+                   float *out, size_t out_len);
+
 #ifdef __cplusplus
 }
 #endif

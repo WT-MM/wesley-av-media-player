@@ -79,6 +79,30 @@ inline constexpr int kMaximumSpeed = 256;
 // Picture placement on upper video tracks, in 1/10000 units.
 inline constexpr int kPlacementUnity = 10000;
 
+// A picture's effect stack, applied in this fixed order: crop, flip, rotate,
+// then colour. Each field's default is "no effect"; colour is one 3D LUT
+// computed by the Rust core (src/editor/rust/src/color.rs) from the four
+// colour fields, so every consumer applies the same numbers.
+struct ClipEffects {
+  std::int32_t exposure_cev = 0;    // centi-EV, -400..400
+  std::int32_t contrast = 100;      // percent, 0..200
+  std::int32_t saturation = 100;    // percent, 0..200
+  std::int32_t temperature = 0;     // -100 (cool) .. 100 (warm)
+  // Crop from each edge, 1/10000 of the source (0..4500 each).
+  std::int32_t crop_l = 0, crop_t = 0, crop_r = 0, crop_b = 0;
+  std::int32_t rotation_cdeg = 0;   // clockwise, -18000..18000
+  bool flip_h = false;
+  bool flip_v = false;
+  [[nodiscard]] bool colour() const {
+    return exposure_cev != 0 || contrast != 100 || saturation != 100 || temperature != 0;
+  }
+  [[nodiscard]] bool transform() const {
+    return crop_l != 0 || crop_t != 0 || crop_r != 0 || crop_b != 0 || rotation_cdeg != 0 || flip_h || flip_v;
+  }
+  [[nodiscard]] bool any() const { return colour() || transform(); }
+  bool operator==(const ClipEffects&) const = default;
+};
+
 // A clip plays source range [in, out) of `media` from timeline time
 // `start`, at `speed`/64 of real time, so it lasts (out - in) * 64 / speed
 // on the timeline (rounded down to a tick).
@@ -101,6 +125,7 @@ struct Clip {
   std::int32_t pos_y = 0;
   std::int32_t scale = kPlacementUnity;
   std::int32_t opacity = kPlacementUnity;
+  ClipEffects effects;  // pictures only
   [[nodiscard]] Ticks toTimeline(Ticks source) const { return source * kSpeedUnity / speed; }
   [[nodiscard]] Ticks toSource(Ticks timeline) const { return timeline * speed / kSpeedUnity; }
   [[nodiscard]] Ticks duration() const { return toTimeline(out - in); }
@@ -189,8 +214,8 @@ inline constexpr std::size_t kMaximumClips = 10000;
 inline constexpr std::size_t kMaximumPathBytes = 4096;
 inline constexpr Ticks kMaximumTransitionTicks = Ticks{10} * kTicksPerSecond;
 
-// The project file: a small line-oriented text format, version 3 (versions
-// 1 and 2 still load and migrate). See docs/EDITOR.md for the grammar.
+// The project file: a small line-oriented text format, version 4 (versions
+// 1 to 3 still load and migrate). See docs/EDITOR.md for the grammar.
 // serialize() and parse() round-trip exactly.
 [[nodiscard]] std::string serialize(const Timeline& timeline);
 // Never throws. nullopt, with `error` set, for anything malformed, over a
@@ -268,6 +293,8 @@ class Project {
   // Placement on an upper video track (see Clip).
   bool setClipPlacement(std::uint32_t clip, std::int32_t pos_x, std::int32_t pos_y, std::int32_t scale,
                         std::int32_t opacity);
+  // A picture's effect stack (validated: ranges, crop leaving at least 10 %).
+  bool setClipEffects(std::uint32_t clip, ClipEffects effects);
   // Links two clips -- one video, one sound, same media, same start, length
   // and in point -- so they move, trim, split and delete together; or
   // unlinks a clip from its partner.
