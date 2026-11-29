@@ -1363,7 +1363,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle openseek)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle openseek playseek)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
@@ -1728,3 +1728,8 @@ foreach(label_and_tests IN ITEMS
     endif()
   endforeach()
 endforeach()
+
+# A seek issued right after play()/pause() commits the requested run state.
+add_executable(wam_native_play_seek_test native_play_seek_test.cpp)
+target_link_libraries(wam_native_play_seek_test PRIVATE wam_app_test_seams)
+add_test(NAME native_play_seek COMMAND wam_native_play_seek_test)

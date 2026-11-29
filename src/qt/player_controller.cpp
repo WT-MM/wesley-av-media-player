@@ -303,6 +303,8 @@ bool PlayerController::open(const QUrl &source) {
     // Preparing/retiring a previous file can temporarily pause the engine.
     // A user open always carries fresh autoplay intent.
     const bool accepted = native_->open(source, 0.0, false);
+    if (accepted)
+      requested_paused_ = false;
     if (accepted) {
       setLastError({});
       setLastNotice({});
@@ -412,6 +414,7 @@ void PlayerController::play() {
     const auto disposition = native_->setPaused(false);
     if (disposition == NativeEngine::PauseDisposition::NativeHandled ||
         disposition == NativeEngine::PauseDisposition::NotOwned) {
+      requested_paused_ = false;
       if (disposition == NativeEngine::PauseDisposition::NativeHandled &&
           atEndForReplay(nativeFrameDuration()) && nativeCommit() == nullptr) {
         // Native Ended retains its graph. Replay is one ordinary exact seek
@@ -442,6 +445,7 @@ void PlayerController::pause() {
     const auto disposition = native_->setPaused(true);
     if (disposition == NativeEngine::PauseDisposition::NativeHandled ||
         disposition == NativeEngine::PauseDisposition::NotOwned) {
+      requested_paused_ = true;
       return;
     }
   }
@@ -461,6 +465,7 @@ void PlayerController::stop() {
   cancelScrollGesture();
   mpv_.invalidateScrubGesture();
   invalidateNativeSeekIntents();
+  requested_paused_.reset();
   if (native_) {
     static_cast<void>(native_->stop());
     return;
@@ -611,7 +616,7 @@ bool PlayerController::beginNativeScrubIntent() {
     native_gesture_ =
         NativeScrubbing{scrub, converging, converging.intended_paused};
   } else {
-    native_gesture_ = NativeScrubbing{scrub, std::nullopt, paused_};
+    native_gesture_ = NativeScrubbing{scrub, std::nullopt, requestedPaused()};
   }
   return true;
 }
@@ -635,7 +640,11 @@ bool PlayerController::nativeIntendedPaused() const noexcept {
     return scrubbing->intended_paused;
   if (const auto *committing = std::get_if<NativeCommitting>(&native_gesture_))
     return committing->commit.intended_paused;
-  return paused_;
+  return requestedPaused();
+}
+
+bool PlayerController::requestedPaused() const noexcept {
+  return requested_paused_.value_or(paused_);
 }
 
 void PlayerController::adoptNativeCommit(const NativeSeekIntent &intent) {
@@ -800,7 +809,9 @@ PlayerController::makeNativeExactSeekIntent(double exact_target) {
     return std::nullopt;
   // A frame step always lands paused: that is the whole point of the gesture,
   // and it keeps the intent from restoring a running transport underneath the
-  // frame the user just asked to look at.
+  // frame the user just asked to look at. It is a pause request like any
+  // other, so a later command must not restore a play the step overrode.
+  requested_paused_ = true;
   return NativeSeekIntent{*gesture, *request, exact_target, position_, true};
 }
 
@@ -2547,6 +2558,8 @@ PlayerController::assignTransport(const MpvTransport &transport) {
   const MpvTransportChange change{paused_ != transport.paused,
                                   !nearlyEqual(position_, transport.position),
                                   playing()};
+  // The compatibility engine reports its own transport authoritatively.
+  requested_paused_.reset();
   paused_ = transport.paused;
   idle_ = transport.idle;
   eof_reached_ = transport.eof_reached;
@@ -2598,6 +2611,10 @@ void PlayerController::applyObservedSubtitleText(const QString &text) {
 }
 
 void PlayerController::updatePause(bool paused) {
+  // The engine has caught up with the request once it reports that state; a
+  // report of the older state is the round trip still in flight.
+  if (requested_paused_ == paused)
+    requested_paused_.reset();
   const bool was_playing = playing();
   if (paused_ != paused) {
     paused_ = paused;
