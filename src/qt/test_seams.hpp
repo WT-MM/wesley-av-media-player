@@ -47,6 +47,9 @@ struct TestSeams {
   int openDelayMilliseconds = 0;        // WAM_TEST_OPEN_DELAY_MS
   int quitAfterMilliseconds = 0;        // WAM_TEST_QUIT_AFTER_MS
   bool quitThroughMenu = false;         // WAM_TEST_QUIT_MODE=menu
+  // Answers a download consent sheet without showing it: "accept"/"decline".
+  QString downloadConsent;              // WAM_TEST_DOWNLOAD_CONSENT
+  bool noSystemTools = false;           // WAM_TEST_NO_SYSTEM_TOOLS=1: no Homebrew/PATH yt-dlp or Deno
   std::vector<SeekStep> seekScript;     // WAM_TEST_SEEK_SCRIPT
   std::vector<TimedStep> reopenScript;  // WAM_TEST_REOPEN_SCRIPT
   std::vector<TimedStep> windowScript;  // WAM_TEST_WINDOW_SCRIPT

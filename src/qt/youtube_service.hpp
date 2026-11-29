@@ -1,7 +1,7 @@
 #pragma once
 
-// YouTube links, end to end: resolve a page to streams with the user's own
-// yt-dlp (WAM bundles none, and its mpv is built without Lua, so mpv's
+// YouTube links, end to end: resolve a page to streams with yt-dlp (found or
+// downloaded by youtube_tools.*; WAM's mpv is built without Lua, so mpv's
 // ytdl_hook does not exist), stream immediately through the compatibility
 // engine, keep a background download of the same video for offline replay,
 // and evict those downloads by age and size. Pure decisions live in
@@ -10,6 +10,8 @@
 // One instance per application, owned by WindowManager and published to QML
 // as the `youtube` context property (Preferences shows its cache usage). Its
 // settings live in AppSettings (`appSettings`) like every other preference.
+
+#include "youtube_tools.hpp"
 
 #include <QHash>
 #include <QObject>
@@ -38,6 +40,8 @@ class YouTubeService final : public QObject {
   Q_OBJECT
 
   Q_PROPERTY(QString cacheUsage READ cacheUsage NOTIFY cacheUsageChanged)
+  // The yt-dlp in use, its version and Update now (Preferences).
+  Q_PROPERTY(QObject *tools READ toolsObject CONSTANT)
 
 public:
   explicit YouTubeService(WindowManager &manager);
@@ -53,8 +57,10 @@ public:
   // True while `window` is waiting on yt-dlp: it is not empty for the
   // purposes of WindowManager's claim-an-empty-window rule.
   [[nodiscard]] bool resolving(const PlayerWindow *window) const {
-    return resolves_.contains(const_cast<PlayerWindow *>(window));
+    auto *key = const_cast<PlayerWindow *>(window);
+    return resolves_.contains(key) || waiting_.contains(key);
   }
+  [[nodiscard]] QObject *toolsObject() const { return tools_; }
 
   [[nodiscard]] QString cacheUsage() const;
 
@@ -76,22 +82,28 @@ private:
   };
 
   void cancelResolve(PlayerWindow *window);
+  // Runs once the tools are ready; `token` is the open this belongs to.
+  void withTools(PlayerWindow &window, std::function<void(const YouTubeTools::Tools &)> next);
   void startResolve(PlayerWindow &window, const youtube::Link &link,
-                    const QString &ytdlp);
+                    const YouTubeTools::Tools &tools, bool retried);
   void finishResolve(PlayerWindow &window, const youtube::Link &link,
-                     const QByteArray &json);
+                     const QByteArray &json, const YouTubeTools::Tools &tools);
   void startDownload(const youtube::Selection &selection, const QByteArray &json,
-                     const QString &ytdlp);
+                     const YouTubeTools::Tools &tools);
   void finishDownload(const QString &videoId, bool succeeded);
   void cancelAllDownloads();
   void cleanStaleWork();
   void evict();
   void evictWithin(std::chrono::seconds max_age, std::uintmax_t max_bytes);
   [[nodiscard]] QString cachedFile(const QString &videoId) const;
-  [[nodiscard]] QString findYtDlp() const;
 
   WindowManager &manager_;
+  YouTubeTools *tools_ = nullptr;
   QHash<PlayerWindow *, QPointer<QProcess>> resolves_;
+  // Windows whose open waits on the tools (consent, download, update), by
+  // the serial of that open: a later open of the window supersedes it.
+  QHash<PlayerWindow *, quint64> waiting_;
+  quint64 next_wait_ = 0;
   QHash<QString, Download> downloads_;
   QTimer *eviction_timer_ = nullptr;
 };

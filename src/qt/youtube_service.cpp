@@ -2,6 +2,7 @@
 
 #include "jobs.hpp"
 #include "player_controller.hpp"
+#include "youtube_tools.hpp"
 #include "window_manager.hpp"
 #include "youtube_policy.hpp"
 
@@ -111,7 +112,7 @@ int screenPixelHeight(const PlayerWindow &window) {
 } // namespace
 
 YouTubeService::YouTubeService(WindowManager &manager)
-    : QObject(&manager), manager_(manager) {
+    : QObject(&manager), manager_(manager), tools_(new YouTubeTools(manager, this)) {
   // Launch: partial downloads and stream descriptors from an earlier process
   // are garbage by definition, then the eviction policy runs before any
   // window can open a cached file.
@@ -158,22 +159,6 @@ QString YouTubeService::cacheUsage() const {
   return QLocale().formattedDataSize(total, 1, QLocale::DataSizeSIFormat);
 }
 
-QString YouTubeService::findYtDlp() const {
-  // Most specific first: the user's explicit choice, then WAM's ordinary tool
-  // search (WAM_YT_DLP override, Homebrew/MacPorts prefixes, then PATH -- a
-  // LaunchServices launch inherits only /usr/bin:/bin:/usr/sbin:/sbin), then
-  // ~/.local/bin, where pipx and `pip install --user` put it.
-  ::wam::ToolSearch search = ::wam::executableSearch("yt-dlp", "yt-dlp", nullptr);
-  const QString preferred = manager_.settings().youtubeYtDlpPath();
-  if (!preferred.isEmpty())
-    search.candidates.insert(search.candidates.begin(),
-                             std::filesystem::path(preferred.toStdString()));
-  search.candidates.emplace_back(
-      (QDir::homePath() + QStringLiteral("/.local/bin/yt-dlp")).toStdString());
-  const auto found = ::wam::resolveTool(search, ::wam::toolIsExecutable);
-  return QString::fromStdString(found.string());
-}
-
 // ---------------------------------------------------------------------------
 // Opening
 // ---------------------------------------------------------------------------
@@ -208,28 +193,46 @@ bool YouTubeService::interceptOpen(PlayerWindow &window, const QUrl &source) {
     return true;
   }
 
-  const QString ytdlp = findYtDlp();
-  if (ytdlp.isEmpty()) {
-    window.controller()->postNotice(
-        QStringLiteral("Install yt-dlp: brew install yt-dlp"));
-    return true;
-  }
-  startResolve(window, *link, ytdlp);
+  withTools(window, [this, &window, link = *link](const YouTubeTools::Tools &tools) {
+    startResolve(window, link, tools, false);
+  });
   return true;
 }
 
+void YouTubeService::withTools(PlayerWindow &window,
+                               std::function<void(const YouTubeTools::Tools &)> next) {
+  const quint64 serial = ++next_wait_;
+  waiting_.insert(&window, serial);
+  QPointer<PlayerWindow> target(&window);
+  tools_->ensure([this, target, serial, next](std::optional<YouTubeTools::Tools> tools,
+                                               const QString &error) {
+    if (!target || waiting_.value(target.data()) != serial)
+      return; // closed, or another open superseded this one
+    waiting_.remove(target.data());
+    if (!tools) {
+      target->controller()->postError(error);
+      return;
+    }
+    next(*tools);
+  });
+  // Still waiting: consent is up, or WAM's copy is downloading.
+  if (waiting_.value(&window) == serial)
+    window.controller()->postNotice(QStringLiteral("Getting yt-dlp ready for YouTube…"));
+}
+
 void YouTubeService::cancelResolve(PlayerWindow *window) {
+  waiting_.remove(window);
   if (QPointer<QProcess> process = resolves_.take(window))
     abandon(process);
 }
 
 void YouTubeService::startResolve(PlayerWindow &window,
                                   const youtube::Link &link,
-                                  const QString &ytdlp) {
+                                  const YouTubeTools::Tools &tools, bool retried) {
   auto *process = new QProcess(this);
-  process->setProgram(ytdlp);
+  process->setProgram(tools.ytdlp.path);
   process->setArguments(youtube::resolveArguments(
-      manager_.settings().youtubeCookiesBrowser(), link.videoId));
+      manager_.settings().youtubeCookiesBrowser(), link.videoId, tools.deno));
   resolves_.insert(&window, process);
 
   // The window's own teardown cancels its resolve. Connected once per window.
@@ -260,7 +263,7 @@ void YouTubeService::startResolve(PlayerWindow &window,
                 QStringLiteral("Could not run yt-dlp: %1").arg(process->errorString()));
           });
   connect(process, &QProcess::finished, this,
-          [this, target, process, link](int exit_code, QProcess::ExitStatus status) {
+          [this, target, process, link, tools, retried](int exit_code, QProcess::ExitStatus status) {
             if (!target || resolves_.value(target.data()) != process)
               return;
             resolves_.remove(target.data());
@@ -276,10 +279,30 @@ void YouTubeService::startResolve(PlayerWindow &window,
                 message = QStringLiteral(
                     "YouTube wants to confirm you\u2019re not a bot. Turn on "
                     "Browser cookies in Preferences \u203A YouTube.");
+              if (!retried && youtube::isExtractorError(stderr_bytes) &&
+                  tools.ytdlp.source == youtube::ToolSource::Managed) {
+                // YouTube changing its pages is what yt-dlp releases fix:
+                // update WAM's copy now and try this open once more.
+                const quint64 serial = ++next_wait_;
+                waiting_.insert(target.data(), serial);
+                tools_->updateIfDue(true, [this, target, serial, link, tools, message](bool updated) {
+                  if (!target || waiting_.value(target.data()) != serial)
+                    return;
+                  waiting_.remove(target.data());
+                  if (updated)
+                    startResolve(*target, link, tools, true);
+                  else
+                    target->controller()->postError(message);
+                });
+                return;
+              }
               target->controller()->postError(message);
               return;
             }
-            finishResolve(*target, link, process->readAllStandardOutput());
+            finishResolve(*target, link, process->readAllStandardOutput(), tools);
+            // A resolve that just worked is the quiet moment to check for a
+            // newer yt-dlp (at most every few days, WAM's copy only).
+            tools_->updateIfDue(false);
           });
 
   window.controller()->postNotice(QStringLiteral("Opening YouTube video…"));
@@ -289,7 +312,8 @@ void YouTubeService::startResolve(PlayerWindow &window,
 
 void YouTubeService::finishResolve(PlayerWindow &window,
                                    const youtube::Link &link,
-                                   const QByteArray &json) {
+                                   const QByteArray &json,
+                                   const YouTubeTools::Tools &tools) {
   QString error;
   const auto selection =
       youtube::selectFormats(json, screenPixelHeight(window), &error);
@@ -342,7 +366,7 @@ void YouTubeService::finishResolve(PlayerWindow &window,
                       selection->live ? 0.0 : link.startSeconds);
 
   if (manager_.settings().youtubeCacheEnabled() && !selection->live)
-    startDownload(*selection, json, findYtDlp());
+    startDownload(*selection, json, tools);
 }
 
 // ---------------------------------------------------------------------------
@@ -361,8 +385,9 @@ QString YouTubeService::cachedFile(const QString &video_id) const {
 
 void YouTubeService::startDownload(const youtube::Selection &selection,
                                    const QByteArray &json,
-                                   const QString &ytdlp) {
+                                   const YouTubeTools::Tools &tools) {
   const QString &id = selection.videoId;
+  const QString &ytdlp = tools.ytdlp.path;
   if (ytdlp.isEmpty() || id.isEmpty() || downloads_.contains(id) ||
       !cachedFile(id).isEmpty())
     return;
@@ -408,7 +433,7 @@ void YouTubeService::startDownload(const youtube::Selection &selection,
 
   const QStringList arguments = youtube::downloadArguments(
       manager_.settings().youtubeCookiesBrowser(), info.fileName(), format,
-      work_dir + QLatin1Char('/') + id + QStringLiteral(".%(ext)s"), ffmpeg);
+      work_dir + QLatin1Char('/') + id + QStringLiteral(".%(ext)s"), ffmpeg, tools.deno);
 
   auto *process = new QProcess(this);
   process->setProgram(ytdlp);

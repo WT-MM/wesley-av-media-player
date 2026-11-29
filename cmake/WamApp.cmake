@@ -72,6 +72,8 @@ set(WAM_APP_SOURCES
   src/qt/youtube_policy.hpp
   src/qt/youtube_service.cpp
   src/qt/youtube_service.hpp
+  src/qt/youtube_tools.cpp
+  src/qt/youtube_tools.hpp
 )
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})

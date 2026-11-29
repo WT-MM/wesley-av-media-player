@@ -9,6 +9,7 @@
 #include "state_store.hpp"
 
 #include <QByteArray>
+#include <QIODevice>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
@@ -16,6 +17,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -86,22 +88,68 @@ selectFormats(const QByteArray &json, int maxHeight, QString *error = nullptr);
 //
 // Both start with --ignore-config (a personal yt-dlp config must not change
 // what WAM parses or where it writes), then --cookies-from-browser <name> when
-// `cookiesBrowser` is on ::wam::kYouTubeCookieBrowsers. Any other value,
-// including "", is off and leaves the command line exactly as without it.
+// `cookiesBrowser` is on ::wam::kYouTubeCookieBrowsers (any other value,
+// including "", is off), then --js-runtimes deno:<denoPath> when an absolute
+// Deno path is given: YouTube's JavaScript challenges need a runtime, and a
+// LaunchServices launch has no Homebrew directory on its PATH to find one.
+// Off and without Deno, the command line is exactly as without either.
 
 // `yt-dlp -J` for one video.
 [[nodiscard]] QStringList resolveArguments(const QString &cookiesBrowser,
-                                           const QString &videoId);
+                                           const QString &videoId,
+                                           const QString &denoPath = {});
 // The background download from the resolve's own info JSON into
 // `outputTemplate`, merged by `ffmpeg` when given (empty = none).
 [[nodiscard]] QStringList downloadArguments(const QString &cookiesBrowser,
                                             const QString &infoJson,
                                             const QString &format,
                                             const QString &outputTemplate,
-                                            const QString &ffmpeg);
+                                            const QString &ffmpeg,
+                                            const QString &denoPath = {});
 // yt-dlp's stderr says YouTube wants the viewer signed in ("Sign in to
 // confirm you're not a bot"), which browser cookies answer.
 [[nodiscard]] bool isBotCheck(const QByteArray &stderrBytes);
+// A failure a newer yt-dlp may fix (YouTube changed its pages or player): an
+// "ERROR: [youtube]" line that is not the bot check and not about the video
+// itself (unavailable, private, members-only, removed, age-gated). A
+// keyword heuristic; its ceiling is a message yt-dlp words differently.
+[[nodiscard]] bool isExtractorError(const QByteArray &stderrBytes);
+
+// --- the yt-dlp and Deno WAM uses ------------------------------------------
+
+enum class ToolSource { Preferences, Environment, Managed, System };
+
+struct ToolChoice {
+  ToolSource source = ToolSource::System;
+  QString path;
+};
+
+// The first usable of: the Preferences path, the WAM_YT_DLP override, WAM's
+// own managed copy, then `system` (Homebrew/MacPorts prefixes, PATH) unless
+// `systemAllowed` is false. Empty entries are skipped; nullopt when none is
+// usable.
+[[nodiscard]] std::optional<ToolChoice>
+chooseTool(const QString &preferences, const QString &environment,
+           const QString &managed, const QStringList &system, bool systemAllowed,
+           const std::function<bool(const QString &)> &usable);
+
+// Only WAM's own copy is ever updated (never a Preferences path, an override
+// or a package manager's copy): when it has never been checked, when the last
+// check is `interval` old, or right after an extractor error.
+[[nodiscard]] bool updateDue(ToolSource source,
+                             std::optional<std::chrono::system_clock::time_point> lastCheck,
+                             std::chrono::system_clock::time_point now,
+                             bool afterExtractorError,
+                             std::chrono::seconds interval = std::chrono::hours(72));
+
+// The lowercase SHA-256 a `sha256sum`-format file ("<64 hex>  <name>", or
+// "*<name>" for binary mode) gives for `fileName`; nullopt when absent or
+// malformed.
+[[nodiscard]] std::optional<QByteArray> sha256For(const QByteArray &sums,
+                                                  const QString &fileName);
+// Whether everything `device` (open for reading) holds hashes to
+// `expectedHex`, a 64-digit hex SHA-256 (case-insensitive).
+[[nodiscard]] bool sha256Matches(QIODevice &device, const QByteArray &expectedHex);
 
 // --- cache eviction ---------------------------------------------------------
 

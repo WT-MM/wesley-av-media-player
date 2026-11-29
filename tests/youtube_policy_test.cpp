@@ -1,5 +1,7 @@
 #include "qt/youtube_policy.hpp"
 
+#include <QBuffer>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QString>
 #include <QUrl>
@@ -252,7 +254,85 @@ void testArguments() {
   expect(!yt::isBotCheck("ERROR: Video unavailable"), "not a bot check");
 }
 
+void testTools() {
+  using yt::ToolSource;
+  const QStringList system{QStringLiteral("/opt/homebrew/bin/yt-dlp"), QStringLiteral("/usr/bin/yt-dlp")};
+  const auto only = [](QStringList present) {
+    return [present](const QString &path) { return present.contains(path); };
+  };
+  const QString prefs = QStringLiteral("/prefs/yt-dlp");
+  const QString env = QStringLiteral("/env/yt-dlp");
+  const QString managed = QStringLiteral("/managed/yt-dlp");
+  const QStringList all{prefs, env, managed, system[0], system[1]};
+  auto pick = yt::chooseTool(prefs, env, managed, system, true, only(all));
+  expect(pick && pick->source == ToolSource::Preferences && pick->path == prefs,
+         "Preferences path wins");
+  pick = yt::chooseTool(prefs, env, managed, system, true, only({env, managed, system[0]}));
+  expect(pick && pick->source == ToolSource::Environment, "then WAM_YT_DLP");
+  pick = yt::chooseTool({}, {}, managed, system, true, only({managed, system[0]}));
+  expect(pick && pick->source == ToolSource::Managed, "then WAM's copy, before Homebrew");
+  pick = yt::chooseTool({}, {}, managed, system, true, only({system[1]}));
+  expect(pick && pick->source == ToolSource::System && pick->path == system[1],
+         "then the system locations, in order");
+  expect(!yt::chooseTool({}, {}, managed, system, false, only({system[0]})),
+         "system locations can be switched off");
+  expect(!yt::chooseTool({}, {}, {}, {}, true, only(all)), "nothing usable: none");
+
+  using namespace std::chrono_literals;
+  const auto now = std::chrono::system_clock::time_point(1000h);
+  expect(yt::updateDue(ToolSource::Managed, std::nullopt, now, false), "never checked: due");
+  expect(!yt::updateDue(ToolSource::Managed, now - 71h, now, false), "checked 71 h ago: not due");
+  expect(yt::updateDue(ToolSource::Managed, now - 72h, now, false), "checked 72 h ago: due");
+  expect(yt::updateDue(ToolSource::Managed, now - 1h, now, true), "extractor error: due at once");
+  for (const ToolSource other : {ToolSource::Preferences, ToolSource::Environment, ToolSource::System})
+    expect(!yt::updateDue(other, std::nullopt, now, true), "only WAM's copy is ever updated");
+
+  const QByteArray payload("yt-dlp payload\n");
+  const QByteArray digest = QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex();
+  const QByteArray sums = "0000000000000000000000000000000000000000000000000000000000000000  yt-dlp\n" +
+                          digest.toUpper() + "  yt-dlp_macos\n" +
+                          "1111111111111111111111111111111111111111111111111111111111111111 *deno.zip\n";
+  expect(yt::sha256For(sums, QStringLiteral("yt-dlp_macos")) == digest,
+         "checksum found by exact name, lowercased");
+  expect(yt::sha256For(sums, QStringLiteral("deno.zip")) ==
+             QByteArray("1111111111111111111111111111111111111111111111111111111111111111"),
+         "binary-mode '*' entries parse");
+  expect(!yt::sha256For(sums, QStringLiteral("yt-dlp_mac")), "no prefix matches");
+  expect(!yt::sha256For("abc  yt-dlp_macos\n", QStringLiteral("yt-dlp_macos")),
+         "a malformed hash is no checksum");
+  QBuffer good(const_cast<QByteArray *>(&payload));
+  good.open(QIODevice::ReadOnly);
+  expect(yt::sha256Matches(good, digest.toUpper()), "matching file verifies");
+  QByteArray tampered = payload + "x";
+  QBuffer bad(&tampered);
+  bad.open(QIODevice::ReadOnly);
+  expect(!yt::sha256Matches(bad, digest), "a changed file does not verify");
+  QBuffer empty_hash(const_cast<QByteArray *>(&payload));
+  empty_hash.open(QIODevice::ReadOnly);
+  expect(!yt::sha256Matches(empty_hash, {}), "no checksum never verifies");
+
+  expect(yt::isExtractorError("ERROR: [youtube] jNQXAC9IVRw: Requested format is not available"),
+         "format error is an extractor error");
+  expect(!yt::isExtractorError("ERROR: [youtube] x: Video unavailable. This video is private"),
+         "an unavailable video is not");
+  expect(!yt::isExtractorError("ERROR: [youtube] x: Sign in to confirm you're not a bot"),
+         "the bot check is not");
+  expect(!yt::isExtractorError("ERROR: unable to download webpage: timed out"),
+         "a network error is not");
+
+  const QStringList with_deno =
+      yt::resolveArguments(QString(), QStringLiteral("jNQXAC9IVRw"), QStringLiteral("/t/deno"));
+  expect(with_deno.mid(0, 3) == QStringList{QStringLiteral("--ignore-config"),
+                                           QStringLiteral("--js-runtimes"),
+                                           QStringLiteral("deno:/t/deno")},
+         "Deno is passed by absolute path after --ignore-config");
+  expect(!yt::resolveArguments(QString(), QStringLiteral("x"), QStringLiteral("deno"))
+              .contains(QStringLiteral("--js-runtimes")),
+         "a relative Deno path is not passed");
+}
+
 int main() {
+  testTools();
   testArguments();
   testLinks();
   testSelection();

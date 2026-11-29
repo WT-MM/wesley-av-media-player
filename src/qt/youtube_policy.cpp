@@ -1,5 +1,7 @@
 #include "youtube_policy.hpp"
 
+#include <QCryptographicHash>
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -212,18 +214,20 @@ std::optional<Link> parseLink(const QUrl &url) {
 
 namespace {
 
-QStringList leadingArguments(const QString &cookiesBrowser) {
+QStringList leadingArguments(const QString &cookiesBrowser, const QString &denoPath) {
   QStringList arguments{QStringLiteral("--ignore-config")};
   if (::wam::isYouTubeCookieBrowser(cookiesBrowser.toStdString()))
     arguments << QStringLiteral("--cookies-from-browser") << cookiesBrowser;
+  if (!denoPath.isEmpty() && QDir::isAbsolutePath(denoPath))
+    arguments << QStringLiteral("--js-runtimes") << QStringLiteral("deno:") + denoPath;
   return arguments;
 }
 
 } // namespace
 
 QStringList resolveArguments(const QString &cookiesBrowser,
-                             const QString &videoId) {
-  return leadingArguments(cookiesBrowser)
+                             const QString &videoId, const QString &denoPath) {
+  return leadingArguments(cookiesBrowser, denoPath)
          << QStringLiteral("-J") << QStringLiteral("--no-playlist")
          << QStringLiteral("--no-warnings") << canonicalUrl(videoId);
 }
@@ -231,8 +235,8 @@ QStringList resolveArguments(const QString &cookiesBrowser,
 QStringList downloadArguments(const QString &cookiesBrowser,
                               const QString &infoJson, const QString &format,
                               const QString &outputTemplate,
-                              const QString &ffmpeg) {
-  QStringList arguments = leadingArguments(cookiesBrowser);
+                              const QString &ffmpeg, const QString &denoPath) {
+  QStringList arguments = leadingArguments(cookiesBrowser, denoPath);
   arguments << QStringLiteral("--load-info-json") << infoJson
             << QStringLiteral("-f") << format
             // The cache's "last access" is the file's mtime; yt-dlp would
@@ -256,6 +260,68 @@ bool isBotCheck(const QByteArray &stderrBytes) {
   return text.contains(QStringLiteral("Sign in to confirm")) ||
          text.contains(QStringLiteral("confirm you\u2019re not a bot")) ||
          text.contains(QStringLiteral("confirm you're not a bot"));
+}
+
+bool isExtractorError(const QByteArray &stderrBytes) {
+  if (isBotCheck(stderrBytes))
+    return false;
+  static const QRegularExpression about_the_video(
+      QStringLiteral("unavailable|private video|members-only|has been removed|"
+                     "confirm your age|age-restricted|not available in your country"),
+      QRegularExpression::CaseInsensitiveOption);
+  for (const QString &line : QString::fromUtf8(stderrBytes).split(QLatin1Char('\n'))) {
+    if (line.startsWith(QLatin1String("ERROR: [youtube]")) && !about_the_video.match(line).hasMatch())
+      return true;
+  }
+  return false;
+}
+
+std::optional<ToolChoice>
+chooseTool(const QString &preferences, const QString &environment,
+           const QString &managed, const QStringList &system, bool systemAllowed,
+           const std::function<bool(const QString &)> &usable) {
+  const std::pair<ToolSource, QString> first[] = {
+      {ToolSource::Preferences, preferences},
+      {ToolSource::Environment, environment},
+      {ToolSource::Managed, managed}};
+  for (const auto &[source, path] : first) {
+    if (!path.isEmpty() && usable(path))
+      return ToolChoice{source, path};
+  }
+  if (systemAllowed) {
+    for (const QString &path : system) {
+      if (!path.isEmpty() && usable(path))
+        return ToolChoice{ToolSource::System, path};
+    }
+  }
+  return std::nullopt;
+}
+
+bool updateDue(ToolSource source,
+               std::optional<std::chrono::system_clock::time_point> lastCheck,
+               std::chrono::system_clock::time_point now, bool afterExtractorError,
+               std::chrono::seconds interval) {
+  if (source != ToolSource::Managed)
+    return false;
+  return afterExtractorError || !lastCheck || now - *lastCheck >= interval;
+}
+
+std::optional<QByteArray> sha256For(const QByteArray &sums, const QString &fileName) {
+  static const QRegularExpression line_pattern(
+      QStringLiteral("^([0-9A-Fa-f]{64}) [ *](.+)$"));
+  for (const QByteArray &raw : sums.split('\n')) {
+    const auto match = line_pattern.match(QString::fromUtf8(raw).trimmed());
+    if (match.hasMatch() && match.captured(2) == fileName)
+      return match.captured(1).toLower().toLatin1();
+  }
+  return std::nullopt;
+}
+
+bool sha256Matches(QIODevice &device, const QByteArray &expectedHex) {
+  if (expectedHex.size() != 64)
+    return false;
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  return hash.addData(&device) && hash.result().toHex() == expectedHex.toLower();
 }
 
 QString canonicalUrl(const QString &videoId) {

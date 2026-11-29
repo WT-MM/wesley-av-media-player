@@ -1,0 +1,452 @@
+#include "youtube_tools.hpp"
+
+#include "jobs.hpp"
+#include "test_seams.hpp"
+#include "window_manager.hpp"
+
+#if defined(Q_OS_MACOS)
+#include "caption_download_prompt.hpp"
+#endif
+
+#include <QDateTime>
+#include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QSysInfo>
+#include <QTimer>
+
+#include <chrono>
+
+#if defined(Q_OS_MACOS)
+#include <sys/xattr.h>
+#endif
+
+namespace wam::qt {
+
+// Where an asset comes from: fixed https URLs on the projects' own GitHub
+// releases, and the published checksum file that names it. Known ceiling:
+// "latest" is resolved separately for the file and its checksum, so a release
+// published between the two requests fails the check (and the next open
+// retries); the checksum file's GPG signature is not verified.
+struct YouTubeTools::Asset {
+  QString tool;      // the managed file's name, and how the UI names it
+  QString shownName; // "yt-dlp", "Deno"
+  QString url;
+  QString sumsUrl;
+  QString sumsName;  // the file's name inside the checksum file
+  bool zipped = false;
+  int approximateMb = 0;
+};
+
+namespace {
+
+constexpr int kChecksumTimeoutMs = 60'000;
+constexpr int kDownloadTimeoutMs = 900'000;
+constexpr int kUnpackTimeoutMs = 120'000;
+constexpr int kUpdateTimeoutMs = 300'000;
+constexpr int kVersionTimeoutMs = 60'000;
+const QString kUpdateStamp = QStringLiteral(".update-checked");
+
+// The universal2 PyInstaller build: one file, yt-dlp-ejs and curl_cffi
+// bundled, self-updating with -U.
+const QString kYtDlpRelease = QStringLiteral("https://github.com/yt-dlp/yt-dlp/releases/latest/download/");
+
+const YouTubeTools::Asset *ytDlpAsset();
+const YouTubeTools::Asset *denoAsset();
+
+bool usable(const QString &path) {
+  return ::wam::toolIsExecutable(std::filesystem::path(path.toStdString()));
+}
+
+QStringList systemCandidates(const char *tool, const char *file, const QString &skip) {
+  QStringList result;
+  for (const auto &candidate : ::wam::executableSearch(tool, file, nullptr).candidates) {
+    const QString path = QString::fromStdString(candidate.string());
+    if (path != skip)
+      result << path;
+  }
+  // pipx and `pip install --user` put tools here.
+  result << QDir::homePath() + QStringLiteral("/.local/bin/") + QString::fromLatin1(file);
+  return result;
+}
+
+QString sourceLabel(const youtube::ToolChoice &choice) {
+  switch (choice.source) {
+  case youtube::ToolSource::Preferences:
+    return QStringLiteral("your chosen copy");
+  case youtube::ToolSource::Environment:
+    return QStringLiteral("WAM_YT_DLP");
+  case youtube::ToolSource::Managed:
+    return QStringLiteral("WAM’s copy");
+  case youtube::ToolSource::System:
+    break;
+  }
+  if (choice.path.startsWith(QLatin1String("/opt/homebrew/")) ||
+      choice.path.startsWith(QLatin1String("/usr/local/")))
+    return QStringLiteral("Homebrew");
+  if (choice.path.startsWith(QLatin1String("/opt/local/")))
+    return QStringLiteral("MacPorts");
+  return choice.path;
+}
+
+void consent(const std::vector<const YouTubeTools::Asset *> &assets,
+             std::function<void(bool)> answer) {
+  if (const TestSeams *seams = testSeams(); seams != nullptr && !seams->downloadConsent.isEmpty()) {
+    answer(seams->downloadConsent == QStringLiteral("accept"));
+    return;
+  }
+  int megabytes = 0;
+  QStringList names;
+  for (const auto *asset : assets) {
+    megabytes += asset->approximateMb;
+    names << asset->shownName;
+  }
+  const QString title =
+      QStringLiteral("WAM needs %1 (about %2 MB) from GitHub to play YouTube links. Download?")
+          .arg(names.join(QStringLiteral(" and ")))
+          .arg(megabytes);
+  const QString text = QStringLiteral(
+      "WAM downloads it from the project’s own GitHub releases, checks it "
+      "against the published checksum and keeps it up to date.");
+#if defined(Q_OS_MACOS)
+  ::wam::showDownloadConsentPrompt(title.toStdString(), text.toStdString(), "Download",
+                                   "Not Now", std::move(answer));
+#else
+  Q_UNUSED(title);
+  Q_UNUSED(text);
+  answer(false);
+#endif
+}
+
+const YouTubeTools::Asset *ytDlpAsset() {
+  static const YouTubeTools::Asset asset{
+      QStringLiteral("yt-dlp"), QStringLiteral("yt-dlp"),
+      kYtDlpRelease + QStringLiteral("yt-dlp_macos"),
+      kYtDlpRelease + QStringLiteral("SHA2-256SUMS"),
+      QStringLiteral("yt-dlp_macos"), false, 38};
+  return &asset;
+}
+
+const YouTubeTools::Asset *denoAsset() {
+  // Deno's builds are per architecture; WAM's own decides.
+  static const YouTubeTools::Asset asset = [] {
+    const QString arch = QSysInfo::currentCpuArchitecture() == QLatin1String("arm64")
+                             ? QStringLiteral("aarch64")
+                             : QStringLiteral("x86_64");
+    const QString zip = QStringLiteral("deno-%1-apple-darwin.zip").arg(arch);
+    const QString base = QStringLiteral("https://github.com/denoland/deno/releases/latest/download/");
+    return YouTubeTools::Asset{QStringLiteral("deno"), QStringLiteral("Deno"), base + zip,
+                               base + zip + QStringLiteral(".sha256sum"), zip, true, 40};
+  }();
+  return &asset;
+}
+
+} // namespace
+
+YouTubeTools::YouTubeTools(WindowManager &manager, QObject *parent)
+    : QObject(parent), manager_(manager) {}
+
+YouTubeTools::~YouTubeTools() {
+  for (const QPointer<QProcess> &process : running_) {
+    if (process) {
+      process->disconnect();
+      process->kill();
+      process->waitForFinished(2000);
+    }
+  }
+}
+
+QString YouTubeTools::managedDirectory() const {
+  // Beside the state file, so it follows the same HOME-derived location.
+  return QString::fromStdString(manager_.stateStore().path().parent_path().string()) +
+         QStringLiteral("/Tools");
+}
+
+bool YouTubeTools::systemAllowed() const {
+  const TestSeams *seams = testSeams();
+  return seams == nullptr || !seams->noSystemTools;
+}
+
+std::optional<youtube::ToolChoice> YouTubeTools::ytDlp() const {
+  const QString environment = qEnvironmentVariable("WAM_YT_DLP");
+  return youtube::chooseTool(manager_.settings().youtubeYtDlpPath(), environment,
+                             managedDirectory() + QStringLiteral("/yt-dlp"),
+                             systemCandidates("yt-dlp", "yt-dlp", environment),
+                             systemAllowed(), usable);
+}
+
+QString YouTubeTools::deno() const {
+  const QString environment = qEnvironmentVariable("WAM_DENO");
+  const auto choice = youtube::chooseTool({}, environment, managedDirectory() + QStringLiteral("/deno"),
+                                          systemCandidates("Deno", "deno", environment),
+                                          systemAllowed(), usable);
+  return choice ? QFileInfo(choice->path).absoluteFilePath() : QString();
+}
+
+bool YouTubeTools::updatable() const {
+  if (busy())
+    return false;
+  const auto choice = ytDlp();
+  return !choice || choice->source == youtube::ToolSource::Managed;
+}
+
+void YouTubeTools::run(const QString &program, const QStringList &arguments, int timeoutMs,
+                       Finished finished) {
+  auto *process = new QProcess(this);
+  process->setProgram(program);
+  process->setArguments(arguments);
+  running_.push_back(process);
+  auto done = std::make_shared<bool>(false);
+  auto complete = [this, process, done, finished](bool ok) {
+    if (std::exchange(*done, true))
+      return;
+    std::erase(running_, QPointer<QProcess>(process));
+    const QByteArray out = process->readAllStandardOutput();
+    const QByteArray err = process->readAllStandardError();
+    process->deleteLater();
+    finished(ok, out, err);
+  };
+  auto *timer = new QTimer(process);
+  timer->setSingleShot(true);
+  connect(timer, &QTimer::timeout, this, [process, complete] {
+    process->kill();
+    complete(false);
+  });
+  connect(process, &QProcess::errorOccurred, this, [complete](QProcess::ProcessError error) {
+    if (error == QProcess::FailedToStart)
+      complete(false);
+  });
+  connect(process, &QProcess::finished, this, [complete](int code, QProcess::ExitStatus status) {
+    complete(status == QProcess::NormalExit && code == 0);
+  });
+  timer->start(timeoutMs);
+  process->start();
+}
+
+// ---------------------------------------------------------------------------
+// First use
+// ---------------------------------------------------------------------------
+
+void YouTubeTools::ensure(Ready ready) {
+  pending_.push_back(std::move(ready));
+  if (pending_.size() > 1)
+    return; // already asking or downloading; answered together
+  std::vector<const Asset *> missing;
+  if (!ytDlp())
+    missing.push_back(ytDlpAsset());
+  if (deno().isEmpty() && !deno_declined_)
+    missing.push_back(denoAsset());
+  if (missing.empty()) {
+    finishEnsure({});
+    return;
+  }
+  emit statusChanged();
+  consent(missing, [this, missing](bool accepted) {
+    if (!accepted) {
+      // Asked once per launch: declining Deno alone still plays.
+      deno_declined_ = true;
+      finishEnsure({});
+      return;
+    }
+    status_ = QStringLiteral("Downloading from GitHub…");
+    emit statusChanged();
+    install(missing, [this](const QString &error) { finishEnsure(error); });
+  });
+}
+
+void YouTubeTools::finishEnsure(const QString &error) {
+  const auto ytdlp = ytDlp();
+  const QString runtime = deno();
+  if (!error.isEmpty())
+    qWarning().noquote() << "WAM: YouTube tools:" << error;
+  std::vector<Ready> waiting;
+  waiting.swap(pending_);
+  for (const Ready &ready : waiting) {
+    if (ytdlp)
+      ready(Tools{*ytdlp, runtime}, {});
+    else
+      ready(std::nullopt,
+            !error.isEmpty() ? error
+                             : QStringLiteral("YouTube links need yt-dlp. Open the link again "
+                                              "to download it from GitHub."));
+  }
+  refreshStatus();
+}
+
+void YouTubeTools::install(std::vector<const Asset *> assets,
+                           std::function<void(QString error)> done) {
+  if (assets.empty()) {
+    done({});
+    return;
+  }
+  const Asset *asset = assets.front();
+  assets.erase(assets.begin());
+  fetch(*asset, [this, assets, done](const QString &error) {
+    if (!error.isEmpty())
+      done(error);
+    else
+      install(assets, done);
+  });
+}
+
+void YouTubeTools::fetch(const Asset &asset, std::function<void(QString error)> done) {
+  const QString directory = managedDirectory();
+  if (!QDir().mkpath(directory)) {
+    done(QStringLiteral("Could not create %1.").arg(directory));
+    return;
+  }
+  // https only, redirects included (GitHub serves assets from its CDN).
+  const QStringList curl{QStringLiteral("--fail"), QStringLiteral("--silent"),
+                         QStringLiteral("--show-error"), QStringLiteral("--location"),
+                         QStringLiteral("--proto"), QStringLiteral("=https"),
+                         QStringLiteral("--proto-redir"), QStringLiteral("=https")};
+  const QString download = directory + QStringLiteral("/.download-") + asset.sumsName;
+  const QString failed = QStringLiteral("Could not download %1 from GitHub").arg(asset.shownName);
+  qInfo().noquote() << "WAM: YouTube tools: downloading" << asset.url;
+  run(QStringLiteral("/usr/bin/curl"), curl + QStringList{asset.sumsUrl}, kChecksumTimeoutMs,
+      [=, this](bool ok, const QByteArray &sums, const QByteArray &err) {
+        const auto expected = ok ? youtube::sha256For(sums, asset.sumsName) : std::nullopt;
+        if (!expected) {
+          done(failed + QStringLiteral(": no published checksum (%1).")
+                            .arg(QString::fromUtf8(err).trimmed()));
+          return;
+        }
+        QFile::remove(download);
+        run(QStringLiteral("/usr/bin/curl"),
+            curl + QStringList{QStringLiteral("--output"), download, asset.url}, kDownloadTimeoutMs,
+            [=, this](bool fetched, const QByteArray &, const QByteArray &fetchErr) {
+              QFile file(download);
+              const bool verified = fetched && file.open(QIODevice::ReadOnly) &&
+                                    youtube::sha256Matches(file, *expected);
+              file.close();
+              if (!verified) {
+                QFile::remove(download);
+                done(fetched ? QStringLiteral("The %1 download did not match its published "
+                                              "checksum and was deleted. Please try again.")
+                                   .arg(asset.shownName)
+                             : failed + QStringLiteral(": %1").arg(QString::fromUtf8(fetchErr).trimmed()));
+                return;
+              }
+              qInfo().noquote() << "WAM: YouTube tools: verified" << asset.sumsName
+                                << "sha256" << *expected;
+              const QString target = directory + QLatin1Char('/') + asset.tool;
+              auto place = [=](const QString &from) {
+                QFile::remove(target);
+                if (!QFile::rename(from, target)) {
+                  done(QStringLiteral("Could not install %1.").arg(asset.shownName));
+                  return;
+                }
+                QFile::setPermissions(target, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                                  QFileDevice::ExeOwner | QFileDevice::ReadGroup |
+                                                  QFileDevice::ExeGroup | QFileDevice::ReadOther |
+                                                  QFileDevice::ExeOther);
+#if defined(Q_OS_MACOS)
+                // curl sets no quarantine; clear it only on our own file if
+                // anything did.
+                ::removexattr(target.toUtf8().constData(), "com.apple.quarantine", XATTR_NOFOLLOW);
+#endif
+                if (asset.tool == ytDlpAsset()->tool) {
+                  QFile stamp(directory + QLatin1Char('/') + kUpdateStamp);
+                  if (stamp.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    stamp.close();
+                }
+                qInfo().noquote() << "WAM: YouTube tools: installed" << target;
+                done({});
+              };
+              if (!asset.zipped) {
+                place(download);
+                return;
+              }
+              const QString unpack = directory + QStringLiteral("/.unpack-") + asset.tool;
+              QDir(unpack).removeRecursively();
+              run(QStringLiteral("/usr/bin/ditto"),
+                  {QStringLiteral("-x"), QStringLiteral("-k"), download, unpack}, kUnpackTimeoutMs,
+                  [=](bool unpacked, const QByteArray &, const QByteArray &) {
+                    QFile::remove(download);
+                    const QString binary = unpack + QLatin1Char('/') + asset.tool;
+                    if (!unpacked || !QFileInfo(binary).isFile()) {
+                      QDir(unpack).removeRecursively();
+                      done(QStringLiteral("Could not unpack %1.").arg(asset.shownName));
+                      return;
+                    }
+                    place(binary);
+                    QDir(unpack).removeRecursively();
+                  });
+            });
+      });
+}
+
+// ---------------------------------------------------------------------------
+// Updates and status
+// ---------------------------------------------------------------------------
+
+void YouTubeTools::updateIfDue(bool afterExtractorError, std::function<void(bool)> done) {
+  const auto choice = ytDlp();
+  const QString stamp = managedDirectory() + QLatin1Char('/') + kUpdateStamp;
+  std::optional<std::chrono::system_clock::time_point> last;
+  if (const QFileInfo info(stamp); info.exists())
+    last = std::chrono::system_clock::time_point(
+        std::chrono::milliseconds(info.lastModified().toMSecsSinceEpoch()));
+  if (updating_ || !choice ||
+      !youtube::updateDue(choice->source, last, std::chrono::system_clock::now(),
+                          afterExtractorError)) {
+    if (done)
+      done(false);
+    return;
+  }
+  QFile file(stamp);
+  if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    file.close();
+  updating_ = true;
+  emit statusChanged();
+  qInfo().noquote() << "WAM: YouTube tools: yt-dlp -U";
+  // --ignore-config here too: a user config's --update-to must not switch
+  // WAM's copy to another channel or repository.
+  run(choice->path, {QStringLiteral("--ignore-config"), QStringLiteral("-U")}, kUpdateTimeoutMs,
+      [this, done](bool ok, const QByteArray &out, const QByteArray &err) {
+        updating_ = false;
+        const bool updated = ok && out.contains("Updated yt-dlp to");
+        qInfo().noquote() << "WAM: YouTube tools: update"
+                          << (updated ? "installed" : ok ? "not needed" : "failed")
+                          << QString::fromUtf8(ok ? out : err).trimmed().split(QLatin1Char('\n')).constLast();
+        refreshStatus();
+        if (done)
+          done(updated);
+      });
+}
+
+void YouTubeTools::refreshStatus() {
+  const auto choice = ytDlp();
+  if (!choice) {
+    status_ = QStringLiteral("yt-dlp is not installed yet; WAM downloads it from GitHub "
+                             "the first time you open a YouTube link.");
+    emit statusChanged();
+    return;
+  }
+  const QString runtime = deno().isEmpty() ? QStringLiteral(" · no JavaScript runtime")
+                                           : QString();
+  // The one-file build unpacks itself before it answers (seconds on a cold
+  // start), so the source shows at once and the version follows.
+  if (status_.isEmpty() || !status_.startsWith(QLatin1String("yt-dlp "))) {
+    status_ = QStringLiteral("yt-dlp \u00b7 %1%2").arg(sourceLabel(*choice), runtime);
+    emit statusChanged();
+  }
+  run(choice->path, {QStringLiteral("--version")}, kVersionTimeoutMs,
+      [this, choice = *choice, runtime](bool ok, const QByteArray &out, const QByteArray &) {
+        status_ = QStringLiteral("yt-dlp %1 · %2%3")
+                      .arg(ok ? QString::fromUtf8(out).trimmed() : QStringLiteral("(not responding)"),
+                           sourceLabel(choice), runtime);
+        emit statusChanged();
+      });
+}
+
+void YouTubeTools::updateNow() {
+  if (!ytDlp()) {
+    ensure([](std::optional<Tools>, const QString &) {});
+    return;
+  }
+  updateIfDue(true);
+}
+
+} // namespace wam::qt

@@ -803,6 +803,8 @@ bool loadTestSeams() {
   seams.openDelayMilliseconds = std::min(qEnvironmentVariableIntValue("WAM_TEST_OPEN_DELAY_MS"), 15000);
   seams.quitAfterMilliseconds = std::max(qEnvironmentVariableIntValue("WAM_TEST_QUIT_AFTER_MS"), 0);
   seams.quitThroughMenu = qEnvironmentVariable("WAM_TEST_QUIT_MODE") == QStringLiteral("menu");
+  seams.downloadConsent = qEnvironmentVariable("WAM_TEST_DOWNLOAD_CONSENT");
+  seams.noSystemTools = qEnvironmentVariableIntValue("WAM_TEST_NO_SYSTEM_TOOLS") == 1;
   ScriptParser parser;
   seams.seekScript = parser.seeks("WAM_TEST_SEEK_SCRIPT");
   seams.reopenScript = parser.timed("WAM_TEST_REOPEN_SCRIPT", true);

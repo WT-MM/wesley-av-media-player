@@ -53,6 +53,9 @@ Window {
     // zoom/minimize).
     flags: Qt.Dialog
 
+    // Which yt-dlp is in use, and its version, is read when the panel opens.
+    onVisibleChanged: if (visible) youtube.tools.refreshStatus()
+
     Shortcut {
         sequence: "Escape"
         onActivated: prefs.close()
@@ -391,7 +394,7 @@ Window {
 
             Text {
                 width: parent.width
-                text: "YouTube links play at once and are saved in the background, so watching again needs no network. Needs yt-dlp (brew install yt-dlp)."
+                text: "YouTube links play at once and are saved in the background, so watching again needs no network. WAM gets yt-dlp from GitHub the first time, with your permission, and keeps it up to date."
                 color: prefs.secondary
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap
@@ -552,6 +555,30 @@ Window {
                 color: prefs.secondary
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap
+            }
+
+            RowLayout {
+                width: parent.width
+                spacing: 10
+
+                Text {
+                    text: youtube.tools.status
+                    color: prefs.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+                QuietButton {
+                    text: youtube.tools.busy ? "Updating\u2026" : "Update now"
+                    accessibleName: "Update yt-dlp now"
+                    compact: true
+                    enabled: youtube.tools.updatable
+                    opacity: enabled ? 1 : 0.4
+                    foreground: prefs.foreground
+                    hoverColor: prefs.quietSurface
+                    pressedColor: prefs.dark ? "#38ffffff" : "#18000000"
+                    onClicked: youtube.tools.updateNow()
+                }
             }
 
             RowLayout {

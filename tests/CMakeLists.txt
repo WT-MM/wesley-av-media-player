@@ -417,7 +417,7 @@ add_test(NAME picture_in_picture_geometry COMMAND wam_picture_in_picture_geometr
 # tests replace with injected mpv and preview seams. The window manager needs
 # the app's platform window chrome, which no test here drives.
 list(TRANSFORM WAM_APP_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/")
-list(FILTER WAM_APP_SOURCES EXCLUDE REGEX "/(window_manager|youtube_service)\\.(cpp|hpp)$")
+list(FILTER WAM_APP_SOURCES EXCLUDE REGEX "/(window_manager|youtube_service|youtube_tools)\\.(cpp|hpp)$")
 add_library(wam_app_test_seams STATIC EXCLUDE_FROM_ALL ${WAM_APP_SOURCES})
 target_include_directories(wam_app_test_seams PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(wam_app_test_seams PUBLIC WAM_QT_TEST_SEAMS=1)
