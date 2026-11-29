@@ -766,6 +766,48 @@ constexpr Verb kVerbs[] = {
          }
        }
      }},
+    // editorsync:<ms>: for <ms> of playback, at every A1-player position
+    // update, the offset between its position and the position the program
+    // picture implies (playhead - clip start + clip in), and the update
+    // spacing. Reports WAM_TEST_EDITOR_SYNC (mean/abs/max offset, interval).
+    {QLatin1StringView("editorsync"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr || e->audioPlayer() == nullptr) return;
+       struct Sync {
+         QElapsedTimer clock;
+         std::vector<double> offsets, intervals;
+         qint64 last = -1;
+       };
+       auto sync = std::make_shared<Sync>();
+       sync->clock.start();
+       PlayerController *audio = e->audioPlayer();
+       const auto connection = QObject::connect(audio, &PlayerController::positionChanged, audio, [e, audio, sync] {
+         const qint64 now = sync->clock.nsecsElapsed();
+         if (sync->last >= 0) sync->intervals.push_back(double(now - sync->last) / 1e6);
+         sync->last = now;
+         for (const auto &track : e->timeline().tracks) {
+           if (track.kind != ::wam::editor::TrackKind::Audio) continue;
+           const double playhead = e->playhead();
+           for (const auto &clip : track.clips) {
+             const double start = ::wam::editor::toSeconds(clip.start);
+             if (start <= playhead && playhead < ::wam::editor::toSeconds(clip.end()) && audio->playing())
+               sync->offsets.push_back((playhead - start + ::wam::editor::toSeconds(clip.in) - audio->position()) * 1000);
+           }
+           break;
+         }
+       });
+       QTimer::singleShot(std::max(500, c.fields.value(1).toInt()), audio, [connection, sync] {
+         QObject::disconnect(connection);
+         double sum = 0, abs = 0, max = 0, isum = 0;
+         for (double o : sync->offsets) { sum += o; abs += std::abs(o); max = std::max(max, std::abs(o)); }
+         for (double i : sync->intervals) isum += i;
+         const double n = std::max<std::size_t>(1, sync->offsets.size());
+         Report(QLatin1StringView("EDITOR_SYNC"))
+             .add("samples", int(sync->offsets.size())).add("mean_ms", sum / n, 1).add("abs_ms", abs / n, 1)
+             .add("max_ms", max, 1)
+             .add("interval_ms", sync->intervals.empty() ? 0.0 : isum / double(sync->intervals.size()), 1);
+       });
+     }},
     // editorimport:<path>: import into the bin only.
     {QLatin1StringView("editorimport"), [](const VerbContext &c) {
        if (EditorController *e = editorOf(c)) e->importMedia(c.resolve(c.tail(1)), false);

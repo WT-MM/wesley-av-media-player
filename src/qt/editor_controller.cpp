@@ -1437,7 +1437,12 @@ void EditorController::followAudio() {
     return;
   if (!audio_->playing())
     audio_->play();
-  if (std::abs(audio_->position() - ed::toSeconds(source)) > 0.15)
+  // KNOWN FLOOR (docs/EDITOR.md, "A1 sync"): this is a second native
+  // session on its own clock and output unit; it runs a steady ~78 ms behind
+  // the picture (measured with editorsync), and neither a start lead nor a
+  // rate servo holds it within a frame -- that needs one clock for both
+  // (an engine change). Only a real jump is corrected.
+  if (std::abs(ed::toSeconds(source) - audio_->position()) > 0.15)
     audio_->seekTo(ed::toSeconds(source));
 }
 
