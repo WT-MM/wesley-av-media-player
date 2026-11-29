@@ -242,7 +242,7 @@ void unitVersion3() {
   EXPECT(card.has_value());
   EXPECT(!q.appendClip(q.timeline().tracks.size() - 1, *title, 0, kSecond));  // a title has no sound
   const std::string text = serialize(q.timeline());
-  EXPECT(text.rfind("wam-timeline 6\n", 0) == 0);
+  EXPECT(text.rfind("wam-timeline 7\n", 0) == 0);
   const auto back = parse(text);
   EXPECT(back && *back == q.timeline());
 
@@ -259,7 +259,7 @@ void unitVersion3() {
     REQUIRE_DETAIL(loaded.has_value(), error);
     EXPECT(loaded->tracks[0].id == 9 && loaded->tracks[1].id == 10 && loaded->next_id == 11);
     const std::string upgraded = serialize(*loaded);
-    EXPECT(upgraded.rfind("wam-timeline 6\n", 0) == 0);
+    EXPECT(upgraded.rfind("wam-timeline 7\n", 0) == 0);
     EXPECT(parse(upgraded) == loaded);
   }
   // Effects (version 4): set, saved, refused on sound, refused out of range;
@@ -283,7 +283,7 @@ void unitVersion3() {
     const auto migrated = parse(v3);
     REQUIRE(migrated.has_value());
     EXPECT(migrated->tracks[0].clips[0].effects == ClipEffects{});
-    EXPECT(serialize(*migrated).rfind("wam-timeline 6\n", 0) == 0);
+    EXPECT(serialize(*migrated).rfind("wam-timeline 7\n", 0) == 0);
     EXPECT(!parse("wam-timeline 3\nrate 30 1\nsize 1920 1080\nnext 9\nmedia 1 3528000000 1 1 320 180 /a.mp4\n"
                   "track video 5 -\nclip 2 1 0 705600000 0 sat=0\ntrack audio 6 -\nend\n"));
   }
@@ -448,7 +448,7 @@ void unitFormat() {
   const std::string head2 = "wam-timeline 2\nrate 30 1\nsize 1920 1080\nnext 9\n";
   const std::string m = "media 1 3528000000 1 1 320 180 /a.mp4\n";
   rejects("", "empty");
-  rejects("wam-timeline 7\nrate 30 1\nsize 1920 1080\nnext 9\nend\n", "future version");
+  rejects("wam-timeline 8\nrate 30 1\nsize 1920 1080\nnext 9\nend\n", "future version");
   const std::string two = "clip 2 1 705600000 1411200000 0\nclip 3 1 1411200000 2116800000 705600000\n";
   EXPECT(parse(head2 + m + "track video\n" + two + "dissolve 2 23520000\ntrack audio\nend\n").has_value());
   rejects(head + m + "track video\n" + two + "dissolve 2 23520000\nend\n", "dissolve in a version-1 file");
@@ -1113,6 +1113,133 @@ void undoHistory() {
 
 }  // namespace
 
+// Placing on several tracks at once, and sync lock.
+void syncLock() {
+  {  // A ripple insert into a linked picture and sound keeps the pair whole.
+    Project p;
+    const auto m = *p.addMedia(media("/m/a.mp4", 8 * kSecond));
+    const auto n = *p.addMedia(media("/m/b.mp4", 6 * kSecond));
+    const auto first = p.insertClips({0, 1}, m, 0, 8 * kSecond, 0);
+    EXPECT(first && first->size() == 2);
+    const auto ids = p.insertClips({0, 1}, n, kSecond, 3 * kSecond + 15 * kFrame, 2 * kSecond);
+    EXPECT(ids && ids->size() == 2);
+    const Timeline& t = p.timeline();
+    EXPECT(t.tracks[0].clips.size() == 3 && t.tracks[1].clips.size() == 3);
+    EXPECT(t.tracks[0].clips[2].start == 4 * kSecond + 15 * kFrame && t.tracks[1].clips[2].start == 4 * kSecond + 15 * kFrame);
+    EXPECT(t.tracks[0].clips[1].link == (*ids)[1] && t.tracks[1].clips[1].link == (*ids)[0]);
+    EXPECT(t.tracks[0].clips[2].link == t.tracks[1].clips[2].id);  // the split pieces stay linked
+    EXPECT(validate(t).empty());
+    // Inserting on the picture alone still moves its sound.
+    EXPECT(p.insertClip(0, n, 0, kSecond, 0));
+    EXPECT(p.timeline().tracks[1].clips.front().start == kSecond && validate(p.timeline()).empty());
+    // Overwrite on both, retimed (fit-to-fill's 2x).
+    const auto fit = p.overwriteClips({0, 1}, n, 0, 2 * kSecond, 0, 128);
+    EXPECT(fit && p.timeline().tracks[0].clips.front().duration() == kSecond &&
+           p.timeline().tracks[1].clips.front().speed == 128);
+  }
+  {  // The v7 switch round-trips, and is refused in a v6 file.
+    Project p;
+    TrackFlags f;
+    f.sync_locked = true;
+    EXPECT(p.setTrackFlags(1, f));
+    const auto back = parse(serialize(p.timeline()));
+    EXPECT(back && back->tracks[1].flags.sync_locked);
+    EXPECT(!parse("wam-timeline 6\nrate 30 1\nsize 1920 1080\nnext 9\ntrack video 1 y\nend\n"));
+  }
+  // Rippling V1 moves every sync-locked track by the same time at the same
+  // point, and nothing else: clips wholly before the edit stay, clips after
+  // it move with V1's, an unlocked track is untouched -- and a ripple that
+  // would have to cut a locked track's clip is refused, changing nothing.
+  wam::test::forAll("sync-locked tracks stay aligned", 0x7800, 400, [](Random& r, std::ostream& describe) {
+    Project p;
+    const auto m = *p.addMedia(media("/m/s.mp4", 60 * kSecond));
+    p.addTrack(TrackKind::Video);  // V1, V2, A1, A2
+    p.addTrack(TrackKind::Audio);
+    const Timeline& t0 = p.timeline();
+    // Random clips on every track, with gaps.
+    for (std::size_t i = 0; i < t0.tracks.size(); ++i) {
+      Ticks at = r.range(0, 30) * kFrame;
+      for (int k = 0, n = int(r.range(0, 5)); k < n; ++k) {
+        const Ticks len = r.range(1, 90) * kFrame;
+        const Ticks in = r.range(0, 30) * kFrame;
+        p.overwriteClip(i, m, in, in + len, at);
+        at += len + r.range(0, 1) * r.range(1, 60) * kFrame;
+      }
+    }
+    // Lock all but one track (random), never the edited one's choice.
+    const std::size_t edited = std::size_t(r.range(0, std::int64_t(t0.tracks.size()) - 1));
+    const std::size_t loose = std::size_t(r.range(0, std::int64_t(t0.tracks.size()) - 1));
+    for (std::size_t i = 0; i < t0.tracks.size(); ++i) {
+      TrackFlags f;
+      f.sync_locked = i != loose && i != edited;
+      p.setTrackFlags(i, f);
+    }
+    const Timeline before = p.timeline();
+    const auto& clips = before.tracks[edited].clips;
+    Ticks point = 0, delta = 0;  // the edit point (before) and its shift
+    bool ok = false;
+    const int op = int(r.range(0, 3));
+    if (op == 0) {
+      point = r.range(0, 200) * kFrame;
+      const Ticks len = r.range(1, 60) * kFrame;
+      delta = len;
+      ok = p.insertClip(edited, m, 0, len, point).has_value();
+    } else if (clips.empty()) {
+      return true;
+    } else {
+      const Clip c = clips[std::size_t(r.range(0, std::int64_t(clips.size()) - 1))];
+      if (op == 1) {
+        point = c.end();
+        delta = -c.duration();
+        ok = p.rippleDelete(c.id);
+      } else {
+        const Ticks d = r.range(-20, 20) * kFrame;
+        if (d == 0) return true;
+        ok = op == 2 ? p.rippleTrimEnd(c.id, d) : p.rippleTrimStart(c.id, -d);
+        point = c.end();
+        if (ok) {
+          const auto ref = p.timeline().findClip(c.id);
+          delta = p.timeline().tracks[ref->track].clips[ref->index].end() - c.end();
+        }
+      }
+    }
+    const Timeline& after = p.timeline();
+    if (!validate(after).empty()) {
+      describe << "invalid: " << validate(after);
+      return false;
+    }
+    if (!ok) {
+      if (!(after == before)) {
+        describe << "a refused edit changed the timeline (op " << op << ")";
+        return false;
+      }
+      return true;
+    }
+    // Closing time: the span [point + delta, point) on the locked tracks.
+    const Ticks low = delta < 0 ? point + delta : point;
+    for (std::size_t i = 0; i < before.tracks.size(); ++i) {
+      if (i == edited) continue;
+      for (const Clip& c : before.tracks[i].clips) {
+        const auto ref = after.findClip(c.id);
+        const Clip* now = ref ? &after.tracks[ref->track].clips[ref->index] : nullptr;
+        const bool locked = before.tracks[i].flags.sync_locked;
+        if (!locked || c.end() <= low) {
+          if (now == nullptr || !(*now == c)) {
+            describe << "op " << op << ": track " << i << (locked ? " (locked)" : "") << " clip " << c.id
+                     << " before the edit (or unlocked) changed";
+            return false;
+          }
+        } else if (c.start >= point && (now == nullptr || now->start != c.start + delta)) {
+          describe << "op " << op << ": locked track " << i << " clip " << c.id << " at " << c.start / kFrame
+                   << " did not move by " << delta / kFrame << " frames (point " << point / kFrame << ")";
+          return false;
+        }
+      }
+    }
+    return true;
+  });
+}
+
 int main() {
   unitOperations();
   unitTransitions();
@@ -1120,6 +1247,7 @@ int main() {
   unitFormat();
   properties();
   undoHistory();
+  syncLock();
   if (failures == 0) std::cout << "timeline: all checks passed\n";
   return failures == 0 ? 0 : 1;
 }

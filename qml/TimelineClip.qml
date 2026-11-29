@@ -335,10 +335,15 @@ Rectangle {
                     block.timeline.showGesture(block.timeline.signedTimecode(block.trimEndBy) + "  →  " + block.theme.timecode(block.length, block.timeline.fps),
                                               handle, mouse.x, 0);
                 }
+                // Roll and ripple trims show the cut two-up in the program
+                // monitor: outgoing last frame | incoming first frame.
+                if (block.video && (block.timeline.tool === "roll" || ripple))
+                    block.editor.showTrimView(m.id, leading, leading ? block.trimStartBy : block.trimEndBy, block.timeline.tool === "roll");
             }
             property bool ripple: false
             onReleased: {
                 const m = block.modelData;
+                block.editor.endTrimView();
                 if (block.timeline.tool === "roll") {
                     // The cut at this edge moves: this clip and its neighbour.
                     const by = leading ? block.trimStartBy : block.trimEndBy;
@@ -361,6 +366,12 @@ Rectangle {
                     block.editor.trimClipStart(m.id, m.start + block.trimStartBy);
                 else if (!leading && block.trimEndBy !== 0)
                     block.editor.trimClipEnd(m.id, m.start + m.duration + block.trimEndBy);
+                block.trimStartBy = 0;
+                block.trimEndBy = 0;
+                block.timeline.endGesture();
+            }
+            onCanceled: {
+                block.editor.endTrimView();
                 block.trimStartBy = 0;
                 block.trimEndBy = 0;
                 block.timeline.endGesture();

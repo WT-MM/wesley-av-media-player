@@ -262,7 +262,7 @@ elif case == 'editor':
     check(len(rows[3]['tracks'][0]) == 3 and rows[3]['redo'] == 1, 'Undo restores the clip')
     done = of(reports, 'test_editor_export')
     check(done and done[0]['ok'] == 1, 'The export finishes: ' + str(done))
-    check(project.read_text().startswith('wam-timeline 6\n'), 'The project saves')
+    check(project.read_text().startswith('wam-timeline 7\n'), 'The project saves')
     ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
     probe = subprocess.run([ffprobe, '-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries',
                             'stream=nb_read_frames', '-of', 'csv=p=0', str(exported)],
@@ -554,7 +554,7 @@ elif case in ('editorv3', 'editora11y'):
         check([c['title'] for c in v2] == [False, True] and v2[0]['scale'] == 0.5, f'V2: placed overlay, then a title: {v2}')
         check(re.search(r'tracks=V1\[\S+\] V2\[[^]]*\] A1m\[', log), 'a track switch survives undo, which undid the title')
         text = project.read_text()
-        check(text.startswith('wam-timeline 6\n') and 'speed=32' in text and 'gain=-600' in text and 'link=' in text
+        check(text.startswith('wam-timeline 7\n') and 'speed=32' in text and 'gain=-600' in text and 'link=' in text
               and '\ntitle ' in text and 'scale=5000' in text, 'the project saves format 6: ' + text)
         done = of(reports, 'test_editor_export')
         check(done and done[0]['ok'] == 1, f'export finishes: {done}')
@@ -748,7 +748,7 @@ elif case == 'editoredit':
     reopened = rows[-1]
     check(len(reopened['tracks']) == 2 and reopened['markers'] == 2 and reopened['tracks'][0][0]['label'] == 5,
           f'removed track gone, markers and label survive save and open: {reopened}')
-    check(project.read_text().startswith('wam-timeline 6\n') and '\nmarker ' in project.read_text(), 'format 6 on disk')
+    check(project.read_text().startswith('wam-timeline 7\n') and '\nmarker ' in project.read_text(), 'format 7 on disk')
 elif case == 'editorfxagree':
     # Effects live in the program monitor must match the exported frame:
     # the same Rust LUT and view transform drive both. A mid-tone split
@@ -906,8 +906,7 @@ elif case == 'editorscale':
 elif case == 'editoracceptance':
     # The editor as a whole: a short edit built only through the editor's
     # seams, exported with the YouTube 1080p preset, and the file checked
-    # where each decision should show. (Three-point edits are not part of it:
-    # there is no source monitor yet.)
+    # where each decision should show.
     src = {}
     def make(name, video, audio, seconds):
         path = root / name
@@ -926,14 +925,25 @@ elif case == 'editoracceptance':
     make('cutaway.mp4', 'color=c=green', None, 10)
     out = root / 'acceptance.mp4'
     out.unlink(missing_ok=True)
+    # The cut is made the way an editor makes it: each source opened in the
+    # Source monitor, marked, and placed by a three-point edit onto the
+    # targeted tracks; the picture-in-picture is dragged from the Source
+    # monitor with its marked range.
     script = ','.join(['action:0:openEditor@1500'] + [f'editorimport:{src[n]}@600' for n in
                        ['talk.mp4', 'broll.mp4', 'music.m4a', 'cutaway.mp4']] + [
-        'editordrop:0:0:0@1500', 'editortrim:0:0:end:15@200',                   # talk 0-15 (+ its sound on A1)
-        'editordrop:1:0:15@300', 'editortrim:0:1:start:16@200', 'editormove:0:1:15@200',  # b-roll 15-24, in 1 s
+        'editorsource:0@900', 'editorsourcemark:in:0@100', 'editorsourcemark:out:15@100',
+        'editorplayhead:0@100', 'editorsourceedit:insert@400',                  # talk 0-15 (+ its sound on A1); playhead -> 15
+        'editorsource:1@900', 'editorsourcemark:in:1@100', 'editorsourcemark:out:10@100',
+        'editorsourceedit:insert@400', 'editorreport@100',                      # b-roll 15-24 from 1 s (src in/out + playhead)
         'editorselect:0:0@200', 'editoraction:addDissolve@200',                 # 1 s dissolve at 15
-        'editordrop:3:0:24@300', 'editorclip:0:2:fx:saturation:0@200',          # grey cutaway 24-34
-        'editoraction:addVideoTrack@200', 'editordrop:1:1:5@300',               # PiP 5-15, top right
+        'editorsource:3@900', 'editorsourcemark:in:0@100', 'editorsourcemark:out:10@100',
+        'editormark:in:24@100', 'editorsourceedit:overwrite@400',               # cutaway 24-34 (src in/out + timeline In)
+        'editorclip:0:2:fx:saturation:0@200',                                   # graded grey
+        'editoraction:addVideoTrack@200',
+        'editorsource:1@900', 'editorsourcemark:in:0@100', 'editorsourcemark:out:10@100',
+        'editordropsource:1:5@400', 'editorreport@100',                         # PiP 5-15 dragged from the Source monitor
         'editorclip:1:0:place:0.3:-0.3:0.3:1@200',
+        'editoraction:showProgram@100',
         'editorplayhead:0@200', 'editortitle:Acceptance@500',                   # a title 0-3 s, faded
         'editoraction:addAudioTrack@200', 'editordrop:2:3:0@400',               # music on A2 0-30
         'editorclip:3:0:sound:0:0:3@200',                                       # 3 s fade-out
@@ -943,6 +953,19 @@ elif case == 'editoracceptance':
     log, reports, _ = run(case, [], script, ms=60000)
     rows = of(reports, 'test_editor')
     done = of(reports, 'test_editor_export')
+    spans = lambda row, t: [(round(c['start'], 3), round(c['dur'], 3), round(c['in'], 3)) for c in row['tracks'][t]]
+    check(len(rows) >= 3, f'three reports: {len(rows)}')
+    if len(rows) >= 3:
+        # After the two inserts: talk 0-15 from 0 (its sound linked on A1),
+        # b-roll 15-24 from 1 s, picture only; the playhead after the edit.
+        first = rows[0]
+        check(spans(first, 0) == [(0, 15, 0), (15, 9, 1)], f'three-point inserts on V1: {spans(first, 0)}')
+        check(spans(first, 1) == [(0, 15, 0)] and first['tracks'][1][0]['link'] == first['tracks'][0][0]['id'],
+              f'the dialogue sound, linked, and no sound for the b-roll: {spans(first, 1)}')
+        check(abs(first['playhead'] - 24) < 0.01, f'the playhead waits after the edit: {first["playhead"]}')
+        second = rows[1]
+        check(spans(second, 0)[2] == (24, 10, 0), f'the cutaway overwritten at the timeline In: {spans(second, 0)}')
+        check(spans(second, 1) == [(5, 10, 0)], f'the PiP dragged from the Source monitor onto V2: {spans(second, 1)}')
     check(done and done[0]['ok'] == 1, f'the export finished: {done}')
     ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
     probe = subprocess.run([ffprobe, '-v', 'error', '-count_frames', '-show_entries',

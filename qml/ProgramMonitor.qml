@@ -29,6 +29,9 @@ Item {
     // neither a usable picture at 1440x900). The Source tab shows the bin
     // item double-clicked in the bin; Program the timeline.
     readonly property bool source: editor.sourceActive
+    // A roll or ripple trim being dragged: two-up, outgoing | incoming.
+    readonly property var trim: editor.trimView
+    readonly property bool twoUp: trim.active === true && !source
     Item {
         id: header
         width: parent.width
@@ -136,7 +139,7 @@ Item {
         // A placed clip leaves the rest of the frame black: four bands around
         // it (an opaque fill over it would hide the layer beneath the window).
         Repeater {
-            model: !monitor.source && monitor.editor.previewPlacement.placed && !monitor.editor.composite.active && viewer.showing && layerPresentation ? 4 : 0
+            model: !monitor.source && !monitor.twoUp && monitor.editor.previewPlacement.placed && !monitor.editor.composite.active && viewer.showing && layerPresentation ? 4 : 0
             Rectangle {
                 required property int index
                 readonly property var p: monitor.editor.previewPlacement
@@ -168,17 +171,21 @@ Item {
                 readonly property bool active: monitor.editor.activePreview === index
                 readonly property var comp: monitor.editor.composite
                 readonly property bool upper: comp.active && comp.top === index && !active
-                readonly property var place: monitor.source ? null : upper ? comp : active ? monitor.editor.previewPlacement : null
+                readonly property var place: monitor.source || monitor.twoUp ? null : upper ? comp : active ? monitor.editor.previewPlacement : null
                 readonly property bool placed: place !== null && place.placed
-                x: placed ? picture.x + place.x * picture.width : 0
-                y: placed ? picture.y + place.y * picture.height : 0
-                width: place === null ? 0 : placed ? place.w * picture.width : viewer.width
-                height: place === null ? 0 : placed ? place.h * picture.height : viewer.height
+                // Two-up: the program session holds the outgoing frame
+                // (left half), the other the incoming one (right half).
+                readonly property bool half: monitor.twoUp && (active ? monitor.trim.left : monitor.trim.right)
+                x: half ? (active ? 0 : viewer.width / 2 + 1) : placed ? picture.x + place.x * picture.width : 0
+                y: placed && !half ? picture.y + place.y * picture.height : 0
+                width: half ? viewer.width / 2 - 1 : place === null ? 0 : placed ? place.w * picture.width : viewer.width
+                height: half ? viewer.height : place === null ? 0 : placed ? place.h * picture.height : viewer.height
                 z: upper ? 1 : 0
-                layerOnTop: upper
+                layerOnTop: upper && !monitor.twoUp
                 // The clip's effects, live (the export's LUT and transform).
+                // (Not in the two-up view, which shows the frames as cut.)
                 effects: place === null ? ({}) : (monitor.editor.layerEffects[index] || ({}))
-                layerOpacity: upper ? comp.opacity : 1
+                layerOpacity: upper && !monitor.twoUp ? comp.opacity : 1
                 controller: index === 0 ? monitor.editor.previewA : monitor.editor.previewB
                 followsItemRect: true
                 Accessible.ignored: true
@@ -196,6 +203,41 @@ Item {
                 followsItemRect: true
                 Accessible.ignored: true
             }
+        }
+        // Two-up readouts: which clip and frame each side shows, and the cut
+        // between them.
+        Repeater {
+            model: monitor.twoUp ? 2 : 0
+            Rectangle {
+                required property int index
+                readonly property bool outgoing: index === 0
+                readonly property bool has: outgoing ? monitor.trim.left : monitor.trim.right
+                x: outgoing ? 6 : viewer.width / 2 + 7
+                y: viewer.height - height - 6
+                width: Math.min(viewer.width / 2 - 12, label.implicitWidth + 12)
+                height: label.implicitHeight + 6
+                radius: 4
+                color: "#b3000000"
+                Text {
+                    id: label
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, viewer.width / 2 - 24)
+                    elide: Text.ElideMiddle
+                    text: !parent.has ? (parent.outgoing ? "Gap before the cut" : "Gap after the cut")
+                        : (parent.outgoing ? "Out  " : "In  ") + (parent.outgoing ? monitor.trim.leftName : monitor.trim.rightName)
+                          + "  " + monitor.theme.timecode(parent.outgoing ? monitor.trim.leftAt : monitor.trim.rightAt, monitor.fps)
+                    color: "#ffffff"
+                    font.pixelSize: monitor.theme.small
+                    font.family: monitor.theme.mono
+                }
+            }
+        }
+        Rectangle {
+            visible: monitor.twoUp
+            x: viewer.width / 2 - 1
+            width: 2
+            height: viewer.height
+            color: monitor.theme.accent
         }
         // An audio-only source: its waveform on the black.
         Image {
@@ -246,7 +288,7 @@ Item {
             height: width / aspect
             anchors.centerIn: parent
             Repeater {
-                model: monitor.source ? [] : monitor.editor.titleOverlays
+                model: monitor.source || monitor.twoUp ? [] : monitor.editor.titleOverlays
                 Image {
                     required property var modelData
                     objectName: "titleOverlay"
@@ -288,7 +330,7 @@ Item {
         }
         Text {
             anchors.centerIn: parent
-            visible: !viewer.showing && !(monitor.source && !monitor.editor.sourceHasVideo)
+            visible: !viewer.showing && !monitor.twoUp && !(monitor.source && !monitor.editor.sourceHasVideo)
             text: monitor.source ? "Opening " + monitor.editor.sourceName + "…"
                 : monitor.editor.duration > 0 ? "Move the playhead over a clip" : "The program plays here"
             color: "#8a909b"

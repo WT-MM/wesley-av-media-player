@@ -453,6 +453,7 @@ QVariantList EditorController::buildTracks() const {
         {QStringLiteral("muted"), flags.muted},
         {QStringLiteral("solo"), flags.solo},
         {QStringLiteral("hidden"), flags.hidden},
+        {QStringLiteral("syncLocked"), flags.sync_locked},
         {QStringLiteral("kind"), isVideo ? QStringLiteral("video") : QStringLiteral("audio")},
         {QStringLiteral("name"), isVideo ? QStringLiteral("V%1").arg(++video) : QStringLiteral("A%1").arg(++audio)},
         {QStringLiteral("clips"), clips}});
@@ -721,38 +722,30 @@ std::optional<std::uint32_t> EditorController::placeLinked(std::size_t track, co
   const bool video = t.tracks[track].kind == ed::TrackKind::Video;
   // A title's source is an hour long so it can be stretched; it lands 3 s.
   const Ticks length = m.isTitle() ? 3 * ed::kTicksPerSecond : m.duration;
-  const auto place = [&](std::size_t on, Ticks when) {
-    if (append)
-      return project_.appendClip(on, m.id, 0, length);
-    return overwrite_ ? project_.overwriteClip(on, m.id, 0, length, when)
-                      : project_.insertClip(on, m.id, 0, length, when);
-  };
-  const auto id = place(track, at);
-  if (!id || !video || !m.has_audio)
-    return id;
-  std::optional<std::size_t> sound;
-  if (target_audio_ >= 0 && std::size_t(target_audio_) < t.tracks.size() &&
-      t.tracks[std::size_t(target_audio_)].kind == ed::TrackKind::Audio && !t.tracks[std::size_t(target_audio_)].flags.locked)
-    sound = std::size_t(target_audio_);
-  for (std::size_t i = 0; i < t.tracks.size() && !sound; ++i)
-    if (t.tracks[i].kind == ed::TrackKind::Audio && !t.tracks[i].flags.locked)
-      sound = i;
-  if (!sound)
-    return id;
-  const auto ref = project_.timeline().findClip(*id);
-  const Ticks start = project_.timeline().tracks[ref->track].clips[ref->index].start;
-  // An appended picture may start after the sound track's end: place the
-  // sound at the same time, not at that track's end.
-  std::optional<std::uint32_t> partner = overwrite_ || append
-                                             ? project_.overwriteClip(*sound, m.id, 0, m.duration, start)
-                                             : project_.insertClip(*sound, m.id, 0, m.duration, start);
-  if (!partner)
-    return id;
-  if (project_.link(*id, *partner))
-    project_.squash(3);
-  else
-    project_.squash(2);
-  return id;
+  std::vector<std::size_t> tracks{track};
+  if (video && m.has_audio) {
+    std::optional<std::size_t> sound;
+    if (target_audio_ >= 0 && std::size_t(target_audio_) < t.tracks.size() &&
+        t.tracks[std::size_t(target_audio_)].kind == ed::TrackKind::Audio &&
+        !t.tracks[std::size_t(target_audio_)].flags.locked)
+      sound = std::size_t(target_audio_);
+    for (std::size_t i = 0; i < t.tracks.size() && !sound; ++i)
+      if (t.tracks[i].kind == ed::TrackKind::Audio && !t.tracks[i].flags.locked)
+        sound = i;
+    if (sound)
+      tracks.push_back(*sound);
+  }
+  // An appended picture lands at its track's end, its sound beside it
+  // (overwriting there: the sound track may run longer); otherwise both at
+  // `at`, inserting or overwriting by the edit mode -- one edit, linked.
+  const Ticks when = append ? t.tracks[track].end() : at;
+  const auto ids = append && tracks.size() == 2 && t.tracks[tracks[1]].end() > when
+                       ? project_.overwriteClips(tracks, m.id, 0, length, when)
+                   : overwrite_ ? project_.overwriteClips(tracks, m.id, 0, length, when)
+                                : project_.insertClips(tracks, m.id, 0, length, when);
+  if (!ids)
+    return std::nullopt;
+  return ids->front();
 }
 
 bool EditorController::appendToTimeline(int mediaId) {
@@ -1047,6 +1040,8 @@ void EditorController::setTrackFlag(int track, const QString &flag, bool value) 
     f.solo = value;
   else if (flag == QLatin1String("hidden"))
     f.hidden = value;
+  else if (flag == QLatin1String("synclock"))
+    f.sync_locked = value;
   else
     return;
   // Saved with the project, so they mark it changed; never an undo step.
@@ -3207,6 +3202,92 @@ void EditorController::discardAutosave() {
 }
 
 // ---------------------------------------------------------------------------
+// The two-up trim view
+// ---------------------------------------------------------------------------
+
+QVariantMap EditorController::trimView() const {
+  if (!trim_view_)
+    return {{QStringLiteral("active"), false}};
+  return {{QStringLiteral("active"), true},
+          {QStringLiteral("left"), trim_view_->left},
+          {QStringLiteral("right"), trim_view_->right},
+          {QStringLiteral("leftName"), trim_view_->left_name},
+          {QStringLiteral("rightName"), trim_view_->right_name},
+          {QStringLiteral("leftAt"), trim_view_->left_at},
+          {QStringLiteral("rightAt"), trim_view_->right_at},
+          {QStringLiteral("top"), spare_ == sessions_[1] ? 1 : 0}};
+}
+
+void EditorController::showTrimView(int clipId, bool leading, double deltaSeconds, bool roll) {
+  const ed::Timeline &t = project_.timeline();
+  const auto ref = t.findClip(std::uint32_t(clipId));
+  if (!ref || t.tracks[ref->track].kind != ed::TrackKind::Video || ensureViewer() == nullptr || spare_ == nullptr) {
+    endTrimView();
+    return;
+  }
+  const ed::Track &track = t.tracks[ref->track];
+  const ed::Clip c = track.clips[ref->index];
+  const Ticks frame = t.rate.frameTicks();
+  const Ticks delta = ed::snapToFrame(std::abs(deltaSeconds), t.rate) * (deltaSeconds < 0 ? -1 : 1);
+  // The clips touching this edge (a gap shows as black).
+  std::optional<ed::Clip> before, after;
+  for (const ed::Clip &other : track.clips) {
+    if (other.end() == c.start)
+      before = other;
+    if (other.start == c.end())
+      after = other;
+  }
+  std::optional<std::pair<ed::Clip, Ticks>> out, in;  // clip, source time shown
+  const auto lastFrame = [&](const ed::Clip &clip, Ticks end) { return clip.sourceAt(std::max(clip.start, end - frame)); };
+  if (leading) {
+    in = {{c, c.sourceAt(c.start + delta)}};
+    if (before)
+      out = {{*before, lastFrame(*before, before->end() + (roll ? delta : 0))}};
+  } else {
+    out = {{c, lastFrame(c, c.end() + delta)}};
+    if (after)
+      in = {{*after, after->sourceAt(after->start + (roll ? delta : 0))}};
+  }
+  if (playing_)
+    pause();
+  if (composite_) {
+    composite_.reset();
+    emit compositeChanged();
+  }
+  const auto clampSource = [&](const ed::Clip &clip, Ticks at) {
+    const ed::Media *m = t.findMedia(clip.media);
+    return std::clamp<Ticks>(at, 0, m != nullptr ? std::max<Ticks>(0, m->duration - frame) : at);
+  };
+  TrimView view;
+  if (out) {
+    const Ticks at = clampSource(out->first, out->second);
+    cueViewer(out->first, at, false);
+    view.left = true;
+    view.left_at = ed::toSeconds(at);
+    if (const ed::Media *m = t.findMedia(out->first.media))
+      view.left_name = displayName(*m);
+  }
+  if (in) {
+    const Ticks at = clampSource(in->first, in->second);
+    cueSpare(in->first, at, true);
+    view.right = true;
+    view.right_at = ed::toSeconds(at);
+    if (const ed::Media *m = project_.timeline().findMedia(in->first.media))
+      view.right_name = displayName(*m);
+  }
+  trim_view_ = view;
+  emit trimViewChanged();
+}
+
+void EditorController::endTrimView() {
+  if (!trim_view_)
+    return;
+  trim_view_.reset();
+  emit trimViewChanged();
+  setPlayheadTicks(playhead_, true);
+}
+
+// ---------------------------------------------------------------------------
 // The Source monitor and three-point editing
 // ---------------------------------------------------------------------------
 
@@ -3315,6 +3396,10 @@ bool EditorController::loadSource(int mediaId) {
   if (source_media_ != 0)
     source_memory_[source_media_] = SourceMemory{source_in_, source_out_, sourceTicks()};
   const SourceMemory memory = source_memory_[m->id];
+  if (source_media_ != m->id) {
+    // A new source is taken whole (picture and sound) until told otherwise.
+    source_takes_video_ = source_takes_audio_ = true;
+  }
   source_media_ = m->id;
   source_in_ = memory.in;
   source_out_ = memory.out;
@@ -3450,27 +3535,17 @@ std::optional<std::uint32_t> EditorController::placeSource(Ticks in, Ticks out, 
   for (const auto &track : {video, audio})
     if (track && !trackEditable(*track))
       return std::nullopt;
-  const auto place = [&](std::size_t track) {
-    return overwrite ? project_.overwriteClip(track, m->id, in, out, at, speed)
-                     : project_.insertClip(track, m->id, in, out, at, speed);
-  };
-  std::size_t steps = 0;
-  std::optional<std::uint32_t> picture, sound;
-  if (video && (picture = place(*video)))
-    ++steps;
-  if (audio && (sound = place(*audio)))
-    ++steps;
-  if ((video && !picture) || (audio && !sound)) {
-    while (steps-- > 0)
-      project_.undo();
+  std::vector<std::size_t> tracks;
+  for (const auto &track : {video, audio})
+    if (track)
+      tracks.push_back(*track);
+  const auto ids = overwrite ? project_.overwriteClips(tracks, m->id, in, out, at, speed)
+                             : project_.insertClips(tracks, m->id, in, out, at, speed);
+  if (!ids) {
     setStatus(QStringLiteral("That edit does not fit there."));
     return std::nullopt;
   }
-  if (picture && sound && project_.link(*picture, *sound))
-    ++steps;
-  if (steps > 1)
-    project_.squash(steps);
-  return picture ? picture : sound;
+  return ids->front();
 }
 
 bool EditorController::sourceEdit(bool overwrite, bool fit) {
@@ -3479,6 +3554,7 @@ bool EditorController::sourceEdit(bool overwrite, bool fit) {
     setStatus(QStringLiteral("Open a source first: double-click an item in the bin."));
     return false;
   }
+  const QString name = displayName(*m);  // `m` does not outlive the edit
   const auto mark = [](const std::optional<Ticks> &t) { return t ? *t : Ticks{-1}; };
   std::int64_t edit[5] = {};
   const std::int32_t refused = wam_three_point(mark(source_in_), mark(source_out_), mark(mark_in_), mark(mark_out_),
@@ -3520,7 +3596,7 @@ bool EditorController::sourceEdit(bool overwrite, bool fit) {
   edited();
   setPlayheadTicks(edit[2] + edit[3], !source_active_);
   setStatus(QStringLiteral("%1 %2 at %3%4.")
-                .arg(overwrite ? QStringLiteral("Overwrote") : QStringLiteral("Inserted"), displayName(*m))
+                .arg(overwrite ? QStringLiteral("Overwrote") : QStringLiteral("Inserted"), name)
                 .arg(ed::toSeconds(edit[2]), 0, 'f', 2)
                 .arg(edit[4] != ed::kSpeedUnity ? QStringLiteral(", fitted at %1 %").arg(edit[4] * 100 / 64) : QString()));
   return true;

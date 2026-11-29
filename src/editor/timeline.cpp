@@ -217,7 +217,7 @@ std::string validate(const Timeline& timeline) {
 namespace {
 
 constexpr std::string_view kMagic = "wam-timeline";
-constexpr int kVersion = 6;
+constexpr int kVersion = 7;
 constexpr std::string_view kKeyNames[kKeyParams] = {"opacity", "x", "y", "scale", "gain"};
 // A title source's length: long enough that a title clip can be any length.
 constexpr Ticks kTitleSourceTicks = Ticks{3600} * kTicksPerSecond;
@@ -342,6 +342,7 @@ std::string serialize(const Timeline& timeline) {
     if (track.flags.muted) switches += 'm';
     if (track.flags.solo) switches += 's';
     if (track.flags.hidden) switches += 'h';
+    if (track.flags.sync_locked) switches += 'y';
     line(std::string(track.kind == TrackKind::Video ? "track video " : "track audio ") + std::to_string(track.id) +
          ' ' + (switches.empty() ? std::string("-") : switches));
     for (const Clip& c : track.clips) {
@@ -498,7 +499,8 @@ std::optional<Timeline> parse(std::string_view text, std::string* error) {
         if (f[3] != "-") {
           for (const char c : f[3]) {
             bool* sw = c == 'l' ? &track.flags.locked : c == 'm' ? &track.flags.muted
-                     : c == 's' ? &track.flags.solo : c == 'h' ? &track.flags.hidden : nullptr;
+                     : c == 's' ? &track.flags.solo : c == 'h' ? &track.flags.hidden
+                     : c == 'y' && file_version >= 7 ? &track.flags.sync_locked : nullptr;
             if (sw == nullptr || *sw) return refuse("malformed track switches");
             *sw = true;
           }
@@ -693,6 +695,92 @@ bool splitInPlace(Timeline& timeline, Track& track, Ticks at) {
 }
 
 bool inRange(Ticks value) { return value >= 0 && value <= kMaximumTicks; }
+
+// The tracks that must ripple together when time opens or closes at `at`:
+// `seeds`, every sync-locked track, and -- repeatedly -- the track of each
+// linked partner of a clip that would move (a pair never comes apart).
+std::vector<bool> rippleTracks(const Timeline& t, std::vector<bool> set, Ticks at) {
+  std::unordered_map<std::uint32_t, std::size_t> track_of;
+  for (std::size_t i = 0; i < t.tracks.size(); ++i) {
+    if (t.tracks[i].flags.sync_locked) set[i] = true;
+    for (const Clip& c : t.tracks[i].clips) track_of.emplace(c.id, i);
+  }
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (std::size_t i = 0; i < t.tracks.size(); ++i) {
+      if (!set[i]) continue;
+      for (const Clip& c : t.tracks[i].clips) {
+        if (c.link == 0 || c.end() <= at) continue;
+        const auto partner = track_of.find(c.link);
+        if (partner != track_of.end() && !set[partner->second]) set[partner->second] = grew = true;
+      }
+    }
+  }
+  return set;
+}
+
+// Opens (delta > 0) or closes (delta < 0) time at `at` on each track in
+// `set` but `skip`: opening splits a clip straddling `at` and moves
+// everything from there by delta; closing [at, at - delta) moves everything
+// after it back, and is refused -- never cutting a clip the edit did not
+// name -- when anything but an `exempt` clip lies in that span.
+bool rippleTime(Timeline& t, const std::vector<bool>& set, std::size_t skip, Ticks at, Ticks delta,
+                const std::vector<std::uint32_t>& exempt) {
+  const Ticks end = at - delta;
+  for (std::size_t i = 0; i < t.tracks.size(); ++i) {
+    if (!set[i] || i == skip) continue;
+    Track& track = t.tracks[i];
+    if (delta > 0) {
+      splitInPlace(t, track, at);
+      shiftFrom(track, at, delta);
+      continue;
+    }
+    for (const Clip& c : track.clips)
+      if (c.start < end && c.end() > at && std::find(exempt.begin(), exempt.end(), c.id) == exempt.end())
+        return false;
+    for (Clip& c : track.clips)
+      if (c.start >= end) c.start += delta;
+  }
+  return true;
+}
+
+// A new clip of `media`, or none if the range or speed is out of bounds.
+std::optional<Clip> newClip(std::uint32_t media, Ticks in, Ticks out, Ticks at, std::int32_t speed) {
+  if (!inRange(in) || !inRange(out) || in >= out || !inRange(at) || speed < kMinimumSpeed || speed > kMaximumSpeed)
+    return std::nullopt;
+  Clip clip{0, media, in, out, at};
+  clip.speed = speed;
+  if (clip.end() > kMaximumTicks) return std::nullopt;
+  return clip;
+}
+
+// Gives the new clips (one per listed track, `ids` in the same order) their
+// ids and places them; a picture and a sound of one media are linked.
+bool placeNew(Timeline& t, const std::vector<std::size_t>& tracks, const Clip& proto, std::vector<std::uint32_t>& ids) {
+  ids.clear();
+  for (const std::size_t i : tracks) {
+    Clip clip = proto;
+    clip.id = t.next_id++;
+    ids.push_back(clip.id);
+    t.tracks[i].clips.push_back(clip);
+    sortTrack(t.tracks[i]);
+  }
+  if (tracks.size() == 2 && t.tracks[tracks[0]].kind != t.tracks[tracks[1]].kind)
+    for (std::size_t k = 0; k < 2; ++k)
+      for (Clip& c : t.tracks[tracks[k]].clips)
+        if (c.id == ids[k]) c.link = ids[1 - k];
+  return true;
+}
+
+bool distinctTracks(const Timeline& t, const std::vector<std::size_t>& tracks) {
+  if (tracks.empty()) return false;
+  for (std::size_t a = 0; a < tracks.size(); ++a) {
+    if (tracks[a] >= t.tracks.size()) return false;
+    for (std::size_t b = a + 1; b < tracks.size(); ++b)
+      if (tracks[a] == tracks[b]) return false;
+  }
+  return true;
+}
 
 }  // namespace
 
@@ -966,7 +1054,8 @@ void encodeSnapshot(const Timeline& t, Encoder& e) {
     e.u(static_cast<std::uint8_t>(track.kind));
     e.u(track.id);
     const TrackFlags& f = track.flags;
-    e.u((f.locked ? 1u : 0u) | (f.muted ? 2u : 0u) | (f.solo ? 4u : 0u) | (f.hidden ? 8u : 0u));
+    e.u((f.locked ? 1u : 0u) | (f.muted ? 2u : 0u) | (f.solo ? 4u : 0u) | (f.hidden ? 8u : 0u) |
+        (f.sync_locked ? 16u : 0u));
     e.u(track.transitions.size());
     for (const Transition& tr : track.transitions) {
       e.u(tr.after);
@@ -1033,7 +1122,7 @@ Timeline topSnapshot(const WamHistory* h, std::uint32_t stack) {
     track.kind = static_cast<TrackKind>(d.u());
     track.id = static_cast<std::uint32_t>(d.u());
     const std::uint64_t f = d.u();
-    track.flags = {(f & 1) != 0, (f & 2) != 0, (f & 4) != 0, (f & 8) != 0};
+    track.flags = {(f & 1) != 0, (f & 2) != 0, (f & 4) != 0, (f & 8) != 0, (f & 16) != 0};
     track.transitions.resize(static_cast<std::size_t>(std::min<std::uint64_t>(d.u(), kMaximumClips)));
     for (Transition& tr : track.transitions) {
       tr.after = static_cast<std::uint32_t>(d.u());
@@ -1099,22 +1188,23 @@ std::optional<std::uint32_t> Project::addMedia(Media media) {
 
 std::optional<std::uint32_t> Project::insertClip(std::size_t track, std::uint32_t media,
                                                  Ticks in, Ticks out, Ticks at, std::int32_t speed) {
-  std::uint32_t id = 0;
+  const auto ids = insertClips({track}, media, in, out, at, speed);
+  return ids ? std::optional(ids->front()) : std::nullopt;
+}
+
+std::optional<std::vector<std::uint32_t>> Project::insertClips(const std::vector<std::size_t>& tracks,
+                                                               std::uint32_t media, Ticks in, Ticks out, Ticks at,
+                                                               std::int32_t speed) {
+  std::vector<std::uint32_t> ids;
   const bool ok = apply([&](Timeline& t) {
-    if (track >= t.tracks.size() || !inRange(in) || !inRange(out) || in >= out || !inRange(at) ||
-        speed < kMinimumSpeed || speed > kMaximumSpeed)
-      return false;
-    Track& target = t.tracks[track];
-    Clip clip{0, media, in, out, at};
-    clip.speed = speed;
-    splitInPlace(t, target, at);
-    shiftFrom(target, at, clip.duration());
-    clip.id = id = t.next_id++;
-    target.clips.push_back(clip);
-    sortTrack(target);
-    return true;
+    const auto clip = newClip(media, in, out, at, speed);
+    if (!clip || !distinctTracks(t, tracks)) return false;
+    std::vector<bool> seeds(t.tracks.size(), false);
+    for (const std::size_t i : tracks) seeds[i] = true;
+    rippleTime(t, rippleTracks(t, seeds, at), t.tracks.size(), at, clip->duration(), {});
+    return placeNew(t, tracks, *clip, ids);
   });
-  return ok ? std::optional(id) : std::nullopt;
+  return ok ? std::optional(ids) : std::nullopt;
 }
 
 std::optional<std::uint32_t> Project::appendClip(std::size_t track, std::uint32_t media,
@@ -1222,27 +1312,29 @@ bool Project::moveMany(const std::vector<std::uint32_t>& requested, Ticks delta)
 
 std::optional<std::uint32_t> Project::overwriteClip(std::size_t track, std::uint32_t media,
                                                     Ticks in, Ticks out, Ticks at, std::int32_t speed) {
-  std::uint32_t id = 0;
+  const auto ids = overwriteClips({track}, media, in, out, at, speed);
+  return ids ? std::optional(ids->front()) : std::nullopt;
+}
+
+std::optional<std::vector<std::uint32_t>> Project::overwriteClips(const std::vector<std::size_t>& tracks,
+                                                                  std::uint32_t media, Ticks in, Ticks out, Ticks at,
+                                                                  std::int32_t speed) {
+  std::vector<std::uint32_t> ids;
   const bool ok = apply([&](Timeline& t) {
-    if (track >= t.tracks.size() || !inRange(in) || !inRange(out) || in >= out || !inRange(at) ||
-        speed < kMinimumSpeed || speed > kMaximumSpeed)
-      return false;
-    Clip clip{0, media, in, out, at};
-    clip.speed = speed;
-    const Ticks end = at + clip.duration();
-    if (end > kMaximumTicks) return false;
-    Track& target = t.tracks[track];
-    // A clip spanning the whole range becomes two; then every clip is cut
-    // back to whatever of it lies outside [at, end).
-    splitInPlace(t, target, at);
-    splitInPlace(t, target, end);
-    std::erase_if(target.clips, [&](const Clip& c) { return c.start >= at && c.end() <= end; });
-    clip.id = id = t.next_id++;
-    target.clips.push_back(clip);
-    sortTrack(target);
-    return true;
+    const auto clip = newClip(media, in, out, at, speed);
+    if (!clip || !distinctTracks(t, tracks)) return false;
+    const Ticks end = clip->end();
+    for (const std::size_t i : tracks) {
+      Track& target = t.tracks[i];
+      // A clip spanning the whole range becomes two; then every clip is cut
+      // back to whatever of it lies outside [at, end).
+      splitInPlace(t, target, at);
+      splitInPlace(t, target, end);
+      std::erase_if(target.clips, [&](const Clip& c) { return c.start >= at && c.end() <= end; });
+    }
+    return placeNew(t, tracks, *clip, ids);
   });
-  return ok ? std::optional(id) : std::nullopt;
+  return ok ? std::optional(ids) : std::nullopt;
 }
 
 bool Project::removeClips(const std::vector<std::uint32_t>& requested, bool ripple) {
@@ -1268,7 +1360,15 @@ bool Project::removeClips(const std::vector<std::uint32_t>& requested, bool ripp
       clipById(t, c.id, &index);
       Track& track = t.tracks[index];
       std::erase_if(track.clips, [&](const Clip& x) { return x.id == c.id; });
-      if (ripple) shiftFrom(track, c.end(), -c.duration());
+      if (!ripple) continue;
+      shiftFrom(track, c.end(), -c.duration());
+      // Sync-locked tracks (and partners of what moved) close the same
+      // span; a track holding another doomed clip there ripples for it.
+      std::vector<bool> set = rippleTracks(t, std::vector<bool>(t.tracks.size(), false), c.start);
+      for (const Clip& other : doomed)
+        if (other.id != c.id && other.start < c.end() && other.end() > c.start)
+          if (const auto ref = t.findClip(other.id)) set[ref->track] = false;
+      if (!rippleTime(t, set, index, c.start, -c.duration(), {})) return false;
     }
     return true;
   });
@@ -1469,9 +1569,16 @@ bool Project::rippleTrimEnd(std::uint32_t clip, Ticks delta) {
     if (c == nullptr || delta == 0) return false;
     const Ticks old_end = c->end();
     c->out += c->toSource(delta);
+    const Ticks moved = c->end() - old_end;
+    const std::uint32_t partner = c->link;
     for (Clip& other : t.tracks[track].clips)
-      if (other.id != clip && other.start >= old_end) other.start += c->end() - old_end;
-    return true;
+      if (other.id != clip && other.start >= old_end) other.start += moved;
+    // The partner's track and sync-locked tracks open or close the same
+    // time at the old end (the partner itself follows by its link).
+    std::vector<bool> seeds(t.tracks.size(), false);
+    if (const auto ref = t.findClip(partner)) seeds[ref->track] = true;
+    const Ticks at = moved > 0 ? old_end : old_end + moved;
+    return moved == 0 || rippleTime(t, rippleTracks(t, seeds, at), track, at, moved, {clip, partner});
   });
 }
 
@@ -1484,9 +1591,16 @@ bool Project::rippleTrimStart(std::uint32_t clip, Ticks delta) {
     // into the handle, and everything after it follows.
     const Ticks old_end = c->end();
     c->in += c->toSource(delta);
+    const Ticks moved = c->end() - old_end;
+    const std::uint32_t partner = c->link;
     for (Clip& other : t.tracks[track].clips)
-      if (other.id != clip && other.start >= old_end) other.start += c->end() - old_end;
-    return true;
+      if (other.id != clip && other.start >= old_end) other.start += moved;
+    // The partner's track and sync-locked tracks open or close the same
+    // time at the old end (the partner itself follows by its link).
+    std::vector<bool> seeds(t.tracks.size(), false);
+    if (const auto ref = t.findClip(partner)) seeds[ref->track] = true;
+    const Ticks at = moved > 0 ? old_end : old_end + moved;
+    return moved == 0 || rippleTime(t, rippleTracks(t, seeds, at), track, at, moved, {clip, partner});
   });
 }
 

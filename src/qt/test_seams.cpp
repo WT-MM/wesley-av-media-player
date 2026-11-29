@@ -1174,6 +1174,28 @@ constexpr Verb kVerbs[] = {
     {QLatin1StringView("editordropsource"), [](const VerbContext &c) {
        if (EditorController *e = editorOf(c)) e->dropSource(c.fields.value(1).toInt(), c.number(2));
      }},
+    // editortrimview:<track>:<index>:<start|end>:<seconds>:<roll|ripple> --
+    // the two-up trim view as a drag of that edge shows it; editortrimview:end.
+    {QLatin1StringView("editortrimview"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr) return;
+       if (c.fields.value(1) == QLatin1String("end")) {
+         e->endTrimView();
+         return;
+       }
+       const auto &tracks = e->timeline().tracks;
+       const auto t = std::size_t(c.fields.value(1).toInt()), i = std::size_t(c.fields.value(2).toInt());
+       if (t < tracks.size() && i < tracks[t].clips.size())
+         e->showTrimView(int(tracks[t].clips[i].id), c.fields.value(3) == QLatin1String("start"), c.number(4),
+                         c.fields.value(5) == QLatin1String("roll"));
+       const QVariantMap v = e->trimView();
+       Report(QLatin1StringView("EDITOR_TRIMVIEW"))
+           .add("active", v.value(QStringLiteral("active")).toBool())
+           .add("left", v.value(QStringLiteral("leftName")).toString())
+           .add("right", v.value(QStringLiteral("rightName")).toString())
+           .add("leftat", v.value(QStringLiteral("leftAt")).toDouble(), 4)
+           .add("rightat", v.value(QStringLiteral("rightAt")).toDouble(), 4);
+     }},
     // editorimport:<path>: import into the bin only.
     {QLatin1StringView("editorimport"), [](const VerbContext &c) {
        if (EditorController *e = editorOf(c)) e->importMedia(c.resolve(c.tail(1)), false);

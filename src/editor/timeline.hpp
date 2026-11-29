@@ -191,6 +191,9 @@ struct TrackFlags {
   bool muted = false;
   bool solo = false;
   bool hidden = false;
+  // Sync lock (v7): ripple edits on other tracks open or close the same
+  // time here, so this track stays in step with them.
+  bool sync_locked = false;
   bool operator==(const TrackFlags&) const = default;
 };
 struct Track {
@@ -248,8 +251,8 @@ inline constexpr std::size_t kMaximumClips = 10000;
 inline constexpr std::size_t kMaximumPathBytes = 4096;
 inline constexpr Ticks kMaximumTransitionTicks = Ticks{10} * kTicksPerSecond;
 
-// The project file: a small line-oriented text format, version 6 (versions
-// 1 to 5 still load and migrate). See docs/EDITOR.md for the grammar.
+// The project file: a small line-oriented text format, version 7 (versions
+// 1 to 6 still load and migrate). See docs/EDITOR.md for the grammar.
 // serialize() and parse() round-trip exactly.
 [[nodiscard]] std::string serialize(const Timeline& timeline);
 // Never throws. nullopt, with `error` set, for anything malformed, over a
@@ -276,6 +279,18 @@ class Project {
                                           Ticks out, Ticks at,
                                           std::int32_t speed = kSpeedUnity);
   // Insert at the track's end.
+  // The same [in, out) of `media` ripple-inserted at `at` on each listed
+  // track (distinct; a picture and a sound are linked) as one edit. Every
+  // clip from `at` on moves right -- on those tracks, on sync-locked tracks,
+  // and on the tracks of linked partners of anything that moves. Returns
+  // the new ids in the order of `tracks`.
+  std::optional<std::vector<std::uint32_t>> insertClips(const std::vector<std::size_t>& tracks,
+                                                        std::uint32_t media, Ticks in, Ticks out, Ticks at,
+                                                        std::int32_t speed = kSpeedUnity);
+  // Overwrite on each listed track (nothing moves), linked likewise.
+  std::optional<std::vector<std::uint32_t>> overwriteClips(const std::vector<std::size_t>& tracks,
+                                                           std::uint32_t media, Ticks in, Ticks out, Ticks at,
+                                                           std::int32_t speed = kSpeedUnity);
   std::optional<std::uint32_t> appendClip(std::size_t track,
                                           std::uint32_t media, Ticks in,
                                           Ticks out);
