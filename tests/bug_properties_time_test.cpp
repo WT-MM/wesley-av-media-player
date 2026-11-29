@@ -10,6 +10,7 @@
 
 #include "support/property.hpp"
 
+#include <cmath>
 #include <vector>
 
 namespace {
