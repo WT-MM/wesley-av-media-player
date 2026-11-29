@@ -8,6 +8,7 @@
 #include "support/ts_builder.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <variant>
 #include <vector>
@@ -761,6 +762,87 @@ void durationCoversEverySample() {
   });
 }
 
+// A plain H.264 stream: a keyframe every `gop` units, each unit `bytes` long,
+// one unit per PES with a PCR. Filler is a constant that emulates no start
+// code, so a multi-megabyte stream costs nothing to generate.
+Bytes sizedStream(std::size_t count, std::size_t gop, std::size_t bytes) {
+  ts::Mux out;
+  out.tables(kVideoPid, {{0x1B, kVideoPid}});
+  for (std::size_t k = 0; k < count; ++k) {
+    const bool key = k % gop == 0;
+    Bytes unit;
+    if (key) {
+      ts::put(unit, {0, 0, 0, 1, 0x67, 0x64, 0x00, 0x1F, 0xAC, 0xD9, 0x40, 0x50, 0x05,
+                     0xBB, 0x01, 0x10, 0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03,
+                     0x03, 0xC0, 0xF1, 0x83, 0x19, 0x60, 0, 0, 0, 1, 0x68, 0xEF, 0x8F,
+                     0xCB, 0, 0, 0, 1, 0x65, 0x88});
+    } else {
+      ts::put(unit, {0, 0, 0, 1, 0x41, 0x9A});
+    }
+    unit.resize(std::max(unit.size(), bytes), std::byte{0xAA});
+    const std::uint64_t pts = 153'000 + k * kFrameTicks;
+    out.write(kVideoPid, ts::pes(0xE0, pts, std::nullopt, unit), pts - 63'000, key);
+  }
+  return out.take();
+}
+
+// TS-14 (B254 f3a756c): the seek's backoff, which steps back from the PCR
+// index point it lands on until it finds a keyframe at or before the target,
+// stepped a fixed sixteen index entries. Entries are spaced by bytes, so how
+// far back that reached depended on the bitrate: the same clip at a higher
+// bitrate fell short of its keyframe and started AFTER its own accurate
+// target. Rule: for any GOP length and any bitrate from ~1 KiB to ~300 KiB per
+// picture (files from a few KiB to ~20 MiB, so from one index entry to dozens
+// between keyframes), an accurate seek to any target plans its decode start
+// on the last keyframe at or before the target -- the same one the lowest
+// bitrate muxing of that clip plans.
+void seekBackoffIsMeasuredInTime() {
+  forAll("TS-14 the seek backoff reaches the keyframe at any bitrate", 0xB2A00,
+         16, [](Random& random, std::ostream& describe) {
+    // Half the cases are the long reach: a high bitrate and a GOP long
+    // enough to put 16-40 index entries between the target and its keyframe.
+    const bool reach = random.chance(1, 2);
+    const auto count = static_cast<std::size_t>(random.range(reach ? 60 : 30, reach ? 80 : 70));
+    const auto gop = static_cast<std::size_t>(reach ? random.range(50, 80) : random.range(8, 80));
+    const auto bytes = static_cast<std::size_t>(
+        reach ? random.range(200 * 1024, 300 * 1024)
+              : 1024.0 * std::exp(random.unit() * std::log(300.0)));
+    const auto unit = static_cast<std::size_t>(
+        random.range(reach ? 45 : 1, static_cast<std::int64_t>(count) - 2));
+    const std::size_t key = unit - unit % gop;
+    const MediaTime target{static_cast<std::int64_t>(unit * kFrameTicks) +
+                               random.range(0, kFrameTicks - 1),
+                           kTimestampHz};
+    describe << count << " units, GOP " << gop << ", " << bytes
+             << " bytes per unit, target in unit " << unit << " (keyframe " << key << ")";
+    std::int64_t starts[2]{-1, -1};
+    const std::size_t sizes[2] = {bytes, 64};
+    for (int i = 0; i < 2; ++i) {
+      const MpegTsPrepareOutcome prepared = prepareMpegTs(
+          std::make_shared<ts::MemoryReader>(sizedStream(count, gop, sizes[i])),
+          "bitrate.ts", {});
+      if (prepared.asset == nullptr) {
+        describe << "; refused: " << prepared.message;
+        return false;
+      }
+      const MpegTsPlanOutcome plan =
+          prepared.asset->planGeneration(target, MediaSeekMode::Accurate);
+      if (!plan.plan) {
+        describe << "; plan refused: " << plan.message;
+        return false;
+      }
+      const auto ticks = mediaTimeToTicks(plan.plan->actualDecodeStart,
+                                          kTimestampHz, 1, TickRounding::Exact);
+      starts[i] = ticks ? *ticks : -1;
+      if (i == 0) describe << "; " << prepared.asset->index().size() << " index entries";
+    }
+    describe << "; decode starts at " << starts[0] << " (lowest bitrate " << starts[1]
+             << "), keyframe at " << key * kFrameTicks;
+    return starts[0] == static_cast<std::int64_t>(key * kFrameTicks) &&
+           starts[1] == starts[0];
+  });
+}
+
 // TS-08 (B131): the routing probe used its own three-sync check, so a file
 // whose first bytes repeated 0x47 at three strides routed to the TS demuxer
 // that then disagreed, and sync runs at a non-zero start were missed. Rule:
@@ -887,6 +969,7 @@ int main(int argc, char** argv) {
   everyDroppedSoundtrackIsNamed();
   mpeg2SeeksStartOnASequenceHeader();
   durationCoversEverySample();
+  seekBackoffIsMeasuredInTime();
   if (failures != 0) {
     std::cerr << failures << " MPEG-TS bug propert(ies) failed\n";
     return EXIT_FAILURE;
