@@ -180,6 +180,45 @@ void pure() {
     EXPECT(f.plan(wam::ExportFormat::MkvCopy).copy_refusal.find("more than one track") != std::string::npos);
   }
   {
+    // A dissolve on V2 is one cross-dissolve laid over V1: each clip placed
+    // on a full transparent frame with its handle, premultiplied, xfaded,
+    // and the run overlaid once at its start. Its sound crossfades.
+    Fixture f;
+    f.project.appendClip(0, f.a, 0, 4 * kSecond);
+    const auto v2 = f.project.addTrack(TrackKind::Video);
+    REQUIRE(v2 == 1u);
+    f.project.insertClip(1, f.a, kSecond, 3 * kSecond, kSecond / 2);  // 0.5-2.5 s
+    const auto x = f.project.timeline().tracks[1].clips[0].id;
+    const auto y = f.project.appendClip(1, f.b, kSecond, 2 * kSecond);  // 2.5-3.5 s
+    REQUIRE(y && f.project.setClipPlacement(*y, 2500, 0, 5000, 5000));
+    REQUIRE(f.project.addTransition(x, 20 * kSecond / 30));  // 2.1666-2.8333 s
+    const ExportPlan p = f.plan(wam::ExportFormat::Mp4H264);
+    REQUIRE_DETAIL(p.error.empty(), p.error);
+    EXPECT(p.video_frames == 120);
+    const std::string g = graphOf(p);
+    const auto at = [&g](const std::string& what) { return g.find(what); };
+    // 60 + 10 frames out, 10 + 30 in; the fold is 60 + 10 + 30 = 100.
+    EXPECT(at("color=c=black@0:s=1920x1080:r=30/1,format=yuva420p,trim=end_frame=70,") != std::string::npos);
+    EXPECT(at("color=c=black@0:s=1920x1080:r=30/1,format=yuva420p,trim=end_frame=40,") != std::string::npos);
+    EXPECT(at("overlay=x=(W-w)/2+480:y=(H-h)/2+0:eof_action=pass:format=yuv420,premultiply=inplace=1") !=
+           std::string::npos);
+    EXPECT(at("xfade=transition=fade:duration=0.666666:offset=1.666666") != std::string::npos);
+    EXPECT(at("unpremultiply=inplace=1,tpad=start=15:color=black@0") != std::string::npos);
+    EXPECT(at("overlay=x=0:y=0:eof_action=pass:format=yuv420") != std::string::npos);
+    EXPECT(at("premultiply") < at("xfade") && at("xfade") < at("unpremultiply"));
+    // Sound: out ramp over the last 20 frames of 70, in ramp over the first
+    // 20 of 40, each delayed to where its clip's frames begin.
+    EXPECT(at("afade=t=out:ss=80000:ns=32000:curve=tri,adelay=delays=24000S") != std::string::npos);
+    EXPECT(at("afade=t=in:ss=0:ns=32000:curve=tri,adelay=delays=104000S") != std::string::npos);
+    // A hidden V2 lays nothing over V1 but still sounds.
+    TrackFlags hidden;
+    hidden.hidden = true;
+    REQUIRE(f.project.setTrackFlags(1, hidden));
+    const std::string h = graphOf(f.plan(wam::ExportFormat::Mp4H264));
+    EXPECT(h.find("xfade") == std::string::npos && h.find("overlay") == std::string::npos &&
+           h.find("afade=t=in:ss=0:ns=32000") != std::string::npos);
+  }
+  {
     // Version 3: speed, sound, links, switches, placement, titles.
     Fixture f;
     const auto v = f.project.appendClip(0, f.a, 0, 2 * kSecond);
@@ -228,7 +267,7 @@ void pure() {
     EXPECT(g.find("scale=960:540:force_original_aspect_ratio=decrease:force_divisible_by=2") != std::string::npos);
     EXPECT(g.find("colorchannelmixer=aa=0.5") != std::string::npos);
     EXPECT(g.find("overlay=x=(W-w)/2+480:y=(H-h)/2-270") != std::string::npos);
-    EXPECT(g.find("fade=t=in:st=0:d=0.250000:alpha=1,fade=t=out:st=0.750000:d=0.250000:alpha=1") != std::string::npos);
+    EXPECT(g.find("fade=t=in:st=0.000000:d=0.250000:alpha=1,fade=t=out:st=0.750000:d=0.250000:alpha=1") != std::string::npos);
     const auto& args = p.command.arguments;
     // Effects: refused for copy, the stack in order, and a LUT required.
     ClipEffects fx;
@@ -268,6 +307,17 @@ void pure() {
     const std::vector<Clip> base = f.project.timeline().tracks[0].clips;  // a copy: the edits replace it
     for (const Clip& c : base)
       if (r.chance(1, 2)) f.project.addTransition(c.id, r.range(2, 40) * frame);
+    // And on V2, whose runs fold on their own.
+    if (r.chance(1, 2)) {
+      const std::size_t v2 = *f.project.addTrack(TrackKind::Video);
+      for (int i = 0, n = static_cast<int>(r.range(1, 4)); i < n; ++i) {
+        const Ticks in = r.range(0, 60) * frame;
+        f.project.appendClip(v2, r.chance(1, 2) ? f.a : f.silent, in, std::min<Ticks>(4 * kSecond, in + r.range(1, 60) * frame));
+      }
+      const std::vector<Clip> upper = f.project.timeline().tracks[v2].clips;
+      for (const Clip& c : upper)
+        if (r.chance(2, 3)) f.project.addTransition(c.id, r.range(2, 40) * frame);
+    }
     const ExportPlan p = f.plan(wam::ExportFormat::Mp4H264);
     const std::int64_t want = (f.project.timeline().duration() + frame / 2) / frame;
     describe << "frames " << p.video_frames << " want " << want << ' ' << p.error;
@@ -493,6 +543,72 @@ int endToEnd(const fs::path& fixture_ffmpeg, const fs::path& ffmpeg, const fs::p
   expect(near(blue, 0, 0, 255), "after the dissolve: blue");
   expect(pip[1] > 90 && pip[0] < 60 && pip[2] < 60, "V2 overlay covers the centre");
   expect(near(beside, 0, 0, 255), "V2's transparent letterbox shows V1 beside it");
+
+  // A dissolve on V2 over green on V1: red to blue, 1-2 s of a 3 s
+  // timeline, (a) both full frame, (b) red full frame into a quarter-size
+  // blue in the top-left, (c) both that quarter-size box. Mid-dissolve is
+  // A/2 + B/2 where both cover, A/2 + green/2 where only A does (not the
+  // dimmer A/4 + green/2 a straight-alpha blend gives), and green outside.
+  require(make2(fixture_ffmpeg, dir, "green-full.mp4", "color=c=green:size=320x180:rate=30"), "green fixture");
+  {
+    Project p;
+    {
+      Timeline t = p.timeline();
+      t.width = 320;
+      t.height = 180;
+      p.reset(t);
+    }
+    FactsByMedia f;
+    std::vector<std::uint32_t> ids;
+    for (const char* name : {"red.mp4", "blue.mp4", "green-full.mp4"}) {
+      const auto probed = probe(ffprobe, dir / name, dir);
+      require(probed.has_value(), "probe for the V2 dissolve");
+      const auto id = p.addMedia(mediaFromFacts(fs::absolute(dir / name).string(), *probed));
+      f[*id] = *probed;
+      ids.push_back(*id);
+    }
+    p.appendClip(0, ids[2], 0, 3 * kSecond);
+    require(p.addTrack(TrackKind::Video) == 1u, "V2 for the dissolve");
+    const auto a = p.appendClip(1, ids[0], kSecond, 5 * kSecond / 2);  // 0-1.5 s
+    const auto b = p.appendClip(1, ids[1], kSecond, 5 * kSecond / 2);  // 1.5-3 s
+    require(a && b && p.addTransition(*a, kSecond), "V2 dissolve");     // 1-2 s
+    const auto exportV2 = [&](const char* name, std::int32_t a_scale, std::int32_t b_scale) {
+      Project q = p;
+      // (A box: half size, centred a quarter frame up and left.)
+      require((a_scale == kPlacementUnity || q.setClipPlacement(*a, -2500, -2500, a_scale, kPlacementUnity)) &&
+                  (b_scale == kPlacementUnity || q.setClipPlacement(*b, -2500, -2500, b_scale, kPlacementUnity)),
+              "V2 placement");
+      const fs::path out = dir / name;
+      const ExportPlan plan = planExport(q.timeline(), f, wam::ExportFormat::Mp4H264, ffmpeg, out, dir / "d");
+      require(plan.error.empty(), plan.error);
+      require(run(name, plan.command), std::string(name) + ": ffmpeg");
+      long n = 0;
+      double secs = 0;
+      bool sound = false;
+      require(measure(ffprobe, out, dir, &n, &secs, &sound), "measure V2 dissolve");
+      expect(n == 90, std::string(name) + ": exact frame count");
+      composite_path = out;
+    };
+    exportV2("v2-dissolve.mp4", kPlacementUnity, kPlacementUnity);
+    const auto full = pixel(1.5, 160, 90), early = pixel(0.5, 160, 90), late = pixel(2.5, 160, 90);
+    exportV2("v2-into-box.mp4", kPlacementUnity, 5000);
+    const auto both = pixel(1.5, 80, 45), only = pixel(1.5, 240, 135);
+    exportV2("v2-box.mp4", 5000, 5000);
+    const auto boxed = pixel(1.5, 80, 45), outside = pixel(1.5, 240, 135);
+    std::cout << "v2 dissolve: mid " << full[0] << ',' << full[1] << ',' << full[2] << "  into box: both " << both[0]
+              << ',' << both[1] << ',' << both[2] << "  A only " << only[0] << ',' << only[1] << ',' << only[2]
+              << "  box: in " << boxed[0] << ',' << boxed[1] << ',' << boxed[2] << "  outside " << outside[0] << ','
+              << outside[1] << ',' << outside[2] << '\n';
+    const auto half = [](std::array<int, 3> c, int r, int g, int b) {
+      return std::abs(c[0] - r) < 25 && std::abs(c[1] - g) < 25 && std::abs(c[2] - b) < 25;
+    };
+    expect(near(early, 255, 0, 0) && near(late, 0, 0, 255), "V2 dissolve: red before, blue after");
+    expect(half(full, 128, 0, 128), "V2 mid-dissolve: half red, half blue, no green");
+    expect(half(both, 128, 0, 128), "V2 into a box: half red, half blue inside it");
+    expect(half(only, 128, 64, 0), "V2 into a box: half red over half green outside it");
+    expect(half(boxed, 128, 0, 128), "V2 boxed pair: half red, half blue in the box");
+    expect(near(outside, 0, 128, 0) && outside[1] > 110, "V2 boxed pair: V1 untouched outside the box");
+  }
 
   // Version 3 on real pixels: [red at double speed, 2 s of source -> 1 s]
   // [blue 1 s]; on V2 green at half scale in the top-left quadrant at half

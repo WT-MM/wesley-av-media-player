@@ -493,8 +493,9 @@ private:
   [[nodiscard]] std::optional<::wam::editor::Clip> videoClipAfter(Ticks at) const;
   // Two layers at `at`: `top` over `base`, with the top's opacity -- an
   // upper-track clip that does not cover the frame (placed, or translucent)
-  // over the clip beneath it, or a V1 cross-dissolve (base the outgoing
-  // clip, playing on into its handle until `end`).
+  // over the clip beneath it, or a cross-dissolve on V1 or on an upper
+  // track whose pair covers the frame (base the outgoing clip, playing on
+  // into its handle until `end`).
   struct Composite {
     ::wam::editor::Clip base;
     ::wam::editor::Clip top;

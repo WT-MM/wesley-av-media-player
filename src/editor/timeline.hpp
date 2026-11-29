@@ -183,8 +183,8 @@ struct Transition {
 };
 
 // Clips are kept sorted by start and never overlap. Transitions are sorted
-// by the position of their clip and only on the first video track (the
-// export's base sequence; upper video tracks are overlaid whole).
+// by the position of their clip and only on video tracks (sound has no
+// transitions; its clips' fades are the crossfade).
 //
 // Tracks have an id (from the same counter as media and clips) so their
 // switches survive undo: they are workspace state, not edits, and

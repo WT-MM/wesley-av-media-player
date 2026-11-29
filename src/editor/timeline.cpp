@@ -83,8 +83,8 @@ std::string validate(const Timeline& timeline) {
     media.emplace(entry.id, &entry);
   }
 
-  // Dissolves live on the first video track only (the export's base
-  // sequence; upper tracks are overlaid whole).
+  // Placement and picture keyframes are for upper video tracks only (the
+  // first one is the export's base sequence).
   const Track* firstVideo = nullptr;
   for (const Track& track : timeline.tracks)
     if (track.kind == TrackKind::Video) {
@@ -165,7 +165,7 @@ std::string validate(const Timeline& timeline) {
         return "clip fades out of range";
       previous_end = clip.end();
     }
-    if (!track.transitions.empty() && &track != firstVideo) return "transitions off the first video track";
+    if (!track.transitions.empty() && track.kind != TrackKind::Video) return "transitions on a sound track";
     std::unordered_map<std::uint32_t, std::size_t> position;
     for (std::size_t c = 0; c < track.clips.size(); ++c) position.emplace(track.clips[c].id, c);
     std::optional<std::size_t> last;
@@ -786,12 +786,6 @@ bool distinctTracks(const Timeline& t, const std::vector<std::size_t>& tracks) {
 // handle is gone, a clip became shorter than the dissolve) and re-sorts the
 // rest, so editing around a dissolve never has to be refused for its sake.
 static void pruneTransitions(Timeline& timeline) {
-  const Track* firstVideo = nullptr;
-  for (const Track& track : timeline.tracks)
-    if (track.kind == TrackKind::Video) {
-      firstVideo = &track;
-      break;
-    }
   for (Track& track : timeline.tracks) {
     if (track.transitions.empty()) continue;
     std::vector<Transition> kept;
@@ -802,7 +796,7 @@ static void pruneTransitions(Timeline& timeline) {
       const Clip& b = track.clips[c + 1];
       const Media* source = timeline.findMedia(a.media);
       const Ticks half = t->duration / 2;
-      if (&track == firstVideo && source != nullptr && a.end() == b.start && t->duration > 0 &&
+      if (track.kind == TrackKind::Video && source != nullptr && a.end() == b.start && t->duration > 0 &&
           t->duration % 2 == 0 && t->duration <= kMaximumTransitionTicks && t->duration <= a.duration() &&
           t->duration <= b.duration() && a.out + a.toSource(half) <= source->duration && b.in - b.toSource(half) >= 0)
         kept.push_back(*t);
@@ -1679,7 +1673,7 @@ bool Project::moveTrack(std::size_t from, std::size_t to) {
     Track moved = std::move(t.tracks[from]);
     t.tracks.erase(t.tracks.begin() + static_cast<std::ptrdiff_t>(from));
     t.tracks.insert(t.tracks.begin() + static_cast<std::ptrdiff_t>(to), std::move(moved));
-    return true;  // validate(): dissolves and placements still on allowed tracks
+    return true;  // validate(): placements still on allowed tracks
   });
 }
 
