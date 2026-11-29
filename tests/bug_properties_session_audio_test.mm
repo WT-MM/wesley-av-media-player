@@ -217,6 +217,75 @@ void startOvertakenByAnUnchangedFormatRetries() {
          });
 }
 
+// B175 (1fd371e): a seek's flush left an audio-device invalidation pending,
+// so the next generation's activation refused during device recovery. Rule:
+// for any format notifications landing after a seek's quiesce (around the
+// ring flush and clock seek), activating the next generation reconciles them:
+// with the rate unchanged it reaches Done and the output starts; only a moved
+// rate fails, as DeviceRateMismatch.
+void activationAfterSeekReconcilesTheDevice() {
+  forAll("AO-04 activation after a seek reconciles pending device changes",
+         0xB5B80, 40, [](Random& random, std::ostream& describe) {
+           Fixture fixture;
+           if (!fixture.start() || !publishConstant(fixture.ring, 32)) {
+             describe << "fixture did not start";
+             return false;
+           }
+           fixture.core.setPaused(true);
+           if (fixture.output->quiesceForSeek() !=
+                   NativeAudioOutputProgress::Done ||
+               !fixture.clock.pause(1) ||
+               !fixture.core.settlePausedAfterStop(1)) {
+             describe << "seek quiesce failed";
+             return false;
+           }
+           const double rates[] = {44100.0, 48000.0, 48000.0, 96000.0};
+           const auto notify = [&] {
+             for (auto n = random.range(0, 2); n != 0; --n) {
+               if (random.chance(1, 2)) {
+                 describe << " republish";
+                 fixture.fake.republishDeviceFormat();
+               } else {
+                 const double rate = random.pick(rates);
+                 describe << " rate=" << rate;
+                 fixture.fake.changeDeviceRate(rate);
+               }
+             }
+           };
+           notify();
+           const std::int64_t targetSeconds = random.range(0, 9);
+           if (!fixture.ring.flush(2) ||
+               !fixture.clock.seek(1, 2, MediaTime{targetSeconds, 1})) {
+             describe << " ring/clock seek failed";
+             return false;
+           }
+           notify();
+           describe << " (forced)";
+           fixture.fake.republishDeviceFormat();
+           const bool moved = fixture.fake.deviceRate != kSampleRate;
+           NativeAudioOutputProgress activated = NativeAudioOutputProgress::Quiescing;
+           for (int attempt = 0;
+                attempt != 4 && activated == NativeAudioOutputProgress::Quiescing;
+                ++attempt) {
+             activated = fixture.output->activate(2, 0, {targetSeconds, 1},
+                                                  {targetSeconds, 1});
+           }
+           describe << " activate=" << progressName(activated);
+           if (moved) {
+             return activated == NativeAudioOutputProgress::Failed &&
+                    fixture.output->facts().failure ==
+                        NativeAudioOutputFailure::DeviceRateMismatch;
+           }
+           if (activated != NativeAudioOutputProgress::Done ||
+               !publishConstant(fixture.ring, 32, 1.0F, 2)) {
+             return false;
+           }
+           const auto started = fixture.output->start();
+           describe << " start=" << progressName(started);
+           return started == NativeAudioOutputProgress::Done;
+         });
+}
+
 }  // namespace
 
 namespace wam::test {
@@ -225,6 +294,7 @@ void audioOutputBugProperties() {
   detachingIsAbsorbingUntilCloseCompletes();
   deviceChangeIsFatalIffTheRateMoved();
   startOvertakenByAnUnchangedFormatRetries();
+  activationAfterSeekReconcilesTheDevice();
 }
 
 }  // namespace wam::test
