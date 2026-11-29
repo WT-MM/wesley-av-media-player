@@ -725,9 +725,82 @@ void seekSettleReadsPastStuckAudio() {
   });
 }
 
+// F-12 (B189 dispatcher half, a6f9bbf): a backend configuration refusal was
+// terminal, so a three-track file whose first two tracks were unplayable never
+// played its third. Rule: for any pattern of backend verdicts over the tracks
+// the source can describe, an automatic open retries in order and becomes
+// Ready on the first track the backend accepts (having retried exactly the
+// tracks before it), and declines the file -- never a dispatcher failure --
+// when none is accepted; an explicit request opens that track or fails naming
+// it, without asking the source to retry.
+void backendRefusalsRetryTheNextTrack() {
+  forAll("F-12 backend refusals retry the next describable track", 0xB3130,
+         600, [](Random& random, std::ostream& describe) {
+    const int tracks = static_cast<int>(random.range(2, 6));
+    std::vector<MediaTrackId> ids;
+    std::vector<bool> accepts(16, false);
+    for (int index = 0; index < tracks; ++index) {
+      const auto id = static_cast<MediaTrackId>(2 + index);
+      ids.push_back(id);
+      accepts[id] = random.chance(1, 3);
+      describe << id << (accepts[id] ? "+ " : "- ");
+    }
+    const auto build = [&](MediaTrackId selected) {
+      auto value = std::make_shared<MediaSourceDescriptor>(*descriptor());
+      value->tracks.resize(1);
+      for (const MediaTrackId id : ids) {
+        MediaTrackDescriptor track = audioTrack();
+        track.id = id;
+        value->tracks.push_back(track);
+      }
+      value->inventory.audio = static_cast<std::uint8_t>(ids.size());
+      value->inventory.total = static_cast<std::uint8_t>(ids.size() + 1);
+      value->selectedAudio = selected;
+      return std::shared_ptr<const MediaSourceDescriptor>(std::move(value));
+    };
+    TestRig rig = makeRigWithDescriptor(build(ids[0]), {});
+    for (std::size_t index = 1; index < ids.size(); ++index) {
+      rig.source->retryDescriptors.push_back(build(ids[index]));
+    }
+    FakeConsumerState* audio = rig.audio.get();
+    audio->allowOpenReset = true;
+    audio->configureHook = [audio, &accepts]() {
+      audio->configureResult = accepts[audio->configuredTrack]
+                                   ? NativeMediaConsumeResult::Accepted
+                                   : NativeMediaConsumeResult::Unsupported;
+    };
+    auto options = requiredAvOptions();
+    const bool explicitRequest = random.chance(1, 4);
+    if (explicitRequest) options.selection.preferredAudio = ids[0];
+    describe << (explicitRequest ? "explicit" : "automatic");
+    const auto opened = rig.dispatcher->openLocalFile("tracks.mkv", options, 1);
+    const bool ready = opened.status == NativeMediaDispatcherOpenStatus::Ready;
+    describe << " -> status " << static_cast<int>(opened.status) << ", "
+             << rig.source->rejectedTracks.size() << " retries";
+    if (explicitRequest) {
+      return rig.source->rejectedTracks.empty() && ready == accepts[ids[0]] &&
+             (ready || contains(rig.dispatcher->failureMessage(),
+                                "track " + std::to_string(ids[0])));
+    }
+    std::size_t first = 0;
+    while (first < ids.size() && !accepts[ids[first]]) ++first;
+    const std::vector<MediaTrackId> refused(ids.begin(), ids.begin() + first);
+    if (first == ids.size()) {
+      return !ready && rig.source->rejectedTracks == refused &&
+             rig.dispatcher->stats().refusal ==
+                 MediaRefusalClass::AudioTrackRetryExhausted &&
+             rig.dispatcher->stats().failure ==
+                 NativeMediaDispatcherFailure::None;
+    }
+    return ready && rig.source->rejectedTracks == refused &&
+           rig.dispatcher->descriptor()->selectedAudio == ids[first];
+  });
+}
+
 }  // namespace
 
 int main() {
+  backendRefusalsRetryTheNextTrack();
   sourceVerdictSurvivesUnchanged();
   portRefusalTextSurvivesAndRetiresExactly();
   lanesStayBoundedAndNeverStarveEachOther();

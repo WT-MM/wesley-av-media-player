@@ -1379,6 +1379,63 @@ void constantVorbisCodecDelayIsOneBlock() {
   });
 }
 
+// F-13 (B369, 638f91b): a Matroska whose requested tracks were unavailable
+// (a VP9 or subtitle-only file) surfaced as Failed, which the session reports
+// as a hard protocol fault, instead of a clean fallback. Rule: for any track
+// set (video, audio, subtitle, each present or absent, of a codec the demuxer
+// selects or not) and any request (video/audio required or not, explicit
+// video, audio or subtitle ids), the open is Ready or declined, and a request
+// that cannot be met is declined as Unsupported with TrackSelection -- never
+// Failed.
+void unavailableTracksAreAFallbackNotAFailure() {
+  forAll("F-13 unavailable tracks are Unsupported, never Failed", 0xB3160, 400,
+         [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    spec.includeVideoTrack = random.chance(3, 4);
+    spec.includeAudioTrack = !spec.includeVideoTrack || random.chance(3, 4);
+    spec.includeSubtitleTrack = random.chance(1, 2);
+    const bool knownVideo = random.chance(2, 3);
+    const bool knownAudio = random.chance(2, 3);
+    if (!knownVideo) spec.videoCodecId = "V_WAM_UNKNOWN";
+    if (!knownAudio) spec.audioCodecId = "A_WAM_UNKNOWN";
+    MediaSourceOpenOptions options;
+    options.selection.requireVideo = random.chance(1, 2);
+    options.selection.requireAudio = random.chance(1, 3);
+    if (random.chance(1, 5)) options.selection.preferredVideo = random.range(1, 3);
+    if (random.chance(1, 5)) options.selection.preferredAudio = random.range(1, 3);
+    if (random.chance(1, 8)) options.selection.preferredSubtitle = 3;
+    const bool video = spec.includeVideoTrack && knownVideo;
+    const bool audio = spec.includeAudioTrack && knownAudio;
+    const bool met =
+        (video || audio) && (!options.selection.requireVideo || video) &&
+        (!options.selection.requireAudio || audio) &&
+        (!options.selection.preferredVideo ||
+         (video && *options.selection.preferredVideo == 1)) &&
+        (!options.selection.preferredAudio ||
+         (audio && *options.selection.preferredAudio == 2)) &&
+        !options.selection.preferredSubtitle;
+    describe << "video " << spec.includeVideoTrack << '/' << knownVideo
+             << " audio " << spec.includeAudioTrack << '/' << knownAudio
+             << " subtitle " << spec.includeSubtitleTrack << " require "
+             << options.selection.requireVideo << options.selection.requireAudio
+             << " preferred " << options.selection.preferredVideo.value_or(0)
+             << options.selection.preferredAudio.value_or(0)
+             << options.selection.preferredSubtitle.value_or(0);
+    const PreparedFixture prepared = prepareFixture(spec, options);
+    describe << " -> status " << static_cast<int>(prepared.outcome.status)
+             << " error " << static_cast<int>(prepared.outcome.error) << ' '
+             << prepared.outcome.message;
+    const bool declined =
+        prepared.outcome.status == MediaSourceOpenStatus::Unsupported &&
+        prepared.outcome.error == MediaRefusalClass::TrackSelection;
+    // A request that can be met may still be declined as a whole (an audio
+    // track the demuxer cannot select sends the file to the fallback, which
+    // can play it); it is never Failed either way.
+    return met ? prepared.outcome.status == MediaSourceOpenStatus::Ready || declined
+               : declined;
+  });
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1391,6 +1448,7 @@ int main(int argc, char** argv) {
            });
     return failures != 0 ? EXIT_FAILURE : EXIT_SUCCESS;
   }
+  unavailableTracksAreAFallbackNotAFailure();
   projectionRollIsAQuarterTurnOrRefused();
   displayUnitsStateASizeOrRefuse();
   aacCodecDelayIsAnyWholeFrameCount();

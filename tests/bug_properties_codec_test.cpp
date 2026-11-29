@@ -9,9 +9,23 @@
 #include "media/native_video_admission.hpp"
 #include "media/mjpeg_admission.hpp"
 #include "media/subtitle_text.hpp"
+#include "media/audio_track_admission.hpp"
+#include "media/codec/aac.hpp"
+#include "media/live_caption_feed.hpp"
+#include "media/matroska_aac.hpp"
+#include "media/native_playback_contract.hpp"
+#include "media/software_color_qualification.hpp"
+#include "media/subtitle_vobsub.hpp"
+#include "platform/macos/native_audio_sample_rates.hpp"
 
 #include "support/property.hpp"
+#include "support/vobsub_builder.hpp"
 #include "support/vorbis_builder.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <optional>
 
 #include <bit>
 #include <string>
@@ -806,9 +820,580 @@ void colourVerdictIsDepthIndependent() {
   expect(failed == 0, "C-13 colour verdict is depth independent: " +
                           std::to_string(failed) + " failing case(s)");
 }
+
+// ---------------------------------------------------------------------------
+// Pass 4: captions, AAC signalling, bitmap cue timing, audio admission and
+// timing helpers, playback-contract proofs.
+// ---------------------------------------------------------------------------
+
+std::uint8_t oddParity(std::uint8_t b) {
+  const std::uint8_t v = b & 0x7FU;
+  return (std::popcount(static_cast<unsigned>(v)) & 1U) != 0U
+             ? v
+             : static_cast<std::uint8_t>(v | 0x80U);
+}
+
+// One AVCC access unit whose only NAL is an A/53 caption SEI carrying the
+// given CEA-608 field-1 byte pairs (parity already applied by the caller).
+std::string captionPicture(const std::vector<std::pair<int, int>>& pairs) {
+  std::string payload{"\xB5\x00\x31GA94\x03", 8};
+  payload += static_cast<char>(0x40 | static_cast<int>(pairs.size()));
+  payload += '\0';
+  for (const auto& [a, b] : pairs) {
+    payload += static_cast<char>(0xFC);  // marker, valid, field 1
+    payload += static_cast<char>(a);
+    payload += static_cast<char>(b);
+  }
+  payload += static_cast<char>(0xFF);
+  std::string nal{"\x06\x04", 2};
+  nal += static_cast<char>(payload.size());
+  nal += payload;
+  nal += static_cast<char>(0x80);
+  std::string sample(4, '\0');
+  sample[3] = static_cast<char>(nal.size());
+  return sample + nal;
+}
+
+// C-14 (B037, 03cfadb): a backward seek re-read cues already closed and
+// appended them after later ones, so the list was unsorted, textAt's ordered
+// lookup missed every later cue, and identical cues piled up until the bound
+// evicted real ones. Rule: for any interleaving of pop-on captions read in
+// passes that each start with a seek (a pass may stop mid-caption), textAt(t)
+// equals a linear scan over the distinct captions read to completion; and
+// re-reading one caption any number of times never evicts another.
+void liveCaptionsMatchALinearScan() {
+  forAll("C-14 live captions survive backward seeks", 0xB3000, 300,
+         [](Random& random, std::ostream& describe) {
+    constexpr std::int64_t kMs = 1'000'000;
+    struct Caption {
+      std::int64_t start, end;
+      std::string text, load, show, hide;
+    };
+    std::vector<Caption> captions;
+    std::int64_t at = 1000 * kMs;
+    const int count = static_cast<int>(random.range(2, 7));
+    for (int i = 0; i < count; ++i) {
+      at += random.range(200, 2000) * kMs;
+      const std::int64_t end = at + random.range(100, 900) * kMs;
+      const char a = static_cast<char>('A' + random.range(0, 25));
+      const char b = static_cast<char>('A' + random.range(0, 25));
+      captions.push_back(
+          {at, end, std::string{a, b},
+           captionPicture({{0x94, 0x20}, {0x94, 0xE0},
+                           {oddParity(a), oddParity(b)}}),
+           captionPicture({{0x94, 0x2F}}), captionPicture({{0x94, 0x2C}})});
+      at = end;
+    }
+    captions::LiveCaptionFeed feed;
+    std::vector<bool> read(captions.size(), false);
+    const auto present = [&feed](std::int64_t t, const std::string& picture) {
+      feed.noteCompressedPicture(t, picture, 4);
+      feed.notePresentedPicture(t);
+    };
+    const auto check = [&](std::int64_t t) {
+      std::string want;
+      for (std::size_t i = 0; i < captions.size(); ++i) {
+        if (read[i] && t >= captions[i].start && t < captions[i].end) {
+          want = captions[i].text;
+        }
+      }
+      const std::string got = feed.textAt(t);
+      if (got != want) {
+        describe << " | textAt(" << t / kMs << " ms) = '" << got
+                 << "', want '" << want << "'";
+        return false;
+      }
+      return true;
+    };
+    const auto checkAll = [&] {
+      for (const Caption& c : captions) {
+        if (!check(c.start) || !check(c.end - 1) || !check(c.end) ||
+            !check(c.start - 1) || !check((c.start + c.end) / 2)) {
+          return false;
+        }
+      }
+      return true;
+    };
+    const int passes = static_cast<int>(random.range(1, 6));
+    for (int pass = 0; pass < passes; ++pass) {
+      feed.resetForSeek();
+      const auto first = static_cast<std::size_t>(
+          random.range(0, static_cast<std::int64_t>(captions.size()) - 1));
+      const auto last = static_cast<std::size_t>(random.range(
+          static_cast<std::int64_t>(first),
+          static_cast<std::int64_t>(captions.size()) - 1));
+      const bool cut = random.chance(1, 4);
+      describe << "pass " << first << ".." << last << (cut ? " cut; " : "; ");
+      for (std::size_t i = first; i <= last; ++i) {
+        const Caption& c = captions[i];
+        present(c.start - 2 * kMs, c.load);
+        present(c.start, c.show);
+        if (cut && i == last) {
+          break;  // the seek lands while this caption is on screen
+        }
+        present(c.end, c.hide);
+        read[i] = true;
+      }
+      feed.resetForSeek();
+      if (!checkAll()) {
+        return false;
+      }
+    }
+    if (random.chance(1, 10)) {
+      // Re-read the last finished caption past the cue bound.
+      std::size_t again = captions.size();
+      for (std::size_t i = 0; i < captions.size(); ++i) {
+        if (read[i]) again = i;
+      }
+      if (again != captions.size()) {
+        describe << "re-read " << again << " x"
+                 << captions::kMaximumLiveCues + 8;
+        const Caption& c = captions[again];
+        for (std::size_t n = 0; n < captions::kMaximumLiveCues + 8; ++n) {
+          feed.resetForSeek();
+          present(c.start - 2 * kMs, c.load);
+          present(c.start, c.show);
+          present(c.end, c.hide);
+        }
+        feed.resetForSeek();
+        return checkAll();
+      }
+    }
+    return true;
+  });
+}
+
+// C-15 (B195, 6097fda; B009 fail-closed half, 8c2f51f): HE-AAC was admitted
+// although its SBR decoder delay is unowned, and implicitly signalled SBR was
+// decoded as its band-limited core. Rule: an AudioSpecificConfig signals SBR
+// iff its object type is 5 or 29, or it is the five-byte AAC-LC form whose
+// 0x2B7 sync extension sets sbrPresentFlag; no such config is admitted as
+// AAC-LC. And the access-unit check refuses by name at the first verdict that
+// is not Absent when SBR is found, or when no detector can answer and the core
+// is at most 24 kHz; four Absent verdicts admit.
+std::array<codec::AacSbrDetection, 4> gSbrScript{};
+std::size_t gSbrCalls = 0;
+codec::AacSbrDetection scriptedSbrDetector(
+    std::span<const std::byte>, std::span<const std::span<const std::byte>>) {
+  return gSbrScript[std::min<std::size_t>(gSbrCalls++, 3)];
+}
+
+void heAacIsRefusedWhereverItIsSignalled() {
+  forAll("C-15 HE-AAC signalling is refused by name", 0xB3010, 6000,
+         [](Random& random, std::ostream& describe) {
+    const auto type = static_cast<unsigned>(
+        random.chance(1, 2) ? random.pick((const int[]){2, 5, 29})
+                            : random.range(1, 30));
+    const auto index = static_cast<unsigned>(random.range(0, 12));
+    const auto channels = static_cast<unsigned>(random.range(1, 7));
+    Bytes asc{octet((type << 3) | (index >> 1)),
+              octet(((index & 1U) << 7) | (channels << 3) |
+                    (random.chance(1, 4) ? random.range(0, 7) : 0))};
+    bool sbrFlag = false;
+    if (random.chance(1, 2)) {
+      const bool sync = random.chance(4, 5);
+      asc.push_back(octet(sync ? 0x56 : random.range(0, 255)));
+      asc.push_back(octet(sync ? 0xE5 : random.range(0, 255)));
+      sbrFlag = random.chance(1, 2);
+      asc.push_back(octet((sbrFlag ? 0x80 : 0) | random.range(0, 1) << 6));
+    }
+    const bool want =
+        type == 5 || type == 29 ||
+        (asc.size() == 5 && type == 2 && asc[2] == std::byte{0x56} &&
+         asc[3] == std::byte{0xE5} && sbrFlag);
+    describe << "type " << type << " index " << index << " size "
+             << asc.size() << " sbr flag " << sbrFlag;
+    const bool signalled = codec::aacSbrSignaled(asc);
+    const bool admitted = codec::parseAacLcAudioSpecificConfig(asc).admitted();
+    describe << " -> signalled " << signalled << " admitted " << admitted;
+    if (signalled != want || (want && admitted)) {
+      return false;
+    }
+
+    // The access-unit check over a scripted detector (or none).
+    const bool detector = random.chance(3, 4);
+    for (auto& verdict : gSbrScript) {
+      verdict = static_cast<codec::AacSbrDetection>(
+          random.chance(2, 3) ? 0 : random.range(1, 2));
+    }
+    gSbrCalls = 0;
+    codec::installAacSbrDetector(detector ? &scriptedSbrDetector : nullptr);
+    const std::uint32_t core =
+        codec::aacSampleRateForIndex(static_cast<std::uint8_t>(index));
+    codec::AacImplicitSbrCheck check;
+    check.reset(asc, core);
+    const Bytes unit{std::byte{0x21}, std::byte{0x10}};
+    bool refused = false;
+    bool stray = false;
+    for (int i = 0; i < 6; ++i) {
+      const char* verdict = check.add(unit);
+      if (verdict != nullptr) {
+        stray = stray || refused ||
+                std::string_view(verdict) != codec::kHeAacDecoderDelayRefusal;
+        refused = true;
+      }
+    }
+    codec::installAacSbrDetector(nullptr);
+    std::optional<codec::AacSbrDetection> decisive;
+    for (std::size_t i = 0; i < 4 && !decisive; ++i) {
+      const auto verdict =
+          detector ? gSbrScript[i] : codec::AacSbrDetection::Unavailable;
+      if (verdict != codec::AacSbrDetection::Absent) decisive = verdict;
+    }
+    const bool wantRefused =
+        decisive && (*decisive == codec::AacSbrDetection::Present ||
+                     core <= codec::kAacImplicitSbrMaximumCoreRate);
+    describe << ", core " << core << (detector ? " detector" : " no detector")
+             << " -> refused " << refused;
+    return !stray && refused == wantRefused;
+  });
+}
+
+// C-16 (B231 VobSub half, 92d35b7): the SPU's own stop command outranked
+// Matroska BlockDuration, though both formats spell "unknown" as a maximal
+// delay. Rule: for any run of sub-pictures, a cue ends at its BlockDuration
+// when the container states one; otherwise at the SPU stop, clamped to 30 s;
+// otherwise at the next sub-picture (or the track end).
+void vobsubCueEndsFollowTheContainerFirst() {
+  forAll("C-16 VobSub cue end: BlockDuration, then SPU stop, then next",
+         0xB3020, 1500, [](Random& random, std::ostream& describe) {
+    constexpr std::int64_t kSecond = 1'000'000'000;
+    subtitles::vobsub::TrackDecoder decoder(
+        "size: 720x480\npalette: 000000, ffffff, ff0000\n");
+    const int count = static_cast<int>(random.range(1, 6));
+    std::vector<std::int64_t> starts;
+    std::vector<std::optional<std::int64_t>> ends;
+    std::int64_t at = 0;
+    for (int i = 0; i < count; ++i) {
+      at += 40 * kSecond + random.range(0, 999) * 1'000'000;
+      const bool withStop = random.chance(2, 3);
+      const auto delay = static_cast<std::uint16_t>(
+          random.chance(1, 5) ? 0xFFFF : random.range(0, 3000));
+      const std::int64_t duration =
+          random.chance(1, 2) ? 0 : random.range(1, 30'000) * 1'000'000;
+      describe << "[" << at / 1'000'000 << " ms stop " << withStop << "/"
+               << delay << " dur " << duration / 1'000'000 << "] ";
+      if (!decoder.appendBlock(wam::test::vobsubPacket(delay, false, withStop),
+                               at, duration)) {
+        return false;
+      }
+      starts.push_back(at);
+      const std::int64_t stop =
+          at + static_cast<std::int64_t>(delay) * 1024 * kSecond / 90'000;
+      ends.push_back(duration > 0 ? std::optional{at + duration}
+                     : withStop && stop > at
+                         ? std::optional{std::min(stop, at + 30 * kSecond)}
+                         : std::nullopt);
+    }
+    const std::int64_t trackEnd = at + 100 * kSecond;
+    const auto content = decoder.finish(trackEnd);
+    if (content.cues.size() != starts.size()) {
+      describe << "-> " << content.cues.size() << " cues";
+      return false;
+    }
+    for (std::size_t i = 0; i < starts.size(); ++i) {
+      const std::int64_t want = ends[i].value_or(
+          i + 1 < starts.size() ? starts[i + 1] : trackEnd);
+      if (content.cues[i].startNanoseconds != starts[i] ||
+          content.cues[i].endNanoseconds != want) {
+        describe << "-> cue " << i << " [" << content.cues[i].startNanoseconds
+                 << ", " << content.cues[i].endNanoseconds << ") want end "
+                 << want;
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+// F-01 (B062 helper half, 4ca0360): the libavformat route tagged AAC wider
+// than stereo as MPEG_x_A, a guess that puts dialogue in the surrounds.
+// Rule: whatever the format held before, applyChannelLayoutTag states the
+// canonical tag for mono and stereo and no tag at all for any other count.
+void widerLayoutsStateNoTag() {
+  forAll("F-01 only mono and stereo state a layout tag", 0xB3030, 4000,
+         [](Random& random, std::ostream& describe) {
+    MediaAudioFormat format;
+    format.channelLayoutTag = static_cast<std::uint32_t>(random.next());
+    format.channelLayoutPresent = random.chance(1, 2);
+    const auto channels = static_cast<std::uint32_t>(
+        random.chance(1, 2) ? random.range(0, 9) : random.next() % 70000);
+    applyChannelLayoutTag(&format, channels);
+    describe << channels << " channels -> present "
+             << format.channelLayoutPresent << " tag " << std::hex
+             << format.channelLayoutTag << std::dec;
+    if (channels == 1) {
+      return format.channelLayoutPresent &&
+             format.channelLayoutTag == kCoreAudioMonoLayoutTag;
+    }
+    if (channels == 2) {
+      return format.channelLayoutPresent &&
+             format.channelLayoutTag == kCoreAudioStereoLayoutTag;
+    }
+    return !format.channelLayoutPresent && format.channelLayoutTag == 0;
+  });
+}
+
+// F-02 (B188 projection half, a6f9bbf): the Matroska timing projection for
+// PCM, ALAC and ADPCM went through the AAC helper, whose rate gate admitted
+// only 44.1 and 48 kHz, so 32 kHz tracks lost their frames. Rule: at every
+// rate the native audio policy admits and any packet size, quantizing packet
+// N onto the Matroska tick grid and projecting the tick back recovers N and
+// its exact grid time N * packet / rate, whenever a packet spans more than
+// one tick.
+void packetProjectionHoldsAtEveryAdmittedRate() {
+  forAll("F-02 packet projection round-trips at every admitted rate", 0xB3040,
+         6000, [](Random& random, std::ostream& describe) {
+    const std::uint32_t rate =
+        wam::macos::kNativeAudioSampleRates[random.next() %
+                                            wam::macos::kNativeAudioSampleRates
+                                                .size()];
+    const auto packet = static_cast<std::uint32_t>(random.pick(
+        (const int[]){1024, 4096, 4608, 1152, 576, 2048, 160, 505, 1017,
+                      8192, 1}));
+    const auto scale = static_cast<std::uint64_t>(
+        random.pick((const int[]){1'000'000, 1000, 1, 100'000, 22'676}));
+    const auto ordinal = static_cast<std::uint64_t>(random.range(0, 1 << 22));
+    describe << rate << " Hz, packet " << packet << ", scale " << scale
+             << ", ordinal " << ordinal;
+    if (static_cast<std::uint64_t>(packet) * 1'000'000'000ULL <=
+        2ULL * scale * rate) {
+      return true;  // a packet no longer than two ticks is not recoverable
+    }
+    const auto tick = matroska::nearestMatroskaTick(
+        {MediaTime{0, 1}, ordinal, rate, packet}, scale);
+    if (!tick) {
+      describe << " -> no tick";
+      return false;
+    }
+    const auto projected = matroska::nearestAudioPacketForMatroskaTick(
+        *tick, MediaTime{0, 1}, rate, scale, packet);
+    if (!projected) {
+      describe << " -> tick " << *tick << " does not project";
+      return false;
+    }
+    describe << " -> ordinal " << projected->accessUnitOrdinal;
+    const MediaTime want{static_cast<std::int64_t>(ordinal * packet),
+                         static_cast<std::int32_t>(rate)};
+    return projected->accessUnitOrdinal == ordinal &&
+           compareMediaTime(projected->exactPresentationTime, want) ==
+               std::optional{MediaTimeOrder::Equal};
+  });
+}
+
+// F-03 (B197, b7b6bbe; B189 selector half, a6f9bbf): an invalid default audio
+// descriptor surrendered the whole file. Rule: with no explicit request the
+// selector returns the first enabled default track that admits, else the first
+// enabled other track that admits, and nothing only when none admits; an
+// explicit request is exact (that id or nothing) and asks admit at most once.
+void audioSelectionTriesEveryTrack() {
+  forAll("F-03 audio selection tries every enabled track in order", 0xB3050,
+         6000, [](Random& random, std::ostream& describe) {
+    const auto count = static_cast<std::size_t>(random.range(0, 8));
+    std::vector<AudioTrackCandidate> candidates;
+    std::vector<bool> admits;
+    for (std::size_t i = 0; i < count; ++i) {
+      candidates.push_back(
+          {static_cast<MediaTrackId>(random.chance(1, 12) ? 0 : i + 1),
+           random.chance(4, 5), random.chance(1, 3)});
+      admits.push_back(random.chance(1, 2));
+      describe << '[' << candidates.back().id
+               << (candidates.back().enabled ? "" : " off")
+               << (candidates.back().isDefault ? " default" : "")
+               << (admits.back() ? " ok" : " refused") << "] ";
+    }
+    std::optional<MediaTrackId> preferred;
+    if (random.chance(1, 4)) {
+      preferred = static_cast<MediaTrackId>(random.range(0, 9));
+      describe << "preferred " << *preferred;
+    }
+    std::vector<std::size_t> asked;
+    const auto got = selectAdmittedAudioTrack(
+        std::span<const AudioTrackCandidate>(candidates), preferred,
+        [&](std::size_t i) {
+          asked.push_back(i);
+          return admits[i];
+        });
+    std::optional<std::size_t> want;
+    if (preferred) {
+      for (std::size_t i = 0; i < count && !want; ++i) {
+        if (candidates[i].enabled && candidates[i].id != 0 &&
+            candidates[i].id == *preferred && admits[i]) {
+          want = i;
+        }
+      }
+    } else {
+      for (const bool defaults : {true, false}) {
+        for (std::size_t i = 0; i < count && !want; ++i) {
+          if (candidates[i].enabled && candidates[i].id != 0 &&
+              candidates[i].isDefault == defaults && admits[i]) {
+            want = i;
+          }
+        }
+      }
+    }
+    describe << " -> " << (got ? std::to_string(*got) : "none") << " after "
+             << asked.size() << " asks";
+    for (const std::size_t i : asked) {
+      if (!candidates[i].enabled || candidates[i].id == 0) return false;
+    }
+    return got == want && (!preferred || asked.size() <= 1);
+  });
+}
+
+// F-05 (B307 validation half, 331e2b0): a seek commit needed a drawn frame,
+// which video-less media can never prove. Rule: a VideoDrawProof that names
+// the absent video lane is valid iff every frame field is exactly zero; any
+// other proof needs a nonzero draw sequence, a finite nonnegative frame start
+// and a finite positive duration.
+void absentVideoLaneProofIsExactlyZero() {
+  using namespace wam::media::native_playback;
+  forAll("F-05 an absent-lane proof is exactly the zero shape", 0xB3060, 6000,
+         [](Random& random, std::ostream& describe) {
+    constexpr double kInf = std::numeric_limits<double>::infinity();
+    const auto value = [&](std::initializer_list<double> special) {
+      return random.chance(1, 2)
+                 ? *(special.begin() + random.next() % special.size())
+                 : random.unit() * 100.0;
+    };
+    VideoDrawProof proof;
+    proof.stamp = {AttemptId{static_cast<std::uint64_t>(random.range(1, 9))},
+                   Serial{static_cast<std::uint64_t>(random.range(1, 9))}};
+    proof.generation = Generation{static_cast<std::uint64_t>(random.range(1, 9))};
+    proof.videoLaneAbsent = random.chance(1, 2);
+    proof.drawSequence =
+        random.chance(1, 2) ? 0 : static_cast<std::uint64_t>(random.range(1, 99));
+    proof.frameStartSeconds = value({0.0, -0.0, -1.0, kInf, std::nan("")});
+    proof.frameDurationSeconds = value({0.0, -0.0, -0.5, kInf, std::nan("")});
+    describe << "absent " << proof.videoLaneAbsent << " sequence "
+             << proof.drawSequence << " start " << proof.frameStartSeconds
+             << " duration " << proof.frameDurationSeconds;
+    const bool want =
+        proof.videoLaneAbsent
+            ? proof.drawSequence == 0 && proof.frameStartSeconds == 0.0 &&
+                  proof.frameDurationSeconds == 0.0
+            : proof.drawSequence != 0 &&
+                  std::isfinite(proof.frameStartSeconds) &&
+                  proof.frameStartSeconds >= 0.0 &&
+                  std::isfinite(proof.frameDurationSeconds) &&
+                  proof.frameDurationSeconds > 0.0;
+    return valid(proof) == want;
+  });
+}
+
+// F-06 (B161 and B179, qualification half; 808bce4, 46f97cc): full-range
+// 8-bit MPEG-4 ASP and VP9 profile 0 lost their range in software decode, and
+// a container-only full-range MPEG-4 declaration bypassed the qualification
+// gate. Rule: for every codec, range, profile, depth and layout, the
+// container-layer refusal names exactly the cases the bitstream-layer
+// qualification refuses for range alone, so either layer declaring full range
+// gets one verdict; and range alone never disqualifies H.264 or VP9 or MPEG-4
+// ASP.
+void colourRangeHasOneVerdictOnEveryLayer() {
+  forAll("F-06 one range verdict for container and bitstream", 0xB3070, 6000,
+         [](Random& random, std::ostream& describe) {
+    VideoCodecConfigurationFacts facts;
+    facts.codec = random.pick(
+        (const MediaCodec[]){MediaCodec::Mpeg4Visual, MediaCodec::H264,
+                             MediaCodec::Vp9, MediaCodec::Hevc, MediaCodec::Av1});
+    facts.profile = static_cast<std::uint8_t>(
+        random.chance(1, 2) ? random.pick((const int[]){0xF0, 0xF5, 0x01, 0x08})
+                            : random.range(0, 255));
+    facts.bitDepth = static_cast<std::uint8_t>(random.chance(1, 2) ? 8 : 10);
+    facts.sampleFormat = random.pick(
+        (const MediaVideoSampleFormat[]){MediaVideoSampleFormat::Yuv420EightBit,
+                                         MediaVideoSampleFormat::Yuv420TenBit,
+                                         MediaVideoSampleFormat::Yuv422TenBit,
+                                         MediaVideoSampleFormat::Yuv444EightBit});
+    facts.color.transferCharacteristics =
+        static_cast<std::uint8_t>(random.pick((const int[]){1, 2, 6, 14, 16, 18}));
+    const bool hdr = random.chance(1, 6);
+    auto limited = facts;
+    limited.color.fullRange = false;
+    auto full = facts;
+    full.color.fullRange = true;
+    const bool limitedOk = softwareColorQualified(limited, hdr);
+    const bool fullOk = softwareColorQualified(full, hdr);
+    const char* container =
+        softwareContainerColorRefusal(facts.codec, true, facts.profile);
+    describe << "codec " << static_cast<int>(facts.codec) << " profile "
+             << int(facts.profile) << " depth " << int(facts.bitDepth)
+             << " format " << static_cast<int>(facts.sampleFormat) << " tc "
+             << int(facts.color.transferCharacteristics) << " hdr " << hdr
+             << " -> limited " << limitedOk << " full " << fullOk
+             << " container " << (container != nullptr);
+    const bool asp = facts.codec == MediaCodec::Mpeg4Visual &&
+                     (facts.profile & 0xF0U) == 0xF0U;
+    const bool rangeMatters =
+        facts.codec == MediaCodec::Mpeg4Visual && !asp;
+    return softwareContainerColorRefusal(facts.codec, false, facts.profile) ==
+               nullptr &&
+           (container != nullptr) == rangeMatters &&
+           (limitedOk && !fullOk) == (rangeMatters && limitedOk) &&
+           (!rangeMatters ? fullOk == limitedOk : !fullOk);
+  });
+}
+
+// F-11 (B308 facts half, 6b6f2e1; B093 facts half, 7e69533; B219 in part,
+// 7dfd84d): the output-pixel-format pin was keyed on "carries no
+// configuration record" (right for MPEG-2 by coincidence, wrong for mp4v),
+// VP8 tracks got no scrub previews, and ProRes and Motion JPEG had none
+// either. Rule, over every MediaCodec: the lookup returns the codec's own row
+// (and Unknown past the end); a video codec's CoreMedia type maps back to it;
+// the pin is set for exactly the decoders whose native output is not a
+// presentable 4:2:0 surface (MPEG-2, MPEG-4 Part 2, ProRes, ProRes 4444,
+// Motion JPEG), whatever the record facts say; and every video codec but the
+// three with a gated decoder (AV1, VP9, ProRes 4444) is preview-admitted.
+void codecFactsAreStatedOncePerCodec() {
+  int failed = 0;
+  const auto fail = [&failed](int codec, const char* what) {
+    if (++failed <= 3) {
+      std::cerr << "FAIL: F-11 codec " << codec << ": " << what << '\n';
+    }
+  };
+  for (std::size_t i = 0; i <= kMediaCodecCount + 2; ++i) {
+    const auto codec = static_cast<MediaCodec>(i);
+    const MediaCodecFacts& facts = mediaCodecFacts(codec);
+    const int n = static_cast<int>(i);
+    if (i >= kMediaCodecCount) {
+      if (facts.codec != MediaCodec::Unknown) fail(n, "past the end is not Unknown");
+      continue;
+    }
+    if (facts.codec != codec) fail(n, "lookup returns another row");
+    const bool video = facts.kind == MediaCodecKind::Video;
+    if (video && facts.coreMediaType != 0 &&
+        mediaCodecForCoreMediaType(facts.coreMediaType) != codec) {
+      fail(n, "CoreMedia type does not map back");
+    }
+    const bool nonPresentable =
+        codec == MediaCodec::Mpeg2Video || codec == MediaCodec::Mpeg4Visual ||
+        codec == MediaCodec::ProRes || codec == MediaCodec::ProRes4444 ||
+        codec == MediaCodec::Mjpeg;
+    if (facts.needsPinnedOutputPixelFormat != nonPresentable) {
+      fail(n, "pin disagrees with the decoder's native output");
+    }
+    const bool gated = codec == MediaCodec::Av1 || codec == MediaCodec::Vp9 ||
+                       codec == MediaCodec::ProRes4444;
+    if (facts.previewScrubAdmitted != (video && !gated)) {
+      fail(n, "preview admission disagrees with main decode");
+    }
+  }
+  expect(failed == 0, "F-11 codec facts are stated once per codec: " +
+                          std::to_string(failed) + " failing codec(s)");
+}
+
 }  // namespace
 
 int main() {
+  codecFactsAreStatedOncePerCodec();
+  liveCaptionsMatchALinearScan();
+  heAacIsRefusedWhereverItIsSignalled();
+  vobsubCueEndsFollowTheContainerFirst();
+  widerLayoutsStateNoTag();
+  packetProjectionHoldsAtEveryAdmittedRate();
+  audioSelectionTriesEveryTrack();
+  absentVideoLaneProofIsExactlyZero();
+  colourRangeHasOneVerdictOnEveryLayer();
   opusTrimIsPreSkipLessTheDecoderDelay();
   videoDimensionsAreOrientationAgnostic();
   stereoAdpcmIsTwoMonoStreams();

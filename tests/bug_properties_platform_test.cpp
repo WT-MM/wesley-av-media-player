@@ -9,6 +9,14 @@
 #include "platform/macos/native_tracked_video_output.hpp"
 #include "platform/macos/native_video_color.hpp"
 
+#include "platform/macos/core_media_source_support.hpp"
+#include "platform/macos/native_audio_admission.hpp"
+#include "platform/macos/native_surface_budget.hpp"
+#include "platform/macos/native_video_decode_plan.hpp"
+#include "platform/macos/software_vp8_decoder.hpp"
+#include "platform/macos/video_quarter_turn.hpp"
+#include <cmath>
+#include <optional>
 #include "support/property.hpp"
 
 #include <atomic>
@@ -729,9 +737,298 @@ void layerPresentationGateCountsOverlaps() {
     return nativeLayerPresentationCounter().load() == 0;
   });
 }
+// One ADTS AAC-LC 48 kHz stereo frame; the body avoids 0xFF so no syncword is
+// emulated.
+std::byte octetOf(Random& random) {
+  return static_cast<std::byte>(random.range(0, 255));
+}
+
+// F-04 (B110, 9c5ccd2): the libavformat route reported actualDecodeStart 0
+// rather than the target when the first video RAP follows the target. Rule:
+// a located start is refused if it is not a time; a negative one is 0; one at
+// or before the target (0 without one) is itself; one after it is the target
+// when it is the video origin, itself when there is no target, and refused
+// otherwise. So every reported start lies in [0, target].
+void decodeStartNeverPassesTheTarget() {
+  forAll("F-04 a decode start lies in [0, target]", 0xB3080, 8000,
+         [](Random& random, std::ostream& describe) {
+    const auto time = [&] {
+      const auto scale = static_cast<std::int32_t>(
+          random.pick((const int[]){1, 1000, 48'000, 90'000, 30'000}));
+      return MediaTime{random.range(-3 * scale, 10 * scale), scale};
+    };
+    MediaTime located = random.chance(1, 12) ? MediaTime{5, 0} : time();
+    std::optional<MediaTime> target;
+    if (random.chance(3, 4)) target = time();
+    if (target && target->value < 0) target->value = -target->value;
+    std::optional<MediaTime> origin;
+    if (random.chance(3, 4)) origin = random.chance(1, 2) ? located : time();
+    describe << "located " << located.value << '/' << located.timescale;
+    if (target) describe << " target " << target->value << '/' << target->timescale;
+    if (origin) describe << " origin " << origin->value << '/' << origin->timescale;
+    const auto got = wam::macos::timelineWindowDecodeStart(located, target, origin);
+    if (got) describe << " -> " << got->value << '/' << got->timescale;
+    const auto order = [](MediaTime a, MediaTime b) {
+      return *compareMediaTime(a, b);
+    };
+    std::optional<MediaTime> want;
+    const MediaTime ceiling = target.value_or(MediaTime{0, 1});
+    if (!located.valid()) {
+    } else if (located.value < 0) {
+      want = MediaTime{0, 1};
+    } else if (order(located, ceiling) != MediaTimeOrder::Greater) {
+      want = located;
+    } else if (origin && order(located, *origin) == MediaTimeOrder::Equal) {
+      want = ceiling;
+    } else if (!target) {
+      want = located;
+    }
+    if (got.has_value() != want.has_value()) return false;
+    if (!got) return true;
+    return order(*got, *want) == MediaTimeOrder::Equal && got->value >= 0 &&
+           (!target || order(*got, *target) != MediaTimeOrder::Greater);
+  });
+}
+
+// F-07 (B215 rate half, 0e8f075): eight rates below 44.1 kHz were refused by
+// a hand-copied whitelist ahead of any CoreAudio call. Rule: a sample rate is
+// admitted, with its exact integer written back, iff it is exactly one of the
+// eleven proven rates 8, 11.025, 12, 16, 22.05, 24, 32, 44.1, 48, 96 and
+// 192 kHz; and the track admission's verdict on an otherwise admissible AAC
+// track is that same predicate.
+void admittedRatesAreTheProvenSet() {
+  constexpr double kProven[] = {8'000,  11'025, 12'000, 16'000,
+                                22'050, 24'000, 32'000, 44'100,
+                                48'000, 96'000, 192'000};
+  forAll("F-07 the admitted rates are exactly the proven set", 0xB3090, 4000,
+         [&](Random& random, std::ostream& describe) {
+    double rate = random.pick(kProven);
+    switch (random.range(0, 4)) {
+      case 0: break;
+      case 1: rate = std::nextafter(rate, random.chance(1, 2) ? 0.0 : 1e9); break;
+      case 2: rate = random.pick((const double[]){88'200, 64'000, 7'350, 0, -48'000,
+                                                  384'000, 1e300, std::nan("")}); break;
+      case 3: rate = static_cast<double>(random.range(1, 400'000)); break;
+      default: rate += 0.5; break;
+    }
+    const bool want =
+        std::find(std::begin(kProven), std::end(kProven), rate) != std::end(kProven);
+    std::uint32_t exact = 0;
+    const bool admitted = wam::macos::nativeAudioSampleRateSupported(rate, &exact);
+    MediaTrackDescriptor track;
+    track.id = 2;
+    track.kind = MediaTrackKind::Audio;
+    track.codec = MediaCodec::Aac;
+    MediaAudioFormat audio;
+    audio.sampleRate = rate;
+    audio.channels = 2;
+    audio.formatTag = kAudioFormatMPEG4AAC;
+    audio.framesPerPacket = 1024;
+    audio.interleaved = true;
+    audio.channelLayoutPresent = true;
+    audio.channelLayoutTag = kAudioChannelLayoutTag_Stereo;
+    track.audio = audio;
+    const auto picked = wam::macos::admitAudioTrack(track);
+    describe << rate << " -> admitted " << admitted << " exact " << exact
+             << " track " << picked.has_value();
+    return admitted == want && (!want || exact == rate) &&
+           picked.has_value() == want &&
+           (!picked || picked->sampleRate == exact);
+  });
+}
+
+// F-08 (B300, 6f9eeb3): surface and pool counts were asserted but no byte
+// bound followed the ceiling, so counts held while the bytes behind them
+// quadrupled. Rule: for every coded size the envelope admits and every surface
+// layout the route can lease (4:2:0 and 4:2:2 at 8 and 10 bits, 4:4:4 8-bit,
+// packed RGB10), the padded surface -- each row up to 255 bytes of alignment,
+// each plane up to 16 KiB -- fits the stated worst-case surface, and a full
+// complement of such surfaces fits the per-session byte budget.
+void everyAdmittedSurfaceFitsTheBudget() {
+  forAll("F-08 every admitted surface fits the byte budget", 0xB30A0, 20000,
+         [](Random& random, std::ostream& describe) {
+    const auto axis = [&](std::int64_t edge) {
+      return static_cast<std::uint64_t>(
+          random.chance(1, 2) ? edge - random.range(0, 8)
+                              : random.range(1, 8192));
+    };
+    std::uint64_t width = axis(random.chance(1, 2) ? 4096 : 2320);
+    std::uint64_t height = axis(random.chance(1, 2) ? 4096 : 2320);
+    if (random.chance(1, 4)) height = 9'502'720 / std::max<std::uint64_t>(width, 1);
+    if (!MediaSourceLimits::codedDimensionsWithinHardCeiling(width, height)) {
+      return true;
+    }
+    struct Plane { std::uint64_t rowBytes, rows; };
+    const std::uint64_t cw = (width + 1) / 2, ch = (height + 1) / 2;
+    const std::vector<std::vector<Plane>> layouts{
+        {{width, height}, {2 * cw, ch}},               // 4:2:0 8-bit
+        {{2 * width, height}, {4 * cw, ch}},           // 4:2:0 10-bit
+        {{width, height}, {2 * cw, height}},           // 4:2:2 8-bit
+        {{2 * width, height}, {4 * cw, height}},       // 4:2:2 10-bit
+        {{width, height}, {2 * width, height}},        // 4:4:4 8-bit
+        {{4 * width, height}},                         // packed RGB10
+    };
+    describe << width << 'x' << height;
+    for (std::size_t i = 0; i < layouts.size(); ++i) {
+      std::uint64_t bytes = 0;
+      for (const Plane& plane : layouts[i]) {
+        bytes += plane.rows * (plane.rowBytes + 255) + 16 * 1024;
+      }
+      if (bytes > wam::macos::kNativeSurfaceBudgetWorstCaseSurfaceBytes ||
+          bytes * wam::macos::kNativeSurfaceBudgetMaximumSurfaces >
+              wam::macos::kNativeSurfaceBudgetMaximumBytes) {
+        describe << " layout " << i << " needs " << bytes << " bytes";
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+// F-09 (B057 stage-not-built half, 58295ca): the decode plan admitted the
+// libavcodec stage that the lane then refused, and in a build without the
+// stage the plan did not say StageNotBuilt. Rule: in this build (no stage)
+// the plan never selects libavcodec, its libavcodec rung is StageNotBuilt
+// whenever the record was not refused outright, and every rung ahead of the
+// selected one carries a named refusal.
+void decodePlanSaysTheStageIsNotBuilt() {
+#if !defined(WAM_ENABLE_AVCODEC_STAGE)
+  forAll("F-09 the plan names the missing libavcodec stage", 0xB30B0, 3000,
+         [](Random& random, std::ostream& describe) {
+    std::vector<std::uint32_t> types;
+    for (const MediaCodecFacts& facts : kMediaCodecFacts) {
+      if (facts.coreMediaType != 0) types.push_back(facts.coreMediaType);
+    }
+    types.push_back(wam::macos::kWamVideoCodecTypeVp8);
+    types.push_back(static_cast<std::uint32_t>(random.next()));
+    wam::macos::VideoStreamConfiguration configuration;
+    configuration.codec = types[random.next() % types.size()];
+    Bytes record(static_cast<std::size_t>(random.range(0, 24)));
+    for (auto& b : record) b = octetOf(random);
+    configuration.codecConfiguration = record;
+    configuration.highDynamicRangeTransfer = random.chance(1, 4);
+    const bool hardware = random.chance(1, 2);
+    const auto plan = wam::macos::nativeVideoDecodePlan(
+        configuration, random.chance(1, 2), hardware);
+    const auto& rung = plan.candidates[3];
+    describe << "codec " << std::hex << configuration.codec << std::dec
+             << " record " << record.size() << " hardware " << hardware
+             << " -> implementation " << static_cast<int>(plan.implementation)
+             << " libavcodec " << static_cast<int>(rung.refusal);
+    const bool refusedOutright =
+        plan.candidates[0].refusal == wam::media::DecodeRefusal::PresentationUnsupported;
+    if (plan.implementation == wam::media::DecodeImplementation::Libavcodec ||
+        rung.implementation != wam::media::DecodeImplementation::Libavcodec ||
+        (!refusedOutright && rung.refusal != wam::media::DecodeRefusal::StageNotBuilt)) {
+      return false;
+    }
+    for (const auto& candidate : plan.candidates) {
+      if (candidate.implementation == plan.implementation) break;
+      if (candidate.refusal == wam::media::DecodeRefusal::None) return false;
+    }
+    return true;
+  });
+#endif
+}
+
+// F-10 (B247 classification half, 04d35bd): quarter-turn rotated MP4s were
+// refused. Rule: a track matrix is classified as a quarter turn iff its
+// linear part is exactly one of the four rotation matrices (any translation,
+// all entries finite), and the angle is that matrix's; mirrors, shears and
+// near misses are not.
+void quarterTurnsAreClassifiedOnTheLinearPart() {
+  forAll("F-10 quarter turns are read from the linear part", 0xB30C0, 8000,
+         [](Random& random, std::ostream& describe) {
+    const double entries[] = {-1.0, 0.0, 1.0};
+    const auto entry = [&] {
+      if (random.chance(1, 12)) return random.unit() * 4 - 2;
+      if (random.chance(1, 30)) return std::nan("");
+      if (random.chance(1, 30)) return std::nextafter(1.0, 2.0);
+      return random.pick(entries);
+    };
+    CGAffineTransform t{entry(), entry(), entry(), entry(),
+                        static_cast<double>(random.range(-4000, 4000)),
+                        random.chance(1, 20) ? INFINITY
+                                             : static_cast<double>(random.range(-4000, 4000))};
+    std::optional<int> want;
+    if (std::isfinite(t.tx) && std::isfinite(t.ty)) {
+      if (t.a == 1 && t.b == 0 && t.c == 0 && t.d == 1) want = 0;
+      if (t.a == 0 && t.b == 1 && t.c == -1 && t.d == 0) want = 90;
+      if (t.a == -1 && t.b == 0 && t.c == 0 && t.d == -1) want = 180;
+      if (t.a == 0 && t.b == -1 && t.c == 1 && t.d == 0) want = 270;
+    }
+    const auto got = wam::macos::quarterTurnDegrees(t);
+    describe << t.a << ' ' << t.b << ' ' << t.c << ' ' << t.d << " t " << t.tx
+             << ',' << t.ty << " -> " << got.value_or(-1);
+    return got == want;
+  });
+}
+
+// F-15 (B246 counterpart half, 04d35bd): the display route's output-surface
+// contract rejected the full-range 4:2:0 formats an unpinned VideoToolbox
+// session returns, so the first frame failed to drain. Rule: for each pinned
+// video-range 4:2:0 and 4:2:2 family the full-range counterpart is that
+// family's full-range twin (same depth and subsampling), each 4:2:0 twin has
+// a lossless form of its own, and no format outside those families has a
+// counterpart -- so the widened set names both ranges of every family once.
+void fullRangeTwinsAreTheSameFamily() {
+  struct Family {
+    OSType video, full, losslessVideo, losslessFull;
+  };
+  const Family families[] = {
+      {kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+       kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+       kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarVideoRange,
+       kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarFullRange},
+      {kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+       kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
+       kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarVideoRange,
+       0x26786630},
+      {kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange,
+       kCVPixelFormatType_422YpCbCr8BiPlanarFullRange, 0, 0},
+      {kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+       kCVPixelFormatType_422YpCbCr10BiPlanarFullRange,
+       kCVPixelFormatType_Lossless_422YpCbCr10PackedBiPlanarVideoRange, 0},
+  };
+  int failed = 0;
+  const auto check = [&failed](bool ok, OSType format, const char* what) {
+    if (!ok && ++failed <= 3) {
+      std::cerr << "FAIL: F-15 format " << std::hex << format << std::dec
+                << ": " << what << '\n';
+    }
+  };
+  for (const Family& family : families) {
+    check(wam::macos::fullRangeCounterpartFormat(family.video) == family.full,
+          family.video, "full-range twin is not the same family");
+    check(wam::macos::fullRangeCounterpartFormat(family.full) == 0, family.full,
+          "a full-range format has a further counterpart");
+    check(wam::macos::losslessCounterpartFormat(family.video) ==
+              family.losslessVideo,
+          family.video, "lossless form of the video-range format");
+    check(wam::macos::losslessCounterpartFormat(family.full) == family.losslessFull,
+          family.full, "lossless form of the full-range twin");
+  }
+  for (const OSType other :
+       {OSType{kCVPixelFormatType_32BGRA}, OSType{kCVPixelFormatType_422YpCbCr8},
+        OSType{kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange},
+        OSType{kCVPixelFormatType_64RGBALE}, OSType{0}}) {
+    check(wam::macos::fullRangeCounterpartFormat(other) == 0 &&
+              wam::macos::losslessCounterpartFormat(other) == 0,
+          other, "a format outside the families has a counterpart");
+  }
+  expect(failed == 0, "F-15 full-range twins are the same family: " +
+                          std::to_string(failed) + " failing check(s)");
+}
+
 }  // namespace
 
 int main() {
+  fullRangeTwinsAreTheSameFamily();
+  decodeStartNeverPassesTheTarget();
+  admittedRatesAreTheProvenSet();
+  everyAdmittedSurfaceFitsTheBudget();
+  decodePlanSaysTheStageIsNotBuilt();
+  quarterTurnsAreClassifiedOnTheLinearPart();
   adtsFramesSurviveAnyPesCut();
   isoColourCodesAgreeWithCoreVideo();
   untaggedDefaultIsOneRule();

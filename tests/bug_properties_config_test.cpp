@@ -9,6 +9,7 @@
 #undef main
 
 #include "media/mpegts_demuxer.hpp"
+#include "media/media_codec_facts.hpp"
 #include "support/property.hpp"
 #include "support/ts_builder.hpp"
 
@@ -708,9 +709,67 @@ void transportStreamDimensionCeilingIsTheSharedOne() {
            video->video->codedHeight == height;
   });
 }
+// F-14 (B193, 7a2ecc3): H.264 High 10 and High 4:2:2 were refused at
+// admission on the false assumption that VideoToolbox cannot decode them.
+// Rule: under the VideoToolbox limits, an avcC record is admitted for every
+// profile, chroma format and bit depth the hardware decoder accepts --
+// Baseline, Main, Extended and High at 4:2:0 8-bit; the High 10, 4:2:2 and
+// 4:4:4 profiles at any chroma format 8-bit and at 4:2:0 or 4:2:2 10-bit --
+// with that depth and chroma reported, and refused for every other
+// combination (other profiles, 9- or 12-bit, unequal luma/chroma depth).
+void hardwareH264ProfilesAreAdmitted() {
+  forAll("F-14 H.264 admission is the hardware decoder's profile set", 0xB3170,
+         4000, [](Random& random, std::ostream& describe) {
+    H264SpsSpec spec;
+    spec.profile = static_cast<std::uint8_t>(
+        random.pick((const int[]){66, 77, 88, 100, 110, 122, 244, 65, 90}));
+    spec.chromaFormat = static_cast<std::uint32_t>(random.range(1, 3));
+    spec.lumaDepthMinusEight =
+        static_cast<std::uint32_t>(random.pick((const int[]){0, 0, 2, 2, 1, 4}));
+    spec.chromaDepthMinusEight =
+        random.chance(9, 10) ? spec.lumaDepthMinusEight : 2 - spec.lumaDepthMinusEight % 3;
+    spec.width = static_cast<std::uint32_t>(16 * random.range(2, 60));
+    spec.height = static_cast<std::uint32_t>(16 * random.range(2, 40));
+    const bool high = spec.profile >= 100;
+    const unsigned chroma = high ? spec.chromaFormat : 1;
+    const unsigned depth = high ? spec.lumaDepthMinusEight : 0;
+    const bool equalDepth = !high || spec.lumaDepthMinusEight == spec.chromaDepthMinusEight;
+    bool want = false;
+    switch (spec.profile) {
+      case 66: case 77: case 88: want = true; break;
+      case 100: want = chroma == 1 && depth == 0; break;
+      // Admission reads the coded chroma and depth, not the profile's own
+      // limits: a High 10 SPS that states 4:2:2 is admitted as the 4:2:2
+      // stream it codes.
+      case 110: case 122: case 244:
+        want = depth == 0 || (depth == 2 && chroma <= 2);
+        break;
+      default: break;
+    }
+    want = want && equalDepth;
+    VideoCodecConfigurationLimits limits;
+    limits.admitHighDynamicRangeColor = true;
+    limits.admitHardwareH264Profiles = true;
+    const auto result = inspectAvc(makeAvcC(std::array{spec}), limits);
+    describe << "profile " << int{spec.profile} << " chroma " << spec.chromaFormat
+             << " depth " << spec.lumaDepthMinusEight << '/'
+             << spec.chromaDepthMinusEight << " -> "
+             << (result.admitted()
+                     ? "admitted"
+                     : wam::media::videoCodecConfigurationErrorName(result.error));
+    if (result.admitted() != want) return false;
+    return !want || (result.facts->bitDepth == 8 + depth &&
+                     wam::media::mediaSampleFormatDepth(result.facts->sampleFormat) ==
+                         8 + depth &&
+                     wam::media::mediaSampleFormatIs422(result.facts->sampleFormat) ==
+                         (chroma == 2));
+  });
+}
+
 }  // namespace
 
 int main() {
+  hardwareH264ProfilesAreAdmitted();
   inferredReorderDepthNeverRefuses();
   hevcRecordConventionsDoNotChangeAdmission();
   vpcCFactsAreTheRecordsFacts();
