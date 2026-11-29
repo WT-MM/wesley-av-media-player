@@ -255,9 +255,150 @@ void fractionalDurationsAreExactNanoseconds() {
   });
 }
 
+const wam::media::MediaTrackDescriptor* trackOf(const PreparedFixture& prepared,
+                                                wam::media::MediaTrackId id) {
+  return prepared.outcome.asset == nullptr
+             ? nullptr
+             : wam::media::findMediaTrack(*prepared.asset().descriptor(), id);
+}
+
+// M-06 (6a6c893): a Projection that only states a quarter-turn roll (what
+// ffmpeg writes from an MP4 display matrix) was refused. Rule: with no yaw,
+// pitch or private data, a roll of 0, +-90 or 180 degrees is admitted as that
+// rotation (roll is counter-clockwise, rotation clockwise) with the display
+// rectangle transposed on odd turns; any roll that is not a multiple of 90,
+// any yaw or pitch, and any non-rectangular type are refused.
+void projectionRollIsAQuarterTurnOrRefused() {
+  forAll("M-06 a Projection roll is a quarter turn or a refusal", 0xB601, 300,
+         [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    FixtureSpec::Projection projection;
+    constexpr float kTurns[] = {0.0F, 90.0F, -90.0F, 180.0F};
+    const bool quarter = random.chance(1, 2);
+    projection.roll = quarter
+                          ? random.pick(kTurns)
+                          : static_cast<float>(random.range(-3599, 3599)) / 10.0F;
+    const bool multiple =
+        std::fmod(projection.roll, 90.0F) == 0.0F;
+    const int spoil = static_cast<int>(random.range(0, 7));
+    if (spoil == 0) projection.yaw = static_cast<float>(random.range(1, 180));
+    if (spoil == 1) projection.pitch = static_cast<float>(random.range(1, 90));
+    if (spoil == 2) projection.type = static_cast<std::uint64_t>(random.range(1, 3));
+    if (spoil == 3) projection.privateData = true;
+    spec.videoProjection = projection;
+    describe << "roll " << projection.roll << ", spoil " << spoil;
+    const PreparedFixture prepared = prepareFixture(spec);
+    const auto* track = trackOf(prepared, 1);
+    if (spoil <= 3 || !multiple) {
+      return track == nullptr;
+    }
+    if (!quarter) {
+      return true;  // other multiples of 90: either answer, checked below
+    }
+    if (track == nullptr || !track->video) {
+      describe << "; refused: " << prepared.outcome.message;
+      return false;
+    }
+    const int rotation = ((360 - static_cast<int>(projection.roll)) % 360 + 360) % 360;
+    const auto size = wam::media::mediaVideoDisplaySize(*track->video);
+    const bool odd = rotation == 90 || rotation == 270;
+    describe << " -> rotation " << track->video->rotationDegrees;
+    return track->video->rotationDegrees == rotation &&
+           track->video->identityTransform == (rotation == 0) &&
+           size.width == wam::media::MediaRational{
+                             odd ? kSampleAvcHeight : kSampleAvcWidth, 1} &&
+           size.height == wam::media::MediaRational{
+                              odd ? kSampleAvcWidth : kSampleAvcHeight, 1};
+  });
+}
+
+// M-07 (43e605d, 55b2c3d): DisplayUnit 4 ("unspecified") with no display
+// dimensions -- every OBS recording -- was refused, and Matroska video stated
+// no natural size at all. Rule: unit 4 without dimensions reads exactly like
+// no DisplayUnit; physical units (1, 2) are refused; and every admitted track
+// states a non-empty display size.
+void displayUnitsStateASizeOrRefuse() {
+  forAll("M-07 DisplayUnit states a display size or refuses", 0xB701, 300,
+         [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    const auto unit = random.range(-1, 5);
+    if (unit >= 0) spec.videoDisplayUnit = static_cast<std::uint64_t>(unit);
+    const bool dimensions = random.chance(1, 2);
+    if (dimensions) {
+      spec.videoDisplayWidth = static_cast<std::uint64_t>(random.range(1, 4096));
+      spec.videoDisplayHeight = static_cast<std::uint64_t>(random.range(1, 2304));
+    }
+    describe << "unit " << unit << (dimensions ? " with" : " without")
+             << " display dimensions";
+    const PreparedFixture prepared = prepareFixture(spec);
+    const auto* track = trackOf(prepared, 1);
+    if (unit == 1 || unit == 2 || unit == 5) {
+      return track == nullptr;
+    }
+    if (track != nullptr && track->video &&
+        wam::media::mediaVideoDisplaySize(*track->video).empty()) {
+      describe << "; admitted with an empty display size";
+      return false;
+    }
+    if (unit == 4 && !dimensions) {
+      const PreparedFixture plain = prepareFixture(FixtureSpec{});
+      const auto* reference = trackOf(plain, 1);
+      return track != nullptr && reference != nullptr && track->video &&
+             *track->video == *reference->video;
+    }
+    return true;
+  });
+}
+
+// M-08 (6a6c893, f98734b): AAC with a CodecDelay was refused -- first any
+// delay at all, then anything but one access unit (Apple's encoder primes
+// 2112 frames). Rule: a CodecDelay of any whole number of frames up to eight
+// access units, written as a muxer writes it (nanoseconds), is admitted; one
+// that is not a whole frame count is refused.
+void aacCodecDelayIsAnyWholeFrameCount() {
+  forAll("M-08 AAC CodecDelay of any whole frame count is admitted", 0xB801,
+         300, [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    const std::int64_t frames = random.range(0, 8 * 1024);
+    const bool whole = random.chance(3, 4);
+    // 48 kHz: a frame is 20833.33 ns, so half a frame is 10416 ns away from
+    // every whole count.
+    spec.audioCodecDelayNanoseconds = static_cast<std::uint64_t>(
+        (frames * 1'000'000'000LL + 24'000) / 48'000 + (whole ? 0 : 10'416));
+    describe << frames << " frames" << (whole ? "" : " and a half") << " = "
+             << *spec.audioCodecDelayNanoseconds << " ns";
+    const PreparedFixture prepared = prepareFixture(spec);
+    describe << " -> " << prepared.outcome.message;
+    return (prepared.outcome.asset != nullptr) == whole;
+  });
+}
+
+// M-09 (638f91b): an AAC track that states BitDepth (FFmpeg writes 32) was
+// refused. Rule: BitDepth says nothing about compressed audio; any value
+// yields the same audio format as none.
+void bitDepthDoesNotGateCompressedAudio() {
+  forAll("M-09 BitDepth does not change AAC admission", 0xB901, 100,
+         [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    spec.audioBitDepth =
+        static_cast<std::uint64_t>(random.pick((const int[]){8, 16, 24, 32, 64}));
+    describe << "BitDepth " << *spec.audioBitDepth;
+    const PreparedFixture stated = prepareFixture(spec);
+    const PreparedFixture plain = prepareFixture(FixtureSpec{});
+    const auto* a = trackOf(stated, 2);
+    const auto* b = trackOf(plain, 2);
+    return a != nullptr && b != nullptr && a->audio && b->audio &&
+           *a->audio == *b->audio;
+  });
+}
+
 }  // namespace
 
 int main() {
+  projectionRollIsAQuarterTurnOrRefused();
+  displayUnitsStateASizeOrRefuse();
+  aacCodecDelayIsAnyWholeFrameCount();
+  bitDepthDoesNotGateCompressedAudio();
   durationlessFramesTileAndSurviveCancellation();
   anyCueShapeSeeks();
   trailingNulsAreNotPartOfAString();
