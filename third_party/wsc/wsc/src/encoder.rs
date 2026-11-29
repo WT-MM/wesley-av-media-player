@@ -5,17 +5,41 @@ use std::time::Instant;
 
 use crate::common::*;
 
-/// Encoder options. Only `slices` (and the stream info) affect the bitstream; `threads` never does.
+/// Encoder options. `threads` never changes the output. The v2-only switches exist so each
+/// technique can be measured on its own; they are ignored for version 1 streams.
 #[derive(Debug, Clone, Copy)]
 pub struct EncoderConfig {
     pub slices: u32,
     pub threads: u32,
     pub palette_max: u32,
     pub motion_search: bool,
+    /// v2: intra block copy (vectors into the already-decoded part of the current frame).
+    pub ibc: bool,
+    /// v2: long-term reference frame (scene change keeps the outgoing frame).
+    pub ltr: bool,
+    /// v2: BLEND tiles (two colours + alpha) for anti-aliased text.
+    pub blend: bool,
+    /// v2: per-slice colour cache hits for palette/BLEND colours.
+    pub ccache: bool,
+    /// v2: skip palette/BLEND/most MIX trials on natural (high-colour) tiles.
+    pub fast_natural: bool,
+    /// v2: use the vectorisable encoder kernels (output identical; off = generic scalar kernels).
+    pub fast_kernels: bool,
 }
 impl Default for EncoderConfig {
     fn default() -> Self {
-        EncoderConfig { slices: 16, threads: 1, palette_max: 254, motion_search: true }
+        EncoderConfig {
+            slices: 16,
+            threads: 1,
+            palette_max: 254,
+            motion_search: true,
+            ibc: true,
+            ltr: true,
+            blend: true,
+            ccache: true,
+            fast_natural: true,
+            fast_kernels: true,
+        }
     }
 }
 
@@ -31,6 +55,11 @@ pub struct FrameStats {
     /// change detection, motion search, tile modelling, tables, rANS+assembly.
     pub seconds: [f64; 5],
     pub key: bool,
+    /// v2 diagnostics: tiles per v2 mode (skip, move, solid, pal, intra, mix, blend, near) and
+    /// MOVE/MIX vector uses per reference (previous frame, long-term reference, current frame).
+    pub modes_v2: [u32; 8],
+    pub ref_uses: [u32; 3],
+    pub ltr_saved: bool,
 }
 
 struct SliceOut {
@@ -39,7 +68,99 @@ struct SliceOut {
     modes: [u32; NMODES],
 }
 
+/// Public encoder: dispatches to the frozen v1 encoder or the v2 encoder by `StreamInfo::version`.
 pub struct Encoder {
+    info: StreamInfo,
+    inner: Inner,
+}
+enum Inner {
+    V1(Box<EncV1>),
+    V2(Box<crate::encoder_v2::EncV2>),
+}
+
+impl Encoder {
+    pub fn new(info: StreamInfo, cfg: EncoderConfig) -> Result<Self> {
+        if !info.valid() {
+            return Err(Error("invalid stream parameters"));
+        }
+        let cfg = EncoderConfig {
+            slices: cfg.slices.clamp(1, 255),
+            threads: cfg.threads.clamp(1, 256),
+            palette_max: cfg.palette_max.clamp(2, MAX_PALETTE as u32),
+            ..cfg
+        };
+        let inner = if info.version == 1 {
+            Inner::V1(Box::new(EncV1::new(info, cfg)))
+        } else {
+            Inner::V2(Box::new(crate::encoder_v2::EncV2::new(info, cfg)))
+        };
+        Ok(Encoder { info, inner })
+    }
+
+    pub fn info(&self) -> &StreamInfo {
+        &self.info
+    }
+
+    /// The 32-byte file header (write it before the first frame).
+    pub fn header(&self) -> Vec<u8> {
+        let s = &self.info;
+        let mut o = FILE_MAGIC.to_vec();
+        put16(&mut o, s.version);
+        put16(&mut o, HEADER_SIZE as u16);
+        put32(&mut o, s.width);
+        put32(&mut o, s.height);
+        o.push(s.channels as u8);
+        o.push(s.tile_log2 as u8);
+        put16(&mut o, if s.version == 2 { (s.near_delta as u16) << 8 } else { 0 });
+        put32(&mut o, s.fps_num);
+        put32(&mut o, s.fps_den);
+        put32(&mut o, s.keyint);
+        o
+    }
+
+    /// Encode one frame (`width*height*channels` bytes) and append its record to `out`.
+    pub fn encode(&mut self, pixels: &[u8], out: &mut Vec<u8>, force_key: bool) -> Result<FrameStats> {
+        if pixels.len() != self.info.frame_bytes() {
+            return Err(Error("frame has the wrong size"));
+        }
+        match &mut self.inner {
+            Inner::V1(e) => e.encode(pixels, out, force_key),
+            Inner::V2(e) => e.encode(pixels, out, force_key),
+        }
+    }
+
+    /// Streaming, zero-copy form of [`Encoder::encode`]: the frame is moved in and (for v2)
+    /// becomes the next reference without a copy. Returns a retired buffer of the same size, when
+    /// one is free, so the caller can capture the next frame into it.
+    pub fn encode_owned(
+        &mut self,
+        frame: Vec<u8>,
+        out: &mut Vec<u8>,
+        force_key: bool,
+    ) -> Result<(FrameStats, Option<Vec<u8>>)> {
+        if frame.len() != self.info.frame_bytes() {
+            return Err(Error("frame has the wrong size"));
+        }
+        match &mut self.inner {
+            Inner::V1(e) => {
+                let st = e.encode(&frame, out, force_key)?;
+                Ok((st, Some(frame)))
+            }
+            Inner::V2(e) => e.encode_owned(frame, out, force_key),
+        }
+    }
+
+    /// Seek index + trailer; append after the last frame.
+    pub fn finish(&self) -> Vec<u8> {
+        match &self.inner {
+            Inner::V1(e) => e.finish(),
+            Inner::V2(e) => e.finish(),
+        }
+    }
+}
+
+/// Frozen v1 encoder: byte-identical to the C++ reference (tests/cross_cpp.rs).
+pub(crate) struct EncV1 {
     info: StreamInfo,
     cfg: EncoderConfig,
     g: Geo,
@@ -64,18 +185,9 @@ struct Frame<'a> {
     vecs: Vec<Mv>,
 }
 
-impl Encoder {
-    pub fn new(info: StreamInfo, cfg: EncoderConfig) -> Result<Self> {
-        if !info.valid() {
-            return Err(Error("invalid stream parameters"));
-        }
-        let cfg = EncoderConfig {
-            slices: cfg.slices.clamp(1, 255),
-            threads: cfg.threads.clamp(1, 256),
-            palette_max: cfg.palette_max.clamp(2, MAX_PALETTE as u32),
-            motion_search: cfg.motion_search,
-        };
-        Ok(Encoder {
+impl EncV1 {
+    fn new(info: StreamInfo, cfg: EncoderConfig) -> Self {
+        EncV1 {
             info,
             cfg,
             g: Geo::new(&info),
@@ -86,36 +198,11 @@ impl Encoder {
             pos: HEADER_SIZE as u64,
             index: Vec::new(),
             acc: vec![0; NCTX * 256],
-        })
-    }
-
-    pub fn info(&self) -> &StreamInfo {
-        &self.info
-    }
-
-    /// The 32-byte file header (write it before the first frame).
-    pub fn header(&self) -> Vec<u8> {
-        let s = &self.info;
-        let mut o = FILE_MAGIC.to_vec();
-        put16(&mut o, VERSION);
-        put16(&mut o, HEADER_SIZE as u16);
-        put32(&mut o, s.width);
-        put32(&mut o, s.height);
-        o.push(s.channels as u8);
-        o.push(s.tile_log2 as u8);
-        put16(&mut o, 0);
-        put32(&mut o, s.fps_num);
-        put32(&mut o, s.fps_den);
-        put32(&mut o, s.keyint);
-        o
-    }
-
-    /// Encode one frame (`width*height*channels` bytes) and append its record to `out`.
-    pub fn encode(&mut self, pixels: &[u8], out: &mut Vec<u8>, force_key: bool) -> Result<FrameStats> {
-        let g = self.g;
-        if pixels.len() != self.info.frame_bytes() {
-            return Err(Error("frame has the wrong size"));
         }
+    }
+
+    fn encode(&mut self, pixels: &[u8], out: &mut Vec<u8>, force_key: bool) -> Result<FrameStats> {
+        let g = self.g;
         let key = force_key || !self.have_prev || (self.info.keyint != 0 && self.since_key >= self.info.keyint);
         let ns = (self.cfg.slices as usize).min(g.th);
         let threads = self.cfg.threads as usize;
@@ -277,8 +364,7 @@ impl Encoder {
         Ok(st)
     }
 
-    /// Seek index + trailer; append after the last frame.
-    pub fn finish(&self) -> Vec<u8> {
+    fn finish(&self) -> Vec<u8> {
         let mut o = INDEX_MAGIC.to_vec();
         put32(&mut o, self.index.len() as u32);
         let mut ent = Vec::with_capacity(self.index.len() * 8);

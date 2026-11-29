@@ -25,7 +25,9 @@
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -84,8 +86,11 @@ Bytes toBytes(const std::uint8_t* data, std::size_t size) {
   return out;
 }
 
+// version 0 is the codec's default (v2); nearDelta > 0 (v2 only) lets the
+// encoder use near-lossless tiles whose error is at most nearDelta.
 Clip encodeClip(unsigned width, unsigned height, unsigned channels, unsigned fpsNum,
-                unsigned keyint, unsigned frames) {
+                unsigned keyint, unsigned frames, unsigned version = 0,
+                unsigned nearDelta = 0) {
   Clip clip{width, height, channels, fpsNum, 1, keyint, frames, {}, {}, {}, {}, {}};
   wsc_stream_info info;
   wsc_stream_info_default(&info);
@@ -95,6 +100,8 @@ Clip encodeClip(unsigned width, unsigned height, unsigned channels, unsigned fps
   info.fps_num = fpsNum;
   info.fps_den = 1;
   info.keyint = keyint;
+  info.version = version;
+  info.near_delta = nearDelta;
   wsc_encoder_config config;
   wsc_encoder_config_default(&config);
   wsc_encoder* encoder = wsc_encoder_new(&info, &config);
@@ -255,15 +262,23 @@ struct Sink final : DecodedFrameSink {
   void flush(std::uint64_t) noexcept override {}
 };
 
-bool sameAsSource(const Frame& frame, const Pixels& source, unsigned channels) {
+// The largest per-channel |presented - source| over a frame, or -1 when the
+// frame is not a same-size opaque BGRA surface.
+int maximumError(const Frame& frame, const Pixels& source, unsigned channels) {
   if (frame.format != kCVPixelFormatType_32BGRA || frame.bytes.size() / 4 != source.size() / channels)
-    return false;
+    return -1;
+  int worst = 0;
   for (std::size_t p = 0; p < frame.bytes.size() / 4; ++p) {
     const std::uint8_t* s = &source[p * channels];
     const std::uint8_t* d = &frame.bytes[p * 4];
-    if (d[0] != s[2] || d[1] != s[1] || d[2] != s[0] || d[3] != 0xFF) return false;
+    if (d[3] != 0xFF) return -1;
+    for (int c = 0; c < 3; ++c) worst = std::max(worst, std::abs(int(d[c]) - int(s[2 - c])));
   }
-  return true;
+  return worst;
+}
+
+bool sameAsSource(const Frame& frame, const Pixels& source, unsigned channels) {
+  return maximumError(frame, source, channels) == 0;
 }
 
 struct Decoded {
@@ -413,6 +428,26 @@ void testRaw(const Clip& clip, const std::filesystem::path& directory, const cha
     ++generation;
   }
   source.close();
+}
+
+// v2 near-lossless: a stream declaring near_delta = 2 decodes with every
+// channel of every pixel within 2 of the source.
+void testNearLossless(const Clip& clip, const std::filesystem::path& directory) {
+  const auto path = directory / "wsc-near2.wsc";
+  writeFile(path, rawFile(clip, true));
+  MatroskaMediaSource source;
+  const auto opened = open(source, path, 1);
+  require(opened.status == MediaSourceOpenStatus::Ready, "near open: " + opened.error);
+  const auto decoded =
+      decodeAll(source, 1, *videoTrack(*opened.descriptor), VideoDecoderOutputInterop::DisplayLayer);
+  REQUIRE(decoded.frames.size() == clip.frames);
+  int worst = 0;
+  for (unsigned i = 0; i < clip.frames; ++i) {
+    const int error = maximumError(decoded.frames[i], clip.source[i], clip.channels);
+    EXPECT(error >= 0 && error <= 2);
+    worst = std::max(worst, error);
+  }
+  std::cout << "near_delta=2 stream: maximum channel error " << worst << '\n';
 }
 
 // Damage: a truncated record chain and a bad header refuse the open with a
@@ -593,6 +628,9 @@ int main(int argc, char** argv) {
   const Clip rgba = encodeClip(33, 17 + 12, 4, 25, 7, 20);
   testRaw(rgb, directory, "wsc-clip", false);
   testRaw(rgba, directory, "wsc-rgba", true);
+  // Bitstream v1 still plays (the default above is v2).
+  testRaw(encodeClip(96, 64, 3, 30, 10, 45, 1), directory, "wsc-v1", false);
+  testNearLossless(encodeClip(96, 64, 3, 30, 10, 45, 2, 2), directory);
   testDamage(rgb, directory);
   const Clip av = encodeClip(96, 64, 3, 25, 10, 40);
   const auto mkv = directory / "wsc-av.mkv";

@@ -4,8 +4,11 @@ WSC (WAM Screen Codec) is the lossless screen-content research codec from
 branch `research/wsc-codec` (bitstream: `research/wsc/DESIGN.md` section 4
 there). WAM plays it only when configured with `-DWAM_ENABLE_WSC=ON`; the
 option defaults OFF, and an OFF build compiles none of the code below. The
-codec is vendored at `third_party/wsc` (snapshot of `be2bcd0`) and built as a
-static library by `cmake/RustCrate.cmake`.
+codec is vendored at `third_party/wsc` (snapshot of `7170526`, which decodes
+bitstream v1 and v2) and built as a static library by `cmake/RustCrate.cmake`.
+A v2 stream whose header declares `near_delta > 0` may contain near-lossless
+tiles (per-channel error at most `near_delta`); "bit-exact" below means exact
+with what the codec decodes, which for a lossless stream is the source.
 
 ## Container decision
 
@@ -140,7 +143,8 @@ for when the format is no longer a research format.
   frames encoded in process through the C ABI; raw files with and without the
   index and V_WSC Matroska with PCM audio, through `MatroskaMediaSource` and
   the decode lane; bit-exact BGRA against the source frames; exact timing and
-  duration on both tick grids; accurate seeks equal sequential decode (raw and
+  duration on both tick grids, for v2 (default) and v1 streams; a v2
+  `near_delta = 2` stream within +-2 of the source; accurate seeks equal sequential decode (raw and
   Matroska Cues); truncated / bad-header files refuse the open with
   `InvalidContainer`; a corrupted record is a classified `Rejected` and decode
   resumes at the next key frame; the NV12 path; export of Matroska+audio and

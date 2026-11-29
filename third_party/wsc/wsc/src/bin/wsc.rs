@@ -1,6 +1,8 @@
 //! `wsc` CLI (Rust). Same options and `--stats` output as the C++ reference CLI.
 //!   wsc encode -s WxH [-c 3|4] [-r N/D] [-g keyint] [--tile 16|32|64] [--slices N] [-t threads]
 //!              [--palette N] [--no-search] [--y4m] [--stats] -i in.raw|- -o out.wsc
+//!              [--format 1|2] [--no-ibc] [--no-ltr] [--no-blend] [--no-ccache] [--no-fast] [--near D]
+//!   (--format 1 writes the frozen v1 bitstream, byte-identical to the C++ reference encoder)
 //!   wsc decode [-t threads] [--y4m] [--stats] -i in.wsc -o out.raw|-
 //!   wsc info in.wsc
 #![forbid(unsafe_code)]
@@ -116,6 +118,14 @@ fn encode(args: &[String]) {
             "-t" => cfg.threads = num(val()),
             "--palette" => cfg.palette_max = num(val()),
             "--no-search" => cfg.motion_search = false,
+            "--format" => s.version = num(val()) as u16,
+            "--no-ibc" => cfg.ibc = false,
+            "--no-ltr" => cfg.ltr = false,
+            "--no-blend" => cfg.blend = false,
+            "--no-ccache" => cfg.ccache = false,
+            "--no-fast" => cfg.fast_natural = false,
+            "--scalar-kernels" => cfg.fast_kernels = false,
+            "--near" => s.near_delta = num(val()),
             "--y4m" => y4m = true,
             "--stats" => stats = true,
             "-i" => input = val(),
@@ -138,11 +148,12 @@ fn encode(args: &[String]) {
     let px = s.width as usize * s.height as usize;
     let fb = s.frame_bytes();
     // Reader thread: file I/O overlaps encoding (like ffmpeg's demuxer thread).
-    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(2);
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(0); // rendezvous: one frame read ahead, like the C++ CLI
+    let (back_tx, back_rx) = mpsc::channel::<Vec<u8>>(); // retired buffers go back to the reader
     let reader = std::thread::spawn(move || {
         let mut planar = vec![0u8; if y4m { px * 3 } else { 0 }];
         loop {
-            let mut f = vec![0u8; fb];
+            let mut f = back_rx.try_recv().unwrap_or_else(|_| vec![0u8; fb]);
             if y4m {
                 let mut line = String::new();
                 match rd.read_line(&mut line) {
@@ -172,10 +183,14 @@ fn encode(args: &[String]) {
     });
     let (mut t_codec, mut total, mut nframes) = (0f64, buf.len() as u64, 0u64);
     let (mut modes, mut coded, mut secs, mut tables) = ([0u64; 6], [0f64; 5], [0f64; 5], 0u64);
+    let (mut modes2, mut refs, mut saves) = ([0u64; 8], [0u64; 3], 0u64);
     for frame in rx {
         buf.clear();
         let t0 = Instant::now();
-        let st = enc.encode(&frame, &mut buf, false).unwrap_or_else(|e| die(&e.to_string()));
+        let (st, recycled) = enc.encode_owned(frame, &mut buf, false).unwrap_or_else(|e| die(&e.to_string()));
+        if let Some(r) = recycled {
+            let _ = back_tx.send(r);
+        }
         t_codec += t0.elapsed().as_secs_f64();
         for (m, &t) in modes.iter_mut().zip(&st.tiles) {
             *m += u64::from(t);
@@ -185,6 +200,13 @@ fn encode(args: &[String]) {
             secs[k] += st.seconds[k];
         }
         tables += u64::from(st.table_bytes);
+        for (a, &b) in modes2.iter_mut().zip(&st.modes_v2) {
+            *a += u64::from(b);
+        }
+        for (a, &b) in refs.iter_mut().zip(&st.ref_uses) {
+            *a += u64::from(b);
+        }
+        saves += u64::from(st.ltr_saved);
         out.write_all(&buf).unwrap_or_else(|e| die(&e.to_string()));
         total += buf.len() as u64;
         nframes += 1;
@@ -204,6 +226,10 @@ fn encode(args: &[String]) {
         eprintln!(
             "bytes side={:.0} solid={:.0} palette={:.0} intra={:.0} mix={:.0} tables={tables}",
             coded[0], coded[1], coded[2], coded[3], coded[4]
+        );
+        eprintln!(
+            "v2 tiles skip={} move={} solid={} pal={} intra={} mix={} blend={} near={} refs prev={} ltr={} cur={} ltr_saves={saves}",
+            modes2[0], modes2[1], modes2[2], modes2[3], modes2[4], modes2[5], modes2[6], modes2[7], refs[0], refs[1], refs[2]
         );
         eprintln!(
             "seconds detect={:.3} search={:.3} model={:.3} tables={:.3} entropy+assembly={:.3}",
