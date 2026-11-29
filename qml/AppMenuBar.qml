@@ -180,6 +180,12 @@ Platform.MenuBar {
         EditorMenuItem { name: "goToOut" }
         EditorMenuItem { name: "clearMarks" }
         Platform.MenuSeparator {}
+        EditorMenuItem { name: "showSource" }
+        EditorMenuItem { name: "showProgram" }
+        EditorMenuItem { name: "insertEdit" }
+        EditorMenuItem { name: "overwriteEdit" }
+        EditorMenuItem { name: "fitToFill" }
+        Platform.MenuSeparator {}
         EditorMenuItem { name: "rippleMode" }
         EditorMenuItem { name: "overwriteMode" }
         EditorMenuItem { name: "snapping" }

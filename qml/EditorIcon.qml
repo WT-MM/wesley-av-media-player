@@ -52,7 +52,10 @@ Item {
         plus: { s: "M8 3 V13 M3 8 H13" },
         film: { s: "M2 3 H14 V13 H2 Z M5 3 V13 M11 3 V13 M2 6 H5 M2 10 H5 M11 6 H14 M11 10 H14" },
         wave: { s: "M1.5 8 H3 M4.5 5 V11 M7 3 V13 M9.5 5.5 V10.5 M12 6.5 V9.5 M14.5 8 H13.5" },
-        close: { s: "M4 4 L12 12 M12 4 L4 12" }
+        close: { s: "M4 4 L12 12 M12 4 L4 12" },
+        insertEdit: { s: "M1.5 9 H5.5 V14 H1.5 M14.5 9 H10.5 V14 H14.5 M8 1.8 V9 M5.6 6.6 L8 9 L10.4 6.6" },
+        overwriteEdit: { s: "M1.8 10 H14.2 V14 H1.8 Z M8 1.8 V7.8 M5.6 5.4 L8 7.8 L10.4 5.4" },
+        fitFill: { s: "M1.8 9.5 H14.2 V14 H1.8 Z M2.5 5 H13.5 M4.6 2.9 L2.5 5 L4.6 7.1 M11.4 2.9 L13.5 5 L11.4 7.1" }
     })
     readonly property var glyph: glyphs[name] !== undefined ? glyphs[name] : ({})
 

@@ -14,6 +14,9 @@ Item {
     required property var editor
     required property var actions
     required property bool safeMargins
+    // EditorWindow's drag proxy: the Source monitor's picture drags its
+    // marked range onto the timeline as the bin does an item.
+    required property Item dragProxy
     readonly property alias viewer: viewer
     readonly property real fps: 1 / Math.max(1e-6, editor.frameDuration)
 
@@ -22,22 +25,82 @@ Item {
         color: "transparent"
     }
 
+    // Source | Program: one monitor, two tabs (a second monitor would leave
+    // neither a usable picture at 1440x900). The Source tab shows the bin
+    // item double-clicked in the bin; Program the timeline.
+    readonly property bool source: editor.sourceActive
     Item {
         id: header
         width: parent.width
         height: 28
-        Text {
-            x: 10
-            anchors.verticalCenter: parent.verticalCenter
-            text: "Program"
-            color: monitor.theme.text
-            font.pixelSize: monitor.theme.title
-            font.weight: Font.DemiBold
+        Row {
+            id: tabs
+            x: 4
+            height: parent.height
+            spacing: 2
+            Repeater {
+                model: [{ name: "Source", src: true }, { name: "Program", src: false }]
+                AbstractButton {
+                    id: tab
+                    required property var modelData
+                    readonly property bool current: monitor.source === modelData.src
+                    objectName: modelData.src ? "sourceTab" : "programTab"
+                    enabled: !modelData.src || monitor.editor.sourceMedia > 0
+                    height: parent.height
+                    implicitWidth: tabText.implicitWidth + 14
+                    focusPolicy: Qt.TabFocus
+                    hoverEnabled: true
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: modelData.name + " monitor"
+                    Accessible.checkable: true
+                    Accessible.checked: current
+                    Accessible.onPressAction: clicked()
+                    Keys.onShortcutOverride: event => event.accepted = activeFocus && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                    Keys.onReturnPressed: clicked()
+                    Keys.onSpacePressed: clicked()
+                    ToolTip.visible: hovered && !enabled
+                    ToolTip.delay: 600
+                    ToolTip.text: "Double-click an item in the bin to open it here"
+                    onClicked: monitor.editor.sourceActive = modelData.src
+                    background: Item {
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 3
+                            radius: 4
+                            color: tab.hovered && !tab.current ? monitor.theme.hover : "transparent"
+                            border.width: tab.visualFocus ? 2 : 0
+                            border.color: monitor.theme.focusRing
+                        }
+                        Rectangle {
+                            visible: tab.current
+                            anchors.bottom: parent.bottom
+                            x: 7
+                            width: parent.width - 14
+                            height: 2
+                            radius: 1
+                            color: monitor.theme.accent
+                        }
+                    }
+                    contentItem: Text {
+                        id: tabText
+                        text: tab.modelData.name
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        color: !tab.enabled ? monitor.theme.disabled : tab.current ? monitor.theme.text : monitor.theme.text3
+                        font.pixelSize: monitor.theme.title
+                        font.weight: tab.current ? Font.DemiBold : Font.Normal
+                    }
+                }
+            }
         }
         Text {
-            x: 74
+            x: tabs.x + tabs.width + 8
+            width: parent.width - x - 40
             anchors.verticalCenter: parent.verticalCenter
-            text: monitor.editor.projectName + "  ·  " + monitor.editor.formatText
+            elide: Text.ElideMiddle
+            text: monitor.source
+                ? monitor.editor.sourceName + "  ·  " + monitor.theme.timecode(monitor.editor.sourceDuration, monitor.fps)
+                : monitor.editor.projectName + "  ·  " + monitor.editor.formatText
             color: monitor.theme.text3
             font.pixelSize: monitor.theme.small
         }
@@ -58,11 +121,13 @@ Item {
         x: 8
         y: header.height
         width: parent.width - 16 - meter.width - 6
-        height: parent.height - header.height - transport.height - 4
+        height: parent.height - header.height - transport.height - (monitor.source ? sourceBar.height : 0) - 4
         Accessible.role: Accessible.Graphic
-        Accessible.name: "Program monitor"
-        readonly property var player: monitor.editor.previewPlayer
-        readonly property bool showing: player !== null && player.hasMedia
+        Accessible.name: monitor.source ? "Source monitor" : "Program monitor"
+        readonly property var player: monitor.source ? monitor.editor.sourcePlayer : monitor.editor.previewPlayer
+        // An audio-only source has no layer: the panel stays black there
+        // (the window is transparent wherever a picture would show).
+        readonly property bool showing: player !== null && player.hasMedia && (!monitor.source || monitor.editor.sourceHasVideo)
         Rectangle {
             anchors.fill: parent
             color: viewer.showing && layerPresentation ? "transparent" : "#000000"
@@ -71,7 +136,7 @@ Item {
         // A placed clip leaves the rest of the frame black: four bands around
         // it (an opaque fill over it would hide the layer beneath the window).
         Repeater {
-            model: monitor.editor.previewPlacement.placed && !monitor.editor.composite.active && viewer.showing && layerPresentation ? 4 : 0
+            model: !monitor.source && monitor.editor.previewPlacement.placed && !monitor.editor.composite.active && viewer.showing && layerPresentation ? 4 : 0
             Rectangle {
                 required property int index
                 readonly property var p: monitor.editor.previewPlacement
@@ -103,7 +168,7 @@ Item {
                 readonly property bool active: monitor.editor.activePreview === index
                 readonly property var comp: monitor.editor.composite
                 readonly property bool upper: comp.active && comp.top === index && !active
-                readonly property var place: upper ? comp : active ? monitor.editor.previewPlacement : null
+                readonly property var place: monitor.source ? null : upper ? comp : active ? monitor.editor.previewPlacement : null
                 readonly property bool placed: place !== null && place.placed
                 x: placed ? picture.x + place.x * picture.width : 0
                 y: placed ? picture.y + place.y * picture.height : 0
@@ -119,6 +184,59 @@ Item {
                 Accessible.ignored: true
             }
         }
+        // The Source monitor's player: the whole frame while its tab shows,
+        // collapsed (which hides its layer) otherwise.
+        Loader {
+            active: monitor.editor.sourcePlayer !== null
+            sourceComponent: MpvVideo {
+                objectName: "sourceVideo"
+                width: monitor.source ? viewer.width : 0
+                height: monitor.source ? viewer.height : 0
+                controller: monitor.editor.sourcePlayer
+                followsItemRect: true
+                Accessible.ignored: true
+            }
+        }
+        // An audio-only source: its waveform on the black.
+        Image {
+            visible: monitor.source && !monitor.editor.sourceHasVideo && source.toString().length > 0
+            readonly property var art: monitor.editor.art[String(monitor.editor.sourceMedia)]
+            anchors.centerIn: parent
+            width: parent.width - 40
+            height: Math.min(parent.height * 0.5, 160)
+            source: monitor.source && art !== undefined && art.waveDark !== undefined ? art.waveDark : ""
+            fillMode: Image.Stretch
+            Accessible.ignored: true
+        }
+        // Dragging the source picture carries its marked range to a track.
+        MouseArea {
+            id: sourceDrag
+            anchors.fill: parent
+            enabled: monitor.source
+            preventStealing: true
+            property point pressPoint
+            onPressed: mouse => {
+                pressPoint = Qt.point(mouse.x, mouse.y);
+                const d = monitor.dragProxy;
+                const i = Math.max(0, monitor.editor.sourceIn);
+                const o = monitor.editor.sourceOut >= 0 ? monitor.editor.sourceOut : monitor.editor.sourceDuration;
+                d.mediaId = monitor.editor.sourceMedia;
+                d.fromSource = true;
+                d.label = monitor.editor.sourceName + "  " + monitor.theme.timecode(o - i, monitor.fps);
+                d.seconds = Math.max(0, o - i);
+            }
+            onPositionChanged: mouse => {
+                const d = monitor.dragProxy;
+                if (!d.Drag.active && Math.abs(mouse.x - pressPoint.x) + Math.abs(mouse.y - pressPoint.y) < Application.styleHints.startDragDistance)
+                    return;
+                const p = sourceDrag.mapToItem(d.parent, mouse.x, mouse.y);
+                d.x = p.x - d.Drag.hotSpot.x;
+                d.y = p.y - d.Drag.hotSpot.y;
+                d.carry(true);
+            }
+            onReleased: monitor.dragProxy.carry(false)
+            onCanceled: monitor.dragProxy.carry(false)
+        }
         // Title cards: the export's own PNGs (EditorController::titleImage)
         // over the frame, at the export's fade opacity.
         Item {
@@ -128,7 +246,7 @@ Item {
             height: width / aspect
             anchors.centerIn: parent
             Repeater {
-                model: monitor.editor.titleOverlays
+                model: monitor.source ? [] : monitor.editor.titleOverlays
                 Image {
                     required property var modelData
                     objectName: "titleOverlay"
@@ -170,8 +288,9 @@ Item {
         }
         Text {
             anchors.centerIn: parent
-            visible: !viewer.showing
-            text: monitor.editor.duration > 0 ? "Move the playhead over a clip" : "The program plays here"
+            visible: !viewer.showing && !(monitor.source && !monitor.editor.sourceHasVideo)
+            text: monitor.source ? "Opening " + monitor.editor.sourceName + "…"
+                : monitor.editor.duration > 0 ? "Move the playhead over a clip" : "The program plays here"
             color: "#8a909b"
             font.pixelSize: monitor.theme.body
         }
@@ -234,6 +353,74 @@ Item {
         }
     }
 
+    // ---- The source's scrub bar ------------------------------------------------
+    // The whole source, its In-Out range shaded, the position as a line;
+    // press or drag to scrub.
+    Item {
+        id: sourceBar
+        objectName: "sourceBar"
+        visible: monitor.source
+        x: viewer.x
+        y: viewer.y + viewer.height + 3
+        width: viewer.width
+        height: monitor.source ? 20 : 0
+        readonly property real span: Math.max(1e-6, monitor.editor.sourceDuration)
+        function xOf(seconds) {
+            return Math.max(0, Math.min(width, seconds / span * width));
+        }
+        Accessible.role: Accessible.Slider
+        Accessible.name: "Source position"
+        Accessible.description: monitor.theme.timecode(monitor.editor.sourcePosition, monitor.fps)
+        Rectangle {
+            anchors.fill: parent
+            anchors.topMargin: 4
+            anchors.bottomMargin: 4
+            radius: 3
+            color: monitor.theme.sunken
+            border.color: monitor.theme.hairline
+        }
+        Image {
+            readonly property var art: monitor.editor.art[String(monitor.editor.sourceMedia)]
+            visible: art !== undefined && art.waveLight !== undefined
+            x: 1
+            y: 5
+            width: parent.width - 2
+            height: parent.height - 10
+            source: visible ? (monitor.theme.dark ? art.waveDark : art.waveLight) : ""
+            fillMode: Image.Stretch
+            opacity: 0.6
+        }
+        Rectangle {
+            readonly property real a: sourceBar.xOf(Math.max(0, monitor.editor.sourceIn))
+            readonly property real b: sourceBar.xOf(monitor.editor.sourceOut >= 0 ? monitor.editor.sourceOut : monitor.editor.sourceDuration)
+            visible: monitor.editor.sourceIn >= 0 || monitor.editor.sourceOut >= 0
+            x: a
+            width: Math.max(2, b - a)
+            y: 3
+            height: parent.height - 6
+            radius: 2
+            color: monitor.theme.accentSoft
+            border.color: monitor.theme.accent
+            border.width: 1
+        }
+        Rectangle {
+            x: sourceBar.xOf(monitor.editor.sourcePosition) - 1
+            width: 2
+            height: parent.height
+            radius: 1
+            color: monitor.theme.accent
+        }
+        MouseArea {
+            anchors.fill: parent
+            preventStealing: true
+            onPressed: mouse => monitor.editor.sourceSeek(mouse.x / width * sourceBar.span)
+            onPositionChanged: mouse => {
+                if (pressed)
+                    monitor.editor.sourceSeek(Math.max(0, Math.min(width, mouse.x)) / width * sourceBar.span);
+            }
+        }
+    }
+
     // ---- Transport ------------------------------------------------------------
     Item {
         id: transport
@@ -242,56 +429,90 @@ Item {
         height: 40
 
         Column {
+            id: clock
             x: 10
             anchors.verticalCenter: parent.verticalCenter
             Text {
                 objectName: "monitorTimecode"
-                text: monitor.theme.timecode(monitor.editor.playhead, monitor.fps)
+                text: monitor.theme.timecode(monitor.source ? monitor.editor.sourcePosition : monitor.editor.playhead, monitor.fps)
                 color: monitor.theme.accent
                 font.pixelSize: 15
                 font.family: monitor.theme.mono
                 Accessible.role: Accessible.StaticText
-                Accessible.name: "Playhead " + text
+                Accessible.name: (monitor.source ? "Source position " : "Playhead ") + text
             }
         }
 
+        // Centred in the panel, or in the room between the readouts when
+        // that is tighter (the Source row is wider).
         Row {
-            anchors.centerIn: parent
+            id: buttons
+            readonly property real room0: clock.x + clock.width + 8
+            readonly property real room1: readout.x - 8
+            x: Math.max(room0, Math.min((parent.width - width) / 2, room1 - width))
+            anchors.verticalCenter: parent.verticalCenter
             spacing: 2
             EditorButton { theme: monitor.theme; command: monitor.actions.markIn; glyph: "markIn" }
             EditorButton { theme: monitor.theme; command: monitor.actions.markOut; glyph: "markOut" }
             Item { width: 8; height: 1 }
-            EditorButton { theme: monitor.theme; command: monitor.actions.goToStart; glyph: "toStart" }
+            EditorButton { theme: monitor.theme; command: monitor.actions.goToStart; glyph: "toStart"; visible: !monitor.source || monitor.width > 720 }
             EditorButton { theme: monitor.theme; command: monitor.actions.previousFrame; glyph: "stepBack" }
             EditorButton {
                 theme: monitor.theme
                 command: monitor.actions.playPause
-                glyph: monitor.editor.playing ? "pause" : "play"
+                glyph: (monitor.source ? monitor.editor.sourcePlaying : monitor.editor.playing) ? "pause" : "play"
                 implicitWidth: 34
             }
             EditorButton { theme: monitor.theme; command: monitor.actions.nextFrame; glyph: "stepForward" }
-            EditorButton { theme: monitor.theme; command: monitor.actions.goToEnd; glyph: "toEnd" }
+            EditorButton { theme: monitor.theme; command: monitor.actions.goToEnd; glyph: "toEnd"; visible: !monitor.source || monitor.width > 720 }
             Item { width: 8; height: 1 }
-            EditorButton { theme: monitor.theme; command: monitor.actions.loop; glyph: "loop" }
+            EditorButton { theme: monitor.theme; command: monitor.actions.loop; glyph: "loop"; visible: !monitor.source }
+            // Source: what an edit takes, and the edits themselves.
+            EditorButton {
+                visible: monitor.source
+                theme: monitor.theme
+                command: monitor.actions.sourceVideo
+                label: "V"
+                tip: "Take the source's picture"
+            }
+            EditorButton {
+                visible: monitor.source
+                theme: monitor.theme
+                command: monitor.actions.sourceAudio
+                label: "A"
+                tip: "Take the source's sound"
+            }
+            Item { width: 6; height: 1; visible: monitor.source }
+            EditorButton { visible: monitor.source; theme: monitor.theme; command: monitor.actions.insertEdit; glyph: "insertEdit"; tip: "Insert" }
+            EditorButton { visible: monitor.source; theme: monitor.theme; command: monitor.actions.overwriteEdit; glyph: "overwriteEdit" }
+            EditorButton { visible: monitor.source; theme: monitor.theme; command: monitor.actions.fitToFill; glyph: "fitFill"; tip: "Fit to Fill" }
         }
 
         Column {
+            id: readout
             anchors.right: parent.right
             anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
+            readonly property real markIn: monitor.source ? monitor.editor.sourceIn : monitor.editor.markIn
+            readonly property real markOut: monitor.source ? monitor.editor.sourceOut : monitor.editor.markOut
             Text {
                 anchors.right: parent.right
-                text: monitor.theme.timecode(monitor.editor.duration, monitor.fps)
+                readonly property real length: monitor.source
+                    ? (parent.markOut >= 0 ? parent.markOut : monitor.editor.sourceDuration) - Math.max(0, parent.markIn)
+                    : monitor.editor.duration
+                text: monitor.theme.timecode(length, monitor.fps)
                 color: monitor.theme.text2
                 font.pixelSize: 12
                 font.family: monitor.theme.mono
-                Accessible.name: "Duration " + text
+                Accessible.name: (monitor.source ? "Marked length " : "Duration ") + text
             }
             Text {
                 anchors.right: parent.right
-                visible: monitor.editor.markIn >= 0 || monitor.editor.markOut >= 0
-                text: "In " + (monitor.editor.markIn >= 0 ? monitor.theme.timecode(monitor.editor.markIn, monitor.fps) : "--")
-                    + "  Out " + (monitor.editor.markOut >= 0 ? monitor.theme.timecode(monitor.editor.markOut, monitor.fps) : "--")
+                // The Source row is wide: there its marks show on the scrub
+                // bar unless the panel has room for the numbers too.
+                visible: (parent.markIn >= 0 || parent.markOut >= 0) && (!monitor.source || monitor.width > 720)
+                text: "In " + (parent.markIn >= 0 ? monitor.theme.timecode(parent.markIn, monitor.fps) : "--")
+                    + "  Out " + (parent.markOut >= 0 ? monitor.theme.timecode(parent.markOut, monitor.fps) : "--")
                 color: monitor.theme.text3
                 font.pixelSize: 10
                 font.family: monitor.theme.mono

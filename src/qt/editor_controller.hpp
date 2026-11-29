@@ -123,6 +123,24 @@ class EditorController final : public QObject {
   // Append and a picture's linked sound go.
   Q_PROPERTY(int targetVideo READ targetVideo NOTIFY targetsChanged)
   Q_PROPERTY(int targetAudio READ targetAudio NOTIFY targetsChanged)
+  // The Source monitor (a tab beside Program in the monitor panel): one bin
+  // item loaded in its own player, its own In/Out marks (source time,
+  // seconds, -1 when unset), and which of its picture and sound an edit
+  // takes. Insert / Overwrite resolve those marks with the timeline's
+  // In/Out (or the playhead) by the Rust core's three-point rules.
+  Q_PROPERTY(int sourceMedia READ sourceMedia NOTIFY sourceChanged)
+  Q_PROPERTY(QString sourceName READ sourceName NOTIFY sourceChanged)
+  Q_PROPERTY(bool sourceHasVideo READ sourceHasVideo NOTIFY sourceChanged)
+  Q_PROPERTY(bool sourceHasAudio READ sourceHasAudio NOTIFY sourceChanged)
+  Q_PROPERTY(double sourceDuration READ sourceDuration NOTIFY sourceChanged)
+  Q_PROPERTY(bool sourceActive READ sourceActive WRITE setSourceActive NOTIFY sourceChanged)
+  Q_PROPERTY(wam::qt::PlayerController *sourcePlayer READ sourcePlayer NOTIFY sourceChanged)
+  Q_PROPERTY(double sourcePosition READ sourcePosition NOTIFY sourcePositionChanged)
+  Q_PROPERTY(bool sourcePlaying READ sourcePlaying NOTIFY sourcePositionChanged)
+  Q_PROPERTY(double sourceIn READ sourceIn NOTIFY sourceMarksChanged)
+  Q_PROPERTY(double sourceOut READ sourceOut NOTIFY sourceMarksChanged)
+  Q_PROPERTY(bool sourceTakesVideo READ sourceTakesVideo WRITE setSourceTakesVideo NOTIFY sourceMarksChanged)
+  Q_PROPERTY(bool sourceTakesAudio READ sourceTakesAudio WRITE setSourceTakesAudio NOTIFY sourceMarksChanged)
 
 public:
   explicit EditorController(WindowManager &windows, QObject *parent = nullptr);
@@ -167,7 +185,7 @@ public:
     int lanes = 0;
     for (const AudioLane &lane : lanes_)
       lanes += lane.player != nullptr ? 1 : 0;
-    return (sessions_[0] ? 1 : 0) + (sessions_[1] ? 1 : 0) + lanes;
+    return (sessions_[0] ? 1 : 0) + (sessions_[1] ? 1 : 0) + (source_ ? 1 : 0) + lanes;
   }
   static constexpr std::size_t kAudioLanes = 4;
   // Measurement (the test seam): an autosave write now, regardless of
@@ -340,6 +358,41 @@ public:
   [[nodiscard]] int targetAudio() const { return target_audio_; }
   Q_INVOKABLE void setTarget(int track);
 
+  // Source monitor. loadSource opens a bin item there (titles excepted) and
+  // shows the Source tab, back at its remembered marks and position.
+  Q_INVOKABLE bool loadSource(int mediaId);
+  void setSourceActive(bool active);
+  Q_INVOKABLE void sourceTogglePlay();
+  Q_INVOKABLE void sourceShuttle(int direction);
+  Q_INVOKABLE void sourceStep(int frames);
+  Q_INVOKABLE void sourceSeek(double seconds);
+  Q_INVOKABLE void sourceMarkIn();
+  Q_INVOKABLE void sourceMarkOut();
+  Q_INVOKABLE void sourceClearMarks();
+  Q_INVOKABLE void sourceGoToMark(int which);
+  // The three-point edit (`,` Insert / `.` Overwrite; fit: retime the
+  // source onto a marked timeline range when all four points are set) onto
+  // the targeted tracks. False, with the reason in the status, if refused.
+  Q_INVOKABLE bool sourceEdit(bool overwrite, bool fit = false);
+  // The Source monitor dragged to a track at `seconds`: its marked range
+  // there, by the drop mode (insert or overwrite).
+  Q_INVOKABLE bool dropSource(int track, double seconds);
+  [[nodiscard]] int sourceMedia() const { return int(source_media_); }
+  [[nodiscard]] QString sourceName() const;
+  [[nodiscard]] bool sourceHasVideo() const;
+  [[nodiscard]] bool sourceHasAudio() const;
+  [[nodiscard]] double sourceDuration() const;
+  [[nodiscard]] bool sourceActive() const { return source_active_; }
+  [[nodiscard]] PlayerController *sourcePlayer() const { return source_; }
+  [[nodiscard]] double sourcePosition() const;
+  [[nodiscard]] bool sourcePlaying() const;
+  [[nodiscard]] double sourceIn() const;
+  [[nodiscard]] double sourceOut() const;
+  [[nodiscard]] bool sourceTakesVideo() const { return source_takes_video_; }
+  [[nodiscard]] bool sourceTakesAudio() const { return source_takes_audio_; }
+  void setSourceTakesVideo(bool take);
+  void setSourceTakesAudio(bool take);
+
 signals:
   void timelineChanged();
   void playheadChanged();
@@ -366,6 +419,9 @@ signals:
   void placementChanged();
   void overlayChanged();
   void recoveryChanged();
+  void sourceChanged();
+  void sourcePositionChanged();
+  void sourceMarksChanged();
   // One line per finished import and export, for the test seam's receipts.
   void importFinished(const QString &path, bool ok);
   // One per cut while playing: whether the pre-cued session took it, and the
@@ -543,6 +599,25 @@ private:
   int queue_running_ = -1;
   void startQueued();
   bool startExport(QueuedExport &job);
+  // The Source monitor's state (see the properties).
+  PlayerController *source_ = nullptr;
+  std::uint32_t source_media_ = 0;
+  bool source_active_ = false;
+  bool source_takes_video_ = true;
+  bool source_takes_audio_ = true;
+  std::optional<Ticks> source_in_, source_out_;
+  std::optional<Ticks> source_seek_;  // a seek waiting for the open to land
+  struct SourceMemory {
+    std::optional<Ticks> in, out;
+    Ticks position = 0;
+  };
+  std::unordered_map<std::uint32_t, SourceMemory> source_memory_;  // by media id
+  [[nodiscard]] Ticks sourceTicks() const;
+  // Places [in, out) of the source at `at` (speed in 64ths) on its targeted
+  // tracks -- `video_track` overriding the picture's target when >= 0 -- as
+  // one undo step, linked; the picture's clip id (or the sound's).
+  std::optional<std::uint32_t> placeSource(Ticks in, Ticks out, Ticks at, std::int32_t speed, bool overwrite,
+                                           int video_track, int audio_track);
   ::wam::BackgroundJob export_job_;
   struct ExportJob {
     std::filesystem::path output;

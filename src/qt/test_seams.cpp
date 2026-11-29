@@ -419,6 +419,13 @@ void reportEditor(const EditorController &editor) {
       .add("markers", int(editor.markers().size()))
       .add("markin", editor.markIn(), 4)
       .add("markout", editor.markOut(), 4)
+      .add("source", editor.sourceMedia())
+      .add("sourceactive", editor.sourceActive())
+      .add("spos", editor.sourcePosition(), 4)
+      .add("sin", editor.sourceIn(), 4)
+      .add("sout", editor.sourceOut(), 4)
+      .add("ssource", editor.sourcePlayer() != nullptr ? QFileInfo(editor.sourcePlayer()->source().toLocalFile()).fileName() : QString())
+      .add("smedia", editor.sourcePlayer() != nullptr && editor.sourcePlayer()->hasMedia())
       .add("status", editor.status());
 }
 
@@ -1116,6 +1123,56 @@ constexpr Verb kVerbs[] = {
              .add("max_ms", max, 1)
              .add("interval_ms", sync->intervals.empty() ? 0.0 : isum / double(sync->intervals.size()), 1);
        });
+     }},
+    // editorsource:<bin index>: open that bin item in the Source monitor.
+    {QLatin1StringView("editorsource"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) {
+         const QVariantList media = e->media();
+         const int index = c.fields.value(1).toInt();
+         if (index >= 0 && index < media.size())
+           e->loadSource(media[index].toMap().value(QStringLiteral("id")).toInt());
+       }
+     }},
+    // editorsourcemark:in|out:<seconds> | editorsourcemark:clear -- move the
+    // source there and mark, as I / O in the Source monitor do.
+    {QLatin1StringView("editorsourcemark"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) {
+         const QString which = c.fields.value(1);
+         if (which == QLatin1String("clear")) {
+           e->sourceClearMarks();
+           return;
+         }
+         e->sourceSeek(c.number(2));
+         if (which == QLatin1String("in")) e->sourceMarkIn();
+         else e->sourceMarkOut();
+       }
+     }},
+    // editormark:in|out:<seconds> -- the timeline's In or Out there (the
+    // playhead moves, as with I / O on the Program monitor).
+    {QLatin1StringView("editormark"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) {
+         e->setPlayhead(c.number(2));
+         if (c.fields.value(1) == QLatin1String("in")) e->setMarkIn();
+         else e->setMarkOut();
+       }
+     }},
+    // editorsourceedit:insert|overwrite|fit -- the three-point edit;
+    // editorsourcetake:<0|1 picture>:<0|1 sound>;
+    // editordropsource:<track>:<seconds> -- the Source monitor dropped there.
+    {QLatin1StringView("editorsourceedit"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) {
+         const QString how = c.fields.value(1);
+         e->sourceEdit(how != QLatin1String("insert"), how == QLatin1String("fit"));
+       }
+     }},
+    {QLatin1StringView("editorsourcetake"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) {
+         e->setSourceTakesVideo(c.fields.value(1) == QLatin1String("1"));
+         e->setSourceTakesAudio(c.fields.value(2) == QLatin1String("1"));
+       }
+     }},
+    {QLatin1StringView("editordropsource"), [](const VerbContext &c) {
+       if (EditorController *e = editorOf(c)) e->dropSource(c.fields.value(1).toInt(), c.number(2));
      }},
     // editorimport:<path>: import into the bin only.
     {QLatin1StringView("editorimport"), [](const VerbContext &c) {

@@ -42,6 +42,7 @@ Item {
     property point pressPoint
     function beginDrag(area, item, x, y) {
         bin.dragProxy.mediaId = item.id;
+        bin.dragProxy.fromSource = false;
         bin.dragProxy.label = item.name;
         bin.dragProxy.seconds = item.title ? 3 : item.duration;
         pressPoint = Qt.point(x, y);
@@ -266,7 +267,7 @@ Item {
                     if (mouse.button === Qt.RightButton)
                         itemMenu.popupFor(row.modelData);
                 }
-                onDoubleClicked: bin.editor.appendToTimeline(row.modelData.id)
+                onDoubleClicked: row.modelData.title ? bin.editor.appendToTimeline(row.modelData.id) : bin.editor.loadSource(row.modelData.id)
                 onPositionChanged: mouse => bin.follow(rowArea, mouse.x, mouse.y)
                 onReleased: bin.dragProxy.carry(false)
                 onCanceled: bin.dragProxy.carry(false)
@@ -359,7 +360,7 @@ Item {
                     if (mouse.button === Qt.RightButton)
                         itemMenu.popupFor(tile.modelData);
                 }
-                onDoubleClicked: bin.editor.appendToTimeline(tile.modelData.id)
+                onDoubleClicked: tile.modelData.title ? bin.editor.appendToTimeline(tile.modelData.id) : bin.editor.loadSource(tile.modelData.id)
                 onPositionChanged: mouse => bin.follow(tileArea, mouse.x, mouse.y)
                 onReleased: bin.dragProxy.carry(false)
                 onCanceled: bin.dragProxy.carry(false)
@@ -399,6 +400,11 @@ Item {
         function popupFor(item) {
             target = item;
             popup();
+        }
+        MenuItem {
+            text: "Open in Source Monitor"
+            enabled: itemMenu.target !== null && !itemMenu.target.title
+            onTriggered: bin.editor.loadSource(itemMenu.target.id)
         }
         MenuItem {
             text: "Append to Timeline"

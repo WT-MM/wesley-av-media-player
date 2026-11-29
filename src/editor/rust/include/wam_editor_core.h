@@ -50,6 +50,19 @@ size_t wam_keys_expression(const double *ats, const double *values, const uint8_
 bool wam_effect_view(double src_w, double src_h, double view_w, double view_h, const int32_t *crop,
                      int32_t rotation_cdeg, bool flip_h, bool flip_v, double *matrix, double *mask, double *size);
 
+/* Three-point editing: marks < 0 are unset. On success returns 0 and writes source in, source out,
+ * timeline at, duration and speed (64ths) to out[5]; otherwise a WAM_THREE_POINT_* refusal. */
+enum {
+  WAM_THREE_POINT_BAD_INPUT = 1,
+  WAM_THREE_POINT_EMPTY_RANGE = 2,
+  WAM_THREE_POINT_FOUR_POINTS = 3,
+  WAM_THREE_POINT_SOURCE_TOO_SHORT = 4,
+  WAM_THREE_POINT_BEFORE_START = 5,
+  WAM_THREE_POINT_SPEED_OUT_OF_RANGE = 6
+};
+int32_t wam_three_point(int64_t source_in, int64_t source_out, int64_t timeline_in, int64_t timeline_out,
+                        int64_t source_duration, int64_t playhead, bool fit_to_fill, int64_t *out);
+
 #ifdef __cplusplus
 }
 #endif
