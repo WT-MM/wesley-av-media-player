@@ -50,7 +50,14 @@ class EditorController final : public QObject {
   Q_PROPERTY(bool exporting READ exporting NOTIFY exportingChanged)
   Q_PROPERTY(int exportFormat READ exportFormat WRITE setExportFormat NOTIFY exportFormatChanged)
   Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
-  // Null until the first preview; QML binds the viewer's MpvVideo to it.
+  // The program viewer is two sessions, A and B, each bound to its own
+  // MpvVideo for good: one plays (activePreview) while the other waits,
+  // paused on the frame at the next cut, and they swap there -- so a cut
+  // between different sources never waits for an open. previewPlayer is the
+  // one playing now.
+  Q_PROPERTY(wam::qt::PlayerController *previewA READ previewA NOTIFY previewPlayerChanged)
+  Q_PROPERTY(wam::qt::PlayerController *previewB READ previewB NOTIFY previewPlayerChanged)
+  Q_PROPERTY(int activePreview READ activePreview NOTIFY previewPlayerChanged)
   Q_PROPERTY(wam::qt::PlayerController *previewPlayer READ previewPlayer NOTIFY previewPlayerChanged)
   // The A1 preview's player (sound only); QML gives it a 1x1 video item,
   // which the native engine needs to start a session.
@@ -90,9 +97,14 @@ public:
   [[nodiscard]] bool playing() const { return playing_; }
   [[nodiscard]] const ::wam::editor::Timeline &timeline() const { return project_.timeline(); }
   [[nodiscard]] PlayerController *previewPlayer() const { return preview_; }
+  [[nodiscard]] PlayerController *previewA() const { return sessions_[0]; }
+  [[nodiscard]] PlayerController *previewB() const { return sessions_[1]; }
+  [[nodiscard]] int activePreview() const { return preview_ != nullptr && preview_ == sessions_[1] ? 1 : 0; }
   [[nodiscard]] PlayerController *audioPlayer() const { return audio_; }
   // Native sessions the editor holds (counted against the window cap).
-  [[nodiscard]] int sessionCount() const { return (preview_ ? 1 : 0) + (audio_ ? 1 : 0); }
+  [[nodiscard]] int sessionCount() const {
+    return (sessions_[0] ? 1 : 0) + (sessions_[1] ? 1 : 0) + (audio_ ? 1 : 0);
+  }
   [[nodiscard]] QVariantList selection() const;
   [[nodiscard]] QVariantMap art() const { return art_->art(); }
   [[nodiscard]] double markIn() const;
@@ -195,6 +207,9 @@ signals:
   void exportProgressChanged();
   // One line per finished import and export, for the test seam's receipts.
   void importFinished(const QString &path, bool ok);
+  // One per cut while playing: whether the pre-cued session took it, and the
+  // milliseconds until the new picture's position first advanced.
+  void cutMeasured(bool swapped, double milliseconds);
   void exportFinished(bool ok, const QString &message);
 
 private:
@@ -224,6 +239,11 @@ private:
   [[nodiscard]] std::optional<::wam::editor::Clip> videoClipAt(Ticks at) const;
   [[nodiscard]] std::optional<::wam::editor::Clip> videoClipAfter(Ticks at) const;
   void cueViewer(const ::wam::editor::Clip &clip, Ticks source_time, bool play);
+  // A cut while playing: the spare session if it waits on this frame,
+  // otherwise an ordinary cue; then the spare is cued for the cut after.
+  void cutTo(const ::wam::editor::Clip &clip, Ticks source_time);
+  void preCueNext();
+  void applySpareCue();
   void applyPendingCue();
   void followViewer();
   void advanceFrom(std::uint32_t clip);
@@ -235,7 +255,20 @@ private:
 
   WindowManager &windows_;
   QQuickWindow *window_ = nullptr;
-  PlayerController *preview_ = nullptr;
+  PlayerController *preview_ = nullptr;  // the session playing now
+  PlayerController *spare_ = nullptr;    // the other one
+  PlayerController *sessions_[2] = {nullptr, nullptr};
+  struct SpareCue {
+    std::uint32_t clip = 0;
+    Ticks source = 0;
+    QUrl url;
+    bool needsSeek = false;  // the compatibility route ignores openAt's start
+  };
+  std::optional<SpareCue> spare_cue_;
+  QElapsedTimer cut_clock_;
+  bool cut_pending_ = false;
+  bool cut_swapped_ = false;
+  double cut_target_ = 0.0;
   PlayerController *audio_ = nullptr;
   std::uint32_t audio_clip_ = 0;
 

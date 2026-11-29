@@ -433,5 +433,26 @@ elif case == 'editortracks':
                             'stream=nb_read_frames', '-of', 'csv=p=0', str(exported)], capture_output=True, text=True, timeout=60)
     check(probe.stdout.strip() == '375', f'12.5 s of frames (the bed runs longest): {probe.stdout}')
     check('rejected an internal lifecycle command' not in log, 'no native route failure')
+elif case == 'editorcuts':
+    # Gap-free preview: four 2 s clips from three sources play through; every
+    # cut must be taken by the pre-cued second session (WAM_TEST_EDITOR_CUT
+    # swapped=1), never by reopening a source. Latency is reported, not
+    # asserted: it is load-sensitive.
+    clips = []
+    for n, pattern in enumerate(['testsrc2', 'testsrc', 'smptebars']):
+        clip = root / f'cut{n}.mp4'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', f'{pattern}=size=320x180:rate=30', '-t', '3',
+                        '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-pix_fmt', 'yuv420p', str(clip)],
+                       check=True, timeout=60)
+        clips.append(clip)
+    steps = ['action:0:openEditor@1500'] + [f'editorimport:{c}@300' for c in clips]
+    for k, (media, end) in enumerate([(0, 2), (1, 4), (2, 6), (0, 8)]):
+        steps += [f'editordrop:{media}:0:{end - 2}@250', f'editortrim:0:{k}:end:{end}@200']
+    steps += ['editorplayhead:0@800', 'editoraction:playPause@1500', 'editorreport@9500']
+    _, reports, _ = run(case, [], ','.join(steps), ms=20000)
+    cuts = of(reports, 'test_editor_cut')
+    print('cuts', cuts, flush=True)
+    check(len(cuts) == 3, f'three cuts: {cuts}')
+    check(all(c['swapped'] == 1 for c in cuts), f'every cut taken by the pre-cued session: {cuts}')
 else:
     raise AssertionError(case)

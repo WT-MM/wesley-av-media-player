@@ -326,6 +326,16 @@ void triggerAction(const VerbContext &c, const QString &name) {
     qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: command not taken:" << name;
 }
 
+// An item by objectName anywhere under `root` in the visual tree (Repeater
+// delegates are visual children only, so findChild misses them).
+QQuickItem *findItem(QQuickItem *root, const QString &name) {
+  if (root == nullptr) return nullptr;
+  if (root->objectName() == name) return root;
+  for (QQuickItem *child : root->childItems())
+    if (QQuickItem *found = findItem(child, name)) return found;
+  return nullptr;
+}
+
 // The editor verbs need the editor; a script that drives one before `editor`
 // gets a named error, not a crash.
 EditorController *editorOf(const VerbContext &c) {
@@ -662,7 +672,8 @@ constexpr Verb kVerbs[] = {
        QQuickWindow *quick = e != nullptr ? e->window() : nullptr;
        if (quick == nullptr) return;
        const auto *viewer = quick->findChild<QQuickItem *>(QStringLiteral("programViewer"));
-       const auto *video = quick->findChild<MpvVideoItem *>(QStringLiteral("programVideo"));
+       const auto *video = qobject_cast<MpvVideoItem *>(
+           findItem(quick->contentItem(), QStringLiteral("programVideo%1").arg(e->activePreview())));
        if (viewer == nullptr || video == nullptr) return;
        const QRectF panel = viewer->mapRectToScene(viewer->boundingRect());
        const QRectF confined = video->confinedRect();
@@ -1067,6 +1078,9 @@ void startCaptionHeartbeat(QGuiApplication &app, PlayerController *player) {
 void watchEditorForTests(EditorController &editor) {
   QObject::connect(&editor, &EditorController::importFinished, &editor, [](const QString &path, bool ok) {
     Report(QLatin1StringView("EDITOR_IMPORT")).add("ok", ok).add("name", QFileInfo(path).fileName());
+  });
+  QObject::connect(&editor, &EditorController::cutMeasured, &editor, [](bool swapped, double milliseconds) {
+    Report(QLatin1StringView("EDITOR_CUT")).add("swapped", swapped).add("ms", milliseconds, 1);
   });
   QObject::connect(&editor, &EditorController::exportFinished, &editor, [&editor](bool ok, const QString &message) {
     Report(QLatin1StringView("EDITOR_EXPORT")).add("ok", ok).add("message", message);

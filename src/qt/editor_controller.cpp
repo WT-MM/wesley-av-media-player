@@ -119,15 +119,18 @@ EditorController::~EditorController() {
   // The ordinary stop path first, while the scene still stands, then the
   // scene (whose video item detaches from a live controller), then the
   // controller -- PlayerWindow's teardown order.
-  for (PlayerController *player : {preview_, audio_})
+  for (PlayerController *player : {sessions_[0], sessions_[1], audio_})
     if (player != nullptr) {
       player->beginTeardown();
       player->stop();
     }
   delete window_;
   window_ = nullptr;
-  delete preview_;
-  preview_ = nullptr;
+  preview_ = spare_ = nullptr;
+  for (PlayerController *&player : sessions_) {
+    delete player;
+    player = nullptr;
+  }
   delete audio_;
   audio_ = nullptr;
 }
@@ -1032,23 +1035,142 @@ void EditorController::pollExport() {
 
 PlayerController *EditorController::ensureViewer() {
   if (preview_ == nullptr) {
-    // The program viewer's own player, counted against the window cap like
-    // a player window (it holds the same native session resources).
-    if (!windows_.reservePreviewSession()) {
-      setStatus(QStringLiteral("Close a player window to preview: the session limit is reached."));
-      return nullptr;
+    // The program viewer's two players, counted against the window cap like
+    // player windows (each holds the same native session resources).
+    for (PlayerController *&session : sessions_) {
+      if (!windows_.reservePreviewSession()) {
+        setStatus(QStringLiteral("Close a player window to preview: the session limit is reached."));
+        break;
+      }
+      session = new PlayerController(this);
+      session->bindSettings(windows_.settings());
+      session->setVolume(windows_.settings().initialVolume());
+      PlayerController *player = session;
+      connect(player, &PlayerController::positionChanged, this, [this, player] {
+        if (player == preview_)
+          followViewer();
+      });
+      for (auto signal : {&PlayerController::durationChanged, &PlayerController::playingChanged,
+                          &PlayerController::loadingChanged, &PlayerController::hasMediaChanged})
+        connect(player, signal, this, [this, player] {
+          if (player == preview_)
+            applyPendingCue();
+          else
+            applySpareCue();
+        });
     }
-    preview_ = new PlayerController(this);
-    preview_->bindSettings(windows_.settings());
-    preview_->setVolume(windows_.settings().initialVolume());
-    connect(preview_, &PlayerController::positionChanged, this, &EditorController::followViewer);
-    connect(preview_, &PlayerController::durationChanged, this, &EditorController::applyPendingCue);
-    connect(preview_, &PlayerController::playingChanged, this, &EditorController::applyPendingCue);
-    connect(preview_, &PlayerController::loadingChanged, this, &EditorController::applyPendingCue);
-    connect(preview_, &PlayerController::hasMediaChanged, this, &EditorController::applyPendingCue);
+    preview_ = sessions_[0];
+    spare_ = sessions_[1];
     emit previewPlayerChanged();
   }
   return preview_;
+}
+
+void EditorController::cutTo(const ed::Clip &clip, Ticks source_time) {
+  const Ticks frame = project_.timeline().rate.frameTicks();
+  const bool ready = spare_ != nullptr && spare_cue_ && spare_cue_->clip == clip.id &&
+                     std::abs(spare_cue_->source - source_time) <= frame && !spare_cue_->needsSeek &&
+                     spare_->hasMedia() && !spare_->loading();
+  cut_clock_.start();
+  cut_pending_ = true;
+  cut_swapped_ = ready;
+  cut_target_ = ed::toSeconds(source_time);
+  if (ready) {
+    // The spare already shows this frame, paused: play it, make it the
+    // program, and park the other one -- no open stands between the cuts.
+    spare_cue_.reset();
+    pending_cue_.reset();
+    spare_->play();
+    std::swap(preview_, spare_);
+    spare_->pause();
+    current_clip_ = clip.id;
+    emit previewPlayerChanged();
+  } else {
+    cueViewer(clip, source_time, true);
+  }
+  preCueNext();
+}
+
+// The next instant the picture changes -- a clip edge on any video track
+// where the topmost clip differs -- and its clip, opened paused on that
+// frame in the spare session.
+void EditorController::preCueNext() {
+  // WAM_TEST_EDITOR_NO_PRECUE: the single-session behaviour, for measuring
+  // what pre-cueing buys (test launches only).
+  static const bool disabled = testSeams() != nullptr && qEnvironmentVariableIsSet("WAM_TEST_EDITOR_NO_PRECUE");
+  if (spare_ == nullptr || current_clip_ == 0 || disabled)
+    return;
+  const auto ref = project_.timeline().findClip(current_clip_);
+  if (!ref)
+    return;
+  const ed::Clip current = project_.timeline().tracks[ref->track].clips[ref->index];
+  std::vector<Ticks> edges;
+  for (const ed::Track &track : project_.timeline().tracks)
+    if (track.kind == ed::TrackKind::Video)
+      for (const ed::Clip &clip : track.clips)
+        for (const Ticks edge : {clip.start, clip.end()})
+          if (edge > playhead_)
+            edges.push_back(edge);
+  std::sort(edges.begin(), edges.end());
+  for (const Ticks edge : edges) {
+    const auto next = videoClipAt(edge);
+    if (!next) {
+      // A gap: the clip after it is the next picture.
+      const auto after = videoClipAfter(edge);
+      if (!after)
+        return;
+      const ed::Clip target = *videoClipAt(after->start);
+      if (target.id == current.id)
+        return;
+      const ed::Media *media = project_.timeline().findMedia(target.media);
+      if (media == nullptr)
+        return;
+      const Ticks source = target.in + (after->start - target.start);
+      if (spare_cue_ && spare_cue_->clip == target.id && spare_cue_->source == source)
+        return;
+      spare_cue_ = SpareCue{target.id, source, QUrl::fromLocalFile(fromUtf8(media->path)), false};
+      break;
+    }
+    if (next->id == current.id)
+      continue;
+    // A split of the playing source plays straight through: no cut.
+    if (next->media == current.media && next->start == current.end() && next->in == current.out)
+      return;
+    const ed::Media *media = project_.timeline().findMedia(next->media);
+    if (media == nullptr)
+      return;
+    const Ticks source = next->in + (edge - next->start);
+    if (spare_cue_ && spare_cue_->clip == next->id && spare_cue_->source == source)
+      return;
+    spare_cue_ = SpareCue{next->id, source, QUrl::fromLocalFile(fromUtf8(media->path)), false};
+    break;
+  }
+  if (!spare_cue_)
+    return;
+  const double seconds = ed::toSeconds(spare_cue_->source);
+  if (spare_->source() == spare_cue_->url && spare_->hasMedia() && !spare_->loading()) {
+    spare_->pause();
+    spare_->seekTo(seconds);
+  } else if (!spare_->openAt(spare_cue_->url, seconds, true)) {
+    static_cast<void>(spare_->open(spare_cue_->url));
+    spare_->pause();
+    spare_cue_->needsSeek = true;
+  } else {
+    spare_cue_->needsSeek = true;  // cleared below if the native route lands it
+  }
+  applySpareCue();
+}
+
+void EditorController::applySpareCue() {
+  if (!spare_cue_ || spare_ == nullptr || !spare_cue_->needsSeek)
+    return;
+  if (spare_->source() != spare_cue_->url || !spare_->hasMedia() || spare_->loading() || spare_->duration() <= 0.0)
+    return;
+  spare_cue_->needsSeek = false;
+  // A native openAt landed on the frame paused; the compatibility route
+  // ignored the start, so it seeks (no native start exists to race).
+  if (!spare_->playingNatively())
+    spare_->seekTo(ed::toSeconds(spare_cue_->source));
 }
 
 // The picture under `at`: the topmost video track's clip there (upper
@@ -1145,6 +1267,11 @@ void EditorController::followViewer() {
   }
   const ed::Clip clip = project_.timeline().tracks[ref->track].clips[ref->index];
   const double position = preview_->position();
+  if (cut_pending_ && preview_->playing() &&
+      position >= cut_target_ + ed::toSeconds(project_.timeline().rate.frameTicks()) / 2) {
+    cut_pending_ = false;
+    emit cutMeasured(cut_swapped_, double(cut_clock_.nsecsElapsed()) / 1e6);
+  }
   const Ticks source = Ticks(std::llround(position * double(ed::kTicksPerSecond)));
   setPlayheadTicks(std::clamp(clip.start + (source - clip.in), clip.start, clip.end()), false);
   if (loop_ && mark_in_ && mark_out_ && playhead_ >= *mark_out_) {
@@ -1153,7 +1280,7 @@ void EditorController::followViewer() {
   }
   // An upper track's clip starting under the playhead takes the picture.
   if (const auto top = videoClipAt(playhead_); top && top->id != clip.id && playhead_ < clip.end() - project_.timeline().rate.frameTicks()) {
-    cueViewer(*top, top->in + (playhead_ - top->start), true);
+    cutTo(*top, top->in + (playhead_ - top->start));
     return;
   }
   // A position is a frame's start time, so the clip's last frame reports
@@ -1186,7 +1313,7 @@ void EditorController::advanceFrom(std::uint32_t id) {
       current_clip_ = under->id;  // a split: the source simply plays on
       return;
     }
-    cueViewer(*under, under->in + (clip.end() - under->start), true);
+    cutTo(*under, under->in + (clip.end() - under->start));
     return;
   }
   // No picture under the cut: a gap, or sound running past the last
@@ -1217,7 +1344,7 @@ void EditorController::tickGap() {
     setPlayheadTicks(next->start, false);
     const auto top = videoClipAt(next->start);
     const ed::Clip &cue = top ? *top : *next;
-    cueViewer(cue, cue.in + (next->start - cue.start), true);
+    cutTo(cue, cue.in + (next->start - cue.start));
     return;
   }
   const Ticks end = loop_ && mark_in_ && mark_out_ ? *mark_out_ : project_.timeline().duration();
@@ -1332,6 +1459,7 @@ void EditorController::play() {
   setPlaying(true);
   if (const auto clip = videoClipAt(playhead_)) {
     cueViewer(*clip, clip->in + (playhead_ - clip->start), true);
+    preCueNext();
     return;
   }
   if (preview_ != nullptr)

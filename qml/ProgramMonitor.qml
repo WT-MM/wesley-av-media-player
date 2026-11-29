@@ -68,13 +68,22 @@ Item {
             color: viewer.showing && layerPresentation ? "transparent" : "#000000"
             antialiasing: true
         }
-        MpvVideo {
-            id: programVideo
-            objectName: "programVideo"
-            anchors.fill: parent
-            controller: viewer.player
-            followsItemRect: true
-            visible: viewer.player !== null
+        // Two sessions (EditorController: previewA/previewB), each with its own
+        // video item for good; the one not playing is collapsed to an empty
+        // rectangle, which hides its layer, and waits on the next cut.
+        Repeater {
+            model: 2
+            MpvVideo {
+                required property int index
+                objectName: "programVideo" + index
+                x: 0
+                y: 0
+                width: monitor.editor.activePreview === index ? viewer.width : 0
+                height: monitor.editor.activePreview === index ? viewer.height : 0
+                controller: index === 0 ? monitor.editor.previewA : monitor.editor.previewB
+                followsItemRect: true
+                Accessible.ignored: true
+            }
         }
         // Action- and title-safe guides (90% and 80% of the frame's
         // letterboxed rectangle).
