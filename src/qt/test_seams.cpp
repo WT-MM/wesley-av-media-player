@@ -10,7 +10,11 @@
 #include "window_manager.hpp"
 
 #include <QAccessible>
+#include <QAbstractItemModel>
 #include <mach/mach.h>
+#include <sys/resource.h>
+#include <chrono>
+#include <mutex>
 #include <QCoreApplication>
 #include <QMetaEnum>
 #include <QDebug>
@@ -779,7 +783,48 @@ constexpr Verb kVerbs[] = {
        QElapsedTimer clock;
        clock.start();
        const QString what = c.fields.value(1);
-       if (what == QLatin1String("open")) e->openProject(QUrl::fromLocalFile(c.tail(2)));
+       bool ok = true;
+       const auto now = [] {
+         return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
+       };
+       const qint64 start = now();
+       if (what == QLatin1String("open")) {
+         ok = e->openProject(QUrl::fromLocalFile(c.tail(2)));
+         if (ok && e->window()) {
+           QObject::connect(e->window(), &QQuickWindow::frameSwapped, e, [start, now] {
+             Report(QLatin1StringView("EDITOR_FIRST_SWAP")).add("ms", double(now() - start) / 1e6);
+           }, Qt::ConnectionType(Qt::SingleShotConnection | Qt::DirectConnection));
+           e->window()->update();
+         }
+       } else if (what == QLatin1String("save")) ok = e->saveProjectAs(QUrl::fromLocalFile(c.tail(2)));
+       else if (what == QLatin1String("soak")) {
+         auto *timer = new QTimer(e);
+         timer->setInterval(100);
+         QObject::connect(timer, &QTimer::timeout, e, [e, step = 0]() mutable {
+           const auto &clips = e->timeline().tracks.front().clips;
+           if (!clips.empty()) {
+             const auto &clip = clips[(std::size_t(++step) * 7919) % clips.size()];
+             e->setPlayhead(editor::toSeconds(clip.start + clip.duration() / 2));
+           }
+         });
+         timer->start();
+         QTimer::singleShot(c.fields.value(2).toInt() * 1000, timer, &QObject::deleteLater);
+       }
+       else if (what == QLatin1String("scrub")) e->setPlayhead(c.number(2));
+       else if (what == QLatin1String("insert")) ok = e->dropMedia(1, 0, e->duration());
+       else if (what == QLatin1String("trim") || what == QLatin1String("ripple")) {
+         const auto &track = e->timeline().tracks.front();
+         ok = !track.clips.empty();
+         if (ok) {
+           const auto &clip = track.clips.front();
+           ok = what == QLatin1String("trim") ? e->trimClipEnd(int(clip.id), editor::toSeconds(clip.end()) - 1)
+                                               : e->rippleTrim(int(clip.id), false, 1);
+         }
+       } else if (what == QLatin1String("undo")) {
+         ok = e->canUndo();
+         e->undo();
+       }
        else if (what == QLatin1String("autosave")) e->autosaveNow();
        else if (what == QLatin1String("build")) static_cast<void>(e->buildTracksForTest());
        else if (what == QLatin1String("modelonly"))
@@ -798,7 +843,16 @@ constexpr Verb kVerbs[] = {
        mach_task_basic_info_data_t info{};
        mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
        task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &count);
+       int rows = 0;
+       for (int i = 0; i < int(e->timeline().tracks.size()); ++i)
+         if (auto *model = qobject_cast<QAbstractItemModel *>(e->clipModel(i))) rows += model->rowCount();
+       struct rusage usage{};
+       getrusage(RUSAGE_SELF, &usage);
+       const auto micros = [](timeval t) { return qint64(t.tv_sec) * 1000000 + t.tv_usec; };
        Report(QLatin1StringView("EDITOR_PERF"))
+           .add("rows", rows).add("ok", ok).add("clips", e->clipCount()).add("start_ns", start)
+           .add("cpu_us", micros(usage.ru_utime) + micros(usage.ru_stime))
+           .add("peak_mb", double(usage.ru_maxrss) / 1048576.0)
            .add("what", what)
            .add("ms", ms, 1)
            .add("rss_mb", double(info.resident_size) / 1048576.0, 1)
@@ -934,22 +988,24 @@ constexpr Verb kVerbs[] = {
        if (lanes == nullptr || timeline == nullptr) return;
        struct Bench {
          QElapsedTimer clock;
+         std::mutex lock;
          std::vector<qint64> swaps;
          int ticks = 0;
        };
        auto bench = std::make_shared<Bench>();
        bench->clock.start();
        const auto swapped = QObject::connect(quick, &QQuickWindow::frameSwapped, quick,
-                                             [bench] { bench->swaps.push_back(bench->clock.nsecsElapsed()); },
+                                             [bench] { std::lock_guard guard(bench->lock); bench->swaps.push_back(bench->clock.nsecsElapsed()); },
                                              Qt::DirectConnection);
        auto *timer = new QTimer(quick);
        timer->setTimerType(Qt::PreciseTimer);
        timer->setInterval(16);
        const bool zoom = c.fields.value(2) != QLatin1String("scroll");
-       QObject::connect(timer, &QTimer::timeout, quick, [lanes, timeline, bench, zoom] {
+       QObject::connect(timer, &QTimer::timeout, quick, [quick, lanes, timeline, bench, zoom] {
          const double width = lanes->property("contentWidth").toDouble() - lanes->width();
          const double x = std::fmod(bench->ticks * 23.0, std::max(1.0, width));
          lanes->setProperty("contentX", x);
+         quick->update();
          if (++bench->ticks % 30 == 0 && zoom)
            QMetaObject::invokeMethod(timeline, "zoomBy", Q_ARG(QVariant, (bench->ticks / 30) % 2 ? 1.6 : 1 / 1.6));
        });
@@ -959,6 +1015,7 @@ constexpr Verb kVerbs[] = {
          timer->stop();
          timer->deleteLater();
          QObject::disconnect(swapped);
+         std::lock_guard guard(bench->lock);
          std::vector<double> gaps;
          for (std::size_t i = 1; i < bench->swaps.size(); ++i)
            gaps.push_back(double(bench->swaps[i] - bench->swaps[i - 1]) / 1e6);
@@ -969,7 +1026,7 @@ constexpr Verb kVerbs[] = {
          Report(QLatin1StringView("EDITOR_BENCH"))
              .add("frames", int(bench->swaps.size())).add("ticks", bench->ticks)
              .add("mean_ms", gaps.empty() ? 0.0 : total / double(gaps.size()), 2)
-             .add("p95_ms", at(0.95), 2).add("max_ms", gaps.empty() ? 0.0 : gaps.back(), 2);
+             .add("p50_ms", at(0.50), 2).add("p99_ms", at(0.99), 2).add("p95_ms", at(0.95), 2).add("max_ms", gaps.empty() ? 0.0 : gaps.back(), 2);
          Q_UNUSED(quick);
        });
      }},

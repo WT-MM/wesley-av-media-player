@@ -1,0 +1,75 @@
+// Headless production parser, edit/undo and writer. Count heap calls in the
+// operations as well as time so a busy CI host can enforce a stable budget.
+#include "editor/timeline.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <new>
+
+namespace {
+std::size_t allocations;
+}
+
+void* operator new(std::size_t bytes) {
+  if (void* p = std::malloc(bytes ? bytes : 1)) {
+    ++allocations;
+    return p;
+  }
+  throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+
+namespace {
+using namespace wam::editor;
+
+Timeline fixture(int clips, int lanes) {
+  Timeline t;
+  t.next_id = 2;
+  t.media.push_back(Media{1, "/synthetic/video.mp4", 6*kTicksPerSecond, true, false, 320, 180});
+  for (int lane = 0; lane < lanes; ++lane) {
+    auto& track = t.tracks.emplace_back();
+    track.id = t.next_id++;
+    for (int i = 0; i < clips / lanes + (lane < clips % lanes); ++i)
+      track.clips.push_back(Clip{t.next_id++, 1, 0, 4*kTicksPerSecond, i*5*kTicksPerSecond});
+  }
+  return t;
+}
+
+template<class F>
+std::size_t measure(const char* op, F run) {
+  const auto initial = allocations;
+  const auto start = std::chrono::steady_clock::now();
+  if (!run()) {
+    std::fprintf(stderr, "operation refused: %s\n", op);
+    std::exit(1);
+  }
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  const auto count = allocations - initial;
+  std::printf(" %s=%.3fms/%zu", op, ms, count);
+  return count;
+}
+}
+
+int main() {
+  for (int clips : {10, 1000, 20000}) {
+    for (int lanes : {4, 16, 64}) {
+      const auto input = serialize(fixture(clips, lanes));
+      Project p;
+      std::printf("%d clips %d tracks", clips, lanes);
+      measure("parse", [&] {
+        auto t = parse(input);
+        if (t) p.reset(std::move(*t));
+        return bool(t);
+      });
+      const auto id = p.timeline().tracks[0].clips.front().id;
+      measure("trim", [&] { return p.trimEnd(id, 3*kTicksPerSecond); });
+      measure("undo", [&] { return p.undo(); });
+      measure("ripple", [&] { return p.rippleTrimEnd(id, -kTicksPerSecond); });
+      measure("insert", [&] { return p.appendClip(0, 1, 0, kTicksPerSecond).has_value(); });
+      measure("serialize", [&] { return !serialize(p.timeline()).empty(); });
+      std::puts("");
+    }
+  }
+}

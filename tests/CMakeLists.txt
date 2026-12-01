@@ -487,6 +487,8 @@ add_test(NAME jobs COMMAND wam_jobs_test)
 
 # The timeline editor's project model, Qt-free: operations, undo/redo and the
 # project file, unit-tested and property-tested (tests/support/property.hpp).
+add_executable(wam_editor_model_bench ../benchmarks/editor_model_bench.cpp)
+target_link_libraries(wam_editor_model_bench PRIVATE wam_app_core)
 add_executable(wam_timeline_test timeline_test.cpp)
 target_link_libraries(wam_timeline_test PRIVATE wam_app_core)
 add_test(NAME timeline COMMAND wam_timeline_test)
