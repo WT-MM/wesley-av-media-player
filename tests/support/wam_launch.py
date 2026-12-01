@@ -33,12 +33,17 @@ def seam_env(home, run_id=None, asset_sha256='0' * 64, candidate_id='1' * 64, **
 
     WAM_* variables inherited from the caller are dropped: a stray seam in the
     shell would silently change the run. Window placement can be supplied
-    by the caller and an individual test can override it."""
+    by the caller. In all-window mode a test may still choose its window size."""
     env = {k: v for k, v in os.environ.items() if not k.startswith('WAM_')}
     env.update(identity_env(run_id, asset_sha256, candidate_id), HOME=str(home),
                XDG_CONFIG_HOME=str(Path(home) / '.config'), WAM_TEST_BACKGROUND='1', WAM_TEST_MUTED='1',
                WAM_TEST_GEOMETRY=os.environ.get('WAM_TEST_GEOMETRY', '480x270+2400+1000'),
                WAM_TEST_ALL_WINDOW_GEOMETRY=os.environ.get('WAM_TEST_ALL_WINDOW_GEOMETRY', '0'))
+    if env['WAM_TEST_ALL_WINDOW_GEOMETRY'] == '1' and 'WAM_TEST_GEOMETRY' in extra:
+        size = str(extra['WAM_TEST_GEOMETRY']).split('+', 1)[0]
+        _, separator, position = env['WAM_TEST_GEOMETRY'].partition('+')
+        if separator:
+            extra['WAM_TEST_GEOMETRY'] = size + '+' + position
     env.update({key: str(value) for key, value in extra.items()})
     return env
 

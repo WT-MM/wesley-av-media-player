@@ -39,6 +39,7 @@ namespace wam::macos_window_chrome {
 // AppKit parks every window, including dialogs and popups, behind the desktop's
 // ordinary windows. Call before constructing the first player window.
 void adoptBackgroundLaunchPolicy();
+QRect parkedBackgroundGeometry(QRect requested);
 void orderBehindDesktopWindows(QWindow *window);
 
 // Hides the whole application, the way Cmd-H does: every window goes away at

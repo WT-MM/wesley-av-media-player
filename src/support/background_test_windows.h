@@ -4,25 +4,30 @@
 #import <objc/runtime.h>
 #include <stdio.h>
 
+static inline NSPoint WAMBackgroundWindowCorner(NSScreen *screen) {
+  // WAM_TEST_GEOMETRY uses Qt desktop points measured from the top left.
+  // Keep part of the window on the primary screen, with at most 32 points
+  // exposed on each axis. Retain the sizes required by individual tests.
+  NSRect area = screen.visibleFrame;
+  int w, h, x, y;
+  NSPoint corner = NSMakePoint(NSMaxX(area) - 16, NSMinY(area) + 16);
+  NSString *geometry = NSProcessInfo.processInfo.environment[@"WAM_TEST_GEOMETRY"];
+  if (geometry && sscanf(geometry.UTF8String, "%dx%d+%d+%d", &w, &h, &x, &y) == 4) {
+    corner.x = MAX(NSMaxX(area) - 32, MIN(x, NSMaxX(area) - 8));
+    corner.y = MIN(NSMinY(area) + 32, MAX(NSMaxY(screen.frame) - y, NSMinY(area) + 8));
+  }
+  return corner;
+}
+
 static inline void WAMInstallBackgroundWindowParking(void) {
   NSDictionary *env = NSProcessInfo.processInfo.environment;
   if (![env[@"WAM_TEST_BACKGROUND"] boolValue] || ![env[@"WAM_TEST_ALL_WINDOW_GEOMETRY"] boolValue]) return;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyProhibited];
-    // WAM_TEST_GEOMETRY uses Qt desktop points measured from the top left.
-    // Keep part of the window on the primary screen, with at most 32 points
-    // exposed on each axis. Retain the sizes required by individual tests.
     NSScreen *screen = NSScreen.screens.firstObject;
     if (!screen) return;
-    NSRect area = screen.visibleFrame;
-    int w, h, x, y;
-    NSPoint corner = NSMakePoint(NSMaxX(area) - 16, NSMinY(area) + 16);
-    NSString *geometry = env[@"WAM_TEST_GEOMETRY"];
-    if (geometry && sscanf(geometry.UTF8String, "%dx%d%d%d", &w, &h, &x, &y) == 4) {
-      corner.x = MAX(NSMaxX(area) - 32, MIN(x, NSMaxX(area) - 8));
-      corner.y = MIN(NSMinY(area) + 32, MAX(NSMaxY(screen.frame) - y, NSMinY(area) + 8));
-    }
+    const NSPoint corner = WAMBackgroundWindowCorner(screen);
 
     // Qt creates the player, dialogs and popup windows through different
     // paths. Apply the rule at AppKit's ordering and frame boundaries so a

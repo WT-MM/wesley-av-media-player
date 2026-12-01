@@ -622,6 +622,14 @@ bool interactiveResizeActive(QWindow *window) {
   return lock.armed && lock.window == nsWindow;
 }
 
+QRect parkedBackgroundGeometry(QRect requested) {
+  if (NSScreen *screen = NSScreen.screens.firstObject) {
+    const NSPoint corner = WAMBackgroundWindowCorner(screen);
+    requested.moveTopLeft(QPoint(qRound(corner.x), qRound(NSMaxY(screen.frame) - corner.y)));
+  }
+  return requested;
+}
+
 void adoptBackgroundLaunchPolicy() {
   NSApplication *application = NSApp;
   if (application == nil)

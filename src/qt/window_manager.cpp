@@ -418,7 +418,13 @@ PlayerWindow *WindowManager::createWindow() {
       // applied again on the next event-loop passes because QML's own sizing
       // (windowHugsVideo, the first frame's natural size) settles after this
       // point and would otherwise overwrite it.
-      const QRect parked = *seams->geometry;
+      QRect parked = *seams->geometry;
+#if defined(Q_OS_MACOS)
+      // Qt also caches the requested position. Use the AppKit parking point
+      // so an animated fill/restore reports the same frame before and after.
+      if (seams->background && seams->allWindowGeometry)
+        parked = ::wam::macos_window_chrome::parkedBackgroundGeometry(parked);
+#endif
       const auto apply = [quick, parked] {
         quick->setGeometry(parked);
       };
