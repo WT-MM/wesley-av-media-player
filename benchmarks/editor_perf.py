@@ -6,6 +6,7 @@ from pathlib import Path
 import statistics
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests/support'))
 import wam_launch
@@ -57,8 +58,7 @@ def probe_budget(options, media):
 
 
 def cold_video(app, root, project, existing):
-    home = root / 'cold-home'
-    home.mkdir(exist_ok=True)
+    home = root if existing else Path(tempfile.mkdtemp(prefix='cold-home-', dir=root))
     script = (f'action:0:openEditor@500,editorperf:open:{project}@600,editoraction:playPause@1,'
               'editorperf:cold_sample@1000,editorplayhead:4.5@100,editorperf:gap_sample@1200')
     env = wam_launch.seam_env(home, WAM_TEST_WINDOW_SCRIPT=script, WAM_TEST_QUIT_AFTER_MS=5000)
@@ -94,8 +94,7 @@ def measure(options, clips, tracks, media):
             steps.append(('editorperf:growth', sample * 1000))
             seconds -= sample
     duration = sum(delay for _, delay in steps) + 2000
-    home = root / 'home'
-    home.mkdir(exist_ok=True)
+    home = root if options.analyze_existing else Path(tempfile.mkdtemp(prefix='home-', dir=root))
     env = wam_launch.seam_env(home, WAM_TEST_WINDOW_SCRIPT=','.join(f'{s}@{d}' for s, d in steps),
                               WAM_TEST_QUIT_AFTER_MS=duration)
     log_path = root / 'run.log'
@@ -120,7 +119,7 @@ def measure(options, clips, tracks, media):
         return (min(times) - start) / 1e6 if times else None
     idle = next((r["swaps"] for r in reports if r.get("record") == "test_editor_idle"), None)
     video, active_decoders, gap_decoders = cold_video(options.app, root, project, options.analyze_existing)
-    result = dict(sources=options.sources, display_hz=refresh['display_hz'], refresh_frames=refresh['frames'],
+    result = dict(sources=options.sources, display_hz=refresh['display_hz'], refresh_frames=refresh['frames'], refresh_hz=refresh.get('observed_hz'),
                   refresh_p50_ms=refresh['p50_ms'] if refresh['frames'] >= 2 else None,
                   refresh_p99_ms=refresh['p99_ms'] if refresh['frames'] >= 2 else None,
                   first_video_ms=video, active_decoders=active_decoders, gap_decoders=gap_decoders, idle_swaps=idle, clips=clips, tracks=tracks, open_ms=ops['open']['ms'], first_swap_ms=first,
@@ -166,6 +165,10 @@ if __name__ == '__main__':
     parser.add_argument('--analyze-existing', action='store_true', help='recompute metrics from completed app logs')
     parser.add_argument('--budget', action='store_true')
     opts = parser.parse_args()
+    if not 1 <= opts.sources <= 1000 or opts.soak < 0:
+        parser.error('use 1–1000 sources and a nonnegative soak duration')
+    if any(not (1 <= clips < 32768 and 1 <= tracks <= 64) for clips, tracks in opts.size or []):
+        parser.error('use 1–32767 clips and 1–64 tracks (the benchmark inserts one clip)')
     opts.output = opts.output.resolve()
     opts.output.mkdir(parents=True, exist_ok=True)
     media = opts.output / 'generated.mp4'

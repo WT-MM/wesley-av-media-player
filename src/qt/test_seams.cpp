@@ -1056,6 +1056,7 @@ constexpr Verb kVerbs[] = {
          for (double g : gaps) total += g;
          Report(refresh ? QLatin1StringView("EDITOR_REFRESH") : QLatin1StringView("EDITOR_BENCH"))
              .add("display_hz", quick->screen()->refreshRate())
+             .add("observed_hz", total > 0 ? 1000. * gaps.size() / total : 0.)
              .add("frames", int(bench->swaps.size())).add("ticks", bench->ticks)
              .add("mean_ms", gaps.empty() ? 0.0 : total / double(gaps.size()), 2)
              .add("p50_ms", at(0.50), 2).add("p99_ms", at(0.99), 2).add("p95_ms", at(0.95), 2).add("max_ms", gaps.empty() ? 0.0 : gaps.back(), 2);
