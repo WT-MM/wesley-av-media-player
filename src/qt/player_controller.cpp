@@ -22,6 +22,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <algorithm>
@@ -219,8 +220,13 @@ PlayerController::~PlayerController() {
   if (export_)
     ::wam::removeExportStagingFile(export_->staging);
   caption_service_->cancel();
-  // Swift teardown and subprocess joins must not block window destruction.
-  std::thread([service = std::move(caption_service_)] { service->wait(); }).detach();
+  // Closing a window must not wait for Swift teardown or a subprocess. Qt
+  // drains its pool before process exit, so Windows cannot terminate the
+  // cleanup thread inside winpthreads while DLLs still need its TLS lock.
+  if (QCoreApplication::instance() && !QCoreApplication::closingDown()) {
+    QThreadPool::globalInstance()->start(
+        [service = std::move(caption_service_)] { service->wait(); });
+  }
   native_.reset();
   mpv_.detachOwner();
 }
