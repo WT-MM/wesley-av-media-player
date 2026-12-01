@@ -24,6 +24,11 @@ with (a.output/'log.txt').open('w') as log:
 rows=[json.loads(line) for line in metrics.read_text().splitlines()] if metrics.exists() else []
 errors=[]
 if rc!=0:errors.append(f'host rc={rc}')
+expected_window = f"test_window {env['WAM_TEST_GEOMETRY']} active=0 key=0"
+window_reports = [line for line in (a.output/'log.txt').read_text().splitlines()
+                  if line.startswith('test_window ')]
+if window_reports != [expected_window]:
+    errors.append(f'expected {expected_window}, observed {window_reports}')
 closed=[r for r in rows if r['kind']==2 and r['state']==9 and r['result']==0 and not r['retiring'] and r['charged_sessions']==0]
 if a.quarantine:
  if not any(r['kind']==2 and r['result']==4 and r['retiring'] and r['charged_sessions']>0 for r in rows):errors.append('no charged quarantine result')
