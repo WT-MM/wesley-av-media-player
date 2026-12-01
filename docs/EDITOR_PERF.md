@@ -68,6 +68,24 @@ Both builds ran a parked 960 × 600 editor on the same 120 Hz Retina display. Th
 
 At 20,000 clips the optimized refresh-driven run averaged 119.0 Hz. Its 14.68 ms p99 exceeded the 8.33 ms refresh interval. The control produced only 30 swaps over the scrolling pass. The extra refresh-driven pass also raised the control process high-water mark beyond the earlier input-paced baseline. The 1,000-clip fixture keeps more detailed delegates visible than the dense 20,000-clip overview, which explains why RSS need not increase with project size. Idle editor swaps were zero in all nine configurations. Across the three 20,000-clip track counts, open took 44–57 ms, idle RSS was 183–193 MiB and the refresh-driven pass averaged 118–119 Hz.
 
+## Integrated editor
+
+The optimized branch incorporated the published editor revision `e8c95f8c` in `818370b8`. The following independent run includes its native parking, project-frame fitting and capture changes. It ran while other tests were active. The earlier matched results above retain their original workload and control.
+
+| Clips / tracks | Open ms | Timeline / cold video ms | Refresh p50 / p99 ms | Observed Hz | Idle CPU | Idle / peak MiB | Scrub draw ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 10 / 4 | 28.0 | 42.5 / 143.7 | 8.30 / 11.92 | 120.0 | 0.24% | 167.6 / 189.8 | 15.06 |
+| 10 / 16 | 28.6 | 40.8 / 147.5 | 8.30 / 13.58 | 119.1 | 0.20% | 162.0 / 177.5 | 10.61 |
+| 10 / 64 | 49.7 | 60.8 / 161.1 | 8.29 / 12.03 | 119.9 | 0.23% | 168.8 / 184.6 | 6.39 |
+| 1,000 / 4 | 34.6 | 47.8 / 162.2 | 8.31 / 10.91 | 120.0 | 0.22% | 169.0 / 184.1 | 7.33 |
+| 1,000 / 16 | 38.4 | 51.7 / 197.0 | 8.28 / 12.83 | 120.2 | 0.20% | 274.4 / 287.8 | 6.45 |
+| 1,000 / 64 | 39.8 | 53.7 / 193.1 | 8.29 / 12.31 | 120.1 | 0.23% | 202.9 / 220.6 | 11.71 |
+| 20,000 / 4 | 43.0 | 55.5 / 198.3 | 8.30 / 12.15 | 120.0 | 0.17% | 184.3 / 204.5 | 10.20 |
+| 20,000 / 16 | 53.6 | 66.3 / 183.2 | 8.32 / 12.10 | 119.7 | 0.18% | 184.2 / 204.4 | 8.05 |
+| 20,000 / 64 | 50.5 | 64.9 / 169.0 | 8.31 / 12.74 | 119.9 | 0.24% | 198.2 / 208.1 | 8.49 |
+
+At 20,000 clips / 64 tracks, append, ripple trim, trim and undo took 6.92, 2.94, 4.00 and 1.85 ms respectively. Save took 5.16 ms. The eight-source soak delivered 6,299 seeks and 3,009 native draws. RSS was 215.7 MiB after warmup, peaked at 219.8 MiB among the ten minute samples and ended at 191.9 MiB. Single unlinked lifts and ripple deletes subsequently used three C++ heap calls each at 20,000 clips, including the deletion request vector.
+
 ## Measurements between changes
 
 These iterations used the original input-paced driver on the 20,000-clip / 64-track project. They predate the parked control and refresh-driven workload above, so compare within this table.
@@ -83,7 +101,7 @@ These iterations used the original input-paced driver on the 20,000-clip / 64-tr
 
 ## Where the work went
 
-- The view searches sorted lane times, loads rows only for visible lanes and switches above 64 visible clips per lane to one reusable scene-graph mesh. Geometry is bounded by viewport columns. The lane budget places 20,000 clips into 800 columns and checks geometry coordinate count, zero detailed rows in the overview, zero resets for local edits, one changed row for a trim and no repeated row materialization for an unchanged span.
+- The view searches sorted lane times, loads rows only for visible lanes and switches above 64 visible clips per lane to one reusable scene-graph mesh. Geometry is bounded by viewport columns. The lane budget places 20,000 clips into 800 columns and checks geometry coordinate count, zero detailed rows in the overview, zero resets for local edits, one changed row for a trim and no repeated row materialization for an unchanged span. The end-to-end budget counts actual clip items in the QML visual tree and compares them with the visible model rows in both detail and overview modes.
 - The clip identity index and inverse edit records remove whole-project validation and serialization from simple edits. At 20,000 clips / 64 tracks, model-only trim went from 120,742 C++ heap calls to 2, ripple trim from 140,759 to 2, append from 140,767 to 3 and undo from 157 to 2. Building the index increased parse work from 7.07 ms / 141,462 calls to 8.24 ms / 222,083 calls. The complete project still has to be read and saved.
 - The editor stops repainting and autosaving once settled. Playback looks up clips by time, reuses compositor geometry and title bindings, and samples keyframes in Rust without a heap allocation. Metadata probing and media art run off the UI thread with concurrency limits. Filmstrips and waveforms load on demand through a 16 MiB decoded sheet LRU, an 8 MiB peak cache and a 512 MiB disk cache. Live scene textures and decoder surfaces are additional memory.
 - Program uses the current decoder and pre-cues a cut up to three seconds ahead. A seek into a gap releases the parked decoders. The cold test observed one active and zero in the gap at every size. Native GPU tests check IOSurface identity through GL composition and output.
@@ -110,4 +128,4 @@ python3 benchmarks/editor_perf.py --app "$b/WAM.app/Contents/MacOS/WAM" --output
 ctest --test-dir "$b" -R 'editor_(model|lane|art_cache|viewport)_budget' --output-on-failure
 ```
 
-Both harnesses default to all nine clip/track combinations. The headless executable exercises those clip/track combinations and prints elapsed milliseconds and C++ heap calls per operation. The macOS harness saves the fixture, app log, saved project and JSON result for each size. Repeat `--size CLIPS TRACKS` to choose additional combinations. The growth run scrubs different clips at 10 Hz for 30 seconds of warmup plus the requested interval, samples RSS every minute and checks a 32 MiB growth allowance.
+Both harnesses default to all nine clip/track combinations. The headless executable prints elapsed milliseconds and C++ heap calls per operation. The macOS harness saves the fixture, app log, saved project and JSON result for each size. Repeat `--size CLIPS TRACKS` to choose additional combinations. The growth run scrubs different clips at 10 Hz for 30 seconds of warmup plus the requested interval, samples RSS every minute and checks a 32 MiB growth allowance.
