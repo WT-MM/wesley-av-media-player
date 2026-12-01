@@ -525,6 +525,15 @@ QtObject {
         checked: actions.view.maximized !== ""
         onActivated: actions.view.toggleMaximized()
     }
+    readonly property PlayerActions.Command terminal: PlayerActions.Command {
+        text: "Terminal"
+        key: Qt.platform.os === "osx" ? "Meta+`" : "Ctrl+`"
+        keyName: "Ctrl+`"
+        enabled: Qt.platform.os !== "windows"
+        checkable: true
+        checked: actions.view.terminalShown
+        onActivated: actions.view.toggleTerminal()
+    }
     readonly property PlayerActions.Command tracksSmall: PlayerActions.Command {
         text: "Small Tracks"
         onActivated: actions.view.setTrackHeights(40)
@@ -557,7 +566,7 @@ QtObject {
         deselect, moveEarlier, moveLater, addDissolve, removeDissolve, linkClips, unlinkClips, addTitle,
         addVideoTrack, addAudioTrack, undo, redo, importMedia, newProject, openProject, saveProject,
         saveProjectAs, relinkMedia, collectFiles, exportMovie, zoomIn, zoomOut, zoomToFit, themeDark, themeLight, themeSystem, safeMargins,
-        binList, binGrid, inspector, closeEditor, gettingStarted, maximizePanel, tracksSmall, tracksMedium, tracksLarge, exportEdl, importEdl, archiveProject
+        binList, binGrid, inspector, closeEditor, gettingStarted, maximizePanel, terminal, tracksSmall, tracksMedium, tracksLarge, exportEdl, importEdl, archiveProject
     ]
     readonly property var keyed: all.filter(command => command.key.length > 0)
 }

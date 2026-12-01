@@ -387,6 +387,7 @@ Platform.MenuBar {
         EditorMenuItem { name: "zoomOut" }
         EditorMenuItem { name: "zoomToFit" }
         EditorMenuItem { name: "maximizePanel" }
+        EditorMenuItem { name: "terminal" }
         Platform.Menu {
             title: "Appearance"
             EditorMenuItem { name: "themeDark" }

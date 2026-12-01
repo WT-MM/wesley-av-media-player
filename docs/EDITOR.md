@@ -60,6 +60,8 @@ Read against the captures `editor-scratch/final-{1440,1920}-{light,dark}.png`
   bow-tie markers.
 - **Status bar.** The last message, the project format and clip count.
 
+The resizable **View > Terminal** dock opens a login shell in the saved project folder. Its bundled `wamctl` command reads and edits the timeline. [Agent interface](EDITOR_AGENT.md)
+
 ### Working
 
 | | |
@@ -186,6 +188,7 @@ steps; it goes away once there is a clip, and **Help > Getting Started**
 | - | Zoom Out |
 | \ | Zoom to Fit |
 | \` | Maximise Panel Under Pointer |
+| Ctrl+\` | Terminal |
 <!-- shortcuts:end -->
 
 ## What it is made of

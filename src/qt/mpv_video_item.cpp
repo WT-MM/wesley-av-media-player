@@ -5,6 +5,9 @@
 #include "player_controller.hpp"
 #include "player_core_p.hpp"
 #include "wam_editor_core.h"
+#ifdef Q_OS_UNIX
+#include "editor_terminal.hpp"
+#endif
 
 #if defined(Q_OS_MACOS)
 #include "qt/macos/qt_gl_video_item.hpp"
@@ -502,6 +505,9 @@ void registerWamQtTypes() {
     qmlRegisterUncreatableType<PlayerController>(
         "Wam", 1, 0, "PlayerController",
         "PlayerController is provided by the WAM application");
+#ifdef Q_OS_UNIX
+    qmlRegisterType<EditorTerminal>("Wam", 1, 0, "TerminalSurface");
+#endif
     qmlRegisterType<EditorOverview>("Wam", 1, 0, "EditorOverview");
     qmlRegisterType<MpvVideoItem>("Wam", 1, 0, "MpvVideo");
   });

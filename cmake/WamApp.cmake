@@ -79,6 +79,8 @@ set(WAM_APP_SOURCES
 )
 
 if(UNIX)
+  list(APPEND WAM_APP_SOURCES src/qt/editor_terminal.cpp src/qt/editor_terminal.hpp)
+  set(wam_terminal_qml qml/EditorTerminalDock.qml)
   add_executable(wamctl src/cli/wamctl.cpp)
   target_include_directories(wamctl PRIVATE src)
   target_link_libraries(wamctl PRIVATE Qt6::Core Qt6::Network)
@@ -140,6 +142,7 @@ qt_add_qml_module(wam
     qml/ActionMenuItem.qml
     qml/RateSlider.qml
     qml/EditorWindow.qml
+    ${wam_terminal_qml}
     qml/EditorActions.qml
     qml/EditorTheme.qml
     qml/EditorIcon.qml

@@ -574,6 +574,7 @@ target_include_directories(wam_app_test_seams PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(wam_app_test_seams PUBLIC WAM_QT_TEST_SEAMS=1)
 target_compile_options(wam_app_test_seams PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(wam_app_test_seams PUBLIC
+  $<TARGET_NAME_IF_EXISTS:wam_rust_wam_terminal>
   Qt6::Core
   Qt6::Gui
   Qt6::Qml

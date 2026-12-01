@@ -61,6 +61,23 @@ Window {
     property bool safeMargins: false
     property string binMode: "list"
     property bool inspectorShown: true
+    property bool terminalShown: false
+    property int terminalHeight: 220
+    readonly property bool terminalFocused: terminalShown && activeFocusItem !== null && activeFocusItem.objectName === "terminalSurface"
+    property Item terminalOpener
+    function toggleTerminal() {
+        if (terminalShown) {
+            terminalShown = false;
+            (terminalOpener && terminalOpener.visible ? terminalOpener : timeline).forceActiveFocus();
+        } else {
+            terminalOpener = activeFocusItem;
+            terminalShown = true;
+            if (!terminalDock.active)
+                terminalDock.active = true;
+            if (terminalDock.item)
+                terminalDock.item.focusShell();
+        }
+    }
     // The Getting started card: shown on an empty editor until dismissed.
     property bool welcomeDismissed: false
     // ` maximises the panel under the pointer (and again restores).
@@ -149,6 +166,7 @@ Window {
             context: Qt.WindowShortcut
             autoRepeat: modelData.autoRepeat
             enabled: modelData.enabled && !(bare && root.typing) && !exportSheet.opened
+                     && (!root.terminalFocused || modelData === root.actions.terminal)
             onActivated: modelData.trigger()
         }
     }
@@ -325,7 +343,7 @@ Window {
         anchors.topMargin: titleBand.height
         anchors.leftMargin: 6
         anchors.rightMargin: 6
-        anchors.bottomMargin: statusBar.height
+        anchors.bottomMargin: statusBar.height + terminalDock.height
         handle: Splitter {
             vertical: true
         }
@@ -417,6 +435,23 @@ Window {
                 onLaneHeightsEdited: heights => remembered.laneHeights = JSON.stringify(heights)
             }
         }
+    }
+
+    Loader {
+        id: terminalDock
+        objectName: "terminalLoader"
+        active: false
+        visible: root.terminalShown
+        focus: root.terminalShown
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: 6
+        anchors.rightMargin: 6
+        anchors.bottom: statusBar.top
+        height: visible && !(item && item.floating) ? Math.max(100, Math.min(root.height - 450, root.terminalHeight)) : 0
+        source: "EditorTerminalDock.qml"
+        property var host: root
+        onLoaded: item.focusShell()
     }
 
     // ---- Status bar --------------------------------------------------------------
