@@ -1331,15 +1331,15 @@ constexpr Verb kVerbs[] = {
     {QLatin1StringView("editorgrab"), [](const VerbContext &c) {
        if (auto *e = editorOf(c); e && e->window()) captureEditor(e->window(), c.tail(1), false);
      }},
-    // editorframegrab:<composited|qml>:<source seconds>:<path>. A cold
-    // fallback may open after the script reaches this step. Wait for the
-    // decoder's draw and clock, within the launch's existing quit deadline.
-    {QLatin1StringView("editorframegrab"), [](const VerbContext &c) {
+    // editorframeexport:<composited|qml>:<source seconds>:<output stem>.
+    // Capture the displayed frame, export the same edit, then quit when the
+    // encoder finishes. The launch timeout also bounds a stalled decoder.
+    {QLatin1StringView("editorframeexport"), [](const VerbContext &c) {
        auto *e = editorOf(c);
        if (!e || !e->window()) return;
        auto *timer = new QTimer(e->window());
        QObject::connect(timer, &QTimer::timeout, e, [e, timer, native = c.fields.value(1) == "composited",
-                                                     seconds = c.number(2), path = c.tail(3)] {
+                                                     seconds = c.number(2), stem = c.tail(3)] {
          auto *player = e->previewPlayer();
          if (!player) return;
          if (!PlayerControllerTestAccess::hasPausedFrameAt(*player, seconds)) {
@@ -1350,7 +1350,12 @@ constexpr Verb kVerbs[] = {
          }
          timer->stop();
          timer->deleteLater();
-         captureEditor(e->window(), path, native);
+         captureEditor(e->window(), stem + QStringLiteral(".png"), native);
+         // The export queue still owns this signal's call stack. Let it
+         // unwind before aboutToQuit destroys the editor and its controllers.
+         QObject::connect(e, &EditorController::exportFinished, QCoreApplication::instance(),
+                          &QCoreApplication::quit, Qt::QueuedConnection);
+         e->exportTo(QUrl::fromLocalFile(stem + QStringLiteral(".mp4")));
        });
        timer->start(100);
      }},

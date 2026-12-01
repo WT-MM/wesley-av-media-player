@@ -821,12 +821,13 @@ elif case == 'editorfxagree':
             exported.unlink(missing_ok=True)
             script = ','.join(['action:0:openEditor@1500', f'editorimport:{source}@1500', 'editordrop:0:0:0@1500',
                                f'editorclip:0:0:fx:{fx}@300', 'editorplayhead:1@2500', 'editorgeometry@200',
-                               f'editorframegrab:{grab}:1:{preview}@100', 'editorformat:0@100', f'editorexport:{exported}@5000'])
-            # Force the identity capture to be requested while the decoder is still opening.
-            log, reports, samples = run(f'fx-{route}-{name}', [], script, ms=16000, WAM_TEST_CAPTURE_REC709='1',
-                                        WAM_TEST_OPEN_DELAY_MS='1600' if name == 'none' else '0')
+                               'editorformat:0@100', f'editorframeexport:{grab}:1:{preview.with_suffix("")}@100'])
+            # Force a cold compatibility open beyond the old 16-second quit timer.
+            delay = (12000 if route == 'wmv' else 1600) if name == 'none' else 0
+            log, reports, samples = run(f'fx-{route}-{name}', [], script, ms=35000, WAM_TEST_CAPTURE_REC709='1',
+                                        WAM_TEST_OPEN_DELAY_MS=delay)
             check_preview_route(samples, route)
-            check(exported.exists(), f'{route}/{name}: exported')
+            check(of(reports, 'test_editor_export', ok=True) and exported.exists(), f'{route}/{name}: export finished')
             if not preview.exists():
                 if route == 'mp4' and 'WAM_TEST_CAPTURE_REFUSAL DisplayCaptureSessionLocked' in log:
                     print(f'fx-{route}-{name}: SKIPPED the preview comparison -- the screen is locked, so the window '
