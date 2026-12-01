@@ -750,6 +750,8 @@ void orderFrontWithoutActivating(QWindow *window) {
   NSWindow *nsWindow = nsWindowFor(window);
   if (nsWindow == nil)
     return;
+  // Only the in-process test driver should interact with a background window.
+  nsWindow.ignoresMouseEvents = YES;
   nsWindow.level = NSFloatingWindowLevel;
   [nsWindow orderFrontRegardless];
 }
