@@ -1,12 +1,13 @@
 # wam_add_rust_crate(<name> <crate-dir>)
 #
-# Builds a std-only Rust crate (crate-type "staticlib", library name <name>)
+# Builds a Rust crate (crate-type "staticlib", library name <name>)
 # with cargo into the build tree and exposes it as the INTERFACE target
 # `wam_rust_<name>`, which a C/C++ target links like any library. With
 # BUILD_TESTING it also registers `<name>_rust` (cargo test) and
 # `<name>_rust_lint` (cargo fmt --check and cargo clippy -D warnings, when the
 # toolchain has those components). Builds are --offline (and --locked when the
-# crate has a Cargo.lock): a crate takes no dependencies outside std. One
+# crate has a Cargo.lock). Crates with external dependencies supply a
+# checked-in vendor directory and Cargo source replacement. One
 # helper for every crate in the tree -- the editor core (src/editor/rust) and
 # WAMKit's (feat/wamkit-buildout) -- so the toolchain lookup, target
 # directory, profile, architecture and deployment floor are stated once.
@@ -73,6 +74,9 @@ function(wam_add_rust_crate name crate_dir)
   set(manifest "${crate_dir}/Cargo.toml")
   set(flags --offline)
   set(depends ${manifest})
+  if(EXISTS "${crate_dir}/.cargo/config.toml")
+    list(APPEND depends "${crate_dir}/.cargo/config.toml")
+  endif()
   if(EXISTS "${crate_dir}/Cargo.lock")
     list(APPEND flags --locked)
     list(APPEND depends "${crate_dir}/Cargo.lock")

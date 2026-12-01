@@ -10,6 +10,38 @@ fn valid_size(rows: u16, cols: u16) -> bool {
     (1..=256).contains(&rows) && (1..=512).contains(&cols)
 }
 
+// GUI launches need not inherit SHELL. Look up the account's configured shell.
+fn login_shell() -> std::ffi::OsString {
+    let mut bytes = vec![0i8; 4096];
+    loop {
+        let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut result = ptr::null_mut();
+        let rc = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                entry.as_mut_ptr(),
+                bytes.as_mut_ptr().cast(),
+                bytes.len(),
+                &mut result,
+            )
+        };
+        if rc == libc::ERANGE && bytes.len() < 65536 {
+            bytes.resize(bytes.len() * 2, 0);
+            continue;
+        }
+        if rc == 0 && !result.is_null() {
+            let shell = unsafe { (*result).pw_shell };
+            if !shell.is_null() {
+                let path = unsafe { CStr::from_ptr(shell) }.to_bytes();
+                if !path.is_empty() {
+                    return OsStr::from_bytes(path).to_owned();
+                }
+            }
+        }
+        return "/bin/sh".into();
+    }
+}
+
 #[no_mangle]
 unsafe extern "C" fn wam_term_open(
     cwd: *const c_char,
@@ -24,7 +56,7 @@ unsafe extern "C" fn wam_term_open(
     let path = |p| OsStr::from_bytes(CStr::from_ptr(p).to_bytes());
     let shell = env::var_os("SHELL")
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "/bin/sh".into());
+        .unwrap_or_else(login_shell);
     let mut paths = vec![std::path::PathBuf::from(path(bin))];
     paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
     let Ok(paths) = env::join_paths(paths) else {
@@ -43,7 +75,7 @@ unsafe extern "C" fn wam_term_open(
     Box::into_raw(Box::new(Terminal {
         pty,
         grid: Parser::new_with_callbacks(rows, cols, 1000, Replies::default()),
-        pending: Vec::new(),
+        pending: Default::default(),
     }))
 }
 #[no_mangle]
@@ -62,10 +94,10 @@ extern "C" fn wam_term_read(t: &mut Terminal) -> bool {
 unsafe extern "C" fn wam_term_write(t: &mut Terminal, p: *const u8, n: usize) -> bool {
     if n > 0 {
         t.grid.screen_mut().set_scrollback(0);
-        if n > (4usize << 20).saturating_sub(t.pending.len()) {
+        if n > super::MAX_INPUT.saturating_sub(t.pending.len()) {
             return false;
         }
-        t.pending.extend_from_slice(slice::from_raw_parts(p, n));
+        t.pending.extend(slice::from_raw_parts(p, n));
     }
     t.flush().is_ok()
 }
@@ -91,6 +123,12 @@ extern "C" fn wam_term_scroll(t: &mut Terminal, delta: i32) {
     t.grid.screen_mut().set_scrollback(offset);
 }
 #[no_mangle]
+extern "C" fn wam_term_colors(t: &mut Terminal, foreground: u32, background: u32) {
+    let palette = t.grid.callbacks_mut();
+    palette.foreground = foreground;
+    palette.background = background;
+}
+#[no_mangle]
 extern "C" fn wam_term_modes(t: &Terminal) -> u32 {
     let s = t.grid.screen();
     let mouse = s.mouse_protocol_mode() != vt100::MouseProtocolMode::None
@@ -109,7 +147,7 @@ struct Cell {
     flags: u8,
     width: u8,
     length: u8,
-    text: [u8; 24],
+    text: [u8; 25],
 }
 fn colour(c: vt100::Color) -> i32 {
     match c {

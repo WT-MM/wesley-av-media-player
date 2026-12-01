@@ -496,6 +496,12 @@ add_test(NAME jobs COMMAND wam_jobs_test)
 # project file, unit-tested and property-tested (tests/support/property.hpp).
 add_executable(wam_editor_model_bench ../benchmarks/editor_model_bench.cpp)
 target_link_libraries(wam_editor_model_bench PRIVATE wam_app_core)
+if(TARGET wam_rust_wam_terminal)
+  add_executable(wam_editor_terminal_pty_test editor_terminal_pty_test.cpp)
+  target_link_libraries(wam_editor_terminal_pty_test PRIVATE wam_rust_wam_terminal)
+  add_test(NAME editor_terminal_pty COMMAND wam_editor_terminal_pty_test)
+  set_tests_properties(editor_terminal_pty PROPERTIES TIMEOUT 50)
+endif()
 add_test(NAME editor_model_budget COMMAND wam_editor_model_bench)
 if(APPLE)
   add_executable(wam_editor_lane_budget_test editor_lane_budget_test.cpp
