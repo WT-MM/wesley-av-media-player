@@ -79,8 +79,8 @@ int main() {
         return bool(t);
       });
       const auto id = p.timeline().tracks[0].clips.front().id;
-      measure("trim", [&] { return p.trimEnd(id, 3*kTicksPerSecond); });
-      measure("undo", [&] { return p.undo(); });
+      measure("trim", [&] { return p.trimEnd(id, 3*kTicksPerSecond) && p.editedTrack() == 0; });
+      measure("undo", [&] { return p.undo() && p.editedTrack() == 0; });
       measure("ripple", [&] { return p.rippleTrimEnd(id, -kTicksPerSecond); });
       measure("insert", [&] { return p.appendClip(0, 1, 0, kTicksPerSecond).has_value(); });
       measure("serialize", [&] { return !serialize(p.timeline()).empty(); });

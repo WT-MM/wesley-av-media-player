@@ -317,6 +317,20 @@ int EditorController::clipCount() const {
 // differ) and each lane model's clips (diffed by the model itself).
 void EditorController::refreshLanes() {
   const ed::Timeline &t = project_.timeline();
+  const auto previous = std::exchange(lane_revision_, project_.revision());
+  const auto changed = project_.editedTrack();
+  if (changed && previous + 1 == lane_revision_ && summaries_.size() == qsizetype(t.tracks.size())) {
+    auto it = lane_models_.find(t.tracks[*changed].id);
+    if (it != lane_models_.end()) {
+      it->second->update(*changed);
+      auto summary = trackSummary(*changed);
+      if (summaries_[*changed] != summary) {
+        summaries_[*changed] = std::move(summary);
+        emit trackStructureChanged();
+      }
+      return;
+    }
+  }
   QVariantList summaries;
   for (std::size_t i = 0; i < t.tracks.size(); ++i) {
     const ed::Track &model = t.tracks[i];
@@ -499,13 +513,11 @@ std::pair<double, double> effectedSize(const ed::Clip &clip, const ed::Media &m)
 }
 } // namespace
 
-QVariantMap EditorController::previewPlacement() const {
-  QVariantMap whole{{QStringLiteral("x"), 0.0}, {QStringLiteral("y"), 0.0}, {QStringLiteral("w"), 1.0},
-                    {QStringLiteral("h"), 1.0}, {QStringLiteral("placed"), false}};
+QRectF EditorController::previewRect() const {
   const ed::Timeline &t = project_.timeline();
   const auto ref = project_.findClip(current_clip_);
   if (!ref)
-    return whole;
+    return {};
   const ed::Clip &clip = t.tracks[ref->track].clips[ref->index];
   const ed::Media *m = t.findMedia(clip.media);
   const Ticks local = std::clamp(playhead_ - clip.start, Ticks{0}, clip.duration());
@@ -513,13 +525,17 @@ QVariantMap EditorController::previewPlacement() const {
   const std::int32_t pos_x = keyed(ed::KeyParam::PosX), pos_y = keyed(ed::KeyParam::PosY),
                      scale = keyed(ed::KeyParam::Scale);
   if (m == nullptr || (pos_x == 0 && pos_y == 0 && scale == ed::kPlacementUnity))
-    return whole;
+    return {};
   double r[4] = {0, 0, 0, 0};
   const auto [ew, eh] = effectedSize(clip, *m);
   wam_place(t.width, t.height, ew, eh, scale, pos_x, pos_y, r);
-  return {{QStringLiteral("x"), r[0] / t.width}, {QStringLiteral("y"), r[1] / t.height},
-          {QStringLiteral("w"), r[2] / t.width}, {QStringLiteral("h"), r[3] / t.height},
-          {QStringLiteral("placed"), true}};
+  return {r[0] / t.width, r[1] / t.height, r[2] / t.width, r[3] / t.height};
+}
+
+QVariantMap EditorController::previewPlacement() const {
+  const auto rect = previewRect();
+  return {{"x", rect.x()}, {"y", rect.y()}, {"w", rect.isEmpty() ? 1. : rect.width()},
+          {"h", rect.isEmpty() ? 1. : rect.height()}, {"placed", !rect.isEmpty()}};
 }
 
 QVariantList EditorController::missingMedia() const {
@@ -577,7 +593,6 @@ void EditorController::edited() {
     selected_ = selection_.empty() ? 0 : selection_.back();
   if (pruned)
     emit selectionChanged();
-  emit selectionInfoChanged();
   if (current_clip_ != 0 && !project_.findClip(current_clip_))
     current_clip_ = 0;
   // A source that left the bin (undo, a new project) leaves the monitor.
@@ -646,7 +661,7 @@ void EditorController::importMedia(const QUrl &file, bool append) {
   emit pendingImportsChanged();
   setStatus(QStringLiteral("Reading %1…").arg(QFileInfo(path).fileName()));
   QPointer<EditorController> self(this);
-  runProbe(this, ed::buildStreamProbe(ffprobe, filesystemPath(path)), 4 << 20,
+  enqueueProbe(ed::buildStreamProbe(ffprobe, filesystemPath(path)), 4 << 20,
            [self, path, utf8, append](std::optional<QByteArray> output) {
     if (!self)
       return;
@@ -699,16 +714,38 @@ void EditorController::finishImport() {
   emit pendingImportsChanged();
 }
 
+void EditorController::enqueueProbe(::wam::ProcessCommand command, qint64 limit, ProbeResult done) {
+  probes_.push_back({std::move(command), limit, std::move(done)});
+  startProbes();
+}
+
+void EditorController::startProbes() {
+  while (running_probes_ < 2 && !probes_.empty()) {
+    auto probe = std::move(probes_.front());
+    probes_.pop_front();
+    ++running_probes_;
+    runProbe(this, probe.command, probe.limit,
+             [self = QPointer(this), generation = probe_generation_, done = std::move(probe.done)]
+             (std::optional<QByteArray> result) {
+      if (!self) return;
+      if (generation == self->probe_generation_) done(std::move(result));
+      if (!self) return;
+      --self->running_probes_;
+      self->startProbes();
+    });
+  }
+}
+
 void EditorController::probeKeyframes(std::uint32_t media, const QString &path) {
   QString error;
   const auto ffprobe = resolveTool("FFprobe", "ffprobe", &error);
   if (ffprobe.empty())
     return;
   QPointer<EditorController> self(this);
-  runProbe(this, ed::buildKeyframeProbe(ffprobe, filesystemPath(path)), kKeyframeProbeLimitBytes,
-           [self, media](std::optional<QByteArray> output) {
-    if (!self || !output)
-      return;
+  enqueueProbe(ed::buildKeyframeProbe(ffprobe, filesystemPath(path)), kKeyframeProbeLimitBytes,
+           [self, media, path](std::optional<QByteArray> output) {
+    const auto* current = self ? self->project_.timeline().findMedia(media) : nullptr;
+    if (!current || !output || fromUtf8(current->path) != path) return;
     const auto found = self->facts_.find(media);
     if (found != self->facts_.end())
       ed::parseKeyframeProbe(std::string_view(output->constData(), size_t(output->size())), found->second);
@@ -1175,6 +1212,8 @@ double EditorController::snapTime(double seconds, double tolerance, int excludeC
 // ---------------------------------------------------------------------------
 
 void EditorController::newProject() {
+  ++probe_generation_;
+  probes_.clear();
   pause();
   pending_cue_.reset();
   composite_.reset();
@@ -1229,6 +1268,8 @@ bool EditorController::openProject(const QUrl &file) {
 // saved, and stream copy needs current keyframes. Returns how many are gone.
 int EditorController::reprobeSources() {
   int missing = 0;
+  QString toolError;
+  const auto ffprobe = resolveTool("FFprobe", "ffprobe", &toolError);
   for (const ed::Media &m : project_.timeline().media) {
     if (m.isTitle())
       continue;
@@ -1237,16 +1278,14 @@ int EditorController::reprobeSources() {
       ++missing;
       continue;
     }
-    QString toolError;
-    const auto ffprobe = resolveTool("FFprobe", "ffprobe", &toolError);
     if (ffprobe.empty())
       break;
     const std::uint32_t id = m.id;
     QPointer<EditorController> self(this);
-    runProbe(this, ed::buildStreamProbe(ffprobe, filesystemPath(path)), 4 << 20,
+    enqueueProbe(ed::buildStreamProbe(ffprobe, filesystemPath(path)), 4 << 20,
              [self, id, path](std::optional<QByteArray> output) {
-      if (!self || !output)
-        return;
+      const auto* source = self ? self->project_.timeline().findMedia(id) : nullptr;
+      if (!source || !output || fromUtf8(source->path) != path) return;
       if (auto facts = ed::parseStreamProbe(std::string_view(output->constData(), size_t(output->size())))) {
         self->facts_[id] = *facts;
         if (facts->has_video)
@@ -1645,7 +1684,7 @@ void EditorController::preCueNext() {
   if (!current) return;
   constexpr Ticks horizon = 3 * ed::kTicksPerSecond;
   const Ticks limit = playhead_ + horizon;
-  next_precue_check_ = playhead_ + ed::kTicksPerSecond;
+  next_precue_check_ = std::numeric_limits<Ticks>::max();
   // Each sorted track supplies its next edge. Never collect the rest of
   // the sequence to choose a decoder for the next few seconds.
   for (Ticks cursor = playhead_;;) {
@@ -1665,6 +1704,7 @@ void EditorController::preCueNext() {
       }
     }
     if (edge > limit) {
+      next_precue_check_ = playhead_ + ed::kTicksPerSecond;
       releaseSpare();
       return;
     }
@@ -1683,6 +1723,7 @@ void EditorController::preCueNext() {
       // A gap: the clip after it is the next picture.
       const auto after = videoClipAfter(edge);
       if (!after || after->start > limit) {
+        next_precue_check_ = playhead_ + ed::kTicksPerSecond;
         releaseSpare();
         return;
       }
@@ -1830,31 +1871,29 @@ ed::Ticks EditorController::pictureEnd(const ed::Clip &clip) const {
   return clip.end();
 }
 
-QVariantMap EditorController::composite() const {
-  if (!composite_ || spare_ == nullptr)
-    return {{QStringLiteral("active"), false}};
-  const ed::Timeline &t = project_.timeline();
+int EditorController::compositeTop() const {
+  return composite_ && spare_ && project_.clip(composite_->top) ? int(spare_ == sessions_[1]) : -1;
+}
+
+QRectF EditorController::compositeRect() const {
+  if (!composite_ || composite_->dissolve) return {};
   const auto* top = project_.clip(composite_->top);
-  if (!top) return {{QStringLiteral("active"), false}};
-  QVariantMap map{{QStringLiteral("active"), true},
-                  {QStringLiteral("top"), spare_ == sessions_[1] ? 1 : 0},
-                  {QStringLiteral("opacity"), composite_->opacity},
-                  {QStringLiteral("dissolve"), composite_->dissolve},
-                  {QStringLiteral("placed"), false},
-                  {QStringLiteral("x"), 0.0}, {QStringLiteral("y"), 0.0},
-                  {QStringLiteral("w"), 1.0}, {QStringLiteral("h"), 1.0}};
-  if (!composite_->dissolve) {
-    const ed::Media *m = t.findMedia(top->media);
-    double r[4] = {0, 0, 0, 0};
-    const auto [ew, eh] = m ? effectedSize(*top, *m) : std::pair<double, double>{0, 0};
-    wam_place(t.width, t.height, ew, eh, composite_->scale, composite_->pos_x, composite_->pos_y, r);
-    map.insert(QStringLiteral("placed"), true);
-    map.insert(QStringLiteral("x"), r[0] / t.width);
-    map.insert(QStringLiteral("y"), r[1] / t.height);
-    map.insert(QStringLiteral("w"), r[2] / t.width);
-    map.insert(QStringLiteral("h"), r[3] / t.height);
-  }
-  return map;
+  const auto& t = project_.timeline();
+  const auto* media = top ? t.findMedia(top->media) : nullptr;
+  if (!media) return {};
+  const auto [w, h] = effectedSize(*top, *media);
+  double rect[4]{};
+  wam_place(t.width, t.height, w, h, composite_->scale, composite_->pos_x, composite_->pos_y, rect);
+  return {rect[0] / t.width, rect[1] / t.height, rect[2] / t.width, rect[3] / t.height};
+}
+
+QVariantMap EditorController::composite() const {
+  const int top = compositeTop();
+  if (top < 0) return {{"active", false}};
+  const auto rect = compositeRect();
+  return {{"active", true}, {"top", top}, {"opacity", compositeOpacity()}, {"dissolve", composite_->dissolve},
+          {"placed", !rect.isEmpty()}, {"x", rect.x()}, {"y", rect.y()},
+          {"w", rect.isEmpty() ? 1. : rect.width()}, {"h", rect.isEmpty() ? 1. : rect.height()}};
 }
 
 void EditorController::cueSpare(const ed::Clip &clip, Ticks source, bool paused) {
@@ -2094,6 +2133,7 @@ void EditorController::advanceFrom(std::uint32_t id) {
   if (const auto under = pictureAt(stop)) {
     if (under->media == clip.media && under->in == clip.out && under->start == clip.end() && stop == clip.end()) {
       current_clip_ = under->id;  // a split: the source simply plays on
+      preCueNext();
       return;
     }
     cutTo(*under, under->sourceAt(stop));
@@ -2122,6 +2162,11 @@ void EditorController::tickGap() {
   }
   const Ticks now = gap_origin_ + Ticks(gap_clock_.elapsed()) * (ed::kTicksPerSecond / 1000);
   const auto next = videoClipAfter(gap_origin_);
+  if (next && now < next->start && next->start - now <= 3 * ed::kTicksPerSecond &&
+      spare_ && (!spare_cue_ || spare_cue_->clip != next->id)) {
+    if (const auto* target = pictureAt(next->start))
+      cueSpare(*target, target->sourceAt(next->start), true);
+  }
   if (next && now >= next->start) {
     gap_timer_->stop();
     setPlayheadTicks(next->start, false);
@@ -2985,31 +3030,36 @@ QString EditorController::titleImage(const ed::Media &media) {
   return path;
 }
 
+double EditorController::titleOpacity(int clipId, double seconds) const {
+  const auto* clip = project_.clip(std::uint32_t(clipId));
+  if (!clip) return 0;
+  return wam_clip_gain(seconds - ed::toSeconds(clip->start), ed::toSeconds(clip->duration()),
+                       ed::toSeconds(clip->fade_in), ed::toSeconds(clip->fade_out), 0);
+}
+
 void EditorController::updateOverlays() {
-  const ed::Timeline &t = project_.timeline();
-  QVariantList overlays;
-  for (const ed::Track &track : t.tracks) {
-    if (track.kind != ed::TrackKind::Video || track.flags.hidden)
-      continue;
-    if (const auto* active = track.clipAt(playhead_)) {
-      const auto& clip = *active;
-      const ed::Media *m = t.findMedia(clip.media);
-      if (m == nullptr || !m->isTitle())
-        continue;
-      const QString path = titleImage(*m);
-      if (path.isEmpty())
-        continue;
-      // The export fades a title's alpha linearly: the same ramp.
-      overlays.append(QVariantMap{{QStringLiteral("source"), QUrl::fromLocalFile(path)},
-                                  {QStringLiteral("opacity"),
-                                   wam_clip_gain(ed::toSeconds(playhead_ - clip.start), ed::toSeconds(clip.duration()),
-                                                 ed::toSeconds(clip.fade_in), ed::toSeconds(clip.fade_out), 0)}});
-    }
+  const auto& t = project_.timeline();
+  decltype(title_ids_) ids{};
+  std::size_t count = 0;
+  for (const auto& track : t.tracks) {
+    if (track.kind != ed::TrackKind::Video || track.flags.hidden) continue;
+    const auto* clip = track.clipAt(playhead_);
+    const auto* media = clip ? t.findMedia(clip->media) : nullptr;
+    if (media && media->isTitle()) ids[count++] = clip->id;
   }
-  if (overlays == title_overlays_)
-    return;
-  title_overlays_ = overlays;
-  emit overlayChanged();
+  if (title_revision_ == project_.revision() && ids == title_ids_) return;
+  title_revision_ = project_.revision();
+  title_ids_ = ids;
+  QVariantList overlays;
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto* clip = project_.clip(ids[i]);
+    const QString path = titleImage(*t.findMedia(clip->media));
+    if (!path.isEmpty()) overlays.append(QVariantMap{{"id", int(clip->id)}, {"source", QUrl::fromLocalFile(path)}});
+  }
+  if (overlays != title_overlays_) {
+    title_overlays_ = std::move(overlays);
+    emit overlayChanged();
+  }
 }
 
 // From the cached 100-per-second peaks of every clip heard at the playhead,
@@ -3071,7 +3121,7 @@ void EditorController::relinkMedia(int mediaId, const QUrl &file) {
   }
   const ed::Media before = *m;
   QPointer<EditorController> self(this);
-  runProbe(this, ed::buildStreamProbe(ffprobe, filesystemPath(path)), 4 << 20,
+  enqueueProbe(ed::buildStreamProbe(ffprobe, filesystemPath(path)), 4 << 20,
            [self, before, path](std::optional<QByteArray> output) {
     if (!self)
       return;

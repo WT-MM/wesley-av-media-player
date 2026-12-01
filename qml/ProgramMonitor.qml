@@ -139,14 +139,14 @@ Item {
         // A placed clip leaves the rest of the frame black: four bands around
         // it (an opaque fill over it would hide the layer beneath the window).
         Repeater {
-            model: !monitor.source && !monitor.twoUp && monitor.editor.previewPlacement.placed && !monitor.editor.composite.active && viewer.showing && layerPresentation ? 4 : 0
+            model: !monitor.source && !monitor.twoUp && monitor.editor.previewRect.width > 0 && monitor.editor.compositeTop < 0 && viewer.showing && layerPresentation ? 4 : 0
             Rectangle {
                 required property int index
-                readonly property var p: monitor.editor.previewPlacement
+                readonly property rect p: monitor.editor.previewRect
                 readonly property real x0: picture.x + p.x * picture.width
                 readonly property real y0: picture.y + p.y * picture.height
-                readonly property real x1: x0 + p.w * picture.width
-                readonly property real y1: y0 + p.h * picture.height
+                readonly property real x1: x0 + p.width * picture.width
+                readonly property real y1: y0 + p.height * picture.height
                 color: "#000000"
                 x: index === 1 ? Math.max(0, x1) : 0
                 y: index === 0 ? 0 : index === 3 ? Math.max(0, y1) : Math.max(0, y0)
@@ -169,23 +169,23 @@ Item {
                 // place and opacity (docs/EDITOR.md, "Compositing"). The
                 // session in neither role is collapsed, which hides it.
                 readonly property bool active: monitor.editor.activePreview === index
-                readonly property var comp: monitor.editor.composite
-                readonly property bool upper: comp.active && comp.top === index && !active
-                readonly property var place: monitor.source || monitor.twoUp ? null : upper ? comp : active ? monitor.editor.previewPlacement : null
-                readonly property bool placed: place !== null && place.placed
+                readonly property bool upper: monitor.editor.compositeTop === index && !active
+                readonly property bool showing: !monitor.source && !monitor.twoUp && (upper || active)
+                readonly property rect place: upper ? monitor.editor.compositeRect : monitor.editor.previewRect
+                readonly property bool placed: showing && place.width > 0
                 // Two-up: the program session holds the outgoing frame
                 // (left half), the other the incoming one (right half).
                 readonly property bool half: monitor.twoUp && (active ? monitor.trim.left : monitor.trim.right)
                 x: half ? (active ? 0 : viewer.width / 2 + 1) : placed ? picture.x + place.x * picture.width : 0
                 y: placed && !half ? picture.y + place.y * picture.height : 0
-                width: half ? viewer.width / 2 - 1 : place === null ? 0 : placed ? place.w * picture.width : viewer.width
-                height: half ? viewer.height : place === null ? 0 : placed ? place.h * picture.height : viewer.height
+                width: half ? viewer.width / 2 - 1 : !showing ? 0 : placed ? place.width * picture.width : viewer.width
+                height: half ? viewer.height : !showing ? 0 : placed ? place.height * picture.height : viewer.height
                 z: upper ? 1 : 0
                 layerOnTop: upper && !monitor.twoUp
                 // The clip's effects, live (the export's LUT and transform).
                 // (Not in the two-up view, which shows the frames as cut.)
-                effects: place === null ? ({}) : (monitor.editor.layerEffects[index] || ({}))
-                layerOpacity: upper && !monitor.twoUp ? comp.opacity : 1
+                effects: !showing ? ({}) : (monitor.editor.layerEffects[index] || ({}))
+                layerOpacity: upper && !monitor.twoUp ? monitor.editor.compositeOpacity : 1
                 controller: index === 0 ? monitor.editor.previewA : monitor.editor.previewB
                 followsItemRect: true
                 Accessible.ignored: true
@@ -246,6 +246,7 @@ Item {
             anchors.centerIn: parent
             width: parent.width - 40
             height: Math.min(parent.height * 0.5, 160)
+            cache: false
             source: monitor.source && art !== undefined && art.waveDark !== undefined ? art.waveDark : ""
             fillMode: Image.Stretch
             Accessible.ignored: true
@@ -294,7 +295,7 @@ Item {
                     objectName: "titleOverlay"
                     anchors.fill: parent
                     source: modelData.source
-                    opacity: modelData.opacity
+                    opacity: monitor.editor.titleOpacity(modelData.id, monitor.editor.playhead)
                     fillMode: Image.Stretch
                     smooth: true
                     asynchronous: false
@@ -428,6 +429,7 @@ Item {
             y: 5
             width: parent.width - 2
             height: parent.height - 10
+            cache: false
             source: visible ? (monitor.theme.dark ? art.waveDark : art.waveLight) : ""
             fillMode: Image.Stretch
             opacity: 0.6

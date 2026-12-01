@@ -417,6 +417,8 @@ class Project {
   // Bumped by every change (edits, undo/redo, track switches): a cheap
   // "something changed" for autosave.
   [[nodiscard]] std::uint64_t revision() const { return revision_; }
+  // A revision that changed only this lane can leave the other views intact.
+  [[nodiscard]] std::optional<std::size_t> editedTrack() const { return edited_track_; }
   // The memory the undo/redo store holds, each shared chunk counted once.
   [[nodiscard]] std::size_t historyBytes() const;
 
@@ -466,6 +468,7 @@ class Project {
 
   Timeline timeline_;
   History history_;
+  std::optional<std::size_t> edited_track_;
   std::uint64_t revision_ = 0;
 };
 

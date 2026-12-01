@@ -15,6 +15,8 @@
 #include <QUrl>
 #include <QVariantList>
 
+#include <deque>
+#include <functional>
 #include <filesystem>
 #include <optional>
 #include <unordered_map>
@@ -86,6 +88,10 @@ class EditorController final : public QObject {
   Q_PROPERTY(QVariantList layerEffects READ layerEffects NOTIFY placementChanged)
   // Where the clip in the viewer sits in the frame (fractions x, y, w, h):
   // the whole frame, or an upper-track clip's placement (Rust core's place).
+  Q_PROPERTY(QRectF previewRect READ previewRect NOTIFY placementChanged)
+  Q_PROPERTY(QRectF compositeRect READ compositeRect NOTIFY compositeChanged)
+  Q_PROPERTY(int compositeTop READ compositeTop NOTIFY compositeChanged)
+  Q_PROPERTY(double compositeOpacity READ compositeOpacity NOTIFY compositeChanged)
   Q_PROPERTY(QVariantMap previewPlacement READ previewPlacement NOTIFY placementChanged)
   // Two layers live in the program viewer: {"active", "top" (session index
   // 0/1 of the upper layer), "opacity", "placed", "x", "y", "w", "h"
@@ -194,6 +200,11 @@ public:
   [[nodiscard]] QVariantList audioPlayers() const;
   [[nodiscard]] double meterDb() const { return meter_db_; }
   [[nodiscard]] QVariantList titleOverlays() const { return title_overlays_; }
+  [[nodiscard]] QRectF previewRect() const;
+  [[nodiscard]] QRectF compositeRect() const;
+  [[nodiscard]] int compositeTop() const;
+  [[nodiscard]] double compositeOpacity() const { return composite_ ? composite_->opacity : 1.; }
+  Q_INVOKABLE double titleOpacity(int clipId, double seconds) const;
   [[nodiscard]] QVariantMap previewPlacement() const;
   [[nodiscard]] QVariantMap composite() const;
   [[nodiscard]] QVariantList layerEffects() const;
@@ -474,6 +485,17 @@ private:
   [[nodiscard]] bool editable(std::uint32_t clip);
   [[nodiscard]] bool trackEditable(std::size_t track);
   [[nodiscard]] ::wam::editor::Timeline exportedTimeline() const;
+  using ProbeResult = std::function<void(std::optional<QByteArray>)>;
+  struct Probe {
+    ::wam::ProcessCommand command;
+    qint64 limit;
+    ProbeResult done;
+  };
+  void enqueueProbe(::wam::ProcessCommand command, qint64 limit, ProbeResult done);
+  void startProbes();
+  std::deque<Probe> probes_;
+  int running_probes_ = 0;
+  std::uint64_t probe_generation_ = 0;
   void requestArt(const ::wam::editor::Media &media);
   // A title's PNG at the output size, drawn if not cached; empty on failure.
   QString titleImage(const ::wam::editor::Media &media);
@@ -567,6 +589,8 @@ private:
   double meter_db_ = -90.0;
   QElapsedTimer meter_clock_;
   QVariantList title_overlays_;
+  std::array<std::uint32_t, ::wam::editor::kMaximumTracks> title_ids_{};
+  std::uint64_t title_revision_ = 0;
   QTimer *autosave_timer_ = nullptr;
   std::uint64_t autosaved_revision_ = 0;
   bool recovery_available_ = false;
@@ -622,6 +646,7 @@ private:
   std::vector<QueuedExport> queue_;
   QVariantList summaries_;
   std::unordered_map<std::uint32_t, ClipLaneModel *> lane_models_;  // by track id
+  std::uint64_t lane_revision_ = 0;
   void refreshLanes();
   QVariantMap trackSummary(std::size_t index) const;
   // Finder drops waiting for their probes: path -> (track, start).

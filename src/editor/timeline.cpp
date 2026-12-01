@@ -1163,6 +1163,7 @@ Project::Project(Timeline timeline) : timeline_(std::move(timeline)) {
 }
 
 void Project::indexClips() {
+  edited_track_.reset();
   positions_.clear();
   linked_tracks_.fill(false);
   if (!valid_) return;
@@ -1246,6 +1247,7 @@ void Project::applySplice(const Splice& edit, std::uint32_t inverse_stack) {
   if (edit.erase != edit.value.has_value())
     for (std::size_t i = edit.at.index; i < clips.size(); ++i)
       positions_[clips[i].id] = {edit.at.track, i};
+  edited_track_ = edit.at.track;
   ++revision_;
 }
 
@@ -1620,6 +1622,7 @@ bool Project::squash(std::size_t steps) {
 bool Project::setTrackFlags(std::size_t track, TrackFlags flags) {
   if (track >= timeline_.tracks.size() || timeline_.tracks[track].flags == flags) return false;
   timeline_.tracks[track].flags = flags;
+  edited_track_ = track;
   ++revision_;
   return true;
 }
