@@ -61,9 +61,10 @@ def probe_budget(options, media):
                               WAM_TEST_QUIT_AFTER_MS=3000)
     rc, log = wam_launch.run(options.app, [], env, root / 'run.log', 30)
     ops = {r['what']: r for r in wam_launch.records(log) if r.get('record') == 'test_editor_perf'}
+    assert rc == 0, f'app exit status {rc}, see {root / "run.log"}'
     op = ops['open']
     assert ops['delegates']['clip_delegates'] == ops['delegates']['rows'] == 1, ops['delegates']
-    assert rc == 0 and op['ok'] and op['dark'] == (options.theme == 'dark'), op
+    assert op['ok'] and op['dark'] == (options.theme == 'dark'), op
     assert 0 < op['probe_processes'] <= 2, op
 
 
@@ -74,9 +75,10 @@ def cold_video(app, root, project, existing, theme):
     env = None if existing else benchmark_env(home, theme, WAM_TEST_WINDOW_SCRIPT=script, WAM_TEST_QUIT_AFTER_MS=5000)
     log_path = root / 'cold-video.log'
     rc, log = (0, log_path.read_text()) if existing else wam_launch.run(app, [], env, log_path, 40)
+    assert rc == 0, f'app exit status {rc}, see {log_path}'
     reports = wam_launch.records(log)
     opened = next(r for r in reports if r.get('what') == 'open' and r.get('record') == 'test_editor_perf')
-    assert rc == 0 and opened['ok'], root
+    assert opened['ok'], root
     if not existing:
         assert opened['dark'] == (theme == 'dark'), opened
     draws = [r['monotonic_ns'] for r in reports if r.get('event') == 'first_frame_drawn'
@@ -114,10 +116,11 @@ def measure(options, clips, tracks, media):
     log_path = root / 'run.log'
     rc, log = (0, log_path.read_text()) if options.analyze_existing else wam_launch.run(
         options.app, [], env, log_path, duration / 1000 + 40)
+    assert rc == 0, f'app exit status {rc}, see {log_path}'
     reports = wam_launch.records(log)
     measurements = [r for r in reports if r.get('record') == 'test_editor_perf']
     ops = {r['what']: r for r in measurements}
-    assert rc == 0 and ops['open']['clips'] == clips and all(r['ok'] for r in measurements), (root, ops)
+    assert ops['open']['clips'] == clips and all(r['ok'] for r in measurements), (root, ops)
     assert saved.exists() and ops['save']['clips'] == clips + 1, root
     bench = next(r for r in reports if r.get('record') == 'test_editor_bench')
     refresh = next(r for r in reports if r.get('record') == 'test_editor_refresh')

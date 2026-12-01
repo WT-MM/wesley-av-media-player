@@ -1404,6 +1404,7 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO)
 endif()
 
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
+  add_test(NAME launch_timeout COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/launch_timeout_test.py")
   add_test(NAME parked_launch COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/parked_launch_test.py")
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.

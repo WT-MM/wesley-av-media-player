@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -70,20 +71,31 @@ def run(executable, args, env, log, timeout):
     with log.open('w') as sink:
         child = subprocess.Popen([str(executable)] + [str(a) for a in args], env=env,
                                  stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
-        try:
-            code = child.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            stacks = log.with_name(log.name + '.sample.txt')
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                subprocess.run(['/usr/bin/sample', str(child.pid), '1', '-file', str(stacks)],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-            child.kill()
+        deadline = time.monotonic() + timeout
+        while True:
             try:
-                child.wait(timeout=10)
-                fate = 'killed'
+                code = child.wait(timeout=max(0, deadline - time.monotonic()))
+                break
             except subprocess.TimeoutExpired:
-                fate = 'still alive 10 s after SIGKILL (stuck in the kernel)'
-            raise AssertionError(f'WAM pid {child.pid} did not exit within {timeout:g} s and was {fate}; '
-                                 f'stacks: {stacks}; log: {log}\n'
-                                 + log.read_text(errors='replace')[-3000:])
+                # Darwin can notify exit before waitpid can reap the status.
+                # Some Python versions report an early timeout in that race.
+                code = child.poll()
+                if code is not None:
+                    break
+                if time.monotonic() < deadline:
+                    continue
+                stacks = log.with_name(log.name + '.sample.txt')
+                stacks.unlink(missing_ok=True)
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    subprocess.run(['/usr/bin/sample', str(child.pid), '1', '-file', str(stacks)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                child.kill()
+                try:
+                    child.wait(timeout=10)
+                    fate = 'terminated'
+                except subprocess.TimeoutExpired:
+                    fate = 'still alive 10 s after SIGKILL'
+                raise AssertionError(f'WAM pid {child.pid} still running at {timeout:g} s; {fate}; '
+                                     f'stacks: {stacks if stacks.is_file() else "unavailable"}; log: {log}\n'
+                                     + log.read_text(errors='replace')[-3000:])
     return code, log.read_text(errors='replace')
