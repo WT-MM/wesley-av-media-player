@@ -40,6 +40,9 @@ struct DecodeWorker::Impl {
     std::size_t size{};
     PacketTiming timing;
   };
+#if defined(WAM_NATIVE_TEST_SEAMS)
+  std::function<void(Checkpoint)> checkpoint;
+#endif
   FrameHandler handler;
   WakeHandler wake;
   Configuration configuration;
@@ -146,8 +149,13 @@ struct DecodeWorker::Impl {
     ownerWake(); // queued admission is a progress edge, not a polling obligation
     bool retainedFrame = false, retainedPacket = false, sentEos = false;
     std::int32_t scale = 0;
-    while (opened && !stopping.load(std::memory_order_acquire) && !error.load()) {
+    while (opened) {
+      // Snapshot the wake before testing any condition that can end a wait.
       const auto observed = signal.load(std::memory_order_acquire);
+      if (stopping.load(std::memory_order_acquire) || error.load()) break;
+#if defined(WAM_NATIVE_TEST_SEAMS)
+      if (checkpoint) checkpoint(Checkpoint::Iteration);
+#endif
       if (retainedFrame) {
         const auto* provenanceRecord = frame->opaque_ref
           ? reinterpret_cast<const Provenance*>(frame->opaque_ref->data) : nullptr;
@@ -184,6 +192,9 @@ struct DecodeWorker::Impl {
       }
       if (received == AVERROR_EOF) { done.store(true, std::memory_order_release); ownerWake(); break; }
       if (received != AVERROR(EAGAIN)) { fail("AvcodecReceiveFailed"); break; }
+      // EOS is published after the last write. An acquired EOS must be
+      // paired with a queue-tail snapshot taken after that publication.
+      const bool inputEnded = eos.load(std::memory_order_acquire);
       const auto head = read.load(std::memory_order_relaxed);
       if (head < write.load(std::memory_order_acquire)) {
         auto& slot = slots[head % kPacketSlots];
@@ -226,7 +237,10 @@ struct DecodeWorker::Impl {
         ownerWake();
         continue;
       }
-      if (eos.load(std::memory_order_acquire) && !sentEos) {
+#if defined(WAM_NATIVE_TEST_SEAMS)
+      if (checkpoint) checkpoint(Checkpoint::EmptyQueue);
+#endif
+      if (inputEnded && !sentEos) {
         if (wam::media::avcodec::api().avcodec_send_packet(context, nullptr) < 0) { fail("AvcodecDrainRefused"); break; }
         sentEos = true;
         continue;
@@ -249,6 +263,11 @@ struct DecodeWorker::Impl {
 DecodeWorker::DecodeWorker(FrameHandler handler, WakeHandler wake) : impl_(std::make_unique<Impl>()) {
   impl_->handler = handler; impl_->wake = wake;
 }
+#if defined(WAM_NATIVE_TEST_SEAMS)
+void DecodeWorker::setCheckpointForTesting(std::function<void(Checkpoint)> checkpoint) {
+  impl_->checkpoint = std::move(checkpoint);
+}
+#endif
 DecodeWorker::~DecodeWorker() { close(); }
 bool DecodeWorker::configure(const Configuration& configuration) {
   auto& s = *impl_;
@@ -329,6 +348,9 @@ void DecodeWorker::close() noexcept {
     }
   }
   s.notify();
+#if defined(WAM_NATIVE_TEST_SEAMS)
+  if (s.checkpoint) s.checkpoint(Checkpoint::StopNotified);
+#endif
   if (s.worker.joinable()) s.worker.join();
   s.runtime.release();
   for(auto& slot:s.slots) { slot.bytes.reset(); slot.size=0; }
