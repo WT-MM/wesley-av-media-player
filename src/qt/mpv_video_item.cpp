@@ -474,9 +474,12 @@ void MpvVideoItem::setFollowsItemRect(bool follows) {
 void MpvVideoItem::trackItemRect() {
   QObject::disconnect(follow_connection_);
   if (follows_item_rect_ && window() != nullptr)
-    follow_connection_ = connect(window(), &QQuickWindow::afterAnimating, this, [this] {
+    follow_connection_ = connect(window(), &QQuickWindow::afterAnimating, this, [this, previous = confinedRect()]() mutable {
+      const QRectF rect = confinedRect();
+      if (rect == previous) return;
+      previous = rect;
 #if defined(Q_OS_MACOS)
-      native_video_item_->setLayerViewport(confinedRect());
+      native_video_item_->setLayerViewport(rect);
 #endif
       update();
     });

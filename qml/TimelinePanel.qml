@@ -61,6 +61,21 @@ Item {
         const h = laneHeights[String(track.index)];
         return h !== undefined ? h : (track.kind === "video" ? 92 : 64);
     }
+    // Use logical offsets during construction too. Column lays out its
+    // children on polish, when every newly created lane would still be at y=0.
+    readonly property var trackOffsets: {
+        let y = 0;
+        const offsets = [];
+        for (const t of displayTracks) {
+            offsets.push(y);
+            y += laneHeight(t);
+        }
+        return offsets;
+    }
+    function trackInView(index, height) {
+        const top = trackOffsets[index];
+        return top < lanes.contentY + lanes.height && top + height > lanes.contentY;
+    }
     // Every track at one height (the Small / Medium / Large presets).
     function setAllLaneHeights(h) {
         const next = {};
@@ -280,113 +295,119 @@ Item {
             y: -lanes.contentY
             width: parent.width
             Repeater {
-                model: view.displayTracks
-                Rectangle {
-                    id: header
-                    required property var modelData
-                    readonly property bool video: modelData.kind === "video"
+                model: view.displayTracks.length
+                Loader {
+                    id: headerSlot
+                    required property int index
+                    readonly property var summary: view.displayTracks[index]
                     width: view.headerWidth
-                    height: view.laneHeight(modelData)
-                    color: view.theme.raised
-                    Accessible.role: Accessible.Grouping
-                    Accessible.name: "Track " + modelData.name
-                    Rectangle {
-                        width: 3
-                        height: parent.height - 2
-                        color: header.video ? view.theme.videoEdge : view.theme.audioEdge
-                    }
-                    Text {
-                        x: 12
-                        y: 7
-                        text: header.modelData.name
-                        color: view.theme.text
-                        font.pixelSize: view.theme.body
-                        font.weight: Font.DemiBold
-                    }
-                    Row {
-                        x: 8
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: Math.max(3, (parent.height - 24) / 2 - 10)
-                        spacing: 1
-                        visible: header.height >= 40
-                        // Target: where Insert, Append and a picture's sound go
-                        // (one per kind; none chosen = the first track).
-                        TrackToggle {
-                            readonly property int target: header.video ? view.editor.targetVideo : view.editor.targetAudio
-                            letter: "T"
-                            on: target === header.modelData.index
-                            tip: "Target " + header.modelData.name
-                            onFlipped: view.editor.setTarget(header.modelData.index)
+                    height: summary ? view.laneHeight(summary) : 0
+                    active: !!summary && view.trackInView(index, height)
+                    sourceComponent: Rectangle {
+                        id: header
+                        readonly property var modelData: headerSlot.summary
+                        readonly property bool video: modelData.kind === "video"
+                        color: view.theme.raised
+                        Accessible.role: Accessible.Grouping
+                        Accessible.name: "Track " + modelData.name
+                        Rectangle {
+                            width: 3
+                            height: parent.height - 2
+                            color: header.video ? view.theme.videoEdge : view.theme.audioEdge
                         }
-                        TrackToggle {
-                            glyph: header.modelData.locked ? "lock" : "unlock"
-                            on: header.modelData.locked
-                            tip: "Lock " + header.modelData.name
-                            onFlipped: view.editor.setTrackFlag(header.modelData.index, "locked", !header.modelData.locked)
+                        Text {
+                            x: 12
+                            y: 7
+                            text: header.modelData.name
+                            color: view.theme.text
+                            font.pixelSize: view.theme.body
+                            font.weight: Font.DemiBold
                         }
-                        // Sync lock: ripple edits elsewhere move this track too.
-                        TrackToggle {
-                            glyph: "sync"
-                            on: header.modelData.syncLocked === true
-                            tip: "Sync-lock " + header.modelData.name
-                            onFlipped: view.editor.setTrackFlag(header.modelData.index, "synclock", !header.modelData.syncLocked)
+                        Row {
+                            x: 8
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: Math.max(3, (parent.height - 24) / 2 - 10)
+                            spacing: 1
+                            visible: header.height >= 40
+                            // Target: where Insert, Append and a picture's sound go
+                            // (one per kind; none chosen = the first track).
+                            TrackToggle {
+                                readonly property int target: header.video ? view.editor.targetVideo : view.editor.targetAudio
+                                letter: "T"
+                                on: target === header.modelData.index
+                                tip: "Target " + header.modelData.name
+                                onFlipped: view.editor.setTarget(header.modelData.index)
+                            }
+                            TrackToggle {
+                                glyph: header.modelData.locked ? "lock" : "unlock"
+                                on: header.modelData.locked
+                                tip: "Lock " + header.modelData.name
+                                onFlipped: view.editor.setTrackFlag(header.modelData.index, "locked", !header.modelData.locked)
+                            }
+                            // Sync lock: ripple edits elsewhere move this track too.
+                            TrackToggle {
+                                glyph: "sync"
+                                on: header.modelData.syncLocked === true
+                                tip: "Sync-lock " + header.modelData.name
+                                onFlipped: view.editor.setTrackFlag(header.modelData.index, "synclock", !header.modelData.syncLocked)
+                            }
+                            TrackToggle {
+                                visible: header.video
+                                glyph: header.modelData.hidden ? "eyeOff" : "eye"
+                                on: header.modelData.hidden
+                                tip: "Hide " + header.modelData.name
+                                onFlipped: view.editor.setTrackFlag(header.modelData.index, "hidden", !header.modelData.hidden)
+                            }
+                            TrackToggle {
+                                visible: !header.video
+                                letter: "M"
+                                on: header.modelData.muted
+                                tip: "Mute " + header.modelData.name
+                                onFlipped: view.editor.setTrackFlag(header.modelData.index, "muted", !header.modelData.muted)
+                            }
+                            TrackToggle {
+                                visible: !header.video
+                                letter: "S"
+                                on: header.modelData.solo
+                                tip: "Solo " + header.modelData.name
+                                onFlipped: view.editor.setTrackFlag(header.modelData.index, "solo", !header.modelData.solo)
+                            }
                         }
-                        TrackToggle {
-                            visible: header.video
-                            glyph: header.modelData.hidden ? "eyeOff" : "eye"
-                            on: header.modelData.hidden
-                            tip: "Hide " + header.modelData.name
-                            onFlipped: view.editor.setTrackFlag(header.modelData.index, "hidden", !header.modelData.hidden)
+                        Rectangle {
+                            anchors.bottom: parent.bottom
+                            width: parent.width
+                            height: 1
+                            color: view.theme.hairline
                         }
-                        TrackToggle {
-                            visible: !header.video
-                            letter: "M"
-                            on: header.modelData.muted
-                            tip: "Mute " + header.modelData.name
-                            onFlipped: view.editor.setTrackFlag(header.modelData.index, "muted", !header.modelData.muted)
+                        Rectangle {
+                            anchors.right: parent.right
+                            width: 1
+                            height: parent.height
+                            color: view.theme.hairline
                         }
-                        TrackToggle {
-                            visible: !header.video
-                            letter: "S"
-                            on: header.modelData.solo
-                            tip: "Solo " + header.modelData.name
-                            onFlipped: view.editor.setTrackFlag(header.modelData.index, "solo", !header.modelData.solo)
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            onTapped: {
+                                trackMenu.track = header.modelData.index;
+                                trackMenu.video = header.modelData.kind === "video";
+                                trackMenu.popup();
+                            }
                         }
-                    }
-                    Rectangle {
-                        anchors.bottom: parent.bottom
-                        width: parent.width
-                        height: 1
-                        color: view.theme.hairline
-                    }
-                    Rectangle {
-                        anchors.right: parent.right
-                        width: 1
-                        height: parent.height
-                        color: view.theme.hairline
-                    }
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: {
-                            trackMenu.track = header.modelData.index;
-                            trackMenu.video = header.modelData.kind === "video";
-                            trackMenu.popup();
+                        // Drag the bottom edge to resize the track.
+                        MouseArea {
+                            anchors.bottom: parent.bottom
+                            width: parent.width
+                            height: 5
+                            cursorShape: Qt.SizeVerCursor
+                            preventStealing: true
+                            property real pressY: 0
+                            property real startHeight: 0
+                            onPressed: mouse => {
+                                pressY = mapToItem(view, 0, mouse.y).y;
+                                startHeight = header.height;
+                            }
+                            onPositionChanged: mouse => view.setLaneHeight(header.modelData.index, startHeight + mapToItem(view, 0, mouse.y).y - pressY)
                         }
-                    }
-                    // Drag the bottom edge to resize the track.
-                    MouseArea {
-                        anchors.bottom: parent.bottom
-                        width: parent.width
-                        height: 5
-                        cursorShape: Qt.SizeVerCursor
-                        preventStealing: true
-                        property real pressY: 0
-                        property real startHeight: 0
-                        onPressed: mouse => {
-                            pressY = mapToItem(view, 0, mouse.y).y;
-                            startHeight = header.height;
-                        }
-                        onPositionChanged: mouse => view.setLaneHeight(header.modelData.index, startHeight + mapToItem(view, 0, mouse.y).y - pressY)
                     }
                 }
             }
@@ -735,10 +756,10 @@ Item {
             width: lanes.contentWidth
 
             Repeater {
-                model: view.displayTracks
+                model: view.displayTracks.length
                 Item {
                     id: lane
-                    required property var modelData
+                    readonly property var modelData: view.displayTracks[index]
                     required property int index
                     objectName: "lane" + modelData.index
                     readonly property int trackIndex: modelData.index
@@ -799,24 +820,19 @@ Item {
                         }
                     }
 
-                    // Virtualised: only the clips in the loaded span (the
-                        // quantized visibleStart/End, half a view either side),
-                        // so a 2,000-clip project builds a screenful of
-                        // delegates, not all of them.
-                    // This lane's clips, incrementally (ClipLaneModel): only the
-                    // loaded span's, and an edit changes the rows it touched.
-                    // Past 300 in view the model is an overview instead --
-                    // drawn as one canvas of blocks; zoom in to edit.
                     readonly property var clipModel: view.editor.clipModel(lane.modelData.index)
                     readonly property bool overview: clipModel !== null && clipModel.overview
+                    readonly property bool inView: view.trackInView(index, height)
                     function pushSpan() {
-                        if (clipModel !== null)
-                            clipModel.setSpan(view.visibleStart, view.visibleEnd);
+                        if (clipModel)
+                            clipModel.setSpan(inView ? view.visibleStart : 1, inView ? view.visibleEnd : 0);
                     }
                     Component.onCompleted: pushSpan()
                     onClipModelChanged: pushSpan()
+                    onInViewChanged: pushSpan()
                     Connections {
                         target: view
+                        enabled: lane.inView
                         function onVisibleStartChanged() { lane.pushSpan(); }
                         function onVisibleEndChanged() { lane.pushSpan(); }
                     }
@@ -824,8 +840,8 @@ Item {
                         id: overviewCanvas
                         visible: lane.overview
                         x: view.visibleStart * view.pixelsPerSecond
-                        width: Math.max(1, (view.visibleEnd - view.visibleStart) * view.pixelsPerSecond)
-                        height: lane.height
+                        width: visible ? Math.max(1, (view.visibleEnd - view.visibleStart) * view.pixelsPerSecond) : 0
+                        height: visible ? lane.height : 0
                         onVisibleChanged: requestPaint()
                         onWidthChanged: requestPaint()
                         Connections {

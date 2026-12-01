@@ -801,15 +801,28 @@ constexpr Verb kVerbs[] = {
        else if (what == QLatin1String("soak")) {
          auto *timer = new QTimer(e);
          timer->setInterval(100);
-         QObject::connect(timer, &QTimer::timeout, e, [e, step = 0]() mutable {
+         QObject::connect(timer, &QTimer::timeout, e, [e, timer, step = 0]() mutable {
            const auto &clips = e->timeline().tracks.front().clips;
            if (!clips.empty()) {
              const auto &clip = clips[(std::size_t(++step) * 7919) % clips.size()];
-             e->setPlayhead(editor::toSeconds(clip.start + clip.duration() / 2));
+             e->setPlayhead(editor::toSeconds(clip.start + (clip.duration() / 101) * (1 + step % 99)));
+             timer->setProperty("scrubs", step);
            }
          });
          timer->start();
-         QTimer::singleShot(c.fields.value(2).toInt() * 1000, timer, &QObject::deleteLater);
+         QTimer::singleShot(c.fields.value(2).toInt() * 1000, timer, [timer] {
+           Report(QLatin1StringView("EDITOR_SOAK")).add("scrubs", timer->property("scrubs").toInt());
+           timer->deleteLater();
+         });
+       }
+       else if (what == QLatin1String("idle0")) {
+         auto swaps = std::make_shared<std::atomic<int>>(0);
+         auto connection = QObject::connect(e->window(), &QQuickWindow::frameSwapped, e,
+             [swaps] { ++*swaps; }, Qt::DirectConnection);
+         QTimer::singleShot(1500, e, [swaps, connection] {
+           QObject::disconnect(connection);
+           Report(QLatin1StringView("EDITOR_IDLE")).add("swaps", swaps->load());
+         });
        }
        else if (what == QLatin1String("scrub")) e->setPlayhead(c.number(2));
        else if (what == QLatin1String("insert")) ok = e->dropMedia(1, 0, e->duration());

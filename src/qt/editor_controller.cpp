@@ -172,7 +172,11 @@ EditorController::EditorController(WindowManager &windows, QObject *parent)
                                    ? qEnvironmentVariableIntValue("WAM_TEST_EDITOR_AUTOSAVE_MS")
                                    : 20000);
   connect(autosave_timer_, &QTimer::timeout, this, &EditorController::autosave);
-  autosave_timer_->start();
+  autosave_timer_->setSingleShot(true);
+  connect(this, &EditorController::projectChanged, this, [this] {
+    if (!dirty() || recovery_available_) autosave_timer_->stop();
+    else if (!autosave_timer_->isActive()) autosave_timer_->start();
+  });
   recovery_available_ = QFileInfo::exists(autosaveDirectory() + QStringLiteral("/autosave.wamedit"));
   autosaved_revision_ = project_.revision();
 }
@@ -269,27 +273,12 @@ void EditorController::show() {
 // Model -> QML
 // ---------------------------------------------------------------------------
 
-// KNOWN CEILING: the whole timeline as one QVariantList, rebuilt per change
-// and converted again by each QML binding that reads it. Cached here, which
-// is enough for thousands of clips; tens of thousands would want a
-// QAbstractListModel per track that reports changed rows only.
-QVariantList EditorController::tracks() const {
-  if (!tracks_cache_ || tracks_revision_ != project_.revision()) {
-    tracks_cache_ = buildTracks();
-    tracks_revision_ = project_.revision();
-  }
-  return *tracks_cache_;
-}
-
 QVariantMap EditorController::selectedClipInfo() const {
   const ed::Timeline &t = project_.timeline();
   const auto ref = t.findClip(selected_);
-  if (!ref)
-    return {};
-  // One track's maps (cached with the rest), the selected one picked out.
-  const QVariantList all = tracks();
-  const QVariantMap track = all.value(int(ref->track)).toMap();
-  QVariantMap clip = track.value(QStringLiteral("clips")).toList().value(int(ref->index)).toMap();
+  if (!ref) return {};
+  QVariantMap clip = editorClipMap(t, t.tracks[ref->track].clips[ref->index]);
+  const QVariantMap track = trackSummary(ref->track);
   clip.insert(QStringLiteral("track"), track.value(QStringLiteral("name")));
   clip.insert(QStringLiteral("trackKind"), track.value(QStringLiteral("kind")));
   clip.insert(QStringLiteral("upper"), track.value(QStringLiteral("upper")));
@@ -328,26 +317,13 @@ int EditorController::clipCount() const {
 // differ) and each lane model's clips (diffed by the model itself).
 void EditorController::refreshLanes() {
   const ed::Timeline &t = project_.timeline();
-  const QVariantList all = tracks();
   QVariantList summaries;
-  for (int i = 0; i < all.size(); ++i) {
-    QVariantMap track = all[i].toMap();
-    const QVariantList clips = track.take(QStringLiteral("clips")).toList();
-    const ed::Track &model = t.tracks[std::size_t(i)];
-    QVariantList dissolves;
-    for (const ed::Transition &transition : model.transitions)
-      if (const auto ref = t.findClip(transition.after))
-        dissolves.append(QVariantMap{{QStringLiteral("after"), int(transition.after)},
-                                     {QStringLiteral("duration"), ed::toSeconds(transition.duration)},
-                                     {QStringLiteral("cut"), ed::toSeconds(model.clips[ref->index].end())}});
-    track.insert(QStringLiteral("dissolves"), dissolves);
-    track.insert(QStringLiteral("id"), int(model.id));
-    track.insert(QStringLiteral("clipCount"), int(model.clips.size()));
-    summaries.append(track);
+  for (std::size_t i = 0; i < t.tracks.size(); ++i) {
+    const ed::Track &model = t.tracks[i];
+    summaries.append(trackSummary(i));
     auto &lane = lane_models_[model.id];
-    if (lane == nullptr)
-      lane = new ClipLaneModel(this);
-    lane->update(clips);
+    if (lane == nullptr) lane = new ClipLaneModel(t, model.id, this);
+    lane->update(i);
   }
   // Lanes of tracks that are gone.
   for (auto it = lane_models_.begin(); it != lane_models_.end();) {
@@ -371,8 +347,8 @@ QObject *EditorController::clipModel(int index) {
     return nullptr;
   auto &lane = lane_models_[model[std::size_t(index)].id];
   if (lane == nullptr) {
-    lane = new ClipLaneModel(this);
-    lane->update(tracks().value(index).toMap().value(QStringLiteral("clips")).toList());
+    lane = new ClipLaneModel(project_.timeline(), model[std::size_t(index)].id, this);
+    lane->update(std::size_t(index));
   }
   return lane;
 }
@@ -384,81 +360,104 @@ bool EditorController::isEdge(double seconds, int excludeClip) const {
     return true;
   for (const ed::Track &track : project_.timeline().tracks)
     for (const ed::Clip &clip : track.clips)
-      if (int(clip.id) != excludeClip && (std::abs(clip.start - at) <= slack || std::abs(clip.end() - at) <= slack))
+      if (int(clip.id) != excludeClip && (std::abs(clip.start - at) <= slack ||
+                                          std::abs(clip.end() - at) <= slack))
         return true;
   return false;
 }
 
-QVariantList EditorController::buildTracks() const {
+QVariantMap editorClipMap(const ed::Timeline &t, const ed::Clip &clip) {
+  const ed::Media *media = t.findMedia(clip.media);
+  return QVariantMap{
+      {QStringLiteral("id"), int(clip.id)},
+      {QStringLiteral("mediaId"), int(clip.media)},
+      {QStringLiteral("name"), media ? displayName(*media) : QString()},
+      {QStringLiteral("start"), ed::toSeconds(clip.start)},
+      {QStringLiteral("duration"), ed::toSeconds(clip.duration())},
+      {QStringLiteral("inPoint"), ed::toSeconds(clip.in)},
+      {QStringLiteral("outPoint"), ed::toSeconds(clip.out)},
+      {QStringLiteral("sourceDuration"),
+       media ? ed::toSeconds(media->duration) : 0.0},
+      {QStringLiteral("speed"), clip.speed * 100.0 / ed::kSpeedUnity},
+      {QStringLiteral("gainDb"), clip.gain_cdb / 100.0},
+      {QStringLiteral("fadeIn"), ed::toSeconds(clip.fade_in)},
+      {QStringLiteral("fadeOut"), ed::toSeconds(clip.fade_out)},
+      {QStringLiteral("link"), int(clip.link)},
+      {QStringLiteral("x"), double(clip.pos_x) / ed::kPlacementUnity},
+      {QStringLiteral("y"), double(clip.pos_y) / ed::kPlacementUnity},
+      {QStringLiteral("scale"), double(clip.scale) / ed::kPlacementUnity},
+      {QStringLiteral("opacity"), double(clip.opacity) / ed::kPlacementUnity},
+      {QStringLiteral("title"), media != nullptr && media->isTitle()},
+      {QStringLiteral("sourceHasAudio"), media != nullptr && media->has_audio},
+      {QStringLiteral("exposure"), clip.effects.exposure_cev / 100.0},
+      {QStringLiteral("contrast"), double(clip.effects.contrast)},
+      {QStringLiteral("saturation"), double(clip.effects.saturation)},
+      {QStringLiteral("temperature"), double(clip.effects.temperature)},
+      {QStringLiteral("cropL"), clip.effects.crop_l / 100.0},
+      {QStringLiteral("cropT"), clip.effects.crop_t / 100.0},
+      {QStringLiteral("cropR"), clip.effects.crop_r / 100.0},
+      {QStringLiteral("cropB"), clip.effects.crop_b / 100.0},
+      {QStringLiteral("rotation"), clip.effects.rotation_cdeg / 100.0},
+      {QStringLiteral("flipH"), clip.effects.flip_h},
+      {QStringLiteral("flipV"), clip.effects.flip_v},
+      {QStringLiteral("effects"), clip.effects.any()},
+      {QStringLiteral("keys"), keyMaps(clip)},
+      {QStringLiteral("label"), int(clip.label)},
+      {QStringLiteral("markers"), [&clip] {
+         QVariantList list;
+         for (const ed::Marker &m : clip.markers)
+           list.append(QVariantMap{{QStringLiteral("at"), ed::toSeconds(m.at)},
+                                   {QStringLiteral("colour"), int(m.colour)},
+                                   {QStringLiteral("name"), fromUtf8(m.name)}});
+         return list;
+       }()}};
+}
+
+QVariantMap EditorController::trackSummary(std::size_t i) const {
+  const auto &t = project_.timeline();
+  const auto &track = t.tracks[i];
+  const bool isVideo = track.kind == ed::TrackKind::Video;
+  const int ordinal =
+      1 +
+      int(std::count_if(
+          t.tracks.begin(), t.tracks.begin() + std::ptrdiff_t(i),
+          [&](const ed::Track &other) { return other.kind == track.kind; }));
+  const ed::TrackFlags flags = track.flags;
+  QVariantList dissolves;
+  for (const ed::Transition &transition : track.transitions)
+    if (const auto ref = t.findClip(transition.after))
+      dissolves.append(QVariantMap{
+          {QStringLiteral("after"), int(transition.after)},
+          {QStringLiteral("duration"), ed::toSeconds(transition.duration)},
+          {QStringLiteral("cut"),
+           ed::toSeconds(track.clips[ref->index].end())}});
+  return {
+      {QStringLiteral("index"), int(i)},
+      {QStringLiteral("id"), int(track.id)},
+      {QStringLiteral("clipCount"), int(track.clips.size())},
+      {QStringLiteral("upper"), isVideo && ordinal > 1},
+      {QStringLiteral("dissolves"), dissolves},
+      {QStringLiteral("locked"), flags.locked},
+      {QStringLiteral("muted"), flags.muted},
+      {QStringLiteral("solo"), flags.solo},
+      {QStringLiteral("hidden"), flags.hidden},
+      {QStringLiteral("syncLocked"), flags.sync_locked},
+      {QStringLiteral("kind"),
+       isVideo ? QStringLiteral("video") : QStringLiteral("audio")},
+      {QStringLiteral("name"),
+       (isVideo ? QStringLiteral("V%1") : QStringLiteral("A%1")).arg(ordinal)}};
+}
+
+// Full materialization is used only by explicit inspection callers.
+QVariantList EditorController::tracks() const {
+  const auto &t = project_.timeline();
   QVariantList result;
-  const ed::Timeline &t = project_.timeline();
-  int video = 0;
-  int audio = 0;
   for (std::size_t i = 0; i < t.tracks.size(); ++i) {
-    const ed::Track &track = t.tracks[i];
-    const bool isVideo = track.kind == ed::TrackKind::Video;
+    auto track = trackSummary(i);
     QVariantList clips;
-    for (const ed::Clip &clip : track.clips) {
-      const ed::Media *media = t.findMedia(clip.media);
-      clips.append(QVariantMap{{QStringLiteral("id"), int(clip.id)},
-                               {QStringLiteral("mediaId"), int(clip.media)},
-                               {QStringLiteral("name"), media ? displayName(*media) : QString()},
-                               {QStringLiteral("start"), ed::toSeconds(clip.start)},
-                               {QStringLiteral("duration"), ed::toSeconds(clip.duration())},
-                               {QStringLiteral("inPoint"), ed::toSeconds(clip.in)},
-                               {QStringLiteral("outPoint"), ed::toSeconds(clip.out)},
-                               {QStringLiteral("sourceDuration"), media ? ed::toSeconds(media->duration) : 0.0},
-                               {QStringLiteral("speed"), clip.speed * 100.0 / ed::kSpeedUnity},
-                               {QStringLiteral("gainDb"), clip.gain_cdb / 100.0},
-                               {QStringLiteral("fadeIn"), ed::toSeconds(clip.fade_in)},
-                               {QStringLiteral("fadeOut"), ed::toSeconds(clip.fade_out)},
-                               {QStringLiteral("link"), int(clip.link)},
-                               {QStringLiteral("x"), double(clip.pos_x) / ed::kPlacementUnity},
-                               {QStringLiteral("y"), double(clip.pos_y) / ed::kPlacementUnity},
-                               {QStringLiteral("scale"), double(clip.scale) / ed::kPlacementUnity},
-                               {QStringLiteral("opacity"), double(clip.opacity) / ed::kPlacementUnity},
-                               {QStringLiteral("title"), media != nullptr && media->isTitle()},
-                               {QStringLiteral("sourceHasAudio"), media != nullptr && media->has_audio},
-                               {QStringLiteral("exposure"), clip.effects.exposure_cev / 100.0},
-                               {QStringLiteral("contrast"), double(clip.effects.contrast)},
-                               {QStringLiteral("saturation"), double(clip.effects.saturation)},
-                               {QStringLiteral("temperature"), double(clip.effects.temperature)},
-                               {QStringLiteral("cropL"), clip.effects.crop_l / 100.0},
-                               {QStringLiteral("cropT"), clip.effects.crop_t / 100.0},
-                               {QStringLiteral("cropR"), clip.effects.crop_r / 100.0},
-                               {QStringLiteral("cropB"), clip.effects.crop_b / 100.0},
-                               {QStringLiteral("rotation"), clip.effects.rotation_cdeg / 100.0},
-                               {QStringLiteral("flipH"), clip.effects.flip_h},
-                               {QStringLiteral("flipV"), clip.effects.flip_v},
-                               {QStringLiteral("effects"), clip.effects.any()},
-                               {QStringLiteral("keys"), keyMaps(clip)},
-                               {QStringLiteral("label"), int(clip.label)},
-                               {QStringLiteral("markers"), [&clip] {
-                                  QVariantList list;
-                                  for (const ed::Marker &m : clip.markers)
-                                    list.append(QVariantMap{{QStringLiteral("at"), ed::toSeconds(m.at)},
-                                                            {QStringLiteral("colour"), int(m.colour)},
-                                                            {QStringLiteral("name"), fromUtf8(m.name)}});
-                                  return list;
-                                }()}});
-    }
-    const ed::TrackFlags flags = track.flags;
-    QVariantList dissolves;
-    for (const ed::Transition &transition : track.transitions)
-      dissolves.append(QVariantMap{{QStringLiteral("after"), int(transition.after)},
-                                   {QStringLiteral("duration"), ed::toSeconds(transition.duration)}});
-    result.append(QVariantMap{
-        {QStringLiteral("index"), int(i)},
-        {QStringLiteral("upper"), isVideo && video > 0},
-        {QStringLiteral("dissolves"), dissolves},
-        {QStringLiteral("locked"), flags.locked},
-        {QStringLiteral("muted"), flags.muted},
-        {QStringLiteral("solo"), flags.solo},
-        {QStringLiteral("hidden"), flags.hidden},
-        {QStringLiteral("syncLocked"), flags.sync_locked},
-        {QStringLiteral("kind"), isVideo ? QStringLiteral("video") : QStringLiteral("audio")},
-        {QStringLiteral("name"), isVideo ? QStringLiteral("V%1").arg(++video) : QStringLiteral("A%1").arg(++audio)},
-        {QStringLiteral("clips"), clips}});
+    for (const auto &clip : t.tracks[i].clips) clips.append(editorClipMap(t, clip));
+    track.insert(QStringLiteral("clips"), clips);
+    result.append(track);
   }
   return result;
 }
@@ -1208,7 +1207,7 @@ bool EditorController::openProject(const QUrl &file) {
     return false;
   }
   newProject();
-  project_.reset(*timeline);
+  project_.reset(std::move(*timeline));
   saved_ = project_.timeline();
   project_path_ = QFileInfo(in).absoluteFilePath();
   edited();
@@ -3148,7 +3147,7 @@ bool EditorController::importInterchange(const QUrl &file) {
     return false;
   }
   pause();
-  project_.reset(*timeline);
+  project_.reset(std::move(*timeline));
   saved_ = ed::emptyTimeline();  // unsaved until saved
   edited();
   reprobeSources();
@@ -3186,8 +3185,10 @@ void EditorController::autosave() {
   QSaveFile out(dir + QStringLiteral("/autosave.wamedit"));
   const std::string text = ed::serialize(project_.timeline());
   if (!out.open(QIODevice::WriteOnly) || out.write(text.data(), qint64(text.size())) != qint64(text.size()) ||
-      !out.commit())
+      !out.commit()) {
+    autosave_timer_->start();  // Retry a transient write failure.
     return;
+  }
   QSaveFile origin(dir + QStringLiteral("/autosave.origin"));
   if (origin.open(QIODevice::WriteOnly)) {
     origin.write(project_path_.toUtf8());
@@ -3197,6 +3198,7 @@ void EditorController::autosave() {
 }
 
 void EditorController::clearAutosave() {
+  autosave_timer_->stop();
   QFile::remove(autosaveDirectory() + QStringLiteral("/autosave.wamedit"));
   QFile::remove(autosaveDirectory() + QStringLiteral("/autosave.origin"));
   autosaved_revision_ = project_.revision();
@@ -3222,7 +3224,7 @@ void EditorController::recoverAutosave() {
     return;
   }
   newProject();
-  project_.reset(*timeline);
+  project_.reset(std::move(*timeline));
   // Unsaved until saved: the recovered edits are not in any project file.
   saved_ = ed::emptyTimeline();
   project_path_ = path;

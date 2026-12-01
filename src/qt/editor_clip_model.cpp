@@ -11,8 +11,13 @@ QVariant ClipLaneModel::data(const QModelIndex& index, int role) const {
   return rows_[std::size_t(index.row())].second;
 }
 
-void ClipLaneModel::update(const QVariantList& clips) {
-  all_ = clips;
+const editor::Track* ClipLaneModel::track() const {
+  if (track_ >= timeline_.tracks.size() || timeline_.tracks[track_].id != id_) return nullptr;
+  return &timeline_.tracks[track_];
+}
+
+void ClipLaneModel::update(std::size_t track) {
+  track_ = track;
   apply();
 }
 
@@ -24,11 +29,12 @@ void ClipLaneModel::setSpan(double from, double to) {
 }
 
 int ClipLaneModel::clipEndingAt(double seconds) const {
-  for (const QVariant& v : all_) {
-    const QVariantMap c = v.toMap();
-    if (std::abs(c.value(QStringLiteral("start")).toDouble() + c.value(QStringLiteral("duration")).toDouble() - seconds) < 1e-6)
-      return c.value(QStringLiteral("id")).toInt();
-  }
+  const auto* lane = track();
+  if (!lane) return 0;
+  const auto it = std::lower_bound(lane->clips.begin(), lane->clips.end(), seconds - 1e-6,
+      [](const editor::Clip& c, double t) { return editor::toSeconds(c.end()) < t; });
+  if (it != lane->clips.end() && std::abs(editor::toSeconds(it->end()) - seconds) < 1e-6)
+    return int(it->id);
   return 0;
 }
 
@@ -39,23 +45,29 @@ int ClipLaneModel::clipEndingAt(double seconds) const {
 void ClipLaneModel::apply() {
   std::vector<std::pair<std::uint32_t, QVariantMap>> next;
   QVariantList blocks;
-  for (const QVariant& v : all_) {
-    const QVariantMap c = v.toMap();
-    const double start = c.value(QStringLiteral("start")).toDouble();
-    const double duration = c.value(QStringLiteral("duration")).toDouble();
-    if (start + duration < from_ || start > to_) continue;
-    next.emplace_back(std::uint32_t(c.value(QStringLiteral("id")).toUInt()), c);
-    blocks << start << duration << next.back().first;
+  int count = 0;
+  if (const auto* lane = track(); lane && from_ <= to_) {
+    const auto first = std::lower_bound(lane->clips.begin(), lane->clips.end(), from_,
+        [](const editor::Clip& c, double t) { return editor::toSeconds(c.end()) < t; });
+    const auto last = std::upper_bound(first, lane->clips.end(), to_,
+        [](double t, const editor::Clip& c) { return t < editor::toSeconds(c.start); });
+    count = int(last - first);
+    if (count > kOverview) {
+      blocks.reserve(count * 3);
+      for (auto it = first; it != last; ++it)
+        blocks << editor::toSeconds(it->start) << editor::toSeconds(it->duration()) << it->id;
+    } else {
+      next.reserve(count);
+      for (auto it = first; it != last; ++it)
+        next.emplace_back(it->id, editorClipMap(timeline_, *it));
+    }
   }
-  const bool overview = next.size() > std::size_t(kOverview);
-  span_count_ = int(next.size());
-  if (overview) next.clear();
-  if (overview != overview_ || overview) {
+  const bool overview = count > kOverview;
+  if (span_count_ != count || overview_ != overview || blocks_ != blocks) {
+    span_count_ = count;
     overview_ = overview;
-    blocks_ = overview ? blocks : QVariantList{};
+    blocks_ = std::move(blocks);
     emit overviewChanged();
-  } else if (span_count_ != int(rows_.size())) {
-    emit overviewChanged();  // spanCount
   }
 
   std::unordered_map<std::uint32_t, std::size_t> wanted;

@@ -1321,6 +1321,11 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
+  add_test(NAME editor_viewport_budget
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/benchmarks/editor_perf.py"
+      --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --size 20000 64 --budget
+      --output "${PROJECT_BINARY_DIR}/ui-evidence/editor-budget")
+  set_tests_properties(editor_viewport_budget PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE LABELS gui)
   foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle editor editorviewer editorgestures editortracks editorcuts editorv3 editora11y editorlayers editorqueue editorkeyboard editoredit editorfxagree editordocs editorinterchange editorscale editoracceptance openseek playseek)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"

@@ -68,7 +68,8 @@ def measure(options, clips, tracks, media):
                  ('first_frame_drawn', 'commit_frame_drawn', 'preview_frame_drawn')
                  and start <= r['monotonic_ns'] < end]
         return (min(times) - start) / 1e6 if times else None
-    result = dict(clips=clips, tracks=tracks, open_ms=ops['open']['ms'], first_swap_ms=first['ms'],
+    idle = next(r for r in reports if r.get("record") == "test_editor_idle")
+    result = dict(idle_swaps=idle["swaps"], clips=clips, tracks=tracks, open_ms=ops['open']['ms'], first_swap_ms=first['ms'],
                   first_cue_ms=draw_ms(scrubs[0]['start_ns'], scrubs[1]['start_ns']),
                   scrub_draw_ms=draw_ms(scrubs[1]['start_ns'], scrubs[1]['start_ns'] + 750000000),
                   scrub_dispatch_ms=statistics.median(r['ms'] for r in scrubs),
@@ -78,11 +79,13 @@ def measure(options, clips, tracks, media):
     if options.soak:
         values = [r['rss_mb'] for r in measurements if r['what'] in ('warm', 'growth')]
         result['scrub_rss_mib'] = values
-        assert max(values[1:]) - values[0] < 32, (root, values)
+        scrubs = next(r['scrubs'] for r in reports if r.get('record') == 'test_editor_soak')
+        result['scrubs'] = scrubs
+        assert scrubs >= options.soak * 5 and max(values[1:]) - values[0] < 32, (root, values, scrubs)
     print(json.dumps(result), flush=True)
     (root / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
     if options.budget:
-        assert b['rows'] < 100 and b['rss_mb'] < 360 and ops['open']['ms'] < 2000, result
+        assert idle['swaps'] < 10 and ops['open']['rows'] < 100 and b['rows'] < 100 and b['rss_mb'] < 360 and ops['open']['ms'] < 2000, result
 
 
 if __name__ == '__main__':

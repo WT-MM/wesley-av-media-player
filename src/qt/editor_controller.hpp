@@ -219,7 +219,7 @@ public:
     recovery_available_ = recovering;
   }
   [[nodiscard]] std::size_t historyBytes() const { return project_.historyBytes(); }
-  [[nodiscard]] QVariantList buildTracksForTest() const { return buildTracks(); }
+  [[nodiscard]] QVariantList buildTracksForTest() const { return tracks(); }
   // Where autosaves live (per HOME, like the art cache).
   [[nodiscard]] static QString autosaveDirectory();
   [[nodiscard]] QVariantList selection() const;
@@ -616,13 +616,10 @@ private:
     QString message;
   };
   std::vector<QueuedExport> queue_;
-  // tracks() built once per change (every QML binding reads it).
-  mutable std::optional<QVariantList> tracks_cache_;
   QVariantList summaries_;
   std::unordered_map<std::uint32_t, ClipLaneModel *> lane_models_;  // by track id
   void refreshLanes();
-  mutable std::uint64_t tracks_revision_ = 0;
-  QVariantList buildTracks() const;
+  QVariantMap trackSummary(std::size_t index) const;
   // Finder drops waiting for their probes: path -> (track, start).
   QHash<QString, std::pair<int, Ticks>> pending_places_;
   int target_video_ = -1;
