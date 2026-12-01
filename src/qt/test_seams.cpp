@@ -32,6 +32,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QStyleHints>
+#include <QScreen>
 #include <QTimer>
 #include <QVariantMap>
 #include <QWheelEvent>
@@ -1663,15 +1664,38 @@ void armTestSeamsBeforeApplication() {
   // WAM_TEST_BACKGROUND exists to stop. Only if the environment is silent.
   if (seams->background && !qEnvironmentVariableIsSet("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM"))
     qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
+  if (seams->background && seams->allWindowGeometry)
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
   if (seams->muted)
     macos::NativeEmbeddingSupport::setTestMuted(true);
 }
+
+// Includes editor, preferences, transient popups and Qt dialogs. Parentless
+// QML windows do not pass through the player window factory.
+class ParkTestWindows final : public QObject {
+ public:
+  using QObject::QObject;
+  bool eventFilter(QObject* object, QEvent* event) override {
+    if (event->type() != QEvent::Show) return false;
+    auto* window = qobject_cast<QWindow*>(object);
+    if (!window || window->parent()) return false;
+    const QRect requested = *testSeams()->geometry;
+    const QRect screen = QGuiApplication::primaryScreen()->availableGeometry();
+    const QPoint position(std::min(requested.x(), screen.right() - 12),
+                          std::min(requested.y(), screen.bottom() - 12));
+    window->setGeometry(QRect(position, requested.size().expandedTo(window->minimumSize())));
+    macos_window_chrome::orderBehindUserWindows(window);
+    return false;
+  }
+};
 
 void armTestSeamsAfterApplication() {
   // NSApp exists and no window is shown: the accessory policy costs no
   // visible activation flicker here.
   if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background)
     macos_window_chrome::adoptBackgroundLaunchPolicy();
+  if (const auto* seams = testSeams(); seams && seams->background && seams->allWindowGeometry && seams->geometry)
+    qApp->installEventFilter(new ParkTestWindows(qApp));
 }
 
 void startTestSeams(QGuiApplication &app, WindowManager &windows, PlayerWindow &first, UrlResolver resolve) {

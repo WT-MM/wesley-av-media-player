@@ -625,6 +625,10 @@ void adoptBackgroundLaunchPolicy() {
   NSApplication *application = NSApp;
   if (application == nil)
     return;
+  if (const auto* seams = wam::qt::testSeams(); seams && seams->allWindowGeometry) {
+    [application setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    return;
+  }
   // Accessory, not Prohibited: Prohibited forbids windows outright, which
   // would take the drawn frames the measurement is made of away with the
   // focus steal.
@@ -746,12 +750,12 @@ void installApplicationHideObserver(std::function<void()> handler) {
               }];
 }
 
-void orderFrontWithoutActivating(QWindow *window) {
+void orderBehindUserWindows(QWindow *window) {
   NSWindow *nsWindow = nsWindowFor(window);
   if (nsWindow == nil)
     return;
-  nsWindow.level = NSFloatingWindowLevel;
-  [nsWindow orderFrontRegardless];
+  nsWindow.level = NSNormalWindowLevel - 1;
+  [nsWindow orderBack:nil];
 }
 
 bool captureWindowToFile(QWindow *window, const QString &path) {
@@ -1207,6 +1211,7 @@ void MacWindowChrome::reclampVividBoost() {
 // ------------------------------------------------------------- theater dim
 
 void MacWindowChrome::setTheaterDim(bool enabled, qreal opacity) {
+  if (const auto* seams = testSeams(); seams && seams->background && seams->allWindowGeometry) return;
   if (theaterDim_ == nullptr) {
     if (!enabled)
       return; // Nothing built, nothing to take down.

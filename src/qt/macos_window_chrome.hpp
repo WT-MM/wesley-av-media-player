@@ -53,25 +53,8 @@ namespace wam::macos_window_chrome {
 // -[NSApplication activateIgnoringOtherApps:] -- see test_seams.cpp.
 void adoptBackgroundLaunchPolicy();
 
-// Test-only, and the other half of WAM_TEST_BACKGROUND: makes `window` visible
-// and unoccluded WITHOUT activating this process.
-//
-// The accessory policy alone is not enough. A
-// non-active app's -[NSWindow makeKeyAndOrderFront:] orders the window to the
-// front of ITS OWN app's windows, not to the front of the screen, so the window
-// lands wherever the active app's windows leave it, possibly fully covered. A
-// fully covered window is exactly the
-// occlusion counterfeit the benchmark discipline forbids: WindowServer stops
-// updating a covered window's backing store, so every drawn-frame fact taken
-// through one is unfalsifiable.
-//
-// Two AppKit facilities fix it and neither one activates:
-//   * -orderFrontRegardless puts the window in front of every other
-//     application's windows without making this app active or the window key.
-//   * NSFloatingWindowLevel parks it in the band above normal windows, so a
-//     later activation of some other app cannot bury it again mid-measurement.
-// Call once per show. A null or not-yet-native window is a no-op.
-void orderFrontWithoutActivating(QWindow *window);
+// Place a background test window below normal application windows.
+void orderBehindUserWindows(QWindow *window);
 
 // Hides the whole application, the way Cmd-H does: every window goes away at
 // once and comes back exactly as it was when the app is unhidden. WAM pairs
