@@ -24,6 +24,12 @@ int main() {
   lane.update(0);
   lane.setSpan(0, 16, 50);
   if (lane.rowCount() != 9 || qt::maps != 9) return 1;
+  qt::maps = 0;
+  lane.setSpan(0.1, 16.1, 50);
+  if (qt::maps) {
+    std::fprintf(stderr, "%d unchanged delegates rebuilt while scrolling\n", qt::maps);
+    return 4;
+  }
   track.clips[3].out /= 2;
   lane.update(0);
   if (changes != 1 || resets) return 2;

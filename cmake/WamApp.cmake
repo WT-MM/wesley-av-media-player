@@ -69,6 +69,8 @@ set(WAM_APP_SOURCES
   src/qt/media_url.cpp
   src/qt/media_url.hpp
   src/qt/editor_controller.cpp
+  src/qt/editor_overview.cpp
+  src/qt/editor_overview.hpp
   src/qt/editor_clip_model.cpp
   src/qt/editor_controller.hpp
   src/qt/editor_media_art.cpp

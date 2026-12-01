@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Shapes
+import Wam
 
 // The timeline: a tool strip, track headers, a ruler, lanes of clips and a
 // playhead. Every gesture previews locally and commits ONE edit through
@@ -837,49 +838,33 @@ Item {
                         function onVisibleStartChanged() { lane.pushSpan(); }
                         function onVisibleEndChanged() { lane.pushSpan(); }
                     }
-                    Canvas {
+                    EditorOverview {
                         id: overviewCanvas
                         visible: lane.overview
                         x: view.visibleStart * view.pixelsPerSecond
                         width: visible ? Math.max(1, (view.visibleEnd - view.visibleStart) * view.pixelsPerSecond) : 0
                         height: visible ? lane.height : 0
-                        onVisibleChanged: requestPaint()
-                        onWidthChanged: requestPaint()
+                        property int selectedCount: 0
+                        function draw() {
+                            const selected = visible ? view.editor.selectedBlocks(lane.modelData.index, view.visibleStart, view.visibleEnd) : [];
+                            selectedCount = selected.length / 2;
+                            setDrawing(visible ? lane.clipModel.blocks : [], selected, view.visibleStart, view.pixelsPerSecond,
+                                       lane.video ? view.theme.videoFill : view.theme.audioFill, view.theme.accent);
+                        }
+                        onVisibleChanged: Qt.callLater(draw)
+                        onXChanged: if (visible) Qt.callLater(draw)
+                        onWidthChanged: if (visible) Qt.callLater(draw)
                         Connections {
                             target: lane.clipModel
-                            function onOverviewChanged() { if (lane.overview) overviewCanvas.requestPaint(); }
+                            function onOverviewChanged() { if (lane.overview) Qt.callLater(overviewCanvas.draw); }
                         }
                         Connections {
                             target: view.theme
-                            function onDarkChanged() { if (lane.overview) overviewCanvas.requestPaint(); }
+                            function onDarkChanged() { if (lane.overview) Qt.callLater(overviewCanvas.draw); }
                         }
                         Connections {
                             target: view.editor
-                            function onSelectionInfoChanged() { if (lane.overview) overviewCanvas.requestPaint(); }
-                        }
-                        // How many of this lane's clips are selected (for the
-                        // badge and assistive tech alike).
-                        property int selectedCount: 0
-                        onPaint: {
-                            const g = getContext("2d");
-                            g.reset();
-                            const b = lane.clipModel ? lane.clipModel.blocks : [];
-                            g.fillStyle = lane.video ? view.theme.videoFill : view.theme.audioFill;
-                            for (let i = 0; i < b.length; i += 2) {
-                                const x = (b[i] - view.visibleStart) * view.pixelsPerSecond;
-                                g.fillRect(x, 3, Math.max(1, b[i + 1] * view.pixelsPerSecond - 1), height - 6);
-                            }
-                            const selected = view.editor.selectedBlocks(lane.modelData.index, view.visibleStart, view.visibleEnd);
-                            g.fillStyle = view.theme.accent;
-                            for (let i = 0; i < selected.length; i += 2) {
-                                const x = (selected[i] - view.visibleStart) * view.pixelsPerSecond;
-                                const width = Math.max(1, selected[i + 1] * view.pixelsPerSecond - 1);
-                                const mark = Math.max(3, width);
-                                const left = x - (mark - width) / 2;
-                                g.fillRect(left, 3, mark, height - 6);
-                                g.fillRect(left - 2, 0, mark + 4, 3);
-                            }
-                            selectedCount = selected.length / 2;
+                            function onSelectionInfoChanged() { if (lane.overview) Qt.callLater(overviewCanvas.draw); }
                         }
                         Accessible.role: Accessible.StaticText
                         Accessible.name: lane.modelData.name + " overview, " + (lane.clipModel ? lane.clipModel.spanCount : 0)

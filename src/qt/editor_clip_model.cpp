@@ -18,7 +18,7 @@ const editor::Track* ClipLaneModel::track() const {
 
 void ClipLaneModel::update(std::size_t track) {
   track_ = track;
-  apply();
+  apply(true);
 }
 
 void ClipLaneModel::setSpan(double from, double to, double pixelsPerSecond) {
@@ -27,7 +27,7 @@ void ClipLaneModel::setSpan(double from, double to, double pixelsPerSecond) {
   pixels_per_second_ = pixelsPerSecond;
   from_ = from;
   to_ = to;
-  apply();
+  apply(false);
 }
 
 int ClipLaneModel::clipEndingAt(double seconds) const {
@@ -44,7 +44,7 @@ int ClipLaneModel::clipEndingAt(double seconds) const {
 // into them: removals and insertions where the id sequence differs (rows
 // keep their order by start, so a merge walk finds them), dataChanged where
 // only a clip's fields did.
-void ClipLaneModel::apply() {
+void ClipLaneModel::apply(bool modelChanged) {
   std::vector<std::pair<std::uint32_t, QVariantMap>> next;
   QVariantList blocks;
   int count = 0;
@@ -54,6 +54,8 @@ void ClipLaneModel::apply() {
     const auto last = std::upper_bound(first, lane->clips.end(), to_,
         [](double t, const editor::Clip& c) { return t < editor::toSeconds(c.start); });
     count = int(last - first);
+    if (!modelChanged && !overview_ && count == int(rows_.size()) &&
+        (count == 0 || rows_.front().first == first->id)) return;
     if (count > kOverview) {
       for (auto it = first; it != last;) {
         const double start = editor::toSeconds(it->start);

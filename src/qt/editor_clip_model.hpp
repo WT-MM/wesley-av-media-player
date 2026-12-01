@@ -55,7 +55,7 @@ class ClipLaneModel final : public QAbstractListModel {
   void overviewChanged();
 
  private:
-  void apply();
+  void apply(bool modelChanged);
 
   const editor::Track* track() const;
   const editor::Timeline& timeline_;

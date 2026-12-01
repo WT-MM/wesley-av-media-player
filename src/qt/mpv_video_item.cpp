@@ -1,4 +1,5 @@
 #include "mpv_video_item.hpp"
+#include "editor_overview.hpp"
 
 #include "mpv_render_context_policy.hpp"
 #include "player_controller.hpp"
@@ -501,6 +502,7 @@ void registerWamQtTypes() {
     qmlRegisterUncreatableType<PlayerController>(
         "Wam", 1, 0, "PlayerController",
         "PlayerController is provided by the WAM application");
+    qmlRegisterType<EditorOverview>("Wam", 1, 0, "EditorOverview");
     qmlRegisterType<MpvVideoItem>("Wam", 1, 0, "MpvVideo");
   });
 }
