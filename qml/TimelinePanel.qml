@@ -308,27 +308,32 @@ Item {
                         id: header
                         readonly property var modelData: headerSlot.summary
                         readonly property bool video: modelData.kind === "video"
-                        color: view.theme.raised
+                        color: view.theme.panel
                         Accessible.role: Accessible.Grouping
                         Accessible.name: "Track " + modelData.name
                         Rectangle {
-                            width: 3
-                            height: parent.height - 2
+                            width: 2
+                            y: 3
+                            height: parent.height - 6
                             color: header.video ? view.theme.videoEdge : view.theme.audioEdge
                         }
                         Text {
-                            x: 12
-                            y: 7
+                            id: trackName
+                            x: 10
+                            y: Math.round((header.height - height - (trackControls.visible ? trackControls.height + 3 : 0)) / 2)
+                            width: header.width - 2 * x
+                            elide: Text.ElideRight
                             text: header.modelData.name
                             color: view.theme.text
                             font.pixelSize: view.theme.body
                             font.weight: Font.DemiBold
                         }
                         Row {
-                            x: 8
-                            anchors.bottom: parent.bottom
-                            anchors.bottomMargin: Math.max(3, (parent.height - 24) / 2 - 10)
-                            spacing: 1
+                            id: trackControls
+                            x: 4
+                            anchors.top: trackName.bottom
+                            anchors.topMargin: 3
+                            spacing: 2
                             visible: header.height >= 40
                             // Target: where Insert, Append and a picture's sound go
                             // (one per kind; none chosen = the first track).
@@ -1036,14 +1041,13 @@ Item {
         // head in the ruler that can be grabbed and dragged.
         Item {
             id: playhead
-            x: view.editor.playhead * view.pixelsPerSecond - lanes.contentX
+            x: Math.round(view.editor.playhead * view.pixelsPerSecond - lanes.contentX)
             height: parent.height
             Rectangle {
-                x: -0.75
-                width: 1.5
+                x: -1
+                width: 2
                 height: parent.height
-                color: view.theme.accent
-                antialiasing: true
+                color: view.theme.playhead
             }
             Shape {
                 x: -7
@@ -1052,7 +1056,7 @@ Item {
                 height: 18
                 preferredRendererType: Shape.CurveRenderer
                 ShapePath {
-                    fillColor: view.theme.accent
+                    fillColor: view.theme.playhead
                     strokeColor: view.theme.clear
                     PathSvg {
                         path: "M1 1 H13 V11 L7 17 L1 11 Z"

@@ -55,6 +55,7 @@ QtObject {
     readonly property color fadeShade: dark ? "#40000000" : "#26000000"
     readonly property color gapHatch: dark ? "#10ffffff" : "#0c000000"
     readonly property color markRange: dark ? "#246ba8fc" : "#19194d97"
+    readonly property color playhead: dark ? "#ff9e94" : "#902a38"
     readonly property color snapLine: dark ? "#ffd166" : "#986100"
     readonly property color soloText: dark ? "#302206" : "#ffffff"
 

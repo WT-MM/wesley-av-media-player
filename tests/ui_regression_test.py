@@ -341,7 +341,7 @@ elif case == 'editortheme':
         colors = row['colors']
         rgb = subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(shot),
                                        '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
-        for token in ('panel', 'audioFill', 'waveInk'):
+        for token in ('panel', 'audioFill', 'waveInk', 'playhead'):
             ink = bytes.fromhex(colors[token][-6:])
             check(ink * 4 in rgb, f'{shot.name} renders the {token} token')
         check(row['controlBase'] == colors['field'], 'Qt Quick Controls inherit the editor palette')
@@ -369,6 +369,8 @@ elif case == 'editortheme':
             contrast('accentText', bg)
         contrast('soloText', 'snapLine')
         contrast('errorText', 'raised')
+        for surface in ('raised', 'sunken', 'laneAlt', 'videoFill', 'audioFill', 'titleFill'):
+            contrast('playhead', surface, minimum=3)
         contrast('waveInk', 'audioFill', minimum=3)
         contrast('monitorWaveInk', 'monitorBlack', minimum=3)
         contrast('monitorMuted', 'monitorBlack')

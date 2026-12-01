@@ -42,8 +42,8 @@ Rectangle {
     radius: 4
     clip: true
     color: title ? theme.titleFill : video ? theme.videoFill : theme.audioFill
-    border.width: selected ? 2 : 1
-    border.color: selected ? theme.accent : hover.hovered ? theme.hairlineStrong
+    border.width: 1
+    border.color: hover.hovered ? theme.hairlineStrong
                 : (title ? theme.titleEdge : video ? theme.videoEdge : theme.audioEdge)
     z: moveBy !== 0 || groupMove !== 0 ? 3 : selected ? 2 : 1
     opacity: moveBy !== 0 || groupMove !== 0 ? 0.88 : 1
@@ -89,7 +89,7 @@ Rectangle {
         }
     }
 
-    readonly property real bandHeight: 16
+    readonly property real bandHeight: Math.min(20, height - 6)
     // ---- Pictures / sound, only while on screen -------------------------------
     Loader {
         y: block.bandHeight
@@ -153,24 +153,25 @@ Rectangle {
         color: block.color
         visible: block.width > 18
         Text {
-            x: 6
-            width: Math.max(0, parent.width - 12 - (lengthLabel.visible ? lengthLabel.width + 4 : 0))
+            id: clipName
+            x: 8
+            width: Math.max(0, parent.width - 16 - (lengthLabel.visible ? lengthLabel.width + 8 : 0))
             anchors.verticalCenter: parent.verticalCenter
             // A link and a speed show as small marks before the name.
             text: (block.modelData.link ? "∞ " : "") + (block.modelData.effects ? "fx · " : "")
                   + (block.modelData.speed !== 100 ? Math.round(block.modelData.speed) + "% · " : "")
                   + block.modelData.name
             color: block.title ? block.theme.titleText : block.video ? block.theme.videoText : block.theme.audioText
-            font.pixelSize: block.theme.small
-            font.weight: Font.Medium
+            font.pixelSize: block.theme.body
+            font.weight: Font.DemiBold
             elide: Text.ElideRight
         }
         Text {
             id: lengthLabel
             anchors.right: parent.right
-            anchors.rightMargin: 6
+            anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
-            visible: block.width > 120
+            visible: block.width >= 24 + width + Math.min(160, clipName.implicitWidth)
             text: block.theme.timecode(block.length, block.timeline.fps)
             color: block.title ? block.theme.titleText : block.video ? block.theme.videoText : block.theme.audioText
             font.pixelSize: 10
@@ -178,13 +179,14 @@ Rectangle {
         }
     }
 
-    // Focus ring (keyboard).
+    // Draw the selection above the label and artwork, including its top edge.
     Rectangle {
         anchors.fill: parent
         radius: 4
         color: block.theme.clear
-        border.width: block.activeFocus ? 2 : 0
-        border.color: block.theme.focusRing
+        visible: block.selected || block.activeFocus
+        border.width: 2
+        border.color: block.activeFocus ? block.theme.focusRing : block.theme.accent
         z: 5
     }
 
