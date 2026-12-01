@@ -33,7 +33,7 @@ namespace wam::macos_window_chrome {
 //
 // Main/GUI thread only. Returns false if the window is not realized, the
 // capture came back empty, or the file could not be written.
-[[nodiscard]] bool captureWindowToFile(QWindow *window, const QString &path);
+[[nodiscard]] bool captureWindowToFile(QWindow *window, const QString &path, bool editorPixels = false);
 
 // Test-only background launch (the WAM_TEST_BACKGROUND launch seam).
 //

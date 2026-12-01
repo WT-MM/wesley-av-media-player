@@ -41,6 +41,11 @@ def run(name, source, script, ms=6500, expect=0, home=None, **extra):
     out.mkdir(exist_ok=True)
     home = home or out / ('home-' + uuid.uuid4().hex)
     home.mkdir(exist_ok=True)
+    # These geometry and pixel fixtures were recorded at the editor's natural
+    # size. Resize in place after parking, including on high-density screens.
+    if a.case in ('editorviewer', 'editorfxagree', 'editorlayers', 'editorgestures', 'editorscale', 'editora11y'):
+        import re
+        script = re.sub(r'(action:0:openEditor@\d+)', r'\1,editorresize:1440:900@1', script)
     # Cocoa is required for native menus; no window is activated.
     env = wam_launch.seam_env(home, WAM_TEST_QUIT_AFTER_MS=ms, WAM_TEST_WINDOW_SCRIPT=script,
                               WAM_TEST_NOTICE_TRACE=1, WAM_PLAYBACK_METRICS_PATH=out/'samples.jsonl',
@@ -61,6 +66,18 @@ def of(reports, record, **match):
 def check(condition, why):
     if not a.record_only:
         assert condition, why + '; evidence: ' + str(root)
+
+def video_signal(rgb):
+    """Compare an sRGB window capture with the BT.709 SDR source signal."""
+    if rgb is None:
+        return None
+    values = []
+    for channel in rgb:
+        v = channel / 255
+        linear = v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+        values.append(round(255 * (4.5 * linear if linear < 0.018 else 1.099 * linear ** 0.45 - 0.099)))
+    return tuple(values)
+
 
 def screen_locked():
     # While the login session is locked the window server returns no window
@@ -296,7 +313,7 @@ elif case == 'editorviewer':
             row = raw[y * w * 3:(y + 1) * w * 3]
             for x in range(x0, x1):
                 r, g, b = row[3 * x], row[3 * x + 1], row[3 * x + 2]
-                if r > 170 and g < 110 and b < 110:
+                if r > 200 and r > 3 * g and r > 3 * b:
                     xs.append(x); ys.append(y)
         return (min(xs), min(ys), max(xs) + 1, max(ys) + 1, w, h) if xs else None
 
@@ -655,6 +672,8 @@ elif case == 'editorlayers':
         check(all(c.get('saved') for c in captured) and len(captured) == 2, f'{ext}: captured: {captured}')
         o_centre, o_edge = pixel(overlay, centre[0] * scale, centre[1] * scale), pixel(overlay, edge[0] * scale, edge[1] * scale)
         d_centre = pixel(dissolve, centre[0] * scale, centre[1] * scale)
+        if ext == 'mp4':
+            o_centre, o_edge, d_centre = map(video_signal, (o_centre, o_edge, d_centre))
         print(f'layers-{ext}: overlay centre {o_centre} edge {o_edge}, dissolve centre {d_centre}', flush=True)
         check(purple(o_centre), f'{ext}: half-opacity blue over red at the centre: {o_centre}')
         check(red(o_edge), f'{ext}: red beside the half-size overlay: {o_edge}')
@@ -821,6 +840,8 @@ elif case == 'editorfxagree':
             worst = 0
             for px, py in points:
                 p = pixel(preview, (fx0 + fw * px) * scale, (fy0 + fh * py) * scale)
+                if route == 'mp4':
+                    p = video_signal(p)
                 e = pixel(exported, 1920 * px, 1080 * py, 1.0)
                 d = max(abs(u - v) for u, v in zip(p, e)) if p and e else 999
                 worst = max(worst, d)

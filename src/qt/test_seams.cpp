@@ -30,6 +30,7 @@
 #include <QQmlListReference>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QStyleHints>
 #include <QScreen>
@@ -857,13 +858,20 @@ constexpr Verb kVerbs[] = {
        mach_task_basic_info_data_t info{};
        mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
        task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &count);
-       int rows = 0;
+       int rows = 0, largest_lane = 0;
        for (int i = 0; i < int(e->timeline().tracks.size()); ++i)
-         if (auto *model = qobject_cast<QAbstractItemModel *>(e->clipModel(i))) rows += model->rowCount();
+         if (auto *model = qobject_cast<QAbstractItemModel *>(e->clipModel(i))) {
+           rows += model->rowCount();
+           largest_lane = std::max(largest_lane, model->rowCount());
+         }
        struct rusage usage{};
        getrusage(RUSAGE_SELF, &usage);
        const auto micros = [](timeval t) { return qint64(t.tv_sec) * 1000000 + t.tv_usec; };
        Report(QLatin1StringView("EDITOR_PERF"))
+           .add("probe_processes", int(e->findChildren<QProcess*>(Qt::FindDirectChildrenOnly).size()))
+           .add("max_lane_rows", largest_lane)
+           .add("video_decoders", int(e->previewA() && e->previewA()->hasMedia()) +
+                                  int(e->previewB() && e->previewB()->hasMedia()))
            .add("rows", rows).add("ok", ok).add("clips", e->clipCount()).add("start_ns", start)
            .add("cpu_us", micros(usage.ru_utime) + micros(usage.ru_stime))
            .add("peak_mb", double(usage.ru_maxrss) / 1048576.0)
@@ -1015,20 +1023,29 @@ constexpr Verb kVerbs[] = {
        timer->setTimerType(Qt::PreciseTimer);
        timer->setInterval(16);
        const bool zoom = c.fields.value(2) != QLatin1String("scroll");
-       QObject::connect(timer, &QTimer::timeout, quick, [quick, lanes, timeline, bench, zoom] {
+       auto scroll = [quick, lanes, timeline, bench, zoom] {
          const double width = lanes->property("contentWidth").toDouble() - lanes->width();
          const double x = std::fmod(bench->ticks * 23.0, std::max(1.0, width));
          lanes->setProperty("contentX", x);
          quick->update();
          if (++bench->ticks % 30 == 0 && zoom)
            QMetaObject::invokeMethod(timeline, "zoomBy", Q_ARG(QVariant, (bench->ticks / 30) % 2 ? 1.6 : 1 / 1.6));
-       });
-       timer->start();
+       };
+       QMetaObject::Connection driver;
+       const bool refresh = c.fields.value(2) == QLatin1String("refresh");
+       if (refresh) {
+         driver = QObject::connect(quick, &QQuickWindow::frameSwapped, timer, scroll, Qt::QueuedConnection);
+         quick->update();
+       } else {
+         QObject::connect(timer, &QTimer::timeout, quick, scroll);
+         timer->start();
+       }
        const int ms = std::max(500, c.fields.value(1).toInt());
-       QTimer::singleShot(ms, quick, [quick, timer, swapped, bench] {
+       QTimer::singleShot(ms, quick, [quick, timer, swapped, driver, refresh, bench] {
          timer->stop();
          timer->deleteLater();
          QObject::disconnect(swapped);
+         QObject::disconnect(driver);
          std::lock_guard guard(bench->lock);
          std::vector<double> gaps;
          for (std::size_t i = 1; i < bench->swaps.size(); ++i)
@@ -1037,7 +1054,8 @@ constexpr Verb kVerbs[] = {
          const auto at = [&gaps](double q) { return gaps.empty() ? 0.0 : gaps[std::min(gaps.size() - 1, std::size_t(q * gaps.size()))]; };
          double total = 0;
          for (double g : gaps) total += g;
-         Report(QLatin1StringView("EDITOR_BENCH"))
+         Report(refresh ? QLatin1StringView("EDITOR_REFRESH") : QLatin1StringView("EDITOR_BENCH"))
+             .add("display_hz", quick->screen()->refreshRate())
              .add("frames", int(bench->swaps.size())).add("ticks", bench->ticks)
              .add("mean_ms", gaps.empty() ? 0.0 : total / double(gaps.size()), 2)
              .add("p50_ms", at(0.50), 2).add("p99_ms", at(0.99), 2).add("p95_ms", at(0.95), 2).add("max_ms", gaps.empty() ? 0.0 : gaps.back(), 2);
@@ -1357,7 +1375,7 @@ constexpr Verb kVerbs[] = {
        if (e == nullptr || e->window() == nullptr) return;
        const QString path = c.tail(1);
        Report(QLatin1StringView("EDITOR_VIDEOGRAB"))
-           .add("saved", macos_window_chrome::captureWindowToFile(e->window(), path)).add("path", path);
+           .add("saved", macos_window_chrome::captureWindowToFile(e->window(), path, true)).add("path", path);
      }},
     // editorgrab:<path>: the editor window's QML scene to a PNG.
     {QLatin1StringView("editorgrab"), [](const VerbContext &c) {

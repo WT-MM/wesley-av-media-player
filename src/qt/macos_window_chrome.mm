@@ -758,7 +758,7 @@ void orderBehindUserWindows(QWindow *window) {
   [nsWindow orderBack:nil];
 }
 
-bool captureWindowToFile(QWindow *window, const QString &path) {
+bool captureWindowToFile(QWindow *window, const QString &path, bool editorPixels) {
   if (window == nullptr || path.isEmpty())
     return false;
   // A locked display has no observable compositor output for qualification.
@@ -783,7 +783,7 @@ bool captureWindowToFile(QWindow *window, const QString &path) {
   CGImageRef image = CGWindowListCreateImage(
       CGRectNull, kCGWindowListOptionIncludingWindow, windowId,
       static_cast<CGWindowImageOption>(kCGWindowImageBoundsIgnoreFraming |
-                                       (wam::qt::testSeams() != nullptr && wam::qt::testSeams()->capturePhysical
+                                       (editorPixels || (wam::qt::testSeams() != nullptr && wam::qt::testSeams()->capturePhysical)
                                             ? kCGWindowImageBestResolution
                                             : kCGWindowImageNominalResolution)));
 #pragma clang diagnostic pop
@@ -808,6 +808,12 @@ bool captureWindowToFile(QWindow *window, const QString &path) {
   CGImageRelease(image);
   if (rep == nil)
     return false;
+  if (editorPixels) {
+    // Normalize display-profile captures before pixel comparisons.
+    rep = [rep bitmapImageRepByConvertingToColorSpace:NSColorSpace.sRGBColorSpace
+                                      renderingIntent:NSColorRenderingIntentRelativeColorimetric];
+    if (!rep) return false;
+  }
   NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG
                                   properties:@{}];
   if (png == nil)

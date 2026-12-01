@@ -674,7 +674,9 @@ bool NativeLayerHostView::setOpacity(double opacity) noexcept {
     return false;
   }
   @autoreleasepool {
-    AVSampleBufferDisplayLayer* layer = impl_->layer;
+    // Fade the hosted picture and its black letterbox together. Fading
+    // only the AV layer reveals its own opaque backing over the lower clip.
+    CALayer* layer = impl_->hostView.layer;
     if (layer == nil) return false;
     const float value = static_cast<float>(std::clamp(opacity, 0.0, 1.0));
     if (layer.opacity != value) {
