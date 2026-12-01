@@ -26,6 +26,16 @@ static wam_time_t parseTime(NSString *text) {
   }
   return (wam_time_t){(int64_t)numerator,(int32_t)scale,0};
 }
+// AppKit otherwise moves the entire frame back into the visible work area.
+@interface ParkedHostWindow : NSWindow
+@end
+@implementation ParkedHostWindow
+- (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen {
+  (void)screen;
+  return frame;
+}
+@end
+
 @interface Host : NSObject <NSApplicationDelegate,NSWindowDelegate>
 @end
 @implementation Host {
@@ -48,6 +58,11 @@ static BOOL hexadecimal(NSString *value) {
   if(value.length!=64)return NO;
   return [value rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location==NSNotFound;
 }
+- (void)applicationWillFinishLaunching:(NSNotification *)notification {
+  (void)notification;
+  if ([NSProcessInfo.processInfo.environment[@"WAM_TEST_BACKGROUND"] isEqual:@"1"])
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
   (void)notification;
   NSDictionary *env=NSProcessInfo.processInfo.environment;
@@ -56,7 +71,9 @@ static BOOL hexadecimal(NSString *value) {
     hexadecimal(env[@"WAM_NATIVE_BENCHMARK_ASSET_SHA256"]) && hexadecimal(env[@"WAM_NATIVE_BENCHMARK_CANDIDATE_ID"]);
   wam_error_t error={0};
   if(wam_player_create(&player,&error)!=WAM_OK){fprintf(stderr,"create refused: %s %s\n",error.name,error.detail);exitStatus=1;[NSApp terminate:nil];return;}
-  window=[[NSWindow alloc] initWithContentRect:NSMakeRect(100,100,720,450)
+  BOOL parked = measured || [env[@"WAM_TEST_BACKGROUND"] isEqual:@"1"];
+  Class windowClass = parked ? ParkedHostWindow.class : NSWindow.class;
+  window=[[windowClass alloc] initWithContentRect:NSMakeRect(100,100,720,450)
     styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
   window.title=@"WAMKit Host";window.delegate=self;
   NSView *video=(__bridge NSView *)wam_player_presentation_view(player);
@@ -82,11 +99,28 @@ static BOOL hexadecimal(NSString *value) {
     [footer.leadingAnchor constraintEqualToAnchor:window.contentView.leadingAnchor constant:12],
     [footer.bottomAnchor constraintEqualToAnchor:window.contentView.bottomAnchor constant:-10]]];
   wam_player_observe(player, hostEvent, (__bridge void *)self);
-  if(measured){
-    int width=480,height=270,x=2400,y=1000;
-    sscanf([env[@"WAM_TEST_GEOMETRY"] UTF8String],"%dx%d+%d+%d",&width,&height,&x,&y);
-    [window setFrame:NSMakeRect(x,y,width,height) display:NO];
+  if (parked) {
+    NSScreen *screen = NSScreen.screens.firstObject;
+    NSRect visible = screen.visibleFrame;
+    NSRect frame = NSMakeRect(NSMaxX(visible) - 16, NSMinY(visible) + 16 - 270, 480, 270);
+    int width, height, x, y;
+    NSString *geometry = env[@"WAM_TEST_GEOMETRY"];
+    if (geometry && sscanf(geometry.UTF8String, "%dx%d+%d+%d", &width, &height, &x, &y) == 4 &&
+        width >= 64 && height >= 64) {
+      // WAM uses Qt's top-left desktop origin; AppKit uses the bottom-left.
+      frame = NSMakeRect(x, NSMaxY(screen.frame) - (CGFloat)y - height, width, height);
+    }
+    [window setFrame:frame display:NO];
     [window orderBack:nil];
+    const NSRect actual = window.frame;
+    fprintf(stderr, "test_window %.0fx%.0f+%.0f+%.0f active=%d key=%d\n",
+            NSWidth(actual), NSHeight(actual), NSMinX(actual), NSMaxY(screen.frame) - NSMaxY(actual),
+            NSApp.active, window.keyWindow);
+  } else {
+    [window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+  }
+  if(measured){
     NSString *path=env[@"WAM_PLAYBACK_METRICS_PATH"];
     if(path.length){
       writer=dispatch_queue_create("WAMKitHost.metrics",DISPATCH_QUEUE_SERIAL);
@@ -96,7 +130,7 @@ static BOOL hexadecimal(NSString *value) {
         dispatch_async(dispatch_get_main_queue(),^{self->metrics=handle;[self beginMeasured:env];});
       });
     }else [self beginMeasured:env];
-  }else{[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}
+  }
 }
 - (void)beginMeasured:(NSDictionary *)env {
     measuredStart=NSProcessInfo.processInfo.systemUptime;
