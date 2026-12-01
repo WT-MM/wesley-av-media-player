@@ -311,6 +311,11 @@ pub unsafe extern "C" fn wam_keys_eval(
     keys::eval(&unsafe { key_list(ats, values, eases, count) }, t, fallback)
 }
 
+#[no_mangle]
+pub extern "C" fn wam_key_segment(from: f64, to: f64, fraction: f64, ease: bool) -> f64 {
+    keys::interpolate(from, to, fraction, ease)
+}
+
 /// See [`keys::expression`]: written into `out` (NUL-terminated) when it
 /// fits; returns the expression's length either way (call again with a
 /// buffer of length + 1 if it did not fit).

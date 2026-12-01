@@ -1,6 +1,7 @@
 // Headless production parser, edit/undo and writer. Count heap calls in the
 // operations as well as time so a busy CI host can enforce a stable budget.
 #include "editor/timeline.hpp"
+#include "editor/export_plan.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -58,6 +59,15 @@ std::size_t measure(const char* op, F run) {
 }
 
 int main() {
+  Clip keyed;
+  keyed.keys[std::size_t(KeyParam::Gain)] = {{0, -600, true}, {kTicksPerSecond, 0, false}};
+  if (measure("keyed playback", [&] {
+        return keyedAt(keyed, KeyParam::Gain, kTicksPerSecond / 2) == -300;
+      }) != 0) {
+    std::fputs("key interpolation allocated during playback\n", stderr);
+    return 1;
+  }
+  std::puts("");
   for (int clips : {10, 1000, 20000}) {
     for (int lanes : {4, 16, 64}) {
       const auto input = serialize(fixture(clips, lanes));

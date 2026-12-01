@@ -231,9 +231,14 @@ KeyArrays arrays(const Clip& clip, KeyParam param, double factor) {
 }  // namespace
 
 double keyedAt(const Clip& clip, KeyParam param, Ticks at) {
-  const KeyArrays k = arrays(clip, param, 1.0);
-  return wam_keys_eval(k.ats.data(), k.values.data(), k.eases.data(), k.ats.size(), toSeconds(at),
-                       staticValue(clip, param));
+  const auto& keys = clip.keys[std::size_t(param)];
+  if (keys.empty()) return staticValue(clip, param);
+  const auto right = std::upper_bound(keys.begin(), keys.end(), at,
+                                      [](Ticks t, const Keyframe& key) { return t < key.at; });
+  if (right == keys.begin()) return right->value;
+  const auto& left = *std::prev(right);
+  if (right == keys.end()) return left.value;
+  return wam_key_segment(left.value, right->value, double(at - left.at) / double(right->at - left.at), left.ease);
 }
 
 std::string keyedExpression(const Clip& clip, KeyParam param, const std::string& var, double factor) {

@@ -41,6 +41,7 @@ bool wam_color_lut(int32_t exposure_cev, int32_t contrast, int32_t saturation, i
                    float *out, size_t out_len);
 
 /* Keyframes: the value at t, and the same function as an FFmpeg expression of `var`. */
+double wam_key_segment(double from, double to, double fraction, bool ease);
 double wam_keys_eval(const double *ats, const double *values, const uint8_t *eases, size_t count, double t,
                      double fallback);
 size_t wam_keys_expression(const double *ats, const double *values, const uint8_t *eases, size_t count,

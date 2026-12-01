@@ -264,10 +264,9 @@ class MpvRenderNode final : public QSGRenderNode {
       gl.glUniform4f(gl.glGetUniformLocation(program_, "mask"), GLfloat(m[6]), GLfloat(m[7]), GLfloat(m[8]), GLfloat(m[9]));
       gl.glUniform2f(gl.glGetUniformLocation(program_, "size"), GLfloat(confined_->width()), GLfloat(confined_->height()));
     }
-    GLuint vao = 0;
     if (core) {
-      extra.glGenVertexArrays(1, &vao);
-      extra.glBindVertexArray(vao);
+      if (vao_ == 0) extra.glGenVertexArrays(1, &vao_);
+      extra.glBindVertexArray(vao_);
     }
     gl.glBindBuffer(GL_ARRAY_BUFFER, quad_);
     gl.glEnableVertexAttribArray(0);
@@ -276,7 +275,7 @@ class MpvRenderNode final : public QSGRenderNode {
     gl.glDisableVertexAttribArray(0);
     if (core) {
       extra.glBindVertexArray(0);
-      extra.glDeleteVertexArrays(1, &vao);
+
     }
     gl.glUseProgram(0);
     return true;
@@ -292,6 +291,8 @@ class MpvRenderNode final : public QSGRenderNode {
       context->functions()->glDeleteProgram(program_);
       context->functions()->glDeleteBuffers(1, &quad_);
     }
+    if (context && vao_) context->extraFunctions()->glDeleteVertexArrays(1, &vao_);
+    vao_ = 0;
     if (context != nullptr && lut_tex_ != 0)
       context->functions()->glDeleteTextures(1, &lut_tex_);
     lut_tex_ = 0;
@@ -317,6 +318,7 @@ class MpvRenderNode final : public QSGRenderNode {
   GLuint target_color_ = 0;  // a texture: blitted, or drawn blended
   GLuint program_ = 0;
   GLuint quad_ = 0;
+  GLuint vao_ = 0;
   qreal opacity_ = 1.0;
   std::vector<float> cube_;
   bool cube_dirty_ = false;

@@ -21,6 +21,11 @@ Ticks FrameRate::frameTicks() const {
   return scaled % num == 0 ? scaled / num : 0;
 }
 
+const Clip* Track::clipAt(Ticks at) const {
+  const auto clip = std::upper_bound(clips.begin(), clips.end(), at, [](Ticks t, const Clip& c) { return t < c.end(); });
+  return clip != clips.end() && clip->start <= at ? &*clip : nullptr;
+}
+
 Ticks Timeline::duration() const {
   Ticks result = 0;
   for (const Track& track : tracks) result = std::max(result, track.end());
@@ -1175,6 +1180,11 @@ std::optional<Timeline::ClipRef> Project::findClip(std::uint32_t id) const {
   const auto found = positions_.find(id);
   if (found == positions_.end()) return std::nullopt;
   return found->second;
+}
+
+const Clip* Project::clip(std::uint32_t id) const {
+  const auto ref = findClip(id);
+  return ref ? &timeline_.tracks[ref->track].clips[ref->index] : nullptr;
 }
 
 bool Project::simpleRipple(std::size_t track) const {

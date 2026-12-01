@@ -206,6 +206,7 @@ struct Track {
   std::vector<Transition> transitions;
   std::uint32_t id = 0;
   TrackFlags flags;
+  [[nodiscard]] const Clip* clipAt(Ticks at) const;
   [[nodiscard]] const Transition* transitionAfter(std::uint32_t clip) const {
     for (const Transition& t : transitions)
       if (t.after == clip) return &t;
@@ -270,6 +271,7 @@ class Project {
  public:
   Project() : timeline_(emptyTimeline()) {}
   explicit Project(Timeline timeline);
+  [[nodiscard]] const Clip* clip(std::uint32_t id) const;
   [[nodiscard]] std::optional<Timeline::ClipRef> findClip(std::uint32_t id) const;
 
   [[nodiscard]] const Timeline& timeline() const { return timeline_; }

@@ -28,14 +28,20 @@ pub fn eval(keys: &[Key], t: f64, fallback: f64) -> f64 {
     for pair in keys.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         if t < b.at {
-            let mut p = (t - a.at) / (b.at - a.at);
-            if a.ease {
-                p = p * p * (3.0 - 2.0 * p);
-            }
-            return a.value + (b.value - a.value) * p;
+            return interpolate(a.value, b.value, (t - a.at) / (b.at - a.at), a.ease);
         }
     }
     last.value
+}
+
+/// Sample one segment selected by the timeline's sorted tick index.
+pub fn interpolate(from: f64, to: f64, fraction: f64, ease: bool) -> f64 {
+    let p = if ease {
+        fraction * fraction * (3.0 - 2.0 * fraction)
+    } else {
+        fraction
+    };
+    from + (to - from) * p
 }
 
 fn number(v: f64) -> String {
