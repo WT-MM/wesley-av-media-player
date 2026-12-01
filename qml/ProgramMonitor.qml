@@ -288,6 +288,7 @@ Item {
             width: Math.min(parent.width, parent.height * aspect)
             height: width / aspect
             anchors.centerIn: parent
+            anchors.alignWhenCentered: false
             Repeater {
                 model: monitor.source || monitor.twoUp ? [] : monitor.editor.titleOverlays
                 Image {
@@ -315,6 +316,7 @@ Item {
             width: Math.min(parent.width, parent.height * aspect)
             height: width / aspect
             anchors.centerIn: parent
+            anchors.alignWhenCentered: false
             Repeater {
                 model: [0.9, 0.8]
                 Rectangle {

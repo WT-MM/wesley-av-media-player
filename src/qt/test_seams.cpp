@@ -1076,6 +1076,20 @@ constexpr Verb kVerbs[] = {
        const auto media = e->timeline().tracks[ref->track].clips[ref->index].media;
        e->setTitle(int(media), QVariantMap{{QStringLiteral("text"), c.fields.mid(1).join(QLatin1Char(':')).replace(QLatin1Char('|'), QLatin1Char('\n'))}});
      }},
+    // editorscrollto:<item>: scroll its enclosing Flickable to reveal the item.
+    {QLatin1StringView("editorscrollto"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr || e->window() == nullptr) return;
+       QQuickItem *item = findItem(e->window()->contentItem(), c.fields.value(1));
+       for (QQuickItem *view = item; view != nullptr; view = view->parentItem()) {
+         const QVariant offset = view->property("contentY");
+         if (!offset.isValid()) continue;
+         const qreal top = offset.toReal() + item->mapToItem(view, QPointF()).y();
+         const qreal end = std::max(0.0, view->property("contentHeight").toReal() - view->height());
+         view->setProperty("contentY", std::clamp(top, 0.0, end));
+         break;
+       }
+     }},
     // editoraxtree: one test_editor_axtree record (see editorAxCollect).
     {QLatin1StringView("editoraxtree"), [](const VerbContext &c) {
        EditorController *e = editorOf(c);

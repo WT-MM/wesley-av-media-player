@@ -511,10 +511,10 @@ elif case in ('editorv3', 'editora11y'):
     if case == 'editora11y':
         script = ','.join(['action:0:openEditor@1500'] + imports + edits + [
             'editorselect:0:0@300', 'editoraxtree@500', 'editorselect:1:0@300', 'editoraxtree@500',
-            'editorselect:1:1@300', 'editoraxtree@500'])
+            'editorselect:1:1@300', 'editoraxtree@500', 'editorscrollto:titleFont@100', 'editoraxtree@250'])
         log, reports, _ = run(case, [], script, ms=16000)
         trees = of(reports, 'test_editor_axtree')
-        check(len(trees) == 3, f'three trees: {len(trees)}')
+        check(len(trees) == 4, f'four accessibility snapshots: {len(trees)}')
         INTERACTIVE = {'Button', 'CheckBox', 'RadioButton', 'Slider', 'SpinBox', 'ComboBox', 'EditableText',
                        'PageTab', 'Link', 'MenuItem', 'ButtonMenu', 'ScrollBar'}
         # The rules of feat/accessibility's window_problems, over the same
@@ -542,7 +542,8 @@ elif case in ('editorv3', 'editora11y'):
         names_of = lambda t: {n['name'] for n in t['nodes']}
         check({'Gain', 'Fade In', 'Fade Out', 'Speed'} <= names_of(trees[0]), 'the sound and speed controls are reachable')
         check({'Position X', 'Scale', 'Opacity'} <= names_of(trees[1]), 'the placement controls are reachable')
-        check({'Title text', 'Title font', 'Align Left', 'White'} <= names_of(trees[2]), 'the title controls are reachable')
+        check({'Title text', 'Title font', 'Align Left', 'White'} <= (names_of(trees[2]) | names_of(trees[3])),
+              'the title controls are reachable when the inspector is scrolled')
         check(not re.search(r'Accessible.*(Popup|Menu|Dialog)|(Popup|Menu|Dialog).*Accessible', log),
               'no Accessible properties on popups')
         # Contrast: every text token on every surface, both themes, >= 4.5:1.
@@ -927,7 +928,10 @@ elif case == 'editorscale':
             nid += 1
     project = root / 'scale.wamedit'
     project.write_text('\n'.join(lines + [f'next {nid}', f'media 1 {7300 * T} 1 1 320 180 {src}'] + body + ['end']) + '\n')
-    log, reports, _ = run(case, [], ','.join(['action:0:openEditor@1500', f'editorperf:open:{project}@3000',
+    # The benchmark targets two overview clips up to 2,406 seconds apart.
+    # Keep its reference viewport wide enough for both clicks at minimum zoom.
+    log, reports, _ = run(case, [], ','.join(['action:0:openEditor@1500', 'editorresize:1440:900@200',
+                                               f'editorperf:open:{project}@2800',
                                                'editoraction:zoomToFit@1000',
                                                # Zoomed out, the lanes are overviews: a click
                                                # still selects the block under it (the model's
