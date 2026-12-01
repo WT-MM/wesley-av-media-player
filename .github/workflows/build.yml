@@ -327,6 +327,8 @@ jobs:
           cmake --build build --parallel
       - run: |
           export PATH="/ucrt64/bin:$(cygpath -u "$QT_ROOT_DIR")/bin:$PATH"
+          pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-gdb
+          ctest --test-dir build --output-on-failure -R '^native_play_seek$' --repeat until-fail:300
           ctest --test-dir build --output-on-failure
       - run: chmod +x scripts/*.sh && scripts/build_whisper.sh build/runtime/whisper-cli.exe && scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.en.bin
       - run: |
