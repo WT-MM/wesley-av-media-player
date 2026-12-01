@@ -248,9 +248,9 @@ struct Timeline {
 // Limits the loader enforces, so a hostile file cannot make the editor
 // allocate or iterate without bound.
 inline constexpr std::size_t kMaximumProjectBytes = 4u << 20;
-inline constexpr std::size_t kMaximumTracks = 16;
+inline constexpr std::size_t kMaximumTracks = 64;
 inline constexpr std::size_t kMaximumMedia = 1000;
-inline constexpr std::size_t kMaximumClips = 10000;
+inline constexpr std::size_t kMaximumClips = 32768;
 inline constexpr std::size_t kMaximumPathBytes = 4096;
 inline constexpr Ticks kMaximumTransitionTicks = Ticks{10} * kTicksPerSecond;
 
