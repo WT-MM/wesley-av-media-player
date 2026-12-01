@@ -1404,6 +1404,15 @@ endif()
 
 if(WAM_ENABLE_AVCODEC_STAGE)
   get_property(wam_tests_before_avcodec DIRECTORY PROPERTY TESTS)
+  add_executable(wam_avcodec_worker_order_test avcodec_worker_order_test.cpp)
+  target_link_libraries(wam_avcodec_worker_order_test PRIVATE wam_avcodec_worker_test_seams)
+  foreach(operation IN ITEMS close eos queued_audio)
+    add_test(NAME avcodec_order_${operation} COMMAND wam_avcodec_worker_order_test
+      ${operation} "${PROJECT_BINARY_DIR}/test-media/native-coverage/phase2/dts.audio-packets")
+    set_tests_properties(avcodec_order_${operation} PROPERTIES TIMEOUT 30)
+  endforeach()
+  set_tests_properties(avcodec_order_eos avcodec_order_queued_audio
+    PROPERTIES FIXTURES_REQUIRED avcodec_media)
   add_executable(wam_avcodec_admission_queue_test avcodec_admission_queue_test.cpp)
   target_link_libraries(wam_avcodec_admission_queue_test PRIVATE wam_avcodec_worker)
   add_test(NAME avcodec_admission_queue COMMAND wam_avcodec_admission_queue_test)
