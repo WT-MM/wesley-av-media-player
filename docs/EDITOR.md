@@ -66,7 +66,7 @@ Read against the captures `editor-scratch/final-{1440,1920}-{light,dark}.png`
 | Three-point edits | in the Source monitor mark In/Out (I, O); on the timeline mark In and/or Out (or not: the playhead); `,` inserts, `.` overwrites onto the targeted tracks (T). Any three of the four points decide the fourth (a timeline Out alone backtimes); four points that disagree are refused with a message, or ⇧F fits the source to the range by retiming it; V / A take only the picture or the sound; drag the Source picture to a track to place its marked range there. The playhead then waits after the edit and the timeline marks are used up |
 | Sync lock | the sync switch in a track header: ripple edits elsewhere (insert, ripple delete, ripple trim) open or close the same time on that track too, splitting through a clip to open time and refusing to close time over one |
 | Two-up trim | drag a cut with the Roll tool (N), or ⌘-drag an edge (ripple): Program shows outgoing last frame / incoming first frame |
-| Zoomed out | past 300 clips in view a lane is an overview: click a block to select it (⇧ adds, ⌘ toggles), double-click to zoom to it; selected blocks are drawn in the accent, and a badge names the overview and the selection |
+| Zoomed out | above 64 clips in view a lane is an overview: click a block to select it (⇧ adds, ⌘ toggles), double-click to zoom to it; selected blocks are drawn in the accent, and a badge names the overview and the selection |
 | Select | click; ⇧-click adds; ⌘-click toggles; drag on empty track space for a rubber band (⇧ adds); ⌘A / ⇧⌘A |
 | Move | drag a clip (every selected clip moves together); ⌥← ⌥→ swaps it with its neighbour |
 | Trim | drag a clip's edge |
@@ -623,7 +623,7 @@ opening at the frame, which is one request instead of two either way.
     against delegates, which the overview does not build; ⇧-click adds.
 
   The fixes: lanes build delegates only for the clips in the loaded span;
-  past 300 in view a lane draws an overview canvas instead (selectable;
+  above 64 in view a lane draws a scene-graph overview (selectable;
   zoom in to trim); one shared clip context menu instead of one per clip; the track
   list built once per change; and small computed properties (selected clip,
   selection length, counts) instead of bindings that walked every clip.
@@ -636,7 +636,7 @@ opening at the frame, which is one request instead of two either way.
   grew 23 MB over 500 edits past a 100-edit warm-up, with the undo history
   at its old 64 MB bound. `ui_editorscale` fails above 16 ms per edit or
   on unbounded growth.
-- **Undo memory**: the history shares structure. Each step is a snapshot
+- **Undo memory**: the history shares structure. Compound edits use a snapshot
   listing chunks -- the project header, each track's header, each run of
   32 clips -- in a content-addressed store in the Rust core
   (`src/editor/rust/src/history.rs`, `wam_history_*`), which keeps equal
@@ -745,10 +745,9 @@ opened by `action:0:openEditor`) takes over from `editoraxtree`.
 - **Meter:** a peak-cache estimate, not the output signal.
 - **Retiming:** constant speed only, no reverse; cutting a retimed clip can
   round a piece by a tick.
-- **Undo:** each edit and undo encodes the whole timeline (about 0.2 ms
-  and 0.3 ms at 2,000 clips), and an insert or lift, which shifts clip
-  indices, re-stores every later run of its track. Command-based history
-  would remove both; neither matters at this scale.
+- Simple trims, ripples and appends use inverse edit records. Compound edits
+  can still encode the entire timeline and inserting in the middle of a track
+  moves later clips. See the [20,000-clip performance measurements](EDITOR_PERF.md).
 
 ## Next steps
 
