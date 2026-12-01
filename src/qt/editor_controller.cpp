@@ -720,7 +720,9 @@ void EditorController::enqueueProbe(::wam::ProcessCommand command, qint64 limit,
 }
 
 void EditorController::startProbes() {
-  while (running_probes_ < 2 && !probes_.empty()) {
+  // Initial imports add bin rows in drop order. Reprobes of existing rows
+  // can finish independently without changing that order.
+  while (running_probes_ < (pending_imports_ ? 1 : 2) && !probes_.empty()) {
     auto probe = std::move(probes_.front());
     probes_.pop_front();
     ++running_probes_;
@@ -1214,6 +1216,8 @@ double EditorController::snapTime(double seconds, double tolerance, int excludeC
 void EditorController::newProject() {
   ++probe_generation_;
   probes_.clear();
+  pending_places_.clear();
+  if (std::exchange(pending_imports_, 0)) emit pendingImportsChanged();
   pause();
   pending_cue_.reset();
   composite_.reset();

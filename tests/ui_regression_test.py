@@ -821,7 +821,7 @@ elif case == 'editorfxagree':
             exported.unlink(missing_ok=True)
             script = ','.join(['action:0:openEditor@1500', f'editorimport:{source}@1500', 'editordrop:0:0:0@1500',
                                f'editorclip:0:0:fx:{fx}@300', 'editorplayhead:1@2500', 'editorgeometry@200',
-                               f'{grab}:{preview}@800', 'editorformat:0@100', f'editorexport:{exported}@5000'])
+                               f'{grab}:{preview}@800', 'editorformat:0@100', f'editorexport:{exported}@100'])
             log, reports, _ = run(f'fx-{route}-{name}', [], script, ms=16000)
             check(exported.exists(), f'{route}/{name}: exported')
             if not preview.exists():
