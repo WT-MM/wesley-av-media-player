@@ -442,7 +442,7 @@ class Project {
   void applySplice(const Splice& edit, std::uint32_t inverse_stack);
   bool localEdit(const Splice& edit);
   bool simpleRipple(std::size_t track) const;
-  std::optional<bool> trimTail(std::uint32_t clip, Ticks value, bool ripple);
+  std::optional<bool> trimLocal(std::uint32_t clip, Ticks value, bool ripple, bool head);
   void indexClips();
   std::unordered_map<std::uint32_t, Timeline::ClipRef> positions_;
   std::array<bool, kMaximumTracks> linked_tracks_{};

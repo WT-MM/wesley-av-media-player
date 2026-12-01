@@ -1258,7 +1258,7 @@ bool Project::localEdit(const Splice& edit) {
   return true;
 }
 
-std::optional<bool> Project::trimTail(std::uint32_t id, Ticks value, bool ripple) {
+std::optional<bool> Project::trimLocal(std::uint32_t id, Ticks value, bool ripple, bool head) {
   const auto ref = findClip(id);
   if (!valid_ || !ref) return std::nullopt;
   const Track& track = timeline_.tracks[ref->track];
@@ -1266,15 +1266,28 @@ std::optional<bool> Project::trimTail(std::uint32_t id, Ticks value, bool ripple
   if (was.link || !track.transitions.empty() || (ripple && !simpleRipple(ref->track))) return std::nullopt;
   if (value < -kMaximumTicks || value > kMaximumTicks || (!ripple && value < 0)) return false;
   Clip next = was;
-  next.out = ripple ? was.out + was.toSource(value) : was.in + was.toSource(value - was.start);
-  if (next.out == was.out || next.out <= next.in || next.out > timeline_.findMedia(was.media)->duration) return false;
+  if (head) {
+    next.in += was.toSource(ripple ? value : value - was.start);
+    if (!ripple) next.start = value;
+    if (next.in < 0 || (next.in == was.in && next.start == was.start) ||
+        (ref->index && track.clips[ref->index - 1].end() > next.start)) return false;
+  } else {
+    next.out = ripple ? was.out + was.toSource(value) : was.in + was.toSource(value - was.start);
+    if (next.out == was.out || next.out > timeline_.findMedia(was.media)->duration) return false;
+  }
+  if (next.out <= next.in) return false;
   const Ticks length = next.duration();
   const Ticks shift = ripple ? next.end() - was.end() : 0;
   if (length <= 0 || was.fade_in + was.fade_out > length || next.end() > kMaximumTicks ||
       (ripple && track.end() + shift > kMaximumTicks) ||
       (!ripple && ref->index + 1 < track.clips.size() && next.end() > track.clips[ref->index+1].start)) return false;
-  for (auto& keys : next.keys) std::erase_if(keys, [length](const Keyframe& key) { return key.at > length; });
-  std::erase_if(next.markers, [length](const Marker& m) { return m.at > length; });
+  const Ticks offset = next.in != was.in ? was.start - next.start : 0;
+  auto adjust = [offset, length](auto& items) {
+    for (auto& item : items) item.at += offset;
+    std::erase_if(items, [length](const auto& item) { return item.at < 0 || item.at > length; });
+  };
+  for (auto& keys : next.keys) adjust(keys);
+  adjust(next.markers);
   return localEdit({*ref, true, std::move(next), shift, timeline_.next_id});
 }
 
@@ -1371,6 +1384,7 @@ std::size_t Project::splitAll(Ticks at) {
 }
 
 bool Project::trimStart(std::uint32_t clip, Ticks start) {
+  if (const auto result = trimLocal(clip, start, false, true)) return *result;
   return apply([&](Timeline& t) {
     Clip* c = clipById(t, clip);
     if (c == nullptr || !inRange(start)) return false;
@@ -1381,7 +1395,7 @@ bool Project::trimStart(std::uint32_t clip, Ticks start) {
 }
 
 bool Project::trimEnd(std::uint32_t clip, Ticks end) {
-  if (const auto result = trimTail(clip, end, false)) return *result;
+  if (const auto result = trimLocal(clip, end, false, false)) return *result;
   return apply([&](Timeline& t) {
     Clip* c = clipById(t, clip);
     if (c == nullptr || !inRange(end)) return false;
@@ -1727,7 +1741,7 @@ bool Project::roll(std::uint32_t left, Ticks delta) {
 }
 
 bool Project::rippleTrimEnd(std::uint32_t clip, Ticks delta) {
-  if (const auto result = trimTail(clip, delta, true)) return *result;
+  if (const auto result = trimLocal(clip, delta, true, false)) return *result;
   return apply([&](Timeline& t) {
     std::size_t track = 0;
     Clip* c = clipById(t, clip, &track);
@@ -1748,6 +1762,7 @@ bool Project::rippleTrimEnd(std::uint32_t clip, Ticks delta) {
 }
 
 bool Project::rippleTrimStart(std::uint32_t clip, Ticks delta) {
+  if (const auto result = trimLocal(clip, delta, true, true)) return *result;
   return apply([&](Timeline& t) {
     std::size_t track = 0;
     Clip* c = clipById(t, clip, &track);

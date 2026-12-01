@@ -50,6 +50,7 @@ std::size_t measure(const char* op, F run) {
   const auto count = allocations - initial;
   std::printf(" %s=%.3fms/%zu", op, ms, count);
   if ((std::string_view(op) == "trim" || std::string_view(op) == "undo" ||
+       std::string_view(op) == "head trim" || std::string_view(op) == "ripple head" ||
        std::string_view(op) == "ripple" || std::string_view(op) == "insert") && count > 64) {
     std::fprintf(stderr, "local edit allocated %zu times (budget 64)\n", count);
     std::exit(1);
@@ -81,6 +82,10 @@ int main() {
       const auto id = p.timeline().tracks[0].clips.front().id;
       measure("trim", [&] { return p.trimEnd(id, 3*kTicksPerSecond) && p.editedTrack() == 0; });
       measure("undo", [&] { return p.undo() && p.editedTrack() == 0; });
+      measure("head trim", [&] { return p.trimStart(id, kTicksPerSecond); });
+      if (!p.undo()) return 1;
+      measure("ripple head", [&] { return p.rippleTrimStart(id, kTicksPerSecond); });
+      if (!p.undo()) return 1;
       measure("ripple", [&] { return p.rippleTrimEnd(id, -kTicksPerSecond); });
       measure("insert", [&] { return p.appendClip(0, 1, 0, kTicksPerSecond).has_value(); });
       measure("serialize", [&] { return !serialize(p.timeline()).empty(); });
