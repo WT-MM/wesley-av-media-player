@@ -167,6 +167,7 @@ public:
   // delegates.
   Q_INVOKABLE int clipAt(int track, double seconds, double tolerance) const;
   // [start, end] in seconds of a clip, for zooming to it; empty if none.
+  Q_INVOKABLE QVariantList selectedBlocks(int track, double from, double to) const;
   Q_INVOKABLE QVariantList clipSpan(int clipId) const;
   [[nodiscard]] QVariantList media() const;
   [[nodiscard]] double duration() const;
@@ -223,6 +224,7 @@ public:
   // Where autosaves live (per HOME, like the art cache).
   [[nodiscard]] static QString autosaveDirectory();
   [[nodiscard]] QVariantList selection() const;
+  Q_INVOKABLE void requestMediaArt(int mediaId);
   [[nodiscard]] QVariantMap art() const { return art_->art(); }
   [[nodiscard]] double markIn() const;
   [[nodiscard]] double markOut() const;
@@ -496,16 +498,15 @@ private:
     Ticks source = 0;
   };
   // The first video track's clip under timeline time `at`.
-  [[nodiscard]] std::optional<::wam::editor::Clip> videoClipAt(Ticks at) const;
-  [[nodiscard]] std::optional<::wam::editor::Clip> videoClipAfter(Ticks at) const;
+  [[nodiscard]] const ::wam::editor::Clip* videoClipAt(Ticks at) const;
+  [[nodiscard]] const ::wam::editor::Clip* videoClipAfter(Ticks at) const;
   // Two layers at `at`: `top` over `base`, with the top's opacity -- an
   // upper-track clip that does not cover the frame (placed, or translucent)
   // over the clip beneath it, or a cross-dissolve on V1 or on an upper
   // track whose pair covers the frame (base the outgoing clip, playing on
   // into its handle until `end`).
   struct Composite {
-    ::wam::editor::Clip base;
-    ::wam::editor::Clip top;
+    std::uint32_t base, top;  // ids survive model edits between frames
     double opacity = 1.0;
     bool dissolve = false;
     Ticks end = 0;
@@ -515,7 +516,7 @@ private:
   [[nodiscard]] std::optional<Composite> compositeAt(Ticks at) const;
   // The clip the program session shows at `at`: a composite's base, else
   // the topmost picture.
-  [[nodiscard]] std::optional<::wam::editor::Clip> pictureAt(Ticks at) const;
+  [[nodiscard]] const ::wam::editor::Clip* pictureAt(Ticks at) const;
   // Where a picture stops: its end, or the end of the dissolve after it.
   [[nodiscard]] Ticks pictureEnd(const ::wam::editor::Clip &clip) const;
   // The spare session on `clip` at `source`, paused or playing.
@@ -527,6 +528,7 @@ private:
   // otherwise an ordinary cue; then the spare is cued for the cut after.
   void cutTo(const ::wam::editor::Clip &clip, Ticks source_time);
   void preCueNext();
+  void releaseSpare();
   void applySpareCue();
   void applyPendingCue();
   void followViewer();
@@ -549,6 +551,7 @@ private:
     bool needsSeek = false;  // the compatibility route ignores openAt's start
   };
   std::optional<SpareCue> spare_cue_;
+  Ticks next_precue_check_ = 0;
   // The composite on screen (its top playing in spare_), if any.
   std::optional<Composite> composite_;
   QElapsedTimer cut_clock_;
@@ -558,6 +561,7 @@ private:
   struct AudioLane {
     PlayerController *player = nullptr;
     std::uint32_t clip = 0;
+    std::uint64_t revision = 0;
   };
   std::vector<AudioLane> lanes_;
   double meter_db_ = -90.0;

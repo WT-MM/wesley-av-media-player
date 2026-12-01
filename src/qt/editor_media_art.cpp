@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
+#include <memory>
 #include <vector>
 
 namespace wam::qt {
@@ -58,7 +60,42 @@ bool renderWave(const std::vector<std::uint8_t> &pairs, std::size_t buckets, std
 
 } // namespace
 
-EditorMediaArt::EditorMediaArt(QObject *parent) : QObject(parent) {
+// The event loop, FFmpeg pipes, peak reduction, PNG encoding, directory
+// walks and disk reads live on one worker. Only the active meter's small
+// peak vectors and the image URLs cross to the UI thread.
+class EditorMediaArt::Worker final : public QObject {
+ public:
+  explicit Worker(EditorMediaArt *owner) : owner_(owner) {}
+  void initialize();
+  void request(std::uint32_t media, const QString& path, bool video, bool audio, double seconds);
+  void cancel(quint64 generation);
+  void loadPeaks(quint32 media, const QString& file, const QString& path, quint64 generation);
+
+ private:
+  struct Job {
+    std::uint32_t media = 0;
+    QString path;
+    bool filmstrip = true;
+    double seconds = 0;
+    QString output;   // filmstrip file, or the light waveform (dark beside it)
+    int frames = 0;
+  };
+  void pump();
+  void run(const Job &job);
+  void finished(const Job &job, bool ok);
+  void publish(const Job &job);
+  void evict();
+  [[nodiscard]] QString cachePath(const QString &source, std::uint32_t kind, const char *suffix) const;
+
+  EditorMediaArt *owner_;
+  quint64 generation_ = 0;
+  QString directory_;
+  std::deque<Job> queue_;
+  int running_ = 0;
+  QHash<QProcess *, Job> processes_;
+};
+
+void EditorMediaArt::Worker::initialize() {
 #if defined(Q_OS_MACOS)
   // From $HOME rather than QStandardPaths (which asks AppKit for the real
   // user's directory): the same place for a user, and a test launch with
@@ -70,9 +107,67 @@ EditorMediaArt::EditorMediaArt(QObject *parent) : QObject(parent) {
   QDir().mkpath(directory_);
 }
 
-EditorMediaArt::~EditorMediaArt() { cancel(); }
+EditorMediaArt::EditorMediaArt(QObject *parent) : QObject(parent), worker_(new Worker(this)) {
+  worker_->moveToThread(&thread_);
+  connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
+  thread_.start();
+  QMetaObject::invokeMethod(worker_, &Worker::initialize, Qt::QueuedConnection);
+}
 
-QString EditorMediaArt::cachePath(const QString &source, std::uint32_t kind, const char *suffix) const {
+EditorMediaArt::~EditorMediaArt() {
+  QMetaObject::invokeMethod(worker_, [this] { worker_->cancel(generation_); }, Qt::BlockingQueuedConnection);
+  thread_.quit();
+  thread_.wait();
+}
+
+void EditorMediaArt::request(std::uint32_t media, const QString& path, bool video, bool audio, double seconds) {
+  if (paths_.value(media) == path || !std::isfinite(seconds) || seconds <= 0) return;
+  paths_.insert(media, path);
+  art_.remove(QString::number(media));
+  peak_files_.remove(media);
+  loading_peaks_.remove(media);
+  peaks_.remove(media);
+  QMetaObject::invokeMethod(worker_, [worker = worker_, media, path, video, audio, seconds] {
+    worker->request(media, path, video, audio, seconds);
+  });
+}
+
+void EditorMediaArt::cancel() {
+  ++generation_;
+  paths_.clear();
+  art_.clear();
+  peak_files_.clear();
+  loading_peaks_.clear();
+  peaks_.clear();
+  QMetaObject::invokeMethod(worker_, [worker = worker_, generation = generation_] { worker->cancel(generation); });
+  emit artChanged();
+}
+
+const QByteArray* EditorMediaArt::peaks(std::uint32_t media) {
+  if (auto* bytes = peaks_.object(media)) return bytes;
+  const auto file = peak_files_.constFind(media);
+  if (file == peak_files_.cend() || loading_peaks_.contains(media)) return nullptr;
+  loading_peaks_.insert(media);
+  QMetaObject::invokeMethod(worker_, [worker = worker_, media, file = *file, path = paths_.value(media), gen = generation_] {
+    worker->loadPeaks(media, file, path, gen);
+  });
+  return nullptr;
+}
+
+void EditorMediaArt::Worker::loadPeaks(quint32 media, const QString& file, const QString& path, quint64 generation) {
+  QFile in(file);
+  QByteArray bytes;
+  if (in.open(QIODevice::ReadOnly) && in.size() > 0 && in.size() <= 2 * kMaximumBuckets && in.size() % 2 == 0)
+    bytes = in.read(2 * kMaximumBuckets);
+  QMetaObject::invokeMethod(owner_, [owner = owner_, media, path, generation, bytes] {
+    if (owner->generation_ != generation || owner->paths_.value(media) != path) return;
+    owner->loading_peaks_.remove(media);
+    if (!bytes.isEmpty()) owner->peaks_.insert(media, new QByteArray(bytes), bytes.size());
+    else owner->peak_files_.remove(media);  // A missing/evicted file must not queue a read on every tick.
+  });
+}
+
+QString EditorMediaArt::Worker::cachePath(const QString &source, std::uint32_t kind, const char *suffix) const {
   const QFileInfo info(source);
   const QByteArray path = info.absoluteFilePath().toUtf8();
   const std::uint64_t key =
@@ -82,10 +177,8 @@ QString EditorMediaArt::cachePath(const QString &source, std::uint32_t kind, con
          QLatin1String(suffix);
 }
 
-void EditorMediaArt::request(std::uint32_t media, const QString &path, bool video, bool audio, double seconds) {
-  if (art_.contains(QString::number(media)) || !std::isfinite(seconds) || seconds <= 0)
-    return;
-  art_.insert(QString::number(media), QVariantMap{});
+void EditorMediaArt::Worker::request(std::uint32_t media, const QString &path, bool video, bool audio, double seconds) {
+  std::erase_if(queue_, [media](const Job& job) { return job.media == media; });
   if (video) {
     Job job{media, path, true, seconds, cachePath(path, WAM_CACHE_FILMSTRIP, "-strip.jpg"), 0};
     job.frames = std::clamp(int(std::lround(seconds / 2.0)), 4, 48);
@@ -96,7 +189,8 @@ void EditorMediaArt::request(std::uint32_t media, const QString &path, bool vide
   pump();
 }
 
-void EditorMediaArt::cancel() {
+void EditorMediaArt::Worker::cancel(quint64 generation) {
+  generation_ = generation;
   queue_.clear();
   const auto running = processes_.keys();
   processes_.clear();
@@ -107,11 +201,10 @@ void EditorMediaArt::cancel() {
     process->deleteLater();
   }
   running_ = 0;
-  art_.clear();
-  emit artChanged();
+
 }
 
-void EditorMediaArt::pump() {
+void EditorMediaArt::Worker::pump() {
   while (running_ < kConcurrentJobs && !queue_.empty()) {
     const Job job = queue_.front();
     queue_.pop_front();
@@ -121,7 +214,12 @@ void EditorMediaArt::pump() {
     raw.replace(QStringLiteral("-wave.png"), QStringLiteral("-peaks.bin"));
     if (QFileInfo::exists(job.output) && (job.filmstrip || (QFileInfo::exists(dark) && QFileInfo::exists(raw)))) {
       // A cache hit: mark it used, so eviction keeps it.
-      QFile(job.output).setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
+      const auto touch = [](const QString &path) {
+        QFile file(path);
+        if (file.open(QIODevice::ReadOnly)) file.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
+      };
+      touch(job.output);
+      if (!job.filmstrip) { touch(dark); touch(raw); }
       publish(job);
       continue;
     }
@@ -129,7 +227,7 @@ void EditorMediaArt::pump() {
   }
 }
 
-void EditorMediaArt::run(const Job &job) {
+void EditorMediaArt::Worker::run(const Job &job) {
   const QString ffmpeg = ffmpegPath();
   if (ffmpeg.isEmpty())
     return;
@@ -205,7 +303,7 @@ void EditorMediaArt::run(const Job &job) {
   process->start();
 }
 
-void EditorMediaArt::finished(const Job &job, bool ok) {
+void EditorMediaArt::Worker::finished(const Job &job, bool ok) {
   if (ok) {
     publish(job);
     evict();
@@ -215,9 +313,9 @@ void EditorMediaArt::finished(const Job &job, bool ok) {
   pump();
 }
 
-void EditorMediaArt::publish(const Job &job) {
-  const QString key = QString::number(job.media);
-  QVariantMap entry = art_.value(key).toMap();
+void EditorMediaArt::Worker::publish(const Job &job) {
+  QVariantMap entry;
+  QString raw;
   if (job.filmstrip) {
     // The tile width is read back, not predicted: FFmpeg rounds `-2` to an
     // even width its own way, and an error of one pixel per tile would walk
@@ -239,19 +337,21 @@ void EditorMediaArt::publish(const Job &job) {
     entry.insert(QStringLiteral("waveHeight"), wave.height());
     entry.insert(QStringLiteral("waveLight"), QUrl::fromLocalFile(job.output));
     entry.insert(QStringLiteral("waveDark"), QUrl::fromLocalFile(dark));
-    QString raw = job.output;
+    raw = job.output;
     raw.replace(QStringLiteral("-wave.png"), QStringLiteral("-peaks.bin"));
-    QFile in(raw);
-    if (in.open(QIODevice::ReadOnly) && in.size() < (64ll << 20)) {
-      const QByteArray bytes = in.readAll();
-      peaks_[job.media].assign(bytes.begin(), bytes.end() - (bytes.size() % 2));
-    }
   }
-  art_.insert(key, entry);
-  emit artChanged();
+  QMetaObject::invokeMethod(owner_, [owner = owner_, job, generation = generation_, entry, raw] {
+    if (generation != owner->generation_ || owner->paths_.value(job.media) != job.path) return;
+    const QString key = QString::number(job.media);
+    QVariantMap combined = owner->art_.value(key).toMap();
+    combined.insert(entry);
+    owner->art_.insert(key, combined);
+    if (!raw.isEmpty()) owner->peak_files_.insert(job.media, raw);
+    emit owner->artChanged();
+  });
 }
 
-void EditorMediaArt::evict() {
+void EditorMediaArt::Worker::evict() {
   const QFileInfoList files = QDir(directory_).entryInfoList(QDir::Files);
   std::vector<std::uint64_t> sizes;
   std::vector<std::int64_t> used;

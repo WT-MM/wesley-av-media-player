@@ -68,7 +68,9 @@ Rectangle {
         forceActiveFocus();
         pointerFocus = false;
     }
+    onModelDataChanged: if (editor) editor.requestMediaArt(modelData.mediaId)
     Component.onCompleted: {
+        editor.requestMediaArt(modelData.mediaId);
         if (selected && timeline.clipFocusWanted && editor.selectedClip === modelData.id)
             forceActiveFocus();
     }

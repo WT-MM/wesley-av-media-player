@@ -32,6 +32,7 @@ Item {
         return h > 0 ? h + ":" + String(m).padStart(2, "0") + ":" + s : m + ":" + s;
     }
     function art(id) {
+        bin.editor.requestMediaArt(id);
         const entry = bin.editor.art[String(id)];
         return entry === undefined ? null : entry;
     }

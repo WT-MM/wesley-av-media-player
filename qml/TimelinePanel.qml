@@ -825,7 +825,7 @@ Item {
                     readonly property bool inView: view.trackInView(index, height)
                     function pushSpan() {
                         if (clipModel)
-                            clipModel.setSpan(inView ? view.visibleStart : 1, inView ? view.visibleEnd : 0);
+                            clipModel.setSpan(inView ? view.visibleStart : 1, inView ? view.visibleEnd : 0, view.pixelsPerSecond);
                     }
                     Component.onCompleted: pushSpan()
                     onClipModelChanged: pushSpan()
@@ -833,6 +833,7 @@ Item {
                     Connections {
                         target: view
                         enabled: lane.inView
+                        function onPixelsPerSecondChanged() { lane.pushSpan(); }
                         function onVisibleStartChanged() { lane.pushSpan(); }
                         function onVisibleEndChanged() { lane.pushSpan(); }
                     }
@@ -854,7 +855,7 @@ Item {
                         }
                         Connections {
                             target: view.editor
-                            function onSelectionChanged() { if (lane.overview) overviewCanvas.requestPaint(); }
+                            function onSelectionInfoChanged() { if (lane.overview) overviewCanvas.requestPaint(); }
                         }
                         // How many of this lane's clips are selected (for the
                         // badge and assistive tech alike).
@@ -863,33 +864,22 @@ Item {
                             const g = getContext("2d");
                             g.reset();
                             const b = lane.clipModel ? lane.clipModel.blocks : [];
-                            const chosen = {};
-                            for (const id of view.editor.selection)
-                                chosen[id] = true;
-                            let count = 0;
-                            const selected = [];
                             g.fillStyle = lane.video ? view.theme.videoFill : view.theme.audioFill;
-                            for (let i = 0; i + 2 < b.length; i += 3) {
-                                const x0 = (b[i] - view.visibleStart) * view.pixelsPerSecond;
-                                const w = Math.max(1, b[i + 1] * view.pixelsPerSecond - 1);
-                                if (chosen[b[i + 2]]) {
-                                    selected.push(x0, w);
-                                    ++count;
-                                } else {
-                                    g.fillRect(x0, 3, w, height - 6);
-                                }
+                            for (let i = 0; i < b.length; i += 2) {
+                                const x = (b[i] - view.visibleStart) * view.pixelsPerSecond;
+                                g.fillRect(x, 3, Math.max(1, b[i + 1] * view.pixelsPerSecond - 1), height - 6);
                             }
-                            // Selected blocks on top, in the accent, at least
-                            // 3 px wide with a tick above, so one picked out of
-                            // hundreds is seen.
+                            const selected = view.editor.selectedBlocks(lane.modelData.index, view.visibleStart, view.visibleEnd);
                             g.fillStyle = view.theme.accent;
-                            for (let k = 0; k < selected.length; k += 2) {
-                                const w = Math.max(3, selected[k + 1]);
-                                const x0 = selected[k] - (w - selected[k + 1]) / 2;
-                                g.fillRect(x0, 3, w, height - 6);
-                                g.fillRect(x0 - 2, 0, w + 4, 3);
+                            for (let i = 0; i < selected.length; i += 2) {
+                                const x = (selected[i] - view.visibleStart) * view.pixelsPerSecond;
+                                const width = Math.max(1, selected[i + 1] * view.pixelsPerSecond - 1);
+                                const mark = Math.max(3, width);
+                                const left = x - (mark - width) / 2;
+                                g.fillRect(left, 3, mark, height - 6);
+                                g.fillRect(left - 2, 0, mark + 4, 3);
                             }
-                            selectedCount = count;
+                            selectedCount = selected.length / 2;
                         }
                         Accessible.role: Accessible.StaticText
                         Accessible.name: lane.modelData.name + " overview, " + (lane.clipModel ? lane.clipModel.spanCount : 0)

@@ -1,16 +1,15 @@
 #pragma once
 
+#include <QCache>
 #include <QHash>
+#include <QSet>
+#include <QThread>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QVariantMap>
 
 #include <cstdint>
-#include <deque>
-#include <unordered_map>
-#include <vector>
-#include <memory>
 
 class QProcess;
 
@@ -43,10 +42,9 @@ public:
   [[nodiscard]] QVariantMap art() const { return art_; }
   // A source's peak pairs (min, max bytes), kPeaksPerSecond of them per
   // second of source; null until its waveform is made.
-  [[nodiscard]] const std::vector<std::uint8_t> *peaks(std::uint32_t media) const {
-    const auto found = peaks_.find(media);
-    return found == peaks_.end() ? nullptr : &found->second;
-  }
+  [[nodiscard]] const QByteArray *peaks(std::uint32_t media);
+  static constexpr qsizetype kResidentPeakBudget = 8 << 20;
+  [[nodiscard]] qsizetype residentPeakBytes() const { return peaks_.totalCost(); }
   static constexpr int kPeaksPerSecond = 100;
 
   static constexpr qint64 kCacheBudgetBytes = 512ll << 20;
@@ -57,27 +55,15 @@ signals:
   void artChanged();
 
 private:
-  struct Job {
-    std::uint32_t media = 0;
-    QString path;
-    bool filmstrip = true;
-    double seconds = 0;
-    QString output;   // filmstrip file, or the light waveform (dark beside it)
-    int frames = 0;
-  };
-  void pump();
-  void run(const Job &job);
-  void finished(const Job &job, bool ok);
-  void publish(const Job &job);
-  void evict();
-  [[nodiscard]] QString cachePath(const QString &source, std::uint32_t kind, const char *suffix) const;
-
-  QString directory_;
-  std::deque<Job> queue_;
-  int running_ = 0;
-  QHash<QProcess *, Job> processes_;
+  class Worker;
+  Worker *worker_;
+  QThread thread_;
+  quint64 generation_ = 0;
+  QHash<quint32, QString> paths_;
+  QHash<quint32, QString> peak_files_;
+  QSet<quint32> loading_peaks_;
+  QCache<quint32, QByteArray> peaks_{kResidentPeakBudget};
   QVariantMap art_;
-  std::unordered_map<std::uint32_t, std::vector<std::uint8_t>> peaks_;
 };
 
 } // namespace wam::qt

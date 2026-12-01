@@ -21,8 +21,10 @@ void ClipLaneModel::update(std::size_t track) {
   apply();
 }
 
-void ClipLaneModel::setSpan(double from, double to) {
-  if (from == from_ && to == to_) return;
+void ClipLaneModel::setSpan(double from, double to, double pixelsPerSecond) {
+  if (!std::isfinite(pixelsPerSecond) || pixelsPerSecond <= 0) return;
+  if (from == from_ && to == to_ && pixels_per_second_ == pixelsPerSecond) return;
+  pixels_per_second_ = pixelsPerSecond;
   from_ = from;
   to_ = to;
   apply();
@@ -53,13 +55,21 @@ void ClipLaneModel::apply() {
         [](double t, const editor::Clip& c) { return t < editor::toSeconds(c.start); });
     count = int(last - first);
     if (count > kOverview) {
-      blocks.reserve(count * 3);
-      for (auto it = first; it != last; ++it)
-        blocks << editor::toSeconds(it->start) << editor::toSeconds(it->duration()) << it->id;
+      for (auto it = first; it != last;) {
+        const double start = editor::toSeconds(it->start);
+        const double column = std::floor((start - from_) * pixels_per_second_);
+        const double boundary = from_ + (column + 1) / pixels_per_second_;
+        auto next = std::next(it);
+        if (next != last && editor::toSeconds(next->start) < boundary)
+          next = std::lower_bound(next, last, boundary,
+              [](const editor::Clip& c, double t) { return editor::toSeconds(c.start) < t; });
+        blocks << start << editor::toSeconds(std::prev(next)->end()) - start;
+        it = next;
+      }
     } else {
       next.reserve(count);
       for (auto it = first; it != last; ++it)
-        next.emplace_back(it->id, editorClipMap(timeline_, *it));
+        next.emplace_back(it->id, map_(timeline_, *it));
     }
   }
   const bool overview = count > kOverview;

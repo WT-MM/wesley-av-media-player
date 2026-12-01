@@ -668,8 +668,6 @@ void EditorController::importMedia(const QUrl &file, bool append) {
       return;
     }
     self->facts_[*id] = *facts;
-    if (const ed::Media *m = self->project_.timeline().findMedia(*id))
-      self->requestArt(*m);
     self->edited();
     self->setStatus(QStringLiteral("Imported %1.").arg(name));
     // A Finder drop onto the timeline: placed where it was dropped.
@@ -684,6 +682,10 @@ void EditorController::importMedia(const QUrl &file, bool append) {
     emit self->importFinished(path, true);
     self->finishImport();
   });
+}
+
+void EditorController::requestMediaArt(int id) {
+  if (const auto* media = project_.timeline().findMedia(std::uint32_t(id))) requestArt(*media);
 }
 
 void EditorController::requestArt(const ed::Media &media) {
@@ -1174,6 +1176,10 @@ double EditorController::snapTime(double seconds, double tolerance, int excludeC
 
 void EditorController::newProject() {
   pause();
+  pending_cue_.reset();
+  composite_.reset();
+  releaseSpare();
+  if (preview_ && (preview_->hasMedia() || preview_->loading())) preview_->stop();
   project_.reset(ed::emptyTimeline());
   saved_ = project_.timeline();
   facts_.clear();
@@ -1231,7 +1237,6 @@ int EditorController::reprobeSources() {
       ++missing;
       continue;
     }
-    requestArt(m);
     QString toolError;
     const auto ffprobe = resolveTool("FFprobe", "ffprobe", &toolError);
     if (ffprobe.empty())
@@ -1590,7 +1595,7 @@ PlayerController *EditorController::ensureViewer() {
 
 void EditorController::cutTo(const ed::Clip &clip, Ticks source_time) {
   const Ticks frame = project_.timeline().rate.frameTicks();
-  if (composite_ && composite_->top.id == clip.id && spare_ != nullptr) {
+  if (composite_ && composite_->top == clip.id && spare_ != nullptr) {
     // The end of a dissolve: the incoming clip is already playing on top,
     // so it simply becomes the program and the outgoing session parks.
     composite_.reset();
@@ -1636,42 +1641,53 @@ void EditorController::preCueNext() {
   static const bool disabled = testSeams() != nullptr && qEnvironmentVariableIsSet("WAM_TEST_EDITOR_NO_PRECUE");
   if (spare_ == nullptr || current_clip_ == 0 || disabled || composite_)
     return;  // (a composite's top holds the spare)
-  const auto ref = project_.findClip(current_clip_);
-  if (!ref)
-    return;
-  const ed::Clip current = project_.timeline().tracks[ref->track].clips[ref->index];
-  std::vector<Ticks> edges;
-  for (const ed::Track &track : project_.timeline().tracks)
-    if (track.kind == ed::TrackKind::Video) {
-      for (const ed::Clip &clip : track.clips)
-        for (const Ticks edge : {clip.start, clip.end()})
-          if (edge > playhead_)
-            edges.push_back(edge);
-      for (const ed::Transition &transition : track.transitions)
-        if (const auto ref = project_.findClip(transition.after))
-          for (const Ticks edge : {track.clips[ref->index].end() - transition.duration / 2,
-                                   track.clips[ref->index].end() + transition.duration / 2})
-            if (edge > playhead_)
-              edges.push_back(edge);
+  const auto* current = project_.clip(current_clip_);
+  if (!current) return;
+  constexpr Ticks horizon = 3 * ed::kTicksPerSecond;
+  const Ticks limit = playhead_ + horizon;
+  next_precue_check_ = playhead_ + ed::kTicksPerSecond;
+  // Each sorted track supplies its next edge. Never collect the rest of
+  // the sequence to choose a decoder for the next few seconds.
+  for (Ticks cursor = playhead_;;) {
+    Ticks edge = limit + 1;
+    for (const auto& track : project_.timeline().tracks) {
+      if (track.kind != ed::TrackKind::Video || track.flags.hidden) continue;
+      auto it = std::upper_bound(track.clips.begin(), track.clips.end(), cursor,
+                                 [](Ticks t, const ed::Clip& c) { return t < c.end(); });
+      if (it != track.clips.end())
+        edge = std::min(edge, it->start > cursor ? it->start : it->end());
+      for (const auto& transition : track.transitions) {
+        if (const auto* outgoing = project_.clip(transition.after)) {
+          const Ticks half = transition.duration / 2;
+          for (const Ticks t : {outgoing->end() - half, outgoing->end() + half})
+            if (t > cursor) edge = std::min(edge, t);
+        }
+      }
     }
-  std::sort(edges.begin(), edges.end());
-  for (const Ticks edge : edges) {
+    if (edge > limit) {
+      releaseSpare();
+      return;
+    }
+    cursor = edge;
     // A composite starting over the current picture: cue its top.
-    if (const auto spec = compositeAt(edge); spec && spec->base.id == current.id) {
-      const Ticks source = spec->top.sourceAt(edge);
-      if (spare_cue_ && spare_cue_->clip == spec->top.id && spare_cue_->source == source)
+    if (const auto spec = compositeAt(edge); spec && spec->base == current->id) {
+      const auto& top = *project_.clip(spec->top);
+      const Ticks source = top.sourceAt(edge);
+      if (spare_cue_ && spare_cue_->clip == spec->top && spare_cue_->source == source)
         return;
-      cueSpare(spec->top, source, true);
+      cueSpare(top, source, true);
       return;
     }
     const auto next = pictureAt(edge);
     if (!next) {
       // A gap: the clip after it is the next picture.
       const auto after = videoClipAfter(edge);
-      if (!after)
+      if (!after || after->start > limit) {
+        releaseSpare();
         return;
-      const ed::Clip target = *pictureAt(after->start);
-      if (target.id == current.id)
+      }
+      const ed::Clip& target = *pictureAt(after->start);
+      if (target.id == current->id)
         return;
       const ed::Media *media = project_.timeline().findMedia(target.media);
       if (media == nullptr)
@@ -1682,11 +1698,13 @@ void EditorController::preCueNext() {
       spare_cue_ = SpareCue{target.id, source, QUrl::fromLocalFile(fromUtf8(media->path)), false};
       break;
     }
-    if (next->id == current.id)
+    if (next->id == current->id)
       continue;
     // A split of the playing source plays straight through: no cut.
-    if (next->media == current.media && next->start == current.end() && next->in == current.out)
+    if (next->media == current->media && next->start == current->end() && next->in == current->out) {
+      releaseSpare();
       return;
+    }
     const ed::Media *media = project_.timeline().findMedia(next->media);
     if (media == nullptr)
       return;
@@ -1712,6 +1730,11 @@ void EditorController::preCueNext() {
   applySpareCue();
 }
 
+void EditorController::releaseSpare() {
+  spare_cue_.reset();
+  if (spare_ && !composite_ && (spare_->hasMedia() || spare_->loading())) spare_->stop();
+}
+
 void EditorController::applySpareCue() {
   if (!spare_cue_ || spare_ == nullptr || !spare_cue_->needsSeek)
     return;
@@ -1733,18 +1756,16 @@ std::optional<EditorController::Composite> EditorController::compositeAt(Ticks a
     if (t.tracks[i].kind == ed::TrackKind::Video)
       first_video = i;
   // The visible pictures at `at`, topmost first (one per track).
-  std::vector<std::pair<std::size_t, ed::Clip>> layers;
-  for (std::size_t i = t.tracks.size(); i-- > 0 && layers.size() < 2;) {
-    if (t.tracks[i].kind != ed::TrackKind::Video || t.tracks[i].flags.hidden)
-      continue;
-    for (const ed::Clip &clip : t.tracks[i].clips)
-      if (clip.start <= at && at < clip.end() && !t.findMedia(clip.media)->isTitle()) {
-        layers.emplace_back(i, clip);
-        break;
-      }
+  std::array<const ed::Clip*, 2> layers{};
+  std::size_t count = 0, top_track = 0;
+  for (std::size_t i = t.tracks.size(); i-- > 0 && count < layers.size();) {
+    if (t.tracks[i].kind != ed::TrackKind::Video || t.tracks[i].flags.hidden) continue;
+    const ed::Clip* clip = t.tracks[i].clipAt(at);
+    if (!clip || t.findMedia(clip->media)->isTitle()) continue;
+    if (!count) top_track = i;
+    layers[count++] = clip;
   }
-  if (layers.empty())
-    return std::nullopt;
+  if (!count) return std::nullopt;
   // An upper-track picture at its keyframed placement, and whether it hides
   // everything beneath. A crop, rotation or flip-free transform can uncover
   // what is beneath (the export's rotate leaves transparent corners).
@@ -1767,7 +1788,6 @@ std::optional<EditorController::Composite> EditorController::compositeAt(Ticks a
   // export). KNOWN CEILING: an upper dissolve that is placed or translucent
   // previews as a cut at its edit (the two sessions are its two clips, and
   // nothing is left for the track beneath); the export dissolves it.
-  const std::size_t top_track = layers[0].first;
   const ed::Track &track = t.tracks[top_track];
   for (const ed::Transition &transition : track.transitions) {
     const auto ref = project_.findClip(transition.after);
@@ -1781,24 +1801,24 @@ std::optional<EditorController::Composite> EditorController::compositeAt(Ticks a
       if (t.findMedia(a.media)->isTitle() || t.findMedia(b.media)->isTitle() ||
           (top_track != first_video && !(placedAt(a).covers && placedAt(b).covers)))
         break;
-      return Composite{a, b, double(at - (cut - half)) / double(transition.duration), true, cut + half};
+      return Composite{a.id, b.id, double(at - (cut - half)) / double(transition.duration), true, cut + half};
     }
   }
-  const ed::Clip &top = layers[0].second;
+  const ed::Clip &top = *layers[0];
   if (top_track != first_video) {
     // KNOWN CEILING: two layers. A third visible track's clip is not shown.
     const Placed p = placedAt(top);
-    if (p.covers || layers.size() < 2)
+    if (p.covers || count < 2)
       return std::nullopt;
-    return Composite{layers[1].second, top, double(p.opacity) / ed::kPlacementUnity, false, top.end(), p.pos_x,
+    return Composite{layers[1]->id, top.id, double(p.opacity) / ed::kPlacementUnity, false, top.end(), p.pos_x,
                      p.pos_y, p.scale};
   }
   return std::nullopt;
 }
 
-std::optional<ed::Clip> EditorController::pictureAt(Ticks at) const {
+const ed::Clip* EditorController::pictureAt(Ticks at) const {
   if (const auto spec = compositeAt(at))
-    return spec->base;
+    return project_.clip(spec->base);
   return videoClipAt(at);
 }
 
@@ -1814,7 +1834,8 @@ QVariantMap EditorController::composite() const {
   if (!composite_ || spare_ == nullptr)
     return {{QStringLiteral("active"), false}};
   const ed::Timeline &t = project_.timeline();
-  const ed::Clip &top = composite_->top;
+  const auto* top = project_.clip(composite_->top);
+  if (!top) return {{QStringLiteral("active"), false}};
   QVariantMap map{{QStringLiteral("active"), true},
                   {QStringLiteral("top"), spare_ == sessions_[1] ? 1 : 0},
                   {QStringLiteral("opacity"), composite_->opacity},
@@ -1823,9 +1844,9 @@ QVariantMap EditorController::composite() const {
                   {QStringLiteral("x"), 0.0}, {QStringLiteral("y"), 0.0},
                   {QStringLiteral("w"), 1.0}, {QStringLiteral("h"), 1.0}};
   if (!composite_->dissolve) {
-    const ed::Media *m = t.findMedia(top.media);
+    const ed::Media *m = t.findMedia(top->media);
     double r[4] = {0, 0, 0, 0};
-    const auto [ew, eh] = m ? effectedSize(top, *m) : std::pair<double, double>{0, 0};
+    const auto [ew, eh] = m ? effectedSize(*top, *m) : std::pair<double, double>{0, 0};
     wam_place(t.width, t.height, ew, eh, composite_->scale, composite_->pos_x, composite_->pos_y, r);
     map.insert(QStringLiteral("placed"), true);
     map.insert(QStringLiteral("x"), r[0] / t.width);
@@ -1870,17 +1891,19 @@ void EditorController::showComposite(const Composite &spec, bool play) {
   if (spare_ == nullptr)
     return;
   const Ticks frame = project_.timeline().rate.frameTicks();
-  const Ticks source = spec.top.sourceAt(playhead_);
-  const bool ready = spare_cue_ && spare_cue_->clip == spec.top.id && std::abs(spare_cue_->source - source) <= 2 * frame &&
+  const auto* top = project_.clip(spec.top);
+  if (!top) return;
+  const Ticks source = top->sourceAt(playhead_);
+  const bool ready = spare_cue_ && spare_cue_->clip == spec.top && std::abs(spare_cue_->source - source) <= 2 * frame &&
                      !spare_cue_->needsSeek && spare_->hasMedia() && !spare_->loading();
   if (ready) {
     spare_cue_.reset();
-    if (const double rate = previewRate(spec.top, shuttle_rate_); spare_->rate() != rate)
+    if (const double rate = previewRate(*top, shuttle_rate_); spare_->rate() != rate)
       spare_->setRate(rate);
     if (play)
       spare_->play();
   } else {
-    cueSpare(spec.top, source, !play);
+    cueSpare(*top, source, !play);
   }
   composite_ = spec;
   emit compositeChanged();
@@ -1899,28 +1922,31 @@ void EditorController::endComposite() {
 
 // Titles are drawn over the viewer (titleOverlays), and hidden tracks
 // show nothing, so neither takes the viewer.
-std::optional<ed::Clip> EditorController::videoClipAt(Ticks at) const {
+const ed::Clip* EditorController::videoClipAt(Ticks at) const {
   const ed::Timeline &t = project_.timeline();
   for (std::size_t i = t.tracks.size(); i-- > 0;) {
     if (t.tracks[i].kind != ed::TrackKind::Video || t.tracks[i].flags.hidden)
       continue;
-    for (const ed::Clip &clip : t.tracks[i].clips)
-      if (clip.start <= at && at < clip.end() && !t.findMedia(clip.media)->isTitle())
-        return clip;
+    if (const auto* clip = t.tracks[i].clipAt(at); clip && !t.findMedia(clip->media)->isTitle())
+      return clip;
   }
-  return std::nullopt;
+  return nullptr;
 }
 
 // The earliest video clip starting at or after `at`, on any video track.
-std::optional<ed::Clip> EditorController::videoClipAfter(Ticks at) const {
-  std::optional<ed::Clip> best;
+const ed::Clip* EditorController::videoClipAfter(Ticks at) const {
+  const ed::Clip* best = nullptr;
   const ed::Timeline &t = project_.timeline();
   for (const ed::Track &track : t.tracks) {
     if (track.kind != ed::TrackKind::Video || track.flags.hidden)
       continue;
-    for (const ed::Clip &clip : track.clips)
-      if (clip.start >= at && (!best || clip.start < best->start) && !t.findMedia(clip.media)->isTitle())
-        best = clip;
+    auto it = std::lower_bound(track.clips.begin(), track.clips.end(), at,
+                               [](const ed::Clip& c, Ticks t) { return c.start < t; });
+    for (; it != track.clips.end() && (!best || it->start < best->start); ++it) {
+      if (t.findMedia(it->media)->isTitle()) continue;
+      best = &*it;
+      break;
+    }
   }
   return best;
 }
@@ -1933,6 +1959,7 @@ void EditorController::cueViewer(const ed::Clip &clip, Ticks source_time, bool p
   if (media == nullptr)
     return;
   if (current_clip_ != clip.id) {
+    requestArt(*media);
     current_clip_ = clip.id;
     emit placementChanged();
     emit previewPlayerChanged();  // effectsUnpreviewed
@@ -1996,24 +2023,28 @@ void EditorController::followViewer() {
     pause();
     return;
   }
-  const ed::Clip clip = project_.timeline().tracks[ref->track].clips[ref->index];
+  const auto& clip = project_.timeline().tracks[ref->track].clips[ref->index];
+  const auto id = clip.id;
   const double position = preview_->position();
-  if (cut_pending_ && preview_->playing() &&
-      position >= cut_target_ + ed::toSeconds(project_.timeline().rate.frameTicks()) / 2) {
+  const Ticks source = Ticks(std::llround(position * double(ed::kTicksPerSecond)));
+  const Ticks stop = pictureEnd(clip);
+  const Ticks frame = project_.timeline().rate.frameTicks();
+  const Ticks last = clip.sourceAt(stop) - clip.toSource(frame + frame / 4);
+  const Ticks at = std::clamp(clip.start + clip.toTimeline(source - clip.in), clip.start, stop);
+  if (cut_pending_ && preview_->playing() && position >= cut_target_ + ed::toSeconds(frame) / 2) {
     cut_pending_ = false;
     emit cutMeasured(cut_swapped_, double(cut_clock_.nsecsElapsed()) / 1e6);
   }
-  const Ticks source = Ticks(std::llround(position * double(ed::kTicksPerSecond)));
-  const Ticks stop = pictureEnd(clip);
-  setPlayheadTicks(std::clamp(clip.start + clip.toTimeline(source - clip.in), clip.start, stop), false);
+  setPlayheadTicks(at, false);
+  if (!composite_ && playhead_ >= next_precue_check_) preCueNext();
   if (loop_ && mark_in_ && mark_out_ && playhead_ >= *mark_out_) {
     restartLoop();
     return;
   }
   // Two layers: start, follow or end the composite over this picture.
   const auto spec = compositeAt(playhead_);
-  if (spec && spec->base.id == clip.id) {
-    if (!composite_ || composite_->top.id != spec->top.id) {
+  if (spec && spec->base == id) {
+    if (!composite_ || composite_->top != spec->top) {
       showComposite(*spec, true);
     } else {
       if (std::abs(spec->opacity - composite_->opacity) > 0.004 || spec->pos_x != composite_->pos_x ||
@@ -2022,27 +2053,26 @@ void EditorController::followViewer() {
         emit compositeChanged();
       }
       // The top runs on its own clock; pull it back only on a real slip.
-      if (spare_ != nullptr && spare_->hasMedia() && !spare_->loading() &&
-          std::abs(spare_->position() - ed::toSeconds(spec->top.sourceAt(playhead_))) > 0.12)
-        spare_->seekTo(ed::toSeconds(spec->top.sourceAt(playhead_)));
+      if (const auto* top = project_.clip(spec->top); top && spare_ && spare_->hasMedia() && !spare_->loading() &&
+          std::abs(spare_->position() - ed::toSeconds(top->sourceAt(playhead_))) > 0.12)
+        spare_->seekTo(ed::toSeconds(top->sourceAt(playhead_)));
     }
   } else if (composite_ && !composite_->dissolve) {
     endComposite();  // the overlay ended (a dissolve ends by the cut below)
   }
   // An upper track's clip covering the frame takes the picture.
   if (const auto top = videoClipAt(playhead_);
-      !spec && top && top->id != clip.id && playhead_ < stop - project_.timeline().rate.frameTicks()) {
+      !spec && top && top->id != id && playhead_ < stop - project_.timeline().rate.frameTicks()) {
     cutTo(*top, top->sourceAt(playhead_));
     return;
   }
   // A position is a frame's start time, so the clip's last frame reports
   // out - 1 frame (and a source's last frame is where the player halts).
   // Once it is up, hold it for one frame, then cut to whatever follows.
-  const Ticks frame = project_.timeline().rate.frameTicks();
-  if (source < clip.sourceAt(stop) - clip.toSource(frame + frame / 4) || advance_pending_ == clip.id)
+  if (source < last || advance_pending_ == id)
     return;
-  advance_pending_ = clip.id;
-  QTimer::singleShot(int(std::max<Ticks>(1, frame * 1000 / ed::kTicksPerSecond)), this, [this, id = clip.id] {
+  advance_pending_ = id;
+  QTimer::singleShot(int(std::max<Ticks>(1, frame * 1000 / ed::kTicksPerSecond)), this, [this, id] {
     if (advance_pending_ != id)
       return;
     advance_pending_ = 0;
@@ -2164,28 +2194,23 @@ double EditorController::soundGain(const ed::Clip &clip, std::size_t track) cons
 // volume, by the Rust core's curve, at every playhead step.
 void EditorController::followAudio() {
   const ed::Timeline &t = project_.timeline();
-  std::vector<std::pair<std::size_t, ed::Clip>> wanted;  // track, clip
-  for (std::size_t i = 0; i < t.tracks.size(); ++i) {
-    if (t.tracks[i].kind != ed::TrackKind::Audio)
-      continue;
-    std::optional<ed::Clip> clip;
-    if (audible(i))
-      for (const ed::Clip &c : t.tracks[i].clips)
-        if (c.start <= playhead_ && playhead_ < c.end() && !(c.link != 0 && c.link == current_clip_))
-          clip = c;
-    if (clip && wanted.size() < kAudioLanes)
-      wanted.emplace_back(i, *clip);
+  std::array<std::pair<std::size_t, const ed::Clip*>, kAudioLanes> wanted{};
+  std::size_t count = 0;
+  for (std::size_t i = 0; i < t.tracks.size() && count < wanted.size(); ++i) {
+    if (t.tracks[i].kind != ed::TrackKind::Audio || !audible(i)) continue;
+    const auto* clip = t.tracks[i].clipAt(playhead_);
+    if (clip && !(clip->link && clip->link == current_clip_)) wanted[count++] = {i, clip};
   }
   // Lanes are handed out in track order; a lane with nothing to play pauses.
   const double base = windows_.settings().initialVolume();
-  for (std::size_t lane = 0; lane < std::max(wanted.size(), lanes_.size()); ++lane) {
-    if (lane >= wanted.size()) {
-      if (lanes_[lane].player != nullptr && lanes_[lane].player->playing())
-        lanes_[lane].player->pause();
+  for (std::size_t lane = 0; lane < std::max(count, lanes_.size()); ++lane) {
+    if (lane >= count) {
+      if (lanes_[lane].clip && lanes_[lane].player) lanes_[lane].player->stop();
       lanes_[lane].clip = 0;
       continue;
     }
-    const auto &[track, clip] = wanted[lane];
+    const auto &[track, active] = wanted[lane];
+    const ed::Clip& clip = *active;
     const ed::Media *media = t.findMedia(clip.media);
     if (media == nullptr)
       continue;
@@ -2204,21 +2229,24 @@ void EditorController::followAudio() {
     if (player->rate() != rate)
       player->setRate(rate);
     const Ticks source = clip.sourceAt(playhead_);
-    const QUrl url = QUrl::fromLocalFile(fromUtf8(media->path));
-    if (player->source() == url && player->hasMedia() && !player->loading() && l.clip != clip.id) {
-      // Same file (a resume, or the next piece of a split): no reopen.
-      l.clip = clip.id;
-      player->seekTo(ed::toSeconds(source));
-      player->play();
-      continue;
-    }
-    if (l.clip != clip.id || player->source() != url) {
-      l.clip = clip.id;
-      if (!player->openAt(url, ed::toSeconds(source), false)) {
-        static_cast<void>(player->open(url));
+    if (l.clip != clip.id || l.revision != project_.revision()) {
+      requestArt(*media);
+      l.revision = project_.revision();
+      const QUrl url = QUrl::fromLocalFile(fromUtf8(media->path));
+      if (player->source() == url && player->hasMedia() && !player->loading() && l.clip != clip.id) {
+        l.clip = clip.id;
         player->seekTo(ed::toSeconds(source));
+        player->play();
+        continue;
       }
-      continue;
+      if (l.clip != clip.id || player->source() != url) {
+        l.clip = clip.id;
+        if (!player->openAt(url, ed::toSeconds(source), false)) {
+          static_cast<void>(player->open(url));
+          player->seekTo(ed::toSeconds(source));
+        }
+        continue;
+      }
     }
     if (!player->hasMedia() || player->loading())
       continue;
@@ -2250,13 +2278,12 @@ void EditorController::followAudio() {
   if (preview_ != nullptr && current_clip_ != 0)
     preview_->setVolume(base * pictureGain(current_clip_) * (1.0 - mix));
   if (composite_ && spare_ != nullptr)
-    spare_->setVolume(base * pictureGain(composite_->top.id) * (composite_->dissolve ? mix : 1.0));
+    spare_->setVolume(base * pictureGain(composite_->top) * (composite_->dissolve ? mix : 1.0));
 }
 
 void EditorController::stopAudio() {
   for (AudioLane &lane : lanes_) {
-    if (lane.player != nullptr && lane.player->playing())
-      lane.player->pause();
+    if (lane.player && lane.clip) lane.player->stop();
     lane.clip = 0;
   }
 }
@@ -2380,12 +2407,22 @@ void EditorController::setPlayheadTicks(Ticks ticks, bool seekViewer) {
     return;
   if (const auto clip = pictureAt(playhead_))
     cueViewer(*clip, clip->sourceAt(playhead_), false);
+  else if (preview_ && current_clip_) {
+    current_clip_ = 0;
+    pending_cue_.reset();
+    preview_->stop();
+    emit previewPlayerChanged();
+    emit placementChanged();
+  }
   // Paused on a composite: its top, paused on the same instant.
   if (const auto spec = compositeAt(playhead_)) {
     showComposite(*spec, false);
-  } else if (composite_) {
-    composite_.reset();
-    emit compositeChanged();
+  } else {
+    if (composite_) {
+      composite_.reset();
+      emit compositeChanged();
+    }
+    releaseSpare();
   }
 }
 
@@ -2772,7 +2809,7 @@ QVariantList EditorController::layerEffects() const {
     if (session != nullptr && session == preview_)
       id = current_clip_;
     else if (session != nullptr && session == spare_ && composite_)
-      id = composite_->top.id;
+      id = composite_->top;
     const auto ref = project_.findClip(id);
     if (!ref) {
       out.append(QVariantMap{});
@@ -2954,9 +2991,8 @@ void EditorController::updateOverlays() {
   for (const ed::Track &track : t.tracks) {
     if (track.kind != ed::TrackKind::Video || track.flags.hidden)
       continue;
-    for (const ed::Clip &clip : track.clips) {
-      if (!(clip.start <= playhead_ && playhead_ < clip.end()))
-        continue;
+    if (const auto* active = track.clipAt(playhead_)) {
+      const auto& clip = *active;
       const ed::Media *m = t.findMedia(clip.media);
       if (m == nullptr || !m->isTitle())
         continue;
@@ -2986,14 +3022,13 @@ void EditorController::updateMeter() {
     const ed::Timeline &t = project_.timeline();
     double amplitude = 0.0;
     for (std::size_t i = 0; i < t.tracks.size(); ++i)
-      for (const ed::Clip &clip : t.tracks[i].clips) {
-        if (!(clip.start <= playhead_ && playhead_ < clip.end()))
-          continue;
+      if (const auto* active = t.tracks[i].clipAt(playhead_)) {
+        const auto& clip = *active;
         const bool video = t.tracks[i].kind == ed::TrackKind::Video;
         if (video && clip.link != 0)
           continue;  // heard through its linked sound clip
-        const std::vector<std::uint8_t> *peaks = art_->peaks(clip.media);
-        if (peaks == nullptr || peaks->empty())
+        const QByteArray *peaks = art_->peaks(clip.media);
+        if (peaks == nullptr || peaks->isEmpty())
           continue;
         const std::int64_t at =
             clip.sourceAt(playhead_) * EditorMediaArt::kPeaksPerSecond / ed::kTicksPerSecond;
@@ -3002,7 +3037,7 @@ void EditorController::updateMeter() {
         const std::int64_t to = std::clamp<std::int64_t>(at + 3, 0, count);
         if (to <= from)
           continue;
-        const double db = wam_peak_dbfs(peaks->data() + from * 2, std::size_t(to - from), soundGain(clip, i));
+        const double db = wam_peak_dbfs(reinterpret_cast<const std::uint8_t*>(peaks->constData()) + from * 2, std::size_t(to - from), soundGain(clip, i));
         if (db > -90.0)
           amplitude += std::pow(10.0, db / 20.0);
       }
@@ -3259,6 +3294,18 @@ int EditorController::clipAt(int track, double seconds, double tolerance) const 
   return int(after <= before ? it->id : std::prev(it)->id);
 }
 
+QVariantList EditorController::selectedBlocks(int track, double from, double to) const {
+  QVariantList blocks;
+  for (const auto id : selection_) {
+    const auto ref = project_.findClip(id);
+    if (!ref || int(ref->track) != track) continue;
+    const auto& c = project_.timeline().tracks[ref->track].clips[ref->index];
+    if (ed::toSeconds(c.end()) >= from && ed::toSeconds(c.start) <= to)
+      blocks << ed::toSeconds(c.start) << ed::toSeconds(c.duration());
+  }
+  return blocks;
+}
+
 QVariantList EditorController::clipSpan(int clipId) const {
   const auto ref = project_.findClip(std::uint32_t(clipId));
   if (!ref)
@@ -3467,6 +3514,7 @@ bool EditorController::loadSource(int mediaId) {
     source_takes_video_ = source_takes_audio_ = true;
   }
   source_media_ = m->id;
+  requestArt(*m);
   source_in_ = memory.in;
   source_out_ = memory.out;
   const QUrl url = QUrl::fromLocalFile(fromUtf8(m->path));
