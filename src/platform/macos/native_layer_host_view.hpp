@@ -47,22 +47,19 @@ class NativeLayerHostView final {
   // thread, for a detached view, or for a non-finite rectangle.
   bool setFrameInQtView(double x, double y, double width, double height) noexcept;
 
-  // The picture's opacity, 0..1, applied to the hosted picture without an
+  // The picture's opacity, 0..1, applied to the whole host without an
   // implicit animation; Core Animation blends it with whatever lies beneath
   // (another host, or the window) in WindowServer's compositing pass. A host
   // that is never given one stays at 1, exactly as before. False (nothing
   // changed) off the main thread or for a non-finite value.
   bool setOpacity(double opacity) noexcept;
 
-  // Re-inserts an attached host directly beneath the Qt view it was created
-  // for: above every other host in that window (a new host is placed there
-  // too, so without this the most recently created host is on top). Still
-  // beneath Qt, so the chrome stays visible. False (nothing changed) off the
-  // main thread or for a detached view.
-  bool bringToFront() noexcept;
+  // Keep a composite's upper host directly beneath Qt, including when the
+  // base host opens later. Clearing the request releases that ordering.
+  bool setOnTop(bool onTop) noexcept;
 
   // A colour grade for the picture: a 3D lookup table of `dimension` cubed
-  // RGB float triples (red varying fastest, values 0..1, sRGB-encoded),
+  // RGB float triples (red varying fastest, values 0..1, video RGB),
   // applied by CoreImage's colour cube on the video layer (composed with any
   // Vivid filter) in WindowServer's compositing pass. Mask the layer to the
   // picture (setContentTransform) to keep the letterbox ungraded.

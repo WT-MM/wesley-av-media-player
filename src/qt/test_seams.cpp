@@ -32,6 +32,7 @@
 #include <QQuickWindow>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStyleHints>
 #include <QScreen>
 #include <QTimer>
@@ -51,6 +52,10 @@ namespace wam::qt {
 // Fault injection through the real owner/router notification and recovery
 // boundaries (the `nativefail` verb).
 struct NativePlaybackOwnerTestAccess {
+  static bool hasDrawnAt(NativePlaybackOwner &owner, double seconds) {
+    const auto frame = owner.nativeMetrics();
+    return frame.videoValid && frame.drawnFrames && frame.clockValid && std::abs(frame.mediaSeconds - seconds) < 0.04;
+  }
   static void fail(NativePlaybackOwner &owner) {
     const auto snapshot = owner.routeSnapshot();
     owner.consumeLifecycle(native_protocol::Failed{
@@ -59,6 +64,19 @@ struct NativePlaybackOwnerTestAccess {
 };
 class PlayerControllerTestAccess {
 public:
+  static bool previewPending(PlayerController &player) {
+    const auto *scrub = player.nativeScrub();
+    return scrub != nullptr && scrub->in_flight_preview.has_value();
+  }
+
+  static bool hasPausedFrameAt(PlayerController &player, double seconds) {
+    if (!player.paused() || player.loading()) return false;
+    if (player.playingNatively())
+      return NativePlaybackOwnerTestAccess::hasDrawnAt(static_cast<NativePlaybackOwner &>(*player.native_), seconds);
+    const auto frame = player.mpvEngine().metrics();
+    return frame.drawnFrames && frame.hasClock && std::abs(frame.mediaSeconds - seconds) < 0.04;
+  }
+
   static void failNative(PlayerController &player) {
     if (player.native_)
       NativePlaybackOwnerTestAccess::fail(static_cast<NativePlaybackOwner &>(*player.native_));
@@ -308,6 +326,18 @@ void deliverWheel(QQuickWindow *window, QPointF fraction, QPoint pixelDelta, boo
     QWheelEvent event(local, global, pixelDelta, pixelDelta * 2, Qt::NoButton, Qt::NoModifier, step,
                       inverted, Qt::MouseEventSynthesizedByApplication);
     QCoreApplication::sendEvent(window, &event);
+  }
+}
+
+void captureEditor(QQuickWindow *window, const QString &path, bool nativeLayers) {
+  if (nativeLayers) {
+    Report(QLatin1StringView("EDITOR_VIDEOGRAB"))
+        .add("saved", macos_window_chrome::captureWindowToFile(window, path)).add("path", path);
+  } else {
+    const QImage image = window->grabWindow();
+    Report(QLatin1StringView("EDITOR_GRAB"))
+        .add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
+        .add("saved", !image.isNull() && image.save(path)).add("path", path);
   }
 }
 
@@ -911,6 +941,7 @@ constexpr Verb kVerbs[] = {
        };
        Report(QLatin1StringView("EDITOR_GEOMETRY"))
            .add("window", QStringLiteral("%1x%2").arg(quick->width()).arg(quick->height()))
+           .add("origin", QStringLiteral("%1,%2").arg(quick->x()).arg(quick->y()))
            .add("scale", quick->effectiveDevicePixelRatio())
            .add("panel", rect(panel), QJsonArray{panel.x(), panel.y(), panel.width(), panel.height()})
            .add("video", rect(confined), QJsonArray{confined.x(), confined.y(), confined.width(), confined.height()})
@@ -1134,6 +1165,20 @@ constexpr Verb kVerbs[] = {
        if (!ref) return;
        const auto media = e->timeline().tracks[ref->track].clips[ref->index].media;
        e->setTitle(int(media), QVariantMap{{QStringLiteral("text"), c.fields.mid(1).join(QLatin1Char(':')).replace(QLatin1Char('|'), QLatin1Char('\n'))}});
+     }},
+    // editorscrollto:<item>: scroll its enclosing Flickable to reveal the item.
+    {QLatin1StringView("editorscrollto"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       if (e == nullptr || e->window() == nullptr) return;
+       QQuickItem *item = findItem(e->window()->contentItem(), c.fields.value(1));
+       for (QQuickItem *view = item; view != nullptr; view = view->parentItem()) {
+         const QVariant offset = view->property("contentY");
+         if (!offset.isValid()) continue;
+         const qreal top = offset.toReal() + item->mapToItem(view, QPointF()).y();
+         const qreal end = std::max(0.0, view->property("contentHeight").toReal() - view->height());
+         view->setProperty("contentY", std::clamp(top, 0.0, end));
+         break;
+       }
      }},
     // editoraxtree: one test_editor_axtree record (see editorAxCollect).
     {QLatin1StringView("editoraxtree"), [](const VerbContext &c) {
@@ -1369,24 +1414,40 @@ constexpr Verb kVerbs[] = {
        if (e != nullptr && e->window() != nullptr)
          e->window()->resize(c.fields.value(1).toInt(), c.fields.value(2).toInt());
      }},
-    // editorvideograb:<path>: the editor window AS COMPOSITED, its video
-    // layer included, from the window server (needs Screen Recording).
+    // A window-server capture includes native layers. A Qt grab includes libmpv.
     {QLatin1StringView("editorvideograb"), [](const VerbContext &c) {
-       EditorController *e = editorOf(c);
-       if (e == nullptr || e->window() == nullptr) return;
-       const QString path = c.tail(1);
-       Report(QLatin1StringView("EDITOR_VIDEOGRAB"))
-           .add("saved", macos_window_chrome::captureWindowToFile(e->window(), path, true)).add("path", path);
+       if (auto *e = editorOf(c); e && e->window()) captureEditor(e->window(), c.tail(1), true);
      }},
-    // editorgrab:<path>: the editor window's QML scene to a PNG.
     {QLatin1StringView("editorgrab"), [](const VerbContext &c) {
-       EditorController *e = editorOf(c);
-       if (e == nullptr || e->window() == nullptr) return;
-       const QImage image = e->window()->grabWindow();
-       const QString path = c.tail(1);
-       Report(QLatin1StringView("EDITOR_GRAB"))
-           .add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
-           .add("saved", !image.isNull() && image.save(path)).add("path", path);
+       if (auto *e = editorOf(c); e && e->window()) captureEditor(e->window(), c.tail(1), false);
+     }},
+    // editorframeexport:<composited|qml>:<source seconds>:<output stem>.
+    // Capture the displayed frame, export the same edit, then quit when the
+    // encoder finishes. The launch timeout also bounds a stalled decoder.
+    {QLatin1StringView("editorframeexport"), [](const VerbContext &c) {
+       auto *e = editorOf(c);
+       if (!e || !e->window()) return;
+       auto *timer = new QTimer(e->window());
+       QObject::connect(timer, &QTimer::timeout, e, [e, timer, native = c.fields.value(1) == "composited",
+                                                     seconds = c.number(2), stem = c.tail(3)] {
+         auto *player = e->previewPlayer();
+         if (!player) return;
+         if (!PlayerControllerTestAccess::hasPausedFrameAt(*player, seconds)) {
+           // A parked Qt window can go idle before the compatibility renderer
+           // has a context. Drive the same scene pass the capture exercises.
+           if (!native) static_cast<void>(e->window()->grabWindow());
+           return;
+         }
+         timer->stop();
+         timer->deleteLater();
+         captureEditor(e->window(), stem + QStringLiteral(".png"), native);
+         // The export queue still owns this signal's call stack. Let it
+         // unwind before aboutToQuit destroys the editor and its controllers.
+         QObject::connect(e, &EditorController::exportFinished, QCoreApplication::instance(),
+                          &QCoreApplication::quit, Qt::QueuedConnection);
+         e->exportTo(QUrl::fromLocalFile(stem + QStringLiteral(".mp4")));
+       });
+       timer->start(100);
      }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},
@@ -1542,13 +1603,28 @@ void startSeekScript(PlayerController *player, std::vector<TestSeams::SeekStep> 
     player->previewSeekTo(std::max(0.0, target - 0.5));
     QTimer::singleShot(120, player, [player, target] { player->previewSeekTo(std::max(0.0, target - 0.25)); });
     QTimer::singleShot(240, player, [player, target] { player->previewSeekTo(target); });
-    QTimer::singleShot(360, player, [player, state, target] {
+    const auto release = [player, state, target] {
       player->endScrub(target);
       state->target = target;
       state->issuedMs = state->clock.elapsed();
       state->awaiting = true;
       state->busy = false;
-    });
+    };
+    if (wamEnvironmentTruth("WAM_TEST_SEEK_WAIT_FOR_PREVIEW")) {
+      // The lifetime test needs an actual preview draw before release cancels
+      // the lane. Its launch deadline still fails a preview that never lands.
+      auto *timer = new QTimer(player);
+      QObject::connect(timer, &QTimer::timeout, player, [timer, player, release] {
+        if (!PlayerControllerTestAccess::previewPending(*player)) {
+          timer->stop();
+          timer->deleteLater();
+          release();
+        }
+      });
+      QTimer::singleShot(360, timer, [timer] { timer->start(20); });
+    } else {
+      QTimer::singleShot(360, player, release);
+    }
   });
 }
 
@@ -1648,6 +1724,7 @@ bool loadTestSeams() {
   seams.captionMetrics = qEnvironmentVariableIsSet("WAM_TEST_CAPTION_METRICS");
   seams.captionEngineWhisper = qgetenv("WAM_TEST_CAPTION_ENGINE") == "whisper";
   seams.captionOutput = qEnvironmentVariable("WAM_TEST_CAPTION_OUTPUT");
+  seams.captureRec709 = wamEnvironmentTruth("WAM_TEST_CAPTURE_REC709");
   seams.capturePhysical = qEnvironmentVariableIntValue("WAM_TEST_CAPTURE_PHYSICAL") == 1;
   seams.openDelayMilliseconds = std::min(qEnvironmentVariableIntValue("WAM_TEST_OPEN_DELAY_MS"), 15000);
   seams.quitAfterMilliseconds = std::max(qEnvironmentVariableIntValue("WAM_TEST_QUIT_AFTER_MS"), 0);
@@ -1689,32 +1766,15 @@ void armTestSeamsBeforeApplication() {
     macos::NativeEmbeddingSupport::setTestMuted(true);
 }
 
-// Includes editor, preferences, transient popups and Qt dialogs. Parentless
-// QML windows do not pass through the player window factory.
-class ParkTestWindows final : public QObject {
- public:
-  using QObject::QObject;
-  bool eventFilter(QObject* object, QEvent* event) override {
-    if (event->type() != QEvent::Show) return false;
-    auto* window = qobject_cast<QWindow*>(object);
-    if (!window || window->parent()) return false;
-    const QRect requested = *testSeams()->geometry;
-    const QRect screen = QGuiApplication::primaryScreen()->availableGeometry();
-    const QPoint position(std::min(requested.x(), screen.right() - 12),
-                          std::min(requested.y(), screen.bottom() - 12));
-    window->setGeometry(QRect(position, requested.size().expandedTo(window->minimumSize())));
-    macos_window_chrome::orderBehindUserWindows(window);
-    return false;
-  }
-};
-
 void armTestSeamsAfterApplication() {
   // NSApp exists and no window is shown: the accessory policy costs no
   // visible activation flicker here.
-  if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background)
+  if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
+    // CFPreferences reads the logged-in user's editor layout even with the
+    // launcher's isolated HOME. Keep QtCore.Settings in that home's INI file.
+    QSettings::setDefaultFormat(QSettings::IniFormat);
     macos_window_chrome::adoptBackgroundLaunchPolicy();
-  if (const auto* seams = testSeams(); seams && seams->background && seams->allWindowGeometry && seams->geometry)
-    qApp->installEventFilter(new ParkTestWindows(qApp));
+  }
 }
 
 void startTestSeams(QGuiApplication &app, WindowManager &windows, PlayerWindow &first, UrlResolver resolve) {

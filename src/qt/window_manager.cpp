@@ -196,8 +196,9 @@ void PlayerWindow::raiseWindow() {
     return;
   window_->show();
 #if defined(Q_OS_MACOS)
+  // A background launch leaves the user's workspace and input focus alone.
   if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
-    ::wam::macos_window_chrome::orderBehindUserWindows(window_);
+    ::wam::macos_window_chrome::orderBehindDesktopWindows(window_);
     return;
   }
 #endif
@@ -417,7 +418,13 @@ PlayerWindow *WindowManager::createWindow() {
       // applied again on the next event-loop passes because QML's own sizing
       // (windowHugsVideo, the first frame's natural size) settles after this
       // point and would otherwise overwrite it.
-      const QRect parked = *seams->geometry;
+      QRect parked = *seams->geometry;
+#if defined(Q_OS_MACOS)
+      // Qt also caches the requested position. Use the AppKit parking point
+      // so an animated fill/restore reports the same frame before and after.
+      if (seams->background && seams->allWindowGeometry)
+        parked = ::wam::macos_window_chrome::parkedBackgroundGeometry(parked);
+#endif
       const auto apply = [quick, parked] {
         quick->setGeometry(parked);
       };
@@ -564,7 +571,12 @@ void WindowManager::showPreferences() {
     }
   }
   preferences_->show();
-  if (const auto* seams = testSeams(); seams && seams->background) return;
+#if defined(Q_OS_MACOS)
+  if (const auto *seams = testSeams(); seams && seams->background) {
+    ::wam::macos_window_chrome::orderBehindDesktopWindows(preferences_);
+    return;
+  }
+#endif
   preferences_->raise();
   preferences_->requestActivate();
 }

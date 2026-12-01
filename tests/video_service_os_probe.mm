@@ -1,3 +1,4 @@
+#include "../src/support/background_test_windows.h"
 // Diagnostic only: a minimal Apple-framework reproducer, with no WAM or Qt.
 // Usage: wam_video_service_os_probe generated-h264.mp4 [window]
 // "window" deliberately reproduces the macOS 26 helper leak. Use the client
@@ -33,7 +34,7 @@ int main(int argc, char** argv) {
     NSOpenGLContext* context = nil;
     if (argc == 3) {
       [NSApplication sharedApplication];
-      [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+      WAMInstallBackgroundWindowParking();
       window = [[NSWindow alloc] initWithContentRect:NSMakeRect(2400, 1000, 160, 90)
           styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
       window.releasedWhenClosed = NO;

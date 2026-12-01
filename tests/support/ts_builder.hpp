@@ -117,16 +117,36 @@ class Mux {
   // A single-program PAT and its PMT. `streams` is {stream_type, pid}.
   void tables(std::uint16_t pcrPid,
               std::initializer_list<std::pair<unsigned, unsigned>> streams) {
+    std::vector<PmtStream> described;
+    for (const auto& [type, pid] : streams) {
+      described.push_back({type, pid, {}});
+    }
+    tables(pcrPid, described);
+  }
+
+  // The same, with each stream's descriptor loop given as raw bytes.
+  struct PmtStream {
+    unsigned type;
+    unsigned pid;
+    Bytes descriptors;
+  };
+  void tables(std::uint16_t pcrPid, const std::vector<PmtStream>& streams) {
     Bytes pat;
     put(pat, {0x00, 0xB0, 13, 0x00, 0x01, 0xC1, 0x00, 0x00, 0x00, 0x01, 0xF0,
               0x00});
     section(0, std::move(pat));
     Bytes pmt;
-    const unsigned length = 9 + 5 * static_cast<unsigned>(streams.size()) + 4;
+    unsigned length = 9 + 4;
+    for (const PmtStream& stream : streams) {
+      length += 5 + static_cast<unsigned>(stream.descriptors.size());
+    }
     put(pmt, {0x02, 0xB0 | (length >> 8), length & 0xFF, 0x00, 0x01, 0xC1, 0x00,
               0x00, 0xE0U | (pcrPid >> 8), pcrPid & 0xFFU, 0xF0, 0x00});
-    for (const auto& [type, pid] : streams) {
-      put(pmt, {type, 0xE0U | (pid >> 8), pid & 0xFFU, 0xF0, 0x00});
+    for (const PmtStream& stream : streams) {
+      const auto info = static_cast<unsigned>(stream.descriptors.size());
+      put(pmt, {stream.type, 0xE0U | (stream.pid >> 8), stream.pid & 0xFFU,
+                0xF0U | (info >> 8), info & 0xFFU});
+      pmt.insert(pmt.end(), stream.descriptors.begin(), stream.descriptors.end());
     }
     section(0x1000, std::move(pmt));
   }

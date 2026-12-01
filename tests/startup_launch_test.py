@@ -5,6 +5,7 @@ Usage: python3 tests/startup_launch_test.py build/WAM.app --ffmpeg ffmpeg
 Requires a telemetry build and a logged-in GUI session. The media is synthetic.
 """
 import argparse
+import os
 import pathlib
 import subprocess
 import sys
@@ -23,10 +24,14 @@ with tempfile.TemporaryDirectory(prefix='wam-startup-test-') as root:
     media = root / 'synthetic.mp4'
     subprocess.run([args.ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24:duration=4',
                     '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p', str(media)], check=True, timeout=60)
-    for mode in ['argv', 'apple-event', 'blank']:
+    skip_launch_services = os.environ.get('WAM_TEST_SKIP_LAUNCH_SERVICES') == '1'
+    for mode in ['argv', 'blank', 'apple-event']:
+        if mode == 'apple-event' and skip_launch_services:
+            print('Apple Event launch skipped because LaunchServices was disabled by the caller.', flush=True)
+            sys.exit(77)
         dest = root / mode
         dest.mkdir()
-        env = wam_launch.seam_env(dest, WAM_TEST_QUIT_AFTER_MS=1500)
+        env = wam_launch.seam_env(dest, WAM_TEST_QUIT_AFTER_MS=1500, QT_QPA_PLATFORM='cocoa')
         log = dest / 'stderr.log'
         if mode == 'apple-event':
             # LaunchServices delivers the file as an odoc Apple Event, as

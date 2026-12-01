@@ -1,4 +1,4 @@
-#include "support/parked_gl_window.hpp"
+#include "../src/support/background_test_windows.h"
 #include "support/expect.hpp"
 #include "support/process_wait.hpp"
 #include "qt/macos/native_qt_gl_output.hpp"
@@ -876,6 +876,7 @@ int main(int argc, char** argv) {
   format.setAlphaBufferSize(8);
   format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
   QSurfaceFormat::setDefaultFormat(format);
+  WAMInstallBackgroundWindowParking();
   QGuiApplication application(argc, argv);
   if (const int skip = skipUnlessAcceleratedGl()) return skip;
 
@@ -884,7 +885,7 @@ int main(int argc, char** argv) {
   window.setColor(Qt::black);
   window.setPersistentSceneGraph(false);
   window.setPersistentGraphics(false);
-  wam::test::showGlWindow(window);
+  window.show();
   window.requestUpdate();
   REQUIRE(spinUntil([&] { return window.isSceneGraphInitialized(); }));
   REQUIRE(window.rendererInterface()->graphicsApi() ==

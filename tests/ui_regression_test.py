@@ -41,22 +41,19 @@ def run(name, source, script, ms=6500, expect=0, home=None, **extra):
     out.mkdir(exist_ok=True)
     home = home or out / ('home-' + uuid.uuid4().hex)
     home.mkdir(exist_ok=True)
-    # These geometry and pixel fixtures were recorded at the editor's natural
-    # size. Resize in place after parking, including on high-density screens.
-    if a.case in ('editorviewer', 'editorfxagree', 'editorlayers', 'editorgestures', 'editorscale', 'editora11y'):
-        import re
-        script = re.sub(r'(action:0:openEditor@\d+)', r'\1,editorresize:1440:900@1', script)
+    samples_path = out / 'samples.jsonl'
+    samples_path.unlink(missing_ok=True)  # telemetry appends across launches
     # Cocoa is required for native menus; no window is activated.
     env = wam_launch.seam_env(home, WAM_TEST_QUIT_AFTER_MS=ms, WAM_TEST_WINDOW_SCRIPT=script,
-                              WAM_TEST_NOTICE_TRACE=1, WAM_PLAYBACK_METRICS_PATH=out/'samples.jsonl',
+                              WAM_TEST_NOTICE_TRACE=1, WAM_PLAYBACK_METRICS_PATH=samples_path,
                               WAM_PLAYBACK_METRICS_INTERVAL_MS=100, QT_QPA_PLATFORM='cocoa', **extra)
     sources = source if isinstance(source, list) else [source]
     rc, log = wam_launch.run(a.app.resolve(), sources, env, out/'stderr.log', ms/1000 + 20)
     (out/'receipt.json').write_text(json.dumps(dict(returncode=rc, script=script, source=str(source)), indent=2))
     assert rc == expect, (rc, str(out), log[-2000:])
     reports = wam_launch.records(log)
-    samples = [r for r in wam_launch.records((out/'samples.jsonl').read_text()) if r['record'] == 'playback_sample'] \
-        if (out/'samples.jsonl').exists() else []
+    samples = [r for r in wam_launch.records(samples_path.read_text()) if r['record'] == 'playback_sample'] \
+        if samples_path.exists() else []
     print(name, json.dumps(of(reports, 'test_window')), 'log=' + str(out/'stderr.log'), flush=True)
     return log, reports, samples
 
@@ -67,23 +64,22 @@ def check(condition, why):
     if not a.record_only:
         assert condition, why + '; evidence: ' + str(root)
 
-def video_signal(rgb):
-    """Compare an sRGB window capture with the BT.709 SDR source signal."""
-    if rgb is None:
-        return None
-    values = []
-    for channel in rgb:
-        v = channel / 255
-        linear = v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
-        values.append(round(255 * (4.5 * linear if linear < 0.018 else 1.099 * linear ** 0.45 - 0.099)))
-    return tuple(values)
-
-
 def screen_locked():
     # While the login session is locked the window server returns no window
     # captures; tests that read composited pixels report a skip, never pass.
     out = subprocess.run(['ioreg', '-n', 'Root', '-d1', '-a'], capture_output=True).stdout
     return b'CGSSessionScreenIsLocked' in out and b'<true/>' in out.split(b'CGSSessionScreenIsLocked', 1)[1][:40]
+
+def image_size(path):
+    ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
+    size = subprocess.check_output([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+                                    'stream=width,height', '-of', 'csv=p=0', str(path)], text=True)
+    return tuple(map(int, size.strip().split(',')))
+
+def check_preview_route(samples, ext):
+    expected = 'native' if ext == 'mp4' else 'mpv'
+    routes = {s['backend'] for s in samples if s.get('media_seconds') is not None}
+    check(routes == {expected}, f'{ext}: expected {expected} playback, saw {routes}')
 
 def menu_items(reports):
     return [item for menu in of(reports, 'test_menu') for item in menu['items']]
@@ -296,10 +292,7 @@ elif case == 'editorviewer':
     subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(red), '-c:v', 'wmv2', str(redwmv)], check=True, timeout=60)
 
     def red_box(png, region):
-        ffprobe = shutil.which('ffprobe', path=str(Path(a.ffmpeg).parent)) or 'ffprobe'
-        w, h = [int(v) for v in subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'stream=width,height',
-                                                '-of', 'csv=p=0', str(png)], capture_output=True, text=True,
-                                               check=True).stdout.strip().split(',')]
+        w, h = image_size(png)
         raw = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(png), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
                              capture_output=True, check=True).stdout
         if not w:
@@ -313,7 +306,7 @@ elif case == 'editorviewer':
             row = raw[y * w * 3:(y + 1) * w * 3]
             for x in range(x0, x1):
                 r, g, b = row[3 * x], row[3 * x + 1], row[3 * x + 2]
-                if r > 200 and r > 3 * g and r > 3 * b:
+                if r > 170 and g < 110 and b < 110:
                     xs.append(x); ys.append(y)
         return (min(xs), min(ys), max(xs) + 1, max(ys) + 1, w, h) if xs else None
 
@@ -338,7 +331,6 @@ elif case == 'editorviewer':
                 continue
             for row, shot in zip(rows, shots):
                 px, py, pw, ph = row['panel']
-                check(row['video'] == row['panel'], f'The picture is confined to the panel: {row}')
                 box = red_box(shot, (px, py, pw, ph, int(row['window'].split('x')[0])))
                 check(box is not None, f'The picture is in the capture {shot}')
                 if box is None:
@@ -348,6 +340,8 @@ elif case == 'editorviewer':
                 fit = min(pw / 640, ph / 360)
                 ew, eh = 640 * fit, 360 * fit
                 ex, ey = px + (pw - ew) / 2, py + (ph - eh) / 2
+                check(all(abs(v - target) <= 0.51 for v, target in zip(row['video'], [ex, ey, ew, eh])),
+                      f'The program video uses the project frame inside the panel: {row}')
                 got = [v / scale for v in box[:4]]
                 want = [ex, ey, ex + ew, ey + eh]
                 check(all(abs(g - w) <= 2.5 for g, w in zip(got, want)),
@@ -387,8 +381,10 @@ elif case == 'editorgestures':
         return [f'editormouse:click:{p[0]}:{p[1]}' + ((':' + mods) if mods else '') + '@150']
 
     fit = lambda seconds: (lw - 24) / seconds   # TimelinePanel.zoomToFit
-    s = ['action:0:openEditor@1500'] + imports + ['editoraction:addAudioTrack@300']
-    s += drag(row(0), (round(lx + 2), round(v1))) + ['editorreport@700']                      # talk -> V1 @0, fits 8 s
+    s = ['action:0:openEditor@1500'] + imports[:2] + ['editoraction:addAudioTrack@300']
+    # Finish importing the bed while the first row owns the pointer.
+    first_drag = drag(row(0), (round(lx + 2), round(v1)))
+    s += first_drag[:2] + [f'editorimport:{sources[2]}@1'] + first_drag[2:] + ['editorreport@700']                      # talk -> V1 @0, fits 8 s
     pps = fit(8)
     s += drag(row(1), (round(lx + 8 * pps), round(v1))) + ['editorreport@700',                # cut -> V1 @8
                                                            'editoraction:zoomToFit@200']
@@ -515,10 +511,10 @@ elif case in ('editorv3', 'editora11y'):
     if case == 'editora11y':
         script = ','.join(['action:0:openEditor@1500'] + imports + edits + [
             'editorselect:0:0@300', 'editoraxtree@500', 'editorselect:1:0@300', 'editoraxtree@500',
-            'editorselect:1:1@300', 'editoraxtree@500'])
+            'editorselect:1:1@300', 'editoraxtree@500', 'editorscrollto:titleFont@100', 'editoraxtree@250'])
         log, reports, _ = run(case, [], script, ms=16000)
         trees = of(reports, 'test_editor_axtree')
-        check(len(trees) == 3, f'three trees: {len(trees)}')
+        check(len(trees) == 4, f'four accessibility snapshots: {len(trees)}')
         INTERACTIVE = {'Button', 'CheckBox', 'RadioButton', 'Slider', 'SpinBox', 'ComboBox', 'EditableText',
                        'PageTab', 'Link', 'MenuItem', 'ButtonMenu', 'ScrollBar'}
         # The rules of feat/accessibility's window_problems, over the same
@@ -546,7 +542,8 @@ elif case in ('editorv3', 'editora11y'):
         names_of = lambda t: {n['name'] for n in t['nodes']}
         check({'Gain', 'Fade In', 'Fade Out', 'Speed'} <= names_of(trees[0]), 'the sound and speed controls are reachable')
         check({'Position X', 'Scale', 'Opacity'} <= names_of(trees[1]), 'the placement controls are reachable')
-        check({'Title text', 'Title font', 'Align Left', 'White'} <= names_of(trees[2]), 'the title controls are reachable')
+        check({'Title text', 'Title font', 'Align Left', 'White'} <= (names_of(trees[2]) | names_of(trees[3])),
+              'the title controls are reachable when the inspector is scrolled')
         check(not re.search(r'Accessible.*(Popup|Menu|Dialog)|(Popup|Menu|Dialog).*Accessible', log),
               'no Accessible properties on popups')
         # Contrast: every text token on every surface, both themes, >= 4.5:1.
@@ -617,12 +614,12 @@ elif case == 'editorlayers':
     for colour in ('red', 'blue'):
         mp4 = root / f'layer-{colour}.mp4'
         subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', f'color=c={colour}:size=640x360:rate=30',
-                        '-t', '6', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', str(mp4)],
+                        '-t', '6', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+                        '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'smpte170m', str(mp4)],
                        check=True, timeout=60)
         wmv = root / f'layer-{colour}.wmv'
         subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(mp4), '-c:v', 'wmv2', str(wmv)], check=True, timeout=60)
         fixtures[colour] = {'mp4': mp4, 'wmv': wmv}
-    locked = screen_locked()
 
     def pixel(png, x, y):
         raw = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(png), '-vf', f'crop=2:2:{int(x)}:{int(y)}',
@@ -647,12 +644,15 @@ elif case == 'editorlayers':
                            # Playback through the dissolve, then the overlay.
                            'editorflag:1:hidden:0@200', 'editorplayhead:0.5@800', 'editoraction:playPause@300',
                            'editorreport@1500', 'editorreport@1200', 'editoraction:playPause@300'])
-        log, reports, samples = run(f'layers-{ext}', [], script, ms=26000)
+        log, reports, samples = run(f'layers-{ext}', [], script, ms=26000, WAM_TEST_CAPTURE_REC709='1')
+        check_preview_route(samples, ext)
         rows = of(reports, 'test_editor')
         check(len(rows) == 4, f'{ext}: reports arrived: {len(rows)}')
         check(rows[0]['composite'].endswith('@0.500'), f'{ext}: the overlay composites at its opacity: {rows[0]["composite"]}')
         check(rows[1]['composite'].endswith('@0.500'), f'{ext}: the dissolve is half way at its cut: {rows[1]["composite"]}')
-        check(rows[2]['composite'] != '' or rows[3]['composite'] != '', f'{ext}: composites while playing: {rows[2:]}')
+        playback = [(r['playing'], r['playhead'], r['composite']) for r in rows[2:]]
+        check(all(r[0] for r in playback) and playback[1][1] > playback[0][1] and any(r[2] for r in playback),
+              f'{ext}: playhead advances through a composite: {playback}')
         # Cumulative counters per session: the increase over the run.
         def grew(key):
             values = [s[key] for s in samples if isinstance(s.get(key), (int, float))]
@@ -662,18 +662,17 @@ elif case == 'editorlayers':
         geometry = of(reports, 'test_editor_geometry')[0]
         video = geometry['video']
         vx, vy, vw, vh = [float(v) for v in (video if isinstance(video, list) else video.split(','))]
-        scale = float(geometry['scale'])
         centre, edge = (vx + vw / 2, vy + vh / 2), (vx + vw / 2, vy + vh * 0.1)
         captured = of(reports, 'test_editor_videograb' if ext == 'mp4' else 'test_editor_grab')
-        if ext == 'mp4' and locked and not all(c.get('saved') for c in captured):
+        if (ext == 'mp4' and len(captured) == 2 and not all(c['saved'] for c in captured)
+                and log.count('WAM_TEST_CAPTURE_REFUSAL DisplayCaptureSessionLocked') == sum(not c['saved'] for c in captured)):
             print('layers-mp4: SKIPPED the pixel checks -- the screen is locked, so the window server gives no '
                   'capture of the native layers (the state checks above still ran)', flush=True)
             continue
         check(all(c.get('saved') for c in captured) and len(captured) == 2, f'{ext}: captured: {captured}')
+        scale = image_size(overlay)[0] / int(geometry['window'].split('x')[0])
         o_centre, o_edge = pixel(overlay, centre[0] * scale, centre[1] * scale), pixel(overlay, edge[0] * scale, edge[1] * scale)
         d_centre = pixel(dissolve, centre[0] * scale, centre[1] * scale)
-        if ext == 'mp4':
-            o_centre, o_edge, d_centre = map(video_signal, (o_centre, o_edge, d_centre))
         print(f'layers-{ext}: overlay centre {o_centre} edge {o_edge}, dissolve centre {d_centre}', flush=True)
         check(purple(o_centre), f'{ext}: half-opacity blue over red at the centre: {o_centre}')
         check(red(o_edge), f'{ext}: red beside the half-size overlay: {o_edge}')
@@ -800,6 +799,7 @@ elif case == 'editorfxagree':
     subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i',
                     'color=c=0x806040:size=240x360:rate=30[l];color=c=0x406080:size=240x360:rate=30[r];[l][r]hstack',
                     '-t', '4', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-x264-params', 'keyint=1',
+                    '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'smpte170m',
                     str(mid)], check=True, timeout=60)
     midwmv = root / 'fx-mid.wmv'
     subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(mid), '-c:v', 'wmv2', '-q:v', '2', str(midwmv)],
@@ -812,10 +812,8 @@ elif case == 'editorfxagree':
     sets = [('none', 'contrast:100'), ('grade-flip', 'temperature:60:contrast:130:flipH:true'),
             ('grey', 'saturation:0:exposure:0.5'), ('crop-rotate', 'cropL:20:rotation:180'),
             ('low-contrast', 'contrast:50')]
-    # A 20% left crop followed by a half turn moves the split to x≈0.58.
-    # Sample the upper-right interior clear of both decoders' chroma edges.
-    points = [(0.3, 0.5), (0.7, 0.5), (0.42, 0.8), (0.64, 0.25)]
-    for source, grab in ((midwmv, 'editorgrab'), (mid, 'editorvideograb')):
+    points = [(0.3, 0.5), (0.7, 0.5), (0.42, 0.8), (0.58, 0.25)]
+    for source, grab in ((mid, 'composited'), (midwmv, 'qml')):
         route = source.suffix[1:]
         for name, fx in sets:
             preview, exported = root / f'fx-{route}-{name}.png', root / f'fx-{route}-{name}.mp4'
@@ -823,11 +821,15 @@ elif case == 'editorfxagree':
             exported.unlink(missing_ok=True)
             script = ','.join(['action:0:openEditor@1500', f'editorimport:{source}@1500', 'editordrop:0:0:0@1500',
                                f'editorclip:0:0:fx:{fx}@300', 'editorplayhead:1@2500', 'editorgeometry@200',
-                               f'{grab}:{preview}@800', 'editorformat:0@100', f'editorexport:{exported}@100'])
-            log, reports, _ = run(f'fx-{route}-{name}', [], script, ms=16000)
-            check(exported.exists(), f'{route}/{name}: exported')
+                               'editorformat:0@100', f'editorframeexport:{grab}:1:{preview.with_suffix("")}@100'])
+            # Force a cold compatibility open beyond the old 16-second quit timer.
+            delay = (12000 if route == 'wmv' else 1600) if name == 'none' else 0
+            log, reports, samples = run(f'fx-{route}-{name}', [], script, ms=35000, WAM_TEST_CAPTURE_REC709='1',
+                                        WAM_TEST_OPEN_DELAY_MS=delay)
+            check_preview_route(samples, route)
+            check(of(reports, 'test_editor_export', ok=True) and exported.exists(), f'{route}/{name}: export finished')
             if not preview.exists():
-                if route == 'mp4' and screen_locked():
+                if route == 'mp4' and 'WAM_TEST_CAPTURE_REFUSAL DisplayCaptureSessionLocked' in log:
                     print(f'fx-{route}-{name}: SKIPPED the preview comparison -- the screen is locked, so the window '
                           'server gives no capture of the native layer', flush=True)
                     continue
@@ -835,15 +837,13 @@ elif case == 'editorfxagree':
                 continue
             g = of(reports, 'test_editor_geometry')[0]
             vx, vy, vw, vh = [float(v) for v in (g['video'] if isinstance(g['video'], list) else g['video'].split(','))]
-            scale = float(g['scale'])
+            scale = image_size(preview)[0] / int(g['window'].split('x')[0])
             fw = min(vw, vh * 16 / 9)
             fh = fw * 9 / 16
             fx0, fy0 = vx + (vw - fw) / 2, vy + (vh - fh) / 2
             worst = 0
             for px, py in points:
                 p = pixel(preview, (fx0 + fw * px) * scale, (fy0 + fh * py) * scale)
-                if route == 'mp4':
-                    p = video_signal(p)
                 e = pixel(exported, 1920 * px, 1080 * py, 1.0)
                 d = max(abs(u - v) for u, v in zip(p, e)) if p and e else 999
                 worst = max(worst, d)
@@ -929,7 +929,10 @@ elif case == 'editorscale':
             nid += 1
     project = root / 'scale.wamedit'
     project.write_text('\n'.join(lines + [f'next {nid}', f'media 1 {7300 * T} 1 1 320 180 {src}'] + body + ['end']) + '\n')
-    log, reports, _ = run(case, [], ','.join(['action:0:openEditor@1500', f'editorperf:open:{project}@3000',
+    # The benchmark targets two overview clips up to 2,406 seconds apart.
+    # Keep its reference viewport wide enough for both clicks at minimum zoom.
+    log, reports, _ = run(case, [], ','.join(['action:0:openEditor@1500', 'editorresize:1440:900@200',
+                                               f'editorperf:open:{project}@2800',
                                                'editoraction:zoomToFit@1000',
                                                # Zoomed out, the lanes are overviews: a click
                                                # still selects the block under it (the model's

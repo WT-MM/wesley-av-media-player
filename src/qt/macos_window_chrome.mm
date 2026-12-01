@@ -13,6 +13,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 #include "test_seams.hpp"
+#include "support/background_test_windows.h"
 #include "platform/macos/native_embedding_support.hpp"
 
 
@@ -310,20 +311,6 @@ std::optional<NSRect> normalizedFrame(NSRect frame) {
   return frame;
 }
 
-// A test can exercise the real zoom animation and its restore frame while
-// keeping the top-left corner parked throughout the resize.
-NSRect parkedResize(NSRect frame) {
-  const auto* seams = wam::qt::testSeams();
-  if (seams && seams->background && seams->allWindowGeometry && seams->geometry) {
-    // AppKit can constrain a nearly offscreen window while animating.
-    // Anchor every target to the original Qt desktop position.
-    frame.origin.x = seams->geometry->x();
-    frame.origin.y = NSMaxY(NSScreen.screens.firstObject.frame) -
-                     seams->geometry->y() - NSHeight(frame);
-  }
-  return frame;
-}
-
 // Every *instant* frame change this file hands to AppKit goes through here.
 //
 // Re-entrancy: -setFrame: makes Qt re-lay-out the QML scene synchronously,
@@ -342,7 +329,7 @@ NSRect parkedResize(NSRect frame) {
 bool applyWindowFrame(NSWindow *nsWindow, NSRect frame, bool &inFlight) {
   if (!nsWindow || inFlight)
     return false;
-  const std::optional<NSRect> normalized = normalizedFrame(parkedResize(frame));
+  const std::optional<NSRect> normalized = normalizedFrame(frame);
   if (!normalized)
     return false;
 
@@ -378,19 +365,17 @@ bool applyWindowFrame(NSWindow *nsWindow, NSRect frame, bool &inFlight) {
 // `inFlight` stays set until the animation's final frame commits; it is
 // shared so the completion can clear it after the window's MacWindowChrome
 // is gone.
-bool applyWindowFrameAnimated(QWindow *window, NSRect frame,
+bool applyWindowFrameAnimated(NSWindow *nsWindow, NSRect frame,
                               const std::shared_ptr<bool> &inFlight) {
-  NSWindow *nsWindow = nsWindowFor(window);
   if (!nsWindow || *inFlight)
     return false;
-  const std::optional<NSRect> normalized = normalizedFrame(parkedResize(frame));
+  const std::optional<NSRect> normalized = normalizedFrame(frame);
   if (!normalized)
     return false;
 
   *inFlight = true;
   const std::shared_ptr<bool> flag = inFlight;
   const NSRect target = *normalized;
-  const QPointer<QWindow> guarded(window);
   [NSAnimationContext
       runAnimationGroup:^(NSAnimationContext *context) {
         context.duration = kZoomAnimationDuration;
@@ -399,9 +384,6 @@ bool applyWindowFrameAnimated(QWindow *window, NSRect frame,
         [nsWindow.animator setFrame:target display:YES];
       }
       completionHandler:^{
-        const auto* seams = wam::qt::testSeams();
-        if (guarded && seams && seams->background && seams->allWindowGeometry && seams->geometry)
-          guarded->setPosition(seams->geometry->topLeft());
         *flag = false;
       }];
   return true;
@@ -640,43 +622,22 @@ bool interactiveResizeActive(QWindow *window) {
   return lock.armed && lock.window == nsWindow;
 }
 
+QRect parkedBackgroundGeometry(QRect requested) {
+  if (NSScreen *screen = NSScreen.screens.firstObject) {
+    const NSPoint corner = WAMBackgroundWindowCorner(screen);
+    requested.moveTopLeft(QPoint(qRound(corner.x), qRound(NSMaxY(screen.frame) - corner.y)));
+  }
+  return requested;
+}
+
 void adoptBackgroundLaunchPolicy() {
   NSApplication *application = NSApp;
   if (application == nil)
     return;
-  if (const auto* seams = wam::qt::testSeams(); seams && seams->allWindowGeometry) {
+  if (const auto *seams = wam::qt::testSeams(); seams && seams->allWindowGeometry)
+    WAMInstallBackgroundWindowParking();
+  else
     [application setActivationPolicy:NSApplicationActivationPolicyProhibited];
-    return;
-  }
-  // Accessory, not Prohibited: Prohibited forbids windows outright, which
-  // would take the drawn frames the measurement is made of away with the
-  // focus steal.
-  [application setActivationPolicy:NSApplicationActivationPolicyAccessory];
-
-  // Self-correcting guard, and it is not belt-and-braces: measured, the policy
-  // change alone let roughly one launch in two through. Qt's cocoa plugin
-  // activates the process from more than one place and not all of them run
-  // before this function does, so a launch that wins the race steals exactly
-  // the focus this seam exists to protect. Chasing each call site would leave
-  // the seam hostage to the next Qt release; resigning activation the moment
-  // it is observed cannot be raced. Worst case is one runloop turn of blip
-  // before the user's application is frontmost again.
-  //
-  // Registered once per process (the seam is decided at launch and never
-  // toggles), and deliberately never removed: the guard must outlive every
-  // window, and the process is a test instance whose whole life it covers.
-  static id observer = nil;
-  if (observer != nil)
-    return;
-  observer = [[NSNotificationCenter defaultCenter]
-      addObserverForName:NSApplicationDidBecomeActiveNotification
-                  object:application
-                   queue:[NSOperationQueue mainQueue]
-              usingBlock:^(NSNotification *) {
-                [NSApp setActivationPolicy:
-                           NSApplicationActivationPolicyAccessory];
-                [NSApp deactivate];
-              }];
 }
 
 void hideApplication() { [NSApp hide:nil]; }
@@ -769,15 +730,17 @@ void installApplicationHideObserver(std::function<void()> handler) {
               }];
 }
 
-void orderBehindUserWindows(QWindow *window) {
+void orderBehindDesktopWindows(QWindow *window) {
   NSWindow *nsWindow = nsWindowFor(window);
   if (nsWindow == nil)
     return;
+  // Only the in-process test driver should interact with a background window.
+  nsWindow.ignoresMouseEvents = YES;
   nsWindow.level = NSNormalWindowLevel - 1;
   [nsWindow orderBack:nil];
 }
 
-bool captureWindowToFile(QWindow *window, const QString &path, bool editorPixels) {
+bool captureWindowToFile(QWindow *window, const QString &path) {
   if (window == nullptr || path.isEmpty())
     return false;
   // A locked display has no observable compositor output for qualification.
@@ -802,12 +765,14 @@ bool captureWindowToFile(QWindow *window, const QString &path, bool editorPixels
   CGImageRef image = CGWindowListCreateImage(
       CGRectNull, kCGWindowListOptionIncludingWindow, windowId,
       static_cast<CGWindowImageOption>(kCGWindowImageBoundsIgnoreFraming |
-                                       (editorPixels || (wam::qt::testSeams() != nullptr && wam::qt::testSeams()->capturePhysical)
+                                       (wam::qt::testSeams() != nullptr && wam::qt::testSeams()->capturePhysical
                                             ? kCGWindowImageBestResolution
                                             : kCGWindowImageNominalResolution)));
 #pragma clang diagnostic pop
-  if (image == nullptr)
+  if (image == nullptr) {
+    qWarning("WAM_TEST_CAPTURE_REFUSAL NoWindowImage visible=%d minimized=%d", nsWindow.isVisible, nsWindow.isMiniaturized);
     return false;
+  }
   const std::size_t width = CGImageGetWidth(image);
   const std::size_t height = CGImageGetHeight(image);
   const auto geometry = wam::macos::NativeEmbeddingSupport::displayGeometry((__bridge void*)nsWindow);
@@ -825,14 +790,14 @@ bool captureWindowToFile(QWindow *window, const QString &path, bool editorPixels
   NSBitmapImageRep *rep =
       [[NSBitmapImageRep alloc] initWithCGImage:image];
   CGImageRelease(image);
+  if (wam::qt::testSeams() != nullptr && wam::qt::testSeams()->captureRec709) {
+    CGColorSpaceRef rgb = wam::macos::NativeEmbeddingSupport::copyVideo709ColorSpace();
+    NSColorSpace *space = [[NSColorSpace alloc] initWithCGColorSpace:rgb];
+    CGColorSpaceRelease(rgb);
+    rep = [rep bitmapImageRepByConvertingToColorSpace:space renderingIntent:NSColorRenderingIntentRelativeColorimetric];
+  }
   if (rep == nil)
     return false;
-  if (editorPixels) {
-    // Normalize display-profile captures before pixel comparisons.
-    rep = [rep bitmapImageRepByConvertingToColorSpace:NSColorSpace.sRGBColorSpace
-                                      renderingIntent:NSColorRenderingIntentRelativeColorimetric];
-    if (!rep) return false;
-  }
   NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG
                                   properties:@{}];
   if (png == nil)
@@ -1083,7 +1048,9 @@ qreal appliedVividBoost(QWindow *window) {
                              NSWindowCollectionBehaviorIgnoresCycle |
                              NSWindowCollectionBehaviorFullScreenNone;
     [dim setFrame:screen.frame display:NO];
-    if (screen == playerScreen) {
+    if (const auto *seams = wam::qt::testSeams(); seams && seams->background) {
+      [dim orderBack:nil];
+    } else if (screen == playerScreen) {
       [dim orderWindow:NSWindowBelow relativeTo:player.windowNumber];
     } else {
       // No player window on this screen to sit under, so the top of the normal
@@ -1236,7 +1203,6 @@ void MacWindowChrome::reclampVividBoost() {
 // ------------------------------------------------------------- theater dim
 
 void MacWindowChrome::setTheaterDim(bool enabled, qreal opacity) {
-  if (const auto* seams = testSeams(); seams && seams->background && seams->allWindowGeometry) return;
   if (theaterDim_ == nullptr) {
     if (!enabled)
       return; // Nothing built, nothing to take down.
@@ -1329,7 +1295,7 @@ void MacWindowChrome::resizeToActualSize(qreal videoPixelWidth,
 
   // A deliberate geometry command: neither toggle's "put it back" means
   // anything after it.
-  if (chrome::applyWindowFrameAnimated(window_, target, frameChangeInFlight_))
+  if (chrome::applyWindowFrameAnimated(nsWindow, target, frameChangeInFlight_))
     setFrameMode(FrameFree{});
 }
 
@@ -1354,7 +1320,7 @@ void MacWindowChrome::resizeToFitScreen(qreal videoWidth, qreal videoHeight) {
   // back to whatever the window was before the fit.
   if (const auto *fitted = std::get_if<FrameFitted>(&frameMode_);
       fitted != nullptr && chrome::framesMatch(current, toNSRect(fitted->fitted))) {
-    if (chrome::applyWindowFrameAnimated(window_, toNSRect(fitted->restore),
+    if (chrome::applyWindowFrameAnimated(nsWindow, toNSRect(fitted->restore),
                                          frameChangeInFlight_))
       setFrameMode(FrameFree{});
     return;
@@ -1384,7 +1350,7 @@ void MacWindowChrome::resizeToFitScreen(qreal videoWidth, qreal videoHeight) {
   target.origin.x = NSMidX(visible) - target_width / 2.0;
   target.origin.y = NSMidY(visible) - target_height / 2.0;
 
-  if (!chrome::applyWindowFrameAnimated(window_, target, frameChangeInFlight_))
+  if (!chrome::applyWindowFrameAnimated(nsWindow, target, frameChangeInFlight_))
     return;
   // `fitted` has to be the frame that was *requested*, not a read-back of
   // nsWindow.frame: with the animated applier that read would land
@@ -1419,7 +1385,7 @@ bool MacWindowChrome::setFillScreenPadded(bool filled) {
     // rectangle it left. The mode changes only once the applier accepted:
     // a refused restore (another frame change in flight) keeps it, so the
     // next toggle can still put the window back.
-    if (!chrome::applyWindowFrameAnimated(window_, toNSRect(padded->restore),
+    if (!chrome::applyWindowFrameAnimated(nsWindow, toNSRect(padded->restore),
                                           frameChangeInFlight_))
       return false;
     setFrameMode(FrameFree{});
@@ -1442,7 +1408,7 @@ bool MacWindowChrome::setFillScreenPadded(bool filled) {
   // say) keeps the first restore frame rather than remembering the filled
   // one. Any zoom-toggle memory is dropped: the fill is a deliberate frame.
   const QRectF restore = padded != nullptr ? padded->restore : toQRect(current);
-  if (!chrome::applyWindowFrameAnimated(window_, visible, frameChangeInFlight_))
+  if (!chrome::applyWindowFrameAnimated(nsWindow, visible, frameChangeInFlight_))
     return false;
   setFrameMode(FramePaddedFill{restore});
   return true;

@@ -259,9 +259,11 @@ void EditorController::show() {
   // lights, so the titlebar goes transparent and EditorWindow.qml draws the
   // title in its band.
   ::wam::macos_window_chrome::installFullSizeContentView(window_);
-  // Keep a background test behind the user's windows.
+  // Keep background launches behind the user’s windows.
   if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
-    ::wam::macos_window_chrome::orderBehindUserWindows(window_);
+    if (seams->allWindowGeometry && seams->geometry)
+      window_->resize(seams->geometry->size().expandedTo(window_->minimumSize()));
+    ::wam::macos_window_chrome::orderBehindDesktopWindows(window_);
     return;
   }
 #endif

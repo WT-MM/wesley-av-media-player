@@ -52,10 +52,6 @@ final class PlayerModel: ObservableObject {
             && UUID(uuidString: env["WAM_NATIVE_BENCHMARK_RUN_ID"] ?? "") != nil
             && hex("WAM_NATIVE_BENCHMARK_ASSET_SHA256") && hex("WAM_NATIVE_BENCHMARK_CANDIDATE_ID")
         guard measured else { return }
-        if let window = NSApp.windows.first {
-            window.setFrame(NSRect(x: 2400, y: 1000, width: 480, height: 270), display: false)
-            window.orderBack(nil)
-        }
         guard let path = env["WAM_PLAYBACK_METRICS_PATH"] else { return }
         writer.async {
             FileManager.default.createFile(atPath: path, contents: nil)
@@ -202,7 +198,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.contentView = NSHostingView(rootView: PlayerContent(model: model))
         self.window = window
         if ProcessInfo.processInfo.environment["WAM_TEST_BACKGROUND"] == "1" {
-            window.setFrame(NSRect(x: 2400, y: 1000, width: 480, height: 270), display: false)
+            let spec = ProcessInfo.processInfo.environment["WAM_TEST_GEOMETRY"] ?? "480x270+2400+1000"
+            let parts = spec.split(whereSeparator: { $0 == "x" || $0 == "+" }).compactMap { Double($0) }
+            let size = parts.count == 4 ? NSSize(width: parts[0], height: parts[1]) : NSSize(width: 480, height: 270)
+            if let screen = NSScreen.screens.first {
+                let area = screen.visibleFrame
+                let x = parts.count == 4 ? parts[2] : area.maxX
+                let y = parts.count == 4 ? screen.frame.maxY - parts[3] : area.minY
+                let left = max(area.maxX - 32, min(x, area.maxX - 8))
+                let top = min(area.minY + 32, max(y, area.minY + 8))
+                window.setFrame(NSRect(x: left, y: top - size.height,
+                                       width: size.width, height: size.height), display: false)
+            }
+            window.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+            window.ignoresMouseEvents = true
             window.orderBack(nil)
         } else { window.makeKeyAndOrderFront(nil) }
         model.begin()

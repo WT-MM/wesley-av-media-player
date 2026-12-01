@@ -139,14 +139,15 @@ Item {
         // A placed clip leaves the rest of the frame black: four bands around
         // it (an opaque fill over it would hide the layer beneath the window).
         Repeater {
-            model: !monitor.source && !monitor.twoUp && monitor.editor.previewRect.width > 0 && monitor.editor.compositeTop < 0 && viewer.showing && layerPresentation ? 4 : 0
+            model: !monitor.source && !monitor.twoUp && viewer.showing && layerPresentation ? 4 : 0
             Rectangle {
                 required property int index
                 readonly property rect p: monitor.editor.previewRect
-                readonly property real x0: picture.x + p.x * picture.width
-                readonly property real y0: picture.y + p.y * picture.height
-                readonly property real x1: x0 + p.width * picture.width
-                readonly property real y1: y0 + p.height * picture.height
+                readonly property bool placed: p.width > 0 && monitor.editor.compositeTop < 0
+                readonly property real x0: picture.x + (placed ? p.x * picture.width : 0)
+                readonly property real y0: picture.y + (placed ? p.y * picture.height : 0)
+                readonly property real x1: x0 + (placed ? p.width : 1) * picture.width
+                readonly property real y1: y0 + (placed ? p.height : 1) * picture.height
                 color: "#000000"
                 x: index === 1 ? Math.max(0, x1) : 0
                 y: index === 0 ? 0 : index === 3 ? Math.max(0, y1) : Math.max(0, y0)
@@ -176,10 +177,10 @@ Item {
                 // Two-up: the program session holds the outgoing frame
                 // (left half), the other the incoming one (right half).
                 readonly property bool half: monitor.twoUp && (active ? monitor.trim.left : monitor.trim.right)
-                x: half ? (active ? 0 : viewer.width / 2 + 1) : placed ? picture.x + place.x * picture.width : 0
-                y: placed && !half ? picture.y + place.y * picture.height : 0
-                width: half ? viewer.width / 2 - 1 : !showing ? 0 : placed ? place.width * picture.width : viewer.width
-                height: half ? viewer.height : !showing ? 0 : placed ? place.height * picture.height : viewer.height
+                x: half ? (active ? 0 : viewer.width / 2 + 1) : picture.x + (placed ? place.x * picture.width : 0)
+                y: half ? 0 : picture.y + (placed ? place.y * picture.height : 0)
+                width: half ? viewer.width / 2 - 1 : !showing ? 0 : picture.width * (placed ? place.width : 1)
+                height: half ? viewer.height : !showing ? 0 : picture.height * (placed ? place.height : 1)
                 z: upper ? 1 : 0
                 layerOnTop: upper && !monitor.twoUp
                 // The clip's effects, live (the export's LUT and transform).
@@ -288,6 +289,7 @@ Item {
             width: Math.min(parent.width, parent.height * aspect)
             height: width / aspect
             anchors.centerIn: parent
+            anchors.alignWhenCentered: false
             Repeater {
                 model: monitor.source || monitor.twoUp ? [] : monitor.editor.titleOverlays
                 Image {
@@ -315,6 +317,7 @@ Item {
             width: Math.min(parent.width, parent.height * aspect)
             height: width / aspect
             anchors.centerIn: parent
+            anchors.alignWhenCentered: false
             Repeater {
                 model: [0.9, 0.8]
                 Rectangle {

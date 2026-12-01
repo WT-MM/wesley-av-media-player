@@ -1,4 +1,4 @@
-#include "support/parked_gl_window.hpp"
+#include "../src/support/background_test_windows.h"
 #include "support/expect.hpp"
 #include "support/process_wait.hpp"
 #include "qt/macos/qt_gl_video_item.hpp"
@@ -565,6 +565,7 @@ int main(int argc, char** argv) {
   format.setAlphaBufferSize(8);
   format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
   QSurfaceFormat::setDefaultFormat(format);
+  WAMInstallBackgroundWindowParking();
   QGuiApplication application(argc, argv);
   if (const int skip = skipUnlessAcceleratedGl()) return skip;
   const QString faultPrefix = QStringLiteral("--retirement-fault=");
@@ -646,7 +647,7 @@ Item {
               faultCase == QStringLiteral("worker-poll") ||
               faultCase == QStringLiteral("synchronization") ||
               faultCase == QStringLiteral("update-callback"));
-    wam::test::showGlWindow(window);
+    window.show();
     window.requestUpdate();
     REQUIRE(spinUntil([&] { return window.isSceneGraphInitialized(); },
                         5000));
@@ -908,7 +909,7 @@ Item {
     return EXIT_SUCCESS;
   }
 
-  wam::test::showGlWindow(window);
+  window.show();
   window.requestUpdate();
   REQUIRE(spinUntil([&] { return window.isSceneGraphInitialized(); }, 5000));
   REQUIRE(window.rendererInterface()->graphicsApi() ==
@@ -1675,7 +1676,7 @@ Item {
     std::cout << "Qt OpenGL ordered retirement accounting passed\n";
     return EXIT_SUCCESS;
   }
-  wam::test::showGlWindow(window);
+  window.show();
   window.requestUpdate();
   REQUIRE(spinUntil(
       [&] {
@@ -1850,7 +1851,7 @@ Item {
   migrationWindow.setColor(Qt::black);
   migrationWindow.setPersistentSceneGraph(false);
   migrationWindow.setPersistentGraphics(false);
-  wam::test::showGlWindow(migrationWindow);
+  migrationWindow.show();
   migrationWindow.requestUpdate();
   REQUIRE(spinUntil(
       [&] { return migrationWindow.isSceneGraphInitialized(); }, 5000));

@@ -307,10 +307,10 @@ export dissolves it either way. The two sessions that make cuts gap-free make th
 
 **Platform additions** (authorised; additive, and defaults leave every host
 exactly as before, so player windows are unchanged):
-`NativeLayerHostView::setOpacity` sets the display layer's opacity with no
-implicit animation; Core Animation blends it in WindowServer's pass.
-`bringToFront` re-inserts a host directly beneath Qt, above the window's
-other hosts. `QtGlVideoItem` carries both to later hosts, and `MpvVideoItem`
+`NativeLayerHostView::setOpacity` fades the picture and its black backing together
+in the window compositor.
+`setOnTop` keeps the upper clip directly beneath Qt even when the base
+clip finishes opening later. `QtGlVideoItem` carries both to later hosts, and `MpvVideoItem`
 exposes them as `layerOpacity` and `layerOnTop`. On the libmpv route a
 confined picture below full opacity is drawn as a premultiplied textured
 quad instead of the blit, and its z order is QML's.
@@ -365,8 +365,8 @@ is **one definition, shown live and exported identically**:
   linear light; contrast pivots about mid-grey and saturation about Rec.709
   luma, in the encoded values. It is sampled as a 33³ LUT. The export
   applies it with `lut3d`. The preview applies the same LUT: CoreImage's
-  `CIColorCubeWithColorSpace` on the native layer's container, or a 3D
-  texture in the libmpv draw.
+  `CIColorCubeWithColorSpace` on the native video layer uses CoreMedia’s
+  SDR Rec.709 encoding. The libmpv draw uses a 3D texture.
 - **Transforms** are the export's `crop`, `hflip`/`vflip` and
   `rotate(ow=rotw)` filters, then the fit. The Rust core's `view.rs` turns
   them into the 2D transform, plus crop mask, that moves a player's default
@@ -378,19 +378,18 @@ is **one definition, shown live and exported identically**:
 **Platform additions** (authorised; additive and off by default):
 `NativeLayerHostView::setColorCube` and `setContentTransform`.
 
-**Agreement**, `ui_editorfxagree`: a mid-tone split is graded and
-transformed four ways (none, grade + flip, grey + exposure, crop + rotate).
-At interior points the preview capture and the exported frame agree within
-**2–4 levels per channel** on libmpv. The tolerance is 8: trilinear (screen)
-against tetrahedral (`lut3d`) interpolation, and one YUV→RGB rounding each
-way. Colour edges are excluded, because decoders blur them differently. The
-native route's pixels need a window-server capture, which a locked screen
-does not give; that leg is skipped then and needs an unlocked rerun. A grade
-comes with the picture's own rectangle as its mask, so the letterbox is
-never graded, as in the export, which pads after its LUT. On the native
-route the cube sits on the video layer, composed with any Vivid filter.
-The test checks the pillarbox of a 4:3 source stays black in both, at 50 %
-contrast too.
+`ui_editorfxagree` compares four interior points of a 4:3 split-colour
+fixture against export for the identity grade, grade and flip, greyscale
+and exposure, crop and rotation, and low contrast. Both preview backends
+fit the clip inside the project frame. The maximum allowed difference is
+eight 8-bit levels per channel, accounting for LUT interpolation and YUV
+rounding. The pillarbox must stay black in every case.
+
+The test waits for a paused draw at the requested source time. It reads
+the actual capture dimensions and converts native screenshots from the
+display profile to video RGB before comparing them with the export. A
+window-server refusal due to screen lock is recorded as a skipped pixel
+check.
 
 ### Keyframes
 
