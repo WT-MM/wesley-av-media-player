@@ -761,8 +761,10 @@ bool captureWindowToFile(QWindow *window, const QString &path) {
                                             ? kCGWindowImageBestResolution
                                             : kCGWindowImageNominalResolution)));
 #pragma clang diagnostic pop
-  if (image == nullptr)
+  if (image == nullptr) {
+    qWarning("WAM_TEST_CAPTURE_REFUSAL NoWindowImage visible=%d minimized=%d", nsWindow.isVisible, nsWindow.isMiniaturized);
     return false;
+  }
   const std::size_t width = CGImageGetWidth(image);
   const std::size_t height = CGImageGetHeight(image);
   const auto geometry = wam::macos::NativeEmbeddingSupport::displayGeometry((__bridge void*)nsWindow);
@@ -780,6 +782,12 @@ bool captureWindowToFile(QWindow *window, const QString &path) {
   NSBitmapImageRep *rep =
       [[NSBitmapImageRep alloc] initWithCGImage:image];
   CGImageRelease(image);
+  if (wam::qt::testSeams() != nullptr && wam::qt::testSeams()->captureRec709) {
+    CGColorSpaceRef rgb = wam::macos::NativeEmbeddingSupport::copyVideo709ColorSpace();
+    NSColorSpace *space = [[NSColorSpace alloc] initWithCGColorSpace:rgb];
+    CGColorSpaceRelease(rgb);
+    rep = [rep bitmapImageRepByConvertingToColorSpace:space renderingIntent:NSColorRenderingIntentRelativeColorimetric];
+  }
   if (rep == nil)
     return false;
   NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG

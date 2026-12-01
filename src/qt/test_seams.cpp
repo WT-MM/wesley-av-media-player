@@ -46,6 +46,10 @@ namespace wam::qt {
 // Fault injection through the real owner/router notification and recovery
 // boundaries (the `nativefail` verb).
 struct NativePlaybackOwnerTestAccess {
+  static bool hasDrawnAt(NativePlaybackOwner &owner, double seconds) {
+    const auto frame = owner.nativeMetrics();
+    return frame.videoValid && frame.drawnFrames && frame.clockValid && std::abs(frame.mediaSeconds - seconds) < 0.04;
+  }
   static void fail(NativePlaybackOwner &owner) {
     const auto snapshot = owner.routeSnapshot();
     owner.consumeLifecycle(native_protocol::Failed{
@@ -57,6 +61,14 @@ public:
   static bool previewPending(PlayerController &player) {
     const auto *scrub = player.nativeScrub();
     return scrub != nullptr && scrub->in_flight_preview.has_value();
+  }
+
+  static bool hasPausedFrameAt(PlayerController &player, double seconds) {
+    if (!player.paused() || player.loading()) return false;
+    if (player.playingNatively())
+      return NativePlaybackOwnerTestAccess::hasDrawnAt(static_cast<NativePlaybackOwner &>(*player.native_), seconds);
+    const auto frame = player.mpvEngine().metrics();
+    return frame.drawnFrames && frame.hasClock && std::abs(frame.mediaSeconds - seconds) < 0.04;
   }
 
   static void failNative(PlayerController &player) {
@@ -308,6 +320,18 @@ void deliverWheel(QQuickWindow *window, QPointF fraction, QPoint pixelDelta, boo
     QWheelEvent event(local, global, pixelDelta, pixelDelta * 2, Qt::NoButton, Qt::NoModifier, step,
                       inverted, Qt::MouseEventSynthesizedByApplication);
     QCoreApplication::sendEvent(window, &event);
+  }
+}
+
+void captureEditor(QQuickWindow *window, const QString &path, bool nativeLayers) {
+  if (nativeLayers) {
+    Report(QLatin1StringView("EDITOR_VIDEOGRAB"))
+        .add("saved", macos_window_chrome::captureWindowToFile(window, path)).add("path", path);
+  } else {
+    const QImage image = window->grabWindow();
+    Report(QLatin1StringView("EDITOR_GRAB"))
+        .add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
+        .add("saved", !image.isNull() && image.save(path)).add("path", path);
   }
 }
 
@@ -841,6 +865,7 @@ constexpr Verb kVerbs[] = {
        };
        Report(QLatin1StringView("EDITOR_GEOMETRY"))
            .add("window", QStringLiteral("%1x%2").arg(quick->width()).arg(quick->height()))
+           .add("origin", QStringLiteral("%1,%2").arg(quick->x()).arg(quick->y()))
            .add("scale", quick->effectiveDevicePixelRatio())
            .add("panel", rect(panel), QJsonArray{panel.x(), panel.y(), panel.width(), panel.height()})
            .add("video", rect(confined), QJsonArray{confined.x(), confined.y(), confined.width(), confined.height()})
@@ -1285,24 +1310,35 @@ constexpr Verb kVerbs[] = {
        if (e != nullptr && e->window() != nullptr)
          e->window()->resize(c.fields.value(1).toInt(), c.fields.value(2).toInt());
      }},
-    // editorvideograb:<path>: the editor window AS COMPOSITED, its video
-    // layer included, from the window server (needs Screen Recording).
+    // A window-server capture includes native layers. A Qt grab includes libmpv.
     {QLatin1StringView("editorvideograb"), [](const VerbContext &c) {
-       EditorController *e = editorOf(c);
-       if (e == nullptr || e->window() == nullptr) return;
-       const QString path = c.tail(1);
-       Report(QLatin1StringView("EDITOR_VIDEOGRAB"))
-           .add("saved", macos_window_chrome::captureWindowToFile(e->window(), path)).add("path", path);
+       if (auto *e = editorOf(c); e && e->window()) captureEditor(e->window(), c.tail(1), true);
      }},
-    // editorgrab:<path>: the editor window's QML scene to a PNG.
     {QLatin1StringView("editorgrab"), [](const VerbContext &c) {
-       EditorController *e = editorOf(c);
-       if (e == nullptr || e->window() == nullptr) return;
-       const QImage image = e->window()->grabWindow();
-       const QString path = c.tail(1);
-       Report(QLatin1StringView("EDITOR_GRAB"))
-           .add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
-           .add("saved", !image.isNull() && image.save(path)).add("path", path);
+       if (auto *e = editorOf(c); e && e->window()) captureEditor(e->window(), c.tail(1), false);
+     }},
+    // editorframegrab:<composited|qml>:<source seconds>:<path>. A cold
+    // fallback may open after the script reaches this step. Wait for the
+    // decoder's draw and clock, within the launch's existing quit deadline.
+    {QLatin1StringView("editorframegrab"), [](const VerbContext &c) {
+       auto *e = editorOf(c);
+       if (!e || !e->window()) return;
+       auto *timer = new QTimer(e->window());
+       QObject::connect(timer, &QTimer::timeout, e, [e, timer, native = c.fields.value(1) == "composited",
+                                                     seconds = c.number(2), path = c.tail(3)] {
+         auto *player = e->previewPlayer();
+         if (!player) return;
+         if (!PlayerControllerTestAccess::hasPausedFrameAt(*player, seconds)) {
+           // A parked Qt window can go idle before the compatibility renderer
+           // has a context. Drive the same scene pass the capture exercises.
+           if (!native) static_cast<void>(e->window()->grabWindow());
+           return;
+         }
+         timer->stop();
+         timer->deleteLater();
+         captureEditor(e->window(), path, native);
+       });
+       timer->start(100);
      }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},
@@ -1579,6 +1615,7 @@ bool loadTestSeams() {
   seams.captionMetrics = qEnvironmentVariableIsSet("WAM_TEST_CAPTION_METRICS");
   seams.captionEngineWhisper = qgetenv("WAM_TEST_CAPTION_ENGINE") == "whisper";
   seams.captionOutput = qEnvironmentVariable("WAM_TEST_CAPTION_OUTPUT");
+  seams.captureRec709 = wamEnvironmentTruth("WAM_TEST_CAPTURE_REC709");
   seams.capturePhysical = qEnvironmentVariableIntValue("WAM_TEST_CAPTURE_PHYSICAL") == 1;
   seams.openDelayMilliseconds = std::min(qEnvironmentVariableIntValue("WAM_TEST_OPEN_DELAY_MS"), 15000);
   seams.quitAfterMilliseconds = std::max(qEnvironmentVariableIntValue("WAM_TEST_QUIT_AFTER_MS"), 0);
