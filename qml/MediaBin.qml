@@ -19,9 +19,17 @@ Item {
     signal modeRequested(string mode)
 
     property string query: ""
-    readonly property var items: {
-        const q = query.trim().toLowerCase();
-        return q.length === 0 ? editor.media : editor.media.filter(m => m.name.toLowerCase().indexOf(q) >= 0);
+    property var items: []
+    property bool holdingItem: false
+    Binding on items {
+        // A completed import replaces the list and destroys its delegates.
+        // Keep the pressed row (or tile) and its pointer grab until release.
+        when: !bin.holdingItem
+        restoreMode: Binding.RestoreNone
+        value: {
+            const q = bin.query.trim().toLowerCase();
+            return bin.editor.media.filter(m => q.length === 0 || m.name.toLowerCase().indexOf(q) >= 0);
+        }
     }
 
     function shortTime(seconds) {
@@ -41,11 +49,16 @@ Item {
     // hot spot exactly under the pointer. The timeline's lanes accept it.
     property point pressPoint
     function beginDrag(area, item, x, y) {
+        bin.holdingItem = true;
         bin.dragProxy.mediaId = item.id;
         bin.dragProxy.fromSource = false;
         bin.dragProxy.label = item.name;
         bin.dragProxy.seconds = item.title ? 3 : item.duration;
         pressPoint = Qt.point(x, y);
+    }
+    function finishDrag() {
+        bin.dragProxy.carry(false);
+        bin.holdingItem = false;
     }
     function follow(area, x, y) {
         if (!(area.pressedButtons & Qt.LeftButton))
@@ -269,8 +282,8 @@ Item {
                 }
                 onDoubleClicked: row.modelData.title ? bin.editor.appendToTimeline(row.modelData.id) : bin.editor.loadSource(row.modelData.id)
                 onPositionChanged: mouse => bin.follow(rowArea, mouse.x, mouse.y)
-                onReleased: bin.dragProxy.carry(false)
-                onCanceled: bin.dragProxy.carry(false)
+                onReleased: bin.finishDrag()
+                onCanceled: bin.finishDrag()
             }
         }
     }
@@ -362,8 +375,8 @@ Item {
                 }
                 onDoubleClicked: tile.modelData.title ? bin.editor.appendToTimeline(tile.modelData.id) : bin.editor.loadSource(tile.modelData.id)
                 onPositionChanged: mouse => bin.follow(tileArea, mouse.x, mouse.y)
-                onReleased: bin.dragProxy.carry(false)
-                onCanceled: bin.dragProxy.carry(false)
+                onReleased: bin.finishDrag()
+                onCanceled: bin.finishDrag()
             }
         }
     }

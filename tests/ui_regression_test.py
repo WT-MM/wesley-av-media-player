@@ -370,8 +370,10 @@ elif case == 'editorgestures':
         return [f'editormouse:click:{p[0]}:{p[1]}' + ((':' + mods) if mods else '') + '@150']
 
     fit = lambda seconds: (lw - 24) / seconds   # TimelinePanel.zoomToFit
-    s = ['action:0:openEditor@1500'] + imports + ['editoraction:addAudioTrack@300']
-    s += drag(row(0), (round(lx + 2), round(v1))) + ['editorreport@700']                      # talk -> V1 @0, fits 8 s
+    s = ['action:0:openEditor@1500'] + imports[:2] + ['editoraction:addAudioTrack@300']
+    # Finish importing the bed while the first row owns the pointer.
+    first_drag = drag(row(0), (round(lx + 2), round(v1)))
+    s += first_drag[:2] + [f'editorimport:{sources[2]}@1'] + first_drag[2:] + ['editorreport@700']                      # talk -> V1 @0, fits 8 s
     pps = fit(8)
     s += drag(row(1), (round(lx + 8 * pps), round(v1))) + ['editorreport@700',                # cut -> V1 @8
                                                            'editoraction:zoomToFit@200']
