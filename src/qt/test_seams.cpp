@@ -377,6 +377,14 @@ QQuickItem *findItem(QQuickItem *root, const QString &name) {
   return nullptr;
 }
 
+int countClipDelegates(QQuickItem *root) {
+  if (!root) return 0;
+  if (root->objectName() == QLatin1String("editorTimelineClip")) return 1;
+  int total = 0;
+  for (auto *item : root->childItems()) total += countClipDelegates(item);
+  return total;
+}
+
 // The editor verbs need the editor; a script that drives one before `editor`
 // gets a named error, not a crash.
 EditorController *editorOf(const VerbContext &c) {
@@ -899,6 +907,8 @@ constexpr Verb kVerbs[] = {
        const auto micros = [](timeval t) { return qint64(t.tv_sec) * 1000000 + t.tv_usec; };
        Report(QLatin1StringView("EDITOR_PERF"))
            .add("probe_processes", int(e->findChildren<QProcess*>(Qt::FindDirectChildrenOnly).size()))
+           .add("clip_delegates", what == QLatin1String("delegates") && e->window()
+                                      ? countClipDelegates(e->window()->contentItem()) : -1)
            .add("max_lane_rows", largest_lane)
            .add("video_decoders", int(e->previewA() && e->previewA()->hasMedia()) +
                                   int(e->previewB() && e->previewB()->hasMedia()))

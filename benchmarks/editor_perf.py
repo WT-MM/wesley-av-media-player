@@ -50,10 +50,12 @@ def probe_budget(options, media):
     project = root / 'many-sources.wamedit'
     project.write_text('\n'.join(['wam-timeline 7', 'rate 30 1', 'size 1920 1080', 'next 15',
                                   *sources, 'track video 13 -', f'clip 14 1 0 {TICKS} 0', 'end']) + '\n')
-    env = wam_launch.seam_env(root, WAM_TEST_WINDOW_SCRIPT=f'action:0:openEditor@450,editorperf:open:{project}@500',
+    env = wam_launch.seam_env(root, WAM_TEST_WINDOW_SCRIPT=f'action:0:openEditor@450,editorperf:open:{project}@500,editorperf:delegates@800',
                               WAM_TEST_QUIT_AFTER_MS=3000)
     rc, log = wam_launch.run(options.app, [], env, root / 'run.log', 30)
-    op = next(r for r in wam_launch.records(log) if r.get('record') == 'test_editor_perf')
+    ops = {r['what']: r for r in wam_launch.records(log) if r.get('record') == 'test_editor_perf'}
+    op = ops['open']
+    assert ops['delegates']['clip_delegates'] == ops['delegates']['rows'] == 1, ops['delegates']
     assert rc == 0 and op['ok'] and 0 < op['probe_processes'] <= 2, op
 
 
@@ -86,6 +88,8 @@ def measure(options, clips, tracks, media):
              ('editorperf:scrub:1', 100), ('editorperf:scrub:2', 750),
              ('editorbench:2300', 800), ('editorbench:2300:refresh', 2600), ('editorperf:trim', 2600), ('editorperf:undo', 1000),
              ('editorperf:ripple', 700), ('editorperf:insert', 700), (f'editorperf:save:{saved}', 700)]
+    if options.budget:
+        steps.append(('editorperf:delegates', 500))
     if options.soak:
         steps += [(f'editorperf:soak:{options.soak+30}', 500), ('editorperf:warm', 30000)]
         seconds = options.soak
@@ -146,6 +150,8 @@ def measure(options, clips, tracks, media):
         assert scrubs >= options.soak * 5 and result['scrub_draws'] >= options.soak, result
         assert max(values[1:]) - values[0] < 32, result
     if options.budget:
+        visible = ops['delegates']
+        assert visible['clip_delegates'] == visible['rows'], visible
         assert video is not None and result['scrub_draw_ms'] is not None, result
         assert 0 < active_decoders <= 1 and gap_decoders == 0, result
         assert idle is not None and idle < 10, result

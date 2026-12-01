@@ -9,6 +9,7 @@ import QtQuick.Controls
 // it there. Shift-click adds to the selection, Cmd-click toggles.
 Rectangle {
     id: block
+    objectName: "editorTimelineClip"
 
     required property var modelData
     required property var timeline
