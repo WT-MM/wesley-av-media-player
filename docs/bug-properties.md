@@ -13,15 +13,15 @@ commits, so one commit can contribute many rows.
 | | Rows |
 |---|---|
 | Fixed bugs in the ledger | 398 |
-| Covered by a property test, mutation-checked | 153 |
-| Covered in part (each row says which half) | 59 |
+| Covered by a property test, mutation-checked | 155 |
+| Covered in part (each row says which half) | 58 |
 | Duplicate of another row | 2 |
 | Superseded (the fixed code was later deleted; its successor's rule is covered) | 3 |
 | Not expressible as a property (GUI, hardware, device, timing, process, packaging) | 90 |
-| Needs a seam or fake before it can be driven | 81 |
+| Needs a seam or fake before it can be driven | 80 |
 | Drivable today, property not written yet | 10 |
 
-169 properties cover those 212 rows (pass 4 added 101 properties and 114 rows);
+170 properties cover those 213 rows (pass 4 added 101 properties and 114 rows);
 one property often restates several fixes of the same rule, and two (TS-05,
 TS-06) are controls keyed to no row. Deduplication was a reading pass plus a
 lexical one and found only the 2 duplicates marked; a bug fixed in stages
@@ -55,10 +55,15 @@ seconds together.
 the bugs were open and are now ordinary passing tests; they keep their
 original names.
 
-Pass 4 found four more. None is fixed; each is a `WILL_FAIL` test.
+Pass 4 found four more. Each was a `WILL_FAIL` test; a fixed one has moved
+into its executable's main run and says so below.
 
 **NEW-3: the native seek snap lands two grid points short below an off-grid
-limit.** `bug_properties_controller_known_failure_seek_limit`.
+limit.** **Fixed** (branch fix/property-findings): `exactNativeSeekTarget` and
+`frameStepSeekTarget` clamp through one helper, `gridPointBelow`, the largest
+grid point strictly below the limit. K-01 now demands that point exactly; the
+old expression restored fails it from seed 749571, and the separate
+`known_failure_seek_limit` registration is gone.
 
 - Rule (the function's own comment): the target is the last 1/64 s grid
   point strictly inside `nativeSeekLimit()`.
@@ -73,7 +78,12 @@ limit.** `bug_properties_controller_known_failure_seek_limit`.
   cases fail (seed 749571 first).
 
 **NEW-4: subtitle label disambiguation can create the duplicate it removes.**
-`bug_properties_controller_known_failure_subtitle_labels`.
+**Fixed** (branch fix/property-findings): the positional pass now repeats until
+nothing collides, and only ever rewrites labels that collided as given, so an
+already-unique label (including a track named "English (Track 1)") is never
+changed. The positional property runs in the controller executable's main run
+beside K-07; the one-pass version fails it. The audio track list has no menu
+of its own (mpv's `aid` only), so it neither shares the code nor the bug.
 
 - Rule: every Subtitles menu label is distinct.
 - What happens: `disambiguateSourceLabels` appends " (Track n)" to colliding
@@ -84,7 +94,12 @@ limit.** `bug_properties_controller_known_failure_seek_limit`.
   looks like a suffix the pass writes.
 
 **NEW-5: a frame blocked as not yet due can store no due deadline.**
-`bug_properties_session_known_failure_due_hint` (seed base 0xB5300).
+**Fixed** (branch fix/property-findings): `setDueHint` no longer re-decides the
+sign in doubles. The caller's exact comparison decides "later"; the double
+estimate only sizes the wait, floored at one host tick (the earliest tick
+after the sample). The property is now VC-05 in the session executable's main
+run, and it also kills B357's mutant (the deleted `*seconds <= mediaSeconds`
+check restored fails from seed 742160), so B357 is claimed.
 
 - Rule: when the scheduler blocks a frame as not yet due under a running
   clock, it stores a deadline later than the clock's sample.
@@ -98,7 +113,11 @@ limit.** `bug_properties_controller_known_failure_seek_limit`.
   first). A silent-timebase route depends on these deadlines alone.
 
 **NEW-6: a whole-tick Matroska Duration past 2^63 ns comes out inexact.**
-`bug_properties_matroska_known_failure_duration` (seed base 0xB2380).
+**Fixed** (branch fix/property-findings): `trackDuration` refuses a Duration
+whose nanoseconds do not fit int64 instead of taking the seconds fallback
+(which is not fail-closed: a double that large is dyadic, so it "converts
+exactly" to its own binary value). The past-2^63 half now runs in M-23's main
+run; the fallback restored fails it.
 
 - Rule: a whole-tick Duration is exactly that many TimestampScale units, or
   refused.
@@ -306,13 +325,13 @@ this way and the worktree restored.
 | Q-01 | Under any sequence of keyboard seeks, drags, position updates and source changes, the Scrubber handle shows the media position exactly when idle; a source change ends settling at once; every commit emits the handle it leaves. Headless qmltestrunner, seeded sequence against a model. | `tests/tst_bug_properties_scrubber.qml` | `onSourceChanged` no longer ends settling: 211/400 fail. |
 | Q-02 | For any timeline span and pointer position the scrub target is the exact linear interpolation, not quantized to the keyboard step. | `tests/tst_bug_properties_scrubber.qml` | `valueForPointer` through `valueAt()`: 400/400 fail. |
 | Q-03 | For any span and position, each arrow key commits exactly five seconds from the handle, clamped. | `tests/tst_bug_properties_scrubber.qml` | `stepSize` duration-relative: 200/200 fail. |
-| K-01 | For any duration, presentable ceiling and request, the native target is an exact k/64 time strictly below the seek limit, at most one grid step under the last such point at or below the request. | `tests/bug_properties_controller_test.cpp` | 1/8 s end guard (B328): 1778/4000 fail. No snap (B330): 1461/4000 fail. |
+| K-01 | For any duration, presentable ceiling and request, the native target is exactly the last k/64 time at or below the request and strictly below the seek limit. | `tests/bug_properties_controller_test.cpp` | 1/8 s end guard (B328): 1778/4000 fail. No snap (B330): 1461/4000 fail. Pre-fix limit clamp (NEW-3): fails from seed 749571. |
 | K-02 | At any frame rate below 4096 fps and any frame, a backward step from its start lands strictly inside the previous frame and a forward step inside the next, on the 2^-12 s grid. | `tests/bug_properties_controller_test.cpp` | Backward step floors (the B265 defect): 912/4000 fail. |
 | K-03 | Dispatching any sequence of opens, completions and stops the way WindowManager does, a window is claimable for u exactly when empty or already opening u, and no pending open of another file is superseded. | `tests/bug_properties_controller_test.cpp` | Any Opening window claimable (the B038 defect): 266/300 fail. |
 | K-04 | For any wheel deltas, opens and stops, no scroll sweep is live after an open or stop, and settling then requests no seek. | `tests/bug_properties_controller_test.cpp` | `open()` keeps the sweep: 200/300 fail. `stop()` keeps it: 204/300 fail. |
 | K-05 | Over the real MpvEngine and a linked libmpv client, any interleaving of drag, preview, release, seek progress, replies, restarts and timeouts cut by new lineages leaves no scrub or watchdog behind, and old-lineage command ids move nothing. | `tests/bug_properties_controller_test.cpp` | `startNewLineage` without `invalidateScrubGesture`: 91/150 fail. |
 | K-06 | For any frame steps (settle accepted, refused, handed to compatibility, failing or landing during submission), proofs, failures and invalidations, a step is armed exactly while its own settle is the live commit. | `tests/bug_properties_controller_test.cpp` | Refused settle keeps the step: 487/600 fail. Failure keeps it: 106/600 fail. |
-| K-07 | For colliding track names and loaded files, every subtitle menu label is distinct and a lone plain label is untouched. | `tests/bug_properties_controller_test.cpp` | Positional pass removed: 1236/2000 fail. Every label suffixed: 1172/2000 fail. (Dropping only the Forced/Default pass survives: it is a preference, not the distinctness rule.) |
+| K-07 | For colliding track names and loaded files, every subtitle menu label is distinct and a lone plain label is untouched. | `tests/bug_properties_controller_test.cpp` | Positional pass removed: 1236/2000 fail. Every label suffixed: 1172/2000 fail. One positional round only (NEW-4): the positional run fails. (Dropping only the Forced/Default pass survives: it is a preference, not the distinctness rule.) |
 | K-08 | Across file adds and mpv track-list rebuilds reporting the sub-added files, each file is listed exactly once with its origin. | `tests/bug_properties_controller_test.cpp` | Rebuild keeps the sidecar copy: 1294/2000 fail. Same file added twice: 670/2000 fail. |
 | K-09 | In any media phase, a refused subtitle, export or caption request reports an error and leaves the source and an in-flight open untouched. | `tests/bug_properties_controller_test.cpp` | `setLastError` instead of `showError` on the subtitle path: 100/600; export: 91/600; captions: 112/600 fail. |
 | RC-04 | For any stream rate, grid rate and output block sizes, the media frames consumed after N blocks are exactly floor(totalOutput x g / 64), through the lifted fake stretch stage. | `tests/bug_properties_render_test.cpp` | Rate remainder not carried: 298/300 fail. |
@@ -350,7 +369,7 @@ this way and the worktree restored.
 | M-20 | The Segment-directory open equals the whole-document open, a trailing byte is refused, and each unselected-track Cue costs bounded reads. | `tests/bug_properties_matroska_test.cpp` | Unselected Cues proved: 150/150. Fast path off: 150/150 fail. |
 | M-21 | Open verdict does not depend on Blocks per Cluster, past a million in total, and open reads are bounded by the Cluster count (six 16 KiB pages per Cluster plus two, since #54's page-window reads). | `tests/bug_properties_matroska_test.cpp` | Whole-file cluster walk: 40/40 fail (measured before #54, against exact read equality; not re-measured against the page bound). |
 | M-22 | The fixture writer's size VINTs are the shortest width and round-trip. | `tests/bug_properties_matroska_test.cpp` | `- 2U` as `- 1U` in the writer: 666/3000 fail. |
-| M-23 | A whole-tick Duration is exactly that many ticks while its nanoseconds fit int64. | `tests/bug_properties_matroska_test.cpp` | Exact path disabled: 189/200 fail. |
+| M-23 | A whole-tick Duration is exactly that many ticks while its nanoseconds fit int64, and exact or refused past that. | `tests/bug_properties_matroska_test.cpp` | Exact path disabled: 189/200 fail. Seconds fallback past 2^63 ns restored (NEW-6): the past-range half fails. |
 | M-24 | AC-3 with no CodecDelay or up to 256 frames is admitted and publishes from exactly 256 - d frames. | `tests/bug_properties_matroska_test.cpp` | CodecDelay must be 256: 105/200 fail. |
 | M-25 | Opus packet k presents at exactly (960k - preSkip)/48000. | `tests/bug_properties_matroska_test.cpp` | Grid on presentation time: 159/200 fail. |
 | M-26 | Variable-block Vorbis through the demuxer: packet i lasts (prev+cur)/4 frames, starts tile, and seeks prime on the same timeline. | `tests/bug_properties_matroska_test.cpp` | frames = cur/2: 200/200 fail. |
@@ -382,6 +401,7 @@ this way and the worktree restored.
 | VC-02 | For a paused target inside non-tiling ms frames, exactly the covering (or gap-extended) frame is presented. | `tests/bug_properties_session_test.mm` | Preroll retired unconditionally: 56/200 fail. |
 | VC-03 | No flush answers Done once close or retire has. | `tests/bug_properties_session_test.mm` | Non-running flush Done: 16/150 fail. |
 | VC-04 | A flush refused for a target past the track still exposes its target for exact retirement. | `tests/bug_properties_session_test.mm` | Early exposure removed: 150/150 fail. |
+| VC-05 | A frame blocked as not yet due under a running clock always leaves a due deadline later than the clock's sample. | `tests/bug_properties_session_test.mm` | B357's double recompare restored: fails from seed 742160. Pre-fix `ticks <= 0` guard (NEW-5): fails from seed 742160. |
 | SS-01 | From the preview handoff until a commit lands, play is refused and pause admitted. | `tests/bug_properties_session_test.mm` | Play refusal disabled: 16/16 fail. |
 | SS-02 | A failing preview stop never vetoes a commit seek or Stop. | `tests/bug_properties_session_test.mm` | Failed stop vetoes: 12/16 fail. |
 | SS-03 | After a near-end CommitReady, Ending never latches before the promised run command. | `tests/bug_properties_session_test.mm` | Suppression only by commitPendingLocked: 10/10 fail. |
@@ -778,13 +798,13 @@ and the diff stat.
 | B354 | bce41ae | NV12 destination for 10-bit content was a silent-downconvert hazard; record validation tightened | src/media/video_codec_configuration.cpp | 10-bit configuration records never validate against an 8-bit destination format | **Property V-07**, **V-08**, in part: the parser reports a sample format of the record's depth; the destination-format check in video_toolbox_decoder.mm is not driven |
 | B355 | 49e4e78 | MKV opens failed intermittently (8/8 under an xattr storm): StableFileReader::unchanged() included st_ctimespec, which moves on any xattr write/chmod/rename | src/media/byte_source.cpp:StableFileReader::unchanged | File identity is dev+ino+size+mtime only; metadata-only changes never report "changed" | Not written; needs a seam or fake first (needs a real temp file and xattr/chmod syscalls; no media or timing). Example tests today: tests/matroska_ebml_test.cpp |
 | B356 | 49e4e78 | Dispatcher discarded every error out-param, so terminal failures showed only a generic Protocol message | src/media/native_media_dispatcher.cpp (failure message retention) | Failure text survives from the failing port to the terminal diagnostic line unchanged | **Properties D-01, D-02** (teeth shown) |
-| B357 | e56a6f5 | setDueHint used a lossy recompare that could silently drop the due deadline | src/platform/macos/native_video_consumer.mm:setDueHint | A due hint is stored iff it differs under the exact comparison; no distinct deadline is ever dropped | Not written; needs a seam or fake first (in the consumer .mm; comparison itself is pure). Example tests today: tests/native_video_consumer_test.mm (pass 4: the fix only removed a check equivalent to the remaining `ticks <= 0` guard, so its mutant survives; that guard is NEW-5) |
+| B357 | e56a6f5 | setDueHint used a lossy recompare that could silently drop the due deadline | src/platform/macos/native_video_consumer.mm:setDueHint | A due hint is stored iff it differs under the exact comparison; no distinct deadline is ever dropped | **Property VC-05** (teeth shown; it needed NEW-5 fixed first: the fix only removed a check equivalent to the remaining `ticks <= 0` guard, so its mutant survived until that guard went) |
 | B358 | e56a6f5 | Cue-gap check used long double (binary64 on arm64), inexact; replaced with __int128 | src/media/matroska_demuxer.cpp (cue-gap check) | Gap comparison is exact for all 64-bit tick x timescale products | Superseded: the long-double cue-gap check was deleted by 6097fda (B194) |
 | B359 | e56a6f5 | Read-ahead lane byte cap advertised 12MiB but was structurally 192MiB, held only by an unchecked ordering invariant | src/media/native_media_dispatcher.hpp (lane caps) | Lane bytes <= the advertised cap for any sample sequence | Duplicate of B112 (the same defect, fixed in two commits) |
 | B360 | e56a6f5 | Reorder cap 8 exceeded what surface-ownership arithmetic could cover; cap 8->4, deeper streams fail configure to fallback | src/platform/macos/native_video_limits.hpp | reorder depth + leases + in-flight <= owned surface count; streams over the cap refuse at configure | Not written; drivable (static arithmetic / config parser). Example tests today: tests/native_video_consumer_test.mm, tests/video_codec_configuration_test.cpp (pass 4: the arithmetic is already a static_assert beside kMaximumPresentationReorderFrames; the refusal is in the ObjC++ consumer) |
 | B361 | e56a6f5 | planGeneration cue lookup was a linear scan with a gcd per step (545us at 65k cues, now 2.0us) | src/media/matroska_demuxer.cpp:planGeneration | Binary-search result equals the linear-scan result for every target and sorted cue list | **Property M-16** (teeth shown) |
 | B362 | 43e605d | DisplayUnit=4 (unspecified) with absent display dims was rejected, refusing every OBS recording | src/media/matroska_ebml.cpp (kDisplayUnit handling, ~line 1916) | Unit 4 with no DisplayWidth/Height admits and equals the pixel-unit default; units 1-3 reject | **Property M-07** (teeth shown) |
-| B363 | 638f91b | Matroska duration double-rounding | src/media/matroska_demuxer.cpp (duration) | Duration is computed once as an exact rational, never rounded through double twice | **Property M-23**, in part: exact up to 2^63 ns; past it the value is inexact (NEW-6) |
+| B363 | 638f91b | Matroska duration double-rounding | src/media/matroska_demuxer.cpp (duration) | Duration is computed once as an exact rational, never rounded through double twice | **Property M-23** (teeth shown; past 2^63 ns it is refused, NEW-6) |
 | B364 | 638f91b | AAC track with BitDepth=32 (as FFmpeg writes) rejected | src/media/matroska_demuxer.cpp (audio admission) | BitDepth is not an admission criterion for compressed AAC | **Property M-09** (teeth shown) |
 | B365 | 638f91b | Demuxer required a cue at the origin | src/media/matroska_demuxer.cpp:planGeneration | A seek before the first cue plans from the first cluster; files without a t=0 cue admit | **Property M-16** (teeth shown) |
 | B366 | 638f91b | Exact AAC grid check rejected cluster-relative rounded timestamps (ticks 0,21,42,64,85,106 vs exact 0,21,43,64...) | src/media/matroska_demuxer.cpp (~line 349; audioPacketGridTime) | A block time within one tick of the exact packet-grid time maps to that ordinal | **Property T-05** (teeth shown) |

@@ -257,8 +257,8 @@ void noFlushIsDoneAfterTermination() {
          "VC-03 generator reaches an exact replay answered Done while running");
 }
 
-// NEW (found while writing B357's property, e56a6f5): setDueHint still drops
-// the deadline the exact comparison proved. The scheduler decides a frame is
+// VC-05, B357 (e56a6f5) and NEW-5: setDueHint dropped the deadline the exact
+// comparison proved. The scheduler decides a frame is
 // not yet due by an exact rational-vs-double comparison, but setDueHint then
 // computes the delay in double seconds; when the frame's start rounds to the
 // very double the running clock reads (T = p/q just above double(T)), the
@@ -370,11 +370,21 @@ void refusedFlushStillRetiresExactly() {
 
 // ---- media session ------------------------------------------------------
 
-// Bounded, non-fatal wait for the property bodies; the rig's waitUntil is
-// fatal and is used only for fixture setup.
+// Non-fatal wait for the property bodies: it returns when the condition the
+// worker is driving holds, not when a wall-clock budget runs out. Every
+// condition waited on here becomes true on a correct session (each is a fact
+// the worker publishes or a fake-graph call it makes after one wake), and with
+// the bound at 2 ms instead of 1-3 s, or with every fixed sleep in this file
+// removed, all properties still hold -- so the outcome is decided by events,
+// not latency. The guard only turns a genuine stall into a named failure
+// instead of a silent ctest timeout; it is far beyond any scheduling delay a
+// loaded machine produces.
 template <typename Predicate>
-bool within(Predicate predicate, int milliseconds = 3000) {
-  return ::waitUntil(predicate, std::chrono::milliseconds(milliseconds));
+bool within(Predicate predicate) {
+  constexpr auto kStallGuard = std::chrono::seconds(60);
+  if (::waitUntil(predicate, kStallGuard)) return true;
+  std::cerr << "FAIL: a session property wait saw no progress in 60 s\n";
+  return false;
 }
 
 // Prepared and Started, paused, on generation 7 (serials 1 and 2).
@@ -1054,11 +1064,8 @@ void audioOutputBugProperties();  // bug_properties_session_audio_test.mm
 }  // namespace wam::test
 
 int main(int argc, char** argv) {
-  if (argc == 2 && std::string(argv[1]) == "--known-failures-due-hint") {
-    forAll("NEW-VC a not-yet-due frame always leaves a due deadline", 0xB5300,
-           200, blockedFrameLeavesADeadline);
-    return failures != 0 ? EXIT_FAILURE : EXIT_SUCCESS;
-  }
+  forAll("VC-05 a not-yet-due frame always leaves a due deadline", 0xB5300,
+         200, blockedFrameLeavesADeadline);
   pausedTargetBeforeFirstPictureDraws();
   pausedTargetInsideTheStreamDrawsTheCoveringFrame();
   noFlushIsDoneAfterTermination();

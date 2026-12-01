@@ -818,13 +818,21 @@ bool commitExportStagingFile(const std::filesystem::path& staging,
   }
 
 #ifdef _WIN32
-  if (!MoveFileExW(staging.c_str(), absolute_destination.c_str(),
-                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-    if (error)
-      *error = std::error_code(static_cast<int>(GetLastError()),
-                               std::system_category())
-                   .message();
-    return false;
+  // Two replacements can briefly hold incompatible handles to the same
+  // destination. Keep our private staging file intact while the winner closes.
+  constexpr int kMaxRetries = 5;
+  for (int retry = 0; ; ++retry) {
+    if (MoveFileExW(staging.c_str(), absolute_destination.c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+      break;
+    const DWORD reason = GetLastError();
+    if (retry == kMaxRetries ||
+        (reason != ERROR_SHARING_VIOLATION && reason != ERROR_ACCESS_DENIED)) {
+      if (error)
+        *error = std::error_code(static_cast<int>(reason), std::system_category()).message();
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1 << retry));
   }
 #else
   std::filesystem::rename(staging, absolute_destination, path_error);
