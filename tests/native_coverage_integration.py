@@ -216,6 +216,10 @@ def main():
         path = generate('aac.m4a')
         decode(path,48000,192000)
         decode(path,48000,192000,2)
+        # Exactly one presentation frame in the last AAC-LC access unit.
+        tail = generate('aac-tail.m4a', extra=('-af', 'atrim=end_sample=32769',
+                                              '-movie_timescale', '48000'))
+        decode(tail,48000,32769)
     if a.case in ('all','mp3'):
         # Bare MP3: MPEG-2 LSF (22050/24000, 576-frame packets, gapless from
         # the LAME tag) and MPEG-1 (32000/44100). A warm seek on the open
