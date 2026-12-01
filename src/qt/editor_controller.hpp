@@ -27,6 +27,7 @@ class QTimer;
 namespace wam::qt {
 
 class WindowManager;
+class EditorAgent;
 
 // The timeline editor's QML-facing model (qml/EditorWindow.qml binds it as
 // `editor`). It owns the Qt-free project (src/editor/timeline.hpp), probes
@@ -165,6 +166,7 @@ public:
   [[nodiscard]] QVariantList tracks() const;
   [[nodiscard]] QVariantList trackSummaries() const { return summaries_; }
   // The incremental clip model of the track at `index` (stable per track id).
+  Q_INVOKABLE QVariantMap terminalEnvironment();
   Q_INVOKABLE QObject *clipModel(int index);
   Q_INVOKABLE bool isEdge(double seconds, int excludeClip) const;
   // The clip on track `track` under `seconds`, or the nearest within
@@ -472,6 +474,12 @@ signals:
   void exportFinished(bool ok, const QString &message);
 
 private:
+  friend class EditorAgent;
+  EditorAgent *agent_ = nullptr;
+  void replaceSelection(std::vector<std::uint32_t> ids, std::uint32_t primary);
+  bool removeClips(const std::vector<std::uint32_t> &ids, bool ripple);
+  bool placeMedia(int mediaId, int track, double seconds, bool overwrite);
+  bool stepHistory(bool redo);
   using Ticks = ::wam::editor::Ticks;
 
   void setStatus(const QString &status);
@@ -506,7 +514,7 @@ private:
   void clearAutosave();
   // Picture with its linked sound in one undo step.
   std::optional<std::uint32_t> placeLinked(std::size_t track, const ::wam::editor::Media &media, Ticks at,
-                                           bool append);
+                                           bool append, bool overwrite);
   // The sound volume for clip `clip` heard from `track` at the playhead
   // (0 when muted/unsoloed): gain and fades by the Rust core.
   [[nodiscard]] double soundGain(const ::wam::editor::Clip &clip, std::size_t track) const;
@@ -635,6 +643,7 @@ private:
   // The render queue: each export as asked (a snapshot of the project, its
   // preset and range), run one at a time in order.
   struct QueuedExport {
+    QString requestId;  // Stable across queue removals and workspace undo.
     QUrl destination;
     ::wam::editor::TimelinePreset preset = ::wam::editor::TimelinePreset::H264;
     ::wam::editor::Timeline timeline;

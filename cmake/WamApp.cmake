@@ -79,7 +79,20 @@ set(WAM_APP_SOURCES
 )
 
 if(UNIX)
+  add_executable(wamctl src/cli/wamctl.cpp)
+  target_include_directories(wamctl PRIVATE src)
+  target_link_libraries(wamctl PRIVATE Qt6::Core Qt6::Network)
+  if(APPLE)
+    set_target_properties(wamctl PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/WAM.app/Contents/MacOS"
+      INSTALL_RPATH "@executable_path/../Frameworks" BUILD_WITH_INSTALL_RPATH ON)
+    set(wam_deploy_helpers DEPLOY_TOOL_OPTIONS "-executable=WAM.app/Contents/MacOS/wamctl")
+  else()
+    install(TARGETS wamctl RUNTIME DESTINATION bin)
+  endif()
   wam_add_rust_crate(wam_terminal "${PROJECT_SOURCE_DIR}/src/editor/terminal")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_libraries(wam_rust_wam_terminal INTERFACE util)
+  endif()
   if(BUILD_TESTING)
     set_tests_properties(wam_terminal_rust PROPERTIES ENVIRONMENT "SHELL=/bin/sh")
   endif()
@@ -87,6 +100,24 @@ endif()
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
 target_link_libraries(wam PRIVATE wam_app_core wam_rust_wam_editor_core)
+
+if(UNIX)
+  target_sources(wam PRIVATE src/qt/editor_agent.cpp)
+  target_link_libraries(wam PRIVATE Qt6::Network wam_rust_wam_terminal)
+  add_dependencies(wam wamctl)
+  file(GLOB terminal_licenses "${PROJECT_SOURCE_DIR}/src/editor/terminal/vendor/*/LICENSE-MIT"
+                              "${PROJECT_SOURCE_DIR}/src/editor/terminal/vendor/*/LICENSE")
+  foreach(license IN LISTS terminal_licenses)
+    get_filename_component(crate_dir "${license}" DIRECTORY)
+    get_filename_component(crate_name "${crate_dir}" NAME)
+    if(APPLE)
+      set_source_files_properties("${license}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/terminal-licenses/${crate_name}")
+      target_sources(wam PRIVATE "${license}")
+    else()
+      install(FILES "${license}" DESTINATION "share/doc/wam/terminal-licenses/${crate_name}")
+    endif()
+  endforeach()
+endif()
 
 qt_add_qml_module(wam
   URI Wam
@@ -492,6 +523,7 @@ install(TARGETS wam
 qt_generate_deploy_qml_app_script(
   TARGET wam
   OUTPUT_SCRIPT wam_qml_deploy_script
+  ${wam_deploy_helpers}
   NO_TRANSLATIONS)
 install(SCRIPT ${wam_qml_deploy_script})
 

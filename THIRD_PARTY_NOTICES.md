@@ -3,7 +3,11 @@
 WAM packages software from independent projects. Their licenses and copyright
 notices continue to apply; WAM does not relicense them.
 
-- Qt 6 Core, Gui, Qml, Quick, Quick Controls, OpenGL, DBus, Widgets, platform
+- The Unix editor terminal includes vt100, vte, arrayvec, unicode-width, itoa,
+  memchr and libc. The pinned sources and their license texts are under
+  `src/editor/terminal/vendor`. Unix builds distribute each crate’s MIT
+  notice in `terminal-licenses`.
+- Qt 6 Core, Network, Gui, Qml, Quick, Quick Controls, OpenGL, DBus, Widgets, platform
   plugins, and QML imports — LGPL-3.0/GPL options:
   https://www.qt.io/licensing
 - mpv / libmpv — GPL-2.0-or-later by default; LGPL configurations require a

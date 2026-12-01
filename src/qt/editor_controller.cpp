@@ -1,4 +1,7 @@
 #include "editor_controller.hpp"
+#ifdef Q_OS_UNIX
+#include "editor_agent.hpp"
+#endif
 #include "editor/interchange.hpp"
 
 #include "wam_editor_core.h"
@@ -216,6 +219,17 @@ EditorController::~EditorController() {
   }
   delete source_;
   source_ = nullptr;
+}
+
+QVariantMap EditorController::terminalEnvironment() {
+#ifdef Q_OS_UNIX
+  if (agent_ && agent_->path().isEmpty()) { delete agent_; agent_ = nullptr; }
+  if (!agent_) agent_ = new EditorAgent(*this);
+  return {{"cwd", project_path_.isEmpty() ? QDir::homePath() : QFileInfo(project_path_).absolutePath()},
+          {"socket", agent_->path()}};
+#else
+  return {};
+#endif
 }
 
 void EditorController::show() {
@@ -761,7 +775,7 @@ void EditorController::probeKeyframes(std::uint32_t media, const QString &path) 
 // on the first track of its kind. `append`: at the track's end, else at `at`
 // (inserting or overwriting by the edit mode).
 std::optional<std::uint32_t> EditorController::placeLinked(std::size_t track, const ed::Media &m, Ticks at,
-                                                           bool append) {
+                                                           bool append, bool overwrite) {
   const ed::Timeline &t = project_.timeline();
   const bool video = t.tracks[track].kind == ed::TrackKind::Video;
   // A title's source is an hour long so it can be stretched; it lands 3 s.
@@ -785,7 +799,7 @@ std::optional<std::uint32_t> EditorController::placeLinked(std::size_t track, co
   const Ticks when = append ? t.tracks[track].end() : at;
   const auto ids = append && tracks.size() == 2 && t.tracks[tracks[1]].end() > when
                        ? project_.overwriteClips(tracks, m.id, 0, length, when)
-                   : overwrite_ ? project_.overwriteClips(tracks, m.id, 0, length, when)
+                   : overwrite ? project_.overwriteClips(tracks, m.id, 0, length, when)
                                 : project_.insertClips(tracks, m.id, 0, length, when);
   if (!ids)
     return std::nullopt;
@@ -810,7 +824,7 @@ bool EditorController::appendToTimeline(int mediaId) {
     if (!fits)
       continue;
     const ed::Media media = *m;
-    const auto id = placeLinked(i, media, 0, true);
+    const auto id = placeLinked(i, media, 0, true, overwrite_);
     if (!id)
       return false;
     selected_ = *id;
@@ -841,7 +855,7 @@ bool EditorController::insertAtPlayhead(int mediaId) {
     const ed::Media media = *m;
     const bool overwrite = overwrite_;
     overwrite_ = false;
-    const auto id = placeLinked(i, media, playhead_, false);
+    const auto id = placeLinked(i, media, playhead_, false, overwrite_);
     overwrite_ = overwrite;
     if (!id)
       return false;
@@ -889,14 +903,20 @@ void EditorController::selectClip(int clipId, int mode) {
   emit selectionInfoChanged();
 }
 
-void EditorController::selectAll() {
-  selection_.clear();
-  for (const ed::Track &track : project_.timeline().tracks)
-    for (const ed::Clip &clip : track.clips)
-      selection_.push_back(clip.id);
-  selected_ = selection_.empty() ? 0 : selection_.back();
+void EditorController::replaceSelection(std::vector<std::uint32_t> ids, std::uint32_t primary) {
+  selection_ = std::move(ids);
+  selected_ = primary;
   emit selectionChanged();
   emit selectionInfoChanged();
+}
+
+void EditorController::selectAll() {
+  std::vector<std::uint32_t> ids;
+  for (const ed::Track &track : project_.timeline().tracks)
+    for (const ed::Clip &clip : track.clips)
+      ids.push_back(clip.id);
+  const auto primary = ids.empty() ? 0 : ids.back();
+  replaceSelection(std::move(ids), primary);
 }
 
 void EditorController::clearSelection() { selectClip(0, 0); }
@@ -983,11 +1003,13 @@ bool EditorController::moveSelection(double deltaSeconds) {
   return true;
 }
 
-bool EditorController::removeSelection(bool ripple) {
-  for (const std::uint32_t id : selection_)
+bool EditorController::removeSelection(bool ripple) { return removeClips(selection_, ripple); }
+
+bool EditorController::removeClips(const std::vector<std::uint32_t> &ids, bool ripple) {
+  for (const std::uint32_t id : ids)
     if (!editable(id))
       return false;
-  if (!project_.removeClips(selection_, ripple))
+  if (!project_.removeClips(ids, ripple))
     return false;
   edited();
   return true;
@@ -1003,6 +1025,10 @@ bool EditorController::splitClipAt(int clipId, double seconds) {
 }
 
 bool EditorController::dropMedia(int mediaId, int track, double seconds) {
+  return placeMedia(mediaId, track, seconds, overwrite_);
+}
+
+bool EditorController::placeMedia(int mediaId, int track, double seconds, bool overwrite) {
   const ed::Timeline &t = project_.timeline();
   const ed::Media *m = t.findMedia(std::uint32_t(mediaId));
   if (m == nullptr || track < 0 || std::size_t(track) >= t.tracks.size() || !trackEditable(std::size_t(track)))
@@ -1015,7 +1041,7 @@ bool EditorController::dropMedia(int mediaId, int track, double seconds) {
   }
   const Ticks at = ed::snapToFrame(seconds, t.rate);
   const ed::Media media = *m;
-  const auto id = placeLinked(std::size_t(track), media, at, false);
+  const auto id = placeLinked(std::size_t(track), media, at, false, overwrite);
   if (!id)
     return false;
   selection_.assign(1, *id);
@@ -1174,14 +1200,24 @@ bool EditorController::nudgeSelected(int direction) {
   return true;
 }
 
-void EditorController::undo() {
-  if (project_.undo())
-    edited();
-}
+void EditorController::undo() { stepHistory(false); }
+void EditorController::redo() { stepHistory(true); }
 
-void EditorController::redo() {
-  if (project_.redo())
-    edited();
+bool EditorController::stepHistory(bool redo) {
+#ifdef Q_OS_UNIX
+  if (agent_) {
+    if (auto record = project_.workspaceRecord(redo)) {
+      const auto inverse = agent_->restore(*record);
+      if (!inverse) return false;
+      project_.finishWorkspaceStep(redo, *inverse);
+      emit timelineChanged();
+      return true;
+    }
+  }
+#endif
+  if (!(redo ? project_.redo() : project_.undo())) return false;
+  edited();
+  return true;
 }
 
 double EditorController::snapTime(double seconds, double tolerance, int excludeClip) const {
@@ -1393,7 +1429,8 @@ QVariantList EditorController::exportQueue() const {
                                  "YouTube 4K",  "ProRes 422 HQ", "Audio · AAC", "Audio · WAV", "GIF"};
   QVariantList out;
   for (const QueuedExport &job : queue_)
-    out.append(QVariantMap{{QStringLiteral("name"), QFileInfo(job.destination.toLocalFile()).fileName()},
+    out.append(QVariantMap{{QStringLiteral("id"), job.requestId},
+                           {QStringLiteral("name"), QFileInfo(job.destination.toLocalFile()).fileName()},
                            {QStringLiteral("preset"), QString::fromUtf8(kNames[int(job.preset)])},
                            {QStringLiteral("state"), job.state},
                            {QStringLiteral("progress"), job.progress},
