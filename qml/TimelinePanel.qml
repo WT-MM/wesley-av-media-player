@@ -259,7 +259,7 @@ Item {
     component Sep: Rectangle {
         width: 9
         height: 18
-        color: "transparent"
+        color: view.theme.clear
         anchors.verticalCenter: parent ? parent.verticalCenter : undefined
         Rectangle {
             anchors.centerIn: parent
@@ -478,12 +478,14 @@ Item {
         background: Rectangle {
             radius: 4
             color: toggle.on && toggle.letter.length > 0 ? (toggle.letter === "S" ? view.theme.snapLine : view.theme.accent)
-                 : toggle.down ? view.theme.pressed : toggle.hovered ? view.theme.hover : "transparent"
-            border.width: toggle.visualFocus ? 1.5 : 0
-            border.color: view.theme.focusRing
+                 : toggle.down ? view.theme.pressed : toggle.hovered ? view.theme.hover : view.theme.clear
+            border.width: toggle.visualFocus ? 2 : 0
+            border.color: toggle.on && toggle.letter.length > 0
+                          ? (toggle.letter === "S" ? view.theme.soloText : view.theme.accentText) : view.theme.focusRing
         }
         contentItem: Item {
             EditorIcon {
+                theme: view.theme
                 anchors.centerIn: parent
                 visible: toggle.glyph.length > 0
                 name: toggle.glyph
@@ -495,7 +497,7 @@ Item {
                 anchors.centerIn: parent
                 visible: toggle.letter.length > 0
                 text: toggle.letter
-                color: toggle.on ? "#ffffff" : view.theme.text2
+                color: toggle.on ? (toggle.letter === "S" ? view.theme.soloText : view.theme.accentText) : view.theme.text2
                 font.pixelSize: 11
                 font.weight: Font.Bold
             }
@@ -524,7 +526,6 @@ Item {
             model: view.editor.markers.filter(m => m.clip === 0)
             Item {
                 required property var modelData
-                readonly property var colours: ["#f5a524", "#e5484d", "#f5a524", "#ffd60a", "#30a46c", "#0a84ff", "#8e4ec6", "#e93d82"]
                 x: modelData.at * view.pixelsPerSecond - lanes.contentX - 5
                 y: ruler.height - 12
                 width: 10
@@ -532,10 +533,12 @@ Item {
                 z: 2
                 Canvas {
                     anchors.fill: parent
+                    readonly property color flagColor: view.theme.markerColor(parent.modelData.colour)
+                    onFlagColorChanged: requestPaint()
                     onPaint: {
                         const g = getContext("2d");
                         g.reset();
-                        g.fillStyle = parent.colours[parent.modelData.colour] || "#f5a524";
+                        g.fillStyle = flagColor;
                         g.beginPath();
                         g.moveTo(0, 0); g.lineTo(10, 0); g.lineTo(10, 7); g.lineTo(5, 12); g.lineTo(0, 7);
                         g.closePath();
@@ -957,7 +960,7 @@ Item {
                                 anchors.margins: 3
                                 preferredRendererType: Shape.CurveRenderer
                                 ShapePath {
-                                    strokeColor: "transparent"
+                                    strokeColor: view.theme.clear
                                     fillColor: view.theme.accentSoft
                                     PathSvg {
                                         path: "M 0 0 L " + (dissolve.width - 6) + " " + (dissolve.height - 6) + " L 0 " + (dissolve.height - 6) + " Z"
@@ -966,7 +969,7 @@ Item {
                                 ShapePath {
                                     strokeColor: view.theme.accent
                                     strokeWidth: 1
-                                    fillColor: "transparent"
+                                    fillColor: view.theme.clear
                                     PathSvg {
                                         path: "M 0 0 L " + (dissolve.width - 6) + " " + (dissolve.height - 6) + " M 0 " + (dissolve.height - 6) + " L " + (dissolve.width - 6) + " 0"
                                     }
@@ -1051,7 +1054,7 @@ Item {
                 preferredRendererType: Shape.CurveRenderer
                 ShapePath {
                     fillColor: view.theme.accent
-                    strokeColor: "transparent"
+                    strokeColor: view.theme.clear
                     PathSvg {
                         path: "M1 1 H13 V11 L7 17 L1 11 Z"
                     }

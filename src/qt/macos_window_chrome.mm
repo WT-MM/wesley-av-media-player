@@ -390,6 +390,19 @@ bool applyWindowFrameAnimated(NSWindow *nsWindow, NSRect frame,
 
 } // namespace
 
+bool systemDarkAppearance() {
+  return [[[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"]
+          isEqualToString:@"Dark"];
+}
+
+void observeSystemAppearance(QObject *context, std::function<void()> changed) {
+  NSDistributedNotificationCenter *center = [NSDistributedNotificationCenter defaultCenter];
+  id observer = [center addObserverForName:@"AppleInterfaceThemeChangedNotification"
+                                    object:nil queue:NSOperationQueue.mainQueue
+                                usingBlock:^(NSNotification *) { changed(); }];
+  QObject::connect(context, &QObject::destroyed, [center, observer] { [center removeObserver:observer]; });
+}
+
 bool reduceMotion() {
   return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
 }

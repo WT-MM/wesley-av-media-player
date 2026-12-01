@@ -15,6 +15,8 @@ class AppSettings final : public QObject {
   // 0 = light (default), 1 = dark, 2 = follow the operating system.
   Q_PROPERTY(int appearance READ appearance WRITE setAppearance NOTIFY
                  appearanceChanged)
+  Q_PROPERTY(int editorAppearance READ editorAppearance WRITE setEditorAppearance NOTIFY
+                 editorAppearanceChanged)
   // Seconds skipped by the Left/Right arrow shortcuts and the transport's
   // skip buttons.
   Q_PROPERTY(int seekStepSeconds READ seekStepSeconds WRITE setSeekStepSeconds
@@ -43,6 +45,7 @@ public:
   explicit AppSettings(::wam::StateStore &store, QObject *parent = nullptr);
 
   [[nodiscard]] int appearance() const;
+  [[nodiscard]] int editorAppearance() const;
   [[nodiscard]] int seekStepSeconds() const;
   [[nodiscard]] static constexpr int minimumSeekStepSeconds() {
     return ::wam::kMinimumSeekStepSeconds;
@@ -56,6 +59,7 @@ public:
   [[nodiscard]] double maximumVolume() const;
 
   void setAppearance(int appearance);
+  void setEditorAppearance(int appearance);
   void setSeekStepSeconds(int seconds);
   void setWindowHugsVideo(bool hugsVideo);
   void setPreservePitch(bool preserve);
@@ -71,6 +75,7 @@ public:
 
 signals:
   void appearanceChanged();
+  void editorAppearanceChanged();
   void seekStepSecondsChanged();
   void windowHugsVideoChanged();
   void preservePitchChanged();

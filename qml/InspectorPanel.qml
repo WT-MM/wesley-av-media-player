@@ -339,8 +339,17 @@ Item {
         Keys.onSpacePressed: panel.toggleGroup(label)
         Keys.onReturnPressed: panel.toggleGroup(label)
         Keys.onShortcutOverride: event => event.accepted = activeFocus && (event.key === Qt.Key_Space || event.key === Qt.Key_Return)
+        Rectangle {
+            anchors.fill: parent
+            visible: section.activeFocus
+            radius: 3
+            color: panel.theme.clear
+            border.width: 2
+            border.color: panel.theme.focusRing
+        }
         EditorIcon {
             id: chevron
+            theme: panel.theme
             anchors.verticalCenter: parent.verticalCenter
             name: "play"
             size: 10
@@ -474,13 +483,21 @@ Item {
                 text: spin.displayText
                 font: spin.font
                 color: panel.theme.text
-                selectionColor: panel.theme.accentSoft
+                selectionColor: panel.theme.accent
+                selectedTextColor: panel.theme.accentText
                 horizontalAlignment: Qt.AlignHCenter
                 verticalAlignment: Qt.AlignVCenter
                 readOnly: !spin.editable
                 validator: spin.validator
                 inputMethodHints: Qt.ImhFormattedNumbersOnly
                 selectByMouse: true
+                Rectangle {
+                    anchors.fill: parent
+                    visible: spin.activeFocus
+                    color: panel.theme.clear
+                    border.width: 2
+                    border.color: panel.theme.focusRing
+                }
                 Accessible.name: number.label + " value"
             }
             onValueModified: number.keyed ? panel.editor.setKeyedValue(panel.clip.id, number.keyParam, value / number.scale / number.keyScale)
@@ -555,31 +572,30 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 4
                 Repeater {
-                    model: ["#ffffffff", "#000000ff", "#ffd60aff", "#ff453aff", "#0a84ffff"]
+                    model: panel.theme.titleSwatches
                     delegate: Rectangle {
                         id: swatch
-                        required property string modelData
-                        readonly property bool chosen: titleEditor.look !== null && titleEditor.look.color === modelData
+                        required property var modelData
+                        readonly property bool chosen: titleEditor.look !== null && titleEditor.look.color === modelData.rgb + "ff"
                         width: 20
                         height: 20
                         radius: 10
-                        color: "#" + modelData.slice(1, 7)
+                        color: modelData.rgb
                         border.width: chosen ? 2 : 1
                         border.color: chosen ? panel.theme.accent : panel.theme.hairline
                         activeFocusOnTab: true
                         Accessible.role: Accessible.RadioButton
-                        Accessible.name: ({ "#ffffffff": "White", "#000000ff": "Black", "#ffd60aff": "Yellow",
-                                            "#ff453aff": "Red", "#0a84ffff": "Blue" })[modelData]
+                        Accessible.name: modelData.name
                         Accessible.checkable: true
                         Accessible.checked: chosen
-                        Accessible.onPressAction: titleEditor.set("color", modelData)
-                        Keys.onSpacePressed: titleEditor.set("color", modelData)
-                        TapHandler { onTapped: titleEditor.set("color", swatch.modelData) }
+                        Accessible.onPressAction: titleEditor.set("color", swatch.modelData.rgb)
+                        Keys.onSpacePressed: titleEditor.set("color", swatch.modelData.rgb)
+                        TapHandler { onTapped: titleEditor.set("color", swatch.modelData.rgb) }
                         Rectangle {
                             anchors.fill: parent
                             anchors.margins: -3
                             radius: 13
-                            color: "transparent"
+                            color: panel.theme.clear
                             border.width: 2
                             border.color: panel.theme.accent
                             visible: swatch.activeFocus

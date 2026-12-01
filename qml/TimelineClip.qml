@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
 
 // One clip on the timeline: a rounded block with its name and length over a
 // filmstrip (video) or waveform (sound). Drag the body to move it (with
@@ -88,11 +89,11 @@ Rectangle {
     readonly property real bandHeight: 16
     // ---- Pictures / sound, only while on screen -------------------------------
     Loader {
-        y: block.video ? block.bandHeight : 0
+        y: block.bandHeight
         x: 1
         width: parent.width - 2
         height: parent.height - y - 1
-        active: block.onScreen && !block.title && block.art !== null && (block.video ? block.art.filmstrip !== undefined : block.art.waveLight !== undefined)
+        active: block.onScreen && !block.title && block.art !== null && (block.video ? block.art.filmstrip !== undefined : block.art.waveform !== undefined)
         sourceComponent: block.video ? filmstrip : waveform
     }
     Component {
@@ -130,15 +131,15 @@ Rectangle {
     }
     Component {
         id: waveform
-        Image {
+        ControlsImpl.ColorImage {
+            color: block.theme.waveInk
             readonly property real fraction: block.modelData.sourceDuration > 0 ? 1 / block.modelData.sourceDuration : 0
-            source: block.theme.dark ? block.art.waveDark : block.art.waveLight
+            source: block.art.waveform
             sourceClipRect: Qt.rect((block.modelData.inPoint + block.trimStartBy * block.rate) * fraction * block.art.waveWidth, 0,
                                     Math.max(1, block.length * block.rate * fraction * block.art.waveWidth), block.art.waveHeight)
             fillMode: Image.Stretch
             asynchronous: true
             smooth: true
-            opacity: 0.95
         }
     }
 
@@ -146,11 +147,11 @@ Rectangle {
     Rectangle {
         width: parent.width
         height: block.bandHeight
-        color: block.title ? block.theme.titleFill : block.video ? block.theme.videoFill : "transparent"
+        color: block.color
         visible: block.width > 18
         Text {
             x: 6
-            width: Math.max(0, parent.width - 10 - lengthLabel.width)
+            width: Math.max(0, parent.width - 12 - (lengthLabel.visible ? lengthLabel.width + 4 : 0))
             anchors.verticalCenter: parent.verticalCenter
             // A link and a speed show as small marks before the name.
             text: (block.modelData.link ? "∞ " : "") + (block.modelData.effects ? "fx · " : "")
@@ -169,7 +170,6 @@ Rectangle {
             visible: block.width > 120
             text: block.theme.timecode(block.length, block.timeline.fps)
             color: block.title ? block.theme.titleText : block.video ? block.theme.videoText : block.theme.audioText
-            opacity: 0.7
             font.pixelSize: 10
             font.family: block.theme.mono
         }
@@ -179,10 +179,10 @@ Rectangle {
     Rectangle {
         anchors.fill: parent
         radius: 4
-        color: "transparent"
+        color: block.theme.clear
         border.width: block.activeFocus ? 2 : 0
         border.color: block.theme.focusRing
-        opacity: 0.6
+        z: 5
     }
 
     // Blade preview.
@@ -395,14 +395,13 @@ Rectangle {
     }
 
     // ---- Colour label and clip markers -----------------------------------------
-    readonly property var labelColours: ["transparent", "#e5484d", "#f5a524", "#ffd60a", "#30a46c", "#0a84ff", "#8e4ec6", "#e93d82"]
     Rectangle {
         visible: block.modelData.label > 0
         x: 0
         y: 0
         width: parent.width
         height: 3
-        color: block.labelColours[block.modelData.label] || "transparent"
+        color: block.theme.labelColors[block.modelData.label] || block.theme.clear
     }
     Repeater {
         model: block.modelData.markers
@@ -412,7 +411,7 @@ Rectangle {
             y: 2
             width: 2
             height: block.bandHeight - 2
-            color: block.labelColours[Math.max(1, modelData.colour)] || "#f5a524"
+            color: block.theme.markerColor(modelData.colour)
             Accessible.ignored: true
         }
     }
@@ -581,8 +580,8 @@ Rectangle {
                 height: 8
                 rotation: 45
                 antialiasing: true
-                color: ({ opacity: "#f5a524", x: "#5c8ff2", y: "#5c8ff2", scale: "#30a46c", gain: "#e5484d" })[keyHandle.modelData.param]
-                border.color: keyHandle.containsMouse || keyHandle.pressed || keyHandle.activeFocus ? block.theme.text : "#80000000"
+                color: block.theme.keyColors[keyHandle.modelData.param]
+                border.color: keyHandle.containsMouse || keyHandle.pressed || keyHandle.activeFocus ? block.theme.text : block.theme.handleOutline
                 border.width: keyHandle.activeFocus ? 2 : 1
             }
         }

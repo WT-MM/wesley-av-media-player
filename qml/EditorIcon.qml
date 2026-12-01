@@ -9,7 +9,8 @@ Item {
     id: icon
 
     property string name
-    property color color: "black"
+    required property var theme
+    property color color: theme.text
     property real size: 16
 
     implicitWidth: size
@@ -68,9 +69,9 @@ Item {
         preferredRendererType: Shape.CurveRenderer
 
         ShapePath {
-            strokeColor: icon.glyph.s ? icon.color : "transparent"
+            strokeColor: icon.glyph.s ? icon.color : icon.theme.clear
             strokeWidth: 1.4
-            fillColor: "transparent"
+            fillColor: icon.theme.clear
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
             PathSvg {
@@ -78,8 +79,8 @@ Item {
             }
         }
         ShapePath {
-            strokeColor: "transparent"
-            fillColor: icon.glyph.f ? icon.color : "transparent"
+            strokeColor: icon.theme.clear
+            fillColor: icon.glyph.f ? icon.color : icon.theme.clear
             PathSvg {
                 path: icon.glyph.f ? icon.glyph.f : ""
             }

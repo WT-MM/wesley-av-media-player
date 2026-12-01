@@ -2,8 +2,10 @@
 
 WAM's multi-clip editor: a small non-linear editor in the genre of Premiere
 Pro, Final Cut and Resolve, with WAM's own look. Open it with **File >
-Timeline Editor** (⇧⌘E). Light is its primary look; dark follows the
-system (or WAM's appearance setting) and mirrors every token deliberately.
+Timeline Editor** (⇧⌘E). The editor opens in **Dark** by default.
+Use **View > Appearance** to choose **Dark**, **Light**, or **Follow system**.
+The editor remembers this choice independently of the player. Both palettes
+keep the monitor matte black and reserve colour for clip types and edit cues.
 
 ## A tour
 
@@ -695,10 +697,11 @@ record shape, and the test runs `window_problems`' rules over it with the
 clip, overlay and title inspectors open. The rules: every control named,
 names unique in their container, values on steppers and sliders,
 Increase/Decrease, value text on sliders, checkable switches, and Press on
-buttons. The test also checks:
+buttons. It also checks that popups have no `Accessible` attached.
 
-- every text token against every surface at 4.5:1, light and dark;
-- no `Accessible` attached to a popup.
+`ui_editortheme` opens the editor, changes appearance through the View menu
+and relaunches it. It checks resolved text and clip colours at 4.5:1 and
+focus rings at 3:1, including text over selected and hovered surfaces.
 
 `ui_editorkeyboard` covers the keyboard. With full keyboard navigation on,
 Tab must wrap, visit each control once per cycle under a unique name, and

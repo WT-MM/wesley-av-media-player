@@ -124,7 +124,7 @@ Platform.MenuBar {
         onTriggered: {
             if (visible)
                 command.trigger();
-            checked = visible && command.checked;
+            checked = Qt.binding(() => visible && command.checked);
         }
     }
     Platform.Menu {
@@ -387,6 +387,12 @@ Platform.MenuBar {
         EditorMenuItem { name: "zoomOut" }
         EditorMenuItem { name: "zoomToFit" }
         EditorMenuItem { name: "maximizePanel" }
+        Platform.Menu {
+            title: "Appearance"
+            EditorMenuItem { name: "themeDark" }
+            EditorMenuItem { name: "themeLight" }
+            EditorMenuItem { name: "themeSystem" }
+        }
         EditorMenuItem { name: "tracksSmall" }
         EditorMenuItem { name: "tracksMedium" }
         EditorMenuItem { name: "tracksLarge" }

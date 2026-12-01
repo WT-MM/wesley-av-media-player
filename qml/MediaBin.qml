@@ -120,6 +120,7 @@ Item {
             border.width: search.activeFocus ? 1.5 : 1
         }
         EditorIcon {
+            theme: bin.theme
             x: 6
             anchors.verticalCenter: parent.verticalCenter
             name: "search"
@@ -199,8 +200,10 @@ Item {
             readonly property var art: bin.art(modelData.id)
             width: ListView.view.width
             height: 34
+            border.width: ListView.isCurrentItem && list.activeFocus ? 2 : 0
+            border.color: bin.theme.focusRing
             color: ListView.isCurrentItem ? (list.activeFocus ? bin.theme.accentSoft : bin.theme.hover)
-                 : rowArea.containsMouse ? bin.theme.hover : "transparent"
+                 : rowArea.containsMouse ? bin.theme.hover : bin.theme.clear
             Accessible.role: Accessible.ListItem
             Accessible.name: modelData.name + (modelData.title ? ", title" : ", " + bin.shortTime(modelData.duration))
                 + (modelData.hasVideo ? ", " + modelData.width + " by " + modelData.height : ", audio only")
@@ -309,7 +312,9 @@ Item {
                 anchors.fill: parent
                 anchors.margins: 3
                 radius: 6
-                color: tile.GridView.isCurrentItem ? bin.theme.accentSoft : tileArea.containsMouse ? bin.theme.hover : "transparent"
+                border.width: tile.GridView.isCurrentItem && grid.activeFocus ? 2 : 0
+                border.color: bin.theme.focusRing
+                color: tile.GridView.isCurrentItem ? bin.theme.accentSoft : tileArea.containsMouse ? bin.theme.hover : bin.theme.clear
             }
             Thumb {
                 id: tileThumb
@@ -326,12 +331,12 @@ Item {
                     width: durationLabel.implicitWidth + 8
                     height: 15
                     radius: 3
-                    color: "#99000000"
+                    color: bin.theme.captionScrim
                     Text {
                         id: durationLabel
                         anchors.centerIn: parent
                         text: bin.shortTime(tile.modelData.duration)
-                        color: "#ffffff"
+                        color: bin.theme.overlayText
                         font.pixelSize: 10
                         font.family: bin.theme.mono
                     }
@@ -374,7 +379,7 @@ Item {
         property var item
         property var art
         radius: 3
-        color: item && item.hasVideo ? "#000000" : bin.theme.audioFill
+        color: item && item.hasVideo ? bin.theme.monitorBlack : bin.theme.audioFill
         clip: true
         Image {
             anchors.fill: parent
@@ -386,11 +391,12 @@ Item {
             smooth: true
         }
         EditorIcon {
+            theme: bin.theme
             anchors.centerIn: parent
             visible: !(thumbRoot.art !== null && thumbRoot.art.filmstrip !== undefined)
             name: thumbRoot.item && thumbRoot.item.hasVideo ? "film" : "wave"
             size: Math.min(18, parent.height - 6)
-            color: thumbRoot.item && thumbRoot.item.hasVideo ? "#8a909b" : bin.theme.audioText
+            color: thumbRoot.item && thumbRoot.item.hasVideo ? bin.theme.monitorMuted : bin.theme.audioText
         }
     }
 
@@ -429,6 +435,7 @@ Item {
         spacing: 8
         width: Math.min(parent.width - 32, 220)
         EditorIcon {
+            theme: bin.theme
             anchors.horizontalCenter: parent.horizontalCenter
             name: "importMedia"
             size: 26

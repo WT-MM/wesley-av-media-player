@@ -65,6 +65,19 @@ int AppSettings::appearance() const {
   return static_cast<int>(store_.state().appearance_theme);
 }
 
+int AppSettings::editorAppearance() const {
+  return static_cast<int>(store_.state().editor_theme);
+}
+
+void AppSettings::setEditorAppearance(int appearance) {
+  const auto theme = appearanceTheme(appearance);
+  if (store_.state().editor_theme == theme)
+    return;
+  store_.state().editor_theme = theme;
+  emit editorAppearanceChanged();
+  emit edited();
+}
+
 int AppSettings::seekStepSeconds() const {
   return store_.state().seek_step_seconds;
 }

@@ -34,7 +34,7 @@ Popup {
         border.color: sheet.theme.hairlineStrong
     }
     Overlay.modal: Rectangle {
-        color: sheet.theme.dark ? "#66000000" : "#33000000"
+        color: sheet.theme.modalScrim
     }
 
     readonly property var presets: [
@@ -93,8 +93,9 @@ Popup {
                     }
                     background: Rectangle {
                         radius: 7
-                        color: preset.chosen ? sheet.theme.accentSoft : preset.hovered ? sheet.theme.hover : "transparent"
-                        border.color: preset.chosen ? sheet.theme.accent : preset.visualFocus ? sheet.theme.focusRing : sheet.theme.hairline
+                        color: preset.chosen ? sheet.theme.accentSoft : preset.hovered ? sheet.theme.hover : sheet.theme.clear
+                        border.width: preset.visualFocus ? 2 : 1
+                        border.color: preset.visualFocus ? sheet.theme.focusRing : preset.chosen ? sheet.theme.accent : sheet.theme.hairline
                     }
                     contentItem: Column {
                         leftPadding: 12
@@ -206,7 +207,7 @@ Popup {
                                 width: bar.visualPosition * parent.width
                                 height: parent.height
                                 radius: 2.5
-                                color: job.modelData.state === "failed" ? "#e5484d" : sheet.theme.accent
+                                color: job.modelData.state === "failed" ? sheet.theme.errorText : sheet.theme.accent
                             }
                         }
                     }
@@ -258,9 +259,9 @@ Popup {
                 onClicked: saveDialog.open()
                 background: Rectangle {
                     radius: 5
-                    color: go.down ? Qt.darker(sheet.theme.accent, 1.15) : sheet.theme.accent
+                    color: go.down ? sheet.theme.accentPressed : sheet.theme.accent
                     border.width: go.visualFocus ? 2 : 0
-                    border.color: sheet.theme.focusRing
+                    border.color: sheet.theme.accentText
                 }
                 contentItem: Text {
                     text: go.text
