@@ -269,10 +269,6 @@ if(TARGET wam_native_core)
     bug_properties_matroska_test.cpp)
   target_link_libraries(wam_bug_properties_matroska_test PRIVATE wam_native_core)
   add_test(NAME bug_properties_matroska COMMAND wam_bug_properties_matroska_test)
-  add_test(NAME bug_properties_matroska_known_failure_duration
-    COMMAND wam_bug_properties_matroska_test --known-failure-duration)
-  set_tests_properties(bug_properties_matroska_known_failure_duration
-    PROPERTIES WILL_FAIL TRUE)
   set(WAM_MPEGTS_FIXTURE_DIR "${PROJECT_BINARY_DIR}/mpegts-fixtures-v1")
   add_test(NAME mpegts_fixture_setup
     COMMAND "${Python3_EXECUTABLE}"
@@ -567,13 +563,7 @@ target_link_libraries(wam_bug_properties_controller_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME bug_properties_controller
   COMMAND wam_bug_properties_controller_test)
-add_test(NAME bug_properties_controller_known_failure_seek_limit
-  COMMAND wam_bug_properties_controller_test --known-failure-seek-limit)
-add_test(NAME bug_properties_controller_known_failure_subtitle_labels
-  COMMAND wam_bug_properties_controller_test --known-failure-subtitle-labels)
 set_tests_properties(bug_properties_controller PROPERTIES TIMEOUT 30)
-set_tests_properties(bug_properties_controller_known_failure_seek_limit
-  bug_properties_controller_known_failure_subtitle_labels PROPERTIES TIMEOUT 30 WILL_FAIL TRUE)
 
 add_executable(wam_player_core_render_context_permission_test
   player_core_render_context_permission_test.cpp)
@@ -921,12 +911,7 @@ if(APPLE)
       wam_macos_native_backend_test_seams)
     add_test(NAME bug_properties_session
       COMMAND wam_bug_properties_session_test)
-    # A property that fails on current code (a new bug): expected to fail;
-    # when the bug is fixed, move it into the main run and drop this.
-    add_test(NAME bug_properties_session_known_failure_due_hint
-      COMMAND wam_bug_properties_session_test --known-failures-due-hint)
-    set_tests_properties(bug_properties_session_known_failure_due_hint
-      PROPERTIES WILL_FAIL TRUE)
+    set_tests_properties(bug_properties_session PROPERTIES TIMEOUT 600)
     # Owner bug properties: the owner rig (tests/support/owner_rig.hpp) over
     # the session rig's fake graph, and WAMKit's Engine compiled from
     # src/wamkit/wamkit.mm by the second source.

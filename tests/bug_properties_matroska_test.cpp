@@ -1054,8 +1054,8 @@ void fixtureSizesRoundTripAtTheirShortestWidth() {
 // no exact rational and the container was refused. Rule: a whole-tick
 // Duration becomes exactly that many TimestampScale units, in lowest terms.
 // The property covers every tick count whose nanosecond count fits int64
-// (up to 2^43 one-millisecond ticks, 278 years); NEW-6 below is the same rule
-// past that, where it fails.
+// (up to 2^43 one-millisecond ticks, 278 years); past that (NEW-6) the
+// Duration must still be exact or refused, never the double's binary value.
 bool wholeTickDurationIsExact(Random& random, std::ostream& describe,
                               bool pastNanoseconds) {
   FixtureSpec spec;
@@ -1086,6 +1086,10 @@ void wholeTickDurationsAreExact() {
   forAll("M-23 a whole-tick Duration is exact", 0xB2300, 200,
          [](Random& random, std::ostream& describe) {
            return wholeTickDurationIsExact(random, describe, false);
+         });
+  forAll("M-23 a whole-tick Duration past 2^63 ns is exact or refused",
+         0xB2380, 100, [](Random& random, std::ostream& describe) {
+           return wholeTickDurationIsExact(random, describe, true);
          });
 }
 
@@ -1450,15 +1454,6 @@ void unavailableTracksAreAFallbackNotAFailure() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc == 2 && std::string(argv[1]) == "--known-failure-duration") {
-    // NEW-6: past 2^63 ns the exact path is skipped and the seconds fallback
-    // returns the double's own binary rational instead of failing closed.
-    forAll("NEW-6 a whole-tick Duration past 2^63 ns is exact or refused",
-           0xB2380, 100, [](Random& random, std::ostream& describe) {
-             return wholeTickDurationIsExact(random, describe, true);
-           });
-    return failures != 0 ? EXIT_FAILURE : EXIT_SUCCESS;
-  }
   unavailableTracksAreAFallbackNotAFailure();
   projectionRollIsAQuarterTurnOrRefused();
   displayUnitsStateASizeOrRefuse();

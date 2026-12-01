@@ -793,10 +793,11 @@ trackDuration(const Info& info) noexcept {
       }
     }
   }
-  // Out-of-range tick counts take the conservative seconds conversion, which
-  // fails closed when it cannot be exact.
-  return exactNonnegativeMediaTime(
-      ticks * (static_cast<double>(info.timestampScaleNanoseconds) / 1.0e9));
+  // Past int64 nanoseconds (about 292 years) there is no exact value to
+  // give. A seconds conversion here is NOT a fail-closed fallback: a double
+  // tick count that large is still a dyadic rational, so it would convert
+  // "exactly" to the binary value rather than the stated duration. Refuse.
+  return std::nullopt;
 }
 
 // Reused as a workspace across blocks, never constructed per block. The
