@@ -37,8 +37,8 @@ Platform.MenuBar {
     readonly property PlayerActions idleCommands: PlayerActions { window: null }
     // The editor's commands while it has focus (EditorActions.qml); its
     // menus below show only then.
-    readonly property bool editorMenus: root.host.editorActive && root.host.editorActions !== null
-    readonly property var editor: root.host.editorActions
+    readonly property var editor: root.host.editorActive ? root.host.editorActions : null
+    readonly property bool editorMenus: root.editor !== null
     readonly property PlayerActions.Command editorClose: PlayerActions.Command {
         text: "Close Editor"
         onActivated: root.host.closeEditor()
@@ -115,7 +115,7 @@ Platform.MenuBar {
     // the menu items set none, and a key never fires twice).
     component EditorMenuItem: Platform.MenuItem {
         required property string name
-        readonly property var command: root.editorMenus ? root.editor[name] : null
+        readonly property var command: root.editor ? root.editor[name] : null
         visible: command !== null && command !== undefined
         text: visible ? command.text + (command.keyName.length > 0 ? "\t" + command.keyName : "") : ""
         enabled: visible && command.enabled
