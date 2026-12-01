@@ -84,8 +84,15 @@ static BOOL hexadecimal(NSString *value) {
   wam_player_observe(player, hostEvent, (__bridge void *)self);
   if(measured){
     int width=480,height=270,x=2400,y=1000;
-    sscanf([env[@"WAM_TEST_GEOMETRY"] UTF8String],"%dx%d+%d+%d",&width,&height,&x,&y);
-    [window setFrame:NSMakeRect(x,y,width,height) display:NO];
+    NSString *geometry = env[@"WAM_TEST_GEOMETRY"];
+    if (geometry) sscanf(geometry.UTF8String, "%dx%d%d%d", &width, &height, &x, &y);
+    NSScreen *screen = NSScreen.screens.firstObject;
+    NSRect area = screen.visibleFrame;
+    CGFloat left = MAX(NSMaxX(area) - 32, MIN(x, NSMaxX(area) - 8));
+    CGFloat top = MIN(NSMinY(area) + 32, MAX(NSMaxY(screen.frame) - y, NSMinY(area) + 8));
+    [window setFrame:NSMakeRect(left, top - height, width, height) display:NO];
+    window.level = NSNormalWindowLevel - 1;
+    window.ignoresMouseEvents = YES;
     [window orderBack:nil];
     NSString *path=env[@"WAM_PLAYBACK_METRICS_PATH"];
     if(path.length){
@@ -193,4 +200,4 @@ static void releaseEvent(void *context,const wam_event_t *event){
 - (BOOL)windowShouldClose:(NSWindow *)sender {(void)sender;[self close:nil];return YES;}
 - (void)applicationWillTerminate:(NSNotification *)notification {(void)notification;if(player){wam_player_release(player);player=NULL;}}
 @end
-int main(int argc,const char **argv){(void)argc;(void)argv;@autoreleasepool{NSApplication *app=[NSApplication sharedApplication];Host *host=[Host new];app.delegate=host;[app run];}return exitStatus;}
+int main(int argc,const char **argv){(void)argc;(void)argv;@autoreleasepool{NSApplication *app=[NSApplication sharedApplication];if([NSProcessInfo.processInfo.environment[@"WAM_TEST_BACKGROUND"] boolValue]) [app setActivationPolicy:NSApplicationActivationPolicyProhibited];Host *host=[Host new];app.delegate=host;[app run];}return exitStatus;}

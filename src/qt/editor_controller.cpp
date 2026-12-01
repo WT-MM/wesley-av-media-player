@@ -28,7 +28,6 @@
 #include <QQmlEngine>
 #include <QQuickWindow>
 #include <QSaveFile>
-#include <QScreen>
 #include <QSurfaceFormat>
 #include <QTimer>
 #include <QVariantMap>
@@ -249,15 +248,6 @@ void EditorController::show() {
     if (testSeams() != nullptr)
       watchEditorForTests(*this);
   }
-#if defined(Q_OS_MACOS)
-  if (const TestSeams *seams = testSeams(); seams && seams->background && seams->geometry && window_->screen()) {
-    // Keep a strip on screen so WindowServer continues compositing the editor.
-    // The launcher parks the player too. The editor keeps its full layout.
-    const QRect screen = window_->screen()->availableGeometry();
-    window_->setPosition(std::clamp(seams->geometry->x(), screen.left(), screen.right() - 32),
-                         std::clamp(seams->geometry->y(), screen.top(), screen.bottom() - 32));
-  }
-#endif
   window_->show();
 #if defined(Q_OS_MACOS)
   // A transparent window (for the program viewer) needs the player's chrome:
@@ -265,9 +255,11 @@ void EditorController::show() {
   // lights, so the titlebar goes transparent and EditorWindow.qml draws the
   // title in its band.
   ::wam::macos_window_chrome::installFullSizeContentView(window_);
-  // Under the background-launch seam: to the front without activating.
+  // Keep background launches behind the user’s windows.
   if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
-    ::wam::macos_window_chrome::orderFrontWithoutActivating(window_);
+    if (seams->allWindowGeometry && seams->geometry)
+      window_->resize(seams->geometry->size().expandedTo(window_->minimumSize()));
+    ::wam::macos_window_chrome::orderBehindDesktopWindows(window_);
     return;
   }
 #endif

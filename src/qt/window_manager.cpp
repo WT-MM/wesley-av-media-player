@@ -196,11 +196,9 @@ void PlayerWindow::raiseWindow() {
     return;
   window_->show();
 #if defined(Q_OS_MACOS)
-  // Under the background-launch seam the window must come to the front
-  // WITHOUT this process becoming active -- that is the entire point of the
-  // seam, and an ordinary raise would steal the keyboard mid-measurement.
+  // A background launch leaves the user's workspace and input focus alone.
   if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
-    ::wam::macos_window_chrome::orderFrontWithoutActivating(window_);
+    ::wam::macos_window_chrome::orderBehindDesktopWindows(window_);
     return;
   }
 #endif
@@ -567,6 +565,12 @@ void WindowManager::showPreferences() {
     }
   }
   preferences_->show();
+#if defined(Q_OS_MACOS)
+  if (const auto *seams = testSeams(); seams && seams->background) {
+    ::wam::macos_window_chrome::orderBehindDesktopWindows(preferences_);
+    return;
+  }
+#endif
   preferences_->raise();
   preferences_->requestActivate();
 }

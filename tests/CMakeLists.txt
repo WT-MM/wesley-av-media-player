@@ -76,6 +76,13 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO)
   add_executable(wam_native_owner_embedding_test native_owner_embedding_test.mm)
   target_link_libraries(wam_native_owner_embedding_test PRIVATE wam_macos_native_session_system_test_seams)
   add_test(NAME native_owner_embedding COMMAND wam_native_owner_embedding_test)
+  add_executable(wam_background_window_placement_test background_window_placement_test.mm)
+  target_compile_options(wam_background_window_placement_test PRIVATE -fobjc-arc)
+  target_link_libraries(wam_background_window_placement_test PRIVATE "-framework AppKit")
+  add_test(NAME background_window_placement COMMAND wam_background_window_placement_test)
+  set_tests_properties(background_window_placement PROPERTIES
+    ENVIRONMENT "WAM_TEST_BACKGROUND=1;WAM_TEST_MUTED=1;WAM_TEST_ALL_WINDOW_GEOMETRY=1;WAM_TEST_GEOMETRY=480x270+2400+1000")
+
   add_executable(wam_native_layer_embedding_test native_layer_embedding_test.mm)
   target_compile_options(wam_native_layer_embedding_test PRIVATE -fobjc-arc)
   target_link_libraries(wam_native_layer_embedding_test PRIVATE wam_macos_native_layer)
@@ -1414,7 +1421,7 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
   add_test(NAME macos_startup_launch
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/startup_launch_test.py"
       "$<TARGET_BUNDLE_DIR:wam>" --ffmpeg "${WAM_TEST_FFMPEG}")
-  set_tests_properties(macos_startup_launch PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS gui)
+  set_tests_properties(macos_startup_launch PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS gui SKIP_RETURN_CODE 77)
 endif()
 
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO)

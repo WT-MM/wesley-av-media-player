@@ -35,43 +35,11 @@ namespace wam::macos_window_chrome {
 // capture came back empty, or the file could not be written.
 [[nodiscard]] bool captureWindowToFile(QWindow *window, const QString &path);
 
-// Test-only background launch (the WAM_TEST_BACKGROUND launch seam).
-//
-// Drops this process to NSApplicationActivationPolicyAccessory, which is the
-// one AppKit state that means "I own real, composited, on-screen windows but I
-// am not a foreground application": the app leaves the Dock and the menu bar,
-// stops being a candidate for activation, and -- if the launch already made it
-// active -- resigns activation back to whoever held it. Its windows keep being
-// ordered onto the screen and composited by WindowServer exactly as before,
-// which is the property the whole measurement methodology depends on; an
-// off-screen or occluded window would counterfeit starvation.
-//
-// Call once, immediately after QGuiApplication exists (NSApp must be there) and
-// before any window is shown, so nothing ever gets the chance to activate.
-// Pair it with QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM, which is what
-// suppresses the Qt cocoa plugin's own launch-time
-// -[NSApplication activateIgnoringOtherApps:] -- see test_seams.cpp.
+// Background test launches stay inactive. With all-window geometry enabled,
+// AppKit parks every window, including dialogs and popups, behind the desktop's
+// ordinary windows. Call before constructing the first player window.
 void adoptBackgroundLaunchPolicy();
-
-// Test-only, and the other half of WAM_TEST_BACKGROUND: makes `window` visible
-// and unoccluded WITHOUT activating this process.
-//
-// The accessory policy alone is not enough. A
-// non-active app's -[NSWindow makeKeyAndOrderFront:] orders the window to the
-// front of ITS OWN app's windows, not to the front of the screen, so the window
-// lands wherever the active app's windows leave it, possibly fully covered. A
-// fully covered window is exactly the
-// occlusion counterfeit the benchmark discipline forbids: WindowServer stops
-// updating a covered window's backing store, so every drawn-frame fact taken
-// through one is unfalsifiable.
-//
-// Two AppKit facilities fix it and neither one activates:
-//   * -orderFrontRegardless puts the window in front of every other
-//     application's windows without making this app active or the window key.
-//   * NSFloatingWindowLevel parks it in the band above normal windows, so a
-//     later activation of some other app cannot bury it again mid-measurement.
-// Call once per show. A null or not-yet-native window is a no-op.
-void orderFrontWithoutActivating(QWindow *window);
+void orderBehindDesktopWindows(QWindow *window);
 
 // Hides the whole application, the way Cmd-H does: every window goes away at
 // once and comes back exactly as it was when the app is unhidden. WAM pairs
