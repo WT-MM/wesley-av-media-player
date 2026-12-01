@@ -783,6 +783,33 @@ constexpr Verb kVerbs[] = {
            .add("dark", theme->property("dark").toBool())
            .add("colors", QString::number(colors.size()), colors);
      }},
+    // Inspect shortcut ownership and lazy creation without injecting input.
+    {QLatin1StringView("editorterminal"), [](const VerbContext &c) {
+       const auto *e = editorOf(c);
+       if (!e || !e->window()) return;
+       const auto *w = e->window();
+       auto *loader = findItem(w->contentItem(), QStringLiteral("terminalLoader"));
+       auto *dock = loader ? loader->property("item").value<QObject *>() : nullptr;
+       if (dock && c.fields.value(1) == QLatin1String("float"))
+         QMetaObject::invokeMethod(dock, "toggleFloating");
+       bool maximize = false, toggle = false;
+       for (auto *obj : w->findChildren<QObject *>()) {
+         auto *command = obj->property("modelData").value<QObject *>();
+         if (!command || !obj->inherits("QQuickShortcut")) continue;
+         const auto key = command->property("keyName").toString();
+         if (key == QLatin1String("`")) maximize = obj->property("enabled").toBool();
+         if (key == QLatin1String("Ctrl+`")) toggle = obj->property("enabled").toBool();
+       }
+       auto *opener = w->property("terminalOpener").value<QQuickItem *>();
+       auto *focus = w->activeFocusItem();
+       Report(QLatin1StringView("EDITOR_TERMINAL"))
+           .add("maximizeEnabled", maximize).add("toggleEnabled", toggle)
+           .add("openerRestored", opener && (opener == focus || opener->isAncestorOf(focus)))
+           .add("floating", dock && dock->property("floating").toBool())
+           .add("created", findItem(w->contentItem(), QStringLiteral("terminalSurface")) != nullptr)
+           .add("shown", w->property("terminalShown").toBool())
+           .add("focused", w->property("terminalFocused").toBool());
+     }},
     // editoraction:<name>: trigger an EditorActions command (qml/EditorActions.qml).
     {QLatin1StringView("editoraction"), [](const VerbContext &c) {
        EditorController *e = editorOf(c);

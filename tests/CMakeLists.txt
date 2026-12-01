@@ -1415,6 +1415,11 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
   add_test(NAME parked_launch COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/parked_launch_test.py")
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
+  add_test(NAME ui_editor_terminal
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/editor_agent_test.py"
+      --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}"
+      --output "${PROJECT_BINARY_DIR}/ui-evidence/terminal")
+  set_tests_properties(ui_editor_terminal PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE LABELS gui)
   add_test(NAME editor_viewport_budget
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/benchmarks/editor_perf.py"
       --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --size 20000 64 --budget
