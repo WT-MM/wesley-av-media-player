@@ -176,7 +176,9 @@ def main():
                     ("native-menu", media, {"WAM_TEST_QUIT_MODE": "menu"}),
                     ("native-close-quit", media, {"WAM_TEST_WINDOW_SCRIPT": "close:0@2000"}),
                     ("native-sigterm", media, {"WAM_TEST_QUIT_AFTER_MS": "15000"}),
-                    ("native-preview", media, {"WAM_TEST_SEEK_SCRIPT": "6@1.5"}),
+                    ("native-preview", media, {"WAM_TEST_SEEK_SCRIPT": "6@1.5",
+                                               "WAM_TEST_SEEK_WAIT_FOR_PREVIEW": "1",
+                                               "WAM_TEST_QUIT_AFTER_MS": "10000"}),
                     ("fallback-quit", playlist, {}),
                     ("fallback-sigterm", playlist, {"WAM_TEST_QUIT_AFTER_MS": "15000"}),
                 ]:

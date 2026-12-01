@@ -54,6 +54,11 @@ struct NativePlaybackOwnerTestAccess {
 };
 class PlayerControllerTestAccess {
 public:
+  static bool previewPending(PlayerController &player) {
+    const auto *scrub = player.nativeScrub();
+    return scrub != nullptr && scrub->in_flight_preview.has_value();
+  }
+
   static void failNative(PlayerController &player) {
     if (player.native_)
       NativePlaybackOwnerTestAccess::fail(static_cast<NativePlaybackOwner &>(*player.native_));
@@ -1453,13 +1458,28 @@ void startSeekScript(PlayerController *player, std::vector<TestSeams::SeekStep> 
     player->previewSeekTo(std::max(0.0, target - 0.5));
     QTimer::singleShot(120, player, [player, target] { player->previewSeekTo(std::max(0.0, target - 0.25)); });
     QTimer::singleShot(240, player, [player, target] { player->previewSeekTo(target); });
-    QTimer::singleShot(360, player, [player, state, target] {
+    const auto release = [player, state, target] {
       player->endScrub(target);
       state->target = target;
       state->issuedMs = state->clock.elapsed();
       state->awaiting = true;
       state->busy = false;
-    });
+    };
+    if (wamEnvironmentTruth("WAM_TEST_SEEK_WAIT_FOR_PREVIEW")) {
+      // The lifetime test needs an actual preview draw before release cancels
+      // the lane. Its launch deadline still fails a preview that never lands.
+      auto *timer = new QTimer(player);
+      QObject::connect(timer, &QTimer::timeout, player, [timer, player, release] {
+        if (!PlayerControllerTestAccess::previewPending(*player)) {
+          timer->stop();
+          timer->deleteLater();
+          release();
+        }
+      });
+      QTimer::singleShot(360, timer, [timer] { timer->start(20); });
+    } else {
+      QTimer::singleShot(360, player, release);
+    }
   });
 }
 
