@@ -670,9 +670,282 @@ void audioLayoutsAndAudioOnlyDescriptors() {
     return valid == layoutOk && (valid || !error.empty());
   });
 }
+
+// W-02 (B395, 9afa2fb): during seek settle the audio consumer's full PCM ring
+// cannot retire a slab until video draws, and the audio backpressure closed
+// the merged read gate, so the video access units the draw needed were never
+// read: a commit-seek deadlock. Rule: whatever the interleaving of audio and
+// video samples, while the audio consumer stays backpressured inside the
+// seek-settle window, every video sample ahead of the kLaneReadAheadEvents-th
+// audio sample (the bounded audio lane full) reaches the video consumer, in
+// source order, and only once that lane is full does the dispatcher wait on
+// the audio consumer.
+void seekSettleReadsPastStuckAudio() {
+  forAll("W-02 seek settle keeps feeding video past stuck audio", 0xB4801, 600,
+         [](Random& random, std::ostream& describe) {
+    constexpr std::size_t kLane = NativeMediaDispatcher::kLaneReadAheadEvents;
+    auto destructions = std::make_shared<std::atomic<std::uint64_t>>(0);
+    std::vector<MediaSourceReadResult> events;
+    std::vector<std::uint8_t> wantVideo;
+    std::size_t audioSeen = 0;
+    const auto count = random.range(10, 120);
+    const auto audioShare = static_cast<std::uint32_t>(random.range(1, 9));
+    describe << count << " samples, audio " << audioShare << "/10:";
+    for (std::int64_t index = 0; index < count; ++index) {
+      const bool video = !random.chance(audioShare, 10);
+      const auto id = static_cast<std::uint8_t>(index);
+      describe << (video ? 'v' : 'a');
+      events.emplace_back(sample(video ? MediaSampleKind::EncodedVideo
+                                       : MediaSampleKind::EncodedAudio,
+                                 video ? 1U : 2U, id, destructions));
+      if (!video) {
+        ++audioSeen;
+      } else if (audioSeen < kLane) {
+        wantVideo.push_back(id);
+      }
+    }
+    TestRig rig = makeRig(std::move(events));
+    openRig(rig);
+    rig.audio->capacityResult = NativeMediaConsumeResult::Backpressure;
+    rig.audio->sampleResults.assign(1000,
+                                    NativeMediaConsumeResult::Backpressure);
+    NativeMediaDispatcherStep last{};
+    for (int step = 0; step < 2000; ++step) {
+      last = rig.dispatcher->step(true);
+      if (last.wait != NativeMediaDispatcherWait::CallAgain) {
+        break;
+      }
+    }
+    describe << "; video got " << rig.video->acceptedBytes.size() << " of "
+             << wantVideo.size() << ", wait " << static_cast<int>(last.wait);
+    const bool audioStuck = audioSeen >= kLane;
+    return rig.video->acceptedBytes == wantVideo &&
+           (audioStuck ? last.wait == NativeMediaDispatcherWait::AudioConsumer
+                       : true);
+  });
+}
+
+// F-12 (B189 dispatcher half, a6f9bbf): a backend configuration refusal was
+// terminal, so a three-track file whose first two tracks were unplayable never
+// played its third. Rule: for any pattern of backend verdicts over the tracks
+// the source can describe, an automatic open retries in order and becomes
+// Ready on the first track the backend accepts (having retried exactly the
+// tracks before it), and declines the file -- never a dispatcher failure --
+// when none is accepted; an explicit request opens that track or fails naming
+// it, without asking the source to retry.
+void backendRefusalsRetryTheNextTrack() {
+  forAll("F-12 backend refusals retry the next describable track", 0xB3130,
+         600, [](Random& random, std::ostream& describe) {
+    const int tracks = static_cast<int>(random.range(2, 6));
+    std::vector<MediaTrackId> ids;
+    std::vector<bool> accepts(16, false);
+    for (int index = 0; index < tracks; ++index) {
+      const auto id = static_cast<MediaTrackId>(2 + index);
+      ids.push_back(id);
+      accepts[id] = random.chance(1, 3);
+      describe << id << (accepts[id] ? "+ " : "- ");
+    }
+    const auto build = [&](MediaTrackId selected) {
+      auto value = std::make_shared<MediaSourceDescriptor>(*descriptor());
+      value->tracks.resize(1);
+      for (const MediaTrackId id : ids) {
+        MediaTrackDescriptor track = audioTrack();
+        track.id = id;
+        value->tracks.push_back(track);
+      }
+      value->inventory.audio = static_cast<std::uint8_t>(ids.size());
+      value->inventory.total = static_cast<std::uint8_t>(ids.size() + 1);
+      value->selectedAudio = selected;
+      return std::shared_ptr<const MediaSourceDescriptor>(std::move(value));
+    };
+    TestRig rig = makeRigWithDescriptor(build(ids[0]), {});
+    for (std::size_t index = 1; index < ids.size(); ++index) {
+      rig.source->retryDescriptors.push_back(build(ids[index]));
+    }
+    FakeConsumerState* audio = rig.audio.get();
+    audio->allowOpenReset = true;
+    audio->configureHook = [audio, &accepts]() {
+      audio->configureResult = accepts[audio->configuredTrack]
+                                   ? NativeMediaConsumeResult::Accepted
+                                   : NativeMediaConsumeResult::Unsupported;
+    };
+    auto options = requiredAvOptions();
+    const bool explicitRequest = random.chance(1, 4);
+    if (explicitRequest) options.selection.preferredAudio = ids[0];
+    describe << (explicitRequest ? "explicit" : "automatic");
+    const auto opened = rig.dispatcher->openLocalFile("tracks.mkv", options, 1);
+    const bool ready = opened.status == NativeMediaDispatcherOpenStatus::Ready;
+    describe << " -> status " << static_cast<int>(opened.status) << ", "
+             << rig.source->rejectedTracks.size() << " retries";
+    if (explicitRequest) {
+      return rig.source->rejectedTracks.empty() && ready == accepts[ids[0]] &&
+             (ready || contains(rig.dispatcher->failureMessage(),
+                                "track " + std::to_string(ids[0])));
+    }
+    std::size_t first = 0;
+    while (first < ids.size() && !accepts[ids[first]]) ++first;
+    const std::vector<MediaTrackId> refused(ids.begin(), ids.begin() + first);
+    if (first == ids.size()) {
+      return !ready && rig.source->rejectedTracks == refused &&
+             rig.dispatcher->stats().refusal ==
+                 MediaRefusalClass::AudioTrackRetryExhausted &&
+             rig.dispatcher->stats().failure ==
+                 NativeMediaDispatcherFailure::None;
+    }
+    return ready && rig.source->rejectedTracks == refused &&
+           rig.dispatcher->descriptor()->selectedAudio == ids[first];
+  });
+}
+
+// SS-10 (B213, 622eb30): in Draining, a blocked audio drain was reported
+// before the video drain ran -- a circular wait (paused audio waits on the
+// covering frame, which only the video EOS drain releases) that hung every
+// seek into a file's last reorder window until the watchdog. Rule: with both
+// drains owed and the audio drain waiting for any number of steps, no step
+// reports BlockedAudio while the video drain is still owed without having
+// pumped it in that same step, the walk never fails, the video drain
+// completes while audio still waits, and the audio drain's completion then
+// exhausts the dispatcher.
+void drainingPumpsVideoBeforeReportingBlockedAudio() {
+  forAll("SS-10 Draining pumps the video drain before a blocked audio drain",
+         0xB6000, 300, [](Random& random, std::ostream& describe) {
+           std::vector<MediaSourceReadResult> events;
+           events.emplace_back(MediaEndOfStream{1, 2});
+           events.emplace_back(MediaEndOfStream{1, 1});
+           events.emplace_back(MediaSourceExhausted{1});
+           TestRig rig = makeRig(std::move(events));
+           rig.audio->endResult = NativeMediaConsumeResult::Draining;
+           rig.video->endResult = NativeMediaConsumeResult::Draining;
+           rig.audio->drainResults.assign(64, NativeMediaConsumerProgress::Quiescing);
+           rig.video->drainResults.assign(64, NativeMediaConsumerProgress::Quiescing);
+           openRig(rig);
+           bool exhaustedSource = false;
+           for (unsigned pass = 0; pass != 8 && !exhaustedSource; ++pass) {
+             exhaustedSource = rig.dispatcher->step().action ==
+                               NativeMediaDispatcherAction::SourceExhausted;
+           }
+           if (!exhaustedSource) {
+             describe << "never reached Draining";
+             return false;
+           }
+           // The video drain: Quiescing/Progress steps, then Done. Past its
+           // script each fake drain answers Done.
+           rig.video->drainResults.clear();
+           for (auto n = random.range(0, 6); n != 0; --n) {
+             rig.video->drainResults.push_back(
+                 random.chance(1, 2) ? NativeMediaConsumerProgress::Quiescing
+                                     : NativeMediaConsumerProgress::Progress);
+           }
+           rig.video->drainResults.push_back(NativeMediaConsumerProgress::Done);
+           rig.video->drainCursor = 0;
+           const auto audioWaits = random.range(1, 12);
+           rig.audio->drainResults.assign(
+               static_cast<std::size_t>(audioWaits),
+               NativeMediaConsumerProgress::Quiescing);
+           rig.audio->drainCursor = 0;
+           describe << "video script " << rig.video->drainResults.size()
+                    << " audio waits " << audioWaits;
+           for (int step = 0; step != 40; ++step) {
+             const bool videoOwed = !rig.dispatcher->stats().videoDrained;
+             const std::uint64_t videoDrains = rig.video->drainCalls;
+             const NativeMediaDispatcherStep result = rig.dispatcher->step();
+             describe << ' ' << static_cast<int>(result.action);
+             if (result.action == NativeMediaDispatcherAction::Failed) {
+               return false;
+             }
+             if (result.action == NativeMediaDispatcherAction::BlockedAudio &&
+                 videoOwed && rig.video->drainCalls == videoDrains) {
+               describe << " blocked audio reported over an unpumped video drain";
+               return false;
+             }
+             if (result.action == NativeMediaDispatcherAction::Exhausted) {
+               return rig.dispatcher->stats().videoDrained;
+             }
+           }
+           describe << " never exhausted";
+           return false;
+         });
+}
+
 }  // namespace
 
+// OW-03 (B177, 9d07ceb): a Stop that landed while the dispatcher was inside a
+// source read was answered as an ordinary Cancel of that generation, so the
+// consumers got an independent Cancel ahead of the owner's retirement and the
+// close ended in a charged quarantine. Rule: for any number of samples ahead
+// of it and any read the Stop interrupts, once retirement cancellation is
+// published no step routes anything (Idle, waiting for a command) and no
+// consumer is cancelled; retire() then retires both consumers exactly once
+// with the owner's invalidation.
+void stopDuringReadKeepsRetirementExact() {
+  forAll("OW-03 a Stop during any read leaves retirement exact", 0xB9600, 300,
+         [](Random& random, std::ostream& describe) {
+    auto destructions = std::make_shared<std::atomic<std::uint64_t>>(0);
+    const int samples = static_cast<int>(random.range(0, 6));
+    std::vector<MediaSourceReadResult> events;
+    for (int i = 0; i < samples; ++i) {
+      const bool video = random.chance(1, 2);
+      MediaSample next =
+          sample(video ? MediaSampleKind::EncodedVideo
+                       : MediaSampleKind::EncodedAudio,
+                 video ? 1 : 2, static_cast<std::uint8_t>(i + 1), destructions);
+      next.presentationTime = {40 * i, 1000};
+      next.decodeTime = next.presentationTime;
+      events.emplace_back(std::move(next));
+    }
+    events.emplace_back(MediaSourceCancelled{1});
+    TestRig rig = makeRig(std::move(events));
+    openRig(rig);
+    const auto interrupted =
+        static_cast<std::uint64_t>(random.range(1, samples + 1));
+    const auto invalidation =
+        static_cast<MediaGeneration>(random.range(2, 1'000'000));
+    describe << samples << " samples, Stop during read " << interrupted
+             << ", invalidation " << invalidation;
+    const std::uint64_t readsBefore = rig.source->readCalls;
+    bool stopped = false;
+    rig.source->duringRead = [&] {
+      if (rig.source->readCalls - readsBefore == interrupted) {
+        rig.dispatcher->requestRetirementCancellation(1);
+        stopped = true;
+      }
+    };
+    for (int step = 0; step < 3 * (samples + 2); ++step) {
+      const bool before = stopped;
+      const auto next = rig.dispatcher->step();
+      if ((stopped && before && (next.action != NativeMediaDispatcherAction::Idle ||
+                                 next.wait != NativeMediaDispatcherWait::Command)) ||
+          (stopped && (rig.video->cancelCalls != 0 || rig.audio->cancelCalls != 0))) {
+        describe << " -> step " << step << " routed after the Stop (cancels "
+                 << rig.video->cancelCalls << '/' << rig.audio->cancelCalls
+                 << ')';
+        return false;
+      }
+    }
+    if (!stopped) {
+      describe << " -> the interrupted read never happened";
+      return false;
+    }
+    auto retired = rig.dispatcher->retire(1, invalidation);
+    for (int i = 0; i < 8 &&
+                    retired.status == NativeMediaDispatcherLifecycleStatus::Pending;
+         ++i) {
+      retired = rig.dispatcher->retire(1, invalidation);
+    }
+    const std::vector<std::pair<MediaGeneration, MediaGeneration>> exact{
+        {1, invalidation}};
+    describe << " -> retire " << static_cast<int>(retired.status);
+    return retired.status == NativeMediaDispatcherLifecycleStatus::Done &&
+           rig.video->retireGenerations == exact &&
+           rig.audio->retireGenerations == exact &&
+           rig.video->cancelCalls == 0 && rig.audio->cancelCalls == 0;
+  });
+}
+
 int main() {
+  drainingPumpsVideoBeforeReportingBlockedAudio();
+  stopDuringReadKeepsRetirementExact();
+  backendRefusalsRetryTheNextTrack();
   sourceVerdictSurvivesUnchanged();
   portRefusalTextSurvivesAndRetiresExactly();
   lanesStayBoundedAndNeverStarveEachOther();
@@ -681,6 +954,7 @@ int main() {
   seekCeilingIsTheLastPresentableFrame();
   scriptedNeverReadsPastItsScript();
   audioLayoutsAndAudioOnlyDescriptors();
+  seekSettleReadsPastStuckAudio();
   if (failures != 0) {
     std::cerr << failures << " dispatcher bug propert(ies) failed\n";
     return EXIT_FAILURE;
