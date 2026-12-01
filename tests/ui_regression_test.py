@@ -280,10 +280,12 @@ elif case == 'editortheme':
 
     def snapshots(name, commands, ms=3500):
         script = ','.join(['action:0:openEditor@900', 'editortheme@150'] + commands)
-        log, reports, _ = run(name, [], script, ms=ms, home=home)
+        log, reports, _ = run(name, [], script, ms=ms, home=home, WAM_TEST_ALL_WINDOW_GEOMETRY=1)
         check('no menu item' not in log and 'AppMenuBar.qml:' not in log, 'editor menu bindings resolve when focus changes')
         rows = of(reports, 'test_editor_theme')
         check(rows, 'the editor window exposes its resolved palette')
+        check(all(row.get('windowsParked') for row in rows),
+              'visible native windows keep the parked frame and stay behind the active app')
         return rows
 
     # A single cached waveform must follow the palette on the next paint.

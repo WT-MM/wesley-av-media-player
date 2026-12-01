@@ -1317,6 +1317,7 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO)
 endif()
 
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
+  add_test(NAME parked_launch COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/parked_launch_test.py")
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
   foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle editor editortheme editorviewer editorgestures editortracks editorcuts editorv3 editora11y editorlayers editorqueue editorkeyboard editoredit editorfxagree editordocs editorinterchange editorscale editoracceptance openseek playseek)

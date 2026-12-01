@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <optional>
 
@@ -634,13 +635,40 @@ bool interactiveResizeActive(QWindow *window) {
   return lock.armed && lock.window == nsWindow;
 }
 
+// AppKit constrains a titled window into the work area when it first orders
+// it in, even after Qt has positioned it. Keep the requested top-left corner
+// through that pass without shrinking the editor or a size-sensitive test.
+static NSRect parkedTestFrame(NSRect frame, const QRect &requested) {
+  NSScreen *primary = NSScreen.screens.firstObject;
+  if (!primary)
+    return frame;
+  const NSRect desktop = primary.frame;
+  const NSRect work = primary.visibleFrame;
+  frame.origin.x = std::min<CGFloat>(requested.x(), NSMaxX(work) - 13);
+  const CGFloat top = std::max<CGFloat>(NSMaxY(desktop) - requested.y(), NSMinY(work) + 13);
+  frame.origin.y = top - NSHeight(frame);
+  return frame;
+}
+
 void adoptBackgroundLaunchPolicy() {
   NSApplication *application = NSApp;
   if (application == nil)
     return;
-  // Accessory, not Prohibited: Prohibited forbids windows outright, which
-  // would take the drawn frames the measurement is made of away with the
-  // focus steal.
+  if (const auto *seams = wam::qt::testSeams(); seams && seams->allWindowGeometry) {
+    [application setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    if (seams->geometry) {
+      // Installed once, before any windows exist, only in this telemetry
+      // process. AppKit calls this hook for panels as well as regular windows.
+      const QRect requested = *seams->geometry;
+      Method constrain = class_getInstanceMethod(NSWindow.class, @selector(constrainFrameRect:toScreen:));
+      method_setImplementation(constrain, imp_implementationWithBlock(
+          ^NSRect(NSWindow *, NSRect proposed, NSScreen *) {
+            return parkedTestFrame(proposed, requested);
+          }));
+    }
+    return;
+  }
+  // Background-only telemetry clients retain the accessory policy.
   [application setActivationPolicy:NSApplicationActivationPolicyAccessory];
 
   // Self-correcting guard, and it is not belt-and-braces: measured, the policy
@@ -759,12 +787,36 @@ void installApplicationHideObserver(std::function<void()> handler) {
               }];
 }
 
-void orderFrontWithoutActivating(QWindow *window) {
+void orderBehindUserWindows(QWindow *window) {
   NSWindow *nsWindow = nsWindowFor(window);
   if (nsWindow == nil)
     return;
-  nsWindow.level = NSFloatingWindowLevel;
-  [nsWindow orderFrontRegardless];
+  nsWindow.level = NSNormalWindowLevel - 1;
+  if (const auto *seams = wam::qt::testSeams(); seams && seams->allWindowGeometry && seams->geometry) {
+    // Ordering can itself constrain the frame. Reveal it only at the verified
+    // native position, including the first show of a newly created panel.
+    const CGFloat opacity = nsWindow.alphaValue;
+    nsWindow.alphaValue = 0;
+    nsWindow.animationBehavior = NSWindowAnimationBehaviorNone;
+    [nsWindow setFrame:parkedTestFrame(nsWindow.frame, *seams->geometry) display:NO];
+    [nsWindow orderBack:nil];
+    if (!framesMatch(nsWindow.frame, parkedTestFrame(nsWindow.frame, *seams->geometry))) {
+      qCritical("Could not park a background test window");
+      std::exit(EXIT_FAILURE);
+    }
+    nsWindow.alphaValue = opacity;
+    return;
+  }
+  [nsWindow orderBack:nil];
+}
+
+bool backgroundWindowsParked(const QRect &requested) {
+  for (NSWindow *window in NSApp.windows) {
+    if (window.visible && (window.level >= NSNormalWindowLevel ||
+                           !framesMatch(window.frame, parkedTestFrame(window.frame, requested))))
+      return false;
+  }
+  return !NSApp.active;
 }
 
 bool captureWindowToFile(QWindow *window, const QString &path) {
@@ -1220,6 +1272,8 @@ void MacWindowChrome::reclampVividBoost() {
 // ------------------------------------------------------------- theater dim
 
 void MacWindowChrome::setTheaterDim(bool enabled, qreal opacity) {
+  if (const auto *seams = testSeams(); seams && seams->background && seams->allWindowGeometry)
+    return;
   if (theaterDim_ == nullptr) {
     if (!enabled)
       return; // Nothing built, nothing to take down.
