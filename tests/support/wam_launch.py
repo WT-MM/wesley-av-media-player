@@ -35,7 +35,7 @@ def seam_env(home, run_id=None, asset_sha256='0' * 64, candidate_id='1' * 64, **
     shell would silently change the run."""
     env = {k: v for k, v in os.environ.items() if not k.startswith('WAM_')}
     env.update(identity_env(run_id, asset_sha256, candidate_id), HOME=str(home),
-               WAM_TEST_BACKGROUND='1', WAM_TEST_MUTED='1',
+               XDG_CONFIG_HOME=str(Path(home) / '.config'), WAM_TEST_BACKGROUND='1', WAM_TEST_MUTED='1',
                WAM_TEST_GEOMETRY='480x270+2400+1000')
     env.update({key: str(value) for key, value in extra.items()})
     return env

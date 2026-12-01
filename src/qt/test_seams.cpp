@@ -27,6 +27,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStyleHints>
 #include <QTimer>
 #include <QVariantMap>
@@ -1600,8 +1601,12 @@ void armTestSeamsBeforeApplication() {
 void armTestSeamsAfterApplication() {
   // NSApp exists and no window is shown: the accessory policy costs no
   // visible activation flicker here.
-  if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background)
+  if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
+    // CFPreferences reads the logged-in user's editor layout even with the
+    // launcher's isolated HOME. Keep QtCore.Settings in that home's INI file.
+    QSettings::setDefaultFormat(QSettings::IniFormat);
     macos_window_chrome::adoptBackgroundLaunchPolicy();
+  }
 }
 
 void startTestSeams(QGuiApplication &app, WindowManager &windows, PlayerWindow &first, UrlResolver resolve) {
