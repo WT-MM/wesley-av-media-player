@@ -189,6 +189,31 @@ int main() {
   }
 
   {
+    wam::StateStore saved(path);
+    saved.remember("last", 42);
+    require(saved.save(), "save the truncation fixture");
+    bool rejected_all = true;
+    for (auto size = std::filesystem::file_size(path); size > 0; --size) {
+      std::filesystem::resize_file(path, size - 1);
+      wam::StateStore truncated(path);
+      if (truncated.load() || !truncated.dirty() ||
+          !truncated.state().positions.empty()) {
+        rejected_all = false;
+        break;
+      }
+    }
+    expect(rejected_all, "every proper prefix of a saved snapshot requires repair");
+  }
+
+  {
+    std::ofstream(path) << "volume 64\nseek_step 2";
+    wam::StateStore legacy(path);
+    expect(!legacy.load() && legacy.state().volume == 64 &&
+               legacy.state().seek_step_seconds == wam::PersistentState{}.seek_step_seconds,
+           "only complete preferences are recovered from a torn legacy record");
+  }
+
+  {
     wam::StateStore first_writer(path), second_writer(path);
     first_writer.remember("first", 10);
     second_writer.remember("second", 20);

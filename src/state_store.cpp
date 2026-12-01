@@ -23,16 +23,18 @@ namespace {
 constexpr std::size_t kMaxLineBytes =
     2U * StateStore::kMaxSourceBytes + 128U;
 constexpr std::size_t kMaxRecords = StateStore::kMaxPositions + 32U;
-// save() writes nine preference records plus one record per position, each
+constexpr std::string_view kSnapshotHeader = "wam-state 1";
+constexpr std::string_view kSnapshotEnd = "end-state";
+// save() writes two framing lines, nine preferences and one record per position, each
 // position as `position "<escaped source>" <seconds>`. Everything it can emit
 // must fit the budgets load() enforces, or a file this build wrote would be
 // refused by this build.
-constexpr std::size_t kSavedPreferenceRecords = 9U;
-static_assert(kMaxRecords >= StateStore::kMaxPositions + kSavedPreferenceRecords);
+constexpr std::size_t kSavedFixedRecords = 11U;
+static_assert(kMaxRecords >= StateStore::kMaxPositions + kSavedFixedRecords);
 static_assert(kMaxLineBytes >=
               9U + 2U + 2U * StateStore::kMaxSourceBytes + 1U + 32U);
 static_assert(StateStore::kMaxFileBytes >=
-              (StateStore::kMaxPositions + kSavedPreferenceRecords) *
+              (StateStore::kMaxPositions + kSavedFixedRecords) *
                   (kMaxLineBytes + 1U));
 
 bool lineSafeSource(std::string_view source) noexcept {
@@ -264,6 +266,8 @@ bool StateStore::load() {
   PersistentState loaded;
   std::size_t position_records = 0;
   std::size_t record_count = 0;
+  bool framed = false;
+  bool saw_end = false;
   std::uintmax_t bytes_read = 0;
   std::array<char, kMaxLineBytes + 1U> line_buffer{};
 
@@ -280,27 +284,33 @@ bool StateStore::load() {
     }
     bytes_read += extracted_bytes;
 
-    if (input.fail() && !input.eof()) {
-      // A record exceeded the fixed line buffer. Do not scan the remainder of
-      // an attacker-controlled line looking for a delimiter.
+    if (input.fail() || input.eof()) {
+      // All writers terminate every record. Even a parseable final digit may
+      // be the first digit of a value that was cut short.
       valid = false;
       break;
     }
 
-    std::size_t line_size = static_cast<std::size_t>(extracted);
-    if (!input.eof() && line_size > 0U) --line_size;  // getline consumed '\n'.
+    const auto line_size = static_cast<std::size_t>(extracted) - 1;  // Exclude LF.
     if (std::memchr(line_buffer.data(), '\0', line_size) != nullptr) {
       valid = false;
       break;
     }
     ++record_count;
-    if (!parseRecord(
-            std::string_view(line_buffer.data(), line_size), loaded,
-            position_records))
+    std::string_view line(line_buffer.data(), line_size);
+    if (line.ends_with('\r')) line.remove_suffix(1);
+    if (record_count == 1 && line == kSnapshotHeader) {
+      framed = true;
+    } else if (saw_end) {
       valid = false;
+    } else if (framed && line == kSnapshotEnd) {
+      saw_end = true;
+    } else if (!parseRecord(line, loaded, position_records)) {
+      valid = false;
+    }
   }
 
-  if (input.bad()) valid = false;
+  if (input.bad() || record_count == 0 || (framed && !saw_end)) valid = false;
   if (record_count == kMaxRecords && input.peek() != std::char_traits<char>::eof())
     valid = false;
 
@@ -345,6 +355,7 @@ bool StateStore::save() const {
   {
     std::ofstream output(temporary, std::ios::trunc);
     output.imbue(std::locale::classic());
+    output << kSnapshotHeader << '\n';
     output << "volume " << snapshot.volume << '\n';
     output << "profile " << snapshot.performance_profile << '\n';
     output << "restore " << (snapshot.restore_positions ? 1 : 0) << '\n';
@@ -362,6 +373,7 @@ bool StateStore::save() const {
     for (const auto* entry : oldest_first)
       output << "position " << std::quoted(entry->first) << ' '
              << entry->second.seconds << '\n';
+    output << kSnapshotEnd << '\n';
     output.close();
     written = static_cast<bool>(output);
   }
