@@ -93,6 +93,9 @@ class EditorMediaArt::Worker final : public QObject {
   std::deque<Job> queue_;
   int running_ = 0;
   QHash<QProcess *, Job> processes_;
+  // A waveform has three sibling files with the same cache key. Aliased
+  // bin rows can share them. Drop their request guards after eviction.
+  QHash<QString, QHash<quint32, QString>> published_;
 };
 
 QString EditorMediaArt::cacheDirectory() {
@@ -237,6 +240,7 @@ void EditorMediaArt::Worker::request(std::uint32_t media, const QString &path, b
 
 void EditorMediaArt::Worker::cancel(quint64 generation) {
   generation_ = generation;
+  published_.clear();
   queue_.clear();
   const auto running = processes_.keys();
   processes_.clear();
@@ -386,6 +390,7 @@ void EditorMediaArt::Worker::publish(const Job &job) {
     raw = job.output;
     raw.replace(QStringLiteral("-wave.png"), QStringLiteral("-peaks.bin"));
   }
+  published_[QFileInfo(job.output).fileName().section('-', 0, 0)].insert(job.media, job.path);
   QMetaObject::invokeMethod(owner_, [owner = owner_, job, generation = generation_, entry, raw] {
     if (generation != owner->generation_ || owner->paths_.value(job.media) != job.path) return;
     const QString key = QString::number(job.media);
@@ -408,9 +413,17 @@ void EditorMediaArt::Worker::evict() {
   std::vector<std::uint8_t> marks(files.size());
   if (wam_cache_evict(sizes.data(), used.data(), sizes.size(), std::uint64_t(kCacheBudgetBytes), marks.data()) == 0)
     return;
-  for (qsizetype i = 0; i < files.size(); ++i)
-    if (marks[std::size_t(i)] != 0)
-      QFile::remove(files[i].absoluteFilePath());
+  QHash<quint32, QString> invalid;
+  for (qsizetype i = 0; i < files.size(); ++i) {
+    if (marks[std::size_t(i)] && QFile::remove(files[i].absoluteFilePath()))
+      invalid.insert(published_.take(files[i].fileName().section('-', 0, 0)));
+  }
+  if (!invalid.isEmpty())
+    QMetaObject::invokeMethod(owner_, [owner = owner_, generation = generation_, invalid] {
+      if (owner->generation_ != generation) return;
+      for (auto it = invalid.cbegin(); it != invalid.cend(); ++it)
+        if (owner->paths_.value(it.key()) == it.value()) owner->paths_.remove(it.key());
+    });
 }
 
 } // namespace wam::qt

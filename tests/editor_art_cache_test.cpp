@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QStandardPaths>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -75,6 +76,42 @@ int main(int argc, char** argv) {
   }
   QFile::remove(cache + "0-wave.png");
   if (!images.requestImage("0-wave.png", nullptr, {}).isNull()) return 1;
+  // A published waveform can fall out of the disk cache before this
+  // project closes. Reentering its lane must generate the missing sheet.
+  if (!QStandardPaths::findExecutable("ffmpeg").isEmpty()) {
+    const auto wave = QByteArray::fromHex("524946462400000057415645666d74201000000001000100"
+                                         "401f0000401f0000010008006461746100000000");
+    const auto makeSource = [&](const QString& name) {
+      QFile file(home.filePath(name));
+      QByteArray header = wave;
+      header[4] = 0x24; header[5] = 0x04;  // RIFF length: 36 + 1024
+      header[41] = 0x04;                   // data length: 1024
+      return file.open(QIODevice::WriteOnly) && file.write(header) == 44 &&
+             file.write(QByteArray(1024, char(128))) == 1024;
+    };
+    if (!makeSource("a.wav") || !makeSource("b.wav")) return 1;
+    const auto first = home.filePath("a.wav");
+    art.request(101, first, false, true, 0.128);
+    const auto sheetPath = [&] {
+      const auto url = art.art().value("101").toMap().value("waveLight").toString();
+      return url.isEmpty() ? QString{} : cache + url.section('/', -1);
+    };
+    if (!waitFor([&] { return !sheetPath().isEmpty(); })) return 1;
+    const auto published = sheetPath();
+    QFile filler(cache + "cache-pressure");
+    if (!filler.open(QIODevice::WriteOnly) || !filler.resize(EditorMediaArt::kCacheBudgetBytes) ||
+        !filler.setFileTime(QDateTime::currentDateTime().addDays(1), QFileDevice::FileModificationTime)) return 1;
+    filler.close();
+    art.request(102, home.filePath("b.wav"), false, true, 0.128);
+    if (!waitFor([&] { return !QFileInfo::exists(published); }) || !filler.remove()) return 1;
+    if (!waitFor([&] {
+          art.request(101, first, false, true, 0.128);
+          return QFileInfo::exists(published);
+        })) {
+      std::fprintf(stderr, "evicted waveform was not regenerated on reentry\n");
+      return 1;
+    }
+  }
   art.cancel();
   if (art.residentPeakBytes() || art.peaks(1) || !art.art().isEmpty()) return 1;
   std::puts("Peak pairs are loaded on demand, evicted by bytes and recovered from disk.");
