@@ -146,6 +146,7 @@ def measure(options, clips, tracks, media):
         assert scrubs >= options.soak * 5 and result['scrub_draws'] >= options.soak, result
         assert max(values[1:]) - values[0] < 32, result
     if options.budget:
+        assert video is not None and result['scrub_draw_ms'] is not None, result
         assert 0 < active_decoders <= 1 and gap_decoders == 0, result
         assert idle is not None and idle < 10, result
         assert all(r['max_lane_rows'] <= 64 for r in measurements), result
@@ -177,5 +178,6 @@ if __name__ == '__main__':
                     '-t', '6', '-an', '-c:v', 'libx264', '-g', '30', '-preset', 'ultrafast', str(media)], check=True)
     if opts.budget and not opts.analyze_existing:
         probe_budget(opts, media)
-    for count, lanes in opts.size or [(10, 4), (1000, 16), (20000, 64)]:
+    matrix = [(count, lanes) for count in (10, 1000, 20000) for lanes in (4, 16, 64)]
+    for count, lanes in opts.size or matrix:
         measure(opts, count, lanes, media)
