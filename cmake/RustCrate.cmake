@@ -82,6 +82,7 @@ function(wam_add_rust_crate name crate_dir)
     COMMAND ${environment} "${WAM_CARGO}" build --quiet ${flags} ${WAM_RUST_PROFILE_FLAG} ${target_flag}
       --manifest-path "${manifest}"
     DEPENDS ${sources} ${depends}
+    WORKING_DIRECTORY "${crate_dir}"
     COMMENT "Building the ${name} Rust crate" VERBATIM)
   add_custom_target(wam_rust_${name}_build DEPENDS "${library}")
   add_library(wam_rust_${name} INTERFACE)
@@ -96,12 +97,12 @@ function(wam_add_rust_crate name crate_dir)
   endif()
   if(BUILD_TESTING)
     add_test(NAME ${name}_rust COMMAND ${environment} "${WAM_CARGO}" test --quiet ${flags} --manifest-path "${manifest}")
-    set_tests_properties(${name}_rust PROPERTIES TIMEOUT 600)
+    set_tests_properties(${name}_rust PROPERTIES TIMEOUT 600 WORKING_DIRECTORY "${crate_dir}")
     if(WAM_RUST_LINT)
       string(JOIN " " shell_flags ${flags})
       add_test(NAME ${name}_rust_lint COMMAND ${environment} sh -c
         "'${WAM_CARGO}' fmt --check --manifest-path '${manifest}' && '${WAM_CARGO}' clippy --quiet ${shell_flags} --all-targets --manifest-path '${manifest}' -- -D warnings")
-      set_tests_properties(${name}_rust_lint PROPERTIES TIMEOUT 600)
+      set_tests_properties(${name}_rust_lint PROPERTIES TIMEOUT 600 WORKING_DIRECTORY "${crate_dir}")
     endif()
   endif()
 endfunction()

@@ -5,6 +5,7 @@
 find_package(Qt6 6.10 REQUIRED COMPONENTS
   Core
   Gui
+  Network
   Qml
   Quick
   QuickControls2
@@ -76,6 +77,13 @@ set(WAM_APP_SOURCES
   src/qt/editor_media_art.cpp
   src/qt/editor_media_art.hpp
 )
+
+if(UNIX)
+  wam_add_rust_crate(wam_terminal "${PROJECT_SOURCE_DIR}/src/editor/terminal")
+  if(BUILD_TESTING)
+    set_tests_properties(wam_terminal_rust PROPERTIES ENVIRONMENT "SHELL=/bin/sh")
+  endif()
+endif()
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
 target_link_libraries(wam PRIVATE wam_app_core wam_rust_wam_editor_core)

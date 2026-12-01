@@ -1,0 +1,12 @@
+[package]
+name = "wam_terminal"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+libc = "=0.2.177"
+vt100 = "=0.16.2"
