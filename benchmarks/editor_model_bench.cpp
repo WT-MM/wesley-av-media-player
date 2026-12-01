@@ -51,7 +51,8 @@ std::size_t measure(const char* op, F run) {
   std::printf(" %s=%.3fms/%zu", op, ms, count);
   if ((std::string_view(op) == "trim" || std::string_view(op) == "undo" ||
        std::string_view(op) == "head trim" || std::string_view(op) == "ripple head" ||
-       std::string_view(op) == "ripple" || std::string_view(op) == "insert") && count > 64) {
+       std::string_view(op) == "ripple" || std::string_view(op) == "insert" ||
+       std::string_view(op) == "lift" || std::string_view(op) == "ripple delete") && count > 64) {
     std::fprintf(stderr, "local edit allocated %zu times (budget 64)\n", count);
     std::exit(1);
   }
@@ -88,6 +89,17 @@ int main() {
       if (!p.undo()) return 1;
       measure("ripple", [&] { return p.rippleTrimEnd(id, -kTicksPerSecond); });
       measure("insert", [&] { return p.appendClip(0, 1, 0, kTicksPerSecond).has_value(); });
+      const auto lane = [&]() -> const Track& { return p.timeline().tracks.front(); };
+      const auto original = lane().clips.front();
+      const auto following = lane().clips[1];
+      for (const bool ripple : {false, true}) {
+        measure(ripple ? "ripple delete" : "lift", [&] {
+          return p.removeClips({id}, ripple) && !p.findClip(id);
+        });
+        if (lane().clips.front().id != following.id ||
+            lane().clips.front().start != following.start - (ripple ? original.duration() : 0)) return 1;
+        if (!p.undo() || !p.clip(id) || *p.clip(id) != original || lane().clips[1] != following) return 1;
+      }
       measure("serialize", [&] { return !serialize(p.timeline()).empty(); });
       std::puts("");
     }

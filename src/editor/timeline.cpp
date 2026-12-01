@@ -1489,6 +1489,14 @@ std::optional<std::vector<std::uint32_t>> Project::overwriteClips(const std::vec
 }
 
 bool Project::removeClips(const std::vector<std::uint32_t>& requested, bool ripple) {
+  if (valid_ && requested.size() == 1) {
+    const auto ref = findClip(requested.front());
+    if (!ref) return false;
+    const auto& track = timeline_.tracks[ref->track];
+    const auto& clip = track.clips[ref->index];
+    if (!clip.link && track.transitions.empty() && (!ripple || simpleRipple(ref->track)))
+      return localEdit({*ref, true, std::nullopt, ripple ? -clip.duration() : 0, timeline_.next_id});
+  }
   // A clip goes with its linked partner.
   std::vector<std::uint32_t> expanded = requested;
   for (const std::uint32_t id : requested)
