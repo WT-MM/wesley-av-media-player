@@ -39,6 +39,13 @@ def seam_env(home, run_id=None, asset_sha256='0' * 64, candidate_id='1' * 64, **
                WAM_TEST_GEOMETRY=os.environ.get('WAM_TEST_GEOMETRY', '480x270+2400+1000'),
                WAM_TEST_ALL_WINDOW_GEOMETRY=os.environ.get('WAM_TEST_ALL_WINDOW_GEOMETRY', '1'))
     env.update({key: str(value) for key, value in extra.items()})
+    # Keep a geometry-sensitive test's width and height. A caller parking
+    # every window supplies the position, including for secondary windows.
+    if env.get('WAM_TEST_ALL_WINDOW_GEOMETRY') == '1' and os.environ.get('WAM_TEST_GEOMETRY'):
+        size = env['WAM_TEST_GEOMETRY'].split('+', 1)[0]
+        position = os.environ['WAM_TEST_GEOMETRY'].partition('+')[2]
+        if position:
+            env['WAM_TEST_GEOMETRY'] = size + '+' + position
     return env
 
 

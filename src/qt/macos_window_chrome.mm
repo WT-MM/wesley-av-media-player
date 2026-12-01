@@ -310,6 +310,17 @@ std::optional<NSRect> normalizedFrame(NSRect frame) {
   return frame;
 }
 
+// A test can exercise the real zoom animation and its restore frame while
+// keeping the top-left corner parked throughout the resize.
+NSRect parkedResize(NSWindow *window, NSRect frame) {
+  const auto* seams = wam::qt::testSeams();
+  if (seams && seams->background && seams->allWindowGeometry && seams->geometry) {
+    frame.origin.x = NSMinX(window.frame);
+    frame.origin.y = NSMaxY(window.frame) - NSHeight(frame);
+  }
+  return frame;
+}
+
 // Every *instant* frame change this file hands to AppKit goes through here.
 //
 // Re-entrancy: -setFrame: makes Qt re-lay-out the QML scene synchronously,
@@ -328,7 +339,7 @@ std::optional<NSRect> normalizedFrame(NSRect frame) {
 bool applyWindowFrame(NSWindow *nsWindow, NSRect frame, bool &inFlight) {
   if (!nsWindow || inFlight)
     return false;
-  const std::optional<NSRect> normalized = normalizedFrame(frame);
+  const std::optional<NSRect> normalized = normalizedFrame(parkedResize(nsWindow, frame));
   if (!normalized)
     return false;
 
@@ -368,7 +379,7 @@ bool applyWindowFrameAnimated(NSWindow *nsWindow, NSRect frame,
                               const std::shared_ptr<bool> &inFlight) {
   if (!nsWindow || *inFlight)
     return false;
-  const std::optional<NSRect> normalized = normalizedFrame(frame);
+  const std::optional<NSRect> normalized = normalizedFrame(parkedResize(nsWindow, frame));
   if (!normalized)
     return false;
 

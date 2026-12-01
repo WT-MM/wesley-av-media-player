@@ -1,3 +1,4 @@
+#include "support/parked_gl_window.hpp"
 #include "support/expect.hpp"
 #include "support/process_wait.hpp"
 #include "qt/macos/qt_gl_video_item.hpp"
@@ -645,7 +646,7 @@ Item {
               faultCase == QStringLiteral("worker-poll") ||
               faultCase == QStringLiteral("synchronization") ||
               faultCase == QStringLiteral("update-callback"));
-    window.show();
+    wam::test::showGlWindow(window);
     window.requestUpdate();
     REQUIRE(spinUntil([&] { return window.isSceneGraphInitialized(); },
                         5000));
@@ -907,7 +908,7 @@ Item {
     return EXIT_SUCCESS;
   }
 
-  window.show();
+  wam::test::showGlWindow(window);
   window.requestUpdate();
   REQUIRE(spinUntil([&] { return window.isSceneGraphInitialized(); }, 5000));
   REQUIRE(window.rendererInterface()->graphicsApi() ==
@@ -1674,7 +1675,7 @@ Item {
     std::cout << "Qt OpenGL ordered retirement accounting passed\n";
     return EXIT_SUCCESS;
   }
-  window.show();
+  wam::test::showGlWindow(window);
   window.requestUpdate();
   REQUIRE(spinUntil(
       [&] {
@@ -1849,7 +1850,7 @@ Item {
   migrationWindow.setColor(Qt::black);
   migrationWindow.setPersistentSceneGraph(false);
   migrationWindow.setPersistentGraphics(false);
-  migrationWindow.show();
+  wam::test::showGlWindow(migrationWindow);
   migrationWindow.requestUpdate();
   REQUIRE(spinUntil(
       [&] { return migrationWindow.isSceneGraphInitialized(); }, 5000));

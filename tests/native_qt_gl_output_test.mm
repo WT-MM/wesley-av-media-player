@@ -1,3 +1,4 @@
+#include "support/parked_gl_window.hpp"
 #include "support/expect.hpp"
 #include "support/process_wait.hpp"
 #include "qt/macos/native_qt_gl_output.hpp"
@@ -883,7 +884,7 @@ int main(int argc, char** argv) {
   window.setColor(Qt::black);
   window.setPersistentSceneGraph(false);
   window.setPersistentGraphics(false);
-  window.show();
+  wam::test::showGlWindow(window);
   window.requestUpdate();
   REQUIRE(spinUntil([&] { return window.isSceneGraphInitialized(); }));
   REQUIRE(window.rendererInterface()->graphicsApi() ==
