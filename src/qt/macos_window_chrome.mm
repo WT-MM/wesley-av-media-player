@@ -752,7 +752,11 @@ bool backgroundWindowsParked() {
     if (!window.visible) continue;
     NSRect expected = window.frame;
     expected.origin = NSMakePoint(corner.x, corner.y - NSHeight(expected));
-    if (window.level >= NSNormalWindowLevel || !framesMatch(window.frame, expected)) return false;
+    if (window.level >= NSNormalWindowLevel || !framesMatch(window.frame, expected)) {
+      NSLog(@"Background window %@ has frame %@ level %ld, expected %@ below normal",
+            window.className, NSStringFromRect(window.frame), (long)window.level, NSStringFromRect(expected));
+      return false;
+    }
   }
   return !NSApp.active;
 }

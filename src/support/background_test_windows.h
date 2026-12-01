@@ -32,6 +32,14 @@ static inline void WAMInstallBackgroundWindowParking(void) {
     // Qt creates the player, dialogs and popup windows through different
     // paths. Apply the rule at AppKit's ordering and frame boundaries so a
     // newly realized or subsequently resized window never crosses the desktop.
+    // AppKit also constrains titled windows internally while ordering them.
+    // Preserve the requested size and parked corner through that final pass.
+    Method constrain = class_getInstanceMethod(NSWindow.class, @selector(constrainFrameRect:toScreen:));
+    method_setImplementation(constrain, imp_implementationWithBlock(^(NSWindow *, NSRect frame, NSScreen *) {
+      frame.origin = NSMakePoint(corner.x, corner.y - NSHeight(frame));
+      return frame;
+    }));
+
     SEL frameSel = @selector(setFrame:display:);
     Method frameMethod = class_getInstanceMethod(NSWindow.class, frameSel);
     typedef void (*SetFrame)(NSWindow *, SEL, NSRect, BOOL);
