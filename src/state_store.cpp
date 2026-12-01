@@ -1,5 +1,7 @@
 #include "state_store.hpp"
 
+#include "jobs.hpp"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -337,10 +339,11 @@ bool StateStore::save() const {
   std::error_code error;
   std::filesystem::create_directories(path_.parent_path(), error);
   if (error) return false;
-  const auto temporary = path_.string() + ".tmp";
+  const auto temporary = reserveExportStagingFile(path_, nullptr);
+  if (temporary.empty()) return false;
+  bool written = false;
   {
     std::ofstream output(temporary, std::ios::trunc);
-    if (!output) return false;
     output.imbue(std::locale::classic());
     output << "volume " << snapshot.volume << '\n';
     output << "profile " << snapshot.performance_profile << '\n';
@@ -359,17 +362,12 @@ bool StateStore::save() const {
     for (const auto* entry : oldest_first)
       output << "position " << std::quoted(entry->first) << ' '
              << entry->second.seconds << '\n';
-    output.flush();
-    if (!output) return false;
     output.close();
-    if (!output) return false;
+    written = static_cast<bool>(output);
   }
-  std::filesystem::rename(temporary, path_, error);
-  if (error) {
-    std::filesystem::remove(path_, error);
-    error.clear();
-    std::filesystem::rename(temporary, path_, error);
-    if (error) return false;
+  if (!written || !commitExportStagingFile(temporary, path_, nullptr)) {
+    removeExportStagingFile(temporary);
+    return false;
   }
   persisted_state_ = snapshot;
   rewrite_required_ = false;

@@ -1,6 +1,8 @@
 #include "state_store.hpp"
 
+#include <barrier>
 #include <chrono>
+#include <thread>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -157,7 +159,7 @@ int main() {
            "quit-time save failure remains explicitly dirty");
   }
 
-  const auto path = std::filesystem::temp_directory_path() / "wam-state-test.tsv";
+  const auto path = std::filesystem::current_path() / "wam-state-test.tsv";
   std::error_code error;
   std::filesystem::remove(path, error);
 
@@ -184,6 +186,30 @@ int main() {
     expect(disk_writes == 1 && std::filesystem::exists(path),
            "dirty state produces exactly one disk write");
     std::filesystem::remove(path, error);
+  }
+
+  {
+    wam::StateStore first_writer(path), second_writer(path);
+    first_writer.remember("first", 10);
+    second_writer.remember("second", 20);
+    std::barrier start(2);
+    for (int round = 0; round < 16; ++round) {
+      bool first_saved = false;
+      std::thread writer([&] {
+        start.arrive_and_wait();
+        first_saved = first_writer.save();
+      });
+      start.arrive_and_wait();
+      const bool second_saved = second_writer.save();
+      writer.join();
+      wam::StateStore result(path);
+      require(std::filesystem::exists(path), "concurrent saves leave state on disk");
+      require(result.load(), "a complete state file survives concurrent saves");
+      expect(first_saved && second_saved &&
+                 (result.state() == first_writer.state() ||
+                  result.state() == second_writer.state()),
+             "concurrent saves publish one writer's whole snapshot");
+    }
   }
 
   wam::PersistentState matching_left;
