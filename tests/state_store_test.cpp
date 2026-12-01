@@ -230,9 +230,9 @@ int main() {
       wam::StateStore result(path);
       require(std::filesystem::exists(path), "concurrent saves leave state on disk");
       require(result.load(), "a complete state file survives concurrent saves");
-      expect(first_saved && second_saved &&
-                 (result.state() == first_writer.state() ||
-                  result.state() == second_writer.state()),
+      expect(first_saved && second_saved, "both concurrent saves succeed");
+      expect(result.state() == first_writer.state() ||
+                 result.state() == second_writer.state(),
              "concurrent saves publish one writer's whole snapshot");
     }
   }
