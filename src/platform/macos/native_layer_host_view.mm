@@ -174,6 +174,21 @@ VideoLayerGeometry videoGeometryForLayer(CALayer* layer) noexcept {
   return geometry;
 }
 
+// AVFoundation can publish the exact display size after the editor sets
+// its crop. Keep the source rectangle in container coordinates so a later
+// aspect fit can move the display layer without moving the crop with it.
+const char editorCropKey = 0;
+
+void layoutEditorCrop(CALayer* video) {
+  NSValue* crop = objc_getAssociatedObject(video, &editorCropKey);
+  if (crop == nil) return;
+  CALayer* container = video.superlayer;
+  const CATransform3D transform = container.sublayerTransform;
+  container.sublayerTransform = CATransform3DIdentity;
+  video.mask.frame = [container convertRect:crop.rectValue toLayer:video];
+  container.sublayerTransform = transform;
+}
+
 void layoutVideoLayer(CALayer* videoLayer) noexcept;
 
 // Called from the SESSION WORKER thread -- the consumer settles geometry while
@@ -275,6 +290,7 @@ void layoutVideoLayer(CALayer* videoLayer) noexcept {
       rotation == 0 ? CGAffineTransformIdentity
                     : CGAffineTransformMakeRotation(
                           -static_cast<CGFloat>(rotation) * M_PI / 180.0);
+  layoutEditorCrop(videoLayer);
   [CATransaction commit];
 }
 
@@ -725,9 +741,11 @@ bool NativeLayerHostView::setColorCube(const float* rgb, int dimension) noexcept
       if (cube != nil) {
         [cube setValue:@(dimension) forKey:@"inputCubeDimension"];
         [cube setValue:data forKey:@"inputCubeData"];
-        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        [cube setValue:(__bridge id)srgb forKey:@"inputColorSpace"];
-        CGColorSpaceRelease(srgb);
+        // Export applies the cube to encoded SDR video samples. Core Image
+        // must enter and leave the cube in that same signal space.
+        CGColorSpaceRef videoSpace = CGColorSpaceCreateWithName(kCGColorSpaceITUR_709);
+        [cube setValue:(__bridge id)videoSpace forKey:@"inputColorSpace"];
+        CGColorSpaceRelease(videoSpace);
         objc_setAssociatedObject(video, colorCubeAssociationKey(), cube, OBJC_ASSOCIATION_RETAIN);
         [kept addObject:cube];
         video.filters = kept;
@@ -750,6 +768,7 @@ bool NativeLayerHostView::setContentTransform(const double* m, const double* mas
     [CATransaction setDisableActions:YES];
     container.sublayerTransform = CATransform3DIdentity;
     if (m == nullptr) {
+      objc_setAssociatedObject(video, &editorCropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
       video.mask = nil;
       [CATransaction commit];
       return true;
@@ -770,14 +789,16 @@ bool NativeLayerHostView::setContentTransform(const double* m, const double* mas
       // The mask lives in the video layer's coordinates, converted while the
       // container carries no transform.
       const CGRect inContainer = toLayer(CGRectMake(mask[0], mask[1], mask[2], mask[3]));
-      CAShapeLayer* shape = [CAShapeLayer layer];
-      shape.frame = video.bounds;
-      CGPathRef path = CGPathCreateWithRect([container convertRect:inContainer toLayer:video], nullptr);
-      shape.path = path;
-      CGPathRelease(path);
-      shape.fillColor = NSColor.blackColor.CGColor;
-      video.mask = shape;
+      objc_setAssociatedObject(video, &editorCropKey, [NSValue valueWithRect:inContainer],
+                               OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+      if (video.mask == nil) {
+        CALayer* crop = [CALayer layer];
+        crop.backgroundColor = NSColor.blackColor.CGColor;
+        video.mask = crop;
+      }
+      layoutEditorCrop(video);
     } else {
+      objc_setAssociatedObject(video, &editorCropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
       video.mask = nil;
     }
     // The matrix in container coordinates: conjugate by the y flip when the

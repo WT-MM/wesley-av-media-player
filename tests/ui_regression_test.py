@@ -812,7 +812,9 @@ elif case == 'editorfxagree':
     sets = [('none', 'contrast:100'), ('grade-flip', 'temperature:60:contrast:130:flipH:true'),
             ('grey', 'saturation:0:exposure:0.5'), ('crop-rotate', 'cropL:20:rotation:180'),
             ('low-contrast', 'contrast:50')]
-    points = [(0.3, 0.5), (0.7, 0.5), (0.42, 0.8), (0.58, 0.25)]
+    # A 20% left crop followed by a half turn moves the split to x≈0.58.
+    # Sample the upper-right interior clear of both decoders' chroma edges.
+    points = [(0.3, 0.5), (0.7, 0.5), (0.42, 0.8), (0.64, 0.25)]
     for source, grab in ((midwmv, 'editorgrab'), (mid, 'editorvideograb')):
         route = source.suffix[1:]
         for name, fx in sets:
