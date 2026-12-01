@@ -1,4 +1,5 @@
 #include "platform/macos/native_layer_host_view.hpp"
+#include "platform/macos/native_video_color.hpp"
 #import <AppKit/AppKit.h>
 #import <CoreImage/CoreImage.h>
 #include <array>
@@ -18,7 +19,8 @@ static void checkEditorGrade(wam::macos::NativeLayerHostView& host, CALayer* dis
   REQUIRE(filter != nil);
   const uint8_t src[] = {128, 96, 64, 255};
   NSData* data = [NSData dataWithBytes:src length:sizeof(src)];
-  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceITUR_709);
+  // CoreMedia constructs the source profile from the surface attachments.
+  CGColorSpaceRef space = wam::macos::createVideo709ColorSpace();
   CIImage* pixel = [CIImage imageWithBitmapData:data bytesPerRow:4 size:CGSizeMake(1, 1)
                                          format:kCIFormatRGBA8 colorSpace:space];
   [filter setValue:pixel forKey:kCIInputImageKey];
