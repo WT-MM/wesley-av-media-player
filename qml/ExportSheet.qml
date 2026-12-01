@@ -25,7 +25,7 @@ Popup {
     readonly property real length: range && hasRange ? editor.markOut - editor.markIn : editor.duration
     // Escape (or any close) hands focus back to the control that opened it.
     property Item opener: null
-    onAboutToShow: opener = Window.window ? Window.window.activeFocusItem : null
+    onAboutToShow: opener = parent.Window.window ? parent.Window.window.activeFocusItem : null
     onClosed: if (opener) opener.forceActiveFocus(Qt.TabFocusReason)
 
     background: Rectangle {

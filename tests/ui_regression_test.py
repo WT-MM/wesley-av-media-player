@@ -794,6 +794,8 @@ elif case == 'editorkeyboard':
                        'editortabs:80@400', 'editortabto:Export the timeline@300', 'editorpress:Return@800',
                        'editorpress:Escape@800'])
     log, reports, _ = run(case, [], script, ms=12000)
+    check('Window.window does only support types deriving from Item' not in log,
+          'the export sheet can read the focus owner from its parent item')
     tabs = of(reports, 'test_editor_tabs')
     check(len(tabs) == 1, f'the tab walk arrived: {len(tabs)}')
     names = tabs[0]['names']
