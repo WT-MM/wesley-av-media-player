@@ -1588,12 +1588,47 @@ void Project::carryTrackFlags(const Timeline& from) {
 bool Project::canUndo() const { return wam_history_len(history_.get(), WAM_HISTORY_PAST) > 0; }
 bool Project::canRedo() const { return wam_history_len(history_.get(), WAM_HISTORY_FUTURE) > 0; }
 
+namespace {
+// A timeline header spans multiple fields. A splice has an empty header.
+constexpr char kWorkspaceTag = 'W';
+void pushWorkspace(WamHistory* h, std::uint32_t stack, std::string_view payload) {
+  std::string bytes(1, kWorkspaceTag);
+  bytes.append(payload);
+  const std::size_t lengths[] = {1, payload.size()};
+  wam_history_push(h, stack, reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(), lengths, 2);
+}
+}
+
+void Project::recordWorkspace(std::string_view inverse) {
+  auto* h = history_.get();
+  wam_history_clear(h, WAM_HISTORY_FUTURE);
+  pushWorkspace(h, WAM_HISTORY_PAST, inverse);
+  wam_history_trim(h);
+}
+
+std::optional<std::string_view> Project::workspaceRecord(bool redo) const {
+  const auto stack = redo ? WAM_HISTORY_FUTURE : WAM_HISTORY_PAST;
+  const std::uint8_t* data = nullptr;
+  std::size_t size = 0;
+  if (!wam_history_chunk(history_.get(), stack, 0, &data, &size) || size != 1 || data[0] != kWorkspaceTag)
+    return std::nullopt;
+  wam_history_chunk(history_.get(), stack, 1, &data, &size);
+  return std::string_view(reinterpret_cast<const char*>(data), size);
+}
+
+void Project::finishWorkspaceStep(bool redo, std::string_view inverse) {
+  auto* h = history_.get();
+  pushWorkspace(h, redo ? WAM_HISTORY_PAST : WAM_HISTORY_FUTURE, inverse);
+  wam_history_pop(h, redo ? WAM_HISTORY_FUTURE : WAM_HISTORY_PAST);
+  wam_history_trim(h);
+}
+
 bool Project::undo() { return step(WAM_HISTORY_PAST, WAM_HISTORY_FUTURE); }
 bool Project::redo() { return step(WAM_HISTORY_FUTURE, WAM_HISTORY_PAST); }
 
 bool Project::step(std::uint32_t from, std::uint32_t to) {
   WamHistory* h = history_.get();
-  if (wam_history_len(h, from) == 0) return false;
+  if (wam_history_len(h, from) == 0 || workspaceRecord(from == WAM_HISTORY_FUTURE)) return false;
   if (isSplice(h, from)) {
     applySplice(readSplice(h, from), to);
     wam_history_pop(h, from);
@@ -1626,6 +1661,7 @@ bool Project::squash(std::size_t steps) {
   WamHistory* h = history_.get();
   if (!steps || steps > wam_history_len(h, WAM_HISTORY_PAST)) return false;
   if (steps == 1) return true;
+  if (wam_history_contains_tag(h, WAM_HISTORY_PAST, steps, kWorkspaceTag)) return false;
   // A group may contain both relative edits and absolute snapshots. Fold
   // it to the state at entry, preserving the current state and redo stack.
   Timeline before = timeline_;

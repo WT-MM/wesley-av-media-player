@@ -405,6 +405,11 @@ class Project {
   [[nodiscard]] bool canRedo() const;
   bool undo();
   bool redo();
+  // Workspace commands interleave with edits in the same byte/depth budget.
+  // The controller supplies their inverse after it successfully restores one.
+  void recordWorkspace(std::string_view inverse);
+  [[nodiscard]] std::optional<std::string_view> workspaceRecord(bool redo) const;
+  void finishWorkspaceStep(bool redo, std::string_view inverse);
   // Replaces the whole timeline (open / new) and clears history.
   void reset(Timeline timeline);
 

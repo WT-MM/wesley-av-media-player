@@ -81,6 +81,7 @@ bool wam_history_chunk(const WamHistory *history, uint32_t stack, size_t index, 
 bool wam_history_pop(WamHistory *history, uint32_t stack);
 void wam_history_clear(WamHistory *history, uint32_t stack);
 /* Folds the newest `steps` undo steps into one, keeping the oldest. */
+bool wam_history_contains_tag(const WamHistory *history, uint32_t stack, size_t steps, uint8_t tag);
 bool wam_history_squash(WamHistory *history, size_t steps);
 /* Drops the oldest undo steps until depth and max_bytes hold. */
 void wam_history_trim(WamHistory *history);

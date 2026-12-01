@@ -219,6 +219,20 @@ void unitVersion3() {
     EXPECT(sq.undo() && sq.timeline().media.empty());
   }
 
+  // A workspace inverse shares the bounded edit stack. Squash cannot
+  // consume one, even when an ordinary edit sits above it.
+  {
+    Project sq;
+    sq.recordWorkspace("previous selection");
+    EXPECT(sq.addMedia(media("/m/s.mp4", kSecond)).has_value());
+    EXPECT(!sq.squash(2));
+    EXPECT(sq.undo() && sq.workspaceRecord(false) == "previous selection");
+    sq.finishWorkspaceStep(false, "next selection");
+    EXPECT(!sq.canUndo() && sq.workspaceRecord(true) == "next selection");
+    sq.finishWorkspaceStep(true, "previous selection");
+    EXPECT(sq.redo() && sq.timeline().media.size() == 1);
+  }
+
   // Track switches survive undo and redo, and are not undo steps.
   TrackFlags muted;
   muted.muted = true;

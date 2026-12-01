@@ -118,6 +118,19 @@ impl History {
         self.stacks[stack & 1].back().map_or(0, Vec::len)
     }
 
+    pub fn contains_tag(&self, stack: usize, steps: usize, tag: u8) -> bool {
+        self.stacks[stack & 1]
+            .iter()
+            .rev()
+            .take(steps)
+            .any(|record| {
+                record
+                    .first()
+                    .and_then(|id| self.chunks.get(id))
+                    .is_some_and(|c| c.data.as_ref() == [tag])
+            })
+    }
+
     /// Drops the top snapshot on `stack`; false when there is none.
     pub fn pop(&mut self, stack: usize) -> bool {
         match self.stacks[stack & 1].pop_back() {

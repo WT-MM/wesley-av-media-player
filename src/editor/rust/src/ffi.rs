@@ -518,6 +518,23 @@ pub unsafe extern "C" fn wam_history_push(
     true
 }
 
+/// Whether any of the newest records has a one-byte first chunk equal to tag.
+///
+/// # Safety
+/// `h` a live history or null.
+#[no_mangle]
+pub unsafe extern "C" fn wam_history_contains_tag(
+    h: *const WamHistory,
+    which: u32,
+    steps: usize,
+    tag: u8,
+) -> bool {
+    match (unsafe { h.as_ref() }, stack(which)) {
+        (Some(h), Some(which)) => h.contains_tag(which, steps, tag),
+        _ => false,
+    }
+}
+
 /// Chunks in the top snapshot of `stack` (0 when it is empty).
 ///
 /// # Safety
