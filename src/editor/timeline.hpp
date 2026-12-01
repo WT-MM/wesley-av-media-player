@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <unordered_map>
 
 struct WamHistory;  // src/editor/rust/include/wam_editor_core.h
 
@@ -268,7 +269,8 @@ inline constexpr Ticks kMaximumTransitionTicks = Ticks{10} * kTicksPerSecond;
 class Project {
  public:
   Project() : timeline_(emptyTimeline()) {}
-  explicit Project(Timeline timeline) : timeline_(std::move(timeline)) {}
+  explicit Project(Timeline timeline);
+  [[nodiscard]] std::optional<Timeline::ClipRef> findClip(std::uint32_t id) const;
 
   [[nodiscard]] const Timeline& timeline() const { return timeline_; }
 
@@ -404,18 +406,8 @@ class Project {
   // Replaces the whole timeline (open / new) and clears history.
   void reset(Timeline timeline);
 
-  // Undo depth. History is snapshots with structural sharing: each is a
-  // list of chunks (the project header, each track's header, each run of
-  // 32 clips) in the Rust store (src/editor/rust/src/history.rs), which
-  // keeps equal chunks once. On a 2,000-clip project the first step costs
-  // the encoded project (about 97 KB) and each later one the runs it changed
-  // plus its id list: under 1 KB for a one-clip edit, about 2.3 KB for a
-  // ripple (clip starts are stored relative to their run, so a shift changes
-  // only the track header). 200 steps hold in about 230 KB.
-  // KNOWN CEILING: every edit and undo encodes the whole timeline (about
-  // 0.2 ms per edit, 0.3 ms per undo at 2,000 clips), and an edit that
-  // changes clip indices (an insert or a lift) changes every later run of
-  // its track. Command-based (inverse-operation) history would remove both.
+  // Local edits store inverse splices. Multi-track edits use complete,
+  // chunk-deduplicated snapshots in the same byte-bounded Rust store.
   static constexpr std::size_t kHistoryDepth = 200;
   // And at most this much memory: a pathological history keeps the newest
   // steps that fit.
@@ -433,6 +425,24 @@ class Project {
   template <typename Edit>
   bool apply(Edit&& edit);
 
+  // An inverse operation at a clip boundary. The suffix moves uniformly.
+  struct Splice {
+    Timeline::ClipRef at;
+    bool erase;
+    std::optional<Clip> value;
+    Ticks shift;
+    std::uint32_t next_id;
+  };
+  static void splice(Timeline& timeline, const Splice& edit);
+  static Splice readSplice(const WamHistory* h, std::uint32_t stack);
+  void applySplice(const Splice& edit, std::uint32_t inverse_stack);
+  bool localEdit(const Splice& edit);
+  bool simpleRipple(std::size_t track) const;
+  std::optional<bool> trimTail(std::uint32_t clip, Ticks value, bool ripple);
+  void indexClips();
+  std::unordered_map<std::uint32_t, Timeline::ClipRef> positions_;
+  std::array<bool, kMaximumTracks> linked_tracks_{};
+  bool valid_ = true;
   void carryTrackFlags(const Timeline& from);
   // Undo (from PAST to FUTURE) or redo (the reverse).
   bool step(std::uint32_t from, std::uint32_t to);

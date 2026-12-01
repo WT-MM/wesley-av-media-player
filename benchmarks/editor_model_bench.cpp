@@ -48,6 +48,11 @@ std::size_t measure(const char* op, F run) {
   const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
   const auto count = allocations - initial;
   std::printf(" %s=%.3fms/%zu", op, ms, count);
+  if ((std::string_view(op) == "trim" || std::string_view(op) == "undo" ||
+       std::string_view(op) == "ripple" || std::string_view(op) == "insert") && count > 64) {
+    std::fprintf(stderr, "local edit allocated %zu times (budget 64)\n", count);
+    std::exit(1);
+  }
   return count;
 }
 }

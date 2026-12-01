@@ -275,7 +275,7 @@ void EditorController::show() {
 
 QVariantMap EditorController::selectedClipInfo() const {
   const ed::Timeline &t = project_.timeline();
-  const auto ref = t.findClip(selected_);
+  const auto ref = project_.findClip(selected_);
   if (!ref) return {};
   QVariantMap clip = editorClipMap(t, t.tracks[ref->track].clips[ref->index]);
   const QVariantMap track = trackSummary(ref->track);
@@ -288,21 +288,21 @@ QVariantMap EditorController::selectedClipInfo() const {
 double EditorController::selectionSeconds() const {
   Ticks total = 0;
   for (const std::uint32_t id : selection_)
-    if (const auto ref = project_.timeline().findClip(id))
+    if (const auto ref = project_.findClip(id))
       total += project_.timeline().tracks[ref->track].clips[ref->index].duration();
   return ed::toSeconds(total);
 }
 
 bool EditorController::selectionLinked() const {
   for (const std::uint32_t id : selection_)
-    if (const auto ref = project_.timeline().findClip(id))
+    if (const auto ref = project_.findClip(id))
       if (project_.timeline().tracks[ref->track].clips[ref->index].link != 0)
         return true;
   return false;
 }
 
 bool EditorController::selectedHasDissolve() const {
-  const auto ref = project_.timeline().findClip(selected_);
+  const auto ref = project_.findClip(selected_);
   return ref && project_.timeline().tracks[ref->track].transitionAfter(selected_) != nullptr;
 }
 
@@ -425,7 +425,7 @@ QVariantMap EditorController::trackSummary(std::size_t i) const {
   const ed::TrackFlags flags = track.flags;
   QVariantList dissolves;
   for (const ed::Transition &transition : track.transitions)
-    if (const auto ref = t.findClip(transition.after))
+    if (const auto ref = project_.findClip(transition.after))
       dissolves.append(QVariantMap{
           {QStringLiteral("after"), int(transition.after)},
           {QStringLiteral("duration"), ed::toSeconds(transition.duration)},
@@ -503,7 +503,7 @@ QVariantMap EditorController::previewPlacement() const {
   QVariantMap whole{{QStringLiteral("x"), 0.0}, {QStringLiteral("y"), 0.0}, {QStringLiteral("w"), 1.0},
                     {QStringLiteral("h"), 1.0}, {QStringLiteral("placed"), false}};
   const ed::Timeline &t = project_.timeline();
-  const auto ref = t.findClip(current_clip_);
+  const auto ref = project_.findClip(current_clip_);
   if (!ref)
     return whole;
   const ed::Clip &clip = t.tracks[ref->track].clips[ref->index];
@@ -570,15 +570,15 @@ void EditorController::setStatus(const QString &status) {
 void EditorController::edited() {
   const ed::Timeline &t = project_.timeline();
   const auto gone = std::remove_if(selection_.begin(), selection_.end(),
-                                   [&t](std::uint32_t id) { return !t.findClip(id); });
+                                   [this](std::uint32_t id) { return !project_.findClip(id); });
   const bool pruned = gone != selection_.end();
   selection_.erase(gone, selection_.end());
-  if (selected_ != 0 && !t.findClip(selected_))
+  if (selected_ != 0 && !project_.findClip(selected_))
     selected_ = selection_.empty() ? 0 : selection_.back();
   if (pruned)
     emit selectionChanged();
   emit selectionInfoChanged();
-  if (current_clip_ != 0 && !t.findClip(current_clip_))
+  if (current_clip_ != 0 && !project_.findClip(current_clip_))
     current_clip_ = 0;
   // A source that left the bin (undo, a new project) leaves the monitor.
   std::erase_if(source_memory_, [&t](const auto &entry) { return t.findMedia(entry.first) == nullptr; });
@@ -814,7 +814,7 @@ bool EditorController::insertAtPlayhead(int mediaId) {
 void EditorController::select(int clipId) { selectClip(clipId, 0); }
 
 void EditorController::selectClip(int clipId, int mode) {
-  const bool exists = clipId > 0 && project_.timeline().findClip(std::uint32_t(clipId));
+  const bool exists = clipId > 0 && project_.findClip(std::uint32_t(clipId));
   const auto id = std::uint32_t(clipId);
   const auto at = std::find(selection_.begin(), selection_.end(), id);
   if (mode == 0) {
@@ -827,7 +827,7 @@ void EditorController::selectClip(int clipId, int mode) {
   } else if (exists && mode == 1 && at != selection_.end()) {
     selection_.erase(at);
     // Its linked partner leaves with it.
-    const auto ref = project_.timeline().findClip(id);
+    const auto ref = project_.findClip(id);
     const std::uint32_t partner = project_.timeline().tracks[ref->track].clips[ref->index].link;
     selection_.erase(std::remove(selection_.begin(), selection_.end(), partner), selection_.end());
   } else if (exists && at == selection_.end()) {
@@ -835,7 +835,7 @@ void EditorController::selectClip(int clipId, int mode) {
   }
   // A linked pair is picked as one (it moves and trims as one).
   for (std::size_t i = 0; i < selection_.size(); ++i)
-    if (const auto ref = project_.timeline().findClip(selection_[i]))
+    if (const auto ref = project_.findClip(selection_[i]))
       if (const std::uint32_t partner = project_.timeline().tracks[ref->track].clips[ref->index].link;
           partner != 0 && std::find(selection_.begin(), selection_.end(), partner) == selection_.end())
         selection_.push_back(partner);
@@ -920,7 +920,7 @@ bool EditorController::trackEditable(std::size_t track) {
 }
 
 bool EditorController::editable(std::uint32_t clip) {
-  const auto ref = project_.timeline().findClip(clip);
+  const auto ref = project_.findClip(clip);
   return ref && trackEditable(ref->track);
 }
 
@@ -1065,7 +1065,7 @@ bool EditorController::splitAtPlayhead() {
   // The selected clip when the playhead is inside it, else everything under
   // the playhead (Premiere's "add edit to all tracks").
   bool split = false;
-  if (const auto ref = project_.timeline().findClip(selected_)) {
+  if (const auto ref = project_.findClip(selected_)) {
     const ed::Clip &clip = project_.timeline().tracks[ref->track].clips[ref->index];
     if (clip.start < playhead_ && playhead_ < clip.end())
       split = project_.split(selected_, playhead_).has_value();
@@ -1119,7 +1119,7 @@ bool EditorController::trimClipEnd(int clipId, double endSeconds) {
 }
 
 bool EditorController::nudgeSelected(int direction) {
-  const auto ref = project_.timeline().findClip(selected_);
+  const auto ref = project_.findClip(selected_);
   if (!ref || direction == 0 || !trackEditable(ref->track))
     return false;
   if (direction < 0 && ref->index == 0)
@@ -1636,7 +1636,7 @@ void EditorController::preCueNext() {
   static const bool disabled = testSeams() != nullptr && qEnvironmentVariableIsSet("WAM_TEST_EDITOR_NO_PRECUE");
   if (spare_ == nullptr || current_clip_ == 0 || disabled || composite_)
     return;  // (a composite's top holds the spare)
-  const auto ref = project_.timeline().findClip(current_clip_);
+  const auto ref = project_.findClip(current_clip_);
   if (!ref)
     return;
   const ed::Clip current = project_.timeline().tracks[ref->track].clips[ref->index];
@@ -1648,7 +1648,7 @@ void EditorController::preCueNext() {
           if (edge > playhead_)
             edges.push_back(edge);
       for (const ed::Transition &transition : track.transitions)
-        if (const auto ref = project_.timeline().findClip(transition.after))
+        if (const auto ref = project_.findClip(transition.after))
           for (const Ticks edge : {track.clips[ref->index].end() - transition.duration / 2,
                                    track.clips[ref->index].end() + transition.duration / 2})
             if (edge > playhead_)
@@ -1770,7 +1770,7 @@ std::optional<EditorController::Composite> EditorController::compositeAt(Ticks a
   const std::size_t top_track = layers[0].first;
   const ed::Track &track = t.tracks[top_track];
   for (const ed::Transition &transition : track.transitions) {
-    const auto ref = t.findClip(transition.after);
+    const auto ref = project_.findClip(transition.after);
     if (!ref || ref->index + 1 >= track.clips.size())
       continue;
     const ed::Clip &a = track.clips[ref->index];
@@ -1804,7 +1804,7 @@ std::optional<ed::Clip> EditorController::pictureAt(Ticks at) const {
 
 ed::Ticks EditorController::pictureEnd(const ed::Clip &clip) const {
   const ed::Timeline &t = project_.timeline();
-  if (const auto ref = t.findClip(clip.id))
+  if (const auto ref = project_.findClip(clip.id))
     if (const ed::Transition *transition = t.tracks[ref->track].transitionAfter(clip.id))
       return clip.end() + transition->duration / 2;
   return clip.end();
@@ -1991,7 +1991,7 @@ void EditorController::followViewer() {
   applyPendingCue();
   if (!playing_ || pending_cue_ || preview_ == nullptr || current_clip_ == 0)
     return;
-  const auto ref = project_.timeline().findClip(current_clip_);
+  const auto ref = project_.findClip(current_clip_);
   if (!ref) {
     pause();
     return;
@@ -2052,7 +2052,7 @@ void EditorController::followViewer() {
 }
 
 void EditorController::advanceFrom(std::uint32_t id) {
-  const auto ref = project_.timeline().findClip(id);
+  const auto ref = project_.findClip(id);
   if (!ref) {
     pause();
     return;
@@ -2237,13 +2237,13 @@ void EditorController::followAudio() {
   // gain and fades and track switches. A dissolve crossfades the two
   // sessions linearly, as the export's acrossfade does.
   const auto pictureGain = [this, &t](std::uint32_t id) {
-    const auto ref = t.findClip(id);
+    const auto ref = project_.findClip(id);
     if (!ref)
       return 0.0;
     const ed::Clip &picture = t.tracks[ref->track].clips[ref->index];
     if (picture.link == 0)
       return soundGain(picture, ref->track);
-    const auto partner = t.findClip(picture.link);
+    const auto partner = project_.findClip(picture.link);
     return partner ? soundGain(t.tracks[partner->track].clips[partner->index], partner->track) : 0.0;
   };
   const double mix = composite_ && composite_->dissolve ? composite_->opacity : 0.0;
@@ -2313,7 +2313,7 @@ void EditorController::shuttle(int direction) {
   }
   shuttle_rate_ = std::min(4.0, shuttle_rate_ * 2);
   if (preview_ != nullptr)
-    if (const auto ref = project_.timeline().findClip(current_clip_))
+    if (const auto ref = project_.findClip(current_clip_))
       preview_->setRate(previewRate(project_.timeline().tracks[ref->track].clips[ref->index], shuttle_rate_));
 }
 
@@ -2366,7 +2366,7 @@ void EditorController::setPlayheadTicks(Ticks ticks, bool seekViewer) {
     emit playheadChanged();
     updateOverlays();
     // A keyed placement moves with the playhead.
-    if (const auto ref = project_.timeline().findClip(current_clip_)) {
+    if (const auto ref = project_.findClip(current_clip_)) {
       const auto &keys = project_.timeline().tracks[ref->track].clips[ref->index].keys;
       if (!keys[std::size_t(ed::KeyParam::PosX)].empty() || !keys[std::size_t(ed::KeyParam::PosY)].empty() ||
           !keys[std::size_t(ed::KeyParam::Scale)].empty())
@@ -2447,7 +2447,7 @@ bool EditorController::setClipPlacement(int clipId, double x, double y, double s
 }
 
 bool EditorController::setClipEffects(int clipId, const QVariantMap &map) {
-  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  const auto ref = project_.findClip(std::uint32_t(clipId));
   if (!ref || !editable(std::uint32_t(clipId)))
     return false;
   ed::ClipEffects fx = project_.timeline().tracks[ref->track].clips[ref->index].effects;
@@ -2491,7 +2491,7 @@ ed::Ticks keyTime(const ed::Timeline &t, const ed::Clip &clip, ed::Ticks playhea
 
 bool EditorController::toggleKeyframe(int clipId, const QString &param) {
   const KeyName *k = keyName(param);
-  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  const auto ref = project_.findClip(std::uint32_t(clipId));
   if (k == nullptr || !ref || !editable(std::uint32_t(clipId)))
     return false;
   const ed::Clip clip = project_.timeline().tracks[ref->track].clips[ref->index];
@@ -2509,7 +2509,7 @@ bool EditorController::toggleKeyframe(int clipId, const QString &param) {
 
 bool EditorController::setKeyframeEase(int clipId, const QString &param, double atSeconds, bool ease) {
   const KeyName *k = keyName(param);
-  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  const auto ref = project_.findClip(std::uint32_t(clipId));
   if (k == nullptr || !ref || !editable(std::uint32_t(clipId)))
     return false;
   for (ed::Keyframe key : project_.timeline().tracks[ref->track].clips[ref->index].keys[std::size_t(k->param)])
@@ -2525,7 +2525,7 @@ bool EditorController::setKeyframeEase(int clipId, const QString &param, double 
 
 bool EditorController::moveKeyframe(int clipId, const QString &param, double fromSeconds, double toSeconds) {
   const KeyName *k = keyName(param);
-  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  const auto ref = project_.findClip(std::uint32_t(clipId));
   if (k == nullptr || !ref || !editable(std::uint32_t(clipId)))
     return false;
   const ed::Clip &clip = project_.timeline().tracks[ref->track].clips[ref->index];
@@ -2542,7 +2542,7 @@ bool EditorController::moveKeyframe(int clipId, const QString &param, double fro
 
 bool EditorController::setKeyedValue(int clipId, const QString &param, double value) {
   const KeyName *k = keyName(param);
-  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  const auto ref = project_.findClip(std::uint32_t(clipId));
   if (k == nullptr || !ref || !editable(std::uint32_t(clipId)) || !std::isfinite(value))
     return false;
   const ed::Clip &clip = project_.timeline().tracks[ref->track].clips[ref->index];
@@ -2561,7 +2561,7 @@ bool EditorController::setKeyedValue(int clipId, const QString &param, double va
 
 double EditorController::keyedValue(int clipId, const QString &param) const {
   const KeyName *k = keyName(param);
-  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  const auto ref = project_.findClip(std::uint32_t(clipId));
   if (k == nullptr || !ref)
     return 0;
   const ed::Clip &clip = project_.timeline().tracks[ref->track].clips[ref->index];
@@ -2570,7 +2570,7 @@ double EditorController::keyedValue(int clipId, const QString &param) const {
 
 bool EditorController::hasKeyAtPlayhead(int clipId, const QString &param) const {
   const KeyName *k = keyName(param);
-  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  const auto ref = project_.findClip(std::uint32_t(clipId));
   if (k == nullptr || !ref)
     return false;
   const ed::Clip &clip = project_.timeline().tracks[ref->track].clips[ref->index];
@@ -2634,7 +2634,7 @@ bool EditorController::toggleMarker(bool onClip) {
   const ed::Timeline &t = project_.timeline();
   const Ticks at = ed::snapToFrame(ed::toSeconds(playhead_), t.rate);
   if (onClip) {
-    const auto ref = t.findClip(selected_);
+    const auto ref = project_.findClip(selected_);
     if (!ref)
       return false;
     const ed::Clip &clip = t.tracks[ref->track].clips[ref->index];
@@ -2773,7 +2773,7 @@ QVariantList EditorController::layerEffects() const {
       id = current_clip_;
     else if (session != nullptr && session == spare_ && composite_)
       id = composite_->top.id;
-    const auto ref = t.findClip(id);
+    const auto ref = project_.findClip(id);
     if (!ref) {
       out.append(QVariantMap{});
       continue;
@@ -2799,7 +2799,7 @@ bool EditorController::linkSelection() {
   const ed::Timeline &t = project_.timeline();
   std::uint32_t video = 0, audio = 0;
   for (const std::uint32_t id : selection_)
-    if (const auto ref = t.findClip(id))
+    if (const auto ref = project_.findClip(id))
       (t.tracks[ref->track].kind == ed::TrackKind::Video ? video : audio) = id;
   if (video == 0 || audio == 0 || !project_.link(video, audio)) {
     setStatus(QStringLiteral("Select one picture and one sound clip of the same source, lined up, to link."));
@@ -3260,7 +3260,7 @@ int EditorController::clipAt(int track, double seconds, double tolerance) const 
 }
 
 QVariantList EditorController::clipSpan(int clipId) const {
-  const auto ref = project_.timeline().findClip(std::uint32_t(clipId));
+  const auto ref = project_.findClip(std::uint32_t(clipId));
   if (!ref)
     return {};
   const ed::Clip &c = project_.timeline().tracks[ref->track].clips[ref->index];
@@ -3286,7 +3286,7 @@ QVariantMap EditorController::trimView() const {
 
 void EditorController::showTrimView(int clipId, bool leading, double deltaSeconds, bool roll) {
   const ed::Timeline &t = project_.timeline();
-  const auto ref = t.findClip(std::uint32_t(clipId));
+  const auto ref = project_.findClip(std::uint32_t(clipId));
   if (!ref || t.tracks[ref->track].kind != ed::TrackKind::Video || ensureViewer() == nullptr || spare_ == nullptr) {
     endTrimView();
     return;

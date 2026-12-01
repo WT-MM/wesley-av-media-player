@@ -1152,6 +1152,120 @@ Project::History& Project::History::operator=(History&& other) noexcept {
   return *this;
 }
 
+Project::Project(Timeline timeline) : timeline_(std::move(timeline)) {
+  valid_ = validate(timeline_).empty();
+  indexClips();
+}
+
+void Project::indexClips() {
+  positions_.clear();
+  linked_tracks_.fill(false);
+  if (!valid_) return;
+  for (std::size_t t = 0; t < timeline_.tracks.size(); ++t) {
+    const auto& clips = timeline_.tracks[t].clips;
+    for (std::size_t i = 0; i < clips.size(); ++i) {
+      positions_.emplace(clips[i].id, Timeline::ClipRef{t, i});
+      if (clips[i].link) linked_tracks_[t] = true;
+    }
+  }
+}
+
+std::optional<Timeline::ClipRef> Project::findClip(std::uint32_t id) const {
+  if (!valid_) return timeline_.findClip(id);
+  const auto found = positions_.find(id);
+  if (found == positions_.end()) return std::nullopt;
+  return found->second;
+}
+
+bool Project::simpleRipple(std::size_t track) const {
+  return valid_ && !linked_tracks_[track] && timeline_.tracks[track].transitions.empty() &&
+         std::none_of(timeline_.tracks.begin(), timeline_.tracks.end(),
+                      [](const Track& t) { return t.flags.sync_locked; });
+}
+
+void Project::splice(Timeline& timeline, const Splice& edit) {
+  auto& clips = timeline.tracks[edit.at.track].clips;
+  auto it = clips.begin() + std::ptrdiff_t(edit.at.index);
+  if (edit.erase && edit.value) {
+    *it++ = *edit.value;
+  } else if (edit.erase) {
+    it = clips.erase(it);
+  } else {
+    it = std::next(clips.insert(it, *edit.value));
+  }
+  if (edit.shift)
+    for (; it != clips.end(); ++it) it->start += edit.shift;
+  timeline.next_id = edit.next_id;
+}
+
+// An empty first chunk tags a splice. A snapshot always has a nonempty
+// project header, including one saved before an invalid Project was repaired.
+static bool isSplice(const WamHistory* h, std::uint32_t stack) {
+  const std::uint8_t* data = nullptr;
+  std::size_t length = 0;
+  return wam_history_chunk(h, stack, 0, &data, &length) && length == 0;
+}
+
+Project::Splice Project::readSplice(const WamHistory* h, std::uint32_t stack) {
+  const std::uint8_t* data = nullptr;
+  std::size_t length = 0;
+  wam_history_chunk(h, stack, 1, &data, &length);
+  Decoder d{data, data + length};
+  Splice edit{{std::size_t(d.u()), std::size_t(d.u())}, bool(d.u()), {}, d.s(), std::uint32_t(d.u())};
+  if (d.u()) edit.value = decodeClip(d, 0);
+  return edit;
+}
+
+void Project::applySplice(const Splice& edit, std::uint32_t inverse_stack) {
+  auto& clips = timeline_.tracks[edit.at.track].clips;
+  Encoder inverse;
+  inverse.u(edit.at.track);
+  inverse.u(edit.at.index);
+  inverse.u(edit.value.has_value());
+  inverse.s(-edit.shift);
+  inverse.u(timeline_.next_id);
+  inverse.u(edit.erase);
+  if (edit.erase) encodeClip(inverse, clips[edit.at.index], 0);
+  const std::size_t length = inverse.data.size();
+  const std::size_t chunks[] = {0, length};
+  wam_history_push(history_.get(), inverse_stack, reinterpret_cast<const std::uint8_t*>(inverse.data.data()),
+                   length, chunks, 2);
+
+  if (edit.erase && !edit.value) positions_.erase(clips[edit.at.index].id);
+  splice(timeline_, edit);
+  if (edit.erase != edit.value.has_value())
+    for (std::size_t i = edit.at.index; i < clips.size(); ++i)
+      positions_[clips[i].id] = {edit.at.track, i};
+  ++revision_;
+}
+
+bool Project::localEdit(const Splice& edit) {
+  wam_history_clear(history_.get(), WAM_HISTORY_FUTURE);
+  applySplice(edit, WAM_HISTORY_PAST);
+  wam_history_trim(history_.get());
+  return true;
+}
+
+std::optional<bool> Project::trimTail(std::uint32_t id, Ticks value, bool ripple) {
+  const auto ref = findClip(id);
+  if (!valid_ || !ref) return std::nullopt;
+  const Track& track = timeline_.tracks[ref->track];
+  const Clip& was = track.clips[ref->index];
+  if (was.link || !track.transitions.empty() || (ripple && !simpleRipple(ref->track))) return std::nullopt;
+  if (value < -kMaximumTicks || value > kMaximumTicks || (!ripple && value < 0)) return false;
+  Clip next = was;
+  next.out = ripple ? was.out + was.toSource(value) : was.in + was.toSource(value - was.start);
+  if (next.out == was.out || next.out <= next.in || next.out > timeline_.findMedia(was.media)->duration) return false;
+  const Ticks length = next.duration();
+  const Ticks shift = ripple ? next.end() - was.end() : 0;
+  if (length <= 0 || was.fade_in + was.fade_out > length || next.end() > kMaximumTicks ||
+      (ripple && track.end() + shift > kMaximumTicks) ||
+      (!ripple && ref->index + 1 < track.clips.size() && next.end() > track.clips[ref->index+1].start)) return false;
+  for (auto& keys : next.keys) std::erase_if(keys, [length](const Keyframe& key) { return key.at > length; });
+  std::erase_if(next.markers, [length](const Marker& m) { return m.at > length; });
+  return localEdit({*ref, true, std::move(next), shift, timeline_.next_id});
+}
+
 template <typename Edit>
 bool Project::apply(Edit&& edit) {
   Timeline next = timeline_;
@@ -1164,6 +1278,8 @@ bool Project::apply(Edit&& edit) {
   pushSnapshot(history_.get(), WAM_HISTORY_PAST, timeline_);
   wam_history_trim(history_.get());
   timeline_ = std::move(next);
+  valid_ = true;
+  indexClips();
   ++revision_;
   return true;
 }
@@ -1187,6 +1303,22 @@ std::optional<std::uint32_t> Project::insertClip(std::size_t track, std::uint32_
 std::optional<std::vector<std::uint32_t>> Project::insertClips(const std::vector<std::size_t>& tracks,
                                                                std::uint32_t media, Ticks in, Ticks out, Ticks at,
                                                                std::int32_t speed) {
+  if (tracks.size() == 1 && tracks[0] < timeline_.tracks.size() && simpleRipple(tracks[0])) {
+    const auto& track = timeline_.tracks[tracks[0]];
+    auto next = newClip(media, in, out, at, speed);
+    const auto* source = timeline_.findMedia(media);
+    if (!next || !source || out > source->duration || next->duration() <= 0 ||
+        !(track.kind == TrackKind::Video ? source->has_video : source->has_audio) ||
+        positions_.size() >= kMaximumClips || timeline_.next_id == UINT32_MAX) return std::nullopt;
+    const auto it = std::lower_bound(track.clips.begin(), track.clips.end(), at,
+                                     [](const Clip& c, Ticks t) { return c.start < t; });
+    if (it == track.clips.begin() || std::prev(it)->end() <= at) {
+      if (it != track.clips.end() && track.end() + next->duration() > kMaximumTicks) return std::nullopt;
+      next->id = timeline_.next_id;
+      localEdit({{tracks[0], std::size_t(it - track.clips.begin())}, false, next, next->duration(), next->id + 1});
+      return std::vector<std::uint32_t>{next->id};
+    }
+  }
   std::vector<std::uint32_t> ids;
   const bool ok = apply([&](Timeline& t) {
     const auto clip = newClip(media, in, out, at, speed);
@@ -1237,6 +1369,7 @@ bool Project::trimStart(std::uint32_t clip, Ticks start) {
 }
 
 bool Project::trimEnd(std::uint32_t clip, Ticks end) {
+  if (const auto result = trimTail(clip, end, false)) return *result;
   return apply([&](Timeline& t) {
     Clip* c = clipById(t, clip);
     if (c == nullptr || !inRange(end)) return false;
@@ -1427,18 +1560,27 @@ bool Project::redo() { return step(WAM_HISTORY_FUTURE, WAM_HISTORY_PAST); }
 bool Project::step(std::uint32_t from, std::uint32_t to) {
   WamHistory* h = history_.get();
   if (wam_history_len(h, from) == 0) return false;
+  if (isSplice(h, from)) {
+    applySplice(readSplice(h, from), to);
+    wam_history_pop(h, from);
+    return true;
+  }
   Timeline restored = topSnapshot(h, from);
   // Push before popping, so chunks the two share are never freed between.
   pushSnapshot(h, to, timeline_);
   wam_history_pop(h, from);
   const Timeline was = std::exchange(timeline_, std::move(restored));
   carryTrackFlags(was);
+  valid_ = validate(timeline_).empty();
+  indexClips();
   ++revision_;
   return true;
 }
 
 void Project::reset(Timeline timeline) {
   timeline_ = std::move(timeline);
+  valid_ = validate(timeline_).empty();
+  indexClips();
   wam_history_clear(history_.get(), WAM_HISTORY_PAST);
   wam_history_clear(history_.get(), WAM_HISTORY_FUTURE);
   ++revision_;
@@ -1446,7 +1588,24 @@ void Project::reset(Timeline timeline) {
 
 std::size_t Project::historyBytes() const { return wam_history_bytes(history_.get()); }
 
-bool Project::squash(std::size_t steps) { return wam_history_squash(history_.get(), steps); }
+bool Project::squash(std::size_t steps) {
+  WamHistory* h = history_.get();
+  if (!steps || steps > wam_history_len(h, WAM_HISTORY_PAST)) return false;
+  if (steps == 1) return true;
+  // A group may contain both relative edits and absolute snapshots. Fold
+  // it to the state at entry, preserving the current state and redo stack.
+  Timeline before = timeline_;
+  for (std::size_t i = 0; i < steps; ++i) {
+    if (isSplice(h, WAM_HISTORY_PAST))
+      splice(before, readSplice(h, WAM_HISTORY_PAST));
+    else
+      before = topSnapshot(h, WAM_HISTORY_PAST);
+    wam_history_pop(h, WAM_HISTORY_PAST);
+  }
+  pushSnapshot(h, WAM_HISTORY_PAST, before);
+  wam_history_trim(h);
+  return true;
+}
 
 bool Project::setTrackFlags(std::size_t track, TrackFlags flags) {
   if (track >= timeline_.tracks.size() || timeline_.tracks[track].flags == flags) return false;
@@ -1555,6 +1714,7 @@ bool Project::roll(std::uint32_t left, Ticks delta) {
 }
 
 bool Project::rippleTrimEnd(std::uint32_t clip, Ticks delta) {
+  if (const auto result = trimTail(clip, delta, true)) return *result;
   return apply([&](Timeline& t) {
     std::size_t track = 0;
     Clip* c = clipById(t, clip, &track);
@@ -1643,6 +1803,14 @@ bool Project::removeClipMarker(std::uint32_t clip, Ticks at) {
 }
 
 bool Project::setClipLabel(std::uint32_t clip, std::uint8_t label) {
+  if (valid_) {
+    const auto ref = findClip(clip);
+    if (!ref || label > 7) return false;
+    Clip next = timeline_.tracks[ref->track].clips[ref->index];
+    if (next.label == label) return false;
+    next.label = label;
+    return localEdit({*ref, true, std::move(next), 0, timeline_.next_id});
+  }
   return apply([&](Timeline& t) {
     Clip* c = clipById(t, clip);
     if (c == nullptr) return false;
