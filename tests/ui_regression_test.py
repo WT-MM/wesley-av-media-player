@@ -279,6 +279,100 @@ elif case == 'editor':
                            capture_output=True, text=True, timeout=60)
     check(probe.stdout.strip() == '180', 'The export holds exactly 6 s of frames: ' + probe.stdout)
     check(of(reports, 'test_editor_grab', saved=True), 'The editor window draws')
+elif case == 'editortheme':
+    # Start with the player's legacy light preference and no editor preference.
+    home = root / ('theme-home-' + uuid.uuid4().hex)
+    state = home / 'Library/Application Support/WAM/state.tsv'
+    state.parent.mkdir(parents=True)
+    state.write_text('theme light\n')
+
+    def choose(label):
+        # Background windows can lose focus between steps. Route the app's
+        # menu to the editor immediately before activating the native item.
+        return ['editorfocus:1@100', f'menuclick:{label}@1', 'editortheme@150']
+
+    def snapshots(name, commands, ms=3500):
+        script = ','.join(['action:0:openEditor@900', 'editortheme@150'] + commands)
+        log, reports, _ = run(name, [], script, ms=ms, home=home, WAM_TEST_ALL_WINDOW_GEOMETRY=1)
+        check('no menu item' not in log and 'AppMenuBar.qml:' not in log, 'editor menu bindings resolve when focus changes')
+        rows = of(reports, 'test_editor_theme')
+        check(rows, 'the editor window exposes its resolved palette')
+        check(all(row.get('windowsParked') for row in rows),
+              'visible native windows keep the parked frame and stay behind the active app')
+        return rows
+
+    # A single cached waveform must follow the palette on the next paint.
+    tone = root / 'reference.wav'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                    'sine=frequency=330:duration=5', str(tone)], check=True)
+    shots = [root / f'theme-{mode}.png' for mode in ('dark', 'light')]
+    for shot in shots:
+        shot.unlink(missing_ok=True)
+    dark, light = snapshots('switch', [f'editoradd:{tone}@400', f'editorsave:{root}/theme.wamedit@1500',
+                                       f'editorgrab:{shots[0]}@500', *choose('Light'),
+                                       f'editorgrab:{shots[1]}@500'], ms=6500)
+    check(dark['dark'] and not light['dark'], 'default Dark and a live switch to Light')
+    check({'editor_theme light', 'theme light'} <= set(state.read_text().splitlines()),
+          'Light saved independently of the player')
+    restored, back, system = snapshots('restore', choose('Dark') + choose('Follow system'))
+    check(restored == light and back == dark, 'restore Light on launch and return to Dark')
+    check({'editor_theme system', 'theme light'} <= set(state.read_text().splitlines()),
+          'Follow system is saved independently')
+    # Ask Qt for the real desktop scheme by unpinning the player, then pin
+    # the player to the opposite scheme. The editor must stay on the desktop.
+    state.write_text('theme system\neditor_theme system\n')
+    followed, = snapshots('follow', [])
+    opposite = 'light' if followed['dark'] else 'dark'
+    state.write_text(f'theme {opposite}\neditor_theme system\n')
+    pinned, = snapshots('opposite', [])
+    check(followed['dark'] == followed['playerDark'] == system['dark'] == pinned['dark']
+          and pinned['dark'] != pinned['playerDark'], 'Follow system is independent of the player override')
+
+    def composite(fg, bg):
+        alpha = int(fg[1:3], 16) / 255
+        return [alpha * int(fg[i:i + 2], 16) + (1 - alpha) * b for i, b in zip((3, 5, 7), bg)]
+
+    def luminance(rgb):
+        channels = [c / 255 for c in rgb]
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return sum(c * w for c, w in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+    for row, shot in zip((dark, light), shots):
+        colors = row['colors']
+        rgb = subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(shot),
+                                       '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+        for token in ('panel', 'audioFill', 'waveInk'):
+            ink = bytes.fromhex(colors[token][-6:])
+            check(ink * 4 in rgb, f'{shot.name} renders the {token} token')
+        check(row['controlBase'] == colors['field'], 'Qt Quick Controls inherit the editor palette')
+
+        def contrast(fg, bg, overlay=None, minimum=4.5):
+            background = composite(colors[bg], [0, 0, 0])
+            if overlay:
+                background = composite(colors[overlay], background)
+            lo, hi = sorted([luminance(background), luminance(composite(colors[fg], background))])
+            ratio = (hi + 0.05) / (lo + 0.05)
+            check(ratio >= minimum, f'{fg} on {bg} ({overlay=}, {row["dark"]=}): {ratio:.2f}:1')
+
+        for bg in ('window', 'panel', 'raised', 'sunken', 'laneAlt', 'field'):
+            for fg in ('text', 'text2', 'text3', 'accent'):
+                contrast(fg, bg)
+            contrast('focusRing', bg, minimum=3)
+        for bg in ('panel', 'raised'):
+            for overlay in ('accentSoft', 'hover', 'pressed'):
+                for fg in ('text', 'text2', 'text3', 'accent'):
+                    contrast(fg, bg, overlay)
+        for kind in ('video', 'audio', 'title'):
+            contrast(kind + 'Text', kind + 'Fill')
+            contrast('focusRing', kind + 'Fill', minimum=3)
+        for bg in ('accent', 'accentPressed', 'progressFill'):
+            contrast('accentText', bg)
+        contrast('soloText', 'snapLine')
+        contrast('errorText', 'raised')
+        contrast('waveInk', 'audioFill', minimum=3)
+        contrast('monitorWaveInk', 'monitorBlack', minimum=3)
+        contrast('monitorMuted', 'monitorBlack')
+        contrast('overlayText', 'overlayText', 'captionScrim')  # caption over white footage
 elif case == 'editorviewer':
     # The program viewer is INSIDE the editor window: the picture, captured
     # as composited by the window server, must fill exactly the letterboxed
@@ -315,7 +409,7 @@ elif case == 'editorviewer':
             home = root / f'viewer-{source.suffix[1:]}-{theme}'
             shutil.rmtree(home, ignore_errors=True)
             (home / 'Library/Application Support/WAM').mkdir(parents=True)
-            (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
+            (home / 'Library/Application Support/WAM/state.tsv').write_text(f'editor_theme {theme}\n')
             shots = [root / f'viewer-{source.suffix[1:]}-{theme}-{n}.png' for n in (0, 1)]
             for shot in shots:
                 shot.unlink(missing_ok=True)  # a capture left by an earlier run must not pass this one
@@ -546,27 +640,6 @@ elif case in ('editorv3', 'editora11y'):
               'the title controls are reachable when the inspector is scrolled')
         check(not re.search(r'Accessible.*(Popup|Menu|Dialog)|(Popup|Menu|Dialog).*Accessible', log),
               'no Accessible properties on popups')
-        # Contrast: every text token on every surface, both themes, >= 4.5:1.
-        theme = (Path(__file__).resolve().parents[1] / 'qml/EditorTheme.qml').read_text()
-        def token(name, dark):
-            # The ordinary (not Increase Contrast) value: the line's last
-            # `dark ? "#.." : "#.."`.
-            line = re.search(r'readonly property color ' + name + r': (.*)', theme).group(1)
-            pair = re.findall(r'dark \? "(#\w+)" : "(#\w+)"', line)[-1]
-            return pair[0 if dark else 1]
-        def lum(h):
-            c = [int(h[-6:][i:i + 2], 16) / 255 for i in (0, 2, 4)]
-            c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
-            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
-        ratio = lambda f, b: (max(lum(f), lum(b)) + 0.05) / (min(lum(f), lum(b)) + 0.05)
-        for dark in (False, True):
-            for fg in ('text', 'text2', 'text3', 'accent'):
-                for bg in ('window', 'panel', 'raised', 'sunken', 'laneAlt'):
-                    r = ratio(token(fg, dark), token(bg, dark))
-                    check(r >= 4.5, f'{"dark" if dark else "light"} {fg} on {bg}: {r:.2f}:1 < 4.5:1')
-            for fg, bg in (('videoText', 'videoFill'), ('audioText', 'audioFill'), ('titleText', 'titleFill')):
-                r = ratio(token(fg, dark), token(bg, dark))
-                check(r >= 4.5, f'{"dark" if dark else "light"} {fg} on {bg}: {r:.2f}:1')
     else:
         home = root / 'v3-home'
         shutil.rmtree(home, ignore_errors=True)

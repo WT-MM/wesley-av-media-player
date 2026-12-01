@@ -482,6 +482,16 @@ QtObject {
         enabled: actions.hasClips
         onActivated: actions.view.zoomToFit()
     }
+    component AppearanceCommand: PlayerActions.Command {
+        required property int mode
+        checkable: true
+        checked: appSettings.editorAppearance === mode
+        onActivated: appSettings.editorAppearance = mode
+    }
+    readonly property AppearanceCommand themeDark: AppearanceCommand { text: "Dark"; mode: EditorTheme.Dark }
+    readonly property AppearanceCommand themeLight: AppearanceCommand { text: "Light"; mode: EditorTheme.Light }
+    readonly property AppearanceCommand themeSystem: AppearanceCommand { text: "Follow system"; mode: EditorTheme.System }
+
     readonly property PlayerActions.Command safeMargins: PlayerActions.Command {
         text: "Safe Margins"
         checkable: true
@@ -546,7 +556,7 @@ QtObject {
         previousMarker, markerList, snapping, rippleMode, overwriteMode, split, rippleDelete, lift, selectAll,
         deselect, moveEarlier, moveLater, addDissolve, removeDissolve, linkClips, unlinkClips, addTitle,
         addVideoTrack, addAudioTrack, undo, redo, importMedia, newProject, openProject, saveProject,
-        saveProjectAs, relinkMedia, collectFiles, exportMovie, zoomIn, zoomOut, zoomToFit, safeMargins,
+        saveProjectAs, relinkMedia, collectFiles, exportMovie, zoomIn, zoomOut, zoomToFit, themeDark, themeLight, themeSystem, safeMargins,
         binList, binGrid, inspector, closeEditor, gettingStarted, maximizePanel, tracksSmall, tracksMedium, tracksLarge, exportEdl, importEdl, archiveProject
     ]
     readonly property var keyed: all.filter(command => command.key.length > 0)

@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <optional>
 
@@ -391,6 +392,19 @@ bool applyWindowFrameAnimated(NSWindow *nsWindow, NSRect frame,
 
 } // namespace
 
+bool systemDarkAppearance() {
+  return [[[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"]
+          isEqualToString:@"Dark"];
+}
+
+void observeSystemAppearance(QObject *context, std::function<void()> changed) {
+  NSDistributedNotificationCenter *center = [NSDistributedNotificationCenter defaultCenter];
+  id observer = [center addObserverForName:@"AppleInterfaceThemeChangedNotification"
+                                    object:nil queue:NSOperationQueue.mainQueue
+                                usingBlock:^(NSNotification *) { changed(); }];
+  QObject::connect(context, &QObject::destroyed, [center, observer] { [center removeObserver:observer]; });
+}
+
 bool reduceMotion() {
   return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
 }
@@ -728,6 +742,19 @@ void installApplicationHideObserver(std::function<void()> handler) {
                         applicationHideHandler())
                   hidden();
               }];
+}
+
+bool backgroundWindowsParked() {
+  NSScreen *screen = NSScreen.screens.firstObject;
+  if (!screen) return false;
+  const NSPoint corner = WAMBackgroundWindowCorner(screen);
+  for (NSWindow *window in NSApp.windows) {
+    if (!window.visible) continue;
+    NSRect expected = window.frame;
+    expected.origin = NSMakePoint(corner.x, corner.y - NSHeight(expected));
+    if (window.level >= NSNormalWindowLevel || !framesMatch(window.frame, expected)) return false;
+  }
+  return !NSApp.active;
 }
 
 void orderBehindDesktopWindows(QWindow *window) {
@@ -1203,6 +1230,8 @@ void MacWindowChrome::reclampVividBoost() {
 // ------------------------------------------------------------- theater dim
 
 void MacWindowChrome::setTheaterDim(bool enabled, qreal opacity) {
+  if (const auto *seams = testSeams(); seams && seams->background && seams->allWindowGeometry)
+    return;
   if (theaterDim_ == nullptr) {
     if (!enabled)
       return; // Nothing built, nothing to take down.

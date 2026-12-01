@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl as ControlsImpl
 
 // The program monitor: the timeline's picture, embedded (MpvVideo with
 // followsItemRect -- on the native layer route the video is composited
@@ -22,7 +23,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: "transparent"
+        color: monitor.theme.clear
     }
 
     // Source | Program: one monitor, two tabs (a second monitor would leave
@@ -70,7 +71,7 @@ Item {
                             anchors.fill: parent
                             anchors.margins: 3
                             radius: 4
-                            color: tab.hovered && !tab.current ? monitor.theme.hover : "transparent"
+                            color: tab.hovered && !tab.current ? monitor.theme.hover : monitor.theme.clear
                             border.width: tab.visualFocus ? 2 : 0
                             border.color: monitor.theme.focusRing
                         }
@@ -133,7 +134,7 @@ Item {
         readonly property bool showing: player !== null && player.hasMedia && (!monitor.source || monitor.editor.sourceHasVideo)
         Rectangle {
             anchors.fill: parent
-            color: viewer.showing && layerPresentation ? "transparent" : "#000000"
+            color: viewer.showing && layerPresentation ? monitor.theme.clear : monitor.theme.monitorBlack
             antialiasing: true
         }
         // A placed clip leaves the rest of the frame black: four bands around
@@ -148,7 +149,7 @@ Item {
                 readonly property real y0: picture.y + (placed ? p.y * picture.height : 0)
                 readonly property real x1: x0 + (placed ? p.width : 1) * picture.width
                 readonly property real y1: y0 + (placed ? p.height : 1) * picture.height
-                color: "#000000"
+                color: monitor.theme.monitorBlack
                 x: index === 1 ? Math.max(0, x1) : 0
                 y: index === 0 ? 0 : index === 3 ? Math.max(0, y1) : Math.max(0, y0)
                 width: index === 0 || index === 3 ? viewer.width : index === 2 ? Math.max(0, Math.min(viewer.width, x0)) : Math.max(0, viewer.width - x1)
@@ -218,7 +219,7 @@ Item {
                 width: Math.min(viewer.width / 2 - 12, label.implicitWidth + 12)
                 height: label.implicitHeight + 6
                 radius: 4
-                color: "#b3000000"
+                color: monitor.theme.captionScrim
                 Text {
                     id: label
                     anchors.centerIn: parent
@@ -227,7 +228,7 @@ Item {
                     text: !parent.has ? (parent.outgoing ? "Gap before the cut" : "Gap after the cut")
                         : (parent.outgoing ? "Out  " : "In  ") + (parent.outgoing ? monitor.trim.leftName : monitor.trim.rightName)
                           + "  " + monitor.theme.timecode(parent.outgoing ? monitor.trim.leftAt : monitor.trim.rightAt, monitor.fps)
-                    color: "#ffffff"
+                    color: monitor.theme.overlayText
                     font.pixelSize: monitor.theme.small
                     font.family: monitor.theme.mono
                 }
@@ -241,14 +242,15 @@ Item {
             color: monitor.theme.accent
         }
         // An audio-only source: its waveform on the black.
-        Image {
+        ControlsImpl.ColorImage {
+            color: monitor.theme.monitorWaveInk
             visible: monitor.source && !monitor.editor.sourceHasVideo && source.toString().length > 0
             readonly property var art: monitor.editor.art[String(monitor.editor.sourceMedia)]
             anchors.centerIn: parent
             width: parent.width - 40
             height: Math.min(parent.height * 0.5, 160)
             cache: false
-            source: monitor.source && art !== undefined && art.waveDark !== undefined ? art.waveDark : ""
+            source: monitor.source && art !== undefined && art.waveform !== undefined ? art.waveform : ""
             fillMode: Image.Stretch
             Accessible.ignored: true
         }
@@ -325,8 +327,8 @@ Item {
                     anchors.centerIn: parent
                     width: frame.width * modelData
                     height: frame.height * modelData
-                    color: "transparent"
-                    border.color: "#99ffffff"
+                    color: monitor.theme.clear
+                    border.color: monitor.theme.safeGuide
                     border.width: 1
                     antialiasing: true
                 }
@@ -337,7 +339,7 @@ Item {
             visible: !viewer.showing && !monitor.twoUp && !(monitor.source && !monitor.editor.sourceHasVideo)
             text: monitor.source ? "Opening " + monitor.editor.sourceName + "…"
                 : monitor.editor.duration > 0 ? "Move the playhead over a clip" : "The program plays here"
-            color: "#8a909b"
+            color: monitor.theme.monitorMuted
             font.pixelSize: monitor.theme.body
         }
     }
@@ -369,12 +371,12 @@ Item {
             height: (parent.height - 2) * meter.level
             radius: 1
             gradient: Gradient {
-                GradientStop { position: 0.0; color: "#e5484d" }
-                GradientStop { position: 0.05; color: "#e5484d" }
-                GradientStop { position: 0.06; color: "#f5a524" }
-                GradientStop { position: 0.2; color: "#f5a524" }
-                GradientStop { position: 0.21; color: "#30a46c" }
-                GradientStop { position: 1.0; color: "#30a46c" }
+                GradientStop { position: 0.0; color: monitor.theme.meterPeak }
+                GradientStop { position: 0.05; color: monitor.theme.meterPeak }
+                GradientStop { position: 0.06; color: monitor.theme.meterWarning }
+                GradientStop { position: 0.2; color: monitor.theme.meterWarning }
+                GradientStop { position: 0.21; color: monitor.theme.meterSignal }
+                GradientStop { position: 1.0; color: monitor.theme.meterSignal }
             }
         }
     }
@@ -425,17 +427,17 @@ Item {
             color: monitor.theme.sunken
             border.color: monitor.theme.hairline
         }
-        Image {
+        ControlsImpl.ColorImage {
+            color: monitor.theme.waveInk
             readonly property var art: monitor.editor.art[String(monitor.editor.sourceMedia)]
-            visible: art !== undefined && art.waveLight !== undefined
+            visible: art !== undefined && art.waveform !== undefined
             x: 1
             y: 5
             width: parent.width - 2
             height: parent.height - 10
             cache: false
-            source: visible ? (monitor.theme.dark ? art.waveDark : art.waveLight) : ""
+            source: visible ? art.waveform : ""
             fillMode: Image.Stretch
-            opacity: 0.6
         }
         Rectangle {
             readonly property real a: sourceBar.xOf(Math.max(0, monitor.editor.sourceIn))

@@ -52,12 +52,12 @@ AbstractButton {
         radius: 5
         color: control.down ? control.theme.pressed
              : control.active ? control.theme.accentSoft
-             : control.hovered ? control.theme.hover : "transparent"
+             : control.hovered ? control.theme.hover : control.theme.clear
         Rectangle {
             anchors.fill: parent
             anchors.margins: -2
             radius: 7
-            color: "transparent"
+            color: control.theme.clear
             border.width: control.visualFocus ? 2 : 0
             border.color: control.theme.focusRing
         }
@@ -66,6 +66,7 @@ AbstractButton {
     contentItem: Item {
         EditorIcon {
             id: glyphItem
+            theme: control.theme
             visible: control.glyph.length > 0
             name: control.glyph
             size: 16

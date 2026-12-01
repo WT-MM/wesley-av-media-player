@@ -313,39 +313,20 @@ presentation route, which widened WAM's side of the margin further.
 
 ### Quiet launch seams
 
-Two seams exist so an automated verification round does not take over the
-machine it runs on. Both are gated exactly like the other `WAM_TEST_*` seams —
-parsed only when `WAM_NATIVE_BENCHMARK_TELEMETRY` is enabled *and* the three
-prefixed identity vars validate — so a shipping launch can never observe them.
+These settings apply in telemetry builds when `WAM_NATIVE_BENCHMARK_TELEMETRY`
+is enabled and all three run identity variables validate.
 Truthy values are the telemetry opt-in's own vocabulary (`1`, `true`, `yes`,
 `on`, and upper-case forms); anything else, junk included, is off.
 
-- `WAM_TEST_BACKGROUND=1` — launches without ever becoming the frontmost
-  application. Two mechanisms, both needed: `test_seams.cpp` sets
-  `QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM` before `QGuiApplication`
-  (that is the Qt cocoa plugin's own guard on the
-  `-[NSApplication activateIgnoringOtherApps:YES]` it performs "to avoid
-  launching behind the terminal"), then drops the process to
-  `NSApplicationActivationPolicyAccessory` and resigns activation from an
-  `NSApplicationDidBecomeActive` observer. The observer is not belt-and-braces:
-  measured, the policy change alone let about one launch in two through. The
-  app also leaves the Dock and menu bar, which for a test instance is a
-  feature.
-
-  **The window stays on screen and composited, deliberately.** An accessory
-  app's `makeKeyAndOrderFront:` orders the window only within its own app, so
-  it lands wherever the active app's windows leave it — measured at z-index 18
-  of 44 on-screen windows, fully covered. That is the occlusion counterfeit
-  this document warns about two paragraphs down, so the seam also calls
-  `-orderFrontRegardless` and parks the window at `NSFloatingWindowLevel`,
-  where no ordinary application window can bury it mid-measurement.
-
-- `WAM_TEST_GEOMETRY="WxH+X+Y"` — parks the window at an exact logical
-  rectangle (minimum 64x64), re-applied on the next event-loop pass and again
-  at 400 ms so QML's own sizing cannot overwrite it. Needed in practice
-  *because* the background seam floats the window above ordinary windows:
-  leaving a full-size always-on-top window on someone's screen is not quiet.
-  Requires no pointer, no System Events, and no accessibility grant.
+- `WAM_TEST_BACKGROUND=1` suppresses the Cocoa foreground transform and
+  orders player and editor windows below ordinary application windows.
+- `WAM_TEST_GEOMETRY="WxH+X+Y"` sets the player rectangle in logical
+  pixels. Supply coordinates near the bottom-right corner of the display.
+- `WAM_TEST_ALL_WINDOW_GEOMETRY=1` with background mode parks secondary
+  players, the editor, preferences, Qt dialogs and popup windows. Secondary
+  UI retains its own layout size. macOS prohibits process activation in this
+  mode. Use `QT_QPA_PLATFORM=offscreen` for standalone Qt tests that can
+  run headlessly.
 
 - `WAM_TEST_MUTED=1` — silent hardware output with measurement untouched.
   `NativeAudioOutput::render` zeroes the sample buffer *after* the render core

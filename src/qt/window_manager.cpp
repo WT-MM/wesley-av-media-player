@@ -13,6 +13,12 @@
 #include "platform/macos/native_embedding_support.hpp"
 #endif
 
+#if defined(Q_OS_WIN)
+#include <QAbstractNativeEventFilter>
+#include <QSettings>
+#include <qt_windows.h>
+#endif
+
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QMetaObject>
@@ -47,6 +53,23 @@ static_assert(wam::qt::kMaximumPlayerWindows ==
 
 namespace wam::qt {
 namespace {
+
+#if defined(Q_OS_WIN)
+// Qt's colorSchemeChanged only reports the effective player scheme.
+class DesktopAppearanceObserver final : public QObject, public QAbstractNativeEventFilter {
+public:
+  explicit DesktopAppearanceObserver(WindowManager &manager) : QObject(&manager), manager_(manager) {
+    qApp->installNativeEventFilter(this);
+  }
+  bool nativeEventFilter(const QByteArray &, void *message, qintptr *) override {
+    if (static_cast<const MSG *>(message)->message == WM_SETTINGCHANGE)
+      emit manager_.systemAppearanceChanged();
+    return false;
+  }
+private:
+  WindowManager &manager_;
+};
+#endif
 
 // A position is worth resuming only at least this far from both ends; save
 // and restore must agree on it.
@@ -350,6 +373,14 @@ WindowManager::WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
   // setting changing.
   connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
           &WindowManager::darkAppearanceChanged);
+#if defined(Q_OS_MACOS)
+  macos_window_chrome::observeSystemAppearance(this, [this] { emit systemAppearanceChanged(); });
+#elif defined(Q_OS_WIN)
+  new DesktopAppearanceObserver(*this);
+#else
+  connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
+          &WindowManager::systemAppearanceChanged);
+#endif
   component_ = new QQmlComponent(&engine, QStringLiteral("Wam"),
                                  QStringLiteral("Main"), this);
   WAM_STARTUP_STAMP(QmlComponentLoaded);
@@ -551,6 +582,18 @@ QObject *WindowManager::focusedWindowObject() const {
 bool WindowManager::darkAppearance() const {
   return QGuiApplication::styleHints() != nullptr &&
          QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+}
+
+bool WindowManager::systemDarkAppearance() const {
+#if defined(Q_OS_MACOS)
+  return macos_window_chrome::systemDarkAppearance();
+#elif defined(Q_OS_WIN)
+  const QSettings preferences(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion"
+                                             "\\Themes\\Personalize"), QSettings::NativeFormat);
+  return preferences.value(QStringLiteral("AppsUseLightTheme"), 1).toInt() == 0;
+#else
+  return darkAppearance();
+#endif
 }
 
 void WindowManager::showPreferences() {

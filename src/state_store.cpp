@@ -21,11 +21,11 @@ namespace {
 constexpr std::size_t kMaxLineBytes =
     2U * StateStore::kMaxSourceBytes + 128U;
 constexpr std::size_t kMaxRecords = StateStore::kMaxPositions + 32U;
-// save() writes nine preference records plus one record per position, each
+// save() writes ten preference records plus one record per position, each
 // position as `position "<escaped source>" <seconds>`. Everything it can emit
 // must fit the budgets load() enforces, or a file this build wrote would be
 // refused by this build.
-constexpr std::size_t kSavedPreferenceRecords = 9U;
+constexpr std::size_t kSavedPreferenceRecords = 10U;
 static_assert(kMaxRecords >= StateStore::kMaxPositions + kSavedPreferenceRecords);
 static_assert(kMaxLineBytes >=
               9U + 2U + 2U * StateStore::kMaxSourceBytes + 1U + 32U);
@@ -204,13 +204,13 @@ bool parseRecord(std::string_view line, PersistentState& state,
     state.scroll_gestures = value != 0;
     return true;
   }
-  if (key == "theme") {
+  if (key == "theme" || key == "editor_theme") {
     const std::string_view value = takeToken(line);
     trim(line);
     AppearanceTheme parsed = AppearanceTheme::Light;
     if (value.empty() || !line.empty() || !parseTheme(value, parsed))
       return false;
-    state.appearance_theme = parsed;
+    (key == "theme" ? state.appearance_theme : state.editor_theme) = parsed;
     return true;
   }
   if (key != "position") {
@@ -346,6 +346,7 @@ bool StateStore::save() const {
     output << "profile " << snapshot.performance_profile << '\n';
     output << "restore " << (snapshot.restore_positions ? 1 : 0) << '\n';
     output << "theme " << themeName(snapshot.appearance_theme) << '\n';
+    output << "editor_theme " << themeName(snapshot.editor_theme) << '\n';
     output << "seek_step " << snapshot.seek_step_seconds << '\n';
     output << "hugs_video " << (snapshot.window_hugs_video ? 1 : 0) << '\n';
     output << "preserve_pitch " << (snapshot.preserve_pitch ? 1 : 0) << '\n';

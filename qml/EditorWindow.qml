@@ -21,9 +21,35 @@ Window {
     // The context property, under a name children cannot shadow.
     readonly property var model: editor
     readonly property EditorTheme theme: EditorTheme {
-        dark: appHost.darkAppearance
+        dark: appSettings.editorAppearance === EditorTheme.System ? appHost.systemDarkAppearance
+                                                                 : appSettings.editorAppearance === EditorTheme.Dark
         reduceMotion: appHost.reduceMotion
     }
+    // Qt Quick Controls (including their popup items) inherit this window palette.
+    palette.window: theme.raised
+    palette.windowText: theme.text
+    palette.base: theme.field
+    palette.alternateBase: theme.sunken
+    palette.text: theme.text
+    palette.placeholderText: theme.text3
+    palette.button: theme.raised
+    palette.buttonText: theme.text
+    palette.highlight: theme.accent
+    palette.highlightedText: theme.accentText
+    palette.accent: theme.accent
+    palette.light: theme.raised
+    palette.midlight: theme.hairline
+    palette.mid: theme.hairlineStrong
+    palette.dark: theme.sunken
+    palette.shadow: theme.window
+    palette.toolTipBase: theme.raised
+    palette.toolTipText: theme.text
+    palette.link: theme.accent
+    palette.brightText: theme.text
+    palette.disabled.text: theme.disabled
+    palette.disabled.buttonText: theme.disabled
+    palette.disabled.windowText: theme.disabled
+
     readonly property EditorActions actions: EditorActions {
         editor: root.model
         view: root
@@ -109,7 +135,7 @@ Window {
     // transparent titlebar, whose band this window paints and titles.
     flags: Qt.Window | Qt.WindowTitleHint | Qt.WindowSystemMenuHint | Qt.WindowMinMaxButtonsHint
         | Qt.WindowCloseButtonHint | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
-    color: "transparent"
+    color: root.theme.clear
     readonly property real titlebarHeight: Math.max(28, SafeArea.margins.top)
 
     // Bare keys stand down while a text field (the bin's search) has focus.
@@ -238,21 +264,22 @@ Window {
                 background: Rectangle {
                     radius: 5
                     color: !exportButton.enabled ? root.theme.hover
-                         : exportButton.down ? Qt.darker(root.theme.accent, 1.15) : root.theme.accent
+                         : exportButton.down ? root.theme.accentPressed : root.theme.accent
                     border.width: exportButton.visualFocus ? 2 : 0
-                    border.color: root.theme.focusRing
+                    border.color: root.theme.accentText
                     Rectangle {
                         visible: root.model.exporting
                         width: parent.width * root.model.exportProgress
                         height: parent.height
                         radius: 5
-                        color: "#33ffffff"
+                        color: root.theme.progressFill
                     }
                 }
                 contentItem: Row {
                     spacing: 5
                     leftPadding: 10
                     EditorIcon {
+                        theme: root.theme
                         anchors.verticalCenter: parent.verticalCenter
                         name: "export"
                         size: 14
@@ -275,12 +302,12 @@ Window {
         property bool vertical: false
         implicitWidth: 5
         implicitHeight: 5
-        color: "transparent"
+        color: root.theme.clear
         Rectangle {
             anchors.centerIn: parent
             width: parent.vertical ? parent.width : 1
             height: parent.vertical ? 1 : parent.height
-            color: parent.SplitHandle.pressed || parent.SplitHandle.hovered ? root.theme.accent : "transparent"
+            color: parent.SplitHandle.pressed || parent.SplitHandle.hovered ? root.theme.accent : root.theme.clear
         }
     }
     component Panel: Rectangle {
@@ -343,7 +370,7 @@ Window {
                 }
                 Rectangle {
                     anchors.fill: parent
-                    color: "transparent"
+                    color: root.theme.clear
                     border.color: root.theme.hairline
                     radius: 6
                 }
@@ -581,13 +608,7 @@ Window {
     Dialog {
         id: markerList
         // The editor's own surfaces, not the default style's.
-        palette.window: root.theme.raised
-        palette.windowText: root.theme.text
-        palette.base: root.theme.field
-        palette.text: root.theme.text
-        palette.button: root.theme.panel
-        palette.buttonText: root.theme.text
-        palette.highlight: root.theme.accent
+        palette: root.palette
         background: Rectangle {
             radius: 10
             color: root.theme.raised
@@ -618,7 +639,7 @@ Window {
                     width: 10
                     height: 10
                     radius: 2
-                    color: ["#f5a524", "#e5484d", "#f5a524", "#ffd60a", "#30a46c", "#0a84ff", "#8e4ec6", "#e93d82"][row.modelData.colour] || "#f5a524"
+                    color: root.theme.markerColor(row.modelData.colour)
                 }
                 EditorButton {
                     id: when
@@ -662,13 +683,7 @@ Window {
     Dialog {
         id: relinkDialog
         // The editor's own surfaces, not the default style's.
-        palette.window: root.theme.raised
-        palette.windowText: root.theme.text
-        palette.base: root.theme.field
-        palette.text: root.theme.text
-        palette.button: root.theme.panel
-        palette.buttonText: root.theme.text
-        palette.highlight: root.theme.accent
+        palette: root.palette
         background: Rectangle {
             radius: 10
             color: root.theme.raised
@@ -758,13 +773,7 @@ Window {
     Dialog {
         id: droppedDialog
         // The editor's own surfaces, not the default style's.
-        palette.window: root.theme.raised
-        palette.windowText: root.theme.text
-        palette.base: root.theme.field
-        palette.text: root.theme.text
-        palette.button: root.theme.panel
-        palette.buttonText: root.theme.text
-        palette.highlight: root.theme.accent
+        palette: root.palette
         background: Rectangle {
             radius: 10
             color: root.theme.raised
@@ -818,13 +827,7 @@ Window {
     Dialog {
         id: recoveryDialog
         // The editor's own surfaces, not the default style's.
-        palette.window: root.theme.raised
-        palette.windowText: root.theme.text
-        palette.base: root.theme.field
-        palette.text: root.theme.text
-        palette.button: root.theme.panel
-        palette.buttonText: root.theme.text
-        palette.highlight: root.theme.accent
+        palette: root.palette
         background: Rectangle {
             radius: 10
             color: root.theme.raised

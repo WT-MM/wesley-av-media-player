@@ -1,59 +1,90 @@
 import QtQuick
 
-// The timeline editor's visual tokens. Light is the primary look: soft,
-// slightly cool off-white panels on a darker neutral, hairline separators,
-// dark text in three weights, ONE accent for selection and the playhead, and
-// semantic clip colours that stay distinct on a light track. Dark mirrors
-// every token deliberately rather than inverting it. Derived from WAM's
-// player tokens (QuickEditSheet, PreferencesWindow), extended for density.
+// Shared by the editor window, its controls, and its popups. Keep the
+// monitor surround achromatic; reserve colour for edits, media and feedback.
 QtObject {
+    // Matches AppearanceTheme in state_store.hpp.
+    enum Appearance { Light, Dark, System }
     required property bool dark
     // macOS Increase Contrast (appHost, when the host provides it): text
     // steps up a weight and separators darken. Every text token meets 4.5:1
-    // on every surface either way (tests/ui_regression_test.py editora11y).
+    // on every surface either way (ui_editortheme).
     readonly property bool highContrast: typeof appHost !== "undefined" && appHost !== null
                                          && appHost.increaseContrast === true
     readonly property bool reduceTransparency: typeof appHost !== "undefined" && appHost !== null
                                                && appHost.reduceTransparency === true
 
-    // Surfaces, back to front.
-    readonly property color window: dark ? "#141518" : "#e3e6ea"
-    readonly property color panel: dark ? "#1c1e22" : "#f3f4f6"
-    readonly property color raised: dark ? "#25282d" : "#fbfbfc"
-    readonly property color sunken: dark ? "#17181b" : "#e9ebee"
-    readonly property color laneAlt: dark ? "#1a1c1f" : "#e5e8eb"
-    readonly property color hairline: highContrast ? hairlineStrong : dark ? "#2e3137" : "#d4d8de"
-    readonly property color hairlineStrong: highContrast ? (dark ? "#6b717b" : "#8a909b") : dark ? "#3b3f46" : "#c2c7cf"
+    // The title band, workspace panels, controls and recessed timeline lanes.
+    readonly property color window: dark ? "#191919" : "#dcdcdc"
+    readonly property color panel: dark ? "#282828" : "#eeeeee"
+    readonly property color raised: dark ? "#343434" : "#fafafa"
+    readonly property color sunken: dark ? "#1a1a1a" : "#e6e6e6"
+    readonly property color laneAlt: dark ? "#202020" : "#dedede"
+    readonly property color field: dark ? "#181818" : "#ffffff"
+    readonly property color hairline: highContrast ? hairlineStrong : dark ? "#414141" : "#cccccc"
+    readonly property color hairlineStrong: highContrast ? (dark ? "#909090" : "#717171") : dark ? "#575757" : "#ababab"
 
-    // Text.
-    readonly property color text: dark ? "#e7e9ed" : "#1d2026"
-    readonly property color text2: highContrast ? text : dark ? "#a4aab4" : "#454b55"
-    readonly property color text3: highContrast ? (dark ? "#a4aab4" : "#454b55") : dark ? "#8f95a0" : "#5d6470"
-    readonly property color disabled: dark ? "#50555d" : "#b5bac2"
+    readonly property color text: dark ? "#f2f2f2" : "#202020"
+    readonly property color text2: highContrast ? text : dark ? "#d0d0d0" : "#363636"
+    readonly property color text3: highContrast ? text2 : dark ? "#b9b9b9" : "#515151"
+    readonly property color disabled: dark ? "#a1a1a1" : "#606060"
 
-    // Interaction.
-    readonly property color accent: dark ? "#5c8ff2" : "#2a5fcc"
-    readonly property color accentText: "#ffffff"
-    readonly property color accentSoft: dark ? "#335c8ff2" : "#262d68dc"
-    readonly property color hover: dark ? "#14ffffff" : "#0d1d2333"
-    readonly property color pressed: dark ? "#26ffffff" : "#1f1d2333"
-    readonly property color focusRing: dark ? "#8fb2f7" : "#2a5fcc"
-    readonly property color field: dark ? "#16181b" : "#ffffff"
+    readonly property color clear: "transparent"
+    readonly property color accent: dark ? "#a0c5ff" : "#194d97"
+    readonly property color accentText: dark ? "#101c2c" : "#ffffff"
+    readonly property color accentPressed: dark ? "#83a9e2" : "#123e7e"
+    readonly property color progressFill: dark ? "#c3dbff" : "#315fa5"
+    readonly property color accentSoft: dark ? "#24578ee6" : "#16194d97"
+    readonly property color hover: dark ? "#12ffffff" : "#0c000000"
+    readonly property color pressed: dark ? "#16ffffff" : "#18000000"
+    readonly property color focusRing: dark ? "#c4e0ff" : "#153f7b"
+    readonly property color errorText: dark ? "#ff9b93" : "#a72b31"
+    readonly property color modalScrim: dark ? "#80000000" : "#48000000"
 
-    // Clips.
-    readonly property color videoFill: dark ? "#2c4163" : "#cad8ef"
-    readonly property color videoEdge: dark ? "#4a6894" : "#8ea6cf"
-    readonly property color videoText: dark ? "#e4ecf9" : "#1a2945"
-    readonly property color audioFill: dark ? "#284636" : "#cde6d6"
-    readonly property color audioEdge: dark ? "#477a5d" : "#8bbb9c"
-    readonly property color audioText: dark ? "#dcf1e4" : "#153723"
-    readonly property color titleFill: dark ? "#43305e" : "#e2d6f3"
-    readonly property color titleEdge: dark ? "#6d5293" : "#ad93d4"
-    readonly property color titleText: dark ? "#efe6fb" : "#2e1a4d"
+    // Opaque label bands keep both names and timecodes readable over footage.
+    readonly property color videoFill: dark ? "#304762" : "#d0dff1"
+    readonly property color videoEdge: dark ? "#617fa1" : "#839dbd"
+    readonly property color videoText: dark ? "#eff6ff" : "#1b314d"
+    readonly property color audioFill: dark ? "#28483b" : "#cee5d8"
+    readonly property color waveInk: dark ? monitorWaveInk : "#37694b"
+    readonly property color audioEdge: dark ? "#598773" : "#80a58f"
+    readonly property color audioText: dark ? "#e3f6e9" : "#173c29"
+    readonly property color titleFill: dark ? "#4e395d" : "#e6d9ee"
+    readonly property color titleEdge: dark ? "#8c6b9f" : "#aa8ab9"
+    readonly property color titleText: dark ? "#f7eefa" : "#432752"
     readonly property color fadeShade: dark ? "#40000000" : "#26000000"
     readonly property color gapHatch: dark ? "#10ffffff" : "#0c000000"
-    readonly property color markRange: dark ? "#1f5c8ff2" : "#1a2d68dc"
-    readonly property color snapLine: dark ? "#ffd166" : "#d48a00"
+    readonly property color markRange: dark ? "#246ba8fc" : "#19194d97"
+    readonly property color snapLine: dark ? "#ffd166" : "#986100"
+    readonly property color soloText: dark ? "#302206" : "#ffffff"
+
+    // Picture mattes, guides, thumbnail captions and meter scales have the
+    // same meaning in either workspace.
+    readonly property color monitorBlack: "#000000"
+    readonly property color monitorWaveInk: "#aad9bb"
+    readonly property color monitorMuted: "#aeaeae"
+    readonly property color captionScrim: "#bd000000"
+    readonly property color overlayText: "#ffffff"
+    readonly property color safeGuide: "#99ffffff"
+    readonly property color meterPeak: "#e5484d"
+    readonly property color meterWarning: "#f5a524"
+    readonly property color meterSignal: "#30a46c"
+    readonly property color handleOutline: "#99000000"
+
+    // Project label indices and keyframe parameters come from the model.
+    readonly property var labelColors: [clear, meterPeak, meterWarning, "#ffd60a",
+                                        meterSignal, "#498ff1", "#a077da", "#e95c98"]
+    function markerColor(index) {
+        return index > 0 && index < labelColors.length ? labelColors[index] : meterWarning;
+    }
+    readonly property var keyColors: ({opacity: meterWarning, x: accent, y: accent,
+                                       scale: meterSignal, gain: meterPeak})
+    // Title colours are output colours. The file format stores RGB + alpha.
+    readonly property var titleSwatches: [
+        {name: "White", rgb: "#ffffff"}, {name: "Black", rgb: "#000000"},
+        {name: "Yellow", rgb: "#ffd60a"}, {name: "Red", rgb: "#ff453a"},
+        {name: "Blue", rgb: "#0a84ff"}
+    ]
 
     // Type: small and tabular where it counts.
     readonly property int small: 11

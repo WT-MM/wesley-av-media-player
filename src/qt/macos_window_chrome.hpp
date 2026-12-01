@@ -40,6 +40,7 @@ namespace wam::macos_window_chrome {
 // ordinary windows. Call before constructing the first player window.
 void adoptBackgroundLaunchPolicy();
 QRect parkedBackgroundGeometry(QRect requested);
+bool backgroundWindowsParked();
 void orderBehindDesktopWindows(QWindow *window);
 
 // Hides the whole application, the way Cmd-H does: every window goes away at
@@ -76,6 +77,11 @@ void installApplicationHideObserver(std::function<void()> handler);
 // after the window's native handle exists. Safe to call more than once; a
 // null or not-yet-native window is a no-op.
 void installFullSizeContentView(QWindow *window);
+
+// Observe the desktop preference even when Qt has pinned NSApp to the
+// player's chosen appearance. The observer lives as long as its context.
+[[nodiscard]] bool systemDarkAppearance();
+void observeSystemAppearance(QObject *context, std::function<void()> changed);
 
 // System Settings > Accessibility > Display > Reduce motion.
 [[nodiscard]] bool reduceMotion();

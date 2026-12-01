@@ -41,6 +41,7 @@ struct PersistentState {
   int performance_profile = 1;
   bool restore_positions = true;
   AppearanceTheme appearance_theme = AppearanceTheme::Light;
+  AppearanceTheme editor_theme = AppearanceTheme::Dark;
   // Left/Right arrow (and the transport's skip buttons) step by this many
   // seconds. Whole seconds only, clamped to [1, 60]; the Preferences window
   // offers 5/10/15/30 as one-click presets plus free entry across that range.

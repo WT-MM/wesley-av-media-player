@@ -28,6 +28,7 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QQmlListReference>
+#include <QQmlProperty>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QProcess>
@@ -180,6 +181,21 @@ QString videoNaturalSize(const PlayerWindow *window) {
 
 // Qt.labs.platform exposes `menus` and `items` only as QQmlListProperty, so
 // the walk goes through QQmlListReference.
+// Look up a visible native menu command, including items in submenus.
+QObject *menuItemWithLabel(QObject *menu, const QString &label) {
+  const QQmlListReference items(menu, "items");
+  for (qsizetype i = 0; i < items.count(); ++i) {
+    QObject *item = items.at(i);
+    if (!item || !item->property("visible").toBool()) continue;
+    if (QObject *child = item->property("subMenu").value<QObject *>()) {
+      if (QObject *match = menuItemWithLabel(child, label)) return match;
+    } else if (item->property("text").toString().startsWith(label)) {
+      return item;
+    }
+  }
+  return nullptr;
+}
+
 void reportMenus(const WindowManager &windows) {
   QObject *bar = windows.menuBarObject();
   if (bar == nullptr) {
@@ -726,13 +742,11 @@ constexpr Verb kVerbs[] = {
        const QQmlListReference menus(bar, "menus");
        const QString label = c.tail(1);
        for (qsizetype m = 0; menus.isValid() && m < menus.count(); ++m) {
-         const QQmlListReference items(menus.at(m), "items");
-         for (qsizetype i = 0; items.isValid() && i < items.count(); ++i) {
-           QObject *item = items.at(i);
-           if (item->property("text").toString().startsWith(label)) {
-             QMetaObject::invokeMethod(item, "activate");
-             return;
-           }
+         QObject *menu = menus.at(m);
+         if (!menu->property("visible").toBool()) continue;
+         if (QObject *item = menuItemWithLabel(menu, label)) {
+           QMetaObject::invokeMethod(item, "activate");
+           return;
          }
        }
        qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no menu item" << label;
@@ -746,6 +760,28 @@ constexpr Verb kVerbs[] = {
     // editorplayhead:<seconds>: put the playhead there (the viewer follows).
     {QLatin1StringView("editorplayhead"), [](const VerbContext &c) {
        if (EditorController *e = editorOf(c)) e->setPlayhead(c.number(1));
+     }},
+    // Read QColor properties from the live editor, including their alpha.
+    {QLatin1StringView("editortheme"), [](const VerbContext &c) {
+       EditorController *e = editorOf(c);
+       QObject *theme = e && e->window() ? e->window()->property("theme").value<QObject *>() : nullptr;
+       if (!theme) return;
+       QJsonObject colors;
+       const QMetaObject *meta = theme->metaObject();
+       for (int i = 0; i < meta->propertyCount(); ++i) {
+         const QMetaProperty property = meta->property(i);
+         if (property.metaType().id() == QMetaType::QColor) {
+           const QColor color = property.read(theme).value<QColor>();
+           if (color.isValid()) colors.insert(QString::fromLatin1(property.name()), color.name(QColor::HexArgb));
+         }
+       }
+       Report snapshot(QLatin1StringView("EDITOR_THEME"));
+       if (const auto *seams = testSeams(); seams->background && seams->allWindowGeometry && seams->geometry)
+         snapshot.add("windowsParked", macos_window_chrome::backgroundWindowsParked());
+       snapshot.add("controlBase", QQmlProperty::read(e->window(), QStringLiteral("palette.base")).value<QColor>().name(QColor::HexArgb))
+           .add("playerDark", c.windows.darkAppearance())
+           .add("dark", theme->property("dark").toBool())
+           .add("colors", QString::number(colors.size()), colors);
      }},
     // editoraction:<name>: trigger an EditorActions command (qml/EditorActions.qml).
     {QLatin1StringView("editoraction"), [](const VerbContext &c) {

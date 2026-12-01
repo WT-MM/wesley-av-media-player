@@ -172,6 +172,7 @@ class WindowManager final : public QObject {
   Q_PROPERTY(QObject *focusedWindow READ focusedWindowObject NOTIFY focusChanged)
   Q_PROPERTY(
       bool darkAppearance READ darkAppearance NOTIFY darkAppearanceChanged)
+  Q_PROPERTY(bool systemDarkAppearance READ systemDarkAppearance NOTIFY systemAppearanceChanged)
   // The timeline editor window has focus: the per-window menu items then
   // stand down (focusedWindow is null) and File > Close closes the editor.
   Q_PROPERTY(bool editorActive READ editorActive NOTIFY focusChanged)
@@ -219,6 +220,7 @@ public:
   [[nodiscard]] QObject *focusedControllerObject() const;
   [[nodiscard]] QObject *focusedWindowObject() const;
   [[nodiscard]] bool darkAppearance() const;
+  [[nodiscard]] bool systemDarkAppearance() const;
 
   // The window an "open" would claim rather than displace, or nullptr.
   [[nodiscard]] PlayerWindow *claimableWindow(const QUrl &source) const;
@@ -267,6 +269,7 @@ public:
 signals:
   void focusChanged();
   void darkAppearanceChanged();
+  void systemAppearanceChanged();
 
 private:
   QQmlEngine &engine_;

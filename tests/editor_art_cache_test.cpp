@@ -49,7 +49,7 @@ int main(int argc, char** argv) {
                                    info.size(), info.lastModified().toMSecsSinceEpoch() * 1000000, WAM_CACHE_PEAKS);
     const auto stem = cache + QString::number(key, 16).rightJustified(16, '0');
     QFile peaks(stem + "-peaks.bin");
-    if (!strip.save(stem + "-wave.png") || !strip.save(stem + "-wave-dark.png") ||
+    if (!strip.save(stem + "-wave-mask.png") ||
         !peaks.open(QIODevice::WriteOnly) || peaks.write(QByteArray(bytes, char(id))) != bytes) return 1;
     peaks.close();
     art.request(id, path, false, true, 90);
@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
   if (art.peaks(2) || !waitFor([&] { return art.peaks(2) != nullptr; }) || art.peaks(2)->at(0) != 2) return 1;
   wam::qt::EditorArtImages images;
   for (int i = 0; i < 6; ++i) {
-    const auto name = QString::number(i) + "-wave.png";
+    const auto name = QString::number(i) + "-wave-mask.png";
     QImage sheet(1024, 1024, QImage::Format_ARGB32);
     sheet.fill(Qt::red);
     sheet.setPixelColor(12, 5, Qt::green);
@@ -74,8 +74,8 @@ int main(int argc, char** argv) {
     if (size != QSize(20, 1024) || crop.pixelColor(0, 5) != Qt::green ||
         images.residentBytes() > images.kBudget) return 1;
   }
-  QFile::remove(cache + "0-wave.png");
-  if (!images.requestImage("0-wave.png", nullptr, {}).isNull()) return 1;
+  QFile::remove(cache + "0-wave-mask.png");
+  if (!images.requestImage("0-wave-mask.png", nullptr, {}).isNull()) return 1;
   // A published waveform can fall out of the disk cache before this
   // project closes. Reentering its lane must generate the missing sheet.
   if (!QStandardPaths::findExecutable("ffmpeg").isEmpty()) {
@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
     const auto first = home.filePath("a.wav");
     art.request(101, first, false, true, 0.128);
     const auto sheetPath = [&] {
-      const auto url = art.art().value("101").toMap().value("waveLight").toString();
+      const auto url = art.art().value("101").toMap().value("waveform").toString();
       return url.isEmpty() ? QString{} : cache + url.section('/', -1);
     };
     if (!waitFor([&] { return !sheetPath().isEmpty(); })) return 1;

@@ -31,11 +31,6 @@ constexpr int kSamplesPerBucket = 40;   // 100 peaks per second of source
 static_assert(4000 / kSamplesPerBucket == EditorMediaArt::kPeaksPerSecond);
 constexpr std::uint32_t kMaximumBuckets = 1u << 20;
 constexpr int kMaximumWaveWidth = 8000;
-// Inks: darker than the light theme's audio clip fill, lighter than the dark
-// theme's, so the shape always reads against its own clip.
-constexpr std::uint32_t kWaveInkLight = 0x245a3ae6;
-constexpr std::uint32_t kWaveInkDark = 0xb9e6c8e6;
-
 struct PeaksDeleter {
   void operator()(WamPeaks *peaks) const { wam_peaks_free(peaks); }
 };
@@ -46,13 +41,13 @@ QString ffmpegPath() {
   return found.empty() ? QString() : QString::fromStdString(found.string());
 }
 
-bool renderWave(const std::vector<std::uint8_t> &pairs, std::size_t buckets, std::uint32_t ink,
+bool renderWave(const std::vector<std::uint8_t> &pairs, std::size_t buckets,
                 const QString &output) {
   const int width = int(std::clamp<std::size_t>(buckets, 1, kMaximumWaveWidth));
   QImage image(width, EditorMediaArt::kWaveHeight, QImage::Format_RGBA8888_Premultiplied);
   if (image.isNull() || image.bytesPerLine() != width * 4)
     return false;
-  if (!wam_waveform_render(pairs.data(), buckets, std::uint32_t(width), EditorMediaArt::kWaveHeight, ink,
+  if (!wam_waveform_render(pairs.data(), buckets, std::uint32_t(width), EditorMediaArt::kWaveHeight, 0xffffffffU,
                            image.bits(), std::size_t(image.sizeInBytes())))
     return false;
   return image.save(output, "PNG");
@@ -77,7 +72,7 @@ class EditorMediaArt::Worker final : public QObject {
     QString path;
     bool filmstrip = true;
     double seconds = 0;
-    QString output;   // filmstrip file, or the light waveform (dark beside it)
+    QString output;   // filmstrip file, or the waveform mask
     int frames = 0;
   };
   void pump();
@@ -93,7 +88,7 @@ class EditorMediaArt::Worker final : public QObject {
   std::deque<Job> queue_;
   int running_ = 0;
   QHash<QProcess *, Job> processes_;
-  // A waveform has three sibling files with the same cache key. Aliased
+  // A waveform has two sibling files with the same cache key. Aliased
   // bin rows can share them. Drop their request guards after eviction.
   QHash<QString, QHash<quint32, QString>> published_;
 };
@@ -126,7 +121,7 @@ QImage EditorArtImages::requestImage(const QString& id, QSize* size, const QSize
   const auto parts = id.split('/');
   if (parts.size() != 1 && parts.size() != 3) return {};
   const auto& name = parts.front();
-  if ((!name.endsWith("-strip.jpg") && !name.endsWith("-wave.png") && !name.endsWith("-wave-dark.png")) ||
+  if ((!name.endsWith("-strip.jpg") && !name.endsWith("-wave-mask.png")) ||
       name.contains('\\') || name.contains("..")) return {};
   QImage sheet;
   {
@@ -234,7 +229,7 @@ void EditorMediaArt::Worker::request(std::uint32_t media, const QString &path, b
     queue_.push_back(job);
   }
   if (audio)
-    queue_.push_back(Job{media, path, false, seconds, cachePath(path, WAM_CACHE_PEAKS, "-wave.png"), 0});
+    queue_.push_back(Job{media, path, false, seconds, cachePath(path, WAM_CACHE_PEAKS, "-wave-mask.png"), 0});
   pump();
 }
 
@@ -258,18 +253,16 @@ void EditorMediaArt::Worker::pump() {
   while (running_ < kConcurrentJobs && !queue_.empty()) {
     const Job job = queue_.front();
     queue_.pop_front();
-    QString dark = job.output;
-    dark.replace(QStringLiteral("-wave.png"), QStringLiteral("-wave-dark.png"));
     QString raw = job.output;
-    raw.replace(QStringLiteral("-wave.png"), QStringLiteral("-peaks.bin"));
-    if (QFileInfo::exists(job.output) && (job.filmstrip || (QFileInfo::exists(dark) && QFileInfo::exists(raw)))) {
+    raw.replace(QStringLiteral("-wave-mask.png"), QStringLiteral("-peaks.bin"));
+    if (QFileInfo::exists(job.output) && (job.filmstrip || QFileInfo::exists(raw))) {
       // A cache hit: mark it used, so eviction keeps it.
       const auto touch = [](const QString &path) {
         QFile file(path);
         if (file.open(QIODevice::ReadOnly)) file.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
       };
       touch(job.output);
-      if (!job.filmstrip) { touch(dark); touch(raw); }
+      if (!job.filmstrip) touch(raw);
       publish(job);
       continue;
     }
@@ -330,13 +323,11 @@ void EditorMediaArt::Worker::run(const Job &job) {
       const std::size_t buckets = wam_peaks_finish(peaks.get());
       std::vector<std::uint8_t> pairs(buckets * 2);
       wam_peaks_copy(peaks.get(), pairs.data(), buckets);
-      QString dark = job.output;
-      dark.replace(QStringLiteral("-wave.png"), QStringLiteral("-wave-dark.png"));
-      ok = buckets > 0 && renderWave(pairs, buckets, kWaveInkLight, job.output) &&
-           renderWave(pairs, buckets, kWaveInkDark, dark);
+      // The PNG stores coverage. The editor applies its waveform ink at display time.
+      ok = buckets > 0 && renderWave(pairs, buckets, job.output);
       // The pairs themselves, for the program meter.
       QString raw = job.output;
-      raw.replace(QStringLiteral("-wave.png"), QStringLiteral("-peaks.bin"));
+      raw.replace(QStringLiteral("-wave-mask.png"), QStringLiteral("-peaks.bin"));
       QSaveFile out(raw);
       if (ok && out.open(QIODevice::WriteOnly)) {
         out.write(reinterpret_cast<const char *>(pairs.data()), qint64(pairs.size()));
@@ -378,17 +369,14 @@ void EditorMediaArt::Worker::publish(const Job &job) {
     entry.insert(QStringLiteral("tileWidth"), strip.width() / job.frames);
     entry.insert(QStringLiteral("tileHeight"), strip.height());
   } else {
-    QString dark = job.output;
-    dark.replace(QStringLiteral("-wave.png"), QStringLiteral("-wave-dark.png"));
     const QSize wave = QImageReader(job.output).size();
     if (!wave.isValid())
       return;
     entry.insert(QStringLiteral("waveWidth"), wave.width());
     entry.insert(QStringLiteral("waveHeight"), wave.height());
-    entry.insert(QStringLiteral("waveLight"), imageUrl(job.output));
-    entry.insert(QStringLiteral("waveDark"), imageUrl(dark));
+    entry.insert(QStringLiteral("waveform"), imageUrl(job.output));
     raw = job.output;
-    raw.replace(QStringLiteral("-wave.png"), QStringLiteral("-peaks.bin"));
+    raw.replace(QStringLiteral("-wave-mask.png"), QStringLiteral("-peaks.bin"));
   }
   published_[QFileInfo(job.output).fileName().section('-', 0, 0)].insert(job.media, job.path);
   QMetaObject::invokeMethod(owner_, [owner = owner_, job, generation = generation_, entry, raw] {
