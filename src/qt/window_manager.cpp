@@ -99,7 +99,13 @@ PlayerWindow::PlayerWindow(WindowManager &manager, QQmlComponent &component,
   controller_->setVolume(manager_.settings().initialVolume());
   context_->setContextProperty(QStringLiteral("player"), controller_);
 
-  qml_root_ = component.create(context_);
+  const TestSeams *seams = testSeams();
+  if (seams != nullptr && seams->background && seams->allWindowGeometry) {
+    // createWindow parks the window before its first show.
+    qml_root_ = component.createWithInitialProperties({{QStringLiteral("visible"), false}}, context_);
+  } else {
+    qml_root_ = component.create(context_);
+  }
   WAM_STARTUP_STAMP(QmlRootLoaded);
   if (qml_root_ == nullptr)
     return;
@@ -195,11 +201,13 @@ void PlayerWindow::raiseWindow() {
     return;
   window_->show();
 #if defined(Q_OS_MACOS)
-  // Under the background-launch seam the window must come to the front
-  // WITHOUT this process becoming active -- that is the entire point of the
-  // seam, and an ordinary raise would steal the keyboard mid-measurement.
+  // Quiet test windows stay behind the active application. Benchmarks that
+  // need unoccluded rendering can still request the ordinary background seam.
   if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
-    ::wam::macos_window_chrome::orderFrontWithoutActivating(window_);
+    if (seams->allWindowGeometry)
+      window_->lower();
+    else
+      ::wam::macos_window_chrome::orderFrontWithoutActivating(window_);
     return;
   }
 #endif
