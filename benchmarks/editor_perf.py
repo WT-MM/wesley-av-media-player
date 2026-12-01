@@ -38,6 +38,13 @@ def write_project(path, media, clips, tracks, sources):
     path.write_text('\n'.join(lines) + '\n')
 
 
+def benchmark_env(home, theme, **extra):
+    state = home / 'Library/Application Support/WAM/state.tsv'
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(f'editor_theme {theme}\n')
+    return wam_launch.seam_env(home, QT_QPA_PLATFORM='cocoa', **extra)
+
+
 def probe_budget(options, media):
     root = options.output / 'probe-budget'
     root.mkdir(exist_ok=True)
@@ -50,25 +57,28 @@ def probe_budget(options, media):
     project = root / 'many-sources.wamedit'
     project.write_text('\n'.join(['wam-timeline 7', 'rate 30 1', 'size 1920 1080', 'next 15',
                                   *sources, 'track video 13 -', f'clip 14 1 0 {TICKS} 0', 'end']) + '\n')
-    env = wam_launch.seam_env(root, WAM_TEST_WINDOW_SCRIPT=f'action:0:openEditor@450,editorperf:open:{project}@500,editorperf:delegates@800',
+    env = benchmark_env(root, options.theme, WAM_TEST_WINDOW_SCRIPT=f'action:0:openEditor@450,editorperf:open:{project}@500,editorperf:delegates@800',
                               WAM_TEST_QUIT_AFTER_MS=3000)
     rc, log = wam_launch.run(options.app, [], env, root / 'run.log', 30)
     ops = {r['what']: r for r in wam_launch.records(log) if r.get('record') == 'test_editor_perf'}
     op = ops['open']
     assert ops['delegates']['clip_delegates'] == ops['delegates']['rows'] == 1, ops['delegates']
-    assert rc == 0 and op['ok'] and 0 < op['probe_processes'] <= 2, op
+    assert rc == 0 and op['ok'] and op['dark'] == (options.theme == 'dark'), op
+    assert 0 < op['probe_processes'] <= 2, op
 
 
-def cold_video(app, root, project, existing):
+def cold_video(app, root, project, existing, theme):
     home = root if existing else Path(tempfile.mkdtemp(prefix='cold-home-', dir=root))
     script = (f'action:0:openEditor@500,editorperf:open:{project}@600,editoraction:playPause@1,'
               'editorperf:cold_sample@1000,editorplayhead:4.5@100,editorperf:gap_sample@1200')
-    env = wam_launch.seam_env(home, WAM_TEST_WINDOW_SCRIPT=script, WAM_TEST_QUIT_AFTER_MS=5000)
+    env = None if existing else benchmark_env(home, theme, WAM_TEST_WINDOW_SCRIPT=script, WAM_TEST_QUIT_AFTER_MS=5000)
     log_path = root / 'cold-video.log'
     rc, log = (0, log_path.read_text()) if existing else wam_launch.run(app, [], env, log_path, 40)
     reports = wam_launch.records(log)
     opened = next(r for r in reports if r.get('what') == 'open' and r.get('record') == 'test_editor_perf')
     assert rc == 0 and opened['ok'], root
+    if not existing:
+        assert opened['dark'] == (theme == 'dark'), opened
     draws = [r['monotonic_ns'] for r in reports if r.get('event') == 'first_frame_drawn'
              and r['monotonic_ns'] >= opened['start_ns']]
     first_ms = (min(draws) - opened['start_ns']) / 1e6 if draws else None
@@ -99,7 +109,7 @@ def measure(options, clips, tracks, media):
             seconds -= sample
     duration = sum(delay for _, delay in steps) + 2000
     home = root if options.analyze_existing else Path(tempfile.mkdtemp(prefix='home-', dir=root))
-    env = wam_launch.seam_env(home, WAM_TEST_WINDOW_SCRIPT=','.join(f'{s}@{d}' for s, d in steps),
+    env = None if options.analyze_existing else benchmark_env(home, options.theme, WAM_TEST_WINDOW_SCRIPT=','.join(f'{s}@{d}' for s, d in steps),
                               WAM_TEST_QUIT_AFTER_MS=duration)
     log_path = root / 'run.log'
     rc, log = (0, log_path.read_text()) if options.analyze_existing else wam_launch.run(
@@ -122,8 +132,12 @@ def measure(options, clips, tracks, media):
                  and start <= r['monotonic_ns'] < end]
         return (min(times) - start) / 1e6 if times else None
     idle = next((r["swaps"] for r in reports if r.get("record") == "test_editor_idle"), None)
-    video, active_decoders, gap_decoders = cold_video(options.app, root, project, options.analyze_existing)
-    result = dict(sources=options.sources, display_hz=refresh['display_hz'], refresh_frames=refresh['frames'], refresh_hz=refresh.get('observed_hz'),
+    video, active_decoders, gap_decoders = cold_video(options.app, root, project, options.analyze_existing, options.theme)
+    if not options.analyze_existing:
+        assert ops['open']['dark'] == (options.theme == 'dark'), ops['open']
+    actual_theme = ('dark' if ops['open']['dark'] else 'light') if 'dark' in ops['open'] else None
+    result = dict(theme=actual_theme, sync_render_p99_ms=refresh.get('sync_render_p99_ms'),
+                  ruler_origins=refresh.get('ruler_origins'), scrolls=refresh.get('scrolls'), sources=options.sources, display_hz=refresh['display_hz'], refresh_frames=refresh['frames'], refresh_hz=refresh.get('observed_hz'),
                   refresh_p50_ms=refresh['p50_ms'] if refresh['frames'] >= 2 else None,
                   refresh_p99_ms=refresh['p99_ms'] if refresh['frames'] >= 2 else None,
                   first_video_ms=video, active_decoders=active_decoders, gap_decoders=gap_decoders, idle_swaps=idle, clips=clips, tracks=tracks, open_ms=ops['open']['ms'], first_swap_ms=first,
@@ -157,6 +171,7 @@ def measure(options, clips, tracks, media):
         assert idle is not None and idle < 10, result
         assert all(r['max_lane_rows'] <= 64 for r in measurements), result
         if clips >= 20000:
+            assert refresh['scrolls'] > 0 and refresh['ruler_origins'] < refresh['scrolls'] / 2, refresh
             assert max(ops['open']['rows'], b['rows']) < 100, result
         assert b['rss_mb'] < 360 and ops['open']['ms'] < 2000, result
 
@@ -171,6 +186,7 @@ if __name__ == '__main__':
     parser.add_argument('--soak', type=int, default=0, help='scrub seconds following 30 s warmup')
     parser.add_argument('--analyze-existing', action='store_true', help='recompute metrics from completed app logs')
     parser.add_argument('--budget', action='store_true')
+    parser.add_argument('--theme', choices=('dark', 'light'), default='dark')
     opts = parser.parse_args()
     if not 1 <= opts.sources <= 1000 or opts.soak < 0:
         parser.error('use 1–1000 sources and a nonnegative soak duration')

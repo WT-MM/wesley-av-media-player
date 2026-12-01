@@ -941,7 +941,9 @@ constexpr Verb kVerbs[] = {
        struct rusage usage{};
        getrusage(RUSAGE_SELF, &usage);
        const auto micros = [](timeval t) { return qint64(t.tv_sec) * 1000000 + t.tv_usec; };
+       QObject *theme = e->window() ? e->window()->property("theme").value<QObject *>() : nullptr;
        Report(QLatin1StringView("EDITOR_PERF"))
+           .add("dark", theme && theme->property("dark").toBool())
            .add("probe_processes", int(e->findChildren<QProcess*>(Qt::FindDirectChildrenOnly).size()))
            .add("clip_delegates", what == QLatin1String("delegates") && e->window()
                                       ? countClipDelegates(e->window()->contentItem()) : -1)
@@ -1084,11 +1086,16 @@ constexpr Verb kVerbs[] = {
        QQuickWindow *quick = e != nullptr ? e->window() : nullptr;
        auto *lanes = quick != nullptr ? quick->findChild<QQuickItem *>(QStringLiteral("timelineLanes")) : nullptr;
        auto *timeline = quick != nullptr ? quick->findChild<QQuickItem *>(QStringLiteral("timeline")) : nullptr;
-       if (lanes == nullptr || timeline == nullptr) return;
+       auto *ruler = quick ? quick->findChild<QQuickItem *>(QStringLiteral("timelineTicks")) : nullptr;
+       if (!lanes || !timeline || !ruler) return;
        struct Bench {
          QElapsedTimer clock;
          std::mutex lock;
          std::vector<qint64> swaps;
+         std::vector<qint64> renderWork;
+         qint64 syncStart = 0;
+         int scrolls = 0;
+         int rulerOrigins = 0;
          int ticks = 0;
        };
        auto bench = std::make_shared<Bench>();
@@ -1096,14 +1103,26 @@ constexpr Verb kVerbs[] = {
        const auto swapped = QObject::connect(quick, &QQuickWindow::frameSwapped, quick,
                                              [bench] { std::lock_guard guard(bench->lock); bench->swaps.push_back(bench->clock.nsecsElapsed()); },
                                              Qt::DirectConnection);
+       // Scene graph synchronization through render submission, excluding vsync.
+       const auto sync = QObject::connect(quick, &QQuickWindow::beforeSynchronizing, quick,
+           [bench] { bench->syncStart = bench->clock.nsecsElapsed(); }, Qt::DirectConnection);
+       const auto render = QObject::connect(quick, &QQuickWindow::afterRendering, quick, [bench] {
+         std::lock_guard guard(bench->lock);
+         if (bench->syncStart) bench->renderWork.push_back(bench->clock.nsecsElapsed() - bench->syncStart);
+         bench->syncStart = 0;
+       }, Qt::DirectConnection);
        auto *timer = new QTimer(quick);
        timer->setTimerType(Qt::PreciseTimer);
        timer->setInterval(16);
        const bool zoom = c.fields.value(2) != QLatin1String("scroll");
-       auto scroll = [quick, lanes, timeline, bench, zoom] {
+       auto scroll = [quick, lanes, ruler, timeline, bench, zoom] {
          const double width = lanes->property("contentWidth").toDouble() - lanes->width();
          const double x = std::fmod(bench->ticks * 23.0, std::max(1.0, width));
+         const double previousX = lanes->property("contentX").toDouble();
+         const double origin = ruler->property("offset").toDouble();
          lanes->setProperty("contentX", x);
+         if (lanes->property("contentX").toDouble() != previousX) ++bench->scrolls;
+         if (ruler->property("offset").toDouble() != origin) ++bench->rulerOrigins;
          quick->update();
          if (++bench->ticks % 30 == 0 && zoom)
            QMetaObject::invokeMethod(timeline, "zoomBy", Q_ARG(QVariant, (bench->ticks / 30) % 2 ? 1.6 : 1 / 1.6));
@@ -1118,10 +1137,12 @@ constexpr Verb kVerbs[] = {
          timer->start();
        }
        const int ms = std::max(500, c.fields.value(1).toInt());
-       QTimer::singleShot(ms, quick, [quick, timer, swapped, driver, refresh, bench] {
+       QTimer::singleShot(ms, quick, [quick, timer, swapped, sync, render, driver, refresh, bench] {
          timer->stop();
          timer->deleteLater();
          QObject::disconnect(swapped);
+         QObject::disconnect(sync);
+         QObject::disconnect(render);
          QObject::disconnect(driver);
          std::lock_guard guard(bench->lock);
          std::vector<double> gaps;
@@ -1131,8 +1152,12 @@ constexpr Verb kVerbs[] = {
          const auto at = [&gaps](double q) { return gaps.empty() ? 0.0 : gaps[std::min(gaps.size() - 1, std::size_t(q * gaps.size()))]; };
          double total = 0;
          for (double g : gaps) total += g;
+         auto &work = bench->renderWork;
+         std::sort(work.begin(), work.end());
          Report(refresh ? QLatin1StringView("EDITOR_REFRESH") : QLatin1StringView("EDITOR_BENCH"))
              .add("display_hz", quick->screen()->refreshRate())
+             .add("sync_render_p99_ms", work.empty() ? 0.0 : double(work[work.size() * 99 / 100]) / 1e6)
+             .add("scrolls", bench->scrolls).add("ruler_origins", bench->rulerOrigins)
              .add("observed_hz", total > 0 ? 1000. * gaps.size() / total : 0.)
              .add("frames", int(bench->swaps.size())).add("ticks", bench->ticks)
              .add("mean_ms", gaps.empty() ? 0.0 : total / double(gaps.size()), 2)

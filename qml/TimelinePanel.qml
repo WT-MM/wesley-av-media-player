@@ -589,8 +589,13 @@ Item {
         // when they are 6 px or more apart. Only the visible span is drawn.
         Canvas {
             id: ticks
-            anchors.fill: parent
-            readonly property real offset: lanes.contentX
+            objectName: "timelineTicks"
+            // Translate the cached ruler between 256-point boundaries. The
+            // leading margin keeps a partially visible timecode intact.
+            readonly property real offset: Math.floor(lanes.contentX / 256) * 256 - 96
+            x: offset - lanes.contentX
+            width: ruler.width + 352
+            height: ruler.height
             readonly property real pps: view.pixelsPerSecond
             readonly property color ink: view.theme.text3
             readonly property color label: view.theme.text2
@@ -598,10 +603,13 @@ Item {
             onPpsChanged: requestPaint()
             onWidthChanged: requestPaint()
             onInkChanged: requestPaint()
+            onLabelChanged: requestPaint()
+            readonly property real fps: view.fps
+            onFpsChanged: requestPaint()
             onPaint: {
                 const ctx = getContext("2d");
                 ctx.reset();
-                const frame = 1 / view.fps;
+                const frame = 1 / ticks.fps;
                 const steps = [frame, 2 * frame, 5 * frame, 10 * frame, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
                 let major = 3600;
                 for (const s of steps)
@@ -611,7 +619,7 @@ Item {
                     }
                 const minorCount = major * pps >= 300 ? 10 : 5;
                 const minor = major / minorCount;
-                const first = Math.floor(offset / pps / minor);
+                const first = Math.max(0, Math.floor(offset / pps / minor));
                 const last = Math.ceil((offset + width) / pps / minor);
                 ctx.lineWidth = 1;
                 ctx.font = "10px sans-serif";
