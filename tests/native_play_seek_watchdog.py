@@ -15,7 +15,9 @@ def dump_stacks(pid):
             "Windows Kits/10/Debuggers/x64/cdb.exe"
         )
         if Path(cdb).is_file():
-            command = [cdb, "-p", str(pid), "-c", "~* kb;qd"]
+            # Invasive attach needs a new target thread, which Windows can
+            # refuse once ExitProcess has started shutting down DLLs.
+            command = [cdb, "-pv", "-p", str(pid), "-c", "~* kb;q"]
         else:
             command = None
     elif sys.platform == "darwin":
