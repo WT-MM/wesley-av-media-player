@@ -2530,6 +2530,17 @@ class ProductionGeneration final : public AVFoundationGeneration {
         }
         reader.timeRange = *range;
       }
+      if (cancelled_.load(std::memory_order_acquire)) {
+        result.status = AVFoundationGenerationStatus::Cancelled;
+        return result;
+      }
+      // cancelReading can take a fresh reader out of the Unknown state,
+      // after which startReading throws. Publish only a started reader.
+      if (![reader startReading]) {
+        result.error = describeNSError(reader.error,
+                                       "AVAssetReader could not start");
+        return result;
+      }
       {
         std::lock_guard lock(objects_mutex_);
         reader_ = reader;
@@ -2537,13 +2548,9 @@ class ProductionGeneration final : public AVFoundationGeneration {
         audio_output_ = audioOutput;
       }
       if (cancelled_.load(std::memory_order_acquire)) {
+        // The cancellation worker may have already looked for the reader.
         cancel();
         result.status = AVFoundationGenerationStatus::Cancelled;
-        return result;
-      }
-      if (![reader startReading]) {
-        result.error = describeNSError(reader.error,
-                                       "AVAssetReader could not start");
         return result;
       }
       noteAVFoundationAssetContextReaderStarted(*assetContext);
