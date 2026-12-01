@@ -47,7 +47,7 @@ class NativeLayerHostView final {
   // thread, for a detached view, or for a non-finite rectangle.
   bool setFrameInQtView(double x, double y, double width, double height) noexcept;
 
-  // The picture's opacity, 0..1, applied to the display layer without an
+  // The picture's opacity, 0..1, applied to the whole host without an
   // implicit animation; Core Animation blends it with whatever lies beneath
   // (another host, or the window) in WindowServer's compositing pass. A host
   // that is never given one stays at 1, exactly as before. False (nothing

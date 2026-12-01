@@ -13,6 +13,10 @@ int main() {
     AVSampleBufferDisplayLayer* display = (__bridge AVSampleBufferDisplayLayer*)binding->displayLayer();
     expect(display.superlayer == view.layer && display != view.layer,
         "rotation container owns the existing display route");
+    expect(binding->setOpacity(0.5) && view.layer.opacity == 0.5f && display.opacity == 1.0f,
+        "a translucent clip fades its picture and black backing together over the lower track");
+    expect(binding->setOpacity(1.0) && view.layer.opacity == 1.0f,
+        "the same host returns to full opacity when it becomes the base clip");
     NSView* first = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 480, 270)];
     NSView* second = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 960, 540)];
     [first addSubview:view];
