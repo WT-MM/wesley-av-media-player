@@ -8,6 +8,7 @@
 #include "media/avcodec/runtime.hpp"
 #endif
 #include "media_url.hpp"
+#include "editor_media_art.hpp"
 #include "mpv_video_item.hpp"
 #include "subtitle_bitmap_provider.hpp"
 #include "test_seams.hpp"
@@ -328,6 +329,7 @@ static int runApplication(int argc, char *argv[]) {
     // window, so the provider is registered once here and resolves each
     // window's caption by the key its URL carries.
     wam::qt::registerSubtitleBitmapProvider(engine);
+    engine.addImageProvider(QStringLiteral("editor-art"), new wam::qt::EditorArtImages);
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
     // On the CALayer presentation route the video is an
     // AVSampleBufferDisplayLayer sitting *below* Qt's view, so the QML

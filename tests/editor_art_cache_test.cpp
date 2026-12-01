@@ -61,6 +61,20 @@ int main(int argc, char** argv) {
     if (!art.peaks(1)) return 1;
   }
   if (art.peaks(2) || !waitFor([&] { return art.peaks(2) != nullptr; }) || art.peaks(2)->at(0) != 2) return 1;
+  wam::qt::EditorArtImages images;
+  for (int i = 0; i < 6; ++i) {
+    const auto name = QString::number(i) + "-wave.png";
+    QImage sheet(1024, 1024, QImage::Format_ARGB32);
+    sheet.fill(Qt::red);
+    sheet.setPixelColor(12, 5, Qt::green);
+    if (!sheet.save(cache + name)) return 1;
+    QSize size;
+    auto crop = images.requestImage(name + "/12/20", &size, {});
+    if (size != QSize(20, 1024) || crop.pixelColor(0, 5) != Qt::green ||
+        images.residentBytes() > images.kBudget) return 1;
+  }
+  QFile::remove(cache + "0-wave.png");
+  if (!images.requestImage("0-wave.png", nullptr, {}).isNull()) return 1;
   art.cancel();
   if (art.residentPeakBytes() || art.peaks(1) || !art.art().isEmpty()) return 1;
   std::puts("Peak pairs are loaded on demand, evicted by bytes and recovered from disk.");

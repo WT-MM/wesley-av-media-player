@@ -497,7 +497,7 @@ if(APPLE)
   add_test(NAME editor_lane_budget COMMAND wam_editor_lane_budget_test)
   add_executable(wam_editor_art_cache_test editor_art_cache_test.cpp
     ../src/qt/editor_media_art.cpp ../src/qt/editor_media_art.hpp)
-  target_link_libraries(wam_editor_art_cache_test PRIVATE wam_app_core Qt6::Core Qt6::Gui)
+  target_link_libraries(wam_editor_art_cache_test PRIVATE wam_app_core Qt6::Quick)
   add_test(NAME editor_art_cache_budget COMMAND wam_editor_art_cache_test)
 endif()
 add_executable(wam_timeline_test timeline_test.cpp)

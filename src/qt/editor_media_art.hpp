@@ -2,6 +2,9 @@
 
 #include <QCache>
 #include <QHash>
+#include <QImage>
+#include <QMutex>
+#include <QQuickImageProvider>
 #include <QSet>
 #include <QThread>
 #include <QObject>
@@ -47,6 +50,7 @@ public:
   [[nodiscard]] qsizetype residentPeakBytes() const { return peaks_.totalCost(); }
   static constexpr int kPeaksPerSecond = 100;
 
+  static QString cacheDirectory();
   static constexpr qint64 kCacheBudgetBytes = 512ll << 20;
   static constexpr int kStripHeight = 90;   // pixels, for 2x displays at 45 pt
   static constexpr int kWaveHeight = 64;
@@ -64,6 +68,19 @@ private:
   QSet<quint32> loading_peaks_;
   QCache<quint32, QByteArray> peaks_{kResidentPeakBudget};
   QVariantMap art_;
+};
+
+// Qt issues these requests on its image loader. Shares the decoded sheet
+// across all visible filmstrip tiles and waveform crops.
+class EditorArtImages final : public QQuickImageProvider {
+ public:
+  static constexpr qsizetype kBudget = 16 << 20;
+  EditorArtImages();
+  QImage requestImage(const QString& id, QSize* size, const QSize& requested) override;
+  qsizetype residentBytes() const;
+ private:
+  mutable QMutex mutex_;
+  QCache<QString, QImage> sheets_{kBudget};
 };
 
 } // namespace wam::qt

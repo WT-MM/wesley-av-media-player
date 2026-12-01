@@ -95,16 +95,62 @@ class EditorMediaArt::Worker final : public QObject {
   QHash<QProcess *, Job> processes_;
 };
 
-void EditorMediaArt::Worker::initialize() {
+QString EditorMediaArt::cacheDirectory() {
 #if defined(Q_OS_MACOS)
   // From $HOME rather than QStandardPaths (which asks AppKit for the real
   // user's directory): the same place for a user, and a test launch with
   // its own HOME keeps its own cache.
-  directory_ = QDir::homePath() + QStringLiteral("/Library/Caches/WAM/editor");
+  return QDir::homePath() + QStringLiteral("/Library/Caches/WAM/editor");
 #else
-  directory_ = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/editor");
+  return QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/editor");
 #endif
+}
+
+void EditorMediaArt::Worker::initialize() {
+  directory_ = EditorMediaArt::cacheDirectory();
   QDir().mkpath(directory_);
+}
+
+EditorArtImages::EditorArtImages()
+    : QQuickImageProvider(Image, QQmlImageProviderBase::ForceAsynchronousImageLoading) {}
+
+qsizetype EditorArtImages::residentBytes() const {
+  QMutexLocker lock(&mutex_);
+  return sheets_.totalCost();
+}
+
+QImage EditorArtImages::requestImage(const QString& id, QSize* size, const QSize&) {
+  const auto parts = id.split('/');
+  if (parts.size() != 1 && parts.size() != 3) return {};
+  const auto& name = parts.front();
+  if ((!name.endsWith("-strip.jpg") && !name.endsWith("-wave.png") && !name.endsWith("-wave-dark.png")) ||
+      name.contains('\\') || name.contains("..")) return {};
+  QImage sheet;
+  {
+    QMutexLocker lock(&mutex_);
+    if (const auto* cached = sheets_.object(name)) sheet = *cached;
+  }
+  if (sheet.isNull()) {
+    QImageReader reader(QDir(EditorMediaArt::cacheDirectory()).filePath(name));
+    const QSize dimensions = reader.size();
+    if (!dimensions.isValid() || qint64(dimensions.width()) * dimensions.height() > kBudget / 4) return {};
+    sheet = reader.read();
+    if (sheet.isNull()) return {};
+    QMutexLocker lock(&mutex_);
+    sheets_.insert(name, new QImage(sheet), sheet.sizeInBytes());
+  }
+  if (parts.size() == 3) {
+    bool validX, validWidth;
+    const int x = parts[1].toInt(&validX), width = parts[2].toInt(&validWidth);
+    if (!validX || !validWidth || x < 0 || x >= sheet.width() || width <= 0) return {};
+    sheet = sheet.copy(x, 0, std::min(width, sheet.width() - x), sheet.height());
+  }
+  if (size) *size = sheet.size();
+  return sheet;
+}
+
+static QString imageUrl(const QString& file) {
+  return QStringLiteral("image://editor-art/") + QFileInfo(file).fileName();
 }
 
 EditorMediaArt::EditorMediaArt(QObject *parent) : QObject(parent), worker_(new Worker(this)) {
@@ -323,7 +369,7 @@ void EditorMediaArt::Worker::publish(const Job &job) {
     const QSize strip = QImageReader(job.output).size();
     if (!strip.isValid() || job.frames <= 0)
       return;
-    entry.insert(QStringLiteral("filmstrip"), QUrl::fromLocalFile(job.output));
+    entry.insert(QStringLiteral("filmstrip"), imageUrl(job.output));
     entry.insert(QStringLiteral("frames"), job.frames);
     entry.insert(QStringLiteral("tileWidth"), strip.width() / job.frames);
     entry.insert(QStringLiteral("tileHeight"), strip.height());
@@ -335,8 +381,8 @@ void EditorMediaArt::Worker::publish(const Job &job) {
       return;
     entry.insert(QStringLiteral("waveWidth"), wave.width());
     entry.insert(QStringLiteral("waveHeight"), wave.height());
-    entry.insert(QStringLiteral("waveLight"), QUrl::fromLocalFile(job.output));
-    entry.insert(QStringLiteral("waveDark"), QUrl::fromLocalFile(dark));
+    entry.insert(QStringLiteral("waveLight"), imageUrl(job.output));
+    entry.insert(QStringLiteral("waveDark"), imageUrl(dark));
     raw = job.output;
     raw.replace(QStringLiteral("-wave.png"), QStringLiteral("-peaks.bin"));
   }

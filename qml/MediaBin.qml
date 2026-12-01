@@ -380,8 +380,8 @@ Item {
         Image {
             anchors.fill: parent
             visible: thumbRoot.art !== null && thumbRoot.art.filmstrip !== undefined
-            source: visible ? thumbRoot.art.filmstrip : ""
-            sourceClipRect: visible ? Qt.rect(0, 0, thumbRoot.art.tileWidth, thumbRoot.art.tileHeight) : Qt.rect(0, 0, 0, 0)
+            source: visible ? thumbRoot.art.filmstrip + "/0/" + thumbRoot.art.tileWidth : ""
+            cache: false
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             smooth: true

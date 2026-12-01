@@ -120,12 +120,11 @@ Rectangle {
                     x: tile * parent.tileWidth
                     width: parent.tileWidth
                     height: parent.height
-                    source: block.art.filmstrip
-                    sourceClipRect: Qt.rect(frame * block.art.tileWidth, 0, block.art.tileWidth, block.art.tileHeight)
+                    source: block.art.filmstrip + "/" + frame * block.art.tileWidth + "/" + block.art.tileWidth
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     smooth: true
-                    cache: true
+                    cache: false
                 }
             }
         }
@@ -134,9 +133,10 @@ Rectangle {
         id: waveform
         Image {
             readonly property real fraction: block.modelData.sourceDuration > 0 ? 1 / block.modelData.sourceDuration : 0
-            source: block.theme.dark ? block.art.waveDark : block.art.waveLight
-            sourceClipRect: Qt.rect((block.modelData.inPoint + block.trimStartBy * block.rate) * fraction * block.art.waveWidth, 0,
-                                    Math.max(1, block.length * block.rate * fraction * block.art.waveWidth), block.art.waveHeight)
+            readonly property int firstSample: Math.max(0, Math.round((block.modelData.inPoint + block.trimStartBy * block.rate) * fraction * block.art.waveWidth))
+            readonly property int samples: Math.max(1, Math.round(block.length * block.rate * fraction * block.art.waveWidth))
+            source: (block.theme.dark ? block.art.waveDark : block.art.waveLight) + "/" + firstSample + "/" + samples
+            cache: false
             fillMode: Image.Stretch
             asynchronous: true
             smooth: true
