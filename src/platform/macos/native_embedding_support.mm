@@ -1,4 +1,5 @@
 #include "native_embedding_support.hpp"
+#include "native_video_color.hpp"
 #include "native_audio_test_mute.hpp"
 #include "native_retirement.hpp"
 #include "native_video_codec_capability.hpp"
@@ -9,6 +10,7 @@
 #include "media/avcodec/decode_worker.hpp"
 #endif
 namespace wam::macos {
+CGColorSpaceRef NativeEmbeddingSupport::copyVideo709ColorSpace() noexcept { return createVideo709ColorSpace(); }
 void NativeEmbeddingSupport::drainRetirementsForProcessExit() noexcept {
   NativeRetirement::drainForProcessExit();
 }

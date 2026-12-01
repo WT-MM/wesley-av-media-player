@@ -3228,7 +3228,7 @@ void QtGlVideoItem::setLayerHost(const std::shared_ptr<NativeLayerHostView>& hos
   applyLayerViewport();
   if (host != nullptr) {
     if (layer_opacity_ != 1.0) static_cast<void>(host->setOpacity(layer_opacity_));
-    if (layer_on_top_) static_cast<void>(host->bringToFront());
+    if (layer_on_top_) static_cast<void>(host->setOnTop(true));
     if (layer_cube_dimension_ > 0 || layer_transform_) applyLayerEffects();
   }
 }
@@ -3260,8 +3260,8 @@ void QtGlVideoItem::setLayerOpacity(double opacity) {
 void QtGlVideoItem::setLayerOnTop(bool on_top) {
   if (layer_on_top_ == on_top) return;
   layer_on_top_ = on_top;
-  if (const auto host = layer_host_.lock(); host != nullptr && on_top)
-    static_cast<void>(host->bringToFront());
+  if (const auto host = layer_host_.lock(); host != nullptr)
+    static_cast<void>(host->setOnTop(on_top));
 }
 
 void QtGlVideoItem::setLayerViewport(std::optional<QRectF> viewport) {

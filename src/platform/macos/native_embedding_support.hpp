@@ -1,4 +1,5 @@
 #pragma once
+#include <CoreGraphics/CGColorSpace.h>
 #include "native_concurrency_limits.hpp"
 #include "media/native_display_geometry.hpp"
 
@@ -18,6 +19,8 @@ struct NativeEmbeddingSupport {
   static bool supportsVp9() noexcept;
   static bool layerRouteSelected() noexcept;
   static bool layerActive() noexcept;
+  // The nonlinear RGB space CoreMedia uses to display SDR Rec.709 video.
+  [[nodiscard]] static CGColorSpaceRef copyVideo709ColorSpace() noexcept CF_RETURNS_RETAINED;
   static void setVividBoost(void* window, double) noexcept;
   static double vividBoost(void* window) noexcept;
   static double appliedVividBoost(void* window) noexcept;

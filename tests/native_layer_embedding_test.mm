@@ -17,6 +17,16 @@ int main() {
         "a translucent clip fades its picture and black backing together over the lower track");
     expect(binding->setOpacity(1.0) && view.layer.opacity == 1.0f,
         "the same host returns to full opacity when it becomes the base clip");
+    // The editor can attach its effects before the decoder supplies the
+    // source aspect. A 4:3 picture in this 480x270 host starts at x=60.
+    const double identity[] = {1, 0, 0, 1, 0, 0};
+    const double crop[] = {132, 0, 288, 270};  // discard the left 20% of 360
+    expect(binding->setContentTransform(identity, crop), "install the crop before the source is ready");
+    expect(wam::macos::setNativeLayerPresentationDisplaySize(binding->displayLayer(), {{4, 1}, {3, 1}}),
+        "provide the source aspect after installing the crop");
+    CAShapeLayer* mask = (CAShapeLayer*)display.mask;
+    expect(mask && CGRectEqualToRect(CGPathGetBoundingBox(mask.path), CGRectMake(72, 0, 288, 270)),
+        "the crop follows the fitted picture when its geometry arrives");
     NSView* first = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 480, 270)];
     NSView* second = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 960, 540)];
     [first addSubview:view];
@@ -28,6 +38,22 @@ int main() {
         "host may reparent the view without replacing its binding");
     expect(wam::macos::nativeLayerPresentationRotation(binding->displayLayer()) == 90,
         "reparenting preserves presentation orientation");
+    // Native opens on the two preview players may complete in either order.
+    [NSApplication sharedApplication];
+    NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 320, 180)
+        styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO;
+    void* qt = (__bridge void*)window.contentView;
+    auto upper = wam::macos::NativeLayerHostView::create(qt, &error);
+    require(upper && upper->setOnTop(true), "attach the upper clip first");
+    auto base = wam::macos::NativeLayerHostView::create(qt, &error);
+    require(bool(base), "the lower clip opens later");
+    NSArray* views = window.contentView.superview.subviews;
+    expect([views indexOfObject:(__bridge NSView*)base->view()] < [views indexOfObject:(__bridge NSView*)upper->view()],
+        "a late base cannot cover the editor's upper track");
+    upper.reset();
+    base.reset();
+    [window close];
     binding.reset();
     expect(!view.superview, "binding destruction detaches its view");
   }

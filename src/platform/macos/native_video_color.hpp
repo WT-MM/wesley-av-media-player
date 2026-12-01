@@ -163,6 +163,17 @@ struct UntaggedSurfaceTags {
                             &kCFTypeDictionaryValueCallBacks);
 }
 
+// CoreMedia's nonlinear RGB encoding for SDR Rec.709 picture values.
+[[nodiscard]] inline CGColorSpaceRef createVideo709ColorSpace() noexcept {
+  const void* keys[] = {kCVImageBufferColorPrimariesKey, kCVImageBufferTransferFunctionKey};
+  const void* values[] = {kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunction_ITU_R_709_2};
+  CFDictionaryRef tags = CFDictionaryCreate(nullptr, keys, values, 2, &kCFTypeDictionaryKeyCallBacks,
+                                            &kCFTypeDictionaryValueCallBacks);
+  CGColorSpaceRef space = CVImageBufferCreateColorSpaceFromAttachments(tags);
+  CFRelease(tags);
+  return space;
+}
+
 // The video-range biplanar YCbCr format for a 4:2:0 or 4:2:2 surface.
 [[nodiscard]] constexpr OSType biplanarVideoRangeFormat(bool chroma422,
                                                         bool tenBit) noexcept {

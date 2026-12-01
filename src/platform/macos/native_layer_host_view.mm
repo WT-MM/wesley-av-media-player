@@ -1,6 +1,7 @@
 #include "native_late_display_trace.hpp"
 #include "platform/macos/native_primitives.hpp"
 #include "native_layer_host_view.hpp"
+#include "native_video_color.hpp"
 #include "video_quarter_turn.hpp"
 
 #import <AVFoundation/AVFoundation.h>
@@ -14,15 +15,22 @@
 #include <dlfcn.h>
 #include <utility>
 
-// The host view exists as a subclass for exactly one reason: something has to
-// re-place the video layer inside its container when the window resizes, and a
-// layer-hosted view gets no layout callback of its own. Everything else about
-// it is a plain NSView.
+// Keep the requested crop in host points until the decoder's fitted bounds
+// are known, and convert it again whenever the video layer is laid out.
+@interface WAMVideoCropMask : CAShapeLayer
+@property(nonatomic) CGRect cropInContainer;
+@end
+@implementation WAMVideoCropMask
+@end
+
+// The host repositions the video layer on resize and remembers its stacking
+// request while the other program-monitor session opens.
 //
 // Declared here rather than with its implementation because an Objective-C
 // class cannot be defined inside a C++ namespace; the implementation is at the
 // foot of this file, where the layout helper it calls is already in scope.
 @interface WAMNativeVideoHostView : NSView
+@property(nonatomic, weak) NSView* pinnedBelow;
 @end
 
 namespace wam::macos {
@@ -203,6 +211,21 @@ void updateVideoGeometry(CALayer* layer, Change change) noexcept {
   }
 }
 
+// Called within a transaction with implicit animations disabled. The mask
+// clips the untransformed picture, before the editor's crop/flip/rotation.
+void layoutVideoCrop(CALayer* video) {
+  if (![video.mask isKindOfClass:[WAMVideoCropMask class]]) return;
+  WAMVideoCropMask* mask = (WAMVideoCropMask*)video.mask;
+  CALayer* container = video.superlayer;
+  const CATransform3D transform = container.sublayerTransform;
+  container.sublayerTransform = CATransform3DIdentity;
+  mask.frame = video.bounds;
+  CGPathRef path = CGPathCreateWithRect([container convertRect:mask.cropInContainer toLayer:video], nullptr);
+  mask.path = path;
+  CGPathRelease(path);
+  container.sublayerTransform = transform;
+}
+
 // Place the video layer inside its container for the current rotation.
 //
 // The rotated case is why the display layer is a SUBLAYER rather than the host
@@ -275,6 +298,7 @@ void layoutVideoLayer(CALayer* videoLayer) noexcept {
       rotation == 0 ? CGAffineTransformIdentity
                     : CGAffineTransformMakeRotation(
                           -static_cast<CGFloat>(rotation) * M_PI / 180.0);
+  layoutVideoCrop(videoLayer);
   [CATransaction commit];
 }
 
@@ -467,12 +491,12 @@ double nativeLayerVividBoost(void* nsWindow) noexcept {
 }
 
 struct NativeLayerHostView::Impl {
-  NSView* hostView{nil};
+  WAMNativeVideoHostView* hostView{nil};
   AVSampleBufferDisplayLayer* layer{nil};
   // The Qt view create() was given, for setFrameInQtView's conversion.
   __weak NSView* qtView{nil};
   // The view the host was installed beneath (Qt's view or its ancestor that
-  // shares the host's parent), for bringToFront.
+  // shares the host's parent), for setOnTop.
   __weak NSView* sibling{nil};
 };
 
@@ -551,9 +575,14 @@ std::shared_ptr<NativeLayerHostView> NativeLayerHostView::create(
     // sibling.frame is already in siblingParent's coordinates, so this covers
     // exactly the area Qt covers whichever level the insertion landed on.
     hostView.frame = sibling.frame;
-    [siblingParent addSubview:hostView
-                   positioned:NSWindowBelow
-                   relativeTo:sibling];
+    NSView* above = sibling;
+    for (NSView* child in siblingParent.subviews) {
+      if ([child isKindOfClass:[WAMNativeVideoHostView class]] && ((WAMNativeVideoHostView*)child).pinnedBelow == sibling) {
+        above = child;
+        break;
+      }
+    }
+    [siblingParent addSubview:hostView positioned:NSWindowBelow relativeTo:above];
 
     // The whole route depends on this one ordering fact, and AppKit is free to
     // decline a requested position (NSThemeFrame manages its own children), so
@@ -640,7 +669,7 @@ std::shared_ptr<NativeLayerHostView> NativeLayerHostView::createDetached(
     };
     [container addSublayer:layer];
 
-    NSView* hostView =
+    WAMNativeVideoHostView* hostView =
         [[WAMNativeVideoHostView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
     // Layer-HOSTED, not layer-backed: the layer must be assigned before
     // wantsLayer, or AppKit creates its own backing layer and ignores this one.
@@ -725,9 +754,9 @@ bool NativeLayerHostView::setColorCube(const float* rgb, int dimension) noexcept
       if (cube != nil) {
         [cube setValue:@(dimension) forKey:@"inputCubeDimension"];
         [cube setValue:data forKey:@"inputCubeData"];
-        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        [cube setValue:(__bridge id)srgb forKey:@"inputColorSpace"];
-        CGColorSpaceRelease(srgb);
+        CGColorSpaceRef space = createVideo709ColorSpace();
+        [cube setValue:(__bridge id)space forKey:@"inputColorSpace"];
+        CGColorSpaceRelease(space);
         objc_setAssociatedObject(video, colorCubeAssociationKey(), cube, OBJC_ASSOCIATION_RETAIN);
         [kept addObject:cube];
         video.filters = kept;
@@ -767,16 +796,11 @@ bool NativeLayerHostView::setContentTransform(const double* m, const double* mas
                                       r.size.height);
     };
     if (mask != nullptr) {
-      // The mask lives in the video layer's coordinates, converted while the
-      // container carries no transform.
-      const CGRect inContainer = toLayer(CGRectMake(mask[0], mask[1], mask[2], mask[3]));
-      CAShapeLayer* shape = [CAShapeLayer layer];
-      shape.frame = video.bounds;
-      CGPathRef path = CGPathCreateWithRect([container convertRect:inContainer toLayer:video], nullptr);
-      shape.path = path;
-      CGPathRelease(path);
+      WAMVideoCropMask* shape = [WAMVideoCropMask layer];
+      shape.cropInContainer = toLayer(CGRectMake(mask[0], mask[1], mask[2], mask[3]));
       shape.fillColor = NSColor.blackColor.CGColor;
       video.mask = shape;
+      layoutVideoCrop(video);
     } else {
       video.mask = nil;
     }
@@ -798,17 +822,19 @@ bool NativeLayerHostView::setContentTransform(const double* m, const double* mas
   }
 }
 
-bool NativeLayerHostView::bringToFront() noexcept {
+bool NativeLayerHostView::setOnTop(bool onTop) noexcept {
   if (impl_ == nullptr || ![NSThread isMainThread]) {
     return false;
   }
   @autoreleasepool {
-    NSView* hostView = impl_->hostView;
+    WAMNativeVideoHostView* hostView = impl_->hostView;
     NSView* sibling = impl_->sibling;
     NSView* parent = hostView.superview;
     if (hostView == nil || sibling == nil || parent == nil || sibling.superview != parent) {
       return false;
     }
+    hostView.pinnedBelow = onTop ? sibling : nil;
+    if (!onTop) return true;
     NSArray<NSView*>* views = parent.subviews;
     const NSUInteger hostIndex = [views indexOfObject:hostView];
     const NSUInteger qtIndex = [views indexOfObject:sibling];
