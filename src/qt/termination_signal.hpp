@@ -27,6 +27,7 @@ public:
       notifier_->setEnabled(false);
       QCoreApplication::quit();
     });
+    ownerPid_ = ::getpid();
     writeFd_ = pipe_[1];
     struct sigaction action{};
     action.sa_handler = &handle;
@@ -45,12 +46,16 @@ public:
   TerminationSignal(const TerminationSignal&) = delete;
   TerminationSignal& operator=(const TerminationSignal&) = delete;
 private:
-  static void handle(int) noexcept {
+  static void handle(int signal) noexcept {
     const int savedErrno = errno;
+    // A forked worker inherits both the handler and the pipe until exec.
+    // Cancellation in that window terminates just the worker.
+    if (::getpid() != ownerPid_) ::_exit(128 + signal);
     const char byte = 1;
     if (writeFd_ >= 0) (void)::write(writeFd_, &byte, 1);
     errno = savedErrno;
   }
+  inline static volatile sig_atomic_t ownerPid_{-1};
   inline static volatile sig_atomic_t writeFd_{-1};
   int pipe_[2]{-1, -1};
   struct sigaction previous_{};

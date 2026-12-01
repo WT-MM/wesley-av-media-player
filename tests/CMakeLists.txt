@@ -608,6 +608,12 @@ if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE)
 endif()
 
 if(APPLE)
+  add_executable(wam_termination_signal_test termination_signal_test.cpp)
+  target_include_directories(wam_termination_signal_test PRIVATE ${PROJECT_SOURCE_DIR}/src/qt)
+  target_link_libraries(wam_termination_signal_test PRIVATE Qt6::Core)
+  add_test(NAME macos_termination_signal COMMAND wam_termination_signal_test)
+  set_tests_properties(macos_termination_signal PROPERTIES TIMEOUT 10)
+
   string(REPLACE "." "\\." WAM_MACOS_DEPLOYMENT_TARGET_REGEX
     "${CMAKE_OSX_DEPLOYMENT_TARGET}")
   add_test(NAME macos_deployment_target
