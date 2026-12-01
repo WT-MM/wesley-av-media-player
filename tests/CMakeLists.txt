@@ -1738,4 +1738,6 @@ endforeach()
 # A seek issued right after play()/pause() commits the requested run state.
 add_executable(wam_native_play_seek_test native_play_seek_test.cpp)
 target_link_libraries(wam_native_play_seek_test PRIVATE wam_app_test_seams)
-add_test(NAME native_play_seek COMMAND wam_native_play_seek_test)
+add_test(NAME native_play_seek COMMAND "${Python3_EXECUTABLE}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/native_play_seek_watchdog.py" $<TARGET_FILE:wam_native_play_seek_test>)
+set_tests_properties(native_play_seek PROPERTIES TIMEOUT 90)
