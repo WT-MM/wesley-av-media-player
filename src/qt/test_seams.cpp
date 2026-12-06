@@ -20,6 +20,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QKeyEvent>
 #include <QNativeGestureEvent>
 #include <QPointingDevice>
@@ -45,6 +46,10 @@ namespace wam::qt {
 // Fault injection through the real owner/router notification and recovery
 // boundaries (the `nativefail` verb).
 struct NativePlaybackOwnerTestAccess {
+  static double audioPosition(NativePlaybackOwner &owner) {
+    const auto sample = owner.nativeMetrics();
+    return sample.clockValid && sample.audioValid ? sample.mediaSeconds : -1000.0;
+  }
   static void fail(NativePlaybackOwner &owner) {
     const auto snapshot = owner.routeSnapshot();
     owner.consumeLifecycle(native_protocol::Failed{
@@ -61,6 +66,13 @@ public:
   // round proves the value reached the engine, not just the controller.
   static double mpvDouble(const PlayerController &player, const char *name) {
     return player.mpv_.doubleProperty(name).value_or(-1000.0);
+  }
+  static double avSync(const PlayerController &player) {
+    if (!player.nativeRouteActive()) return mpvDouble(player, "avsync");
+    const auto *frame = std::get_if<PlayerController::NativeFrame>(&player.native_frame_);
+    const auto clock = NativePlaybackOwnerTestAccess::audioPosition(
+        static_cast<NativePlaybackOwner &>(*player.native_));
+    return frame ? clock - frame->start : -1000.0;
   }
   static QString mpvString(const PlayerController &player, const char *name) {
     return player.mpv_.stringProperty(name).value_or(QString());
@@ -230,6 +242,7 @@ void reportWindows(const WindowManager &windows) {
     QQuickWindow *quick = window->window();
     const QRect frame = quick != nullptr ? quick->geometry() : QRect();
     reportExactGeometry(*player);
+    const auto *osd = window->qmlRoot()->findChild<QObject *>(QStringLiteral("volumeOsd"));
     // vivid/theater are what QML believes; vboost and dims are what AppKit
     // and CoreAnimation hold. A disagreement between them is the defect a
     // round has to see: vboost reads the display layer's attached filter (0 =
@@ -244,6 +257,11 @@ void reportWindows(const WindowManager &windows) {
         .add("step", windows.settings().seekStepSeconds())
         .add("hugs", windows.settings().windowHugsVideo())
         .add("pitch", player->preservePitch())
+        .add("windowId", quick ? qint64(quick->winId()) : 0)
+        .add("native", player->property("nativeRoute").toBool())
+        .add("avsync", PlayerControllerTestAccess::avSync(*player), 4)
+        .add("holdingPicture", childFlag(window, "trackSwitchPicture", "visible"))
+        .add("osdText", osd ? osd->property("text").toString() : QString())
         .add("geom", QStringLiteral("%1x%2+%3+%4").arg(frame.width()).arg(frame.height())
                          .arg(frame.x()).arg(frame.y()))
         .add("volume", player->volume(), 4)
@@ -316,6 +334,7 @@ void reportWindows(const WindowManager &windows) {
         .add("count", int(tracks.size()))
         .add("text", QLatin1Char('[') + escaped + QLatin1Char(']'), text)
         .add("tracks", QLatin1Char('[') + trackSummary.join(QLatin1Char('|')) + QLatin1Char(']'), trackRecords)
+        .add("mpvbitmap", PlayerControllerTestAccess::mpvString(*player, "sub-visibility") == QStringLiteral("yes"))
         .add("bitmap", player->subtitleBitmapVisible())
         .add("bitmaprect",
              QStringLiteral("%1,%2,%3,%4")
@@ -337,6 +356,8 @@ void reportWindows(const WindowManager &windows) {
     Report(QLatin1StringView("AUDIO"))
         .add("idx", index)
         .add("active", player->activeAudioTrack())
+        .add("systemLanguage", QLocale::languageToCode(
+            QLocale(QLocale::system().uiLanguages().value(0)).language(), QLocale::ISO639Part2T))
         .add("count", int(audio.size()))
         .add("switching", player->audioTrackSwitching())
         .add("delay", player->audioDelay(), 3)
@@ -536,7 +557,7 @@ constexpr Verb kVerbs[] = {
     {QLatin1StringView("layout"), [](const VerbContext &c) {
        PlayerWindow *window = c.window();
        if (window == nullptr) return;
-       for (const char *name : {"subtitleLayer", "transport", "playCluster", "utilityCluster", "volumeOsd", "loadingLabel"}) {
+       for (const char *name : {"subtitleLayer", "transport", "playCluster", "utilityCluster", "volumeOsd", "loadingLabel", "trackSwitchPicture"}) {
          if (auto *item = window->qmlRoot()->findChild<QQuickItem *>(QString::fromLatin1(name))) {
            const QPointF origin = item->mapToScene(QPointF());
            Report(QLatin1StringView("LAYOUT"))

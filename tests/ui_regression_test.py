@@ -589,6 +589,85 @@ elif case == 'mediainfo':
           mpv.get('Display size') == '320 × 180', 'mpv rows come from mpv: ' + str(mpv))
     check(mpv.get('Why not native', 'not stated') != 'not stated',
           'The compatibility route names the native refusal: ' + str(mpv))
+elif case == 'trackmatrix':
+    from track_fixtures import many_tracks, track_fixtures
+    fixtures = track_fixtures(a.ffmpeg, root / 'streams', media)
+    for clip in fixtures:
+        mkv = clip.suffix == '.mkv'
+        audio_count = 3 if mkv else 2
+        sub_count = 3 if mkv else int(clip.suffix == '.mp4')
+        for route in ('native', 'mpv'):
+            # Inject a native refusal to run the identical bytes through mpv.
+            prefix = 'nativefail:0@1400,' if route == 'mpv' else ''
+            steps = ['pause:0@1800', 'gototime:0:6@100', 'report@700', 'menu@1',
+                     'action:0:nextAudioTrack@10', 'layout:0@1', 'report@800', 'menu@1']
+            if clip.suffix == '.mp4':
+                steps += ['action:0:nextSubtitleTrack@10', 'report@120',
+                          'action:0:nextSubtitleTrack@10', 'report@300']
+            if mkv:
+                steps += ['action:0:nextSubtitleTrack@10', 'report@400', 'action:0:nextSubtitleTrack@10',
+                          'report@200', 'action:0:nextSubtitleTrack@10', 'report@200']
+            if mkv:
+                for marker, after in [('pgs', 'report@400'), ('off', 'report@200')]:
+                    steps.insert(steps.index(after) + 1, f'grab:0:{root}/{route}-{marker}.png@20')
+            steps += ['play:0@20', 'action:0:nextAudioTrack@1', 'report@1200',
+                      'action:0:nextAudioTrack@10'] + ['action:0:nextAudioTrack@10'] * 5 + ['report@1600']
+            _, reports, samples = run(f'{case}-{clip.suffix[1:]}-{route}', clip, prefix + ','.join(steps), ms=11500)
+            audio, subs, rows = of(reports, 'test_audio'), of(reports, 'test_subtitles'), windows(reports)
+            check(samples and any(s['backend'] == route for s in samples), f'{clip.suffix} {route}: actual playback route')
+            check(audio[0]['count'] == audio_count and subs[0]['count'] == sub_count, 'Complete stream inventory')
+            check(audio[0]['active'] == 0 and audio[1]['active'] == 1, 'Cycle selects the next audio stream')
+            check(rows[1]['paused'] and abs(rows[1]['pos'] - rows[0]['pos']) <= 1.1 / 30, 'Paused frame retained')
+            check(rows[1]['osdText'] == 'Audio: ' + audio[1]['labels'][1], 'OSD names the new audio track')
+            menus = {m['title']: m['items'] for m in of(reports, 'test_menu')}
+            check('Next Audio Track  A' in menus['Audio'] and
+                  any(item.startswith('Next Subtitle Track  S') for item in menus['Subtitles']), 'Shortcut labels in menus')
+            check(all(a in ' '.join(menus['Audio']) for a in audio[0]['labels']) and
+                  all('Stereo' in label for label in audio[0]['labels']), 'Menu includes every audio stream and layout')
+            check(all(r['native'] == (route == 'native') for r in rows[:2]), 'Switch exercised the intended route')
+            if route == 'native':
+                check(layout(reports, 'trackSwitchPicture')[0]['visible'] and not rows[1]['holdingPicture'],
+                      'The outgoing picture covers native teardown and retires after the replacement draws')
+                check(not layout(reports, 'loadingLabel')[0]['visible'], 'No loading overlay during a track change')
+            if clip.suffix == '.mp4':
+                check(subs[2]['active'] == -1 and subs[3]['text'] == 'Dialogue', 'Timed text toggles off and back on')
+            if sub_count:
+                check(len({r['pos'] for r in rows[1:-2]}) == 1, 'Subtitle switches keep the paused frame')
+            if mkv:
+                check('Commentary (French) — AC-3 Stereo' in audio[0]['labels'][1] and
+                      'German — Opus Stereo' in audio[0]['labels'][2], 'MKV track metadata')
+                check(all(any(item.endswith(' — ' + codec) for item in menus['Subtitles'])
+                          for codec in ('SRT', 'ASS', 'PGS')), 'Subtitle menu names all three formats')
+                check(subs[0]['text'] == 'Signs', 'Forced ASS wins over default SRT')
+                check(subs[2]['active'] == 3 and subs[2]['bitmap' if route == 'native' else 'mpvbitmap'], 'Bitmap track is visible')
+                check(subs[3]['active'] == -1 and not subs[3]['bitmap'] and not subs[3]['text'], 'Off clears both overlays')
+                check(subs[4]['text'] == 'Dialogue' and rows[4]['osd'], 'Cycle wraps to SRT and displays OSD')
+            check(rows[-2]['playing'] and rows[-2]['pos'] > rows[1]['pos'] and
+                  rows[-1]['playing'] and rows[-1]['pos'] > rows[-2]['pos'], 'Playing switches keep advancing')
+            check(len({r['windowId'] for r in rows}) == 1 and len({r['geom'] for r in rows}) == 1,
+                  'Track switching keeps the same native window and geometry')
+            check(all(abs(r['avsync']) <= 2.1 / 30 for r in rows[-2:]), 'Audio and video stay within two frames')
+            check(all(r['count'] == 1 for r in of(reports, 'test_windows')), 'One window throughout')
+    for route in ('native', 'mpv'):
+        language = audio[0]['systemLanguage']
+        check(bool(language), 'System UI has a language for disposition ties')
+        clip = many_tracks(a.ffmpeg, root / 'streams', fixtures[0], language, route)
+        home = root / ('choice-' + route + '-' + uuid.uuid4().hex)
+        _, reports, _ = run(f'{case}-choice-{route}', clip, 'report@2600,menu@1,'
+                            'action:0:nextSubtitleTrack@50,menuclick:Track 2:@100,report@1800',
+                            ms=5100, home=home)
+        tracks, subs = of(reports, 'test_audio'), of(reports, 'test_subtitles')
+        check(windows(reports)[0]['native'] == (route == 'native'), 'Initial route for language selection')
+        check(tracks[0]['active'] == 16 and subs[0]['active'] == 17,
+              f'Equally flagged streams prefer the system language: {tracks[0]} {subs[0]}')
+        menus = {m['title']: m['items'] for m in of(reports, 'test_menu')}
+        check(any(item.startswith('[x] Track 17:') for item in menus['Audio']) and
+              any(item.startswith('[x] Choice 17') for item in menus['Subtitles']),
+              'Both menus show and check the seventeenth track')
+        check(tracks[-1]['active'] == 1 and subs[-1]['active'] == -1, 'Choose another audio track and Off')
+        _, reports, _ = run(f'{case}-restore-{route}', clip, 'report@2700', ms=3400, home=home)
+        check(of(reports, 'test_audio')[0]['active'] == 1 and of(reports, 'test_subtitles')[0]['active'] == -1,
+              'Explicit track and subtitle Off survive reopening over the system language default')
 elif case == 'audiotracks':
     # Two audio tracks (English 440 Hz, French 880 Hz). The Audio menu lists
     # both on every route; a switch on the native route re-opens the file at
@@ -624,7 +703,7 @@ elif case == 'audiotracks':
             check(tracks[0]['labels'][1] == 'Track 2: Commentary (French) — AAC Stereo',
                   f'mkv: a track name leads the label: {tracks[0]["labels"]}')
         check(tracks[1]['active'] == 1 and tracks[1]['switching'] == 0, f'{ext}: the engine reports the new track: {tracks[1]}')
-        check(rows[1]['paused'] == 1 and abs(rows[1]['pos'] - 6) < 0.3, f'{ext}: the switch keeps position and pause: {rows[1]}')
+        check(rows[1]['paused'] == 1 and abs(rows[1]['pos'] - rows[0]['pos']) <= 1.1 / 30, f'{ext}: the switch keeps position and pause: {rows[1]}')
         check(rows[2]['playing'] == 1 and rows[2]['pos'] > 6.3, f'{ext}: plays on after the switch')
         menus = [m['items'] for m in of(reports, 'test_menu') if m['title'] == 'Audio']
         check(len(menus) == 2 and menus[0][0].startswith('[x] Track 1') and menus[0][1].startswith('[ ] Track 2')
@@ -636,11 +715,14 @@ elif case == 'audiotracks':
     mixed = root / 'mixed.mkv'
     subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(clips['mp4']), '-map', '0', '-c:v', 'copy',
                     '-c:a:0', 'copy', '-c:a:1', 'mp2', str(mixed)], check=True, timeout=60)
+    mixed.with_suffix('.srt').write_text((root / 'cue.srt').read_text())
     _, reports, samples = run('audiotracks-flip', mixed, script, ms=10000)
+    check(all(r['text'] == 'A subtitle near the bottom' for r in of(reports, 'test_subtitles')),
+          'Selected sidecar remains attached and visible across native refusal')
     rows, tracks = windows(reports), audio(reports)
     routes = [s['backend'] for s in samples if s['backend']]
     check(routes and routes[0] == 'native' and routes[-1] == 'mpv', 'The refused track moves the file to mpv')
-    check(tracks[1]['active'] == 1 and rows[1]['paused'] == 1 and abs(rows[1]['pos'] - 6) < 0.3,
+    check(tracks[1]['active'] == 1 and rows[1]['paused'] == 1 and abs(rows[1]['pos'] - rows[0]['pos']) <= 1.1 / 30,
           f'mpv plays the asked-for track from the same place: {tracks[1]} {rows[1]}')
     for theme in ('light', 'dark'):
         home = root / f'home-{theme}'
