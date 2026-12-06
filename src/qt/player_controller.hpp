@@ -221,6 +221,7 @@ class PlayerController final : public QObject,
   Q_PROPERTY(QVariantList audioTracks READ audioTracks NOTIFY audioTracksChanged)
   Q_PROPERTY(int activeAudioTrack READ activeAudioTrack NOTIFY activeAudioTrackChanged)
   // True while a native re-open for an audio track switch is in flight.
+  Q_PROPERTY(QString trackSwitchPicture READ trackSwitchPicture NOTIFY trackSwitchPictureChanged)
   Q_PROPERTY(bool audioTrackSwitching READ audioTrackSwitching NOTIFY activeAudioTrackChanged)
   // Seconds the audio is shifted by (positive: later), +-kMaximumAudioDelay,
   // per window, reset on every media change. Only the compatibility route
@@ -349,6 +350,7 @@ public:
   [[nodiscard]] double subtitleDelay() const { return subtitle_delay_; }
   [[nodiscard]] QVariantList audioTracks() const;
   [[nodiscard]] int activeAudioTrack() const { return active_audio_track_; }
+  [[nodiscard]] QString trackSwitchPicture() const { return track_switch_picture_; }
   [[nodiscard]] bool audioTrackSwitching() const { return audio_switch_.has_value(); }
   static constexpr double kMaximumAudioDelay = 10.0;
   [[nodiscard]] double audioDelay() const { return audio_delay_; }
@@ -577,6 +579,7 @@ signals:
   void subtitleDelayChanged();
   void audioTracksChanged();
   void activeAudioTrackChanged();
+  void trackSwitchPictureChanged();
   // Something the per-file memory keeps changed for a loaded local file,
   // and no remembered choice is still waiting to be restored.
   void fileMemoryChanged();
@@ -1014,7 +1017,11 @@ private:
     double position = 0.0;
     bool paused = false;
   };
+  void clearTrackSwitchPicture();
+  QString track_switch_picture_;
+  quint64 track_switch_serial_ = 0;
   std::optional<AudioSwitch> audio_switch_;
+  bool initial_audio_choice_ = true;
   double audio_delay_ = 0.0;
   bool audio_delay_available_ = false;
   void applyMpvAudioDelay();

@@ -65,6 +65,10 @@ void hostile() {
 
 int main() {
   codecs();
+  const QStringList ui{QStringLiteral("de-DE"), QStringLiteral("fr-CA")};
+  EXPECT(wam::qt::trackLanguageRank(QStringLiteral("fre"), ui) == 1);
+  EXPECT(wam::qt::trackLanguageRank(QStringLiteral("deu"), ui) == 0);
+  EXPECT(wam::qt::trackLanguageRank(QStringLiteral("und"), ui) == 2);
   labels();
   hostile();
   return failures == 0 ? 0 : 1;

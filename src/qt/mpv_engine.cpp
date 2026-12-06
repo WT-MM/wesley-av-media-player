@@ -1136,9 +1136,8 @@ void MpvEngine::restoreRenderRecovery() {
         return;
       }
     }
-    // Pinned off: WAM draws subtitles itself on both routes, so a recovered
-    // render context must not start compositing mpv's own text under ours.
-    int visible = 0;
+    // Only bitmap tracks use mpv's own compositor, including after recovery.
+    int visible = lineage.render_bitmap_subtitle;
     if (!setCoreProperty("sub-visibility", MPV_FORMAT_FLAG, &visible)) {
       scheduleRenderRecoveryRetry(
           QStringLiteral("Unable to restore subtitle visibility."));
@@ -1746,8 +1745,19 @@ bool MpvEngine::flushPendingOpen(std::uint64_t render_stamp) {
   const std::uint64_t reply_userdata = mpvReplyUserdata(
       MpvReply::Open, nextMpvReplyId(MpvReply::Open, next_open_attempt_id_));
   const QByteArray utf8 = argument.toUtf8();
-  const int result = sendCommand({QByteArrayLiteral("loadfile"), utf8, QByteArrayLiteral("replace")},
-      reply_userdata);
+  // File-local options take effect before the first decoded frame. A late seek
+  // after FILE_LOADED would briefly present the beginning of the file.
+  const auto &routed = lineage.pending_open->routed;
+  QByteArray options;
+  if (routed && routed->initial_position > 0.0)
+    options = "start=" + QByteArray::number(routed->initial_position, 'f', 9);
+  if (routed && routed->audio_ordinal >= 0) {
+    if (!options.isEmpty()) options += ',';
+    options += "aid=" + QByteArray::number(routed->audio_ordinal + 1);
+  }
+  const int result = options.isEmpty()
+      ? sendCommand({"loadfile", utf8, "replace"}, reply_userdata)
+      : sendCommand({"loadfile", utf8, "replace", "-1", options}, reply_userdata);
   if (result < 0) {
     // A queueing failure is stable for this request. Leave renderer retries to
     // an explicit subsequent open instead of spinning every frame.
@@ -2333,7 +2343,7 @@ void MpvEngine::observeProperties() {
   observe(ObservedProperty::Volume, "volume", MPV_FORMAT_DOUBLE);
   observe(ObservedProperty::Mute, "mute", MPV_FORMAT_FLAG);
   observe(ObservedProperty::Rate, "speed", MPV_FORMAT_DOUBLE);
-  // sub-visibility is deliberately NOT observed: it is pinned off above and is
+  // sub-visibility selects the text or bitmap compositor and is
   // not the user's caption switch. captionsVisible means "a subtitle source is
   // selected", which is app state on both routes.
   observe(ObservedProperty::Path, "path", MPV_FORMAT_STRING);
@@ -2763,7 +2773,12 @@ void MpvEngine::seek(double target) {
   host_.updatePosition(target);
 }
 
-void MpvEngine::selectSubtitleTrack(std::int64_t sid) {
+void MpvEngine::selectSubtitleTrack(std::int64_t sid, bool renderBitmap) {
+  // Text comes through sub-text into the Qt overlay. Bitmap tracks have no
+  // text representation and must be composited by the video renderer.
+  lineage.render_bitmap_subtitle = renderBitmap;
+  int visible = renderBitmap;
+  setCoreProperty("sub-visibility", MPV_FORMAT_FLAG, &visible);
   static_cast<void>(setTrackSelection("sid", sid));
   lineage.selected_subtitle_track_id = sid;
 }

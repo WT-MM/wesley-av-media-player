@@ -375,26 +375,28 @@ Platform.MenuBar {
     // playing (the container on the native route, mpv's track-list on the
     // compatibility route), so the same menu works either way.
     //
-    // A FIXED POOL of items rather than an Instantiator. Qt.labs.platform
-    // mutates the real NSMenu and writes a checkable item's `checked` itself
-    // on a click (see ActionMenuItem.qml). A static pool keeps every item's
-    // identity stable across focus changes and file changes, so the one
-    // imperative re-sync below is the whole story; creating and destroying
-    // native menu items on every open would add a second, harder failure
-    // mode for no user-visible gain.
+    // Keep the native items stable across rebuilds. Grow the pool only when a
+    // file needs more entries, then hide the unused tail on the next open.
+    component TrackItem: Platform.MenuItem {
+        required property int trackIndex
+        checkable: true
+        signal selected(int index)
+        onTriggered: selected(trackIndex)
+    }
+    readonly property Component trackItem: Component { TrackItem {} }
+    function growTrackItems(menu, items, count, offset) {
+        while (items.length < count) {
+            const i = items.length;
+            const item = trackItem.createObject(menu, {trackIndex: i});
+            item.selected.connect(menu.selectSlot);
+            menu.insertItem(offset + i, item);
+            items.push(item);
+        }
+    }
+
     Platform.Menu {
         id: subtitlesMenu
         title: "Subtitles"
-
-        // Number of track slots. Files carry a handful; Matroska's own track
-        // budget is 64. Sources past this are not listed -- see the label on
-        // the overflow item, which says so rather than silently hiding them.
-        readonly property int slotCount: 16
-        // Bindings, used only for `visible` on the overflow row. Everything
-        // that has to be CORRECT at the instant it is written -- the item
-        // labels and the radio marks -- reads the controller directly instead;
-        // see rebuildSubtitleItems below for why.
-        readonly property var tracks: root.hasController ? root.controller.subtitleTracks : []
 
         // Re-writes every item's `checked` from the controller's real
         // selection. Called on any change and after every click, because
@@ -410,10 +412,7 @@ Platform.MenuBar {
             }
         }
 
-        readonly property var subtitleSlots: [
-            slot0, slot1, slot2, slot3, slot4, slot5, slot6, slot7,
-            slot8, slot9, slot10, slot11, slot12, slot13, slot14, slot15
-        ]
+        readonly property var subtitleSlots: []
 
         // What a click on track slot `index` does.
         //
@@ -451,34 +450,9 @@ Platform.MenuBar {
             }
         }
 
-        Platform.MenuItem { id: slot0; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(0) }
-        Platform.MenuItem { id: slot1; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(1) }
-        Platform.MenuItem { id: slot2; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(2) }
-        Platform.MenuItem { id: slot3; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(3) }
-        Platform.MenuItem { id: slot4; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(4) }
-        Platform.MenuItem { id: slot5; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(5) }
-        Platform.MenuItem { id: slot6; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(6) }
-        Platform.MenuItem { id: slot7; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(7) }
-        Platform.MenuItem { id: slot8; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(8) }
-        Platform.MenuItem { id: slot9; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(9) }
-        Platform.MenuItem { id: slot10; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(10) }
-        Platform.MenuItem { id: slot11; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(11) }
-        Platform.MenuItem { id: slot12; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(12) }
-        Platform.MenuItem { id: slot13; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(13) }
-        Platform.MenuItem { id: slot14; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(14) }
-        Platform.MenuItem { id: slot15; checkable: true; visible: false; onTriggered: subtitlesMenu.selectSlot(15) }
-
-        Platform.MenuItem {
-            id: subtitleOverflowItem
-            enabled: false
-            visible: subtitlesMenu.tracks.length > subtitlesMenu.slotCount
-            text: visible
-                ? (subtitlesMenu.tracks.length - subtitlesMenu.slotCount) + " more tracks are not listed"
-                : ""
-        }
-
         Platform.MenuSeparator {}
 
+        ActionMenuItem { command: root.commands.nextSubtitleTrack }
         ActionMenuItem { command: root.commands.loadSubtitles }
 
         Platform.MenuSeparator {}
@@ -512,6 +486,7 @@ Platform.MenuBar {
         const list = controller ? controller.subtitleTracks : [];
         const active = controller ? controller.activeSubtitleTrack : -1;
         const loaded = controller ? controller.hasMedia : false;
+        root.growTrackItems(subtitlesMenu, subtitlesMenu.subtitleSlots, list.length, 1);
         for (let i = 0; i < subtitlesMenu.subtitleSlots.length; ++i) {
             const item = subtitlesMenu.subtitleSlots[i];
             const entry = i < list.length ? list[i] : null;
@@ -524,7 +499,7 @@ Platform.MenuBar {
             }
             item.visible = true;
             item.enabled = loaded;
-            item.text = entry.label;
+            item.text = entry.menuLabel || entry.label;
             item.checked = entry.id === active;
         }
         offMenuItem.checked = active === -1;
@@ -563,12 +538,8 @@ Platform.MenuBar {
         id: audioMenu
         title: "Audio"
 
-        readonly property int slotCount: 16
         readonly property var tracks: root.hasController ? root.controller.audioTracks : []
-        readonly property var audioSlots: [
-            audio0, audio1, audio2, audio3, audio4, audio5, audio6, audio7,
-            audio8, audio9, audio10, audio11, audio12, audio13, audio14, audio15
-        ]
+        readonly property var audioSlots: []
 
         // Every path out of a click re-syncs (see subtitlesMenu.selectSlot).
         function selectSlot(index) {
@@ -585,29 +556,8 @@ Platform.MenuBar {
             enabled: false
             visible: audioMenu.tracks.length === 0
         }
-        Platform.MenuItem { id: audio0; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(0) }
-        Platform.MenuItem { id: audio1; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(1) }
-        Platform.MenuItem { id: audio2; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(2) }
-        Platform.MenuItem { id: audio3; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(3) }
-        Platform.MenuItem { id: audio4; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(4) }
-        Platform.MenuItem { id: audio5; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(5) }
-        Platform.MenuItem { id: audio6; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(6) }
-        Platform.MenuItem { id: audio7; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(7) }
-        Platform.MenuItem { id: audio8; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(8) }
-        Platform.MenuItem { id: audio9; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(9) }
-        Platform.MenuItem { id: audio10; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(10) }
-        Platform.MenuItem { id: audio11; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(11) }
-        Platform.MenuItem { id: audio12; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(12) }
-        Platform.MenuItem { id: audio13; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(13) }
-        Platform.MenuItem { id: audio14; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(14) }
-        Platform.MenuItem { id: audio15; checkable: true; visible: false; onTriggered: audioMenu.selectSlot(15) }
-        Platform.MenuItem {
-            enabled: false
-            visible: audioMenu.tracks.length > audioMenu.slotCount
-            text: visible ? (audioMenu.tracks.length - audioMenu.slotCount) + " more tracks are not listed" : ""
-        }
-
         Platform.MenuSeparator {}
+        ActionMenuItem { command: root.commands.nextAudioTrack }
         ActionMenuItem { command: root.commands.audioDelayLater }
         ActionMenuItem { command: root.commands.audioDelayEarlier }
         ActionMenuItem { command: root.commands.audioDelayReset }
@@ -716,6 +666,7 @@ Platform.MenuBar {
         const list = controller ? controller.audioTracks : [];
         const active = controller ? controller.activeAudioTrack : -1;
         const usable = controller ? controller.hasMedia && !controller.audioTrackSwitching : false;
+        root.growTrackItems(audioMenu, audioMenu.audioSlots, list.length, 1);
         for (let i = 0; i < audioMenu.audioSlots.length; ++i) {
             const item = audioMenu.audioSlots[i];
             if (i >= list.length) {

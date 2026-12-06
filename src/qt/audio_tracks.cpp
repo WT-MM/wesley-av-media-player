@@ -60,6 +60,16 @@ QString languageName(const QString &code) {
 
 } // namespace
 
+int trackLanguageRank(const QString &language, const QStringList &uiLanguages) {
+  const auto code = language.section(QLatin1Char('-'), 0, 0);
+  const auto wanted = QLocale::codeToLanguage(code);
+  if (wanted != QLocale::AnyLanguage && wanted != QLocale::C)
+    for (qsizetype i = 0; i < uiLanguages.size(); ++i)
+      if (QLocale(uiLanguages[i]).language() == wanted)
+        return static_cast<int>(i);
+  return static_cast<int>(uiLanguages.size());
+}
+
 QString audioTrackLabel(int ordinal, const QString &language,
                         const QString &title, const QString &codec,
                         unsigned channels) {

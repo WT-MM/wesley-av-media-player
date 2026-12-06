@@ -573,6 +573,10 @@ ApplicationWindow {
     }
 
     // "Audio: Track 2: French — AAC Stereo" after an Audio menu choice.
+    function showSubtitleTrackOsd(label) {
+        volumeOsd.show("Subtitles: " + label, "subtitles");
+    }
+
     function showAudioTrackOsd(index) {
         const list = root.controller.audioTracks;
         if (index >= 0 && index < list.length)
@@ -1149,6 +1153,16 @@ ApplicationWindow {
             anchors.fill: parent
             controller: root.controller
             Accessible.name: "Video"
+        }
+
+        Image {
+            objectName: "trackSwitchPicture"
+            anchors.fill: parent
+            source: root.controller.trackSwitchPicture
+            visible: status === Image.Ready
+            fillMode: Image.PreserveAspectFit
+            cache: false
+            Accessible.ignored: true
         }
 
         // Bitmap subtitles (PGS, VobSub). A caption that is a picture, not a
@@ -1839,7 +1853,7 @@ ApplicationWindow {
         Text {
             objectName: "loadingLabel"
             anchors.centerIn: parent
-            visible: root.controller.loading
+            visible: root.controller.loading && !root.controller.audioTrackSwitching
             text: "Opening…"
             color: "#b8b8bd"
             font.pixelSize: 14

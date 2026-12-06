@@ -4,6 +4,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 #include <atomic>
 #include <cstdint>
@@ -48,6 +49,9 @@ inline constexpr std::size_t kMaximumAudioTracks = 64;
 
 // "AAC", "AC-3", "Opus"... from any reader's codec text; empty when unknown.
 [[nodiscard]] QString audioCodecName(const QString &codec);
+// Lower ranks are better. ISO 639-1 and both ISO 639-2 spellings match
+// regional UI locales (for example, fre and fr-CA).
+int trackLanguageRank(const QString &language, const QStringList &uiLanguages);
 // The menu label: "Track 2: Commentary (English) — AC-3 5.1". Language is
 // an ISO 639 code ("eng", "fr", "und"); every part but the number is
 // optional. Text is sanitized (control characters dropped, capped).

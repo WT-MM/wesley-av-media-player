@@ -8,6 +8,8 @@
 #include "qt/audio_tracks.hpp"
 
 #include "media/libavformat_cursor.hpp"
+#include "media/codec/ac3.hpp"
+#include "media/codec/mpeg_audio.hpp"
 #include "media/matroska_ebml.hpp"
 #include "media/media_container_probe.hpp"
 #include "media/mpegts_packet.hpp"
@@ -30,7 +32,7 @@ using media::MediaSourceBackendKind;
 MediaSourceBackendKind backendFor(const std::filesystem::path &path,
                                   media::CancellationToken token) {
   std::array<std::byte, 1024> bytes{};
-  const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
   const ssize_t count = fd < 0 ? -1 : ::pread(fd, bytes.data(), bytes.size(), 0);
   if (fd >= 0)
     ::close(fd);
@@ -232,8 +234,39 @@ std::vector<AudioTrackInfo> transportStreamTracks(const std::filesystem::path &p
     info.language = std::string(stream.language.data(),
                                 ::strnlen(stream.language.data(), stream.language.size()));
     info.codec = tsCodecName(stream.codec);
-    info.defaultFlag = result.empty();
+    // MPEG-TS has no default disposition in its PMT.
     result.push_back(std::move(info));
+  }
+  // The PMT names the languages and codecs. Read a PES start for each
+  // listed PID to get its channel count without needing a decoder.
+  std::size_t missing = result.size();
+  for (std::size_t at = framing.firstSyncOffset; missing &&
+       at + prefix + ts::kTsPacketBytes <= bytes.size(); at += framing.packetStride) {
+    if (token.cancelled()) return {};
+    const auto packet = std::span<const std::byte>(bytes).subspan(at + prefix, ts::kTsPacketBytes);
+    ts::TsPacketHeader header;
+    if (ts::decodeTsPacket(packet, header) != ts::TsPacketStatus::Ok || !header.payloadUnitStart ||
+        !header.hasPayload) continue;
+    const auto track = std::find_if(result.begin(), result.end(), [&](const AudioTrackInfo &entry) {
+      return entry.nativeId == header.pid && !entry.channels;
+    });
+    if (track == result.end()) continue;
+    const auto payload = packet.subspan(header.payloadOffset, header.payloadSize);
+    ts::PesHeader pes;
+    if (ts::decodePesHeader(payload, pes) != ts::PesStatus::Ok) continue;
+    const auto frame = payload.subspan(pes.headerBytes);
+    ts::AdtsHeader adts;
+    media::codec::Ac3SyncFrame ac3;
+    media::codec::MpegAudioFrame mpeg;
+    if (track->codec == "aac" && ts::parseAdtsHeader(frame, adts))
+      track->channels = adts.channelConfiguration == 7 ? 8 : adts.channelConfiguration;
+    else if ((track->codec == "ac3" || track->codec == "eac3") &&
+             media::codec::readAc3SyncframeHeader(frame, ac3) == media::codec::Ac3AdmissionError::None)
+      track->channels = ac3.channels;
+    else if (track->codec == "mp3" &&
+             media::codec::readMpegAudioFrameHeader(frame, mpeg) == media::codec::MpegAudioAdmissionError::None)
+      track->channels = mpeg.channels;
+    if (track->channels) --missing;
   }
   return result;
 }

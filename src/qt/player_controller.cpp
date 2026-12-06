@@ -164,9 +164,12 @@ QString subtitleSourceLabel(SubtitleSources::Origin origin,
   // A track Name is the only field an author writes for a human to read
   // ("English (SDH)", "Forced Narrative"), so it wins outright when present.
   const QString trimmed = title.trimmed();
-  if (!trimmed.isEmpty())
-    return trimmed;
   const QString languageName = subtitleLanguageName(language);
+  if (!trimmed.isEmpty()) {
+    if (!languageName.isEmpty() && !trimmed.contains(languageName, Qt::CaseInsensitive))
+      return trimmed + QStringLiteral(" (") + languageName + QLatin1Char(')');
+    return trimmed;
+  }
   if (!languageName.isEmpty())
     return languageName;
   return QStringLiteral("Track %1").arg(ordinal);
@@ -233,6 +236,7 @@ PlayerController::PlayerController(QObject *parent)
 }
 
 PlayerController::~PlayerController() {
+  clearTrackSwitchPicture();
   if (scroll_settle_timer_)
     scroll_settle_timer_->stop();
   if (work_timer_)
@@ -293,13 +297,8 @@ bool PlayerController::initializePlaybackEngine() {
   mpv_.setCoreProperty("speed", MPV_FORMAT_DOUBLE, &engine_rate);
   mpv_.setCoreProperty("mute", MPV_FORMAT_FLAG, &engine_muted);
   static_cast<void>(mpv_.setPlaybackProperty("audio-device", mpv_audio_device_.toUtf8().constData()));
-  // WAM draws subtitles itself, in one overlay, so that a line looks the same
-  // whichever engine is playing -- and so that the native route, which has no
-  // mpv at all, is not a second-class surface. mpv's own renderer is therefore
-  // pinned off for the life of the handle. It keeps selecting, decoding and
-  // TIMING subtitles with this off (verified: `sub-text` updates normally at
-  // sub-visibility=no), which is exactly the division of labour wanted: mpv
-  // owns the timeline it already understands, WAM owns the pixels.
+  // Text comes through sub-text for WAM's overlay. Enable mpv's own
+  // compositor only when a bitmap subtitle track is selected.
   int engine_subtitles_hidden = 0;
   mpv_.setCoreProperty("sub-visibility", MPV_FORMAT_FLAG,
                   &engine_subtitles_hidden);
@@ -335,9 +334,8 @@ bool PlayerController::open(const QUrl &source) {
     const auto preferred_audio = beginMemoryRestore(source);
     session_output_device_ = native_output_device_;
     const bool accepted = native_->open(source, 0.0, false, preferred_audio);
-    if (accepted)
-      requested_paused_ = false;
     if (accepted) {
+      requested_paused_ = false;
       setLastError({});
       setLastNotice({});
       setMediaPhase(MediaOpening{source});
@@ -366,7 +364,8 @@ void PlayerController::prepareRoutedOpenIntent(const QUrl &source) {
   beginMediaTransaction(source);
   mpv_.finishScrubGesture(true);
   updateEof(false);
-  resetTimeline();
+  if (!audio_switch_ || source != source_)
+    resetTimeline();
   mpv_.startNewLineage();
 }
 
@@ -404,7 +403,14 @@ bool PlayerController::beginRoutedFallbackOpen(
     return false;
   }
 
-  mpv_.beginRoutedOpen(source, {attempt, serial, source_key, source_class});
+  MpvEngine::RoutedFallbackOpen routed{attempt, serial, source_key, source_class};
+  if (audio_switch_ && source == source_) {
+    routed.initial_position = audio_switch_->position;
+    routed.audio_ordinal = audio_switch_->index;
+  } else if (source == source_ && !initial_audio_choice_) {
+    routed.audio_ordinal = active_audio_track_;
+  }
+  mpv_.beginRoutedOpen(source, routed);
 
   // Keep router action execution non-reentrant. A pre-existing Ready render
   // ticket can submit the load on this queued GUI turn; otherwise the normal
@@ -1365,6 +1371,7 @@ void PlayerController::publishNativeFrameGeometry(double start_seconds,
                                                   double duration_seconds) {
   if (!std::isfinite(start_seconds) || !std::isfinite(duration_seconds))
     return;
+  if (duration_seconds > 0.0 && !audio_switch_) clearTrackSwitchPicture();
   if (duration_seconds > 0.0)
     native_frame_ = NativeFrame{std::max(0.0, start_seconds), duration_seconds};
   else
@@ -1578,8 +1585,7 @@ void PlayerController::setCaptionsVisible(bool visible) {
   // press brings back the same track rather than an arbitrary one.
   //
   // captionsVisible is therefore derived state -- "something is selected" --
-  // on both routes. It is not mpv's sub-visibility flag, which is pinned off
-  // because WAM draws the text itself.
+  // on both routes. Only bitmap tracks use mpv's sub-visibility flag.
   if (!subtitles_)
     return;
   if (!visible) {
@@ -1731,6 +1737,11 @@ void PlayerController::buildMpvSubtitleSources() {
       continue;
     SubtitleSources::Source source;
     source.mpvSid = sid;
+    const QString codec = readString(index, "codec");
+    if (codec == QLatin1String("hdmv_pgs_subtitle"))
+      source.bitmapCodec = media::subtitles::BitmapCodec::HdmvPgs;
+    else if (codec == QLatin1String("dvd_subtitle"))
+      source.bitmapCodec = media::subtitles::BitmapCodec::VobSub;
     source.language = readString(index, "lang");
     source.defaultFlag = readString(index, "default") == QStringLiteral("yes");
     source.forcedFlag = readString(index, "forced") == QStringLiteral("yes");
@@ -1740,6 +1751,13 @@ void PlayerController::buildMpvSubtitleSources() {
     const QString filename = readString(index, "external-filename");
     source.origin = external ? SubtitleSources::Origin::External
                              : SubtitleSources::Origin::Embedded;
+    if (!external) {
+      if (source.bitmapCodec == media::subtitles::BitmapCodec::HdmvPgs) source.format = QStringLiteral("PGS");
+      else if (source.bitmapCodec == media::subtitles::BitmapCodec::VobSub) source.format = QStringLiteral("VobSub");
+      else if (codec == QLatin1String("subrip")) source.format = QStringLiteral("SRT");
+      else if (codec == QLatin1String("mov_text")) source.format = QStringLiteral("Timed Text");
+      else source.format = codec.toUpper();
+    }
     if (external && !filename.isEmpty()) {
       const std::filesystem::path path = std::filesystem::path(
           filename.toStdString());
@@ -1781,6 +1799,16 @@ void PlayerController::buildNativeSubtitleSources() {
       // PGS and VobSub tracks are listed like any other; the loader picks the
       // bitmap lane from this field.
       source.bitmapCodec = track.bitmapCodec;
+      using namespace media::subtitles;
+      switch (track.codec) {
+      case TextCodec::Ass: source.format = QStringLiteral("ASS"); break;
+      case TextCodec::Ssa: source.format = QStringLiteral("SSA"); break;
+      case TextCodec::SubRip: source.format = QStringLiteral("SRT"); break;
+      case TextCodec::WebVtt: source.format = QStringLiteral("WebVTT"); break;
+      case TextCodec::Unknown: break;
+      }
+      if (track.bitmapCodec == BitmapCodec::HdmvPgs) source.format = QStringLiteral("PGS");
+      if (track.bitmapCodec == BitmapCodec::VobSub) source.format = QStringLiteral("VobSub");
       source.filePath = *local;
       source.language = QString::fromStdString(track.language);
       source.defaultFlag = track.defaultFlag;
@@ -1809,10 +1837,8 @@ void PlayerController::buildNativeSubtitleSources() {
       source.mp4Track = track.trackId;
       source.filePath = *local;
       source.language = QString::fromStdString(track.language);
-      // tkhd's enabled flag is the closest thing MP4 has to Matroska's
-      // default flag, but it is not used as one: every MP4 text track is
-      // listed and none is auto-selected.
-      source.defaultFlag = false;
+      source.format = QStringLiteral("Timed Text");
+      source.defaultFlag = track.enabled;
       source.forcedFlag = false;
       source.label = subtitleSourceLabel(
           SubtitleSources::Origin::Embedded,
@@ -1829,10 +1855,6 @@ void PlayerController::applySubtitleDefaultPolicy() {
   // file asserts one should be shown. Anything else would put burned-in-
   // looking text over every foreign film the moment it opens.
   const int preferred = subtitles_->containerPreferredId();
-  if (preferred == SubtitleSources::kOffId) {
-    subtitles_->setActiveId(SubtitleSources::kOffId);
-    return;
-  }
   selectSubtitleTrack(preferred);
 }
 
@@ -1847,6 +1869,9 @@ void PlayerController::refreshSubtitleSources() {
   applyMpvVideoTransform();
   publishRouteState();
   const bool native = nativeRouteActive();
+  // A renderer transition can publish an empty track-list before FILE_LOADED.
+  // Leave the previous selection intact until its replacement has an inventory.
+  if (!native && mpv_.intProperty("track-list/count").value_or(0) == 0) return;
   const bool same_media =
       subtitle_list_built_ && subtitle_list_built_->source == source_;
   const bool rebuild_only = same_media && subtitle_list_built_->native == native;
@@ -1859,6 +1884,21 @@ void PlayerController::refreshSubtitleSources() {
   const SubtitleSources::Source previous_source =
       had_selection ? *previous : SubtitleSources::Source{};
 
+  int previousEmbedded = -1;
+  if (same_media && !rebuild_only) {
+    int ordinal = 0;
+    for (const auto &track : subtitles_->sources()) {
+      if (track.origin != SubtitleSources::Origin::Embedded) {
+        if (!native && !track.filePath.empty())
+          mpv_.attachSubtitleFile(track.filePath, false);
+        continue;
+      }
+      if (track.id == subtitles_->activeId()) previousEmbedded = ordinal;
+      ++ordinal;
+    }
+    subtitles_->discardLoadedCues();
+    publishSubtitleText({});
+  }
   if (native)
     buildNativeSubtitleSources();
   else
@@ -1881,7 +1921,24 @@ void PlayerController::refreshSubtitleSources() {
     attachSidecarSubtitles();
     return;
   }
-  applySubtitleDefaultPolicy();
+  if (same_media && !had_selection) {
+    selectSubtitleTrack(SubtitleSources::kOffId);
+  } else if (same_media && previous_source.origin != SubtitleSources::Origin::Embedded) {
+    int id = SubtitleSources::kOffId;
+    for (const auto &track : subtitles_->sources())
+      if (track.origin == previous_source.origin && track.filePath == previous_source.filePath)
+        id = track.id;
+    selectSubtitleTrack(id);
+  } else if (previousEmbedded >= 0) {
+    int ordinal = 0;
+    int id = SubtitleSources::kOffId;
+    for (const auto &track : subtitles_->sources())
+      if (track.origin == SubtitleSources::Origin::Embedded && ordinal++ == previousEmbedded)
+        id = track.id;
+    selectSubtitleTrack(id);
+  } else {
+    applySubtitleDefaultPolicy();
+  }
   emit activeSubtitleTrackChanged();
   attachSidecarSubtitles();
 }
@@ -1987,7 +2044,7 @@ void PlayerController::checkAbLoop() {
   const double previous = ab_previous_position_;
   ab_previous_position_ = position_;
   // A drag owns the playhead; the loop resumes once it lets go.
-  if (!ab_loop_.active() || mpv_.scrubbing() ||
+  if (!ab_loop_.active() || nativeIntendedPaused() || audio_switch_ || mpv_.scrubbing() ||
       std::holds_alternative<NativeScrubbing>(native_gesture_))
     return;
   // About one second of playback per update is the most a position step can
@@ -2028,7 +2085,7 @@ void PlayerController::selectSubtitleTrack(int id) {
   } else if (source->mpvSid > 0) {
     // Compatibility route: mpv owns selection and timing; the overlay is fed
     // by the sub-text observation.
-    mpv_.selectSubtitleTrack(source->mpvSid);
+    mpv_.selectSubtitleTrack(source->mpvSid, source->isBitmap());
     publishSubtitleText({});
   } else {
     // Native route: this process reads the cues, off the playback graph.
@@ -2844,7 +2901,8 @@ void PlayerController::applyObservedSubtitleText(const QString &text) {
   // re-parse ASS or SRT: that work only exists on the native route.
   if (subtitles_ && subtitles_->activeIsGenerated())
     return;
-  if (subtitles_ && subtitles_->activeId() != SubtitleSources::kOffId)
+  const auto *source = subtitles_ ? subtitles_->find(subtitles_->activeId()) : nullptr;
+  if (source && !source->isBitmap())
     publishSubtitleText(text);
   else
     publishSubtitleText({});

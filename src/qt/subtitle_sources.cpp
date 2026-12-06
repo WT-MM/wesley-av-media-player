@@ -1,6 +1,9 @@
 #include "qt/subtitle_sources.hpp"
 
 #include "qt/subtitle_bitmap_provider.hpp"
+#include "qt/audio_tracks.hpp"
+
+#include <QLocale>
 
 #include <QFile>
 #include <QFileInfo>
@@ -120,11 +123,15 @@ SubtitleSources::~SubtitleSources() {
 }
 
 void SubtitleSources::clear() {
-  cancelNativeLoad();
   sources_.clear();
   active_id_ = kOffId;
   last_selected_id_ = kOffId;
   next_id_ = 1;
+  discardLoadedCues();
+}
+
+void SubtitleSources::discardLoadedCues() {
+  cancelNativeLoad();
   if (!cues_.empty() || !bitmap_.cues.empty()) {
     cues_.clear();
     clearBitmapCues();
@@ -256,6 +263,9 @@ QVariantList SubtitleSources::toVariantList() const {
     QVariantMap entry;
     entry.insert(QStringLiteral("id"), source.id);
     entry.insert(QStringLiteral("label"), source.label);
+    const QString menuLabel = source.format.isEmpty() ? source.label
+        : source.label + QStringLiteral(" — ") + source.format;
+    entry.insert(QStringLiteral("menuLabel"), menuLabel);
     entry.insert(QStringLiteral("language"), source.language);
     entry.insert(QStringLiteral("origin"), originName(source.origin));
     entry.insert(QStringLiteral("isDefault"), source.defaultFlag);
@@ -287,18 +297,19 @@ int SubtitleSources::idForMpvSid(std::int64_t sid) const noexcept {
 }
 
 int SubtitleSources::containerPreferredId() const noexcept {
-  // Forced first: a forced track exists precisely because the container is
-  // asserting the viewer needs it (foreign dialogue in an otherwise
-  // same-language film), so it outranks a merely default one.
+  const auto languages = QLocale::system().uiLanguages();
+  std::optional<std::pair<bool, int>> best;
+  int preferred = kOffId;
   for (const Source &source : sources_) {
-    if (source.origin == Origin::Embedded && source.forcedFlag)
-      return source.id;
+    if (source.origin != Origin::Embedded || (!source.forcedFlag && !source.defaultFlag))
+      continue;
+    const auto rank = std::pair{!source.forcedFlag, trackLanguageRank(source.language, languages)};
+    if (!best || rank < *best) {
+      best = rank;
+      preferred = source.id;
+    }
   }
-  for (const Source &source : sources_) {
-    if (source.origin == Origin::Embedded && source.defaultFlag)
-      return source.id;
-  }
-  return kOffId;
+  return preferred;
 }
 
 // ---------------------------------------------------------------------------

@@ -369,6 +369,37 @@ QtObject {
     // pair; free here). Only the compatibility route can shift audio; on the
     // native route the Audio menu says why instead.
     readonly property bool audioDelayAvailable: actions.mediaLoaded && actions.controller.audioDelayAvailable
+    readonly property Command nextAudioTrack: Command {
+        text: "Next Audio Track"
+        key: "A"
+        keyCode: Qt.Key_A
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.mediaLoaded && !actions.controller.audioTrackSwitching && actions.controller.audioTracks.length > 1
+        onActivated: {
+            const c = actions.controller;
+            const next = (c.activeAudioTrack + 1) % c.audioTracks.length;
+            actions.window.showAudioTrackOsd(next);
+            c.selectAudioTrack(next);
+        }
+    }
+    readonly property Command nextSubtitleTrack: Command {
+        text: "Next Subtitle Track"
+        key: "S"
+        keyCode: Qt.Key_S
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.mediaLoaded && actions.controller.subtitleTracks.length > 0
+        onActivated: {
+            const c = actions.controller;
+            const tracks = c.subtitleTracks;
+            const next = tracks.findIndex(track => track.id === c.activeSubtitleTrack) + 1;
+            const track = tracks[next];
+            c.selectSubtitleTrack(track ? track.id : -1);
+            actions.window.showSubtitleTrackOsd(track ? track.label : "Off");
+        }
+    }
+
     readonly property Command audioDelayLater: Command {
         text: "Audio Delay +100 ms"
         key: "K"
@@ -643,7 +674,7 @@ QtObject {
         nextFile, previousFile, repeatOff, repeatOne, repeatAll,
         floatOnTop,
         saveScreenshot, copyScreenshot, mediaInfo, closeMediaInfo,
-        audioDelayLater, audioDelayEarlier, audioDelayReset,
+        nextAudioTrack, nextSubtitleTrack, audioDelayLater, audioDelayEarlier, audioDelayReset,
         queuePanel,
         subtitleBigger, subtitleSmaller, subtitleSizeReset, subtitleRaise, subtitleLower, subtitlePositionReset,
         rotateLeft, rotateRight, flipHorizontal, flipVertical, resetTransform, deinterlace

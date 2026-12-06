@@ -241,6 +241,8 @@ public:
     std::uint64_t serial = 0;
     std::uint64_t source_key = 0;
     PlaybackSourceClass source_class{PlaybackSourceClass::Network};
+    double initial_position = 0.0;
+    int audio_ordinal = -1;
   };
 
   enum class RenderRecoveryMode {
@@ -435,6 +437,7 @@ public:
     std::uint64_t last_reported_render_failure_stamp = 0;
     std::int64_t selected_video_track_id = -1;
     std::int64_t selected_audio_track_id = -1;
+    bool render_bitmap_subtitle = false;
     std::int64_t selected_subtitle_track_id = -1;
     std::int64_t selected_tracks_playlist_entry_id = -1;
     std::optional<bool> current_file_has_audio_track;
@@ -580,7 +583,7 @@ public:
   void pause();
   void seek(double target);
   // `sid` 0 deselects.
-  void selectSubtitleTrack(std::int64_t sid);
+  void selectSubtitleTrack(std::int64_t sid, bool renderBitmap = false);
   // `select` false adds the track without selecting it (sub-add's "auto").
   bool attachSubtitleFile(const std::filesystem::path &subtitle,
                           bool select = true);

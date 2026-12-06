@@ -56,6 +56,7 @@ public:
     int id{kOffId};
     QString label;
     QString language;
+    QString format;
     Origin origin{Origin::Embedded};
     bool defaultFlag{false};
     bool forcedFlag{false};
@@ -160,6 +161,7 @@ public:
   // cancelled and joined first, so at most one worker exists at a time.
   void beginNativeLoad(int id);
   void cancelNativeLoad();
+  void discardLoadedCues();
   [[nodiscard]] bool loading() const noexcept {
     return std::holds_alternative<LoadRunning>(load_);
   }
