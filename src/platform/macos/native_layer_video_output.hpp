@@ -124,6 +124,7 @@ class NativeLayerVideoOutput final : public NativeTrackedVideoOutput {
       const noexcept override;
 
 #if defined(WAM_NATIVE_TEST_SEAMS)
+  [[nodiscard]] std::shared_ptr<NativeTrackedWakeGate> wakeGateForTesting() const noexcept;
   // The audit counters, read only by the contract tests.
   [[nodiscard]] NativeLayerVideoOutputHealth health() const noexcept;
 #endif

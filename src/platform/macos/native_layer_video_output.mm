@@ -18,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace wam::macos {
@@ -377,8 +378,13 @@ NativeLayerVideoOutput::~NativeLayerVideoOutput() {
   if (state == nullptr) {
     return;
   }
-  state->releasePresentationOnceNoexcept();
+  // A flush completion may already hold a pin. Let it leave before the
+  // caller can retire its wake context. The callback never waits on us.
   state->tracked.wakeGate.close();
+  while (!state->tracked.wakeGate.drained()) {
+    std::this_thread::yield();
+  }
+  state->releasePresentationOnceNoexcept();
   std::lock_guard lock(state->mutex);
   state->releaseAllLeasesLocked();
   state->tracked.wake = {};
@@ -778,6 +784,11 @@ NativeTrackedVideoOutputFacts NativeLayerVideoOutput::facts() const noexcept {
 }
 
 #if defined(WAM_NATIVE_TEST_SEAMS)
+std::shared_ptr<NativeTrackedWakeGate>
+NativeLayerVideoOutput::wakeGateForTesting() const noexcept {
+  return {state_, &state_->tracked.wakeGate};
+}
+
 NativeLayerVideoOutputHealth NativeLayerVideoOutput::health() const noexcept {
   const std::shared_ptr<State> state = state_;
   std::lock_guard lock(state->mutex);

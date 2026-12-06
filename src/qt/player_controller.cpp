@@ -25,6 +25,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <algorithm>
@@ -42,6 +43,14 @@ namespace wam::qt {
 namespace {
 
 using ::wam::playback::mpv::MpvApi;
+
+// The largest point of the 1/grid lattice STRICTLY below `value`. For an
+// on-grid value that is one step back; otherwise it is floor(value * grid).
+// Exact for a power-of-two grid: the scaling, the ceil and the step are all
+// exact in binary64 at any seekable magnitude.
+[[nodiscard]] double gridPointBelow(double value, double grid) noexcept {
+  return (std::ceil(value * grid) - 1.0) / grid;
+}
 
 using media::native_playback::kMaximumNativeRate;
 using media::native_playback::kMinimumNativeRate;
@@ -233,8 +242,13 @@ PlayerController::~PlayerController() {
   if (export_)
     ::wam::removeExportStagingFile(export_->staging);
   caption_service_->cancel();
-  // Swift teardown and subprocess joins must not block window destruction.
-  std::thread([service = std::move(caption_service_)] { service->wait(); }).detach();
+  // Closing a window must not wait for Swift teardown or a subprocess. Qt
+  // drains its pool before process exit, so Windows cannot terminate the
+  // cleanup thread inside winpthreads while DLLs still need its TLS lock.
+  if (QCoreApplication::instance() && !QCoreApplication::closingDown()) {
+    QThreadPool::globalInstance()->start(
+        [service = std::move(caption_service_)] { service->wait(); });
+  }
   native_.reset();
   mpv_.detachOwner();
 }
@@ -321,6 +335,8 @@ bool PlayerController::open(const QUrl &source) {
     const auto preferred_audio = beginMemoryRestore(source);
     session_output_device_ = native_output_device_;
     const bool accepted = native_->open(source, 0.0, false, preferred_audio);
+    if (accepted)
+      requested_paused_ = false;
     if (accepted) {
       setLastError({});
       setLastNotice({});
@@ -432,6 +448,7 @@ void PlayerController::play() {
     const auto disposition = native_->setPaused(false);
     if (disposition == NativeEngine::PauseDisposition::NativeHandled ||
         disposition == NativeEngine::PauseDisposition::NotOwned) {
+      requested_paused_ = false;
       if (disposition == NativeEngine::PauseDisposition::NativeHandled &&
           atEndForReplay(nativeFrameDuration()) && nativeCommit() == nullptr) {
         // Native Ended retains its graph. Replay is one ordinary exact seek
@@ -463,6 +480,7 @@ void PlayerController::pause() {
     const auto disposition = native_->setPaused(true);
     if (disposition == NativeEngine::PauseDisposition::NativeHandled ||
         disposition == NativeEngine::PauseDisposition::NotOwned) {
+      requested_paused_ = true;
       return;
     }
   }
@@ -482,6 +500,7 @@ void PlayerController::stop() {
   cancelScrollGesture();
   mpv_.invalidateScrubGesture();
   invalidateNativeSeekIntents();
+  requested_paused_.reset();
   if (native_) {
     static_cast<void>(native_->stop());
     return;
@@ -556,7 +575,7 @@ double PlayerController::exactNativeSeekTarget(double seconds) const noexcept {
   // the last grid point below nativeSeekLimit(), never the limit itself.
   const double limit = nativeSeekLimit();
   if (limit > 0.0 && target >= limit)
-    target = std::floor((limit - 1.0 / kSeekGrid) * kSeekGrid) / kSeekGrid;
+    target = gridPointBelow(limit, kSeekGrid);
   if (!(target > 0.0))
     return 0.0;
   return target;
@@ -606,18 +625,15 @@ double PlayerController::frameStepSeekTarget(double seconds,
   // 0.5); at 120 fps every fifteenth too. `(ceil(x) - 1)` is the uniform
   // answer: for an integral x it steps one grid point back, and for a
   // non-integral x it is exactly floor(x).
-  double target =
-      round_up
-          ? std::ceil(bounded * kFrameStepGrid) / kFrameStepGrid
-          : (std::ceil(bounded * kFrameStepGrid) - 1.0) / kFrameStepGrid;
+  double target = round_up
+                      ? std::ceil(bounded * kFrameStepGrid) / kFrameStepGrid
+                      : gridPointBelow(bounded, kFrameStepGrid);
   // Same strictly-inside-the-limit rule exactNativeSeekTarget applies, on
   // this grid: the last admissible target is the last grid point below
   // nativeSeekLimit(), never the limit itself.
   const double limit = nativeSeekLimit();
-  if (limit > 0.0 && target >= limit) {
-    target = std::floor((limit - 1.0 / kFrameStepGrid) * kFrameStepGrid) /
-             kFrameStepGrid;
-  }
+  if (limit > 0.0 && target >= limit)
+    target = gridPointBelow(limit, kFrameStepGrid);
   if (!(target > 0.0))
     return 0.0;
   return target;
@@ -635,7 +651,7 @@ bool PlayerController::beginNativeScrubIntent() {
     native_gesture_ =
         NativeScrubbing{scrub, converging, converging.intended_paused};
   } else {
-    native_gesture_ = NativeScrubbing{scrub, std::nullopt, paused_};
+    native_gesture_ = NativeScrubbing{scrub, std::nullopt, requestedPaused()};
   }
   return true;
 }
@@ -659,7 +675,11 @@ bool PlayerController::nativeIntendedPaused() const noexcept {
     return scrubbing->intended_paused;
   if (const auto *committing = std::get_if<NativeCommitting>(&native_gesture_))
     return committing->commit.intended_paused;
-  return paused_;
+  return requestedPaused();
+}
+
+bool PlayerController::requestedPaused() const noexcept {
+  return requested_paused_.value_or(paused_);
 }
 
 void PlayerController::adoptNativeCommit(const NativeSeekIntent &intent) {
@@ -824,7 +844,9 @@ PlayerController::makeNativeExactSeekIntent(double exact_target) {
     return std::nullopt;
   // A frame step always lands paused: that is the whole point of the gesture,
   // and it keeps the intent from restoring a running transport underneath the
-  // frame the user just asked to look at.
+  // frame the user just asked to look at. It is a pause request like any
+  // other, so a later command must not restore a play the step overrode.
+  requested_paused_ = true;
   return NativeSeekIntent{*gesture, *request, exact_target, position_, true};
 }
 
@@ -2774,6 +2796,8 @@ PlayerController::assignTransport(const MpvTransport &transport) {
   const MpvTransportChange change{paused_ != transport.paused,
                                   !nearlyEqual(position_, transport.position),
                                   playing()};
+  // The compatibility engine reports its own transport authoritatively.
+  requested_paused_.reset();
   paused_ = transport.paused;
   idle_ = transport.idle;
   const bool was_reached = eof_reached_;
@@ -2827,6 +2851,10 @@ void PlayerController::applyObservedSubtitleText(const QString &text) {
 }
 
 void PlayerController::updatePause(bool paused) {
+  // The engine has caught up with the request once it reports that state; a
+  // report of the older state is the round trip still in flight.
+  if (requested_paused_ == paused)
+    requested_paused_.reset();
   const bool was_playing = playing();
   if (paused_ != paused) {
     paused_ = paused;

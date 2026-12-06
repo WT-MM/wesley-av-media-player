@@ -66,6 +66,9 @@ void disambiguateSourceLabels(std::vector<SubtitleSources::Source> &sources) {
   std::vector<bool> ambiguous(sources.size(), false);
   for (std::size_t index = 0; index < sources.size(); ++index)
     ambiguous[index] = collides(index);
+  // Only labels that collided as given are ever rewritten; a label that was
+  // already unique stays exactly what the author wrote.
+  const std::vector<bool> rewritable = ambiguous;
   for (std::size_t index = 0; index < sources.size(); ++index) {
     // Forced/default are container facts about an embedded track; they mean
     // nothing for a generated caption file or one the user loaded.
@@ -77,16 +80,30 @@ void disambiguateSourceLabels(std::vector<SubtitleSources::Source> &sources) {
     else if (sources[index].defaultFlag)
       sources[index].label += QStringLiteral(" (Default)");
   }
-  for (std::size_t index = 0; index < sources.size(); ++index)
-    ambiguous[index] = collides(index);
-  for (std::size_t index = 0; index < sources.size(); ++index) {
-    if (!ambiguous[index])
-      continue;
-    const int position = static_cast<int>(index) + 1;
-    sources[index].label +=
-        sources[index].origin == SubtitleSources::Origin::Embedded
-            ? QStringLiteral(" (Track %1)").arg(position)
-            : QStringLiteral(" (%1)").arg(position);
+  // A position separates the colliding labels from each other, but the
+  // suffixed label can equal a unique one left alone ("English" twice beside
+  // a track named "English (Track 1)"), so repeat until nothing collides.
+  // Every collision involves a rewritable label (unique ones never change, so
+  // never equal each other), and it terminates: labels suffixed in the same
+  // round never equal each other (distinct positions end them differently),
+  // and each round lengthens them past the labels they met.
+  for (;;) {
+    bool any = false;
+    for (std::size_t index = 0; index < sources.size(); ++index) {
+      ambiguous[index] = rewritable[index] && collides(index);
+      any = any || ambiguous[index];
+    }
+    if (!any)
+      break;
+    for (std::size_t index = 0; index < sources.size(); ++index) {
+      if (!ambiguous[index])
+        continue;
+      const int position = static_cast<int>(index) + 1;
+      sources[index].label +=
+          sources[index].origin == SubtitleSources::Origin::Embedded
+              ? QStringLiteral(" (Track %1)").arg(position)
+              : QStringLiteral(" (%1)").arg(position);
+    }
   }
 }
 

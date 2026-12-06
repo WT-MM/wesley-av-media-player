@@ -275,7 +275,8 @@ struct PmtStreamSpec {
 [[nodiscard]] Bytes makePesPacket(std::uint8_t streamId,
                                   std::optional<std::uint64_t> pts,
                                   std::optional<std::uint64_t> dts,
-                                  const Bytes& payload) {
+                                  const Bytes& payload,
+                                  std::size_t stuffing = 0) {
   Bytes optional;
   unsigned flags = 0;
   if (pts && dts) {
@@ -289,6 +290,7 @@ struct PmtStreamSpec {
     const Bytes p = encodeTimestampField(0x02U, *pts);
     optional.insert(optional.end(), p.begin(), p.end());
   }
+  optional.insert(optional.end(), stuffing, octet(0xFF));
   Bytes pes;
   append(pes, {0x00U, 0x00U, 0x01U, streamId});
   const std::size_t packetLength = 3 + optional.size() + payload.size();
@@ -1141,9 +1143,9 @@ void testPreparationRequestValidation() {
          "every error enumerator names itself for telemetry");
 }
 
-MpegTsPrepareOutcome prepareAudioSelection(std::uint8_t audioType,
-                                           bool rejectedConfig = false,
-                                           bool alternate = false) {
+MpegTsPrepareOutcome prepareAudioSelection(
+    std::uint8_t audioType, bool rejectedConfig = false, bool alternate = false,
+    const MediaSourceOpenOptions& options = {}) {
   Bytes bytes;
   const auto packet = [&](PacketSpec spec) {
     const Bytes encoded = makePacket(spec);
@@ -1194,7 +1196,7 @@ MpegTsPrepareOutcome prepareAudioSelection(std::uint8_t audioType,
     }
   }
   return prepareMpegTs(std::make_shared<MemoryReader>(std::move(bytes)),
-                       "audio-selection.ts", {});
+                       "audio-selection.ts", options);
 }
 
 void testAudioSelectionRefusals() {
@@ -1227,6 +1229,13 @@ void testAudioSelectionRefusals() {
   const auto silent = prepareAudioSelection(0);
   expect(silent.asset && !silent.asset->descriptor()->selectedAudio,
          "genuine video-only retains no selected audio");
+  // A pictures-only consumer (the QuickLook thumbnail) asks for no audio.
+  MediaSourceOpenOptions picturesOnly;
+  picturesOnly.selection.ignoreAudio = true;
+  const auto ignored = prepareAudioSelection(0x82, false, false, picturesOnly);
+  expect(ignored.status == MediaSourceOpenStatus::Ready && ignored.asset &&
+             !ignored.asset->descriptor()->selectedAudio,
+         "ignoring audio admits a DTS-audio transport stream as video only");
 }
 
 // ---------------------------------------------------------------------------
@@ -1647,8 +1656,13 @@ Bytes makeLoasFrame(const Bytes& payload, bool withConfig,
     }
     mux.put(options.otherDataPresent ? 1U : 0U, 1);
     if (options.otherDataPresent) {
-      mux.put(0, 1);  // escape: no continuation
-      mux.put(0, 8);
+      if (options.audioMuxVersion == 1U) {
+        mux.put(0, 2);  // otherDataLenBits as a LatmGetValue: one byte
+        mux.put(0, 8);
+      } else {
+        mux.put(0, 1);  // escape: no continuation
+        mux.put(0, 8);
+      }
     }
     mux.put(options.crcCheckPresent ? 1U : 0U, 1);
     if (options.crcCheckPresent) {
@@ -1821,18 +1835,21 @@ void testLatmFraming() {
   // otherDataPresent and crcCheckPresent are legal and MUST be carried: both
   // sit between the config and the payload length, so skipping them wrongly
   // moves the access unit.
-  for (bool other : {false, true}) {
-    for (bool crc : {false, true}) {
-      LatmFixtureOptions o;
-      o.otherDataPresent = other;
-      o.crcCheckPresent = crc;
-      const Bytes f = makeLoasFrame(payload, true, o);
-      LatmFrame fx{};
-      expect(parseLatmFrame(f, nullptr, fx) == LatmStatus::Ok,
-             "otherData and crcCheck fields are carried");
-      Bytes out(fx.payloadBytes, std::byte{});
-      expect(latmCopyPayload(f, fx, out) && out == payload,
-             "the access unit survives optional StreamMuxConfig fields");
+  for (std::uint32_t version : {0U, 1U}) {
+    for (bool other : {false, true}) {
+      for (bool crc : {false, true}) {
+        LatmFixtureOptions o;
+        o.audioMuxVersion = version;
+        o.otherDataPresent = other;
+        o.crcCheckPresent = crc;
+        const Bytes f = makeLoasFrame(payload, true, o);
+        LatmFrame fx{};
+        expect(parseLatmFrame(f, nullptr, fx) == LatmStatus::Ok,
+               "otherData and crcCheck fields are carried");
+        Bytes out(fx.payloadBytes, std::byte{});
+        expect(latmCopyPayload(f, fx, out) && out == payload,
+               "the access unit survives optional StreamMuxConfig fields");
+      }
     }
   }
 
@@ -2155,6 +2172,184 @@ std::optional<std::int64_t> mediaTimeToTicks(MediaTime time) {
   const __int128 scaled = static_cast<__int128>(time.value) * kTimestampHz;
   if (scaled % time.timescale != 0) return std::nullopt;
   return static_cast<std::int64_t>(scaled / time.timescale);
+}
+
+// The seek refine scan completes a unit only when the next one begins, so the
+// file's last access unit must be finished at end of stream or it can never be
+// a landing point. Every unit of this synthetic stream is a cold-decodable IDR
+// one frame (3000 ticks) apart; unit 29 is the last.
+void testSeekLandsOnFinalAccessUnit() {
+  const MpegTsPrepareOutcome outcome = prepareAudioSelection(0);
+  expect(outcome.asset != nullptr, "the all-IDR synthetic stream prepares");
+  if (!outcome.asset) return;
+  const auto landedFrame = [&](std::int64_t ticks, MediaSeekMode mode) {
+    const MpegTsPlanOutcome plan =
+        outcome.asset->planGeneration(MediaTime{ticks, kTimestampHz}, mode);
+    const auto landed =
+        plan.plan ? mediaTimeToTicks(plan.plan->actualDecodeStart) : std::nullopt;
+    return landed ? *landed / 3'000 : -1;
+  };
+  expect(landedFrame(29 * 3'000, MediaSeekMode::Accurate) == 29,
+         "an accurate seek to the last keyframe lands on it");
+  expect(landedFrame(40 * 3'000, MediaSeekMode::Accurate) == 29,
+         "an accurate seek past the end lands on the last keyframe");
+  expect(landedFrame(28 * 3'000 + 2'500, MediaSeekMode::KeyFrame) == 29,
+         "a keyframe seek nearest the last keyframe lands on it");
+  expect(landedFrame(28 * 3'000 + 500, MediaSeekMode::KeyFrame) == 28,
+         "a keyframe seek nearest the previous keyframe still lands there");
+}
+
+// A video-only H.264 stream of `frames` IDR PES packets, 3000 ticks apart,
+// whose PES headers carry `stuffing` extra bytes (191 makes each header 205
+// bytes: longer than the payload of the packet that opens it). The first PCR
+// is `firstPcr` and every PTS runs 63000 ticks ahead of its PCR, modulo 2^33.
+// `gapPackets` null packets follow each frame, to make the file long in bytes.
+MpegTsPrepareOutcome prepareSyntheticVideoStream(
+    std::size_t stuffing, std::uint64_t firstPcr = 90'000,
+    std::uint64_t frames = 30, std::size_t gapPackets = 0) {
+  Bytes bytes;
+  std::uint8_t continuity = 0;
+  const auto packet = [&](PacketSpec spec) {
+    const Bytes encoded = makePacket(spec);
+    bytes.insert(bytes.end(), encoded.begin(), encoded.end());
+  };
+  const auto section = [&](std::uint16_t pid, Bytes payload) {
+    payload.insert(payload.begin(), octet(0));
+    PacketSpec spec;
+    spec.pid = pid;
+    spec.payloadUnitStart = true;
+    spec.payload = std::move(payload);
+    packet(std::move(spec));
+  };
+  section(0, makePatSection(1, {{1, 0x1000}}));
+  section(0x1000, makePmtSection(1, 0x100, {{0x1b, 0x100, {}}}));
+  Bytes video;
+  append(video, {0,0,0,1,9,0xf0, 0,0,0,1,
+      0x67,0x64,0,0x1f,0xac,0xd9,0x40,0x50,0x05,0xbb,0x01,0x10,
+      0,0,3,0,0x10,0,0,3,3,0xc0,0xf1,0x83,0x19,0x60,
+      0,0,0,1,0x68,0xef,0x8f,0xcb, 0,0,0,1,0x65,0x88,0x80,0x10});
+  PacketSpec nullSpec;
+  nullSpec.pid = 0x1FFF;
+  nullSpec.payload = Bytes(184, octet(0xFF));
+  const Bytes nullPacket = makePacket(nullSpec);
+  for (std::uint64_t i = 0; i < frames; ++i) {
+    for (std::size_t k = 0; k < gapPackets; ++k) {
+      bytes.insert(bytes.end(), nullPacket.begin(), nullPacket.end());
+    }
+    const std::uint64_t pcr = (firstPcr + i * 3'000) % kTimestampModulus;
+    const Bytes pes = makePesPacket(0xe0, (pcr + 63'000) % kTimestampModulus,
+                                    std::nullopt, video, stuffing);
+    std::size_t at = 0;
+    while (at < pes.size()) {
+      PacketSpec spec;
+      spec.pid = 0x100;
+      spec.continuityCounter = continuity++;
+      spec.payloadUnitStart = at == 0;
+      spec.randomAccess = at == 0;
+      spec.withPcr = at == 0;
+      spec.pcrBase = pcr;
+      // 176 bytes fit beside a PCR, 184 beside nothing; a short final chunk
+      // needs two adaptation bytes, so it holds at most 182.
+      std::size_t take = std::min<std::size_t>(pes.size() - at,
+                                               at == 0 ? 176 : 184);
+      if (take < 184 && take > 182) take = 182;
+      spec.payload.assign(pes.begin() + static_cast<std::ptrdiff_t>(at),
+                          pes.begin() + static_cast<std::ptrdiff_t>(at + take));
+      packet(std::move(spec));
+      at += take;
+    }
+  }
+  return prepareMpegTs(std::make_shared<MemoryReader>(std::move(bytes)),
+                       "stuffed-header.ts", {});
+}
+
+// PES_header_data_length up to 255 is legal, so a PES header can be longer
+// than one TS packet's payload. The access-unit walk, the payload gather and
+// the end-of-file timestamp probe must all read past it.
+void testPesHeaderLongerThanAPacket() {
+  const MpegTsPrepareOutcome plain = prepareSyntheticVideoStream(0);
+  // 191 outgrows the opening packet; 250 also takes the header to 264 bytes,
+  // past what an 8-bit header size could hold.
+  for (const std::size_t stuffing : {std::size_t{191}, std::size_t{250}}) {
+    const MpegTsPrepareOutcome stuffed = prepareSyntheticVideoStream(stuffing);
+    expect(plain.asset != nullptr && stuffed.asset != nullptr,
+           "a stream whose PES headers outgrow a packet prepares");
+    if (!plain.asset || !stuffed.asset) {
+      std::cerr << "  " << stuffed.message << '\n';
+      return;
+    }
+    expect(stuffed.asset->descriptor()->duration ==
+               plain.asset->descriptor()->duration,
+           "the duration probe reads the last PTS past a long header");
+    const auto read = [](const MpegTsPreparedAsset& asset, std::int64_t frame) {
+      std::vector<std::pair<std::int64_t, Bytes>> units;
+      const MpegTsPlanOutcome plan = asset.planGeneration(
+          MediaTime{frame * 3'000, kTimestampHz}, MediaSeekMode::Accurate);
+      std::unique_ptr<MpegTsCursor> cursor =
+          plan.plan ? asset.makeVideoCursor(*plan.plan) : nullptr;
+      while (cursor != nullptr) {
+        MpegTsCursorReadResult result = cursor->readNext();
+        const auto* sample = std::get_if<MpegTsCompressedSample>(&result);
+        if (sample == nullptr) break;
+        Bytes payload(sample->payloadBytes);
+        const auto ticks = mediaTimeToTicks(sample->presentationTime);
+        if (!asset.copyAccessUnit(*sample, payload) || !ticks ||
+            !sample->decodableFromCold) {
+          payload.clear();
+        }
+        units.emplace_back(ticks.value_or(-1), std::move(payload));
+      }
+      return units;
+    };
+    for (const std::int64_t frame : {0, 20}) {
+      const auto want = read(*plain.asset, frame);
+      const auto got = read(*stuffed.asset, frame);
+      expect(want.size() == static_cast<std::size_t>(30 - frame) && got == want,
+             "every unit after a long PES header walks, times and copies "
+             "exactly as with a short one");
+    }
+  }
+}
+
+// The first PCR sits 30000 ticks before the 33-bit wrap and the first PTS
+// 33000 ticks after it. Seek planning compares the PTS origin with PCR index
+// ticks, so both must be on one timeline: the file must time, plan and seek
+// exactly like the same stream far from the wrap. It is ~41 MB, longer than
+// the 32 MiB refine scan, so a seek that bisects to the wrong index entry
+// cannot reach its frame.
+void testFirstPtsAndPcrAcrossTheWrap() {
+  const MpegTsPrepareOutcome plain = prepareSyntheticVideoStream(0, 90'000, 100);
+  const MpegTsPrepareOutcome wrapped = prepareSyntheticVideoStream(
+      0, kTimestampModulus - 30'000, 100, 2'200);
+  expect(plain.asset != nullptr && wrapped.asset != nullptr,
+         "a stream whose first PTS and PCR straddle the wrap prepares");
+  if (!plain.asset || !wrapped.asset) {
+    std::cerr << "  " << wrapped.message << '\n';
+    return;
+  }
+  expect(wrapped.asset->descriptor()->duration ==
+             plain.asset->descriptor()->duration,
+         "the duration is not off by a wrap period");
+  for (const std::int64_t frame : {0, 5, 50, 95}) {
+    for (const MediaSeekMode mode :
+         {MediaSeekMode::Accurate, MediaSeekMode::KeyFrame}) {
+      const MpegTsPlanOutcome plan = wrapped.asset->planGeneration(
+          MediaTime{frame * 3'000, kTimestampHz}, mode);
+      const auto landed = plan.plan
+                              ? mediaTimeToTicks(plan.plan->actualDecodeStart)
+                              : std::nullopt;
+      std::unique_ptr<MpegTsCursor> cursor =
+          plan.plan ? wrapped.asset->makeVideoCursor(*plan.plan) : nullptr;
+      MpegTsCursorReadResult first =
+          cursor ? cursor->readNext() : MpegTsCursorReadResult{MpegTsCursorEnd{}};
+      const auto* sample = std::get_if<MpegTsCompressedSample>(&first);
+      const auto presented =
+          sample ? mediaTimeToTicks(sample->presentationTime) : std::nullopt;
+      expect(landed == frame * 3'000 && presented == frame * 3'000,
+             "a seek across the wrap lands on its frame and the cursor "
+             "starts there");
+    }
+  }
 }
 
 void testSeekAccuracy() {
@@ -2650,6 +2845,9 @@ int main(int argc, char** argv) {
     testFramingDetection();
     testPreparationRequestValidation();
     testAudioSelectionRefusals();
+    testSeekLandsOnFinalAccessUnit();
+    testPesHeaderLongerThanAPacket();
+    testFirstPtsAndPcrAcrossTheWrap();
   } else {
     testRealMuxes();
     testGroundTruthAgainstFfmpeg();

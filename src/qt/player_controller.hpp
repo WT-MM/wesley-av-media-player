@@ -801,6 +801,8 @@ private:
   // The logical pause intent: the gesture's while one is live, else the
   // transport's.
   [[nodiscard]] bool nativeIntendedPaused() const noexcept;
+  // The latest requested run state, falling back to the confirmed one.
+  [[nodiscard]] bool requestedPaused() const noexcept;
   // An accepted commit becomes the live one (under a scrub, the converging
   // one). Ready or Failed for that identity retires it.
   void adoptNativeCommit(const NativeSeekIntent &intent);
@@ -1102,6 +1104,11 @@ private:
   QString caption_status_;
 
   bool paused_ = true;
+  // The run state last requested of the native engine and not yet reported
+  // back. paused_ is the engine's confirmed state and lags a play() or pause()
+  // by a worker round trip, so any command built after the request (a seek's
+  // committed run state, a scrub's intent) must read this first.
+  std::optional<bool> requested_paused_;
   bool idle_ = true;
   bool eof_reached_ = false;
   // The user's last transport intent: true after open/play, false after

@@ -53,8 +53,7 @@ void forEachBox(std::string_view d, std::size_t begin, std::size_t end,
     } else if (size == 0) {
       size = end - offset;
     }
-    // Compared as a remainder: a 64-bit size near 2^64 wraps `offset + size`.
-    if (size < header || size > end - offset) return;
+    if (size < header || size > end - offset) return;  // no wrap: offset <= end
     fn(Box{type, offset + header, offset + static_cast<std::size_t>(size)});
     offset += static_cast<std::size_t>(size);
   }

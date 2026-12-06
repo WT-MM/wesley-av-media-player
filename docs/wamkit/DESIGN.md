@@ -18,7 +18,7 @@ The existing layering provides a substantial starting point:
 | `PlayerController`, `WindowManager`, QML | Remain app-facing adapters and product UI. |
 | mpv fallback | Remains app-only. WAMKit reports a named refusal. |
 
-The archive boundary is already useful: [`CMakeLists.txt:584`](/Users/wesleymaa/Documents/WAM/CMakeLists.txt:584) builds the backend independently. However, [`CMakeLists.txt:619`](/Users/wesleymaa/Documents/WAM/CMakeLists.txt:619) links the session-system archive to `wam_macos_native_qt_tracked`, which currently combines the display-layer implementation with Qt/OpenGL presentation.
+The archive boundary is already useful: [`CMakeLists.txt:584`](../../CMakeLists.txt) builds the backend independently. However, [`CMakeLists.txt:619`](../../CMakeLists.txt) links the session-system archive to `wam_macos_native_qt_tracked`, which currently combines the display-layer implementation with Qt/OpenGL presentation.
 
 The proposed dependency direction is:
 
@@ -39,18 +39,18 @@ No Qt types, C++ STL types, decoder handles, or source-contract headers become p
 
 Several concrete changes are necessary:
 
-- **Replace the Qt-dependent factory input.** The current factory requires `QtGlVideoItem*`, obtains its `QQuickWindow`, and derives the native view from `winId()` at [`native_media_session_system.mm:73`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_media_session_system.mm:73). Its display-layer failure path silently constructs a Qt GL output at line 171. WAMKit needs a factory accepting a framework-owned presentation binding; failure must return `PresentationUnavailable`.
-- **Separate view construction from installation.** `NativeLayerHostView` installs a lower sibling of Qt’s view, relying on Qt’s window composition. That is an app integration strategy, not an embeddable view contract: [`native_layer_host_view.hpp:8`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_layer_host_view.hpp:8). Extract its container-layer layout and rotation implementation into a normal `NSView` subclass. Keep the Qt sibling installer in the app.
-- **Extract the owner rather than copying it.** Session construction currently reaches through `PlayerController` for captions, gain, and mute at [`native_playback_owner.mm:1098`](/Users/wesleymaa/Documents/WAM/src/qt/native_playback_owner.mm:1098). Observation delivery uses `QPointer`, `QMetaObject`, and a controller context at line 1314; watchdogs use `QTimer` at line 327. Replace those dependencies with retained native state and main-queue delivery.
-- **Move source preflight below Qt.** Preserve its bounded latest-request behavior, but replace `QUrl`/`QString` and Qt filesystem classification with native equivalents. Today only `FastLocal` sources qualify at [`native_open_preflight.mm:123`](/Users/wesleymaa/Documents/WAM/src/qt/native_open_preflight.mm:123). A `file:` URL alone does not prove that the native source policy admits it.
-- **Separate engine state from process/UI policy.** No framework code should set application activation policy, numeric locale, menus, preferences, global shortcuts, or window geometry. WAM’s playback activity assertion is currently implemented in the Qt owner at [`native_playback_owner.mm:194`](/Users/wesleymaa/Documents/WAM/src/qt/native_playback_owner.mm:194). Move the mechanism into a reference-counted native service with explicit configuration for preventing App Nap and display sleep.
-- **Fix configuration at the framework boundary.** Presentation selection and test mute currently use header-local process state. Their “one instance per binary” assumptions need auditing across the new dynamic-library boundary; see [`native_audio_test_mute.hpp:43`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_audio_test_mute.hpp:43). WAMKit must own its registries and settings in one loaded engine image.
+- **Replace the Qt-dependent factory input.** The current factory requires `QtGlVideoItem*`, obtains its `QQuickWindow`, and derives the native view from `winId()` at [`native_media_session_system.mm:73`](../../src/platform/macos/native_media_session_system.mm). Its display-layer failure path silently constructs a Qt GL output at line 171. WAMKit needs a factory accepting a framework-owned presentation binding; failure must return `PresentationUnavailable`.
+- **Separate view construction from installation.** `NativeLayerHostView` installs a lower sibling of Qt’s view, relying on Qt’s window composition. That is an app integration strategy, not an embeddable view contract: [`native_layer_host_view.hpp:8`](../../src/platform/macos/native_layer_host_view.hpp). Extract its container-layer layout and rotation implementation into a normal `NSView` subclass. Keep the Qt sibling installer in the app.
+- **Extract the owner rather than copying it.** Session construction currently reaches through `PlayerController` for captions, gain, and mute at [`native_playback_owner.mm:1098`](../../src/qt/native_playback_owner.mm). Observation delivery uses `QPointer`, `QMetaObject`, and a controller context at line 1314; watchdogs use `QTimer` at line 327. Replace those dependencies with retained native state and main-queue delivery.
+- **Move source preflight below Qt.** Preserve its bounded latest-request behavior, but replace `QUrl`/`QString` and Qt filesystem classification with native equivalents. Today only `FastLocal` sources qualify at [`native_open_preflight.mm:130`](../../src/platform/macos/native_open_preflight.mm). A `file:` URL alone does not prove that the native source policy admits it.
+- **Separate engine state from process/UI policy.** No framework code should set application activation policy, numeric locale, menus, preferences, global shortcuts, or window geometry. WAM’s playback activity assertion is currently implemented in the Qt owner at [`native_playback_owner.mm:194`](../../src/qt/native_playback_owner.mm). Move the mechanism into a reference-counted native service with explicit configuration for preventing App Nap and display sleep.
+- **Fix configuration at the framework boundary.** Presentation selection and test mute currently use header-local process state. Their “one instance per binary” assumptions need auditing across the new dynamic-library boundary; see [`native_audio_test_mute.hpp:43`](../../src/platform/macos/native_audio_test_mute.hpp). WAMKit must own its registries and settings in one loaded engine image.
 
 Menus, recent files, resume persistence, preferences, full-screen commands, window creation, exports, whisper caption generation, and QuickLook registration stay app-only. Generated subtitle files can still be supplied to WAMKit as external subtitles.
 
 **WAMKit should ship native playback only, including admitted software decoder stages.**
 
-“Native” here describes WAM’s session, audio engine, clock, and display-layer pipeline. It does not mean every codec uses Apple hardware. The existing decode ladder already distinguishes VideoToolbox hardware/software, AudioToolbox, libvpx, and libavcodec: [`native_decode_plan.hpp:6`](/Users/wesleymaa/Documents/WAM/src/media/native_decode_plan.hpp:6).
+“Native” here describes WAM’s session, audio engine, clock, and display-layer pipeline. It does not mean every codec uses Apple hardware. The existing decode ladder already distinguishes VideoToolbox hardware/software, AudioToolbox, libvpx, and libavcodec: [`native_decode_plan.hpp:6`](../../src/media/native_decode_plan.hpp).
 
 WAMKit must not load libmpv, create a compatibility renderer, or search Homebrew when admission fails. Return a structured refusal containing:
 
@@ -134,13 +134,13 @@ Player commands, player/view creation, attachment, observer cancellation, and pl
 
 All public callbacks arrive asynchronously on the main queue, in per-player order. No host callback runs on the AudioUnit callback, decoder callback, session worker, or while an engine lock is held. Commands issued from an event callback enter the next dispatch turn, preventing recursive state transitions.
 
-The session already offers a capacity-one queued observation edge with retained lifetime tickets and no synchronous owner invocation: [`native_media_session.hpp:166`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_media_session.hpp:166). Preserve that property.
+The session already offers a capacity-one queued observation edge with retained lifetime tickets and no synchronous owner invocation: [`native_media_session.hpp:166`](../../src/platform/macos/native_media_session.hpp). Preserve that property.
 
 The host owns its window and placement constraints. WAMKit owns the presentation view’s internal layers and their playback connection. The player retains its presentation; the view does not strongly retain the player. The host may resize, hide, remove, or reparent the view on the main thread. It must not replace its backing layer, attach a second timebase, flush the renderer, or enqueue samples.
 
 Removing the view from a window does not implicitly close playback. Audio continues unless the host pauses it. Explicit presentation invalidation cancels presentation demands and prevents subsequent frames from reaching that binding. A replacement view requires an acknowledged binding transition. Initially support one presentation per player; mirroring is outside the first SDK.
 
-Crucially, the current destructor is not sufficient for this contract. `NativeMediaSession::Impl::shutdown()` calls `worker.join()` at [`native_media_session.mm:706`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_media_session.mm:706), and the Qt owner resets the session directly during surface teardown at [`native_playback_owner.mm:1786`](/Users/wesleymaa/Documents/WAM/src/qt/native_playback_owner.mm:1786). Older architecture prose about background retirement cannot substitute for this inspected implementation.
+Crucially, the current destructor is not sufficient for this contract. `NativeMediaSession::Impl::shutdown()` calls `worker.join()` at [`native_media_session.mm:706`](../../src/platform/macos/native_media_session.mm), and the Qt owner resets the session directly during surface teardown at [`native_playback_owner.mm:1786`](../../src/qt/native_playback_owner.mm). Older architecture prose about background retirement cannot substitute for this inspected implementation.
 
 WAMKit therefore needs:
 
@@ -163,13 +163,13 @@ T=\frac{n}{d},\qquad A=\frac{\lceil T R\rceil}{R}
 
 Here, `R` is the selected audio’s decoded media sample rate, not necessarily the device rate. Decode begins at the required earlier access point; PCM before `A` is discarded without changing its timestamps. The paused transport remains at `T`, and initial playout maps to `A` through the existing discontinuity rule.
 
-This is the frozen behavior recorded at [`SESSION_HANDOFF.md:886`](/Users/wesleymaa/Documents/WAM/SESSION_HANDOFF.md:886). The core already supplies exact `audioFrameAtOrAfter()` at [`native_media_source.hpp:62`](/Users/wesleymaa/Documents/WAM/src/media/native_media_source.hpp:62).
+This is the frozen behavior recorded at `SESSION_HANDOFF.md:886` (local handoff notes, not in the repository). The core already supplies exact `audioFrameAtOrAfter()` at [`native_media_source.hpp:62`](../../src/media/native_media_source.hpp).
 
 The current public-to-session path is weaker than the proposed API:
 
-- Initial and commit preflight accept only `double`: [`native_media_session.hpp:382`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_media_session.hpp:382).
-- `CommitSeek`, clock proofs, and `CommitReady` carry seconds as doubles: [`native_playback_contract.hpp:347`](/Users/wesleymaa/Documents/WAM/src/media/native_playback_contract.hpp:347).
-- Commit completion compares the clock’s double position with the command target: [`native_media_session.mm:2887`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_media_session.mm:2887).
+- Initial and commit preflight accept only `double`: [`native_media_session.hpp:382`](../../src/platform/macos/native_media_session.hpp).
+- `CommitSeek`, clock proofs, and `CommitReady` carry seconds as doubles: [`native_playback_contract.hpp:347`](../../src/media/native_playback_contract.hpp).
+- Commit completion compares the clock’s double position with the command target: [`native_media_session.mm:2887`](../../src/platform/macos/native_media_session.mm).
 
 Consequently, **an exact C argument followed by conversion to `double` is not an acceptable implementation**.
 
@@ -179,19 +179,19 @@ For live position observations, expose an exact anchor/frame-domain description 
 
 Each accepted seek receives a request ID and one terminal outcome: completed, superseded, cancelled, or failed. New seeks supersede older intent; stop and replacement open cancel it. Preserve the session’s generation-bound draw baseline. Seeking while paused remains paused; seeking while playing resumes the latest requested transport state after readiness.
 
-Completion reports `requestedTarget`, `audioPresentationStart`, actual decode start, covering video interval, and generation. Audio-only completion has no video proof. Video-only playback uses the existing host-driven silent timebase, explicitly identified as such: [`native_silent_timebase.hpp:11`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_silent_timebase.hpp:11).
+Completion reports `requestedTarget`, `audioPresentationStart`, actual decode start, covering video interval, and generation. Audio-only completion has no video proof. Video-only playback uses the existing host-driven silent timebase, explicitly identified as such: [`native_silent_timebase.hpp:11`](../../src/platform/macos/native_silent_timebase.hpp).
 
 Use accurate seeking for the MVP. A later keyframe mode must preserve the separate `A = D = RAP` contract. Targets must be below the exact presentable ceiling; offer an explicit end-position helper instead of silently rounding arbitrary requests.
 
-Long preroll is a progress condition, not automatically a refusal. Amendment 17 already makes the 12-second constants fast-seek thresholds and preserves bounded streaming: [`SESSION_HANDOFF.md:1430`](/Users/wesleymaa/Documents/WAM/SESSION_HANDOFF.md:1430). Expose decoded-preroll progress and stall detection without promising a percentage when remaining work is unknown.
+Long preroll is a progress condition, not automatically a refusal. Amendment 17 already makes the 12-second constants fast-seek thresholds and preserves bounded streaming: `SESSION_HANDOFF.md:1430` (local handoff notes, not in the repository). Expose decoded-preroll progress and stall detection without promising a percentage when remaining work is unknown.
 
 **Rate, volume, tracks, and subtitles need honest capability reporting.**
 
-Rate supports the existing 0.25×–4× envelope and 1/64 grid, with preserved pitch or varispeed. Report both requested and applied rate. The C API can accept an exact admitted ratio; a Swift convenience accepting `Double` explicitly quantizes and returns the applied ratio. Invalid or out-of-envelope rates return `RateUnsupported`, preserving current playback. The existing policy is defined at [`native_playback_contract.hpp:179`](/Users/wesleymaa/Documents/WAM/src/media/native_playback_contract.hpp:179).
+Rate supports the existing 0.25×–4× envelope and 1/64 grid, with preserved pitch or varispeed. Report both requested and applied rate. The C API can accept an exact admitted ratio; a Swift convenience accepting `Double` explicitly quantizes and returns the applied ratio. Invalid or out-of-envelope rates return `RateUnsupported`, preserving current playback. The existing policy is defined at [`native_playback_contract.hpp:179`](../../src/media/native_playback_contract.hpp).
 
-Volume is linear gain, default 1.0, with the existing engine ceiling of 4.0. Mute is independent. The framework stores no preferences; the host may impose a lower UI ceiling. The gain amendment distinguishes engine limits from UI policy at [`SESSION_HANDOFF.md:1071`](/Users/wesleymaa/Documents/WAM/SESSION_HANDOFF.md:1071).
+Volume is linear gain, default 1.0, with the existing engine ceiling of 4.0. Mute is independent. The framework stores no preferences; the host may impose a lower UI ceiling. The gain amendment distinguishes engine limits from UI policy at `SESSION_HANDOFF.md:1071` (local handoff notes, not in the repository).
 
-Track identifiers must be stable within an item, rather than menu indices. The current subtitle IDs are positional and rebuilt: [`subtitle_sources.hpp:84`](/Users/wesleymaa/Documents/WAM/src/qt/subtitle_sources.hpp:84). Include item identity in selection requests so a stale ID cannot select a track in a replacement item.
+Track identifiers must be stable within an item, rather than menu indices. The current subtitle IDs are positional and rebuilt: [`subtitle_sources.hpp:84`](../../src/qt/subtitle_sources.hpp). Include item identity in selection requests so a stale ID cannot select a track in a replacement item.
 
 The native source contract already has preferred track selection, but the production session binding currently contains only source key and local path. Plumb selection through preparation and publish the admitted descriptor. Do not advertise seamless live audio/video switching: implement it later as an explicit generation/reopen transaction at the current exact position. Until then return `TrackSwitchRequiresReopen`.
 
@@ -203,7 +203,7 @@ Subtitles require actual extraction work:
 - Replace the current cancel-and-join loading behavior with bounded asynchronous cancellation.
 - Add a framework subtitle overlay, positioned within the displayed video rectangle and updated on cue changes, seek, pause, rate, and geometry changes.
 
-Today native subtitle ownership is in [`subtitle_sources.hpp:145`](/Users/wesleymaa/Documents/WAM/src/qt/subtitle_sources.hpp:145), while rendering remains in [`Main.qml:1188`](/Users/wesleymaa/Documents/WAM/qml/Main.qml:1188) and [`Main.qml:1716`](/Users/wesleymaa/Documents/WAM/qml/Main.qml:1716).
+Today native subtitle ownership is in [`subtitle_sources.hpp:145`](../../src/qt/subtitle_sources.hpp), while rendering remains in [`Main.qml:1188`](../../qml/Main.qml) and [`Main.qml:1716`](../../qml/Main.qml).
 
 Expose subtitle off/selection, external-file attachment, and optional cue events for hosts that draw their own subtitles. Match existing plain-text/bitmap behavior before promising full ASS styling. Subtitle failure should normally disable that subtitle source and report an error while playback continues.
 
@@ -222,19 +222,19 @@ Every event carries schema version, player identity, item/open identity, request
 | `metrics` | Optional cumulative counters with epoch, timestamps, and validity flags. |
 | `stopped`, `closed` | Explicit terminal lifecycle outcomes. |
 
-Do not call first-frame acceptance “first visible frame.” The display-layer contract explicitly describes `FrameDrawn` as acceptance-class evidence, not photons: [`native_layer_video_output.hpp:58`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_layer_video_output.hpp:58). A hidden or detached view can accept frames.
+Do not call first-frame acceptance “first visible frame.” The display-layer contract explicitly describes `FrameDrawn` as acceptance-class evidence, not photons: [`native_layer_video_output.hpp:58`](../../src/platform/macos/native_layer_video_output.hpp). A hidden or detached view can accept frames.
 
 Metrics should expose submitted/accepted frames, late discards, superseded frames, audio underrun callbacks, rendered audio frames, seek preroll, requested/applied clock rate, and resource usage. Keep categories separate rather than inventing one aggregate “dropped frames” total.
 
-The current session metrics reset per session and use validity flags; `clockRate` is requested rate, not measured advancement: [`native_media_session.hpp:324`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_media_session.hpp:324). Preserve those distinctions. Derived observed advancement must exclude pauses, seeks, epoch changes, and discontinuities.
+The current session metrics reset per session and use validity flags; `clockRate` is requested rate, not measured advancement: [`native_media_session.hpp:324`](../../src/platform/macos/native_media_session.hpp). Preserve those distinctions. Derived observed advancement must exclude pauses, seeks, epoch changes, and discontinuities.
 
-Compositor drop measurements need additional care: the current health interface identifies `AVVideoPerformanceMetrics` properties as SPI at [`native_layer_video_output.hpp:12`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_layer_video_output.hpp:12). The distributable SDK should use public API only. Expose compositor drops as unavailable unless a supported measurement exists; retain WAM-owned discard counts. Removing the current SPI-dependent drop audit requires explicit review of its proof implications.
+Compositor drop measurements need additional care: the current health interface identifies `AVVideoPerformanceMetrics` properties as SPI at [`native_layer_video_output.hpp:12`](../../src/platform/macos/native_layer_video_output.hpp). The distributable SDK should use public API only. Expose compositor drops as unavailable unless a supported measurement exists; retain WAM-owned discard counts. Removing the current SPI-dependent drop audit requires explicit review of its proof implications.
 
 Use bounded delivery: reserve terminal-result capacity when accepting commands, reject excess commands with `Backpressure`, and coalesce position, progress, and metrics. A slow observer must not produce an unbounded dispatch queue or block audio. Observer cancellation prevents subsequent delivery; there is no synchronous callback during registration.
 
 Normal events require no telemetry environment variables. Metrics are explicitly enabled per player and create no periodic sampler when disabled. The current sampler is lazily armed, but lacks a corresponding public disarm contract; add that rather than assuming unsubscribe removes its worker cost.
 
-Exclude `WAM_TEST_*`, `WAM_PRESENTATION`, and file-output telemetry configuration from shipping WAMKit behavior. WAM’s harness can translate its validated environment into a private test-support adapter. Preserve its existing identity gate and committed telemetry format; ordinary SDK events are not substitutes for benchmark evidence. The gate is documented at [`docs/DEVELOPING.md:206`](/Users/wesleymaa/Documents/WAM/docs/DEVELOPING.md:206).
+Exclude `WAM_TEST_*`, `WAM_PRESENTATION`, and file-output telemetry configuration from shipping WAMKit behavior. WAM’s harness can translate its validated environment into a private test-support adapter. Preserve its existing identity gate and committed telemetry format; ordinary SDK events are not substitutes for benchmark evidence. The gate is documented at [`docs/DEVELOPING.md:206`](../../docs/DEVELOPING.md).
 
 **Errors should distinguish refusal, misuse, runtime failure, and cancellation.**
 
@@ -250,7 +250,7 @@ Representative names:
 - `SessionBudgetExceeded`, `SurfaceBudgetExceeded`, `RetirementCapacityUnavailable`
 - `AudioOutputUnavailable`, `DecodeFailed`, `InternalProtocolViolation`
 
-Preserve existing named decoder refusals where applicable. Detailed failures currently disappear behind the deliberately small frozen `FailureReason` enum at [`native_playback_contract.hpp:448`](/Users/wesleymaa/Documents/WAM/src/media/native_playback_contract.hpp:448); add structured diagnostic transport rather than reconstructing causes from stderr.
+Preserve existing named decoder refusals where applicable. Detailed failures currently disappear behind the deliberately small frozen `FailureReason` enum at [`native_playback_contract.hpp:448`](../../src/media/native_playback_contract.hpp); add structured diagnostic transport rather than reconstructing causes from stderr.
 
 **Multi-instance admission must expose the existing budgets.**
 
@@ -265,7 +265,7 @@ A player window becomes a playback admission in SDK terminology. Multiple player
 | Process decoded-surface bytes | 6 GiB |
 | Layer-presentation bookkeeping, including transition overlap | 32 |
 
-Sources: [`native_concurrency_limits.hpp:35`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_concurrency_limits.hpp:35), [`native_surface_budget.hpp:27`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_surface_budget.hpp:27), [`native_surface_budget.hpp:88`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_surface_budget.hpp:88), and [`native_layer_presentation_state.hpp:75`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_layer_presentation_state.hpp:75).
+Sources: [`native_concurrency_limits.hpp:35`](../../src/platform/macos/native_concurrency_limits.hpp), [`native_surface_budget.hpp:27`](../../src/platform/macos/native_surface_budget.hpp), [`native_surface_budget.hpp:88`](../../src/platform/macos/native_surface_budget.hpp), and [`native_layer_presentation_state.hpp:75`](../../src/platform/macos/native_layer_presentation_state.hpp).
 
 These are ceilings, not preallocations, memory forecasts, or promises that sixteen 4K streams run in real time. The 32-layer allowance does not authorize 32 playback graphs. Surface accounting also does not bound the host’s total RSS or decoder-service memory.
 
@@ -301,9 +301,9 @@ Supply a source Swift overlay through Swift Package Manager, initially avoiding 
 
 Use `@rpath/WAMKit.framework/Versions/A/WAMKit` for the framework and framework-relative paths for its private dylibs. No Homebrew, build-tree, external symlink, or executable-location assumption may remain.
 
-The CMake work must also make app configuration optional: Qt is presently required globally at [`CMakeLists.txt:108`](/Users/wesleymaa/Documents/WAM/CMakeLists.txt:108). A WAMKit-only build must configure without Qt or mpv headers.
+The CMake work must also make app configuration optional: Qt is presently required globally at [`CMakeLists.txt:108`](../../CMakeLists.txt). A WAMKit-only build must configure without Qt or mpv headers.
 
-The current FFmpeg recipe deliberately builds shared LGPL stages and disables avformat, networking, programs, filters, and encoders: [`build_ffmpeg_lgpl.sh:24`](/Users/wesleymaa/Documents/WAM/scripts/build_ffmpeg_lgpl.sh:24). Therefore:
+The current FFmpeg recipe deliberately builds shared LGPL stages and disables avformat, networking, programs, filters, and encoders: [`build_ffmpeg_lgpl.sh:24`](../../scripts/build_ffmpeg_lgpl.sh). Therefore:
 
 - Bundle every enabled stage and its transitive dependencies.
 - Include libvpx when enabled.
@@ -311,11 +311,11 @@ The current FFmpeg recipe deliberately builds shared LGPL stages and disables av
 - Publish build capabilities; do not advertise FFmpeg’s entire format catalog.
 - Exclude the app’s export executable, whisper runtime/model, Qt closure, and mpv fallback.
 
-Reuse the app’s self-containment audit, parameterized for framework roots and execution contexts. It already audits Mach-O architectures, deployment floors, dependencies, and escaping rpaths at [`bundle_macos_lib.zsh:1403`](/Users/wesleymaa/Documents/WAM/scripts/bundle_macos_lib.zsh:1403). Its app-specific dependency seeds and FFmpeg detection cannot simply be reused unchanged: current detection looks at the app executable’s direct linkage at [`bundle_macos_lib.zsh:857`](/Users/wesleymaa/Documents/WAM/scripts/bundle_macos_lib.zsh:857).
+Reuse the app’s self-containment audit, parameterized for framework roots and execution contexts. It already audits Mach-O architectures, deployment floors, dependencies, and escaping rpaths at [`bundle_macos_lib.zsh:1403`](../../scripts/bundle_macos_lib.zsh). Its app-specific dependency seeds and FFmpeg detection cannot simply be reused unchanged: current detection looks at the app executable’s direct linkage at [`bundle_macos_lib.zsh:857`](../../scripts/bundle_macos_lib.zsh).
 
 Require relocation and clean-machine playback in a small non-Qt host before distribution.
 
-The existing display-layer implementation refuses below macOS 14 at [`native_layer_video_output.mm:487`](/Users/wesleymaa/Documents/WAM/src/platform/macos/native_layer_video_output.mm:487). Thus the first SDK supports display-layer playback on **macOS 14+**. It may retain a 13.3 binary load floor through availability guards, allowing WAM’s 13.3 app to load it and receive a named refusal. Providing display-layer playback on 13.3 would be a separate implementation project.
+The existing display-layer implementation refuses below macOS 14 at [`native_layer_video_output.mm:487`](../../src/platform/macos/native_layer_video_output.mm). Thus the first SDK supports display-layer playback on **macOS 14+**. It may retain a 13.3 binary load floor through availability guards, allowing WAM’s 13.3 app to load it and receive a named refusal. Providing display-layer playback on 13.3 would be a separate implementation project.
 
 Ad-hoc signatures suit local integration. A Developer ID embedder should copy the framework closure, sign its nested code with the host’s team identity, sign the framework, then sign and notarize the complete app. A vendor signature alone does not satisfy a different host team’s library validation. Do not make disabling library validation the default integration recipe. Apple documents nested-code sealing and same-team library validation in its [Code Signing Guide](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html).
 
@@ -325,9 +325,9 @@ Keep FFmpeg dynamically linked as replaceable dylibs. A C ABI or `.framework` wr
 
 Distribute exact corresponding FFmpeg source, modifications if any, build instructions, configuration receipts, license texts, and notices with each SDK release. Provide embedders a redistribution package and explicit instructions for their application notices and download/source links. FFmpeg’s own [compliance checklist](https://www.ffmpeg.org/legal.html) recommends dynamic linking, matching source distribution, build instructions, attribution, and avoiding GPL/nonfree configurations.
 
-Embedders distributing the combined app must preserve the applicable LGPL rights, including modification for the customer’s use and reverse engineering to debug those modifications. The bundled [LGPL 2.1 text:270](/Users/wesleymaa/Documents/WAM/docs/native-coverage/phase2/COPYING.LGPLv2.1:270) describes the linking conditions.
+Embedders distributing the combined app must preserve the applicable LGPL rights, including modification for the customer’s use and reverse engineering to debug those modifications. The bundled [LGPL 2.1 text:270](../../docs/native-coverage/phase2/COPYING.LGPLv2.1) describes the linking conditions.
 
-Document and verify a replacement procedure: rebuild ABI-compatible libraries, replace them, and re-sign the modified closure and app for local execution. Runtime checks may validate compatibility but must not require byte identity with WAM’s original library. The existing native-stage notice already describes compatible replacement at [`FFMPEG_NOTICES.md:15`](/Users/wesleymaa/Documents/WAM/docs/native-coverage/phase2/FFMPEG_NOTICES.md:15).
+Document and verify a replacement procedure: rebuild ABI-compatible libraries, replace them, and re-sign the modified closure and app for local execution. Runtime checks may validate compatibility but must not require byte identity with WAM’s original library. The existing native-stage notice already describes compatible replacement at [`FFMPEG_NOTICES.md:15`](../../docs/native-coverage/phase2/FFMPEG_NOTICES.md).
 
 Statically absorbing FFmpeg into WAMKit would introduce additional relinking obligations; it is not the recommended package. Future decoder/demux additions require review of their actual build configuration and dependencies.
 
@@ -358,7 +358,7 @@ This migration is complete only when the shipping native route has one owner, on
 
 Append new declarations and explicit enum values; never reorder or repurpose existing ones. Prefer new companion headers and tests. If implementation requires changing a frozen declaration or proof, record the exact before/after and rationale in a separately ratified amendment.
 
-The developing guide identifies frozen source/audio-test surfaces at [`docs/DEVELOPING.md:291`](/Users/wesleymaa/Documents/WAM/docs/DEVELOPING.md:291). Existing tests remain contract evidence, not material to weaken so the wrapper passes.
+The developing guide identifies frozen source/audio-test surfaces at [`docs/DEVELOPING.md:291`](../../docs/DEVELOPING.md). Existing tests remain contract evidence, not material to weaken so the wrapper passes.
 
 **A credible MVP is roughly five to seven engineer-weeks; the fuller SDK is roughly eight to twelve.**
 
@@ -375,7 +375,7 @@ These estimates assume one engineer familiar with the native pipeline, normal re
 
 The MVP includes local admitted media, a presentation view, play/pause, accurate rational seek, gain/mute, metadata, events, named refusals, budgets, and asynchronous close. Default track selection is sufficient initially. Preview scrubbing, live audio/video switching, network sources, mirroring, and frame export are later capabilities.
 
-Future acceptance work should cover rapid open/seek/close replacement, stale callbacks, observer reentrancy, view reparenting, occlusion, paused/end behavior, audio-only/video-only media, exact off-grid seeks, budget exhaustion, retirement stalls, and a non-Qt Swift host. Packaging acceptance includes dependency audits, replacement-library checks, relocation, and signed-host validation. Visible playback and audio evidence remain necessary; the handoff explicitly says the latest real-time campaign was not accepted at [`SESSION_HANDOFF.md:1403`](/Users/wesleymaa/Documents/WAM/SESSION_HANDOFF.md:1403).
+Future acceptance work should cover rapid open/seek/close replacement, stale callbacks, observer reentrancy, view reparenting, occlusion, paused/end behavior, audio-only/video-only media, exact off-grid seeks, budget exhaustion, retirement stalls, and a non-Qt Swift host. Packaging acceptance includes dependency audits, replacement-library checks, relocation, and signed-host validation. Visible playback and audio evidence remain necessary; the handoff explicitly says the latest real-time campaign was not accepted at `SESSION_HANDOFF.md:1403` (local handoff notes, not in the repository).
 
 **A host integration should look approximately like this.** This is proposed API usage, not code supported by today’s worktree:
 

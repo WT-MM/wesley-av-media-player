@@ -248,6 +248,31 @@ if(TARGET wam_native_core)
     mpegts_demuxer_test.cpp)
   target_link_libraries(wam_mpegts_demuxer_test PRIVATE wam_native_core)
   add_test(NAME mpegts_demuxer COMMAND wam_mpegts_demuxer_test)
+  # Bug properties: each fixed bug restated as a rule over generated inputs
+  # (docs/bug-properties.md). WAM_PROPERTY_SEED=<seed> replays one case.
+  add_executable(wam_bug_properties_mpegts_test bug_properties_mpegts_test.cpp)
+  target_link_libraries(wam_bug_properties_mpegts_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_mpegts COMMAND wam_bug_properties_mpegts_test)
+  # NEW-1 and NEW-2 (docs/bug-properties.md): seeks past the 33-bit timestamp
+  # wrap. Found as open bugs, fixed by #52; now ordinary passing properties
+  # under their original names.
+  add_test(NAME bug_properties_mpegts_known_failures
+    COMMAND wam_bug_properties_mpegts_test --known-failures)
+  add_test(NAME bug_properties_mpegts_known_failure_audio
+    COMMAND wam_bug_properties_mpegts_test --known-failure-audio)
+  add_executable(wam_bug_properties_latm_test bug_properties_latm_test.cpp)
+  target_link_libraries(wam_bug_properties_latm_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_latm COMMAND wam_bug_properties_latm_test)
+  add_executable(wam_bug_properties_time_test bug_properties_time_test.cpp)
+  target_link_libraries(wam_bug_properties_time_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_time COMMAND wam_bug_properties_time_test)
+  add_executable(wam_bug_properties_codec_test bug_properties_codec_test.cpp)
+  target_link_libraries(wam_bug_properties_codec_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_codec COMMAND wam_bug_properties_codec_test)
+  add_executable(wam_bug_properties_matroska_test
+    bug_properties_matroska_test.cpp)
+  target_link_libraries(wam_bug_properties_matroska_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_matroska COMMAND wam_bug_properties_matroska_test)
   set(WAM_MPEGTS_FIXTURE_DIR "${PROJECT_BINARY_DIR}/mpegts-fixtures-v1")
   add_test(NAME mpegts_fixture_setup
     COMMAND "${Python3_EXECUTABLE}"
@@ -274,6 +299,10 @@ if(TARGET wam_native_core)
       -Wall -Wextra -Wpedantic)
   endif()
 
+  add_executable(wam_bug_properties_config_test bug_properties_config_test.cpp)
+  target_link_libraries(wam_bug_properties_config_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_config COMMAND wam_bug_properties_config_test)
+
   add_executable(wam_video_codec_configuration_test
     video_codec_configuration_test.cpp)
   target_link_libraries(
@@ -294,11 +323,22 @@ if(TARGET wam_native_core)
     wam_native_media_dispatcher_test PRIVATE wam_native_core)
   add_test(NAME native_media_dispatcher
     COMMAND wam_native_media_dispatcher_test)
+  add_executable(wam_bug_properties_dispatcher_test
+    bug_properties_dispatcher_test.cpp)
+  target_link_libraries(
+    wam_bug_properties_dispatcher_test PRIVATE wam_native_core)
+  add_test(NAME bug_properties_dispatcher
+    COMMAND wam_bug_properties_dispatcher_test)
 
   add_executable(wam_playback_router_test
     playback_router_test.cpp)
   target_link_libraries(wam_playback_router_test PRIVATE wam_native_core)
   add_test(NAME playback_router COMMAND wam_playback_router_test)
+
+  add_executable(wam_bug_properties_state_test bug_properties_state_test.cpp)
+  target_link_libraries(wam_bug_properties_state_test PRIVATE
+    wam_native_core_test_seams)
+  add_test(NAME bug_properties_state COMMAND wam_bug_properties_state_test)
 
   add_executable(wam_native_media_clock_test native_media_clock_test.cpp)
   target_link_libraries(wam_native_media_clock_test PRIVATE
@@ -310,12 +350,70 @@ if(TARGET wam_native_core)
   target_link_libraries(wam_native_pcm_ring_test PRIVATE wam_native_core_test_seams)
   add_test(NAME native_pcm_ring COMMAND wam_native_pcm_ring_test)
 
+  # Implicit-invariant checks catalogued in docs/invariants.md: exhaustive
+  # enumerations of small domains plus seeded property sweeps.
+  foreach(WAM_INVARIANT_AREA IN ITEMS time ring bitreader router fuzz)
+    add_executable(wam_invariants_${WAM_INVARIANT_AREA}_test
+      invariants_${WAM_INVARIANT_AREA}_test.cpp)
+    target_link_libraries(wam_invariants_${WAM_INVARIANT_AREA}_test PRIVATE
+      wam_native_core_test_seams)
+    target_compile_features(wam_invariants_${WAM_INVARIANT_AREA}_test PRIVATE
+      cxx_std_20)
+    target_compile_options(wam_invariants_${WAM_INVARIANT_AREA}_test PRIVATE
+      -Wall -Wextra -Wpedantic)
+    add_test(NAME invariants_${WAM_INVARIANT_AREA}
+      COMMAND wam_invariants_${WAM_INVARIANT_AREA}_test)
+  endforeach()
+
+  add_executable(wam_invariants_counterexamples_test
+    invariants_counterexamples_test.cpp)
+  target_link_libraries(wam_invariants_counterexamples_test PRIVATE
+    wam_native_core_test_seams)
+  target_compile_features(wam_invariants_counterexamples_test PRIVATE
+    cxx_std_20)
+  target_compile_options(wam_invariants_counterexamples_test PRIVATE
+    -Wall -Wextra -Wpedantic)
+  # Counterexamples, all fixed (docs/invariants.md), kept as ordinary
+  # regression tests.
+  foreach(WAM_COUNTEREXAMPLE IN ITEMS
+      vorbis-lacing-reads-past-span
+      mp4-largesize-wrap-never-terminates
+      matroska-subtitle-time-overflows
+      cue-lookup-depends-on-hint
+      cue-lookup-misses-covering-cue
+      tx3g-spans-ignore-trimmed-prefix
+      tx3g-style-cap-is-per-box
+      running-clock-rate-fails-its-own-proof
+      annexb-keeps-trailing-zeros
+      annexb-zero-length-nal-drops-slice
+      pes-header-length-above-246-refused
+      router-drops-ended-after-rate-change
+      router-swallows-open-after-failed-stop)
+    add_test(NAME invariants_counterexample_${WAM_COUNTEREXAMPLE}
+      COMMAND wam_invariants_counterexamples_test ${WAM_COUNTEREXAMPLE})
+  endforeach()
+
+  # Machine-checked proofs, run only where z3 is already installed.
+  find_program(WAM_Z3 z3)
+  if(WAM_Z3)
+    add_test(NAME invariants_proof_matroska_frames_no_overflow
+      COMMAND ${WAM_Z3} -T:300
+        ${CMAKE_CURRENT_SOURCE_DIR}/invariants_proofs/matroska_frames_no_overflow.smt2)
+    set_tests_properties(invariants_proof_matroska_frames_no_overflow
+      PROPERTIES PASS_REGULAR_EXPRESSION "^unsat")
+  endif()
+
   add_executable(wam_native_audio_render_core_test
     native_audio_render_core_test.cpp)
   target_link_libraries(wam_native_audio_render_core_test PRIVATE
     wam_native_core_test_seams)
   add_test(NAME native_audio_render_core
     COMMAND wam_native_audio_render_core_test)
+  add_executable(wam_bug_properties_render_test
+    bug_properties_render_test.cpp)
+  target_link_libraries(wam_bug_properties_render_test PRIVATE
+    wam_native_core_test_seams)
+  add_test(NAME bug_properties_render COMMAND wam_bug_properties_render_test)
 
   foreach(WAM_NATIVE_CORE_TEST_TARGET IN ITEMS
       wam_matroska_aac_test
@@ -343,7 +441,8 @@ if(TARGET wam_native_core)
       wam_playback_router_test
       wam_native_media_clock_test
       wam_native_pcm_ring_test
-      wam_native_audio_render_core_test)
+      wam_native_audio_render_core_test
+      wam_bug_properties_render_test)
     target_compile_features(${WAM_NATIVE_CORE_TEST_TARGET} PRIVATE
       cxx_std_20)
     target_compile_options(${WAM_NATIVE_CORE_TEST_TARGET} PRIVATE
@@ -395,9 +494,41 @@ add_executable(wam_jobs_test jobs_test.cpp)
 target_link_libraries(wam_jobs_test PRIVATE wam_app_core)
 add_test(NAME jobs COMMAND wam_jobs_test)
 
+# Bug properties for the application core (docs/bug-properties.md).
+add_executable(wam_bug_properties_app_test bug_properties_app_test.cpp)
+target_link_libraries(wam_bug_properties_app_test PRIVATE wam_app_core)
+add_test(NAME bug_properties_app COMMAND wam_bug_properties_app_test)
+add_executable(wam_bug_properties_qt_test bug_properties_qt_test.cpp)
+target_link_libraries(wam_bug_properties_qt_test PRIVATE wam_app_test_seams)
+if(APPLE)
+  # The metrics formatter is compiled only into the macOS app.
+  target_sources(wam_bug_properties_qt_test PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/qt/native_playback_metrics.cpp)
+  target_compile_definitions(wam_bug_properties_qt_test PRIVATE
+    WAM_BUG_PROPERTIES_METRICS=1)
+endif()
+add_test(NAME bug_properties_qt COMMAND wam_bug_properties_qt_test)
+
 add_executable(wam_state_test state_store_test.cpp)
 target_link_libraries(wam_state_test PRIVATE wam_app_core)
 add_test(NAME state_store COMMAND wam_state_test)
+
+# Implicit-invariant checks for the state store (docs/invariants.md S1..S5).
+add_executable(wam_invariants_state_test invariants_state_test.cpp)
+target_link_libraries(wam_invariants_state_test PRIVATE wam_app_core)
+target_compile_options(wam_invariants_state_test PRIVATE
+  -Wall -Wextra -Wpedantic)
+add_test(NAME invariants_state
+  COMMAND wam_invariants_state_test ${CMAKE_CURRENT_BINARY_DIR})
+# Fixed state counterexamples (docs/invariants.md S1b, S5b), kept as ordinary
+# regression tests.
+foreach(WAM_STATE_COUNTEREXAMPLE IN ITEMS
+    position-precision
+    gate-exception-leaves-phantom-timer)
+  add_test(NAME invariants_counterexample_state-${WAM_STATE_COUNTEREXAMPLE}
+    COMMAND wam_invariants_state_test ${CMAKE_CURRENT_BINARY_DIR}
+            ${WAM_STATE_COUNTEREXAMPLE})
+endforeach()
 
 # The pointer-scroll gesture model links no Qt at all: normalization, axis
 # lock and the 100% detent are decided there and proved here without a GUI.
@@ -470,6 +601,13 @@ target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME player_controller_lazy COMMAND wam_player_controller_lazy_test)
 set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 20)
+add_executable(wam_bug_properties_controller_test
+  bug_properties_controller_test.cpp)
+target_link_libraries(wam_bug_properties_controller_test PRIVATE
+  wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+add_test(NAME bug_properties_controller
+  COMMAND wam_bug_properties_controller_test)
+set_tests_properties(bug_properties_controller PROPERTIES TIMEOUT 30)
 
 add_executable(wam_player_core_render_context_permission_test
   player_core_render_context_permission_test.cpp)
@@ -480,7 +618,8 @@ add_test(NAME player_core_render_context_permission
 set_tests_properties(player_core_render_context_permission PROPERTIES
   TIMEOUT 30 SKIP_RETURN_CODE 77)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  set_tests_properties(player_controller_lazy player_core_render_context_permission PROPERTIES
+  set_tests_properties(player_controller_lazy player_core_render_context_permission
+    bug_properties_controller PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
@@ -503,6 +642,12 @@ if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE)
 endif()
 
 if(APPLE)
+  add_executable(wam_termination_signal_test termination_signal_test.cpp)
+  target_include_directories(wam_termination_signal_test PRIVATE ${PROJECT_SOURCE_DIR}/src/qt)
+  target_link_libraries(wam_termination_signal_test PRIVATE Qt6::Core)
+  add_test(NAME macos_termination_signal COMMAND wam_termination_signal_test)
+  set_tests_properties(macos_termination_signal PROPERTIES TIMEOUT 10)
+
   string(REPLACE "." "\\." WAM_MACOS_DEPLOYMENT_TARGET_REGEX
     "${CMAKE_OSX_DEPLOYMENT_TARGET}")
   add_test(NAME macos_deployment_target
@@ -781,6 +926,55 @@ if(APPLE)
       TIMEOUT 120
       SKIP_RETURN_CODE 77)
 
+    # Bug properties over the backend's pure helpers (docs/bug-properties.md).
+    add_executable(wam_bug_properties_platform_test
+      bug_properties_platform_test.cpp)
+    target_link_libraries(wam_bug_properties_platform_test PRIVATE
+      wam_macos_native_backend)
+    add_test(NAME bug_properties_platform
+      COMMAND wam_bug_properties_platform_test)
+    add_executable(wam_bug_properties_converter_test
+      bug_properties_converter_test.mm)
+    target_link_libraries(wam_bug_properties_converter_test PRIVATE
+      wam_macos_native_backend_test_seams)
+    add_test(NAME bug_properties_converter
+      COMMAND wam_bug_properties_converter_test)
+    # The shared custom-source core, driven through both instantiations over
+    # files generated by the Matroska and MPEG-TS test muxers.
+    add_executable(wam_bug_properties_source_core_test
+      bug_properties_source_core_test.mm
+      bug_properties_source_core_matroska.cpp
+      bug_properties_source_core_mpegts.cpp)
+    target_include_directories(wam_bug_properties_source_core_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(wam_bug_properties_source_core_test PRIVATE
+      wam_macos_native_backend)
+    add_test(NAME bug_properties_source_core
+      COMMAND wam_bug_properties_source_core_test)
+    set_tests_properties(bug_properties_source_core PROPERTIES TIMEOUT 60)
+
+    # Bug properties over the session's stateful pieces, driven through the
+    # fakes lifted into tests/support/ (ObjC++, test-seams backend).
+    add_executable(wam_bug_properties_session_test
+      bug_properties_session_test.mm bug_properties_session_audio_test.mm)
+    target_link_libraries(wam_bug_properties_session_test PRIVATE
+      wam_macos_native_backend_test_seams)
+    add_test(NAME bug_properties_session
+      COMMAND wam_bug_properties_session_test)
+    set_tests_properties(bug_properties_session PROPERTIES TIMEOUT 600)
+    # Owner bug properties: the owner rig (tests/support/owner_rig.hpp) over
+    # the session rig's fake graph, and WAMKit's Engine compiled from
+    # src/wamkit/wamkit.mm by the second source.
+    add_executable(wam_bug_properties_owner_test
+      bug_properties_owner_test.mm bug_properties_owner_wamkit_test.mm)
+    target_include_directories(wam_bug_properties_owner_test PRIVATE
+      ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/wamkit/include)
+    target_link_libraries(wam_bug_properties_owner_test PRIVATE
+      wam_macos_native_session_system_test_seams
+      wam_macos_native_layer_test_seams)
+    add_test(NAME bug_properties_owner COMMAND wam_bug_properties_owner_test)
+    set_tests_properties(bug_properties_owner PROPERTIES TIMEOUT 60)
+
     add_executable(wam_mpegts_media_source_test mpegts_media_source_test.mm)
     target_link_libraries(wam_mpegts_media_source_test PRIVATE wam_macos_native_backend)
     add_test(NAME macos_mpegts_media_source
@@ -886,6 +1080,8 @@ if(APPLE)
         wam_native_tracked_video_arbiter_test
         wam_native_preview_frame_lane_test
         wam_native_media_session_test
+        wam_bug_properties_session_test
+        wam_bug_properties_owner_test
         wam_native_playback_owner_contract_test
         wam_native_open_preflight_test)
       target_compile_features(${WAM_HEADLESS_NATIVE_TEST_TARGET} PRIVATE
@@ -1090,7 +1286,7 @@ add_test(NAME mpv_frame_counters COMMAND wam_mpv_frame_counters_test)
 find_program(WAM_QMLTESTRUNNER qmltestrunner
   HINTS "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_BINS}" NO_DEFAULT_PATH)
 if(WAM_QMLTESTRUNNER)
-  foreach(qml_case IN ITEMS scrubber title_reveal_caret)
+  foreach(qml_case IN ITEMS scrubber title_reveal_caret bug_properties_scrubber)
     add_test(NAME qml_${qml_case} COMMAND "${WAM_QMLTESTRUNNER}"
       -input "${PROJECT_SOURCE_DIR}/tests/tst_${qml_case}.qml")
     # Basic is the style main.cpp pins.
@@ -1217,7 +1413,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop subdelay subdrop openseek)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop subdelay subdrop openseek playseek)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
@@ -1288,6 +1484,15 @@ endif()
 
 if(WAM_ENABLE_AVCODEC_STAGE)
   get_property(wam_tests_before_avcodec DIRECTORY PROPERTY TESTS)
+  add_executable(wam_avcodec_worker_order_test avcodec_worker_order_test.cpp)
+  target_link_libraries(wam_avcodec_worker_order_test PRIVATE wam_avcodec_worker_test_seams)
+  foreach(operation IN ITEMS close eos queued_audio)
+    add_test(NAME avcodec_order_${operation} COMMAND wam_avcodec_worker_order_test
+      ${operation} "${PROJECT_BINARY_DIR}/test-media/native-coverage/phase2/dts.audio-packets")
+    set_tests_properties(avcodec_order_${operation} PROPERTIES TIMEOUT 30)
+  endforeach()
+  set_tests_properties(avcodec_order_eos avcodec_order_queued_audio
+    PROPERTIES FIXTURES_REQUIRED avcodec_media)
   add_executable(wam_avcodec_admission_queue_test avcodec_admission_queue_test.cpp)
   target_link_libraries(wam_avcodec_admission_queue_test PRIVATE wam_avcodec_worker)
   add_test(NAME avcodec_admission_queue COMMAND wam_avcodec_admission_queue_test)
@@ -1618,3 +1823,10 @@ foreach(label_and_tests IN ITEMS
     endif()
   endforeach()
 endforeach()
+
+# A seek issued right after play()/pause() commits the requested run state.
+add_executable(wam_native_play_seek_test native_play_seek_test.cpp)
+target_link_libraries(wam_native_play_seek_test PRIVATE wam_app_test_seams)
+add_test(NAME native_play_seek COMMAND "${Python3_EXECUTABLE}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/native_play_seek_watchdog.py" $<TARGET_FILE:wam_native_play_seek_test>)
+set_tests_properties(native_play_seek PROPERTIES TIMEOUT 90)

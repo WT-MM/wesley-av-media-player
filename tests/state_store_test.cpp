@@ -1,7 +1,9 @@
 #include "state_store.hpp"
 
 #include <algorithm>
+#include <barrier>
 #include <chrono>
+#include <thread>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -158,7 +160,7 @@ int main() {
            "quit-time save failure remains explicitly dirty");
   }
 
-  const auto path = std::filesystem::temp_directory_path() / "wam-state-test.tsv";
+  const auto path = std::filesystem::current_path() / "wam-state-test.tsv";
   std::error_code error;
   std::filesystem::remove(path, error);
 
@@ -185,6 +187,55 @@ int main() {
     expect(disk_writes == 1 && std::filesystem::exists(path),
            "dirty state produces exactly one disk write");
     std::filesystem::remove(path, error);
+  }
+
+  {
+    wam::StateStore saved(path);
+    saved.remember("last", 42);
+    require(saved.save(), "save the truncation fixture");
+    bool rejected_all = true;
+    for (auto size = std::filesystem::file_size(path); size > 0; --size) {
+      std::filesystem::resize_file(path, size - 1);
+      wam::StateStore truncated(path);
+      if (truncated.load() || !truncated.dirty() ||
+          !truncated.state().positions.empty()) {
+        rejected_all = false;
+        break;
+      }
+    }
+    expect(rejected_all, "every proper prefix of a saved snapshot requires repair");
+  }
+
+  {
+    std::ofstream(path) << "volume 64\nseek_step 2";
+    wam::StateStore legacy(path);
+    expect(!legacy.load() && legacy.state().volume == 64 &&
+               legacy.state().seek_step_seconds == wam::PersistentState{}.seek_step_seconds,
+           "only complete preferences are recovered from a torn legacy record");
+  }
+
+  {
+    wam::StateStore first_writer(path), second_writer(path);
+    first_writer.remember("first", 10);
+    second_writer.remember("second", 20);
+    std::barrier start(2);
+    for (int round = 0; round < 16; ++round) {
+      bool first_saved = false;
+      std::thread writer([&] {
+        start.arrive_and_wait();
+        first_saved = first_writer.save();
+      });
+      start.arrive_and_wait();
+      const bool second_saved = second_writer.save();
+      writer.join();
+      wam::StateStore result(path);
+      require(std::filesystem::exists(path), "concurrent saves leave state on disk");
+      require(result.load(), "a complete state file survives concurrent saves");
+      expect(first_saved && second_saved, "both concurrent saves succeed");
+      expect(result.state() == first_writer.state() ||
+                 result.state() == second_writer.state(),
+             "concurrent saves publish one writer's whole snapshot");
+    }
   }
 
   wam::PersistentState matching_left;

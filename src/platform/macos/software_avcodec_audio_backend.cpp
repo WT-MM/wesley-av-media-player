@@ -43,7 +43,12 @@ struct SoftwareAvcodecAudioBackend::Impl {
   NativeAudioBackendConfiguration configuration;
   std::vector<std::byte> extra;
   std::unique_ptr<DecodeWorker> worker;
-  std::span<float> slab;
+  // Admission allocates this storage before starting the worker. Both the
+  // receive callback and the owner consuming a published fill run after that.
+  std::span<float> conversionSamples() const noexcept {
+    const auto storage = worker->conversionStorage();
+    return {reinterpret_cast<float*>(storage.data()), storage.size()/sizeof(float)};
+  }
   std::array<media::AudioChannelRole,media::kMaximumDownmixSourceChannels> roles{};
   std::atomic<bool> filled{false},layoutKnown{false};
   std::atomic<const char*> error{nullptr};
@@ -77,12 +82,13 @@ struct SoftwareAvcodecAudioBackend::Impl {
     const bool planar=wam::media::avcodec::api().av_sample_fmt_is_planar(format);
     // Bounded by the converter's pump slab and by the worker's scratch, so a
     // smaller reservation shortens the fill instead of overrunning it.
-    const auto count=std::min({NativeAudioConverter::kFramesPerPump,s.slab.size()/channels,
+    const auto slab = s.conversionSamples();
+    const auto count=std::min({NativeAudioConverter::kFramesPerPump,slab.size()/channels,
         static_cast<std::size_t>(frame.nb_samples)-s.offset});
     if(count==0) {s.error.store("AvcodecAudioConversionStorageUnavailable");return FrameResult::Failed;}
     for(std::size_t f=0;f<count;++f)for(unsigned c=0;c<channels;++c) {
       const auto* source=frame.extended_data[planar?c:0]+((s.offset+f)*(planar?1:channels)+(planar?0:c))*bytes;
-      s.slab[f*channels+c]=sample(source,packed);
+      slab[f*channels+c]=sample(source,packed);
     }
     s.slabFrames=count;s.offset+=count;
     const bool complete=s.offset==static_cast<std::size_t>(frame.nb_samples);
@@ -96,8 +102,6 @@ struct SoftwareAvcodecAudioBackend::Impl {
     Configuration config;config.codec=codec;config.generation=generation;config.epoch=generation;
     config.extradata=extra;config.rate=configuration.outputSampleRate;config.channels=configuration.outputChannels;
     configured=worker->configure(config);
-    const auto storage=worker->conversionStorage();
-    slab={reinterpret_cast<float*>(storage.data()),storage.size()/sizeof(float)};
     return configured;
   }
 };
@@ -132,7 +136,7 @@ NativeAudioBackendResult SoftwareAvcodecAudioBackend::convert(NativeAudioBackend
   if(s.filled.load(std::memory_order_acquire)) {
     const auto samples=s.slabFrames*s.configuration.outputChannels;
     if(output.size()<samples) {result.failed=true;return result;}
-    std::copy_n(s.slab.data(),samples,output.data());result.producedFrames=s.slabFrames;
+    std::copy_n(s.conversionSamples().data(),samples,output.data());result.producedFrames=s.slabFrames;
     s.filled.store(false,std::memory_order_release);s.worker->retryOutput();
   }
   for(const auto& packet:input.packets) {
@@ -164,7 +168,7 @@ bool SoftwareAvcodecAudioBackend::reset(std::string* error) {
   try {return s.start();}catch(...){if(error)*error="AvcodecAudioResetFailed";return false;}
 }
 void SoftwareAvcodecAudioBackend::close() noexcept {
-  auto& s=*impl_;if(s.worker)s.worker->close();s.worker.reset();s.slab={};s.filled.store(false);s.configured=false;
+  auto& s=*impl_;if(s.worker)s.worker->close();s.worker.reset();s.filled.store(false);s.configured=false;
 }
 bool SoftwareAvcodecAudioBackend::outputChannelRoles(std::span<media::AudioChannelRole> roles,std::size_t* count) noexcept {
   auto& s=*impl_;if(count)*count=0;

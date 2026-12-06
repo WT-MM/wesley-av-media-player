@@ -368,6 +368,7 @@ bool CopyMatroskaKeyframe(const std::filesystem::path& path,
   MediaSourceOpenOptions options{};
   options.selection.requireVideo = true;
   options.selection.requireAudio = false;
+  options.selection.ignoreAudio = true;  // a thumbnail needs pictures only
 
   const auto token = DeadlineToken(deadline);
   auto outcome = mkv::prepareMatroskaLocalFile(path, options, token);
@@ -478,6 +479,7 @@ bool CopyMpegTsKeyframe(const std::filesystem::path& path,
   MediaSourceOpenOptions options{};
   options.selection.requireVideo = true;
   options.selection.requireAudio = false;
+  options.selection.ignoreAudio = true;  // a thumbnail needs pictures only
 
   const auto token = DeadlineToken(deadline);
   auto outcome = ts::prepareMpegTsLocalFile(path, options, token);

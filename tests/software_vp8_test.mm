@@ -624,6 +624,15 @@ void testStage() {
     CFRelease(sample);
   }
 
+  {
+    CMSampleBufferRef delta =
+        makeVp8Sample(stream.frames[1], description, 1, true);
+    expect(decoder.submitCMSampleBuffer(delta, 11, &error) ==
+               VideoDecodeSubmitResult::Rejected && decoder.stats().awaitingKeyFrame,
+           "a sync-labelled VP8 delta cannot start the post-seek generation");
+    CFRelease(delta);
+  }
+
   // End of stream: libvpx holds nothing back, so an EOS with no pending frame
   // completes immediately and the sink is told exactly once.
   {

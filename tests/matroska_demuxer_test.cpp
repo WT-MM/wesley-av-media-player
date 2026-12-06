@@ -584,6 +584,7 @@ struct FixtureSpec {
   std::optional<std::uint64_t> audioSeekPreRollNanoseconds;
   std::uint64_t videoTrackNumber{1};
   std::uint64_t audioTrackNumber{2};
+  std::uint64_t audioTrackUid{0xAB22};
   std::size_t largeVideoFrameBytes{0};
   // Real muxers reserve Void padding at Segment and Cluster level; a nonzero
   // value writes one Void before every Cluster and one after every Timestamp.
@@ -603,6 +604,12 @@ struct FixtureSpec {
   // on the 2.2 GB file this was measured against.
   std::size_t subtitleBlocksPerCluster{0};
   bool subtitleCues{false};
+  // Explicit audio Blocks (tick, one unlaced frame each) in place of the
+  // AAC-sized grid, for codecs whose packets have a shape of their own.
+  std::vector<std::pair<std::int64_t, Bytes>> audioBlocks;
+  std::optional<double> audioOutputSamplingFrequency;
+  // Raw TrackEntry elements appended after the ones above.
+  Bytes extraTrackEntries;
 };
 
 // subtitleTrackEntry() writes this number; the cue shape above has to agree.
@@ -734,13 +741,17 @@ Bytes audioTrackEntry(const FixtureSpec& spec) {
   append(audioPayload,
          doubleElement(kSamplingFrequencyId, spec.audioSamplingFrequency));
   append(audioPayload, uintElement(kChannelsId, spec.audioChannels));
+  if (spec.audioOutputSamplingFrequency) {
+    append(audioPayload,
+           doubleElement(0x78B5, *spec.audioOutputSamplingFrequency));
+  }
   if (spec.audioBitDepth) {
     append(audioPayload, uintElement(kBitDepthId, *spec.audioBitDepth));
   }
 
   Bytes payload;
   append(payload, uintElement(kTrackNumberId, spec.audioTrackNumber));
-  append(payload, uintElement(kTrackUidId, 0xAB22));
+  append(payload, uintElement(kTrackUidId, spec.audioTrackUid));
   append(payload, uintElement(kTrackTypeId, 2));
   append(payload, asciiElement(kCodecIdId, spec.audioCodecId));
   append(payload, asciiElement(kLanguageId, "eng"));
@@ -752,7 +763,10 @@ Bytes audioTrackEntry(const FixtureSpec& spec) {
     append(payload,
            uintElement(kSeekPreRollId, *spec.audioSeekPreRollNanoseconds));
   }
-  append(payload, element(kCodecPrivateId, spec.audioCodecPrivate));
+  // Empty means absent: AC-3, E-AC-3 and MP3 tracks carry no CodecPrivate.
+  if (!spec.audioCodecPrivate.empty()) {
+    append(payload, element(kCodecPrivateId, spec.audioCodecPrivate));
+  }
   append(payload, element(kAudioId, audioPayload));
   return element(kTrackEntryId, payload);
 }
@@ -868,6 +882,7 @@ Fixture buildFixture(const FixtureSpec& spec) {
   if (spec.includeSubtitleTrack) {
     append(trackEntries, subtitleTrackEntry());
   }
+  append(trackEntries, spec.extraTrackEntries);
 
   std::vector<std::vector<BuiltBlock>> clusterBlocks(
       spec.clusterTimestamps.size());
@@ -908,7 +923,32 @@ Fixture buildFixture(const FixtureSpec& spec) {
       }
     }
   }
-  if (spec.includeAudioTrack) {
+  const auto clusterAt = [&spec](std::int64_t tick) {
+    std::size_t cluster = 0;
+    for (std::size_t index = 0; index < spec.clusterTimestamps.size();
+         ++index) {
+      if (static_cast<std::int64_t>(spec.clusterTimestamps[index]) <= tick) {
+        cluster = index;
+      }
+    }
+    return cluster;
+  };
+  if (spec.includeAudioTrack && !spec.audioBlocks.empty()) {
+    for (const auto& [tick, payload] : spec.audioBlocks) {
+      const std::size_t cluster = clusterAt(tick);
+      const std::array<std::size_t, 1> sizes{payload.size()};
+      BuiltBlock block = buildSimpleBlock(
+          spec.audioTrackNumber, tick,
+          static_cast<std::int16_t>(
+              tick - static_cast<std::int64_t>(spec.clusterTimestamps[cluster])),
+          true, false, false, Lacing::None, sizes, fill);
+      std::copy(payload.begin(), payload.end(),
+                block.bytes.begin() +
+                    static_cast<std::ptrdiff_t>(block.frames[0].offset));
+      block.video = false;
+      clusterBlocks[cluster].push_back(std::move(block));
+    }
+  } else if (spec.includeAudioTrack) {
     const auto cycle = audioLacingCycle();
     std::uint64_t ordinal = spec.audioFirstOrdinal;
     std::size_t patternIndex = 0;
@@ -2743,6 +2783,24 @@ void testPlanningRejectsNonRandomAccessCue() {
          "planning proves the cue block really is a random access point");
 }
 
+// A pictures-only consumer (the QuickLook thumbnail) asks for no audio, so a
+// soundtrack this build cannot decode must not refuse the file there.
+void testIgnoredAudioIsNotJudged() {
+  FixtureSpec spec;
+  spec.audioCodecId = "A_DTS";
+  MediaSourceOpenOptions options;
+  options.selection.ignoreAudio = true;
+  const PreparedFixture prepared = prepareFixture(spec, options);
+  expect(prepared.outcome.status == MediaSourceOpenStatus::Ready &&
+             prepared.outcome.asset != nullptr &&
+             prepared.asset().descriptor()->selectedVideo &&
+             !prepared.asset().descriptor()->selectedAudio,
+         "ignoring audio admits a DTS-audio Matroska as video only");
+  if (prepared.outcome.asset == nullptr) {
+    std::cerr << "  " << prepared.outcome.message << '\n';
+  }
+}
+
 void testPlanningWithoutAudio() {
   FixtureSpec spec;
   spec.includeAudioTrack = false;
@@ -4417,10 +4475,16 @@ void testContainerColourMapping() {
        MediaTransferFunction::Bt709, MediaMatrixCoefficients::Bt601},
       {"unspecified triple", {2, 2, 2}, true, MediaColorPrimaries::Unknown,
        MediaTransferFunction::Unknown, MediaMatrixCoefficients::Unknown},
+      // BT.2020's 10/12-bit transfers are the BT.709 curve; CoreMedia names
+      // them ITU_R_709_2 and the same stream is admitted from MP4.
+      {"BT.2020 SDR, transfer 14", {9, 14, 9}, true, MediaColorPrimaries::Bt2020,
+       MediaTransferFunction::Bt709, MediaMatrixCoefficients::Bt2020Ncl},
+      {"BT.2020 SDR, transfer 15", {9, 15, 9}, true, MediaColorPrimaries::Bt2020,
+       MediaTransferFunction::Bt709, MediaMatrixCoefficients::Bt2020Ncl},
       // Refusals, each for its own reason.
       {"sRGB transfer", {1, 13, 1}, false, {}, {}, {}},
       {"BT.601 primaries", {1, 1, 5}, false, {}, {}, {}},
-      {"unknown transfer 14", {9, 14, 9}, false, {}, {}, {}},
+      {"unknown transfer 17", {9, 17, 9}, false, {}, {}, {}},
   };
   for (const Case &c : cases) {
     FixtureSpec spec;
@@ -4930,6 +4994,7 @@ int main() {
   testKeyFramePlanning();
   testPlanningRejectsNonRandomAccessCue();
   testPlanningWithoutAudio();
+  testIgnoredAudioIsNotJudged();
   testVideoCursor();
   testAudioCursorLacingAndGrid();
   testCursorSampleLimits();

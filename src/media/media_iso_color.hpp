@@ -23,11 +23,10 @@ namespace wam::media {
 // Anything not named here stays OtherExplicit and is refused by name
 // downstream, in mediaVideoColorAdmitted(). The named set is EXACTLY the set the
 // AVFoundation route models in copyColorPrimaries / copyTransferFunction /
-// copyMatrixCoefficients. Deliberately NOT widened past it: the two BT.2020
-// transfers (14, 15) are arguably the BT.709 curve, but the MP4 route does not
-// model them and no fixture proves how they present, so inventing a mapping
-// here would make these containers MORE permissive than MP4 -- the same
-// asymmetry these mappings exist to prevent, pointed the other way.
+// copyMatrixCoefficients. That includes the two BT.2020 transfers (14, 15):
+// BT.2020 defines them as the BT.709 curve at 10/12-bit precision, and
+// CoreMedia names both kCMFormatDescriptionTransferFunction_ITU_R_709_2 on an
+// MP4 track (measured), so the MP4 route already reads them as Bt709.
 [[nodiscard]] constexpr MediaColorPrimaries
 mediaColorPrimariesFromIso(std::uint64_t value) noexcept {
   switch (value) {
@@ -54,8 +53,11 @@ mediaColorPrimariesFromIso(std::uint64_t value) noexcept {
 mediaTransferFunctionFromIso(std::uint64_t value) noexcept {
   switch (value) {
   case 1:
-  // SMPTE 170M (6) is the BT.709 transfer function under its SD name.
+  // SMPTE 170M (6) is the BT.709 transfer function under its SD name, and
+  // BT.2020's 10- and 12-bit transfers (14, 15) are it at higher precision.
   case 6:
+  case 14:
+  case 15:
     return MediaTransferFunction::Bt709;
   case 2:
     return MediaTransferFunction::Unknown;
