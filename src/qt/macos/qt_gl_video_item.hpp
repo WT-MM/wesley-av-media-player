@@ -170,6 +170,8 @@ class QtGlVideoItem final : public QQuickItem {
   // survives scene-graph recreation. A successful first draw publishes one
   // event; retained-frame redraws publish none.
   void submitTrackedFrame(FrameLease frame, QtGlFrameIdentity identity);
+  // Snapshot the current generation's mailbox on demand before retiring it.
+  [[nodiscard]] std::optional<FrameLease> retainNewestFrame() const;
   // Atomically advances the accepted timeline and clears the retained frame.
   // A stale frame submitted by an asynchronous pre-seek callback is rejected,
   // and a recreated scene graph cannot resurrect the old generation.

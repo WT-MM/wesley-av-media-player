@@ -69,7 +69,8 @@ public:
   using PreviewHandoffDisposition = NativeEngine::PreviewHandoffDisposition;
 
   [[nodiscard]] bool open(const QUrl &source, double initialPositionSeconds,
-                          bool paused) override;
+                          bool paused,
+                          std::optional<std::uint64_t> preferredAudio) override;
   [[nodiscard]] bool stop() override;
   [[nodiscard]] QString
   playbackFailureText(const QString &fallback) const override;
@@ -128,12 +129,29 @@ public:
                            double target,
                            bool fallbackInitialized) noexcept override;
 
+  [[nodiscard]] QImage captureVideoFrame(QString *why) override;
+  [[nodiscard]] std::shared_ptr<const media::MediaSourceDescriptor>
+  mediaDescriptor() const override;
+  [[nodiscard]] QString fallbackReason() const override {
+    return fallbackReason_;
+  }
   void attachSurface(MpvVideoItem *item) noexcept override;
   void detachSurface(MpvVideoItem *item) noexcept override;
+  [[nodiscard]] AudioTrackProbe audioTrackProbe() const noexcept override;
+  void setAudioOutputDevice(std::uint32_t device) noexcept override;
 
 private:
   void publishDiagnostic(const ::wam::macos::NativeMediaSessionDiagnostic &) override;
   QString sourceFailureDetail_;
+  // Why the current open went to the compatibility route (Media Info).
+  QString fallbackReason_;
+  // The video output of the latest native session's presentation, kept weak
+  // so a screenshot can ask it for its newest frame without owning it.
+  std::weak_ptr<::wam::macos::NativeTrackedVideoOutput> presentedOutput_;
+  static ::wam::macos::NativeMediaSessionPresentation
+  createPresentation(void *context,
+                     ::wam::macos::NativeTrackedVideoOutputWakeSeam wake,
+                     std::string *error) noexcept;
 
   struct SourceRecord {
     QUrl url;
@@ -141,7 +159,10 @@ private:
     std::optional<::wam::macos::NativeMediaSessionInitialPosition>
         initialPosition;
     PlaybackSourceClass sourceClass{PlaybackSourceClass::Network};
+    std::optional<media::MediaTrackId> preferredAudio;
   };
+  // The latest open()'s audio track preference, for its preflight result.
+  std::optional<media::MediaTrackId> openPreferredAudio_;
 
   // One fallback Stop transaction: the command is in flight, or it replied
   // and waits for mpv to report idle, or it was given up on and the core is

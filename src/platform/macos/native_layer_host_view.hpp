@@ -84,6 +84,16 @@ void setNativeLayerVividBoost(void* nsWindow, double boost) noexcept;
 // The boost recorded for `nsWindow`, or 1.0 (off) if none is.
 [[nodiscard]] double nativeLayerVividBoost(void* nsWindow) noexcept;
 
+// The viewer's rotation (clockwise quarter turns, on top of the track's own)
+// and mirrors for `nsWindow`'s video, remembered on the window like the
+// boost so a rebuilt layer keeps them. One CoreAnimation transform; no
+// per-frame work. Main thread only.
+void setNativeLayerUserTransform(void* nsWindow, int degrees, bool flipHorizontal,
+                                 bool flipVertical) noexcept;
+// What the display layer actually carries: its total clockwise turn
+// (track + user), plus 1000 when mirrored; -1 with no display layer.
+[[nodiscard]] int nativeLayerAppliedUserRotation(void* nsWindow) noexcept;
+
 // The boost the display layer is ACTUALLY carrying, recovered from the layer's
 // own attached filter and its EDR opt-in rather than from the recorded
 // request -- so a verification round can state what the compositor was handed,

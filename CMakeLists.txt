@@ -130,7 +130,11 @@ add_library(wam_app_core STATIC
   src/state_store.cpp
   src/state_store.hpp
   src/qt/scroll_gesture.cpp
-  src/qt/scroll_gesture.hpp)
+  src/qt/scroll_gesture.hpp
+  src/qt/transport_math.cpp
+  src/qt/transport_math.hpp
+  src/play_queue.cpp
+  src/play_queue.hpp)
 target_include_directories(wam_app_core PUBLIC src)
 target_compile_features(wam_app_core PUBLIC cxx_std_20)
 if(MSVC)

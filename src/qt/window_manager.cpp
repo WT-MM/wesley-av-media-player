@@ -1,6 +1,9 @@
 #include "media/startup_benchmark.hpp"
 #include "window_manager.hpp"
 
+#include "audio_output.hpp"
+#include "now_playing.hpp"
+#include "play_queue_controller.hpp"
 #include "player_controller.hpp"
 #include "state_store.hpp"
 #include "test_seams.hpp"
@@ -98,6 +101,12 @@ PlayerWindow::PlayerWindow(WindowManager &manager, QQmlComponent &component,
   controller_->bindSettings(manager_.settings());
   controller_->setVolume(manager_.settings().initialVolume());
   context_->setContextProperty(QStringLiteral("player"), controller_);
+  queue_ = new PlayQueueController(*controller_, manager_.settings(), this);
+  context_->setContextProperty(QStringLiteral("playQueue"), queue_);
+  // Preferences > Remember the queue: whichever window's queue changed last.
+  connect(queue_, &PlayQueueController::changed, this, [this] {
+    manager_.settings().noteQueue(queue_->queue().entries(), queue_->currentIndex());
+  });
 
   const TestSeams *seams = testSeams();
   if (seams != nullptr && seams->background && seams->allWindowGeometry) {
@@ -136,8 +145,18 @@ PlayerWindow::PlayerWindow(WindowManager &manager, QQmlComponent &component,
 #endif
 
   wireResumeTracking();
+  connect(controller_, &PlayerController::playingChanged, this, [this] {
+    if (controller_->playing())
+      manager_.notePlaying(this);
+  });
   connect(controller_, &PlayerController::volumeChanged, this, [this] {
     manager_.settings().rememberVolume(controller_->volume());
+  });
+  // Per-file memory (audio/subtitle choice, delays, volume, speed), keyed
+  // like the resume position.
+  connect(controller_, &PlayerController::fileMemoryChanged, this, [this] {
+    manager_.settings().rememberFileMemory(controller_->source(), controller_->fileMemory());
+    manager_.requestCheckpoint();
   });
 
   if (window_ != nullptr) {
@@ -182,6 +201,8 @@ PlayerWindow::~PlayerWindow() {
   window_ = nullptr;
   delete chrome_;
   chrome_ = nullptr;
+  delete queue_;
+  queue_ = nullptr;
   delete controller_;
   controller_ = nullptr;
 }
@@ -326,6 +347,14 @@ void PlayerWindow::wireResumeTracking() {
       manager_.requestCheckpoint();
     const QString &tracked_local_source =
         resume_tracker_.snapshot().local_source;
+    if (!tracked_local_source.isEmpty()) {
+      manager_.settings().noteRecentFile(tracked_local_source);
+#if defined(Q_OS_MACOS)
+      // The Dock's and Finder's recent items too, never from a test launch.
+      if (testSeams() == nullptr && !nowPlayingTestEnvironment())
+        ::wam::macos_window_chrome::noteRecentDocument(tracked_local_source);
+#endif
+    }
     pending_resume_.reset();
     const double remembered =
         tracked_local_source.isEmpty()
@@ -359,6 +388,34 @@ WindowManager::WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
   // setting changing.
   connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
           &WindowManager::darkAppearanceChanged);
+  // A test launch gets the recording fake: a scripted run must never take
+  // the owner's media keys or Now Playing, seams armed or not.
+  now_playing_ = new NowPlayingBridge(
+      testSeams() != nullptr || nowPlayingTestEnvironment()
+          ? std::make_unique<RecordingNowPlayingCenter>()
+                             : makeSystemNowPlayingCenter(),
+      settings_, this);
+  // A test launch lists the seam's fake devices and binds none of them, so
+  // a scripted run never touches the real audio configuration.
+  std::unique_ptr<AudioDeviceSystem> devices;
+  if (testSeams() != nullptr || nowPlayingTestEnvironment()) {
+    auto fake = std::make_unique<FakeAudioDevices>();
+    fake->resolveRealDefault = [real = std::shared_ptr<AudioDeviceSystem>(makeSystemAudioDevices())] {
+      return real ? real->deviceId(real->defaultOutputUid()) : 0;
+    };
+    devices = std::move(fake);
+  } else
+    devices = makeSystemAudioDevices();
+  audio_output_ = new AudioOutputModel(std::move(devices), settings_.outputDeviceUid(),
+                                       settings_.outputDeviceName(), this);
+  connect(audio_output_, &AudioOutputModel::selectionChanged, this, [this] {
+    settings_.setOutputDevice(audio_output_->selectedUid(), audio_output_->selectedName());
+  });
+  connect(audio_output_, &AudioOutputModel::outputChanged, this, [this] { applyAudioOutput(); });
+  connect(audio_output_, &AudioOutputModel::notice, this, [this](const QString &text) {
+    if (PlayerWindow *window = focusedPlayerWindow())
+      window->controller()->noteAudioOutput(text);
+  });
   component_ = new QQmlComponent(&engine, QStringLiteral("Wam"),
                                  QStringLiteral("Main"), this);
   WAM_STARTUP_STAMP(QmlComponentLoaded);
@@ -438,10 +495,19 @@ PlayerWindow *WindowManager::createWindow() {
     }
   }
 
+  applyAudioOutput(window);
   window->raiseWindow();
   noteFocused(window);
   return window;
 }
+
+void WindowManager::applyAudioOutput(PlayerWindow *only) {
+  for (PlayerWindow *window : windows_)
+    if (only == nullptr || window == only)
+      window->controller()->setAudioOutput(audio_output_->mpvDevice(), audio_output_->nativeDevice());
+}
+
+QObject *WindowManager::audioOutputObject() const { return audio_output_; }
 
 PlayerWindow *WindowManager::claimableWindow(const QUrl &source) const {
   // The focused window wins the claim when it is empty: opening a file with a
@@ -475,7 +541,19 @@ bool WindowManager::openUrl(const QUrl &source) {
   return false;
 }
 
+void WindowManager::followNowPlaying(PlayerWindow *window) {
+  now_playing_->follow(window != nullptr ? window->controller() : nullptr,
+                       window != nullptr ? window->queue() : nullptr);
+}
+
+void WindowManager::notePlaying(PlayerWindow *window) { followNowPlaying(window); }
+
 void WindowManager::noteFocused(PlayerWindow *window) {
+  // A window with nothing in it does not take Now Playing from one that
+  // plays; it takes it when it starts playing (notePlaying).
+  if (window != nullptr && window->controller() != nullptr &&
+      window->controller()->hasMedia())
+    followNowPlaying(window);
   if (focused_.data() == window)
     return;
   focused_ = window;
@@ -496,6 +574,15 @@ void WindowManager::noteClosed(PlayerWindow *window) {
     requestCheckpoint();
 
   windows_.removeAt(index);
+  if (now_playing_->target() == window->controller()) {
+    // Hand Now Playing to the newest window still playing, else the newest
+    // window, else nothing (which clears it).
+    PlayerWindow *next = windows_.isEmpty() ? nullptr : windows_.constLast();
+    for (PlayerWindow *candidate : windows_)
+      if (candidate->controller() != nullptr && candidate->controller()->playing())
+        next = candidate;
+    followNowPlaying(next);
+  }
   if (last_created_ == window)
     last_created_ = windows_.isEmpty() ? nullptr : windows_.constLast();
   if (focused_.data() == window) {
@@ -511,6 +598,7 @@ void WindowManager::noteClosed(PlayerWindow *window) {
 
 void WindowManager::closeAllWindows() {
   tearing_down_ = true;
+  followNowPlaying(nullptr);
   const QList<PlayerWindow *> doomed = windows_;
   windows_.clear();
   focused_ = nullptr;
@@ -564,6 +652,14 @@ void WindowManager::showPreferences() {
     }
   }
   preferences_->show();
+#if defined(Q_OS_MACOS)
+  // Same rule as PlayerWindow::raiseWindow: a background test launch must
+  // never activate the app.
+  if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
+    ::wam::macos_window_chrome::orderFrontWithoutActivating(preferences_);
+    return;
+  }
+#endif
   preferences_->raise();
   preferences_->requestActivate();
 }
@@ -584,6 +680,13 @@ void WindowManager::openMedia() {
   if (window == nullptr || window->qmlRoot() == nullptr)
     return;
   QMetaObject::invokeMethod(window->qmlRoot(), "openMediaInNewWindow");
+}
+
+bool WindowManager::openRecent(int index) {
+  const QStringList files = settings_.recentFiles();
+  if (index < 0 || index >= files.size())
+    return false;
+  return openUrl(QUrl::fromLocalFile(files.at(index)));
 }
 
 void WindowManager::pauseAll() {

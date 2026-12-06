@@ -140,7 +140,34 @@ void applyVividBoostToLayer(CALayer* layer, double boost) noexcept {
 struct VideoLayerGeometry {
   media::MediaDisplaySize displaySize{};
   int rotation{0};
+  // The viewer's own turn and mirrors (View > Rotate/Flip), on top of the
+  // track's rotation; copied from the window when the layer is built.
+  int userRotation{0};
+  bool flipHorizontal{false};
+  bool flipVertical{false};
 };
+
+// The user transform belongs to the window, like the Vivid boost: a new file
+// rebuilds the layer and must come up with the window's current transform.
+struct UserVideoTransform {
+  int rotation{0};
+  bool flipHorizontal{false};
+  bool flipVertical{false};
+};
+
+const void* userTransformAssociationKey() {
+  static const char key = 0;
+  return &key;
+}
+
+UserVideoTransform userTransformForWindow(NSWindow* window) noexcept {
+  UserVideoTransform transform;
+  id value = window != nil ? objc_getAssociatedObject(window, userTransformAssociationKey()) : nil;
+  if ([value isKindOfClass:[NSValue class]]) {
+    [value getValue:&transform size:sizeof(transform)];
+  }
+  return transform;
+}
 
 const void* videoGeometryAssociationKey() {
   static const char key = 0;
@@ -221,7 +248,11 @@ void layoutVideoLayer(CALayer* videoLayer) noexcept {
   }
   CGSize fitted = bounds.size;
   CGPoint position = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
-  const auto exact = nativeLayerPresentationDisplaySize((__bridge void*)videoLayer);
+  const VideoLayerGeometry geometry = videoGeometryForLayer(videoLayer);
+  // A user quarter turn shows the track's display rectangle on its side.
+  const bool userQuarterTurn = geometry.userRotation == 90 || geometry.userRotation == 270;
+  auto exact = nativeLayerPresentationDisplaySize((__bridge void*)videoLayer);
+  if (userQuarterTurn) std::swap(exact.width, exact.height);
   if (!exact.empty()) {
     const double scale = container.contentsScale > 0 ? container.contentsScale : 1;
     const auto fit = media::displayFit(exact,
@@ -236,7 +267,7 @@ void layoutVideoLayer(CALayer* videoLayer) noexcept {
                              bounds.origin.y + (std::floor((bounds.size.height * scale - height) / 2) + height / 2.0) / scale);
     }
   }
-  const int rotation = videoGeometryForLayer(videoLayer).rotation;
+  const int rotation = (geometry.rotation + geometry.userRotation) % 360;
   const bool quarterTurn = rotation == 90 || rotation == 270;
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
@@ -256,10 +287,17 @@ void layoutVideoLayer(CALayer* videoLayer) noexcept {
   // convention mediaVideoDisplaySize uses when it transposes the rectangle.
   // Hence the negation -- and 0 is written as the exact identity rather than a
   // rotation by zero, so an unrotated layer carries no transform at all.
-  videoLayer.affineTransform =
+  // The user's mirrors apply AFTER the turn, in the container's (screen)
+  // axes: Flip Horizontal is always left-right as the viewer sees it.
+  CGAffineTransform transform =
       rotation == 0 ? CGAffineTransformIdentity
                     : CGAffineTransformMakeRotation(
                           -static_cast<CGFloat>(rotation) * M_PI / 180.0);
+  if (geometry.flipHorizontal || geometry.flipVertical)
+    transform = CGAffineTransformConcat(
+        transform, CGAffineTransformMakeScale(geometry.flipHorizontal ? -1 : 1,
+                                              geometry.flipVertical ? -1 : 1));
+  videoLayer.affineTransform = transform;
   [CATransaction commit];
 }
 
@@ -323,6 +361,60 @@ void setNativeLayerVividBoost(void* nsWindow, double boost) noexcept {
     NSView* root = contentView.superview != nil ? contentView.superview
                                                 : contentView;
     applyVividBoostToLayer(findDisplayLayer(root), clean);
+  }
+}
+
+void setNativeLayerUserTransform(void* nsWindow, int degrees, bool flipHorizontal,
+                                 bool flipVertical) noexcept {
+  const std::optional<int> normalized = normalizedQuarterTurn(degrees);
+  if (nsWindow == nullptr || !normalized || ![NSThread isMainThread]) {
+    return;
+  }
+  @autoreleasepool {
+    id candidate = (__bridge id)nsWindow;
+    if (![candidate isKindOfClass:[NSWindow class]]) {
+      return;
+    }
+    NSWindow* window = static_cast<NSWindow*>(candidate);
+    const UserVideoTransform user{*normalized, flipHorizontal, flipVertical};
+    objc_setAssociatedObject(window, userTransformAssociationKey(),
+                             [NSValue valueWithBytes:&user objCType:@encode(UserVideoTransform)],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSView* contentView = window.contentView;
+    NSView* root = contentView.superview != nil ? contentView.superview : contentView;
+    if (AVSampleBufferDisplayLayer* layer = findDisplayLayer(root)) {
+      updateVideoGeometry(layer, [user](VideoLayerGeometry& geometry) {
+        geometry.userRotation = user.rotation;
+        geometry.flipHorizontal = user.flipHorizontal;
+        geometry.flipVertical = user.flipVertical;
+      });
+    }
+  }
+}
+
+int nativeLayerAppliedUserRotation(void* nsWindow) noexcept {
+  if (nsWindow == nullptr || ![NSThread isMainThread]) {
+    return -1;
+  }
+  @autoreleasepool {
+    id candidate = (__bridge id)nsWindow;
+    if (![candidate isKindOfClass:[NSWindow class]]) {
+      return -1;
+    }
+    NSWindow* window = static_cast<NSWindow*>(candidate);
+    NSView* contentView = window.contentView;
+    NSView* root = contentView.superview != nil ? contentView.superview : contentView;
+    AVSampleBufferDisplayLayer* layer = findDisplayLayer(root);
+    if (layer == nil) {
+      return -1;
+    }
+    // Recovered from the layer's own transform and bounds, not the request:
+    // the turn the compositor was handed (0/90/180/270; +1000 mirrored).
+    const CGAffineTransform t = layer.affineTransform;
+    const double determinant = t.a * t.d - t.b * t.c;
+    int degrees = static_cast<int>(std::lround(-std::atan2(t.b, t.a) * 180.0 / M_PI));
+    degrees = ((degrees % 360) + 360) % 360;
+    return degrees + (determinant < 0 ? 1000 : 0);
   }
 }
 
@@ -552,6 +644,17 @@ std::shared_ptr<NativeLayerHostView> NativeLayerHostView::create(
     // has to be re-applied here or the mode would silently switch itself off
     // on every open while its toggle still read as on.
     applyVividBoostToLayer(layer, vividBoostForWindow(window));
+    {
+      const UserVideoTransform user = userTransformForWindow(window);
+      VideoLayerGeometry geometry = videoGeometryForLayer(layer);
+      geometry.userRotation = user.rotation;
+      geometry.flipHorizontal = user.flipHorizontal;
+      geometry.flipVertical = user.flipVertical;
+      objc_setAssociatedObject(
+          layer, videoGeometryAssociationKey(),
+          [NSValue valueWithBytes:&geometry objCType:@encode(VideoLayerGeometry)],
+          OBJC_ASSOCIATION_RETAIN);
+    }
 
     // Unrotated until a track says otherwise, but placed now: the container
     // has just been sized and the video layer is still at its default zero

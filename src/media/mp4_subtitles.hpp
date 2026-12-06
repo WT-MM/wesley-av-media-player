@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "media/byte_source.hpp"
+#include "media/chapters.hpp"
 #include "media/subtitle_text.hpp"
 #include "media/tx3g_text.hpp"
 
@@ -103,6 +104,27 @@ struct SubtitleTrackLoad {
 [[nodiscard]] SubtitleTrackLoad loadMp4SubtitleTrack(
     const std::filesystem::path& path, std::uint32_t trackId,
     CancellationToken cancellation = {}) noexcept;
+
+// Chapters, from the two places MP4/MOV files keep them:
+//   * a QuickTime chapter track -- a text track another track names in its
+//     tref/'chap' box; one sample per chapter (16-bit length, then UTF-8 or
+//     BOM-led UTF-16 text), timed by stts on its own mdhd timescale. Edit
+//     lists are not applied (muxers write the identity edit);
+//   * Nero's moov/udta/'chpl' box (100 ns starts, 8-bit-length titles).
+// The QuickTime track wins when both are present, because it is what
+// QuickTime and AVFoundation show. A chapter track is never a subtitle track:
+// inspectMp4SubtitleTracks leaves it out of the inventory.
+//
+// Bounded like the subtitle reads: one moov read, at most
+// chapters::kMaximumChapters samples read, each through a capped read.
+[[nodiscard]] chapters::ChapterLoad loadMp4Chapters(
+    const std::filesystem::path& path,
+    CancellationToken cancellation = {}) noexcept;
+
+// Same over a whole file held in memory (sample offsets are file offsets).
+// Exists so tests can drive both chapter forms without a file.
+[[nodiscard]] chapters::ChapterLoad loadMp4ChaptersInMemory(
+    std::string_view file) noexcept;
 
 // Unpacks mdhd's 15-bit ISO-639-2 packing (three 5-bit letters, 0x60 based).
 // Exposed for testing.

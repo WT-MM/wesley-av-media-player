@@ -2050,6 +2050,34 @@ void testDeviceBufferFramesConfiguration() {
   unsupported.cleanup();
 }
 
+// The app's output device choice: 0 keeps the default output unit (which
+// follows the system default); a device id takes the HAL output unit bound
+// to it before anything reads the device; a refused binding fails the
+// configure rather than playing somewhere else.
+void testChosenOutputDeviceBindsHalOutput() {
+  Fixture following;
+  expect(following.configure() && following.fake.subtype == kAudioUnitSubType_DefaultOutput &&
+             following.fake.boundDevice == 0,
+         "no chosen device: the default output unit, never bound");
+  following.cleanup();
+
+  wam::macos::setNativeAudioOutputDevice(77);
+  Fixture chosen;
+  expect(chosen.configure() && chosen.fake.subtype == kAudioUnitSubType_HALOutput &&
+             chosen.fake.boundDevice == 77 &&
+             chosen.output->facts().failure == NativeAudioOutputFailure::None,
+         "a chosen device: the HAL output unit bound to it");
+  chosen.cleanup();
+
+  Fixture refused;
+  refused.fake.bindFails = true;
+  expect(refused.output->configure(refused.configuration()) == NativeAudioOutputProgress::Failed &&
+             refused.output->facts().failure == NativeAudioOutputFailure::InstanceCreationFailed,
+         "a device the unit will not bind fails configuration");
+  refused.cleanup();
+  wam::macos::setNativeAudioOutputDevice(0);
+}
+
 // The WAM_TEST_MUTED seam, asserted where it must hold: the buffer the
 // AudioUnit is handed. The seam's whole claim is that muting is invisible to
 // measurement, so this checks both halves -- the samples are zero, AND every
@@ -2171,6 +2199,7 @@ int main() {
     testMutedOutputZeroesSamplesAndNothingElse();
     testTestMuteOutranksBoostGain();
     testDeviceBufferFramesConfiguration();
+    testChosenOutputDeviceBindsHalOutput();
     testConfigurationAndExactDeviceFormat();
     testPartialInitializationAndStartUnwind();
     testTimestampModesAndRationalCarry();

@@ -63,6 +63,8 @@ if(APPLE OR WAM_BUILD_APP)
     src/media/tx3g_text.cpp
     src/media/mp4_subtitles.hpp
     src/media/mp4_subtitles.cpp
+    src/media/chapters.hpp
+    src/media/chapters.cpp
     src/media/h264_caption_sei.hpp
     src/media/h264_caption_sei.cpp
     src/media/cea608_decoder.hpp
