@@ -2,6 +2,7 @@
 #include "native_playback_owner.hpp"
 
 #include "mpv_video_item.hpp"
+#include "macos/qt_gl_video_item.hpp"
 #include "native_benchmark_telemetry.hpp"
 #include "native_playback_metrics.hpp"
 #include "native_media_session_adapter.hpp"
@@ -894,11 +895,11 @@ QImage NativePlaybackOwner::captureVideoFrame(QString *why) {
   const std::shared_ptr<macos::NativeTrackedVideoOutput> output = presentedOutput_.lock();
   if (!nativeOwnsTransport() || output == nullptr)
     return fail(QStringLiteral("native playback has no picture yet"));
-  std::optional<macos::FrameLease> frame = output->retainNewestFrame();
+  auto frame = !presentsOutsideScene() && surface_
+                   ? surface_->nativeVideoItem().retainNewestFrame()
+                   : output->retainNewestFrame();
   if (!frame || frame->pixelBuffer() == nullptr)
-    return fail(presentsOutsideScene()
-                    ? QStringLiteral("no frame is on screen yet")
-                    : QStringLiteral("not available with scene-graph presentation"));
+    return fail(QStringLiteral("no frame is on screen yet"));
 
   int quarterTurn = 0;
   if (const auto descriptor = hasNativeSession() ? nativeDescriptor() : nullptr;

@@ -35,6 +35,8 @@ void PlayerController::captureScreenshot(bool copy) {
     return setLastNotice(verb + QStringLiteral(": this file has no video"));
 
   if (nativeRouteActive()) {
+    if (!native_->presentsOutsideScene())
+      return setLastNotice(verb + QStringLiteral(": unavailable with scene-graph presentation"));
     QString why;
     const QImage image = native_->captureVideoFrame(&why);
     if (image.isNull())

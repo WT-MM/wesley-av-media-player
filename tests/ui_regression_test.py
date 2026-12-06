@@ -666,6 +666,21 @@ elif case == 'trackmatrix':
                   'Track switching keeps the same native window and geometry')
             check(all(abs(r['avsync']) <= 2.1 / 30 for r in rows[-2:]), 'Audio and video stay within two frames')
             check(all(r['count'] == 1 for r in of(reports, 'test_windows')), 'One window throughout')
+    # The native GL scene can retire its node several frames into teardown.
+    # Inspect a video-only region throughout the transition, including the
+    # interval after the original node is gone and before the next one draws.
+    prefix = root / 'scene-switch'
+    steps = ['pause:0@1600', 'gototime:0:6@150', 'controls:0:0@400', 'stagekey:0:A@50',
+             'layout:0@1'] + [f'grab:0:{prefix}-{i:02}.png@16' for i in range(24)] + ['report@2500']
+    _, reports, _ = run(f'{case}-scenegraph', fixtures[0], ','.join(steps), ms=7000,
+                        WAM_PRESENTATION='scenegraph')
+    check(layout(reports, 'trackSwitchPicture')[0]['visible'] and windows(reports)[-1]['native'] and
+          not windows(reports)[-1]['holdingPicture'] and of(reports, 'test_audio')[-1]['active'] == 1,
+          'Scene-graph switch retains and then releases the outgoing picture')
+    pixels = subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(prefix) + '-%02d.png',
+                                      '-vf', 'scale=160:90,crop=130:32:10:21,scale=1:1:flags=area',
+                                      '-frames:v', '24', '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1'], timeout=10)
+    check(len(pixels) == 24 and min(pixels) > 60, 'Scene-graph switch keeps video visible in every sampled frame')
     for route in ('native', 'mpv'):
         language = audio[0]['systemLanguage']
         check(bool(language), 'System UI has a language for disposition ties')
