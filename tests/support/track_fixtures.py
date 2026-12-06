@@ -50,14 +50,14 @@ def track_fixtures(ffmpeg, folder, video):
     return [mkv, mp4, ts]
 
 
-def many_tracks(ffmpeg, folder, source, language, route):
+def many_tracks(ffmpeg, folder, source, language, route, count):
     """Every stream is default, only the last matches the system language."""
     clip = folder / f'many-{route}.mkv'
     args = ['-map', '0:v:0']
     for kind in ('a', 's'):
-        for index in range(17):
+        for index in range(count):
             args += ['-map', f'0:{kind}:0', f'-disposition:{kind}:{index}', 'default',
-                     f'-metadata:s:{kind}:{index}', 'language=' + (language if index == 16 else 'qaa'),
+                     f'-metadata:s:{kind}:{index}', 'language=' + (language if index == count - 1 else 'qaa'),
                      f'-metadata:s:{kind}:{index}', f'title=Choice {index + 1}']
     subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-y', '-i', str(source), *args, '-c', 'copy',
                     '-c:v', 'copy' if route == 'native' else 'wmv2', str(clip)], check=True, timeout=90)

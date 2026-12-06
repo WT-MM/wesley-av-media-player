@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -77,7 +78,9 @@ struct FileMemory {
 };
 
 // The bounds a FileMemory is clamped to, stated once.
-inline constexpr int kMaximumRememberedTrack = 63;
+// Ordinal in the route's inventory. mpv may expose more streams than the
+// native demuxers admit. The maximum list length is a signed int.
+inline constexpr int kMaximumRememberedTrack = std::numeric_limits<int>::max() - 1;
 inline constexpr double kMaximumRememberedSubtitleDelay = 60.0;
 inline constexpr double kMinimumRememberedSpeed = 0.25;
 inline constexpr double kMaximumRememberedSpeed = 4.0;

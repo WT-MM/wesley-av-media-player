@@ -11,11 +11,11 @@
 #include <QLocale>
 #include <utility>
 
-#include <QFile>
 #include <QVariantMap>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace wam::qt {
 namespace {
@@ -42,7 +42,7 @@ const char *descriptorCodec(media::MediaCodec codec) {
 std::optional<std::filesystem::path> localFile(const QUrl &url) {
   if (!url.isLocalFile() || url.toLocalFile().isEmpty())
     return std::nullopt;
-  return std::filesystem::path(QFile::encodeName(url.toLocalFile()).constData());
+  return QFileInfo(url.toLocalFile()).filesystemFilePath();
 }
 
 // AppSettings' memory key: the absolute path, as the resume position's.
@@ -137,15 +137,14 @@ void PlayerController::refreshAudioTracks() {
     }
   } else if (engineReady() && !mpv_.opening()) {
     const std::int64_t count = std::min<std::int64_t>(
-        mpv_.intProperty("track-list/count").value_or(0), 1024);
+        mpv_.intProperty("track-list/count").value_or(0), std::numeric_limits<int>::max());
     const auto field = [this](std::int64_t index, const char *name) {
       const QByteArray property = QByteArrayLiteral("track-list/") +
                                   QByteArray::number(index) + '/' + name;
       return mpv_.stringProperty(property.constData()).value_or(QString());
     };
     const std::int64_t playing = mpv_.currentTrackId("aid");
-    for (std::int64_t index = 0;
-         index < count && next.size() < kMaximumAudioTracks; ++index) {
+    for (std::int64_t index = 0; index < count; ++index) {
       if (field(index, "type") != QLatin1String("audio"))
         continue;
       bool ok = false;

@@ -512,6 +512,20 @@ constexpr Verb kVerbs[] = {
      }},
     // action:<i>:<name>: trigger that window's PlayerActions command (qml/PlayerActions.qml).
     {QLatin1StringView("action"), [](const VerbContext &c) { triggerAction(c, c.fields.value(2)); }},
+    // Resolve a player shortcut through the stage's actual command registry.
+    // No focus change or synthesized input event is needed.
+    {QLatin1StringView("stagekey"), [](const VerbContext &c) {
+       auto *window = c.window();
+       const QString key = c.fields.value(2);
+       if (!window || key.size() != 1) return;
+       auto *actions = window->qmlRoot()->property("actions").value<QObject *>();
+       const double before = window->controller()->position();
+       QVariant taken;
+       if (actions && QMetaObject::invokeMethod(actions, "triggerStageKey", Q_RETURN_ARG(QVariant, taken),
+                                                 Q_ARG(QVariant, int(key[0].unicode()))))
+         Report(QLatin1StringView("STAGEKEY")).add("key", key).add("taken", taken.toBool())
+             .add("before", before, 4).add("after", window->controller()->position(), 4);
+     }},
     // edit:<i>: the Quick Edit command, without activating the window.
     {QLatin1StringView("edit"), [](const VerbContext &c) { triggerAction(c, QStringLiteral("quickEdit")); }},
     // controls:<i>:<0|1>: set chrome visibility, modelling the foreground
