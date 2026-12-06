@@ -713,6 +713,15 @@ int main() {
     expect(!many.memoryFor("/m/1.mkv") && !many.memoryFor("/m/5.mkv") && many.memoryFor("/m/6.mkv") &&
                many.memoryFor("/m/0.mkv"),
            "the least recently used memory is evicted first");
+    for (const auto& [key, memory] : many.state().file_memories)
+      many.remember(key, 123.125);
+    expect(many.save(), "full track and position caches save");
+    const auto savedBytes = std::filesystem::file_size(path);
+    std::cout << "200 remembered files and positions: " << savedBytes << " bytes\n";
+    wam::StateStore full(path);
+    expect(savedBytes < wam::StateStore::kMaxFileBytes / 8 && full.load() &&
+               full.state().file_memories.size() == 200 && full.state().positions.size() == 200,
+           "200 remembered files fit comfortably and reload from a framed snapshot");
     // Byte cap: long keys evict by size before the count cap is reached.
     wam::StateStore big(path);
     const std::string folder(3000, 'd');
