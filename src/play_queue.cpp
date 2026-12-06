@@ -181,6 +181,12 @@ bool isQueueableMediaName(std::string_view name) {
 
 namespace {
 
+// Queue keys cross the Qt boundary as UTF-8 with forward slashes.
+std::string queuePath(const std::filesystem::path& path) {
+  const auto bytes = path.generic_u8string();
+  return std::string(bytes.begin(), bytes.end());
+}
+
 // The listing both public scans share; `self` (may be empty) is always kept.
 std::vector<std::string> listMediaFiles(const std::filesystem::path& folder, const std::string& self) {
   namespace fs = std::filesystem;
@@ -196,8 +202,8 @@ std::vector<std::string> listMediaFiles(const std::filesystem::path& folder, con
     // the opened file is still always in the queue.
     if (found.size() + (self_seen || self.empty() ? 0 : 1) >= PlayQueue::kMaxEntries) break;
     std::error_code type_error;
-    if (!isQueueableMediaName(path.filename().string()) || !it->is_regular_file(type_error)) continue;
-    std::string entry = path.string();
+    if (!isQueueableMediaName(queuePath(path.filename())) || !it->is_regular_file(type_error)) continue;
+    std::string entry = queuePath(path);
     if (entry == self) self_seen = true;
     found.push_back(std::move(entry));
   }
@@ -211,7 +217,7 @@ std::vector<std::string> listMediaFiles(const std::filesystem::path& folder, con
 }  // namespace
 
 std::vector<std::string> siblingMediaFiles(const std::filesystem::path& file) {
-  return listMediaFiles(file.parent_path(), file.string());
+  return listMediaFiles(file.parent_path(), queuePath(file));
 }
 
 std::vector<std::string> folderMediaFiles(const std::filesystem::path& folder) {

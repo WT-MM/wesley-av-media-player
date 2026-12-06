@@ -9,7 +9,7 @@
 #include <QString>
 #include <QTemporaryDir>
 
-#include <fstream>
+#include <QFile>
 
 #include "support/expect.hpp"
 
@@ -23,10 +23,18 @@ void nfdSiblingListedOnce() {
   require(nfc != nfd, "the two forms differ");
   // Create the file under its NFD bytes, as Finder and most copies do.
   for (const QString &name : {nfd, QStringLiteral("Café 2.mp4").normalized(QString::NormalizationForm_D)})
-    std::ofstream(QFile::encodeName(folder.filePath(name)).toStdString()) << "x";
+  {
+    QFile file(folder.filePath(name));
+    require(file.open(QIODevice::WriteOnly) && file.write("x") == 1, "write Unicode filename");
+  }
   // The player hands the queue the NFC spelling.
+#ifdef Q_OS_MACOS
   const std::string opened = folder.filePath(nfc).toStdString();
-  const std::vector<std::string> entries = wam::qt::nfcSiblingMediaFiles(opened);
+#else
+  // On Linux and Windows the spelling on disk is significant.
+  const std::string opened = folder.filePath(nfd).toStdString();
+#endif
+  const std::vector<std::string> entries = wam::qt::queueSiblingMediaFiles(opened);
   EXPECT(entries.size() == 2);
   EXPECT(!entries.empty() && entries.front() == opened);
 }

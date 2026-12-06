@@ -5,6 +5,7 @@
 #include "subtitle_sources.hpp"
 #include "test_seams.hpp"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QSet>
@@ -20,14 +21,19 @@ namespace {
 
 // Local files are queued as absolute paths, anything else as its URL.
 std::string entryFor(const QUrl &source) {
-  if (source.isLocalFile())
-    return QFileInfo(source.toLocalFile()).absoluteFilePath().toStdString();
+  if (source.isLocalFile()) {
+    QString path = QFileInfo(source.toLocalFile()).absoluteFilePath();
+#ifdef Q_OS_MACOS
+    path = path.normalized(QString::NormalizationForm_C);
+#endif
+    return path.toStdString();
+  }
   return source.toString(QUrl::FullyEncoded).toStdString();
 }
 
 QUrl urlFor(const std::string &entry) {
   const QString text = QString::fromStdString(entry);
-  return text.startsWith(QLatin1Char('/')) ? QUrl::fromLocalFile(text)
+  return QDir::isAbsolutePath(text) ? QUrl::fromLocalFile(text)
                                            : QUrl(text, QUrl::StrictMode);
 }
 
@@ -94,14 +100,17 @@ void PlayQueueController::followSource() {
     startScan(entry);
 }
 
-std::vector<std::string> nfcSiblingMediaFiles(const std::string &path) {
-  std::vector<std::string> entries = ::wam::siblingMediaFiles(path);
+std::vector<std::string> queueSiblingMediaFiles(const std::string &path) {
+  const auto file = QFileInfo(QString::fromStdString(path)).filesystemFilePath();
+  std::vector<std::string> entries = ::wam::siblingMediaFiles(file);
+#ifdef Q_OS_MACOS
   for (std::string &entry : entries)
     entry = QString::fromStdString(entry).normalized(QString::NormalizationForm_C).toStdString();
   std::sort(entries.begin(), entries.end(), [](const std::string &a, const std::string &b) {
     return ::wam::naturalLess(a, b);
   });
   entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
+#endif
   return entries;
 }
 
@@ -137,7 +146,7 @@ void PlayQueueController::listOffThread(
 void PlayQueueController::startScan(const std::string &path) {
   ++scans_in_flight_;
   const quint64 generation = scan_generation_;
-  listOffThread([path] { return nfcSiblingMediaFiles(path); },
+  listOffThread([path] { return queueSiblingMediaFiles(path); },
                 [generation, path](PlayQueueController &self, std::vector<std::string> entries) {
                   self.adoptScan(generation, path, std::move(entries));
                 });
@@ -347,8 +356,7 @@ int PlayQueueController::addUrls(const QList<QUrl> &urls) {
       continue;
     const QFileInfo info(url.toLocalFile());
     if (::wam::isQueueableMediaName(info.fileName().toStdString()))
-      entries.push_back(
-          info.absoluteFilePath().normalized(QString::NormalizationForm_C).toStdString());
+      entries.push_back(entryFor(url));
   }
   const int before = queue_.size();
   appendEntries(std::move(entries));
@@ -360,12 +368,14 @@ void PlayQueueController::addFolder(const QUrl &folder) {
     return;
   ++scans_in_flight_;
   emit changed();
-  const std::string path = QFileInfo(folder.toLocalFile()).absoluteFilePath().toStdString();
+  const auto path = QFileInfo(folder.toLocalFile()).filesystemAbsoluteFilePath();
   listOffThread(
       [path] {
         std::vector<std::string> entries = ::wam::folderMediaFiles(path);
+#ifdef Q_OS_MACOS
         for (std::string &entry : entries)
           entry = QString::fromStdString(entry).normalized(QString::NormalizationForm_C).toStdString();
+#endif
         return entries;
       },
       [](PlayQueueController &self, std::vector<std::string> entries) {

@@ -149,11 +149,11 @@ private:
   std::shared_ptr<Owner> owner_;
 };
 
-// wam::siblingMediaFiles with every path in Unicode NFC, sorted and
+// wam::siblingMediaFiles with macOS paths in Unicode NFC, sorted and
 // de-duplicated. Qt hands the opened file over in NFC while the directory
 // listing returns the bytes on disk (often NFD on macOS), so without this an
 // accented file name would appear twice. macOS file systems look names up
 // normalization-insensitively, so an NFC path still opens the file.
-[[nodiscard]] std::vector<std::string> nfcSiblingMediaFiles(const std::string &path);
+[[nodiscard]] std::vector<std::string> queueSiblingMediaFiles(const std::string &path);
 
 } // namespace wam::qt

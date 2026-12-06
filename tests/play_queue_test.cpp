@@ -221,10 +221,10 @@ void siblings() {
   fs::create_directories(dir / "sub.mkv");
   for (const char* name : {"ep10.mkv", "ep2.MP4", "ep1.wmv", ".hidden.mkv", "ep3.srt", "notes.txt",
                            "list.m3u", "caf\xC3\xA9.mov", "noext"})
-    std::ofstream(dir / name) << "x";
+    std::ofstream(dir / fs::u8path(name)) << "x";
   const std::vector<std::string> found = wam::siblingMediaFiles(dir / "ep2.MP4");
   std::vector<std::string> names;
-  for (const std::string& path : found) names.push_back(fs::path(path).filename().string());
+  for (const std::string& path : found) names.push_back(path.substr(path.rfind('/') + 1));
   EXPECT(names == (std::vector<std::string>{"caf\xC3\xA9.mov", "ep1.wmv", "ep2.MP4", "ep10.mkv"}));
   // A file the listing cannot see (gone, or unlisted) is still queued.
   EXPECT(wam::siblingMediaFiles(dir / "missing.mkv").size() == 5);

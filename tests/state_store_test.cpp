@@ -192,13 +192,17 @@ int main() {
   {
     wam::StateStore saved(path);
     saved.remember("last", 42);
+    wam::FileMemory remembered;
+    remembered.audio_track = 2;
+    remembered.subtitle = wam::FileMemory::Subtitle::Off;
+    saved.rememberFile("last", remembered);
     require(saved.save(), "save the truncation fixture");
     bool rejected_all = true;
     for (auto size = std::filesystem::file_size(path); size > 0; --size) {
       std::filesystem::resize_file(path, size - 1);
       wam::StateStore truncated(path);
       if (truncated.load() || !truncated.dirty() ||
-          !truncated.state().positions.empty()) {
+          !truncated.state().positions.empty() || !truncated.state().file_memories.empty()) {
         rejected_all = false;
         break;
       }
@@ -732,10 +736,16 @@ int main() {
                big.memoryFor("/" + folder + "/149"),
            "memories are capped by bytes, newest kept");
 
+#ifdef _WIN32
+    big.rememberQueue({"C:/Videos/first.mkv", "D:/Videos/second.mp4"}, 1);
+    expect(big.save() && big.load() && big.state().saved_queue.size() == 2 &&
+               big.state().saved_queue_current == 1, "drive-letter queue entries survive reopening");
+#endif
+
     // Clamps on load: out-of-range numbers are pulled into range.
     {
       std::ofstream clamp(path, std::ios::trunc);
-      clamp << "memory \"/m/c.mkv\" 900 7 2 500 -99 9000 99 \"\"\n"
+      clamp << "memory \"/m/c.mkv\" 9223372036854775807 7 2 2147483647 -99 9000 99 \"\"\n"
             << "memory \"/m/d.mkv\" -5 3 3 0 0 -7 0 \"../escape.srt\"\n";
     }
     wam::StateStore clamps(path);

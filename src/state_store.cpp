@@ -26,6 +26,15 @@ constexpr std::size_t kMaxRecords =
     StateStore::kMaxPositions + StateStore::kMaxFileMemories +
     StateStore::kMaxSavedQueue + 32U;
 
+// Two framing lines, up to seventeen settings and the recent-file list
+// must still fit when every variable-length cache is full.
+static_assert(kMaxRecords >= 19U + StateStore::kMaxRecentFiles + StateStore::kMaxPositions +
+                             StateStore::kMaxFileMemories + StateStore::kMaxSavedQueue);
+// Keep the existing full position snapshot writable, even when each source
+// byte needs escaping. save() also checks the actual combined snapshot size.
+static_assert(StateStore::kMaxFileBytes >= (StateStore::kMaxPositions + 19U) *
+                                           (2U * StateStore::kMaxSourceBytes + 128U));
+
 // What one memory costs against kMaxFileMemoryBytes: its key, its subtitle
 // file name and a fixed allowance for the numbers.
 std::size_t memoryBytes(const std::string& source, const FileMemory& memory) {
@@ -34,6 +43,16 @@ std::size_t memoryBytes(const std::string& source, const FileMemory& memory) {
 
 constexpr std::string_view kSnapshotHeader = "wam-state 1";
 constexpr std::string_view kSnapshotEnd = "end-state";
+
+// Qt stores Windows drive and UNC paths with forward slashes.
+bool absoluteQueuePath(std::string_view source) noexcept {
+#ifdef _WIN32
+  if (source.size() >= 3 && source[1] == ':' && source[2] == '/' &&
+      ((source[0] >= 'A' && source[0] <= 'Z') || (source[0] >= 'a' && source[0] <= 'z')))
+    return true;
+#endif
+  return source.starts_with('/');
+}
 
 bool lineSafeSource(std::string_view source) noexcept {
   return std::none_of(source.begin(), source.end(), [](char character) {
@@ -326,7 +345,7 @@ bool parseRecord(std::string_view line, PersistentState& state,
     if (state.saved_queue.size() == StateStore::kMaxSavedQueue) return false;
     std::string source;
     if (!parseQuotedSource(line, source) || source.empty() ||
-        !lineSafeSource(source) || source.front() != '/')
+        !lineSafeSource(source) || !absoluteQueuePath(source))
       return false;
     trim(line);
     if (!line.empty()) return false;
@@ -662,7 +681,7 @@ void StateStore::rememberQueue(const std::vector<std::string>& entries, int curr
   int kept_current = 0;
   for (std::size_t i = 0; i < entries.size(); ++i) {
     const std::string& source = entries[i];
-    if (source.empty() || source.front() != '/' || source.size() > kMaxSourceBytes ||
+    if (source.empty() || !absoluteQueuePath(source) || source.size() > kMaxSourceBytes ||
         !lineSafeSource(source))
       continue;
     if (static_cast<int>(i) == current) kept_current = static_cast<int>(kept.size());
