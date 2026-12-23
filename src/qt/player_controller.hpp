@@ -9,6 +9,8 @@
 #include "media/live_caption_feed.hpp"
 #include "playback_policy.hpp"
 #include "scroll_gesture.hpp"
+#include "state_store.hpp"
+#include "transport_math.hpp"
 
 #include <QObject>
 #include <QPointer>
@@ -38,6 +40,8 @@ class PlayerControllerTestAccess;
 class PlayerCoreTestAccess;
 #endif
 class SubtitleSources;
+class ChapterList;
+class AudioTrackList;
 
 } // namespace wam::qt
 
@@ -196,6 +200,52 @@ class PlayerController final : public QObject,
   // lastError, which QML still presents as a blocking dialog for genuine
   // failures where playback did not continue.
   Q_PROPERTY(QString lastNotice READ lastNotice NOTIFY lastNoticeChanged)
+  // The current media's chapters, [{start (seconds), title}], ascending, from
+  // whichever route plays it (see ChapterList), and the index of the one the
+  // playhead is in (-1 before the first chapter or with none).
+  Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
+  Q_PROPERTY(int currentChapter READ currentChapter NOTIFY currentChapterChanged)
+  // The A-B loop, in seconds; -1 while unset. Per window, cleared on every
+  // media change. See transport::abLoopShouldWrap for when it wraps.
+  Q_PROPERTY(double loopStart READ loopStart NOTIFY abLoopChanged)
+  Q_PROPERTY(double loopEnd READ loopEnd NOTIFY abLoopChanged)
+  // Seconds the subtitles are shifted by (positive: later), clamped to
+  // +-transport::kMaximumSubtitleDelaySeconds. Per window, reset on every
+  // media change. Native route: applied to the controller's own cue lookup;
+  // compatibility route: mpv's sub-delay.
+  Q_PROPERTY(double subtitleDelay READ subtitleDelay NOTIFY subtitleDelayChanged)
+  // The current media's audio tracks, [{id, label}] in file order (id is the
+  // index selectAudioTrack takes), from the engine that plays it: the native
+  // route's file inventory (AudioTrackList) or mpv's track-list. The active
+  // one is what the playing engine reports, -1 when there is none.
+  Q_PROPERTY(QVariantList audioTracks READ audioTracks NOTIFY audioTracksChanged)
+  Q_PROPERTY(int activeAudioTrack READ activeAudioTrack NOTIFY activeAudioTrackChanged)
+  // True while a native re-open for an audio track switch is in flight.
+  Q_PROPERTY(QString trackSwitchPicture READ trackSwitchPicture NOTIFY trackSwitchPictureChanged)
+  Q_PROPERTY(bool audioTrackSwitching READ audioTrackSwitching NOTIFY activeAudioTrackChanged)
+  // Seconds the audio is shifted by (positive: later), +-kMaximumAudioDelay,
+  // per window, reset on every media change. Only the compatibility route
+  // has a hook for it (mpv `audio-delay`): on the native route audio IS the
+  // master clock, so audioDelayAvailable is false there (docs/FEATURE_GAPS.md
+  // says what the engine would need).
+  Q_PROPERTY(double audioDelay READ audioDelay NOTIFY audioDelayChanged)
+  Q_PROPERTY(bool audioDelayAvailable READ audioDelayAvailable NOTIFY audioDelayChanged)
+  // View > Rotate / Flip, per window, reset on every media change: the
+  // viewer's clockwise turn (0/90/180/270, on top of the track's own) and
+  // mirrors. videoDisplaySize already shows a quarter turn transposed, so the
+  // window's aspect lock and hug follow it. Native route: the display layer's
+  // transform (MacWindowChrome::setVideoTransform); compatibility route:
+  // mpv's video-rotate and an hflip/vflip vf chain.
+  Q_PROPERTY(int videoRotation READ videoRotation NOTIFY videoTransformChanged)
+  Q_PROPERTY(bool videoFlipHorizontal READ videoFlipHorizontal NOTIFY videoTransformChanged)
+  Q_PROPERTY(bool videoFlipVertical READ videoFlipVertical NOTIFY videoTransformChanged)
+  // Playback > Deinterlace: mpv's deinterlace on the compatibility route.
+  // The native route has no deinterlacer (VideoToolbox does not), so QML
+  // disables the command there with the reason.
+  Q_PROPERTY(bool deinterlace READ deinterlace NOTIFY videoTransformChanged)
+  // Whether the native route plays the current file (else mpv does, or
+  // nothing is open).
+  Q_PROPERTY(bool nativeRoute READ nativeRouteActive NOTIFY routeStateChanged)
 
 public:
   // What one wheel event over the video surface was spent on. Returned as an
@@ -291,6 +341,26 @@ public:
   [[nodiscard]] QString captionStatus() const { return caption_status_; }
   [[nodiscard]] QString lastError() const { return last_error_; }
   [[nodiscard]] QString lastNotice() const { return last_notice_; }
+  [[nodiscard]] QVariantList chapters() const;
+  [[nodiscard]] int currentChapter() const { return current_chapter_; }
+  [[nodiscard]] double loopStart() const { return ab_loop_.a; }
+  [[nodiscard]] double loopEnd() const { return ab_loop_.active() ? ab_loop_.b : -1.0; }
+  // How many times the loop has wrapped since it was set (test seam).
+  [[nodiscard]] int abLoopWraps() const { return ab_loop_wraps_; }
+  [[nodiscard]] double subtitleDelay() const { return subtitle_delay_; }
+  [[nodiscard]] QVariantList audioTracks() const;
+  [[nodiscard]] int activeAudioTrack() const { return active_audio_track_; }
+  [[nodiscard]] QString trackSwitchPicture() const { return track_switch_picture_; }
+  [[nodiscard]] bool audioTrackSwitching() const { return audio_switch_.has_value(); }
+  static constexpr double kMaximumAudioDelay = 10.0;
+  [[nodiscard]] double audioDelay() const { return audio_delay_; }
+  [[nodiscard]] bool audioDelayAvailable() const;
+  // The native id of audio track `index` (AudioTrackInfo::nativeId), 0 when
+  // none is known.
+  [[nodiscard]] std::uint64_t audioTrackNativeId(int index) const;
+  // What the per-file memory keeps for the current file right now (the
+  // window stores it on fileMemoryChanged).
+  [[nodiscard]] ::wam::FileMemory fileMemory() const;
 
   void setSource(const QUrl &source);
 
@@ -315,6 +385,59 @@ public:
   // first if the transport is running, which is the editor convention for
   // "." / ",". Exactness rules live in stepFrame's definition.
   Q_INVOKABLE void stepFrame(int direction);
+  // Chapter navigation through seekTo, so it serves both routes. Each returns
+  // the chapter it went to, or -1 when there was nowhere to go. Previous
+  // restarts the current chapter when more than 2 s into it, else goes to
+  // the one before (media::chapters::previousChapterIndex).
+  Q_INVOKABLE int nextChapter();
+  Q_INVOKABLE int previousChapter();
+  Q_INVOKABLE int seekToChapter(int index);
+  // Go to Time: seeks to `text` ("1:02:03.5", "2:03", "93", "93.25"; see
+  // transport::parseTimecode), clamped to the duration. False, without
+  // seeking, when there is no media or the text is not a time.
+  Q_INVOKABLE bool goToTime(const QString &text);
+  // "Set Loop Start/End": no loop -> A at the playhead; A -> B (a B before A
+  // swaps); a loop -> cleared. Returns what it did: 0 cleared, 1 start set,
+  // 2 loop set, 3 refused (B within transport::kMinimumLoopSeconds of A).
+  Q_INVOKABLE int cycleAbLoop();
+  Q_INVOKABLE void clearAbLoop();
+  Q_INVOKABLE void setSubtitleDelay(double seconds);
+  // Selects audio track `index` of audioTracks. mpv switches `aid`; the
+  // native route, which admits one audio track at open, re-opens the file at
+  // the current position and play state with that track preferred, then
+  // reports (a notice, and the radio mark back on the playing track) when
+  // the new session did not take it.
+  Q_INVOKABLE void selectAudioTrack(int index);
+  // The app's output device (AudioOutputModel): mpv's `audio-device` and
+  // the native output's AudioDeviceID. A native session playing on another
+  // device is re-opened where it is so the change is heard now.
+  void setAudioOutput(const QString &mpvDevice, std::uint32_t nativeDevice);
+  // A notice about the output device (it left, it came back).
+  void noteAudioOutput(const QString &notice) { setLastNotice(notice); }
+  // A no-op (beyond resetting to 0) while audioDelayAvailable is false.
+  Q_INVOKABLE void setAudioDelay(double seconds);
+  Q_INVOKABLE void adjustAudioDelay(double delta) { setAudioDelay(audio_delay_ + delta); }
+  // Several videos dropped with subtitle files (PlayQueueController): the
+  // files matched to the entry just opened, attached like a single drop's.
+  void setDroppedSubtitles(std::vector<std::filesystem::path> files) {
+    pending_dropped_subtitles_ = std::move(files);
+  }
+  // A notice from a collaborator (the queue) in the window's notice toast.
+  void announce(const QString &notice) { setLastNotice(notice); }
+  [[nodiscard]] int videoRotation() const { return video_rotation_; }
+  [[nodiscard]] bool videoFlipHorizontal() const { return video_flip_h_; }
+  [[nodiscard]] bool videoFlipVertical() const { return video_flip_v_; }
+  [[nodiscard]] bool deinterlace() const { return deinterlace_; }
+  // quarterTurns clockwise (negative: counter-clockwise).
+  Q_INVOKABLE void rotateVideo(int quarterTurns);
+  Q_INVOKABLE void flipVideo(bool horizontal);
+  Q_INVOKABLE void resetVideoTransform();
+  Q_INVOKABLE void setDeinterlace(bool enabled);
+  // What mpv holds for the transform (the seam's record); empty on native.
+  [[nodiscard]] QVariantMap mpvVideoTransformState() const;
+  Q_INVOKABLE void adjustSubtitleDelay(double delta) {
+    setSubtitleDelay(subtitle_delay_ + delta);
+  }
   Q_INVOKABLE void toggleMute();
   Q_INVOKABLE void setMuted(bool muted);
   Q_INVOKABLE void setVolume(double volume);
@@ -347,6 +470,11 @@ public:
   Q_INVOKABLE void selectSubtitleTrack(int id);
   // Adds a subtitle file as a source and selects it.
   Q_INVOKABLE bool loadSubtitleFile(const QUrl &file);
+  // Files dropped on the window. Subtitle files (.srt .vtt .ass .ssa) are
+  // split from the rest: the first other file is opened as media and the
+  // subtitles attach to it once it is loaded; with no other file they attach
+  // to the media already playing here.
+  Q_INVOKABLE bool openDropped(const QList<QUrl> &files);
   void setPreservePitch(bool preserve);
   Q_INVOKABLE void setTrimIn(double seconds);
   Q_INVOKABLE void setTrimOut(double seconds);
@@ -361,6 +489,20 @@ public:
   // Normalized source coordinates; the rectangle is clamped into the frame
   // and to a workable minimum size on the way in.
   Q_INVOKABLE void setCrop(double x, double y, double width, double height);
+
+  // Save Screenshot / Copy Screenshot: the video frame on screen, without
+  // subtitles or controls, at the display size. Saved as "<title>
+  // <hh-mm-ss.mmm>.png" on the Desktop (screenshot.hpp), never overwriting;
+  // the outcome is a notice either way. Native route: the newest frame the
+  // video output admitted (exact while paused). Compatibility route: mpv's
+  // screenshot-to-file of its current frame.
+  Q_INVOKABLE void saveScreenshot();
+  Q_INVOKABLE void copyScreenshot();
+  // The last screenshot written by Save Screenshot, empty until one is.
+  [[nodiscard]] QString lastScreenshotPath() const { return last_screenshot_path_; }
+  // Media Info: rows of {label, value} describing the file and how it is
+  // playing, read from whichever engine plays it (media_info.hpp).
+  Q_INVOKABLE QVariantList mediaInfo() const;
 
   // The live closed-caption tap this window's native session feeds.
   [[nodiscard]] const std::shared_ptr<media::captions::LiveCaptionFeed> &
@@ -431,6 +573,24 @@ signals:
   void captionStatusChanged();
   void lastErrorChanged();
   void lastNoticeChanged();
+  void chaptersChanged();
+  void currentChapterChanged();
+  void abLoopChanged();
+  void subtitleDelayChanged();
+  void audioTracksChanged();
+  void activeAudioTrackChanged();
+  void trackSwitchPictureChanged();
+  // Something the per-file memory keeps changed for a loaded local file,
+  // and no remembered choice is still waiting to be restored.
+  void fileMemoryChanged();
+  void audioDelayChanged();
+  void videoTransformChanged();
+  void routeStateChanged();
+  // `source` played to its end: the end arrived while the user's intent was
+  // to play. Reaching the end by seeking there while paused does not count
+  // (Play at the last frame restarts the file instead). Queued, so a handler
+  // may open the next file without re-entering the engine that reported it.
+  void endReached(const QUrl &source);
 
   // The QML shell owns platform dialogs/window state. These requests keep the
   // playback core independent of Qt Widgets and native-window assumptions.
@@ -689,6 +849,9 @@ private:
   // it. Idempotent and cheap to call again; it does nothing when the route and
   // the media have not changed since the last successful build.
   void refreshSubtitleSources() override;
+  void refreshEngineChapters() override;
+  void updateCurrentChapter();
+  void checkAbLoop();
   void buildMpvSubtitleSources();
   void buildNativeSubtitleSources();
   void applySubtitleDefaultPolicy();
@@ -704,7 +867,15 @@ private:
   [[nodiscard]] bool nativeRouteActive() const;
   // Adds a sidecar subtitle file on whichever route is live and selects it.
   bool attachSubtitleSource(const std::filesystem::path &path, int origin,
-                            const QString &label);
+                            const QString &label, bool select = true);
+  // Once per media, on the first subtitle-list build: same-folder sidecars
+  // (SubtitleSources::findSidecars) are attached and the exact-stem one is
+  // selected.
+  void attachSidecarSubtitles();
+  QUrl sidecars_attached_for_;
+  // Subtitle files dropped together with the media being opened; attached
+  // with the sidecars once its subtitle list is first built.
+  std::vector<std::filesystem::path> pending_dropped_subtitles_;
   [[nodiscard]] bool engineReady() const override;
   [[nodiscard]] std::uint64_t requestSerial() const override {
     return request_serial_;
@@ -721,6 +892,10 @@ private:
   void applyObservedRate(double rate) override;
   void applyObservedPreservePitch(bool preserve) override { preserve_pitch_ = preserve; }
   void applyObservedSubtitleText(const QString &text) override;
+  void mpvScreenshotFinished(std::uint64_t id, int error) override;
+  void captureScreenshot(bool copy);
+  void deliverScreenshot(const QImage &image, bool copy, const QString &title,
+                         double position);
   void setRequestedSource(const QUrl &source) override {
     requested_source_ = source;
   }
@@ -745,6 +920,7 @@ private:
   void updateIdle(bool idle) override;
   void updateLoading(bool loading) override;
   void updateEof(bool eof_reached) override;
+  void noteEofEdge(bool was_reached);
   void updateDuration(double duration) override;
   // The native route's presentable ceiling (NativeMediaSession::
   // seekCeilingSeconds); 0 while no native session is prepared. Read only by
@@ -822,6 +998,75 @@ private:
   // job on success, so the committed cues keep arriving after it ends.
   std::shared_ptr<CaptionLiveBridge> caption_live_bridge_;
   std::unique_ptr<SubtitleSources> subtitles_;
+  std::unique_ptr<ChapterList> chapters_;
+  // --- audio tracks (player_controller_audio.cpp) -------------------------
+  struct AudioTrackEntry {
+    QString label;
+    std::int64_t mpvAid = 0;
+    std::uint64_t nativeId = 0;
+    bool operator==(const AudioTrackEntry &) const = default;
+  };
+  std::unique_ptr<AudioTrackList> audio_list_;
+  std::vector<AudioTrackEntry> audio_tracks_;
+  int active_audio_track_ = -1;
+  // A native audio-track re-open in flight: what was asked for, and where
+  // and how the file was playing.
+  struct AudioSwitch {
+    int index = -1;
+    std::uint64_t nativeId = 0;
+    double position = 0.0;
+    bool paused = false;
+  };
+  void clearTrackSwitchPicture();
+  QString track_switch_picture_;
+  quint64 track_switch_serial_ = 0;
+  std::optional<AudioSwitch> audio_switch_;
+  bool initial_audio_choice_ = true;
+  double audio_delay_ = 0.0;
+  bool audio_delay_available_ = false;
+  void applyMpvAudioDelay();
+  void resetAudioTracksForMediaChange();
+  void refreshAudioTracks();
+  void finishNativeAudioSwitch();
+  // Re-opens the native session at the current position and play state,
+  // preferring audio track `index` (nativeId 0: no preference, no check).
+  bool reopenNative(int index, std::uint64_t nativeId);
+  QString mpv_audio_device_ = QStringLiteral("auto");
+  std::uint32_t native_output_device_ = 0;
+  // The device the current native session was opened with.
+  std::uint32_t session_output_device_ = 0;
+  // --- per-file memory (player_controller_audio.cpp) ----------------------
+  // The memory read at open(), and which parts still wait for the file's
+  // lists (the audio tracks, the subtitle sources and their sidecars).
+  struct PendingMemory {
+    std::string key;
+    ::wam::FileMemory memory;
+    bool audio = false;
+    bool subtitle = false;
+  };
+  std::optional<PendingMemory> pending_memory_;
+  // Reads the memory for `source`, applies volume/speed (when their
+  // preferences are on) and returns the native audio preference.
+  std::optional<std::uint64_t> beginMemoryRestore(const QUrl &source);
+  void restoreRememberedDelay();
+  void restoreRememberedSubtitle();
+  void noteFileMemoryChange();
+  int current_chapter_ = -1;
+  transport::AbLoop ab_loop_;
+  double ab_previous_position_ = 0.0;
+  int ab_loop_wraps_ = 0;
+  double subtitle_delay_ = 0.0;
+  void applyMpvSubtitleDelay();
+  int video_rotation_ = 0;
+  bool video_flip_h_ = false;
+  bool video_flip_v_ = false;
+  bool deinterlace_ = false;
+  bool published_native_route_ = false;
+  // The display size the engine stated, before the viewer's turn.
+  media::MediaDisplaySize engine_video_display_size_{};
+  void publishVideoDisplaySize();
+  void applyMpvVideoTransform();
+  void publishRouteState();
   // The live closed-caption tap the native video consumer feeds for this
   // window. Owned here so it outlives any one session; handed to the session
   // at creation.
@@ -873,6 +1118,10 @@ private:
   std::optional<bool> requested_paused_;
   bool idle_ = true;
   bool eof_reached_ = false;
+  // The user's last transport intent: true after open/play, false after
+  // pause. Engines report paused at the end on both routes, so this, not
+  // paused_, says whether an end was a play-through (endReached).
+  bool play_intent_ = true;
   bool muted_ = false;
   bool captions_visible_ = true;
   bool preserve_pitch_ = true;
@@ -909,6 +1158,16 @@ private:
     bool download_prompted = false;
   };
   std::optional<CaptionJob> caption_job_;
+  // A compatibility-route screenshot mpv is writing to `staging`.
+  struct PendingScreenshot {
+    std::uint64_t id = 0;
+    QString staging;
+    bool copy = false;
+    QString title;
+    double position = 0.0;
+  };
+  std::optional<PendingScreenshot> pending_screenshot_;
+  QString last_screenshot_path_;
   // See beginTeardown(): silences user-facing errors once this controller's
   // window is on its way out.
   bool tearing_down_ = false;

@@ -2795,6 +2795,13 @@ void QtGlVideoItem::submitTrackedFrame(FrameLease frame,
   }
 }
 
+std::optional<FrameLease> QtGlVideoItem::retainNewestFrame() const {
+  QMutexLocker lock(&state_->mutex);
+  if (state_->generationOpen && state_->latestFrame)
+    return state_->latestFrame->tryClone();
+  return std::nullopt;
+}
+
 void QtGlVideoItem::flush(std::uint64_t nextGeneration) noexcept {
   try {
     {

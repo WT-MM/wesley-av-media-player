@@ -480,6 +480,15 @@ class NativeTrackedVideoOutput {
   // geometry is idempotent.
   [[nodiscard]] virtual bool applyPresentationGeometry(
       media::MediaDisplaySize displaySize, int quarterTurnDegrees) noexcept = 0;
+
+  // On demand, never per frame: a lease on the newest frame this output
+  // admitted for display (the exact frame on screen while paused), cloned
+  // under the output's own lock. Empty when the output holds none or keeps
+  // no frame it can hand out (the default).
+  [[nodiscard]] virtual std::optional<FrameLease> retainNewestFrame()
+      const noexcept {
+    return std::nullopt;
+  }
 };
 
 }  // namespace wam::macos

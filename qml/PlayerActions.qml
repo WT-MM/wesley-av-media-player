@@ -25,6 +25,8 @@ QtObject {
     readonly property var controller: hasWindow ? window.controller : null
     readonly property bool mediaLoaded: hasWindow && controller.hasMedia
     readonly property bool fullScreen: hasWindow && window.visibility === Window.FullScreen
+    // The window's play queue (src/qt/play_queue_controller.hpp).
+    readonly property var queue: hasWindow ? window.queue : null
 
     component Command: QtObject {
         property string text
@@ -205,7 +207,7 @@ QtObject {
     readonly property Command leaveFullScreen: Command {
         key: "Escape"
         scope: "window"
-        enabled: actions.fullScreen && !actions.window.quickEditOpen
+        enabled: actions.fullScreen && !actions.window.quickEditOpen && !actions.window.goToTimeOpen
         onActivated: {
             actions.window.visibility = Window.Windowed;
             actions.window.revealControls();
@@ -276,11 +278,406 @@ QtObject {
         onActivated: actions.window.close()
     }
 
+    // Chapters (Playback > Chapters). Their keys are Cmd-Shift-Right/Left,
+    // QuickTime's, set as menu key equivalents in AppMenuBar.qml. Both go
+    // through seekTo, so both routes serve them; the OSD names where it went.
+    readonly property bool hasChapters: actions.mediaLoaded && actions.controller.chapters.length > 0
+    // AppKit delivers menu key equivalents even into text fields, where
+    // Cmd-Shift-Left/Right select to the line's start/end: stand down while
+    // one of the window's fields can have focus.
+    readonly property bool chapterKeysFree: actions.hasChapters && !actions.window.goToTimeOpen
+        && !actions.window.quickEditOpen && !actions.window.mediaInfoOpen
+    readonly property Command nextChapter: Command {
+        text: "Next Chapter"
+        enabled: actions.chapterKeysFree
+        onActivated: actions.window.showChapterOsd(actions.controller.nextChapter())
+    }
+    readonly property Command previousChapter: Command {
+        text: "Previous Chapter"
+        enabled: actions.chapterKeysFree
+        onActivated: actions.window.showChapterOsd(actions.controller.previousChapter())
+    }
+    // Cmd-J, VLC's, as a menu key equivalent (AppMenuBar.qml).
+    readonly property Command goToTime: Command {
+        text: "Go to Time…"
+        enabled: actions.mediaLoaded
+        onActivated: actions.window.showGoToTime()
+    }
+    // A-B loop. "L" (free here; mpv's is lower-case l) cycles A -> B ->
+    // cleared. Playback wraps to A at B on both routes (the controller
+    // seeks); a manual seek outside the loop keeps it, as mpv does.
+    readonly property bool loopHasStart: actions.hasWindow && actions.controller.loopStart >= 0
+    readonly property bool loopActive: actions.hasWindow && actions.controller.loopEnd >= 0
+    readonly property Command setLoopPoint: Command {
+        text: actions.loopActive ? "Clear A–B Loop" : actions.loopHasStart ? "Set Loop End" : "Set Loop Start"
+        key: "L"
+        keyCode: Qt.Key_L
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.mediaLoaded
+        onActivated: actions.window.showLoopOsd(actions.controller.cycleAbLoop())
+    }
+    readonly property Command clearLoop: Command {
+        text: "Clear A–B Loop"
+        enabled: actions.mediaLoaded && actions.loopHasStart
+        onActivated: {
+            actions.controller.clearAbLoop();
+            actions.window.showLoopOsd(0);
+        }
+    }
+    // Subtitle delay, 100 ms a press within +-60 s. VLC's G/H would collide
+    // with Hide and Pause All (H), so these are mpv's: Z earlier, X later.
+    function subtitleDelayLabel(seconds) {
+        const tenths = Math.round(seconds * 10) / 10;
+        return (tenths > 0 ? "+" : tenths < 0 ? "−" : "") + Math.abs(tenths).toFixed(1) + " s";
+    }
+    readonly property Command subtitleDelayLater: Command {
+        text: "Subtitle Delay +100 ms"
+        key: "X"
+        keyCode: Qt.Key_X
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.mediaLoaded
+        onActivated: {
+            actions.controller.adjustSubtitleDelay(0.1);
+            actions.window.showSubtitleDelayOsd();
+        }
+    }
+    readonly property Command subtitleDelayEarlier: Command {
+        text: "Subtitle Delay −100 ms"
+        key: "Z"
+        keyCode: Qt.Key_Z
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.mediaLoaded
+        onActivated: {
+            actions.controller.adjustSubtitleDelay(-0.1);
+            actions.window.showSubtitleDelayOsd();
+        }
+    }
+    readonly property Command subtitleDelayReset: Command {
+        text: actions.hasWindow && actions.controller.subtitleDelay !== 0
+            ? "Reset Subtitle Delay (" + actions.subtitleDelayLabel(actions.controller.subtitleDelay) + ")"
+            : "Reset Subtitle Delay"
+        enabled: actions.mediaLoaded && actions.controller.subtitleDelay !== 0
+        onActivated: {
+            actions.controller.setSubtitleDelay(0);
+            actions.window.showSubtitleDelayOsd();
+        }
+    }
+    // Audio delay, 100 ms a press within +-10 s: K later, J earlier (VLC's
+    // pair; free here). Only the compatibility route can shift audio; on the
+    // native route the Audio menu says why instead.
+    readonly property bool audioDelayAvailable: actions.mediaLoaded && actions.controller.audioDelayAvailable
+    readonly property Command nextAudioTrack: Command {
+        text: "Next Audio Track"
+        key: "A"
+        keyCode: Qt.Key_A
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.mediaLoaded && !actions.controller.audioTrackSwitching && actions.controller.audioTracks.length > 1
+        onActivated: {
+            const c = actions.controller;
+            const next = (c.activeAudioTrack + 1) % c.audioTracks.length;
+            actions.window.showAudioTrackOsd(next);
+            c.selectAudioTrack(next);
+        }
+    }
+    readonly property Command nextSubtitleTrack: Command {
+        text: "Next Subtitle Track"
+        key: "S"
+        keyCode: Qt.Key_S
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.mediaLoaded && actions.controller.subtitleTracks.length > 0
+        onActivated: {
+            const c = actions.controller;
+            const tracks = c.subtitleTracks;
+            const next = tracks.findIndex(track => track.id === c.activeSubtitleTrack) + 1;
+            const track = tracks[next];
+            c.selectSubtitleTrack(track ? track.id : -1);
+            actions.window.showSubtitleTrackOsd(track ? track.label : "Off");
+        }
+    }
+
+    readonly property Command audioDelayLater: Command {
+        text: "Audio Delay +100 ms"
+        key: "K"
+        keyCode: Qt.Key_K
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.audioDelayAvailable
+        onActivated: {
+            actions.controller.adjustAudioDelay(0.1);
+            actions.window.showAudioDelayOsd();
+        }
+    }
+    readonly property Command audioDelayEarlier: Command {
+        text: "Audio Delay −100 ms"
+        key: "J"
+        keyCode: Qt.Key_J
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.audioDelayAvailable
+        onActivated: {
+            actions.controller.adjustAudioDelay(-0.1);
+            actions.window.showAudioDelayOsd();
+        }
+    }
+    readonly property Command audioDelayReset: Command {
+        text: actions.hasWindow && actions.controller.audioDelay !== 0
+            ? "Reset Audio Delay (" + actions.subtitleDelayLabel(actions.controller.audioDelay) + ")"
+            : "Reset Audio Delay"
+        enabled: actions.audioDelayAvailable && actions.controller.audioDelay !== 0
+        onActivated: {
+            actions.controller.setAudioDelay(0);
+            actions.window.showAudioDelayOsd();
+        }
+    }
+    // Next File / Previous File: ">" and "<", mpv's playlist keys, beside the
+    // "." / "," frame step. Both are disabled at the queue's ends unless
+    // Repeat All wraps. Previous File more than three seconds into a file
+    // restarts it instead (PlayQueueController::kRestartThresholdSeconds).
+    readonly property Command nextFile: Command {
+        text: "Next File"
+        key: ">"
+        keyInMenu: true
+        scope: "window"
+        autoRepeat: false
+        enabled: actions.hasWindow && actions.queue.canNext
+        onActivated: {
+            actions.queue.next();
+            actions.window.revealControls();
+        }
+    }
+    readonly property Command previousFile: Command {
+        text: "Previous File"
+        key: "<"
+        keyInMenu: true
+        scope: "window"
+        autoRepeat: false
+        enabled: actions.hasWindow && actions.queue.canPrevious
+        onActivated: {
+            actions.queue.previous();
+            actions.window.revealControls();
+        }
+    }
+    // Per window, radio items in the Playback menu.
+    readonly property Command repeatOff: Command {
+        text: "Repeat Off"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.queue.repeatMode === 0
+        onActivated: actions.queue.repeatMode = 0
+    }
+    readonly property Command repeatOne: Command {
+        text: "Repeat One"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.queue.repeatMode === 1
+        onActivated: actions.queue.repeatMode = 1
+    }
+    readonly property Command repeatAll: Command {
+        text: "Repeat All"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.queue.repeatMode === 2
+        onActivated: actions.queue.repeatMode = 2
+    }
+
+    readonly property Command floatOnTop: Command {
+        text: "Float on Top"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.window.floatOnTop
+        onActivated: actions.window.toggleFloatOnTop()
+    }
+
+    // The frame on screen, without subtitles or controls. Menu key
+    // equivalents (AppMenuBar.qml): Cmd-Option-S, VLC's, and Cmd-Option-C.
+    readonly property bool hasVideo: actions.mediaLoaded && !actions.controller.loading
+        && actions.controller.videoDisplaySize.width > 0
+    // The native scene-graph presentation (WAM_PRESENTATION=scenegraph) keeps
+    // no frame to read back, so there the commands are disabled and say why.
+    readonly property bool screenshotUnavailable: actions.mediaLoaded && actions.controller.nativeRoute
+        && !layerPresentation
+    readonly property Command saveScreenshot: Command {
+        text: actions.screenshotUnavailable ? "Save Screenshot (unavailable with scene-graph presentation)"
+                                            : "Save Screenshot"
+        enabled: actions.hasVideo && !actions.screenshotUnavailable
+        onActivated: actions.controller.saveScreenshot()
+    }
+    readonly property Command copyScreenshot: Command {
+        text: actions.screenshotUnavailable ? "Copy Screenshot (unavailable with scene-graph presentation)"
+                                            : "Copy Screenshot"
+        enabled: actions.hasVideo && !actions.screenshotUnavailable
+        onActivated: actions.controller.copyScreenshot()
+    }
+
+    // The Media Info card (MediaInfoPanel.qml); Cmd-I in the menu.
+    readonly property Command mediaInfo: Command {
+        text: "Media Info"
+        enabled: actions.mediaLoaded
+        checkable: true
+        checked: actions.hasWindow && actions.window.mediaInfoOpen
+        onActivated: actions.window.toggleMediaInfo()
+    }
+    readonly property Command closeMediaInfo: Command {
+        key: "Escape"
+        keyCode: Qt.Key_Escape
+        scope: "stage"
+        enabled: actions.hasWindow && actions.window.mediaInfoOpen
+        onActivated: actions.window.closeMediaInfo()
+    }
+
+    // The queue panel (QueuePanel.qml). Q is free here; View > Queue.
+    readonly property Command queuePanel: Command {
+        text: "Queue"
+        key: "Q"
+        keyCode: Qt.Key_Q
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.window.queuePanelOpen
+        onActivated: actions.window.toggleQueuePanel()
+    }
+
+    // Text subtitle size and position, app-wide and persisted (AppSettings).
+    // "=" / "-" are free stage keys; Shift-Up/Down are window keys that
+    // stand down while a text field can have focus (they select text there).
+    // Both routes draw text subtitles in Main.qml's subtitle layer, so these
+    // act the same on each; bitmap subtitles keep their authored size and
+    // place.
+    readonly property bool subtitleFieldsClosed: actions.hasWindow && !actions.window.goToTimeOpen
+        && !actions.window.quickEditOpen && !actions.window.mediaInfoOpen
+    function stepSubtitleScale(steps) {
+        appSettings.subtitleScale = appSettings.subtitleScale + steps * appSettings.subtitleScaleStep;
+        actions.window.showSubtitleAppearanceOsd("size");
+    }
+    function stepSubtitleRaise(steps) {
+        appSettings.subtitleRaise = appSettings.subtitleRaise + steps * appSettings.subtitleRaiseStep;
+        actions.window.showSubtitleAppearanceOsd("position");
+    }
+    readonly property Command subtitleBigger: Command {
+        text: "Bigger Subtitles"
+        key: "="
+        keyCode: Qt.Key_Equal
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.hasWindow && appSettings.subtitleScale < appSettings.maximumSubtitleScale
+        onActivated: actions.stepSubtitleScale(1)
+    }
+    readonly property Command subtitleSmaller: Command {
+        text: "Smaller Subtitles"
+        key: "-"
+        keyCode: Qt.Key_Minus
+        keyInMenu: true
+        scope: "stage"
+        enabled: actions.hasWindow && appSettings.subtitleScale > appSettings.minimumSubtitleScale
+        onActivated: actions.stepSubtitleScale(-1)
+    }
+    readonly property Command subtitleSizeReset: Command {
+        text: actions.hasWindow && appSettings.subtitleScale !== 100
+            ? "Reset Subtitle Size (" + appSettings.subtitleScale + "%)" : "Reset Subtitle Size"
+        enabled: actions.hasWindow && appSettings.subtitleScale !== 100
+        onActivated: {
+            appSettings.subtitleScale = 100;
+            actions.window.showSubtitleAppearanceOsd("size");
+        }
+    }
+    readonly property Command subtitleRaise: Command {
+        text: "Raise Subtitles"
+        key: "Shift+Up"
+        keyName: "Shift-Up Arrow"
+        keyInMenu: true
+        scope: "window"
+        enabled: actions.subtitleFieldsClosed && appSettings.subtitleRaise < appSettings.maximumSubtitleRaise
+        onActivated: actions.stepSubtitleRaise(1)
+    }
+    readonly property Command subtitleLower: Command {
+        text: "Lower Subtitles"
+        key: "Shift+Down"
+        keyName: "Shift-Down Arrow"
+        keyInMenu: true
+        scope: "window"
+        enabled: actions.subtitleFieldsClosed && appSettings.subtitleRaise > 0
+        onActivated: actions.stepSubtitleRaise(-1)
+    }
+    readonly property Command subtitlePositionReset: Command {
+        text: "Reset Subtitle Position"
+        enabled: actions.hasWindow && appSettings.subtitleRaise > 0
+        onActivated: {
+            appSettings.subtitleRaise = 0;
+            actions.window.showSubtitleAppearanceOsd("position");
+        }
+    }
+
+    // View > Rotate / Flip (QuickTime's keys, Cmd-L/Cmd-R and Cmd-Shift-H/V,
+    // set in AppMenuBar.qml). Per window, reset when another file opens.
+    // The native scene-graph presentation (WAM_PRESENTATION=scenegraph)
+    // cannot turn its picture, so the commands say so there.
+    readonly property bool transformUnavailable: actions.screenshotUnavailable
+    function transformText(label) {
+        return actions.transformUnavailable ? label + " (unavailable with scene-graph presentation)" : label;
+    }
+    readonly property bool canTransform: actions.hasVideo && !actions.transformUnavailable
+    readonly property Command rotateLeft: Command {
+        text: actions.transformText("Rotate Left")
+        enabled: actions.canTransform
+        onActivated: actions.controller.rotateVideo(-1)
+    }
+    readonly property Command rotateRight: Command {
+        text: actions.transformText("Rotate Right")
+        enabled: actions.canTransform
+        onActivated: actions.controller.rotateVideo(1)
+    }
+    readonly property Command flipHorizontal: Command {
+        text: actions.transformText("Flip Horizontal")
+        enabled: actions.canTransform
+        checkable: true
+        checked: actions.hasWindow && actions.controller.videoFlipHorizontal
+        onActivated: actions.controller.flipVideo(true)
+    }
+    readonly property Command flipVertical: Command {
+        text: actions.transformText("Flip Vertical")
+        enabled: actions.canTransform
+        checkable: true
+        checked: actions.hasWindow && actions.controller.videoFlipVertical
+        onActivated: actions.controller.flipVideo(false)
+    }
+    readonly property Command resetTransform: Command {
+        text: "Reset Rotation and Flip"
+        enabled: actions.hasWindow && (actions.controller.videoRotation !== 0
+            || actions.controller.videoFlipHorizontal || actions.controller.videoFlipVertical)
+        onActivated: actions.controller.resetVideoTransform()
+    }
+    // mpv's deinterlacer on the compatibility route. The native route has
+    // none (VideoToolbox decodes fields as they are), so it is disabled there
+    // and says why.
+    readonly property Command deinterlace: Command {
+        text: actions.mediaLoaded && actions.controller.nativeRoute
+            ? "Deinterlace (compatibility route only)" : "Deinterlace"
+        enabled: actions.mediaLoaded && !actions.controller.nativeRoute
+        checkable: true
+        checked: actions.hasWindow && actions.controller.deinterlace
+        onActivated: actions.controller.setDeinterlace(!actions.controller.deinterlace)
+    }
+
     readonly property var all: [
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
         leaveFullScreen, actualSize, fitToScreen, fillScreenPadded, windowHugsVideo, vivid,
-        theater, hideAndPauseAll, closeWindow
+        theater, hideAndPauseAll, closeWindow,
+        nextChapter, previousChapter, goToTime, setLoopPoint, clearLoop,
+        subtitleDelayLater, subtitleDelayEarlier, subtitleDelayReset,
+        nextFile, previousFile, repeatOff, repeatOne, repeatAll,
+        floatOnTop,
+        saveScreenshot, copyScreenshot, mediaInfo, closeMediaInfo,
+        nextAudioTrack, nextSubtitleTrack, audioDelayLater, audioDelayEarlier, audioDelayReset,
+        queuePanel,
+        subtitleBigger, subtitleSmaller, subtitleSizeReset, subtitleRaise, subtitleLower, subtitlePositionReset,
+        rotateLeft, rotateRight, flipHorizontal, flipVertical, resetTransform, deinterlace
     ]
     readonly property var windowKeyed: all.filter(command => command.scope === "window")
 

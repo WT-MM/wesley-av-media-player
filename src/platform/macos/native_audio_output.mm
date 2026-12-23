@@ -360,7 +360,17 @@ class RenderGateGuard final {
   std::atomic_flag &gate_;
 };
 
+std::atomic<AudioDeviceID> gOutputDevice{0};
+
 }  // namespace
+
+void setNativeAudioOutputDevice(AudioDeviceID device) noexcept {
+  gOutputDevice.store(device, std::memory_order_release);
+}
+
+AudioDeviceID nativeAudioOutputDevice() noexcept {
+  return gOutputDevice.load(std::memory_order_acquire);
+}
 
 const char* nativeAudioOutputFailureName(
     NativeAudioOutputFailure failure) noexcept {
@@ -896,9 +906,13 @@ NativeAudioOutputProgress NativeAudioOutput::configure(
                          NativeAudioOutputProgress::Invalid);
   }
 
+  // A chosen device needs the HAL output unit; the default output unit
+  // cannot be pointed at a device and instead follows the system default.
+  const AudioDeviceID chosenDevice = nativeAudioOutputDevice();
   AudioComponentDescription description{};
   description.componentType = kAudioUnitType_Output;
-  description.componentSubType = kAudioUnitSubType_DefaultOutput;
+  description.componentSubType =
+      chosenDevice != 0 ? kAudioUnitSubType_HALOutput : kAudioUnitSubType_DefaultOutput;
   description.componentManufacturer = kAudioUnitManufacturer_Apple;
   const AudioComponent component = findComponent(description);
   if (component == nullptr) {
@@ -912,6 +926,16 @@ NativeAudioOutputProgress NativeAudioOutput::configure(
     return failConfigure(NativeAudioOutputFailure::InstanceCreationFailed,
                          status,
                          NativeAudioOutputProgress::Failed);
+  }
+  // Before anything reads the device's format: the unit is bound now.
+  if (chosenDevice != 0) {
+    status = setProperty(kAudioOutputUnitProperty_CurrentDevice,
+                         kAudioUnitScope_Global, 0, &chosenDevice,
+                         sizeof(chosenDevice));
+    if (status != noErr) {
+      return failConfigure(NativeAudioOutputFailure::InstanceCreationFailed,
+                           status, NativeAudioOutputProgress::Failed);
+    }
   }
 
   // The device need not run at the stream rate; it only has to report a usable

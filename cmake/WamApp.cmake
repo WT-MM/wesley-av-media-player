@@ -56,6 +56,8 @@ set(WAM_APP_SOURCES
   src/qt/mpv_engine.hpp
   src/qt/subtitle_sources.cpp
   src/qt/subtitle_sources.hpp
+  src/qt/chapter_list.cpp
+  src/qt/chapter_list.hpp
   src/qt/subtitle_bitmap_provider.cpp
   src/qt/subtitle_bitmap_provider.hpp
   src/qt/player_core.cpp
@@ -68,6 +70,22 @@ set(WAM_APP_SOURCES
   src/qt/window_manager.hpp
   src/qt/media_url.cpp
   src/qt/media_url.hpp
+  src/qt/play_queue_controller.cpp
+  src/qt/play_queue_controller.hpp
+  src/qt/now_playing.cpp
+  src/qt/now_playing.hpp
+  src/qt/screenshot.cpp
+  src/qt/screenshot.hpp
+  src/qt/player_controller_screenshot.cpp
+  src/qt/media_info.cpp
+  src/qt/media_info.hpp
+  src/qt/player_controller_media_info.cpp
+  src/qt/player_controller_audio.cpp
+  src/qt/audio_tracks.cpp
+  src/qt/audio_tracks.hpp
+  src/qt/audio_output.cpp
+  src/qt/audio_output.hpp
+  src/qt/player_controller_video_transform.cpp
 )
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
@@ -92,7 +110,11 @@ qt_add_qml_module(wam
     qml/AppMenu.qml
     qml/PlayerActions.qml
     qml/ActionMenuItem.qml
-    qml/RateSlider.qml)
+    qml/RateSlider.qml
+    qml/GoToTimeSheet.qml
+
+    qml/MediaInfoPanel.qml
+    qml/QueuePanel.qml)
 
 target_include_directories(wam PRIVATE src)
 target_compile_definitions(wam PRIVATE WAM_VERSION="${PROJECT_VERSION}")
@@ -269,6 +291,24 @@ if(APPLE)
   # ARC-agnostic by design and pay per-frame retain/release costs under ARC.
   set_source_files_properties(src/qt/macos_window_chrome.mm PROPERTIES
     COMPILE_OPTIONS "-fobjc-arc")
+  # Now Playing and media keys (src/qt/now_playing.hpp).
+  find_library(WAM_MEDIAPLAYER_FRAMEWORK MediaPlayer REQUIRED)
+  target_sources(wam PRIVATE src/qt/macos/now_playing_center.mm)
+  set_source_files_properties(src/qt/macos/now_playing_center.mm PROPERTIES
+    COMPILE_OPTIONS "-fobjc-arc")
+  # The Audio menu's output devices (src/qt/audio_output.hpp), read-only HAL
+  # queries plus one device-list listener.
+  target_sources(wam PRIVATE src/qt/macos/audio_devices.mm)
+  set_source_files_properties(src/qt/macos/audio_devices.mm PROPERTIES
+    COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(wam PRIVATE "-framework CoreAudio")
+  target_link_libraries(wam PRIVATE "${WAM_MEDIAPLAYER_FRAMEWORK}")
+  # The queue panel's thumbnails (src/qt/queue_thumbnails.hpp).
+  find_library(WAM_QL_THUMBNAILS_FRAMEWORK QuickLookThumbnailing REQUIRED)
+  target_sources(wam PRIVATE src/qt/queue_thumbnails.hpp src/qt/macos/queue_thumbnails.mm)
+  set_source_files_properties(src/qt/macos/queue_thumbnails.mm PROPERTIES
+    COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(wam PRIVATE "${WAM_QL_THUMBNAILS_FRAMEWORK}")
   target_link_libraries(wam PRIVATE
     "${WAM_APPKIT_FRAMEWORK}"
     "${WAM_QUARTZCORE_FRAMEWORK}"
@@ -292,7 +332,8 @@ if(APPLE)
       src/qt/native_playback_owner.hpp
       src/qt/native_playback_owner.mm
       src/qt/native_media_session_adapter.hpp
-      src/qt/macos/qt_native_presentation_adapter.mm)
+      src/qt/macos/qt_native_presentation_adapter.mm
+      src/qt/macos/audio_track_probe.mm)
     target_compile_definitions(wam PRIVATE
       WAM_HAS_MACOS_NATIVE_PLAYBACK=1)
     if(WAM_NATIVE_BENCHMARK_TELEMETRY)
@@ -303,8 +344,11 @@ if(APPLE)
     endif()
     target_compile_options(wam PRIVATE
       "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+    # CoreImage: Save/Copy Screenshot converts the newest native frame on
+    # demand (src/qt/native_playback_owner.mm).
     target_link_libraries(wam PRIVATE
-      wam_macos_native_session_system)
+      wam_macos_native_session_system
+      "-framework CoreImage")
     set_target_properties(wam PROPERTIES LINKER_LANGUAGE OBJCXX)
   endif()
 endif()

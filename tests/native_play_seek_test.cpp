@@ -19,6 +19,8 @@ public:
   static void install(PlayerController &controller, std::unique_ptr<NativeEngine> engine) {
     controller.native_ = std::move(engine);
   }
+  static void reopen(PlayerController &controller) { controller.reopenNative(1, 2); }
+  static void armLoop(PlayerController &controller) { controller.ab_loop_ = {1.0, 2.1}; }
   static void observe(PlayerController &controller, bool paused, double position, double duration) {
     controller.updateDuration(duration);
     controller.updatePosition(position);
@@ -36,7 +38,16 @@ public:
   std::optional<bool> lastRunStatePaused;
   std::optional<bool> lastCommitPaused;
 
-  bool open(const QUrl &, double, bool) override { return true; }
+  std::optional<bool> reopenPaused;
+  bool open(const QUrl &, double, bool paused, std::optional<std::uint64_t>) override {
+    reopenPaused = paused;
+    return true;
+  }
+  QImage captureVideoFrame(QString *) override { return {}; }
+  std::shared_ptr<const media::MediaSourceDescriptor> mediaDescriptor() const override { return {}; }
+  QString fallbackReason() const override { return {}; }
+  AudioTrackProbe audioTrackProbe() const noexcept override { return nullptr; }
+  void setAudioOutputDevice(std::uint32_t) noexcept override {}
   bool stop() override { return true; }
   PauseDisposition setPaused(bool paused) override {
     lastRunStatePaused = paused; // applied later, asynchronously
@@ -85,10 +96,26 @@ int checkRunState() {
     wam::qt::PlayerControllerTestAccess::install(controller, std::move(engine));
     // Natively open on a 20 s file at 2 s, confirmed paused or playing.
     wam::qt::PlayerControllerTestAccess::observe(controller, startPaused, 2.0, 20.0);
+    // A final position tick can cross B after pause() has been accepted.
+    if (!startPaused) {
+      controller.pause();
+      wam::qt::PlayerControllerTestAccess::armLoop(controller);
+      wam::qt::PlayerControllerTestAccess::observe(controller, false, 2.2, 20.0);
+      if (recording->lastCommitPaused.has_value()) {
+        std::cerr << "FAIL: a late position tick wrapped a paused loop\n";
+        ++failures;
+      }
+      controller.clearAbLoop();
+    }
     // Request the opposite, then seek in the same turn: before the engine
     // reports the request back.
     std::cerr << (startPaused ? "step: play\n" : "step: pause\n");
     if (startPaused) controller.play(); else controller.pause();
+    wam::qt::PlayerControllerTestAccess::reopen(controller);
+    if (recording->reopenPaused != !startPaused) {
+      std::cerr << "FAIL: audio reopen discarded the pending run state\n";
+      ++failures;
+    }
     std::cerr << "step: seek before confirmation\n";
     controller.seekRelative(5);
     const bool wanted = !startPaused;

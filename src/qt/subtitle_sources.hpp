@@ -56,6 +56,7 @@ public:
     int id{kOffId};
     QString label;
     QString language;
+    QString format;
     Origin origin{Origin::Embedded};
     bool defaultFlag{false};
     bool forcedFlag{false};
@@ -160,6 +161,7 @@ public:
   // cancelled and joined first, so at most one worker exists at a time.
   void beginNativeLoad(int id);
   void cancelNativeLoad();
+  void discardLoadedCues();
   [[nodiscard]] bool loading() const noexcept {
     return std::holds_alternative<LoadRunning>(load_);
   }
@@ -209,6 +211,29 @@ public:
   // that a worker would only add a race; a media container is not, which is
   // why the embedded path is asynchronous and this one is not.
   bool loadFileCues(const std::filesystem::path &path, QString *error);
+
+  // A sidecar subtitle file by name: .srt, .vtt, .ass or .ssa (any case).
+  [[nodiscard]] static bool isSubtitleFileName(const std::filesystem::path &path);
+  // Same file stem, ignoring case (APFS and HFS+ are case-insensitive).
+  [[nodiscard]] static bool sameStem(const std::filesystem::path &a,
+                                     const std::filesystem::path &b);
+  // A sidecar's middle tag: a language code (2-3 letters, optionally
+  // -REGION: "en", "pt-BR", "fre") or a flag (forced, sdh, cc, hi, default).
+  [[nodiscard]] static bool isSidecarTag(const QString &tag);
+  // Subtitle files next to `media` named "<stem>.<ext>" or
+  // "<stem>.<tag>.<ext>" (isSidecarTag; so "movie.part2.srt" is not one),
+  // the exact-stem one first, the rest by name; at most kMaximumSidecars, and the directory scan
+  // itself is bounded (kMaximumSidecarScanEntries) so a huge folder costs a
+  // fixed amount.
+  static constexpr std::size_t kMaximumSidecars{8};
+  static constexpr std::size_t kMaximumSidecarScanEntries{4096};
+  [[nodiscard]] static std::vector<std::filesystem::path>
+  findSidecars(const std::filesystem::path &media);
+  // The naming rule findSidecars applies, wherever the two files are: 1 the
+  // exact stem, 2 "<stem>.<tag>", 0 not a sidecar of `media`. Several
+  // dropped videos use it to share out dropped subtitle files.
+  [[nodiscard]] static int sidecarMatch(const std::filesystem::path &subtitle,
+                                        const std::filesystem::path &media);
 
 signals:
   // The cue set changed (a load finished, or was cleared). The controller

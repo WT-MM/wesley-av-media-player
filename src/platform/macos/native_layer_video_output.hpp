@@ -116,6 +116,13 @@ class NativeLayerVideoOutput final : public NativeTrackedVideoOutput {
       media::MediaDisplaySize displaySize,
       int quarterTurnDegrees) noexcept override;
 
+  // A clone of admittedLease, the frame most recently enqueued with
+  // DisplayImmediately. The clone shares the lease's surface-budget token, so
+  // holding it charges no new surface; the caller should drop it promptly,
+  // since the surface cannot return to the decoder's pool while it is held.
+  [[nodiscard]] std::optional<FrameLease> retainNewestFrame()
+      const noexcept override;
+
 #if defined(WAM_NATIVE_TEST_SEAMS)
   [[nodiscard]] std::shared_ptr<NativeTrackedWakeGate> wakeGateForTesting() const noexcept;
   // The audit counters, read only by the contract tests.

@@ -1,10 +1,14 @@
 #include "qt/subtitle_sources.hpp"
 
 #include "qt/subtitle_bitmap_provider.hpp"
+#include "qt/audio_tracks.hpp"
+
+#include <QLocale>
 
 #include <QFile>
 #include <QFileInfo>
 #include <QMetaObject>
+#include <QRegularExpression>
 #include <QVariantMap>
 
 #include <algorithm>
@@ -119,11 +123,15 @@ SubtitleSources::~SubtitleSources() {
 }
 
 void SubtitleSources::clear() {
-  cancelNativeLoad();
   sources_.clear();
   active_id_ = kOffId;
   last_selected_id_ = kOffId;
   next_id_ = 1;
+  discardLoadedCues();
+}
+
+void SubtitleSources::discardLoadedCues() {
+  cancelNativeLoad();
   if (!cues_.empty() || !bitmap_.cues.empty()) {
     cues_.clear();
     clearBitmapCues();
@@ -255,6 +263,9 @@ QVariantList SubtitleSources::toVariantList() const {
     QVariantMap entry;
     entry.insert(QStringLiteral("id"), source.id);
     entry.insert(QStringLiteral("label"), source.label);
+    const QString menuLabel = source.format.isEmpty() ? source.label
+        : source.label + QStringLiteral(" — ") + source.format;
+    entry.insert(QStringLiteral("menuLabel"), menuLabel);
     entry.insert(QStringLiteral("language"), source.language);
     entry.insert(QStringLiteral("origin"), originName(source.origin));
     entry.insert(QStringLiteral("isDefault"), source.defaultFlag);
@@ -286,18 +297,19 @@ int SubtitleSources::idForMpvSid(std::int64_t sid) const noexcept {
 }
 
 int SubtitleSources::containerPreferredId() const noexcept {
-  // Forced first: a forced track exists precisely because the container is
-  // asserting the viewer needs it (foreign dialogue in an otherwise
-  // same-language film), so it outranks a merely default one.
+  const auto languages = QLocale::system().uiLanguages();
+  std::optional<std::pair<bool, int>> best;
+  int preferred = kOffId;
   for (const Source &source : sources_) {
-    if (source.origin == Origin::Embedded && source.forcedFlag)
-      return source.id;
+    if (source.origin != Origin::Embedded || (!source.forcedFlag && !source.defaultFlag))
+      continue;
+    const auto rank = std::pair{!source.forcedFlag, trackLanguageRank(source.language, languages)};
+    if (!best || rank < *best) {
+      best = rank;
+      preferred = source.id;
+    }
   }
-  for (const Source &source : sources_) {
-    if (source.origin == Origin::Embedded && source.defaultFlag)
-      return source.id;
-  }
-  return kOffId;
+  return preferred;
 }
 
 // ---------------------------------------------------------------------------
@@ -483,6 +495,73 @@ bool SubtitleSources::loadFileCues(const std::filesystem::path &path,
   resetLookupHint();
   emit cuesChanged();
   return true;
+}
+
+bool SubtitleSources::isSubtitleFileName(const std::filesystem::path &path) {
+  const QString extension =
+      QString::fromStdString(path.extension().string()).toLower();
+  return extension == QStringLiteral(".srt") || extension == QStringLiteral(".vtt") ||
+         extension == QStringLiteral(".ass") || extension == QStringLiteral(".ssa");
+}
+
+bool SubtitleSources::sameStem(const std::filesystem::path &a,
+                               const std::filesystem::path &b) {
+  return QString::fromStdString(a.stem().string())
+             .compare(QString::fromStdString(b.stem().string()),
+                      Qt::CaseInsensitive) == 0;
+}
+
+bool SubtitleSources::isSidecarTag(const QString &tag) {
+  static const QRegularExpression language(
+      QStringLiteral("^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,4})?$"));
+  for (const char *flag : {"forced", "sdh", "cc", "hi", "default"})
+    if (tag.compare(QLatin1StringView(flag), Qt::CaseInsensitive) == 0)
+      return true;
+  return language.match(tag).hasMatch();
+}
+
+int SubtitleSources::sidecarMatch(const std::filesystem::path &subtitle,
+                                  const std::filesystem::path &media) {
+  const QString stem = QString::fromStdString(media.stem().string());
+  const QString name = QString::fromStdString(subtitle.stem().string());
+  if (stem.isEmpty() || !isSubtitleFileName(subtitle))
+    return 0;
+  if (name.compare(stem, Qt::CaseInsensitive) == 0)
+    return 1;
+  if (name.size() > stem.size() + 1 && name.startsWith(stem, Qt::CaseInsensitive) &&
+      name.at(stem.size()) == QLatin1Char('.') && isSidecarTag(name.mid(stem.size() + 1)))
+    return 2;
+  return 0;
+}
+
+std::vector<std::filesystem::path>
+SubtitleSources::findSidecars(const std::filesystem::path &media) {
+  std::vector<std::filesystem::path> exact;
+  std::vector<std::filesystem::path> tagged;
+  const QString stem = QString::fromStdString(media.stem().string());
+  if (stem.isEmpty())
+    return {};
+  std::error_code error;
+  std::filesystem::directory_iterator entries(media.parent_path(), error);
+  std::size_t scanned = 0;
+  for (; !error && entries != std::filesystem::directory_iterator() &&
+         scanned < kMaximumSidecarScanEntries;
+       entries.increment(error), ++scanned) {
+    const std::filesystem::path &candidate = entries->path();
+    if (!isSubtitleFileName(candidate) || !entries->is_regular_file(error))
+      continue;
+    const int match = sidecarMatch(candidate, media);
+    if (match == 1)
+      exact.push_back(candidate);
+    else if (match == 2)
+      tagged.push_back(candidate);
+  }
+  std::sort(exact.begin(), exact.end());
+  std::sort(tagged.begin(), tagged.end());
+  exact.insert(exact.end(), tagged.begin(), tagged.end());
+  if (exact.size() > kMaximumSidecars)
+    exact.resize(kMaximumSidecars);
+  return exact;
 }
 
 QString SubtitleSources::textAt(double seconds) noexcept {

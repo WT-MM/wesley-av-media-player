@@ -21,7 +21,9 @@
 #include "macos_video_service_cleanup.hpp"
 #endif
 #include "playback/mpv/mpv_runtime.hpp"
+#include "play_queue_controller.hpp"
 #include "player_controller.hpp"
+#include "queue_thumbnails.hpp"
 #include "state_store.hpp"
 #include "window_manager.hpp"
 
@@ -328,6 +330,7 @@ static int runApplication(int argc, char *argv[]) {
     // window, so the provider is registered once here and resolves each
     // window's caption by the key its URL carries.
     wam::qt::registerSubtitleBitmapProvider(engine);
+    wam::qt::registerQueueThumbnailProvider(engine);
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
     // On the CALayer presentation route the video is an
     // AVSampleBufferDisplayLayer sitting *below* Qt's view, so the QML
@@ -447,6 +450,11 @@ static int runApplication(int argc, char *argv[]) {
       first->controller()->setRate(*rate);
 
     const QList<QUrl> media = initialMediaUrls(app);
+    // A launch with nothing to open shows the queue remembered from last
+    // time (Preferences, default off). Nothing plays until asked.
+    if (const ::wam::PersistentState &saved = state_store.state();
+        media.isEmpty() && saved.remember_queue && !saved.saved_queue.empty())
+      first->queue()->restore(saved.saved_queue, saved.saved_queue_current);
     // Queue the asynchronous preflight before entering the event loop, so it
     // can finish while Cocoa exposes the first window and Qt prepares GL.
     for (const QUrl &url : media)
