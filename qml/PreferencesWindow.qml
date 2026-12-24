@@ -6,7 +6,7 @@ import QtQuick.Layouts
 import QtQuick.Window
 
 // A small, QuickTime-Preferences-style panel. One column of sections, each a
-// header, a plain-language description and its controls, so another
+// header, its controls and a plain-language description, so another
 // preference is an append rather than a restructure.
 Window {
     id: prefs
@@ -97,14 +97,15 @@ Window {
             x: 24
             y: 24
             width: prefsScroller.width - 48
-            // 14 within a section; 14 + 8 + 14 between sections, as before.
-            spacing: 36
+            // The one gap between sections; within one, 10: the header, its
+            // controls, then what they do.
+            spacing: 30
 
             // One group per section, named for VoiceOver's rotor and its
             // group navigation; the header is a heading.
             Column {
                 width: parent.width
-                spacing: 14
+                spacing: 10
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Appearance"
 
@@ -147,7 +148,7 @@ Window {
 
             Column {
                 width: parent.width
-                spacing: 14
+                spacing: 10
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Seek step"
 
@@ -159,19 +160,6 @@ Window {
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.8
-                }
-
-                Text {
-                    width: parent.width
-                    text: "How far the Left/Right arrow keys and the transport's skip buttons move."
-                    color: prefs.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                Item {
-                    width: 1
-                    height: 2
                 }
 
                 RowLayout {
@@ -243,11 +231,19 @@ Window {
                         }
                     }
                 }
+
+                Text {
+                    width: parent.width
+                    text: "How far the Left/Right arrow keys and the transport's skip buttons move."
+                    color: prefs.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
             }
 
             Column {
                 width: parent.width
-                spacing: 14
+                spacing: 10
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Window"
 
@@ -259,19 +255,6 @@ Window {
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.8
-                }
-
-                Text {
-                    width: parent.width
-                    text: "Keep the window hugging the video with no letterbox bars, the way QuickTime Player does. Off allows free-form resizing that can show bars."
-                    color: prefs.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                Item {
-                    width: 1
-                    height: 2
                 }
 
                 CheckBox {
@@ -309,11 +292,19 @@ Window {
                         }
                     }
                 }
+
+                Text {
+                    width: parent.width
+                    text: "Keep the window hugging the video with no letterbox bars, the way QuickTime Player does. Off allows free-form resizing that can show bars."
+                    color: prefs.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
             }
 
             Column {
                 width: parent.width
-                spacing: 14
+                spacing: 10
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Playback speed"
 
@@ -325,19 +316,6 @@ Window {
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.8
-                }
-
-                Text {
-                    width: parent.width
-                    text: "Keep voices and music at their natural pitch when you play faster or slower. Off sounds like classic varispeed, where the pitch rises and falls with the speed. Applies while you watch; exporting has its own setting."
-                    color: prefs.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                Item {
-                    width: 1
-                    height: 2
                 }
 
                 CheckBox {
@@ -367,11 +345,19 @@ Window {
                         }
                     }
                 }
+
+                Text {
+                    width: parent.width
+                    text: "Keep voices and music at their natural pitch when you play faster or slower. Off sounds like classic varispeed, where the pitch rises and falls with the speed. Applies while you watch; exporting has its own setting."
+                    color: prefs.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
             }
 
             Column {
                 width: parent.width
-                spacing: 14
+                spacing: 10
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Maximum volume"
 
@@ -383,19 +369,6 @@ Window {
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.8
-                }
-
-                Text {
-                    width: parent.width
-                    text: "How far above 100% any window's volume can be pushed. Above 100% this is amplification and loud material can distort. The volume sliders re-scale to match, so the track always spans the whole range with 100% marked on it."
-                    color: prefs.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                Item {
-                    width: 1
-                    height: 2
                 }
 
                 // Two rows of three rather than one row of six: at this panel's fixed
@@ -430,11 +403,19 @@ Window {
                         }
                     }
                 }
+
+                Text {
+                    width: parent.width
+                    text: "How far above 100% any window's volume can be pushed. Above 100% this is amplification and loud material can distort. The volume sliders re-scale to match, so the track always spans the whole range with 100% marked on it."
+                    color: prefs.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
             }
 
             Column {
                 width: parent.width
-                spacing: 14
+                spacing: 10
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Scrolling"
 
@@ -446,19 +427,6 @@ Window {
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.8
-                }
-
-                Text {
-                    width: parent.width
-                    text: "Scroll up and down over the picture to change that window's volume, and sideways to sweep through the timeline. Each window keeps its own level. The controls on the transport bar work the same either way."
-                    color: prefs.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                Item {
-                    width: 1
-                    height: 2
                 }
 
                 CheckBox {
@@ -485,11 +453,19 @@ Window {
                         }
                     }
                 }
+
+                Text {
+                    width: parent.width
+                    text: "Over the picture:\nScroll up or down: volume\nScroll sideways: move through the timeline\nPinch out: full screen\nPinch in: leave full screen, or actual size\nOff turns the pinches off too."
+                    color: prefs.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
             }
 
             Column {
                 width: parent.width
-                spacing: 14
+                spacing: 10
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Accessibility"
 
@@ -501,19 +477,6 @@ Window {
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.8
-                }
-
-                Text {
-                    width: parent.width
-                    text: "While VoiceOver or another assistive app is running, speak each new subtitle line as it appears. Lines skipped by a seek are not read out."
-                    color: prefs.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                Item {
-                    width: 1
-                    height: 2
                 }
 
                 CheckBox {
@@ -539,11 +502,19 @@ Window {
                         }
                     }
                 }
+
+                Text {
+                    width: parent.width
+                    text: "While VoiceOver or another assistive app is running, speak each new subtitle line as it appears. Lines skipped by a seek are not read out."
+                    color: prefs.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
             }
 
             Column {
                 width: parent.width
-                spacing: 14
+                spacing: 10
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Next file"
 
@@ -555,19 +526,6 @@ Window {
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.8
-                }
-
-                Text {
-                    width: parent.width
-                    text: "When a file you opened on its own ends, play the next one in its folder, in name order (Episode 2 before Episode 10). Off stops at the end; Next File and Previous File still step through the folder."
-                    color: prefs.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                Item {
-                    width: 1
-                    height: 2
                 }
 
                 CheckBox {
@@ -590,6 +548,14 @@ Window {
                             autoAdvanceCheck.checked = appSettings.autoAdvance;
                         }
                     }
+                }
+
+                Text {
+                    width: parent.width
+                    text: "When a file you opened on its own ends, play the next one in its folder, in name order (Episode 2 before Episode 10). Off stops at the end; Next File and Previous File still step through the folder."
+                    color: prefs.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
                 }
 
                 CheckBox {
@@ -616,7 +582,7 @@ Window {
 
             Column {
                 width: parent.width
-                spacing: 14
+                spacing: 10
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Subtitles"
 
@@ -628,14 +594,6 @@ Window {
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.8
-                }
-
-                Text {
-                    width: parent.width
-                    text: "Size and height of text subtitles, on top of the system caption style. Picture subtitles (PGS, VobSub) keep the size and place the file gives them."
-                    color: prefs.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
                 }
 
                 component AppearanceSpin: SpinBox {
@@ -697,11 +655,19 @@ Window {
                         subtitleRaiseSpin.value = appSettings.subtitleRaise;
                     }
                 }
+
+                Text {
+                    width: parent.width
+                    text: "Size and height of text subtitles, on top of the system caption style. Picture subtitles (PGS, VobSub) keep the size and place the file gives them."
+                    color: prefs.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
             }
 
             Column {
                 width: parent.width
-                spacing: 14
+                spacing: 10
                 Accessible.role: Accessible.Grouping
                 Accessible.name: "Per-file memory"
 
@@ -713,19 +679,6 @@ Window {
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.8
-                }
-
-                Text {
-                    width: parent.width
-                    text: "Each file remembers its audio track, its subtitle choice and its subtitle delay, and gets them back when you open it again. It can remember its volume and speed too."
-                    color: prefs.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                Item {
-                    width: 1
-                    height: 2
                 }
 
                 CheckBox {
@@ -769,6 +722,14 @@ Window {
                             rememberSpeedCheck.checked = appSettings.rememberSpeed;
                         }
                     }
+                }
+
+                Text {
+                    width: parent.width
+                    text: "Each file remembers its audio track, its subtitle choice and its subtitle delay, and gets them back when you open it again. It can remember its volume and speed too."
+                    color: prefs.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
                 }
             }
         }
