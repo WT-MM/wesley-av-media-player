@@ -646,6 +646,26 @@ int main() {
   }
 
   {
+    const std::string watch = "https://www.youtube.com/watch?v=aaaaaaaaaaa";
+    const std::string stream = "https://example.com/temporary?token=abc";
+    wam::StateStore links(path);
+    for (const auto& source : {watch, stream, watch + "&token=abc"}) {
+      links.noteRecent(source);
+      links.rememberFile(source, {});
+      links.remember(source, 12.0);
+    }
+    links.rememberQueue({"/a.mp4", stream, watch}, 2);
+    expect(links.save(), "save a mixed queue and a watch link's memory");
+    wam::StateStore loaded(path);
+    expect(loaded.load() && loaded.state().recent_files == std::vector<std::string>{watch},
+           "only a canonical watch URL can be a remote recent");
+    expect(loaded.state().saved_queue == std::vector<std::string>{"/a.mp4", watch} &&
+               loaded.state().saved_queue_current == 1, "watch link survives queue restore");
+    expect(loaded.memoryFor(watch) && loaded.state().file_memories.size() == 1 &&
+               loaded.state().positions.size() == 1, "one stable key for resume and file memory");
+  }
+
+  {
     // Open Recent: newest first, deduplicated, capped, local only.
     wam::StateStore recent(path);
     for (int i = 0; i < 14; ++i) recent.noteRecent("/m/" + std::to_string(i) + ".mkv");

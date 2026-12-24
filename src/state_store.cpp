@@ -24,7 +24,7 @@ constexpr std::size_t kMaxLineBytes =
     4U * StateStore::kMaxSourceBytes + 160U;
 constexpr std::size_t kMaxRecords =
     StateStore::kMaxPositions + StateStore::kMaxFileMemories +
-    StateStore::kMaxSavedQueue + 32U;
+    StateStore::kMaxSavedQueue + StateStore::kMaxRecentFiles + 32U;
 
 // Two framing lines, up to seventeen settings and the recent-file list
 // must still fit when every variable-length cache is full.
@@ -45,13 +45,13 @@ constexpr std::string_view kSnapshotHeader = "wam-state 1";
 constexpr std::string_view kSnapshotEnd = "end-state";
 
 // Qt stores Windows drive and UNC paths with forward slashes.
-bool absoluteQueuePath(std::string_view source) noexcept {
+bool persistableQueueEntry(std::string_view source) noexcept {
 #ifdef _WIN32
   if (source.size() >= 3 && source[1] == ':' && source[2] == '/' &&
       ((source[0] >= 'A' && source[0] <= 'Z') || (source[0] >= 'a' && source[0] <= 'z')))
     return true;
 #endif
-  return source.starts_with('/');
+  return source.starts_with('/') || isYouTubeWatchKey(source);
 }
 
 bool lineSafeSource(std::string_view source) noexcept {
@@ -337,13 +337,19 @@ bool parseRecord(std::string_view line, PersistentState& state,
     state.appearance_theme = parsed;
     return true;
   }
-  if (key == "recent") {
+  if (key == "recent" || key == "recent_video") {
     // Stored newest first; past the cap the file is not one WAM wrote.
     if (state.recent_files.size() == StateStore::kMaxRecentFiles) return false;
     std::string source;
     if (!parseQuotedSource(line, source) || source.empty() ||
         !lineSafeSource(source))
       return false;
+    if (key == "recent_video") {
+      std::string title;
+      if (!isYouTubeWatchKey(source) || !parseQuotedSource(line, title) || !lineSafeSource(title))
+        return false;
+      state.recent_titles[source] = std::move(title);
+    }
     trim(line);
     if (!line.empty()) return false;
     if (std::find(state.recent_files.begin(), state.recent_files.end(), source) ==
@@ -379,7 +385,7 @@ bool parseRecord(std::string_view line, PersistentState& state,
     if (state.saved_queue.size() == StateStore::kMaxSavedQueue) return false;
     std::string source;
     if (!parseQuotedSource(line, source) || source.empty() ||
-        !lineSafeSource(source) || !absoluteQueuePath(source))
+        !lineSafeSource(source) || !persistableQueueEntry(source))
       return false;
     trim(line);
     if (!line.empty()) return false;
@@ -492,6 +498,7 @@ bool StateStore::load() {
   if (!valid) {
     loaded.positions.clear();
     loaded.recent_files.clear();
+    loaded.recent_titles.clear();
     loaded.file_memories.clear();
     loaded.saved_queue.clear();
   }
@@ -588,8 +595,12 @@ bool StateStore::save() const {
         lineSafeSource(snapshot.output_device_uid) && lineSafeSource(snapshot.output_device_name))
       output << "output_device " << std::quoted(snapshot.output_device_uid) << ' '
              << std::quoted(snapshot.output_device_name) << '\n';
-    for (const std::string& source : snapshot.recent_files)
-      output << "recent " << std::quoted(source) << '\n';
+    for (const std::string& source : snapshot.recent_files) {
+      if (auto it = snapshot.recent_titles.find(source); it != snapshot.recent_titles.end())
+        output << "recent_video " << std::quoted(source) << ' ' << std::quoted(it->second) << '\n';
+      else
+        output << "recent " << std::quoted(source) << '\n';
+    }
     output << "subtitle_scale " << snapshot.subtitle_scale << '\n';
     output << "subtitle_raise " << snapshot.subtitle_raise << '\n';
     if (snapshot.remember_queue) output << "remember_queue 1\n";
@@ -637,7 +648,7 @@ void StateStore::remember(const std::string& source, double seconds) {
       // Network streams are not resumable, except a canonical YouTube watch
       // URL (kYouTubeWatchPrefix).
       (source.find("://") != std::string::npos &&
-       source.rfind(kYouTubeWatchPrefix, 0) != 0) ||
+       !isYouTubeWatchKey(source)) ||
       !std::isfinite(seconds) || seconds < 5.0)
     return;
   const auto [found, inserted] = state_.positions.try_emplace(source);
@@ -690,7 +701,7 @@ const FileMemory* StateStore::memoryFor(const std::string& source) const {
 
 void StateStore::rememberFile(const std::string& source, FileMemory memory) {
   if (source.empty() || source.size() > kMaxSourceBytes ||
-      !lineSafeSource(source) || source.find("://") != std::string::npos)
+      !lineSafeSource(source) || (source.find("://") != std::string::npos && !isYouTubeWatchKey(source)))
     return;
   memory = clamped(std::move(memory));
   auto& memories = state_.file_memories;
@@ -713,16 +724,21 @@ void StateStore::rememberFile(const std::string& source, FileMemory memory) {
   }
 }
 
-void StateStore::noteRecent(const std::string& source) {
+void StateStore::noteRecent(const std::string& source, const std::string& title) {
   if (source.empty() || source.size() > kMaxSourceBytes ||
-      !lineSafeSource(source) || source.find("://") != std::string::npos)
+      !lineSafeSource(source) || (source.find("://") != std::string::npos && !isYouTubeWatchKey(source)))
     return;
+  if (isYouTubeWatchKey(source) && !title.empty() && title.size() <= kMaxSourceBytes && lineSafeSource(title))
+    state_.recent_titles[source] = title;
   auto& recent = state_.recent_files;
   const auto found = std::find(recent.begin(), recent.end(), source);
   if (found == recent.begin() && found != recent.end()) return;
   if (found != recent.end()) recent.erase(found);
   recent.insert(recent.begin(), source);
-  if (recent.size() > kMaxRecentFiles) recent.resize(kMaxRecentFiles);
+  if (recent.size() > kMaxRecentFiles) {
+    state_.recent_titles.erase(recent.back());
+    recent.pop_back();
+  }
 }
 
 void StateStore::rememberQueue(const std::vector<std::string>& entries, int current) {
@@ -730,7 +746,7 @@ void StateStore::rememberQueue(const std::vector<std::string>& entries, int curr
   int kept_current = 0;
   for (std::size_t i = 0; i < entries.size(); ++i) {
     const std::string& source = entries[i];
-    if (source.empty() || !absoluteQueuePath(source) || source.size() > kMaxSourceBytes ||
+    if (source.empty() || !persistableQueueEntry(source) || source.size() > kMaxSourceBytes ||
         !lineSafeSource(source))
       continue;
     if (static_cast<int>(i) == current) kept_current = static_cast<int>(kept.size());
@@ -747,6 +763,7 @@ void StateStore::rememberQueue(const std::vector<std::string>& entries, int curr
 }
 
 void StateStore::forgetRecent(const std::string& source) {
+  state_.recent_titles.erase(source);
   auto& recent = state_.recent_files;
   recent.erase(std::remove(recent.begin(), recent.end(), source), recent.end());
 }

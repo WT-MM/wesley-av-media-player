@@ -33,6 +33,12 @@ inline constexpr int kMaximumYouTubeCacheMb = 1000000;
 // The one network source whose resume position is kept: this key names the
 // video, never an expiring stream URL.
 inline constexpr const char* kYouTubeWatchPrefix = "https://www.youtube.com/watch?v=";
+[[nodiscard]] inline bool isYouTubeWatchKey(std::string_view key) {
+  if (!key.starts_with(kYouTubeWatchPrefix)) return false;
+  key.remove_prefix(std::string_view(kYouTubeWatchPrefix).size());
+  return key.size() == 11 && key.find_first_not_of(
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == std::string_view::npos;
+}
 // The browsers yt-dlp's --cookies-from-browser can read on macOS (its
 // SUPPORTED_BROWSERS, less the ones that do not ship for the Mac). Only these
 // names ever reach yt-dlp; "" means off.
@@ -163,11 +169,12 @@ struct PersistentState {
   // Default. Each at most kMaxDeviceTextBytes.
   std::string output_device_uid;
   std::string output_device_name;
-  // File > Open Recent: absolute local paths, newest first, at most
+  // File > Open Recent: local paths or canonical watch URLs, newest first, at most
   // StateStore::kMaxRecentFiles, each within kMaxSourceBytes.
   std::vector<std::string> recent_files;
+  std::unordered_map<std::string, std::string> recent_titles;  // YouTube rows only
   // Remember the play queue between launches (Preferences), default off.
-  // The queue last edited or followed by any window: absolute local paths, at
+  // The queue last edited or followed by any window: paths or watch URLs, at
   // most StateStore::kMaxSavedQueue, and the index that was playing.
   int subtitle_scale = 100;
   int subtitle_raise = 0;
@@ -284,9 +291,9 @@ class StateStore {
   void forget(const std::string& source);
   // Moves `source` to the front of the recent files (adding it, dropping the
   // oldest past the cap). Network URLs and unstorable paths are ignored.
-  void noteRecent(const std::string& source);
+  void noteRecent(const std::string& source, const std::string& title = {});
   void forgetRecent(const std::string& source);
-  void clearRecent() { state_.recent_files.clear(); }
+  void clearRecent() { state_.recent_files.clear(); state_.recent_titles.clear(); }
   // nullptr when nothing is remembered for `source`.
   const FileMemory* memoryFor(const std::string& source) const;
   // Stores `memory` (clamped) as the newest entry; network URLs and
