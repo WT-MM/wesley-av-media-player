@@ -973,7 +973,6 @@ void CaptionService::run(
       auto caps = awaitBackend(query,*apple_);
       bool consent = false;
       if (caps.available && caps.needs_download && !download_asked_ && !cancellation.requested()) {
-        download_asked_ = true;
         {
           std::lock_guard lock(status_mutex_);
           status_.download_locale = caps.locale;
@@ -987,6 +986,8 @@ void CaptionService::run(
                    cancellation.requested();
           });
           consent = download_reply_ == DownloadReply::Consent;
+          // A job cancelled at the question has not had its answer.
+          download_asked_ = download_reply_ != DownloadReply::Pending;
         }
         {
           // The answer ends the consent stage; the run is back to resolving

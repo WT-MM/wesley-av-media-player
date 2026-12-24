@@ -3,6 +3,8 @@
 // Apple Speech C API faked below so no real speech engine is ever asked.
 #include "fakes/mpv_runtime/injected_mpv_runtime.hpp"
 #include "qt/audio_tracks.hpp"
+#include "qt/caption_download_prompt.hpp"
+#include "qt/mpv_video_item.hpp"
 #include "qt/player_controller.hpp"
 #include "support/expect.hpp"
 #include "support/player_controller_access.hpp"
@@ -11,6 +13,7 @@
 
 #include <QEventLoop>
 #include <QGuiApplication>
+#include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QUrl>
 
@@ -26,8 +29,10 @@ namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 using Access = wam::qt::PlayerControllerTestAccess;
 
-// --- Apple Speech: reports itself unavailable, so Whisper runs --------------
+// --- Apple Speech: reports itself unavailable, so Whisper runs. Nothing here
+// ever prepares or starts it.
 namespace {
+int speech_capabilities = 0;  // 5: available after a download.
 struct Speech {
   wam_caption_callback_v1 callback;
   void *context;
@@ -39,7 +44,7 @@ void *wam_caption_create_v1(wam_caption_callback_v1 callback, void *context) {
 }
 void wam_caption_query_v1(void *session, uint64_t generation, const char *) {
   auto *speech = static_cast<Speech *>(session);
-  speech->callback(speech->context, generation, WAM_CAPTION_CAPABILITIES, 0, 0, 0, 0, "en_US");
+  speech->callback(speech->context, generation, WAM_CAPTION_CAPABILITIES, 0, 0, 0, speech_capabilities, "en_US");
 }
 void wam_caption_prepare_v1(void *, uint64_t, int32_t) { std::abort(); }
 void wam_caption_start_v1(void *, uint64_t, const char *) { std::abort(); }
@@ -52,6 +57,9 @@ void wam_caption_release_v1(void *session) { delete static_cast<Speech *>(sessio
 }
 
 namespace {
+
+int prompts = 0;
+std::uintptr_t prompt_view = 0;
 
 std::string readFile(const fs::path &path) {
   std::ifstream input(path, std::ios::binary);
@@ -182,7 +190,40 @@ void destinationTakenMeanwhile() {
   expect(scene.controller.lastNotice().contains("first 2.srt"), "and the notice says which");
 }
 
+#ifdef __APPLE__
+// The question belongs in the window that is captioning, not in the active
+// one, and it waits for that window instead of answering itself.
+void downloadQuestion() {
+  speech_capabilities = 5;
+  Scene scene;
+  QQuickWindow other, own;
+  other.requestActivate();
+  scene.controller.generateCaptionsTo(url(scene.root / "first.srt"));
+  expect(!waitUntil([&] {
+    QCoreApplication::processEvents(QEventLoop::AllEvents);
+    return prompts != 0 || scene.controller.captionTranscribing();
+  }, 1s), "without its window, the job neither asks nor goes on");
+  wam::qt::MpvVideoItem item(own.contentItem());
+  item.setController(&scene.controller);
+  expect(pump([&] { return prompts == 1; }) && prompt_view == own.winId(),
+         "the question appears in the window that is captioning");
+  scene.finishCaptions();
+  item.setController(nullptr);
+  speech_capabilities = 0;
+}
+#endif
+
 }  // namespace
+
+#ifdef __APPLE__
+// Stands in for the AppKit sheet and declines.
+void wam::showCaptionDownloadPrompt(std::uintptr_t view, const std::string &,
+                                    std::function<void(bool)> completion) {
+  ++prompts;
+  prompt_view = view;
+  completion(false);
+}
+#endif
 
 int main(int argc, char **argv) {
   const auto self = fs::absolute(argv[0]);
@@ -200,6 +241,9 @@ int main(int argc, char **argv) {
   audioTrack();
   otherLanguages();
   destinationTakenMeanwhile();
+#ifdef __APPLE__
+  downloadQuestion();
+#endif
   if (failures == 0)
     std::cout << "background job checks passed\n";
   return failures == 0 ? 0 : 1;

@@ -119,6 +119,15 @@ int main(int argc,char**argv) {
    expect(installs==0,"declined download started");
    expect(run(service,1).engine==wam::CaptionEngine::Whisper,"decline must be asked once per service");
  }
+ {
+   // Cancelling at the question is not an answer to it.
+   wam::CaptionService service;expect(service.start(request),"start refused");
+   const auto deadline=std::chrono::steady_clock::now()+3s;
+   while(!service.status().needsDownloadConsent() && std::chrono::steady_clock::now()<deadline) std::this_thread::sleep_for(2ms);
+   service.cancel();service.wait();expect(service.status().cancelled(),"cancel at the question failed");
+   expect(run(service,1).engine==wam::CaptionEngine::Apple,"a cancelled question must be asked again");
+   installs=0;
+ }
  {wam::CaptionService service;expect(run(service,1).engine==wam::CaptionEngine::Apple,"consented prepare failed");expect(installs==1,"install not explicitly consented");}
  mode=1;
  {wam::CaptionService service;auto s=run(service,1);expect(s.succeeded() && s.engine==wam::CaptionEngine::Whisper,"install failure fallback failed");}

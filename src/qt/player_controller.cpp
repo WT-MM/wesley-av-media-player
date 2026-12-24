@@ -24,6 +24,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QQuickWindow>
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
@@ -2740,13 +2741,22 @@ void PlayerController::pollBackgroundWork() {
     if (!snapshot) return;
     const ::wam::CaptionStatus& status = *snapshot;
     if (status.needsDownloadConsent() && !caption_job_->download_prompted) {
-      caption_job_->download_prompted = true;
 #ifdef Q_OS_MACOS
-      QPointer<PlayerController> controller(this);
-      ::wam::showCaptionDownloadPrompt(status.download_locale, [controller](bool consent) {
-        if (controller) controller->caption_service_->respondToDownload(consent);
-      });
+      // Ask in this window: the active one may be another file's, or another
+      // app's.
+      QQuickWindow *const window = video_item_ ? video_item_->window() : nullptr;
+      if (testSeams() != nullptr) {  // Nobody answers a scripted launch.
+        caption_job_->download_prompted = true;
+        caption_service_->respondToDownload(false);
+      } else if (window != nullptr) {
+        caption_job_->download_prompted = true;
+        QPointer<PlayerController> controller(this);
+        ::wam::showCaptionDownloadPrompt(window->winId(), status.download_locale, [controller](bool consent) {
+          if (controller) controller->caption_service_->respondToDownload(consent);
+        });
+      }
 #else
+      caption_job_->download_prompted = true;
       caption_service_->respondToDownload(false);
 #endif
     }
