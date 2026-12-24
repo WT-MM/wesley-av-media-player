@@ -144,6 +144,7 @@ void PlayQueueController::listOffThread(
 }
 
 void PlayQueueController::startScan(const std::string &path) {
+  eof_transport_revision_.reset();
   ++scans_in_flight_;
   const quint64 generation = scan_generation_;
   listOffThread([path] { return queueSiblingMediaFiles(path); },
@@ -164,16 +165,23 @@ void PlayQueueController::adoptScan(quint64 generation, const std::string &path,
   for (std::size_t i = 0; i < entries.size(); ++i)
     if (entries[i] == path)
       index = static_cast<int>(i);
+  const auto pending = std::exchange(eof_transport_revision_, {});
   queue_.replace(std::move(entries), index);
   emit changed();
+  if (pending == player_.transportRevision() && generation == scan_generation_ &&
+      !player_.source().isEmpty() && entryFor(player_.source()) == path && canNext())
+    finishEntry(player_.source());
 }
 
 void PlayQueueController::finishEntry(const QUrl &source) {
   if (source != player_.source())
     return;
   const int target = queue_.endOfEntryIndex();
-  if (target < 0)
+  if (target < 0) {
+    if (!explicit_ && scanning() && settings_.autoAdvance())
+      eof_transport_revision_ = player_.transportRevision();
     return;
+  }
   if (target == queue_.current()) {
     // Play at the end restarts the file on both routes.
     player_.play();

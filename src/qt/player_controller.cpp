@@ -183,6 +183,7 @@ PlayerController::PlayerController(QObject *parent)
   native_ = std::make_unique<NativePlaybackOwner>(
       *this, static_cast<NativeEngineHost &>(*this));
 #endif
+  connect(this, &PlayerController::seekRequested, this, [this] { ++transport_revision_; });
   work_timer_ = new QTimer(this);
   work_timer_->setInterval(100);
   work_timer_->setTimerType(Qt::CoarseTimer);
@@ -323,6 +324,7 @@ bool PlayerController::open(const QUrl &source) {
   // A live scroll sweep belongs to the media being replaced; its settle must
   // not seek the next file to the old target.
   cancelScrollGesture();
+  ++transport_revision_;
   play_intent_ = true;
   if (native_) {
     // Burn pointer/preview completion ownership before the owner drains any
@@ -435,6 +437,7 @@ bool PlayerController::resetRoutedFallbackCoreAfterRelease(
 }
 
 void PlayerController::play() {
+  ++transport_revision_;
   play_intent_ = true;
   if (native_) {
     if (nativeRouteActive()) {
@@ -470,6 +473,7 @@ void PlayerController::play() {
 }
 
 void PlayerController::pause() {
+  ++transport_revision_;
   play_intent_ = false;
   if (native_) {
     if (nativeRouteActive()) {
@@ -503,6 +507,7 @@ bool PlayerController::atEndForReplay(double frame_duration) const noexcept {
 void PlayerController::togglePlayPause() { playing() ? pause() : play(); }
 
 void PlayerController::stop() {
+  ++transport_revision_;
   cancelScrollGesture();
   mpv_.invalidateScrubGesture();
   invalidateNativeSeekIntents();
@@ -2948,7 +2953,10 @@ void PlayerController::noteEofEdge(bool was_reached) {
   // paused is not a play-through, until play() or an open says otherwise.
   play_intent_ = false;
   QMetaObject::invokeMethod(
-      this, [this, source = source_] { emit endReached(source); },
+      this, [this, source = source_, revision = transport_revision_] {
+        if (revision == transport_revision_)
+          emit endReached(source);
+      },
       Qt::QueuedConnection);
 }
 

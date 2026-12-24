@@ -3,7 +3,10 @@
 #include "support/expect.hpp"
 #include "support/player_controller_access.hpp"
 
+#include "support/process_wait.hpp"
+
 #include <QCoreApplication>
+#include <QFile>
 #include <QDir>
 #include <QTemporaryDir>
 
@@ -30,5 +33,27 @@ int main(int argc, char **argv) {
   REQUIRE(queue.openUrls({dropped, QUrl::fromLocalFile(composed), second}));
   EXPECT(queue.count() == 2);
 #endif
+  const auto a = QUrl::fromLocalFile(dir.filePath("a.mp4"));
+  const auto b = QUrl::fromLocalFile(dir.filePath("b.mp4"));
+  for (const auto &url : {a, b}) {
+    QFile file(url.toLocalFile());
+    REQUIRE(file.open(QIODevice::WriteOnly));
+  }
+  for (const bool pauseAtEnd : {false, true}) {
+    PlayerController player;
+    REQUIRE(PlayerControllerTestAccess::provisionRuntime(player));
+    PlayQueueController queue(player, settings);
+    PlayerControllerTestAccess::setSource(player, a);
+    REQUIRE(queue.scanning() && queue.count() == 1);
+    emit player.endReached(a);
+    if (pauseAtEnd)
+      player.pause();
+    REQUIRE(waitUntil([&] {
+      app.processEvents();
+      return !queue.scanning();
+    }, std::chrono::seconds(5)));
+    EXPECT(queue.count() == 2);
+    EXPECT(queue.currentIndex() == (pauseAtEnd ? 0 : 1));
+  }
   return failures ? 1 : 0;
 }

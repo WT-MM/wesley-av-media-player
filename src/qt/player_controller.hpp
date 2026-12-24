@@ -370,6 +370,7 @@ public:
   void bindSettings(const AppSettings &settings);
 
   Q_INVOKABLE bool open(const QUrl &source);
+  [[nodiscard]] quint64 transportRevision() const { return transport_revision_; }
   Q_INVOKABLE void play();
   Q_INVOKABLE void pause();
   Q_INVOKABLE void togglePlayPause();
@@ -1121,6 +1122,7 @@ private:
   // The user's last transport intent: true after open/play, false after
   // pause. Engines report paused at the end on both routes, so this, not
   // paused_, says whether an end was a play-through (endReached).
+  quint64 transport_revision_ = 0;
   bool play_intent_ = true;
   bool muted_ = false;
   bool captions_visible_ = true;

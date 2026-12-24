@@ -138,6 +138,7 @@ private:
   // its own listing; scan_generation_ discards every reply but the newest.
   int scans_in_flight_ = 0;
   quint64 scan_generation_ = 0;
+  std::optional<quint64> eof_transport_revision_;
   // Listing threads reach this object only through Owner, cleared (under its
   // lock) by the destructor, so a late listing can never post to a freed
   // object whatever path the window or the app takes out (chapter_list.hpp
