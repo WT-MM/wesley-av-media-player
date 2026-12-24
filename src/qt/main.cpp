@@ -333,19 +333,22 @@ static int runApplication(int argc, char *argv[]) {
   if (verify_runtime)
     return verifyRuntime();
 
+#if defined(Q_OS_MACOS)
   // The first Text the window lays out makes Qt populate its font database
-  // (every CoreText family, ~25 ms) on the GUI thread, in the middle of
-  // creating the first window. Nothing needs fonts before then, so populate
-  // it here on a worker while the engine and QML load. QFontDatabase is
-  // guarded by Qt's font-database mutex, so the GUI thread at worst waits for
-  // a population already under way; the result is the same database.
+  // (every CoreText family) on the GUI thread, in the middle of creating the
+  // first window. Populate it on a worker while the engine and QML load
+  // instead; at worst the GUI thread waits for a population under way.
+  //
+  // font() must come first. It makes Qt build its theme fonts here, on the
+  // GUI thread: Qt's font-database mutex does not cover them (6.11,
+  // QCoreTextFontDatabase::themeFont), so a worker that found them missing
+  // would race the GUI thread to build them and crash at exit.
+  static_cast<void>(QGuiApplication::font());
   struct JoinOnExit {
     std::thread worker;
-    ~JoinOnExit() {
-      if (worker.joinable())
-        worker.join();
-    }
+    ~JoinOnExit() { worker.join(); }
   } font_prewarm{std::thread([] { static_cast<void>(QFontDatabase::families()); })};
+#endif
 
   wam::qt::registerWamQtTypes();
   wam::StateStore state_store;
