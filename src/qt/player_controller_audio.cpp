@@ -135,8 +135,8 @@ void PlayerController::refreshAudioTracks() {
         active = 0;
       }
     }
-  } else if (engineReady() && !loading() && !mpv_.lineage.pending_open &&
-             mpv_.lineage.committed_entry_source == source_) {
+  } else if (engineReady() && !loading() && !mpv_.opening()) {
+    // While loading, mpv may still hold the file being replaced.
     const std::int64_t count = std::min<std::int64_t>(
         mpv_.intProperty("track-list/count").value_or(0), std::numeric_limits<int>::max());
     const auto field = [this](std::int64_t index, const char *name) {

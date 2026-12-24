@@ -2170,8 +2170,7 @@ void PlayerController::attachSidecarSubtitles() {
   // mpv refuses sub-add until its file has loaded; an early list build (a
   // track-list observation) waits for the next one.
   if (loading() || (!nativeRouteActive() &&
-      (mpv_.lineage.committed_entry_source != source_ ||
-       mpv_.intProperty("track-list/count").value_or(0) <= 0)))
+                    mpv_.intProperty("track-list/count").value_or(0) <= 0))
     return;
   sidecars_attached_for_ = source_;
   const auto media = localPath(source_);
@@ -2974,7 +2973,9 @@ void PlayerController::updateLoading(bool loading) {
     setMediaPhase(MediaLoaded{});
     finishNativeAudioSwitch();
     refreshAudioTracks();
-    if (nativeRouteActive() && subtitle_list_built_ && subtitle_list_built_->native)
+    // A list built while loading (mpv's FILE_LOADED) still waits for its files.
+    if (subtitle_list_built_ && subtitle_list_built_->source == source_ &&
+        subtitle_list_built_->native == nativeRouteActive())
       attachSidecarSubtitles();
     // An output-device change made while this open (or a track switch's
     // re-open) was in flight was deferred by setAudioOutput: apply it now.

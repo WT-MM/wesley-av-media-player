@@ -288,6 +288,17 @@ elif case == 'playlisttitle':
     check(any(s['backend']=='mpv' for s in samples), 'Playlist must use fallback')
     check(of(reports, 'test_loading')[-1]['title'] == 'Synthetic Entry Title',
           'A redirected entry must show its own title')
+    # The window's source stays the playlist; the entry's tracks are still its own.
+    dual = root / 'entry.wmv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(fallback), '-f', 'lavfi', '-i',
+                    'anullsrc=r=48000:cl=stereo', '-map', '0:v', '-map', '1:a', '-map', '1:a',
+                    '-c:v', 'copy', '-c:a', 'wmav2', '-shortest', str(dual)], check=True, timeout=60)
+    playlist.write_text('#EXTM3U\n' + str(dual) + '\n')
+    playlist.with_suffix('.srt').write_text((root / 'cue.srt').read_text())
+    _, reports, _ = run(case + '-tracks', playlist, 'report@3000', ms=4500)
+    check(of(reports, 'test_audio')[0]['count'] == 2 and
+          of(reports, 'test_subtitles')[0]['text'] == 'A subtitle near the bottom',
+          "A redirected entry lists its audio tracks and the playlist's sidecar")
 elif case == 'chapters':
     # Chapters read by the neutral readers (MP4 chapter track/chpl, Matroska)
     # on the native route, a route flip that must neither lose nor duplicate
