@@ -193,19 +193,29 @@ private final class HostWindow: NSWindow {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = PlayerModel()
     private var window: NSWindow?
+    private let background = ProcessInfo.processInfo.environment["WAM_TEST_BACKGROUND"] == "1"
+
     func applicationWillFinishLaunching(_ notification: Notification) {
-        if ProcessInfo.processInfo.environment["WAM_TEST_BACKGROUND"] == "1" {
-            NSApp.setActivationPolicy(.prohibited)
-        }
+        if background { NSApp.setActivationPolicy(.prohibited) }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if background { NSApp.deactivate() }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // SwiftUI can activate a command-line launch while installing its scene,
+        // after willFinishLaunching and before the host window exists.
+        if background {
+            NSApp.setActivationPolicy(.prohibited)
+            if NSApp.isActive { NSApp.deactivate() }
+        }
         let window = HostWindow(contentRect: NSRect(x: 100, y: 100, width: 720, height: 450),
             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = "WAMKit Swift Host"
         window.contentView = NSHostingView(rootView: PlayerContent(model: model))
         self.window = window
         model.begin()
-        if model.measured || ProcessInfo.processInfo.environment["WAM_TEST_BACKGROUND"] == "1" {
+        if model.measured || background {
             window.parked = true
             if let screen = NSScreen.screens.first {
                 let visible = screen.visibleFrame
