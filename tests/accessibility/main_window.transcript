@@ -7,7 +7,7 @@ Playback controls, group
   Play, button
   Skip Forward 5 Seconds, button
   Playback speed 1×, button
-  Show captions, button
+  Subtitles, checkbox, unchecked
   Quick Edit, button
   Vivid Boost, checkbox, unchecked
   Theater Dim, checkbox, unchecked
@@ -25,7 +25,7 @@ Playback controls, group
   Pause, button
   Skip Forward 5 Seconds, button
   Playback speed 1×, button
-  Hide captions, button
+  Subtitles, checkbox, checked
   Quick Edit, button
   Vivid Boost, checkbox, unchecked
   Theater Dim, checkbox, unchecked
@@ -43,7 +43,7 @@ Playback controls, group
   Play, button
   Skip Forward 5 Seconds, button
   Playback speed 1×, button
-  Hide captions, button
+  Subtitles, checkbox, checked
   Quick Edit, button
   Vivid Boost, checkbox, unchecked
   Theater Dim, checkbox, unchecked

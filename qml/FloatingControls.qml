@@ -924,8 +924,11 @@ FocusScope {
             compact: true
             toolTipClearItem: glass
             iconName: "captions"
+            selected: root.actions.captions.checked
+            on: root.actions.captions.checked
+            toggle: true
             accessibleName: root.actions.captions.text
-            toolTip: accessibleName
+            toolTip: root.actions.captions.checked ? "Hide Subtitles" : "Show Subtitles"
             onClicked: {
                 root.actions.captions.trigger();
                 root.interaction();
@@ -1005,7 +1008,7 @@ FocusScope {
             toolTipClearItem: glass
             iconName: "more"
             accessibleName: "More"
-            toolTip: moreMenu.visible ? "" : "Speed, captions, Vivid Boost and Theater Dim"
+            toolTip: moreMenu.visible ? "" : "Speed, subtitles, Vivid Boost and Theater Dim"
             onClicked: {
                 if (moreMenu.visible)
                     moreMenu.close();
@@ -1044,6 +1047,9 @@ FocusScope {
                 MenuItem {
                     // Only while the bar has no room for its own button.
                     text: root.actions.captions.text
+                    checkable: true
+                    checked: root.actions.captions.checked
+                    onToggled: checked = Qt.binding(() => root.actions.captions.checked)
                     visible: !captionsButton.visible
                     height: visible ? implicitHeight : 0
                     onTriggered: root.actions.captions.trigger()

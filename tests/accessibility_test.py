@@ -437,7 +437,7 @@ def narrow_case():
     check('Playback speed 1×' not in names and 'More' in names, 'narrow bar drops the speed button for More')
     items = [n['name'] for n in opened if n['role'] in ('MenuItem', 'CheckBox')]
     print('More menu:', items)
-    for wanted in ('Speed 1×', 'Show captions', 'Vivid Boost', 'Theater Dim'):
+    for wanted in ('Speed 1×', 'Subtitles', 'Vivid Boost', 'Theater Dim'):
         check(any(i.startswith(wanted) for i in items), f'More menu offers {wanted!r}: {items}')
     for problem in window_problems(opened, 'narrow + More'):
         check(False, problem)

@@ -67,7 +67,7 @@ The window's reachable tree (in-process dump, `accessibility_tree`):
 * **Playback controls** (group): Playback position (slider, value spoken as
   "0:11 of 0:30"), Mute (checkbox), Volume (slider, "100%", or "100%, muted"),
   Skip Back / Play-Pause / Skip Forward, Playback speed (button carrying the
-  current rate), Show/Hide captions, Quick Edit, Vivid Boost and Theater Dim
+  current rate), Quick Edit, Subtitles, Vivid Boost and Theater Dim
   (checkboxes), Enter/Exit Full Screen.
 * **Video** (image): description is the title and state ("fixture.mp4,
   playing").
@@ -137,9 +137,9 @@ Transparency. System caption scaling multiplies the Subtitles menu's size settin
 ### Narrow windows
 
 Below 480 pt the bar drops the speed button and Theater Dim (below 420 pt,
-Vivid Boost too), and Show/Hide captions moves too, so the narrow bar keeps
+Vivid Boost too), and Subtitles moves too, so the narrow bar keeps
 the button count it always had. A **More** button takes their place: its
-menu carries Speed (six presets, the current one checked), captions, Vivid
+menu carries Speed (six presets, the current one checked), Subtitles, Vivid
 Boost and Theater Dim,
 from the same registry commands, and is reachable by pointer, Tab and
 VoiceOver alike. Escape closes it and returns focus to More.

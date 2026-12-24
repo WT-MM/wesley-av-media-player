@@ -159,8 +159,10 @@ QtObject {
         }
     }
     readonly property Command captions: Command {
-        text: actions.hasWindow && actions.controller.captionsVisible ? "Hide captions" : "Show captions"
+        text: "Subtitles"
         enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.controller.captionsVisible
         onActivated: actions.controller.toggleCaptions()
     }
     readonly property Command loadSubtitles: Command {
