@@ -13,6 +13,7 @@
 
 #include "youtube_tools.hpp"
 
+#include <QFileInfo>
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -23,6 +24,8 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
+#include <vector>
 
 class QTimer;
 
@@ -66,6 +69,10 @@ public:
 
   // Deletes every cached download that is not open in a window.
   Q_INVOKABLE void clearCache();
+  // Where to suggest saving something made from `source` when it plays from
+  // the cache folder: the Movies folder, named by the video's title. Empty
+  // for any other source.
+  Q_INVOKABLE QUrl suggestedOutput(const QUrl &source, const QString &suffix) const;
   // The http(s) URL on the clipboard (a copied link or URL text), or "".
   Q_INVOKABLE QString clipboardUrl() const;
 
@@ -95,7 +102,15 @@ private:
   void cleanStaleWork();
   void evict();
   void evictWithin(std::chrono::seconds max_age, std::uintmax_t max_bytes);
-  [[nodiscard]] QString cachedFile(const QString &videoId) const;
+  // The downloads WAM recorded in the cache folder, whose files are still the
+  // ones it put there. Anything else in the folder is the user's: it is never
+  // played as a cached video, replaced or deleted.
+  struct CachedFile {
+    QFileInfo file;
+    QString title;
+  };
+  [[nodiscard]] std::vector<CachedFile> cachedFiles() const;
+  [[nodiscard]] std::optional<CachedFile> cachedFile(const QString &videoId) const;
 
   WindowManager &manager_;
   YouTubeTools *tools_ = nullptr;

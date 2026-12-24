@@ -9,6 +9,7 @@
 #include "play_queue_controller.hpp"
 #include "player_controller.hpp"
 #include "window_manager.hpp"
+#include "youtube_service.hpp"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -661,6 +662,23 @@ constexpr Verb kVerbs[] = {
          if (!path.isEmpty()) window->controller()->generateCaptionsTo(QUrl::fromLocalFile(path));
        }
      }},
+    // outputs:<i>: the files Export and Save Captions would suggest, and
+    // whether the title offers Show in Finder.
+    {QLatin1StringView("outputs"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       const auto suggested = [window](const char *suffix) {
+         QVariant url;
+         QMetaObject::invokeMethod(window->qmlRoot(), "suggestedOutputUrl", Q_RETURN_ARG(QVariant, url),
+                                   Q_ARG(QVariant, QString::fromLatin1(suffix)));
+         return url.toUrl().toLocalFile();
+       };
+       Report(QLatin1StringView("OUTPUTS"))
+           .add("idx", c.index()).add("export", suggested("-wam.mp4")).add("captions", suggested(".srt"))
+           .add("finder", rootFlag(window, "titleRevealable"));
+     }},
+    // clearcache: Preferences > YouTube > Clear Cache.
+    {QLatin1StringView("clearcache"), [](const VerbContext &c) { c.windows.youtube().clearCache(); }},
     // menu: one WAM_TEST_MENU line per top-level menu, read off the real
     // Qt.labs.platform menu bar (a screenshot cannot see an auto-hidden bar).
     {QLatin1StringView("menu"), [](const VerbContext &c) { reportMenus(c.windows); }},

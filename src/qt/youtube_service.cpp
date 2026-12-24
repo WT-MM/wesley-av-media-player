@@ -2,6 +2,7 @@
 
 #include "jobs.hpp"
 #include "player_controller.hpp"
+#include "screenshot.hpp"
 #include "test_seams.hpp"
 #include "youtube_tools.hpp"
 #include "window_manager.hpp"
@@ -11,7 +12,6 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -43,7 +43,9 @@ using namespace std::chrono_literals;
 constexpr int kResolveTimeoutMs = 120'000;
 constexpr int kEvictionIntervalMs = 60 * 60 * 1000;
 constexpr int kMaximumStreamHeight = 2160;
-const QString kTitleSuffix = QStringLiteral(".title");
+// "<cached file>.wam-cache" is WAM's record that it put the file there: the
+// file's size, so one saved over it is not mistaken for it, then its title.
+const QString kRecordSuffix = QStringLiteral(".wam-cache");
 const QString kWorkPrefix = QStringLiteral(".part-");
 const QString kStreamsDirectory = QStringLiteral(".streams");
 
@@ -161,9 +163,8 @@ QString YouTubeService::cacheDirectory() const {
 
 QString YouTubeService::cacheUsage() const {
   qint64 total = 0;
-  QDirIterator files(cacheDirectory(), QDir::Files);
-  while (files.hasNext())
-    total += files.nextFileInfo().size();
+  for (const CachedFile &cached : cachedFiles())
+    total += cached.file.size();
   return QLocale().formattedDataSize(total, 1, QLocale::DataSizeSIFormat);
 }
 
@@ -180,23 +181,19 @@ bool YouTubeService::interceptOpen(PlayerWindow &window, const QUrl &source) {
     return false;
 
   const QString canonical = youtube::canonicalUrl(link->videoId);
-  if (const QString cached = cachedFile(link->videoId); !cached.isEmpty()) {
+  if (const auto cached = cachedFile(link->videoId)) {
     // A complete download plays directly -- no network, and on the native
     // engine when the container allows. Touching it is its "last access".
-    QFile file(cached);
+    const QString path = cached->file.absoluteFilePath();
+    QFile file(path);
     if (file.open(QIODevice::ReadWrite))
       file.setFileTime(QDateTime::currentDateTimeUtc(),
                        QFileDevice::FileModificationTime);
     file.close();
-    QFile title_file(cacheDirectory() + QLatin1Char('/') + link->videoId +
-                     kTitleSuffix);
-    const QString title = title_file.open(QIODevice::ReadOnly)
-                              ? QString::fromUtf8(title_file.readAll()).trimmed()
-                              : QString();
     qInfo().noquote() << "WAM: YouTube" << link->videoId
-                      << "playing cached file" << cached;
-    window.playResolved(QUrl::fromLocalFile(cached), canonical,
-                        title.isEmpty() ? canonical : title,
+                      << "playing cached file" << path;
+    window.playResolved(QUrl::fromLocalFile(path), canonical,
+                        cached->title.isEmpty() ? canonical : cached->title,
                         link->startSeconds);
     return true;
   }
@@ -380,14 +377,43 @@ void YouTubeService::finishResolve(PlayerWindow &window,
 // Background cache
 // ---------------------------------------------------------------------------
 
-QString YouTubeService::cachedFile(const QString &video_id) const {
+std::vector<YouTubeService::CachedFile> YouTubeService::cachedFiles() const {
+  std::vector<CachedFile> result;
   const QDir directory(cacheDirectory());
-  for (const QFileInfo &info : directory.entryInfoList(
-           {video_id + QStringLiteral(".*")}, QDir::Files)) {
-    if (!info.fileName().endsWith(kTitleSuffix) && info.size() > 0)
-      return info.absoluteFilePath();
+  for (const QFileInfo &info :
+       directory.entryInfoList({QLatin1Char('*') + kRecordSuffix}, QDir::Files)) {
+    QFile record(info.absoluteFilePath());
+    if (!record.open(QIODevice::ReadOnly))
+      continue;
+    const qint64 size = record.readLine().trimmed().toLongLong();
+    const QFileInfo file(directory, info.completeBaseName());
+    if (size > 0 && file.isFile() && file.size() == size)
+      result.push_back({file, QString::fromUtf8(record.readAll()).trimmed()});
   }
-  return {};
+  return result;
+}
+
+std::optional<YouTubeService::CachedFile>
+YouTubeService::cachedFile(const QString &video_id) const {
+  for (const CachedFile &cached : cachedFiles()) {
+    if (cached.file.completeBaseName() == video_id)
+      return cached;
+  }
+  return std::nullopt;
+}
+
+QUrl YouTubeService::suggestedOutput(const QUrl &source, const QString &suffix) const {
+  const QFileInfo file(source.toLocalFile());
+  const QString cache = QFileInfo(cacheDirectory()).canonicalFilePath();
+  if (cache.isEmpty() || !file.canonicalFilePath().startsWith(cache + QLatin1Char('/')))
+    return {};
+  QString title = file.completeBaseName();
+  for (const CachedFile &cached : cachedFiles()) {
+    if (cached.file == file && !cached.title.isEmpty())
+      title = cached.title;
+  }
+  return QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) +
+                             QLatin1Char('/') + screenshot::safeStem(title) + suffix);
 }
 
 void YouTubeService::startDownload(const youtube::Selection &selection,
@@ -395,8 +421,7 @@ void YouTubeService::startDownload(const youtube::Selection &selection,
                                    const YouTubeTools::Tools &tools) {
   const QString &id = selection.videoId;
   const QString &ytdlp = tools.ytdlp.path;
-  if (ytdlp.isEmpty() || id.isEmpty() || downloads_.contains(id) ||
-      !cachedFile(id).isEmpty())
+  if (ytdlp.isEmpty() || id.isEmpty() || downloads_.contains(id) || cachedFile(id))
     return;
 
   // Merging separate streams needs FFmpeg: the app's own, else the host's.
@@ -475,18 +500,21 @@ void YouTubeService::finishDownload(const QString &video_id, bool succeeded) {
     const QFileInfo reported(lines.isEmpty() ? QString() : lines.constLast().trimmed());
     // Only a file yt-dlp put inside this download's own work directory is
     // accepted; anything else (a user config's -P, say) is not ours to move.
-    if (reported.isFile() &&
+    if (reported.isFile() && reported.size() > 0 &&
         QFileInfo(reported.absolutePath()).canonicalFilePath() ==
             QFileInfo(download.workDir).canonicalFilePath()) {
       const QString target = cacheDirectory() + QLatin1Char('/') + video_id +
                              QLatin1Char('.') + reported.suffix();
-      QFile::remove(target);
-      if (QFile::rename(reported.absoluteFilePath(), target)) {
+      // Recorded first, so no download can be left behind unrecorded. The
+      // rename refuses a name already taken: startDownload found no download
+      // of this video, so that file is not WAM's to replace.
+      QFile record(target + kRecordSuffix);
+      if (record.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+          record.write(QByteArray::number(reported.size()) + '\n' + download.title.toUtf8()) > 0 &&
+          record.flush() && QFile::rename(reported.absoluteFilePath(), target))
         finished = target;
-        QFile title(cacheDirectory() + QLatin1Char('/') + video_id + kTitleSuffix);
-        if (title.open(QIODevice::WriteOnly | QIODevice::Truncate))
-          title.write(download.title.toUtf8());
-      }
+      else
+        record.remove();
     }
   }
   QDir(download.workDir).removeRecursively();
@@ -539,13 +567,11 @@ void YouTubeService::evictWithin(std::chrono::seconds max_age,
   }
 
   std::vector<youtube::CacheEntry> entries;
-  const QDir directory(cacheDirectory());
-  for (const QFileInfo &info : directory.entryInfoList(QDir::Files)) {
-    if (info.fileName().endsWith(kTitleSuffix))
-      continue;
+  for (const CachedFile &cached : cachedFiles()) {
+    const QFileInfo &info = cached.file;
     entries.push_back(
         {info.absoluteFilePath().toStdString(),
-         static_cast<std::uintmax_t>(std::max<qint64>(0, info.size())),
+         static_cast<std::uintmax_t>(info.size()),
          std::chrono::system_clock::time_point(std::chrono::milliseconds(
              info.lastModified().toMSecsSinceEpoch())),
          open.contains(info.absoluteFilePath())});
@@ -555,11 +581,10 @@ void YouTubeService::evictWithin(std::chrono::seconds max_age,
   const auto doomed = youtube::chooseEvictions(
       std::move(entries), {max_age, max_bytes}, std::chrono::system_clock::now());
   for (const auto &path : doomed) {
-    const QFileInfo info(QString::fromStdString(path.string()));
-    QFile::remove(info.absoluteFilePath());
-    QFile::remove(info.absolutePath() + QLatin1Char('/') + info.completeBaseName() +
-                  kTitleSuffix);
-    qInfo().noquote() << "WAM: YouTube evicted" << info.fileName();
+    const QString file = QString::fromStdString(path.string());
+    QFile::remove(file);
+    QFile::remove(file + kRecordSuffix);
+    qInfo().noquote() << "WAM: YouTube evicted" << QFileInfo(file).fileName();
   }
   emit cacheUsageChanged();
 }

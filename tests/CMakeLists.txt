@@ -1486,6 +1486,11 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/youtube_tools_test.py"
       "$<TARGET_BUNDLE_DIR:wam>" --ffmpeg "${WAM_TEST_FFMPEG}")
   set_tests_properties(macos_youtube_tools PROPERTIES TIMEOUT 400 RUN_SERIAL TRUE LABELS gui)
+  # The cache folder and queues of links, with a fake yt-dlp.
+  add_test(NAME macos_youtube_playback
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/youtube_playback_test.py"
+      "$<TARGET_BUNDLE_DIR:wam>" --ffmpeg "${WAM_TEST_FFMPEG}")
+  set_tests_properties(macos_youtube_playback PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE LABELS gui)
 endif()
 
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO)

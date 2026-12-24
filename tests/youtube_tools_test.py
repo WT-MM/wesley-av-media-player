@@ -337,7 +337,7 @@ with tempfile.TemporaryDirectory(prefix='wam-youtube-tools-') as root:
     cache = home / 'Library/Caches/Wesley Maa/WAM/YouTube'
     cache.mkdir(parents=True, exist_ok=True)
     (cache / f'{VIDEO}.mkv').write_bytes(clip.read_bytes())
-    (cache / f'{VIDEO}.title').write_text('Fake video')
+    (cache / f'{VIDEO}.mkv.wam-cache').write_text(f'{clip.stat().st_size}\nFake video')
     # Cache eviction is enabled on launch; enable keeping the staged copy.
     state.write_text(state.read_text().replace('youtube_cache 0', 'youtube_cache 1'))
     _, text, _, _ = launch('playback', quit_ms=12500, sources=[],

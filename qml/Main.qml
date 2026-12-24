@@ -842,6 +842,10 @@ ApplicationWindow {
         const sourceUrl = controller.source.toString();
         if (!sourceUrl.startsWith("file:"))
             return "";
+        // Never beside a cached YouTube video: that folder is WAM's to clear.
+        const elsewhere = youtube.suggestedOutput(controller.source, suffix);
+        if (elsewhere.toString().length > 0)
+            return elsewhere;
         const slash = Math.max(sourceUrl.lastIndexOf("/"), sourceUrl.lastIndexOf("\\"));
         const dot = sourceUrl.lastIndexOf(".");
         const stemEnd = dot > slash ? dot : sourceUrl.length;
