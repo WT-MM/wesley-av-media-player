@@ -51,6 +51,8 @@ ApplicationWindow {
     }
     property bool quickEditInstantiated: false
     readonly property real quickEditWidth: Math.min(340, root.width - 24)
+    // Too narrow for the transport beside Quick Edit: the sheet carries one.
+    readonly property bool quickEditCarriesTransport: quickEditOpen && width < 760
     readonly property real quickEditRightMargin: Math.max(16, SafeArea.margins.right + 16)
     // The chrome (titlebar band, floating transport, traffic lights) is in
     // exactly one of these states, and only setChromeState changes it:
@@ -2096,7 +2098,7 @@ ApplicationWindow {
                 root.revealControls();
             }
             instantHide: root.chromeInstantHide
-            suppressed: (!root.active && root.controller.hasMedia) || (root.quickEditOpen && root.width < 760)
+            suppressed: (!root.active && root.controller.hasMedia) || root.quickEditCarriesTransport
             onInteraction: root.revealControls()
             onVolumeOsdRequested: root.showVolumeOsd()
             onInteractionActiveChanged: root.transportInteractionChanged()
@@ -2204,6 +2206,8 @@ ApplicationWindow {
             QuickEditSheet {
                 anchors.fill: parent
                 player: root.controller
+                actions: root.actions
+                carriesTransport: root.quickEditCarriesTransport
                 shown: root.quickEditOpen
                 dark: root.darkAppearance
                 onShownChanged: {

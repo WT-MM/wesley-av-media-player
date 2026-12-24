@@ -8,6 +8,10 @@ FocusScope {
     id: sheet
 
     required property var player
+    required property var actions
+    // The window is too narrow for the transport beside this sheet, so the
+    // trim section carries a timeline and Play/Pause of its own.
+    property bool carriesTransport: false
     property bool shown: false
     property bool cropMode: false
     property real cropAspect: 0
@@ -206,6 +210,73 @@ FocusScope {
             Item {
                 width: 1
                 height: 13
+            }
+
+            // The transport's own dark material, in both appearances: its
+            // glyphs and timeline are drawn for it.
+            Rectangle {
+                visible: sheet.carriesTransport
+                width: parent.width
+                height: 44
+                radius: 12
+                color: "#1b1b1e"
+
+                IconButton {
+                    id: sheetPlayButton
+                    anchors.left: parent.left
+                    anchors.leftMargin: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    compact: true
+                    iconName: sheet.player.playing ? "pause" : "play"
+                    accessibleName: sheet.actions.playPause.text
+                    toolTip: accessibleName + " (" + sheet.actions.playPause.keyName + ")"
+                    onClicked: sheet.actions.playPause.trigger()
+                }
+
+                Scrubber {
+                    id: sheetTimeline
+                    objectName: "sheetTimeline"
+                    anchors.left: sheetPlayButton.right
+                    anchors.right: sheetElapsed.left
+                    anchors.leftMargin: 4
+                    anchors.rightMargin: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 24
+                    to: Math.max(1, sheet.player.duration)
+                    stepSize: appSettings.seekStepSeconds
+                    // Not visible, not following: as the transport's.
+                    mediaPosition: visible ? sheet.player.position : 0
+                    accessibleValueText: sheetElapsed.text + " of " + sheet.formatTime(sheet.player.duration)
+                    source: sheet.player.source
+                    hoverTimeText: sheet.player.duration > 0 ? sheet.formatTime(hoverSeconds) : ""
+                    chapters: sheet.player.chapters
+                    loopStart: sheet.player.loopStart
+                    loopEnd: sheet.player.loopEnd
+                    onPreviewSeekRequested: seconds => sheet.player.previewSeekTo(seconds)
+                    onSeekRequested: seconds => sheet.player.endScrub(seconds)
+                    onScrubbingChanged: {
+                        if (scrubbing)
+                            sheet.player.beginScrub();
+                    }
+                }
+
+                Text {
+                    id: sheetElapsed
+                    anchors.right: parent.right
+                    anchors.rightMargin: 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: sheet.formatTime(sheetTimeline.displayPosition)
+                    color: "#ffffff"
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                    Accessible.ignored: true
+                }
+            }
+
+            Item {
+                visible: sheet.carriesTransport
+                width: 1
+                height: 10
             }
 
             RowLayout {

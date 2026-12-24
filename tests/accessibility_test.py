@@ -454,6 +454,21 @@ def narrow_case():
     check(focus[0]['role'] in ('PopupMenu', 'MenuItem'), f'Space on More moves focus into its menu: {focus[0]}')
     check(focus[1]['name'] == 'More', f'Escape returns focus to More: {focus[1]}')
 
+    # Quick Edit takes the bar's place, so it carries the timeline. Driven by
+    # keyboard: the faded bar stays in the tree and answers to the same names.
+    records, _ = run('narrow-sheet', ['axon@1000', 'pause:0@500', 'edit:0@100', 'axaction:0:SetFocus:Close Quick Edit@600',
+                                      'press:0:Tab@100', 'focusreport:0@50', 'press:0:Tab@50', 'focusreport:0@50', 'report@50',
+                                      'press:0:Right@50', 'press:0:Backtab@700', 'press:0:Space@50', 'report@900', 'axtree:0@1'],
+                     6500, geometry='460x259+2400+1000', WAM_TEST_FULL_KEYBOARD_ACCESS=1)
+    focus = of(records, 'test_focus')
+    check(focus[0]['name'] == 'Play' and focus[1]['objectName'] == 'sheetTimeline',
+          f'narrow Quick Edit carries Play and the timeline: {focus}')
+    before, after = of(records, 'test_window')
+    check(after['pos'] > before['pos'] + 4.5 and before['paused'] and after['playing'],
+          f'the sheet seeks and plays: {before["pos"]} {after["pos"]}')
+    for problem in window_problems(of(records, 'test_axtree')[0]['nodes'], 'narrow + Quick Edit'):
+        check(False, problem)
+
 
 def error_case():
     garbage = root / 'garbage.mp4'
