@@ -688,6 +688,28 @@ elif case == 'mediainfo':
           mpv.get('Display size') == '320 × 180', 'mpv rows come from mpv: ' + str(mpv))
     check(mpv.get('Why not native', 'not stated') != 'not stated',
           'The compatibility route names the native refusal: ' + str(mpv))
+elif case == 'bitmaptransform':
+    # A PGS graphic drawn over the native layer turns and mirrors with the picture.
+    from track_fixtures import track_fixtures
+    clip = track_fixtures(a.ffmpeg, root / 'streams', media)[0]
+    script = ('pause:0@1800,gototime:0:6@100,stagekey:0:S@600,controls:0:0@300,'
+              f'report@400,grab:0:{root}/plain.png@1800,action:0:flipHorizontal@1,grab:0:{root}/mirrored.png@500,'
+              f'action:0:rotateRight@1,grab:0:{root}/turned.png@500')
+    _, reports, _ = run(case, clip, script, ms=7500, WAM_TEST_GEOMETRY='640x360+2400+1000')
+    check(windows(reports)[0]['native'] and of(reports, 'test_subtitles')[0]['bitmap'], 'WAM draws the PGS track itself')
+    def centre(name):
+        rgb = subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(root / f'{name}.png'), '-vf', 'scale=640:360',
+                                       '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], timeout=30)
+        white = [divmod(i, 640) for i, value in enumerate(rgb) if value > 230]
+        check(white, f'{name}: the graphic is drawn')
+        return sum(x for _, x in white) / len(white), sum(y for y, _ in white) / len(white)
+    # The square's centre is (28, 28) in the 320x180 picture. A clockwise turn
+    # makes that (152, 28) of 180x320, which the mirror brings back to (28, 28).
+    for name, x, y in (('plain', 56, 56), ('mirrored', 640 - 56, 56),
+                       ('turned', (640 - 202.5) / 2 + 28 * 360 / 320, 28 * 360 / 320)):
+        cx, cy = centre(name)
+        print(name, (cx, cy), 'expected', (x, y), flush=True)
+        check(abs(cx - x) < 3 and abs(cy - y) < 3, f'{name}: the graphic is at {cx:.0f},{cy:.0f}, not {x:.0f},{y:.0f}')
 elif case == 'trackmatrix':
     from track_fixtures import many_tracks, track_fixtures
     fixtures = track_fixtures(a.ffmpeg, root / 'streams', media)
