@@ -76,6 +76,7 @@ Platform.MenuBar {
             // player's own click.
             onTriggered: root.host.openMedia()
         }
+        ActionMenuItem { command: root.commands.showInFinder }
         // Newest first, a fixed pool like the Subtitles menu. A file that is
         // gone is greyed; a click opens like File > Open (a new window
         // unless an empty one claims it). App-level, so it works with no
@@ -151,6 +152,8 @@ Platform.MenuBar {
         title: "Playback"
 
         ActionMenuItem { command: root.commands.mute }
+        ActionMenuItem { command: root.commands.volumeUp }
+        ActionMenuItem { command: root.commands.volumeDown }
         ActionMenuItem { command: root.commands.playPause }
         ActionMenuItem { command: root.commands.skipForward }
         ActionMenuItem { command: root.commands.skipBack }

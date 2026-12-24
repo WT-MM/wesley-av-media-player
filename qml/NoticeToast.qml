@@ -35,7 +35,9 @@ Item {
         // the toast reads as part of the same chrome rather than a foreign
         // alert.
         radius: 12
-        color: "#d51b1b1e"
+        color: appHost.reduceTransparency ? "#1b1b1e" : "#d51b1b1e"
+        border.width: appHost.increaseContrast ? 1 : 0
+        border.color: "#a0ffffff"
         width: label.width + 32
         height: label.height + 20
 

@@ -88,6 +88,10 @@ bool AppSettings::scrollGesturesEnabled() const {
   return store_.state().scroll_gestures;
 }
 
+bool AppSettings::speakSubtitles() const {
+  return store_.state().speak_subtitles;
+}
+
 double AppSettings::maximumVolume() const {
   return store_.state().maximum_volume / 100.0;
 }
@@ -134,6 +138,14 @@ void AppSettings::setScrollGesturesEnabled(bool enabled) {
     return;
   store_.state().scroll_gestures = enabled;
   emit scrollGesturesEnabledChanged();
+  emit edited();
+}
+
+void AppSettings::setSpeakSubtitles(bool speak) {
+  if (store_.state().speak_subtitles == speak)
+    return;
+  store_.state().speak_subtitles = speak;
+  emit speakSubtitlesChanged();
   emit edited();
 }
 

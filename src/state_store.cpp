@@ -294,6 +294,12 @@ bool parseRecord(std::string_view line, PersistentState& state,
     state.scroll_gestures = value != 0;
     return true;
   }
+  if (key == "speak_subtitles") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.speak_subtitles = value != 0;
+    return true;
+  }
   if (key == "theme") {
     const std::string_view value = takeToken(line);
     trim(line);
@@ -532,6 +538,8 @@ bool StateStore::save() const {
     output << "hugs_video " << (snapshot.window_hugs_video ? 1 : 0) << '\n';
     output << "preserve_pitch " << (snapshot.preserve_pitch ? 1 : 0) << '\n';
     output << "scroll_gestures " << (snapshot.scroll_gestures ? 1 : 0)
+           << '\n';
+    output << "speak_subtitles " << (snapshot.speak_subtitles ? 1 : 0)
            << '\n';
     output << "max_volume " << snapshot.maximum_volume << '\n';
     output << "auto_advance " << (snapshot.auto_advance ? 1 : 0) << '\n';

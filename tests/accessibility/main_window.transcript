@@ -1,0 +1,87 @@
+== idle (paused)
+Playback controls, group
+  Playback position, <position> of 0:30, slider
+  Mute, checkbox, unchecked
+  Volume, 100%, slider
+  Skip Back 5 Seconds, button
+  Play, button
+  Skip Forward 5 Seconds, button
+  Playback speed 1×, button
+  Show captions, button
+  Quick Edit, button
+  Vivid Boost, checkbox, unchecked
+  Theater Dim, checkbox, unchecked
+  Enter Full Screen, button
+Video, image
+Show in Finder, button
+
+== playing with captions
+A line of dialogue, text
+Playback controls, group
+  Playback position, <position> of 0:30, slider
+  Mute, checkbox, unchecked
+  Volume, 100%, slider
+  Skip Back 5 Seconds, button
+  Pause, button
+  Skip Forward 5 Seconds, button
+  Playback speed 1×, button
+  Hide captions, button
+  Quick Edit, button
+  Vivid Boost, checkbox, unchecked
+  Theater Dim, checkbox, unchecked
+  Enter Full Screen, button
+Video, image
+Show in Finder, button
+
+== Quick Edit open
+A line of dialogue, text
+Playback controls, group
+  Playback position, <position> of 0:30, slider
+  Mute, checkbox, unchecked
+  Volume, 100%, slider
+  Skip Back 5 Seconds, button
+  Play, button
+  Skip Forward 5 Seconds, button
+  Playback speed 1×, button
+  Hide captions, button
+  Quick Edit, button
+  Vivid Boost, checkbox, unchecked
+  Theater Dim, checkbox, unchecked
+  Enter Full Screen, button
+Quick Edit, group
+  Close Quick Edit, button
+  TRIM & EXPORT, heading
+  Set trim start to current position, button
+  Set trim end to current position, button
+  Export speed, 1×, slider
+  Export at 0.50×, radio button, unchecked
+  Export at 1×, radio button, checked
+  Export at 1.50×, radio button, unchecked
+  Export at 2×, radio button, unchecked
+  Export at 4×, radio button, unchecked
+  Preserve audio pitch in the export, checkbox, checked
+  Export as MP4 · H.264, radio button, checked
+  Export as MP4 · HEVC, radio button, unchecked
+  Export as WebM · VP9, radio button, unchecked
+  Export as MKV · Copy, radio button, unchecked
+  Export as GIF, radio button, unchecked
+  The safe default: hardware-encoded H.264 that plays essentially everywhere., text
+  Export Selection, button
+  CROP, heading
+  Draw a crop rectangle over the video, button
+  Reset the crop to the whole frame, button, dimmed
+  Crop freely, radio button, checked
+  Constrain the crop to 16:9, radio button, unchecked
+  Constrain the crop to 1:1, radio button, unchecked
+  Constrain the crop to 9:16, radio button, unchecked
+  Crop the exported file without re-framing playback. Drag the edges or corners of the rectangle over the video., text
+  CAPTIONS, heading
+  Create private, on-device subtitles., text
+  Generate Captions, button
+  APPEARANCE, heading
+  Use light appearance, radio button, checked
+  Use dark appearance, radio button, unchecked
+  Use system appearance, radio button, unchecked
+  Quick Edit options, scroll bar
+Video, image
+Show in Finder, button

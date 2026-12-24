@@ -27,6 +27,7 @@
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
+#include <QLocale>
 
 #include <algorithm>
 #include <array>
@@ -1854,7 +1855,9 @@ void PlayerController::applySubtitleDefaultPolicy() {
   // VLC's rule, and the container's own: show a subtitle track only when the
   // file asserts one should be shown. Anything else would put burned-in-
   // looking text over every foreign film the moment it opens.
-  const int preferred = subtitles_->containerPreferredId();
+  int preferred = subtitles_->containerPreferredId();
+  if (preferred == SubtitleSources::kOffId && prefer_accessible_captions_)
+    preferred = subtitles_->accessiblePreferredId(QLocale::system().uiLanguages());
   selectSubtitleTrack(preferred);
 }
 

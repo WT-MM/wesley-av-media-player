@@ -58,6 +58,10 @@ Item {
         osd.text = line;
         osd.owner = client;
         hideTimer.restart();
+        // Volume already has a spoken slider value. Chapter, loop and delay
+        // changes and frame steps otherwise have only a fleeting visual result.
+        if (client !== "volume" && line && appHost.accessibilityActive)
+            osd.Accessible.announce(line);
     }
 
     implicitWidth: label.width
@@ -93,7 +97,9 @@ Item {
         text: osd.text
         color: "#ffffff"
         style: Text.Outline
-        styleColor: "#40000000"
+        // Increase Contrast: a full-strength outline, so the number holds
+        // over a white shot.
+        styleColor: appHost.increaseContrast ? "#ff000000" : "#40000000"
         font.family: ".AppleSystemUIFont"
         font.pixelSize: Math.max(
             22,
@@ -103,8 +109,7 @@ Item {
         // A chapter title can be long; the card never runs off the window.
         width: osd.referenceWidth > 0 ? Math.min(implicitWidth, osd.referenceWidth * 0.8) : implicitWidth
         elide: Text.ElideRight
-        // A sighted-only restatement of a value the volume slider already
-        // exposes to accessibility clients; announcing it twice is noise.
+        // show() announces command feedback once.
         Accessible.ignored: true
     }
 }

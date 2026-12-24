@@ -104,33 +104,45 @@ ApplicationWindow {
     // Theater alone; a film at night wants both.
     property bool vividEnabled: false
     property bool theaterDimEnabled: false
-    // View > Float on Top, per window. Full screen always runs at the normal
-    // level; the float comes back on leaving it.
-    // The Media Info card (MediaInfoPanel.qml), per window.
+    function returnFocus(item) {
+        (item && item.enabled && item.visible ? item : stage).forceActiveFocus(Qt.PopupFocusReason);
+    }
+
+    // Return focus to the control that opened this panel, including when
+    // another panel was already open.
+    property Item mediaInfoReturnItem: null
     property bool mediaInfoOpen: false
     function toggleMediaInfo() {
         if (root.mediaInfoOpen)
             root.closeMediaInfo();
-        else
+        else {
+            root.mediaInfoReturnItem = root.activeFocusItem;
             root.mediaInfoOpen = true;
+        }
     }
     function closeMediaInfo() {
         root.mediaInfoOpen = false;
-        stage.forceActiveFocus();
+        root.returnFocus(root.mediaInfoReturnItem);
+        root.mediaInfoReturnItem = null;
     }
     // The queue panel (QueuePanel.qml), per window. It gives way to Quick
     // Edit, which owns the same side of the window.
+    property Item queuePanelReturnItem: null
     property bool queuePanelOpen: false
     function toggleQueuePanel() {
         if (root.queuePanelOpen)
             root.closeQueuePanel();
-        else
+        else {
+            root.queuePanelReturnItem = root.activeFocusItem;
             root.queuePanelOpen = true;
+        }
     }
     function closeQueuePanel() {
         root.queuePanelOpen = false;
-        stage.forceActiveFocus();
+        root.returnFocus(root.queuePanelReturnItem);
+        root.queuePanelReturnItem = null;
     }
+    // The floating level is suspended while this window is full screen.
     property bool floatOnTop: false
     function toggleFloatOnTop() {
         root.floatOnTop = !root.floatOnTop;
@@ -326,8 +338,68 @@ ApplicationWindow {
     // the pointer is on this window (video surface or titlebar band) and
     // stays hidden otherwise, so background playback and property changes
     // cannot flash it onto an idle screen.
+    // ---------------------------------------------------------------------
+    // Subtitles for assistive technology.
+    //
+    // Each new line is spoken (a polite announcement) while an assistive
+    // client is running and Preferences > Speak subtitles is on. A seek or
+    // scrub lands on cues the listener did not watch arrive, so the first
+    // line after any jump -- media time moving more than a second away from
+    // wall time -- is skipped rather than read out, and so is every line
+    // passed over during a scrub.
+    readonly property bool speakingSubtitles: appHost.accessibilityActive && appSettings.speakSubtitles
+    property real cueMediaTime: -1
+    property real cueWallTime: 0
+
+    function speakSubtitleLine() {
+        const text = root.controller.subtitleText;
+        const media = root.controller.position;
+        const wall = Date.now() / 1000;
+        const expected = root.cueMediaTime + (wall - root.cueWallTime) * (root.controller.playing ? root.controller.rate : 0);
+        const jumped = root.cueMediaTime < 0 || Math.abs(media - expected) > 1;
+        root.cueMediaTime = media;
+        root.cueWallTime = wall;
+        if (text.length === 0 || jumped || !root.controller.playing)
+            return;
+        subtitleText.Accessible.announce(text);
+    }
+
+    Connections {
+        target: root.controller
+        enabled: root.speakingSubtitles
+        function onSubtitleTextChanged() {
+            root.speakSubtitleLine();
+        }
+    }
+
+    // "Prefer closed captions and SDH" (Accessibility > Captions): the
+    // controller's default-track policy reads it (PlayerController).
+    Binding {
+        target: root.controller
+        property: "preferAccessibleCaptions"
+        value: appHost.captionAppearance.alwaysOn === true
+    }
+
+    Connections {
+        target: root.controller
+        function onSourceChanged() {
+            root.cueMediaTime = -1;
+        }
+    }
+
+    // Keyboard focus on the titlebar's Show in Finder holds the chrome the
+    // way focus inside the transport does. A function, not a property: the
+    // change handlers that ask must not read a binding not yet re-evaluated.
+    function chromeHeld() {
+        return transport.interactionActive || revealCaret.activeFocus;
+    }
+
+    function revealInFinder() {
+        revealCaret.reveal();
+    }
+
     function revealControls() {
-        if (transport.interactionActive)
+        if (root.chromeHeld())
             setChromeState("held");
         else if (!root.active)
             setChromeState("hidden");
@@ -358,14 +430,14 @@ ApplicationWindow {
     // there is the pointer crossing from the QML scene onto the native strip
     // above it, not leaving -- and the timer then re-checks rather than pins.
     function hideControls() {
-        if (transport.interactionActive)
+        if (root.chromeHeld())
             setChromeState("held");
         else
             setChromeState(root.active && pointerInTitlebar() ? "pinned" : "hidden");
     }
 
     function transportInteractionChanged() {
-        if (transport.interactionActive)
+        if (root.chromeHeld())
             setChromeState("held");
         else
             revealControls();
@@ -458,6 +530,9 @@ ApplicationWindow {
         noticeText = message;
         noticeVisible = true;
         noticeHideTimer.restart();
+        // The toast fades on its own and never takes focus, so VoiceOver
+        // would otherwise never learn it was there.
+        noticeToast.Accessible.announce(message);
     }
 
     function dismissNotice() {
@@ -520,18 +595,24 @@ ApplicationWindow {
         volumeOsd.show(root.positionOsdLine(), "position");
     }
 
+    readonly property string transformDescription: [
+        root.controller.videoRotation + "° rotation",
+        root.controller.videoFlipHorizontal ? "flipped horizontally" : "",
+        root.controller.videoFlipVertical ? "flipped vertically" : ""
+    ].filter(part => part.length > 0).join(", ")
+
+    function announceVideoTransform() {
+        if (appHost.accessibilityActive)
+            stage.Accessible.announce(root.transformDescription);
+    }
+
     // The A-B loop's OSD line for what cycleAbLoop() did (0 cleared, 1 start
     // set, 2 loop set, 3 refused).
     function showLoopOsd(outcome) {
         const c = root.controller;
-        const at = seconds => {
-            const whole = Math.floor(seconds);
-            return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0")
-                + "." + Math.floor((seconds - whole) * 10);
-        };
         const lines = ["A–B loop cleared",
-                       "Loop start " + at(c.loopStart),
-                       "Loop " + at(c.loopStart) + " – " + at(c.loopEnd),
+                       "Loop start " + transport.formatLoopTime(c.loopStart),
+                       "Loop " + transport.formatLoopTime(c.loopStart) + " – " + transport.formatLoopTime(c.loopEnd),
                        "Loop too short"];
         volumeOsd.show(lines[outcome] || "", "loop");
         root.revealControls();
@@ -647,9 +728,16 @@ ApplicationWindow {
         return true;
     }
 
+    // Where keyboard focus goes back to when Quick Edit closes: whatever
+    // held it when the sheet opened (the transport's Quick Edit button, or
+    // the picture), as long as it can still take it.
+    property Item quickEditReturnItem: null
+
     function showQuickEdit() {
-        if (editorState === "closed")
+        if (editorState === "closed") {
+            quickEditReturnItem = root.activeFocusItem;
             editorState = "open";
+        }
         revealControls();
     }
 
@@ -667,7 +755,12 @@ ApplicationWindow {
         // Ends crop mode too. The rectangle survives -- closing the sheet is
         // not "discard my crop", and reopening shows the same selection.
         editorState = "closed";
-        stage.forceActiveFocus();
+        const back = quickEditReturnItem;
+        quickEditReturnItem = null;
+        if (back && back.visible && back.enabled)
+            back.forceActiveFocus(Qt.OtherFocusReason);
+        else
+            stage.forceActiveFocus();
         revealControls();
     }
 
@@ -1082,9 +1175,25 @@ ApplicationWindow {
             // depend back on the width the Dialog just handed it) and Qt
             // reports it as a binding loop every time the dialog opens.
             implicitWidth: 360
+            // VoiceOver: the message is spoken at once (it interrupts:
+            // playback did not continue) and is the dialog's static text;
+            // the keyboard starts on OK, and Return or Escape dismisses it.
+            onOpened: {
+                errorMessage.Accessible.announce(errorMessage.text, Accessible.Assertive);
+                const ok = standardButton(Dialog.Ok);
+                if (ok)
+                    ok.forceActiveFocus(Qt.PopupFocusReason);
+            }
+            Shortcut {
+                sequences: ["Return", "Enter"]
+                enabled: errorDialog.visible
+                onActivated: errorDialog.accept()
+            }
 
             contentItem: Label {
                 id: errorMessage
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
                 width: errorDialog.availableWidth
                 wrapMode: Text.WordWrap
                 // The Basic style's default Label color can end up too close
@@ -1152,7 +1261,15 @@ ApplicationWindow {
             id: video
             anchors.fill: parent
             controller: root.controller
+            // The picture itself, for VoiceOver: what is open and whether it
+            // is playing. Position is the scrubber's value, not repeated here.
+            Accessible.role: Accessible.Graphic
             Accessible.name: "Video"
+            Accessible.description: root.controller.mediaTitle + ", "
+                + (root.controller.loading ? "opening" : root.controller.playing ? "playing" : "paused")
+                + (root.controller.videoRotation || root.controller.videoFlipHorizontal || root.controller.videoFlipVertical
+                   ? ", " + root.transformDescription : "")
+            Accessible.ignored: !root.controller.hasMedia
         }
 
         Image {
@@ -1214,6 +1331,22 @@ ApplicationWindow {
                 y: bitmapSubtitleLayer.videoY + root.controller.subtitleBitmapY * bitmapSubtitleLayer.videoHeight
                 width: root.controller.subtitleBitmapWidth * bitmapSubtitleLayer.videoWidth
                 height: root.controller.subtitleBitmapHeight * bitmapSubtitleLayer.videoHeight
+                // Of the system caption style only size and text opacity
+                // mean anything for a picture: colour, edges and font are
+                // baked into the pixels. Scaled about the cue's own bottom
+                // centre, so a bottom caption grows upward and stays inside
+                // the frame.
+                readonly property var captionStyle: appHost.captionAppearance
+                opacity: captionStyle.color !== undefined ? captionStyle.color.a : 1
+                transform: Scale {
+                    origin.x: bitmapSubtitleImage.width / 2
+                    origin.y: bitmapSubtitleImage.height
+                    xScale: bitmapSubtitleImage.captionStyle.scale !== undefined ? bitmapSubtitleImage.captionStyle.scale : 1
+                    yScale: xScale
+                }
+                Accessible.role: Accessible.Graphic
+                Accessible.name: "Subtitle picture"
+                Accessible.ignored: !bitmapSubtitleLayer.visible
             }
         }
 
@@ -1242,7 +1375,7 @@ ApplicationWindow {
             // than a picture: a lighter scrim lets bright content (colour
             // bars, a white shot) wash the band out and swallow both the
             // filename and the traffic lights.
-            color: "#d5121215"
+            color: appHost.reduceTransparency ? "#121215" : "#d5121215"
             // Deliberately never `visible: false`: a hidden item takes no
             // hover or clicks, and this band still has to notice the pointer
             // arriving while the chrome is faded out -- that is what brings
@@ -1266,6 +1399,7 @@ ApplicationWindow {
 
             Text {
                 id: titleLabel
+                objectName: "titleLabel"
                 anchors.centerIn: parent
                 // The traffic lights occupy the leftmost ~71pt of the band;
                 // reserving that much on both sides keeps the title centred
@@ -1329,11 +1463,20 @@ ApplicationWindow {
                 // this the caret would inherit that and take clicks while
                 // invisible. Entering the band reveals the chrome first, so
                 // this costs the user nothing.
-                enabled: root.controlsRevealed
+                enabled: root.controlsRevealed || activeFocus
+                // In the Tab chain like the transport's buttons (with Full
+                // Keyboard Access); keyboard focus here holds the chrome up.
+                activeFocusOnTab: true
+                Keys.onSpacePressed: revealCaret.reveal()
+                Keys.onReturnPressed: revealCaret.reveal()
+                Keys.onEnterPressed: revealCaret.reveal()
+                Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Space
+                onActiveFocusChanged: root.transportInteractionChanged()
+                Keys.onEscapePressed: stage.forceActiveFocus(Qt.OtherFocusReason)
 
                 Accessible.role: Accessible.Button
                 Accessible.name: "Show in Finder"
-                Accessible.description: "Show in Finder"
+                Accessible.description: "Reveal " + root.controller.mediaTitle + " in Finder"
                 Accessible.onPressAction: revealCaret.reveal()
 
                 function reveal() {
@@ -1363,6 +1506,16 @@ ApplicationWindow {
                             duration: 100
                         }
                     }
+                }
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 20
+                    height: 20
+                    radius: width / 2
+                    color: "transparent"
+                    border.width: revealCaret.activeFocus ? (appHost.increaseContrast ? 3 : 2) : 0
+                    border.color: "#ffffff"
                 }
 
                 Canvas {
@@ -1548,6 +1701,7 @@ ApplicationWindow {
             }
 
             Item {
+                id: openMediaTarget
                 // Keep expanded native chrome available for window gestures;
                 // the empty-player action starts below the titlebar inset.
                 anchors.fill: parent
@@ -1555,7 +1709,26 @@ ApplicationWindow {
 
                 Accessible.role: Accessible.Button
                 Accessible.name: "Open media"
+                Accessible.description: "Choose a video or audio file to play, or drop one on the window"
                 Accessible.onPressAction: root.openMedia()
+                // The empty window's one control, reachable by Tab (and Full
+                // Keyboard Access) as well as by click and Cmd-O.
+                activeFocusOnTab: true
+                Keys.onSpacePressed: root.openMedia()
+                Keys.onReturnPressed: root.openMedia()
+                Keys.onEnterPressed: root.openMedia()
+                Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Space
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: emptyMark.anchors.verticalCenterOffset - root.titlebarInteractionHeight / 2
+                    width: emptyMark.width + 20
+                    height: emptyMark.height + 20
+                    radius: 12
+                    color: "transparent"
+                    border.width: openMediaTarget.activeFocus ? (appHost.increaseContrast ? 3 : 2) : 0
+                    border.color: root.darkAppearance ? "#f4f4f5" : "#17181b"
+                }
 
                 TapHandler {
                     acceptedButtons: Qt.LeftButton
@@ -1744,6 +1917,29 @@ ApplicationWindow {
             visible: root.controller.hasMedia && subtitleText.text.length > 0
             z: 1
 
+            // The system caption style (Accessibility > Captions), for the
+            // parts the user said video may not override; absent keys keep
+            // WAM's own look. Bitmap subtitles are pictures and keep theirs.
+            readonly property var captionStyle: appHost.captionAppearance
+
+            Rectangle {
+                // "Window": the box behind the whole caption.
+                visible: subtitleLayer.captionStyle.window !== undefined
+                anchors.fill: subtitleText
+                anchors.margins: -Math.round(subtitleText.font.pixelSize * 0.4)
+                radius: 4
+                color: visible ? subtitleLayer.captionStyle.window : "transparent"
+            }
+
+            Rectangle {
+                // "Background": directly behind the characters.
+                visible: subtitleLayer.captionStyle.background !== undefined
+                anchors.centerIn: subtitleText
+                width: subtitleText.contentWidth + Math.round(subtitleText.font.pixelSize * 0.3)
+                height: subtitleText.contentHeight
+                color: visible ? subtitleLayer.captionStyle.background : "transparent"
+            }
+
             Text {
                 id: subtitleText
                 objectName: "subtitleText"
@@ -1758,17 +1954,27 @@ ApplicationWindow {
                 // a rich-text surface that a subtitle file could inject into.
                 textFormat: Text.PlainText
                 text: root.controller.subtitleText
-                color: "#ffffff"
-                font.pixelSize: Math.max(10, Math.round(Math.min(stage.width, stage.height * 1.6) * 0.032 * subtitleLayer.userScale))
+                color: subtitleLayer.captionStyle.color !== undefined ? subtitleLayer.captionStyle.color : "#ffffff"
+                font.pixelSize: Math.max(10, Math.round(Math.min(stage.width, stage.height * 1.6) * 0.032 * subtitleLayer.userScale
+                    * (subtitleLayer.captionStyle.scale !== undefined ? subtitleLayer.captionStyle.scale : 1)))
                 font.weight: Font.DemiBold
-                font.family: subtitleFontMetrics.font.family
+                font.family: subtitleLayer.captionStyle.font !== undefined ? subtitleLayer.captionStyle.font : subtitleFontMetrics.font.family
                 // A soft dark shadow rather than a box: readable over both a
                 // bright and a dark frame without covering the picture.
-                style: Text.Outline
+                style: {
+                    switch (subtitleLayer.captionStyle.edge) {
+                    case "none": return Text.Normal;
+                    case "raised":
+                    case "shadow": return Text.Raised;
+                    case "depressed": return Text.Sunken;
+                    default: return Text.Outline;
+                    }
+                }
                 styleColor: "#c0000000"
                 lineHeight: 1.15
                 Accessible.role: Accessible.StaticText
-                Accessible.name: "Subtitles"
+                Accessible.name: text
+                Accessible.description: "Subtitle"
             }
 
             FontMetrics {
@@ -1789,6 +1995,10 @@ ApplicationWindow {
             player: root.controller
             actions: root.actions
             revealed: root.controlsRevealed && !root.controller.loading
+            onFocusReleaseRequested: {
+                stage.forceActiveFocus(Qt.OtherFocusReason);
+                root.revealControls();
+            }
             instantHide: root.chromeInstantHide
             suppressed: (!root.active && root.controller.hasMedia) || (root.quickEditOpen && root.width < 760)
             onInteraction: root.revealControls()
@@ -1835,7 +2045,7 @@ ApplicationWindow {
             player: root.controller
             dark: root.darkAppearance
             z: 3
-            onClosed: stage.forceActiveFocus()
+            onClosed: root.returnFocus(returnItem)
         }
 
         NoticeToast {
@@ -1887,6 +2097,13 @@ ApplicationWindow {
                 lockedAspect: root.cropAspect
                 videoItem: video
             }
+            // Crop mode hands the keyboard to the rectangle; leaving it hands
+            // the keyboard back to the Quick Edit sheet.
+            onLoaded: item.forceActiveFocus(Qt.OtherFocusReason)
+            onActiveChanged: {
+                if (!active && root.quickEditOpen && editorLoader.item)
+                    editorLoader.item.forceActiveFocus(Qt.OtherFocusReason);
+            }
         }
 
         Component {
@@ -1937,10 +2154,6 @@ ApplicationWindow {
             player: root.controller
             shown: root.mediaInfoOpen && root.controller.hasMedia
             dark: root.darkAppearance
-            onShownChanged: {
-                if (shown)
-                    forceActiveFocus();
-            }
             onCloseRequested: root.closeMediaInfo()
         }
 
@@ -1990,6 +2203,14 @@ ApplicationWindow {
         // to here as its bare letter (Shift+Cmd+H would hide the app): stage
         // keys answer only bare or Shift-modified presses.
         Keys.onPressed: event => {
+            // Tab from the picture reveals the chrome before Qt Quick walks
+            // the focus chain, so the faded transport can take the focus
+            // (it holds itself up while a control in it has keyboard focus).
+            if ((event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) && root.controller.hasMedia) {
+                root.setChromeState("countdown");
+                event.accepted = false;
+                return;
+            }
             if (!(event.modifiers & (Qt.ControlModifier | Qt.MetaModifier | Qt.AltModifier))
                     && root.actions.triggerStageKey(event.key))
                 event.accepted = true;

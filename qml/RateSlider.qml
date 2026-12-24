@@ -31,11 +31,30 @@ Slider {
         return (Math.log(bounded) / Math.LN2 + 2) / 4;
     }
 
+    // Spoken as the slider's value; the travel itself (0..1) means nothing
+    // to a listener.
+    readonly property string accessibleValueText: Number(rate).toFixed(rate % 1 === 0 ? 0 : 2) + "×"
+
+    // One keyboard or accessibility step is a quarter octave (1x -> 1.19x),
+    // so the presets' doublings are four steps apart. Not `stepSize`: Slider
+    // rounds a pointer drag to that too, and most speeds would be out of reach.
+    function step(direction) {
+        rateMoved(rateForTravel(Math.max(0, Math.min(1, travelForRate(rate) + direction / 16))));
+    }
+
     from: 0
     to: 1
     hoverEnabled: true
     focusPolicy: Qt.TabFocus
     Accessible.role: Accessible.Slider
+    Accessible.onIncreaseAction: step(1)
+    Accessible.onDecreaseAction: step(-1)
+    // The arrows belong to the focused slider, not to the window's
+    // skip/volume shortcuts.
+    Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Left
+        || event.key === Qt.Key_Right || event.key === Qt.Key_Up || event.key === Qt.Key_Down
+    Keys.onLeftPressed: step(-1)
+    Keys.onRightPressed: step(1)
 
     onMoved: {
         const moved = rateForTravel(value);

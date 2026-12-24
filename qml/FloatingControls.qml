@@ -34,7 +34,8 @@ FocusScope {
     property bool volumeFeedback: false
     readonly property bool volumePopupWanted: compact
         && (muteButton.hovered || volumePopupHover.hovered
-            || popupVolumeSlider.pressed || root.volumeFeedback)
+            || popupVolumeSlider.pressed || root.volumeFeedback
+            || (popupVolumeSlider.activeFocus && root.keyboardFocusInside))
     // Volume runs to the window's configured "Maximum volume" (Preferences;
     // 100/125/150/200/300/400%, default 200%). Both sliders take this as
     // their `to`, so the track ALWAYS spans 0..maximum whatever it is set to
@@ -67,12 +68,49 @@ FocusScope {
         volumeFeedbackTimer.restart();
     }
     readonly property bool hovered: panelHover.hovered
+    // Keyboard (Tab, Full Keyboard Access) or VoiceOver focus on one of this
+    // bar's controls. It holds the chrome up exactly like a hovering
+    // pointer: a focus ring on a control that has faded out is no focus ring.
+    // Focus a pointer press left behind (a scrub focuses the scrubber) must
+    // not pin the bar, and the focus reason alone cannot tell: Qt takes focus
+    // away as the bar fades and hands it back, for another reason, as it
+    // reappears, and so does a closing panel. So the control the pointer took
+    // is remembered until focus moves on to another one or arrives by Tab.
+    readonly property Item focusedControl: Window.activeFocusItem
+    property Item pointerControl: null
+    readonly property bool keyboardFocusInside: root.activeFocus && focusedControl !== null
+        && focusedControl !== root && focusedControl !== pointerControl
+    onFocusedControlChanged: {
+        if (!root.activeFocus || focusedControl === root)
+            return;
+        const reason = focusedControl.focusReason;
+        if (reason === Qt.MouseFocusReason)
+            pointerControl = focusedControl;
+        else if (focusedControl !== pointerControl || reason === Qt.TabFocusReason || reason === Qt.BacktabFocusReason)
+            pointerControl = null;
+    }
+    // Asked to be on screen, from the first moment of the fade-in.
+    readonly property bool wanted: revealed && !suppressed && player.hasMedia
+    // On screen or on its way in, as opposed to faded to nothing.
+    readonly property bool shown: wanted || opacity > 0.5
+    // While an assistive client reads the tree the faded bar stays in it:
+    // a control that leaves the tree every three seconds cannot be found
+    // again. Qt reports an item at exactly zero opacity as invisible and the
+    // Cocoa bridge then drops it, so "faded" is `fadedOpacity` -- a thousandth,
+    // which rounds to no ink at all -- rather than 0. Pointer input to the
+    // faded bar is fenced off by the press guard at the bottom of this file,
+    // so nothing unseen can be clicked. Ceiling: while faded and present the
+    // scrubber still takes one whole-second value update (one scene-graph
+    // pass) per second.
+    readonly property bool presentForAccessibility: appHost.accessibilityActive && player.hasMedia
+    readonly property real fadedOpacity: presentForAccessibility ? 0.001 : 0
     // A pointer merely resting on the transport (no button down) counts as
     // "active" too -- otherwise the idle timer in Main.qml can fade the
     // panel out from directly under a stationary cursor that is parked on
     // it, which is exactly the QuickTime-style pin the transport is meant
     // to honor (see Main.qml's hideControls/transportInteractionChanged).
     readonly property bool interactionActive: hovered
+        || keyboardFocusInside
         || volumePopupOpen
         || volumeFeedback
         // The speed panel lives in the window overlay, so the pointer can be
@@ -80,6 +118,7 @@ FocusScope {
         // activity is what stops Main.qml's idle timer fading the chrome out
         // from under an open panel.
         || speedPopup.visible
+        || moreMenu.visible
         || panelDrag.pressed
         || timeline.scrubbing
         || volumeSlider.pressed
@@ -122,11 +161,32 @@ FocusScope {
         return minutes + ":" + String(secs).padStart(2, "0");
     }
 
+    function formatLoopTime(seconds) {
+        return formatTime(seconds) + "." + Math.floor((seconds - Math.floor(seconds)) * 10);
+    }
+
     implicitWidth: 660
     implicitHeight: compact ? 104 : 96
-    opacity: !player.hasMedia || suppressed ? 0 : (revealed ? 1 : 0)
-    enabled: opacity > 0.05 || interactionActive
-    visible: opacity > 0 || interactionActive
+    opacity: wanted ? 1 : fadedOpacity
+    enabled: opacity > 0.05 || interactionActive || presentForAccessibility || wanted
+    // `wanted` makes it visible in the same turn, not one animation tick
+    // later, so a Tab that reveals the bar can land focus in it at once.
+    visible: opacity > 0 || interactionActive || presentForAccessibility || wanted
+    // A group, not a toolbar: Qt's Cocoa bridge flattens toolbars away, and
+    // the name is what tells a VoiceOver user where they are.
+    Accessible.role: Accessible.Grouping
+    Accessible.name: "Playback controls"
+
+    // Escape from inside the bar hands focus back to the video, unless a
+    // command wants the key (leaving crop, Quick Edit or full screen).
+    signal focusReleaseRequested
+    Keys.onEscapePressed: event => {
+        if (root.actions.dismissEdit.enabled) {
+            event.accepted = false;
+            return;
+        }
+        root.focusReleaseRequested();
+    }
 
     Behavior on opacity {
         NumberAnimation {
@@ -178,11 +238,19 @@ FocusScope {
         onTriggered: root.volumeFeedback = false
     }
 
+    // Reduce Transparency makes the glass solid; Increase Contrast edges it.
+    readonly property color glassColor: appHost.reduceTransparency ? "#1b1b1e" : "#d51b1b1e"
+    readonly property color glassBorder: appHost.increaseContrast ? "#a0ffffff" : "transparent"
+    readonly property color secondaryText: appHost.increaseContrast ? "#ffffff" : "#c8ffffff"
+    readonly property color trackColor: appHost.increaseContrast ? "#c0ffffff" : "#70ffffff"
+
     Rectangle {
         id: glass
         anchors.fill: parent
         radius: root.compact ? 14 : 15
-        color: "#d51b1b1e"
+        color: root.glassColor
+        border.width: appHost.increaseContrast ? 1 : 0
+        border.color: root.glassBorder
     }
 
     // The transport is not the video surface: a wheel over the bar must never
@@ -201,7 +269,7 @@ FocusScope {
         // under a cursor that is mid-sweep. Blocking then would kill the
         // gesture the reveal was feedback for. A gesture that STARTS over the
         // bar still finds this armed, which is the case that matters.
-        enabled: !root.player.scrollGestureActive
+        enabled: !root.player.scrollGestureActive && root.shown
         onWheel: wheel => wheel.accepted = true
     }
 
@@ -221,7 +289,7 @@ FocusScope {
         property point pressInParent: Qt.point(0, 0)
 
         onPressed: mouse => {
-            root.forceActiveFocus();
+            root.forceActiveFocus(Qt.MouseFocusReason);
             originX = root.x;
             originY = root.y;
             pressInParent = root.mapToItem(root.parent, mouse.x, mouse.y);
@@ -257,10 +325,16 @@ FocusScope {
         anchors.rightMargin: 18
         height: 24
         to: Math.max(1, root.player.duration)
+        stepSize: appSettings.seekStepSeconds
         // Once the palette has faded out, disconnect its geometry from
         // the player's frame-rate position notifications. Re-evaluating when it
-        // becomes visible snaps directly to the current position.
-        mediaPosition: root.visible ? root.player.position : 0
+        // becomes visible snaps directly to the current position. Faded but
+        // kept for an assistive client, it follows whole seconds only.
+        mediaPosition: root.opacity > 0.01 ? root.player.position
+            : root.visible ? Math.floor(root.player.position) : 0
+        accessibleValueText: root.formatTime(root.elapsedWholeSeconds) + " of " + root.formatTime(root.player.duration)
+        loopDescription: loopStart >= 0 ? "Loop start " + root.formatLoopTime(loopStart)
+            + (loopEnd >= 0 ? ", end " + root.formatLoopTime(loopEnd) : "") + "." : ""
         source: root.player.source
         accentColor: root.accentColor
         chapters: root.player.chapters
@@ -274,29 +348,33 @@ FocusScope {
             root.interaction();
         }
         onScrubbingChanged: {
-            if (scrubbing)
+            if (scrubbing) {
+                root.pointerControl = timeline;
                 root.player.beginScrub();
+            }
             root.interaction();
         }
     }
 
     Text {
+        objectName: "elapsedLabel"
         anchors.left: timeline.left
         anchors.top: timeline.bottom
         anchors.topMargin: -2
         text: root.formatTime(root.elapsedWholeSeconds)
-        color: "#c8ffffff"
+        color: root.secondaryText
         font.pixelSize: 10
         font.weight: Font.Medium
         Accessible.ignored: true
     }
 
     Text {
+        objectName: "durationLabel"
         anchors.right: timeline.right
         anchors.top: timeline.bottom
         anchors.topMargin: -2
         text: root.formatTime(root.player.duration)
-        color: "#c8ffffff"
+        color: root.secondaryText
         font.pixelSize: 10
         font.weight: Font.Medium
         Accessible.ignored: true
@@ -317,10 +395,12 @@ FocusScope {
             compact: true
             toolTipClearItem: glass
             iconName: root.player.muted || root.player.volume <= 0 ? "volumeMuted" : "volume"
-            accessibleName: root.player.muted ? "Unmute" : "Mute"
+            accessibleName: root.actions.mute.text
+            toggle: true
+            on: root.player.muted
             // The flyout occupies the space the tip would be lifted into, and
             // says as much as the tip does once it is up.
-            toolTip: root.volumePopupOpen ? "" : accessibleName
+            toolTip: root.volumePopupOpen ? "" : (root.player.muted ? "Unmute" : "Mute") + " (" + root.actions.mute.keyName + ")"
             onClicked: {
                 root.actions.mute.trigger();
                 root.interaction();
@@ -339,6 +419,17 @@ FocusScope {
             focusPolicy: Qt.TabFocus
             Accessible.name: "Volume"
             Accessible.role: Accessible.Slider
+            readonly property string accessibleValueText: root.formatVolume(root.player.volume) + (root.player.muted ? ", muted" : "")
+            // The window's own Volume Up/Down commands: one 5% notch with the
+            // OSD, the same as the wheel. Slider's built-in increase() would
+            // move the handle without changing the level, and its `stepSize`
+            // would round a pointer drag to the notch as well.
+            Accessible.onIncreaseAction: root.actions.volumeUp.trigger()
+            Accessible.onDecreaseAction: root.actions.volumeDown.trigger()
+            Keys.onLeftPressed: root.actions.volumeDown.trigger()
+            Keys.onRightPressed: root.actions.volumeUp.trigger()
+            Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Left
+                || event.key === Qt.Key_Right
             onMoved: {
                 // Magnetic 100% detent, on exactly the arithmetic the scroll
                 // gesture uses (PlayerController::snapVolumeToDetent ->
@@ -368,7 +459,7 @@ FocusScope {
                 Rectangle {
                     anchors.fill: parent
                     radius: 2
-                    color: "#70ffffff"
+                    color: root.trackColor
                 }
                 Rectangle {
                     width: volumeSlider.visualPosition * parent.width
@@ -401,6 +492,14 @@ FocusScope {
                 implicitHeight: 8
                 radius: width / 2
                 color: "white"
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -3
+                    radius: width / 2
+                    color: "transparent"
+                    border.width: volumeSlider.activeFocus ? (appHost.increaseContrast ? 3 : 2) : 0
+                    border.color: "#ffffff"
+                }
             }
         }
 
@@ -417,7 +516,7 @@ FocusScope {
             // Boost is the one state worth flagging: above unity the stage can
             // clip, so the number goes from quiet grey to the chrome's own
             // full white.
-            color: root.player.volume > 1.0001 ? "#f7f7f8" : "#c8ffffff"
+            color: root.player.volume > 1.0001 ? "#f7f7f8" : root.secondaryText
             font.pixelSize: 10
             font.weight: Font.Medium
             Accessible.ignored: true
@@ -429,16 +528,20 @@ FocusScope {
     Rectangle {
         id: volumePopup
         radius: 14
-        color: "#d51b1b1e"
+        color: root.glassColor
+        border.width: appHost.increaseContrast ? 1 : 0
+        border.color: root.glassBorder
         width: 38
         height: 120
         z: 5
         anchors.horizontalCenter: volumeCluster.horizontalCenter
         anchors.bottom: volumeCluster.top
         anchors.bottomMargin: 6
-        opacity: root.volumePopupOpen ? 1 : 0
-        visible: opacity > 0
-        enabled: opacity > 0.05
+        opacity: root.volumePopupOpen ? 1 : root.compact ? root.fadedOpacity : 0
+        // At compact width this is the only volume slider, so an assistive
+        // client keeps it even while the flyout is closed (as with the bar).
+        visible: opacity > 0 || (root.compact && root.presentForAccessibility)
+        enabled: opacity > 0.05 || (root.compact && root.presentForAccessibility)
 
         Behavior on opacity {
             NumberAnimation {
@@ -449,6 +552,7 @@ FocusScope {
 
         HoverHandler {
             id: volumePopupHover
+            enabled: root.volumePopupOpen
         }
 
         // Same wheel block as the bar: the flyout hangs above the transport,
@@ -456,7 +560,7 @@ FocusScope {
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.NoButton
-            enabled: !root.player.scrollGestureActive
+            enabled: !root.player.scrollGestureActive && root.volumePopupOpen
             onWheel: wheel => wheel.accepted = true
         }
 
@@ -469,7 +573,7 @@ FocusScope {
             anchors.top: parent.top
             anchors.topMargin: 7
             text: root.formatVolume(root.player.volume)
-            color: root.player.volume > 1.0001 ? "#f7f7f8" : "#c8ffffff"
+            color: root.player.volume > 1.0001 ? "#f7f7f8" : root.secondaryText
             font.pixelSize: 9
             font.weight: Font.Medium
             Accessible.ignored: true
@@ -489,6 +593,14 @@ FocusScope {
             focusPolicy: Qt.TabFocus
             Accessible.name: "Volume"
             Accessible.role: Accessible.Slider
+            readonly property string accessibleValueText: root.formatVolume(root.player.volume) + (root.player.muted ? ", muted" : "")
+            // As the wide slider.
+            Accessible.onIncreaseAction: root.actions.volumeUp.trigger()
+            Accessible.onDecreaseAction: root.actions.volumeDown.trigger()
+            Keys.onUpPressed: root.actions.volumeUp.trigger()
+            Keys.onDownPressed: root.actions.volumeDown.trigger()
+            Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Left
+                || event.key === Qt.Key_Right
             onMoved: {
                 const snapped = root.player.snapVolumeToDetent(value);
                 if (snapped !== value)
@@ -514,7 +626,7 @@ FocusScope {
                 Rectangle {
                     anchors.fill: parent
                     radius: 2
-                    color: "#70ffffff"
+                    color: root.trackColor
                 }
                 Rectangle {
                     anchors.bottom: parent.bottom
@@ -542,6 +654,14 @@ FocusScope {
                 implicitHeight: 8
                 radius: width / 2
                 color: "white"
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -3
+                    radius: width / 2
+                    color: "transparent"
+                    border.width: popupVolumeSlider.activeFocus ? (appHost.increaseContrast ? 3 : 2) : 0
+                    border.color: "#ffffff"
+                }
             }
         }
     }
@@ -566,7 +686,7 @@ FocusScope {
             compact: true
             toolTipClearItem: glass
             iconName: "backward5"
-            accessibleName: "Back " + root.actions.formatSeconds(appSettings.seekStepSeconds) + " seconds"
+            accessibleName: root.actions.skipBack.text
             toolTip: accessibleName + " (" + root.actions.skipBack.keyName + ")"
             onClicked: {
                 root.actions.skipBack.trigger();
@@ -581,7 +701,7 @@ FocusScope {
             emphasized: true
             compact: true
             toolTipClearItem: glass
-            accessibleName: root.player.playing ? "Pause" : "Play"
+            accessibleName: root.actions.playPause.text
             toolTip: accessibleName + " (" + root.actions.playPause.keyName + ")"
             onClicked: {
                 root.actions.playPause.trigger();
@@ -595,7 +715,7 @@ FocusScope {
             compact: true
             toolTipClearItem: glass
             iconName: "forward5"
-            accessibleName: "Forward " + root.actions.formatSeconds(appSettings.seekStepSeconds) + " seconds"
+            accessibleName: root.actions.skipForward.text
             toolTip: accessibleName + " (" + root.actions.skipForward.keyName + ")"
             onClicked: {
                 root.actions.skipForward.trigger();
@@ -623,7 +743,7 @@ FocusScope {
             visible: root.width >= 480
             anchors.verticalCenter: parent.verticalCenter
             text: root.formatRate(root.player.rate)
-            accessibleName: "Playback speed"
+            accessibleName: "Playback speed " + root.formatRate(root.player.rate)
             // The panel answers the question the tip would; leaving the tip
             // up would only stack a second floating card under it.
             toolTip: speedPopup.visible ? "" : "Playback speed"
@@ -671,7 +791,9 @@ FocusScope {
 
                 background: Rectangle {
                     radius: 14
-                    color: "#d51b1b1e"
+                    color: root.glassColor
+                    border.width: appHost.increaseContrast ? 1 : 0
+                    border.color: root.glassBorder
 
                     // The speed panel floats in the window overlay, above
                     // the transport's own wheel block, so it needs its own or
@@ -693,6 +815,13 @@ FocusScope {
                     }
                 }
 
+                // Escape (closePolicy) or a preset: focus goes back to the
+                // speed button the panel came from, not to the window.
+                onClosed: {
+                    if (root.keyboardFocusInside || speedPopup.activeFocus)
+                        rateButton.forceActiveFocus(Qt.TabFocusReason);
+                }
+
                 exit: Transition {
                     NumberAnimation {
                         property: "opacity"
@@ -705,6 +834,10 @@ FocusScope {
 
                 contentItem: Column {
                     spacing: 9
+                    // Popup itself takes no Accessible properties; its
+                    // content is the group VoiceOver names.
+                    Accessible.role: Accessible.Grouping
+                    Accessible.name: "Playback speed"
 
                     Item {
                         width: parent.width
@@ -714,7 +847,7 @@ FocusScope {
                             anchors.left: parent.left
                             anchors.verticalCenter: parent.verticalCenter
                             text: "Speed"
-                            color: "#c8ffffff"
+                            color: root.secondaryText
                             font.pixelSize: 10
                             font.weight: Font.Medium
                             Accessible.ignored: true
@@ -735,9 +868,9 @@ FocusScope {
                         id: speedSlider
                         width: parent.width
                         height: 26
-                        Accessible.name: "Playback speed"
+                        Accessible.name: "Speed"
                         rate: root.player.rate
-                        trackColor: "#70ffffff"
+                        trackColor: root.trackColor
                         fillColor: "#d8ffffff"
                         // Live-apply. PlayerController::setRate is a
                         // pitch-preserved, glitch-free change on the native
@@ -756,6 +889,14 @@ FocusScope {
                             implicitHeight: 8
                             radius: width / 2
                             color: "white"
+                            Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -3
+                    radius: width / 2
+                    color: "transparent"
+                    border.width: speedSlider.activeFocus ? (appHost.increaseContrast ? 3 : 2) : 0
+                    border.color: "#ffffff"
+                }
                         }
                     }
 
@@ -771,6 +912,7 @@ FocusScope {
 
                                 text: Number(modelData).toString()
                                 accessibleName: "Speed " + root.formatRate(modelData)
+                                exclusive: true
                                 compact: true
                                 fontSize: 12
                                 implicitWidth: Math.max(implicitContentWidth + 14, 34)
@@ -791,6 +933,9 @@ FocusScope {
 
         IconButton {
             id: captionsButton
+            // Below 480 it moves into More, which takes its slot, so the
+            // narrow bar holds as many buttons as it always did.
+            visible: root.width >= 480
             anchors.verticalCenter: parent.verticalCenter
             compact: true
             toolTipClearItem: glass
@@ -831,7 +976,9 @@ FocusScope {
             enabled: root.vividAvailable
             opacity: root.vividAvailable ? 1 : 0.4
             selected: root.vividActive
-            accessibleName: root.vividActive ? "Turn off Vivid boost" : "Turn on Vivid boost"
+            on: root.vividActive
+            toggle: true
+            accessibleName: root.actions.vivid.text
             toolTip: !root.vividAvailable
                 ? "Vivid boost \u2014 not needed, this source is already HDR"
                 : root.vividActive
@@ -851,7 +998,9 @@ FocusScope {
             toolTipClearItem: glass
             iconName: "theater"
             selected: root.theaterActive
-            accessibleName: root.theaterActive ? "Turn off Theater dim" : "Turn on Theater dim"
+            on: root.theaterActive
+            toggle: true
+            accessibleName: root.actions.theater.text
             toolTip: root.theaterActive
                 ? "Theater dim on (" + root.actions.theater.keyName + ")"
                 : "Theater dim \u2014 darken everything around the player (" + root.actions.theater.keyName + ")"
@@ -861,18 +1010,105 @@ FocusScope {
             }
         }
 
+        // Narrow windows drop the speed button and Theater Dim (and, narrower
+        // still, Vivid Boost). "More" keeps them reachable -- by pointer, Tab
+        // and VoiceOver alike -- instead of letting them vanish.
+        IconButton {
+            id: moreButton
+            visible: root.width < 480
+            anchors.verticalCenter: parent.verticalCenter
+            compact: true
+            toolTipClearItem: glass
+            iconName: "more"
+            accessibleName: "More"
+            toolTip: moreMenu.visible ? "" : "Speed, captions, Vivid Boost and Theater Dim"
+            onClicked: {
+                if (moreMenu.visible)
+                    moreMenu.close();
+                else
+                    moreMenu.popup(moreButton, 0, -moreMenu.implicitHeight - 6);
+                root.interaction();
+            }
+
+            Menu {
+                id: moreMenu
+                title: "More"
+                onClosed: {
+                    if (root.keyboardFocusInside || moreMenu.activeFocus)
+                        moreButton.forceActiveFocus(Qt.TabFocusReason);
+                }
+
+                Menu {
+                    title: "Speed " + root.formatRate(root.player.rate)
+                    Repeater {
+                        model: [0.5, 1, 1.25, 1.5, 2, 4]
+                        MenuItem {
+                            required property real modelData
+                            text: root.formatRate(modelData)
+                            checkable: true
+                            checked: Math.abs(root.player.rate - modelData) < 1e-9
+                            // A click toggles `checked` itself; put the
+                            // binding back so the mark is the real rate.
+                            onToggled: checked = Qt.binding(() => Math.abs(root.player.rate - modelData) < 1e-9)
+                            onTriggered: {
+                                root.player.setRate(modelData);
+                                root.interaction();
+                            }
+                        }
+                    }
+                }
+                MenuItem {
+                    // Only while the bar has no room for its own button.
+                    text: root.actions.captions.text
+                    visible: !captionsButton.visible
+                    height: visible ? implicitHeight : 0
+                    onTriggered: root.actions.captions.trigger()
+                }
+                MenuItem {
+                    text: root.actions.vivid.text
+                    checkable: true
+                    checked: root.actions.vivid.checked
+                    onToggled: checked = Qt.binding(() => root.actions.vivid.checked)
+                    enabled: root.actions.vivid.enabled
+                    onTriggered: root.actions.vivid.trigger()
+                }
+                MenuItem {
+                    text: root.actions.theater.text
+                    checkable: true
+                    checked: root.actions.theater.checked
+                    onToggled: checked = Qt.binding(() => root.actions.theater.checked)
+                    enabled: root.actions.theater.enabled
+                    onTriggered: root.actions.theater.trigger()
+                }
+            }
+        }
+
         IconButton {
             id: fullscreenButton
             anchors.verticalCenter: parent.verticalCenter
             compact: true
             toolTipClearItem: glass
             iconName: "fullscreen"
-            accessibleName: "Enter full screen"
-            toolTip: "Full screen (" + root.actions.fullScreenToggle.keyName + ")"
+            accessibleName: root.actions.fullScreenToggle.text
+            toolTip: accessibleName + " (" + root.actions.fullScreenToggle.keyName + ")"
             onClicked: {
                 root.actions.fullScreenToggle.trigger();
                 root.interaction();
             }
+        }
+    }
+
+    // While faded (kept for an assistive client, or late in the fade-out) the
+    // bar is drawn at next to no opacity; a press there reveals it instead of
+    // reaching a control nobody can see. Declared last, so it is on top.
+    MouseArea {
+        anchors.fill: parent
+        enabled: !root.shown
+        acceptedButtons: Qt.AllButtons
+        Accessible.ignored: true
+        onPressed: mouse => {
+            mouse.accepted = true;
+            root.interaction();
         }
     }
 }

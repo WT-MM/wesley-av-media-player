@@ -130,6 +130,10 @@ target_link_libraries(wam PRIVATE
   Qt6::LabsPlatform
   wam_mpv_headers
   wam_caption_runtime)
+# QAccessibleQuickItem, so scrolled-away panel content stays in the
+# accessibility tree (window_manager.cpp, docs/ACCESSIBILITY.md).
+find_package(Qt6 REQUIRED COMPONENTS QuickPrivate)
+target_link_libraries(wam PRIVATE Qt6::QuickPrivate)
 
 if(MSVC)
   target_compile_options(wam PRIVATE /W4 /permissive-)
@@ -312,7 +316,9 @@ if(APPLE)
   target_link_libraries(wam PRIVATE
     "${WAM_APPKIT_FRAMEWORK}"
     "${WAM_QUARTZCORE_FRAMEWORK}"
-    "${WAM_AVFOUNDATION_FRAMEWORK}")
+    "${WAM_AVFOUNDATION_FRAMEWORK}"
+    # The system caption style (macos_window_chrome.mm captionAppearance()).
+    "-framework MediaAccessibility")
   set_target_properties(wam PROPERTIES LINKER_LANGUAGE OBJCXX)
 
   # The AppKit consent alert shown before a caption engine download.
