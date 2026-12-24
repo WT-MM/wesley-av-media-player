@@ -89,6 +89,13 @@ void sourceCutShort(const Fixture &fixture) {
 
   const auto whole = fixture.caption(fixture.request("whole.mp4", "whole.srt"));
   expect(whole.succeeded() && whole.warning.empty(), "a whole file has no warning");
+  // The saved file is an ordinary one that others may read, as an export is;
+  // the speech in the temporary folder (fakeWhisper's copy keeps its mode) is
+  // nobody else's business.
+  const auto mode = [&](const char *name) { return fs::status(fixture.root / name).permissions(); };
+  expect(mode("whole.srt") == mode("whole.mp4"), "captions get the usual file permissions");
+  expect(mode("extracted.wav") == (fs::perms::owner_read | fs::perms::owner_write),
+         "the extracted speech stays private");
 
   // One damaged audio frame is not a missing end.
   auto damaged = readFile(fixture.root / "whole.mp4");

@@ -639,7 +639,7 @@ std::uint64_t processIdentifier() {
 #endif
 }
 
-bool reserveFileExclusively(const fs::path &path) {
+bool reserveFileExclusively(const fs::path &path, [[maybe_unused]] int mode) {
 #ifdef _WIN32
   const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
                                   CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -648,7 +648,7 @@ bool reserveFileExclusively(const fs::path &path) {
   CloseHandle(file);
   return true;
 #else
-  const int file = open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+  const int file = open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY, mode);
   if (file < 0)
     return false;
   close(file);
@@ -657,7 +657,7 @@ bool reserveFileExclusively(const fs::path &path) {
 }
 
 std::optional<fs::path> reserveUniqueFile(const fs::path &directory,
-                                          const char *suffix) {
+                                          const char *suffix, int mode) {
   static std::atomic<std::uint64_t> sequence{0};
   std::random_device random;
   for (int attempt = 0; attempt < 100; ++attempt) {
@@ -670,7 +670,7 @@ std::optional<fs::path> reserveUniqueFile(const fs::path &directory,
     name << ".wam-caption-" << processIdentifier() << '-' << std::hex
          << (stamp ^ entropy ^ count) << suffix;
     const fs::path candidate = directory / name.str();
-    if (reserveFileExclusively(candidate))
+    if (reserveFileExclusively(candidate, mode))
       return candidate;
   }
   return std::nullopt;
@@ -1043,7 +1043,7 @@ void CaptionService::run(
       fail("The system temporary folder is unavailable.");
       return;
     }
-    const auto wav = reserveUniqueFile(temp_directory, ".wav");
+    const auto wav = reserveUniqueFile(temp_directory, ".wav", 0600);
     if (!wav) {
       fail("Could not reserve a temporary audio file.");
       return;
@@ -1090,7 +1090,8 @@ void CaptionService::run(
       return;
     }
 
-    const auto staged_srt = reserveUniqueFile(output_directory, ".srt");
+    // This becomes the saved file, so the usual permissions apply.
+    const auto staged_srt = reserveUniqueFile(output_directory, ".srt", 0666);
     if (!staged_srt) {
       fail("Could not create a temporary caption file in: " +
            output_directory.string());
