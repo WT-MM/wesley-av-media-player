@@ -206,7 +206,8 @@ class PlayerController final : public QObject,
   // failures where playback did not continue.
   Q_PROPERTY(QString lastNotice READ lastNotice NOTIFY lastNoticeChanged)
   // What the notice offers to do about it, by the name Main.qml's
-  // noticeActions knows it under ("startOver"); empty for most notices.
+  // noticeActions knows it under ("startOver", "chooseSubtitle"); empty for
+  // most notices.
   Q_PROPERTY(QString lastNoticeAction READ lastNoticeAction NOTIFY lastNoticeChanged)
   // The current media's chapters, [{start (seconds), title}], ascending, from
   // whichever route plays it (see ChapterList), and the index of the one the

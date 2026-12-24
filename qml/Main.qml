@@ -183,7 +183,8 @@ ApplicationWindow {
     // {text, run} for the notice's button, or null.
     property var noticeAction: null
     readonly property var noticeActions: ({
-        startOver: { text: "Start Over", run: () => root.actions.seekToStart.trigger() }
+        startOver: { text: "Start Over", run: () => root.actions.seekToStart.trigger() },
+        chooseSubtitle: { text: "Choose Another…", run: () => root.actions.loadSubtitles.trigger() }
     })
     property bool noticeVisible: false
     // The window's real AppKit titlebar height, read from the NSWindow once

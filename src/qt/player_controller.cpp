@@ -2132,9 +2132,15 @@ bool PlayerController::loadSubtitleFile(const QUrl &file) {
     showError(QStringLiteral("Only local subtitle files can be loaded."));
     return false;
   }
-  return attachSubtitleSource(*path, static_cast<int>(
-                                         SubtitleSources::Origin::External),
-                              {});
+  if (attachSubtitleSource(*path, static_cast<int>(
+                                      SubtitleSources::Origin::External),
+                           {}))
+    return true;
+  // The native route has said why; mpv only declines.
+  if (!nativeRouteActive())
+    announce(QStringLiteral("Could not load “%1” as subtitles.").arg(file.fileName()),
+             QStringLiteral("chooseSubtitle"));
+  return false;
 }
 
 bool PlayerController::openDropped(const QList<QUrl> &files) {
@@ -2195,8 +2201,7 @@ void PlayerController::attachSidecarSubtitles() {
   // selected one.
   const auto dropped = std::exchange(pending_dropped_subtitles_, {});
   for (const std::filesystem::path &file : dropped)
-    static_cast<void>(attachSubtitleSource(
-        file, static_cast<int>(SubtitleSources::Origin::External), {}, true));
+    static_cast<void>(loadSubtitleFile(QUrl::fromLocalFile(QString::fromStdString(file.string()))));
   // Every source this file will list is listed now; a dropped file wins.
   if (dropped.empty())
     restoreRememberedSubtitle();

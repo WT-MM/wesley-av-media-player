@@ -403,6 +403,24 @@ elif case == 'subdrop':
     _, reports, _ = run('subdrop-mixed', [], f'drop:0:{root}/dropped.srt;{media}@1500,report@3000', ms=5000)
     check(windows(reports)[-1]['source'] == media.name and of(reports, 'test_subtitles')[-1]['text'] == 'Dropped cue',
           'A mixed drop opens the video and attaches the subtitle')
+    # mpv refuses a file that is not subtitles: chosen, dropped, or dropped
+    # along with its video, that is one notice naming it with a way to pick
+    # another. A sidecar nobody asked for stays quiet.
+    wrong = root / 'wrong.srt'
+    wrong.write_bytes(b'\x00\x01\x02 not subtitles \xff\xfe' * 50)
+    refused = {'notice': 'Could not load “wrong.srt” as subtitles.', 'action': 'chooseSubtitle'}
+    for name, sources, script in [('chosen', fallback, f'subsload:0:{wrong}@3000'),
+                                  ('dropped', fallback, f'drop:0:{wrong}@3000'),
+                                  ('mixed', [], f'drop:0:{wrong};{fallback}@1500')]:
+        _, reports, samples = run('subrefused-' + name, sources, script + ',report@2500', ms=6500)
+        said = [{k: n[k] for k in refused} for n in notices(reports) if n['notice']]
+        check(any(s['backend'] == 'mpv' for s in samples) and said == [refused], f'{name}: one notice names the file: {said}')
+        check(not any(n['error'] for n in notices(reports)), f'{name}: a notice, not a dialog')
+    clip = folder / 'sidecar.wmv'
+    shutil.copyfile(fallback, clip)
+    shutil.copyfile(wrong, folder / 'sidecar.srt')
+    _, reports, _ = run('subrefused-sidecar', clip, 'report@3500', ms=4500)
+    check(not any(n['notice'] or n['error'] for n in notices(reports)), 'A bad sidecar is skipped quietly')
     # Dropped on an empty window it is refused with a reason, not opened.
     _, reports, _ = run('subdrop-empty', [], f'drop:0:{root}/dropped.srt@1500,report@500', ms=2500)
     check(windows(reports)[-1]['media'] == 0 and any('subtitle' in n['error'] for n in notices(reports)),
