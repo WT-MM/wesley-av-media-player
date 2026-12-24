@@ -805,6 +805,47 @@ void fileType() {
   expect(exportFrom(controller, directory / "movie.mov"), "an MP4 preset still saves a .mov");
 }
 
+// 21. Failures say what went wrong.
+void failureReasons() {
+  const auto fails = [](const EditOptions& options, const char* wanted, const char* what) {
+    const auto result = exportClip(options);
+    expect(!result.succeeded && result.message.find(wanted) != std::string::npos,
+           std::string(what) + ": " + result.message);
+  };
+  EditOptions options;
+  options.output = directory / "out.gif";
+  options.format = ExportFormat::Gif;
+  options.input = make("sound.m4a", {"-f", "lavfi", "-i", "sine=440:d=2", "-c:a", "aac"});
+  fails(options, "no video to make a GIF from", "a GIF of music");
+  options.format = ExportFormat::Mp4H264;
+  options.output = directory / "out.mp4";
+  options.input = directory / "notes.mp4";
+  std::ofstream(options.input) << "not a video";
+  fails(options, "source could not be opened", "a file that is not media");
+  // Anything else is given in FFmpeg's words, without its addresses.
+  options.input = make("small.mp4", {"-f", "lavfi", "-i", "color=s=160x90:r=5:d=1", "-c:v", "mpeg4"});
+  options.crop = {0.0, 0.0, 0.02, 0.02};
+  fails(options, "FFmpeg reported: ", "a crop too small to encode");
+
+  // A real full disk: a small image, mounted where only this test looks.
+  const fs::path image = directory / "small.dmg", disk = directory / "disk";
+  require(run("/usr/bin/hdiutil", {"create", "-quiet", "-size", "2m", "-fs", "HFS+", image.string()}) &&
+              run("/usr/bin/hdiutil", {"attach", "-quiet", "-nobrowse", "-noautoopen", "-mountpoint",
+                                       disk.string(), image.string()}),
+          "could not mount a small disk");
+  std::ofstream(disk / "out.mp4") << "earlier export";
+  PlayerController controller;
+  hold(controller, make("busy.mp4", {"-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=8,noise=alls=60:allf=t",
+      "-c:v", "mpeg4", "-q:v", "4"}), 8.0);
+  expect(!exportFrom(controller, disk / "out.mp4") &&
+             controller.lastError().contains(QStringLiteral("disk is full")),
+         "a full disk is named: " + controller.lastError().toStdString());
+  expect(contents(disk / "out.mp4") == "earlier export", "the earlier export survives a full disk");
+  expect(std::distance(fs::directory_iterator(disk), fs::directory_iterator()) <= 3,
+         "nothing half-written is left on the full disk");
+  expect(run("/usr/bin/hdiutil", {"detach", "-quiet", "-force", disk.string()}), "the disk detaches");
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
@@ -819,6 +860,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"surround", surround},
     {"stalled", stalled},
     {"file_type", fileType},
+    {"failures", failureReasons},
 };
 
 }  // namespace

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <optional>
 #include <sstream>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <variant>
@@ -806,8 +807,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   command.executable = ffmpeg;
   auto& args = command.arguments;
   // StallWatch reads the progress; every 5 s keeps the log of a long export
-  // small.
-  args = {"-hide_banner", "-loglevel", "warning", "-nostdin", "-y",
+  // small. failureReason reads the levels.
+  args = {"-hide_banner", "-loglevel", "level+warning", "-nostdin", "-y",
           "-progress", "pipe:1", "-stats_period", "5"};
   // A copy starts at a keyframe whatever is asked. Otherwise reading starts
   // just before the picture showing at In, which is then held from In on.
@@ -1186,6 +1187,32 @@ class StallWatch {
   bool stalled_ = false;
 };
 
+// Why an export failed, for a person, from what FFmpeg printed. Empty when it
+// printed no error.
+std::string failureReason(const std::string& log, ExportFormat format) {
+  if (log.find("No space left on device") != std::string::npos)
+    return "The disk is full, so the export was not saved. Free some space, or "
+           "choose another disk, then export again.";
+  if (format == ExportFormat::Gif &&
+      log.find("matches no streams") != std::string::npos)
+    return "This file has no video to make a GIF from.";
+  if (log.find("Error opening input") != std::string::npos)
+    return "The source could not be opened for export. Check that its drive is "
+           "connected and that the file is complete.";
+  // The first error is the cause and the rest follow from it:
+  // "[libopus @ 0x1] [error] Invalid channel layout ...".
+  std::istringstream lines(log);
+  for (std::string line; std::getline(lines, line);) {
+    for (const std::string_view level : {"[error] ", "[fatal] "}) {
+      const auto at = line.find(level);
+      if (at != std::string::npos)
+        return "The export failed, and nothing was saved. FFmpeg reported: " +
+               line.substr(at + level.size(), 300);
+    }
+  }
+  return {};
+}
+
 int runExport(const detail::CancellationFlag& cancellation,
               const std::filesystem::path& ffmpeg, const EditOptions& options,
               std::string& message) {
@@ -1208,7 +1235,10 @@ int runExport(const detail::CancellationFlag& cancellation,
         "saved. Try another format: WebM uses different encoders.";
     return 1;
   }
-  if (code != 0) return code;
+  if (code != 0) {
+    message = failureReason(log, options.format);
+    return code;
+  }
 #ifndef _WIN32  // No captured output there yet, so nothing to judge by.
   std::string reopened;
   // Exits 1 for want of an output file; what it prints is the answer.
