@@ -125,6 +125,8 @@ include(cmake/CaptionBackend.cmake)
 add_library(wam_app_core STATIC
   src/jobs.cpp
   src/jobs.hpp
+  src/job_records.cpp
+  src/job_records.hpp
   src/caption_service.cpp
   src/caption_service.hpp
   src/state_store.cpp

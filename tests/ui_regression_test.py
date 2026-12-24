@@ -239,7 +239,7 @@ elif case == 'jobclose':
 elif case == 'jobquit':
     # Quit asks before any window closes; a logout and SIGTERM never do.
     quits = {'menu': f'menuclick:Quit WAM@5000,report@800,grab:1:{root}/jobquit.png@1,jobdialog:1:stop@50',
-             'logout': 'sessionquit@5000', 'sigterm': 'sigterm@5000'}
+             'logout': 'sessionquit@5000', 'sigterm': 'raise:15@5000'}
     source = captionable()
     for name, script in quits.items():
         pid, tools = job_tools(name)
@@ -251,6 +251,18 @@ elif case == 'jobquit':
         check(name != 'menu' or [r['visible'] for r in of(reports, 'test_dialog')] == [0, 1],
               'Quit asks in the window with the job, before closing the other')
         check(job_stopped(pid), f'{name}: the job ends with the app')
+elif case == 'jobcrash':
+    # Force Quit during a job: the next launch stops the transcriber it left
+    # running and removes its temporary files.
+    source = captionable()
+    pid, tools = job_tools(case)
+    home = root / 'home'
+    leftovers = lambda: [p.name for p in root.glob('.wam-caption-*')]
+    run('jobcrash-killed', source, f'captions:0:{root}/crash.srt@2000,raise:9@6000', ms=20000, expect=-9, home=home, **tools)
+    check(not job_stopped(pid) and leftovers(), 'The crash left a process and a file behind')
+    run('jobcrash-next', source, 'report@100', ms=3000, home=home)
+    check(job_stopped(pid) and not leftovers(), 'The next launch cleans up after the crash')
+    check(not list((home / 'Library/Application Support/WAM/jobs').iterdir()), 'and keeps no records')
 elif case == 'badscript':
     log, _, _ = run(case, media, 'report@100,repport@100', expect=2)
     check("WAM_TEST_WINDOW_SCRIPT: unknown verb in entry 'repport'" in log, 'A bad script entry must fail the launch by name')

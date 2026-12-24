@@ -45,7 +45,7 @@ std::size_t captionTemporaryCount(const fs::path &directory) {
   std::size_t count = 0;
   for (const auto &entry : fs::directory_iterator(directory)) {
     const auto name = entry.path().filename().string();
-    if (name.rfind("wam-caption-", 0) == 0)
+    if (name.rfind(".wam-caption-", 0) == 0)
       ++count;
   }
   return count;

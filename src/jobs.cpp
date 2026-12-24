@@ -1,5 +1,7 @@
 #include "jobs.hpp"
 
+#include "job_records.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -193,6 +195,7 @@ ChildOutcome superviseChildGroup(pid_t child,
       terminateUnisolatedChild(child, 0);
     return ChildUnisolated{setup_error, std::nullopt};
   }
+  const JobRecord record(child);
 
   enum class Phase { Supervising, Terminating };
   Phase phase = Phase::Supervising;

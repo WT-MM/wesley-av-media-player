@@ -24,6 +24,7 @@
 #include "play_queue_controller.hpp"
 #include "player_controller.hpp"
 #include "queue_thumbnails.hpp"
+#include "job_records.hpp"
 #include "state_store.hpp"
 #include "window_manager.hpp"
 
@@ -42,6 +43,7 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QSurfaceFormat>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
@@ -310,6 +312,12 @@ static int runApplication(int argc, char *argv[]) {
   wam::StateStore state_store;
   (void)state_store.load();
   WAM_STARTUP_STAMP(StateStoreLoaded);
+  const auto job_records =
+      wam::StateStore::defaultPath().parent_path() / "jobs";
+  wam::setJobRecordDirectory(job_records);
+  // Off the GUI thread: a leftover may be on a network drive that hangs.
+  QThreadPool::globalInstance()->start(
+      [job_records] { wam::cleanUpAfterCrash(job_records); });
 
   // A player window is a document window: closing the last one leaves the app
   // running with its menu bar, the way every document-based macOS app behaves,

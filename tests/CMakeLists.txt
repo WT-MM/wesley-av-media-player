@@ -494,6 +494,12 @@ add_executable(wam_jobs_test jobs_test.cpp)
 target_link_libraries(wam_jobs_test PRIVATE wam_app_core)
 add_test(NAME jobs COMMAND wam_jobs_test)
 
+if(APPLE)
+  add_executable(wam_job_records_test job_records_test.cpp)
+  target_link_libraries(wam_job_records_test PRIVATE wam_app_core)
+  add_test(NAME job_records COMMAND wam_job_records_test)
+endif()
+
 # Bug properties for the application core (docs/bug-properties.md).
 add_executable(wam_bug_properties_app_test bug_properties_app_test.cpp)
 target_link_libraries(wam_bug_properties_app_test PRIVATE wam_app_core)
@@ -1444,7 +1450,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop subdelay subdrop openseek playseek jobclose jobquit)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop subdelay subdrop openseek playseek jobclose jobquit jobcrash)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

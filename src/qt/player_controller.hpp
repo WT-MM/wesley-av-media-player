@@ -3,6 +3,7 @@
 #include "caption_service.hpp"
 #include "media/subtitle_text.hpp"
 #include "media/native_display_geometry.hpp"
+#include "job_records.hpp"
 #include "jobs.hpp"
 #include "mpv_engine.hpp"
 #include "native_engine.hpp"
@@ -1148,6 +1149,7 @@ private:
     std::filesystem::path output;
     std::filesystem::path staging;
     std::optional<std::filesystem::file_time_type> replaces;
+    std::shared_ptr<const ::wam::JobRecord> record;
     bool cancel_requested = false;
   };
   std::optional<ExportJob> export_;

@@ -676,9 +676,9 @@ constexpr Verb kVerbs[] = {
          QCoreApplication::sendEvent(window->window(), &event);
        }
      }},
-    // sessionquit: the quit macOS sends at logout. sigterm: a SIGTERM.
+    // sessionquit: the quit macOS sends at logout. raise:<n>: signal <n>.
     {QLatin1StringView("sessionquit"), [](const VerbContext &) { macos_window_chrome::sendSessionEndQuitForTest(); }},
-    {QLatin1StringView("sigterm"), [](const VerbContext &) { std::raise(SIGTERM); }},
+    {QLatin1StringView("raise"), [](const VerbContext &c) { std::raise(c.fields.value(1).toInt()); }},
     // menu: one WAM_TEST_MENU line per top-level menu, read off the real
     // Qt.labs.platform menu bar (a screenshot cannot see an auto-hidden bar).
     {QLatin1StringView("menu"), [](const VerbContext &c) { reportMenus(c.windows); }},

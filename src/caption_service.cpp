@@ -1,5 +1,6 @@
 #include "caption_service.hpp"
 
+#include "job_records.hpp"
 #include "jobs.hpp"
 #include "apple_caption_backend.hpp"
 #include <cstdio>
@@ -666,7 +667,7 @@ std::optional<fs::path> reserveUniqueFile(const fs::path &directory,
     const auto entropy =
         (static_cast<std::uint64_t>(random()) << 32) ^ random();
     std::ostringstream name;
-    name << "wam-caption-" << processIdentifier() << '-' << std::hex
+    name << ".wam-caption-" << processIdentifier() << '-' << std::hex
          << (stamp ^ entropy ^ count) << suffix;
     const fs::path candidate = directory / name.str();
     if (reserveFileExclusively(candidate))
@@ -677,7 +678,8 @@ std::optional<fs::path> reserveUniqueFile(const fs::path &directory,
 
 class RemoveFileOnExit {
 public:
-  explicit RemoveFileOnExit(fs::path path) : path_(std::move(path)) {}
+  explicit RemoveFileOnExit(fs::path path)
+      : path_(std::move(path)), record_(path_) {}
   ~RemoveFileOnExit() {
     std::error_code ignored;
     if (!path_.empty())
@@ -688,6 +690,7 @@ public:
 
 private:
   fs::path path_;
+  JobRecord record_;
 };
 
 bool fileHasVisibleContent(const fs::path &file) {

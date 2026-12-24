@@ -2637,7 +2637,9 @@ void PlayerController::cancelCaptioning() {
 void PlayerController::beginExportJob(
     std::filesystem::path output, std::filesystem::path staging,
     std::optional<std::filesystem::file_time_type> replaces) {
-  export_ = ExportJob{std::move(output), std::move(staging), replaces};
+  auto record = std::make_shared<const ::wam::JobRecord>(staging);
+  export_ = ExportJob{std::move(output), std::move(staging), replaces,
+                      std::move(record)};
   emit exportingChanged();
 }
 
