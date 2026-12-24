@@ -670,15 +670,28 @@ void WindowManager::showPreferences() {
       return;
     }
   }
-  preferences_->show();
-#if defined(Q_OS_MACOS)
-  // Same rule as PlayerWindow::raiseWindow: a background test launch must
-  // never activate the app.
+  // A quiet seam launch (WAM_TEST_BACKGROUND) parks Preferences beside the
+  // parked player and never asks for activation, so a scripted round that
+  // opens it takes no focus and covers nothing on the live user's screen.
   if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
-    ::wam::macos_window_chrome::orderFrontWithoutActivating(preferences_);
+    if (seams->geometry)
+      preferences_->setPosition(seams->geometry->topLeft());
+    preferences_->show();
+    preferences_->lower();
+    // After the show: AppKit constrains a frame onto the screen when it is
+    // ordered in, so the park is applied (and re-applied) once it is up.
+    if (seams->geometry) {
+      const QPoint parked = seams->geometry->topLeft();
+      QPointer<QWindow> prefs = preferences_;
+      for (int delay : {0, 200})
+        QTimer::singleShot(delay, this, [prefs, parked] {
+          if (prefs)
+            prefs->setPosition(parked);
+        });
+    }
     return;
   }
-#endif
+  preferences_->show();
   preferences_->raise();
   preferences_->requestActivate();
 }
