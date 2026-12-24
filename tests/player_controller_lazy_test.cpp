@@ -242,11 +242,22 @@ int main(int argc, char **argv) {
     // This URL deliberately has no renderer and is never loaded: open() must
     // initialize libmpv, restore settings, then retain the request until the
     // render handshake. The test therefore performs no media or network I/O.
-    expect(controller.open(QUrl(QStringLiteral("wam-test://lazy/player"))),
+    expect(controller.open(QUrl(QStringLiteral("https://lazy.invalid/player"))),
            "the first valid open initializes the playback engine");
     expect(controller.available(),
            "the initialized playback engine remains available");
     expect(core->ready(), "the playback engine becomes ready on first open");
+    // Only files and web addresses may reach loadfile; the open already
+    // pending is not disturbed by a refused one.
+    for (const char *url : {"fdclose://3", "edl://a.mp4", "file:edl://a.mp4"}) {
+      expect(!controller.open(QUrl(QString::fromLatin1(url))),
+             std::string("refused: ") + url);
+      expect(wam::qt::PlayerControllerTestAccess::pendingSource(controller) ==
+                 QUrl(QStringLiteral("https://lazy.invalid/player")),
+             std::string("never pending for loadfile: ") + url);
+      expect(controller.lastError().contains(QStringLiteral("https://")),
+             "the refusal names what WAM opens");
+    }
     mpv_handle *handle = core->handle();
     expect(handle != nullptr, "first open creates a libmpv handle");
 
@@ -942,7 +953,7 @@ int main(int argc, char **argv) {
     const auto ready = Access::makeRendererReady(controller);
     const QUrl source(QStringLiteral("wam-test://tickets/video-only"));
     const QUrl replacement_source(
-        QStringLiteral("wam-test://tickets/replacement"));
+        QStringLiteral("https://tickets.invalid/replacement"));
     Access::seedCommittedMedia(controller, source, 71, ready, 177, 1, 0, 0,
                                false);
     Access::seedAttachedSubtitle(

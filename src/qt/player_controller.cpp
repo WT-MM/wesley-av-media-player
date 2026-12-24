@@ -4,6 +4,7 @@
 #endif
 
 #include "app_settings.hpp"
+#include "media_url.hpp"
 #include "mpv_video_item.hpp"
 #include "media/native_playback_contract.hpp"
 #include "playback_policy.hpp"
@@ -320,6 +321,12 @@ void PlayerController::setSource(const QUrl &source) {
 bool PlayerController::open(const QUrl &source) {
   if (source.isEmpty())
     return false;
+  if (!isOpenableMediaUrl(source)) {
+    showError(QStringLiteral(
+        "WAM can only open files and web addresses that start with http:// or "
+        "https://."));
+    return false;
+  }
   // A live scroll sweep belongs to the media being replaced; its settle must
   // not seek the next file to the old target.
   cancelScrollGesture();
