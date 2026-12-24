@@ -210,6 +210,14 @@ bool YouTubeService::interceptOpen(PlayerWindow &window, const QUrl &source) {
 
 void YouTubeService::withTools(PlayerWindow &window,
                                std::function<void(const YouTubeTools::Tools &)> next) {
+  // The window's own teardown cancels its wait and its resolve. Connected
+  // once per window.
+  if (!window.property("wamYouTubeWatched").toBool()) {
+    window.setProperty("wamYouTubeWatched", true);
+    PlayerWindow *key = &window;
+    connect(&window, &QObject::destroyed, this,
+            [this, key] { cancelResolve(key); });
+  }
   const quint64 serial = ++next_wait_;
   waiting_.insert(&window, serial);
   QPointer<PlayerWindow> target(&window);
@@ -243,14 +251,6 @@ void YouTubeService::startResolve(PlayerWindow &window,
   process->setArguments(youtube::resolveArguments(
       manager_.settings().youtubeCookiesBrowser(), link.videoId, tools.deno));
   resolves_.insert(&window, process);
-
-  // The window's own teardown cancels its resolve. Connected once per window.
-  if (!window.property("wamYouTubeWatched").toBool()) {
-    window.setProperty("wamYouTubeWatched", true);
-    PlayerWindow *key = &window;
-    connect(&window, &QObject::destroyed, this,
-            [this, key] { cancelResolve(key); });
-  }
 
   QPointer<PlayerWindow> target(&window);
   auto *timeout = new QTimer(process);

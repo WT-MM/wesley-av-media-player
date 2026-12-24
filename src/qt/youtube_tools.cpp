@@ -293,7 +293,9 @@ void YouTubeTools::ensure(Ready ready) {
     return;
   }
   emit statusChanged();
-  consent(missing, [this, missing](bool accepted) {
+  consent(missing, [this, self = QPointer(this), missing](bool accepted) {
+    if (!self)
+      return; // the sheet's window closed because the app is quitting
     if (!accepted) {
       // Declining Deno alone is asked once per launch and still plays. A
       // sheet that also offered yt-dlp is not a no to Deno: "open the link

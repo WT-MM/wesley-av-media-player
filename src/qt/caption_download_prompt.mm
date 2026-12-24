@@ -14,7 +14,16 @@ void showDownloadConsentPrompt(const std::string& title, const std::string& text
   [alert addButtonWithTitle:ns(decline)];
   NSWindow *window = NSApp.keyWindow ?: NSApp.mainWindow;
   if (!window) { completion(false); return; }
+  // AppKit drops the sheet of a window that closes without calling back, so
+  // the closing ends the sheet. On a later turn: the window's owner may be in
+  // the middle of its own teardown.
+  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+  const id closing = [center addObserverForName:NSWindowWillCloseNotification object:window queue:nil
+                                     usingBlock:^(NSNotification *) {
+    dispatch_async(dispatch_get_main_queue(), ^{ [window endSheet:alert.window]; });
+  }];
   [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+    [center removeObserver:closing];
     completion(response == NSAlertFirstButtonReturn);
   }];
 }

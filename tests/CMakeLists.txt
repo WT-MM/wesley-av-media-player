@@ -608,6 +608,15 @@ target_link_libraries(wam_app_test_seams PUBLIC
   $<TARGET_NAME_IF_EXISTS:wam_caption_prompt>
   $<TARGET_NAME_IF_EXISTS:wam_macos_native_qt_tracked_test_seams>)
 
+if(TARGET wam_caption_prompt)
+  add_executable(wam_download_consent_prompt_test download_consent_prompt_test.mm)
+  target_include_directories(wam_download_consent_prompt_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_compile_options(wam_download_consent_prompt_test PRIVATE -fobjc-arc)
+  target_link_libraries(wam_download_consent_prompt_test PRIVATE wam_caption_prompt "${WAM_APPKIT_FRAMEWORK}")
+  add_test(NAME download_consent_prompt COMMAND wam_download_consent_prompt_test)
+  set_tests_properties(download_consent_prompt PROPERTIES TIMEOUT 60 LABELS gui)
+endif()
+
 add_executable(wam_player_controller_lazy_test player_controller_lazy_test.cpp)
 target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
