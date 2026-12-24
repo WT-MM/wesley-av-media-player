@@ -1195,6 +1195,19 @@ elif case == 'rotate':
               f'{route}: the next file starts unturned: {t[5]}')
         grabs = of(reports, 'test_videograb')
         print(route, 'videograb saved', grabs and grabs[0]['saved'], flush=True)
+elif case == 'quickedit':
+    # Opening Adjust Crop and leaving it, by Done, Escape or closing the sheet,
+    # is not a crop; a rectangle that was moved stays.
+    _, reports, _ = run(case, media, 'pause:0@1800,quickedit:0:openQuickEdit@600,quickedit:0:setCropMode:1@200,'
+                        'quickedit:0:setCropMode:0@200,quickedit:0:setCropMode:1@200,quickedit:0:closeQuickEdit@200,'
+                        'quickedit:0:openQuickEdit@200,quickedit:0:setCropMode:1@200,crop:0:0.2:0.1:0.8:0.8@200,'
+                        'quickedit:0:setCropMode:0@200,quickedit:0:setCropMode:1@200,quickedit:0:closeQuickEdit@200', ms=6500)
+    rows = of(reports, 'test_quickedit')
+    print([(r['open'], r['cropping'], r['crop'], r['cropx']) for r in rows], flush=True)
+    check([r['cropping'] for r in rows] == [0, 1, 0, 1, 0, 0, 1, 0, 1, 0], 'crop mode opens and closes')
+    check([r['crop'] for r in rows] == [0, 1, 0, 1, 0, 0, 1, 1, 1, 1],
+          'the starting rectangle goes with crop mode, a moved one stays')
+    check(abs(rows[-1]['cropx'] - 0.2) < 1e-6, 'the moved rectangle is kept as it was')
 elif case == 'pinch':
     # Trackpad pinch: out enters full screen, in leaves it, in while windowed
     # is Actual Size; a small pinch does nothing; the scroll-gesture
