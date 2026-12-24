@@ -9,6 +9,7 @@
 #endif
 
 #include "support/expect.hpp"
+#include "support/video_consumer_rig.hpp"
 
 #include <CoreVideo/CoreVideo.h>
 
@@ -27,7 +28,7 @@
 #include <utility>
 #include <vector>
 
-namespace {
+namespace preview_tests {
 
 using namespace wam::macos;
 using namespace wam::media;
@@ -308,6 +309,12 @@ class FakePreviewPort final : public NativeTrackedVideoPreviewPort {
                : NativeTrackedVideoPreviewCancelProgress::Done;
   }
 
+  void abandon() noexcept override {
+    event_.reset();
+    admitted_ = {};
+    timing_ = {};
+  }
+
   void complete(NativeTrackedVideoPreviewEventKind kind) {
     expect(admitted_.valid() && !event_,
            "fake preview completion requires one admitted frame");
@@ -526,6 +533,36 @@ void realDrawIsTheOnlyPresentationProof() {
              fixture.lane->facts().framesDrawn == 1 &&
              fixture.lane->facts().sinkFrames == 0,
          "only matching FrameDrawn should publish exact PreviewPresented");
+}
+
+void teardownReleasesPreviewCredit() {
+  for (bool drawBeforeTeardown : {false, true}) {
+    auto wakes = std::make_shared<WakeCounter>();
+    auto output = std::make_shared<FakeOutput>(
+        NativeTrackedVideoOutputWakeSeam{wake, wakes.get()});
+    auto arbiter = NativeTrackedVideoArbiter::create(output);
+    REQUIRE(arbiter);
+    auto main = arbiter->mainOutput();
+    REQUIRE(main->flushProgress(0, kPlaybackGeneration) == NativeTrackedVideoOutputProgress::Done);
+    auto lane = NativePreviewFrameLaneTestAccess::create(
+        laneBinding(), arbiter->previewPort(), {wakes, wake, wakes.get()},
+        AVFoundationPreviewSource::create(sourceBinding(), std::make_shared<FakeSourceBackend>()));
+    REQUIRE(lane);
+    REQUIRE(lane->request(command(2, 10, 20, 5.0), target(5.0)) == NativePreviewFrameRequestStatus::Accepted);
+    REQUIRE(lane->pump() == NativePreviewFramePumpProgress::Progress);
+    REQUIRE(NativePreviewFrameLaneTestAccess::injectDecodedFrame(*lane, makeFrame(5)));
+    REQUIRE(lane->pump() == NativePreviewFramePumpProgress::Progress);
+    REQUIRE(lane->facts().awaitingDraw.valid());
+    if (drawBeforeTeardown) output->draw();
+    lane.reset();
+    if (!drawBeforeTeardown) {
+      EXPECT(main->capacity(kPlaybackGeneration) == NativeTrackedVideoCapacity::Backpressure);
+      output->draw();
+    }
+    EXPECT(!main->takeEvent());
+    EXPECT(main->capacity(kPlaybackGeneration) == NativeTrackedVideoCapacity::Available);
+    EXPECT(!arbiter->previewPort()->takeEvent());
+  }
 }
 
 void latestRequestWinsAcrossAnAcceptedOldFrame() {
@@ -1399,9 +1436,11 @@ void vp8PreviewDecodesThroughTheSoftwareStage() {
 }
 #endif
 
-}  // namespace
+}  // namespace preview_tests
 
 int main() {
+  using namespace preview_tests;
+  teardownReleasesPreviewCredit();
   expect(!NativePreviewFrameLane::preflightTarget(0.1),
          "unrepresentable binary64 target should fail exact preflight");
   constructionPreconfiguresWithoutStartingPreviewWork();

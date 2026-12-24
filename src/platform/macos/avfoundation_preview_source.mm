@@ -71,9 +71,13 @@ using media::MediaTrackKind;
 }
 
 [[nodiscard]] std::optional<MediaSample> makeMediaSample(
-    ScopedSampleBuffer owned, std::uint64_t epoch, MediaTime target,
+    ScopedSampleBuffer owned, CMTime movieShift, std::uint64_t epoch, MediaTime target,
     const MediaTrackDescriptor& track, const MediaSourceDescriptor& descriptor,
     const MediaSourceLimits& limits, std::string* error) {
+  if (CMTimeCompare(movieShift, kCMTimeZero) != 0 && owned.get() &&
+      CMSampleBufferGetNumSamples(owned.get()) == 1) {
+    owned.reset(restatedVideoOnMovieTimeline(owned.get(), movieShift));
+  }
   CMSampleBufferRef sample = owned.get();
   if (sample == nullptr || !CMSampleBufferIsValid(sample) ||
       !CMSampleBufferDataIsReady(sample) ||
@@ -96,7 +100,7 @@ using media::MediaTrackKind;
   const MediaSourceLimits effective = media::clampMediaSourceLimits(limits);
   bool keyFrame = false;
   if (!presentation.has_value() || !duration.has_value() ||
-      presentation->value < 0 || duration->value <= 0 || bytes == 0 ||
+      duration->value <= 0 || bytes == 0 ||
       bytes > effective.maximumVideoSampleBytes ||
       !sampleIsKeyFrame(sample, &keyFrame)) {
     assignError(error, "preview video sample exceeds its bounded contract");
@@ -240,6 +244,16 @@ class ProductionPreviewGeneration final
         result.error = "preview target or cached asset is invalid";
         return result;
       }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+      const auto edits = audioMovieTimelineFactsFor(track.segments);
+#pragma clang diagnostic pop
+      if (!edits) {
+        result.status = NativePreviewStatus::Unsupported;
+        result.error = "selected video edit list is outside native v1";
+        return result;
+      }
+      result.movieShift = edits->shift;
       CMTime decodeStart = fullSyncStart(track, *target, &cancelled_);
       if (cancelled_.load(std::memory_order_acquire)) {
         result.status = NativePreviewStatus::Cancelled;
@@ -338,9 +352,13 @@ class ProductionPreviewGeneration final
         result.error = "preview reader is not started";
         return result;
       }
-      CMSampleBufferRef sample = [output copyNextSampleBuffer];
-      if (sample != nullptr) {
-        result.sample = sample;
+      auto sample = copyNextTrackSample(output, cancelled_);
+      if (!sample) {
+        result.error = "AVFoundation output produced only media-free markers";
+        return result;
+      }
+      if (sample->get()) {
+        result.sample = sample->release();
         result.status = AVFoundationPreviewSampleStatus::Sample;
         return result;
       }
@@ -462,6 +480,7 @@ struct AVFoundationPreviewSource::Impl final {
   std::shared_ptr<AVFoundationPreviewGeneration> publishedGeneration;
   MediaTime target{};
   MediaTime actualDecodeStart{};
+  CMTime movieShift{kCMTimeZero};
   NativePreviewEpochs epochs;
   std::atomic<std::int64_t> targetValue{0};
   std::atomic<std::int32_t> targetScale{0};
@@ -581,6 +600,7 @@ NativePreviewBeginOutcome AVFoundationPreviewSource::begin(
       return outcome;
     }
     impl_->actualDecodeStart = started.actualDecodeStart;
+    impl_->movieShift = started.movieShift;
     impl_->publishDecodeStart(started.actualDecodeStart);
     impl_->epochs.opened();
     outcome.status = NativePreviewStatus::Ready;
@@ -667,8 +687,9 @@ NativePreviewReadResult AVFoundationPreviewSource::readNext(
     if (nativeSample != nullptr && CMSampleBufferIsValid(nativeSample) &&
         CMSampleBufferDataIsReady(nativeSample) &&
         nativeCount == 0 && nativeBytes == 0) {
-      const auto time = exactMediaTime(
-          CMSampleBufferGetPresentationTimeStamp(nativeSample));
+      const auto moved = restatedOnMovieTimeline(
+          CMSampleBufferGetPresentationTimeStamp(nativeSample), impl_->movieShift);
+      const auto time = moved ? exactMediaTime(*moved) : std::nullopt;
       media::MediaDiscontinuity discontinuity{
           expectedEpoch, track == nullptr ? 0 : track->id,
           time.value_or(MediaTime{})};
@@ -702,7 +723,7 @@ NativePreviewReadResult AVFoundationPreviewSource::readNext(
     auto sample = track == nullptr
                       ? std::nullopt
                       : makeMediaSample(
-                            std::move(owned), expectedEpoch, impl_->target,
+                            std::move(owned), impl_->movieShift, expectedEpoch, impl_->target,
                             *track, *impl_->binding.descriptor,
                             impl_->binding.limits, &error);
     clearStage();
