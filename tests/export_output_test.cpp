@@ -29,6 +29,8 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -858,6 +860,25 @@ void copyNote() {
   expect(controller.exportStreamCopies() && told, "the sheet hears that the next file can be copied");
 }
 
+// 29. GIFs from pictures whose pixels are not square, and from some that are.
+void gifShape() {
+  for (const auto& [size, shape, wanted] : {std::tuple{"720x576", "64/45", "640\n360\n1:1\n"},
+                                            std::tuple{"720x480", "8/9", "640\n480\n1:1\n"},
+                                            std::tuple{"352x288", "12/11", "384\n288\n1:1\n"},
+                                            std::tuple{"1920x1080", "1", "640\n360\n1:1\n"},
+                                            std::tuple{"320x180", "1", "320\n180\n1:1\n"},
+                                            std::tuple{"1080x1920", "1", "640\n1138\n1:1\n"}}) {
+    EditOptions options;
+    options.input = make("shape.mp4", {"-f", "lavfi", "-i",
+        std::string("testsrc2=r=5:d=1:s=") + size + ",setsar=" + shape, "-c:v", "mpeg4"});
+    options.output = directory / "shape.gif";
+    options.format = ExportFormat::Gif;
+    expect(exportClip(options).succeeded, std::string(size) + " exports as a GIF");
+    const std::string found = probe(options.output, "stream=width,height,sample_aspect_ratio", "v:0");
+    expect(found == wanted, std::string(size) + " with pixels " + shape + " as a GIF: " + found);
+  }
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
@@ -874,6 +895,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"file_type", fileType},
     {"failures", failureReasons},
     {"copy_note", copyNote},
+    {"gif_shape", gifShape},
 };
 
 }  // namespace

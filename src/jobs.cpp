@@ -851,9 +851,11 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     chain << pictureShape(o) << pictureRetime(lead, speed) << ','
           << "fps=" << kGifFramesPerSecond << ":start_time=0,"
           // Scale AFTER the crop, never before: cropping a scaled frame would
-          // map the rectangle to the wrong source pixels. -2 keeps the aspect
-          // and lands on an even height. `min(iw,cap)` never upscales.
-          << "scale=w=min(iw\\," << kGifMaximumWidth << "):h=-2:flags=lanczos,"
+          // map the rectangle to the wrong source pixels. Few GIF viewers
+          // honour a pixel shape, so the picture is given the shape it is
+          // shown with (sar, dar), on an even height. The cap never upscales.
+          << "scale=w=min(iw*sar\\," << kGifMaximumWidth
+          << "):h=round(ow/dar/2)*2:flags=lanczos,setsar=1,"
           << "split[s0][s1];[s0]palettegen=stats_mode=diff[p];"
           << "[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle";
     args.emplace_back("-filter_complex");
