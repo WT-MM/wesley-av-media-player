@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YouTube links through the cache folder, on loopback only.
+"""YouTube links through the cache folder and the play queue, on loopback only.
 
 Usage: python3 tests/youtube_playback_test.py build/wam.app
 
@@ -195,6 +195,17 @@ with tempfile.TemporaryDirectory(prefix='wam-youtube-playback-') as root:
     check(rows(text, 'window')[-1]['pos'] > 0, 'limit: the large video streams')
     check('download' not in runs and small.exists(),
           f'limit: it is not downloaded and nothing is evicted for it ({runs})')
+
+    # A queue of links, the last one failing to resolve.
+    home, cache = new_home('queue', 'youtube_cache 0\n')
+    publish('f', 'First')
+    publish('h', 'Second')
+    text, runs = launch(home, [], f'drop:0:{watch("f")};{watch("h")};{watch("x")}@1000,'
+                                  'action:0:nextFile@5000,report@5000,'
+                                  'queueop:0:jump:2@1,queueop:0:jump:2@2000,report@3000', 17500)
+    at = [r['pos'] for r in rows(text, 'window')]
+    check(runs.count(f'resolve {video("x")}') == 2, f'queue: clicking a failed entry again retries it ({runs})')
+    check(len(at) == 2 and at[1] > at[0] > 0, f'queue: the video still playing is not restarted by that click ({at})')
 
     server.shutdown()
 

@@ -883,7 +883,7 @@ constexpr Verb kVerbs[] = {
            .add("rows", QLatin1Char('[') + text.join(QLatin1Char('|')) + QLatin1Char(']'), rows);
      }},
     // queueop:<i>:<op>[:<args>]: the queue panel's edits without its dialogs
-    // or a pointer: move:<from>:<to>, remove:<index>, clear, shuffle:<seed>,
+    // or a pointer: move:<from>:<to>, remove:<index>, jump:<index>, clear, shuffle:<seed>,
     // add:<path>[;<path>...] (Add Files…), addfolder:<dir> (Add Folder…), and
     // key:<sequence> (a key press delivered to the panel's list, e.g.
     // key:Down, key:Alt+Up, key:Return, key:Delete).
@@ -899,6 +899,8 @@ constexpr Verb kVerbs[] = {
          done = queue->remove(c.fields.value(3).toInt());
        } else if (op == QStringLiteral("clear")) {
          done = queue->clear();
+       } else if (op == QStringLiteral("jump")) {
+         done = queue->jumpTo(c.fields.value(3).toInt());
        } else if (op == QStringLiteral("shuffle")) {
          done = queue->shuffle(c.fields.value(3).toUInt());
        } else if (op == QStringLiteral("add")) {

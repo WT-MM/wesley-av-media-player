@@ -223,7 +223,10 @@ bool PlayQueueController::previous() {
 }
 
 bool PlayQueueController::jumpTo(int index) {
-  if (index == queue_.current() && player_.hasMedia()) {
+  // Only when it is really the one playing: a link that failed to resolve is
+  // current while the previous video plays on, and a click retries it.
+  if (index == queue_.current() && player_.hasMedia() &&
+      *queue_.currentEntry() == entryFor(player_.logicalSource())) {
     player_.seekTo(0.0);
     return true;
   }
