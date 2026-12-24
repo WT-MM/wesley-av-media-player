@@ -77,6 +77,27 @@ void testLinks() {
          "canonical prefix");
 }
 
+void testPaste() {
+  // None of these may open: each is something people copy, not a link.
+  for (const char *text : {"", "hello", "hunter2", "1234", "clip.mp4", "correct-horse", "dQw4w9WgXcQ",
+                           "localhost", "example.com", "example.com/clip.mp4", "192.168.0.1",
+                           "/Users/me/clip.mp4", "file:///Users/me/clip.mp4", "ftp://example.com/a",
+                           "https://", "http:hello", "youtube.com", "youtu.be/short",
+                           "see https://example.com/a", "https://example.com/a and more",
+                           "https://a.example\nhttps://b.example"})
+    expect(yt::pastedUrl(QString::fromLatin1(text)).isEmpty(),
+           (std::string("pasted text is not opened: ") + text).c_str());
+  const auto pasted = [](const char *text) { return yt::pastedUrl(QString::fromLatin1(text)).toString(); };
+  expect(pasted(" https://example.com/clip.mp4\n") == QStringLiteral("https://example.com/clip.mp4"),
+         "an https URL opens, stray whitespace dropped");
+  expect(pasted("HTTP://example.com/a?b=c#d") == QStringLiteral("http://example.com/a?b=c#d"), "an http URL opens");
+  expect(pasted("youtu.be/dQw4w9WgXcQ?t=9") == QStringLiteral("https://youtu.be/dQw4w9WgXcQ?t=9"),
+         "a YouTube link without its scheme opens");
+  expect(pasted("www.youtube.com/watch?v=dQw4w9WgXcQ") ==
+             QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+         "a watch link without its scheme opens");
+}
+
 void testSelection() {
   const QByteArray watch = fixture("watch_dash.json");
   QString error;
@@ -369,6 +390,7 @@ int main() {
   testTools();
   testArguments();
   testLinks();
+  testPaste();
   testSelection();
   testEdl();
   testEviction();

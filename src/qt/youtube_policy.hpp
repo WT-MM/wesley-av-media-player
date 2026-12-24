@@ -36,6 +36,12 @@ struct Link {
 // including a playlist page with no video id -- is not a YouTube video.
 [[nodiscard]] std::optional<Link> parseLink(const QUrl &url);
 
+// Pasted text as the URL it plainly is: text that already starts with http://
+// or https://, or a YouTube video link written without its scheme. Empty for
+// anything else: QUrl::fromUserInput would make a host name of any word, and
+// opening that sends the clipboard out as a lookup.
+[[nodiscard]] QUrl pastedUrl(const QString &text);
+
 // The one key recents/resume state is stored under: never a stream URL, which
 // expires within hours.
 [[nodiscard]] QString canonicalUrl(const QString &videoId);

@@ -212,6 +212,21 @@ std::optional<Link> parseLink(const QUrl &url) {
   return link;
 }
 
+QUrl pastedUrl(const QString &text) {
+  static const QRegularExpression space(QStringLiteral("\\s"));
+  static const QRegularExpression web(QStringLiteral("^https?://"),
+                                      QRegularExpression::CaseInsensitiveOption);
+  const QString link = text.trimmed();
+  if (link.contains(space))
+    return {};
+  if (link.contains(web)) {
+    const QUrl url(link);
+    return url.host().isEmpty() ? QUrl() : url;
+  }
+  const QUrl url(QStringLiteral("https://") + link);
+  return parseLink(url) ? url : QUrl();
+}
+
 namespace {
 
 QStringList leadingArguments(const QString &cookiesBrowser, const QString &denoPath) {

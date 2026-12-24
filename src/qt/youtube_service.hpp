@@ -73,7 +73,7 @@ public:
   // the cache folder: the Movies folder, named by the video's title. Empty
   // for any other source.
   Q_INVOKABLE QUrl suggestedOutput(const QUrl &source, const QString &suffix) const;
-  // The http(s) URL on the clipboard (a copied link or URL text), or "".
+  // The http(s) URL or YouTube link on the clipboard (youtube::pastedUrl), or "".
   Q_INVOKABLE QString clipboardUrl() const;
 
   [[nodiscard]] QString cacheDirectory() const;

@@ -599,21 +599,10 @@ QString YouTubeService::clipboardUrl() const {
   const QClipboard *clipboard = QGuiApplication::clipboard();
   if (clipboard == nullptr)
     return {};
-  QUrl url;
+  QString text;
   if (const QMimeData *mime = clipboard->mimeData(); mime != nullptr && mime->hasUrls())
-    url = mime->urls().value(0);
-  if (url.isEmpty()) {
-    const QString text = clipboard->text().trimmed();
-    if (text.isEmpty() || text.contains(QLatin1Char('\n')) ||
-        text.contains(QLatin1Char(' ')))
-      return {};
-    url = QUrl::fromUserInput(text);
-  }
-  const QString scheme = url.scheme().toLower();
-  if (!url.isValid() ||
-      (scheme != QLatin1String("https") && scheme != QLatin1String("http")))
-    return {};
-  return url.toString();
+    text = mime->urls().value(0).toString();
+  return youtube::pastedUrl(text.isEmpty() ? clipboard->text() : text).toString();
 }
 
 } // namespace wam::qt
