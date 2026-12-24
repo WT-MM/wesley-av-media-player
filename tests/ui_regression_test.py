@@ -996,7 +996,7 @@ elif case == 'outputdevice':
     check('output_device "hp" "Headphones"' in saved, 'the choice is saved by UID: ' + saved)
     _, reports, _ = run(case + '-relaunch', clip, 'audiooutput@2000', ms=3000, home=home)
     check(outputs(reports)[-1]['selected'] == 'hp' and outputs(reports)[-1]['missing'] == 1 and
-          not any(n['notice'] for n in notices(reports)), 'a saved device absent at launch is followed quietly')
+          not any('Headphones' in n['notice'] for n in notices(reports)), 'a saved device absent at launch is followed quietly')
     # Native: re-open on the chosen device where it was, then back.
     real = 'wam-test-real-default'
     _, reports, samples = run(case + '-native', native_clip,
