@@ -903,6 +903,7 @@ private:
   [[nodiscard]] MpvEngine &mpvEngine() noexcept override { return mpv_; }
   [[nodiscard]] bool needsRenderContext() const;
   bool initializePlaybackEngine() override;
+  void applyMpvPlaybackSettings();
   void prepareRoutedOpenIntent(const QUrl &source) override;
   [[nodiscard]] bool nativeRouteAdmissionAllowed() const noexcept override;
   [[nodiscard]] bool

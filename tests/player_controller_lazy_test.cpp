@@ -274,6 +274,16 @@ int main(int argc, char **argv) {
            "initial property events preserve cached captions");
     expect(!controller.preservePitch(),
            "initial property events preserve cached pitch correction");
+
+    // While native owns playback the retained mpv core has its old settings.
+    int unmuted = 0;
+    double oldGain = 100.0;
+    expect(mpv_set_property(handle, "mute", MPV_FORMAT_FLAG, &unmuted) >= 0 &&
+               mpv_set_property(handle, "volume", MPV_FORMAT_DOUBLE, &oldGain) >= 0,
+           "seed the previous mpv session");
+    expect(wam::qt::PlayerControllerTestAccess::initializeEngine(controller) &&
+               readFlag(handle, "mute") && nearlyEqual(readDouble(handle, "volume"), 37.0),
+           "reusing the fallback core restores the window mute and gain before playback");
   }
 
   {

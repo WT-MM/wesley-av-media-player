@@ -268,8 +268,10 @@ bool PlayerController::available() const {
 bool PlayerController::engineReady() const { return mpv_.ready(); }
 
 bool PlayerController::initializePlaybackEngine() {
-  if (engineReady())
+  if (engineReady()) {
+    applyMpvPlaybackSettings();
     return true;
+  }
   if (const QString failure = mpv_.provisionRuntime(); !failure.isEmpty()) {
     setLastError(failure);
     return false;
@@ -287,6 +289,16 @@ bool PlayerController::initializePlaybackEngine() {
   // Restore cached UI settings synchronously before observing properties.
   // This prevents mpv's defaults from briefly overwriting the saved state on
   // the first file open.
+  applyMpvPlaybackSettings();
+  static_cast<void>(mpv_.setPlaybackProperty("audio-device", mpv_audio_device_.toUtf8().constData()));
+  // Text comes through sub-text for WAM's overlay until a bitmap is selected.
+  int engine_subtitles_hidden = 0;
+  mpv_.setCoreProperty("sub-visibility", MPV_FORMAT_FLAG, &engine_subtitles_hidden);
+  mpv_.observeProperties();
+  return true;
+}
+
+void PlayerController::applyMpvPlaybackSettings() {
   double engine_volume = volume_ * 100.0;
   double engine_rate = rate_;
   int engine_muted = muted_ ? 1 : 0;
@@ -296,17 +308,7 @@ bool PlayerController::initializePlaybackEngine() {
   mpv_.setCoreProperty("volume", MPV_FORMAT_DOUBLE, &engine_volume);
   mpv_.setCoreProperty("speed", MPV_FORMAT_DOUBLE, &engine_rate);
   mpv_.setCoreProperty("mute", MPV_FORMAT_FLAG, &engine_muted);
-  static_cast<void>(mpv_.setPlaybackProperty("audio-device", mpv_audio_device_.toUtf8().constData()));
-  // Text comes through sub-text for WAM's overlay. Enable mpv's own
-  // compositor only when a bitmap subtitle track is selected.
-  int engine_subtitles_hidden = 0;
-  mpv_.setCoreProperty("sub-visibility", MPV_FORMAT_FLAG,
-                  &engine_subtitles_hidden);
-  mpv_.setCoreProperty("audio-pitch-correction", MPV_FORMAT_FLAG,
-                  &engine_preserve_pitch);
-
-  mpv_.observeProperties();
-  return true;
+  mpv_.setCoreProperty("audio-pitch-correction", MPV_FORMAT_FLAG, &engine_preserve_pitch);
 }
 
 void PlayerController::setSource(const QUrl &source) {
