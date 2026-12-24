@@ -632,32 +632,47 @@ QtObject {
     readonly property Command rotateLeft: Command {
         text: actions.transformText("Rotate Left")
         enabled: actions.canTransform
-        onActivated: actions.controller.rotateVideo(-1)
+        onActivated: {
+            actions.controller.rotateVideo(-1);
+            actions.window.announceVideoTransform();
+        }
     }
     readonly property Command rotateRight: Command {
         text: actions.transformText("Rotate Right")
         enabled: actions.canTransform
-        onActivated: actions.controller.rotateVideo(1)
+        onActivated: {
+            actions.controller.rotateVideo(1);
+            actions.window.announceVideoTransform();
+        }
     }
     readonly property Command flipHorizontal: Command {
         text: actions.transformText("Flip Horizontal")
         enabled: actions.canTransform
         checkable: true
         checked: actions.hasWindow && actions.controller.videoFlipHorizontal
-        onActivated: actions.controller.flipVideo(true)
+        onActivated: {
+            actions.controller.flipVideo(true);
+            actions.window.announceVideoTransform();
+        }
     }
     readonly property Command flipVertical: Command {
         text: actions.transformText("Flip Vertical")
         enabled: actions.canTransform
         checkable: true
         checked: actions.hasWindow && actions.controller.videoFlipVertical
-        onActivated: actions.controller.flipVideo(false)
+        onActivated: {
+            actions.controller.flipVideo(false);
+            actions.window.announceVideoTransform();
+        }
     }
     readonly property Command resetTransform: Command {
         text: "Reset Rotation and Flip"
         enabled: actions.hasWindow && (actions.controller.videoRotation !== 0
             || actions.controller.videoFlipHorizontal || actions.controller.videoFlipVertical)
-        onActivated: actions.controller.resetVideoTransform()
+        onActivated: {
+            actions.controller.resetVideoTransform();
+            actions.window.announceVideoTransform();
+        }
     }
     // mpv's deinterlacer on the compatibility route. The native route has
     // none (VideoToolbox decodes fields as they are), so it is disabled there

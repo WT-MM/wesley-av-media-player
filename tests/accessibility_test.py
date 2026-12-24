@@ -11,6 +11,7 @@
                  every window in WINDOWS -- the player and Preferences today;
                  a new window joins by adding one row -- plus each window's
                  Tab walk and Escape.
+--case panels    queue, time and media info focus, chapter/loop/transform feedback and native menus.
 --case narrow    a 460 pt window: the overflow "More" menu carries the
                  controls the bar drops.
 --case error     the error dialog: named, message announced, keyboard on OK.
@@ -50,7 +51,7 @@ GEOMETRY = '900x506+2400+1000'
 p = argparse.ArgumentParser()
 p.add_argument('--app', required=True, type=Path)
 p.add_argument('--ffmpeg', required=True)
-CASES = ['tree', 'contrast', 'captions', 'windows', 'narrow', 'error', 'speech', 'transcript']
+CASES = ['tree', 'contrast', 'captions', 'windows', 'narrow', 'error', 'speech', 'transcript', 'panels']
 p.add_argument('--case', required=True, choices=CASES)
 p.add_argument('--update', action='store_true', help='transcript: rewrite the expected file')
 p.add_argument('--output', type=Path)
@@ -359,6 +360,67 @@ def windows_case():
     # Escape closed Preferences: the second dump of it found no window.
     check(sum(1 for t in of(records, 'test_axtree') if t['target'] == 'Preferences') == 1,
           'Escape closes Preferences')
+
+
+def panels_case():
+    clips = root / 'queue-clips'
+    clips.mkdir(exist_ok=True)
+    first = clips / 'first.mp4'
+    meta = root / 'chapters.ffmeta'
+    meta.write_text(';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1\nSTART=0\nEND=8\ntitle=Opening\n'
+                    '[CHAPTER]\nTIMEBASE=1/1\nSTART=8\nEND=30\ntitle=Finale\n')
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-i', str(meta), '-f', 'lavfi',
+                    '-i', 'anullsrc=r=48000:cl=stereo', '-map', '0:v', '-map', '2:a', '-map', '2:a',
+                    '-map_chapters', '1', '-c:v', 'copy', '-c:a', 'aac', '-metadata:s:a:1', 'language=fra',
+                    '-t', '30', str(first)], check=True, timeout=60)
+    second = clips / 'second.mp4'
+    if not second.exists():
+        second.hardlink_to(first)
+    script = ['axon@1500', 'pause:0@100', 'controls:0:1@50',
+              'axaction:0:SetFocus:Quick Edit@300', 'action:0:goToTime@100', 'axtree:0@300',
+              'gototime:0:bad@100', 'press:0:Escape@100', 'focusreport:0@100',
+              'action:0:queuePanel@100', 'axtree:0@400', 'press:0:Down@100', 'queuepanel:0@100',
+              'axaction:0:Press:Close Queue@100', 'focusreport:0@200',
+              'action:0:mediaInfo@100', 'axtree:0@300', 'focusreport:0@100', 'press:0:Escape@100',
+              'focusreport:0@200', 'action:0:nextChapter@100', 'action:0:setLoopPoint@500',
+              'action:0:rotateRight@200', 'action:0:flipHorizontal@200', 'axtree:0@400', 'menu@100',
+              'action:0:copyScreenshot@200', 'action:0:nextAudioTrack@400', 'menu@1800']
+    records, _ = run('panels', script, 12500, sources=[first], WAM_TEST_FULL_KEYBOARD_ACCESS=1,
+                     WAM_TEST_ACCESSIBILITY_DISPLAY='reduceMotion,increaseContrast')
+    time, queue, info, playback = [t['nodes'] for t in of(records, 'test_axtree')]
+    for nodes, label in ((time, 'Go to Time'), (queue, 'Queue'), (info, 'Media Info')):
+        for problem in window_problems(nodes, label):
+            check(False, problem)
+    field = by_name(time, 'Time to go to')
+    check(field and field['role'] == 'EditableText' and field['focused'] and re.fullmatch(r'\d+:\d\d', field.get('value', '')),
+          'time field takes focus with the current position')
+    check(by_name(queue, 'Queue') and by_name(queue, 'Queue')['role'] == 'Grouping', 'named queue group')
+    check(by_name(queue, 'Remove second.mp4') is not None, 'unselected queue entry exposes Remove')
+    check(of(records, 'test_queuepanel')[0]['selected'] == 1, 'Down selects the second entry')
+    report = by_name(info, 'Media details')
+    check(report and report['role'] == 'EditableText' and report['focused'] and report.get('readOnly')
+          and 'first.mp4' in report.get('value', ''), 'report is focused and exposes the file details as text')
+    focus = [f['name'] for f in of(records, 'test_focus')]
+    check(focus == ['Quick Edit', 'Quick Edit', 'Media details', 'Quick Edit'], f'panel focus: {focus}')
+    slider = by_name(playback, 'Playback position')
+    check(slider and 'Finale' in slider['description'] and 'Loop start' in slider['description'],
+          'scrubber describes the current chapter and loop')
+    video = by_name(playback, 'Video')
+    check(video and '90°' in video['description'] and 'horizontal' in video['description'],
+          'picture describes current rotation and flip')
+    said = [r['message'] for r in of(records, 'test_ax_announcement')]
+    for phrase in ('Not a time', 'Chapter 2: Finale', 'Loop start', '90°', 'Screenshot copied', 'Audio:'):
+        check(any(phrase in line for line in said), f'{phrase!r} absent from announcements: {said}')
+    menus = {m['title']: m['items'] for m in of(records, 'test_menu')}
+    audio = [[i for i in m['items'] if i.startswith('[x] ')] for m in of(records, 'test_menu')
+             if m['title'] == 'Audio']
+    check(len(audio) == 2 and all(len(items) == 1 for items in audio) and audio[0] != audio[1],
+          f'one selected audio track before and after switching: {audio}')
+    check('[x] Finale' in menus['Playback > Chapters'] and '[x] Flip Horizontal' in menus['View'],
+          'native chapter and transform menu marks follow the player')
+    check(any(s.startswith('[x] System Default') for s in menus['Audio > Output Device']),
+          'output menu exposes the selected device')
+    check({'Save Screenshot', 'Copy Screenshot'} <= set(menus['File']), 'both screenshot commands reachable')
 
 
 def narrow_case():

@@ -58,6 +58,10 @@ Item {
         osd.text = line;
         osd.owner = client;
         hideTimer.restart();
+        // Volume already has a spoken slider value. Chapter, loop and delay
+        // changes and frame steps otherwise have only a fleeting visual result.
+        if (client !== "volume" && line && appHost.accessibilityActive)
+            osd.Accessible.announce(line);
     }
 
     implicitWidth: label.width
@@ -105,9 +109,7 @@ Item {
         // A chapter title can be long; the card never runs off the window.
         width: osd.referenceWidth > 0 ? Math.min(implicitWidth, osd.referenceWidth * 0.8) : implicitWidth
         elide: Text.ElideRight
-        // A sighted-only restatement of a value the volume slider already
-        // exposes; the frame-step readout, which nothing else exposes, is
-        // announced by Main.qml's showPositionOsd() instead.
+        // show() announces command feedback once.
         Accessible.ignored: true
     }
 }

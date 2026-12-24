@@ -490,6 +490,12 @@ QJsonObject describe(QAccessibleInterface *iface, const QString &container) {
                    {QStringLiteral("disabled"), bool(state.disabled)},
                    {QStringLiteral("checkable"), bool(state.checkable)},
                    {QStringLiteral("checked"), bool(state.checked)}};
+  if (iface->role() == QAccessible::EditableText) {
+    node.insert(QStringLiteral("value"), iface->text(QAccessible::Value));
+    node.insert(QStringLiteral("readOnly"), bool(state.readOnly));
+  }
+  if (iface->role() == QAccessible::ListItem)
+    node.insert(QStringLiteral("selected"), bool(state.selected));
   if (QObject *object = iface->object()) {
     node.insert(QStringLiteral("type"), QString::fromLatin1(object->metaObject()->className()));
     if (!object->objectName().isEmpty())

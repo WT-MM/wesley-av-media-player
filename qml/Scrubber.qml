@@ -35,6 +35,7 @@ Slider {
     property real loopStart: -1
     property real loopEnd: -1
     readonly property real hoverSeconds: scrubbing ? previewPosition : valueForPointer(scrubArea.mouseX)
+    readonly property string currentChapterTitle: chapterTitleAt(displayPosition)
     readonly property string hoverChapterTitle: chapterTitleAt(hoverSeconds)
     readonly property real previewCadenceSeconds: 0.016
     readonly property bool scrubbing: scrubArea.pressed
@@ -59,7 +60,7 @@ Slider {
     Accessible.role: Accessible.Slider
     Accessible.name: accessibleName
     Accessible.description: "Left and Right Arrow seek; Home and End jump to the start and end."
-        + (chapters.length > 0 ? " Chapter: " + chapterTitleAt(displayPosition) : "")
+        + (currentChapterTitle ? " Chapter: " + currentChapterTitle : "")
     Accessible.onIncreaseAction: adjustBy(stepSize)
     Accessible.onDecreaseAction: adjustBy(-stepSize)
 
@@ -272,7 +273,9 @@ Slider {
             y: -2
             height: 6
             radius: 2
-            color: "#d9f5b942"
+            color: appHost.increaseContrast ? "#ffffff" : "#d9f5b942"
+            border.width: appHost.increaseContrast ? 1 : 0
+            border.color: "#17181b"
         }
 
         // Chapter ticks: taller than the track, so they read over both its
@@ -305,7 +308,7 @@ Slider {
         width: Math.min(hoverText.implicitWidth + 12, Math.max(60, control.width))
         height: hoverText.implicitHeight + 6
         radius: 5
-        color: "#e01b1c20"
+        color: appHost.reduceTransparency ? "#1b1c20" : "#e01b1c20"
         border.width: 0.5
         border.color: "#40ffffff"
         Accessible.ignored: true

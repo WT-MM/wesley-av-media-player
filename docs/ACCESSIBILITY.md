@@ -107,6 +107,33 @@ Announcements: a notice toast and the frame-step position readout
 announced: the slider already carries the value. The error dialog's message
 is announced assertively (playback did not continue).
 
+### Audio, queue and playback commands
+
+Use Control-F2 (Fn-Control-F2 on keyboards that use F2 for brightness) to
+focus the macOS menu bar. Arrow keys navigate menus and Return chooses the
+focused item. AppKit supplies the menu item roles, keyboard highlight and
+system contrast. Each checkmark follows the state of the active player or
+the selected output device.
+
+| Control | Keyboard and VoiceOver |
+|---|---|
+| Audio tracks and delay | Audio lists tracks by name with a checkmark on the active track. A cycles tracks. J and K adjust delay where supported. The on-screen track or delay readout is also announced. |
+| Output device | Audio > Output Device names the system default and available devices. The selected route is checked. A disconnected selection is listed with its connection status. |
+| Queue | Q or View > Queue opens a named group and focuses the list. Each entry has its title, position in the queue, playing and selection state, and a Press action to play it. Up/Down selects, Return plays, Delete removes, and Option-Up/Down reorders. Assistive clients can reach Remove on unhovered rows. Add, Shuffle, Clear and Close have named buttons. |
+| Chapters | Playback > Chapters checks the current chapter. Command-Shift-Left/Right moves between chapters and announces the destination. The position slider describes the chapter under the playhead. |
+| Go to Time | Command-J focuses the selected current time in a named text field. Tab moves between the field, Cancel and Go. Return submits. Invalid input keeps focus in the field and announces the accepted formats. |
+| Media Info | Command-I opens the report with reading focus on Media details, a selectable, read-only text field. Its text includes section names, labels and values. Tab reaches Copy and Close. |
+| A–B loop | L sets the start, sets the end, then clears the loop. Each result is announced, including refusal of a short loop. The position slider retains the active endpoints in its description after the readout fades. |
+| Screenshots | File offers Save Screenshot (Command-Option-S) and Copy Screenshot (Command-Option-C). The notice reports the result. Unavailable commands carry their reason in the menu. |
+| Rotate and flip | View offers Rotate Left/Right (Command-L/R) and Flip Horizontal/Vertical (Command-Shift-H/V). Flip items report their checkmarks. Commands announce the resulting orientation, also available in the Video description. |
+
+Escape closes Go to Time, Media Info or Queue and restores focus to the
+control that opened it when that control is available. Queue rows, the time
+field and the report have visible focus outlines. Increase Contrast strengthens
+these outlines and panel edges and raises secondary text to the foreground
+colour. Buttons honour Reduce Motion and dark panel backgrounds honour Reduce
+Transparency. System caption scaling multiplies the Subtitles menu's size setting.
+
 ### Narrow windows
 
 Below 480 pt the bar drops the speed button and Theater Dim (below 420 pt,
@@ -263,6 +290,10 @@ paused.
   * `accessibility_windows`: the generic rules over every window in the
     test's `WINDOWS` table (player, Preferences), each window's Tab walk and
     Escape; Preferences' named groups and headings.
+  * `accessibility_panels` checks the queue, time field and media report through
+    the Qt accessibility tree, keyboard focus on dismissal, chapter and loop
+    feedback, screenshot results, audio track selection, device and flip
+    checkmarks, and orientation. It forces Reduce Motion and Increase Contrast.
   * `accessibility_narrow`: the More menu at 460 pt.
   * `accessibility_error`: the error dialog (message present and announced,
     focus on OK, Escape dismisses).
@@ -304,11 +335,10 @@ paused.
 
 ## Checking a new window
 
-Two branches add windows tonight: `feat/timeline-editor` (the Editor window,
+Two other branches introduce windows: `feat/timeline-editor` (the Editor window,
 a light-theme NLE with its own `Accessible.*` usage and `EditorActions`
 registry) and `feat/pip-youtube-v2` (the PiP control strip, the Open URL
-sheet and the YouTube section of Preferences). After they merge, each is
-checked by adding a row to `WINDOWS` in `tests/accessibility_test.py` -- the
+sheet and the YouTube section of Preferences). For a new window, add a row to `WINDOWS` in `tests/accessibility_test.py` -- the
 window's title fragment (the `ax*`, `press`, `focusreport` and `grab` verbs
 accept a player index or any part of a visible window's title, e.g.
 `WAM Editor`) and the script steps that open it -- and, for a player-window

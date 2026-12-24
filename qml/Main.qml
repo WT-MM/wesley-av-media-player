@@ -107,29 +107,41 @@ ApplicationWindow {
     // View > Float on Top, per window. Full screen always runs at the normal
     // level; the float comes back on leaving it.
     // The Media Info card (MediaInfoPanel.qml), per window.
+    function returnFocus(item) {
+        (item && item.enabled && item.visible ? item : stage).forceActiveFocus(Qt.PopupFocusReason);
+    }
+
+    property Item mediaInfoReturnItem: null
     property bool mediaInfoOpen: false
     function toggleMediaInfo() {
         if (root.mediaInfoOpen)
             root.closeMediaInfo();
-        else
+        else {
+            root.mediaInfoReturnItem = root.activeFocusItem;
             root.mediaInfoOpen = true;
+        }
     }
     function closeMediaInfo() {
         root.mediaInfoOpen = false;
-        stage.forceActiveFocus();
+        root.returnFocus(root.mediaInfoReturnItem);
+        root.mediaInfoReturnItem = null;
     }
     // The queue panel (QueuePanel.qml), per window. It gives way to Quick
     // Edit, which owns the same side of the window.
+    property Item queuePanelReturnItem: null
     property bool queuePanelOpen: false
     function toggleQueuePanel() {
         if (root.queuePanelOpen)
             root.closeQueuePanel();
-        else
+        else {
+            root.queuePanelReturnItem = root.activeFocusItem;
             root.queuePanelOpen = true;
+        }
     }
     function closeQueuePanel() {
         root.queuePanelOpen = false;
-        stage.forceActiveFocus();
+        root.returnFocus(root.queuePanelReturnItem);
+        root.queuePanelReturnItem = null;
     }
     property bool floatOnTop: false
     function toggleFloatOnTop() {
@@ -582,8 +594,17 @@ ApplicationWindow {
             return;
         const line = root.positionOsdLine();
         volumeOsd.show(line, "position");
-        // A frame step moves nothing a listener can otherwise perceive.
-        volumeOsd.Accessible.announce(line);
+    }
+
+    readonly property string transformDescription: [
+        root.controller.videoRotation + "° rotation",
+        root.controller.videoFlipHorizontal ? "flipped horizontally" : "",
+        root.controller.videoFlipVertical ? "flipped vertically" : ""
+    ].filter(part => part.length > 0).join(", ")
+
+    function announceVideoTransform() {
+        if (appHost.accessibilityActive)
+            stage.Accessible.announce(root.transformDescription);
     }
 
     // The A-B loop's OSD line for what cycleAbLoop() did (0 cleared, 1 start
@@ -1252,6 +1273,8 @@ ApplicationWindow {
             Accessible.name: "Video"
             Accessible.description: root.controller.mediaTitle + ", "
                 + (root.controller.loading ? "opening" : root.controller.playing ? "playing" : "paused")
+                + (root.controller.videoRotation || root.controller.videoFlipHorizontal || root.controller.videoFlipVertical
+                   ? ", " + root.transformDescription : "")
             Accessible.ignored: !root.controller.hasMedia
         }
 
@@ -2028,7 +2051,7 @@ ApplicationWindow {
             player: root.controller
             dark: root.darkAppearance
             z: 3
-            onClosed: stage.forceActiveFocus()
+            onClosed: root.returnFocus(returnItem)
         }
 
         NoticeToast {
@@ -2137,10 +2160,6 @@ ApplicationWindow {
             player: root.controller
             shown: root.mediaInfoOpen && root.controller.hasMedia
             dark: root.darkAppearance
-            onShownChanged: {
-                if (shown)
-                    forceActiveFocus();
-            }
             onCloseRequested: root.closeMediaInfo()
         }
 
