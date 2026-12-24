@@ -89,6 +89,7 @@ void PlayQueueController::followSource() {
     return;
   }
   // A file from outside the queue becomes the queue; its folder follows.
+  cancelFolderAdds();
   explicit_ = false;
   dropped_subtitles_.clear();
   ++scan_generation_;
@@ -256,6 +257,7 @@ bool PlayQueueController::openUrls(const QList<QUrl> &urls) {
   }
   explicit_ = true;
   ++scan_generation_;
+  cancelFolderAdds();
   queue_.replace(std::move(entries), 0);
   const bool opened = playIndex(0);
   if (!unmatched.isEmpty())
@@ -311,6 +313,7 @@ bool PlayQueueController::remove(int index) {
 bool PlayQueueController::clear() {
   if (queue_.size() < 2)
     return false;
+  cancelFolderAdds();
   std::string playing = *queue_.currentEntry();
   queue_.replace({std::move(playing)}, 0);
   edited();
@@ -365,6 +368,11 @@ void PlayQueueController::addFolder(const QUrl &folder) {
   if (folders_.size() == 1)
     listNextFolder();
   emit changed();
+}
+
+void PlayQueueController::cancelFolderAdds() {
+  folder_read_.cancel();
+  folders_.clear();
 }
 
 void PlayQueueController::listNextFolder() {

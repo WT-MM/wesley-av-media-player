@@ -477,6 +477,17 @@ elif case == 'nowplaying':
     check(published[7]['target'] == 0, 'Focusing a window with media takes it back')
     check(published[-1]['active'] == 0 and published[-1]['target'] == -1 and published[-1]['clears'] >= 1,
           'Closing the last window clears Now Playing')
+elif case == 'queuefolderreplace':
+    added = root / 'added'
+    added.mkdir(exist_ok=True)
+    (added / 'bonus.mp4').touch()
+    drop = f'drop:0:{media.resolve()};{fallback.resolve()}'
+    add = f'queueop:0:addfolder:{added.resolve()}'
+    _, reports, _ = run(case, [], f'{drop}@200,{add}@200,queueop:0:clear@1,report@900,'
+                        f'{add}@1,{drop}@1,report@900', ms=3000, WAM_TEST_LISTING_DELAY_MS=500)
+    first, second = of(reports, 'test_queue')
+    check(first['entries'] == [media.name], 'Clear cancels an outstanding folder addition')
+    check(second['entries'] == [media.name, fallback.name], 'Replacing the queue cancels an old folder')
 elif case == 'queuefinder':
     solo = root / 'solo'
     solo.mkdir(exist_ok=True)

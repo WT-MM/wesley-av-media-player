@@ -124,6 +124,7 @@ private:
   void appendEntries(std::vector<std::string> entries);
   void edited();
   void listNextFolder();
+  void cancelFolderAdds();
 
   PlayerController &player_;
   const AppSettings &settings_;
