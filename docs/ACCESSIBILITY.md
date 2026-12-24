@@ -319,8 +319,8 @@ paused.
   order, verbosity and the announcements' timing are unverified.
 * The window zoom reads Reduce Motion through the same seam as everything
   else (`zoomAnimationSeconds()`, asserted by `accessibility_contrast`), but
-  the animated move itself is not run in a test: every zoom recentres the
-  window on screen, and a test window must stay parked off it.
+  `ui_fill` exercises the animated resize and restore with the test window
+  parked. Its real on-screen placement is unverified.
 * Bitmap subtitle scale and opacity follow the caption style but no test
   renders a PGS/VobSub cue (no synthetic encoder for them here).
 * The kept-in-tree factory and the `AXValueDescription` hook both depend on

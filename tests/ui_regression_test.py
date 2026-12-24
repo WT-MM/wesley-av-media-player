@@ -165,10 +165,10 @@ elif case == 'fill':
     # A second Fill Screen toggle during the first one's zoom animation is
     # refused; the window must then still un-fill on the next toggle.
     _, reports, _ = run(case, media, 'report@1600,action:0:fillScreenPadded@50,action:0:fillScreenPadded@20,'
-                        'report@800,action:0:fillScreenPadded@50,report@800',
-                        WAM_TEST_GEOMETRY='480x270+120+160')
+                        'report@800,action:0:fillScreenPadded@50,report@800')
     rows = windows(reports)
     check(rows[1]['padded']==1 and rows[1]['geom']!=rows[0]['geom'], 'A refused un-fill keeps the window filled')
+    check(rows[1]['geom'].split('+')[1:] == rows[0]['geom'].split('+')[1:], 'Fill stays parked during the test')
     check(rows[-1]['padded']==0 and rows[-1]['geom']==rows[0]['geom'], 'The next toggle restores the pre-fill frame')
 elif case == 'chrome':
     # An empty window's chrome never fades, including when it loses focus.

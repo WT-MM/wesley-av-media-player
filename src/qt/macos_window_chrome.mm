@@ -368,10 +368,21 @@ bool applyWindowFrame(NSWindow *nsWindow, NSRect frame, bool &inFlight) {
 // `inFlight` stays set until the animation's final frame commits; it is
 // shared so the completion can clear it after the window's MacWindowChrome
 // is gone.
-bool applyWindowFrameAnimated(NSWindow *nsWindow, NSRect frame,
+bool applyWindowFrameAnimated(QWindow *window, NSRect frame,
                               const std::shared_ptr<bool> &inFlight) {
+  NSWindow *nsWindow = nsWindowFor(window);
   if (!nsWindow || *inFlight)
     return false;
+  // A parked test still exercises the real destination size, animation and
+  // restore path. Keep its top-left fixed in AppKit's bottom-up coordinates.
+  const qt::TestSeams *seams = qt::testSeams();
+  const bool parked = seams && seams->background && seams->allWindowGeometry && seams->geometry;
+  const QPoint parkedPosition = parked ? seams->geometry->topLeft() : QPoint();
+  const QPointer<QWindow> parkedWindow = parked ? window : nullptr;
+  if (parked) {
+    frame.origin = NSMakePoint(parkedPosition.x(),
+        NSMaxY(NSScreen.screens.firstObject.frame) - parkedPosition.y() - NSHeight(frame));
+  }
   const std::optional<NSRect> normalized = normalizedFrame(frame);
   if (!normalized)
     return false;
@@ -389,6 +400,10 @@ bool applyWindowFrameAnimated(NSWindow *nsWindow, NSRect frame,
         [nsWindow.animator setFrame:target display:YES];
       }
       completionHandler:^{
+        // The animator can constrain a fully off-screen destination back
+        // to the display edge. Restore the parked origin after it commits.
+        if (parkedWindow)
+          parkedWindow->setPosition(parkedPosition);
         *flag = false;
       }];
   return true;
@@ -1470,7 +1485,7 @@ void MacWindowChrome::resizeToActualSize(qreal videoPixelWidth,
 
   // A deliberate geometry command: neither toggle's "put it back" means
   // anything after it.
-  if (chrome::applyWindowFrameAnimated(nsWindow, target, frameChangeInFlight_))
+  if (chrome::applyWindowFrameAnimated(window_, target, frameChangeInFlight_))
     setFrameMode(FrameFree{});
 }
 
@@ -1495,7 +1510,7 @@ void MacWindowChrome::resizeToFitScreen(qreal videoWidth, qreal videoHeight) {
   // back to whatever the window was before the fit.
   if (const auto *fitted = std::get_if<FrameFitted>(&frameMode_);
       fitted != nullptr && chrome::framesMatch(current, toNSRect(fitted->fitted))) {
-    if (chrome::applyWindowFrameAnimated(nsWindow, toNSRect(fitted->restore),
+    if (chrome::applyWindowFrameAnimated(window_, toNSRect(fitted->restore),
                                          frameChangeInFlight_))
       setFrameMode(FrameFree{});
     return;
@@ -1525,7 +1540,7 @@ void MacWindowChrome::resizeToFitScreen(qreal videoWidth, qreal videoHeight) {
   target.origin.x = NSMidX(visible) - target_width / 2.0;
   target.origin.y = NSMidY(visible) - target_height / 2.0;
 
-  if (!chrome::applyWindowFrameAnimated(nsWindow, target, frameChangeInFlight_))
+  if (!chrome::applyWindowFrameAnimated(window_, target, frameChangeInFlight_))
     return;
   // `fitted` has to be the frame that was *requested*, not a read-back of
   // nsWindow.frame: with the animated applier that read would land
@@ -1560,7 +1575,7 @@ bool MacWindowChrome::setFillScreenPadded(bool filled) {
     // rectangle it left. The mode changes only once the applier accepted:
     // a refused restore (another frame change in flight) keeps it, so the
     // next toggle can still put the window back.
-    if (!chrome::applyWindowFrameAnimated(nsWindow, toNSRect(padded->restore),
+    if (!chrome::applyWindowFrameAnimated(window_, toNSRect(padded->restore),
                                           frameChangeInFlight_))
       return false;
     setFrameMode(FrameFree{});
@@ -1583,7 +1598,7 @@ bool MacWindowChrome::setFillScreenPadded(bool filled) {
   // say) keeps the first restore frame rather than remembering the filled
   // one. Any zoom-toggle memory is dropped: the fill is a deliberate frame.
   const QRectF restore = padded != nullptr ? padded->restore : toQRect(current);
-  if (!chrome::applyWindowFrameAnimated(nsWindow, visible, frameChangeInFlight_))
+  if (!chrome::applyWindowFrameAnimated(window_, visible, frameChangeInFlight_))
     return false;
   setFrameMode(FramePaddedFill{restore});
   return true;
