@@ -371,8 +371,6 @@ void PlayerController::prepareRoutedOpenIntent(const QUrl &source) {
 
 void PlayerController::beginMediaTransaction(const QUrl &source) {
   invalidateNativeSeekIntents();
-  cancelCaptionsForMediaChange(source.isEmpty() ? QUrl()
-                                               : displayUrlForSource(source));
   ++request_serial_;
   if (request_serial_ == 0)
     ++request_serial_;
@@ -1693,7 +1691,12 @@ void PlayerController::updateSubtitleForPosition() {
 }
 
 void PlayerController::resetSubtitlesForMediaChange() {
-  caption_live_bridge_.reset();
+  // A running caption job goes on for the file it was started on; if the
+  // player returns to that file, its cues show again.
+  if (caption_job_ && caption_live_bridge_)
+    caption_live_bridge_->selected = false;
+  else
+    caption_live_bridge_.reset();
   if (!subtitles_)
     return;
   if (caption_feed_)
@@ -2559,7 +2562,11 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
       [this, weak=std::weak_ptr<CaptionLiveBridge>(bridge), media, path=*output] {
     const auto bridge = weak.lock();
     if (!bridge) return;
-    if (caption_live_bridge_ != bridge || source_ != media) return;
+    if (caption_live_bridge_ != bridge) return;
+    if (source_ != media) {
+      bridge->queued.store(false);
+      return;
+    }
     // Never wait on a backend mutex from the UI. Retry on a queued turn if
     // publication owns it; queued remains set so producers stay coalesced.
     std::unique_lock lock(bridge->mutex, std::try_to_lock);
@@ -2617,7 +2624,6 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
 void PlayerController::cancelCaptioning() {
   if (!caption_job_)
     return;
-  caption_job_->cancel_reason = QStringLiteral("Caption generation cancelled.");
   caption_service_->cancel();
   setCaptionStatus(QStringLiteral("Cancelling caption generation…"));
 }
@@ -2727,19 +2733,24 @@ void PlayerController::pollBackgroundWork() {
       caption_service_->respondToDownload(false);
 #endif
     }
+    // The player may have moved on to another file since.
+    const auto current_input = localPath(source_);
+    const bool current =
+        current_input && pathsReferToSameFile(caption_job_->input, *current_input);
+    const QString name =
+        QFileInfo(displayPath(caption_job_->input)).fileName();
     const QString message = fromUtf8(status.message);
     if (!message.isEmpty())
-      setCaptionStatus(message);
+      setCaptionStatus(current ? message
+                               : QStringLiteral("%1: %2").arg(name, message));
 
     if (status.finished()) {
-      const CaptionJob job = *caption_job_;
       endCaptionJob();
       if (status.succeeded()) {
-        const auto current_input = localPath(source_);
-        if (!current_input || job.input.empty() ||
-            !pathsReferToSameFile(job.input, *current_input)) {
+        if (!current) {
           setCaptionStatus(QStringLiteral(
               "Captions saved, but not attached because the media changed."));
+          setLastNotice(QStringLiteral("Saved captions for %1.").arg(name));
         } else {
           setCaptionStatus(QStringLiteral("Captions generated and enabled."));
           showError({});
@@ -2749,20 +2760,19 @@ void PlayerController::pollBackgroundWork() {
           setLastNotice(fromUtf8(status.warning));
         }
       } else if (status.cancelled()) {
-        setCaptionStatus(job.cancel_reason.isEmpty()
-                             ? QStringLiteral("Caption generation cancelled.")
-                             : job.cancel_reason);
+        setCaptionStatus(QStringLiteral("Caption generation cancelled."));
       } else {
         const QString error = fromUtf8(status.error);
         setCaptionStatus(QStringLiteral("Caption generation failed."));
-        showError(error.isEmpty()
-                         ? QStringLiteral("Caption generation failed.")
-                         : error);
+        const QString reason =
+            error.isEmpty() ? QStringLiteral("Caption generation failed.") : error;
+        showError(current ? reason
+                          : QStringLiteral("Captions for %1: %2").arg(name, reason));
       }
-      if (!status.succeeded()) {
+      if (!current || !status.succeeded())
         caption_live_bridge_.reset();
-        if (subtitles_ && subtitles_->activeIsGenerated()) selectSubtitleTrack(SubtitleSources::kOffId);
-      }
+      if (current && !status.succeeded() && subtitles_ && subtitles_->activeIsGenerated())
+        selectSubtitleTrack(SubtitleSources::kOffId);
     }
   }
 
@@ -2985,8 +2995,6 @@ bool PlayerController::claimableFor(const QUrl &source) const {
 }
 
 void PlayerController::updateSource(const QUrl &source) {
-  cancelCaptionsForMediaChange(source);
-
   const bool had_media = hasMedia();
   if (source_ == source)
     return;
@@ -3068,19 +3076,6 @@ void PlayerController::resetTimeline() {
     export_preserve_pitch_ = true;
     emit exportPreservePitchChanged();
   }
-}
-
-void PlayerController::cancelCaptionsForMediaChange(const QUrl &incoming) {
-  if (!caption_job_)
-    return;
-  const auto path = localPath(incoming);
-  if (path && !caption_job_->input.empty() &&
-      pathsReferToSameFile(caption_job_->input, *path))
-    return;
-  caption_job_->cancel_reason =
-      QStringLiteral("Caption generation stopped because the media changed.");
-  caption_service_->cancel();
-  setCaptionStatus(QStringLiteral("Stopping caption generation…"));
 }
 
 void PlayerController::setLastError(const QString &error) {

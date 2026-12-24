@@ -601,6 +601,20 @@ target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME player_controller_lazy COMMAND wam_player_controller_lazy_test)
 set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 20)
+# Caption jobs through the controller, against fake tools. The executable has
+# a directory of its own because it installs those fakes beside itself, where
+# the tool search looks first.
+if(UNIX)
+  add_executable(wam_background_jobs_test background_jobs_test.cpp)
+  set_target_properties(wam_background_jobs_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/background_jobs")
+  target_link_libraries(wam_background_jobs_test PRIVATE
+    wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+  add_test(NAME background_jobs COMMAND wam_background_jobs_test)
+  set_tests_properties(background_jobs PROPERTIES TIMEOUT 60
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
 add_executable(wam_bug_properties_controller_test
   bug_properties_controller_test.cpp)
 target_link_libraries(wam_bug_properties_controller_test PRIVATE

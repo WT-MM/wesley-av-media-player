@@ -937,8 +937,6 @@ private:
   void updateSource(const QUrl &source) override;
   void updateMediaTitle(const QString &title) override;
   void resetTimeline() override;
-  // Cancels a caption job unless `incoming` is the file it is captioning.
-  void cancelCaptionsForMediaChange(const QUrl &incoming);
   // The engines' error report. During Opening an error IS the open failing
   // (failOpen); otherwise it is only shown.
   void setLastError(const QString &error) override;
@@ -947,7 +945,7 @@ private:
   // An error about a user action (a subtitle file, an export). Never changes
   // what the player holds.
   void showError(const QString &error);
-  // Burns the previous media's gesture, captions and timeline and stamps a
+  // Burns the previous media's gesture and timeline and stamps a
   // new request serial for `source` (empty on stop).
   void beginMediaTransaction(const QUrl &source);
   // Non-blocking counterpart to setLastError: fallback-continuation notices
@@ -1150,11 +1148,10 @@ private:
     bool cancel_requested = false;
   };
   std::optional<ExportJob> export_;
-  // A running caption request: its input, why it is being cancelled (empty
-  // until cancelled), and whether its download prompt was already shown.
+  // A running caption request: its input, which the player may have moved on
+  // from, and whether its download prompt was already shown.
   struct CaptionJob {
     std::filesystem::path input;
-    QString cancel_reason;
     bool download_prompted = false;
   };
   std::optional<CaptionJob> caption_job_;
