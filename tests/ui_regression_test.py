@@ -464,9 +464,11 @@ elif case == 'nowplaying':
     check(first['active'] == 1 and first['title'] == 'a1.mp4' and abs(first['duration'] - 20) < 0.1
           and first['playing'] == 1 and first['next'] == 1 and first['previous'] == 0 and first['skip'] == 5,
           'Now Playing shows the file, its duration, playing state, queue and seek step: ' + str(first))
-    check(idle['publishes'] == first['publishes'], 'Steady playback publishes nothing (the system extrapolates)')
+    check(idle['publishes'] - first['publishes'] == idle['previous'] - first['previous'],
+          'Steady playback publishes nothing (the system extrapolates) but the restart threshold')
     check(published[2]['playing'] == 0, 'A remote pause reaches the player and is published')
     check(abs(published[3]['elapsed'] - 12) < 0.6, 'A remote position change seeks and republishes elapsed')
+    check(published[3]['previous'] == 1, 'Past the restart threshold the first entry offers Previous')
     remote = of(reports, 'test_remote')
     check(all(r['handled'] == 1 for r in remote), 'Every remote command is handled: ' + str(remote))
     rows = windows(reports)
@@ -477,6 +479,13 @@ elif case == 'nowplaying':
     check(published[7]['target'] == 0, 'Focusing a window with media takes it back')
     check(published[-1]['active'] == 0 and published[-1]['target'] == -1 and published[-1]['clears'] >= 1,
           'Closing the last window clears Now Playing')
+    # Previous File restarts the first entry once it is under way.
+    _, reports, _ = run('nowplaying-restart', np / 'a1.mp4',
+                        'menu@1500,remote:position:12@1,menu@900,windowkey:0:<@1,report@600,menu@1', ms=5000)
+    enabled = ['Previous File  <' in m['items'] for m in of(reports, 'test_menu') if m['title'] == 'Playback']
+    row = windows(reports)[-1]
+    check(enabled == [False, True, False], f'Previous File follows the restart threshold: {enabled}')
+    check(row['source'] == 'a1.mp4' and row['pos'] < 3, f'Previous File restarts the first entry: {row}')
 elif case == 'queuerecalltoggle':
     home = root / 'recall-home'
     home.mkdir(exist_ok=True)

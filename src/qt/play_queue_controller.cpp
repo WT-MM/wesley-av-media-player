@@ -49,6 +49,20 @@ PlayQueueController::PlayQueueController(PlayerController &player,
           &PlayQueueController::followSource);
   connect(&player_, &PlayerController::endReached, this,
           &PlayQueueController::finishEntry);
+  connect(this, &PlayQueueController::changed, this, &PlayQueueController::refreshCanPrevious);
+  connect(&player_, &PlayerController::positionChanged, this,
+          &PlayQueueController::refreshCanPrevious);
+}
+
+bool PlayQueueController::restartsCurrent() const {
+  return player_.hasMedia() && player_.position() > kRestartThresholdSeconds;
+}
+
+void PlayQueueController::refreshCanPrevious() {
+  if (canPrevious() == could_previous_)
+    return;
+  could_previous_ = !could_previous_;
+  emit canPreviousChanged();
 }
 
 void PlayQueueController::setRepeatMode(int mode) {
@@ -194,7 +208,7 @@ bool PlayQueueController::openCurrent() {
 bool PlayQueueController::next() { return playIndex(queue_.nextIndex()); }
 
 bool PlayQueueController::previous() {
-  if (player_.hasMedia() && player_.position() > kRestartThresholdSeconds) {
+  if (restartsCurrent()) {
     player_.seekTo(0.0);
     return true;
   }
