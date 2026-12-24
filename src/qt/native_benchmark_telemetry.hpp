@@ -147,8 +147,6 @@ private:
     FallbackSeekSubmitted,
     FallbackPlaybackRestart,
     AudioOutputStopIssued,
-    // The libmpv fallback drew its first video frame (once per process).
-    FallbackFirstFrame,
   };
 
   enum class Route : std::uint8_t { Undecided, Native, Fallback };
