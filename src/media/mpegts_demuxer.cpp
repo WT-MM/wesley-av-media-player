@@ -1597,8 +1597,9 @@ namespace {
 // time elapsed since the first index entry.
 void seedWalkEpoch(StreamWalk& walk, const AssetState& state,
                    std::int64_t startTick) noexcept {
-  // Prepare publishes only nonempty indices. The first entry is immutable
-  // and reserve() keeps its address stable as other planners append.
+  // Prepare publishes only nonempty indices. Another planner may be
+  // extending the vector as this cursor starts.
+  std::scoped_lock lock(state.indexMutex);
   const std::int64_t first = state.index.front().tick;
   const std::int64_t expected = state.originTick + (startTick - first);
   walk.pts.seedNear(expected);
