@@ -549,7 +549,7 @@ NativePreviewFrameLane::~NativePreviewFrameLane() {
   }
   impl_->pending.reset();
   impl_->presented.reset();
-  static_cast<void>(impl_->output->cancel());
+  impl_->output->abandon();
   impl_->source->close();
   impl_->closeDecoder();
 }

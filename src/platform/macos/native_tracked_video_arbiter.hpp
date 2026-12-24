@@ -71,6 +71,9 @@ class NativeTrackedVideoPreviewPort {
   takeEvent() noexcept = 0;
   [[nodiscard]] virtual NativeTrackedVideoPreviewCancelProgress
   cancel() noexcept = 0;
+  // The lane is retiring and will never take its terminal event. The
+  // presenter still owns any in-flight frame until its real completion.
+  virtual void abandon() noexcept = 0;
 };
 
 // Splits one fresh NativeTrackedVideoOutput into two owner-thread views. The

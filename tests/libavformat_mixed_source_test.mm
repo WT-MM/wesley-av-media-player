@@ -41,6 +41,20 @@ int main(int argc,char** argv) {
   source->requestCancel(5);
   EXPECT(std::holds_alternative<MediaSourceCancelled>(source->readNext(5)));
   source->close();EXPECT(source->stats().stagedPayloadBytes==0);
+  REQUIRE(source->armOperation(6));
+  REQUIRE(source->openLocalFile(argv[1], options, 6).status == MediaSourceOpenStatus::Ready);
+  REQUIRE(source->armOperation(7));
+  // An unarmed call cannot take the open reader or the replacement's arm.
+  EXPECT(source->openLocalFile({}, options, 8).status != MediaSourceOpenStatus::Ready);
+  EXPECT(source->stats().open);
+  // A failed replacement must release the old reader and its staged heads.
+  const auto refused = source->openLocalFile({}, options, 7);
+  REQUIRE(refused.status != MediaSourceOpenStatus::Ready);
+  EXPECT(!source->stats().open && source->stats().stagedPayloadBytes == 0);
+  EXPECT(std::holds_alternative<MediaSourceFailure>(source->readNext(6)));
+  EXPECT(!source->armOperation(7));
+  REQUIRE(source->armOperation(8));
+  EXPECT(source->openLocalFile(argv[1], options, 8).status == MediaSourceOpenStatus::Ready);
   std::printf("routed mixed: video=%u audio=%u EOS=2; exact seeks, cancellation, zero staged payload\n",video,audio);
   return failures == 0 ? 0 : 1;
 }

@@ -64,6 +64,18 @@ struct AudioMovieTimelineFacts {
 [[nodiscard]] std::optional<AudioMovieTimelineFacts>
 audioMovieTimelineFactsFor(NSArray* segments) noexcept;
 
+[[nodiscard]] bool mediaFreeMarker(CMSampleBufferRef sample) noexcept;
+// Skip reader control markers. A null buffer ends the read, while nullopt
+// reports that the marker prefix exceeded its bound.
+[[nodiscard]] std::optional<ScopedSampleBuffer> copyNextTrackSample(
+    AVAssetReaderTrackOutput* output, const std::atomic<bool>& cancelled);
+
+[[nodiscard]] std::optional<CMTime> restatedOnMovieTimeline(
+    CMTime stamp, CMTime shift) noexcept;
+// Returns a +1 timing copy, or the retained original for an identity edit.
+[[nodiscard]] CMSampleBufferRef restatedVideoOnMovieTimeline(
+    CMSampleBufferRef sample, CMTime shift) noexcept;
+
 // The movie time at which a track's MEDIA begins, or the origin when it begins
 // there. Fails safe to the origin.
 [[nodiscard]] CMTime trackMediaStartOnMovieTimeline(NSArray* segments) noexcept;

@@ -674,6 +674,17 @@ if(APPLE)
     # (cmake/TestSeams.cmake); the rest link the production libraries.
     add_executable(wam_avfoundation_media_source_test avfoundation_media_source_test.mm)
     target_link_libraries(wam_avfoundation_media_source_test PRIVATE wam_macos_native_backend_test_seams)
+    set(offset_audio_fixture "${PROJECT_BINARY_DIR}/offset-audio.mp4")
+    add_test(NAME avfoundation_offset_audio_fixture COMMAND "${WAM_TEST_FFMPEG}"
+      -v error -y -f lavfi -i color=size=32x32:rate=25:duration=2
+      -itsoffset 0.25 -f lavfi -i anullsrc=r=48000:cl=stereo:d=2
+      -c:v libx264 -bf 0 -c:a aac "${offset_audio_fixture}")
+    set_tests_properties(avfoundation_offset_audio_fixture PROPERTIES
+      FIXTURES_SETUP avfoundation_offset_audio)
+    add_test(NAME macos_avfoundation_seek_audio_tail
+      COMMAND wam_avfoundation_media_source_test --seek-audio-tail "${offset_audio_fixture}")
+    set_tests_properties(macos_avfoundation_seek_audio_tail PROPERTIES
+      FIXTURES_REQUIRED avfoundation_offset_audio TIMEOUT 15)
     add_test(NAME macos_avfoundation_reader_cancellation
       COMMAND wam_avfoundation_media_source_test --cancel-only
         "${WAMKIT_TEST_FIXTURE_DIR}/av.mp4")
@@ -687,9 +698,9 @@ if(APPLE)
     add_executable(wam_avfoundation_preview_source_test avfoundation_preview_source_test.mm)
     target_link_libraries(wam_avfoundation_preview_source_test PRIVATE wam_macos_native_backend_test_seams)
     add_test(NAME macos_avfoundation_preview_source
-      COMMAND wam_avfoundation_preview_source_test)
+      COMMAND wam_avfoundation_preview_source_test "${WAMKIT_TEST_FIXTURE_DIR}/av.mp4")
     set_tests_properties(macos_avfoundation_preview_source PROPERTIES
-      TIMEOUT 30)
+      TIMEOUT 30 FIXTURES_REQUIRED wamkit_media)
 
     add_executable(wam_native_apple_audio_probe native_apple_audio_probe.mm)
     target_link_libraries(wam_native_apple_audio_probe PRIVATE

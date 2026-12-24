@@ -16,11 +16,17 @@ namespace {
 class RoutedSource final : public media::MediaSource {
 public:
   bool armOperation(media::MediaGeneration generation) noexcept override {
-    if (active_)
-      return active_->armOperation(generation);
-    for (auto *source : all())
-      if (!source->armOperation(generation))
+    if (generation <= generationHighWater_)
+      return false;
+    if (active_) {
+      if (!active_->armOperation(generation))
         return false;
+    } else {
+      for (auto *source : all())
+        if (!source->armOperation(generation))
+          return false;
+    }
+    generationHighWater_ = generation;
     armed_.store(generation, std::memory_order_release);
     return true;
   }
@@ -28,6 +34,15 @@ public:
   openLocalFile(const std::filesystem::path &path,
                 const media::MediaSourceOpenOptions &options,
                 media::MediaGeneration generation) override {
+    if (!generation || armed_.load(std::memory_order_acquire) != generation) {
+      media::MediaSourceOpenOutcome out;
+      out.generation = generation;
+      out.error = "DemuxOpenGenerationNotArmed";
+      return out;
+    }
+    // Only a Ready result selects a backend. On failure the closing sweep
+    // must also retire the reader and staged heads of a prior open.
+    active_ = nullptr;
     std::array<std::byte, 1024> bytes{};
     const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     const ssize_t count =
@@ -45,6 +60,7 @@ public:
     const bool recovery =
         backend == media::MediaSourceBackendKind::AVFoundation &&
         media::LibavformatCursor::requiresExactDemuxTimeline(path, cancellation);
+    armed_.store(0, std::memory_order_release);
     media::MediaSource *selected =
         options.bufferedStorage || recovery ? &libavformat_ : &sourceFor(backend);
     auto outcome = selected->openLocalFile(path, options, generation);
@@ -84,8 +100,11 @@ public:
   }
   media::MediaSourceSeekOutcome
   seek(const media::MediaSourceSeekRequest &request) override {
-    if (active_)
+    if (active_) {
+      if (armed_.load(std::memory_order_relaxed) == request.generation)
+        armed_.store(0, std::memory_order_release);
       return active_->seek(request);
+    }
     media::MediaSourceSeekOutcome out;
     out.generation = request.generation;
     out.error = "DemuxSourceNotOpen";
@@ -141,6 +160,7 @@ private:
   MpegTsMediaSource mpegts_;
   LibavformatMediaSource libavformat_;
   media::MediaSource *active_{};
+  media::MediaGeneration generationHighWater_{};
   // The open's own cancellation, for the pre-open timeline probe.
   std::atomic<media::MediaGeneration> armed_{0};
   std::atomic<media::MediaGeneration> cancelled_{0};

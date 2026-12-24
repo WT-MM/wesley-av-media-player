@@ -123,6 +123,191 @@ std::optional<AudioMovieTimelineFacts> audioMovieTimelineFactsFor(
   return AudioMovieTimelineFacts{shift, mapping->target.start};
 }
 
+namespace {
+[[nodiscard]] bool trueAttachment(CMSampleBufferRef sample,
+                                  CFStringRef key) noexcept {
+  CFTypeRef raw = CMGetAttachment(sample, key, nullptr);
+  return raw != nullptr && CFGetTypeID(raw) == CFBooleanGetTypeID() &&
+         CFBooleanGetValue(static_cast<CFBooleanRef>(raw));
+}
+}  // namespace
+
+// True exactly for a CMSampleBuffer that carries no media this backend can
+// publish on the track's own timeline. Two shapes qualify, and AVFoundation
+// emits both as the terminal marker tail of every track output of an
+// edit-list asset:
+//
+//   * No access units, no payload and no presentation time at all. These
+//     carry only decoder control (DrainAfterDecoding,
+//     PostNotificationWhenConsumed) for the reader-owned decoder native v1
+//     does not use.
+//   * No access units, no payload, and an EmptyMedia/PermanentEmptyMedia flag.
+//     These state the end of the *edited* timeline: their timestamp is the
+//     asset's edited duration in the movie timescale, which is not a position
+//     on the track's media timeline at all.
+//
+// A payload-free buffer that states an exact time and claims no empty media is
+// an ordinary discontinuity marker and is deliberately excluded, so the
+// staging path keeps owning format-change detection.
+[[nodiscard]] bool mediaFreeMarker(CMSampleBufferRef sample) noexcept {
+  if (sample == nullptr) {
+    return false;
+  }
+  if (CMSampleBufferGetNumSamples(sample) != 0 ||
+      CMSampleBufferGetDataBuffer(sample) != nullptr) {
+    return false;
+  }
+  return !CMTIME_IS_NUMERIC(CMSampleBufferGetPresentationTimeStamp(sample)) ||
+         trueAttachment(sample, kCMSampleBufferAttachmentKey_EmptyMedia) ||
+         trueAttachment(sample,
+                        kCMSampleBufferAttachmentKey_PermanentEmptyMedia);
+}
+
+std::optional<ScopedSampleBuffer> copyNextTrackSample(
+    AVAssetReaderTrackOutput* output, const std::atomic<bool>& cancelled) {
+  constexpr unsigned kMaximumMediaFreeMarkers = 64;
+  for (unsigned i = 0; i < kMaximumMediaFreeMarkers; ++i) {
+    if (cancelled.load(std::memory_order_acquire)) return ScopedSampleBuffer{};
+    ScopedSampleBuffer sample([output copyNextSampleBuffer]);
+    if (!mediaFreeMarker(sample.get())) return sample;
+  }
+  return std::nullopt;
+}
+
+// Carries one MEDIA-timeline stamp onto the MOVIE timeline.
+//
+// AVFoundation states every compressed sample twice: the track's own MEDIA
+// timeline as its input timing, and the asset's edited MOVIE timeline as its
+// OUTPUT timing. VideoToolbox decodes whichever buffer it is handed but reports
+// each decoded frame at that buffer's OUTPUT stamp, so a video lane that
+// publishes the input stamp states its compressed samples on one timeline and
+// receives its decoded frames on another. The two differ by exactly this shift,
+// which is zero only when the container carries no edit list; on a
+// head-trimmed edit list the input stamps would land decoded frames at
+// negative movie times the consumer refuses.
+//
+// Every other quantity a compressed sample is measured against is already the
+// MOVIE timeline -- the seek target, the presentation floor, the reader's time
+// range, the descriptor duration -- so compressed samples are restated onto it
+// too.
+//
+// The shift is the container's own exact rational, so a stamp that cannot carry
+// it exactly is refused rather than rounded: that is what keeps the frame grid
+// exact. A non-numeric stamp (a compressed access unit legitimately carries no
+// decode stamp) and a stamp in a later epoch are both returned unchanged.
+[[nodiscard]] std::optional<CMTime> restatedOnMovieTimeline(
+    CMTime stamp, CMTime shift) noexcept {
+  if (!CMTIME_IS_NUMERIC(stamp) || stamp.epoch != 0) {
+    return stamp;
+  }
+  if (!CMTIME_IS_NUMERIC(shift) || shift.epoch != 0) {
+    return std::nullopt;
+  }
+  const CMTime moved = CMTimeAdd(stamp, shift);
+  if (!CMTIME_IS_NUMERIC(moved) ||
+      (moved.flags & kCMTimeFlags_HasBeenRounded) != 0 || moved.epoch != 0 ||
+      moved.timescale <= 0) {
+    return std::nullopt;
+  }
+  return moved;
+}
+
+// Republishes one compressed video access unit on the MOVIE timeline, so that
+// the statement this backend makes about a picture is on the same clock as the
+// decoded frame VideoToolbox will hand back for it. Returns a +1 reference, or
+// null when the unit cannot be restated exactly.
+//
+// The retimed copy is a TIMING copy only: the block buffer, the format
+// description and the sample attachments are carried across by CoreMedia, so
+// the sync attachment that both the decoder and native_video_consumer read is
+// still the container's own. The copy is load-bearing rather than a
+// convenience: the consumer hands this very buffer to VideoToolbox and proves
+// its stamps against the staged sample facts, so the buffer itself must state
+// the movie timeline.
+[[nodiscard]] CMSampleBufferRef restatedVideoOnMovieTimeline(
+    CMSampleBufferRef sample, CMTime shift) noexcept {
+  if (sample == nullptr) {
+    return nullptr;
+  }
+  // The zero shift is every container whose media and movie timelines are the
+  // same timeline. Nothing to restate, and the hot path keeps its pass-through:
+  // no copy, no allocation, no retiming.
+  //
+  // A buffer that is not exactly one access unit is a timed discontinuity
+  // marker that survived the marker tail. It carries no picture and no timing
+  // array, so it passes through here and the staging lane restates its one
+  // stamp (makeHead).
+  if (CMTimeCompare(shift, kCMTimeZero) == 0 ||
+      CMSampleBufferGetNumSamples(sample) != 1) {
+    CFRetain(sample);
+    return sample;
+  }
+  CMSampleTimingInfo timing{};
+  CMItemCount entries = 0;
+  if (CMSampleBufferGetSampleTimingInfoArray(sample, 1, &timing, &entries) !=
+          noErr ||
+      entries != 1) {
+    return nullptr;
+  }
+  auto presentation =
+      restatedOnMovieTimeline(timing.presentationTimeStamp, shift);
+  // The decode stamp moves with the presentation stamp or not at all: their
+  // displacement is the codec's reorder distance, which the edit list does not
+  // touch and which VideoToolbox reads to order its output.
+  const auto decode = restatedOnMovieTimeline(timing.decodeTimeStamp, shift);
+  if (!presentation || !decode) {
+    return nullptr;
+  }
+  // An edit that begins INSIDE a frame reaches this route as a trim
+  // attachment: the picture covering the movie origin is stated at its own
+  // media start with the leading part trimmed, and the duration the timing
+  // array carries is already the trimmed one. The presented interval on the
+  // movie timeline therefore begins at the restated stamp PLUS the trim --
+  // AVFoundation's own output statement of the same frame -- and without the
+  // trim the frame would be stated as ending exactly at the origin, covering
+  // nothing, and a seek to the origin could never be satisfied.
+  if (CFTypeRef trim = CMGetAttachment(
+          sample, kCMSampleBufferAttachmentKey_TrimDurationAtStart, nullptr);
+      trim != nullptr && CFGetTypeID(trim) == CFDictionaryGetTypeID()) {
+    const CMTime trimStart =
+        CMTimeMakeFromDictionary(static_cast<CFDictionaryRef>(trim));
+    if (CMTIME_IS_NUMERIC(trimStart) &&
+        CMTimeCompare(trimStart, kCMTimeZero) > 0) {
+      presentation = restatedOnMovieTimeline(*presentation, trimStart);
+      if (!presentation) {
+        return nullptr;
+      }
+    }
+  }
+  timing.presentationTimeStamp = *presentation;
+  timing.decodeTimeStamp = *decode;
+  CMSampleBufferRef restated = nullptr;
+  if (CMSampleBufferCreateCopyWithNewTiming(kCFAllocatorDefault, sample, 1,
+                                            &timing, &restated) != noErr ||
+      restated == nullptr) {
+    if (restated != nullptr) {
+      CFRelease(restated);
+    }
+    return nullptr;
+  }
+  // The trim is now applied to the stamps, so the attachments that annotated
+  // it are redundant and are dropped rather than left for a downstream reader
+  // to apply a second time.
+  CMRemoveAttachment(restated, kCMSampleBufferAttachmentKey_TrimDurationAtStart);
+  CMRemoveAttachment(restated, kCMSampleBufferAttachmentKey_TrimDurationAtEnd);
+  // The decoded frame's timestamp is the OUTPUT stamp VideoToolbox reports
+  // back, so state it explicitly as the restated presentation stamp instead of
+  // inheriting whatever the copy carried forward. After this the buffer states
+  // one timeline in both of its voices, which is the whole point.
+  if (CMSampleBufferSetOutputPresentationTimeStamp(
+          restated, CMSampleBufferGetPresentationTimeStamp(restated)) !=
+      noErr) {
+    CFRelease(restated);
+    return nullptr;
+  }
+  return restated;
+}
+
 // The movie time at which a track's MEDIA begins, or the origin when it begins
 // there. Nonzero exactly when the track carries a leading EMPTY EDIT.
 //
