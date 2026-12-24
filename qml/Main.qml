@@ -668,15 +668,40 @@ ApplicationWindow {
         volumeOsd.show("Audio delay " + root.actions.subtitleDelayLabel(root.controller.audioDelay), "audiodelay");
     }
 
-    // "Audio: Track 2: French — AAC Stereo" after an Audio menu choice.
     function showSubtitleTrackOsd(label) {
         volumeOsd.show("Subtitles: " + label, "subtitles");
     }
 
-    function showAudioTrackOsd(index) {
-        const list = root.controller.audioTracks;
-        if (index >= 0 && index < list.length)
-            volumeOsd.show("Audio: " + list[index].label, "audio");
+    // "Audio: Track 2: French — AAC Stereo" once a chosen track is what plays:
+    // a native switch re-opens the file, which takes a moment and can be
+    // refused. audioTrackBefore is the track playing when the user chose
+    // (-2: nothing chosen).
+    property int audioTrackBefore: -2
+
+    function chooseAudioTrack(index) {
+        if (audioTrackBefore === -2)
+            audioTrackBefore = root.controller.activeAudioTrack;
+        slowAudioSwitchTimer.restart();
+        root.controller.selectAudioTrack(index);
+    }
+
+    function settleAudioTrack() {
+        if (audioTrackBefore === -2 || root.controller.audioTrackSwitching)
+            return;
+        const active = root.controller.activeAudioTrack;
+        const changed = active !== audioTrackBefore;
+        audioTrackBefore = -2;
+        slowAudioSwitchTimer.stop();
+        if (changed && active >= 0)
+            volumeOsd.show("Audio: " + root.controller.audioTracks[active].label, "audio");
+        else if (volumeOsd.owner === "audio")
+            volumeOsd.owner = ""; // the controller's notice says why
+    }
+
+    Timer {
+        id: slowAudioSwitchTimer
+        interval: 400
+        onTriggered: volumeOsd.show("Switching audio…", "audio")
     }
 
     function showChapterOsd(index) {
@@ -2302,8 +2327,16 @@ ApplicationWindow {
             root.showErrorDialog(root.controller.lastError, root.controller.lastErrorFile);
         }
 
-        // An action was about the file just left.
+        // Later, because the controller also signals between ending a switch
+        // and updating the active track.
+        function onActiveAudioTrackChanged() {
+            Qt.callLater(root.settleAudioTrack);
+        }
+
+        // An action was about the file just left, and so was a track choice.
         function onSourceChanged() {
+            root.audioTrackBefore = -2;
+            slowAudioSwitchTimer.stop();
             if (root.noticeAction)
                 root.dismissNotice();
         }

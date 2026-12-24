@@ -723,6 +723,13 @@ elif case == 'trackmatrix':
                   'Track switching keeps the same native window and geometry')
             check(all(abs(r['avsync']) <= 2.1 / 30 for r in rows[-2:]), 'Audio and video stay within two frames')
             check(all(r['count'] == 1 for r in of(reports, 'test_windows')), 'One window throughout')
+    # The new track is named once it plays, not when it is asked for.
+    _, reports, _ = run('track-osd', next(f for f in fixtures if f.suffix == '.mp4'),
+                        'pause:0@1800,stagekey:0:A@700,report@1,report@900', ms=4500)
+    audio, rows = of(reports, 'test_audio'), windows(reports)
+    check(audio[0]['switching'] == 1 and not rows[0]['osdText'].startswith('Audio:'),
+          f'No track name while the switch is pending: {rows[0]["osdText"]!r}')
+    check(audio[1]['active'] == 1 and rows[1]['osdText'] == 'Audio: ' + audio[1]['labels'][1], 'The name follows the switch')
     # The native GL scene can retire its node several frames into teardown.
     # Inspect a video-only region throughout the transition, including the
     # interval after the original node is gone and before the next one draws.

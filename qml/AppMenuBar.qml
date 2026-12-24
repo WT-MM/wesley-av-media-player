@@ -524,9 +524,7 @@ Platform.MenuBar {
         // Every path out of a click re-syncs (see subtitlesMenu.selectSlot).
         function selectSlot(index) {
             if (root.controller && index !== root.controller.activeAudioTrack && root.appRoot)
-                root.appRoot.showAudioTrackOsd(index);
-            if (root.controller)
-                root.controller.selectAudioTrack(index);
+                root.appRoot.chooseAudioTrack(index);
             root.rebuildAudioItems();
         }
 

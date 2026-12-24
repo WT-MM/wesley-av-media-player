@@ -388,8 +388,7 @@ QtObject {
         onActivated: {
             const c = actions.controller;
             const next = (c.activeAudioTrack + 1) % c.audioTracks.length;
-            actions.window.showAudioTrackOsd(next);
-            c.selectAudioTrack(next);
+            actions.window.chooseAudioTrack(next);
         }
     }
     readonly property Command nextSubtitleTrack: Command {
