@@ -6,6 +6,7 @@
 #include <QStringList>
 #include <QUrl>
 
+#include <functional>
 #include <optional>
 
 namespace wam::qt {
@@ -84,6 +85,11 @@ public:
   [[nodiscard]] bool autoAdvance() const;
   [[nodiscard]] QStringList recentFiles() const;
   void noteRecentFile(const QString &path);
+  void setSystemRecentDocuments(std::function<bool()> hasDocuments, std::function<void()> clear) {
+    has_system_recents_ = std::move(hasDocuments);
+    clear_system_recents_ = std::move(clear);
+  }
+  Q_INVOKABLE bool canClearRecentFiles() const;
   Q_INVOKABLE void clearRecentFiles();
   // Whether an Open Recent row is worth enabling. Paths under /Volumes
   // (external and network mounts) are assumed present rather than stat()ed
@@ -154,6 +160,8 @@ signals:
   void edited();
 
 private:
+  std::function<bool()> has_system_recents_;
+  std::function<void()> clear_system_recents_;
   ::wam::StateStore &store_;
 };
 

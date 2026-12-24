@@ -378,6 +378,11 @@ void PlayerWindow::wireResumeTracking() {
 WindowManager::WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
                              QObject *parent)
     : QObject(parent), engine_(engine), store_(store), settings_(store) {
+#if defined(Q_OS_MACOS)
+  if (testSeams() == nullptr && !nowPlayingTestEnvironment())
+    settings_.setSystemRecentDocuments(macos_window_chrome::hasRecentDocuments,
+                                       macos_window_chrome::clearRecentDocuments);
+#endif
   engine.rootContext()->setContextProperty(QStringLiteral("appSettings"),
                                            &settings_);
   connect(&settings_, &AppSettings::edited, this,

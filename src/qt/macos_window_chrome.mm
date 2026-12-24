@@ -1080,6 +1080,14 @@ int appliedVideoTurn(QWindow *window) {
 
 namespace wam::macos_window_chrome {
 
+bool hasRecentDocuments() {
+  return [NSDocumentController sharedDocumentController].recentDocumentURLs.count > 0;
+}
+
+void clearRecentDocuments() {
+  [[NSDocumentController sharedDocumentController] clearRecentDocuments:nil];
+}
+
 void noteRecentDocument(const QString &path) {
   if (path.isEmpty())
     return;

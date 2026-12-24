@@ -286,7 +286,13 @@ void AppSettings::noteRecentFile(const QString &path) {
   emit edited();
 }
 
+bool AppSettings::canClearRecentFiles() const {
+  return !store_.state().recent_files.empty() || (has_system_recents_ && has_system_recents_());
+}
+
 void AppSettings::clearRecentFiles() {
+  if (clear_system_recents_)
+    clear_system_recents_();
   if (store_.state().recent_files.empty())
     return;
   store_.clearRecent();
