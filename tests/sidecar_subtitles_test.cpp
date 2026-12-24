@@ -54,13 +54,13 @@ int main() {
     const std::string cue = "1\n00:00:00,000 --> 00:00:10,000\nHello\n\n";
     std::ofstream(folder / "plain.srt") << cue;
     expect(sources.loadFileCues(folder / "plain.srt", &error), "an ordinary file loads");
-    fs::create_symlink(folder / "plain.srt", folder / "link.srt");
-    expect(sources.loadFileCues(folder / "link.srt", &error), "so does a link to one");
     std::ofstream(folder / "large.srt") << cue;
     fs::resize_file(folder / "large.srt", 16 * 1024 * 1024 + 1);
     expect(!sources.loadFileCues(folder / "large.srt", &error) && error.contains(QStringLiteral("too large")),
            "a file over the cap is refused");
 #ifndef _WIN32
+    fs::create_symlink(folder / "plain.srt", folder / "link.srt");
+    expect(sources.loadFileCues(folder / "link.srt", &error), "so does a link to one");
     alarm(20);  // without the check both of these never return
     expect(mkfifo((folder / "pipe.srt").c_str(), 0600) == 0, "a pipe is made");
     expect(!sources.loadFileCues(folder / "pipe.srt", &error) && error.contains(QStringLiteral("ordinary file")),

@@ -2,6 +2,8 @@
 #include "qt/media_url.hpp"
 #include "qt/window_manager.hpp"
 
+#include <QDir>
+
 #include "support/expect.hpp"
 
 namespace {
@@ -36,8 +38,9 @@ void mediaUrlResolution() {
 
 void openableSources() {
   using wam::qt::isOpenableMediaUrl;
-  for (const char *url : {"file:///Movies/a.mkv", "http://example.invalid/a.mp4",
-                          "HTTPS://example.invalid/live.m3u8"})
+  expect(isOpenableMediaUrl(QUrl::fromLocalFile(QDir::tempPath() + QStringLiteral("/a.mkv"))),
+         "an absolute local file");
+  for (const char *url : {"http://example.invalid/a.mp4", "HTTPS://example.invalid/live.m3u8"})
     expect(isOpenableMediaUrl(QUrl(QString::fromLatin1(url))), url);
   // mpv protocols that are not media locations, a file: URL whose relative
   // path mpv would read as one, and no scheme at all.
