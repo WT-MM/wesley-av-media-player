@@ -324,6 +324,7 @@ FocusScope {
             + (loopEnd >= 0 ? ", end " + root.formatLoopTime(loopEnd) : "") + "." : ""
         source: root.player.source
         accentColor: root.accentColor
+        hoverTimeText: root.player.duration > 0 ? root.formatTime(hoverSeconds) : ""
         chapters: root.player.chapters
         loopStart: root.player.loopStart
         loopEnd: root.player.loopEnd

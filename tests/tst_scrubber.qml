@@ -212,6 +212,24 @@ Item {
                          "the handle follows the new media at once");
         }
 
+        function test_hoverNamesTheTimeAndItsChapter() {
+            const label = findChild(scrubber, "chapterHoverLabel");
+            const text = label.children[0];
+            scrubber.hoverTimeText = Qt.binding(() => scrubber.hoverSeconds.toFixed(0) + " s");
+            verify(!label.visible, "nothing to say until the pointer is on the timeline");
+            mouseMove(scrubber, pointerAt(0.25), scrubber.height / 2);
+            verify(label.visible, "a file without chapters still names the time");
+            compare(text.text, "25 s");
+            compare(previews.length + commits.length, 0, "hovering seeks nothing");
+
+            scrubber.chapters = [{ start: 0, title: "Opening" }, { start: 50, title: "Finale" }];
+            mouseMove(scrubber, pointerAt(0.75), scrubber.height / 2);
+            compare(text.text, "75 s · Finale");
+
+            scrubber.hoverTimeText = "";
+            verify(!label.visible, "no time (nothing to seek in), no label");
+        }
+
         function test_settlesWhenPlaybackReachesTheTarget() {
             scrubber.mediaPosition = 10;
             scrubber.adjustBy(30);

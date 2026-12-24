@@ -28,7 +28,7 @@ Slider {
     property string accessibleValueText: ""
     // PlayerController.chapters: [{start, title}], ascending. Each start after
     // the first gets a tick on the track, and the chapter under the pointer
-    // (or under a drag) is named above it.
+    // (or under a drag) is named above it, after the time.
     property var chapters: []
     // The A-B loop (seconds, -1 unset): a band over the track between them,
     // or a single mark at A while only A is set.
@@ -36,6 +36,9 @@ Slider {
     property real loopEnd: -1
     property string loopDescription: ""
     readonly property real hoverSeconds: scrubbing ? previewPosition : valueForPointer(scrubArea.mouseX)
+    // hoverSeconds as the owner writes times; empty when there is nothing to
+    // seek in, which hides the label.
+    property string hoverTimeText: ""
     readonly property string currentChapterTitle: chapterTitleAt(displayPosition)
     readonly property string hoverChapterTitle: chapterTitleAt(hoverSeconds)
     readonly property real previewCadenceSeconds: 0.016
@@ -298,11 +301,10 @@ Slider {
         }
     }
 
-    // The hovered chapter's name, above the pointer.
+    // The time under the pointer, and its chapter's name, above the pointer.
     Rectangle {
         objectName: "chapterHoverLabel"
-        visible: control.chapters.length > 0 && control.hoverChapterTitle.length > 0
-            && (scrubArea.containsMouse || control.scrubbing)
+        visible: control.hoverTimeText.length > 0 && (scrubArea.containsMouse || control.scrubbing)
         readonly property real anchorX: control.leftPadding
             + (control.hoverSeconds - control.from) / Math.max(1e-9, control.to - control.from) * control.availableWidth
         x: Math.max(0, Math.min(control.width - width, anchorX - width / 2))
@@ -321,7 +323,7 @@ Slider {
             width: parent.width - 12
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
-            text: control.hoverChapterTitle
+            text: control.hoverTimeText + (control.hoverChapterTitle.length > 0 ? " · " + control.hoverChapterTitle : "")
             color: "#ffffff"
             font.pixelSize: 11
             font.weight: Font.Medium
