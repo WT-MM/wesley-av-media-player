@@ -91,9 +91,10 @@ struct EditOptions {
 [[nodiscard]] bool exportUsesStreamCopy(const EditOptions& options);
 
 // The largest side, in pixels, the encoder for this request takes, or 0 for
-// no limit worth stating. VideoToolbox's H.264 encoder refuses either side
-// over 4096 (measured on an M3 Max, with software encoding allowed too); its
-// HEVC encoder takes 8K.
+// no limit worth stating. VideoToolbox's hardware H.264 encoder refuses either
+// side over 4096 (measured on an M3 Max), and its software one, which would
+// take the picture, refuses the constant quality (-q:v) these presets ask for.
+// Its HEVC encoder takes 8K.
 [[nodiscard]] int exportMaximumSide(const EditOptions& options);
 
 // The `crop` filter expression for a normalized rectangle, or an empty string
