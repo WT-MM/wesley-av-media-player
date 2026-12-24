@@ -104,13 +104,12 @@ ApplicationWindow {
     // Theater alone; a film at night wants both.
     property bool vividEnabled: false
     property bool theaterDimEnabled: false
-    // View > Float on Top, per window. Full screen always runs at the normal
-    // level; the float comes back on leaving it.
-    // The Media Info card (MediaInfoPanel.qml), per window.
     function returnFocus(item) {
         (item && item.enabled && item.visible ? item : stage).forceActiveFocus(Qt.PopupFocusReason);
     }
 
+    // Return focus to the control that opened this panel, including when
+    // another panel was already open.
     property Item mediaInfoReturnItem: null
     property bool mediaInfoOpen: false
     function toggleMediaInfo() {
@@ -143,6 +142,7 @@ ApplicationWindow {
         root.returnFocus(root.queuePanelReturnItem);
         root.queuePanelReturnItem = null;
     }
+    // The floating level is suspended while this window is full screen.
     property bool floatOnTop: false
     function toggleFloatOnTop() {
         root.floatOnTop = !root.floatOnTop;
@@ -592,8 +592,7 @@ ApplicationWindow {
     function showPositionOsd() {
         if (!root.controller.hasMedia)
             return;
-        const line = root.positionOsdLine();
-        volumeOsd.show(line, "position");
+        volumeOsd.show(root.positionOsdLine(), "position");
     }
 
     readonly property string transformDescription: [
@@ -611,14 +610,9 @@ ApplicationWindow {
     // set, 2 loop set, 3 refused).
     function showLoopOsd(outcome) {
         const c = root.controller;
-        const at = seconds => {
-            const whole = Math.floor(seconds);
-            return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0")
-                + "." + Math.floor((seconds - whole) * 10);
-        };
         const lines = ["A–B loop cleared",
-                       "Loop start " + at(c.loopStart),
-                       "Loop " + at(c.loopStart) + " – " + at(c.loopEnd),
+                       "Loop start " + transport.formatLoopTime(c.loopStart),
+                       "Loop " + transport.formatLoopTime(c.loopStart) + " – " + transport.formatLoopTime(c.loopEnd),
                        "Loop too short"];
         volumeOsd.show(lines[outcome] || "", "loop");
         root.revealControls();

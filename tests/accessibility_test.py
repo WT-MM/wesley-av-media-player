@@ -378,10 +378,12 @@ def panels_case():
         second.hardlink_to(first)
     script = ['axon@1500', 'pause:0@100', 'controls:0:1@50',
               'axaction:0:SetFocus:Quick Edit@300', 'action:0:goToTime@100', 'axtree:0@300',
-              'gototime:0:bad@100', 'press:0:Escape@100', 'focusreport:0@100',
+              'press:0:Tab@80', 'focusreport:0@60', 'press:0:Tab@80', 'focusreport:0@60',
+              'press:0:Tab@80', 'focusreport:0@60', 'gototime:0:bad@100', 'press:0:Escape@100', 'focusreport:0@100',
               'action:0:queuePanel@100', 'axtree:0@400', 'press:0:Down@100', 'queuepanel:0@100',
               'axaction:0:Press:Close Queue@100', 'focusreport:0@200',
-              'action:0:mediaInfo@100', 'axtree:0@300', 'focusreport:0@100', 'press:0:Escape@100',
+              'action:0:mediaInfo@100', 'axtree:0@300', 'focusreport:0@100', 'press:0:Tab@80', 'focusreport:0@60',
+              'press:0:Tab@80', 'focusreport:0@60', 'press:0:Backtab@80', 'focusreport:0@60', 'press:0:Escape@100',
               'focusreport:0@200', 'action:0:nextChapter@100', 'action:0:setLoopPoint@500',
               'action:0:rotateRight@200', 'action:0:flipHorizontal@200', 'axtree:0@400', 'menu@100',
               'action:0:copyScreenshot@200', 'action:0:nextAudioTrack@400', 'menu@1800']
@@ -401,7 +403,8 @@ def panels_case():
     check(report and report['role'] == 'EditableText' and report['focused'] and report.get('readOnly')
           and 'first.mp4' in report.get('value', ''), 'report is focused and exposes the file details as text')
     focus = [f['name'] for f in of(records, 'test_focus')]
-    check(focus == ['Quick Edit', 'Quick Edit', 'Media details', 'Quick Edit'], f'panel focus: {focus}')
+    check(focus == ['Cancel', 'Go to this time', 'Time to go to', 'Quick Edit', 'Quick Edit', 'Media details',
+                    'Copy media info', 'Close Media Info', 'Copy media info', 'Quick Edit'], f'panel focus: {focus}')
     slider = by_name(playback, 'Playback position')
     check(slider and 'Finale' in slider['description'] and 'Loop start' in slider['description'],
           'scrubber describes the current chapter and loop')

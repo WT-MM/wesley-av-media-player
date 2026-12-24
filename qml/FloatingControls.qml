@@ -146,6 +146,10 @@ FocusScope {
         return minutes + ":" + String(secs).padStart(2, "0");
     }
 
+    function formatLoopTime(seconds) {
+        return formatTime(seconds) + "." + Math.floor((seconds - Math.floor(seconds)) * 10);
+    }
+
     implicitWidth: 660
     implicitHeight: compact ? 104 : 96
     opacity: player.hasMedia && !suppressed && revealed ? 1 : fadedOpacity
@@ -316,10 +320,8 @@ FocusScope {
         mediaPosition: root.opacity > 0.01 ? root.player.position
             : root.visible ? Math.floor(root.player.position) : 0
         accessibleValueText: root.formatTime(root.elapsedWholeSeconds) + " of " + root.formatTime(root.player.duration)
-        Accessible.description: "Left and Right Arrow seek; Home and End jump to the start and end."
-            + (currentChapterTitle ? " Chapter: " + currentChapterTitle + "." : "")
-            + (loopStart >= 0 ? " Loop start " + root.formatTime(loopStart)
-               + (loopEnd >= 0 ? ", end " + root.formatTime(loopEnd) : "") + "." : "")
+        loopDescription: loopStart >= 0 ? "Loop start " + root.formatLoopTime(loopStart)
+            + (loopEnd >= 0 ? ", end " + root.formatLoopTime(loopEnd) : "") + "." : ""
         source: root.player.source
         accentColor: root.accentColor
         chapters: root.player.chapters

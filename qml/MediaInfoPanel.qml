@@ -135,6 +135,7 @@ FocusScope {
 
     QuietButton {
         id: copyButton
+        KeyNavigation.tab: closeButton
         objectName: "mediaInfoCopy"
         anchors.right: closeButton.left
         anchors.rightMargin: 4
@@ -151,6 +152,7 @@ FocusScope {
 
     IconButton {
         id: closeButton
+        KeyNavigation.tab: report
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.rightMargin: 12
@@ -185,6 +187,7 @@ FocusScope {
 
         TextEdit {
             id: report
+            KeyNavigation.tab: copyButton
             objectName: "mediaInfoText"
             x: 4
             width: scroller.width - 12

@@ -34,6 +34,7 @@ Slider {
     // or a single mark at A while only A is set.
     property real loopStart: -1
     property real loopEnd: -1
+    property string loopDescription: ""
     readonly property real hoverSeconds: scrubbing ? previewPosition : valueForPointer(scrubArea.mouseX)
     readonly property string currentChapterTitle: chapterTitleAt(displayPosition)
     readonly property string hoverChapterTitle: chapterTitleAt(hoverSeconds)
@@ -60,7 +61,8 @@ Slider {
     Accessible.role: Accessible.Slider
     Accessible.name: accessibleName
     Accessible.description: "Left and Right Arrow seek; Home and End jump to the start and end."
-        + (currentChapterTitle ? " Chapter: " + currentChapterTitle : "")
+        + (currentChapterTitle ? " Chapter: " + currentChapterTitle + "." : "")
+        + (loopDescription ? " " + loopDescription : "")
     Accessible.onIncreaseAction: adjustBy(stepSize)
     Accessible.onDecreaseAction: adjustBy(-stepSize)
 
