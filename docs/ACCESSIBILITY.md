@@ -127,6 +127,10 @@ the selected output device.
 | Screenshots | File offers Save Screenshot (Command-Option-S) and Copy Screenshot (Command-Option-C). The notice reports the result. Unavailable commands carry their reason in the menu. |
 | Rotate and flip | View offers Rotate Left/Right (Command-L/R) and Flip Horizontal/Vertical (Command-Shift-H/V). Flip items report their checkmarks. Commands announce the resulting orientation, also available in the Video description. |
 
+A notice that offers something to do ("Resumed at 18:42", Start Over) is
+announced with its action, which is the first Tab stop from the picture. The
+notice stays while the action has focus; Escape dismisses it.
+
 Escape closes Go to Time, Media Info or Queue and restores focus to the
 control that opened it when that control is available. Queue rows, the time
 field and the report have visible focus outlines. Increase Contrast strengthens

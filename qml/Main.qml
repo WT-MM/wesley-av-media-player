@@ -180,6 +180,11 @@ ApplicationWindow {
     // continuation, native seeking unavailable). Deliberately not a native
     // or modal surface -- see NoticeToast.qml and showNotice() below.
     property string noticeText: ""
+    // {text, run} for the notice's button, or null.
+    property var noticeAction: null
+    readonly property var noticeActions: ({
+        startOver: { text: "Start Over", run: () => root.actions.seekToStart.trigger() }
+    })
     property bool noticeVisible: false
     // The window's real AppKit titlebar height, read from the NSWindow once
     // (32pt on macOS 26, 28pt before it) instead of assumed. 0 until the
@@ -526,16 +531,21 @@ ApplicationWindow {
     // Fallback-continuation and seek-unavailable notices: playback kept
     // going, so this never steals focus, never blocks, and needs no
     // acknowledgement -- just a brief toast that fades on its own.
-    function showNotice(message) {
+    function showNotice(message, action) {
+        if (noticeToast.actionFocused)
+            root.returnFocus(null);
         noticeText = message;
+        noticeAction = action || null;
         noticeVisible = true;
         noticeHideTimer.restart();
         // The toast fades on its own and never takes focus, so VoiceOver
         // would otherwise never learn it was there.
-        noticeToast.Accessible.announce(message);
+        noticeToast.Accessible.announce(action ? message + ". " + action.text + " is available." : message);
     }
 
     function dismissNotice() {
+        if (noticeToast.actionFocused)
+            root.returnFocus(null);
         noticeVisible = false;
         noticeHideTimer.stop();
     }
@@ -1982,6 +1992,26 @@ ApplicationWindow {
             }
         }
 
+        // Declared before the transport so the first Tab from the picture
+        // lands on the notice's action while there is one.
+        NoticeToast {
+            id: noticeToast
+            anchors.horizontalCenter: stage.horizontalCenter
+            anchors.bottom: stage.bottom
+            // Above the transport's default resting place regardless of
+            // where the user has dragged it -- see defaultTransportY().
+            anchors.bottomMargin: stage.height - root.defaultTransportY() + 14
+            text: root.noticeText
+            actionText: root.noticeAction ? root.noticeAction.text : ""
+            shown: root.noticeVisible
+            onDismissed: root.dismissNotice()
+            onActionTriggered: {
+                const action = root.noticeAction;
+                root.dismissNotice();
+                action.run();
+            }
+        }
+
         FloatingControls {
             id: transport
             // Read by the WAM_TEST_WINDOW_SCRIPT `report` verb so a scripted
@@ -2013,8 +2043,14 @@ ApplicationWindow {
 
         Timer {
             id: noticeHideTimer
-            interval: 4000
-            onTriggered: root.noticeVisible = false
+            // Long enough to read, and to reach the action when there is one.
+            interval: root.noticeAction ? 8000 : 4000
+            onTriggered: {
+                if (noticeToast.held)
+                    restart();
+                else
+                    root.noticeVisible = false;
+            }
         }
 
         // The volume OSD (also the frame-step position readout).
@@ -2046,18 +2082,6 @@ ApplicationWindow {
             dark: root.darkAppearance
             z: 3
             onClosed: root.returnFocus(returnItem)
-        }
-
-        NoticeToast {
-            id: noticeToast
-            anchors.horizontalCenter: stage.horizontalCenter
-            anchors.bottom: stage.bottom
-            // Above the transport's default resting place regardless of
-            // where the user has dragged it -- see defaultTransportY().
-            anchors.bottomMargin: stage.height - root.defaultTransportY() + 14
-            text: root.noticeText
-            shown: root.noticeVisible
-            onDismissed: root.dismissNotice()
         }
 
         Text {
@@ -2237,10 +2261,16 @@ ApplicationWindow {
             root.showErrorDialog(root.controller.lastError);
         }
 
+        // An action was about the file just left.
+        function onSourceChanged() {
+            if (root.noticeAction)
+                root.dismissNotice();
+        }
+
         function onLastNoticeChanged() {
             if (root.controller.lastNotice.length === 0)
                 return;
-            root.showNotice(root.controller.lastNotice);
+            root.showNotice(root.controller.lastNotice, root.noticeActions[root.controller.lastNoticeAction]);
         }
 
         // A boost that vanished because the maximum-volume preference was

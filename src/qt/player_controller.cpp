@@ -3138,9 +3138,10 @@ void PlayerController::showError(const QString &error) {
   emit lastErrorChanged();
 }
 
-void PlayerController::setLastNotice(const QString &notice) {
+void PlayerController::announce(const QString &notice, const QString &action) {
   if (!notice.isEmpty())
     qInfo().noquote() << "WAM:" << notice;
+  last_notice_action_ = action;
   if (last_notice_ == notice) {
     // Same treatment as setLastError: a repeated notice (e.g. the same
     // fallback text on a second file) still has to re-trigger the toast, not

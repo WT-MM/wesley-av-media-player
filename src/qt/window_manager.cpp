@@ -27,6 +27,7 @@
 #include <QVariant>
 #include <QVariantMap>
 #include <QStyleHints>
+#include <QTime>
 #include <QTimer>
 
 #include <QtQuick/private/qaccessiblequickitem_p.h>
@@ -305,12 +306,24 @@ void PlayerWindow::applyPendingResume() {
   // PlayerController::exactNativeSeekTarget's job and only its job; the guard
   // above already holds this value strictly inside the duration.
   controller_->seekTo(position);
+  resuming_to_ = position;
+}
+
+void PlayerWindow::announceResume(double position) {
+  if (!resuming_to_ || position < *resuming_to_ - 0.5)
+    return;
+  resuming_to_.reset();
+  const QTime clock = QTime(0, 0).addSecs(static_cast<int>(position));
+  controller_->announce(QStringLiteral("Resumed at ") +
+                            clock.toString(clock.hour() > 0 ? QStringLiteral("h:mm:ss") : QStringLiteral("m:ss")),
+                        QStringLiteral("startOver"));
 }
 
 void PlayerWindow::wireResumeTracking() {
   connect(controller_, &PlayerController::positionChanged, this, [this] {
     const double position = controller_->position();
     if (position > 0.0) {
+      announceResume(position);
       applyPendingResume();
       resume_tracker_.observePosition(position);
       if (!resume_tracker_.snapshot().local_source.isEmpty())
@@ -359,6 +372,7 @@ void PlayerWindow::wireResumeTracking() {
 #endif
     }
     pending_resume_.reset();
+    resuming_to_.reset();
     const double remembered =
         tracked_local_source.isEmpty()
             ? 0.0
@@ -371,7 +385,10 @@ void PlayerWindow::wireResumeTracking() {
   // A seek the user makes before the resume could apply is the position they
   // want; the remembered one must not override it when playback starts.
   connect(controller_, &PlayerController::seekRequested, this,
-          [this] { pending_resume_.reset(); });
+          [this] {
+            pending_resume_.reset();
+            resuming_to_.reset();
+          });
 }
 
 // ---------------------------------------------------------------------------

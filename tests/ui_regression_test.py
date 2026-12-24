@@ -101,6 +101,26 @@ elif case == 'resume':
     rows = windows(reports)
     check(rows[0]['playing'] == 0, 'Exercise a paused open')
     check(rows[-1]['playing'] == 1 and rows[-1]['pos'] < 6, "The user's seek wins over the resume point")
+    check(not any(n['notice'] for n in notices(reports)), 'No resume, no resume notice')
+    # A resume says where it landed and offers the way back, one Tab from the
+    # picture, on both routes.
+    for name, source in [('native', media), ('fallback', fallback)]:
+        home = root / f'resume-notice-{name}'
+        shutil.rmtree(home, ignore_errors=True)
+        run(f'resume-{name}-first', source, f'openseek:0:10:{source}@100,report@2500', ms=4000, home=home)
+        _, reports, _ = run(f'resume-{name}-notice', source,
+                            'axon@100,axtree:0@3400,report@1,press:0:Tab@50,focusreport:0@100,press:0:Space@50,'
+                            'report@900,axtree:0@1,focusreport:0@1', ms=6500, home=home,
+                            WAM_TEST_FULL_KEYBOARD_ACCESS=1)
+        said = [n['notice'] for n in notices(reports) if n['notice']]
+        shown, gone = ({n['name'] for n in t['nodes']} for t in of(reports, 'test_axtree'))
+        rows, focus = windows(reports), of(reports, 'test_focus')
+        check(said in (['Resumed at 0:10'], ['Resumed at 0:11']), f'{name}: the notice names the restored time: {said}')
+        check(said[0] in shown and 'Start Over' in shown, f'{name}: the notice and its action are on screen')
+        check(rows[0]['pos'] > 10 and focus[0]['name'] == 'Start Over', f'{name}: the first Tab reaches it: {focus}')
+        check(rows[1]['pos'] < 4 and rows[1]['playing'] == 1, f'{name}: Start Over plays from the start')
+        check('Start Over' not in gone and focus[1]['objectName'] == 'videoStage',
+              f'{name}: it dismisses the notice and focus returns to the picture')
 elif case == 'failed':
     _, reports, _ = run(case, root/'garbage.mp4', f'report@1800,menu@1,load:0:{media}@50,report@3000')
     rows = windows(reports)

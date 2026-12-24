@@ -145,6 +145,8 @@ public:
 private:
   void wireResumeTracking();
   void applyPendingResume();
+  // Says where an automatic resume landed, once playback is there.
+  void announceResume(double position);
   void rememberPosition(const ResumeSnapshot &snapshot);
 
   WindowManager &manager_;
@@ -159,6 +161,8 @@ private:
   // The remembered position to resume this media at, until it applies or the
   // user seeks first.
   std::optional<double> pending_resume_;
+  // The resume seek in flight: the notice waits until playback is there.
+  std::optional<double> resuming_to_;
 };
 
 // ---------------------------------------------------------------------------
