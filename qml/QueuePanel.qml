@@ -359,6 +359,7 @@ FocusScope {
                 // Placeholder: a film frame until (or unless) QuickLook
                 // returns a picture.
                 Rectangle {
+                    id: filmFrame
                     anchors.centerIn: parent
                     visible: !row.thumbnailReady
                     width: 24
@@ -374,7 +375,7 @@ FocusScope {
                             required property int modelData
                             x: modelData
                             width: 1
-                            height: parent.height
+                            height: filmFrame.height
                             color: panel.secondary
                         }
                     }
