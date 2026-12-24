@@ -71,6 +71,9 @@ struct EditOptions {
   int rotation = 0;
   bool flip_horizontal = false;
   bool flip_vertical = false;
+  // An encoder that produces nothing for this long is taken to be stuck. Slow
+  // software encoders need minutes for a first 8K picture on a busy Mac.
+  std::chrono::seconds stall_limit{600};
 };
 
 // The filename extension the muxer for `format` is selected by. FFmpeg picks

@@ -418,9 +418,11 @@ void drainPipe(int pipe, std::string& output) {
 
 // Runs one tool to its end. With `output`, everything it printed (both
 // streams) is collected there; otherwise it inherits this process's streams.
+// `stop`, polled throughout, ends the tool when it returns true.
 int runProcessCommand(const detail::CancellationFlag& cancellation,
                       const ProcessCommand& command,
-                      std::string* output = nullptr) {
+                      std::string* output = nullptr,
+                      const std::function<bool()>& stop = {}) {
   if (cancellation.requested()) return 130;
   if (command.executable.empty()) return ENOENT;
 
@@ -476,7 +478,7 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
   const auto outcome = superviseChildGroup(
       child, cancellation, kGracefulShutdownTimeout, [&] {
         if (output) drainPipe(captured.ends[0], *output);
-        return false;
+        return stop && stop();
       });
   if (output) drainPipe(captured.ends[0], *output);
   return std::visit(ExportExitCode{cancellation}, outcome);
@@ -803,7 +805,10 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   ProcessCommand command;
   command.executable = ffmpeg;
   auto& args = command.arguments;
-  args = {"-hide_banner", "-loglevel", "warning", "-nostdin", "-y"};
+  // StallWatch reads the progress; every 5 s keeps the log of a long export
+  // small.
+  args = {"-hide_banner", "-loglevel", "warning", "-nostdin", "-y",
+          "-progress", "pipe:1", "-stats_period", "5"};
   // A copy starts at a keyframe whatever is asked. Otherwise reading starts
   // just before the picture showing at In, which is then held from In on.
   const double start =
@@ -1137,6 +1142,50 @@ double printedDuration(const std::string& text) {
 // output with whatever it had read. -xerror is not the answer to that. It
 // also refuses a source with a single damaged packet, which exports at full
 // length today, and it still misses a cut-short Matroska, AVI or MP3.
+// Notices an export that has stopped getting anywhere: none of FFmpeg's own
+// counts move, and nothing is written (moving an MP4's index to the front at
+// the end only does that).
+class StallWatch {
+ public:
+  StallWatch(std::filesystem::path file, std::chrono::seconds limit)
+      : file_(std::move(file)), limit_(limit) {}
+
+  bool stalled(const std::string& log) {
+    const auto now = std::chrono::steady_clock::now();
+    // A gap between two polls is the Mac asleep, not the encoder idle.
+    idle_ += std::min<std::chrono::steady_clock::duration>(
+        now - last_poll_, std::chrono::seconds(1));
+    last_poll_ = now;
+    if (now < next_look_) return stalled_;
+    next_look_ = now + std::chrono::milliseconds(500);
+    std::string mark;
+    for (const char* count : {"\nframe=", "\ntotal_size=", "\nout_time_us="}) {
+      const auto at = log.rfind(count);
+      if (at != std::string::npos)
+        mark += log.substr(at, log.find('\n', at + 1) - at);
+    }
+    std::error_code error;
+    const auto written = std::filesystem::last_write_time(file_, error);
+    if (mark != mark_ || written != written_) {
+      mark_ = std::move(mark);
+      written_ = written;
+      idle_ = {};
+    }
+    return stalled_ = idle_ >= limit_;
+  }
+  bool stalled() const { return stalled_; }
+
+ private:
+  const std::filesystem::path file_;
+  const std::chrono::seconds limit_;
+  std::chrono::steady_clock::time_point last_poll_ = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::time_point next_look_{};
+  std::chrono::steady_clock::duration idle_{};
+  std::filesystem::file_time_type written_{};
+  std::string mark_;
+  bool stalled_ = false;
+};
+
 int runExport(const detail::CancellationFlag& cancellation,
               const std::filesystem::path& ffmpeg, const EditOptions& options,
               std::string& message) {
@@ -1149,8 +1198,16 @@ int runExport(const detail::CancellationFlag& cancellation,
     source = parseExportSource(printed);
   }
   std::string log;
+  StallWatch watch(options.output, options.stall_limit);
   const int code = runProcessCommand(
-      cancellation, buildExportProcess(ffmpeg, options, source), &log);
+      cancellation, buildExportProcess(ffmpeg, options, source), &log,
+      [&] { return watch.stalled(log); });
+  if (watch.stalled() && !cancellation.requested()) {
+    message =
+        "The export stopped making progress, so it was ended and nothing was "
+        "saved. Try another format: WebM uses different encoders.";
+    return 1;
+  }
   if (code != 0) return code;
 #ifndef _WIN32  // No captured output there yet, so nothing to judge by.
   std::string reopened;

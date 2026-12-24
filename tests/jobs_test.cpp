@@ -171,6 +171,7 @@ int main(int argc, char** argv) {
     baseline.speed = 2.0;
     const std::vector<std::string> expected_default = {
         "-hide_banner", "-loglevel", "warning", "-nostdin", "-y",
+        "-progress", "pipe:1", "-stats_period", "5",
         "-ss", "2", "-t", "6", "-i", "/tmp/a file.mov",
         "-map", "0:V:0?", "-map", "0:a:0?",
         "-filter:v",

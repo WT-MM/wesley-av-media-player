@@ -750,6 +750,39 @@ void surround() {
   }
 }
 
+// 20, for any other way an encoder can get stuck: stand-ins for FFmpeg that
+// keep running, one getting nowhere and one slowly getting there.
+void stalled() {
+  const auto tool = [](const char* name, const std::string& encode) {
+    const fs::path path = directory / name;
+    std::ofstream(path) << "#!/bin/sh\ncase \"$*\" in\n*framecrc*) exit 0 ;;\n*-progress*)\n"
+                        << encode << " ;;\n*) echo '  Duration: 00:00:02.00, start: 0' ;;\nesac\n";
+    fs::permissions(path, fs::perms::owner_all);
+    return path;
+  };
+  const auto finish = [](const fs::path& stand_in) {
+    EditOptions options;
+    options.input = directory / "clip.mp4";
+    options.output = directory / "out.mp4";
+    options.out_seconds = 2.0;
+    options.stall_limit = std::chrono::seconds(5);
+    wam::BackgroundJob job;
+    require(job.startExport("export", stand_in, options), "export did not start");
+    expect(waitUntil([&] { return job.finished(); }, std::chrono::seconds(60)),
+           "the export ends: " + stand_in.filename().string());
+    job.cancel();
+    job.wait();
+    return Result{job.succeeded(), job.message()};
+  };
+  const Result stuck = finish(tool("stuck", "while :; do printf 'frame=7\\ntotal_size=48\\n"
+                                            "out_time_us=100\\nspeed=%s\\n' $((n+=1)); sleep 0.2; done"));
+  expect(!stuck.succeeded && stuck.message.find("stopped making progress") != std::string::npos,
+         "a stuck export says so: " + stuck.message);
+  const Result slow = finish(tool("slow", "while [ $((n+=1)) -lt 40 ]; do printf 'frame=%s\\n' $n; "
+                                          "sleep 0.2; done"));
+  expect(slow.succeeded, "a slow export is left to finish: " + slow.message);
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
@@ -762,6 +795,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"oversized", oversized},
     {"cover_art", coverArt},
     {"surround", surround},
+    {"stalled", stalled},
 };
 
 }  // namespace

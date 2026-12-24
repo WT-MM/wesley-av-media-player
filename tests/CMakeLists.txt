@@ -645,7 +645,7 @@ if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE)
       wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
     foreach(export_case IN ITEMS cut_short trim_markers variable_rate audio_gap
                                  silence tracks chapters turned oversized
-                                 cover_art surround)
+                                 cover_art surround stalled)
       add_test(NAME export_${export_case} COMMAND wam_export_output_test
         "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}" ${export_case})
       set_tests_properties(export_${export_case} PROPERTIES TIMEOUT 300)
