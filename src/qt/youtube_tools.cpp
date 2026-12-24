@@ -325,7 +325,7 @@ void YouTubeTools::finishEnsure(const QString &error) {
                              : QStringLiteral("YouTube links need yt-dlp. Open the link again "
                                               "to download it from GitHub."));
   }
-  refreshStatus();
+  showSource();
 }
 
 void YouTubeTools::install(std::vector<const Asset *> assets,
@@ -503,34 +503,42 @@ void YouTubeTools::updateDenoIfDue() {
       });
 }
 
-void YouTubeTools::refreshStatus() {
+// The yt-dlp in use without its version, which only running it can tell; a
+// status that already names this source keeps the version it shows.
+QString YouTubeTools::showSource() {
   const auto choice = ytDlp();
-  if (!choice) {
-    status_ = QStringLiteral("yt-dlp is not installed yet; WAM downloads it from GitHub "
-                             "the first time you open a YouTube link.");
-    emit statusChanged();
-    return;
-  }
-  const QString runtime = deno().isEmpty() ? QStringLiteral(" · no JavaScript runtime")
-                                           : QString();
+  const QString source =
+      choice ? QStringLiteral(" · ") + sourceLabel(*choice) +
+                   (deno().isEmpty() ? QStringLiteral(" · no JavaScript runtime") : QString())
+             : QStringLiteral(" is not installed yet; WAM downloads it from GitHub "
+                              "the first time you open a YouTube link.");
+  if (!status_.endsWith(source))
+    status_ = QStringLiteral("yt-dlp") + source;
+  emit statusChanged();
+  return source;
+}
+
+void YouTubeTools::refreshStatus() {
   // The one-file build unpacks itself before it answers (seconds on a cold
   // start), so the source shows at once and the version follows.
-  if (status_.isEmpty() || !status_.startsWith(QLatin1String("yt-dlp "))) {
-    status_ = QStringLiteral("yt-dlp \u00b7 %1%2").arg(sourceLabel(*choice), runtime);
-    emit statusChanged();
-  }
+  const QString source = showSource();
+  const auto choice = ytDlp();
+  if (!choice)
+    return;
   run(choice->path, {QStringLiteral("--version")}, kVersionTimeoutMs,
-      [this, choice = *choice, runtime](bool ok, const QByteArray &out, const QByteArray &) {
-        status_ = QStringLiteral("yt-dlp %1 · %2%3")
-                      .arg(ok ? QString::fromUtf8(out).trimmed() : QStringLiteral("(not responding)"),
-                           sourceLabel(choice), runtime);
+      [this, source](bool ok, const QByteArray &out, const QByteArray &) {
+        status_ = QStringLiteral("yt-dlp ") +
+                  (ok ? QString::fromUtf8(out).trimmed() : QStringLiteral("(not responding)")) + source;
         emit statusChanged();
       });
 }
 
 void YouTubeTools::updateNow() {
   if (!ytDlp()) {
-    ensure([](std::optional<Tools>, const QString &) {});
+    ensure([this](std::optional<Tools> tools, const QString &) {
+      if (tools)
+        refreshStatus();
+    });
     return;
   }
   updateIfDue(true);

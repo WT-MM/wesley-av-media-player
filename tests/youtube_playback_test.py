@@ -177,7 +177,7 @@ with tempfile.TemporaryDirectory(prefix='wam-youtube-playback-') as root:
     # A download is recorded, so the next open of the link plays it.
     home, cache = new_home('download')
     text, runs = launch(home, [watch('d')], f'load:0:{watch("d")}@3500,report@2500,'
-                                             f'load:0:{cache}/{video("d")}.mkv@1,outputs:0@1500', 8500)
+                                             f'load:0:{cache}/{video("d")}.mkv@1,outputs:0@1500,prefs@1', 9500)
     record = cache / f'{video("d")}.mkv.wam-cache'
     check((cache / f'{video("d")}.mkv').exists() and record.exists() and
           record.read_text().splitlines()[1:] == ['Downloaded'],
@@ -186,6 +186,7 @@ with tempfile.TemporaryDirectory(prefix='wam-youtube-playback-') as root:
           f'download: the second open plays the cached file ({runs})')
     check([pathlib.Path(r['captions']).parent.name for r in rows(text, 'outputs')] == ['Movies'],
           'download: a cached file opened by its path still suggests Movies')
+    check(runs.count('version') == 1, f'download: Preferences, and only it, asks yt-dlp for its version ({runs})')
 
     # A video that cannot fit the limit is not downloaded, and what is cached stays.
     home, cache = new_home('limit', 'youtube_cache_mb 500\n')
@@ -213,6 +214,7 @@ with tempfile.TemporaryDirectory(prefix='wam-youtube-playback-') as root:
           'Save network media locally before exporting an edited copy.' in errors(text) and not list(saved.iterdir()),
           f'stream: Export and Generate Captions ask for a local copy ({errors(text)!r})')
     check([r['finder'] for r in rows(text, 'outputs')] == [0], 'stream: Show in Finder is not offered')
+    check('version' not in runs, f'queue: opening a link starts yt-dlp only to resolve it ({runs})')
 
     server.shutdown()
 

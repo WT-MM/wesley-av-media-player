@@ -80,6 +80,7 @@ private:
   void install(std::vector<const Asset *> assets, std::function<void(QString error)> done);
   void fetch(const Asset &asset, std::function<void(QString error)> done);
   void finishEnsure(const QString &error);
+  QString showSource();
   void updateDenoIfDue();
   [[nodiscard]] bool systemAllowed() const;
 
