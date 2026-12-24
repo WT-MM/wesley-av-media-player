@@ -232,11 +232,13 @@ elif case == 'pip':
     # picture, captions above it; leaving PiP restores the full layout.
     held = 'controls:0:1@100,layout:0@150,report@50'
     _, reports, _ = run(case, media, f'subsload:0:{root}/cue.srt@1600,{held},pip:0@100,{held.replace("@100", "@1200", 1)},'
-                        f'resize:0:640:360@100,{held.replace("@100", "@800", 1)},pip:0@100,{held.replace("@100", "@1500", 1)}',
+                        f'action:0:floatOnTop@1,action:0:floatOnTop@1,resize:0:640:360@100,{held.replace("@100", "@800", 1)},pip:0@100,{held.replace("@100", "@1500", 1)}',
                         ms=9000, WAM_TEST_GEOMETRY='800x450+120+160')
     rows, bars, plays, subs = (windows(reports), layout(reports, 'transport'), layout(reports, 'playCluster'),
                                layout(reports, 'subtitleLayer'))
     check(len(rows) == 4 and [r['pip'] for r in rows] == [0, 1, 1, 0], f'PiP toggled in and out: {rows}')
+    check(rows[2]['level'] == 3 and rows[3]['level'] == 0,
+          'Float on Top can change the exit preference without lowering the PiP window')
     size = lambda row: tuple(int(v) for v in row['geom'].split('+')[0].split('x'))
     for i in (1, 2):
         w, h = size(rows[i])

@@ -142,7 +142,7 @@ ApplicationWindow {
         root.applyFloatOnTop();
     }
     function applyFloatOnTop() {
-        if (root.windowChrome)
+        if (root.windowChrome && !root.pictureInPicture)
             root.windowChrome.setFloatOnTop(root.floatOnTop && root.visibility !== Window.FullScreen);
     }
     // Stated by the engine that demuxed the file (PlayerController::videoHdr).
@@ -240,7 +240,7 @@ ApplicationWindow {
         // for as long as it is on, for THIS window only, and unticking is not
         // required (nor is the setting touched -- turning padding off hands
         // the window straight back to whatever hugging was already doing).
-        && !root.fillScreenPadded
+        && !root.fillScreenPadded && !root.pictureInPicture
         && root.videoNaturalSize.width > 0
         && root.videoNaturalSize.height > 0
     // The default 360pt minimum height letterboxes a wide (e.g. cinemascope)
@@ -650,6 +650,7 @@ ApplicationWindow {
             return false;
         }
         root.pictureInPicture = entering;
+        if (!entering) root.applyFloatOnTop();
         root.revealControls();
         return true;
     }
@@ -2196,7 +2197,7 @@ ApplicationWindow {
         // it later -- when padding is eventually switched off, whose whole
         // contract is "put the window back exactly where it was" -- would
         // resize the window to a video the user opened minutes ago.
-        if (root.fillScreenPadded) {
+        if (root.fillScreenPadded || root.pictureInPicture) {
             root.snappedSource = root.controller.source;
             return;
         }

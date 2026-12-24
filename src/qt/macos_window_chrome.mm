@@ -304,6 +304,13 @@ std::optional<NSRect> normalizedFrame(NSRect frame) {
   if (frame.size.width < 1.0 || frame.size.height < 1.0)
     return std::nullopt;
 
+  // Preserve the requested size when a test exercises zoom or PiP, but keep
+  // its top-left corner parked at the quiet launch position (Qt uses top-left).
+  if (const auto *seams = wam::qt::testSeams(); seams && seams->background &&
+      seams->allWindowGeometry && seams->geometry && NSScreen.screens.firstObject) {
+    frame.origin.x = seams->geometry->x();
+    frame.origin.y = NSMaxY(NSScreen.screens.firstObject.frame) - seams->geometry->y() - NSHeight(frame);
+  }
   frame.origin.x = std::round(frame.origin.x);
   frame.origin.y = std::round(frame.origin.y);
   frame.size.width = std::round(frame.size.width);
