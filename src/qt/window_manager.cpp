@@ -651,6 +651,14 @@ void WindowManager::showPreferences() {
       return;
     }
   }
+  if (const TestSeams *seams = testSeams();
+      seams && seams->background && seams->allWindowGeometry && seams->geometry) {
+    preferences_->setFlag(Qt::WindowDoesNotAcceptFocus);
+    preferences_->setPosition(seams->geometry->topLeft());
+    preferences_->show();
+    preferences_->lower();
+    return;
+  }
   preferences_->show();
 #if defined(Q_OS_MACOS)
   // Same rule as PlayerWindow::raiseWindow: a background test launch must

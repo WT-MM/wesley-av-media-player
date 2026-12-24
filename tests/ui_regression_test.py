@@ -209,6 +209,8 @@ elif case == 'fill':
     rows = windows(reports)
     check(rows[1]['padded']==1 and rows[1]['geom']!=rows[0]['geom'], 'A refused un-fill keeps the window filled')
     check(rows[-1]['padded']==0 and rows[-1]['geom']==rows[0]['geom'], 'The next toggle restores the pre-fill frame')
+    check(rows[1]['geom'].split('+')[1:] == rows[0]['geom'].split('+')[1:],
+          'A background fill keeps the parked top-left through the resize')
 elif case == 'chrome':
     # An empty window's chrome never fades, including when it loses focus.
     _, reports, _ = run(case, media, 'new@1600,focus:1:1@100,focus:1:0@100,report@200')
