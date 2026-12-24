@@ -104,6 +104,19 @@ elif case == 'resume':
     rows = windows(reports)
     check(rows[0]['playing'] == 0, 'Exercise a paused open')
     check(rows[-1]['playing'] == 1 and rows[-1]['pos'] < 6, "The user's seek wins over the resume point")
+elif case == 'replace_resume':
+    short = root / 'short.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-t', '6', '-c', 'copy', str(short)], check=True)
+    home = root / 'replace-resume'
+    state = home / 'Library/Application Support/WAM/state.tsv'
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(f'position "{media.resolve()}" 12\n')
+    _, reports, _ = run(case, [], f'drop:0:{short}|{media}@250,report@1500,action:0:nextFile@50,report@2000', home=home)
+    outgoing, incoming = windows(reports)
+    check(outgoing['playing'] and outgoing['source'] == short.name and 0 < outgoing['pos'] < 6,
+          'Next replaces a playing short movie')
+    check(incoming['source'] == media.name and incoming['pos'] >= 12,
+          'Next restores the incoming bookmark against its own duration')
 elif case == 'failed':
     _, reports, _ = run(case, root/'garbage.mp4', f'report@1800,menu@1,load:0:{media}@50,report@3000')
     rows = windows(reports)
