@@ -2660,7 +2660,7 @@ void PlayerController::endExportJob() noexcept {
 }
 
 void PlayerController::beginCaptionJob(std::filesystem::path input) {
-  caption_job_ = CaptionJob{std::move(input)};
+  caption_job_ = CaptionJob{std::move(input), source_};
   emit captioningChanged();
 }
 
@@ -2761,9 +2761,12 @@ void PlayerController::pollBackgroundWork() {
 #endif
     }
     // The player may have moved on to another file since.
-    const auto current_input = localPath(source_);
-    const bool current =
-        current_input && pathsReferToSameFile(caption_job_->input, *current_input);
+    if (caption_job_->source != source_) {
+      const auto path = localPath(source_);
+      caption_job_->source = source_;
+      caption_job_->current = path && pathsReferToSameFile(caption_job_->input, *path);
+    }
+    const bool current = caption_job_->current;
     const QString name =
         QFileInfo(displayPath(caption_job_->input)).fileName();
     const QString message = fromUtf8(status.message);

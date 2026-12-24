@@ -1158,6 +1158,10 @@ private:
   // from, and whether its download prompt was already shown.
   struct CaptionJob {
     std::filesystem::path input;
+    // Whether `source` is that input: compared once per source, not on every
+    // poll, because the files may be on a slow drive.
+    QUrl source;
+    bool current = true;
     bool download_prompted = false;
   };
   std::optional<CaptionJob> caption_job_;

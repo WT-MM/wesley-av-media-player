@@ -58,8 +58,10 @@ void wam_caption_release_v1(void *session) { delete static_cast<Speech *>(sessio
 
 namespace {
 
+#ifdef __APPLE__
 int prompts = 0;
 std::uintptr_t prompt_view = 0;
+#endif
 
 std::string readFile(const fs::path &path) {
   std::ifstream input(path, std::ios::binary);
