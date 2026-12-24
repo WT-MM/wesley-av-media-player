@@ -200,6 +200,9 @@ class PlayerController final : public QObject,
   Q_PROPERTY(
       QString captionStatus READ captionStatus NOTIFY captionStatusChanged)
   Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
+  // The name of the file lastError kept from opening; empty for any other
+  // error. The player no longer holds that file by the time it is shown.
+  Q_PROPERTY(QString lastErrorFile READ lastErrorFile NOTIFY lastErrorChanged)
   // Informational playback notices (e.g. "using compatibility playback")
   // that never interrupt the user with a modal surface. Distinct from
   // lastError, which QML still presents as a blocking dialog for genuine
@@ -349,6 +352,7 @@ public:
   [[nodiscard]] bool captioning() const { return caption_job_.has_value(); }
   [[nodiscard]] QString captionStatus() const { return caption_status_; }
   [[nodiscard]] QString lastError() const { return last_error_; }
+  [[nodiscard]] QString lastErrorFile() const { return last_error_file_; }
   [[nodiscard]] QString lastNotice() const { return last_notice_; }
   [[nodiscard]] QString lastNoticeAction() const { return last_notice_action_; }
   [[nodiscard]] QVariantList chapters() const;
@@ -954,10 +958,10 @@ private:
   // (failOpen); otherwise it is only shown.
   void setLastError(const QString &error) override;
   // Empties the player after its open failed, then shows why.
-  void failOpen(const QString &error);
+  void failOpen(const QString &error) override;
   // An error about a user action (a subtitle file, an export). Never changes
   // what the player holds.
-  void showError(const QString &error);
+  void showError(const QString &error, const QString &unopened_file = {});
   // Burns the previous media's gesture, captions and timeline and stamps a
   // new request serial for `source` (empty on stop).
   void beginMediaTransaction(const QUrl &source);
@@ -1117,6 +1121,7 @@ private:
   QUrl requested_source_;
   QString media_title_;
   QString last_error_;
+  QString last_error_file_;
   QString last_notice_;
   QString last_notice_action_;
   QString export_status_;

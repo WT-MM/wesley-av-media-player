@@ -2084,20 +2084,15 @@ void MpvEngine::handleEndFile(const mpv_event_end_file &end) {
   if (end.reason == MPV_END_FILE_REASON_ERROR) {
     lineage.endStartupSync();
     lineage.endRecovery();
-    host_.updatePause(true);
-    host_.updateIdle(true);
-    host_.updateEof(false);
-    host_.resetTimeline();
-    host_.updateLoading(false);
-    host_.updateSource({});
-    host_.updateMediaTitle({});
-    host_.setRequestedSource({});
     lineage.committed_open.reset();
     lineage.error_entry = end.playlist_entry_id;
-    QString failure = QStringLiteral("Could not open this file: %1")
-                          .arg(mpvErrorDetail(end.error));
+    host_.updateEof(false);
+    host_.updateLoading(false);
+    QString failure = mpvErrorDetail(end.error) + QLatin1Char('.');
+    failure[0] = failure[0].toUpper();
     NativeEngine *native = host_.nativeEngine();
-    host_.setLastError(native ? native->playbackFailureText(failure) : failure);
+    host_.failOpen(native ? native->playbackFailureText(failure) : failure);
+    host_.setRequestedSource({});
     if (native)
       native->fallbackPlaybackFailed();
   }

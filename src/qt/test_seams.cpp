@@ -1566,7 +1566,8 @@ void startTestSeams(QGuiApplication &app, WindowManager &windows, PlayerWindow &
   if (seams->noticeTrace) {
     const auto reportNotice = [player] {
       const QJsonObject record{{"record", "notice_state"}, {"notice", player->lastNotice()},
-                               {"action", player->lastNoticeAction()}, {"error", player->lastError()}};
+                               {"action", player->lastNoticeAction()}, {"error", player->lastError()},
+                               {"file", player->lastErrorFile()}};
       qInfo().noquote() << QJsonDocument(record).toJson(QJsonDocument::Compact);
     };
     QObject::connect(player, &PlayerController::lastNoticeChanged, player, reportNotice);

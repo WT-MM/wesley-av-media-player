@@ -518,11 +518,14 @@ ApplicationWindow {
         }
     }
 
-    function showErrorDialog(message) {
+    // `file` is the one that would not open, or "" for any other error.
+    function showErrorDialog(message, file) {
         errorDialogLoader.pendingText = message;
+        errorDialogLoader.pendingFile = file;
         rememberDialogFocus();
         if (errorDialogLoader.item) {
             errorDialogLoader.item.text = message;
+            errorDialogLoader.item.file = file;
             errorDialogLoader.item.open();
         } else {
             errorDialogLoader.active = true;
@@ -1168,10 +1171,24 @@ ApplicationWindow {
         Dialog {
             id: errorDialog
             property alias text: errorMessage.text
-            title: "WAM"
+            property string file: ""
+            title: file.length > 0 ? "Could not open “" + file + "”" : "WAM"
             modal: true
             focus: true
-            standardButtons: Dialog.Ok
+            standardButtons: file.length > 0 ? Dialog.Ok | Dialog.Open : Dialog.Ok
+            // Changing the set makes new buttons, with their stock labels.
+            onStandardButtonsChanged: {
+                const another = standardButton(Dialog.Open);
+                if (another)
+                    another.text = "Open Another File…";
+            }
+            Connections {
+                target: errorDialog.footer
+                function onClicked(button) {
+                    if (button === errorDialog.standardButton(Dialog.Open))
+                        root.openMedia();
+                }
+            }
             // Not `parent`: this Dialog is instantiated under a plain,
             // zero-sized Loader (errorDialogLoader), so centering on its
             // literal QML parent pins it to the Loader's origin instead of
@@ -1190,7 +1207,7 @@ ApplicationWindow {
             // playback did not continue) and is the dialog's static text;
             // the keyboard starts on OK, and Return or Escape dismisses it.
             onOpened: {
-                errorMessage.Accessible.announce(errorMessage.text, Accessible.Assertive);
+                errorMessage.Accessible.announce((file.length > 0 ? title + ". " : "") + errorMessage.text, Accessible.Assertive);
                 const ok = standardButton(Dialog.Ok);
                 if (ok)
                     ok.forceActiveFocus(Qt.PopupFocusReason);
@@ -1198,7 +1215,26 @@ ApplicationWindow {
             Shortcut {
                 sequences: ["Return", "Enter"]
                 enabled: errorDialog.visible
-                onActivated: errorDialog.accept()
+                onActivated: {
+                    const another = errorDialog.standardButton(Dialog.Open);
+                    if (another && another.activeFocus)
+                        another.clicked();
+                    else
+                        errorDialog.accept();
+                }
+            }
+
+            // The style's own header, but a long file name wraps instead of
+            // losing its end.
+            header: Label {
+                text: errorDialog.title
+                font.bold: true
+                padding: 12
+                bottomPadding: 0
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                color: errorDialog.palette.text
             }
 
             contentItem: Label {
@@ -1226,10 +1262,12 @@ ApplicationWindow {
     Loader {
         id: errorDialogLoader
         property string pendingText: ""
+        property string pendingFile: ""
         active: false
         sourceComponent: errorDialogComponent
         onLoaded: {
             item.text = pendingText;
+            item.file = pendingFile;
             item.open();
         }
     }
@@ -2259,7 +2297,7 @@ ApplicationWindow {
                     errorDialogLoader.item.close();
                 return;
             }
-            root.showErrorDialog(root.controller.lastError);
+            root.showErrorDialog(root.controller.lastError, root.controller.lastErrorFile);
         }
 
         // An action was about the file just left.

@@ -125,6 +125,7 @@ elif case == 'failed':
     _, reports, _ = run(case, root/'garbage.mp4', f'report@1800,menu@1,load:0:{media}@50,report@3000')
     rows = windows(reports)
     check(rows[0]['media']==0 and rows[0]['dur']==0, 'Failed open must empty the player')
+    check([n['file'] for n in notices(reports) if n['error']] == ['garbage.mp4'], 'The error names the file that would not open')
     check('Play (disabled)' in menu_items(reports), 'Failed open must disable transport')
     check(rows[-1]['playing']==1 and rows[-1]['pos']>0.2, 'Valid replacement must autoplay')
     check(of(reports, 'test_dialog', idx=0)[-1]['visible']==0, 'Replacement dismisses the obsolete error dialog')
@@ -179,7 +180,8 @@ elif case == 'rate':
         check(not any(n['error'] or n['notice'] for n in notices(reports)), 'Clamped rate needs no notice')
 elif case == 'truncated':
     _, reports, _ = run(case, root/'truncated.mp4', 'report@2400')
-    check(any('incomplete' in n['error'] for n in notices(reports)), 'Specific file damage must survive fallback failure')
+    check(any('incomplete' in n['error'] and n['file'] == 'truncated.mp4' for n in notices(reports)),
+          'Specific file damage must survive fallback failure')
     check(windows(reports)[-1]['media']==0, 'Damaged file must empty the player')
 elif case == 'fill':
     # A second Fill Screen toggle during the first one's zoom animation is

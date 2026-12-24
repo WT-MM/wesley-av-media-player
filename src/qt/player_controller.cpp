@@ -394,8 +394,8 @@ bool PlayerController::beginRoutedFallbackOpen(
     std::uint64_t source_key, bool paused, PlaybackSourceClass source_class) {
   if (!engineReady() || source.isEmpty() || attempt == 0 || serial == 0 ||
       source_key == 0) {
-    setLastError(
-        QStringLiteral("Could not open this file."));
+    setLastError(QStringLiteral(
+        "Could not start playback. Please try again."));
     return false;
   }
 
@@ -3118,20 +3118,25 @@ void PlayerController::setLastError(const QString &error) {
 void PlayerController::failOpen(const QString &error) {
   if (tearing_down_)
     return;
+  // Named before the player lets go of it.
+  const auto *opening = std::get_if<MediaOpening>(&media_phase_);
+  const QUrl file = opening ? opening->requested : source_.isEmpty() ? requested_source_ : source_;
+  const QString name = file.fileName().isEmpty() ? file.toDisplayString() : file.fileName();
   pending_dropped_subtitles_.clear();
   updateSource({});
   updateMediaTitle({});
   resetTimeline();
   updatePause(true);
   updateIdle(true);
-  showError(error);
+  showError(error, name);
 }
 
-void PlayerController::showError(const QString &error) {
+void PlayerController::showError(const QString &error, const QString &unopened_file) {
   if (tearing_down_)
     return;
   if (!error.isEmpty())
     qWarning().noquote() << "WAM:" << error;
+  last_error_file_ = unopened_file;
   if (last_error_ == error) {
     // Error dialogs are action feedback, not merely state reflection. Emit
     // again so retrying an invalid operation never fails silently.

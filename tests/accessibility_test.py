@@ -457,14 +457,16 @@ def error_case():
     records, _ = run('error', script, 7000, sources=[garbage])
     shown, closed = (t['nodes'] for t in of(records, 'test_axtree')[:2])
     dialog = next((n for n in shown if n['role'] == 'Dialog'), None)
-    message = next((n for n in shown if n['role'] == 'StaticText' and 'Could not open' in n['name']), None)
+    message = next((n for n in shown if n['role'] == 'StaticText' and n['name'] == 'Unrecognized file format.'), None)
     check(dialog is not None and message is not None and message['container'].startswith('/' + dialog['name']),
           f'error dialog and its message: {dialog} {message}')
+    check(dialog and dialog['name'] == 'Could not open “garbage.mp4”', f'the dialog names the file: {dialog}')
     check(by_name(shown, 'OK') is not None, 'error dialog OK button')
+    check(by_name(shown, 'Open Another File…') is not None, 'error dialog offers another file')
     focus = of(records, 'test_focus')[0]
     check(focus['name'] == 'OK', f'the keyboard starts on OK: {focus}')
     spoken_now = [r for r in of(records, 'test_ax_announcement') if r['assertive']]
-    check(spoken_now and message and spoken_now[0]['message'] == message['name'],
+    check(spoken_now and message and spoken_now[0]['message'] == dialog['name'] + '. ' + message['name'],
           f'the message is announced assertively: {spoken_now}')
     check(not any(n['role'] == 'Dialog' for n in closed), 'Escape dismisses the error dialog')
 
