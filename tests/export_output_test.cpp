@@ -783,6 +783,28 @@ void stalled() {
   expect(slow.succeeded, "a slow export is left to finish: " + slow.message);
 }
 
+// 9. A name that belongs to another preset.
+void fileType() {
+  const fs::path clip = make("clip.mp4", {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=1",
+      "-c:v", "mpeg4"});
+  PlayerController controller;
+  hold(controller, clip, 1.0);
+  controller.setExportFormat(static_cast<int>(ExportFormat::Gif));
+  const fs::path wrong = directory / "wrong.mp4";
+  expect(!exportFrom(controller, wrong) && !fs::exists(wrong) &&
+             controller.lastError().contains(QStringLiteral("ending in .gif")),
+         "a GIF is not saved as .mp4: " + controller.lastError().toStdString());
+  for (const char* name : {"right.gif", "RIGHT.GIF", "plain"}) {
+    const fs::path out = directory / name;
+    expect(exportFrom(controller, out), std::string("a GIF saves as ") + name);
+    const fs::path saved = out.has_extension() ? out : fs::path(out.string() + ".gif");
+    expect(probe(saved, "stream=codec_name") == "gif\n", std::string("and is a GIF: ") + name);
+  }
+  controller.setExportFormat(static_cast<int>(ExportFormat::Mp4H264));
+  expect(!exportFrom(controller, directory / "wrong.webm"), "an MP4 is not saved as .webm");
+  expect(exportFrom(controller, directory / "movie.mov"), "an MP4 preset still saves a .mov");
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
@@ -796,6 +818,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"cover_art", coverArt},
     {"surround", surround},
     {"stalled", stalled},
+    {"file_type", fileType},
 };
 
 }  // namespace

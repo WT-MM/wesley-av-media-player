@@ -2479,8 +2479,23 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
   // The preset decides the container, so it decides the extension -- both for
   // an extensionless choice and for one the dialog's own default suffix
   // already supplied.
-  if (output->extension().empty())
-    *output += ::wam::exportFormatExtension(export_format_);
+  const QString suffix = exportFileSuffix();
+  const QString chosen = QString::fromStdString(output->extension().string()).toLower();
+  if (chosen.isEmpty()) {
+    *output += suffix.toStdString();
+  } else if (chosen != suffix) {
+    // FFmpeg picks the kind of file by its name, so another preset's name
+    // would silently make another kind of file.
+    for (const auto other : {::wam::ExportFormat::Mp4H264, ::wam::ExportFormat::WebmVp9,
+                             ::wam::ExportFormat::MkvCopy, ::wam::ExportFormat::Gif}) {
+      if (chosen == QLatin1String(::wam::exportFormatExtension(other))) {
+        showError(QStringLiteral("The chosen format is saved as a %1 file, and this name "
+                                 "ends in %2. Choose a name ending in %1.")
+                      .arg(suffix, chosen));
+        return;
+      }
+    }
+  }
 
   std::error_code path_error;
   if (!std::filesystem::is_regular_file(*input, path_error)) {
