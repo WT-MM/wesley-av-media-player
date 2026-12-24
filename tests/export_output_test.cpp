@@ -15,8 +15,11 @@
 #include <QTemporaryDir>
 #include <QUrl>
 
+#include <algorithm>
 #include <clocale>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -218,9 +221,153 @@ void trimMarkers() {
   refuses("Out at the start");
 }
 
+// Every video packet's time, in order.
+std::vector<double> pictureTimes(const fs::path& file) {
+  std::istringstream lines(probe(file, "packet=pts_time", "v:0"));
+  std::vector<double> times;
+  for (double time; lines >> time;) times.push_back(time);
+  std::sort(times.begin(), times.end());
+  return times;
+}
+
+// When the picture turns from dark to bright.
+std::vector<double> flashes(const fs::path& file) {
+  const auto times = pictureTimes(file);
+  const auto levels = brightness(file);
+  expect(times.size() == levels.size(), "every packet decodes: " + file.string());
+  std::vector<double> found;
+  for (std::size_t i = 0; i < std::min(times.size(), levels.size()); ++i)
+    if (levels[i] > 170 && (i == 0 || levels[i - 1] <= 170)) found.push_back(times[i]);
+  return found;
+}
+
+// When a tone starts after at least a fifth of a second of silence, on the
+// file's own clock.
+std::vector<double> beeps(const fs::path& file) {
+  constexpr int kRate = 8000;
+  const std::string raw = contents(make("sound.raw",
+      {"-copyts", "-i", file.string(), "-map", "0:a:0", "-af",
+       "aresample=async=1:first_pts=0,aformat=sample_fmts=s16:sample_rates=8000:"
+       "channel_layouts=mono", "-f", "s16le"}));
+  std::vector<double> found;
+  int quiet = kRate;
+  for (std::size_t i = 0; i + 1 < raw.size(); i += 2) {
+    const int sample = static_cast<std::int16_t>(
+        static_cast<unsigned char>(raw[i]) | static_cast<unsigned char>(raw[i + 1]) << 8);
+    if (std::abs(sample) < 2000) {
+      ++quiet;
+      continue;
+    }
+    if (quiet > kRate / 5) found.push_back(static_cast<double>(i / 2) / kRate);
+    quiet = 0;
+  }
+  return found;
+}
+
+std::string text(const std::vector<double>& times) {
+  std::ostringstream out;
+  for (const double time : times) out << ' ' << time;
+  return out.str();
+}
+
+void expectTimes(const std::vector<double>& found, const std::vector<double>& wanted,
+                 double slack, const std::string& what) {
+  bool same = found.size() == wanted.size();
+  for (std::size_t i = 0; same && i < found.size(); ++i)
+    same = near(found[i], wanted[i], slack);
+  expect(same, what + ": wanted" + text(wanted) + ", found" + text(found));
+}
+
+// The hum under the beeps keeps this off FFmpeg 9.1's AAC encoder, which can
+// spin for ever on digital silence.
+constexpr char kBeepsAt4And8[] =
+    "aevalsrc='0.004*sin(2*PI*220*t)+0.5*sin(2*PI*880*t)*(between(t,4,4.1)+"
+    "between(t,8,8.1))':s=48000:d=12";
+
+// 2. A recording that has new frames only when the screen changes: at 1 s it
+// turns dim, at 4 and 8 s it flashes with a beep, and it is still otherwise.
+void variableRate() {
+  const fs::path silent = make("screen.mp4", {"-f", "lavfi", "-i",
+      "color=black:s=160x90:r=10:d=12,"
+      "drawbox=c=gray:t=fill:enable='between(t,0.95,3.95)',"
+      "drawbox=c=white:t=fill:enable='between(t,3.95,4.45)+between(t,7.95,8.05)',"
+      "select='eq(n,0)+eq(n,10)+eq(n,40)+eq(n,45)+eq(n,80)+eq(n,81)+eq(n,119)'",
+      "-fps_mode", "vfr", "-c:v", "mpeg4", "-q:v", "2"});
+  const fs::path screen = make("screen-sound.mp4", {"-i", silent.string(), "-f", "lavfi",
+      "-i", kBeepsAt4And8, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac"});
+  EditOptions options;
+  options.output = directory / "out.mp4";
+  for (const fs::path& source : {silent, screen}) {
+    const bool sound = source == screen;
+    for (const double speed : {1.0, 2.0, 0.5}) {
+      const std::string what = source.filename().string() + " at " + std::to_string(speed) + "x";
+      options.input = source;
+      options.speed = speed;
+      options.in_seconds = 2.0;
+      options.out_seconds = 6.0;
+      auto result = exportClip(options);
+      expect(result.succeeded, what + " exports: " + result.message);
+      expect(near(duration(options.output), 4.0 / speed, 0.05), what + ": length is the selection's");
+      expectTimes(flashes(options.output), {2.0 / speed}, 0.02, what + ": flash");
+      if (sound) expectTimes(beeps(options.output), {2.0 / speed}, 0.03, what + ": beep");
+      const auto times = pictureTimes(options.output);
+      const auto levels = brightness(options.output);
+      expect(!times.empty() && times.front() == 0.0 && levels.front() > 90 && levels.front() < 170,
+             what + ": opens on the picture that was showing at In");
+
+      // Nothing changes on screen in this selection at all.
+      options.in_seconds = 5.0;
+      options.out_seconds = 7.0;
+      result = exportClip(options);
+      expect(result.succeeded && near(duration(options.output), 2.0 / speed, 0.05),
+             what + ": a still selection keeps its length");
+      const auto still = brightness(options.output);
+      expect(!still.empty() && *std::max_element(still.begin(), still.end()) < 60,
+             what + ": a still selection shows nothing from after Out");
+    }
+    // The whole recording, to the end of its last held picture.
+    options.speed = 1.0;
+    options.in_seconds = 0.0;
+    options.out_seconds = 12.0;
+    expect(exportClip(options).succeeded && near(duration(options.output), 12.0, 0.05),
+           source.filename().string() + ": exports whole");
+    expectTimes(flashes(options.output), {4.0, 8.0}, 0.02, "whole recording: flashes");
+  }
+
+  EditOptions gif;
+  gif.input = screen;
+  gif.output = directory / "out.gif";
+  gif.format = ExportFormat::Gif;
+  gif.in_seconds = 2.0;
+  gif.out_seconds = 6.0;
+  expect(exportClip(gif).succeeded && near(duration(gif.output), 4.0, 0.15), "GIF length");
+  expectTimes(flashes(gif.output), {2.0}, 0.07, "GIF flash");
+
+  // Video that starts 1.5 s after the sound, untrimmed.
+  const fs::path late = make("late.mp4", {"-f", "lavfi", "-i", kBeepsAt4And8, "-itsoffset", "1.5",
+      "-f", "lavfi", "-i", "color=black:s=160x90:r=20:d=10,"
+      "drawbox=c=white:t=fill:enable='between(t,2.49,2.6)+between(t,6.49,6.6)'",
+      "-map", "1:v", "-map", "0:a", "-c:v", "mpeg4", "-c:a", "aac"});
+  expectTimes(flashes(late), {4.0, 8.0}, 0.03, "the late fixture flashes on the beep");
+  options.input = late;
+  expect(exportClip(options).succeeded, "late video exports");
+  expectTimes(flashes(options.output), {4.0, 8.0}, 0.06, "late video: flashes");
+  expectTimes(beeps(options.output), {4.0, 8.0}, 0.03, "late video: beeps");
+
+  // An ordinary clip keeps exactly its own frames.
+  options.input = make("steady.mp4", {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=60:d=5",
+      "-c:v", "mpeg4"});
+  options.in_seconds = 1.0;
+  options.out_seconds = 3.0;
+  expect(exportClip(options).succeeded && pictureTimes(options.output).size() == 120,
+         "two seconds at 60 fps are 120 frames, not " +
+             std::to_string(pictureTimes(options.output).size()));
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
+    {"variable_rate", variableRate},
 };
 
 }  // namespace

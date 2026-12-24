@@ -617,8 +617,90 @@ std::string cropFilter(const CropRect& crop) {
   return filter.str();
 }
 
+ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
+                                    const EditOptions& o) {
+  // Lists the video packets from the keyframe before In up to In, without
+  // decoding any.
+  ProcessCommand command;
+  command.executable = ffmpeg;
+  command.arguments = {"-hide_banner", "-nostats", "-nostdin"};
+  if (o.in_seconds > 0.001)
+    command.arguments.insert(command.arguments.end(),
+                             {"-ss", formatNumber(o.in_seconds)});
+  command.arguments.insert(command.arguments.end(),
+                           {"-t", "0.001", "-i", pathArgument(o.input), "-map",
+                            "0:V:0?", "-c", "copy", "-f", "framecrc", "-"});
+  return command;
+}
+
+ExportSource parseExportSource(const std::string& printed) {
+  ExportSource source;
+  // "#tb 0: 1/600", then one "stream, dts, pts, duration, size, crc" line per
+  // packet. In is time zero.
+  long tb_num = 0, tb_den = 0;
+  std::optional<long long> shown;
+  std::istringstream lines(printed);
+  for (std::string line; std::getline(lines, line);) {
+    std::sscanf(line.c_str(), "#tb 0: %ld/%ld", &tb_num, &tb_den);
+    long long dts = 0, pts = 0;
+    if (std::sscanf(line.c_str(), "0, %lld, %lld,", &dts, &pts) == 2 &&
+        pts <= 0 && (!shown || pts > *shown))
+      shown = pts;
+  }
+  if (shown && tb_num > 0 && tb_den > 0)
+    source.picture_lead = -static_cast<double>(*shown) * tb_num / tb_den;
+  return source;
+}
+
+namespace {
+
+// Everything the picture needs before it is cropped or scaled: source time
+// zero is `lead` seconds before In.
+//
+// The trims are absolute. FFmpeg's own -t counts from the first frame it
+// sees, so a selection whose first new frame comes late would run past Out.
+//
+// The last picture is held to Out. Without that a clip ends at its last
+// frame's timestamp, and a still stretch before Out is lost from a file with
+// no audio. FFmpeg reports the end of the stream at the time of the frame
+// that was cut off, so tpad's one cloned frame says whether the source went
+// on; it is placed one frame before Out, or dropped by the second trim when
+// a real frame is already there.
+std::string pictureTiming(double window, double lead, double speed) {
+  std::ostringstream chain;
+  if (window > 0.0) {
+    const std::string end = formatNumber(window + lead);
+    const std::string last =
+        "(" + end + "-if(isnan(FR)\\,0.04\\,1/FR)*" + formatNumber(speed) + ")";
+    chain << "trim=end=" << end << ",setpts=if(gte(T\\," << end
+          << "-0.0005)*gt(" << last << "-PREV_INT\\,0.002)\\," << last
+          << "/TB\\,PTS),tpad=stop=1:stop_mode=clone,trim=end=" << end << ',';
+  }
+  return chain.str();
+}
+
+// Retimes the picture. Time zero stays In rather than the first frame, so a
+// picture that starts later than the sound still does.
+std::string pictureRetime(double lead, double speed) {
+  if (lead <= 0.0) return "setpts=PTS/" + formatNumber(speed);
+  return "setpts=max(PTS-" + formatNumber(lead) + "/TB\\,0)/" +
+         formatNumber(speed);
+}
+
+// Everything the sound needs before it is retimed: the part from In to Out.
+std::string soundTiming(double window, double lead) {
+  std::string chain;
+  if (lead > 0.0) chain += "asetpts=PTS-" + formatNumber(lead) + "/TB,";
+  chain += "atrim=start=0";
+  if (window > 0.0) chain += ":end=" + formatNumber(window);
+  return chain + ",";
+}
+
+}  // namespace
+
 ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
-                                  const EditOptions& o) {
+                                  const EditOptions& o,
+                                  const ExportSource& source) {
   const double speed = std::clamp(o.speed, 0.0625, 16.0);
   const bool copy = exportUsesStreamCopy(o);
   const bool gif = o.format == ExportFormat::Gif;
@@ -627,26 +709,31 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   command.executable = ffmpeg;
   auto& args = command.arguments;
   args = {"-hide_banner", "-loglevel", "warning", "-nostdin", "-y"};
-  if (o.in_seconds > 0.001) {
+  // A copy starts at a keyframe whatever is asked. Otherwise reading starts
+  // just before the picture showing at In, which is then held from In on.
+  const double start =
+      copy || source.picture_lead <= 0.0
+          ? o.in_seconds
+          : std::max(0.0, o.in_seconds - source.picture_lead - 0.0005);
+  const double lead = o.in_seconds - start;
+  if (start > 0.001) {
     args.emplace_back("-ss");
-    args.push_back(formatNumber(o.in_seconds));
+    args.push_back(formatNumber(start));
   }
   // `-t` is deliberately an input option. If it is placed after `-i`, FFmpeg
   // limits the already-retimed output and a 2x export reads twice as much of
   // the source as the selected trim range.
-  if (o.out_seconds > o.in_seconds + 0.001) {
-    double window = o.out_seconds - o.in_seconds;
-    if (gif) {
-      // The cap is on the GIF's own playing time, so the amount of SOURCE it
-      // may consume scales with the retime: a 2x export fits twice as much
-      // source into the same capped output.
-      window = std::min(window, kGifMaximumOutputSeconds * speed);
-    }
+  double window = std::max(0.0, o.out_seconds - o.in_seconds);
+  if (gif) {
+    // The cap is on the GIF's own playing time, so the amount of SOURCE it
+    // may consume scales with the retime: a 2x export fits twice as much
+    // source into the same capped output.
+    const double cap = kGifMaximumOutputSeconds * speed;
+    window = window > 0.0 ? std::min(window, cap) : cap;
+  }
+  if (window > 0.0) {
     args.emplace_back("-t");
-    args.push_back(formatNumber(window));
-  } else if (gif) {
-    args.emplace_back("-t");
-    args.push_back(formatNumber(kGifMaximumOutputSeconds * speed));
+    args.push_back(formatNumber(window + lead));
   }
   args.emplace_back("-i");
   args.push_back(pathArgument(o.input));
@@ -659,10 +746,10 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     // through it. `-filter_complex` and `-filter:v` are mutually exclusive,
     // which is why this branch builds the whole chain itself.
     std::ostringstream chain;
-    chain << "[0:v]";
+    chain << "[0:v]" << pictureTiming(window, lead, speed);
     if (!crop.empty()) chain << crop << ',';
-    chain << "setpts=(PTS-STARTPTS)/" << formatNumber(speed) << ','
-          << "fps=" << kGifFramesPerSecond << ','
+    chain << pictureRetime(lead, speed) << ','
+          << "fps=" << kGifFramesPerSecond << ":start_time=0,"
           // Scale AFTER the crop, never before: cropping a scaled frame would
           // map the rectangle to the wrong source pixels. -2 keeps the aspect
           // and lands on an even height. `min(iw,cap)` never upscales.
@@ -692,12 +779,12 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   // Crop BEFORE anything that changes geometry. Nothing here scales, but the
   // ordering is the rule the GIF branch also follows and the one a future
   // scale step must not break.
-  args.push_back(crop.empty()
-                     ? "setpts=(PTS-STARTPTS)/" + formatNumber(speed)
-                     : crop + ",setpts=(PTS-STARTPTS)/" + formatNumber(speed));
+  args.push_back(pictureTiming(window, lead, speed) +
+                 (crop.empty() ? "" : crop + ",") + pictureRetime(lead, speed));
   args.emplace_back("-filter:a");
-  args.push_back(o.preserve_pitch ? atempoFilter(speed)
-                                  : varispeedFilter(speed));
+  args.push_back(soundTiming(window, lead) +
+                 (o.preserve_pitch ? atempoFilter(speed)
+                                   : varispeedFilter(speed)));
 
   switch (o.format) {
     case ExportFormat::Mp4Hevc:
@@ -920,9 +1007,16 @@ double printedDuration(const std::string& text) {
 int runExport(const detail::CancellationFlag& cancellation,
               const std::filesystem::path& ffmpeg, const EditOptions& options,
               std::string& message) {
+  ExportSource source;
+  if (options.in_seconds > 0.001 && !exportUsesStreamCopy(options)) {
+    std::string printed;
+    runProcessCommand(cancellation, inspectExportProcess(ffmpeg, options),
+                      &printed);
+    source = parseExportSource(printed);
+  }
   std::string log;
   const int code = runProcessCommand(
-      cancellation, buildExportProcess(ffmpeg, options), &log);
+      cancellation, buildExportProcess(ffmpeg, options, source), &log);
   if (code != 0) return code;
 #ifndef _WIN32  // No captured output there yet, so nothing to judge by.
   std::string reopened;

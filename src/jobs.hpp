@@ -178,8 +178,21 @@ ChildOutcome superviseChildGroup(pid_t child,
 
 std::string atempoFilter(double speed);
 std::string varispeedFilter(double speed);
+
+// What an export has to know about its source before the command is built.
+struct ExportSource {
+  // How long before In the picture showing at In first appeared, in source
+  // seconds. A still screen recording has no new frame at In.
+  double picture_lead = 0.0;
+};
+// Reads the text of the command inspectExportProcess builds.
+ExportSource parseExportSource(const std::string& printed);
+ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
+                                    const EditOptions& options);
+
 ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
-                                  const EditOptions& options);
+                                  const EditOptions& options,
+                                  const ExportSource& source = {});
 
 // Export transactions encode into a reserved same-directory file, then use a
 // single filesystem replacement only after a non-empty result is verified.
