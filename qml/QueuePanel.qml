@@ -232,9 +232,11 @@ FocusScope {
                 break;
             }
         }
-        Keys.onPressed: event => {
-            const moving = (event.modifiers & (Qt.ControlModifier | Qt.AltModifier)) !== 0;
-            switch (event.key) {
+        Keys.onPressed: event => { event.accepted = handleListKey(event.key, event.modifiers); }
+
+        function handleListKey(key, modifiers) {
+            const moving = (modifiers & (Qt.ControlModifier | Qt.AltModifier)) !== 0;
+            switch (key) {
             case Qt.Key_Up:
                 if (moving)
                     panel.moveSelected(-1);
@@ -265,9 +267,9 @@ FocusScope {
                 panel.closeRequested();
                 break;
             default:
-                return;
+                return false;
             }
-            event.accepted = true;
+            return true;
         }
 
         delegate: Item {

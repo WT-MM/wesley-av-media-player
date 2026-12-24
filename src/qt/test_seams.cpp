@@ -21,7 +21,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
-#include <QKeyEvent>
 #include <QNativeGestureEvent>
 #include <QPointingDevice>
 #include <QKeySequence>
@@ -542,14 +541,6 @@ constexpr Verb kVerbs[] = {
            bar->setProperty("suppressed", false);
        }
      }},
-    // key:<i>:<K>: deliver a bare key to the QML stage.
-    {QLatin1StringView("key"), [](const VerbContext &c) {
-       if (PlayerWindow *window = c.window())
-         if (auto *stage = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("videoStage"))) {
-           QKeyEvent event(QEvent::KeyPress, c.fields.value(2).at(0).unicode(), Qt::NoModifier);
-           QCoreApplication::sendEvent(stage, &event);
-         }
-     }},
     // windowkey:<i>:<Key>: a key through the window's shortcut map, the way
     // the Cocoa plugin delivers one (e.g. windowkey:0:Space). The window gets
     // Qt's focus only; the app is never activated.
@@ -905,9 +896,10 @@ constexpr Verb kVerbs[] = {
          done = list != nullptr && list->isVisible();
          if (done) {
            list->forceActiveFocus();
-           QKeyEvent press(QEvent::KeyPress, key.key(), key.keyboardModifiers());
-           QCoreApplication::sendEvent(list, &press);
-           done = press.isAccepted();
+           QVariant handled;
+           done = QMetaObject::invokeMethod(list, "handleListKey", Q_RETURN_ARG(QVariant, handled),
+                      Q_ARG(QVariant, int(key.key())), Q_ARG(QVariant, int(key.keyboardModifiers()))) &&
+                  handled.toBool();
          }
        } else {
          qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no queue op" << op;
@@ -1021,7 +1013,8 @@ constexpr Verb kVerbs[] = {
 
 const Verb *findVerb(QStringView text) {
   const qsizetype colon = text.indexOf(QLatin1Char(':'));
-  const QStringView head = colon < 0 ? text : text.first(colon);
+  QStringView head = colon < 0 ? text : text.first(colon);
+  if (head == u"key") head = u"stagekey";
   for (const Verb &verb : kVerbs)
     if (head == verb.name)
       return &verb;
