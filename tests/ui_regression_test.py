@@ -117,6 +117,19 @@ elif case == 'replace_resume':
           'Next replaces a playing short movie')
     check(incoming['source'] == media.name and incoming['pos'] >= 12,
           'Next restores the incoming bookmark against its own duration')
+elif case == 'replace_audio':
+    dual = root / 'dual.wmv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(fallback), '-f', 'lavfi', '-i',
+                    'anullsrc=r=48000:cl=stereo', '-map', '0:v', '-map', '1:a', '-map', '1:a',
+                    '-c:v', 'copy', '-c:a', 'wmav2', '-shortest', str(dual)], check=True)
+    home = root / 'replace-audio'
+    state = home / 'Library/Application Support/WAM/state.tsv'
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(f'memory "{dual.resolve()}" 1 0 0 0 0 -1 0 ""\n')
+    _, reports, _ = run(case, fallback, f'report@1500,load:0:{dual}@50,report@2000', home=home)
+    before, after = of(reports, 'test_audio')
+    check(before['count'] == 0 and after['count'] == 2 and after['active'] == 1,
+          'Remembered audio is selected using the incoming mpv inventory')
 elif case == 'failed':
     _, reports, _ = run(case, root/'garbage.mp4', f'report@1800,menu@1,load:0:{media}@50,report@3000')
     rows = windows(reports)
