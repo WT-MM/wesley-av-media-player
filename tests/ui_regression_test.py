@@ -593,8 +593,10 @@ elif case == 'screenshot':
               f'{route}: two screenshots, the second never overwriting the first: {names}')
         check(not list(shots.glob('.wam-screenshot-*')), f'{route}: no staging file left behind')
         saved = [n['notice'] for n in notices(reports) if n['notice'].startswith('Screenshot')]
-        check(saved[:2] == ['Screenshot saved — ' + n for n in names] and saved[2] == 'Screenshot copied',
+        check(saved[:2] == [f'Screenshot saved to {shots.name} — {n}' for n in names] and saved[2] == 'Screenshot copied',
               f'{route}: each outcome is a notice: {saved}')
+        offered = [n['action'] for n in notices(reports) if n['notice'].startswith('Screenshot')]
+        check(offered[:3] == ['showScreenshot', 'showScreenshot', ''], f'{route}: a saved one can be shown in Finder: {offered}')
         clip = of(reports, 'test_clipboard')
         check(clip and clip[0]['width'] == 320 and clip[0]['height'] == 180, f'{route}: clipboard image {clip}')
         width_height = subprocess.run([a.ffmpeg.replace('ffmpeg', 'ffprobe'), '-v', 'error', '-select_streams', 'v',

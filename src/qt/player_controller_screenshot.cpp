@@ -116,7 +116,9 @@ void PlayerController::deliverScreenshot(const QImage &image, bool copy,
   if (path.isEmpty())
     return setLastNotice(QStringLiteral("Screenshot not saved: ") + why);
   last_screenshot_path_ = path;
-  setLastNotice(QStringLiteral("Screenshot saved — ") + QFileInfo(path).fileName());
+  const QFileInfo saved(path);
+  announce(QStringLiteral("Screenshot saved to %1 — %2").arg(saved.dir().dirName(), saved.fileName()),
+           QStringLiteral("showScreenshot"));
 }
 
 } // namespace wam::qt

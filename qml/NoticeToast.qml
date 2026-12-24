@@ -13,12 +13,16 @@ Item {
     property bool shown: false
     // One thing to do about it ("Start Over"); empty for a plain notice.
     property string actionText: ""
+    property real availableWidth: Infinity
     readonly property bool actionFocused: action.activeFocus
     // The pointer or the keyboard is on the action: not the moment to fade.
     readonly property bool held: action.hovered || action.activeFocus
 
     signal dismissed
     signal actionTriggered
+
+    Accessible.role: Accessible.Grouping
+    Accessible.name: "Notice"
 
     width: card.width
     height: card.height
@@ -44,14 +48,16 @@ Item {
         color: appHost.reduceTransparency ? "#1b1b1e" : "#d51b1b1e"
         border.width: appHost.increaseContrast ? 1 : 0
         border.color: "#a0ffffff"
-        width: label.width + 32 + (action.visible ? action.width : 0)
+        // The text as wrapped, not the width it was given to wrap in.
+        readonly property real extraWidth: 32 + (action.visible ? action.width : 0)
+        width: Math.ceil(label.contentWidth) + extraWidth
         height: label.height + 20
 
         Text {
             id: label
-            x: 16
+            x: 16 - (width - Math.ceil(contentWidth)) / 2
             y: 10
-            width: Math.min(360, implicitWidth)
+            width: Math.min(360, implicitWidth, root.availableWidth - card.extraWidth)
             text: root.text
             color: "#ffffff"
             font.pixelSize: 12

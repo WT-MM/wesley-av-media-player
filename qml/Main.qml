@@ -184,7 +184,9 @@ ApplicationWindow {
     property var noticeAction: null
     readonly property var noticeActions: ({
         startOver: { text: "Start Over", run: () => root.actions.seekToStart.trigger() },
-        chooseSubtitle: { text: "Choose Another…", run: () => root.actions.loadSubtitles.trigger() }
+        chooseSubtitle: { text: "Choose Another…", run: () => root.actions.loadSubtitles.trigger() },
+        showScreenshot: revealInFinderSupported && root.windowChrome
+            ? { text: "Show in Finder", run: () => root.windowChrome.revealInFinder(root.controller.lastScreenshot()) } : null
     })
     property bool noticeVisible: false
     // The window's real AppKit titlebar height, read from the NSWindow once
@@ -2040,6 +2042,7 @@ ApplicationWindow {
             // Above the transport's default resting place regardless of
             // where the user has dragged it -- see defaultTransportY().
             anchors.bottomMargin: stage.height - root.defaultTransportY() + 14
+            availableWidth: stage.width - 24
             text: root.noticeText
             actionText: root.noticeAction ? root.noticeAction.text : ""
             shown: root.noticeVisible
