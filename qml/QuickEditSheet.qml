@@ -53,7 +53,7 @@ FocusScope {
         case 3:
             if (sheet.player.exportStreamCopies)
                 return "Copied, not re-encoded: near-instant and lossless, with every audio and subtitle track. The trim start snaps back to the nearest keyframe before your In point; the Out point is exact." + (sheet.player.trimIn > 0 ? " Chapters are kept only when In is at the start." : "");
-            return "A copy is not possible with a retime or a crop, because neither can be done without new pixels — this will re-encode to H.264 in an MKV. Set speed to 1× and clear the crop for the instant lossless copy." + leavesOut;
+            return "A copy is not possible with a retime, a crop, or a rotated or flipped picture, because none can be done without new pixels — this will re-encode to H.264 in an MKV. Set speed to 1×, clear the crop and undo View > Rotate or Flip for the instant lossless copy." + leavesOut;
         case 4:
             return "Palette-optimised for far better colour than a default GIF. Capped at " + sheet.gifSecondsCap + " s, " + sheet.gifFpsCap + " fps and " + sheet.gifWidthCap + " px wide, and silent — GIF carries no audio or subtitles.";
         default:

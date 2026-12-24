@@ -585,11 +585,13 @@ const char* exportFormatExtension(ExportFormat format) {
 
 bool exportUsesStreamCopy(const EditOptions& options) {
   if (options.format != ExportFormat::MkvCopy) return false;
-  // Copying never decodes, so it can neither retime nor crop. There is no
-  // partial version of this: either both are absent and the export is a pure
-  // remux, or the request needs pixels and a re-encode is the honest answer.
+  // Copying never decodes, so it can neither retime nor change the picture.
+  // There is no partial version of this: either nothing is asked for and the
+  // export is a pure remux, or the request needs pixels and a re-encode is the
+  // honest answer.
   if (std::abs(options.speed - 1.0) > 1e-9) return false;
-  return !options.crop.active();
+  return !options.crop.active() && options.rotation == 0 &&
+         !options.flip_horizontal && !options.flip_vertical;
 }
 
 std::string cropFilter(const CropRect& crop) {
@@ -672,6 +674,22 @@ ExportSource parseExportSource(const std::string& printed) {
 }
 
 namespace {
+
+// The picture as it is on screen: turned, mirrored, then cropped. FFmpeg has
+// already applied the rotation stored in the file. Each filter ends in ','.
+std::string pictureShape(const EditOptions& o) {
+  std::string chain;
+  switch (o.rotation) {
+    case 90: chain = "transpose=clock,"; break;
+    case 180: chain = "hflip,vflip,"; break;
+    case 270: chain = "transpose=cclock,"; break;
+    default: break;
+  }
+  if (o.flip_horizontal) chain += "hflip,";
+  if (o.flip_vertical) chain += "vflip,";
+  const std::string crop = cropFilter(o.crop);
+  return chain + (crop.empty() ? "" : crop + ",");
+}
 
 // How a subtitle track goes into Matroska: as it is, converted to plain text
 // with its times, or (empty) not at all.
@@ -767,7 +785,6 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   const double speed = std::clamp(o.speed, 0.0625, 16.0);
   const bool copy = exportUsesStreamCopy(o);
   const bool gif = o.format == ExportFormat::Gif;
-  const std::string crop = cropFilter(o.crop);
   ProcessCommand command;
   command.executable = ffmpeg;
   auto& args = command.arguments;
@@ -810,8 +827,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     // which is why this branch builds the whole chain itself.
     std::ostringstream chain;
     chain << "[0:v]" << pictureTiming(window, lead, speed);
-    if (!crop.empty()) chain << crop << ',';
-    chain << pictureRetime(lead, speed) << ','
+    chain << pictureShape(o) << pictureRetime(lead, speed) << ','
           << "fps=" << kGifFramesPerSecond << ":start_time=0,"
           // Scale AFTER the crop, never before: cropping a scaled frame would
           // map the rectangle to the wrong source pixels. -2 keeps the aspect
@@ -876,8 +892,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   // Crop BEFORE anything that changes geometry. Nothing here scales, but the
   // ordering is the rule the GIF branch also follows and the one a future
   // scale step must not break.
-  args.push_back(pictureTiming(window, lead, speed) +
-                 (crop.empty() ? "" : crop + ",") + pictureRetime(lead, speed));
+  args.push_back(pictureTiming(window, lead, speed) + pictureShape(o) +
+                 pictureRetime(lead, speed));
   args.emplace_back("-filter:a");
   args.push_back(soundTiming(window, lead) +
                  (o.preserve_pitch ? atempoFilter(speed)
@@ -907,7 +923,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
       args.insert(args.end(), {"-c:a", "libopus", "-b:a", "128k"});
       break;
     case ExportFormat::MkvCopy:
-      // MkvCopy that reached here needs pixels (a retime or a crop), so it is
+      // MkvCopy that reached here needs pixels (exportUsesStreamCopy), so it is
       // an MKV RE-ENCODE. Same video settings as the default preset; Matroska
       // takes AAC happily and has no faststart concept.
       args.insert(args.end(), {"-c:v", "h264_videotoolbox", "-allow_sw", "1",

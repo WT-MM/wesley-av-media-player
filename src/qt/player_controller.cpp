@@ -2325,6 +2325,9 @@ bool PlayerController::exportStreamCopies() const {
   probe.format = export_format_;
   probe.speed = export_speed_;
   probe.crop = crop_;
+  probe.rotation = video_rotation_;
+  probe.flip_horizontal = video_flip_h_;
+  probe.flip_vertical = video_flip_v_;
   return ::wam::exportUsesStreamCopy(probe);
 }
 
@@ -2452,6 +2455,9 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
   options.prefer_hardware_encoder = true;
   options.format = export_format_;
   options.crop = crop_;
+  options.rotation = video_rotation_;
+  options.flip_horizontal = video_flip_h_;
+  options.flip_vertical = video_flip_v_;
   // The list is in file order, like FFmpeg's. In a transport stream with
   // several programs it holds only the playing one's tracks, so a later
   // program would need mapping by stream id instead.

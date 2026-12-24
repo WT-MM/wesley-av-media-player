@@ -16,6 +16,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <array>
 #include <clocale>
 #include <cmath>
 #include <cstdint>
@@ -567,6 +568,75 @@ void chapters() {
   }
 }
 
+// The brightness of a file's first picture in four corners, row by row.
+std::vector<int> corners(const fs::path& file) {
+  const std::string raw = contents(make("corners.raw", {"-i", file.string(), "-map", "0:v:0",
+      "-vf", "scale=2:2:flags=area,format=gray", "-frames:v", "1", "-f", "rawvideo"}));
+  std::vector<int> values;
+  for (const char value : raw) values.push_back(static_cast<unsigned char>(value));
+  return values;
+}
+
+// 7. View > Rotate and Flip, with and without a crop drawn on the result.
+void turned() {
+  // Corners from dark to bright: 1 2 / 3 4.
+  const fs::path upright = make("corners.mp4", {"-f", "lavfi", "-i",
+      "color=0x202020:s=160x96:r=10:d=1,drawbox=80:0:80:48:0x606060:fill,"
+      "drawbox=0:48:80:48:0xa0a0a0:fill,drawbox=80:48:80:48:0xe0e0e0:fill",
+      "-c:v", "mpeg4", "-q:v", "2"});
+  const fs::path phone = make("phone.mp4", {"-display_rotation", "90", "-i", upright.string(),
+      "-c", "copy"});
+  const auto rank = [](int level) { return level < 64 ? 1 : level < 128 ? 2 : level < 192 ? 3 : 4; };
+  using Picture = std::array<int, 4>;
+  const auto check = [&](PlayerController& controller, const Picture& wanted, bool sideways,
+                         const std::string& what) {
+    const fs::path out = directory / ("turned" + controller.exportFileSuffix().toStdString());
+    expect(exportFrom(controller, out), what + " saves: " + controller.lastError().toStdString());
+    const std::string size = probe(out, "stream=width,height", "v:0");
+    expect(size == (sideways ? "96\n160\n" : "160\n96\n"), what + ": size " + size);
+    const auto levels = corners(out);
+    expect(levels.size() == 4 && rank(levels[0]) == wanted[0] && rank(levels[1]) == wanted[1] &&
+               rank(levels[2]) == wanted[2] && rank(levels[3]) == wanted[3],
+           what + ": the exported corners are the ones on screen");
+    // The corner chosen on screen is the corner exported.
+    controller.setCrop(0.5, 0.0, 0.5, 0.5);
+    expect(exportFrom(controller, out), what + " cropped saves");
+    const auto cropped = corners(out);
+    expect(cropped.size() == 4 && rank(cropped[0]) == wanted[1] && rank(cropped[3]) == wanted[1],
+           what + ": a crop exports the part it was drawn on");
+  };
+  for (const fs::path& source : {upright, phone}) {
+    for (int turns = 0; turns < 4; ++turns) {
+      for (int flips = 0; flips < 4; ++flips) {
+        PlayerController controller;
+        hold(controller, source, 1.0);
+        controller.rotateVideo(turns);
+        if (flips & 1) controller.flipVideo(true);
+        if (flips & 2) controller.flipVideo(false);
+        // The formats share the filters: each gets some of the sixteen.
+        controller.setExportFormat(source == phone ? 0 : (turns + flips) % 5);
+        Picture shown = {1, 2, 3, 4};
+        // The phone's clip already plays turned to the left.
+        for (int turn = 0; turn < turns + (source == phone ? 3 : 0); ++turn)
+          shown = {shown[2], shown[0], shown[3], shown[1]};
+        if (flips & 1) shown = {shown[1], shown[0], shown[3], shown[2]};
+        if (flips & 2) shown = {shown[2], shown[3], shown[0], shown[1]};
+        check(controller, shown, (turns + (source == phone ? 1 : 0)) % 2 == 1,
+              source.filename().string() + " turned " + std::to_string(turns) + ", flips " +
+                  std::to_string(flips) + ", format " + std::to_string(controller.exportFormat()));
+      }
+    }
+  }
+  PlayerController controller;
+  controller.setExportFormat(static_cast<int>(ExportFormat::MkvCopy));
+  int changes = 0;
+  QObject::connect(&controller, &PlayerController::exportStreamCopiesChanged, [&] { ++changes; });
+  const bool before = controller.exportStreamCopies();
+  controller.flipVideo(true);
+  expect(before && !controller.exportStreamCopies() && changes > 0,
+         "the sheet hears that a flipped picture cannot be copied");
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
@@ -575,6 +645,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"silence", silence},
     {"tracks", tracks},
     {"chapters", chapters},
+    {"turned", turned},
 };
 
 }  // namespace

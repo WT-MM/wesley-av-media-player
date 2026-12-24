@@ -66,6 +66,11 @@ struct EditOptions {
   // Which of the source's audio tracks a re-encode uses, counted from 0. A
   // stream copy keeps them all.
   int audio_track = 0;
+  // How the picture is turned on screen: clockwise by a multiple of 90, then
+  // mirrored. The crop rectangle is a part of the picture after both.
+  int rotation = 0;
+  bool flip_horizontal = false;
+  bool flip_vertical = false;
 };
 
 // The filename extension the muxer for `format` is selected by. FFmpeg picks
@@ -74,8 +79,8 @@ struct EditOptions {
 [[nodiscard]] const char* exportFormatExtension(ExportFormat format);
 
 // True when the request can be satisfied without re-encoding a single frame.
-// Stream copy cannot retime and cannot crop, because it never decodes; those
-// two conditions are the whole rule.
+// Stream copy cannot retime, crop, turn or mirror, because it never decodes;
+// those conditions are the whole rule.
 //
 // CAVEAT that must reach the user, not just this header: a copied trim starts
 // at the nearest keyframe at or before the in point, because the first packet
