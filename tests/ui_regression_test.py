@@ -151,6 +151,18 @@ elif case == 'same_source_subdrop':
     first, second = of(reports, 'test_subtitles')
     check(first['text'] == 'A subtitle near the bottom' and second['count'] == 0,
           'Explicit subtitles on a same-file drop belong only to that open')
+elif case == 'external_subtitle_memory':
+    home = root / 'external-sub-home'
+    shutil.rmtree(home, ignore_errors=True)
+    adjacent = media.with_suffix('.srt')
+    other = root / 'elsewhere' / adjacent.name
+    other.parent.mkdir(exist_ok=True)
+    adjacent.write_text((root / 'cue.srt').read_text())
+    other.write_text(adjacent.read_text().replace('A subtitle near the bottom', 'Explicit choice'))
+    _, saved, _ = run(case + '-save', media, f'subsload:0:{other}@1500,report@400', ms=2500, home=home)
+    _, opened, _ = run(case + '-open', media, 'report@1500', ms=2100, home=home)
+    check(all(of(rows, 'test_subtitles')[0]['text'] == 'Explicit choice' for rows in (saved, opened)),
+          'Reopening restores the chosen file even with an identically named adjacent subtitle')
 elif case == 'failed':
     _, reports, _ = run(case, root/'garbage.mp4', f'report@1800,menu@1,load:0:{media}@50,report@3000')
     rows = windows(reports)

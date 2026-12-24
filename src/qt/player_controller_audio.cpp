@@ -341,6 +341,7 @@ void PlayerController::restoreRememberedSubtitle() {
     selectSubtitleTrack(SubtitleSources::kOffId);
     return;
   }
+  const auto file = std::filesystem::path(pending_memory_->key).parent_path() / memory.subtitle_file;
   int embedded = 0;
   for (const SubtitleSources::Source &candidate : subtitles_->sources()) {
     const bool match =
@@ -348,11 +349,18 @@ void PlayerController::restoreRememberedSubtitle() {
             ? candidate.origin == SubtitleSources::Origin::Embedded &&
                   embedded++ == memory.subtitle_index
             : candidate.origin == SubtitleSources::Origin::External &&
-                  candidate.filePath.filename().string() == memory.subtitle_file;
+                  candidate.filePath == file;
     if (match) {
       selectSubtitleTrack(candidate.id);
       return;
     }
+  }
+  if (memory.subtitle == Kind::File) {
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(file, error) ||
+        !attachSubtitleSource(file, static_cast<int>(SubtitleSources::Origin::External), {}))
+      selectSubtitleTrack(SubtitleSources::kOffId);
+    return;
   }
   // Gone (the sidecar was deleted, the file was re-muxed): the file's own
   // default stands, and the next change is what gets remembered.
@@ -377,7 +385,9 @@ void PlayerController::restoreRememberedSubtitle() {
         } else if (candidate.origin == SubtitleSources::Origin::External &&
                    !candidate.filePath.empty()) {
           memory.subtitle = ::wam::FileMemory::Subtitle::File;
-          memory.subtitle_file = candidate.filePath.filename().string();
+          const auto folder = std::filesystem::path(memoryKey(source_)).parent_path();
+          memory.subtitle_file = (candidate.filePath.parent_path() == folder
+                                      ? candidate.filePath.filename() : candidate.filePath).generic_string();
         }
         break;
       }

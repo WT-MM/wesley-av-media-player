@@ -57,7 +57,7 @@ struct FileMemory {
     Off = 1,
     // The `subtitle_index`-th track the file itself carries.
     Embedded = 2,
-    // A subtitle file beside the media, by file name (`subtitle_file`).
+    // A filename beside the media, or an absolute path to an external subtitle.
     File = 3,
   };
   // Audio track ordinal in the file, and the native backend's id for it
