@@ -687,6 +687,11 @@ std::string pictureRetime(double lead, double speed) {
          formatNumber(speed);
 }
 
+// FFmpeg 9.1's AAC encoder can spin for ever on a mono track that falls to
+// digital silence, and the export then never ends. An offset 100 dB below
+// full scale, which nobody can hear, keeps it off that path.
+constexpr char kNeverQuiteSilent[] = ",dcshift=shift=0.00001";
+
 // Everything the sound needs before it is retimed: the part from In to Out.
 std::string soundTiming(double window, double lead) {
   std::string chain;
@@ -784,7 +789,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   args.emplace_back("-filter:a");
   args.push_back(soundTiming(window, lead) +
                  (o.preserve_pitch ? atempoFilter(speed)
-                                   : varispeedFilter(speed)));
+                                   : varispeedFilter(speed)) +
+                 (o.format == ExportFormat::WebmVp9 ? "" : kNeverQuiteSilent));
 
   switch (o.format) {
     case ExportFormat::Mp4Hevc:

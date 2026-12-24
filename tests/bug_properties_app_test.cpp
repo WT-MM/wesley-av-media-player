@@ -418,7 +418,8 @@ void exportAudioRetimeIsAPlainFilterChain() {
     const auto audio = std::find(command.arguments.begin(),
                                  command.arguments.end(), "-filter:a");
     return audio != command.arguments.end() && audio + 1 != command.arguments.end() &&
-           (*(audio + 1)).ends_with("," + (options.preserve_pitch ? tempo : vari));
+           ("," + *(audio + 1) + ",").find("," + (options.preserve_pitch ? tempo : vari) + ",") !=
+               std::string::npos;
   });
 }
 

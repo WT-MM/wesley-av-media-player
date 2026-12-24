@@ -364,10 +364,37 @@ void variableRate() {
              std::to_string(pictureTimes(options.output).size()));
 }
 
+// 20. Beeps with nothing at all between them, which FFmpeg 9.1's AAC encoder
+// never finished.
+void silence() {
+  const fs::path clip = make("silence.mkv", {"-f", "lavfi", "-i", "color=black:s=160x90:r=10:d=12",
+      "-f", "lavfi", "-i",
+      "aevalsrc='0.5*sin(2*PI*880*t)*(between(t,4,4.1)+between(t,8,8.1))':s=48000:d=12",
+      "-c:v", "mpeg4", "-c:a", "pcm_s16le"});
+  for (const double in : {0.5, 1.0, 1.3, 2.1}) {
+    EditOptions options;
+    options.input = clip;
+    options.output = directory / "out.mp4";
+    options.in_seconds = in;
+    options.out_seconds = 12.0;
+    wam::BackgroundJob job;
+    require(job.startExport("export", ffmpeg, options), "export did not start");
+    const bool ended = waitUntil([&] { return job.finished(); }, std::chrono::seconds(45));
+    expect(ended, "an export of silence ends, from " + std::to_string(in));
+    if (!ended) job.cancel();
+    job.wait();
+    if (ended) {
+      expect(job.succeeded(), job.message());
+      expectTimes(beeps(options.output), {4.0 - in, 8.0 - in}, 0.03, "beeps in silence");
+    }
+  }
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
     {"variable_rate", variableRate},
+    {"silence", silence},
 };
 
 }  // namespace
