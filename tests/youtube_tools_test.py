@@ -33,6 +33,7 @@ import wam_launch  # noqa: E402
 
 parser = argparse.ArgumentParser()
 parser.add_argument('app', type=pathlib.Path)
+parser.add_argument('--ffmpeg', default='ffmpeg')
 args = parser.parse_args()
 app = args.app.resolve()
 executable = next((app / 'Contents/MacOS').iterdir())
@@ -150,16 +151,18 @@ with tempfile.TemporaryDirectory(prefix='wam-youtube-tools-') as root:
             Fake.routes[DENO + name + '.sha256sum'] = f'{sha(deno)}  {name}\n'.encode()
         Fake.hits = []
 
-    def launch(name, consent='accept', quit_ms=9000, **extra):
+    def launch(name, consent='accept', quit_ms=9000, sources=None, **extra):
         home = root / name
         home.mkdir(exist_ok=True)
         Fake.hits = []
         log = home / 'fake.log'
         env = wam_launch.seam_env(home, WAM_TEST_QUIT_AFTER_MS=quit_ms, WAM_TEST_NOTICE_TRACE=1,
-                                  WAM_TEST_NO_SYSTEM_TOOLS=1, WAM_TEST_DOWNLOAD_CONSENT=consent,
+                                  WAM_TEST_NO_SYSTEM_TOOLS=1, WAM_TEST_DOWNLOAD_CONSENT=consent, QT_QPA_PLATFORM='cocoa',
                                   WAM_TEST_TOOLS_URL=base, CURL_CA_BUNDLE=str(cert),
                                   FAKE_LOG=str(log), FAKE_JSON=str(info), **extra)
-        code, text = wam_launch.run(executable, [f'https://www.youtube.com/watch?v={VIDEO}'], env,
+        if sources is None:
+            sources = [f'https://www.youtube.com/watch?v={VIDEO}']
+        code, text = wam_launch.run(executable, sources, env,
                                     home / 'stderr.log', quit_ms / 1000 + 30)
         check(code == 0, f'{name}: WAM exits cleanly ({code})')
         errors = [r.get('error', '') for r in wam_launch.records(text) if r.get('record') == 'notice_state']
@@ -284,6 +287,75 @@ with tempfile.TemporaryDirectory(prefix='wam-youtube-tools-') as root:
     order = [r.split()[0] + (' -U' if ' -U' in r else ' -J') for r in runs if ' -U' in r or ' -J ' in f' {r} ']
     check(order == ['v1 -J', 'v1 -U', 'v2 -J'], f'retry once: no second update ({order})')
     check('Could not open this YouTube video' in errors, f'retry once: the error is shown ({errors!r})')
+
+    # Play the extractor's answer from a plain HTTP loopback media server.
+    # The second launch reopens the very same watch URL via a cached file.
+    watch = f'https://www.youtube.com/watch?v={VIDEO}'
+    serve(v1_good)
+    clip = root / 'next.mkv'
+    subtitle = root / 'caption.srt'
+    subtitle.write_text('1\n00:00:00,000 --> 00:00:19,900\nLocal caption\n')
+    subprocess.run([args.ffmpeg, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                    'color=black:size=160x90:rate=12', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono',
+                    '-i', str(subtitle), '-t', '20', '-map', '0:v', '-map', '1:a', '-map', '1:a',
+                    '-map', '2:s', '-c:v', 'libx264', '-c:a', 'pcm_s16le', '-c:s', 'srt',
+                    '-metadata:s:s:0', 'language=eng', str(clip)], check=True, timeout=60)
+    Fake.routes['video.mkv'] = clip.read_bytes()
+    media_server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Fake)
+    threading.Thread(target=media_server.serve_forever, daemon=True).start()
+    metadata = json.loads(info.read_text())
+    metadata.update(duration=20, chapters=[{'start_time': 0, 'title': 'Opening'},
+                                           {'start_time': 8, 'title': 'Second chapter'}])
+    metadata['formats'][0]['url'] = f'http://127.0.0.1:{media_server.server_port}/video.mkv'
+    info.write_text(json.dumps(metadata))
+
+    def rows(log, kind):
+        return [r for r in wam_launch.records(log) if r.get('record') == 'test_' + kind]
+
+    home = root / 'playback'
+    state_dir = home / 'Library/Application Support/WAM'
+    state_dir.mkdir(parents=True)
+    state = state_dir / 'state.tsv'
+    state.write_text('youtube_cache 0\nremember_queue 1\n')
+    _, text, _, runs = launch('playback', quit_ms=10000, sources=[watch + '&t=8'],
+                              WAM_TEST_WINDOW_SCRIPT='pause:0@4500,nowplaying@500,menu@1,'
+                                                     'action:0:subtitleDelayLater@1,report@500')
+    first = rows(text, 'window')
+    check(first and 8 <= first[-1]['pos'] < 15, 'the stream honors its link offset')
+    check(any(r['title'] == 'Fake video' for r in rows(text, 'nowplaying')), 'stream title in Now Playing')
+    check(any(r['titles'] == ['Opening', 'Second chapter'] for r in rows(text, 'chapters')),
+          'the stream exposes the extractor chapters')
+    check(any(r['title'] == 'File > Open Recent' and 'Fake video' in r['items'] for r in rows(text, 'menu')),
+          'Open Recent shows the resolved title')
+    saved = state.read_text()
+    check(all(f'{record} "{watch}"' in saved for record in ('queue', 'memory', 'position')) and '.edl' not in saved,
+          'queue, memory and resume use the watch URL')
+    check(not any('--cookies' in run for run in runs), 'no cookie arguments in a default open')
+    media_server.shutdown()
+    media_server.server_close()
+
+    cache = home / 'Library/Caches/Wesley Maa/WAM/YouTube'
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / f'{VIDEO}.mkv').write_bytes(clip.read_bytes())
+    (cache / f'{VIDEO}.title').write_text('Fake video')
+    # Cache eviction is enabled on launch; enable keeping the staged copy.
+    state.write_text(state.read_text().replace('youtube_cache 0', 'youtube_cache 1'))
+    _, text, _, _ = launch('playback', quit_ms=12500, sources=[],
+                           WAM_TEST_WINDOW_SCRIPT='menu@600,menuclick:Open Recent>Fake video@1,'
+                               'pip:0@1700,pause:0@1,report@400,nowplaying@1,menu@1,'
+                               'menuclick:Track 2@10,menuclick:English@1400,report@600,'
+                               f'drop:0:{watch};{clip}@1,gototime:0:18@2000,play:0@200,report@3500,nowplaying@1')
+    windows = rows(text, 'window')
+    check(len(windows) == 3 and windows[0]['pip'] and 7 <= windows[0]['pos'] < 18,
+          'Open Recent reopens the cached video in PiP at the stream resume point')
+    check(any(abs(r['delay'] - 0.1) < 0.001 for r in rows(text, 'subtitles')),
+          'subtitle delay follows the video from the stream to its cached copy')
+    check(len(rows(text, 'audio')) >= 2 and rows(text, 'audio')[1]['active'] == 1 and
+          rows(text, 'subtitles')[1]['active'] != -1, 'audio and subtitle menu selections work in PiP')
+    check(windows and windows[-1]['pip'] and windows[-1]['source'] == clip.name and
+          rows(text, 'queue')[-1]['current'] == 1, 'EOF advances the mixed queue inside the same PiP window')
+    check([r['title'] for r in rows(text, 'nowplaying')] == ['Fake video', clip.name],
+          'Now Playing follows the cached video and its successor')
 
     server.shutdown()
 

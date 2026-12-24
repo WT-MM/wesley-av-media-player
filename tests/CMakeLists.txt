@@ -1484,7 +1484,7 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
   # WAM's own yt-dlp/Deno against a loopback fake of GitHub's release assets.
   add_test(NAME macos_youtube_tools
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/youtube_tools_test.py"
-      "$<TARGET_BUNDLE_DIR:wam>")
+      "$<TARGET_BUNDLE_DIR:wam>" --ffmpeg "${WAM_TEST_FFMPEG}")
   set_tests_properties(macos_youtube_tools PROPERTIES TIMEOUT 400 RUN_SERIAL TRUE LABELS gui)
 endif()
 
