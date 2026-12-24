@@ -187,6 +187,15 @@ with tempfile.TemporaryDirectory(prefix='wam-youtube-playback-') as root:
     check([pathlib.Path(r['captions']).parent.name for r in rows(text, 'outputs')] == ['Movies'],
           'download: a cached file opened by its path still suggests Movies')
 
+    # A video that cannot fit the limit is not downloaded, and what is cached stays.
+    home, cache = new_home('limit', 'youtube_cache_mb 500\n')
+    small = cached(cache, 'a', 'Small')
+    publish('g', 'Huge', size=600_000_000)
+    text, runs = launch(home, [watch('g')], 'report@6000', 7500)
+    check(rows(text, 'window')[-1]['pos'] > 0, 'limit: the large video streams')
+    check('download' not in runs and small.exists(),
+          f'limit: it is not downloaded and nothing is evicted for it ({runs})')
+
     server.shutdown()
 
 if failures:

@@ -179,8 +179,13 @@ struct CacheLimits {
   std::uintmax_t maxBytes = 0;
 };
 
+// The size yt-dlp's `-J` output states for the download `format` names
+// ("video+audio" or one id): `filesize`, else `filesize_approx`, a format with
+// neither counting as 0.
+[[nodiscard]] std::uintmax_t downloadBytes(const QByteArray &json, const QString &format);
+
 // Files to delete: everything not in use whose last access is older than
-// `maxAge`, then the least recently used of the rest until the total (in-use
+// `maxAge` or that is larger than `maxBytes` by itself, then the least recently used of the rest until the total (in-use
 // files included) is within `maxBytes`. Ties break on path so the answer is
 // deterministic.
 [[nodiscard]] std::vector<std::filesystem::path>

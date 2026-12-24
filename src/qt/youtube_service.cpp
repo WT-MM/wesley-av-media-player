@@ -101,6 +101,10 @@ QString lastErrorLine(const QByteArray &stderr_bytes) {
   return lines.isEmpty() ? QString() : lines.constLast().trimmed();
 }
 
+std::uintmax_t cacheLimitBytes(const AppSettings &settings) {
+  return static_cast<std::uintmax_t>(std::llround(settings.youtubeCacheLimitGb() * 1000.0)) * 1'000'000U;
+}
+
 int screenPixelHeight(const PlayerWindow &window) {
   const QScreen *screen = window.window() != nullptr
                               ? window.window()->screen()
@@ -429,24 +433,33 @@ void YouTubeService::startDownload(const youtube::Selection &selection,
   const auto ffmpeg_search = ::wam::executableSearch("FFmpeg", "ffmpeg", nullptr);
   const QString ffmpeg = QString::fromStdString(
       ::wam::resolveTool(ffmpeg_search, ::wam::toolIsExecutable).string());
-  QString format;
+  QStringList formats;
   if (!ffmpeg.isEmpty() && selection.separateAudio()) {
-    // yt-dlp's "/" is "else": the native-playable pair first, the streamed
-    // pair if that one cannot be fetched.
-    format = selection.primaryFormatId + QLatin1Char('+') + selection.audioFormatId;
-    if (!selection.nativeCacheFormat.isEmpty() &&
-        selection.nativeCacheFormat != format)
-      format = selection.nativeCacheFormat + QLatin1Char('/') + format;
+    // The native-playable pair first, the streamed pair if that one cannot
+    // be fetched.
+    formats << selection.nativeCacheFormat
+            << selection.primaryFormatId + QLatin1Char('+') + selection.audioFormatId;
   } else if (!selection.separateAudio()) {
-    format = selection.primaryFormatId;
+    formats << selection.primaryFormatId;
   } else {
-    format = selection.combinedFormatId;
+    formats << selection.combinedFormatId;
   }
-  if (format.isEmpty()) {
+  formats.removeAll(QString());
+  formats.removeDuplicates();
+  if (formats.isEmpty()) {
     qInfo().noquote() << "WAM: YouTube" << id
                       << "not cached: no FFmpeg to merge and no combined format";
     return;
   }
+  // Eviction would delete a download over the whole limit as soon as it
+  // finished. One whose size yt-dlp does not state is still tried.
+  const std::uintmax_t limit = cacheLimitBytes(manager_.settings());
+  formats.removeIf([&](const QString &format) { return youtube::downloadBytes(json, format) > limit; });
+  if (formats.isEmpty()) {
+    qInfo().noquote() << "WAM: YouTube" << id << "not cached: larger than the cache limit";
+    return;
+  }
+  const QString format = formats.join(QLatin1Char('/')); // yt-dlp's "/" is "else"
 
   // Written under a hidden work directory and moved into place only when
   // yt-dlp reports the finished file, so a cache hit is always complete.
@@ -552,9 +565,7 @@ void YouTubeService::cleanStaleWork() {
 void YouTubeService::evict() {
   const AppSettings &settings = manager_.settings();
   evictWithin(std::chrono::hours(24) * settings.youtubeKeepDays(),
-              static_cast<std::uintmax_t>(
-                  std::llround(settings.youtubeCacheLimitGb() * 1000.0)) *
-                  1'000'000U);
+              cacheLimitBytes(settings));
 }
 
 void YouTubeService::evictWithin(std::chrono::seconds max_age,

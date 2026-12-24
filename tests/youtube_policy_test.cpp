@@ -252,7 +252,19 @@ void testEviction() {
   expect(evicted.size() == 1 && evicted[0] == "a.mp4",
          "clearing (zero limits) removes everything not in use");
 
+  evicted = yt::chooseEvictions(
+      {entry("a.mp4", 400, 3h), entry("b.mp4", 400, 2h), entry("huge.mp4", 1001, 0h)}, two_days, now);
+  expect(evicted.size() == 1 && evicted[0] == "huge.mp4",
+         "a file that cannot fit goes alone, not after everything older");
+
   expect(yt::chooseEvictions({}, two_days, now).empty(), "empty cache");
+
+  const QByteArray sizes = R"({"formats":[{"format_id":"v","filesize":6000000000},)"
+                           R"({"format_id":"a","filesize":null,"filesize_approx":100.5},{"format_id":"x"}]})";
+  expect(yt::downloadBytes(sizes, QStringLiteral("v+a")) == 6'000'000'100U,
+         "a pair's download is both files, the estimate standing in for a missing size");
+  expect(yt::downloadBytes(sizes, QStringLiteral("a")) == 100U, "one format's download");
+  expect(yt::downloadBytes(sizes, QStringLiteral("x")) == 0U, "an unstated size is 0");
 }
 
 } // namespace

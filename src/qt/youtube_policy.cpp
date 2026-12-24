@@ -515,6 +515,19 @@ QByteArray edlDocument(const QUrl &video, const QUrl &audio) {
   return document;
 }
 
+std::uintmax_t downloadBytes(const QByteArray &json, const QString &format) {
+  const QStringList ids = format.split(QLatin1Char('+'));
+  double bytes = 0.0;
+  const QJsonObject root = QJsonDocument::fromJson(json).object();
+  for (const QJsonValue &value : root.value(QStringLiteral("formats")).toArray()) {
+    const QJsonObject object = value.toObject();
+    if (ids.contains(object.value(QStringLiteral("format_id")).toString()))
+      bytes += std::max(0.0, object.value(QStringLiteral("filesize"))
+                                 .toDouble(object.value(QStringLiteral("filesize_approx")).toDouble()));
+  }
+  return static_cast<std::uintmax_t>(bytes);
+}
+
 std::vector<std::filesystem::path>
 chooseEvictions(std::vector<CacheEntry> entries, const CacheLimits &limits,
                 std::chrono::system_clock::time_point now) {
@@ -526,7 +539,8 @@ chooseEvictions(std::vector<CacheEntry> entries, const CacheLimits &limits,
   std::uintmax_t total = 0;
   std::vector<const CacheEntry *> survivors;
   for (const CacheEntry &entry : entries) {
-    if (!entry.inUse && now - entry.lastAccess > limits.maxAge) {
+    if (!entry.inUse &&
+        (now - entry.lastAccess > limits.maxAge || entry.size > limits.maxBytes)) {
       evicted.push_back(entry.path);
       continue;
     }
