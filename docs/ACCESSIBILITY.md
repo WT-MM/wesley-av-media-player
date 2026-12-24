@@ -51,7 +51,8 @@ an assistive client is reading, the faded transport stays in the tree at an
 opacity of 0.001 (no visible ink; `0` would be pruned), and a press guard
 over the faded bar makes sure nothing unseen can be clicked. Keyboard or
 VoiceOver focus on a transport control holds the chrome up like a hovering
-pointer; mouse-reason focus (after a scrub) does not. Faded, the scrubber
+pointer; focus a mouse press left there (after a scrub) does not, also once
+Qt or a closing panel has handed it back (`qml_floating_controls`). Faded, the scrubber
 follows whole seconds only, so the cost is one value update per second, and
 only while a client is active.
 

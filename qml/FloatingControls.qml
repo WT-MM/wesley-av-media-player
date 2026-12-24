@@ -71,11 +71,24 @@ FocusScope {
     // Keyboard (Tab, Full Keyboard Access) or VoiceOver focus on one of this
     // bar's controls. It holds the chrome up exactly like a hovering
     // pointer: a focus ring on a control that has faded out is no focus ring.
-    // A mouse press focuses the scrubber too; that must not pin the bar
-    // forever after a scrub, so mouse-reason focus does not count.
+    // Focus a pointer press left behind (a scrub focuses the scrubber) must
+    // not pin the bar, and the focus reason alone cannot tell: Qt takes focus
+    // away as the bar fades and hands it back, for another reason, as it
+    // reappears, and so does a closing panel. So the control the pointer took
+    // is remembered until focus moves on to another one or arrives by Tab.
     readonly property Item focusedControl: Window.activeFocusItem
+    property Item pointerControl: null
     readonly property bool keyboardFocusInside: root.activeFocus && focusedControl !== null
-        && focusedControl !== root && focusedControl.focusReason !== Qt.MouseFocusReason
+        && focusedControl !== root && focusedControl !== pointerControl
+    onFocusedControlChanged: {
+        if (!root.activeFocus || focusedControl === root)
+            return;
+        const reason = focusedControl.focusReason;
+        if (reason === Qt.MouseFocusReason)
+            pointerControl = focusedControl;
+        else if (focusedControl !== pointerControl || reason === Qt.TabFocusReason || reason === Qt.BacktabFocusReason)
+            pointerControl = null;
+    }
     // Shown, as opposed to faded to nothing.
     readonly property bool shown: opacity > 0.5
     // While an assistive client reads the tree the faded bar stays in it:
@@ -276,7 +289,7 @@ FocusScope {
         property point pressInParent: Qt.point(0, 0)
 
         onPressed: mouse => {
-            root.forceActiveFocus();
+            root.forceActiveFocus(Qt.MouseFocusReason);
             originX = root.x;
             originY = root.y;
             pressInParent = root.mapToItem(root.parent, mouse.x, mouse.y);
@@ -335,8 +348,10 @@ FocusScope {
             root.interaction();
         }
         onScrubbingChanged: {
-            if (scrubbing)
+            if (scrubbing) {
+                root.pointerControl = timeline;
                 root.player.beginScrub();
+            }
             root.interaction();
         }
     }
