@@ -51,7 +51,8 @@ an assistive client is reading, the faded transport stays in the tree at an
 opacity of 0.001 (no visible ink; `0` would be pruned), and a press guard
 over the faded bar makes sure nothing unseen can be clicked. Keyboard or
 VoiceOver focus on a transport control holds the chrome up like a hovering
-pointer; mouse-reason focus (after a scrub) does not. Faded, the scrubber
+pointer; focus a mouse press left there (after a scrub) does not, also once
+Qt or a closing panel has handed it back (`qml_floating_controls`). Faded, the scrubber
 follows whole seconds only, so the cost is one value update per second, and
 only while a client is active.
 
@@ -256,10 +257,12 @@ changed.
 
 **Prefer closed captions and SDH** (`MACaptionAppearanceGetDisplayType` ==
 AlwaysOn): when a file asserts no default subtitle track, the open turns on
-one labelled SDH / CC / for the hard of hearing, or failing that one in the
-user's language (first two letters of the track language against the
-system locale, so `eng`/`en` match but `spa`/`es` do not). Without a
-matching track nothing changes. This lives in the controller's default-track
+the one in the first of the system's preferred languages that has any, taking
+a track labelled SDH / CC / for the hard of hearing before a plain one. Two-
+and three-letter codes both match (`es`, `spa`). An SDH track that does not
+state its language is the last resort; a foreign or forced one is never
+picked (`SubtitleSources::accessiblePreferredId`, `sidecar_subtitles`).
+Without a matching track nothing changes. This lives in the controller's default-track
 policy (`PlayerController::applySubtitleDefaultPolicy`), which also no longer
 leaves `captionsVisible` true with no track selected.
 

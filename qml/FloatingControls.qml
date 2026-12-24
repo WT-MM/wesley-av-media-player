@@ -71,13 +71,28 @@ FocusScope {
     // Keyboard (Tab, Full Keyboard Access) or VoiceOver focus on one of this
     // bar's controls. It holds the chrome up exactly like a hovering
     // pointer: a focus ring on a control that has faded out is no focus ring.
-    // A mouse press focuses the scrubber too; that must not pin the bar
-    // forever after a scrub, so mouse-reason focus does not count.
+    // Focus a pointer press left behind (a scrub focuses the scrubber) must
+    // not pin the bar, and the focus reason alone cannot tell: Qt takes focus
+    // away as the bar fades and hands it back, for another reason, as it
+    // reappears, and so does a closing panel. So the control the pointer took
+    // is remembered until focus moves on to another one or arrives by Tab.
     readonly property Item focusedControl: Window.activeFocusItem
+    property Item pointerControl: null
     readonly property bool keyboardFocusInside: root.activeFocus && focusedControl !== null
-        && focusedControl !== root && focusedControl.focusReason !== Qt.MouseFocusReason
-    // Shown, as opposed to faded to nothing.
-    readonly property bool shown: opacity > 0.5
+        && focusedControl !== root && focusedControl !== pointerControl
+    onFocusedControlChanged: {
+        if (!root.activeFocus || focusedControl === root)
+            return;
+        const reason = focusedControl.focusReason;
+        if (reason === Qt.MouseFocusReason)
+            pointerControl = focusedControl;
+        else if (focusedControl !== pointerControl || reason === Qt.TabFocusReason || reason === Qt.BacktabFocusReason)
+            pointerControl = null;
+    }
+    // Asked to be on screen, from the first moment of the fade-in.
+    readonly property bool wanted: revealed && !suppressed && player.hasMedia
+    // On screen or on its way in, as opposed to faded to nothing.
+    readonly property bool shown: wanted || opacity > 0.5
     // While an assistive client reads the tree the faded bar stays in it:
     // a control that leaves the tree every three seconds cannot be found
     // again. Qt reports an item at exactly zero opacity as invisible and the
@@ -152,13 +167,11 @@ FocusScope {
 
     implicitWidth: 660
     implicitHeight: compact ? 104 : 96
-    opacity: player.hasMedia && !suppressed && revealed ? 1 : fadedOpacity
-    enabled: opacity > 0.05 || interactionActive || presentForAccessibility
-        || (revealed && !suppressed && player.hasMedia)
-    // `revealed` makes it visible in the same turn, not one animation tick
+    opacity: wanted ? 1 : fadedOpacity
+    enabled: opacity > 0.05 || interactionActive || presentForAccessibility || wanted
+    // `wanted` makes it visible in the same turn, not one animation tick
     // later, so a Tab that reveals the bar can land focus in it at once.
-    visible: opacity > 0 || interactionActive || presentForAccessibility
-        || (revealed && !suppressed && player.hasMedia)
+    visible: opacity > 0 || interactionActive || presentForAccessibility || wanted
     // A group, not a toolbar: Qt's Cocoa bridge flattens toolbars away, and
     // the name is what tells a VoiceOver user where they are.
     Accessible.role: Accessible.Grouping
@@ -276,7 +289,7 @@ FocusScope {
         property point pressInParent: Qt.point(0, 0)
 
         onPressed: mouse => {
-            root.forceActiveFocus();
+            root.forceActiveFocus(Qt.MouseFocusReason);
             originX = root.x;
             originY = root.y;
             pressInParent = root.mapToItem(root.parent, mouse.x, mouse.y);
@@ -336,8 +349,10 @@ FocusScope {
             root.interaction();
         }
         onScrubbingChanged: {
-            if (scrubbing)
+            if (scrubbing) {
+                root.pointerControl = timeline;
                 root.player.beginScrub();
+            }
             root.interaction();
         }
     }
@@ -403,15 +418,17 @@ FocusScope {
             visible: !root.compact
             hoverEnabled: true
             focusPolicy: Qt.TabFocus
-            stepSize: 0.05
             Accessible.name: "Volume"
             Accessible.role: Accessible.Slider
             readonly property string accessibleValueText: root.formatVolume(root.player.volume) + (root.player.muted ? ", muted" : "")
             // The window's own Volume Up/Down commands: one 5% notch with the
-            // OSD, the same as the arrow keys and the wheel. Slider's built-in
-            // increase() would move the handle without changing the level.
+            // OSD, the same as the wheel. Slider's built-in increase() would
+            // move the handle without changing the level, and its `stepSize`
+            // would round a pointer drag to the notch as well.
             Accessible.onIncreaseAction: root.actions.volumeUp.trigger()
             Accessible.onDecreaseAction: root.actions.volumeDown.trigger()
+            Keys.onLeftPressed: root.actions.volumeDown.trigger()
+            Keys.onRightPressed: root.actions.volumeUp.trigger()
             Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Left
                 || event.key === Qt.Key_Right
             onMoved: {
@@ -575,15 +592,14 @@ FocusScope {
             to: root.maximumVolume
             hoverEnabled: true
             focusPolicy: Qt.TabFocus
-            stepSize: 0.05
             Accessible.name: "Volume"
             Accessible.role: Accessible.Slider
             readonly property string accessibleValueText: root.formatVolume(root.player.volume) + (root.player.muted ? ", muted" : "")
-            // The window's own Volume Up/Down commands: one 5% notch with the
-            // OSD, the same as the arrow keys and the wheel. Slider's built-in
-            // increase() would move the handle without changing the level.
+            // As the wide slider.
             Accessible.onIncreaseAction: root.actions.volumeUp.trigger()
             Accessible.onDecreaseAction: root.actions.volumeDown.trigger()
+            Keys.onUpPressed: root.actions.volumeUp.trigger()
+            Keys.onDownPressed: root.actions.volumeDown.trigger()
             Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Left
                 || event.key === Qt.Key_Right
             onMoved: {
@@ -1089,9 +1105,9 @@ FocusScope {
         }
     }
 
-    // While faded (kept for an assistive client, or mid fade-out) the bar is
-    // drawn at zero opacity; a press there reveals it instead of reaching a
-    // control nobody can see. Declared last, so it is on top.
+    // While faded (kept for an assistive client, or late in the fade-out) the
+    // bar is drawn at next to no opacity; a press there reveals it instead of
+    // reaching a control nobody can see. Declared last, so it is on top.
     MouseArea {
         anchors.fill: parent
         enabled: !root.shown
