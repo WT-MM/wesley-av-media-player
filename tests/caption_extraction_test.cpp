@@ -148,6 +148,16 @@ void audioTimeline(const Fixture &fixture) {
          "a gap in the audio stays a gap");
 }
 
+void chosenAudioTrack(const Fixture &fixture) {
+  fixture.generate({"-f", "lavfi", "-i", "anullsrc=sample_rate=48000:duration=4",
+                    "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=4",
+                    "-map", "0:a", "-map", "1:a", "-c:a", "aac"}, "tracks.mp4");
+  auto request = fixture.request("tracks.mp4", "tracks.srt");
+  request.audio_track = 1;
+  require(fixture.caption(request).succeeded(), "second audio track");
+  expect(soundsAt(fixture, 2), "the chosen audio track is the one captioned");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -166,6 +176,7 @@ int main(int argc, char **argv) {
 
   sourceCutShort(fixture);
   audioTimeline(fixture);
+  chosenAudioTrack(fixture);
 
   fs::remove_all(fixture.root);
   if (failures == 0)

@@ -155,7 +155,8 @@ unsigned effectiveThreadCount(const CaptionOptions &options) {
 } // namespace
 
 std::vector<std::string> captionAudioArguments(const fs::path &input,
-                                               const fs::path &wav) {
+                                               const fs::path &wav,
+                                               int audio_track) {
   return {"-hide_banner",
           "-loglevel",
           "error",
@@ -164,7 +165,7 @@ std::vector<std::string> captionAudioArguments(const fs::path &input,
           "-i",
           pathArgument(input),
           "-map",
-          "0:a:0",
+          "0:a:" + std::to_string(audio_track),
           "-vn",
           // A WAV has no timestamps: fill a late start and any gap with
           // silence, or every later caption is early by the missing time.
@@ -1120,7 +1121,7 @@ void CaptionService::run(
     update(CaptionStage::ExtractingAudio, 0.12f,
            "Preparing clean speech audio with FFmpeg…");
     const auto extraction = runProcess(
-        request.tools.ffmpeg, captionAudioArguments(request.input, *wav),
+        request.tools.ffmpeg, captionAudioArguments(request.input, *wav, request.audio_track),
         cancellation);
     if (extraction.cancelled) {
       cancelled();

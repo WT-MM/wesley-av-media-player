@@ -2549,6 +2549,9 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   ::wam::CaptionRequest request;
   request.input = *input;
   request.output_srt = *output;
+  // By position, as mpv and the native readers list them. A track those
+  // readers skip (one disabled in its file) would shift the later ones.
+  request.audio_track = std::max(active_audio_track_, 0);
   request.tools = ::wam::findCaptionTools(nullptr);
   request.options.overwrite = true;
   const TestSeams *const seams = testSeams();

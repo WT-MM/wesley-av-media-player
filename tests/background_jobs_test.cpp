@@ -67,6 +67,9 @@ constexpr char kRelease[] = "WAM_JOBS_TEST_RELEASE";
 int fakeTool(int argc, char **argv) {
   if (fs::path(argv[0]).filename() == "ffmpeg") {
     writeFile(argv[argc - 1], "RIFF");
+    for (int i = 1; i + 1 < argc; ++i)
+      if (std::string(argv[i]) == "-map")
+        writeFile(std::string(std::getenv(kRelease)) + ".map", argv[i + 1]);
     return 0;
   }
   if (!waitForFile(std::getenv(kRelease), 30s))
@@ -139,6 +142,15 @@ void mediaChange() {
   }
 }
 
+void audioTrack() {
+  Scene scene;
+  Access::setActiveAudioTrack(scene.controller, 2);
+  scene.startCaptions(scene.root / "first.srt");
+  scene.finishCaptions();
+  expect(readFile(scene.release.string() + ".map") == "0:a:2",
+         "captions are made from the audio track that is playing");
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -154,6 +166,7 @@ int main(int argc, char **argv) {
   QGuiApplication app(argc, argv);
   std::setlocale(LC_NUMERIC, "C");
   mediaChange();
+  audioTrack();
   if (failures == 0)
     std::cout << "background job checks passed\n";
   return failures == 0 ? 0 : 1;

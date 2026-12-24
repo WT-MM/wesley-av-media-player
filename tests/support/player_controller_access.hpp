@@ -38,6 +38,10 @@ class PlayerControllerTestAccess final {
     controller.updateSource(source);
   }
 
+  static void setActiveAudioTrack(PlayerController &controller, int track) {
+    controller.active_audio_track_ = track;
+  }
+
   static std::shared_ptr<const ::wam::playback::mpv::MpvRuntime> runtime() {
     static const auto injected =
         ::wam::playback::mpv::makeInjectedLinkedMpvRuntime();

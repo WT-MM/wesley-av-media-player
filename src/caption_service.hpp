@@ -66,6 +66,8 @@ struct CaptionOptions {
 struct CaptionRequest {
   std::filesystem::path input;
   std::filesystem::path output_srt;
+  // Which of the input's audio tracks to caption, counted from zero.
+  int audio_track = 0;
   CaptionTools tools;
   CaptionOptions options;
   // Worker-only callbacks. Consumers must queue/coalesce delivery to the UI.
@@ -120,7 +122,8 @@ struct CaptionStatus {
 // The argument vectors CaptionService executes directly, without a command
 // shell, so user paths cannot become shell syntax.
 std::vector<std::string> captionAudioArguments(const std::filesystem::path &input,
-                                               const std::filesystem::path &wav);
+                                               const std::filesystem::path &wav,
+                                               int audio_track = 0);
 std::vector<std::string>
 captionWhisperArguments(const std::filesystem::path &model,
                         const std::filesystem::path &wav,
