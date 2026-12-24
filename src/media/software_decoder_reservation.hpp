@@ -23,8 +23,6 @@ inline constexpr std::size_t kNativeSoftwareWorkerPacketStorageBytes =
     kNativeSoftwarePacketSlots * (kNativeSoftwarePacketBytes + kNativeSoftwarePacketPaddingBytes);
 inline constexpr unsigned kNativeSoftwareDecoderThreads = 1;
 inline constexpr unsigned kNativeSoftwareProcessWorkers = 16;
-// A combined software audio/video session reserves two workers; eight consume all sixteen.
-inline constexpr unsigned kNativeSoftwareCombinedAudioVideoWorkers = 2;
 inline constexpr std::size_t kNativeSoftwareAudioConversionScratchBytes = 4096U * 8U * sizeof(float);
 inline constexpr std::size_t kNativeSoftwareSessionConversionScratchBytes =
     kNativeSoftwarePacketBytes + kNativeSoftwareAudioConversionScratchBytes;

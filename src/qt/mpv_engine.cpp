@@ -358,6 +358,14 @@ int MpvEngine::sendCommand(const std::initializer_list<QByteArray> &arguments,
                                        argv.data());
 }
 
+std::uint64_t MpvEngine::requestScreenshot(const QString &path) {
+  const std::uint64_t id = nextMpvReplyId(MpvReply::Screenshot, next_screenshot_reply_id_);
+  const int result = sendCommand({QByteArrayLiteral("screenshot-to-file"), path.toUtf8(),
+                                  QByteArrayLiteral("video")},
+                                 mpvReplyUserdata(MpvReply::Screenshot, id));
+  return result >= 0 ? id : 0;
+}
+
 bool MpvEngine::setCoreProperty(const char *name, mpv_format format,
                      void *value) {
   const ReadyMpvClient client = readyMpvClient(core.get());
@@ -498,7 +506,7 @@ std::int64_t MpvEngine::currentTrackSelection(const char *name) const {
 }
 
 // mpv's display rectangle, read as one pair. dwidth/dheight are the picture
-// size after the container's aspect ratio and any rotation have been applied,
+// size after the container's aspect ratio (and, below, the file's rotation),
 // which is the size a window should be shaped to -- not the coded size, which
 // is wrong for anamorphic video and wrong for a portrait phone clip. An empty
 // QSize means mpv has no picture yet (no file, audio-only, or the video chain
@@ -521,6 +529,15 @@ QSize MpvEngine::currentVideoDisplaySize() const {
       height > kMaximumDisplayEdge) {
     return {};
   }
+  // dwidth/dheight are BEFORE the file's rotation metadata, which mpv
+  // applies only at output: a portrait phone clip is 1920x1080 here. The
+  // decoder's own rotation (metadata only, not the viewer's video-rotate)
+  // turns it to the shape on screen.
+  std::int64_t rotate = 0;
+  if (client.api->mpv_get_property(client.handle, "video-dec-params/rotate",
+                                   MPV_FORMAT_INT64, &rotate) >= 0 &&
+      (rotate % 180 + 180) % 180 == 90)
+    std::swap(width, height);
   return QSize(static_cast<int>(width), static_cast<int>(height));
 }
 
@@ -1119,9 +1136,8 @@ void MpvEngine::restoreRenderRecovery() {
         return;
       }
     }
-    // Pinned off: WAM draws subtitles itself on both routes, so a recovered
-    // render context must not start compositing mpv's own text under ours.
-    int visible = 0;
+    // Only bitmap tracks use mpv's own compositor, including after recovery.
+    int visible = lineage.render_bitmap_subtitle;
     if (!setCoreProperty("sub-visibility", MPV_FORMAT_FLAG, &visible)) {
       scheduleRenderRecoveryRetry(
           QStringLiteral("Unable to restore subtitle visibility."));
@@ -1729,8 +1745,19 @@ bool MpvEngine::flushPendingOpen(std::uint64_t render_stamp) {
   const std::uint64_t reply_userdata = mpvReplyUserdata(
       MpvReply::Open, nextMpvReplyId(MpvReply::Open, next_open_attempt_id_));
   const QByteArray utf8 = argument.toUtf8();
-  const int result = sendCommand({QByteArrayLiteral("loadfile"), utf8, QByteArrayLiteral("replace")},
-      reply_userdata);
+  // File-local options take effect before the first decoded frame. A late seek
+  // after FILE_LOADED would briefly present the beginning of the file.
+  const auto &routed = lineage.pending_open->routed;
+  QByteArray options;
+  if (routed && routed->initial_position > 0.0)
+    options = "start=" + QByteArray::number(routed->initial_position, 'f', 9);
+  if (routed && routed->audio_ordinal >= 0) {
+    if (!options.isEmpty()) options += ',';
+    options += "aid=" + QByteArray::number(routed->audio_ordinal + 1);
+  }
+  const int result = options.isEmpty()
+      ? sendCommand({"loadfile", utf8, "replace"}, reply_userdata)
+      : sendCommand({"loadfile", utf8, "replace", "-1", options}, reply_userdata);
   if (result < 0) {
     // A queueing failure is stable for this request. Leave renderer retries to
     // an explicit subsequent open instead of spinning every frame.
@@ -2139,6 +2166,7 @@ void MpvEngine::handlePlaybackReady(bool file_loaded) {
   // so it is where the Subtitles menu learns what this file offers.
   if (file_loaded) {
     host_.refreshSubtitleSources();
+    host_.refreshEngineChapters();
     // And the moment the picture's size is knowable, for the same reason: it
     // is the one hook that fires on a first open and on every fallback the
     // router takes. The dwidth/dheight observations usually land just before
@@ -2315,7 +2343,7 @@ void MpvEngine::observeProperties() {
   observe(ObservedProperty::Volume, "volume", MPV_FORMAT_DOUBLE);
   observe(ObservedProperty::Mute, "mute", MPV_FORMAT_FLAG);
   observe(ObservedProperty::Rate, "speed", MPV_FORMAT_DOUBLE);
-  // sub-visibility is deliberately NOT observed: it is pinned off above and is
+  // sub-visibility selects the text or bitmap compositor and is
   // not the user's caption switch. captionsVisible means "a subtitle source is
   // selected", which is app state on both routes.
   observe(ObservedProperty::Path, "path", MPV_FORMAT_STRING);
@@ -2332,6 +2360,8 @@ void MpvEngine::observeProperties() {
   observe(ObservedProperty::DisplayWidth, "dwidth", MPV_FORMAT_INT64);
   observe(ObservedProperty::DisplayHeight, "dheight", MPV_FORMAT_INT64);
   observe(ObservedProperty::VideoGamma, "video-params/gamma", MPV_FORMAT_STRING);
+  observe(ObservedProperty::ChapterListCount, "chapter-list/count",
+          MPV_FORMAT_INT64);
 }
 
 void MpvEngine::drainMpvEvents() {
@@ -2372,6 +2402,10 @@ void MpvEngine::drainMpvEvents() {
       }
       if (reply.kind == MpvReply::RenderRecovery) {
         handleRenderRecoveryCommandReply(reply.id, event->error);
+        continue;
+      }
+      if (reply.kind == MpvReply::Screenshot) {
+        host_.mpvScreenshotFinished(reply.id, event->error);
         continue;
       }
     }
@@ -2523,6 +2557,9 @@ void MpvEngine::drainMpvEvents() {
         // Any of them means "the picture may have changed"; each reads all
         // three back (see the enum comment).
         applyObservedVideoFacts();
+        break;
+      case ObservedProperty::ChapterListCount:
+        host_.refreshEngineChapters();
         break;
       }
       continue;
@@ -2736,18 +2773,23 @@ void MpvEngine::seek(double target) {
   host_.updatePosition(target);
 }
 
-void MpvEngine::selectSubtitleTrack(std::int64_t sid) {
+void MpvEngine::selectSubtitleTrack(std::int64_t sid, bool renderBitmap) {
+  // Text comes through sub-text into the Qt overlay. Bitmap tracks have no
+  // text representation and must be composited by the video renderer.
+  lineage.render_bitmap_subtitle = renderBitmap;
+  int visible = renderBitmap;
+  setCoreProperty("sub-visibility", MPV_FORMAT_FLAG, &visible);
   static_cast<void>(setTrackSelection("sid", sid));
   lineage.selected_subtitle_track_id = sid;
 }
 
 bool MpvEngine::attachSubtitleFile(
-    const std::filesystem::path &subtitle) {
+    const std::filesystem::path &subtitle, bool select) {
   if (!ready() || subtitle.empty())
     return false;
   const QByteArray path = displayPath(subtitle).toUtf8();
-  std::array<const char *, 4> arguments{"sub-add", path.constData(), "select",
-                                        nullptr};
+  std::array<const char *, 4> arguments{"sub-add", path.constData(),
+                                        select ? "select" : "auto", nullptr};
   const int result =
       commandNow(arguments.data());
   if (result < 0)

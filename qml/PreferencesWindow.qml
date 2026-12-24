@@ -35,7 +35,10 @@ Window {
     // The Math.max floor covers the one frame before the column's children
     // have been laid out, where implicitHeight is still 0 and a zero-height
     // window would be shown.
-    height: Math.max(480, Math.round(settingsColumn.implicitHeight + 48))
+    // Capped at the screen: the sections outgrew a 982-point-tall laptop
+    // screen, and past the cap the column scrolls rather than running off it.
+    height: Math.min(Math.max(480, Math.round(settingsColumn.implicitHeight + 48)),
+                     Math.max(480, Screen.desktopAvailableHeight - 60))
     minimumWidth: width
     minimumHeight: height
     maximumWidth: width
@@ -55,10 +58,20 @@ Window {
         onActivated: prefs.close()
     }
 
+    Flickable {
+        id: settingsScroll
+        objectName: "settingsScroll"
+        anchors.fill: parent
+        contentHeight: settingsColumn.implicitHeight + 48
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+        ScrollBar.vertical: ScrollBar {}
+
     Column {
         id: settingsColumn
-        anchors.fill: parent
-        anchors.margins: 24
+        x: 24
+        y: 24
+        width: settingsScroll.width - 48
         spacing: 14
 
         Text {
@@ -354,5 +367,211 @@ Window {
                 }
             }
         }
+
+        Item {
+            width: 1
+            height: 8
+        }
+
+        Text {
+            text: "NEXT FILE"
+            color: prefs.secondary
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+            font.letterSpacing: 0.8
+        }
+
+        Text {
+            width: parent.width
+            text: "When a file you opened on its own ends, play the next one in its folder, in name order (Episode 2 before Episode 10). Off stops at the end; Next File and Previous File still step through the folder."
+            color: prefs.secondary
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
+        }
+
+        Item {
+            width: 1
+            height: 2
+        }
+
+        CheckBox {
+            id: autoAdvanceCheck
+            objectName: "autoAdvanceCheck"
+            text: "Play next file in folder automatically"
+            Accessible.name: "Play next file in folder automatically"
+            // Same binding hazard, same guard as the boxes above.
+            checked: appSettings.autoAdvance
+            onToggled: appSettings.autoAdvance = checked
+
+            palette.text: prefs.foreground
+            palette.windowText: prefs.foreground
+
+            Connections {
+                target: appSettings
+                function onAutoAdvanceChanged() {
+                    autoAdvanceCheck.checked = appSettings.autoAdvance;
+                }
+            }
+        }
+
+        CheckBox {
+            id: rememberQueueCheck
+            objectName: "rememberQueueCheck"
+            text: "Remember the queue between launches"
+            Accessible.name: "Remember the queue between launches"
+            checked: appSettings.rememberQueue
+            onToggled: appSettings.rememberQueue = checked
+
+            palette.text: prefs.foreground
+            palette.windowText: prefs.foreground
+
+            Connections {
+                target: appSettings
+                function onRememberQueueChanged() {
+                    rememberQueueCheck.checked = appSettings.rememberQueue;
+                }
+            }
+        }
+
+        Text {
+            text: "SUBTITLES"
+            color: prefs.secondary
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+            font.letterSpacing: 0.8
+        }
+
+        Text {
+            width: parent.width
+            text: "Size and height of text subtitles, on top of the system caption style. Picture subtitles (PGS, VobSub) keep the size and place the file gives them."
+            color: prefs.secondary
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
+        }
+
+        component AppearanceSpin: SpinBox {
+            editable: true
+            focusPolicy: Qt.StrongFocus
+            textFromValue: (value, locale) => value + "%"
+            valueFromText: (text, locale) => parseInt(text, 10)
+            validator: IntValidator { bottom: 0; top: 999 }
+        }
+
+        RowLayout {
+            width: parent.width
+            spacing: 10
+            Text {
+                text: "Size"
+                color: prefs.foreground
+                font.pixelSize: 13
+                Layout.fillWidth: true
+            }
+            AppearanceSpin {
+                id: subtitleScaleSpin
+                objectName: "subtitleScaleSpin"
+                from: appSettings.minimumSubtitleScale
+                to: appSettings.maximumSubtitleScale
+                stepSize: appSettings.subtitleScaleStep
+                value: appSettings.subtitleScale
+                Accessible.name: "Subtitle size in percent"
+                onValueModified: appSettings.subtitleScale = value
+            }
+        }
+
+        RowLayout {
+            width: parent.width
+            spacing: 10
+            Text {
+                text: "Raise above the bottom"
+                color: prefs.foreground
+                font.pixelSize: 13
+                Layout.fillWidth: true
+            }
+            AppearanceSpin {
+                id: subtitleRaiseSpin
+                objectName: "subtitleRaiseSpin"
+                from: 0
+                to: appSettings.maximumSubtitleRaise
+                stepSize: appSettings.subtitleRaiseStep
+                value: appSettings.subtitleRaise
+                Accessible.name: "Subtitle raise in percent of the window height"
+                onValueModified: appSettings.subtitleRaise = value
+            }
+        }
+        // A user edit breaks the value bindings; the menu and keys change the
+        // settings too, so re-sync from them.
+        Connections {
+            target: appSettings
+            function onSubtitleAppearanceChanged() {
+                subtitleScaleSpin.value = appSettings.subtitleScale;
+                subtitleRaiseSpin.value = appSettings.subtitleRaise;
+            }
+        }
+
+        Item {
+            width: 1
+            height: 8
+        }
+
+        Text {
+            text: "PER-FILE MEMORY"
+            color: prefs.secondary
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+            font.letterSpacing: 0.8
+        }
+
+        Text {
+            width: parent.width
+            text: "Each file remembers its audio track, its subtitle choice and its subtitle delay, and gets them back when you open it again. It can remember its volume and speed too."
+            color: prefs.secondary
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
+        }
+
+        Item {
+            width: 1
+            height: 2
+        }
+
+        CheckBox {
+            id: rememberVolumeCheck
+            objectName: "rememberVolumeCheck"
+            text: "Remember each file's volume"
+            Accessible.name: "Remember each file's volume"
+            // Same binding hazard, same guard as the boxes above.
+            checked: appSettings.rememberVolume
+            onToggled: appSettings.rememberVolume = checked
+
+            palette.text: prefs.foreground
+            palette.windowText: prefs.foreground
+
+            Connections {
+                target: appSettings
+                function onRememberVolumeChanged() {
+                    rememberVolumeCheck.checked = appSettings.rememberVolume;
+                }
+            }
+        }
+
+        CheckBox {
+            id: rememberSpeedCheck
+            objectName: "rememberSpeedCheck"
+            text: "Remember each file's speed"
+            Accessible.name: "Remember each file's speed"
+            checked: appSettings.rememberSpeed
+            onToggled: appSettings.rememberSpeed = checked
+
+            palette.text: prefs.foreground
+            palette.windowText: prefs.foreground
+
+            Connections {
+                target: appSettings
+                function onRememberSpeedChanged() {
+                    rememberSpeedCheck.checked = appSettings.rememberSpeed;
+                }
+            }
+        }
+    }
     }
 }

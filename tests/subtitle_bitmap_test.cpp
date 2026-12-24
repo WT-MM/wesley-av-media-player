@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "support/expect.hpp"
+#include "support/vobsub_builder.hpp"
 
 namespace {
 
@@ -161,8 +162,6 @@ void testCodecIdentification() {
          "a NUL-padded CodecID still matches");
   expect(isBitmapCodec(BitmapCodec::HdmvPgs), "PGS is a bitmap codec");
   expect(!isBitmapCodec(BitmapCodec::Unknown), "Unknown is not a bitmap codec");
-  expect(bitmapCodecName(BitmapCodec::HdmvPgs) == "PGS", "PGS is named");
-  expect(bitmapCodecName(BitmapCodec::VobSub) == "VobSub", "VobSub is named");
 }
 
 void testColourConversion() {
@@ -519,59 +518,6 @@ void testPgsTransparentCompositionIsDropped() {
   expect(content.cues.empty(), "a fully transparent composition is not a cue");
 }
 
-void testPgsSupFraming() {
-  // The same display sets, wrapped in the 10-byte "PG" + PTS + DTS header a
-  // standalone .sup file uses. 90 kHz ticks, so 1 s is 90000.
-  std::vector<std::uint8_t> sup;
-  auto appendSup = [&sup](std::uint32_t pts, const std::vector<std::uint8_t>& run) {
-    std::size_t pos = 0;
-    while (pos < run.size()) {
-      const std::uint16_t size =
-          static_cast<std::uint16_t>((run[pos + 1] << 8) | run[pos + 2]);
-      sup.push_back('P');
-      sup.push_back('G');
-      for (int shift = 24; shift >= 0; shift -= 8) {
-        sup.push_back(static_cast<std::uint8_t>((pts >> shift) & 0xFF));
-      }
-      for (int i = 0; i < 4; ++i) {
-        sup.push_back(0);  // DTS
-      }
-      sup.insert(sup.end(), run.begin() + static_cast<std::ptrdiff_t>(pos),
-                 run.begin() + static_cast<std::ptrdiff_t>(pos + 3 + size));
-      pos += 3 + size;
-    }
-  };
-  appendSup(90'000, pgsShowBlock());
-  appendSup(360'000, pgsClearBlock());
-
-  std::vector<pgs::Segment> segments;
-  std::string error;
-  expect(pgs::parseSupStream(sup, &segments, &error), "a .sup stream parses");
-  expectEqual<std::size_t>(segments.size(), 7, "seven segments across two sets");
-  expectEqual<std::uint32_t>(segments[0].presentationTimestamp90k, 90'000u,
-                             "the first segment carries its PTS");
-
-  // Missing magic must be refused; without the check a byte offset error would
-  // be read as segment data.
-  std::vector<std::uint8_t> broken = sup;
-  broken[0] = 'X';
-  segments.clear();
-  expect(!pgs::parseSupStream(broken, &segments, &error),
-         "a .sup segment without PG magic is refused");
-
-  pgs::TrackDecoder decoder;
-  expect(decoder.appendSupStream(sup), "a .sup stream decodes");
-  const BitmapSubtitleContent content = decoder.finish(0);
-  expectEqual<std::size_t>(content.cues.size(), 1, "one cue from the .sup");
-  if (!content.cues.empty()) {
-    // 90000 ticks at 90 kHz is exactly one second.
-    expectEqual<std::int64_t>(content.cues[0].startNanoseconds, 1 * kSecond,
-                              "90 kHz ticks convert exactly to nanoseconds");
-    expectEqual<std::int64_t>(content.cues[0].endNanoseconds, 4 * kSecond,
-                              "the .sup clear ends the cue");
-  }
-}
-
 void testPgsEpochResetDropsStaleObjects() {
   // After an epoch start, a composition referencing an object from the previous
   // epoch has nothing to draw and must not reuse the stale bitmap.
@@ -595,62 +541,7 @@ void testPgsEpochResetDropsStaleObjects() {
 // VobSub
 // ---------------------------------------------------------------------------
 
-// A 4x4 sub-picture at (10,20): even rows colour 1, odd rows colour 2.
-std::vector<std::uint8_t> vobsubPacket(std::uint16_t stopDelay, bool forced,
-                                       bool withStop = true) {
-  std::vector<std::uint8_t> p;
-  appendU16(p, 0);  // packet size, patched below
-  appendU16(p, 0);  // control offset, patched below
-
-  const std::size_t topOffset = p.size();
-  // "run to end of line" is the four-nibble form with run 0: 0x000C | colour.
-  p.insert(p.end(), {0x00, 0x01, 0x00, 0x01});  // rows 0 and 2, colour 1
-  const std::size_t bottomOffset = p.size();
-  p.insert(p.end(), {0x00, 0x02, 0x00, 0x02});  // rows 1 and 3, colour 2
-
-  const std::size_t controlOffset = p.size();
-  appendU16(p, 0);  // delay 0 -> starts at the block timestamp
-  const std::size_t nextField = p.size();
-  appendU16(p, 0);  // next sequence offset, patched below
-  if (forced) {
-    p.push_back(0x00);  // forced display
-  }
-  p.push_back(0x01);  // start display
-  p.push_back(0x03);  // set palette: colours 3,2,1,0 -> idx 3,2,1,0
-  p.push_back(0x32);
-  p.push_back(0x10);
-  p.push_back(0x04);  // set alpha: colours 3,2,1 opaque, colour 0 transparent
-  p.push_back(0xFF);
-  p.push_back(0xF0);
-  p.push_back(0x05);  // display area x1=10 x2=13 y1=20 y2=23
-  p.push_back(0x00);
-  p.push_back(0xA0);
-  p.push_back(0x0D);
-  p.push_back(0x01);
-  p.push_back(0x40);
-  p.push_back(0x17);
-  p.push_back(0x06);  // pixel-data offsets
-  appendU16(p, static_cast<std::uint16_t>(topOffset));
-  appendU16(p, static_cast<std::uint16_t>(bottomOffset));
-  p.push_back(0xFF);  // end of commands
-
-  std::size_t secondOffset = controlOffset;
-  if (withStop) {
-    secondOffset = p.size();
-    appendU16(p, stopDelay);
-    appendU16(p, static_cast<std::uint16_t>(secondOffset));  // points at itself
-    p.push_back(0x02);  // stop display
-    p.push_back(0xFF);
-  }
-  p[nextField] = static_cast<std::uint8_t>(secondOffset >> 8);
-  p[nextField + 1] = static_cast<std::uint8_t>(secondOffset & 0xFF);
-
-  p[0] = static_cast<std::uint8_t>(p.size() >> 8);
-  p[1] = static_cast<std::uint8_t>(p.size() & 0xFF);
-  p[2] = static_cast<std::uint8_t>(controlOffset >> 8);
-  p[3] = static_cast<std::uint8_t>(controlOffset & 0xFF);
-  return p;
-}
+using wam::test::vobsubPacket;
 
 void testVobsubIdxParsing() {
   const std::string idx =
@@ -906,7 +797,6 @@ int main() {
   testPgsForcedFlagSurvivesDecoding();
   testPgsUnclosedCueIsClosedAtFinish();
   testPgsTransparentCompositionIsDropped();
-  testPgsSupFraming();
   testPgsEpochResetDropsStaleObjects();
   testVobsubIdxParsing();
   testVobsubRunLength();

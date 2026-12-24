@@ -316,9 +316,6 @@ VideoDecoderStats SoftwareAvcodecVideoDecoder::stats() const noexcept {
   result.retainedPresentationFrames=s.published.load(std::memory_order_acquire)?1:0;
   result.pendingPresentationFrames=result.retainedPresentationFrames;
   result.submittedFrames=s.submitted; result.deliveredFrames=s.delivered; result.backpressuredSubmissions=s.pressure;
-  result.endOfStreamBegun=running && running->endOfStream!=Impl::EndOfStream::Streaming;
-  result.endOfStreamCallbacksFinalized=worker && worker->drained();
-  result.endOfStreamSinkNotified=running && running->endOfStream==Impl::EndOfStream::Notified;
   result.outputInterop=s.options.outputInterop; result.requestedOutputPixelFormat=s.pixelFormat; result.actualOutputPixelFormat=s.pixelFormat;
   return result;
 }
@@ -328,9 +325,7 @@ VideoDecoderMemoryFacts SoftwareAvcodecVideoDecoder::memoryFacts() const noexcep
   if(const auto* worker=impl_->worker()) {
     facts.inFlightFrames=worker->queuedPackets();
     facts.currentCompressedBytes=worker->compressedBytes();
-    facts.currentCopiedCompressedBytes=facts.currentCompressedBytes;
     facts.peakCompressedBytes=worker->peakCompressedBytes();
-    facts.peakCopiedCompressedBytes=facts.peakCompressedBytes;
   }
   return facts;
 }

@@ -170,7 +170,7 @@ struct MpegTsMediaSource::Impl final
     const auto unitFrames = static_cast<std::uint32_t>(audioFramesPerPacket);
     MpegTsCompressedSample raw = first;
     while (true) {
-      const std::size_t carried = audioCarry.size();
+      std::size_t carried = audioCarry.size();
       if (raw.payloadBytes == 0 ||
           raw.payloadBytes > limits.maximumAudioSampleBytes) {
         assignError(error, "mpeg-ts sample exceeds native memory bounds");
@@ -192,17 +192,28 @@ struct MpegTsMediaSource::Impl final
         return false;
       }
       std::span<const std::byte> joined(audioWorkspace);
-      if (adts && !audioNextFrame && carried == 0) {
+      bool unanchored = false;
+      if (adts && !audioNextFrame) {
         // A generation may open on a PES that begins inside an access unit it
         // never saw start. That fragment is not audio this generation can
         // decode; the first unit commencing after it is the anchor.
         const std::optional<std::size_t> start = findAdtsAccessUnitStart(
             joined, rate, audioChannels, unitFrames, audioLayout);
-        joined = joined.subspan(start.value_or(joined.size()));
+        if (start) {
+          joined = joined.subspan(*start);
+          carried -= std::min(carried, *start);
+        } else {
+          // No whole header in view, but one may straddle into the next PES,
+          // exactly as a mid-stream cut does. Keep the bytes that could be
+          // its head; the anchor search reruns over them joined to the next
+          // PES, and its whole-frame chain is what proves them.
+          unanchored = true;
+          joined = joined.last(std::min(joined.size(), kAdtsHeaderBytes - 1));
+        }
       }
-      std::size_t tail = joined.size();
+      std::size_t tail = unanchored ? 0 : joined.size();
       audioLayout.reset();
-      if (!joined.empty() &&
+      if (!unanchored && !joined.empty() &&
           !layOutMpegTsAudioFrames(joined, audioCodec, latmConfig, rate,
                                    audioChannels, unitFrames, audioLayout,
                                    error, adts ? &tail : nullptr)) {
@@ -217,8 +228,16 @@ struct MpegTsMediaSource::Impl final
           break;
         }
       }
-      if (!commencing && tail < joined.size() && tail >= carried) {
+      if (!unanchored && !commencing && tail < joined.size() &&
+          tail >= carried) {
         commencing = audioLayout.count;
+      }
+      if (!audioNextFrame && !commencing && audioLayout.count > 0) {
+        // Only a unit that commenced in the previous PES completed, and this
+        // PES's timestamp describes none of it: untimed, so it is dropped and
+        // the anchor search starts over on the next PES.
+        audioLayout.reset();
+        tail = joined.size();
       }
       if (commencing) {
         if (!raw.presentationTime.valid() || raw.presentationTime.value < 0) {
@@ -232,7 +251,11 @@ struct MpegTsMediaSource::Impl final
         }
         // The anchor is the PES timestamp, less any lead-in that is not
         // presented media (see the note at the top of this file).
-        const std::int64_t stated = *pesFrame - audioAnchorShiftFrames();
+        // Less the units before it in `joined`, which is where publication
+        // starts: an anchor that commenced in the previous PES is one of them.
+        const std::int64_t stated =
+            *pesFrame - audioAnchorShiftFrames() -
+            static_cast<std::int64_t>(*commencing) * audioFramesPerPacket;
         if (!audioNextFrame) {
           audioNextFrame = stated;
         } else {
@@ -240,9 +263,7 @@ struct MpegTsMediaSource::Impl final
           // or duplicated PES rather than muxer rounding, and continuing past
           // it would publish audio the converter's exact-contiguity check
           // would reject one sample later with a far less useful message.
-          const std::int64_t drift =
-              stated - *audioNextFrame -
-              static_cast<std::int64_t>(*commencing) * audioFramesPerPacket;
+          const std::int64_t drift = stated - *audioNextFrame;
           if (drift > audioFramesPerPacket || drift < -audioFramesPerPacket) {
             assignError(error,
                         "mpeg-ts audio access units are not contiguous on the "

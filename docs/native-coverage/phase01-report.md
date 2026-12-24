@@ -1,3 +1,6 @@
+> Receipts cited here were removed from the tree; see the archive note in
+> [README.md](README.md) for how to recover them from history.
+
 # Native coverage evidence — 2026-09-06
 
 This is an implemented, verified subset of phases 0–1. The complete requested

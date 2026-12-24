@@ -148,7 +148,9 @@ parseVorbisCodecPrivate(std::span<const std::byte> bytes) noexcept {
         return failure(VorbisAdmissionError::MalformedLacing);
       }
       const auto part = std::to_integer<std::uint8_t>(bytes[cursor++]);
-      if (length > bytes.size() - part) {
+      // `length <= bytes.size()` holds here, so this form cannot wrap; the
+      // two guards below rely on it for the same reason.
+      if (part > bytes.size() - length) {
         return failure(VorbisAdmissionError::MalformedLacing);
       }
       length += part;

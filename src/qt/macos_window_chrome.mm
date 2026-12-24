@@ -860,6 +860,13 @@ qreal appliedVividBoost(QWindow *window) {
       wam::macos::NativeEmbeddingSupport::appliedVividBoost((__bridge void *)nsWindow));
 }
 
+int appliedVideoTurn(QWindow *window) {
+  NSWindow *nsWindow = nsWindowFor(window);
+  if (nsWindow == nil)
+    return -1;
+  return wam::macos::NativeEmbeddingSupport::appliedVideoTurn((__bridge void *)nsWindow);
+}
+
 } // namespace wam::macos_window_chrome
 
 // ---------------------------------------------------------------------------
@@ -1073,6 +1080,18 @@ qreal appliedVividBoost(QWindow *window) {
 
 namespace wam::macos_window_chrome {
 
+void noteRecentDocument(const QString &path) {
+  if (path.isEmpty())
+    return;
+  [[NSDocumentController sharedDocumentController]
+      noteNewRecentDocumentURL:[NSURL fileURLWithPath:path.toNSString()]];
+}
+
+int windowLevel(QWindow *window) {
+  NSWindow *nsWindow = nsWindowFor(window);
+  return nsWindow == nil ? -1 : static_cast<int>(nsWindow.level);
+}
+
 int theaterDimOverlayCount() {
   int count = 0;
   for (NSWindow *window in NSApp.windows) {
@@ -1186,6 +1205,13 @@ qreal MacWindowChrome::setVividBoost(qreal boost) {
   return applied;
 }
 
+void MacWindowChrome::setVideoTransform(int degrees, bool flipHorizontal, bool flipVertical) {
+  NSWindow *nsWindow = wam::macos_window_chrome::nsWindowFor(window_);
+  if (nsWindow != nil)
+    wam::macos::NativeEmbeddingSupport::setUserVideoTransform((__bridge void *)nsWindow, degrees,
+                                                              flipHorizontal, flipVertical);
+}
+
 void MacWindowChrome::reclampVividBoost() {
   if (!(requestedVividBoost_ > 1.0))
     return;
@@ -1201,6 +1227,12 @@ void MacWindowChrome::reclampVividBoost() {
 }
 
 // ------------------------------------------------------------- theater dim
+
+void MacWindowChrome::setFloatOnTop(bool floating) {
+  NSWindow *nsWindow = wam::macos_window_chrome::nsWindowFor(window_);
+  if (nsWindow != nil)
+    nsWindow.level = floating ? NSFloatingWindowLevel : NSNormalWindowLevel;
+}
 
 void MacWindowChrome::setTheaterDim(bool enabled, qreal opacity) {
   if (theaterDim_ == nullptr) {

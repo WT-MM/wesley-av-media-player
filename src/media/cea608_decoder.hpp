@@ -119,8 +119,6 @@ class Cea608Decoder {
   std::size_t row_{kCaptionRows - 1};  // 0-based; index 14 is spec row 15, the bottom
   std::size_t column_{0};
   std::size_t rollUpRows_{2};
-  bool underline_{false};
-  bool italic_{false};
   // The channel bit carried by the last PAC/control, so channel 2 traffic on
   // the same field is ignored without being mistaken for text.
   bool channelSelectsSecond_{false};
@@ -151,9 +149,4 @@ class Cea608Decoder {
 //   - Horizontal placement: the PAC's indent and the column are decoded and
 //     tracked, but every cue is presented bottom-centre.
 //   - Text mode (TR/RTD), which carries non-caption text services.
-inline constexpr std::string_view kDroppedCea608Features{
-    "cea-608: DTVCC 708 windows/styling, colour, flash, horizontal placement "
-    "and text-mode services are not carried; pop-on, roll-up, paint-on, the "
-    "full character set, and vertical row tracking are"};
-
 }  // namespace wam::media::captions

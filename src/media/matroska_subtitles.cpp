@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <optional>
 
 namespace wam::media::matroska {
@@ -27,6 +28,23 @@ constexpr std::size_t kMaximumBitmapBlockBytes{1024U * 1024U};
 // this admits ~16k captions -- more than any feature film -- and stops a
 // pathological file from being walked forever.
 constexpr std::size_t kMaximumBitmapBlocks{32'768};
+
+// Latest block time admitted, ~73 years. Deliberately far below INT64_MAX so
+// that start + duration, and the decoders' later small offsets, cannot
+// overflow either; a time past it is refused rather than wrapped.
+constexpr std::int64_t kMaximumBlockNanoseconds{INT64_MAX / 4};
+
+// ticks * scale in nanoseconds, exact in 128 bits like the demuxer's own
+// timing, or empty when negative or past kMaximumBlockNanoseconds.
+[[nodiscard]] std::optional<std::int64_t>
+blockNanoseconds(__int128 ticks, std::int64_t scale) noexcept {
+  if (ticks < 0 || scale <= 0 || ticks > kMaximumBlockNanoseconds)
+    return std::nullopt;
+  const __int128 value = ticks * scale;
+  if (value > kMaximumBlockNanoseconds)
+    return std::nullopt;
+  return static_cast<std::int64_t>(value);
+}
 
 // A subtitle read opens its own reader, so it shares no descriptor and no
 // state with playback. An empty file has no subtitles to read.
@@ -95,14 +113,12 @@ class HeaderVisitor final : public Visitor {
 
   // The whole point of the header pass: stop before any Cluster is entered.
   VisitorAction onCluster(const Cluster&) noexcept override {
-    reachedCluster = true;
     return stopAtFirstCluster ? VisitorAction::Stop : VisitorAction::Continue;
   }
 
   std::vector<SubtitleTrackInfo> tracks;
   std::vector<TrackShape> shapes;
   std::uint64_t timestampScaleNanoseconds{1'000'000};
-  bool reachedCluster{false};
   bool allocationFailure{false};
   bool stopAtFirstCluster{true};
   // Set by the bitmap loader before parsing: the one track whose CodecPrivate
@@ -168,16 +184,14 @@ class CueVisitor final : public Visitor {
 
     // Ticks are signed on the relative side; a Block may legally precede its
     // Cluster's own timestamp.
-    const std::int64_t tick =
-        static_cast<std::int64_t>(*clusterTimestampTick_) +
-        static_cast<std::int64_t>(header.relativeTimestamp);
-    if (tick < 0)
-      return VisitorAction::Continue;
     const std::int64_t scale =
         static_cast<std::int64_t>(timestampScaleNanoseconds_);
-    if (scale <= 0)
+    const auto startTime = blockNanoseconds(
+        static_cast<__int128>(*clusterTimestampTick_) + header.relativeTimestamp,
+        scale);
+    if (!startTime)
       return VisitorAction::Continue;
-    const std::int64_t start = tick * scale;
+    const std::int64_t start = *startTime;
 
     // Refuse to show rather than fail: a text Block with no stateable duration
     // has no honest on-screen lifetime, and guessing one puts a stale line
@@ -185,9 +199,9 @@ class CueVisitor final : public Visitor {
     // muxed as BlockGroups), then the track's DefaultDuration.
     std::int64_t duration = 0;
     if (group.duration) {
-      duration = static_cast<std::int64_t>(*group.duration) * scale;
+      duration = blockNanoseconds(*group.duration, scale).value_or(0);
     } else if (defaultDurationNanoseconds_ && *defaultDurationNanoseconds_ > 0) {
-      duration = static_cast<std::int64_t>(*defaultDurationNanoseconds_);
+      duration = blockNanoseconds(*defaultDurationNanoseconds_, 1).value_or(0);
     }
     if (duration <= 0) {
       ++skippedWithoutDuration;
@@ -278,16 +292,14 @@ class BitmapCueVisitor final : public Visitor {
     if (!clusterTimestampTick_)
       return VisitorAction::Continue;
 
-    const std::int64_t tick =
-        static_cast<std::int64_t>(*clusterTimestampTick_) +
-        static_cast<std::int64_t>(header.relativeTimestamp);
-    if (tick < 0)
-      return VisitorAction::Continue;
     const std::int64_t scale =
         static_cast<std::int64_t>(timestampScaleNanoseconds_);
-    if (scale <= 0)
+    const auto startTime = blockNanoseconds(
+        static_cast<__int128>(*clusterTimestampTick_) + header.relativeTimestamp,
+        scale);
+    if (!startTime)
       return VisitorAction::Continue;
-    const std::int64_t start = tick * scale;
+    const std::int64_t start = *startTime;
 
     // Unlike a text Block, a bitmap Block with no duration is NOT dropped: both
     // formats carry their own end -- PGS as a later display set that clears the
@@ -296,9 +308,9 @@ class BitmapCueVisitor final : public Visitor {
     // ignores it.
     std::int64_t duration = 0;
     if (group.duration) {
-      duration = static_cast<std::int64_t>(*group.duration) * scale;
+      duration = blockNanoseconds(*group.duration, scale).value_or(0);
     } else if (defaultDurationNanoseconds_ && *defaultDurationNanoseconds_ > 0) {
-      duration = static_cast<std::int64_t>(*defaultDurationNanoseconds_);
+      duration = blockNanoseconds(*defaultDurationNanoseconds_, 1).value_or(0);
     }
 
     const ByteRange payload = frames.front().bytes;
@@ -591,6 +603,95 @@ BitmapSubtitleTrackLoad loadMatroskaBitmapSubtitleTrack(
     load.error = "the subtitle track could not be parsed";
     return load;
   }
+  load.ok = true;
+  return load;
+}
+
+namespace {
+
+class ChapterVisitor final : public Visitor {
+ public:
+  VisitorAction onChapterFeatures(const ChapterFeatures& value) noexcept override {
+    try {
+      features = value;
+    } catch (...) {
+      allocationFailure = true;
+    }
+    seen = true;
+    return VisitorAction::Stop;
+  }
+
+  ChapterFeatures features;
+  bool seen{false};
+  bool allocationFailure{false};
+};
+
+// A ChapString is a short UTF-8 string; read a little past the title cap so
+// the sanitizer can cut on a character boundary, never more.
+constexpr std::uint64_t kMaximumChapStringReadBytes{
+    chapters::kMaximumTitleBytes + 8};
+
+}  // namespace
+
+chapters::ChapterLoad loadMatroskaChapters(
+    const std::filesystem::path& path, CancellationToken cancellation) noexcept {
+  auto file = openSubtitleFile(path);
+  if (!file)
+    return {};
+  chapters::ChapterLoad load = loadMatroskaChapters(*file, cancellation);
+  if (load.ok && !file->unchanged())
+    return {};
+  return load;
+}
+
+chapters::ChapterLoad loadMatroskaChapters(SeekableByteReader& reader,
+                                           CancellationToken cancellation) noexcept {
+  chapters::ChapterLoad load;
+  ParseOptions options;
+  options.visitClusterBlocks = false;
+  options.scanClusterMetadata = false;
+  options.collectChapterAtoms = true;
+  ChapterVisitor visitor;
+  const ParseOutcome outcome =
+      parseDocument(reader, visitor, options, cancellation);
+  if (cancellation.cancelled() || visitor.allocationFailure)
+    return load;
+  if (!visitor.seen) {
+    // No Chapters element: a whole, valid walk means "no chapters"; anything
+    // else means "could not tell".
+    load.ok = outcome.ok();
+    return load;
+  }
+  if (visitor.features.orderedEditionPresent) {
+    load.ok = true;
+    load.deferToEngine = true;
+    return load;
+  }
+  try {
+    load.chapters.reserve(visitor.features.atoms.size());
+    for (const ChapterAtomRecord& atom : visitor.features.atoms) {
+      chapters::Chapter chapter;
+      // ChapterTimeStart is unsigned nanoseconds; past INT64_MAX is not a
+      // time on any real timeline.
+      if (atom.startNanoseconds >
+          static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+        continue;
+      chapter.startNanoseconds = static_cast<std::int64_t>(atom.startNanoseconds);
+      if (atom.title && atom.title->size > 0) {
+        std::string bytes(static_cast<std::size_t>(
+                              std::min(atom.title->size, kMaximumChapStringReadBytes)),
+                          '\0');
+        if (reader.readAt(atom.title->offset,
+                          std::as_writable_bytes(std::span<char>(bytes))))
+          chapter.title = chapters::sanitizeTitle(bytes);
+      }
+      load.chapters.push_back(std::move(chapter));
+    }
+    chapters::finalizeChapters(&load.chapters);
+  } catch (...) {
+    return {};
+  }
+  load.truncated = visitor.features.atomsTruncated;
   load.ok = true;
   return load;
 }

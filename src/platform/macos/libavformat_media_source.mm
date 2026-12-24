@@ -539,10 +539,17 @@ struct LibavformatMediaSource::Impl final
         video = i;
     } else if (stream.audio) {
       ++descriptor->inventory.audio;
-      if (!audio || options.selection.preferredAudio == i + 1)
+      if (options.selection.preferredAudio) {
+        if (options.selection.preferredAudio == i + 1) audio = i;
+      } else if (!audio || (stream.defaultTrack && !reader->cursor.stream(*audio).defaultTrack)) {
         audio = i;
+      }
     } else
       ++descriptor->inventory.metadata;
+  }
+  if (options.selection.preferredAudio && !audio) {
+    error = "Requested audio track is unavailable";
+    return nullptr;
   }
   if(audio) {
     const auto codec=reader->cursor.stream(*audio).codecId;

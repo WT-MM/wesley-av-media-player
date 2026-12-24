@@ -34,18 +34,6 @@ BitmapCodec bitmapCodecFromMatroskaCodecId(std::string_view codecId) noexcept {
   return BitmapCodec::Unknown;
 }
 
-std::string_view bitmapCodecName(BitmapCodec codec) noexcept {
-  switch (codec) {
-    case BitmapCodec::HdmvPgs:
-      return "PGS";
-    case BitmapCodec::VobSub:
-      return "VobSub";
-    case BitmapCodec::Unknown:
-      break;
-  }
-  return "";
-}
-
 std::uint32_t ycrcbToArgb(std::uint8_t y, std::uint8_t cr, std::uint8_t cb,
                           std::uint8_t alpha) noexcept {
   // BT.601 limited range (16..235 luma, 16..240 chroma), the conversion both

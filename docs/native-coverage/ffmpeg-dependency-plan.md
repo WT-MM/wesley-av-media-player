@@ -1,9 +1,12 @@
+> Receipts cited here were removed from the tree; see the archive note in
+> [README.md](README.md) for how to recover them from history.
+
 # Native decoder dependency lock — phase 2 work in progress
 
 Status: FFmpeg 9.0.1 is built locally. The opt-in video stage and standalone
 audio adapter have tests; phase 2 acceptance is incomplete. Automatic releases
 keep WAM_ENABLE_AVCODEC_STAGE off until the remaining integration and campaign
-are accepted. See [phase 2 report](phase2/REPORT.md).
+are accepted. See the archived phase 2 report (`phase2/REPORT.md`).
 
 ## Source lock
 
@@ -42,7 +45,7 @@ unloads both native libraries. Missing/corrupt libraries refuse by name.
 A serialized loader guard refuses simultaneous native/mpv FFmpeg closures;
 this is fail-closed exclusion, not a reconciled ABI/configuration closure.
 The local mpv fallback also references a missing Homebrew libavcodec.62.
-See the [phase 2b receipts](phase2b/runtime-app.json).
+See the archived phase 2b receipts (`phase2b/runtime-app.json`).
 
 The native AV1 decoder in this source requires a hardware accelerator
 (`libavcodec/av1dec.c`, get_pixel_format). Software AV1 requires a separately
@@ -150,7 +153,7 @@ library matrix must cover the new check before enabling it in release packaging.
 The current offline recipe adds libavformat-wamnative.63.dylib to the same
 FFmpeg 9.0.1 arm64/macOS-13.3 LGPL closure. The archive hash, suffix, install
 root (`third_party/ffmpeg-lgpl`), dynamic replacement rules and runtime leases
-are unchanged. See [phase 3 report](phase3/REPORT.md) for acceptance limits.
+are unchanged. See the archived phase 3 report (`phase3/REPORT.md`) for acceptance limits.
 
 Enabled demuxers: mov (MP4/MOV/3GP), avi, flv, ogg, asf, rm, mpegps, mpegts
 and matroska. The latter two serve as differential oracles and admission

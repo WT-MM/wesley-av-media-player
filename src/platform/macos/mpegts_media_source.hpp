@@ -40,9 +40,6 @@ struct MpegTsSourceTraits {
       const media::MediaSourceOpenOptions& options,
       CancellationToken cancellation) noexcept;
   static constexpr auto adoptContext = &MpegTsAssetContext::adopt;
-  static constexpr auto noteCursorCreationAttempt =
-      &MpegTsAssetContext::noteCursorCreationAttempt;
-  static constexpr auto noteCursorStarted = &MpegTsAssetContext::noteCursorStarted;
   // The first video access unit's exact time, or empty when the asset states
   // none.
   [[nodiscard]] static std::optional<media::MediaTime> videoOrigin(

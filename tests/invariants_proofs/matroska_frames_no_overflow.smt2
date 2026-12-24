@@ -1,0 +1,23 @@
+; matroskaFramesFromNanoseconds (audio_codec_timing.hpp): no uint64 wrap.
+; Model in 128-bit bit-vectors and assert that some 64-bit intermediate
+; exceeds 2^64 - 1; unsat means no input wraps.
+(set-logic QF_BV)
+(declare-const ns (_ BitVec 128))
+(declare-const rate (_ BitVec 128))
+(declare-const maxf (_ BitVec 128))
+(define-fun U64 () (_ BitVec 128) #x0000000000000000ffffffffffffffff)
+(define-fun U32 () (_ BitVec 128) #x000000000000000000000000ffffffff)
+(define-fun G () (_ BitVec 128) (_ bv1000000000 128))
+(assert (bvule ns #x00000000000000007fffffffffffffff))
+(assert (bvule rate U32))
+(assert (bvugt rate (_ bv0 128)))
+(assert (bvule maxf U32))
+(define-fun bound () (_ BitVec 128) (bvudiv (bvmul G (bvadd maxf (_ bv1 128))) rate))
+(assert (bvule ns bound))
+(define-fun product () (_ BitVec 128) (bvmul ns rate))
+(define-fun frames () (_ BitVec 128) (bvudiv (bvadd product (_ bv500000000 128)) G))
+(assert (or (bvugt (bvmul G (bvadd maxf (_ bv1 128))) U64)
+            (bvugt product U64)
+            (bvugt (bvadd product (_ bv500000000 128)) U64)
+            (bvugt (bvmul frames G) U64)))
+(check-sat)

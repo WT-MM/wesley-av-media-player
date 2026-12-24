@@ -674,6 +674,10 @@ struct MediaTrackSelection {
   std::optional<MediaTrackId> preferredSubtitle;
   bool requireVideo{true};
   bool requireAudio{false};
+  // Leave every audio track unselected and unjudged, as if the file had none.
+  // For a pictures-only consumer (a thumbnail); playback never sets it, since
+  // a soundtrack it cannot decode must send the whole file to the fallback.
+  bool ignoreAudio{false};
 };
 
 struct MediaSourceOpenOptions {

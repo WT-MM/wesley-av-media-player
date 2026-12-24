@@ -63,6 +63,8 @@ if(APPLE OR WAM_BUILD_APP)
     src/media/tx3g_text.cpp
     src/media/mp4_subtitles.hpp
     src/media/mp4_subtitles.cpp
+    src/media/chapters.hpp
+    src/media/chapters.cpp
     src/media/h264_caption_sei.hpp
     src/media/h264_caption_sei.cpp
     src/media/cea608_decoder.hpp
@@ -122,7 +124,6 @@ find_library(WAM_AUDIOTOOLBOX_FRAMEWORK AudioToolbox REQUIRED)
 find_library(WAM_COREAUDIO_FRAMEWORK CoreAudio REQUIRED)
 find_library(WAM_AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
 find_library(WAM_QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
-find_library(WAM_COREIMAGE_FRAMEWORK CoreImage REQUIRED)
 find_library(WAM_OPENGL_FRAMEWORK OpenGL REQUIRED)
 find_library(WAM_METAL_FRAMEWORK Metal REQUIRED)
 find_library(WAM_IMAGEIO_FRAMEWORK ImageIO REQUIRED)
