@@ -1130,7 +1130,7 @@ elif case in ('queuepanel', 'queueremember', 'queuequit'):
         (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n' + state)
         return home
     if case == 'queuepanel':
-        script = ('report@1800,action:0:queuePanel@1,queuepanel:0@500,'
+        script = ('report@1800,queuepanel:0@1,action:0:queuePanel@1,queuepanel:0@500,'
                   'queueop:0:move:3:1@1,report@200,'                       # ep10 to second
                   'queueop:0:key:Down@1,queueop:0:key:Alt+Down@1,queuepanel:0@100,report@100,'
                   'queueop:0:remove:3@1,report@200,'                       # drop the last
@@ -1143,6 +1143,8 @@ elif case in ('queuepanel', 'queueremember', 'queuequit'):
                   'queueop:0:key:Escape@1,queuepanel:0@400,menu@1')
         _, reports, _ = run(case, clips / 'ep1.mp4', script, ms=12000)
         q, o, pnl, rows = queues(reports), ops(reports), panels(reports), windows(reports)
+        hidden = pnl.pop(0)
+        check(hidden['rows'] == -1, 'Opening media must leave the hidden thumbnail list uncreated: ' + str(hidden))
         check(q[0]['entries'] == ['ep1.mp4', 'ep2.wmv', 'ep3.mp4', 'ep10.mp4'], 'Folder queued: ' + str(q[0]))
         check(pnl[0]['open'] == 1 and pnl[0]['rows'] == 4 and pnl[0]['focus'] == 1 and pnl[0]['selected'] == 0,
               'The panel opens on the playing row with focus: ' + str(pnl[0]))
