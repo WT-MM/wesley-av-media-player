@@ -846,6 +846,18 @@ void failureReasons() {
   expect(run("/usr/bin/hdiutil", {"detach", "-quiet", "-force", disk.string()}), "the disk detaches");
 }
 
+// 25. The MKV note after a retimed file is replaced by another.
+void copyNote() {
+  PlayerController controller;
+  controller.setExportFormat(static_cast<int>(ExportFormat::MkvCopy));
+  controller.setExportSpeed(2.0);
+  bool told = controller.exportStreamCopies();
+  QObject::connect(&controller, &PlayerController::exportStreamCopiesChanged,
+                   [&] { told = controller.exportStreamCopies(); });
+  Access::resetTimeline(controller);
+  expect(controller.exportStreamCopies() && told, "the sheet hears that the next file can be copied");
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
@@ -861,6 +873,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"stalled", stalled},
     {"file_type", fileType},
     {"failures", failureReasons},
+    {"copy_note", copyNote},
 };
 
 }  // namespace

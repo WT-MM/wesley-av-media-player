@@ -3141,6 +3141,7 @@ void PlayerController::resetTimeline() {
   if (!nearlyEqual(export_speed_, 1.0)) {
     export_speed_ = 1.0;
     emit exportSpeedChanged();
+    emit exportStreamCopiesChanged();
   }
   // Same rule for the crop rectangle, and for the same reason with more
   // force: a rectangle is drawn against one shot's framing and is meaningless
