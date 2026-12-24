@@ -153,13 +153,15 @@ void SubtitleSources::setEmbeddedTracks(std::vector<Source> tracks) {
   for (const Source &source : sources_) {
     if (source.origin == Origin::Embedded)
       continue;
-    const bool already = std::any_of(
+    const auto duplicate = std::find_if(
         tracks.begin(), tracks.end(), [&source](const Source &candidate) {
           return !candidate.filePath.empty() &&
                  candidate.filePath == source.filePath;
         });
-    if (!already)
+    if (duplicate == tracks.end())
       kept.push_back(source);
+    else if (source.generatedCues)
+      *duplicate = source; // An mpv listing cannot replace the owned cues.
   }
   sources_ = std::move(tracks);
   for (Source &source : kept)

@@ -1899,7 +1899,7 @@ void PlayerController::refreshSubtitleSources() {
     int ordinal = 0;
     for (const auto &track : subtitles_->sources()) {
       if (track.origin != SubtitleSources::Origin::Embedded) {
-        if (!native && !track.filePath.empty())
+        if (!native && !track.generatedCues && !track.filePath.empty())
           mpv_.attachSubtitleFile(track.filePath, false);
         continue;
       }

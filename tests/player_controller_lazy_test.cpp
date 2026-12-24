@@ -142,6 +142,15 @@ int main(int argc, char **argv) {
     expect(tracks.updateGenerated("captions.srt",final,true)==id,
            "commit replaces source without duplicate or selection change");
     expect(tracks.sources().size()==1 && tracks.textAt(1)=="Final.", "atomic committed cue swap");
+    const auto generated = *tracks.find(id);
+    wam::qt::SubtitleSources::Source external;
+    external.origin = wam::qt::SubtitleSources::Origin::External;
+    external.filePath = generated.filePath;
+    external.mpvSid = 1;
+    tracks.setEmbeddedTracks({external});
+    tracks.setActiveId(tracks.remap(generated));
+    expect(tracks.sources().size() == 1 && tracks.activeIsGenerated() &&
+               tracks.textAt(1) == "Final.", "mpv listing the caption file preserves generated cues");
     tracks.setActiveId(-1);
     expect(!tracks.activeIsGenerated(), "Off suppresses live captions");
     tracks.clear();
