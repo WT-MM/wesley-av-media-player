@@ -1045,6 +1045,8 @@ private:
     ::wam::FileMemory memory;
     bool audio = false;
     bool subtitle = false;
+    // Restored, but the stream has not shown its first caption yet.
+    bool closed_captions = false;
   };
   std::optional<PendingMemory> pending_memory_;
   // Reads the memory for `source`, applies volume/speed (when their

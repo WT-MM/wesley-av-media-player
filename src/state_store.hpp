@@ -59,6 +59,8 @@ struct FileMemory {
     Embedded = 2,
     // A filename beside the media, or an absolute path to an external subtitle.
     File = 3,
+    // The captions inside the video stream, listed once the first one plays.
+    ClosedCaptions = 4,
   };
   // Audio track ordinal in the file, and the native backend's id for it
   // (0: not known). -1: unset.

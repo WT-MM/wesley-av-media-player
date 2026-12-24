@@ -167,6 +167,28 @@ elif case == 'external_subtitle_memory':
     _, gone, _ = run(case + '-gone', media, 'report@1500', ms=2100, home=home)
     check(of(gone, 'test_subtitles')[0]['text'] == 'A subtitle near the bottom',
           "A remembered file that is gone leaves the movie's own default")
+elif case == 'late_cc_memory':
+    import re
+    # Insert one A/53 SEI into the 60th picture. No caption source exists on the first frame.
+    raw = subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(media), '-t', '8',
+                                   '-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb,h264_metadata=aud=insert',
+                                   '-f', 'h264', '-'])
+    at = list(re.finditer(bytes.fromhex('00000109'), raw))[59].end() + 1
+    payload = bytes.fromhex('b50031') + b'GA94' + bytes.fromhex('034300fc9420fcc849fc942fff')
+    sei = bytes.fromhex('0000010604') + bytes([len(payload)]) + payload + bytes([0x80])
+    clip = root / 'late.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-r', '30', '-f', 'h264', '-i', '-',
+                    '-c', 'copy', str(clip)], input=raw[:at] + sei + raw[at:], check=True)
+    home = root / 'late-cc-home'
+    shutil.rmtree(home, ignore_errors=True)
+    _, saved, _ = run(case + '-save', clip, 'menuclick:Closed Captions@3200,report@150', ms=3800, home=home)
+    _, opened, _ = run(case + '-open', clip, 'report@900,report@2500', ms=3800, home=home)
+    early, late = of(opened, 'test_subtitles')
+    check(of(saved, 'test_subtitles')[0]['text'] == 'HI' and early['count'] == 0 and late['count'] == 1,
+          'The selected closed captions are discovered after the first frame')
+    check(late['text'] == 'HI', 'The remembered closed captions are selected on discovery')
+    _, cancelled, _ = run(case + '-off', clip, 'menuclick:Off@900,report@2600', ms=4000, home=home)
+    check(of(cancelled, 'test_subtitles')[0]['active'] == -1, 'A choice made before discovery stands')
 elif case == 'failed':
     _, reports, _ = run(case, root/'garbage.mp4', f'report@1800,menu@1,load:0:{media}@50,report@3000')
     rows = windows(reports)

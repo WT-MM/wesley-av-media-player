@@ -341,6 +341,13 @@ void PlayerController::restoreRememberedSubtitle() {
     selectSubtitleTrack(SubtitleSources::kOffId);
     return;
   }
+  if (memory.subtitle == Kind::ClosedCaptions) {
+    // Listed only once the stream has carried one: updateSubtitleForPosition
+    // selects them then, unless another choice is made first.
+    pending_memory_->closed_captions = true;
+    updateSubtitleForPosition();
+    return;
+  }
   const auto file = std::filesystem::path(pending_memory_->key).parent_path() / memory.subtitle_file;
   int embedded = 0;
   for (const SubtitleSources::Source &candidate : subtitles_->sources()) {
@@ -369,14 +376,18 @@ void PlayerController::restoreRememberedSubtitle() {
   memory.audio_track = active_audio_track_;
   memory.audio_native_id = audioTrackNativeId(active_audio_track_);
   const int active = activeSubtitleTrack();
-  if (active == SubtitleSources::kOffId) {
+  if (pending_memory_ && pending_memory_->closed_captions) {
+    memory.subtitle = ::wam::FileMemory::Subtitle::ClosedCaptions;
+  } else if (active == SubtitleSources::kOffId) {
     memory.subtitle = ::wam::FileMemory::Subtitle::Off;
   } else if (subtitles_) {
     int embedded = 0;
     for (const SubtitleSources::Source &candidate : subtitles_->sources()) {
       const bool isEmbedded = candidate.origin == SubtitleSources::Origin::Embedded;
       if (candidate.id == active) {
-        if (isEmbedded) {
+        if (candidate.closedCaptions) {
+          memory.subtitle = ::wam::FileMemory::Subtitle::ClosedCaptions;
+        } else if (isEmbedded) {
           memory.subtitle = ::wam::FileMemory::Subtitle::Embedded;
           memory.subtitle_index = embedded;
         } else if (candidate.origin == SubtitleSources::Origin::External &&

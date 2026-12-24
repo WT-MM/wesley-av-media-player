@@ -188,9 +188,10 @@ bool SubtitleSources::Source::matches(const Source &other) const noexcept {
          filePath == other.filePath && label == other.label;
 }
 
-bool SubtitleSources::hasClosedCaptionsSource() const noexcept {
-  return std::any_of(sources_.begin(), sources_.end(),
-                     [](const Source &source) { return source.closedCaptions; });
+int SubtitleSources::closedCaptionsId() const noexcept {
+  const auto found = std::find_if(sources_.begin(), sources_.end(),
+                                  [](const Source &source) { return source.closedCaptions; });
+  return found == sources_.end() ? kOffId : found->id;
 }
 
 void SubtitleSources::addClosedCaptionsSource() {

@@ -1692,6 +1692,9 @@ void PlayerController::updateSubtitleForPosition() {
     subtitles_->addClosedCaptionsSource();
     emit subtitleTracksChanged();
   }
+  if (pending_memory_ && pending_memory_->closed_captions)
+    if (const int id = subtitles_->closedCaptionsId(); id != SubtitleSources::kOffId)
+      selectSubtitleTrack(id);
   // On the compatibility route mpv pushes the line through `sub-text`; asking
   // an empty local cue list for it here would immediately blank it again.
   if (!subtitles_->hasCues())
@@ -2082,6 +2085,8 @@ int PlayerController::previousChapter() {
 void PlayerController::selectSubtitleTrack(int id) {
   if (!subtitles_)
     return;
+  if (pending_memory_)
+    pending_memory_->closed_captions = false; // This choice supersedes it.
   const SubtitleSources::Source *source = subtitles_->find(id);
   if (source == nullptr)
     id = SubtitleSources::kOffId;

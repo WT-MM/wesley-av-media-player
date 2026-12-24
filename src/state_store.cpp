@@ -195,7 +195,7 @@ bool parseMemory(std::string_view line, PersistentState& state,
   if (!line.empty()) return false;
   memory.audio_track = static_cast<int>(std::clamp<long long>(audio, -1, kMaximumRememberedTrack));
   memory.audio_native_id = audio_id;
-  memory.subtitle = static_cast<FileMemory::Subtitle>(std::clamp(subtitle, 0, 3));
+  memory.subtitle = static_cast<FileMemory::Subtitle>(std::clamp(subtitle, 0, 4));
   memory.subtitle_index = subtitle_index;
   memory.subtitle_delay = delay;
   memory.volume = volume;
@@ -611,7 +611,7 @@ void StateStore::forget(const std::string& source) { state_.positions.erase(sour
 FileMemory StateStore::clamped(FileMemory m) {
   m.audio_track = std::clamp(m.audio_track, -1, kMaximumRememberedTrack);
   if (m.audio_track < 0) m.audio_native_id = 0;
-  if (m.subtitle < FileMemory::Subtitle::Unset || m.subtitle > FileMemory::Subtitle::File)
+  if (m.subtitle < FileMemory::Subtitle::Unset || m.subtitle > FileMemory::Subtitle::ClosedCaptions)
     m.subtitle = FileMemory::Subtitle::Unset;
   m.subtitle_index = std::clamp(m.subtitle_index, 0, kMaximumRememberedTrack);
   // Keep adjacent files relocatable. Other explicit choices use the full path.
