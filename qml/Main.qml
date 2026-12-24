@@ -1946,16 +1946,9 @@ ApplicationWindow {
 
         // Right side, from under the titlebar to just above the transport's
         // resting place, so it never covers the controls.
-        Loader {
-            id: queuePanelLoader
-            readonly property bool requested: root.queuePanelOpen && !root.quickEditOpen
-            // Keep the list alive through its exit animation. Creating the
-            // list earlier would ask Quick Look for thumbnails during open.
-            active: false
-            onRequestedChanged: {
-                if (requested)
-                    active = true;
-            }
+        QueuePanel {
+            id: queuePanel
+            objectName: "queuePanel"
             anchors.top: parent.top
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -1964,18 +1957,10 @@ ApplicationWindow {
             anchors.bottomMargin: stage.height - root.defaultTransportY() + 12
             width: Math.min(340, Math.max(240, parent.width * 0.4))
             z: 3
-            sourceComponent: QueuePanel {
-                objectName: "queuePanel"
-                onVisibleChanged: {
-                    if (!visible && !queuePanelLoader.requested)
-                        queuePanelLoader.active = false;
-                }
-                queue: root.queue
-                dark: root.darkAppearance
-                onCloseRequested: root.closeQueuePanel()
-            }
-            // The first transition selects and focuses the current row too.
-            onLoaded: item.shown = Qt.binding(() => queuePanelLoader.requested)
+            queue: root.queue
+            shown: root.queuePanelOpen && !root.quickEditOpen
+            dark: root.darkAppearance
+            onCloseRequested: root.closeQueuePanel()
         }
         // View > Rotate / Flip: the native layer's transform (the mpv route
         // takes it inside the controller), then the window follows a

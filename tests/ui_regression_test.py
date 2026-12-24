@@ -1150,7 +1150,7 @@ elif case in ('queuepanel', 'queueremember', 'queuequit'):
         _, reports, _ = run(case, clips / 'ep1.mp4', script, ms=12000)
         q, o, pnl, rows = queues(reports), ops(reports), panels(reports), windows(reports)
         hidden = pnl.pop(0)
-        check(hidden['rows'] == -1, 'Opening media must leave the hidden thumbnail list uncreated: ' + str(hidden))
+        check(hidden['open'] == 0 and hidden['thumbs'] == 0, 'A hidden panel must not ask QuickLook for thumbnails: ' + str(hidden))
         check(q[0]['entries'] == ['ep1.mp4', 'ep2.wmv', 'ep3.mp4', 'ep10.mp4'], 'Folder queued: ' + str(q[0]))
         check(pnl[0]['open'] == 1 and pnl[0]['rows'] == 4 and pnl[0]['focus'] == 1 and pnl[0]['selected'] == 0,
               'The panel opens on the playing row with focus: ' + str(pnl[0]))
