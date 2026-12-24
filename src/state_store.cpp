@@ -615,7 +615,7 @@ FileMemory StateStore::clamped(FileMemory m) {
     m.subtitle = FileMemory::Subtitle::Unset;
   m.subtitle_index = std::clamp(m.subtitle_index, 0, kMaximumRememberedTrack);
   // Only a plain name in the media's own folder, as the sidecar search finds.
-  if (m.subtitle != FileMemory::Subtitle::File ||
+  if (m.subtitle != FileMemory::Subtitle::File || !lineSafeSource(m.subtitle_file) ||
       m.subtitle_file.find_first_of("/\\") != std::string::npos ||
       m.subtitle_file == "." || m.subtitle_file == ".." ||
       m.subtitle_file.size() > 255U)
