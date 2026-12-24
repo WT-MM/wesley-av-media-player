@@ -2660,6 +2660,9 @@ class ProductionGeneration final : public AVFoundationGeneration {
           }
         }
         [loadingAsset cancelLoading];
+        // This runs on the cancellation worker, so requestCancel stays prompt
+        // while an active copy finishes.
+        std::lock_guard copying(copy_mutex_);
         [reader cancelReading];
       }
     } catch (...) {
@@ -3087,6 +3090,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
   [[nodiscard]] AVFoundationCopiedSample copyNext(
       AVAssetReaderTrackOutput* output) {
     AVFoundationCopiedSample result;
+    std::lock_guard copying(copy_mutex_);
     if (cancelled_.load(std::memory_order_acquire)) {
       result.status = AVFoundationSampleReadStatus::Cancelled;
       return result;
@@ -3187,6 +3191,9 @@ class ProductionGeneration final : public AVFoundationGeneration {
   dispatch_semaphore_t cancellation_done_;
   bool reader_cancellation_issued_{false};
   std::mutex objects_mutex_;
+  // Serializes copyNextSampleBuffer with cancelReading. AVAssetReader forbids
+  // overlapping them: cancelReading frees the semaphore a copy waits on.
+  std::mutex copy_mutex_;
   // Non-null only during the cold metadata prepare. Once the immutable
   // context is published, cancellation touches readers but never the asset.
   __strong AVURLAsset* loading_asset_{nil};

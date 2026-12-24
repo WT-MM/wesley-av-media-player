@@ -4027,6 +4027,56 @@ void testSeekReaderStartsBeforeCancellation(const char* path) {
     EXPECT(!cancelledBeforeStart);
   }
 }
+// Cancel from inside a real sample copy, as a scrub onto another source does.
+// AVAssetReader frees state the copy is waiting on if the two overlap, so an
+// overlapping cancellation is recorded and dropped instead of crashing.
+void testReaderCancellationWaitsForSampleCopy(const char* path) {
+  AVFoundationMediaSource source;
+  REQUIRE(source.armOperation(1));
+  REQUIRE(source.openLocalFile(path, options(), 1).status == MediaSourceOpenStatus::Ready);
+  Method copy = class_getInstanceMethod([AVAssetReaderTrackOutput class], @selector(copyNextSampleBuffer));
+  Method cancel = class_getInstanceMethod([AVAssetReader class], @selector(cancelReading));
+  auto copySample = reinterpret_cast<CMSampleBufferRef (*)(id, SEL)>(method_getImplementation(copy));
+  auto cancelReader = reinterpret_cast<void (*)(id, SEL)>(method_getImplementation(cancel));
+
+  auto* owner = &source;
+  std::atomic<bool> copying{false};
+  auto* active = &copying;
+  dispatch_semaphore_t cancelEntered = dispatch_semaphore_create(0);
+  __block unsigned copies = 0;
+  __block bool overlapped = false;
+  IMP observeCancel = imp_implementationWithBlock(^(AVAssetReader* reader) {
+    const bool duringCopy = active->load();
+    dispatch_semaphore_signal(cancelEntered);
+    if (!duringCopy) cancelReader(reader, @selector(cancelReading));
+  });
+  IMP interruptCopy = imp_implementationWithBlock(^CMSampleBufferRef(id output) {
+    active->store(true);
+    if (copies++ == 0) {
+      owner->requestCancel(1);
+      overlapped = dispatch_semaphore_wait(cancelEntered,
+          dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC)) == 0;
+    }
+    CMSampleBufferRef sample = copySample(output, @selector(copyNextSampleBuffer));
+    active->store(false);
+    return sample;
+  });
+  method_setImplementation(cancel, observeCancel);
+  method_setImplementation(copy, interruptCopy);
+  // The first reads may return heads already staged during open.
+  while (std::holds_alternative<MediaSample>(source.readNext(1))) {}
+  const bool cancelledAfterCopy = overlapped ||
+      dispatch_semaphore_wait(cancelEntered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0;
+  source.close();  // Join the generation's cancellation worker before restoring the methods.
+  method_setImplementation(copy, reinterpret_cast<IMP>(copySample));
+  method_setImplementation(cancel, reinterpret_cast<IMP>(cancelReader));
+  imp_removeBlock(interruptCopy);
+  imp_removeBlock(observeCancel);
+
+  EXPECT(copies == 1);
+  EXPECT(!overlapped);
+  EXPECT(cancelledAfterCopy);
+}
 
 }
 
@@ -4036,6 +4086,7 @@ int main(int argc, char** argv) {
       testCancellationCannotOwnGenerationDestruction();
       testRealConcurrentReaderCancellation(argv[2]);
       testSeekReaderStartsBeforeCancellation(argv[2]);
+      testReaderCancellationWaitsForSampleCopy(argv[2]);
       return failures ? 1 : 0;
     }
     const bool timingOnly =
