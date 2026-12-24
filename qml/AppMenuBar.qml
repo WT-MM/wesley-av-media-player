@@ -175,21 +175,17 @@ Platform.MenuBar {
             visible: root.commands.clearLoop.enabled
         }
 
-        // Built like the Subtitles menu below, for the same reasons: a fixed
-        // pool of items re-synced imperatively, a radio mark on the chapter
-        // the playhead is in, and an honest overflow line. Cmd-Shift-Right/
-        // Left are QuickTime's chapter keys; nothing else binds them.
+        // Built like the Subtitles menu below, for the same reasons: a pool
+        // of items that grows to the file's chapters (growTrackItems),
+        // re-synced imperatively, with a radio mark on the chapter the
+        // playhead is in. Cmd-Shift-Right/Left are QuickTime's chapter keys;
+        // nothing else binds them.
         Platform.Menu {
             id: chaptersMenu
             title: "Chapters"
             enabled: root.commands.hasChapters
 
-            readonly property int slotCount: 16
-            readonly property var list: root.hasController ? root.controller.chapters : []
-            readonly property var chapterSlots: [
-                chapter0, chapter1, chapter2, chapter3, chapter4, chapter5, chapter6, chapter7,
-                chapter8, chapter9, chapter10, chapter11, chapter12, chapter13, chapter14, chapter15
-            ]
+            readonly property var chapterSlots: []
 
             // Every path out of a click re-syncs, because the item has
             // already flipped its own check mark (see subtitlesMenu.selectSlot).
@@ -209,31 +205,6 @@ Platform.MenuBar {
                 shortcut: "Ctrl+Shift+Left"
             }
             Platform.MenuSeparator {}
-
-            Platform.MenuItem { id: chapter0; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(0) }
-            Platform.MenuItem { id: chapter1; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(1) }
-            Platform.MenuItem { id: chapter2; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(2) }
-            Platform.MenuItem { id: chapter3; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(3) }
-            Platform.MenuItem { id: chapter4; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(4) }
-            Platform.MenuItem { id: chapter5; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(5) }
-            Platform.MenuItem { id: chapter6; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(6) }
-            Platform.MenuItem { id: chapter7; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(7) }
-            Platform.MenuItem { id: chapter8; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(8) }
-            Platform.MenuItem { id: chapter9; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(9) }
-            Platform.MenuItem { id: chapter10; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(10) }
-            Platform.MenuItem { id: chapter11; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(11) }
-            Platform.MenuItem { id: chapter12; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(12) }
-            Platform.MenuItem { id: chapter13; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(13) }
-            Platform.MenuItem { id: chapter14; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(14) }
-            Platform.MenuItem { id: chapter15; checkable: true; visible: false; onTriggered: chaptersMenu.selectSlot(15) }
-
-            Platform.MenuItem {
-                enabled: false
-                visible: chaptersMenu.list.length > chaptersMenu.slotCount
-                text: visible
-                    ? (chaptersMenu.list.length - chaptersMenu.slotCount) + " more chapters not listed"
-                    : ""
-            }
         }
 
         Platform.MenuSeparator {}
@@ -304,6 +275,8 @@ Platform.MenuBar {
         const controller = root.controller;
         const list = controller ? controller.chapters : [];
         const current = controller ? controller.currentChapter : -1;
+        // After Next, Previous and the separator.
+        root.growTrackItems(chaptersMenu, chaptersMenu.chapterSlots, list.length, 3);
         for (let i = 0; i < chaptersMenu.chapterSlots.length; ++i) {
             const item = chaptersMenu.chapterSlots[i];
             if (i >= list.length) {

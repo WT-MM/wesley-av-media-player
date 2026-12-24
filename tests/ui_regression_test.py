@@ -288,6 +288,18 @@ elif case == 'chapters':
     check(any(s['backend'] == 'mpv' for s in samples), 'The refusal really flips to mpv')
     check(all(r['titles'] == titles for r in rows), 'A route flip neither loses nor duplicates chapters')
     check(rows[-1]['current'] >= 1, 'Next Chapter works after the flip')
+    # A long list is listed whole, and its last chapter is one click away.
+    many = root / 'many.ffmeta'
+    many.write_text(';FFMETADATA1\n' + ''.join(
+        f'[CHAPTER]\nTIMEBASE=1/1000\nSTART={i * 900}\nEND={i * 900 + 900}\ntitle=Scene {i + 1}\n' for i in range(20)))
+    scenes = root / 'scenes.mkv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-i', str(many), '-map', '0',
+                    '-map_chapters', '1', '-c', 'copy', str(scenes)], check=True, timeout=60)
+    _, reports, _ = run('chapters-many', scenes, 'pause:0@2000,menuclick:Chapters>Scene 20@100,report@900,menu@1', ms=4500)
+    items = [m for m in of(reports, 'test_menu') if m['title'] == 'Playback > Chapters'][-1]['items']
+    check(items == ['Next Chapter', 'Previous Chapter', '-'] + [f'[ ] Scene {i}' for i in range(1, 20)] + ['[x] Scene 20'],
+          f'every chapter is listed in order, the current one marked: {items}')
+    check(chapters(reports)[-1]['current'] == 19, 'Choosing the last chapter goes there')
     # An unchaptered file: an empty, disabled submenu.
     _, reports, _ = run('chapters-none', media, 'report@2000,menu@1', ms=3000)
     check(chapters(reports)[-1]['count'] == 0, 'No chapters in a file without them')
