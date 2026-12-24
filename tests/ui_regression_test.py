@@ -477,6 +477,16 @@ elif case == 'nowplaying':
     check(published[7]['target'] == 0, 'Focusing a window with media takes it back')
     check(published[-1]['active'] == 0 and published[-1]['target'] == -1 and published[-1]['clears'] >= 1,
           'Closing the last window clears Now Playing')
+elif case == 'nowplayingfailed':
+    _, reports, _ = run(case, [media, root / 'last.mp4'],
+                        f'focus:1:1@2000,nowplaying@100,load:1:{root.resolve()}/garbage.mp4@1,'
+                        'report@2000,nowplaying@1,remote:pause@1', ms=5000)
+    before, after = of(reports, 'test_nowplaying')
+    rows = windows(reports)
+    check(before['target'] == 1 and before['playing'], 'Second window owns Now Playing')
+    check(rows[0]['playing'] and not rows[1]['media'], 'Only the first window still plays')
+    check(after['target'] == 0 and after['active'] and of(reports, 'test_remote')[-1]['handled'],
+          'Media keys return to the playing window after an open failure')
 elif case == 'float':
     # View > Float on Top sets the window's real AppKit level, per window,
     # and the View menu's check mark follows. (A background test launch

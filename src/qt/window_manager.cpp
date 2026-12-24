@@ -145,6 +145,10 @@ PlayerWindow::PlayerWindow(WindowManager &manager, QQmlComponent &component,
 #endif
 
   wireResumeTracking();
+  connect(controller_, &PlayerController::hasMediaChanged, this, [this] {
+    if (!controller_->hasMedia())
+      manager_.retargetNowPlaying(this);
+  });
   connect(controller_, &PlayerController::playingChanged, this, [this] {
     if (controller_->playing())
       manager_.notePlaying(this);
@@ -551,6 +555,18 @@ void WindowManager::followNowPlaying(PlayerWindow *window) {
                        window != nullptr ? window->queue() : nullptr);
 }
 
+void WindowManager::retargetNowPlaying(PlayerWindow *previous) {
+  if (tearing_down_ || now_playing_->target() != previous->controller())
+    return;
+  PlayerWindow *next = nullptr;
+  for (PlayerWindow *candidate : windows_) {
+    if (candidate != previous && candidate->controller()->hasMedia() &&
+        (!next || !next->controller()->playing() || candidate->controller()->playing()))
+      next = candidate;
+  }
+  followNowPlaying(next);
+}
+
 void WindowManager::notePlaying(PlayerWindow *window) { followNowPlaying(window); }
 
 void WindowManager::noteFocused(PlayerWindow *window) {
@@ -579,15 +595,7 @@ void WindowManager::noteClosed(PlayerWindow *window) {
     requestCheckpoint();
 
   windows_.removeAt(index);
-  if (now_playing_->target() == window->controller()) {
-    // Hand Now Playing to the newest window still playing, else the newest
-    // window, else nothing (which clears it).
-    PlayerWindow *next = windows_.isEmpty() ? nullptr : windows_.constLast();
-    for (PlayerWindow *candidate : windows_)
-      if (candidate->controller() != nullptr && candidate->controller()->playing())
-        next = candidate;
-    followNowPlaying(next);
-  }
+  retargetNowPlaying(window);
   if (last_created_ == window)
     last_created_ = windows_.isEmpty() ? nullptr : windows_.constLast();
   if (focused_.data() == window) {
