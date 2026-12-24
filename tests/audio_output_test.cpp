@@ -75,6 +75,14 @@ void realDefaultBindsOnlyThroughTheResolver() {
                    {QStringLiteral("X"), QStringLiteral("Other")}};
   fake->resolveRealDefault = [] { return 42u; };
   AudioOutputModel model(std::move(fake), {}, {});
+  Probe probe;
+  probe.watch(model);
+  EXPECT(model.mpvDevice() == QStringLiteral("auto") && model.nativeDevice() == 42);
+  auto *devices = static_cast<FakeAudioDevices *>(model.system());
+  devices->set({{QStringLiteral("X"), QStringLiteral("Other")}});
+  EXPECT(probe.outputs == 1 && model.nativeDevice() == 0);
+  devices->set({{QString::fromLatin1(FakeAudioDevices::kRealDefaultUid), QStringLiteral("Default")},
+                {QStringLiteral("X"), QStringLiteral("Other")}});
   model.select(QStringLiteral("X"));
   EXPECT(model.nativeDevice() == 0); // a fake device is never a real id
   model.select(QString::fromLatin1(FakeAudioDevices::kRealDefaultUid));

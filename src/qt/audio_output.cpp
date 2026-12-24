@@ -62,7 +62,8 @@ void AudioOutputModel::settle(bool announce) {
   const bool was_missing = missing_;
   missing_ = !selected_uid_.isEmpty() && !present;
   const QString active = present ? selected_uid_ : QString();
-  const std::uint32_t native = present && system_ ? system_->deviceId(active) : 0;
+  const QString effective = present ? active : default_uid_;
+  const std::uint32_t native = system_ && !effective.isEmpty() ? system_->deviceId(effective) : 0;
   if (announce && missing_ && !was_missing)
     emit notice(QStringLiteral("“") + selected_name_ +
                 QStringLiteral("” is not connected — playing through System Default."));

@@ -406,6 +406,10 @@ bool PlayerController::beginRoutedFallbackOpen(
   }
 
   MpvEngine::RoutedFallbackOpen routed{attempt, serial, source_key, source_class};
+  // A loaded source can lose its native output between ordinary progress
+  // ticks. A new open is still Loading and has no position to carry over.
+  if (source == source_ && !loading())
+    routed.initial_position = position_;
   if (audio_switch_ && source == source_) {
     routed.initial_position = audio_switch_->position;
     routed.audio_ordinal = audio_switch_->index;

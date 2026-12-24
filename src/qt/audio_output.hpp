@@ -95,9 +95,8 @@ public:
   [[nodiscard]] QString selectedName() const { return selected_name_; }
   [[nodiscard]] bool selectedMissing() const { return missing_; }
   [[nodiscard]] QString defaultName() const;
-  // What the engines are told: mpv's `audio-device` ("auto" or
-  // "coreaudio/<UID>") and the native output's AudioDeviceID (0: the system
-  // default output unit).
+  // mpv's audio-device and the effective native AudioDeviceID (0 if unknown).
+  // The ID detects a moved default even when mpvDevice() stays "auto".
   [[nodiscard]] QString mpvDevice() const;
   [[nodiscard]] std::uint32_t nativeDevice() const { return native_device_; }
   [[nodiscard]] AudioDeviceSystem *system() const noexcept { return system_.get(); }

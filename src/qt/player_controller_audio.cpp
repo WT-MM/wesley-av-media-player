@@ -273,7 +273,7 @@ void PlayerController::setAudioOutput(const QString &mpvDevice, std::uint32_t na
   mpv_audio_device_ = mpvDevice;
   native_output_device_ = nativeDevice;
   if (native_)
-    native_->setAudioOutputDevice(nativeDevice);
+    native_->setAudioOutputDevice(mpvDevice == QLatin1String("auto") ? 0 : nativeDevice);
   if (engineReady())
     static_cast<void>(mpv_.setPlaybackProperty("audio-device", mpvDevice.toUtf8().constData()));
   if (nativeRouteActive() && hasMedia() && !loading() && !audio_switch_ &&

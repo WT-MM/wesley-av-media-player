@@ -69,7 +69,10 @@ windows = lambda reports: of(reports, 'test_window')
 notices = lambda reports: of(reports, 'notice_state')
 layout = lambda reports, name: of(reports, 'test_layout', name=name)
 if case == 'refusal':
-    _, reports, samples = run(case, media, 'nativefail:0@1800,report@2200')
+    _, reports, samples = run(case, media, 'gototime:0:9@1800,report@800,nativefail:0@50,report@2200')
+    before, after = windows(reports)
+    check(before['native'] and before['pos'] >= 9 and after['pos'] >= before['pos'] - 0.1,
+          'A same-file native failure resumes from the last presented position')
     check(any(s['backend']=='mpv' for s in samples), 'Injected refusal must really recover through mpv')
     check(not any(n['error'] or n['notice'] for n in notices(reports)), 'Recovered refusal must be quiet')
     check(windows(reports)[-1]['playing']==1, 'Recovery continues playing')
