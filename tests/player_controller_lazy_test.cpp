@@ -196,6 +196,9 @@ int main(int argc, char **argv) {
     controller.setRate(1.37);
     expect(nearlyEqual(controller.rate(), 88.0 / 64), "stored speed matches the engine grid");
   }
+  expect(std::setlocale(LC_NUMERIC, "C") != nullptr,
+         "LC_NUMERIC can be restored for libmpv");
+
   {
     QTemporaryDir dir;
     wam::StateStore store(std::filesystem::path(dir.path().toStdString()) / "state.tsv");
@@ -244,8 +247,6 @@ int main(int argc, char **argv) {
     expect(controller.subtitleText() == "Generated" && !readFlag(handle, "sub-visibility"),
            "generated captions take over from the mpv bitmap compositor");
   }
-  expect(std::setlocale(LC_NUMERIC, "C") != nullptr,
-         "LC_NUMERIC can be restored for libmpv");
 
   {
     wam::qt::PlayerController controller;
