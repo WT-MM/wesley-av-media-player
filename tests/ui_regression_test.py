@@ -130,6 +130,21 @@ elif case == 'replace_audio':
     before, after = of(reports, 'test_audio')
     check(before['count'] == 0 and after['count'] == 2 and after['active'] == 1,
           'Remembered audio is selected using the incoming mpv inventory')
+elif case == 'm2ts_audio':
+    stream = root / 'dual.ts'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-f', 'lavfi', '-i',
+                    'anullsrc=r=48000:cl=stereo', '-map', '0:v', '-map', '1:a', '-map', '1:a',
+                    '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=fra',
+                    '-c:v', 'copy', '-c:a', 'aac', '-t', '5', str(stream)], check=True)
+    m2ts = root / 'dual.m2ts'
+    with stream.open('rb') as src, m2ts.open('wb') as dst:
+        while packet := src.read(188):
+            dst.write(bytes(4) + packet)
+    _, reports, _ = run(case, m2ts, 'report@1800', ms=2500)
+    labels = of(reports, 'test_audio')[0]['labels']
+    check(windows(reports)[0]['native'] and len(labels) == 2 and
+          'French' in labels[1] and all('Stereo' in text for text in labels),
+          f'M2TS lists both audio languages and their channel counts: {labels}')
 elif case == 'failed':
     _, reports, _ = run(case, root/'garbage.mp4', f'report@1800,menu@1,load:0:{media}@50,report@3000')
     rows = windows(reports)
