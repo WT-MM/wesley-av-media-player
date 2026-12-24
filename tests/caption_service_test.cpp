@@ -140,7 +140,18 @@ int runFakeCaptionTool(int argc, char **argv) {
         std::this_thread::sleep_for(1h);
     fs::path srt = output_base;
     srt += ".srt";
-    if (name.find("empty") != std::string::npos)
+    // whisper-cli exits zero even when the disk filled up partway through its
+    // SRT: every cue reached stdout, but the file stops early.
+    if (name.find("cutoff") != std::string::npos) {
+      std::cout << "[00:00:00.000 --> 00:00:01.000]  First sentence.\n"
+                   "[00:00:01.000 --> 00:00:02.000]  Second sentence.\n";
+      writeFile(srt, "1\n00:00:00,000 --> 00:00:01,000\n First sentence.\n\n"
+                     "2\n00:00:01,000 --> 00:00:02,000\n Second se");
+    } else if (name.find("stream") != std::string::npos)
+      writeFile(srt, "1\n00:00:00,000 --> 00:00:01,000\n First sentence.\n\n"
+                     "2\n00:00:01,000 --> 00:00:02,000\n Second sentence.\n\n"
+                     "3\n00:00:02,000 --> 00:00:03,000\n EOF sentence.\n\n");
+    else if (name.find("empty") != std::string::npos)
       writeFile(srt, "");
     else
       writeFile(srt, "1\n00:00:00,000 --> 00:00:01,000\nHello from WAM.\n");
@@ -413,6 +424,27 @@ int main(int argc, char **argv) {
             "invalid staged SRT must not modify an existing output");
       expect(captionTemporaryCount(temporary.path) == 0,
             "failed captioning leaked a staging file");
+    }
+
+    // Nor can it turn an SRT that a full disk cut off into success.
+    {
+      const auto cutoff_whisper =
+          copyAsTool(this_executable, temporary.path, "fake-whisper-cutoff");
+      auto request = requestFor(temporary.path, fake_ffmpeg, cutoff_whisper,
+                                "cutoff-output.srt");
+      writeFile(request.output_srt, "existing captions must survive");
+      wam::CaptionService service;
+      expect(service.start(request), "cut-off request should start");
+      service.wait();
+      const auto status = service.status();
+      expect(status.stage == wam::CaptionStage::Failed,
+            "an SRT missing the end of its last cue must fail");
+      expect(status.error.find("free space") != std::string::npos,
+            "a cut-off SRT failure should name the likely cause");
+      expect(readFile(request.output_srt) == "existing captions must survive",
+            "a cut-off SRT must not replace existing captions");
+      expect(captionTemporaryCount(temporary.path) == 0,
+            "cut-off captioning leaked a staging file");
     }
 
     // Validation is also asynchronous and reports the precise bad resource.

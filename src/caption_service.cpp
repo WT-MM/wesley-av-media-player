@@ -15,6 +15,7 @@
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <optional>
 #include <random>
 #include <sstream>
@@ -53,6 +54,8 @@ struct ProcessResult {
   int exit_code = -1;
   std::string output;
   std::string launch_error;
+  // The last timestamped stdout line, whole.
+  std::string last_cue;
 };
 
 std::chrono::steady_clock::time_point watchdogNow() {
@@ -69,6 +72,7 @@ struct ProcessMonitor {
   double watermark = -1;
   std::chrono::steady_clock::time_point last = watchdogNow();
   std::string pending;
+  std::string last_cue;
   bool overflow = false;
   void consume(const char* bytes, std::size_t size) {
     for (std::size_t i=0; i<size; ++i) {
@@ -89,6 +93,7 @@ struct ProcessMonitor {
                     &sh,&sm,&ss,&eh,&em,&es,&consumed) != 6 || consumed <= 0 ||
         sh<0 || eh<0 || sm<0 || sm>=60 || em<0 || em>=60 ||
         !std::isfinite(ss) || !std::isfinite(es) || ss<0 || ss>=60 || es<0 || es>=60) return;
+    last_cue = pending;
     const double start = sh*3600.0+sm*60+ss, end = eh*3600.0+em*60+es;
     if (end <= start || start < watermark) return;
     auto text = pending.substr(consumed);
@@ -320,6 +325,7 @@ ProcessResult runProcess(const fs::path &executable,
   drainWindowsPipe(output_read, result.output, &monitor);
     drainWindowsPipe(diagnostic_read, result.output);
   monitor.finish();
+  result.last_cue = std::move(monitor.last_cue);
   DWORD exit_code = static_cast<DWORD>(-1);
   GetExitCodeProcess(process.hProcess, &exit_code);
   result.exit_code = static_cast<int>(exit_code);
@@ -438,6 +444,7 @@ ProcessResult runProcess(const fs::path &executable,
   drainPosixPipe(output_pipe[0], result.output, &monitor);
   drainPosixPipe(diagnostic_pipe[0], result.output);
   monitor.finish();
+  result.last_cue = std::move(monitor.last_cue);
   close(output_pipe[0]);
   struct CaptionExit {
     ProcessResult& result;
@@ -479,6 +486,28 @@ ProcessResult runProcess(const fs::path &executable,
 
 #endif
 
+// whisper-cli exits zero even when writing its SRT failed (a full disk), so
+// the file is only trusted once it ends with the last cue whisper printed:
+// "[HH:MM:SS.mmm --> HH:MM:SS.mmm]  text" on stdout, the same times with
+// commas, then the text, in the SRT.
+bool srtEndsWithCue(const fs::path &srt, const std::string &cue) {
+  const auto close = cue.find(']');
+  std::string times = cue.substr(1, close - 1);
+  std::replace(times.begin(), times.end(), '.', ',');
+  std::string text = cue.substr(close + 1);
+  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())))
+    text.pop_back();
+  text.erase(0, text.find_first_not_of(" \t"));
+  std::ifstream stream(srt, std::ios::binary);
+  std::string contents{std::istreambuf_iterator<char>(stream), {}};
+  std::erase(contents, '\r');
+  auto found = contents.rfind(times + '\n');
+  if (found == std::string::npos || contents.back() != '\n') return false;
+  found = contents.find_first_not_of(" \t", found + times.size() + 1);
+  return found != std::string::npos &&
+         contents.compare(found, text.size(), text) == 0;
+}
+
 class WhisperCaptionBackend final : public CaptionBackend {
 public:
   WhisperCaptionBackend(CaptionTools tools, CaptionOptions options)
@@ -502,8 +531,10 @@ public:
         auto cpu = options_; cpu.use_gpu = false;
         result = runProcess(tools_.whisper,captionWhisperArguments(tools_.model,wav,base,cpu),cancellation_,{0,events});
       }
-      return CaptionBackendResult{result.launched && result.exit_code == 0 && !result.cancelled,
-                                  processFailure("whisper.cpp",result)};
+      const bool exited = result.launched && result.exit_code == 0 && !result.cancelled;
+      if (exited && !result.last_cue.empty() && !srtEndsWithCue(staging,result.last_cue))
+        return CaptionBackendResult{false,kCaptionsCutOff};
+      return CaptionBackendResult{exited,processFailure("whisper.cpp",result)};
     });
     auto future = task.get_future();
     worker_ = std::thread(std::move(task));

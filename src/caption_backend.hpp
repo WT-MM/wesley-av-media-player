@@ -51,6 +51,9 @@ struct CaptionBackendEvents {
   std::function<void(float, const std::string&)> progress;
   std::function<void(CaptionSegment)> segment;
 };
+// The staging SRT is missing its end.
+inline constexpr char kCaptionsCutOff[] =
+    "The captions could not be written completely. Check that the disk has free space.";
 struct CaptionBackendResult { bool succeeded = false; std::string error; };
 // Query is worker-only (OS inventory may do IPC). Prepare/start return futures;
 // events run off-main, borrowed only for the call. One operation per backend.
