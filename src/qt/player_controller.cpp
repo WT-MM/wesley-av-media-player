@@ -2072,6 +2072,7 @@ int PlayerController::previousChapter() {
 }
 
 void PlayerController::selectSubtitleTrack(int id) {
+  ++subtitle_selection_revision_;
   if (!subtitles_)
     return;
   const SubtitleSources::Source *source = subtitles_->find(id);
@@ -2165,28 +2166,33 @@ void PlayerController::attachSidecarSubtitles() {
   const auto media = localPath(source_);
   if (!media)
     return;
-  // findSidecars lists the exact-stem files first; only the first of those
-  // is selected, the rest are listed.
-  bool selected = false;
-  for (const std::filesystem::path &sidecar :
-       SubtitleSources::findSidecars(*media)) {
-    const bool select = !selected && SubtitleSources::sameStem(sidecar, *media);
-    selected |= select;
-    static_cast<void>(attachSubtitleSource(
-        sidecar, static_cast<int>(SubtitleSources::Origin::External), {},
-        select));
-  }
-  // Dropped with the media: attached last, so the user's own file is the
-  // selected one.
-  const auto dropped = std::exchange(pending_dropped_subtitles_, {});
-  for (const std::filesystem::path &file : dropped)
-    static_cast<void>(attachSubtitleSource(
-        file, static_cast<int>(SubtitleSources::Origin::External), {}, true));
-  // Every source this file will list is listed now; a dropped file wins.
-  if (dropped.empty())
-    restoreRememberedSubtitle();
-  else if (pending_memory_)
-    pending_memory_->subtitle = false;
+  subtitles_->discoverSidecars(*media, [this, media = *media, source = source_,
+                                        selection = subtitle_selection_revision_](auto sidecars) {
+    if (source_ != source)
+      return;
+    const bool selectDefault = selection == subtitle_selection_revision_;
+    // findSidecars lists the exact-stem files first; only the first of those
+    // is selected, the rest are listed.
+    bool selected = false;
+    for (const auto &sidecar : sidecars) {
+      const bool select = selectDefault && !selected && SubtitleSources::sameStem(sidecar, media);
+      selected |= select;
+      static_cast<void>(attachSubtitleSource(
+          sidecar, static_cast<int>(SubtitleSources::Origin::External), {},
+          select));
+    }
+    // Dropped with the media: attached last, so the user's own file is the
+    // selected one.
+    const auto dropped = std::exchange(pending_dropped_subtitles_, {});
+    for (const std::filesystem::path &file : dropped)
+      static_cast<void>(attachSubtitleSource(
+          file, static_cast<int>(SubtitleSources::Origin::External), {}, selectDefault));
+    // Every source this file will list is listed now; a dropped file wins.
+    if (selectDefault && dropped.empty())
+      restoreRememberedSubtitle();
+    else if (pending_memory_)
+      pending_memory_->subtitle = false;
+  });
 }
 
 bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
@@ -2225,11 +2231,6 @@ bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
   emit subtitleTracksChanged();
   if (!select)
     return true;
-  QString error;
-  if (!subtitles_->loadFileCues(path, &error)) {
-    showError(error);
-    return false;
-  }
   selectSubtitleTrack(id);
   return true;
 }
