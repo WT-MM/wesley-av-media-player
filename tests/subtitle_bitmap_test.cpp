@@ -537,6 +537,28 @@ void testPgsEpochResetDropsStaleObjects() {
          "referencing an undefined object is reported");
 }
 
+void testPgsRetainedBytesAreBoundedAcrossEpochs() {
+  // 13 KB per display set decodes to an 8.8 MB picture, and every set starts a
+  // new epoch. The track's cues are all kept, so the bound is on all of them.
+  std::vector<std::uint8_t> rle;
+  for (int row = 0; row < 2160; ++row)
+    for (const int b : {0x00, 0xD0, 0x00, 0x01, 0x00, 0x00})  // 4096 of colour 1, end of line
+      rle.push_back(static_cast<std::uint8_t>(b));
+  std::vector<std::uint8_t> block;
+  appendSegment(block, 0x16, pcsPayload(4096, 2160, 0, 0x80, 0, true, 0, false, 0, 0));
+  appendSegment(block, 0x14, pdsPayload(0));
+  appendSegment(block, 0x15, odsPayload(0, 4096, 2160, rle));
+  appendSegment(block, 0x80, {});
+
+  constexpr std::size_t kFits = kMaximumBitmapIndexBytes / kMaximumBitmapPixels + 1;
+  pgs::TrackDecoder decoder;
+  for (std::size_t i = 0; i < kFits + 2; ++i)
+    decoder.appendBlock(block, static_cast<std::int64_t>(i) * kSecond);
+  const BitmapSubtitleContent content = decoder.finish(1000 * kSecond);
+  expectEqual<std::size_t>(content.cues.size(), kFits, "the cues stop at the byte bound");
+  expect(content.truncated, "and the track says it was truncated");
+}
+
 // ---------------------------------------------------------------------------
 // VobSub
 // ---------------------------------------------------------------------------
@@ -798,6 +820,7 @@ int main() {
   testPgsUnclosedCueIsClosedAtFinish();
   testPgsTransparentCompositionIsDropped();
   testPgsEpochResetDropsStaleObjects();
+  testPgsRetainedBytesAreBoundedAcrossEpochs();
   testVobsubIdxParsing();
   testVobsubRunLength();
   testVobsubSubPictureDecoding();
