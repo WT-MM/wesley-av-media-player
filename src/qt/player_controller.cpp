@@ -2093,7 +2093,9 @@ void PlayerController::selectSubtitleTrack(int id) {
     subtitles_->cancelNativeLoad();
     publishSubtitleText({});
   } else if (source->generatedCues) {
-    // Both playback routes use the same in-memory generated track.
+    // The generated text overlay now owns presentation, including after PGS.
+    if (engineReady() && !nativeRouteActive())
+      mpv_.selectSubtitleTrack(0);
   } else if (source->mpvSid > 0) {
     // Compatibility route: mpv owns selection and timing; the overlay is fed
     // by the sub-text observation.

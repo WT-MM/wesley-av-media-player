@@ -223,6 +223,25 @@ int main(int argc, char **argv) {
     Access::publishNativeMainPosition(controller, 5.04);
     expect(seeks == 1 && controller.playing(), "setting B in forward playback starts the loop");
   }
+  {
+    using Access = wam::qt::PlayerControllerTestAccess;
+    wam::qt::PlayerController controller;
+    REQUIRE(Access::initializeEngine(controller));
+    auto *tracks = controller.findChild<wam::qt::SubtitleSources *>();
+    REQUIRE(tracks);
+    wam::qt::SubtitleSources::Source bitmap;
+    bitmap.mpvSid = 1;
+    bitmap.bitmapCodec = wam::media::subtitles::BitmapCodec::HdmvPgs;
+    tracks->setEmbeddedTracks({bitmap});
+    controller.selectSubtitleTrack(tracks->sources().front().id);
+    auto *handle = Access::core(controller)->handle();
+    REQUIRE(readFlag(handle, "sub-visibility"));
+    auto cues = std::make_shared<const std::vector<wam::media::subtitles::Cue>>(
+        std::vector<wam::media::subtitles::Cue>{{0, 2000000000, "Generated"}});
+    controller.selectSubtitleTrack(tracks->updateGenerated("captions.srt", cues, true));
+    expect(controller.subtitleText() == "Generated" && !readFlag(handle, "sub-visibility"),
+           "generated captions take over from the mpv bitmap compositor");
+  }
   expect(std::setlocale(LC_NUMERIC, "C") != nullptr,
          "LC_NUMERIC can be restored for libmpv");
 
