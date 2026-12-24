@@ -596,6 +596,12 @@ target_link_libraries(wam_app_test_seams PUBLIC
   $<TARGET_NAME_IF_EXISTS:wam_caption_prompt>
   $<TARGET_NAME_IF_EXISTS:wam_macos_native_qt_tracked_test_seams>)
 
+add_executable(wam_queue_controller_test queue_controller_test.cpp)
+target_link_libraries(wam_queue_controller_test PRIVATE
+  wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+add_test(NAME queue_controller COMMAND wam_queue_controller_test)
+set_tests_properties(queue_controller PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+
 add_executable(wam_player_controller_lazy_test player_controller_lazy_test.cpp)
 target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})

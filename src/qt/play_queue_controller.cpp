@@ -195,7 +195,7 @@ bool PlayQueueController::playIndex(int index) {
 }
 
 bool PlayQueueController::openCurrent() {
-  const std::string &entry = *queue_.currentEntry();
+  const std::string entry = *queue_.currentEntry();
   if (!player_.open(urlFor(entry)))
     return false;
   if (const auto found = dropped_subtitles_.find(entry); found != dropped_subtitles_.end())
@@ -224,12 +224,13 @@ bool PlayQueueController::jumpTo(int index) {
 bool PlayQueueController::openUrls(const QList<QUrl> &urls) {
   std::vector<std::string> entries;
   std::vector<std::filesystem::path> subtitles;
-  QSet<QString> seen;
+  QSet<std::string> seen;
   for (const QUrl &url : urls) {
     if (!url.isLocalFile() || entries.size() >= ::wam::PlayQueue::kMaxEntries)
       continue;
     const QFileInfo info(url.toLocalFile());
-    const std::filesystem::path path = info.absoluteFilePath().toStdString();
+    const std::string entry = entryFor(url);
+    const std::filesystem::path path = entry;
     if (SubtitleSources::isSubtitleFileName(path)) {
       // Bounded like the sidecar scan: a drop is user-sized, not a folder.
       if (subtitles.size() < SubtitleSources::kMaximumSidecarScanEntries)
@@ -237,10 +238,10 @@ bool PlayQueueController::openUrls(const QList<QUrl> &urls) {
       continue;
     }
     if (!::wam::isQueueableMediaName(info.fileName().toStdString()) ||
-        seen.contains(info.absoluteFilePath()))
+        seen.contains(entry))
       continue;
-    seen.insert(info.absoluteFilePath());
-    entries.push_back(info.absoluteFilePath().toStdString());
+    seen.insert(entry);
+    entries.push_back(entry);
   }
   if (entries.size() < 2)
     return false;
