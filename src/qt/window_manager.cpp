@@ -656,6 +656,8 @@ void WindowManager::showPreferences() {
     preferences_->setFlag(Qt::WindowDoesNotAcceptFocus);
     preferences_->setPosition(seams->geometry->topLeft());
     preferences_->show();
+    // Cocoa constrains a dialog's first frame to the visible screen on show.
+    preferences_->setPosition(seams->geometry->topLeft());
     preferences_->lower();
     return;
   }
