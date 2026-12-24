@@ -309,7 +309,7 @@ std::optional<std::uint64_t> PlayerController::beginMemoryRestore(const QUrl &so
   initial_audio_choice_ = true;
   pending_memory_.reset();
   const std::optional<::wam::FileMemory> memory =
-      settings_ ? settings_->fileMemory(source) : std::nullopt;
+      settings_ && restore_file_memory_ ? settings_->fileMemory(source) : std::nullopt;
   if (!memory)
     return std::nullopt;
   pending_memory_ = PendingMemory{memoryKey(source), *memory, memory->audio_track >= 0,

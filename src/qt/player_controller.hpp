@@ -367,7 +367,9 @@ public:
   // Follows the app-level preferences from here on: the pitch mode and the
   // volume ceiling are applied to this window's engines, the seek step and
   // scroll gestures are read from them. Without it those features are off.
-  void bindSettings(const AppSettings &settings);
+  // The timeline editor's viewers pass false: a clip must not take the speed,
+  // tracks or volume last used for its file in a player window.
+  void bindSettings(const AppSettings &settings, bool restoreFileMemory = true);
 
   Q_INVOKABLE bool open(const QUrl &source);
   // Opens at `seconds`, paused or playing, as one request: the native route
@@ -1054,6 +1056,7 @@ private:
     bool subtitle = false;
   };
   std::optional<PendingMemory> pending_memory_;
+  bool restore_file_memory_{true};
   // Reads the memory for `source`, applies volume/speed (when their
   // preferences are on) and returns the native audio preference.
   std::optional<std::uint64_t> beginMemoryRestore(const QUrl &source);

@@ -1449,8 +1449,9 @@ void PlayerController::setMaximumVolume(double maximum) {
   }
 }
 
-void PlayerController::bindSettings(const AppSettings &settings) {
+void PlayerController::bindSettings(const AppSettings &settings, bool restoreFileMemory) {
   settings_ = &settings;
+  restore_file_memory_ = restoreFileMemory;
   setPreservePitch(settings.preservePitch());
   setMaximumVolume(settings.maximumVolume());
   connect(&settings, &AppSettings::preservePitchChanged, this,
