@@ -10,10 +10,13 @@
 #include <QDir>
 #include <QTemporaryDir>
 
+#include <clocale>
+
 using namespace wam::qt;
 
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
+  std::setlocale(LC_NUMERIC, "C"); // libmpv refuses to start otherwise
   QTemporaryDir dir(QDir::currentPath() + "/queue-controller-XXXXXX");
   REQUIRE(dir.isValid());
   wam::StateStore store(dir.filePath("state.tsv").toStdString());

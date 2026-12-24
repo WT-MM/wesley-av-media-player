@@ -2166,10 +2166,16 @@ void PlayerController::attachSidecarSubtitles() {
   const auto media = localPath(source_);
   if (!media)
     return;
-  subtitles_->discoverSidecars(*media, [this, media = *media, source = source_,
+  subtitles_->discoverSidecars(*media, [this, media = *media, source = source_, native = nativeRouteActive(),
                                         selection = subtitle_selection_revision_](auto sidecars) {
     if (source_ != source)
       return;
+    if (native != nativeRouteActive()) {
+      // The route changed underneath: look again once the new one has built
+      // its list, since mpv refuses a file before its own has loaded.
+      sidecars_attached_for_.clear();
+      return refreshSubtitleSources();
+    }
     const bool selectDefault = selection == subtitle_selection_revision_;
     // findSidecars lists the exact-stem files first; only the first of those
     // is selected, the rest are listed.

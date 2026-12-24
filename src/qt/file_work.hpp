@@ -16,13 +16,30 @@ namespace wam::qt {
 inline QThreadPool &fileWorkPool() {
   static auto *pool = [] {
     auto *pool = new QThreadPool;
-    pool->setMaxThreadCount(4);
+    pool->setMaxThreadCount(16);
     return pool;
   }();
   return *pool;
 }
 
-// One pending read per consumer. A replacement can start while an old read is
+// `work` as a task for any thread. Its result reaches `done` on the receiver's
+// thread, or nobody if the receiver is gone by then.
+template<class Work, class Done>
+std::function<void()> fileTask(QObject *receiver, Work work, Done done) {
+  using Result = std::invoke_result_t<Work>;
+  auto promise = std::make_shared<QPromise<Result>>();
+  promise->future().then(receiver, [done = std::move(done)](QFuture<Result> result) mutable {
+    if (!result.isCanceled())
+      done(result.takeResult());
+  });
+  return [promise, work = std::move(work)]() mutable {
+    promise->start();
+    promise->addResult(work());
+    promise->finish();
+  };
+}
+
+// The newest read of one consumer. A replacement can start while an old read is
 // blocked, but replaces any work still waiting for a worker. Results are only
 // delivered to the live receiver for the most recent request.
 class LatestFileRead {
@@ -40,39 +57,41 @@ public:
 
   template<class Work, class Done>
   void start(QObject *receiver, Work work, Done done) {
-    using Result = std::invoke_result_t<Work>;
     const auto generation = ++generation_;
-    auto promise = std::make_shared<QPromise<Result>>();
-    promise->future().then(receiver, [this, generation, done = std::move(done)](QFuture<Result> result) mutable {
-      if (generation == generation_ && !result.isCanceled())
-        done(result.takeResult());
-    });
+    auto task = fileTask(receiver, std::move(work),
+                         [this, generation, done = std::move(done)](auto result) mutable {
+                           if (generation == generation_)
+                             done(std::move(result));
+                         });
     std::lock_guard lock(slot_->mutex);
-    slot_->work = [promise, work = std::move(work)]() mutable {
-      promise->start();
-      promise->addResult(work());
-      promise->finish();
-    };
-    if (slot_->queued)
+    slot_->work = std::move(task);
+    if (slot_->workers == kMaximumWorkers)
       return;
-    slot_->queued = true;
+    ++slot_->workers;
     fileWorkPool().start([slot = slot_] {
-      std::function<void()> work;
-      {
-        std::lock_guard lock(slot->mutex);
-        slot->queued = false;
-        work = std::exchange(slot->work, {});
+      for (;;) {
+        std::function<void()> next;
+        {
+          std::lock_guard lock(slot->mutex);
+          next = std::exchange(slot->work, {});
+          if (!next) {
+            --slot->workers;
+            return;
+          }
+        }
+        next();
       }
-      if (work)
-        work();
     });
   }
 
 private:
+  // One stalled read plus its replacement, so a window on a dead mount cannot
+  // take every worker from the others.
+  static constexpr int kMaximumWorkers = 2;
   struct Slot {
     std::mutex mutex;
     std::function<void()> work;
-    bool queued = false;
+    int workers = 0;
   };
   std::shared_ptr<Slot> slot_ = std::make_shared<Slot>();
   quint64 generation_ = 0;
