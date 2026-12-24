@@ -733,7 +733,8 @@ constexpr Verb kVerbs[] = {
        const QImage image = quick->grabWindow();
        const QString path = c.tail(1);
        Report(QLatin1StringView("GRAB"))
-           .add("idx", -1).add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
+           .add("idx", -1).add("x", quick->x()).add("y", quick->y()).add("active", quick->isActive())
+           .add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
            .add("saved", !image.isNull() && image.save(path)).add("path", path);
      }},
     // audiodevices:<uid>=<name>[;<uid>=<name>...]: the fake output device

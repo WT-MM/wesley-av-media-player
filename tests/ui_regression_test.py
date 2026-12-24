@@ -1000,8 +1000,13 @@ elif case == 'filememory':
         home = root / f'memory-prefs-{theme}'
         (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
         (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\nremember_volume 1\n')
-        run(f'{case}-prefs-{theme}', [], f'prefs@1200,prefsscroll:1@800,prefsgrab:{shots}/preferences-{theme}.png@400', ms=3500,
-            home=home)
+        _, reports, _ = run(f'{case}-prefs-{theme}', [],
+                            f'prefs@1200,prefsscroll:1@800,prefsgrab:{shots}/preferences-{theme}.png@400',
+                            ms=3500, home=home)
+        grab = of(reports, 'test_grab', idx=-1)[-1]
+        _, x, y = wam_launch.seam_env(home)['WAM_TEST_GEOMETRY'].split('+')
+        check((grab['x'], grab['y'], grab['active']) == (int(x), int(y), 0),
+              'Preferences stays parked and inactive: ' + str(grab))
 elif case == 'audiodelay':
     # Audio delay: K/J step 100 ms on mpv (`audio-delay`, read back from
     # mpv itself), the reset names the value; on the native route the items
