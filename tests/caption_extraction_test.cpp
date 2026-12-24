@@ -5,7 +5,9 @@
 #include "jobs.hpp"
 #include "support/expect.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -111,6 +113,41 @@ void sourceCutShort(const Fixture &fixture) {
   }
 }
 
+// Whether the extracted audio (16 kHz mono 16-bit WAV) sounds at `seconds`.
+bool soundsAt(const Fixture &fixture, double seconds) {
+  const auto wav = readFile(fixture.root / "extracted.wav");
+  const auto samples = wav.find("data");
+  require(samples != std::string::npos, "extracted.wav has no samples");
+  const auto at = samples + 8 + static_cast<std::size_t>(seconds * 16000) * 2;
+  int peak = 0;
+  for (auto i = at; i + 1 < wav.size() && i < at + 1600; i += 2)
+    peak = std::max(peak, std::abs(int(std::int16_t(
+        std::uint8_t(wav[i]) | std::uint16_t(std::uint8_t(wav[i + 1])) << 8))));
+  return peak > 1000;
+}
+
+// Cue times are WAV times, so silence that is missing from the WAV makes every
+// later caption early.
+void audioTimeline(const Fixture &fixture) {
+  const std::vector<std::string> video{
+      "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=8"};
+  auto late = video;
+  late.insert(late.end(), {"-itsoffset", "2", "-f", "lavfi", "-i",
+                           "sine=sample_rate=48000:duration=4", "-c:v", "mpeg4", "-c:a", "aac"});
+  fixture.generate(late, "late.mp4");
+  require(fixture.caption(fixture.request("late.mp4", "late.srt")).succeeded(), "late audio");
+  expect(!soundsAt(fixture, 1) && soundsAt(fixture, 3) && soundsAt(fixture, 5.5),
+         "audio that starts late keeps its place");
+
+  auto gap = video;
+  gap.insert(gap.end(), {"-f", "lavfi", "-i", "sine=sample_rate=48000:duration=8",
+                         "-af", "aselect=not(between(t\\,3\\,5))", "-c:v", "mpeg4", "-c:a", "aac"});
+  fixture.generate(gap, "gap.mkv");
+  require(fixture.caption(fixture.request("gap.mkv", "gap.srt")).succeeded(), "gapped audio");
+  expect(soundsAt(fixture, 2) && !soundsAt(fixture, 4) && soundsAt(fixture, 7.5),
+         "a gap in the audio stays a gap");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -128,6 +165,7 @@ int main(int argc, char **argv) {
   setenv("WAM_CAPTION_TEST_WAV_COPY", (fixture.root / "extracted.wav").c_str(), 1);
 
   sourceCutShort(fixture);
+  audioTimeline(fixture);
 
   fs::remove_all(fixture.root);
   if (failures == 0)

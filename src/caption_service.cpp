@@ -166,6 +166,10 @@ std::vector<std::string> captionAudioArguments(const fs::path &input,
           "-map",
           "0:a:0",
           "-vn",
+          // A WAV has no timestamps: fill a late start and any gap with
+          // silence, or every later caption is early by the missing time.
+          "-af",
+          "aresample=async=1:first_pts=0",
           "-ar",
           "16000",
           "-ac",
