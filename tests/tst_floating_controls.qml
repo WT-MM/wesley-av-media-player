@@ -112,6 +112,11 @@ Item {
         }
     }
 
+    Component {
+        id: spyComponent
+        SignalSpy {}
+    }
+
     TestCase {
         name: "FloatingControls"
         when: windowShown
@@ -269,6 +274,26 @@ Item {
             keyClick(Qt.Key_Escape);
             verify(picture.activeFocus);
             verify(!bar.interactionActive, "Escape lets go");
+        }
+
+        // A bar on its way in already takes clicks; one that is faded, or
+        // fading, is not clicked blind but asked to come back.
+        function test_clicksDuringTheFades() {
+            const play = button("Play");
+            fade();
+            bar.revealed = true;
+            verify(bar.opacity < 0.5, "caught at the start of the fade-in");
+            mouseClick(play);
+            compare(bar.actions.playPause.count, 1);
+            leaveBar();
+
+            root.appHost.accessibilityActive = true;
+            bar.revealed = false;
+            tryCompare(bar, "opacity", 0.001);
+            const asked = createTemporaryObject(spyComponent, root, { target: bar, signalName: "interaction" });
+            mouseClick(play);
+            compare(bar.actions.playPause.count, 1, "nothing unseen is clicked");
+            verify(asked.count > 0, "the press asks for the bar instead");
         }
 
         // A drag follows the pointer; only the arrow keys and VoiceOver step.

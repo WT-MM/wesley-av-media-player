@@ -89,8 +89,10 @@ FocusScope {
         else if (focusedControl !== pointerControl || reason === Qt.TabFocusReason || reason === Qt.BacktabFocusReason)
             pointerControl = null;
     }
-    // Shown, as opposed to faded to nothing.
-    readonly property bool shown: opacity > 0.5
+    // Asked to be on screen, from the first moment of the fade-in.
+    readonly property bool wanted: revealed && !suppressed && player.hasMedia
+    // On screen or on its way in, as opposed to faded to nothing.
+    readonly property bool shown: wanted || opacity > 0.5
     // While an assistive client reads the tree the faded bar stays in it:
     // a control that leaves the tree every three seconds cannot be found
     // again. Qt reports an item at exactly zero opacity as invisible and the
@@ -165,13 +167,11 @@ FocusScope {
 
     implicitWidth: 660
     implicitHeight: compact ? 104 : 96
-    opacity: player.hasMedia && !suppressed && revealed ? 1 : fadedOpacity
-    enabled: opacity > 0.05 || interactionActive || presentForAccessibility
-        || (revealed && !suppressed && player.hasMedia)
-    // `revealed` makes it visible in the same turn, not one animation tick
+    opacity: wanted ? 1 : fadedOpacity
+    enabled: opacity > 0.05 || interactionActive || presentForAccessibility || wanted
+    // `wanted` makes it visible in the same turn, not one animation tick
     // later, so a Tab that reveals the bar can land focus in it at once.
-    visible: opacity > 0 || interactionActive || presentForAccessibility
-        || (revealed && !suppressed && player.hasMedia)
+    visible: opacity > 0 || interactionActive || presentForAccessibility || wanted
     // A group, not a toolbar: Qt's Cocoa bridge flattens toolbars away, and
     // the name is what tells a VoiceOver user where they are.
     Accessible.role: Accessible.Grouping
@@ -1098,9 +1098,9 @@ FocusScope {
         }
     }
 
-    // While faded (kept for an assistive client, or mid fade-out) the bar is
-    // drawn at zero opacity; a press there reveals it instead of reaching a
-    // control nobody can see. Declared last, so it is on top.
+    // While faded (kept for an assistive client, or late in the fade-out) the
+    // bar is drawn at next to no opacity; a press there reveals it instead of
+    // reaching a control nobody can see. Declared last, so it is on top.
     MouseArea {
         anchors.fill: parent
         enabled: !root.shown
