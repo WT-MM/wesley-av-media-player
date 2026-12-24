@@ -71,6 +71,10 @@ int runFakeCaptionTool(int argc, char **argv) {
     writeFile(wav, "RIFF-fake-16-kHz-mono-audio");
     if (const char *log = std::getenv("WAM_CAPTION_TEST_WAV_LOG"))
       writeFile(log, wav.string());
+    // The source's drive went away partway: FFmpeg logs it and exits zero.
+    if (name.find("unplugged") != std::string::npos)
+      std::cerr << "[in#0/matroska,webm @ 0x9f9010000] Error during demuxing: "
+                   "Input/output error\n";
     return 0;
   }
   if (name.find("fake-whisper") != std::string::npos) {
@@ -424,6 +428,24 @@ int main(int argc, char **argv) {
             "invalid staged SRT must not modify an existing output");
       expect(captionTemporaryCount(temporary.path) == 0,
             "failed captioning leaked a staging file");
+    }
+
+    // Nor can FFmpeg's hide that the source stopped being readable.
+    {
+      const auto unplugged_ffmpeg =
+          copyAsTool(this_executable, temporary.path, "fake-ffmpeg-unplugged");
+      auto request = requestFor(temporary.path, unplugged_ffmpeg, fake_whisper,
+                                "unplugged-output.srt");
+      writeFile(request.output_srt, "existing captions must survive");
+      wam::CaptionService service;
+      expect(service.start(request), "unplugged request should start");
+      service.wait();
+      const auto status = service.status();
+      expect(status.stage == wam::CaptionStage::Failed &&
+                 status.error.find("read to the end") != std::string::npos,
+            "a source read error must fail with its cause");
+      expect(readFile(request.output_srt) == "existing captions must survive",
+            "a partly read source must not replace existing captions");
     }
 
     // Nor can it turn an SRT that a full disk cut off into success.

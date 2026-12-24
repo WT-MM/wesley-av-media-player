@@ -639,6 +639,12 @@ if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE)
   endif()
   add_test(NAME export_duration COMMAND wam_export_integration_test
     "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}")
+  if(UNIX)
+    add_executable(wam_caption_extraction_test caption_extraction_test.cpp)
+    target_link_libraries(wam_caption_extraction_test PRIVATE wam_app_core)
+    add_test(NAME caption_extraction COMMAND wam_caption_extraction_test
+      "${WAM_DEV_FFMPEG_EXECUTABLE}")
+  endif()
 endif()
 
 if(APPLE)

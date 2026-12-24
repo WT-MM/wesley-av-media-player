@@ -1128,6 +1128,24 @@ void CaptionService::run(
       fail(processFailure("FFmpeg", extraction));
       return;
     }
+    // FFmpeg exits zero when it could not read the source to its end, and only
+    // its log says so (tests/caption_extraction_test.cpp pins the wording).
+    // -xerror would also refuse a whole file for one damaged audio frame.
+    const auto logged = [&](const char *text) {
+      return extraction.output.find(text) != std::string::npos;
+    };
+    if (logged("Error during demuxing")) {
+      fail("The media file could not be read to the end, so no captions were "
+           "saved. Check that its drive is still connected.");
+      return;
+    }
+    const bool cut_short =
+        logged(": partial file") || logged("File ended prematurely");
+    if (cut_short && fs::exists(request.output_srt, path_error)) {
+      fail("The media file is cut short, so new captions would stop early. The "
+           "existing captions were kept.");
+      return;
+    }
     if (!fileHasVisibleContent(*wav)) {
       fail(
           "FFmpeg finished but did not produce usable audio. The media may not "
@@ -1186,6 +1204,11 @@ void CaptionService::run(
       fail("The caption file could not be verified after saving: " +
            request.output_srt.string());
       return;
+    }
+    if (cut_short) {
+      std::lock_guard lock(status_mutex_);
+      status_.warning = "Captions saved, but the media file is cut short, so "
+                        "they stop early.";
     }
     if (request.committed) request.committed(request.output_srt);
     complete(request.output_srt);

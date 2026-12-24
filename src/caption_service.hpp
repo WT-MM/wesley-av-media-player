@@ -100,6 +100,8 @@ struct CaptionStatus {
   bool retired = false;
   std::string message;
   std::string error;
+  // Set with a successful request whose captions are not all they seem.
+  std::string warning;
   CaptionEngine engine = CaptionEngine::Whisper;
   unsigned engine_preparations = 0;
   std::string download_locale;

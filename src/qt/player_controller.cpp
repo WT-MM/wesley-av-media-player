@@ -2744,6 +2744,10 @@ void PlayerController::pollBackgroundWork() {
           setCaptionStatus(QStringLiteral("Captions generated and enabled."));
           showError({});
         }
+        if (!status.warning.empty()) {
+          setCaptionStatus(fromUtf8(status.warning));
+          setLastNotice(fromUtf8(status.warning));
+        }
       } else if (status.cancelled()) {
         setCaptionStatus(job.cancel_reason.isEmpty()
                              ? QStringLiteral("Caption generation cancelled.")
