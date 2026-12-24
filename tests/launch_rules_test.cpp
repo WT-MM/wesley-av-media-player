@@ -2,6 +2,8 @@
 #include "qt/media_url.hpp"
 #include "qt/window_manager.hpp"
 
+#include <QDir>
+
 #include "support/expect.hpp"
 
 namespace {
@@ -32,6 +34,20 @@ void mediaUrlResolution() {
   expect(!inferred_remote.isLocalFile() &&
              inferred_remote.scheme() == QStringLiteral("http"),
          "an unmistakable web host becomes an http URL");
+}
+
+void openableSources() {
+  using wam::qt::isOpenableMediaUrl;
+  expect(isOpenableMediaUrl(QUrl::fromLocalFile(QDir::tempPath() + QStringLiteral("/a.mkv"))),
+         "an absolute local file");
+  for (const char *url : {"http://example.invalid/a.mp4", "HTTPS://example.invalid/live.m3u8"})
+    expect(isOpenableMediaUrl(QUrl(QString::fromLatin1(url))), url);
+  // mpv protocols that are not media locations, a file: URL whose relative
+  // path mpv would read as one, and no scheme at all.
+  for (const char *url : {"fdclose://3", "fd://0", "edl://a.mp4", "memory://x", "av://lavfi:testsrc",
+                          "appending://x", "smb://host/a.mkv", "javascript:x", "file:edl://a.mp4",
+                          "a.mp4", ""})
+    expect(!isOpenableMediaUrl(QUrl(QString::fromLatin1(url))), url);
 }
 
 void resumeTracking() {
@@ -86,6 +102,7 @@ void resumeTracking() {
 
 int main() {
   mediaUrlResolution();
+  openableSources();
   resumeTracking();
   return failures == 0 ? 0 : 1;
 }

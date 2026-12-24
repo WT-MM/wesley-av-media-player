@@ -73,4 +73,13 @@ QUrl mediaUrlFromArgument(const QString &argument) {
   return {};
 }
 
+bool isOpenableMediaUrl(const QUrl &url) {
+  // A relative path in a file: URL (file:edl://x) would reach mpv as the bare
+  // text, which it reads as a protocol; an absolute one cannot.
+  if (url.isLocalFile())
+    return QDir::isAbsolutePath(url.toLocalFile());
+  return url.scheme() == QStringLiteral("http") ||
+         url.scheme() == QStringLiteral("https");
+}
+
 } // namespace wam::qt
