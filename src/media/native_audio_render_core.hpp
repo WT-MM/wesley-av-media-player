@@ -175,10 +175,7 @@ struct NativeAudioRenderStats {
   // video tail past the end of the selected audio). These are neither
   // underruns nor faults -- the producer owes nothing for these frames -- so
   // they are counted apart from both silentFrames and underrunCallbacks.
-  std::uint64_t declaredSilenceCallbacks{0};
   std::uint64_t declaredSilenceFrames{0};
-  std::uint64_t metadataCorrections{0};
-  std::uint64_t pauseBoundaries{0};
   std::uint64_t endOfStreamFacts{0};
   // Callbacks that ran through the stretch stage.
   std::uint64_t stretchedCallbacks{0};
@@ -507,10 +504,7 @@ private:
   std::atomic<std::uint64_t> underrun_callbacks_{0};
   std::atomic<std::uint64_t> clock_advanced_underruns_{0};
   std::atomic<std::uint64_t> retired_late_frames_{0};
-  std::atomic<std::uint64_t> declared_silence_callbacks_{0};
   std::atomic<std::uint64_t> declared_silence_frames_{0};
-  std::atomic<std::uint64_t> metadata_corrections_{0};
-  std::atomic<std::uint64_t> pause_boundaries_{0};
   std::atomic<std::uint64_t> eof_facts_{0};
   std::atomic<std::uint64_t> stretched_callbacks_{0};
   std::atomic<std::uint64_t> rate_changes_{0};

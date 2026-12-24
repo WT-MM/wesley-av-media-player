@@ -57,7 +57,6 @@ struct CaptionOptions {
   bool prefer_apple = true;
   // Testable no-caption-progress deadline; applies whenever use_gpu is set.
   unsigned gpu_watchdog_ms = 30000;
-  bool translate_to_english = false;
   bool overwrite = true;
   // "auto" uses whisper.cpp language detection. A BCP-47/whisper language
   // code such as "en", "es", or "ja" can be supplied instead.

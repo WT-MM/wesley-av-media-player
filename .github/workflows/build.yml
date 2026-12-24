@@ -206,7 +206,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build pkg-config libmpv-dev libgl-dev libegl1 ffmpeg libfuse2t64 libxcb-cursor0 libxkbcommon-x11-0 xvfb
       - run: test "$(qmake -query QT_VERSION)" = "$WAM_QT_VERSION"
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-      - run: cmake --build build --parallel
+      # GNU Make interprets a bare --parallel as unlimited jobs.
+      - run: cmake --build build --parallel 4
       - run: xvfb-run -a ctest --test-dir build --output-on-failure
       - run: cmake --install build --prefix "${{ github.workspace }}/AppDir/usr"
       - run: chmod +x scripts/*.sh && scripts/build_whisper.sh build/runtime/whisper-cli && scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.en.bin

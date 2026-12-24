@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace wam::media::matroska {
 
@@ -121,12 +122,6 @@ struct ParseOptions {
   static constexpr std::size_t kHardMaximumReferenceBlocks{16};
   static constexpr std::size_t kHardMaximumCueTrackPositionsPerPoint{64};
   static constexpr std::size_t kHardMaximumCues{65'536};
-  // Cues validation uses three bounded, temporary arrays (file order,
-  // validation order, and sorted values) and releases them before return.
-  // This byte ceiling is charged from conservative per-entry storage rather
-  // than an ABI-dependent sizeof(CueTrackPosition).
-  static constexpr std::size_t kHardMaximumCueValidationBytes{
-      kHardMaximumCues * 256U};
   static constexpr std::size_t kHardMaximumSeekEntries{4'096};
   static constexpr std::size_t kHardMaximumElements{1'000'000};
   static constexpr std::uint64_t kHardMaximumEncodedBlockBytes{
@@ -183,6 +178,9 @@ struct ParseOptions {
   // Default true: a caller that has not said which tracks it will read gets
   // every cue proven.
   bool proveUnselectedTrackCues{true};
+  // Collect ChapterFeatures::atoms (the chapter reader; the demuxer only
+  // needs the ordered/linked refusal facts and leaves this off).
+  bool collectChapterAtoms{false};
 };
 
 struct ElementHeader {
@@ -271,7 +269,6 @@ struct EbmlHeader {
   std::uint64_t maximumSizeLength{8};
   std::uint64_t documentTypeVersion{1};
   std::uint64_t documentTypeReadVersion{1};
-  bool documentTypeExtensionPresent{false};
 };
 
 struct SegmentInfo {
@@ -287,14 +284,11 @@ struct SeekEntry {
   std::uint64_t relativePosition{0};
   std::uint64_t absoluteTargetOffset{0};
   ByteRange targetEncoded;
-  bool targetUnknownSize{false};
 };
 
 struct Info {
   std::uint64_t timestampScaleNanoseconds{1'000'000};
   std::optional<double> durationTicks;
-  bool previousSegmentPresent{false};
-  bool nextSegmentPresent{false};
 };
 
 struct VideoColour {
@@ -428,9 +422,29 @@ struct CueTrackPosition {
   bool cueReferencePresent{false};
 };
 
+// One ChapterAtom as the chapter reader needs it. The title stays a range in
+// the reader's bytes, like TrackEntry/Name: the parser borrows nothing.
+struct ChapterAtomRecord {
+  // ChapterTimeStart: nanoseconds, NOT scaled by TimestampScale.
+  std::uint64_t startNanoseconds{0};
+  // The first ChapterDisplay's ChapString, when there is one.
+  std::optional<ByteRange> title;
+};
+
 struct ChapterFeatures {
+  static constexpr std::size_t kHardMaximumAtoms{1'024};
+
   bool orderedEditionPresent{false};
   bool linkedSegmentPresent{false};
+  // Filled only with ParseOptions::collectChapterAtoms. The direct-child
+  // atoms of the edition a player shows -- the first EditionFlagDefault
+  // edition that is not ordered, else the first edition that is not ordered
+  // -- in file order, without hidden (ChapterFlagHidden) or disabled
+  // (ChapterFlagEnabled = 0) atoms and without any atom lacking a
+  // ChapterTimeStart. Nested sub-chapters are not collected. At most
+  // kHardMaximumAtoms; `atomsTruncated` says when more were present.
+  std::vector<ChapterAtomRecord> atoms;
+  bool atomsTruncated{false};
 };
 
 struct DocumentSummary {

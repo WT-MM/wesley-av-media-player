@@ -97,7 +97,7 @@ def pes_list(data, pid):
     return units
 
 
-def resplit(source, target, skip=0, jump=0):
+def resplit(source, target, skip=0, jump=0, header_cut=None):
     """Re-cut a one-unit-per-PES mux so access units straddle PES packets.
 
     Video: every PES boundary falls a few bytes INTO an access unit (some of
@@ -107,14 +107,17 @@ def resplit(source, target, skip=0, jump=0):
     carries the timestamps of the first unit commencing in it (13818-1
     2.4.3.7), and none when no unit commences in it; `jump` ticks are added
     to the audio timestamps of the later PES packets, a discontinuity the
-    source must refuse."""
+    source must refuse. `header_cut` ends the first audio PES that many bytes
+    into the header of the first frame commencing in it."""
     data = source.read_bytes()
     video, audio = pes_list(data, 256), pes_list(data, 257)
     stream, starts = bytearray(), []
     for _, _, body in video:
         starts.append(len(stream))
         stream += body
-    cuts = [0] + [start + (2, 3, 9, 17, 40)[k % 5] for k, start in enumerate(starts)] + [len(stream)]
+    # Clamped so a unit shorter than the cut (a still picture) still ends past it.
+    cuts = [0] + [start + min((2, 3, 9, 17, 40)[k % 5], len(video[k][2]) - 1)
+                  for k, start in enumerate(starts)] + [len(stream)]
     assert all(starts[k] < cuts[k + 1] < starts[k] + len(video[k][2]) for k in range(len(starts)))
     units = [(video[k][0], video[k][1], stream[cuts[k]:cuts[k + 1]]) if k < len(video)
              else (None, None, stream[cuts[k]:cuts[k + 1]]) for k in range(len(cuts) - 1)]
@@ -128,7 +131,10 @@ def resplit(source, target, skip=0, jump=0):
     elementary = elementary[skip:]
     audio_units, at = [], 0
     while at < len(elementary):
-        end = min(at + 600 + (len(audio_units) * 97) % 400, len(elementary))
+        size = 600 + (len(audio_units) * 97) % 400
+        if not audio_units and header_cut is not None:
+            size = min(f for f in frame_starts if f > 0) + header_cut
+        end = min(at + size, len(elementary))
         commencing = [i for i, f in enumerate(frame_starts) if at <= f < end]
         pts = audio[0][0] + 1920 * commencing[0] if commencing else None  # 1024 frames at 48 kHz
         if pts is not None and len(audio_units) >= 40:
@@ -192,8 +198,9 @@ def resplit(source, target, skip=0, jump=0):
 
 
 def generate(root, ffmpeg):
-    def mux(name, seconds=3, rate=25, gop=25, video='libx264', audio='aac', depth=8, pq=False, hlg=False, audio_rate=48000):
-        args = ['-f', 'lavfi', '-i', f'testsrc2=size=128x72:rate={rate}:duration={seconds}']
+    def mux(name, seconds=3, rate=25, gop=25, video='libx264', audio='aac', depth=8, pq=False, hlg=False, audio_rate=48000, still=False):
+        picture = 'color=c=gray:' if still else 'testsrc2='
+        args = ['-f', 'lavfi', '-i', f'{picture}size=128x72:rate={rate}:duration={seconds}']
         if audio:
             args += ['-f', 'lavfi', '-i', f'sine=frequency=440:sample_rate={audio_rate}:duration={seconds}']
         args += ['-c:v', video, '-threads:v', '1', '-pix_fmt', 'yuv420p10le' if depth == 10 else 'yuv420p', '-g', str(gop), '-bf', '2']
@@ -219,6 +226,11 @@ def generate(root, ffmpeg):
         'L_video.ts': {'seconds': 20, 'rate': 30, 'gop': 250},
         'seek.ts': {'seconds': 20},
         'hevc-aac.ts': {'seconds': 20, 'video': 'libx265', 'gop': 250},
+        # Still pictures code to access units far shorter than a TS packet
+        # under any encoder, so the re-cut below puts two unit boundaries in
+        # one packet -- the first unit begun by a start code straddling the
+        # previous PES boundary.
+        'hevc-still.ts': {'seconds': 2, 'video': 'libx265', 'still': True},
         'hevc-main10.ts': {'seconds': 20, 'video': 'libx265', 'gop': 250, 'depth': 10},
         'hevc-main10-pq.ts': {'seconds': 3, 'video': 'libx265', 'depth': 10, 'pq': True},
         'hevc-main10-hlg.ts': {'seconds': 3, 'video': 'libx265', 'depth': 10, 'hlg': True},
@@ -250,7 +262,9 @@ def generate(root, ffmpeg):
     derive(root)
     resplit(root/'h264-aac.ts', root/'split.ts', skip=100)
     resplit(root/'h264-aac.ts', root/'split-jump.ts', jump=9000)
+    resplit(root/'h264-aac.ts', root/'split-header.ts', skip=100, header_cut=3)
     resplit(root/'hevc-aac.ts', root/'split-hevc.ts')
+    resplit(root/'hevc-still.ts', root/'split-hevc-still.ts')
     truths = []
     for name, frames, keys in [('h264-aac.ts',75,3), ('h264-only.ts',75,3),
                               ('h264-ac3.m2ts',75,3), ('video.ts',180,1),

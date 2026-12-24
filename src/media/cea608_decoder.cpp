@@ -137,8 +137,6 @@ void Cea608Decoder::reset() {
   row_ = kCaptionRows - 1;
   column_ = 0;
   rollUpRows_ = 2;
-  underline_ = false;
-  italic_ = false;
   channelSelectsSecond_ = false;
   lastControl_ = 0xFFFF;
   lastPublished_.clear();
@@ -255,24 +253,18 @@ void Cea608Decoder::handlePreambleAddress(std::uint8_t b1, std::uint8_t b2) {
   const std::uint8_t row = kPacRows[index][(b2 >= 0x60) ? 1U : 0U];
   if (row == 0) return;
   row_ = row - 1U;
-  underline_ = (b2 & 0x01U) != 0;
-  // b2 bits 4..1 are either an indent (bit 4 set) or a colour; italics is the
-  // colour value 7. Only underline and italics change what a word means.
+  // b2 bits 4..1 are either an indent (bit 4 set) or a colour.
   const auto style = static_cast<std::uint8_t>((b2 >> 1) & 0x0FU);
   if ((b2 & 0x10U) != 0) {
     column_ = std::min(static_cast<std::size_t>((style & 0x07U) * 4U),
                        kCaptionColumns - 1);
-    italic_ = false;
   } else {
     column_ = 0;
-    italic_ = (style == 0x07U);
   }
 }
 
-void Cea608Decoder::handleMidRow(std::uint8_t b2) {
-  // A mid-row code occupies a column as a space and sets colour/italics.
-  italic_ = (b2 & 0x0EU) == 0x0EU;
-  underline_ = (b2 & 0x01U) != 0;
+void Cea608Decoder::handleMidRow(std::uint8_t) {
+  // A mid-row code occupies a column as a space; its style is not carried.
   putCharacter(kBlank);
 }
 

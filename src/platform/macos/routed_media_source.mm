@@ -49,7 +49,9 @@ public:
         options.bufferedStorage || recovery ? &libavformat_ : &sourceFor(backend);
     auto outcome = selected->openLocalFile(path, options, generation);
     if (outcome.status == media::MediaSourceOpenStatus::Unsupported &&
-        selected != &libavformat_ &&
+        // Native track IDs are local to their demuxer. Passing a TS PID or
+        // Matroska TrackNumber to the stream-index backend can select unrelated audio.
+        !options.selection.preferredAudio && selected != &libavformat_ &&
         outcome.refusal != media::MediaRefusalClass::SegmentLayout) {
       const auto firstRefusal = outcome.error;
       selected->close();

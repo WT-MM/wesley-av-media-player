@@ -22,8 +22,11 @@ class QTimer;
 
 namespace wam::qt {
 
+class AudioOutputModel;
 class MacWindowChrome;
+class NowPlayingBridge;
 class PlayerController;
+class PlayQueueController;
 class WindowManager;
 class YouTubeService;
 
@@ -119,6 +122,7 @@ public:
 
   [[nodiscard]] bool valid() const { return qml_root_ != nullptr; }
   [[nodiscard]] PlayerController *controller() const { return controller_; }
+  [[nodiscard]] PlayQueueController *queue() const { return queue_; }
   [[nodiscard]] QQuickWindow *window() const { return window_; }
   [[nodiscard]] QObject *qmlRoot() const { return qml_root_; }
 
@@ -131,7 +135,6 @@ public:
 
   [[nodiscard]] bool open(const QUrl &source);
   void raiseWindow();
-  void placeAt(int x, int y, int width, int height);
   void cascadeFrom(const PlayerWindow &previous);
 
   // Flushes this window's tracked playback position into the shared state
@@ -154,6 +157,7 @@ private:
   WindowManager &manager_;
   QQmlContext *context_ = nullptr;
   PlayerController *controller_ = nullptr;
+  PlayQueueController *queue_ = nullptr;
   MacWindowChrome *chrome_ = nullptr;
   QObject *qml_root_ = nullptr;
   QQuickWindow *window_ = nullptr;
@@ -183,9 +187,10 @@ class WindowManager final : public QObject {
   Q_PROPERTY(QObject *focusedController READ focusedControllerObject NOTIFY
                  focusChanged)
   Q_PROPERTY(QObject *focusedWindow READ focusedWindowObject NOTIFY focusChanged)
-  Q_PROPERTY(int windowCount READ windowCount NOTIFY windowCountChanged)
   Q_PROPERTY(
       bool darkAppearance READ darkAppearance NOTIFY darkAppearanceChanged)
+  // The app's audio output device choice (the Audio menu's Output Device).
+  Q_PROPERTY(QObject *audioOutput READ audioOutputObject CONSTANT)
 
 public:
   WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
@@ -231,6 +236,14 @@ public:
 
   void noteFocused(PlayerWindow *window);
   void noteClosed(PlayerWindow *window);
+  // A window started playing. Now Playing (and the media keys) follow the
+  // window most recently focused OR started -- whichever happened last -- so
+  // playing a background window takes them, and clicking into another
+  // window takes them back.
+  void notePlaying(PlayerWindow *window);
+  [[nodiscard]] NowPlayingBridge *nowPlaying() const noexcept { return now_playing_; }
+  [[nodiscard]] AudioOutputModel *audioOutput() const noexcept { return audio_output_; }
+  [[nodiscard]] QObject *audioOutputObject() const;
   void requestCheckpoint();
 
   [[nodiscard]] AppSettings &settings() { return settings_; }
@@ -253,6 +266,8 @@ public:
   Q_INVOKABLE void openUrlDialog();
   // Typed or pasted text -> openUrl(), for anything that parses as a URL.
   Q_INVOKABLE bool openUrlText(const QString &text);
+  // File > Open Recent row `index` (AppSettings::recentFiles), as File > Open.
+  Q_INVOKABLE bool openRecent(int index);
   // The "h" macro and the View menu's Hide and Pause All: pause every window's
   // playback, then hide the whole application. Unhiding restores the windows
   // exactly as they were, still paused -- nothing ever resumes on its own.
@@ -264,7 +279,6 @@ public:
 
 signals:
   void focusChanged();
-  void windowCountChanged();
   void darkAppearanceChanged();
 
 private:
@@ -276,6 +290,11 @@ private:
   ::wam::StateCheckpointGate checkpoint_;
   QObject *menu_bar_ = nullptr;
   YouTubeService *youtube_ = nullptr;
+  NowPlayingBridge *now_playing_ = nullptr;
+  AudioOutputModel *audio_output_ = nullptr;
+  // Tells every window's engines the current output device.
+  void applyAudioOutput(PlayerWindow *only = nullptr);
+  void followNowPlaying(PlayerWindow *window);
 
 public:
   // The app-level menu bar object, for the WAM_TEST_WINDOW_SCRIPT `menu` verb.

@@ -8,7 +8,6 @@ namespace wam::media::subtitles::pgs {
 namespace {
 
 constexpr std::size_t kSegmentHeaderBytes = 3;   // type + u16 size
-constexpr std::size_t kSupPrefixBytes = 10;      // "PG" + PTS + DTS
 
 [[nodiscard]] std::uint16_t readU16(const std::uint8_t* p) noexcept {
   return static_cast<std::uint16_t>((static_cast<std::uint16_t>(p[0]) << 8) |
@@ -21,22 +20,10 @@ constexpr std::size_t kSupPrefixBytes = 10;      // "PG" + PTS + DTS
          static_cast<std::uint32_t>(p[2]);
 }
 
-[[nodiscard]] std::uint32_t readU32(const std::uint8_t* p) noexcept {
-  return (static_cast<std::uint32_t>(p[0]) << 24) |
-         (static_cast<std::uint32_t>(p[1]) << 16) |
-         (static_cast<std::uint32_t>(p[2]) << 8) |
-         static_cast<std::uint32_t>(p[3]);
-}
-
 void setError(std::string* error, std::string_view reason) {
   if (error != nullptr && error->empty()) {
     error->assign(reason);
   }
-}
-
-[[nodiscard]] std::int64_t timestamp90kToNanoseconds(std::uint32_t ticks) noexcept {
-  // Exact: 90 kHz ticks * 100000 / 9 == ticks * 1e9 / 90000, in integers.
-  return static_cast<std::int64_t>(ticks) * 100'000 / 9;
 }
 
 }  // namespace
@@ -86,45 +73,6 @@ bool parseSegments(std::span<const std::uint8_t> bytes,
   return true;
 }
 
-bool parseSupStream(std::span<const std::uint8_t> bytes,
-                    std::vector<Segment>* out, std::string* error) {
-  if (out == nullptr) {
-    return false;
-  }
-  out->clear();
-  std::size_t pos = 0;
-  while (pos < bytes.size()) {
-    if (bytes.size() - pos < kSupPrefixBytes + kSegmentHeaderBytes) {
-      setError(error, "truncated .sup segment header");
-      return false;
-    }
-    if (bytes[pos] != 'P' || bytes[pos + 1] != 'G') {
-      setError(error, "missing PG magic in .sup stream");
-      return false;
-    }
-    const std::uint32_t pts = readU32(bytes.data() + pos + 2);
-    const std::size_t header = pos + kSupPrefixBytes;
-    const std::uint8_t type = bytes[header];
-    const std::uint16_t size = readU16(bytes.data() + header + 1);
-    if (!isKnownSegmentType(type)) {
-      setError(error, "unknown PGS segment type");
-      return false;
-    }
-    const std::size_t body = header + kSegmentHeaderBytes;
-    if (bytes.size() - body < size) {
-      setError(error, "truncated .sup segment payload");
-      return false;
-    }
-    Segment segment;
-    segment.type = static_cast<SegmentType>(type);
-    segment.payload = bytes.subspan(body, size);
-    segment.presentationTimestamp90k = pts;
-    out->push_back(segment);
-    pos = body + size;
-  }
-  return true;
-}
-
 bool parsePresentationComposition(std::span<const std::uint8_t> payload,
                                   PresentationComposition* out,
                                   std::string* error) {
@@ -159,7 +107,6 @@ bool parsePresentationComposition(std::span<const std::uint8_t> payload,
       setError(error, "invalid PGS composition state");
       return false;
   }
-  out->paletteUpdate = (payload[8] & 0x80) != 0;
   out->paletteId = payload[9];
   const std::uint8_t count = payload[10];
 
@@ -421,37 +368,6 @@ bool TrackDecoder::appendBlock(std::span<const std::uint8_t> payload,
     return false;
   }
   return applyDisplaySet(segments, timestampNanoseconds);
-}
-
-bool TrackDecoder::appendSupStream(std::span<const std::uint8_t> bytes) {
-  std::vector<Segment> all;
-  std::string error;
-  if (!parseSupStream(bytes, &all, &error)) {
-    noteError(error);
-    return false;
-  }
-  // Group into display sets on END, timing each set by its first segment's PTS.
-  std::vector<Segment> set;
-  bool ok = true;
-  for (const Segment& segment : all) {
-    if (set.empty() && segment.type != SegmentType::End) {
-      set.push_back(segment);
-      continue;
-    }
-    set.push_back(segment);
-    if (segment.type == SegmentType::End) {
-      const std::int64_t when =
-          timestamp90kToNanoseconds(set.front().presentationTimestamp90k);
-      ok = applyDisplaySet(set, when) && ok;
-      set.clear();
-    }
-  }
-  if (!set.empty()) {
-    const std::int64_t when =
-        timestamp90kToNanoseconds(set.front().presentationTimestamp90k);
-    ok = applyDisplaySet(set, when) && ok;
-  }
-  return ok;
 }
 
 bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,

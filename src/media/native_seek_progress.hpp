@@ -24,6 +24,10 @@ struct SeekProgressDeadline {
   static constexpr unsigned pollMilliseconds = 250;
   static constexpr unsigned inactivityMilliseconds =
       kNativeStallDeadlineMilliseconds;
+  // expired() counts whole polls, so the deadline is reached exactly and
+  // idleMilliseconds saturates at it instead of growing without bound.
+  static_assert(pollMilliseconds > 0 &&
+                inactivityMilliseconds % pollMilliseconds == 0);
   std::uint64_t decodedFrames{0};
   unsigned idleMilliseconds{0};
 

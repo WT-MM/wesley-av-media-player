@@ -2396,8 +2396,6 @@ NativeAudioSessionFacts NativeAudioSession::facts() const noexcept {
       control.retirement ? control.retirement->invalidation : 0;
   result.retireDone = retirementDone(control);
   result.closeDone = control.closeDone;
-  result.outputSuspended =
-      control.outputSuspension == OutputSuspension::Suspended;
   result.converter = control.converter.stats();
   if (control.output != nullptr) {
     result.output = control.output->facts();

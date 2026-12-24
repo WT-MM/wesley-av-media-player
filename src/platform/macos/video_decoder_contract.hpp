@@ -226,9 +226,6 @@ struct VideoDecoderStats {
   std::uint64_t droppedFrames{0};
   std::uint64_t backpressuredSubmissions{0};
   std::uint64_t sinkBackpressureRetries{0};
-  // EOS tail backpressure is lossless: the decoder retains the canonical
-  // ordered lease and retries it only when its owner calls drainEndOfStream().
-  std::uint64_t endOfStreamBackpressureRetries{0};
   // Valid decoded IOSurfaces rejected by WAM's process-wide decoded-surface
   // count/byte budget. These become ordered no-frame completions rather than
   // reaching the sink or stalling a later submission behind their sequence.
@@ -236,9 +233,6 @@ struct VideoDecoderStats {
   std::uint64_t outOfOrderDrops{0};
   std::size_t pendingPresentationFrames{0};
   std::size_t peakPendingPresentationFrames{0};
-  bool endOfStreamBegun{false};
-  bool endOfStreamCallbacksFinalized{false};
-  bool endOfStreamSinkNotified{false};
   VideoDecoderOutputInterop outputInterop{VideoDecoderOutputInterop::Metal};
   OSType requestedOutputPixelFormat{0};
   OSType actualOutputPixelFormat{0};
@@ -254,8 +248,6 @@ struct VideoDecoderMemoryFacts {
   std::size_t presentationFrames{0};
   std::uint64_t currentDirectCompressedBytes{0};
   std::uint64_t peakDirectCompressedBytes{0};
-  std::uint64_t currentCopiedCompressedBytes{0};
-  std::uint64_t peakCopiedCompressedBytes{0};
   std::uint64_t currentCompressedBytes{0};
   std::uint64_t peakCompressedBytes{0};
 };

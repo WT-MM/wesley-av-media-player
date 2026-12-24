@@ -18,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace wam::macos {
@@ -160,13 +161,8 @@ struct NativeLayerVideoOutput::State
 
   // Folds a measured drop delta into the proof stream as debt. Called from the
   // metrics completion handler, off the submitting thread.
-  void applyMetricsLocked(std::uint64_t dropped, std::uint64_t total,
-                          std::uint64_t optimized, double delay) noexcept {
+  void applyMetricsLocked(std::uint64_t dropped) noexcept {
     ++healthCounters.metricsLoads;
-    healthCounters.observedDroppedFrames = dropped;
-    healthCounters.observedTotalFrames = total;
-    healthCounters.optimizedCompositingFrames = optimized;
-    healthCounters.totalAccumulatedFrameDelaySeconds = delay;
     if (!dropBaselineValid) {
       // First sample after activation or after a flush. A flush is a documented
       // source of large drop counts for content that belonged to the retired
@@ -218,15 +214,8 @@ struct NativeLayerVideoOutput::State
             ++self->healthCounters.metricsUnavailable;
           } else {
             const NSInteger dropped = metrics.numberOfDroppedFrames;
-            const NSInteger total = metrics.totalNumberOfFrames;
-            const NSInteger optimized =
-                metrics.numberOfFramesDisplayedUsingOptimizedCompositing;
-            const NSTimeInterval delay = metrics.totalAccumulatedFrameDelay;
             self->applyMetricsLocked(
-                dropped > 0 ? static_cast<std::uint64_t>(dropped) : 0U,
-                total > 0 ? static_cast<std::uint64_t>(total) : 0U,
-                optimized > 0 ? static_cast<std::uint64_t>(optimized) : 0U,
-                delay > 0.0 ? static_cast<double>(delay) : 0.0);
+                dropped > 0 ? static_cast<std::uint64_t>(dropped) : 0U);
           }
         }
         self->metricsLoadInFlight.store(false, std::memory_order_release);
@@ -389,8 +378,13 @@ NativeLayerVideoOutput::~NativeLayerVideoOutput() {
   if (state == nullptr) {
     return;
   }
-  state->releasePresentationOnceNoexcept();
+  // A flush completion may already hold a pin. Let it leave before the
+  // caller can retire its wake context. The callback never waits on us.
   state->tracked.wakeGate.close();
+  while (!state->tracked.wakeGate.drained()) {
+    std::this_thread::yield();
+  }
+  state->releasePresentationOnceNoexcept();
   std::lock_guard lock(state->mutex);
   state->releaseAllLeasesLocked();
   state->tracked.wake = {};
@@ -580,7 +574,6 @@ NativeTrackedVideoSubmitStatus NativeLayerVideoOutput::submit(
         return NativeTrackedVideoSubmitStatus::Failed;
       }
       if (renderer.requiresFlushToResumeDecoding) {
-        ++state->healthCounters.requiresFlushNotifications;
         state->latchFailureLocked(
             "layer video renderer requires a flush to resume decoding");
         assignError(error, state->failureMessage);
@@ -666,6 +659,16 @@ NativeTrackedVideoSubmitStatus NativeLayerVideoOutput::submit(
     state->signalWakeNoexcept();
   }
   return result;
+}
+
+std::optional<FrameLease> NativeLayerVideoOutput::retainNewestFrame()
+    const noexcept {
+  const std::shared_ptr<State> state = state_;
+  std::lock_guard lock(state->mutex);
+  if (!state->admittedLease || !state->usableLocked()) {
+    return std::nullopt;
+  }
+  return state->admittedLease.tryClone();
 }
 
 std::optional<NativeTrackedVideoEvent>
@@ -781,6 +784,11 @@ NativeTrackedVideoOutputFacts NativeLayerVideoOutput::facts() const noexcept {
 }
 
 #if defined(WAM_NATIVE_TEST_SEAMS)
+std::shared_ptr<NativeTrackedWakeGate>
+NativeLayerVideoOutput::wakeGateForTesting() const noexcept {
+  return {state_, &state_->tracked.wakeGate};
+}
+
 NativeLayerVideoOutputHealth NativeLayerVideoOutput::health() const noexcept {
   const std::shared_ptr<State> state = state_;
   std::lock_guard lock(state->mutex);

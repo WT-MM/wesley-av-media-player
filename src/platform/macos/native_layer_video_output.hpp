@@ -23,19 +23,13 @@ struct NativeLayerVideoOutputHealth {
   // measured as dropped. This is the drop audit made truthful in the proof
   // stream rather than merely reported alongside it.
   std::uint64_t supersededByDropFrames{0};
-  std::uint64_t observedDroppedFrames{0};
-  std::uint64_t optimizedCompositingFrames{0};
-  std::uint64_t observedTotalFrames{0};
   std::uint64_t metricsLoads{0};
   std::uint64_t metricsUnavailable{0};
   std::uint64_t flushes{0};
-  std::uint64_t decodeFailureNotifications{0};
-  std::uint64_t requiresFlushNotifications{0};
   // Highest surface retention the presenter itself held, in FrameLeases. The
   // surface-budget arithmetic in native_video_consumer.hpp depends on this
   // staying at or below kRetainedFrameLeaseCeiling.
   std::size_t peakRetainedLeases{0};
-  double totalAccumulatedFrameDelaySeconds{0.0};
 };
 
 // NativeTrackedVideoOutput implemented over AVSampleBufferDisplayLayer's
@@ -122,7 +116,15 @@ class NativeLayerVideoOutput final : public NativeTrackedVideoOutput {
       media::MediaDisplaySize displaySize,
       int quarterTurnDegrees) noexcept override;
 
+  // A clone of admittedLease, the frame most recently enqueued with
+  // DisplayImmediately. The clone shares the lease's surface-budget token, so
+  // holding it charges no new surface; the caller should drop it promptly,
+  // since the surface cannot return to the decoder's pool while it is held.
+  [[nodiscard]] std::optional<FrameLease> retainNewestFrame()
+      const noexcept override;
+
 #if defined(WAM_NATIVE_TEST_SEAMS)
+  [[nodiscard]] std::shared_ptr<NativeTrackedWakeGate> wakeGateForTesting() const noexcept;
   // The audit counters, read only by the contract tests.
   [[nodiscard]] NativeLayerVideoOutputHealth health() const noexcept;
 #endif

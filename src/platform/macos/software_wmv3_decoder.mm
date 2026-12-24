@@ -76,18 +76,6 @@ const Wmv3Api *loadWmv3() noexcept {
 
 // The WMV3 bitstream states no colour description, so the surface carries the
 // presenters' shared untagged default (BT.601 at SD, BT.709 above).
-CFDictionaryRef createColorAttachments(std::int32_t width,
-                                       std::int32_t height) {
-  const UntaggedSurfaceTags tags = untaggedSurfaceTags(
-      static_cast<std::size_t>(width), static_cast<std::size_t>(height));
-  const void *keys[] = {kCVImageBufferYCbCrMatrixKey,
-                        kCVImageBufferColorPrimariesKey,
-                        kCVImageBufferTransferFunctionKey};
-  const void *values[] = {tags.matrix, tags.primaries, tags.transfer};
-  return CFDictionaryCreate(kCFAllocatorDefault, keys, values, 3,
-                            &kCFTypeDictionaryKeyCallBacks,
-                            &kCFTypeDictionaryValueCallBacks);
-}
 
 } // namespace
 
@@ -123,7 +111,6 @@ struct SoftwareWmv3Decoder::Impl {
   std::uint64_t deliveredFrames{0};
   std::uint64_t droppedFrames{0};
   std::uint64_t backpressuredSubmissions{0};
-  std::uint64_t endOfStreamBackpressureRetries{0};
   std::uint64_t surfaceBudgetRejections{0};
   std::uint64_t directSubmissions{0};
   std::uint64_t directBytes{0};
@@ -234,7 +221,7 @@ bool SoftwareWmv3Decoder::configure(const VideoStreamConfiguration &configuratio
     impl.latch("software WMV3 surface pool could not be created", error);
     return false;
   }
-  impl.colorAttachments = createColorAttachments(configuration.codedSize.width,
+  impl.colorAttachments = createUntaggedColorAttachments(configuration.codedSize.width,
                                                  configuration.codedSize.height);
   if (impl.colorAttachments == nullptr) {
     impl.releaseCodec();
@@ -442,12 +429,7 @@ SoftwareWmv3Decoder::drainEndOfStream(std::uint64_t generation,
     return VideoDecodeDrainProgress::Failed;
   }
   if (impl.pending) {
-    const VideoDecodeDrainProgress progress =
-        drainPresentation(generation, error);
-    if (progress == VideoDecodeDrainProgress::Quiescing) {
-      ++impl.endOfStreamBackpressureRetries;
-    }
-    return progress;
+    return drainPresentation(generation, error);
   }
   if (impl.endOfStream != Impl::EndOfStream::SinkNotified) {
     impl.sink->endOfStream(generation);
@@ -520,14 +502,9 @@ VideoDecoderStats SoftwareWmv3Decoder::stats() const noexcept {
   result.deliveredFrames = impl.deliveredFrames;
   result.droppedFrames = impl.droppedFrames;
   result.backpressuredSubmissions = impl.backpressuredSubmissions;
-  result.endOfStreamBackpressureRetries = impl.endOfStreamBackpressureRetries;
   result.surfaceBudgetRejections = impl.surfaceBudgetRejections;
   result.pendingPresentationFrames = impl.pending ? 1U : 0U;
   result.peakPendingPresentationFrames = impl.pending ? 1U : 0U;
-  result.endOfStreamBegun = impl.endOfStream != Impl::EndOfStream::Streaming;
-  result.endOfStreamCallbacksFinalized = result.endOfStreamBegun;
-  result.endOfStreamSinkNotified =
-      impl.endOfStream == Impl::EndOfStream::SinkNotified;
   result.outputInterop = impl.options.outputInterop;
   result.requestedOutputPixelFormat =
       kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;

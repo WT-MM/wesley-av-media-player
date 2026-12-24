@@ -98,8 +98,6 @@ static_assert(kMaximumMpegTsAccessUnitPackets * 184U >
                   kMaximumMpegTsAccessUnitBytes,
               "the packet walk must be able to reach the byte cap");
 
-inline constexpr std::size_t kMaximumMpegTsTracks{8};
-
 // ---------------------------------------------------------------------------
 // Index
 // ---------------------------------------------------------------------------
@@ -187,10 +185,9 @@ struct MpegTsGenerationPlan {
   // H.264/HEVC: payload bytes of the PES at videoPacketOffset that precede the
   // first access unit (a unit may begin mid-PES).
   std::uint32_t videoUnitSkipBytes{0};
-  // The exact index entry the bisection landed on, for diagnostics and
-  // seek-accuracy accounting.
+  // The exact index entry the bisection landed on; cursors seed their
+  // timestamp unwrappers from it (seedWalkEpoch).
   std::int64_t landedTick{0};
-  std::uint32_t refineScanPackets{0};
   MediaSeekMode mode{MediaSeekMode::Accurate};
 };
 

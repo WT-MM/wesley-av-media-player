@@ -99,9 +99,6 @@ struct NativePreviewFrameLaneFacts {
   std::uint64_t decoderReuseRequests{0};
   std::uint64_t cachedFrameReuseRequests{0};
   std::uint64_t sourceSamples{0};
-  // Compressed open-GOP leading pictures retired without decode because the
-  // random-access sample this preview decode began on presents after them.
-  std::uint64_t discardedLeadingPictures{0};
   std::uint64_t decodedFramesDiscarded{0};
   std::uint64_t framesSubmitted{0};
   std::uint64_t framesDrawn{0};
