@@ -49,6 +49,8 @@ struct NativeTrackedVideoArbiter::State final {
   };
   struct PreviewAdmitted {
     AdmittedFrame frame;
+    // Cleared when the lane abandons the event. Keep the underlying frame
+    // identity until its completion has been validated.
     NativeTrackedVideoPreviewSequence sequence;
     // A main lifecycle operation or the preview client asked to cancel;
     // further preview submits back off until this frame's terminal event.
@@ -70,7 +72,7 @@ struct NativeTrackedVideoArbiter::State final {
   }
   [[nodiscard]] bool previewCancelRequested() const noexcept {
     const auto* preview = std::get_if<PreviewAdmitted>(&admission);
-    return preview != nullptr && preview->cancelRequested;
+    return preview && preview->sequence.valid() && preview->cancelRequested;
   }
 
   explicit State(std::shared_ptr<NativeTrackedVideoOutput> wrapped) noexcept
@@ -156,6 +158,10 @@ struct NativeTrackedVideoArbiter::State final {
     }
     std::uint64_t publicEventSequence = 0;
     const auto* preview = std::get_if<PreviewAdmitted>(&admission);
+    if (preview && !preview->sequence.valid()) {
+      admission = Empty{};
+      return;
+    }
     if (!allocateEvent(preview != nullptr, &publicEventSequence)) {
       return;
     }
@@ -459,6 +465,13 @@ class NativeTrackedVideoArbiter::PreviewPort final
     return std::holds_alternative<State::PreviewAdmitted>(state_->admission)
                ? NativeTrackedVideoPreviewCancelProgress::Quiescing
                : NativeTrackedVideoPreviewCancelProgress::Done;
+  }
+
+  void abandon() noexcept override {
+    state_->previewEvent.reset();
+    if (auto* preview = std::get_if<State::PreviewAdmitted>(&state_->admission))
+      preview->sequence = {};
+    state_->pumpEvent();
   }
 
  private:

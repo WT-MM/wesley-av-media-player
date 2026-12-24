@@ -3373,6 +3373,36 @@ void testRealSourceDrainsMarkerTailToExhaustion(
   source.close();
 }
 
+void testSeekKeepsOffsetAudioTail(const char* path) {
+  AVFoundationMediaSource source;
+  REQUIRE(source.armOperation(1));
+  const auto opened = source.openLocalFile(path, options(), 1);
+  REQUIRE_DETAIL(opened.status == MediaSourceOpenStatus::Ready, opened.error);
+  REQUIRE(opened.audioWindow.mediaStart.value > 0);
+  auto drainAudio = [&](MediaGeneration generation) {
+    unsigned packets = 0;
+    for (;;) {
+      auto read = source.readNext(generation);
+      if (const auto* sample = std::get_if<MediaSample>(&read)) {
+        if (sample->kind == MediaSampleKind::EncodedAudio) packets += sample->sampleCount;
+      } else if (std::holds_alternative<MediaSourceExhausted>(read)) {
+        return packets;
+      } else {
+        REQUIRE(std::holds_alternative<MediaEndOfStream>(read) ||
+                std::holds_alternative<MediaDiscontinuity>(read));
+      }
+    }
+  };
+  const auto coldPackets = drainAudio(1);
+  REQUIRE(coldPackets > 0);
+  REQUIRE(source.armOperation(2));
+  const auto sought = source.seek({2, {0, 1}, MediaSeekMode::Accurate});
+  REQUIRE_DETAIL(sought.accepted, sought.error);
+  const auto seekPackets = drainAudio(2);
+  std::cout << "AAC packets after open=" << coldPackets << " after seek=" << seekPackets << '\n';
+  EXPECT(seekPackets == coldPackets);
+}
+
 void testRealDeferredFirstReadTiming(const std::filesystem::path& path) {
   AVFoundationMediaSource source;
   expect(source.armOperation(89), "real timing fixture should arm");
@@ -4082,6 +4112,10 @@ void testReaderCancellationWaitsForSampleCopy(const char* path) {
 
 int main(int argc, char** argv) {
   @autoreleasepool {
+    if (argc == 3 && std::string(argv[1]) == "--seek-audio-tail") {
+      testSeekKeepsOffsetAudioTail(argv[2]);
+      return failures ? 1 : 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "--cancel-only") {
       testCancellationCannotOwnGenerationDestruction();
       testRealConcurrentReaderCancellation(argv[2]);
