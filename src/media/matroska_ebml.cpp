@@ -118,6 +118,12 @@ constexpr std::uint32_t kEditionEntry{0x45B9};
 constexpr std::uint32_t kEditionFlagOrdered{0x45DD};
 constexpr std::uint32_t kChapterAtom{0xB6};
 constexpr std::uint32_t kChapterSegmentUuid{0x6E67};
+constexpr std::uint32_t kEditionFlagDefault{0x45DB};
+constexpr std::uint32_t kChapterTimeStart{0x91};
+constexpr std::uint32_t kChapterFlagHidden{0x98};
+constexpr std::uint32_t kChapterFlagEnabled{0x4598};
+constexpr std::uint32_t kChapterDisplay{0x80};
+constexpr std::uint32_t kChapString{0x85};
 constexpr std::uint32_t kVoid{0xEC};
 constexpr std::uint32_t kCrc32{0xBF};
 
@@ -1120,6 +1126,13 @@ class Parser final {
   [[nodiscard]] bool scanChapterChildren(const ElementHeader& header,
                                          std::uint8_t depth,
                                          ChapterFeatures& features) noexcept;
+  [[nodiscard]] bool collectChapterAtoms(const ElementHeader& header,
+                                         std::uint8_t depth,
+                                         ChapterFeatures& features) noexcept;
+  // A small unsigned field read leniently: an oversized value is reported as
+  // absent instead of failing the parse (chapter data is optional metadata).
+  [[nodiscard]] bool lenientUnsigned(const ElementHeader& header,
+                                     std::optional<std::uint64_t>& value) noexcept;
   [[nodiscard]] const TrackConstraint* blockConstraint(
       const BlockHeader& block) noexcept;
   [[nodiscard]] bool validateBlockTrack(const BlockHeader& block) noexcept;
@@ -3549,10 +3562,148 @@ bool Parser::scanChapterChildren(const ElementHeader& header,
   return true;
 }
 
+bool Parser::lenientUnsigned(const ElementHeader& header,
+                             std::optional<std::uint64_t>& value) noexcept {
+  value.reset();
+  if (header.unknownSize || header.data.size > 8) {
+    return true;
+  }
+  std::uint64_t raw = 0;
+  if (!readUnsigned(header, raw)) {
+    return false;
+  }
+  value = raw;
+  return true;
+}
+
+// Runs after scanChapterChildren proved every header in this Chapters element,
+// so the walks below re-read proven structure. Chapter data is optional
+// metadata: a value of the wrong shape drops that atom, never the parse.
+bool Parser::collectChapterAtoms(const ElementHeader& header,
+                                 std::uint8_t depth,
+                                 ChapterFeatures& features) noexcept {
+  try {
+    std::optional<ElementHeader> chosen;
+    bool chosenDefault = false;
+    auto position = header.data.offset;
+    const auto end = rangeEnd(header.data);
+    while (position < end) {
+      ElementHeader edition;
+      if (!child(position, end, depth + 1, edition)) {
+        return false;
+      }
+      position = rangeEnd(edition.encoded);
+      if (edition.id != kEditionEntry) {
+        continue;
+      }
+      bool ordered = false;
+      bool isDefault = false;
+      auto field = edition.data.offset;
+      const auto editionEnd = rangeEnd(edition.data);
+      while (field < editionEnd) {
+        ElementHeader flag;
+        if (!child(field, editionEnd, depth + 2, flag)) {
+          return false;
+        }
+        field = rangeEnd(flag.encoded);
+        if (flag.id != kEditionFlagOrdered && flag.id != kEditionFlagDefault) {
+          continue;
+        }
+        std::optional<std::uint64_t> value;
+        if (!lenientUnsigned(flag, value)) {
+          return false;
+        }
+        (flag.id == kEditionFlagOrdered ? ordered : isDefault) =
+            value.value_or(0) != 0;
+      }
+      if (ordered) {
+        continue;
+      }
+      if (!chosen || (isDefault && !chosenDefault)) {
+        chosen = edition;
+        chosenDefault = isDefault;
+      }
+    }
+    if (!chosen) {
+      return true;
+    }
+
+    position = chosen->data.offset;
+    const auto editionEnd = rangeEnd(chosen->data);
+    while (position < editionEnd) {
+      ElementHeader atom;
+      if (!child(position, editionEnd, depth + 2, atom)) {
+        return false;
+      }
+      position = rangeEnd(atom.encoded);
+      if (atom.id != kChapterAtom) {
+        continue;
+      }
+      if (features.atoms.size() >= ChapterFeatures::kHardMaximumAtoms) {
+        features.atomsTruncated = true;
+        break;
+      }
+      ChapterAtomRecord record;
+      bool haveStart = false;
+      bool hidden = false;
+      bool enabled = true;
+      auto field = atom.data.offset;
+      const auto atomEnd = rangeEnd(atom.data);
+      while (field < atomEnd) {
+        ElementHeader value;
+        if (!child(field, atomEnd, depth + 3, value)) {
+          return false;
+        }
+        field = rangeEnd(value.encoded);
+        if (value.id == kChapterTimeStart || value.id == kChapterFlagHidden ||
+            value.id == kChapterFlagEnabled) {
+          std::optional<std::uint64_t> number;
+          if (!lenientUnsigned(value, number)) {
+            return false;
+          }
+          if (value.id == kChapterTimeStart) {
+            haveStart = number.has_value();
+            record.startNanoseconds = number.value_or(0);
+          } else if (value.id == kChapterFlagHidden) {
+            hidden = number.value_or(0) != 0;
+          } else {
+            enabled = number.value_or(1) != 0;
+          }
+        } else if (value.id == kChapterDisplay && !record.title) {
+          auto display = value.data.offset;
+          const auto displayEnd = rangeEnd(value.data);
+          while (display < displayEnd) {
+            ElementHeader text;
+            if (!child(display, displayEnd, depth + 4, text)) {
+              return false;
+            }
+            display = rangeEnd(text.encoded);
+            if (text.id == kChapString && !text.unknownSize) {
+              record.title = text.data;
+              break;
+            }
+          }
+        }
+      }
+      if (haveStart && !hidden && enabled) {
+        features.atoms.push_back(record);
+      }
+    }
+    return true;
+  } catch (const std::bad_alloc&) {
+    features.atomsTruncated = true;
+    return true;
+  }
+}
+
 bool Parser::parseChapters(const ElementHeader& header,
                            std::uint8_t depth) noexcept {
   ChapterFeatures features;
   if (!scanChapterChildren(header, depth, features)) {
+    return false;
+  }
+  if (access_.options().collectChapterAtoms &&
+      !collectChapterAtoms(header, depth, features)) {
     return false;
   }
   return call(visitor_.onChapterFeatures(features), header.encoded.offset);

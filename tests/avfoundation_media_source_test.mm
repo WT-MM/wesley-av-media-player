@@ -3373,6 +3373,36 @@ void testRealSourceDrainsMarkerTailToExhaustion(
   source.close();
 }
 
+void testSeekKeepsOffsetAudioTail(const char* path) {
+  AVFoundationMediaSource source;
+  REQUIRE(source.armOperation(1));
+  const auto opened = source.openLocalFile(path, options(), 1);
+  REQUIRE_DETAIL(opened.status == MediaSourceOpenStatus::Ready, opened.error);
+  REQUIRE(opened.audioWindow.mediaStart.value > 0);
+  auto drainAudio = [&](MediaGeneration generation) {
+    unsigned packets = 0;
+    for (;;) {
+      auto read = source.readNext(generation);
+      if (const auto* sample = std::get_if<MediaSample>(&read)) {
+        if (sample->kind == MediaSampleKind::EncodedAudio) packets += sample->sampleCount;
+      } else if (std::holds_alternative<MediaSourceExhausted>(read)) {
+        return packets;
+      } else {
+        REQUIRE(std::holds_alternative<MediaEndOfStream>(read) ||
+                std::holds_alternative<MediaDiscontinuity>(read));
+      }
+    }
+  };
+  const auto coldPackets = drainAudio(1);
+  REQUIRE(coldPackets > 0);
+  REQUIRE(source.armOperation(2));
+  const auto sought = source.seek({2, {0, 1}, MediaSeekMode::Accurate});
+  REQUIRE_DETAIL(sought.accepted, sought.error);
+  const auto seekPackets = drainAudio(2);
+  std::cout << "AAC packets after open=" << coldPackets << " after seek=" << seekPackets << '\n';
+  EXPECT(seekPackets == coldPackets);
+}
+
 void testRealDeferredFirstReadTiming(const std::filesystem::path& path) {
   AVFoundationMediaSource source;
   expect(source.armOperation(89), "real timing fixture should arm");
@@ -3979,13 +4009,67 @@ void testRealConcurrentReaderCancellation(const char* path) {
          "concurrent cancellation and close issue one off-main platform cancellation");
   method_setImplementation(method, originalReaderCancel);
 }
+
+// Request cancellation at the framework boundary on a warm seek. Intercept
+// premature cancellation so a regression fails an assertion before it can
+// leave AVFoundation with a cancelled reader to start.
+void testSeekReaderStartsBeforeCancellation(const char* path) {
+  Method start = class_getInstanceMethod([AVAssetReader class], @selector(startReading));
+  Method cancel = class_getInstanceMethod([AVAssetReader class], @selector(cancelReading));
+  auto startReader = reinterpret_cast<BOOL (*)(id, SEL)>(method_getImplementation(start));
+  auto cancelReader = reinterpret_cast<void (*)(id, SEL)>(method_getImplementation(cancel));
+
+  for (unsigned attempt = 0; attempt < 16; ++attempt) {
+    AVFoundationMediaSource source;
+    REQUIRE(source.armOperation(1));
+    REQUIRE(source.openLocalFile(path, options(), 1).status == MediaSourceOpenStatus::Ready);
+    REQUIRE(source.armOperation(2));
+
+    auto* owner = &source;
+    dispatch_semaphore_t prematureCancel = dispatch_semaphore_create(0);
+    __block bool enteredStart = false;
+    __block bool cancelledBeforeStart = false;
+    IMP observeCancel = imp_implementationWithBlock(^(AVAssetReader* reader) {
+      if (reader.status == AVAssetReaderStatusUnknown) {
+        dispatch_semaphore_signal(prematureCancel);
+        return;
+      }
+      cancelReader(reader, @selector(cancelReading));
+    });
+    IMP interruptStart = imp_implementationWithBlock(^BOOL(AVAssetReader* reader) {
+      enteredStart = true;
+      owner->requestCancel(2);
+      cancelledBeforeStart = dispatch_semaphore_wait(prematureCancel,
+          dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_MSEC)) == 0;
+      return startReader(reader, @selector(startReading));
+    });
+    method_setImplementation(cancel, observeCancel);
+    method_setImplementation(start, interruptStart);
+    const auto sought = source.seek({2, {1, 1}, MediaSeekMode::Accurate});
+    source.close();  // Join the generation's cancellation worker before restoring the methods.
+    method_setImplementation(start, reinterpret_cast<IMP>(startReader));
+    method_setImplementation(cancel, reinterpret_cast<IMP>(cancelReader));
+    imp_removeBlock(interruptStart);
+    imp_removeBlock(observeCancel);
+
+    EXPECT(enteredStart);
+    EXPECT(!sought.accepted);
+    EXPECT(!cancelledBeforeStart);
+  }
+}
+
 }
 
 int main(int argc, char** argv) {
   @autoreleasepool {
+    if (argc == 3 && std::string(argv[1]) == "--seek-audio-tail") {
+      testSeekKeepsOffsetAudioTail(argv[2]);
+      return failures ? 1 : 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "--cancel-only") {
       testCancellationCannotOwnGenerationDestruction();
       testRealConcurrentReaderCancellation(argv[2]);
+      testSeekReaderStartsBeforeCancellation(argv[2]);
       return failures ? 1 : 0;
     }
     const bool timingOnly =

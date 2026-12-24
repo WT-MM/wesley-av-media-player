@@ -32,6 +32,10 @@ public:
       submitted = false;
     return result;
   }
+  void abandon() noexcept override {
+    terminal.reset();
+    submitted = false;
+  }
   NativeTrackedVideoPreviewCancelProgress cancel() noexcept override {
     if (submitted)
       terminal = NativeTrackedVideoPreviewEvent{

@@ -44,8 +44,8 @@ constexpr std::array<State, 12> kStates{
     State::NativeStopping, State::NativeStopFailed, State::FallbackCreating,
     State::FallbackOpening, State::FallbackActive,  State::FallbackStopping};
 
-// main removed playback_router::ownsFallbackTransport as unused (#56); the
-// partition still needs the fallback range, stated here as it was there.
+// The router no longer exports a fallback-range predicate (production reads
+// only ownsNativeTransport); state it here so the partition stays checked.
 constexpr bool ownsFallbackTransport(State state) noexcept {
   return state >= State::FallbackCreating && state <= State::FallbackStopping;
 }

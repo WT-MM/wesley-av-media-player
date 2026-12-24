@@ -103,12 +103,15 @@ void testRoundTrip(const std::filesystem::path& directory) {
     CHECK(!reloaded.dirty());
     CHECK(samePreferences(reloaded.state(), store.state()));
     CHECK(byRecency(reloaded.state()) == byRecency(store.state()));
-    // Idempotence: a second save writes the same bytes.
-    std::ifstream first(path, std::ios::binary);
-    const std::string before((std::istreambuf_iterator<char>(first)), {});
+    // Idempotence: a second save writes the same bytes. Each read closes its
+    // stream first: Windows cannot replace a file that is still open.
+    const auto contents = [&path] {
+      std::ifstream input(path, std::ios::binary);
+      return std::string((std::istreambuf_iterator<char>(input)), {});
+    };
+    const std::string before = contents();
     REQUIRE(reloaded.save());
-    std::ifstream second(path, std::ios::binary);
-    const std::string after((std::istreambuf_iterator<char>(second)), {});
+    const std::string after = contents();
     CHECK(before == after);
     CHECK(before.size() <= StateStore::kMaxFileBytes);
   }
@@ -170,8 +173,10 @@ void testHostileFiles(const std::filesystem::path& directory) {
   seed.remember("/a \"quoted\" \\ path.mkv", 61.5);
   seed.remember("/second", 9.25);
   REQUIRE(seed.save());
-  std::ifstream input(path, std::ios::binary);
-  const std::string valid((std::istreambuf_iterator<char>(input)), {});
+  const std::string valid = [&path] {
+    std::ifstream input(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(input)), {});
+  }();
   Random random{12};
   const std::string tokens[] = {"position ", "\"",  "\\", "\n",  " ",  "1e999",
                                 "-1",        "nan", "inf", "\r", "\t", "volume "};
@@ -273,20 +278,20 @@ void testRecency(const std::filesystem::path& directory) {
 //   c. outside a save, dirty() implies owed -- except in the one state a
 //      FAILED flushNow leaves behind (dirty, no timer), from which the next
 //      request() re-arms;
-//   d. saving() is false outside a save.
+//   d. a request() during a save never asks for a timer (the gate exposes
+//      no saving() accessor; this is its observable effect).
 struct Joint {
   StateCheckpointGate gate;
   bool owed{false};
   bool failedFlush{false};
   [[nodiscard]] unsigned key() const {
     return (gate.dirty() ? 1U : 0U) | (gate.timerArmed() ? 2U : 0U) |
-           (gate.saving() ? 4U : 0U) | (owed ? 8U : 0U) |
+           (owed ? 8U : 0U) |
            (failedFlush ? 16U : 0U);
   }
 };
 
 void checkGate(const Joint& joint) {
-  CHECK(!joint.gate.saving());
   CHECK(joint.gate.timerArmed() == joint.owed);
   if (joint.gate.dirty() && !joint.failedFlush) CHECK(joint.owed);
 }
@@ -317,7 +322,7 @@ void testCheckpointGate() {
           Joint joint = current;
           joint.owed = false;
           const bool rearm = joint.gate.checkpoint([&] {
-            CHECK(joint.gate.saving() && !joint.gate.dirty());
+            CHECK(!joint.gate.dirty());
             if (reentrant) CHECK(!joint.gate.request());
             return succeeds;
           });
@@ -390,8 +395,11 @@ void counterexampleGateExceptionLeavesPhantomTimer() {
 int main(int argc, char** argv) {
   REQUIRE(argc == 2 || argc == 3);
   if (argc == 3) {
+    // One directory per case: ctest runs both cases in parallel and each
+    // removes its directory on exit.
     const std::filesystem::path scratch =
-        std::filesystem::path(argv[1]) / "invariants_state_counterexample.d";
+        std::filesystem::path(argv[1]) /
+        ("invariants_state_counterexample_" + std::string(argv[2]) + ".d");
     std::filesystem::create_directories(scratch);
     if (std::string(argv[2]) == "position-precision") {
       counterexamplePositionPrecision(scratch);

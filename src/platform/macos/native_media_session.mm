@@ -972,7 +972,6 @@ struct NativeMediaSession::Impl final {
           commitReadySlot.has_value()) {
         return false;
       }
-      publicActiveGeneration = command.targetGeneration.value;
       requestedRunStamp = command.stamp;
       appliedRunStamp = command.stamp;
       publicRequestedRunStamp = command.stamp;
@@ -1971,6 +1970,7 @@ if (!transferred) {
     options.initialPosition = media::MediaSourceInitialPosition{
         initialPosition, media::MediaSeekMode::Accurate};
     options.bufferedStorage = binding.bufferedStorage;
+    options.selection.preferredAudio = binding.preferredAudio;
     if (!beginLiveIssue()) {
       acceptPublishedCommands();
       return;
@@ -2183,8 +2183,14 @@ if (result != NativeAudioSessionProgress::Done) {
       // render callback publishes, not from this command. The live
       // preserve-pitch preference rides on the same command because it is
       // part of the same decision, and it is equally soft.
-      static_cast<void>(authority->setRate(
-          protocol::nativeRateRatio(issued.rate), issued.preservePitch));
+      // The metric reports this accepted intent. The clock's own state rate
+      // is only refreshed on anchor/run, so after a rate change while running
+      // it would keep naming the previous speed.
+      if (authority->setRate(protocol::nativeRateRatio(issued.rate),
+                             issued.preservePitch) ==
+          NativeAudioSessionProgress::Done) {
+        acceptedRate = protocol::nativeRateRatio(issued.rate).toDouble();
+      }
       const NativeAudioSessionProgress result = authority->setPaused(issued.paused);
 #if defined(WAM_NATIVE_BENCHMARK_TELEMETRY)
       if (!issued.paused && silentTimebase == nullptr &&
@@ -2993,7 +2999,7 @@ if (result != NativeAudioSessionProgress::Done) {
       static_assert(sizeof(mediaSecondsBits) == sizeof(clock.mediaSeconds));
       std::memcpy(&mediaSecondsBits, &clock.mediaSeconds,
                   sizeof(mediaSecondsBits));
-      std::memcpy(&rateBits, &clock.requestedRate, sizeof(rateBits));
+      std::memcpy(&rateBits, &acceptedRate, sizeof(rateBits));
       metricsMediaSecondsBits.store(mediaSecondsBits,
                                     std::memory_order_relaxed);
       metricsClockRateBits.store(rateBits, std::memory_order_relaxed);
@@ -3470,6 +3476,8 @@ if (result != NativeAudioSessionProgress::Done) {
   std::atomic<std::uint64_t> metricsAudioRenderedFrames{0};
   std::atomic<std::uint64_t> metricsMediaSecondsBits{0};
   std::atomic<std::uint64_t> metricsClockRateBits{0};
+  // Worker only: the transport rate the audio route last accepted.
+  double acceptedRate{1.0};
   protocol::Prepare prepareCommand{};
   protocol::Start startCommand{};
   protocol::SetRunState runCommand{};
@@ -4140,6 +4148,10 @@ NativeMediaSession::takeObservations() noexcept {
         std::exchange(impl_->previewFailedSlot, std::nullopt);
     result.diagnostic = std::exchange(impl_->diagnosticSlot, std::nullopt);
     result.commitReady = std::exchange(impl_->commitReadySlot, std::nullopt);
+    // Until the owner takes this proof, its router can still supersede the
+    // seek from the previous generation. Promote both sides at handoff.
+    if (result.commitReady)
+      impl_->publicActiveGeneration = result.commitReady->generation.value;
     impl_->observationQueued = false;
     impl_->observationRetryWakeUsed = false;
     impl_->queuedObservationQueueSerial = 0;

@@ -3,6 +3,10 @@
 #include "state_store.hpp"
 
 #include <QObject>
+#include <QStringList>
+#include <QUrl>
+
+#include <optional>
 
 namespace wam::qt {
 
@@ -38,6 +42,29 @@ class AppSettings final : public QObject {
   // 100% (no amplification) and 4.0 is the engines' own gain ceiling.
   Q_PROPERTY(double maximumVolume READ maximumVolume WRITE setMaximumVolume
                  NOTIFY maximumVolumeChanged)
+  // At the end of a file opened on its own, play the next file in its folder.
+  Q_PROPERTY(bool autoAdvance READ autoAdvance WRITE setAutoAdvance NOTIFY
+                 autoAdvanceChanged)
+  // File > Open Recent: absolute local paths, newest first.
+  Q_PROPERTY(QStringList recentFiles READ recentFiles NOTIFY recentFilesChanged)
+  // Per-file memory restores volume / speed too (FileMemory; default off).
+  Q_PROPERTY(bool rememberVolume READ rememberVolume WRITE setRememberVolume NOTIFY
+                 rememberVolumeChanged)
+  Q_PROPERTY(bool rememberSpeed READ rememberSpeed WRITE setRememberSpeed NOTIFY
+                 rememberSpeedChanged)
+  // Text subtitle size (percent of the default, clamped to
+  // [kMinimumSubtitleScalePercent, kMaximumSubtitleScalePercent]) and raise
+  // (percent of the window height, [0, kMaximumSubtitleRaisePercent]).
+  Q_PROPERTY(int subtitleScale READ subtitleScale WRITE setSubtitleScale NOTIFY subtitleAppearanceChanged)
+  Q_PROPERTY(int subtitleRaise READ subtitleRaise WRITE setSubtitleRaise NOTIFY subtitleAppearanceChanged)
+  Q_PROPERTY(int minimumSubtitleScale READ minimumSubtitleScale CONSTANT)
+  Q_PROPERTY(int maximumSubtitleScale READ maximumSubtitleScale CONSTANT)
+  Q_PROPERTY(int subtitleScaleStep READ subtitleScaleStep CONSTANT)
+  Q_PROPERTY(int maximumSubtitleRaise READ maximumSubtitleRaise CONSTANT)
+  Q_PROPERTY(int subtitleRaiseStep READ subtitleRaiseStep CONSTANT)
+  // Remember the play queue between launches (default off).
+  Q_PROPERTY(bool rememberQueue READ rememberQueue WRITE setRememberQueue NOTIFY
+                 rememberQueueChanged)
 
 public:
   explicit AppSettings(::wam::StateStore &store, QObject *parent = nullptr);
@@ -54,6 +81,19 @@ public:
   [[nodiscard]] bool preservePitch() const;
   [[nodiscard]] bool scrollGesturesEnabled() const;
   [[nodiscard]] double maximumVolume() const;
+  [[nodiscard]] bool autoAdvance() const;
+  [[nodiscard]] QStringList recentFiles() const;
+  void noteRecentFile(const QString &path);
+  Q_INVOKABLE void clearRecentFiles();
+  // Whether an Open Recent row is worth enabling. Paths under /Volumes
+  // (external and network mounts) are assumed present rather than stat()ed
+  // on the GUI thread, where an unreachable server would freeze the menu.
+  Q_INVOKABLE bool recentFileAvailable(const QString &path) const;
+  // Whether `path` may be stat()ed on the GUI thread: not under a mount
+  // point or automounter (/Volumes, /net, /Network, /System/Volumes, autofs),
+  // and not under a home directory that is itself on a network volume.
+  [[nodiscard]] static bool recentPathCheapToCheck(const QString &path, const QString &home,
+                                                   bool homeIsLocal);
 
   void setAppearance(int appearance);
   void setSeekStepSeconds(int seconds);
@@ -61,11 +101,39 @@ public:
   void setPreservePitch(bool preserve);
   void setScrollGesturesEnabled(bool enabled);
   void setMaximumVolume(double maximum);
+  void setAutoAdvance(bool enabled);
+  [[nodiscard]] int subtitleScale() const;
+  [[nodiscard]] int subtitleRaise() const;
+  void setSubtitleScale(int percent);
+  void setSubtitleRaise(int percent);
+  static constexpr int minimumSubtitleScale() { return ::wam::kMinimumSubtitleScalePercent; }
+  static constexpr int maximumSubtitleScale() { return ::wam::kMaximumSubtitleScalePercent; }
+  static constexpr int subtitleScaleStep() { return ::wam::kSubtitleScaleStepPercent; }
+  static constexpr int maximumSubtitleRaise() { return ::wam::kMaximumSubtitleRaisePercent; }
+  static constexpr int subtitleRaiseStep() { return ::wam::kSubtitleRaiseStepPercent; }
+  [[nodiscard]] bool rememberQueue() const;
+  // Off also forgets the saved queue.
+  void setRememberQueue(bool enabled);
+  // While rememberQueue is on: the queue to restore next launch.
+  void noteQueue(const std::vector<std::string> &entries, int current);
 
   // Volume is per window and deliberately not a live setting: each window
   // keeps its own level, and the store records whichever window set one
   // last, boost included. A NEW window starts at that level capped at 100%,
   // so it never blasts at a boost chosen in another window or session.
+  [[nodiscard]] bool rememberVolume() const;
+  [[nodiscard]] bool rememberSpeed() const;
+  void setRememberVolume(bool enabled);
+  void setRememberSpeed(bool enabled);
+  // A local file's per-file memory, keyed like its resume position (the
+  // absolute path). Empty for anything that is not a local file.
+  [[nodiscard]] std::optional<::wam::FileMemory> fileMemory(const QUrl &source) const;
+  void rememberFileMemory(const QUrl &source, const ::wam::FileMemory &memory);
+  // The app's audio output device (AudioOutputModel); empty: System Default.
+  [[nodiscard]] QString outputDeviceUid() const;
+  [[nodiscard]] QString outputDeviceName() const;
+  void setOutputDevice(const QString &uid, const QString &name);
+
   [[nodiscard]] double initialVolume() const;
   void rememberVolume(double volume);
 
@@ -76,6 +144,12 @@ signals:
   void preservePitchChanged();
   void scrollGesturesEnabledChanged();
   void maximumVolumeChanged();
+  void autoAdvanceChanged();
+  void recentFilesChanged();
+  void rememberVolumeChanged();
+  void rememberSpeedChanged();
+  void rememberQueueChanged();
+  void subtitleAppearanceChanged();
   // Any persisted value changed; the store needs a checkpoint.
   void edited();
 

@@ -922,19 +922,24 @@ struct NativeVideoConsumer::Impl {
         currentClock->rate <= 0.0) {
       return;
     }
-    // The `> currentClock->mediaSeconds` precondition is the CALLER's to
-    // establish, and it already does, exactly: the sole caller proves
-    // startAgainstClock == Greater through compareTimeToDouble, which is an
-    // exact rational comparison. Repeating the test here in double seconds
-    // would re-decide it lossily, so a presentation time that is genuinely
-    // later could compare equal after rounding and silently drop the due hint
-    // -- leaving scheduleHeld to return Blocked with no deadline at all. The
+    // Whether the frame is later than the clock is the CALLER's decision, and
+    // it is made exactly: the sole caller proves startAgainstClock == Greater
+    // through compareTimeToDouble, an exact rational comparison. This function
+    // only sizes the wait, and must never re-decide that sign in doubles: a
+    // presentation genuinely later than the clock can round to the clock's
+    // own double (41/3 s against double(41/3)), giving a zero delay, and a
+    // dropped hint leaves scheduleHeld Blocked with no deadline at all -- the
     // audio route self-heals on its ~10 ms pump, but a silent-timebase
     // generation is driven entirely by these deadlines.
     //
-    // The !seconds check is needed: the tick arithmetic below uses the value.
-    // The nonpositive-delta guard below rejects a caller that violated the
-    // precondition.
+    // So the delay's magnitude is the double estimate (the clock and rate are
+    // doubles; host ticks are the physical quantization) and its floor is one
+    // tick. The bound: a frame strictly later than the clock's sample is due
+    // strictly after the sampled host tick, and the earliest such tick is the
+    // next one, so ceil(estimate) with a one-tick floor is never early by more
+    // than the estimate's own rounding and never the sample itself. A negative
+    // estimate cannot occur under the exact precondition (rounding is
+    // monotone), and the floor covers it too.
     const auto seconds = media::mediaTimeSeconds(presentation);
     if (!seconds) {
       return;
@@ -942,13 +947,14 @@ struct NativeVideoConsumer::Impl {
     const double ticks =
         ((*seconds - currentClock->mediaSeconds) / currentClock->rate) *
         static_cast<double>(clock.ticksPerSecond);
-    if (!std::isfinite(ticks) || ticks <= 0.0 ||
+    if (!std::isfinite(ticks) ||
         ticks > static_cast<double>(
                     std::numeric_limits<std::uint64_t>::max())) {
       return;
     }
-    const double roundedUp = std::ceil(ticks);
-    const auto delta = static_cast<std::uint64_t>(roundedUp);
+    const auto delta =
+        ticks > 1.0 ? static_cast<std::uint64_t>(std::ceil(ticks))
+                    : std::uint64_t{1};
     if (delta > std::numeric_limits<std::uint64_t>::max() -
                     currentClock->sampledHostTicks) {
       return;
@@ -1394,6 +1400,25 @@ std::unique_ptr<NativeVideoConsumer> NativeVideoConsumer::create(
     } catch (...) {
     }
     return {};
+  }
+  // A graph is quarantined because its owner could not prove a Done close (a
+  // callback was still inside it). Nothing else would ever finish that close,
+  // and the graph would hold its envelope slot for the life of the process.
+  // So, exactly as NativeAudioSession::create() does, each create() gives
+  // every quarantined graph one close attempt as a fresh owner; one still
+  // quiescing goes straight back (the registry is empty meanwhile, so it
+  // always fits). The envelope charge stays until a graph proves Done.
+  {
+    std::array<std::unique_ptr<Impl>, kMaximumConcurrentPlayerWindows> held;
+    {
+      std::lock_guard lock(gQuarantineMutex);
+      held.swap(quarantineSlots());
+    }
+    for (std::unique_ptr<Impl>& graph : held) {
+      if (graph != nullptr) {
+        NativeVideoConsumer owner(std::move(graph));
+      }
+    }
   }
   {
     std::lock_guard lock(gQuarantineMutex);

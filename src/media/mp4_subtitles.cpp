@@ -4,7 +4,6 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
-#include <optional>
 
 namespace wam::media::mp4 {
 namespace {
@@ -96,7 +95,8 @@ struct SampleEntry {
 // Expands stts/stsz/stsc/stco into a flat sample list.
 [[nodiscard]] bool buildSampleTable(std::string_view d, Box stbl,
                                     std::vector<SampleEntry>* out,
-                                    bool* truncated) {
+                                    bool* truncated,
+                                    CancellationToken cancellation = {}) {
   Box stts;
   Box stsz;
   Box stsc;
@@ -147,9 +147,7 @@ struct SampleEntry {
   if (stco.begin + 8 > stco.end) return false;
   const std::uint32_t chunkCount = readU32(d, stco.begin + 4);
   std::vector<std::uint64_t> chunks;
-  // The stated count is untrusted: reserve only what the box can hold.
-  chunks.reserve(std::min<std::size_t>(
-      chunkCount, (stco.end - stco.begin - 8) / (haveCo64 ? 8U : 4U)));
+  chunks.reserve(chunkCount);
   for (std::uint32_t i = 0; i < chunkCount; ++i) {
     const std::size_t entry = stco.begin + 8 + (haveCo64 ? 8ULL : 4ULL) * i;
     if (entry + (haveCo64 ? 8U : 4U) > stco.end) break;
@@ -160,17 +158,16 @@ struct SampleEntry {
   if (stsc.begin + 8 > stsc.end) return false;
   const std::uint32_t stscCount = readU32(d, stsc.begin + 4);
   std::vector<std::uint32_t> perChunk(chunks.size(), 0);
-  std::uint32_t previousFirstChunk = 0;
+  // first_chunk must increase; an entry that does not is skipped, which
+  // keeps the walk linear (each chunk is written once) on a hostile table.
+  std::uint32_t previousFirst = 0;
   for (std::uint32_t i = 0; i < stscCount; ++i) {
     const std::size_t entry = stsc.begin + 8 + 12ULL * i;
     if (entry + 12 > stsc.end) break;
+    if ((i & 0xFFFU) == 0 && cancellation.cancelled()) return false;
     const std::uint32_t firstChunk = readU32(d, entry);
-    // first_chunk strictly increases (ISO/IEC 14496-12 8.7.4), which keeps the
-    // runs below disjoint and the whole pass linear. A table that repeats or
-    // rewinds ends here: entries alternating 1 and N+1 otherwise rewrote every
-    // chunk per entry, O(entries x chunks) inside a 64 MB moov.
-    if (firstChunk <= previousFirstChunk) break;
-    previousFirstChunk = firstChunk;
+    if (firstChunk <= previousFirst) continue;
+    previousFirst = firstChunk;
     const std::uint32_t samples = readU32(d, entry + 4);
     std::uint32_t lastChunk = static_cast<std::uint32_t>(chunks.size());
     if (i + 1 < stscCount && entry + 24 <= stsc.end) {
@@ -272,13 +269,16 @@ struct TrackTiming {
 // Reads the whole moov box into `out`. Returns false when there is none, when
 // it is larger than kMaximumMoovBytes, or when the file cannot be read.
 [[nodiscard]] bool readMoov(const std::filesystem::path& path,
-                            std::string* out) {
+                            std::string* out,
+                            CancellationToken cancellation = {}) {
   std::ifstream file(path, std::ios::binary);
   if (!file) return false;
   file.seekg(0, std::ios::end);
   const auto fileSize = static_cast<std::uint64_t>(file.tellg());
   std::uint64_t offset = 0;
-  while (offset + kBoxHeader <= fileSize) {
+  // A file of tiny top-level boxes is a long walk; it stays cancellable.
+  for (std::uint64_t boxes = 0; offset + kBoxHeader <= fileSize; ++boxes) {
+    if ((boxes & 0x3FFU) == 0 && cancellation.cancelled()) return false;
     char header[16];
     file.seekg(static_cast<std::streamoff>(offset));
     if (!file.read(header, kBoxHeader)) return false;
@@ -306,7 +306,175 @@ struct TrackTiming {
   return false;
 }
 
+// Every track id named by any track's tref/'chap' box, capped.
+[[nodiscard]] std::vector<std::uint32_t> chapterTrackIds(std::string_view d,
+                                                         Box moov) {
+  std::vector<std::uint32_t> ids;
+  forEachBox(d, moov.begin, moov.end, [&](const Box& trak) {
+    if (trak.type != "trak") return;
+    Box chap;
+    if (!findPath(d, trak, {"tref", "chap"}, &chap)) return;
+    for (std::size_t at = chap.begin; at + 4 <= chap.end && ids.size() < 16;
+         at += 4) {
+      const std::uint32_t id = readU32(d, at);
+      if (id != 0) ids.push_back(id);
+    }
+  });
+  return ids;
+}
+
+// ticks/timescale as nanoseconds, or -1 when it does not fit.
+[[nodiscard]] std::int64_t ticksToNanoseconds(std::uint64_t ticks,
+                                              std::uint32_t timescale) {
+  if (timescale == 0) return -1;
+  const std::uint64_t whole = ticks / timescale;
+  const std::uint64_t rest = ticks % timescale;
+  if (whole > 9'000'000'000ULL) return -1;  // ~285 years
+  return static_cast<std::int64_t>(whole * 1'000'000'000ULL +
+                                   rest * 1'000'000'000ULL / timescale);
+}
+
+// Reads at most `size` bytes at a file offset into `out`. False when nothing
+// could be read.
+using SampleReader = bool (*)(void* context, std::uint64_t offset,
+                              std::size_t size, std::string* out);
+
+// One chapter title sample is a 16-bit length and the text; UTF-16 doubles
+// the bytes a capped title can need, plus a BOM.
+constexpr std::size_t kMaximumChapterSampleRead{
+    2 + 2 * chapters::kMaximumTitleBytes + 8};
+
+[[nodiscard]] bool readChapterTrack(std::string_view d, Box moov,
+                                    std::uint32_t trackId, void* context,
+                                    SampleReader read,
+                                    CancellationToken cancellation,
+                                    chapters::ChapterLoad* load) {
+  bool found = false;
+  Box selected{};
+  TrackTiming timing;
+  forEachBox(d, moov.begin, moov.end, [&](const Box& trak) {
+    bool enabled = true;
+    if (found || trak.type != "trak" ||
+        readTrackId(d, trak, &enabled) != trackId || !readMdhd(d, trak, &timing))
+      return;
+    selected = trak;
+    found = true;
+  });
+  Box stbl;
+  if (!found || !findPath(d, selected, {"mdia", "minf", "stbl"}, &stbl))
+    return false;
+  std::vector<SampleEntry> samples;
+  bool truncated = false;
+  if (!buildSampleTable(d, stbl, &samples, &truncated, cancellation)) return false;
+  std::string buffer;
+  for (const SampleEntry& entry : samples) {
+    if (cancellation.cancelled()) return false;
+    if (load->chapters.size() >= chapters::kMaximumChapters) {
+      load->truncated = true;
+      break;
+    }
+    const std::int64_t start = ticksToNanoseconds(entry.startTicks, timing.timescale);
+    if (start < 0) break;
+    chapters::Chapter chapter;
+    chapter.startNanoseconds = start;
+    buffer.clear();
+    if (entry.size >= 2 &&
+        read(context, entry.offset,
+             std::min<std::size_t>(entry.size, kMaximumChapterSampleRead),
+             &buffer) &&
+        buffer.size() >= 2) {
+      const std::size_t length = std::min<std::size_t>(
+          readU16(buffer, 0), buffer.size() - 2);
+      chapter.title = chapters::sanitizeTitle(std::string_view(buffer).substr(2, length));
+    }
+    load->chapters.push_back(std::move(chapter));
+  }
+  return !load->chapters.empty();
+}
+
+// Nero 'chpl': version(1) flags(3) [reserved(4) when version 1] count(1),
+// then count x { start u64 in 100 ns, length u8, title }.
+void readNeroChapters(std::string_view d, Box moov, chapters::ChapterLoad* load) {
+  Box chpl;
+  if (!findPath(d, moov, {"udta", "chpl"}, &chpl)) return;
+  std::size_t pos = chpl.begin;
+  if (pos + 4 > chpl.end) return;
+  const unsigned char version = at(d, pos);
+  pos += 4;
+  if (version != 0) pos += 4;
+  if (pos + 1 > chpl.end) return;
+  const unsigned count = at(d, pos);
+  pos += 1;
+  for (unsigned k = 0; k < count; ++k) {
+    if (pos + 9 > chpl.end) break;
+    const std::uint64_t start = readU64(d, pos);
+    const std::size_t length = at(d, pos + 8);
+    pos += 9;
+    if (pos + length > chpl.end) break;
+    if (start <= static_cast<std::uint64_t>(INT64_MAX / 100)) {
+      chapters::Chapter chapter;
+      chapter.startNanoseconds = static_cast<std::int64_t>(start * 100);
+      chapter.title = chapters::sanitizeTitle(d.substr(pos, length));
+      load->chapters.push_back(std::move(chapter));
+    }
+    pos += length;
+  }
+}
+
+[[nodiscard]] chapters::ChapterLoad loadChapters(std::string_view d,
+                                                 void* context, SampleReader read,
+                                                 CancellationToken cancellation) {
+  chapters::ChapterLoad load;
+  Box moov;
+  if (!findBox(d, 0, d.size(), "moov", &moov)) return load;
+  try {
+    for (const std::uint32_t id : chapterTrackIds(d, moov)) {
+      load.chapters.clear();
+      load.truncated = false;
+      if (readChapterTrack(d, moov, id, context, read, cancellation, &load))
+        break;
+      if (cancellation.cancelled()) return {};
+    }
+    if (load.chapters.empty()) readNeroChapters(d, moov, &load);
+    chapters::finalizeChapters(&load.chapters);
+  } catch (...) {
+    return {};
+  }
+  load.ok = true;
+  return load;
+}
+
 }  // namespace
+
+chapters::ChapterLoad loadMp4Chapters(const std::filesystem::path& path,
+                                      CancellationToken cancellation) noexcept {
+  std::string moov;
+  if (!readMoov(path, &moov, cancellation)) return {};
+  std::ifstream file(path, std::ios::binary);
+  if (!file) return {};
+  const SampleReader read = [](void* context, std::uint64_t offset,
+                               std::size_t size, std::string* out) {
+    auto& stream = *static_cast<std::ifstream*>(context);
+    out->assign(size, '\0');
+    stream.clear();
+    stream.seekg(static_cast<std::streamoff>(offset));
+    stream.read(out->data(), static_cast<std::streamsize>(size));
+    out->resize(static_cast<std::size_t>(std::max<std::streamsize>(0, stream.gcount())));
+    return !out->empty();
+  };
+  return loadChapters(moov, &file, read, cancellation);
+}
+
+chapters::ChapterLoad loadMp4ChaptersInMemory(std::string_view file) noexcept {
+  const SampleReader read = [](void* context, std::uint64_t offset,
+                               std::size_t size, std::string* out) {
+    const auto& bytes = *static_cast<const std::string_view*>(context);
+    if (offset >= bytes.size()) return false;
+    *out = std::string(bytes.substr(static_cast<std::size_t>(offset), size));
+    return true;
+  };
+  return loadChapters(file, &file, read, {});
+}
 
 std::string unpackIso639Language(std::uint16_t packed) {
   // Three 5-bit letters, each offset from 0x60. 0 is "undetermined".
@@ -329,8 +497,15 @@ SubtitleTrackInventory inspectMp4SubtitleTracksInMemory(
   if (!findBox(bytes, 0, bytes.size(), "moov", &moov)) {
     moov = Box{"moov", 0, bytes.size()};
   }
+  // A QuickTime chapter track is a 'text' track too, but its samples are
+  // chapter titles: listing it would offer the chapter names as subtitles.
+  const std::vector<std::uint32_t> chapterTracks = chapterTrackIds(bytes, moov);
   forEachBox(bytes, moov.begin, moov.end, [&](const Box& trak) {
     if (trak.type != "trak") return;
+    bool ignored = true;
+    if (std::find(chapterTracks.begin(), chapterTracks.end(),
+                  readTrackId(bytes, trak, &ignored)) != chapterTracks.end())
+      return;
     const std::string handler = readHandler(bytes, trak);
     if (handler != "sbtl" && handler != "text" && handler != "clcp") return;
     const SubtitleTrackKind kind = classifyTrack(bytes, trak, handler);
@@ -367,7 +542,7 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
                                        CancellationToken cancellation) noexcept {
   SubtitleTrackLoad load;
   std::string moov;
-  if (!readMoov(path, &moov)) {
+  if (!readMoov(path, &moov, cancellation)) {
     load.error = "no readable moov box";
     return load;
   }
@@ -401,7 +576,7 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
     return load;
   }
   std::vector<SampleEntry> samples;
-  if (!buildSampleTable(d, stbl, &samples, &load.truncated)) {
+  if (!buildSampleTable(d, stbl, &samples, &load.truncated, cancellation)) {
     load.error = "track sample table is unreadable";
     return load;
   }
@@ -412,16 +587,11 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
     return load;
   }
 
-  // Truncating scaling, exact in 128 bits like the Matroska cue loader, or
-  // empty past ~73 years (INT64_MAX / 4, the same ceiling): stts deltas are
-  // untrusted 32-bit values, and 64-bit ticks * 1e9 wrapped within a few
-  // samples into a cue ending before it starts.
-  const auto toNanoseconds =
-      [&timing](std::uint64_t ticks) -> std::optional<std::int64_t> {
-    const unsigned __int128 value =
-        static_cast<unsigned __int128>(ticks) * 1'000'000'000U / timing.timescale;
-    if (value > static_cast<unsigned __int128>(INT64_MAX / 4)) return std::nullopt;
-    return static_cast<std::int64_t>(value);
+  const auto toNanoseconds = [&timing](std::uint64_t ticks) -> std::int64_t {
+    // Truncating integer scaling. ticks * 1e9 wraps once ticks exceeds ~1.8e10
+    // (about 2.3 days at a 90 kHz timescale), far past any subtitle track.
+    return static_cast<std::int64_t>(ticks * 1'000'000'000ULL /
+                                     timing.timescale);
   };
 
   std::size_t totalTextBytes = 0;
@@ -459,16 +629,13 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
     if (i + 1 < samples.size()) {
       endTicks = std::min(endTicks, samples[i + 1].startTicks);
     }
-    const auto start = toNanoseconds(entry.startTicks);
-    const auto end = toNanoseconds(endTicks);
-    // A timescale above 1 GHz can also truncate a one-tick cue to nothing.
-    if (endTicks <= entry.startTicks || !start || !end || *end <= *start) {
+    if (endTicks <= entry.startTicks) {
       ++load.skipped;
       continue;
     }
     subtitles::Cue cue;
-    cue.startNanoseconds = *start;
-    cue.endNanoseconds = *end;
+    cue.startNanoseconds = toNanoseconds(entry.startTicks);
+    cue.endNanoseconds = toNanoseconds(endTicks);
     totalTextBytes += sample.text.size();
     cue.text = std::move(sample.text);
     load.cues.push_back(std::move(cue));

@@ -20,7 +20,7 @@ final class PlayerModel: ObservableObject {
     private var writer = DispatchQueue(label: "WAMKitSwiftHost.metrics")
     private var metrics: FileHandle?
     private let env = ProcessInfo.processInfo.environment
-    private var measured = false
+    private(set) var measured = false
     private var began = 0.0
     var terminationPending = false
 
@@ -52,10 +52,6 @@ final class PlayerModel: ObservableObject {
             && UUID(uuidString: env["WAM_NATIVE_BENCHMARK_RUN_ID"] ?? "") != nil
             && hex("WAM_NATIVE_BENCHMARK_ASSET_SHA256") && hex("WAM_NATIVE_BENCHMARK_CANDIDATE_ID")
         guard measured else { return }
-        if let window = NSApp.windows.first {
-            window.setFrame(NSRect(x: 2400, y: 1000, width: 480, height: 270), display: false)
-            window.orderBack(nil)
-        }
         guard let path = env["WAM_PLAYBACK_METRICS_PATH"] else { return }
         writer.async {
             FileManager.default.createFile(atPath: path, contents: nil)
@@ -186,6 +182,13 @@ struct PlayerContent: View {
     }
 }
 
+private final class HostWindow: NSWindow {
+    var parked = false
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        parked ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = PlayerModel()
@@ -196,16 +199,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 720, height: 450),
+        let window = HostWindow(contentRect: NSRect(x: 100, y: 100, width: 720, height: 450),
             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = "WAMKit Swift Host"
         window.contentView = NSHostingView(rootView: PlayerContent(model: model))
         self.window = window
-        if ProcessInfo.processInfo.environment["WAM_TEST_BACKGROUND"] == "1" {
-            window.setFrame(NSRect(x: 2400, y: 1000, width: 480, height: 270), display: false)
-            window.orderBack(nil)
-        } else { window.makeKeyAndOrderFront(nil) }
         model.begin()
+        if model.measured || ProcessInfo.processInfo.environment["WAM_TEST_BACKGROUND"] == "1" {
+            window.parked = true
+            if let screen = NSScreen.screens.first {
+                let visible = screen.visibleFrame
+                var frame = NSRect(x: visible.maxX - 16, y: visible.minY + 16 - 270,
+                                   width: 480, height: 270)
+                let geometry = ProcessInfo.processInfo.environment["WAM_TEST_GEOMETRY"] ?? ""
+                let scanner = Scanner(string: geometry)
+                if let w = scanner.scanInt(), scanner.scanString("x") != nil,
+                   let h = scanner.scanInt(), scanner.scanString("+") != nil,
+                   let x = scanner.scanInt(), scanner.scanString("+") != nil,
+                   let y = scanner.scanInt(), scanner.isAtEnd, w >= 64, h >= 64 {
+                    frame = NSRect(x: CGFloat(x), y: screen.frame.maxY - CGFloat(y) - CGFloat(h),
+                                   width: CGFloat(w), height: CGFloat(h))
+                }
+                window.setFrame(frame, display: false)
+                window.orderBack(nil)
+                let actual = window.frame
+                let size = "\(Int(actual.width))x\(Int(actual.height))"
+                let origin = "+\(Int(actual.minX))+\(Int(screen.frame.maxY - actual.maxY))"
+                print("test_window \(size)\(origin) active=\(NSApp.isActive ? 1 : 0) key=\(window.isKeyWindow ? 1 : 0)")
+            }
+        } else { window.makeKeyAndOrderFront(nil) }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

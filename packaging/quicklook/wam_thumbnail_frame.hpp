@@ -15,7 +15,10 @@
 #include <CoreGraphics/CoreGraphics.h>
 
 #include <filesystem>
+#include <optional>
 #include <string>
+
+#include "media/media_time.hpp"
 
 namespace wam::quicklook {
 
@@ -36,5 +39,12 @@ struct ThumbnailFrame {
 // must then reply with an error so the system falls back to its generic icon.
 [[nodiscard]] bool copyKeyframeImage(const std::filesystem::path& path,
                                      ThumbnailFrame* out, std::string* error);
+
+// The same pipeline decoding the keyframe at or before `target` (clamped
+// before the end); nullopt means the default position above. WAMKit's
+// wam_copy_frame_image uses this for Matroska and MPEG-TS.
+[[nodiscard]] bool copyKeyframeImageAt(const std::filesystem::path& path,
+                                       std::optional<media::MediaTime> target,
+                                       ThumbnailFrame* out, std::string* error);
 
 }  // namespace wam::quicklook

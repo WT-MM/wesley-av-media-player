@@ -285,7 +285,9 @@ SoftwareVp8Decoder::submitCMSampleBuffer(CMSampleBufferRef sample,
     bytes = impl.contiguous.data();
   }
 
-  const bool keyFrame = sampleIsSyncSample(sample);
+  // A sync attachment alone cannot establish new VP8 references after a
+  // seek. The low bit of the frame tag is set on every interframe.
+  const bool keyFrame = (bytes[0] & 1U) == 0 && sampleIsSyncSample(sample);
   if (impl.awaitingKeyFrame && !keyFrame) {
     // Without the key frame this decode began on, a delta frame would be
     // reconstructed against references that belong to a retired timeline.
