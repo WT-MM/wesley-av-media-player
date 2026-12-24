@@ -1,7 +1,8 @@
 import QtQuick
 
 // A transient, VLC-style on-video readout: one short line of bare white
-// text, shown for a moment after a value changed and then gone.
+// text, shown for a moment after a value changed and then gone. A track or
+// chapter name may take two lines, and stays long enough to be read.
 //
 // Deliberately generic in what it displays (`text` is whatever the caller
 // wants to say) and deliberately NOT generic in anything else -- it is one
@@ -44,6 +45,10 @@ Item {
     // long enough to read a two-digit number without thinking about it, short
     // enough that it is gone before it becomes furniture.
     property int holdMs: 1000
+    property int nameHoldMs: 2500
+    // The card shows a name rather than a number. Kept through the fade, so
+    // the text does not re-wrap on its way out.
+    property bool showsName: false
     // Scaled from the window rather than fixed, the same rule the subtitle
     // overlay uses, so the readout is VLC-class large on a full-screen window
     // and still proportionate in a small one. The `height * 1.6` term keeps a
@@ -57,6 +62,7 @@ Item {
     function show(line, client) {
         osd.text = line;
         osd.owner = client;
+        osd.showsName = ["audio", "subtitles", "chapter"].includes(client);
         hideTimer.restart();
         // Volume already has a spoken slider value. Chapter, loop and delay
         // changes and frame steps otherwise have only a fleeting visual result.
@@ -84,7 +90,7 @@ Item {
 
     Timer {
         id: hideTimer
-        interval: osd.holdMs
+        interval: osd.showsName ? osd.nameHoldMs : osd.holdMs
         repeat: false
         onTriggered: osd.owner = ""
     }
@@ -108,6 +114,9 @@ Item {
         font.weight: Font.DemiBold
         // A chapter title can be long; the card never runs off the window.
         width: osd.referenceWidth > 0 ? Math.min(implicitWidth, osd.referenceWidth * 0.8) : implicitWidth
+        wrapMode: osd.showsName ? Text.Wrap : Text.NoWrap
+        maximumLineCount: osd.showsName ? 2 : 1
+        horizontalAlignment: Text.AlignRight
         elide: Text.ElideRight
         // show() announces command feedback once.
         Accessible.ignored: true
