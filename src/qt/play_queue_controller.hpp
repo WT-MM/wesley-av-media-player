@@ -1,6 +1,7 @@
 #pragma once
 
 #include "play_queue.hpp"
+#include "qt/file_work.hpp"
 
 #include <QList>
 #include <QObject>
@@ -8,7 +9,7 @@
 #include <QUrl>
 
 #include <filesystem>
-#include <functional>
+#include <deque>
 #include <unordered_map>
 #include <memory>
 #include <mutex>
@@ -58,7 +59,6 @@ public:
 
   PlayQueueController(PlayerController &player, const AppSettings &settings,
                       QObject *parent = nullptr);
-  ~PlayQueueController() override;
 
   [[nodiscard]] int count() const { return queue_.size(); }
   [[nodiscard]] int currentIndex() const { return queue_.current(); }
@@ -66,7 +66,7 @@ public:
   [[nodiscard]] bool canPrevious() const { return queue_.previousIndex() >= 0; }
   [[nodiscard]] int repeatMode() const { return static_cast<int>(queue_.repeat()); }
   [[nodiscard]] bool isExplicit() const { return explicit_; }
-  [[nodiscard]] bool scanning() const { return scans_in_flight_ > 0; }
+  [[nodiscard]] bool scanning() const { return sibling_pending_ || !folders_.empty(); }
   [[nodiscard]] const ::wam::PlayQueue &queue() const { return queue_; }
   [[nodiscard]] int revision() const { return revision_; }
 
@@ -122,10 +122,7 @@ private:
                  std::vector<std::string> entries);
   void appendEntries(std::vector<std::string> entries);
   void edited();
-  // Runs `list` on its own detached thread and hands the result to `adopt`
-  // on this object's thread, or drops it if this object is gone by then.
-  void listOffThread(std::function<std::vector<std::string>()> list,
-                     std::function<void(PlayQueueController &, std::vector<std::string>)> adopt);
+  void listNextFolder();
 
   PlayerController &player_;
   const AppSettings &settings_;
@@ -134,20 +131,13 @@ private:
   int revision_ = 0;
   // Subtitle files dropped with the queue's videos, by entry.
   std::unordered_map<std::string, std::vector<std::filesystem::path>> dropped_subtitles_;
-  // Listings run in parallel, one thread each, so a hung volume blocks only
-  // its own listing; scan_generation_ discards every reply but the newest.
-  int scans_in_flight_ = 0;
+  LatestFileRead sibling_read_;
+  LatestFileRead folder_read_;
+  bool sibling_pending_ = false;
+  std::deque<std::filesystem::path> folders_;
   quint64 scan_generation_ = 0;
   std::optional<quint64> eof_transport_revision_;
-  // Listing threads reach this object only through Owner, cleared (under its
-  // lock) by the destructor, so a late listing can never post to a freed
-  // object whatever path the window or the app takes out (chapter_list.hpp
-  // does the same). Nothing depends on aboutToQuit having run.
-  struct Owner {
-    std::mutex mutex;
-    PlayQueueController *object = nullptr;
-  };
-  std::shared_ptr<Owner> owner_;
+
 };
 
 // wam::siblingMediaFiles with macOS paths in Unicode NFC, sorted and

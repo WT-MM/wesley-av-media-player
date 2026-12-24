@@ -55,5 +55,8 @@ int main(int argc, char **argv) {
     EXPECT(queue.count() == 2);
     EXPECT(queue.currentIndex() == (pauseAtEnd ? 0 : 1));
   }
+  for (int i = 0; i < 9; ++i)
+    queue.addFolder(QUrl::fromLocalFile(dir.path()));
+  EXPECT(player.lastNotice().contains("folder", Qt::CaseInsensitive));
   return failures ? 1 : 0;
 }
