@@ -8,6 +8,11 @@
 #include <string>
 #include <vector>
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include "support/expect.hpp"
 
 namespace fs = std::filesystem;
@@ -39,6 +44,33 @@ int main() {
   for (const char *tag : {"", "e", "part2", "extended", "english", "en_US", "1080p", "en-"})
     expect(!wam::qt::SubtitleSources::isSidecarTag(QString::fromLatin1(tag)), std::string("not a tag ") + tag);
   expect(wam::qt::SubtitleSources::sameStem("/a/MOVIE.srt", "/b/movie.mkv"), "stems compare ignoring case");
+
+  // Only an ordinary file is read, and never more than the size cap. A device
+  // and a pipe report size 0, so the cap alone let them through: /dev/zero
+  // was read without end and a pipe blocked the open.
+  {
+    wam::qt::SubtitleSources sources;
+    QString error;
+    const std::string cue = "1\n00:00:00,000 --> 00:00:10,000\nHello\n\n";
+    std::ofstream(folder / "plain.srt") << cue;
+    expect(sources.loadFileCues(folder / "plain.srt", &error), "an ordinary file loads");
+    fs::create_symlink(folder / "plain.srt", folder / "link.srt");
+    expect(sources.loadFileCues(folder / "link.srt", &error), "so does a link to one");
+    std::ofstream(folder / "large.srt") << cue;
+    fs::resize_file(folder / "large.srt", 16 * 1024 * 1024 + 1);
+    expect(!sources.loadFileCues(folder / "large.srt", &error) && error.contains(QStringLiteral("too large")),
+           "a file over the cap is refused");
+#ifndef _WIN32
+    alarm(20);  // without the check both of these never return
+    expect(mkfifo((folder / "pipe.srt").c_str(), 0600) == 0, "a pipe is made");
+    expect(!sources.loadFileCues(folder / "pipe.srt", &error) && error.contains(QStringLiteral("ordinary file")),
+           "a pipe is refused");
+    fs::create_symlink("/dev/zero", folder / "device.srt");
+    expect(!sources.loadFileCues(folder / "device.srt", &error) && error.contains(QStringLiteral("ordinary file")),
+           "a device is refused");
+    alarm(0);
+#endif
+  }
 
   fs::remove_all(folder);
   if (failures != 0) {

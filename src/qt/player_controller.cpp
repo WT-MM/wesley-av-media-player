@@ -2196,6 +2196,13 @@ bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
                                             bool select) {
   if (!subtitles_ || path.empty())
     return false;
+  // For both routes, since each opens the file on this thread: a pipe would
+  // block it and a device has no end.
+  if (!QFileInfo(displayPath(path)).isFile()) {
+    showError(QStringLiteral(
+        "That subtitle file is missing or is not an ordinary file."));
+    return false;
+  }
   const auto kind = static_cast<SubtitleSources::Origin>(origin);
   if (kind == SubtitleSources::Origin::Generated &&
       std::find(generated_caption_files_.begin(),

@@ -258,6 +258,9 @@ int main(int argc, char **argv) {
       expect(controller.lastError().contains(QStringLiteral("https://")),
              "the refusal names what WAM opens");
     }
+    expect(!controller.loadSubtitleFile(QUrl::fromLocalFile(QStringLiteral("/dev/null"))) &&
+               controller.lastError().contains(QStringLiteral("ordinary file")),
+           "a device never reaches mpv's sub-add");
     mpv_handle *handle = core->handle();
     expect(handle != nullptr, "first open creates a libmpv handle");
 

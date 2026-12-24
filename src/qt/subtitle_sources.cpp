@@ -472,11 +472,15 @@ bool SubtitleSources::loadFileCues(const std::filesystem::path &path,
     return false;
   };
   QFile file(QString::fromStdString(path.string()));
+  // Asked before the open, which blocks on a pipe nobody writes to.
+  if (!QFileInfo(file).isFile())
+    return fail(QStringLiteral("That subtitle file is missing or is not an ordinary file."));
   if (!file.open(QIODevice::ReadOnly))
     return fail(QStringLiteral("The subtitle file could not be opened."));
-  if (file.size() > kMaximumSubtitleFileBytes)
+  // The read is what is bounded, not size(): a file can grow, or be replaced.
+  const QByteArray bytes = file.read(kMaximumSubtitleFileBytes + 1);
+  if (bytes.size() > kMaximumSubtitleFileBytes)
     return fail(QStringLiteral("That file is too large to be subtitles."));
-  const QByteArray bytes = file.readAll();
   const std::string extension = path.extension().string();
   const media::subtitles::ParsedFile parsed = media::subtitles::parseSubtitleFile(
       std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())),
