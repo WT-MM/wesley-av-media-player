@@ -169,7 +169,11 @@ Platform.MenuBar {
         }
         Platform.MenuSeparator {}
         ActionMenuItem { command: root.commands.setLoopPoint }
-        ActionMenuItem { command: root.commands.clearLoop }
+        // Only between A and B: with both set, L's own item says Clear.
+        ActionMenuItem {
+            command: root.commands.clearLoop
+            visible: root.commands.clearLoop.enabled
+        }
 
         // Built like the Subtitles menu below, for the same reasons: a fixed
         // pool of items re-synced imperatively, a radio mark on the chapter

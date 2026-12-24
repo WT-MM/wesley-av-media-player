@@ -328,7 +328,7 @@ QtObject {
     }
     readonly property Command clearLoop: Command {
         text: "Clear A–B Loop"
-        enabled: actions.mediaLoaded && actions.loopHasStart
+        enabled: actions.mediaLoaded && actions.loopHasStart && !actions.loopActive
         onActivated: {
             actions.controller.clearAbLoop();
             actions.window.showLoopOsd(0);

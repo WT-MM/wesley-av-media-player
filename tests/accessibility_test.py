@@ -168,7 +168,8 @@ def tree_case():
                   for m in of(records, 'test_menu') for i in m['items']]
     names = {n['name'] for n in held}
     for c in commands:
-        if not c['text']:
+        # Offered only while a loop has a start and no end.
+        if not c['text'] or (c['text'] == 'Clear A–B Loop' and not c['enabled']):
             continue
         check(c['text'] in names or any(t == c['text'] or t.startswith(c['text'] + '  ') for t in menu_texts),
               f'command {c["text"]!r} is reachable neither in the window nor the menu bar')

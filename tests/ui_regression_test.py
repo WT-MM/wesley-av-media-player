@@ -342,9 +342,12 @@ elif case == 'abloop':
         home = root / f'home-{theme}'
         (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
         (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
-        run('abloop-shot-' + theme, media, f'pause:0@1800,gototime:0:4@100,key:0:L@600,gototime:0:11@100,key:0:L@600,'
-            f'controls:0:1@100,grab:0:{root}/abloop-{theme}.png@400,menu@1', ms=4500, home=home,
+        _, reports, _ = run('abloop-shot-' + theme, media, f'pause:0@1800,menu@1,gototime:0:4@100,key:0:L@600,menu@50,'
+            f'gototime:0:11@100,key:0:L@600,controls:0:1@100,grab:0:{root}/abloop-{theme}.png@400,menu@1', ms=4500, home=home,
             WAM_TEST_GEOMETRY='800x450+2400+1000')
+        loops = [[i for i in m['items'] if 'Loop' in i] for m in of(reports, 'test_menu') if m['title'] == 'Playback']
+        check(loops == [['Set Loop Start  L'], ['Set Loop End  L', 'Clear A–B Loop'], ['Clear A–B Loop  L']],
+              f'one way to clear the loop at a time: {loops}')
 elif case == 'subdelay':
     # A cue at 2-3 s: X x10 shows it at 3-4 s, Z x20 at 1-2 s, on both routes.
     (root / 'delay.srt').write_text('1\n00:00:02,000 --> 00:00:03,000\nShifted cue\n')
