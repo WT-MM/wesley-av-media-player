@@ -128,6 +128,8 @@ int main(int argc, char **argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     expect(failures == 0, "a superseded track load delivers nothing");
+    expect(tracks.textAt(-0.001).isEmpty() && tracks.textAt(0.0) == QStringLiteral("Sidecar"),
+           "a positive delay leaves the interval before a time-zero cue empty");
     expect(tracks.textAt(1.0) == QStringLiteral("Sidecar"),
            "the sidecar's cues are the ones shown");
   }

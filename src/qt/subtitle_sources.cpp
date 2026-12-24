@@ -567,14 +567,9 @@ SubtitleSources::findSidecars(const std::filesystem::path &media) {
 }
 
 QString SubtitleSources::textAt(double seconds) noexcept {
-  if (!std::isfinite(seconds))
+  if (!std::isfinite(seconds) || seconds < 0.0 || seconds > 1.0e7)
     return {};
-  const double clamped = std::max(0.0, seconds);
-  // Guard the conversion rather than trusting a transport value: a runaway
-  // clock must not wrap the multiply.
-  if (clamped > 1.0e7)
-    return {};
-  const auto t = static_cast<std::int64_t>(clamped * kNanosecondsPerSecond);
+  const auto t = static_cast<std::int64_t>(seconds * kNanosecondsPerSecond);
   if (activeIsGenerated()) {
     const auto& cues = *find(active_id_)->generatedCues;
     const auto index = media::subtitles::cueIndexAt(cues, t, -1);
@@ -708,7 +703,7 @@ void SubtitleSources::composeBitmapFrame() {
 const SubtitleSources::BitmapFrame &SubtitleSources::bitmapFrameAt(
     double seconds) {
   const bool usable = !bitmap_.cues.empty() && std::isfinite(seconds) &&
-                      seconds < 1.0e7;
+                      seconds >= 0.0 && seconds < 1.0e7;
   if (!usable) {
     if (!bitmap_active_.empty()) {
       bitmap_active_.clear();
@@ -716,8 +711,7 @@ const SubtitleSources::BitmapFrame &SubtitleSources::bitmapFrameAt(
     }
     return bitmap_frame_;
   }
-  const auto t = static_cast<std::int64_t>(std::max(0.0, seconds) *
-                                           kNanosecondsPerSecond);
+  const auto t = static_cast<std::int64_t>(seconds * kNanosecondsPerSecond);
   media::subtitles::bitmapCuesAt(bitmap_.cues, t, &bitmap_scratch_);
   // Recompose only on turnover. This runs on every published position -- about
   // thirty times a second -- and compositing an unchanged caption on each of
