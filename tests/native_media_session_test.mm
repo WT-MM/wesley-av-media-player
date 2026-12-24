@@ -986,7 +986,7 @@ void testQuiescingCommitPauseIsRetriedNotFailed() {
       waitFact<protocol::Stopped>(*session, "quiescing-pause Stopped"));
 }
 
-void testPendingSeekIsSuperseded() {
+void testPendingSeekIsSuperseded(bool publishFirstReady) {
   auto state = std::make_shared<GraphState>();
   auto longDescriptor = std::make_shared<media::MediaSourceDescriptor>(*descriptor());
   longDescriptor->duration = {40, 1};
@@ -1011,12 +1011,21 @@ void testPendingSeekIsSuperseded() {
   const auto newer = session->preflightCommitTarget(secondsTime(3.0));
   require(newer.has_value(), "pending slow seek accepts a newer exact target");
   if (newer) {
+    if (publishFirstReady) {
+      // The router still names generation 7 until it takes this observation.
+      publishCommitDraw(*state, 8, 1, 30.0);
+      wake->video().signal(wake->video().context);
+      waitUntil([&] { return NativeMediaSessionTestAccess::facts(*session).commitReadyPending; },
+                "first readiness is queued between preflight and commit");
+    }
     const auto command = commitCommand(4, 9, 3.0);
-    expect(session->commitSeek(command, *newer) == NativeMediaSessionCommandStatus::Accepted,
+    require(session->commitSeek(command, *newer) == NativeMediaSessionCommandStatus::Accepted,
            "newer seek supersedes the pending generation");
     waitUntil([&] { return state->sourceSeeks.load() == 2; }, "new seek reaches source");
-    publishCommitDraw(*state, 8, 1, 30.0);
-    wake->video().signal(wake->video().context);
+    if (!publishFirstReady) {
+      publishCommitDraw(*state, 8, 1, 30.0);
+      wake->video().signal(wake->video().context);
+    }
     publishCommitDraw(*state, 9, 2, 3.0);
     wake->video().signal(wake->video().context);
     const auto ready = waitFact<protocol::CommitReady>(*session, "new seek reaches exact ready");
@@ -2879,7 +2888,8 @@ int main(int argc, char** argv) {
   testCommitPhaseRefusedStepIsANamedFailure();
   testStopDuringCommitResetsPhaseToIdle();
   testQuiescingCommitPauseIsRetriedNotFailed();
-  testPendingSeekIsSuperseded();
+  testPendingSeekIsSuperseded(false);
+  testPendingSeekIsSuperseded(true);
   testCommitSeekPendingReadyAndStopHighWater();
   testCommitSeekProceedsPastFailedPreviewLane();
   testPlayRefusedWhilePreviewHoldsMainVideo();

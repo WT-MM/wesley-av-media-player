@@ -972,7 +972,6 @@ struct NativeMediaSession::Impl final {
           commitReadySlot.has_value()) {
         return false;
       }
-      publicActiveGeneration = command.targetGeneration.value;
       requestedRunStamp = command.stamp;
       appliedRunStamp = command.stamp;
       publicRequestedRunStamp = command.stamp;
@@ -4149,6 +4148,10 @@ NativeMediaSession::takeObservations() noexcept {
         std::exchange(impl_->previewFailedSlot, std::nullopt);
     result.diagnostic = std::exchange(impl_->diagnosticSlot, std::nullopt);
     result.commitReady = std::exchange(impl_->commitReadySlot, std::nullopt);
+    // Until the owner takes this proof, its router can still supersede the
+    // seek from the previous generation. Promote both sides at handoff.
+    if (result.commitReady)
+      impl_->publicActiveGeneration = result.commitReady->generation.value;
     impl_->observationQueued = false;
     impl_->observationRetryWakeUsed = false;
     impl_->queuedObservationQueueSerial = 0;
