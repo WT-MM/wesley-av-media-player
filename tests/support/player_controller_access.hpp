@@ -38,7 +38,10 @@ class PlayerControllerTestAccess final {
     controller.updateSource(source);
   }
 
-  static void setActiveAudioTrack(PlayerController &controller, int track) {
+  static void setActiveAudioTrack(PlayerController &controller, int track,
+                                  const QString &language = {}) {
+    controller.audio_tracks_.assign(static_cast<std::size_t>(track) + 1, {});
+    controller.audio_tracks_.back().language = language;
     controller.active_audio_track_ = track;
   }
 

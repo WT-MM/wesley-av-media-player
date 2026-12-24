@@ -70,6 +70,14 @@ int trackLanguageRank(const QString &language, const QStringList &uiLanguages) {
   return static_cast<int>(uiLanguages.size());
 }
 
+QString languageFromTag(const QString &tag) {
+  const auto language =
+      QLocale::codeToLanguage(tag.section(QLatin1Char('-'), 0, 0).toLower());
+  return language == QLocale::AnyLanguage || language == QLocale::C
+             ? QString()
+             : QLocale::languageToString(language);
+}
+
 QString audioTrackLabel(int ordinal, const QString &language,
                         const QString &title, const QString &codec,
                         unsigned channels) {

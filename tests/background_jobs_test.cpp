@@ -2,6 +2,7 @@
 // into its own runtime/ directory as the fake FFmpeg and whisper-cli, and the
 // Apple Speech C API faked below so no real speech engine is ever asked.
 #include "fakes/mpv_runtime/injected_mpv_runtime.hpp"
+#include "qt/audio_tracks.hpp"
 #include "qt/player_controller.hpp"
 #include "support/expect.hpp"
 #include "support/player_controller_access.hpp"
@@ -151,6 +152,22 @@ void audioTrack() {
          "captions are made from the audio track that is playing");
 }
 
+// Both engines here only know English.
+void otherLanguages() {
+  const auto notice = [](const char *tag) {
+    Scene scene;
+    Access::setActiveAudioTrack(scene.controller, 0, wam::qt::languageFromTag(QString::fromLatin1(tag)));
+    scene.startCaptions(scene.root / "first.srt");
+    const QString shown = scene.controller.lastNotice();
+    scene.finishCaptions();
+    return shown;
+  };
+  for (const char *tag : {"spa", "es-MX", "es"})
+    expect(notice(tag).contains("Spanish"), "speech marked as another language gets a warning");
+  for (const char *tag : {"eng", "en-US", "und", "mul", ""})
+    expect(notice(tag).isEmpty(), "English or unmarked speech gets none");
+}
+
 // Another window can save to the same name while this job runs.
 void destinationTakenMeanwhile() {
   Scene scene;
@@ -181,6 +198,7 @@ int main(int argc, char **argv) {
   std::setlocale(LC_NUMERIC, "C");
   mediaChange();
   audioTrack();
+  otherLanguages();
   destinationTakenMeanwhile();
   if (failures == 0)
     std::cout << "background job checks passed\n";

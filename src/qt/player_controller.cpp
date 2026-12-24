@@ -2622,6 +2622,13 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   }
 
   showError({});
+  // Neither engine here knows another language; both write nonsense for one.
+  // QuickEditSheet.qml says so beside the button.
+  if (active_audio_track_ >= 0 && active_audio_track_ < static_cast<int>(audio_tracks_.size()))
+    if (const QString &language = audio_tracks_[static_cast<std::size_t>(active_audio_track_)].language;
+        !language.isEmpty() && language != QLatin1String("English"))
+      setLastNotice(QStringLiteral("This audio is marked as %1. Captions only work for English speech, "
+                                   "so these will probably be wrong.").arg(language));
   setCaptionStatus(QStringLiteral("Preparing on-device captions…"));
   beginCaptionJob(*input);
   startWorkPolling();

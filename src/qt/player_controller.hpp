@@ -1004,6 +1004,7 @@ private:
     QString label;
     std::int64_t mpvAid = 0;
     std::uint64_t nativeId = 0;
+    QString language;  // languageFromTag
     bool operator==(const AudioTrackEntry &) const = default;
   };
   std::unique_ptr<AudioTrackList> audio_list_;
