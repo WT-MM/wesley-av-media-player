@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
@@ -59,8 +60,14 @@ struct ProcessResult {
   std::string last_cue;
 };
 
-std::chrono::steady_clock::time_point watchdogNow() {
-  auto now = std::chrono::steady_clock::now();
+// Time this computer has been awake. On a Mac steady_clock also counts sleep,
+// and a transcriber that slept along with it is not stalled.
+std::chrono::nanoseconds watchdogNow() {
+#ifdef __APPLE__
+  std::chrono::nanoseconds now(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+#else
+  std::chrono::nanoseconds now = std::chrono::steady_clock::now().time_since_epoch();
+#endif
 #if defined(WAM_NATIVE_TEST_SEAMS)
   now += std::chrono::milliseconds(detail::captionWatchdogClockSkewMs.load());
 #endif
@@ -71,7 +78,7 @@ struct ProcessMonitor {
   unsigned timeout_ms = 0;
   CaptionBackendEvents events;
   double watermark = -1;
-  std::chrono::steady_clock::time_point last = watchdogNow();
+  std::chrono::nanoseconds last = watchdogNow();
   std::string pending;
   std::string last_cue;
   bool overflow = false;
@@ -154,6 +161,10 @@ unsigned effectiveThreadCount(const CaptionOptions &options) {
 }
 
 } // namespace
+
+#if defined(WAM_NATIVE_TEST_SEAMS)
+std::chrono::nanoseconds detail::captionWatchdogNow() { return watchdogNow(); }
+#endif
 
 std::vector<std::string> captionAudioArguments(const fs::path &input,
                                                const fs::path &wav,

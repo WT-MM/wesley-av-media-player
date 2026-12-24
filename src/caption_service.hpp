@@ -3,6 +3,7 @@
 #include "cancellation.hpp"
 #include "caption_backend.hpp"
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -182,6 +183,7 @@ namespace detail {
 // Added to the GPU watchdog's clock, so a test can expire the no-progress
 // window after a known event instead of racing a real child's startup.
 inline std::atomic<std::int64_t> captionWatchdogClockSkewMs{0};
+std::chrono::nanoseconds captionWatchdogNow();
 } // namespace detail
 #endif
 
