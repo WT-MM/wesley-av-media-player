@@ -515,6 +515,58 @@ void tracks() {
   }
 }
 
+// 6. Chapters at 0, 8 and 14 s of a 20 s film. A clip must not report the
+// film's length, and a chapter it has must be where the picture changes.
+void chapters() {
+  const fs::path marks = directory / "chapters.txt";
+  std::ofstream(marks) << ";FFMETADATA1\n"
+      "[CHAPTER]\nTIMEBASE=1/1\nSTART=0\nEND=8\ntitle=A\n"
+      "[CHAPTER]\nTIMEBASE=1/1\nSTART=8\nEND=14\ntitle=B\n"
+      "[CHAPTER]\nTIMEBASE=1/1\nSTART=14\nEND=20\ntitle=C\n";
+  const fs::path film = make("film.mkv", {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=20",
+      "-f", "lavfi", "-i", "sine=440:d=20", "-i", marks.string(), "-map", "0", "-map", "1",
+      "-map_chapters", "2", "-c:v", "mpeg4", "-g", "50", "-c:a", "aac"});
+  struct Clip {
+    double in, out, speed;
+    std::vector<double> starts, copy_starts;
+  };
+  const Clip clips[] = {{0.0, 20.0, 1.0, {0.0, 8.0, 14.0}, {0.0, 8.0, 14.0}},
+                        {0.0, 10.0, 1.0, {0.0, 8.0}, {0.0, 8.0}},
+                        {5.0, 10.0, 1.0, {0.0, 3.0}, {}},
+                        {5.0, 10.0, 2.0, {}, {}}};
+  for (const auto format : {ExportFormat::Mp4H264, ExportFormat::Mp4Hevc, ExportFormat::WebmVp9,
+                            ExportFormat::MkvCopy}) {
+    for (const Clip& clip : clips) {
+      EditOptions options;
+      options.input = film;
+      options.format = format;
+      options.output = directory / (std::string("clip") + wam::exportFormatExtension(format));
+      options.in_seconds = clip.in;
+      options.out_seconds = clip.out;
+      options.speed = clip.speed;
+      const std::string what = "format " + std::to_string(static_cast<int>(format)) + ", " +
+                               std::to_string(clip.in) + " to " + std::to_string(clip.out) +
+                               " at " + std::to_string(clip.speed);
+      const bool copy = wam::exportUsesStreamCopy(options);
+      const auto result = exportClip(options);
+      expect(result.succeeded, what + " exports: " + result.message);
+      // A copy starts at the keyframe before In.
+      const double length = (clip.out - clip.in) / clip.speed + (copy && clip.in > 0.0 ? 1.0 : 0.0);
+      expect(near(duration(options.output), length, 0.1),
+             what + ": length " + std::to_string(duration(options.output)));
+      // An MP4's chapters are a track, whose length is what macOS reports.
+      std::istringstream streams(probe(options.output, "stream=duration"));
+      for (std::string value; std::getline(streams, value);)
+        if (value != "N/A" && !value.empty())
+          expect(near(std::stod(value), length, 0.1), what + ": a track lasts " + value);
+      std::istringstream lines(probe(options.output, "chapter=start_time"));
+      std::vector<double> starts;
+      for (double start; lines >> start;) starts.push_back(start);
+      expectTimes(starts, copy ? clip.copy_starts : clip.starts, 0.05, what + ": chapters");
+    }
+  }
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
@@ -522,6 +574,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"audio_gap", audioGap},
     {"silence", silence},
     {"tracks", tracks},
+    {"chapters", chapters},
 };
 
 }  // namespace

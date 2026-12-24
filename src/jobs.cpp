@@ -828,6 +828,15 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
 
   args.insert(args.end(), {"-map", "0:v:0?"});
 
+  // Chapters keep the source's length and spacing unless FFmpeg cuts them at
+  // an output -t, and in MP4 they are a track, so a five second clip of a film
+  // reported the film's length. FFmpeg counts them from where reading starts
+  // and never retimes them: when that is not In at 1x, they are dropped.
+  const auto endOutput = [&](bool chapters_fit) {
+    if (window > 0.0) args.insert(args.end(), {"-t", formatNumber(window / speed)});
+    if (!chapters_fit) args.insert(args.end(), {"-map_chapters", "-1"});
+  };
+
   if (copy) {
     const auto map = [&args](int index) {
       args.insert(args.end(), {"-map", "0:" + std::to_string(index)});
@@ -852,15 +861,12 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     // Quick Edit sheet, not swallowed here.
     args.insert(args.end(), {"-c", "copy"});
     args.insert(args.end(), subtitle_codecs.begin(), subtitle_codecs.end());
-    if (window > 0.0) {
-      // Input -t stops reading at Out, but a caption that is up at Out still
-      // lasts as long as it did, and the file would report that length.
-      const std::string end = formatNumber(window);
-      if (!subtitle_codecs.empty())
-        args.insert(args.end(), {"-bsf:s", "setts=duration=min(DURATION\\,max(0\\," +
-                                               end + "/TB-PTS))"});
-      args.insert(args.end(), {"-t", end});
-    }
+    // Input -t stops reading at Out, but a caption that is up at Out still
+    // lasts as long as it did, and the file would report that length.
+    if (window > 0.0 && !subtitle_codecs.empty())
+      args.insert(args.end(), {"-bsf:s", "setts=duration=min(DURATION\\,max(0\\," +
+                                             formatNumber(window) + "/TB-PTS))"});
+    endOutput(start <= 0.001);
     args.push_back(pathArgument(o.output));
     return command;
   }
@@ -877,6 +883,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
                  (o.preserve_pitch ? atempoFilter(speed)
                                    : varispeedFilter(speed)) +
                  (o.format == ExportFormat::WebmVp9 ? "" : kNeverQuiteSilent));
+  // A picture held from well before In moves the start of reading.
+  endOutput(std::abs(speed - 1.0) <= 1e-9 && lead < 0.1);
 
   switch (o.format) {
     case ExportFormat::Mp4Hevc:
