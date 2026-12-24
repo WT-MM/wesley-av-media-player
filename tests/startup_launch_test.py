@@ -16,6 +16,9 @@ import wam_launch  # noqa: E402
 parser = argparse.ArgumentParser()
 parser.add_argument('app', type=pathlib.Path)
 parser.add_argument('--ffmpeg', default='ffmpeg')
+launch_modes = ('argv', 'apple-event', 'blank')
+parser.add_argument('--mode', choices=launch_modes, action='append',
+                    help='Run one launch mode; repeat for multiple modes. Default: all three.')
 args = parser.parse_args()
 app = args.app.resolve()
 with tempfile.TemporaryDirectory(prefix='wam-startup-test-') as root:
@@ -23,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='wam-startup-test-') as root:
     media = root / 'synthetic.mp4'
     subprocess.run([args.ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24:duration=4',
                     '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p', str(media)], check=True, timeout=60)
-    for mode in ['argv', 'apple-event', 'blank']:
+    for mode in args.mode or launch_modes:
         dest = root / mode
         dest.mkdir()
         env = wam_launch.seam_env(dest, WAM_TEST_QUIT_AFTER_MS=1500)
