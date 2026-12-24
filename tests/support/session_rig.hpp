@@ -605,6 +605,7 @@ class NullPreviewOutput final : public NativeTrackedVideoPreviewPort {
   std::optional<NativeTrackedVideoPreviewEvent> takeEvent() noexcept override {
     return std::nullopt;
   }
+  void abandon() noexcept override {}
   NativeTrackedVideoPreviewCancelProgress cancel() noexcept override {
     return NativeTrackedVideoPreviewCancelProgress::Done;
   }
