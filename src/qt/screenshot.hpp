@@ -7,10 +7,14 @@
 
 namespace wam::qt::screenshot {
 
+// A title as a file name stem: path separators and colons (Finder shows ':'
+// as '/') replaced, control characters dropped and its length capped; an empty
+// title becomes "WAM".
+[[nodiscard]] QString safeStem(const QString &title);
+
 // QuickTime's naming: "<title> <hh-mm-ss.mmm>.png", where the time is the
-// playback position. The title is the media file name without its extension,
-// with path separators and colons (Finder shows ':' as '/') replaced, control
-// characters dropped and its length capped; an empty title becomes "WAM".
+// playback position and the title is the safeStem of the media file name
+// without its extension.
 [[nodiscard]] QString fileName(const QString &mediaTitle, double positionSeconds);
 
 // Writes `image` as a PNG into `directory` under `name`, never replacing a

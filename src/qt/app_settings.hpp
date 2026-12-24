@@ -42,6 +42,23 @@ class AppSettings final : public QObject {
   // 100% (no amplification) and 4.0 is the engines' own gain ceiling.
   Q_PROPERTY(double maximumVolume READ maximumVolume WRITE setMaximumVolume
                  NOTIFY maximumVolumeChanged)
+  // YouTube links (youtube_service.hpp): whether a background copy is cached
+  // for offline replay, how many days an unwatched copy is kept, the cache's
+  // size ceiling in decimal gigabytes, and an explicit yt-dlp path (empty =
+  // search the usual places).
+  Q_PROPERTY(bool youtubeCacheEnabled READ youtubeCacheEnabled WRITE
+                 setYoutubeCacheEnabled NOTIFY youtubeCacheEnabledChanged)
+  Q_PROPERTY(int youtubeKeepDays READ youtubeKeepDays WRITE setYoutubeKeepDays
+                 NOTIFY youtubeKeepDaysChanged)
+  Q_PROPERTY(double youtubeCacheLimitGb READ youtubeCacheLimitGb WRITE
+                 setYoutubeCacheLimitGb NOTIFY youtubeCacheLimitGbChanged)
+  Q_PROPERTY(QString youtubeYtDlpPath READ youtubeYtDlpPath WRITE
+                 setYoutubeYtDlpPath NOTIFY youtubeYtDlpPathChanged)
+  // The browser whose YouTube sign-in yt-dlp uses ("" = off), one of
+  // youtubeCookieBrowsers.
+  Q_PROPERTY(QString youtubeCookiesBrowser READ youtubeCookiesBrowser WRITE
+                 setYoutubeCookiesBrowser NOTIFY youtubeCookiesBrowserChanged)
+  Q_PROPERTY(QStringList youtubeCookieBrowsers READ youtubeCookieBrowsers CONSTANT)
   // At the end of a file opened on its own, play the next file in its folder.
   Q_PROPERTY(bool autoAdvance READ autoAdvance WRITE setAutoAdvance NOTIFY
                  autoAdvanceChanged)
@@ -81,9 +98,16 @@ public:
   [[nodiscard]] bool preservePitch() const;
   [[nodiscard]] bool scrollGesturesEnabled() const;
   [[nodiscard]] double maximumVolume() const;
+  [[nodiscard]] bool youtubeCacheEnabled() const;
+  [[nodiscard]] int youtubeKeepDays() const;
+  [[nodiscard]] double youtubeCacheLimitGb() const;
+  [[nodiscard]] QString youtubeYtDlpPath() const;
+  [[nodiscard]] QString youtubeCookiesBrowser() const;
+  [[nodiscard]] static QStringList youtubeCookieBrowsers();
   [[nodiscard]] bool autoAdvance() const;
   [[nodiscard]] QStringList recentFiles() const;
-  void noteRecentFile(const QString &path);
+  void noteRecentFile(const QString &path, const QString &title = {});
+  Q_INVOKABLE QString recentTitle(const QString &path) const;
   Q_INVOKABLE void clearRecentFiles();
   // Whether an Open Recent row is worth enabling. Paths under /Volumes
   // (external and network mounts) are assumed present rather than stat()ed
@@ -101,6 +125,11 @@ public:
   void setPreservePitch(bool preserve);
   void setScrollGesturesEnabled(bool enabled);
   void setMaximumVolume(double maximum);
+  void setYoutubeCacheEnabled(bool enabled);
+  void setYoutubeKeepDays(int days);
+  void setYoutubeCacheLimitGb(double gigabytes);
+  void setYoutubeYtDlpPath(const QString &path);
+  void setYoutubeCookiesBrowser(const QString &browser);
   void setAutoAdvance(bool enabled);
   [[nodiscard]] int subtitleScale() const;
   [[nodiscard]] int subtitleRaise() const;
@@ -144,6 +173,11 @@ signals:
   void preservePitchChanged();
   void scrollGesturesEnabledChanged();
   void maximumVolumeChanged();
+  void youtubeCacheEnabledChanged();
+  void youtubeKeepDaysChanged();
+  void youtubeCacheLimitGbChanged();
+  void youtubeYtDlpPathChanged();
+  void youtubeCookiesBrowserChanged();
   void autoAdvanceChanged();
   void recentFilesChanged();
   void rememberVolumeChanged();

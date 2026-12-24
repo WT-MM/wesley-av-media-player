@@ -1,11 +1,14 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -21,6 +24,30 @@ inline constexpr int kUnityVolumePercent = 100;
 // The engines' own gain ceiling (the native gain stage's kMaximumGain, mpv's
 // volume-max=400).
 inline constexpr int kMaximumVolumePercent = 400;
+// How long an unwatched YouTube download is kept, and the cache's size
+// ceiling in decimal megabytes.
+inline constexpr int kMinimumYouTubeKeepDays = 1;
+inline constexpr int kMaximumYouTubeKeepDays = 365;
+inline constexpr int kMinimumYouTubeCacheMb = 500;
+inline constexpr int kMaximumYouTubeCacheMb = 1000000;
+// The one network source whose resume position is kept: this key names the
+// video, never an expiring stream URL.
+inline constexpr const char* kYouTubeWatchPrefix = "https://www.youtube.com/watch?v=";
+[[nodiscard]] inline bool isYouTubeWatchKey(std::string_view key) {
+  if (!key.starts_with(kYouTubeWatchPrefix)) return false;
+  key.remove_prefix(std::string_view(kYouTubeWatchPrefix).size());
+  return key.size() == 11 && key.find_first_not_of(
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == std::string_view::npos;
+}
+// The browsers yt-dlp's --cookies-from-browser can read on macOS (its
+// SUPPORTED_BROWSERS, less the ones that do not ship for the Mac). Only these
+// names ever reach yt-dlp; "" means off.
+inline constexpr std::array<std::string_view, 6> kYouTubeCookieBrowsers{
+    "brave", "chrome", "chromium", "edge", "firefox", "safari"};
+[[nodiscard]] constexpr bool isYouTubeCookieBrowser(std::string_view name) {
+  return std::ranges::find(kYouTubeCookieBrowsers, name) !=
+         kYouTubeCookieBrowsers.end();
+}
 // Text subtitles: size as a percentage of WAM's default (which already
 // follows the window, and on top of which the system caption style scales),
 // and a raise above the default bottom position in percent of the window's
@@ -118,6 +145,16 @@ struct PersistentState {
   // 100 disables amplification entirely and 400 is the native gain stage's
   // own kMaximumGain (+12 dB), which nothing may exceed.
   int maximum_volume = 200;
+  // YouTube links: whether a background copy is cached for offline replay,
+  // how long an unwatched copy is kept, the cache's size ceiling (decimal
+  // MB; 7.5 GB by default), and an explicit yt-dlp path (empty = search).
+  bool youtube_cache = true;
+  int youtube_keep_days = 2;
+  int youtube_cache_limit_mb = 7500;
+  std::string youtube_ytdlp_path;
+  // The browser yt-dlp reads the YouTube sign-in from (kYouTubeCookieBrowsers),
+  // for when YouTube asks to confirm the viewer is not a bot. Empty = off.
+  std::string youtube_cookies_browser;
   // At the end of a file opened on its own, play the next media file in its
   // folder (natural order). Default on. Off still lists the folder for Next
   // File / Previous File; only the automatic advance stops.
@@ -132,11 +169,12 @@ struct PersistentState {
   // Default. Each at most kMaxDeviceTextBytes.
   std::string output_device_uid;
   std::string output_device_name;
-  // File > Open Recent: absolute local paths, newest first, at most
+  // File > Open Recent: local paths or canonical watch URLs, newest first, at most
   // StateStore::kMaxRecentFiles, each within kMaxSourceBytes.
   std::vector<std::string> recent_files;
+  std::unordered_map<std::string, std::string> recent_titles;  // YouTube rows only
   // Remember the play queue between launches (Preferences), default off.
-  // The queue last edited or followed by any window: absolute local paths, at
+  // The queue last edited or followed by any window: paths or watch URLs, at
   // most StateStore::kMaxSavedQueue, and the index that was playing.
   int subtitle_scale = 100;
   int subtitle_raise = 0;
@@ -253,9 +291,9 @@ class StateStore {
   void forget(const std::string& source);
   // Moves `source` to the front of the recent files (adding it, dropping the
   // oldest past the cap). Network URLs and unstorable paths are ignored.
-  void noteRecent(const std::string& source);
+  void noteRecent(const std::string& source, const std::string& title = {});
   void forgetRecent(const std::string& source);
-  void clearRecent() { state_.recent_files.clear(); }
+  void clearRecent() { state_.recent_files.clear(); state_.recent_titles.clear(); }
   // nullptr when nothing is remembered for `source`.
   const FileMemory* memoryFor(const std::string& source) const;
   // Stores `memory` (clamped) as the newest entry; network URLs and

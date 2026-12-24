@@ -76,6 +76,15 @@ Platform.MenuBar {
             // player's own click.
             onTriggered: root.host.openMedia()
         }
+        Platform.MenuItem {
+            text: "Open URL…"
+            // Cmd-U: free in this app, and Cmd-modified, so it cannot collide
+            // with typed text (see PlayerActions.qml). App-level like Open…,
+            // so it works with no window open; YouTube links are resolved
+            // with yt-dlp.
+            shortcut: "Ctrl+U"
+            onTriggered: root.host.openUrlDialog()
+        }
         // Newest first, a fixed pool like the Subtitles menu. A file that is
         // gone is greyed; a click opens like File > Open (a new window
         // unless an empty one claims it). App-level, so it works with no
@@ -94,7 +103,7 @@ Platform.MenuBar {
                     const item = recentSlots[i];
                     const path = i < files.length ? files[i] : "";
                     item.visible = path.length > 0;
-                    item.text = path.length > 0 ? path.substring(path.lastIndexOf("/") + 1) : "";
+                    item.text = path.length > 0 ? appSettings.recentTitle(path) : "";
                     item.enabled = path.length > 0 && appSettings.recentFileAvailable(path);
                 }
                 clearRecentItem.enabled = files.length > 0;
@@ -704,6 +713,12 @@ Platform.MenuBar {
         }
         Platform.MenuSeparator {}
         ActionMenuItem { command: root.commands.fullScreenToggle }
+        // Ctrl-Cmd-P (Qt's Meta is the Control key on macOS): Cmd-modified,
+        // so it cannot eat typed text, and unbound anywhere else.
+        ActionMenuItem {
+            command: root.commands.pictureInPicture
+            shortcut: "Meta+Ctrl+P"
+        }
         Platform.MenuSeparator {}
         // QuickTime-style floating window: the windowed frame hugs the
         // video's aspect ratio (no letterbox bars).

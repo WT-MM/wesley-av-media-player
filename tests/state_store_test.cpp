@@ -262,6 +262,12 @@ int main() {
   first.state().auto_advance = false;
   first.remember("/tmp/a file.mp4", 42.5);
   first.remember("https://example.com/live", 30.0);
+  first.remember("https://www.youtube.com/watch?v=dQw4w9WgXcQ", 61.5);
+  first.state().youtube_cache = false;
+  first.state().youtube_keep_days = 9;
+  first.state().youtube_cache_limit_mb = 2500;
+  first.state().youtube_ytdlp_path = "/opt/my tools/yt-dlp";
+  first.state().youtube_cookies_browser = "chrome";
   expect(first.dirty(), "state mutation becomes dirty");
   expect(first.save(), "state saves");
   expect(!first.dirty(), "successful save clears dirty state");
@@ -286,6 +292,38 @@ int main() {
   expect(second.positionFor("/tmp/a file.mp4") == 42.5, "position round trips");
   expect(second.positionFor("https://example.com/live") == 0.0,
          "network positions are not persisted");
+  expect(second.positionFor("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == 61.5,
+         "canonical YouTube positions are persisted");
+  expect(!second.state().youtube_cache, "YouTube cache toggle round trips");
+  expect(second.state().youtube_keep_days == 9, "YouTube keep days round trips");
+  expect(second.state().youtube_cache_limit_mb == 2500,
+         "YouTube cache limit round trips");
+  expect(second.state().youtube_ytdlp_path == "/opt/my tools/yt-dlp",
+         "yt-dlp path round trips");
+  expect(second.state().youtube_cookies_browser == "chrome",
+         "YouTube cookies browser round trips");
+  {
+    wam::StateStore defaults(path.string() + ".absent");
+    expect(defaults.state().youtube_cache &&
+               defaults.state().youtube_keep_days == 2 &&
+               defaults.state().youtube_cache_limit_mb == 7500 &&
+               defaults.state().youtube_ytdlp_path.empty() &&
+               defaults.state().youtube_cookies_browser.empty(),
+           "YouTube defaults: cache on, 2 days, 7.5 GB, automatic yt-dlp, no cookies");
+  }
+  {
+    const auto bogus_path = path.string() + ".cookies";
+    {
+      std::ofstream bogus(bogus_path, std::ios::trunc);
+      bogus << "volume 60\nyoutube_cookies_browser arc\n";
+    }
+    wam::StateStore bogus(bogus_path);
+    expect(bogus.load(), "an unknown cookies browser does not fail the load");
+    expect(bogus.state().youtube_cookies_browser.empty() &&
+               bogus.state().volume == 60,
+           "an unknown cookies browser loads as off");
+    std::filesystem::remove(bogus_path);
+  }
 
   {
     std::ofstream legacy(path, std::ios::trunc);
@@ -605,6 +643,26 @@ int main() {
                reloaded.positionFor(key(2)) == 0.0 &&
                reloaded.positionFor(key(1000)) == 20.0,
            "recency order survives a save and load");
+  }
+
+  {
+    const std::string watch = "https://www.youtube.com/watch?v=aaaaaaaaaaa";
+    const std::string stream = "https://example.com/temporary?token=abc";
+    wam::StateStore links(path);
+    for (const auto& source : {watch, stream, watch + "&token=abc"}) {
+      links.noteRecent(source);
+      links.rememberFile(source, {});
+      links.remember(source, 12.0);
+    }
+    links.rememberQueue({"/a.mp4", stream, watch}, 2);
+    expect(links.save(), "save a mixed queue and a watch link's memory");
+    wam::StateStore loaded(path);
+    expect(loaded.load() && loaded.state().recent_files == std::vector<std::string>{watch},
+           "only a canonical watch URL can be a remote recent");
+    expect(loaded.state().saved_queue == std::vector<std::string>{"/a.mp4", watch} &&
+               loaded.state().saved_queue_current == 1, "watch link survives queue restore");
+    expect(loaded.memoryFor(watch) && loaded.state().file_memories.size() == 1 &&
+               loaded.state().positions.size() == 1, "one stable key for resume and file memory");
   }
 
   {

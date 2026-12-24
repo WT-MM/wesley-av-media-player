@@ -1,6 +1,7 @@
 #pragma once
 
 #include "caption_service.hpp"
+#include "media/chapters.hpp"
 #include "media/subtitle_text.hpp"
 #include "media/native_display_geometry.hpp"
 #include "jobs.hpp"
@@ -21,6 +22,7 @@
 #include <QVariantList>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -93,6 +95,9 @@ class PlayerController final : public QObject,
   Q_PROPERTY(bool hasMedia READ hasMedia NOTIFY hasMediaChanged)
   Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
   Q_PROPERTY(QUrl source READ source WRITE setSource NOTIFY sourceChanged)
+  // The source is a local file standing in for a network stream, so there is
+  // no file of the video to export, caption or show in Finder.
+  Q_PROPERTY(bool streaming READ streaming NOTIFY sourceChanged)
   Q_PROPERTY(QString mediaTitle READ mediaTitle NOTIFY mediaTitleChanged)
   Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
   Q_PROPERTY(bool paused READ paused NOTIFY pausedChanged)
@@ -529,6 +534,32 @@ public:
   // setLastError is a no-op -- the teardown itself is unchanged, only the
   // announcement of it stops.
   void beginTeardown() noexcept { tearing_down_ = true; }
+
+  // Lets the owning window claim an open before any engine sees it (a YouTube
+  // page is resolved to playable streams first). Every open() -- drop, dialog,
+  // argv, menu -- consults it; returning true means "handled".
+  void setOpenInterceptor(std::function<bool(const QUrl &)> interceptor) {
+    open_interceptor_ = std::move(interceptor);
+  }
+  struct ResolvedMedia {
+    QUrl playable;
+    QUrl watchUrl;
+    QString title;
+    // `playable` is WAM's own stand-in for a network stream, not a local copy
+    // of the video (a cached download is).
+    bool streaming = false;
+    bool live = false;
+    std::vector<media::chapters::Chapter> chapters;
+  };
+  bool openResolved(ResolvedMedia media);
+  [[nodiscard]] QUrl logicalSource() const { return resolved_ ? resolved_->watchUrl : source_; }
+  [[nodiscard]] bool streaming() const { return resolved_ && resolved_->streaming; }
+  [[nodiscard]] bool liveStream() const { return resolved_ && resolved_->live; }
+  [[nodiscard]] QString resolvedTitle() const { return resolved_ ? resolved_->title : QString(); }
+  // Window-level adapters (YouTube resolution) report through the same
+  // toast/dialog channels the engines use.
+  void postNotice(const QString &notice) { setLastNotice(notice); }
+  void postError(const QString &error) { setLastError(error); }
 
   void setCaptionStatus(const QString &status);
 
@@ -1105,6 +1136,12 @@ private:
   // observed path and can briefly clear during asynchronous replacement.
   QUrl requested_source_;
   QString media_title_;
+  std::function<bool(const QUrl &)> open_interceptor_;
+  bool openPlayable(const QUrl &source);
+  // The open media's own file: none for a URL or a stream's stand-in.
+  [[nodiscard]] std::optional<std::filesystem::path> localMedia() const;
+  std::optional<ResolvedMedia> opening_resolved_;
+  std::optional<ResolvedMedia> resolved_;
   QString last_error_;
   QString last_notice_;
   QString export_status_;

@@ -9,6 +9,7 @@
 #include "play_queue_controller.hpp"
 #include "player_controller.hpp"
 #include "window_manager.hpp"
+#include "youtube_service.hpp"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -21,7 +22,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
-#include <QKeyEvent>
 #include <QNativeGestureEvent>
 #include <QPointingDevice>
 #include <QKeySequence>
@@ -29,9 +29,11 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QTimer>
 #include <QVariantMap>
 #include <QWheelEvent>
+#include <QWindow>
 #include <qpa/qwindowsysteminterface.h>
 
 #include <algorithm>
@@ -274,6 +276,7 @@ void reportWindows(const WindowManager &windows) {
         .add("vnat", videoNaturalSize(window))
         .add("vmax", player->maximumVolume(), 4)
         .add("padded", rootFlag(window, "fillScreenPadded"))
+        .add("pip", rootFlag(window, "pictureInPicture"))
         .add("fullscreen", quick != nullptr ? (quick->visibility() == QWindow::FullScreen ? 1 : 0) : -1)
         .add("osd", childFlag(window, "volumeOsd", "shown"))
         .add("tlalpha", quick != nullptr ? macos_window_chrome::titlebarControlsAlpha(quick) : -1.0, 3)
@@ -539,14 +542,6 @@ constexpr Verb kVerbs[] = {
            bar->setProperty("suppressed", false);
        }
      }},
-    // key:<i>:<K>: deliver a bare key to the QML stage.
-    {QLatin1StringView("key"), [](const VerbContext &c) {
-       if (PlayerWindow *window = c.window())
-         if (auto *stage = window->qmlRoot()->findChild<QQuickItem *>(QStringLiteral("videoStage"))) {
-           QKeyEvent event(QEvent::KeyPress, c.fields.value(2).at(0).unicode(), Qt::NoModifier);
-           QCoreApplication::sendEvent(stage, &event);
-         }
-     }},
     // windowkey:<i>:<Key>: a key through the window's shortcut map, the way
     // the Cocoa plugin delivers one (e.g. windowkey:0:Space). The window gets
     // Qt's focus only; the app is never activated.
@@ -623,6 +618,9 @@ constexpr Verb kVerbs[] = {
        const bool saved = macos_window_chrome::captureWindowToFile(quick, path);
        Report(QLatin1StringView("VIDEOGRAB")).add("idx", c.index()).add("saved", saved).add("path", path);
      }},
+    // pip:<i>: the Picture in Picture command; each toggle logs a WAM_PIP
+    // line of the NSWindow's real level, collection behavior and frame.
+    {QLatin1StringView("pip"), [](const VerbContext &c) { triggerAction(c, QStringLiteral("pictureInPicture")); }},
     // mute:<i>: the Mute command.
     {QLatin1StringView("mute"), [](const VerbContext &c) { triggerAction(c, QStringLiteral("mute")); }},
     // scroll:<i>:<dx>:<dy>:<count>[:<phase>[:<inverted>[:<fx>:<fy>]]]: <count>
@@ -643,6 +641,13 @@ constexpr Verb kVerbs[] = {
                     phaseField >= 0 && phaseField <= 4 ? static_cast<Qt::ScrollPhase>(phaseField) : Qt::NoScrollPhase,
                     std::max(1, c.fields.value(4).toInt()));
      }},
+    // resize:<i>:<w>:<h>: a user resize of that window's content to w x h pt
+    // (keeps its position), e.g. a Picture in Picture mini player made larger.
+    {QLatin1StringView("resize"), [](const VerbContext &c) {
+       if (PlayerWindow *window = c.window())
+         if (QQuickWindow *quick = window->window())
+           quick->resize(static_cast<int>(c.number(2)), static_cast<int>(c.number(3)));
+     }},
     // subsload:<i>:<path>: Load Subtitle File without the native open panel.
     {QLatin1StringView("subsload"), [](const VerbContext &c) {
        if (PlayerWindow *window = c.window()) {
@@ -657,6 +662,27 @@ constexpr Verb kVerbs[] = {
          if (!path.isEmpty()) window->controller()->generateCaptionsTo(QUrl::fromLocalFile(path));
        }
      }},
+    // export:<i>:<path>: export the selection to <path> without the Save panel.
+    {QLatin1StringView("export"), [](const VerbContext &c) {
+       if (PlayerWindow *window = c.window()) window->controller()->exportSelectionTo(QUrl::fromLocalFile(c.tail(2)));
+     }},
+    // outputs:<i>: the files Export and Save Captions would suggest, and
+    // whether the title offers Show in Finder.
+    {QLatin1StringView("outputs"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       const auto suggested = [window](const char *suffix) {
+         QVariant url;
+         QMetaObject::invokeMethod(window->qmlRoot(), "suggestedOutputUrl", Q_RETURN_ARG(QVariant, url),
+                                   Q_ARG(QVariant, QString::fromLatin1(suffix)));
+         return url.toUrl().toLocalFile();
+       };
+       Report(QLatin1StringView("OUTPUTS"))
+           .add("idx", c.index()).add("export", suggested("-wam.mp4")).add("captions", suggested(".srt"))
+           .add("finder", rootFlag(window, "titleRevealable"));
+     }},
+    // clearcache: Preferences > YouTube > Clear Cache.
+    {QLatin1StringView("clearcache"), [](const VerbContext &c) { c.windows.youtube().clearCache(); }},
     // menu: one WAM_TEST_MENU line per top-level menu, read off the real
     // Qt.labs.platform menu bar (a screenshot cannot see an auto-hidden bar).
     {QLatin1StringView("menu"), [](const VerbContext &c) { reportMenus(c.windows); }},
@@ -699,6 +725,40 @@ constexpr Verb kVerbs[] = {
          }
        }
        qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no menu item" << label;
+     }},
+    // prefs[:<path>]: show Preferences (without activating under the background seam)
+    // and report its height against the screen's, then scroll to the end and
+    // report whether the last YouTube control is inside the visible area.
+    {QLatin1StringView("prefs"), [](const VerbContext &c) {
+       c.windows.showPreferences();
+       QWindow *prefs = c.windows.preferencesWindow();
+       auto *flick = prefs != nullptr ? prefs->findChild<QQuickItem *>(QStringLiteral("prefsFlick")) : nullptr;
+       auto *combo = prefs != nullptr ? prefs->findChild<QQuickItem *>(QStringLiteral("youtubeCookiesCombo")) : nullptr;
+       if (flick == nullptr || combo == nullptr) {
+         qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no Preferences content";
+         return;
+       }
+       const double room = flick->property("contentHeight").toDouble() - flick->height();
+       flick->setProperty("contentY", std::max(0.0, room));
+       const double comboY = combo->mapToItem(flick, QPointF()).y();
+       Report(QLatin1StringView("PREFS"))
+           .add("h", prefs->height())
+           .add("screen", prefs->screen() != nullptr ? prefs->screen()->availableGeometry().height() : -1)
+           .add("content", flick->property("contentHeight").toDouble(), 0)
+           .add("view", flick->height(), 0)
+           .add("scrolled", flick->property("contentY").toDouble(), 0)
+           .add("combo", comboY, 0)
+           .add("reachable", comboY >= 0 && comboY + combo->height() <= flick->height());
+       // prefs:<path>: also open the cookies combo's list and write the window
+       // as composited to <path> (needs Screen Recording), as `videograb` does.
+       if (const QString path = c.tail(1); !path.isEmpty()) {
+         if (auto *popup = combo->property("popup").value<QObject *>())
+           QMetaObject::invokeMethod(popup, "open");
+         QTimer::singleShot(500, prefs, [prefs, path] {
+           Report(QLatin1StringView("PREFSGRAB"))
+               .add("saved", macos_window_chrome::captureWindowToFile(prefs, path)).add("path", path);
+         });
+       }
      }},
     // gototime:<i>:<text>: open Go to Time, type <text>, press Enter; then
     // report whether it went and what the sheet says.
@@ -763,7 +823,7 @@ constexpr Verb kVerbs[] = {
     // sections.
     {QLatin1StringView("prefsscroll"), [](const VerbContext &c) {
        QObject *window = c.windows.preferencesWindow();
-       QObject *scroll = window != nullptr ? window->findChild<QObject *>(QStringLiteral("settingsScroll")) : nullptr;
+       QObject *scroll = window != nullptr ? window->findChild<QObject *>(QStringLiteral("prefsFlick")) : nullptr;
        if (scroll == nullptr) return;
        const double range = scroll->property("contentHeight").toDouble() - scroll->property("height").toDouble();
        scroll->setProperty("contentY", std::max(0.0, range * std::clamp(c.fields.value(1).isEmpty() ? 1.0 : c.number(1), 0.0, 1.0)));
@@ -827,7 +887,7 @@ constexpr Verb kVerbs[] = {
            .add("rows", QLatin1Char('[') + text.join(QLatin1Char('|')) + QLatin1Char(']'), rows);
      }},
     // queueop:<i>:<op>[:<args>]: the queue panel's edits without its dialogs
-    // or a pointer: move:<from>:<to>, remove:<index>, clear, shuffle:<seed>,
+    // or a pointer: move:<from>:<to>, remove:<index>, jump:<index>, clear, shuffle:<seed>,
     // add:<path>[;<path>...] (Add Files…), addfolder:<dir> (Add Folder…), and
     // key:<sequence> (a key press delivered to the panel's list, e.g.
     // key:Down, key:Alt+Up, key:Return, key:Delete).
@@ -843,6 +903,8 @@ constexpr Verb kVerbs[] = {
          done = queue->remove(c.fields.value(3).toInt());
        } else if (op == QStringLiteral("clear")) {
          done = queue->clear();
+       } else if (op == QStringLiteral("jump")) {
+         done = queue->jumpTo(c.fields.value(3).toInt());
        } else if (op == QStringLiteral("shuffle")) {
          done = queue->shuffle(c.fields.value(3).toUInt());
        } else if (op == QStringLiteral("add")) {
@@ -858,9 +920,10 @@ constexpr Verb kVerbs[] = {
          done = list != nullptr && list->isVisible();
          if (done) {
            list->forceActiveFocus();
-           QKeyEvent press(QEvent::KeyPress, key.key(), key.keyboardModifiers());
-           QCoreApplication::sendEvent(list, &press);
-           done = press.isAccepted();
+           QVariant handled;
+           done = QMetaObject::invokeMethod(list, "handleListKey", Q_RETURN_ARG(QVariant, handled),
+                      Q_ARG(QVariant, int(key.key())), Q_ARG(QVariant, int(key.keyboardModifiers()))) &&
+                  handled.toBool();
          }
        } else {
          qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no queue op" << op;
@@ -974,7 +1037,8 @@ constexpr Verb kVerbs[] = {
 
 const Verb *findVerb(QStringView text) {
   const qsizetype colon = text.indexOf(QLatin1Char(':'));
-  const QStringView head = colon < 0 ? text : text.first(colon);
+  QStringView head = colon < 0 ? text : text.first(colon);
+  if (head == u"key") head = u"stagekey";
   for (const Verb &verb : kVerbs)
     if (head == verb.name)
       return &verb;
@@ -1220,6 +1284,9 @@ bool loadTestSeams() {
   seams.openDelayMilliseconds = std::min(qEnvironmentVariableIntValue("WAM_TEST_OPEN_DELAY_MS"), 15000);
   seams.quitAfterMilliseconds = std::max(qEnvironmentVariableIntValue("WAM_TEST_QUIT_AFTER_MS"), 0);
   seams.quitThroughMenu = qEnvironmentVariable("WAM_TEST_QUIT_MODE") == QStringLiteral("menu");
+  seams.downloadConsent = qEnvironmentVariable("WAM_TEST_DOWNLOAD_CONSENT");
+  seams.noSystemTools = qEnvironmentVariableIntValue("WAM_TEST_NO_SYSTEM_TOOLS") == 1;
+  seams.toolsUrl = qEnvironmentVariable("WAM_TEST_TOOLS_URL");
   ScriptParser parser;
   seams.seekScript = parser.seeks("WAM_TEST_SEEK_SCRIPT");
   seams.reopenScript = parser.timed("WAM_TEST_REOPEN_SCRIPT", true);

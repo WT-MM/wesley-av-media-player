@@ -7,6 +7,7 @@
 #include "player_controller.hpp"
 #include "state_store.hpp"
 #include "test_seams.hpp"
+#include "youtube_service.hpp"
 
 #if defined(Q_OS_MACOS)
 #include "macos_window_chrome.hpp"
@@ -100,6 +101,13 @@ PlayerWindow::PlayerWindow(WindowManager &manager, QQmlComponent &component,
   controller_ = new PlayerController(this);
   controller_->bindSettings(manager_.settings());
   controller_->setVolume(manager_.settings().initialVolume());
+  // YouTube links never reach an engine as-is: the service resolves them and
+  // comes back through playResolved(), whose own open must pass straight
+  // through.
+  controller_->setOpenInterceptor([this](const QUrl &source) {
+    link_start_.reset();
+    return manager_.youtube().interceptOpen(*this, source);
+  });
   context_->setContextProperty(QStringLiteral("player"), controller_);
   queue_ = new PlayQueueController(*controller_, manager_.settings(), this);
   context_->setContextProperty(QStringLiteral("playQueue"), queue_);
@@ -155,7 +163,7 @@ PlayerWindow::PlayerWindow(WindowManager &manager, QQmlComponent &component,
   // Per-file memory (audio/subtitle choice, delays, volume, speed), keyed
   // like the resume position.
   connect(controller_, &PlayerController::fileMemoryChanged, this, [this] {
-    manager_.settings().rememberFileMemory(controller_->source(), controller_->fileMemory());
+    manager_.settings().rememberFileMemory(controller_->logicalSource(), controller_->fileMemory());
     manager_.requestCheckpoint();
   });
 
@@ -208,7 +216,9 @@ PlayerWindow::~PlayerWindow() {
 }
 
 bool PlayerWindow::claimableFor(const QUrl &source) const {
-  return controller_ != nullptr && controller_->claimableFor(source);
+  // A window waiting on yt-dlp is not empty, though its controller is.
+  return controller_ != nullptr && controller_->claimableFor(source) &&
+         !manager_.youtube().resolving(this);
 }
 
 bool PlayerWindow::open(const QUrl &source) {
@@ -256,6 +266,23 @@ void PlayerWindow::cascadeFrom(const PlayerWindow &previous) {
   window_->setGeometry(target);
 }
 
+void PlayerWindow::playResolved(const QUrl &playable, const QString &stateKey,
+                                const QString &title, double startSeconds, bool streaming, bool live,
+                                std::vector<media::chapters::Chapter> chapters) {
+  if (controller_ == nullptr)
+    return;
+  link_start_ = startSeconds > 0.0 && !live ? std::optional(startSeconds) : std::nullopt;
+  if (!controller_->openResolved({playable, QUrl(stateKey), title, streaming, live, std::move(chapters)}))
+    link_start_.reset();
+}
+
+QString PlayerWindow::resumeKey() const {
+  if (controller_->liveStream()) return {};
+  const QUrl source = controller_->logicalSource();
+  if (source.isLocalFile()) return localStateKey(source);
+  return ::wam::isYouTubeWatchKey(source.toString().toStdString()) ? source.toString() : QString();
+}
+
 void PlayerWindow::rememberPosition(const ResumeSnapshot &snapshot) {
   if (snapshot.local_source.isEmpty() || !snapshot.position_observed)
     return;
@@ -276,8 +303,10 @@ void PlayerWindow::rememberTrackedPosition() {
 
 void PlayerWindow::applyPendingResume() {
   const QString &tracked_local_source = resume_tracker_.snapshot().local_source;
+  // While the open is loading, the duration, position and run state are still
+  // those of the video it replaces.
   if (!pending_resume_ || tracked_local_source.isEmpty() ||
-      controller_->duration() <= 0.0)
+      controller_->loading() || controller_->duration() <= 0.0)
     return;
   // Wait for the transport to actually be running. Duration and source both
   // arrive while the engine is still starting, and a seek issued into that
@@ -290,8 +319,8 @@ void PlayerWindow::applyPendingResume() {
   const double position = *pending_resume_;
   pending_resume_.reset();
   ::wam::StateStore &store = manager_.stateStore();
-  if (position < kResumeMarginSeconds ||
-      position >= controller_->duration() - kResumeMarginSeconds) {
+  if (position >= controller_->duration() ||
+      (!resume_from_link_ && position >= controller_->duration() - kResumeMarginSeconds)) {
     store.forget(persistentKey(tracked_local_source));
     if (store.dirty())
       manager_.requestCheckpoint();
@@ -324,7 +353,7 @@ void PlayerWindow::wireResumeTracking() {
       const ResumeSnapshot &snapshot = resume_tracker_.snapshot();
       if (generation != resume_tracker_.generation() ||
           snapshot.local_source.isEmpty() ||
-          localStateKey(controller_->source()) != snapshot.local_source ||
+          resumeKey() != snapshot.local_source ||
           controller_->position() > 0.0 || controller_->duration() <= 0.0)
         return;
       resume_tracker_.commitZeroPosition(generation);
@@ -341,16 +370,18 @@ void PlayerWindow::wireResumeTracking() {
   connect(controller_, &PlayerController::sourceChanged, this, [this] {
     ::wam::StateStore &store = manager_.stateStore();
     const ResumeSnapshot previous =
-        resume_tracker_.transitionTo(localStateKey(controller_->source()));
+        resume_tracker_.transitionTo(resumeKey());
     rememberPosition(previous);
     if (store.dirty())
       manager_.requestCheckpoint();
     const QString &tracked_local_source =
         resume_tracker_.snapshot().local_source;
-    if (!tracked_local_source.isEmpty()) {
+    const QUrl logical = controller_->logicalSource();
+    if (!controller_->resolvedTitle().isEmpty()) {
+      manager_.settings().noteRecentFile(logical.toString(), controller_->resolvedTitle());
+    } else if (logical.isLocalFile()) {
       manager_.settings().noteRecentFile(tracked_local_source);
 #if defined(Q_OS_MACOS)
-      // The Dock's and Finder's recent items too, never from a test launch.
       if (testSeams() == nullptr && !nowPlayingTestEnvironment())
         ::wam::macos_window_chrome::noteRecentDocument(tracked_local_source);
 #endif
@@ -360,7 +391,11 @@ void PlayerWindow::wireResumeTracking() {
         tracked_local_source.isEmpty()
             ? 0.0
             : store.positionFor(persistentKey(tracked_local_source));
-    if (remembered >= kResumeMarginSeconds) {
+    resume_from_link_ = link_start_.has_value() && !controller_->resolvedTitle().isEmpty();
+    if (resume_from_link_) {
+      pending_resume_ = std::exchange(link_start_, std::nullopt);
+      applyPendingResume();
+    } else if (remembered >= kResumeMarginSeconds) {
       pending_resume_ = remembered;
       applyPendingResume();
     }
@@ -382,6 +417,11 @@ WindowManager::WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
                                            &settings_);
   connect(&settings_, &AppSettings::edited, this,
           &WindowManager::requestCheckpoint);
+  // App-level YouTube support: link resolution, the background download
+  // cache and its eviction. Created before any window, so the launch-time
+  // eviction never races a cached file being opened.
+  youtube_ = new YouTubeService(*this);
+  engine.rootContext()->setContextProperty(QStringLiteral("youtube"), youtube_);
   connect(&settings_, &AppSettings::appearanceChanged, this,
           &WindowManager::darkAppearanceChanged);
   // Under "System" the scheme follows the OS, so it changes without the
@@ -651,6 +691,14 @@ void WindowManager::showPreferences() {
       return;
     }
   }
+  const TestSeams *seams = testSeams();
+  if (seams && seams->background && seams->allWindowGeometry && seams->geometry) {
+    preferences_->setFlag(Qt::WindowDoesNotAcceptFocus);
+    preferences_->setPosition(seams->geometry->topLeft());
+    preferences_->show();
+    preferences_->lower();
+    return;
+  }
   preferences_->show();
 #if defined(Q_OS_MACOS)
   // Same rule as PlayerWindow::raiseWindow: a background test launch must
@@ -682,11 +730,33 @@ void WindowManager::openMedia() {
   QMetaObject::invokeMethod(window->qmlRoot(), "openMediaInNewWindow");
 }
 
+void WindowManager::openUrlDialog() {
+  // Hosted like openMedia(): by a window that already exists, so cancelling
+  // leaves no blank player behind; the answer goes through openUrlText().
+  PlayerWindow *window = focusedPlayerWindow();
+  if (window == nullptr)
+    window = createWindow();
+  if (window == nullptr || window->qmlRoot() == nullptr)
+    return;
+  QMetaObject::invokeMethod(window->qmlRoot(), "showOpenUrlDialog");
+}
+
+bool WindowManager::openUrlText(const QString &text) {
+  const QString trimmed = text.trimmed();
+  if (trimmed.isEmpty())
+    return false;
+  const QUrl url = QUrl::fromUserInput(trimmed);
+  if (!url.isValid() || url.scheme().isEmpty())
+    return false;
+  return openUrl(url);
+}
+
 bool WindowManager::openRecent(int index) {
   const QStringList files = settings_.recentFiles();
   if (index < 0 || index >= files.size())
     return false;
-  return openUrl(QUrl::fromLocalFile(files.at(index)));
+  const QString &source = files.at(index);
+  return openUrl(::wam::isYouTubeWatchKey(source.toStdString()) ? QUrl(source) : QUrl::fromLocalFile(source));
 }
 
 void WindowManager::pauseAll() {

@@ -149,6 +149,92 @@ void AppSettings::setMaximumVolume(double maximum) {
   emit edited();
 }
 
+bool AppSettings::youtubeCacheEnabled() const {
+  return store_.state().youtube_cache;
+}
+
+int AppSettings::youtubeKeepDays() const {
+  return store_.state().youtube_keep_days;
+}
+
+double AppSettings::youtubeCacheLimitGb() const {
+  return store_.state().youtube_cache_limit_mb / 1000.0;
+}
+
+QString AppSettings::youtubeYtDlpPath() const {
+  return QString::fromStdString(store_.state().youtube_ytdlp_path);
+}
+
+void AppSettings::setYoutubeCacheEnabled(bool enabled) {
+  if (store_.state().youtube_cache == enabled)
+    return;
+  store_.state().youtube_cache = enabled;
+  emit youtubeCacheEnabledChanged();
+  emit edited();
+}
+
+void AppSettings::setYoutubeKeepDays(int days) {
+  const int bounded = std::clamp(days, ::wam::kMinimumYouTubeKeepDays,
+                                 ::wam::kMaximumYouTubeKeepDays);
+  if (store_.state().youtube_keep_days == bounded)
+    return;
+  store_.state().youtube_keep_days = bounded;
+  emit youtubeKeepDaysChanged();
+  emit edited();
+}
+
+void AppSettings::setYoutubeCacheLimitGb(double gigabytes) {
+  if (!std::isfinite(gigabytes))
+    return;
+  const int bounded = static_cast<int>(
+      std::clamp(std::llround(gigabytes * 1000.0),
+                 static_cast<long long>(::wam::kMinimumYouTubeCacheMb),
+                 static_cast<long long>(::wam::kMaximumYouTubeCacheMb)));
+  if (store_.state().youtube_cache_limit_mb == bounded)
+    return;
+  store_.state().youtube_cache_limit_mb = bounded;
+  emit youtubeCacheLimitGbChanged();
+  emit edited();
+}
+
+void AppSettings::setYoutubeYtDlpPath(const QString &path) {
+  const QString trimmed = path.trimmed();
+  // The state file is line-oriented; a path that cannot be a line is not one.
+  if (trimmed.contains(QLatin1Char('\n')) || trimmed.contains(QLatin1Char('\r')) ||
+      trimmed.contains(QChar(0)) ||
+      trimmed.size() > static_cast<qsizetype>(::wam::StateStore::kMaxSourceBytes))
+    return;
+  const std::string value = trimmed.toStdString();
+  if (store_.state().youtube_ytdlp_path == value)
+    return;
+  store_.state().youtube_ytdlp_path = value;
+  emit youtubeYtDlpPathChanged();
+  emit edited();
+}
+
+QString AppSettings::youtubeCookiesBrowser() const {
+  return QString::fromStdString(store_.state().youtube_cookies_browser);
+}
+
+QStringList AppSettings::youtubeCookieBrowsers() {
+  QStringList names;
+  for (const std::string_view name : ::wam::kYouTubeCookieBrowsers)
+    names << QString::fromLatin1(name.data(), static_cast<qsizetype>(name.size()));
+  return names;
+}
+
+void AppSettings::setYoutubeCookiesBrowser(const QString &browser) {
+  const std::string value = browser.toStdString();
+  // Off, or a name from the allow-list; anything else is refused.
+  if (!value.empty() && !::wam::isYouTubeCookieBrowser(value))
+    return;
+  if (store_.state().youtube_cookies_browser == value)
+    return;
+  store_.state().youtube_cookies_browser = value;
+  emit youtubeCookiesBrowserChanged();
+  emit edited();
+}
+
 bool AppSettings::autoAdvance() const { return store_.state().auto_advance; }
 
 bool AppSettings::rememberVolume() const { return store_.state().remember_volume; }
@@ -173,8 +259,11 @@ void AppSettings::setRememberSpeed(bool enabled) {
 namespace {
 // The resume position's key (window_manager.cpp's localStateKey).
 std::string memoryKey(const QUrl &source) {
-  if (!source.isLocalFile() || source.toLocalFile().isEmpty())
-    return {};
+  if (!source.isLocalFile()) {
+    const auto key = source.toString().toStdString();
+    return ::wam::isYouTubeWatchKey(key) ? key : std::string();
+  }
+  if (source.toLocalFile().isEmpty()) return {};
   return QFileInfo(source.toLocalFile()).absoluteFilePath().toUtf8().toStdString();
 }
 } // namespace
@@ -277,10 +366,18 @@ QStringList AppSettings::recentFiles() const {
   return files;
 }
 
-void AppSettings::noteRecentFile(const QString &path) {
+QString AppSettings::recentTitle(const QString &path) const {
+  const auto &titles = store_.state().recent_titles;
+  if (auto it = titles.find(path.toStdString()); it != titles.end())
+    return QString::fromStdString(it->second);
+  return ::wam::isYouTubeWatchKey(path.toStdString()) ? path : QFileInfo(path).fileName();
+}
+
+void AppSettings::noteRecentFile(const QString &path, const QString &title) {
   const auto before = store_.state().recent_files;
-  store_.noteRecent(path.toStdString());
-  if (store_.state().recent_files == before)
+  const QString oldTitle = recentTitle(path);
+  store_.noteRecent(path.toStdString(), title.simplified().toStdString());
+  if (store_.state().recent_files == before && oldTitle == recentTitle(path))
     return;
   emit recentFilesChanged();
   emit edited();

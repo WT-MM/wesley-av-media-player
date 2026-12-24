@@ -18,13 +18,10 @@ constexpr qsizetype kMaximumStemBytes = 200;
 constexpr int kMaximumCollisionSuffix = 999;
 } // namespace
 
-QString fileName(const QString &mediaTitle, double positionSeconds) {
-  // The title is a file name, not a path: only the last extension goes.
-  const qsizetype dot = mediaTitle.lastIndexOf(QLatin1Char('.'));
-  const QString stem = dot > 0 ? mediaTitle.left(dot) : mediaTitle;
+QString safeStem(const QString &title) {
   QString clean;
-  clean.reserve(stem.size());
-  for (const QChar c : stem) {
+  clean.reserve(title.size());
+  for (const QChar c : title) {
     if (c == QLatin1Char('/') || c == QLatin1Char(':') || c == QLatin1Char('\\'))
       clean.append(QLatin1Char('-'));
     else if (c.category() != QChar::Other_Control && c != QChar::ReplacementCharacter)
@@ -42,8 +39,13 @@ QString fileName(const QString &mediaTitle, double positionSeconds) {
       clean.chop(1);
     clean = clean.trimmed();
   }
-  if (clean.isEmpty())
-    clean = QStringLiteral("WAM");
+  return clean.isEmpty() ? QStringLiteral("WAM") : clean;
+}
+
+QString fileName(const QString &mediaTitle, double positionSeconds) {
+  // The title is a file name, not a path: only the last extension goes.
+  const qsizetype dot = mediaTitle.lastIndexOf(QLatin1Char('.'));
+  const QString stem = dot > 0 ? mediaTitle.left(dot) : mediaTitle;
 
   const double bounded =
       std::isfinite(positionSeconds) ? std::clamp(positionSeconds, 0.0, 359999.999) : 0.0;
@@ -52,7 +54,7 @@ QString fileName(const QString &mediaTitle, double positionSeconds) {
   const qint64 minutes = milliseconds / 60000 % 60;
   const qint64 seconds = milliseconds / 1000 % 60;
   return QStringLiteral("%1 %2-%3-%4.%5.png")
-      .arg(clean)
+      .arg(safeStem(stem))
       .arg(hours, 2, 10, QLatin1Char('0'))
       .arg(minutes, 2, 10, QLatin1Char('0'))
       .arg(seconds, 2, 10, QLatin1Char('0'))

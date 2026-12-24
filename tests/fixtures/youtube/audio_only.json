@@ -1,0 +1,40 @@
+{
+ "id": "bbbbbbbbbbb",
+ "title": "Fixture: audio only",
+ "duration": 60,
+ "formats": [
+  {
+   "format_id": "sb0",
+   "url": "https://i.ytimg.com/sb/x/storyboard3_L0/default.jpg",
+   "protocol": "mhtml",
+   "ext": "mhtml",
+   "vcodec": "none",
+   "acodec": "none",
+   "height": 90
+  },
+  {
+   "format_id": "140",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=140&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "https",
+   "ext": "m4a",
+   "vcodec": "none",
+   "acodec": "mp4a.40.2",
+   "abr": 129.0,
+   "tbr": 129.0,
+   "audio_channels": 2,
+   "language_preference": -1
+  },
+  {
+   "format_id": "251",
+   "url": "https://rr1---sn-fixture.googlevideo.com/videoplayback?expire=1&id=o-AB&itag=251&sparams=expire,ei,ip,id,itag&mn=sn-a%2Csn-b&sig=AJ_x",
+   "protocol": "https",
+   "ext": "m4a",
+   "vcodec": "none",
+   "acodec": "opus",
+   "abr": 140.0,
+   "tbr": 140.0,
+   "audio_channels": 2,
+   "language_preference": -1
+  }
+ ]
+}

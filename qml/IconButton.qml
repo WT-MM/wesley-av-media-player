@@ -254,6 +254,15 @@ AbstractButton {
                 ctx.stroke();
                 ctx.fillRect(width * 0.28, height * 0.36, width * 0.44,
                              height * 0.28);
+            } else if (control.iconName === "pip") {
+                // Picture in Picture: a stroked screen with a filled mini
+                // player in its bottom-right corner, on the theater glyph's
+                // 0.13/0.87 ink box so the viewing-mode icons share one grid.
+                ctx.lineWidth = 1.3;
+                ctx.strokeRect(width * 0.13, height * 0.235, width * 0.74,
+                               height * 0.53);
+                ctx.fillRect(width * 0.48, height * 0.5, width * 0.3,
+                             height * 0.19);
             } else if (control.iconName === "open") {
                 ctx.beginPath();
                 ctx.moveTo(width * 0.13, height * 0.37);

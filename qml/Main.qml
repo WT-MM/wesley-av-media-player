@@ -89,6 +89,11 @@ ApplicationWindow {
     // does. The mode itself lives on the chrome bridge, which changes it only
     // when the frame change was really issued.
     readonly property bool fillScreenPadded: root.windowChrome ? root.windowChrome.fillScreenPadded : false
+    // "Picture in Picture" (View menu, Ctrl-Cmd-P, and the transport button):
+    // this window is parked small in a screen corner, floating above other
+    // windows on every Space -- see togglePictureInPicture below. Per window
+    // and not persisted, like the other viewing modes.
+    property bool pictureInPicture: false
 
     // --- Vivid boost and Theater dim -------------------------------------
     //
@@ -137,7 +142,7 @@ ApplicationWindow {
         root.applyFloatOnTop();
     }
     function applyFloatOnTop() {
-        if (root.windowChrome)
+        if (root.windowChrome && !root.pictureInPicture)
             root.windowChrome.setFloatOnTop(root.floatOnTop && root.visibility !== Window.FullScreen);
     }
     // Stated by the engine that demuxed the file (PlayerController::videoHdr).
@@ -205,14 +210,15 @@ ApplicationWindow {
     // Finder could actually show, which means a local file. `controller.source`
     // is always a fully-formed URL by the time QML sees it (PlayerController's
     // displayUrlForSource resolves bare paths to file: URLs before committing
-    // them), so the scheme is the whole test -- a stream, and no media at all,
-    // have no folder to reveal. The matching "and it is still on disk" half of
+    // them), so the scheme is the test -- a stream (a YouTube one plays through
+    // a file of WAM's own) and no media at all have no folder to reveal. The matching "and it is still on disk" half of
     // the test lives in MacWindowChrome::revealInFinder, deliberately not here:
     // it is a filesystem hit, and no binding would be re-evaluated if the file
     // were deleted mid-playback anyway.
     readonly property bool titleRevealable: revealInFinderSupported
         && controller.hasMedia
         && String(controller.source).startsWith("file:")
+        && !controller.streaming
     // The source whose aspect ratio the window has already been snapped to,
     // so a re-open of the same file cannot resize the window a second time
     // (see onVideoNaturalSizeChanged).
@@ -235,7 +241,7 @@ ApplicationWindow {
         // for as long as it is on, for THIS window only, and unticking is not
         // required (nor is the setting touched -- turning padding off hands
         // the window straight back to whatever hugging was already doing).
-        && !root.fillScreenPadded
+        && !root.fillScreenPadded && !root.pictureInPicture
         && root.videoNaturalSize.width > 0
         && root.videoNaturalSize.height > 0
     // The default 360pt minimum height letterboxes a wide (e.g. cinemascope)
@@ -245,11 +251,14 @@ ApplicationWindow {
     // minimum-width corner on-aspect, but never raise it above 360 -- a
     // portrait video's derived height is already well above 360, so the
     // ordinary floor stays put and does no harm there.
+    // Picture in Picture lowers both floors (to 160 wide, 90 tall) so the
+    // parked ~360pt frame is not clamped back up to an ordinary window.
     readonly property real effectiveMinimumHeight: {
+        const floor = root.pictureInPicture ? 90 : 360;
         if (!root.windowHugsVideoActive)
-            return 360;
+            return floor;
         const derived = root.minimumWidth / (root.videoNaturalSize.width / root.videoNaturalSize.height);
-        return derived < 360 ? derived : 360;
+        return derived < floor ? derived : floor;
     }
     readonly property bool nativeDialogVisible:
         (mediaDialogLoader.item && mediaDialogLoader.item.visible)
@@ -257,11 +266,12 @@ ApplicationWindow {
         || (captionDialogLoader.item && captionDialogLoader.item.visible)
         || (subtitleDialogLoader.item && subtitleDialogLoader.item.visible)
         || (errorDialogLoader.item && errorDialogLoader.item.visible)
+        || (openUrlLoader.item && openUrlLoader.item.visible)
 
     visible: true
     width: 1180
     height: 720
-    minimumWidth: 560
+    minimumWidth: root.pictureInPicture ? 160 : 560
     minimumHeight: root.effectiveMinimumHeight
     title: controller.hasMedia && controller.mediaTitle.length > 0 ? controller.mediaTitle + " — WAM" : "WAM"
     color: "transparent"
@@ -394,6 +404,15 @@ ApplicationWindow {
             mediaDialogLoader.item.open();
         else
             mediaDialogLoader.active = true;
+    }
+
+    // File > Open URL… (Cmd-U), routed here by WindowManager::openUrlDialog().
+    function showOpenUrlDialog() {
+        rememberDialogFocus();
+        if (openUrlLoader.item)
+            openUrlLoader.item.present();
+        else
+            openUrlLoader.active = true;
     }
 
     // ".mp4" / ".webm" / ".mkv" / ".gif" for the current preset. Defensive
@@ -611,6 +630,32 @@ ApplicationWindow {
         return true;
     }
 
+    // "Picture in Picture": park this window small in its screen's
+    // bottom-right corner, floating above other windows on every Space, and
+    // put it back exactly as it was on the second toggle. All of it is the
+    // NSWindow (MacWindowChrome::setPictureInPicture), so it is identical on
+    // both playback routes; the bridge also forgets a padded fill's restore
+    // frame, as Actual Size and Fit to Screen do. From fullscreen the native
+    // side leaves fullscreen first; entering fullscreen turns this off first
+    // (PlayerActions.fullScreenToggle). Returns false when it could not act.
+    function togglePictureInPicture() {
+        if (!root.windowChrome)
+            return false;
+        const entering = !root.pictureInPicture;
+        // The minimum size is relaxed BEFORE the window shrinks and restored
+        // only AFTER it has grown back: Qt resizes a window that is smaller
+        // than a newly raised minimum, which would fight either frame.
+        root.pictureInPicture = true;
+        if (!root.windowChrome.setPictureInPicture(entering, root.videoNaturalSize.width, root.videoNaturalSize.height)) {
+            root.pictureInPicture = !entering;
+            return false;
+        }
+        root.pictureInPicture = entering;
+        if (!entering) root.applyFloatOnTop();
+        root.revealControls();
+        return true;
+    }
+
     // Pushes both viewing modes at the native chrome bridge. One function, so
     // there is exactly one place that decides what the window is actually
     // showing; every entry point (chrome button, View menu, key, source
@@ -798,6 +843,10 @@ ApplicationWindow {
         const sourceUrl = controller.source.toString();
         if (!sourceUrl.startsWith("file:"))
             return "";
+        // Never beside a cached YouTube video: that folder is WAM's to clear.
+        const elsewhere = youtube.suggestedOutput(controller.source, suffix);
+        if (elsewhere.toString().length > 0)
+            return elsewhere;
         const slash = Math.max(sourceUrl.lastIndexOf("/"), sourceUrl.lastIndexOf("\\"));
         const dot = sourceUrl.lastIndexOf(".");
         const stemEnd = dot > slash ? dot : sourceUrl.length;
@@ -1114,6 +1163,16 @@ ApplicationWindow {
         }
     }
 
+    Loader {
+        id: openUrlLoader
+        active: false
+        sourceComponent: OpenUrlSheet {
+            onSubmitted: text => appHost.openUrlText(text)
+            onClosed: root.restoreDialogFocusAfterClose()
+        }
+        onLoaded: item.present()
+    }
+
     // Belt and suspenders alongside the non-native Dialog above: an orderly
     // quit closes the error dialog itself rather than leaving it as the last
     // thing left standing when the window tears down.
@@ -1242,7 +1301,10 @@ ApplicationWindow {
             // than a picture: a lighter scrim lets bright content (colour
             // bars, a white shot) wash the band out and swallow both the
             // filename and the traffic lights.
-            color: "#d5121215"
+            // In Picture in Picture the mini player shows no band and no
+            // title: only the traffic lights (its close affordance) over the
+            // picture, so the bottom strip is the only chrome covering it.
+            color: root.pictureInPicture ? "transparent" : "#d5121215"
             // Deliberately never `visible: false`: a hidden item takes no
             // hover or clicks, and this band still has to notice the pointer
             // arriving while the chrome is faded out -- that is what brings
@@ -1266,6 +1328,7 @@ ApplicationWindow {
 
             Text {
                 id: titleLabel
+                visible: !root.pictureInPicture
                 anchors.centerIn: parent
                 // The traffic lights occupy the leftmost ~71pt of the band;
                 // reserving that much on both sides keeps the title centred
@@ -1322,7 +1385,7 @@ ApplicationWindow {
                 // around ~9x4pt of ink.
                 width: 22
                 height: 22
-                visible: root.titleRevealable
+                visible: root.titleRevealable && !root.pictureInPicture
                 // The band is deliberately never `visible: false` (see the
                 // note on its opacity above) so it can still catch the
                 // pointer arriving while the chrome is faded out. Without
@@ -1782,10 +1845,14 @@ ApplicationWindow {
             // round can prove the scroll gesture actually revealed the volume
             // feedback rather than infer it.
             objectName: "transport"
-            x: root.transportUserPositioned ? root.clampTransportX(root.transportPosition.x) : root.defaultTransportX()
-            y: root.transportUserPositioned ? root.clampTransportY(root.transportPosition.y) : root.defaultTransportY()
-            width: root.quickEditOpen && !transport.suppressed ? Math.min(540, parent.width - root.quickEditWidth - root.quickEditRightMargin - SafeArea.margins.left - 24) : Math.min(680, parent.width - SafeArea.margins.left - SafeArea.margins.right - 24)
-            height: width < 560 ? 98 : 90
+            // In Picture in Picture the panel is the mini strip along the
+            // bottom edge: at most ~18% of the picture (37pt of the default
+            // 203pt mini player, never taller than 44pt) -- see
+            // FloatingControls' "mini" state.
+            x: root.pictureInPicture ? 0 : root.transportUserPositioned ? root.clampTransportX(root.transportPosition.x) : root.defaultTransportX()
+            y: root.pictureInPicture ? stage.height - height : root.transportUserPositioned ? root.clampTransportY(root.transportPosition.y) : root.defaultTransportY()
+            width: root.pictureInPicture ? stage.width : root.quickEditOpen && !transport.suppressed ? Math.min(540, parent.width - root.quickEditWidth - root.quickEditRightMargin - SafeArea.margins.left - 24) : Math.min(680, parent.width - SafeArea.margins.left - SafeArea.margins.right - 24)
+            height: root.pictureInPicture ? Math.max(34, Math.min(44, Math.round(stage.height * 0.18))) : width < 560 ? 98 : 90
             player: root.controller
             actions: root.actions
             revealed: root.controlsRevealed && !root.controller.loading
@@ -1799,6 +1866,7 @@ ApplicationWindow {
             vividAvailable: root.vividAvailable
             vividBoost: root.vividBoostApplied
             theaterActive: root.theaterDimEnabled
+            pictureInPictureActive: root.pictureInPicture
         }
 
         Timer {
@@ -1990,6 +2058,18 @@ ApplicationWindow {
         // to here as its bare letter (Shift+Cmd+H would hide the app): stage
         // keys answer only bare or Shift-modified presses.
         Keys.onPressed: event => {
+            if (event.matches(StandardKey.Paste)) {
+                // A copied link pastes into THIS window, like a drop. Only
+                // http(s) URLs qualify; YouTube pages are resolved on open.
+                // A stage key, so pasting into a text field is unaffected.
+                const pasted = youtube.clipboardUrl();
+                if (pasted.length > 0) {
+                    root.controller.open(pasted);
+                    root.revealControls();
+                }
+                event.accepted = true;
+                return;
+            }
             if (!(event.modifiers & (Qt.ControlModifier | Qt.MetaModifier | Qt.AltModifier))
                     && root.actions.triggerStageKey(event.key))
                 event.accepted = true;
@@ -2122,7 +2202,7 @@ ApplicationWindow {
         // it later -- when padding is eventually switched off, whose whole
         // contract is "put the window back exactly where it was" -- would
         // resize the window to a video the user opened minutes ago.
-        if (root.fillScreenPadded) {
+        if (root.fillScreenPadded || root.pictureInPicture) {
             root.snappedSource = root.controller.source;
             return;
         }

@@ -37,6 +37,11 @@ class PlayerControllerTestAccess final {
   static void setSource(PlayerController &controller, const QUrl &source) {
     controller.updateSource(source);
   }
+  static void setResolved(PlayerController &controller, PlayerController::ResolvedMedia media) {
+    const QUrl playable = media.playable;
+    controller.opening_resolved_ = std::move(media);
+    controller.updateSource(playable);
+  }
 
   static std::shared_ptr<const ::wam::playback::mpv::MpvRuntime> runtime() {
     static const auto injected =

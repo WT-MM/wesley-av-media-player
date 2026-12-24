@@ -34,12 +34,13 @@ void ChapterList::cancelLoad() {
   cancel_.reset();
 }
 
-void ChapterList::reset(const std::optional<std::filesystem::path> &file) {
+void ChapterList::reset(const std::optional<std::filesystem::path> &file,
+                        std::vector<media::chapters::Chapter> chapters) {
   cancelLoad();
   // Bumped for every reset, so a late result for the previous file cannot
   // land on a window now holding a stream or nothing.
   const std::uint64_t generation = ++generation_;
-  file_.clear();
+  file_ = std::move(chapters);
   file_defers_ = false;
   engine_.clear();
   duration_ns_ = 0;

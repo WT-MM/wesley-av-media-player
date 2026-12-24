@@ -21,6 +21,14 @@ FocusScope {
     property bool vividAvailable: true
     property real vividBoost: 1.6
     property bool theaterActive: false
+    property bool pictureInPictureActive: false
+    // Picture in Picture's mini layout: one thin strip along the window's
+    // bottom edge holding only play/pause, the scrubber and Exit Picture in
+    // Picture (the window's own close button is the traffic light in the top
+    // corner). Main.qml gives the panel the strip's geometry; the "mini"
+    // state below only re-lays the same controls, so every command still
+    // goes through the one `actions` registry.
+    readonly property bool mini: pictureInPictureActive
     property bool compact: width < 560
     // When the inline slider can't fit, the speaker icon stays in place and
     // a small glass flyout with a vertical slider takes over -- QuickTime-
@@ -32,7 +40,7 @@ FocusScope {
     // slider, and counts as transport interaction so the chrome does not fade
     // out from under the feedback it was asked to show.
     property bool volumeFeedback: false
-    readonly property bool volumePopupWanted: compact
+    readonly property bool volumePopupWanted: compact && !mini
         && (muteButton.hovered || volumePopupHover.hovered
             || popupVolumeSlider.pressed || root.volumeFeedback)
     // Volume runs to the window's configured "Maximum volume" (Preferences;
@@ -93,6 +101,7 @@ FocusScope {
         || editButton.down
         || vividButton.down
         || theaterButton.down
+        || pipButton.down
         || fullscreenButton.down
     readonly property int elapsedWholeSeconds: Math.floor(timeline.displayPosition)
     signal interaction
@@ -181,8 +190,8 @@ FocusScope {
     Rectangle {
         id: glass
         anchors.fill: parent
-        radius: root.compact ? 14 : 15
-        color: "#d51b1b1e"
+        radius: root.mini ? 0 : root.compact ? 14 : 15
+        color: root.mini ? "#b31b1b1e" : "#d51b1b1e"
     }
 
     // The transport is not the video surface: a wheel over the bar must never
@@ -211,6 +220,8 @@ FocusScope {
     MouseArea {
         id: panelDrag
         anchors.fill: parent
+        // The mini strip is pinned to the window edge: nothing to drag.
+        enabled: !root.mini
         acceptedButtons: Qt.LeftButton
         hoverEnabled: true
         preventStealing: true
@@ -281,6 +292,7 @@ FocusScope {
     }
 
     Text {
+        id: elapsedLabel
         anchors.left: timeline.left
         anchors.top: timeline.bottom
         anchors.topMargin: -2
@@ -292,6 +304,7 @@ FocusScope {
     }
 
     Text {
+        id: durationLabel
         anchors.right: timeline.right
         anchors.top: timeline.bottom
         anchors.topMargin: -2
@@ -805,6 +818,9 @@ FocusScope {
 
         IconButton {
             id: editButton
+            // A mini player cannot host the Quick Edit sheet, and its narrow
+            // bar needs the room -- see pipButton for the arithmetic.
+            visible: !root.pictureInPictureActive
             anchors.verticalCenter: parent.verticalCenter
             compact: true
             toolTipClearItem: glass
@@ -823,7 +839,7 @@ FocusScope {
         // the minimum width with no compact fallback (see utilityCluster).
         IconButton {
             id: vividButton
-            visible: root.width >= 420
+            visible: root.width >= 420 && !root.pictureInPictureActive
             anchors.verticalCenter: parent.verticalCenter
             compact: true
             toolTipClearItem: glass
@@ -845,7 +861,7 @@ FocusScope {
 
         IconButton {
             id: theaterButton
-            visible: root.width >= 480
+            visible: root.width >= 480 && !root.pictureInPictureActive
             anchors.verticalCenter: parent.verticalCenter
             compact: true
             toolTipClearItem: glass
@@ -857,6 +873,29 @@ FocusScope {
                 : "Theater dim \u2014 darken everything around the player (" + root.actions.theater.keyName + ")"
             onClicked: {
                 root.actions.theater.trigger();
+                root.interaction();
+            }
+        }
+
+        // Picture in Picture. Measured (`layout` verb) the full cluster is
+        // 222pt with this button, which clears the centred 108pt play cluster
+        // only from a ~596pt bar up, so below 600 it shows only while the
+        // mode is on -- where Quick Edit, Vivid and Theater stand down instead
+        // (all still on their keys and the View menu), leaving at most rate,
+        // captions, this and fullscreen: clear of the play cluster at every
+        // bar width down to ~308pt (a 332pt window).
+        IconButton {
+            id: pipButton
+            visible: root.width >= 600 || root.pictureInPictureActive
+            anchors.verticalCenter: parent.verticalCenter
+            compact: true
+            toolTipClearItem: glass
+            iconName: "pip"
+            selected: root.pictureInPictureActive
+            accessibleName: root.pictureInPictureActive ? "Exit Picture in Picture" : "Picture in Picture"
+            toolTip: accessibleName + " (" + root.actions.pictureInPicture.keyName + ")"
+            onClicked: {
+                root.actions.pictureInPicture.trigger();
                 root.interaction();
             }
         }
@@ -874,5 +913,37 @@ FocusScope {
                 root.interaction();
             }
         }
+    }
+
+    states: State {
+        name: "mini"
+        when: root.mini
+        AnchorChanges {
+            target: transport
+            anchors.horizontalCenter: undefined
+            anchors.bottom: undefined
+            anchors.left: root.left
+            anchors.verticalCenter: root.verticalCenter
+        }
+        AnchorChanges {
+            target: timeline
+            anchors.top: undefined
+            anchors.left: transport.right
+            anchors.right: utilityCluster.left
+            anchors.verticalCenter: root.verticalCenter
+        }
+        PropertyChanges { target: transport; anchors.leftMargin: 4 }
+        PropertyChanges { target: utilityCluster; anchors.rightMargin: 4 }
+        PropertyChanges { target: timeline; anchors.topMargin: 0; anchors.leftMargin: 6; anchors.rightMargin: 6 }
+        // The emphasized 42pt play disc would overflow the strip.
+        PropertyChanges { target: playButton; emphasized: false }
+        PropertyChanges { target: backButton; visible: false }
+        PropertyChanges { target: forwardButton; visible: false }
+        PropertyChanges { target: volumeCluster; visible: false }
+        PropertyChanges { target: elapsedLabel; visible: false }
+        PropertyChanges { target: durationLabel; visible: false }
+        PropertyChanges { target: rateButton; visible: false }
+        PropertyChanges { target: captionsButton; visible: false }
+        PropertyChanges { target: fullscreenButton; visible: false }
     }
 }

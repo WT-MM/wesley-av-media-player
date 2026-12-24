@@ -134,6 +134,9 @@ private:
   int revision_ = 0;
   // Subtitle files dropped with the queue's videos, by entry.
   std::unordered_map<std::string, std::vector<std::filesystem::path>> dropped_subtitles_;
+  // YouTube links queued with a start time, by entry, until that entry plays:
+  // the entry itself is the plain watch URL its resume position is kept under.
+  std::unordered_map<std::string, QUrl> start_links_;
   // Listings run in parallel, one thread each, so a hung volume blocks only
   // its own listing; scan_generation_ discards every reply but the newest.
   int scans_in_flight_ = 0;

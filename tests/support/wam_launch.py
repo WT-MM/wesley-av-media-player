@@ -38,6 +38,12 @@ def seam_env(home, run_id=None, asset_sha256='0' * 64, candidate_id='1' * 64, **
                WAM_TEST_GEOMETRY=os.environ.get('WAM_TEST_GEOMETRY', '480x270+2400+1000'),
                WAM_TEST_ALL_WINDOW_GEOMETRY='1')
     env.update({key: str(value) for key, value in extra.items()})
+    # A size-sensitive test supplies its own dimensions. The caller can still
+    # park every launch at the same corner of the owner's display.
+    if os.environ.get('WAM_TEST_ALL_WINDOW_GEOMETRY') == '1' and os.environ.get('WAM_TEST_GEOMETRY'):
+        size = env['WAM_TEST_GEOMETRY'].split('+', 1)[0]
+        origin = os.environ['WAM_TEST_GEOMETRY'].split('+', 1)[1]
+        env['WAM_TEST_GEOMETRY'] = size + '+' + origin
     return env
 
 

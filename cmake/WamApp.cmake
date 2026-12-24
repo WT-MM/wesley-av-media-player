@@ -70,6 +70,12 @@ set(WAM_APP_SOURCES
   src/qt/window_manager.hpp
   src/qt/media_url.cpp
   src/qt/media_url.hpp
+  src/qt/youtube_policy.cpp
+  src/qt/youtube_policy.hpp
+  src/qt/youtube_service.cpp
+  src/qt/youtube_service.hpp
+  src/qt/youtube_tools.cpp
+  src/qt/youtube_tools.hpp
   src/qt/play_queue_controller.cpp
   src/qt/play_queue_controller.hpp
   src/qt/now_playing.cpp
@@ -111,6 +117,7 @@ qt_add_qml_module(wam
     qml/PlayerActions.qml
     qml/ActionMenuItem.qml
     qml/RateSlider.qml
+    qml/OpenUrlSheet.qml
     qml/GoToTimeSheet.qml
 
     qml/MediaInfoPanel.qml
@@ -286,6 +293,7 @@ if(APPLE)
   target_sources(wam PRIVATE
     src/qt/macos_window_chrome.hpp
     src/qt/macos_window_chrome.mm
+    src/qt/picture_in_picture_geometry.hpp
     src/qt/macos_video_service_cleanup.mm)
   # ARC only for the window-chrome helper: the playback .mm sources are
   # ARC-agnostic by design and pay per-frame retain/release costs under ARC.

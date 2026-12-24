@@ -2,6 +2,7 @@
 
 #include "app_settings.hpp"
 #include "state_store.hpp"
+#include "media/chapters.hpp"
 
 #include <QList>
 #include <QObject>
@@ -28,6 +29,7 @@ class NowPlayingBridge;
 class PlayerController;
 class PlayQueueController;
 class WindowManager;
+class YouTubeService;
 
 // Process-wide cap on simultaneously open player windows.
 //
@@ -140,7 +142,16 @@ public:
   // store. Called for every window at each persistence checkpoint.
   void rememberTrackedPosition();
 
+  // Plays a source that stands in for another identity (a resolved YouTube
+  // stream or its cached download): resume state is keyed by `stateKey`
+  // unless live, the title reads `title`, and a `startSeconds`
+  // supplied by the link overrides any saved position.
+  void playResolved(const QUrl &playable, const QString &stateKey,
+                    const QString &title, double startSeconds, bool streaming, bool live = false,
+                    std::vector<media::chapters::Chapter> chapters = {});
+
 private:
+  [[nodiscard]] QString resumeKey() const;
   void wireResumeTracking();
   void applyPendingResume();
   void rememberPosition(const ResumeSnapshot &snapshot);
@@ -153,10 +164,13 @@ private:
   QObject *qml_root_ = nullptr;
   QQuickWindow *window_ = nullptr;
 
+  std::optional<double> link_start_;
+
   ResumeTracker resume_tracker_;
   // The remembered position to resume this media at, until it applies or the
   // user seeks first.
   std::optional<double> pending_resume_;
+  bool resume_from_link_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -188,6 +202,7 @@ public:
   WindowManager &operator=(const WindowManager &) = delete;
 
   [[nodiscard]] ::wam::StateStore &stateStore() { return store_; }
+  [[nodiscard]] YouTubeService &youtube() { return *youtube_; }
 
   // Installs the one desktop menu bar (qml/AppMenu.qml). It belongs to the
   // application rather than to any window, so it survives the last window
@@ -247,6 +262,11 @@ public:
   // QML-facing, from qml/Main.qml and the desktop menu bar.
   Q_INVOKABLE void showPreferences();
   Q_INVOKABLE void openMedia();
+  // File > Open URL… (Cmd-U): asks the focused window to show its URL sheet,
+  // whose answer comes back through openUrlText().
+  Q_INVOKABLE void openUrlDialog();
+  // Typed or pasted text -> openUrl(), for anything that parses as a URL.
+  Q_INVOKABLE bool openUrlText(const QString &text);
   // File > Open Recent row `index` (AppSettings::recentFiles), as File > Open.
   Q_INVOKABLE bool openRecent(int index);
   // The "h" macro and the View menu's Hide and Pause All: pause every window's
@@ -270,6 +290,7 @@ private:
   QTimer *checkpoint_timer_ = nullptr;
   ::wam::StateCheckpointGate checkpoint_;
   QObject *menu_bar_ = nullptr;
+  YouTubeService *youtube_ = nullptr;
   NowPlayingBridge *now_playing_ = nullptr;
   AudioOutputModel *audio_output_ = nullptr;
   // Tells every window's engines the current output device.
@@ -282,7 +303,7 @@ public:
   // round proves the native menu was actually built -- the alternative, a
   // screenshot, cannot see a menu bar that is set to auto-hide.
   [[nodiscard]] QObject *menuBarObject() const noexcept { return menu_bar_; }
-  // The Preferences window once shown, for the test seam's `prefsgrab` verb.
+  // The Preferences window once shown, for the `prefs` verb.
   [[nodiscard]] QWindow *preferencesWindow() const noexcept { return preferences_; }
 
 private:

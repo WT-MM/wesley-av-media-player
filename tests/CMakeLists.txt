@@ -486,6 +486,13 @@ target_include_directories(wam_launch_rules_test PRIVATE ${PROJECT_SOURCE_DIR}/s
 target_link_libraries(wam_launch_rules_test PRIVATE wam_app_test_seams)
 add_test(NAME launch_rules COMMAND wam_launch_rules_test)
 
+# YouTube link recognition, yt-dlp format selection (from fixture JSON, no
+# network) and the cache eviction policy: the pure half of youtube_*.
+add_executable(wam_youtube_policy_test youtube_policy_test.cpp)
+target_link_libraries(wam_youtube_policy_test PRIVATE wam_app_test_seams)
+target_compile_definitions(wam_youtube_policy_test PRIVATE
+  WAM_YOUTUBE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/youtube")
+add_test(NAME youtube_policy COMMAND wam_youtube_policy_test)
 add_executable(wam_sidecar_subtitles_test sidecar_subtitles_test.cpp)
 target_link_libraries(wam_sidecar_subtitles_test PRIVATE wam_app_test_seams)
 add_test(NAME sidecar_subtitles COMMAND wam_sidecar_subtitles_test)
@@ -538,6 +545,11 @@ target_compile_options(wam_scroll_gesture_test PRIVATE
   -Wall -Wextra -Wpedantic)
 add_test(NAME scroll_gesture COMMAND wam_scroll_gesture_test)
 
+# Picture in Picture's parking frame, header-only and Qt-free for the same
+# reason as the scroll model above.
+add_executable(wam_picture_in_picture_geometry_test picture_in_picture_geometry_test.cpp)
+target_include_directories(wam_picture_in_picture_geometry_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME picture_in_picture_geometry COMMAND wam_picture_in_picture_geometry_test)
 # Go to Time, the A-B loop and the subtitle delay clamp: pure arithmetic.
 add_executable(wam_transport_math_test transport_math_test.cpp)
 target_link_libraries(wam_transport_math_test PRIVATE wam_app_core)
@@ -578,7 +590,7 @@ set_tests_properties(queue_recent PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY
 # tests replace with injected mpv and preview seams. The window manager needs
 # the app's platform window chrome, which no test here drives.
 list(TRANSFORM WAM_APP_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/")
-list(FILTER WAM_APP_SOURCES EXCLUDE REGEX "/window_manager\\.(cpp|hpp)$")
+list(FILTER WAM_APP_SOURCES EXCLUDE REGEX "/(window_manager|youtube_service|youtube_tools)\\.(cpp|hpp)$")
 add_library(wam_app_test_seams STATIC EXCLUDE_FROM_ALL ${WAM_APP_SOURCES})
 target_include_directories(wam_app_test_seams PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(wam_app_test_seams PUBLIC WAM_QT_TEST_SEAMS=1)
@@ -595,6 +607,15 @@ target_link_libraries(wam_app_test_seams PUBLIC
   wam_caption_runtime
   $<TARGET_NAME_IF_EXISTS:wam_caption_prompt>
   $<TARGET_NAME_IF_EXISTS:wam_macos_native_qt_tracked_test_seams>)
+
+if(TARGET wam_caption_prompt)
+  add_executable(wam_download_consent_prompt_test download_consent_prompt_test.mm)
+  target_include_directories(wam_download_consent_prompt_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_compile_options(wam_download_consent_prompt_test PRIVATE -fobjc-arc)
+  target_link_libraries(wam_download_consent_prompt_test PRIVATE wam_caption_prompt "${WAM_APPKIT_FRAMEWORK}")
+  add_test(NAME download_consent_prompt COMMAND wam_download_consent_prompt_test)
+  set_tests_properties(download_consent_prompt PROPERTIES TIMEOUT 60 LABELS gui)
+endif()
 
 add_executable(wam_player_controller_lazy_test player_controller_lazy_test.cpp)
 target_link_libraries(wam_player_controller_lazy_test PRIVATE
@@ -1424,7 +1445,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop subdelay subdrop openseek playseek)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle pip chapters gototime abloop subdelay subdrop openseek playseek)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
@@ -1480,6 +1501,16 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/startup_launch_test.py"
       "$<TARGET_BUNDLE_DIR:wam>" --ffmpeg "${WAM_TEST_FFMPEG}")
   set_tests_properties(macos_startup_launch PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS gui)
+  # WAM's own yt-dlp/Deno against a loopback fake of GitHub's release assets.
+  add_test(NAME macos_youtube_tools
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/youtube_tools_test.py"
+      "$<TARGET_BUNDLE_DIR:wam>" --ffmpeg "${WAM_TEST_FFMPEG}")
+  set_tests_properties(macos_youtube_tools PROPERTIES TIMEOUT 400 RUN_SERIAL TRUE LABELS gui)
+  # The cache folder and queues of links, with a fake yt-dlp.
+  add_test(NAME macos_youtube_playback
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/youtube_playback_test.py"
+      "$<TARGET_BUNDLE_DIR:wam>" --ffmpeg "${WAM_TEST_FFMPEG}")
+  set_tests_properties(macos_youtube_playback PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE LABELS gui)
 endif()
 
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO)
