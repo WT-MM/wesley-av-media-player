@@ -2121,7 +2121,9 @@ ApplicationWindow {
             anchors.verticalCenter: stage.verticalCenter
             player: root.controller
             dark: root.darkAppearance
-            z: 3
+            // Above Media Info and the queue (3), which a narrow window puts
+            // under it.
+            z: 4
             onClosed: root.returnFocus(returnItem)
         }
 

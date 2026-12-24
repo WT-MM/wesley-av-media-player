@@ -384,11 +384,14 @@ def panels_case():
               'action:0:queuePanel@100', 'axtree:0@400', 'press:0:Down@100', 'queuepanel:0@100',
               'axaction:0:Press:Close Queue@100', 'focusreport:0@200',
               'action:0:mediaInfo@100', 'axtree:0@300', 'focusreport:0@100', 'press:0:Tab@80', 'focusreport:0@60',
-              'press:0:Tab@80', 'focusreport:0@60', 'press:0:Backtab@80', 'focusreport:0@60', 'press:0:Escape@100',
+              'press:0:Tab@80', 'focusreport:0@60', 'press:0:Backtab@80', 'focusreport:0@60',
+              # Go to Time over Media Info: Escape goes back to the report.
+              'press:0:Backtab@80', 'action:0:goToTime@100', 'focusreport:0@200', 'press:0:Escape@100', 'focusreport:0@200',
+              'press:0:Escape@100',
               'focusreport:0@200', 'action:0:nextChapter@100', 'action:0:setLoopPoint@500',
               'action:0:rotateRight@200', 'action:0:flipHorizontal@200', 'axtree:0@400', 'menu@100',
               'action:0:copyScreenshot@200', 'action:0:nextAudioTrack@400', 'menu@1800']
-    records, _ = run('panels', script, 12500, sources=[first], WAM_TEST_FULL_KEYBOARD_ACCESS=1,
+    records, _ = run('panels', script, 13300, sources=[first], WAM_TEST_FULL_KEYBOARD_ACCESS=1,
                      WAM_TEST_ACCESSIBILITY_DISPLAY='reduceMotion,increaseContrast')
     time, queue, info, playback = [t['nodes'] for t in of(records, 'test_axtree')]
     for nodes, label in ((time, 'Go to Time'), (queue, 'Queue'), (info, 'Media Info')):
@@ -405,7 +408,8 @@ def panels_case():
           and 'first.mp4' in report.get('value', ''), 'report is focused and exposes the file details as text')
     focus = [f['name'] for f in of(records, 'test_focus')]
     check(focus == ['Cancel', 'Go to this time', 'Time to go to', 'Quick Edit', 'Quick Edit', 'Media details',
-                    'Copy media info', 'Close Media Info', 'Copy media info', 'Quick Edit'], f'panel focus: {focus}')
+                    'Copy media info', 'Close Media Info', 'Copy media info', 'Time to go to', 'Media details',
+                    'Quick Edit'], f'panel focus: {focus}')
     slider = by_name(playback, 'Playback position')
     check(slider and 'Finale' in slider['description'] and 'Loop start' in slider['description'],
           'scrubber describes the current chapter and loop')
