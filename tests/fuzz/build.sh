@@ -22,5 +22,6 @@ cmake -S $repo -B $build -G Ninja \
   "-DCMAKE_EXE_LINKER_FLAGS=$link" "-DCMAKE_SHARED_LINKER_FLAGS=$link" \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
   -DWAM_BUILD_FUZZERS=ON -DBUILD_TESTING=OFF -DWAM_BUILD_APP=OFF -DWAM_BUILD_WAMKIT=OFF \
-  -DWAM_ENABLE_MACOS_NATIVE_VIDEO=OFF -DWAM_ENABLE_AVFORMAT_STAGE=OFF
-ninja -C $build -j4 $(cd $build && ninja -t targets all | sed -n 's/^\(wam_fuzz_[a-z0-9_]*\):.*/\1/p' | sort -u)
+  -DWAM_ENABLE_MACOS_NATIVE_VIDEO=OFF -DWAM_ENABLE_AVFORMAT_STAGE=ON \
+  -DCMAKE_PREFIX_PATH=${WAM_FUZZ_QT:-/opt/homebrew/opt/qt}
+${=WAM_FUZZ_NINJA:-ninja -j4} -C $build $(cd $build && ninja -t targets all | sed -n 's/^\(wam_fuzz_[a-z0-9_]*\):.*/\1/p' | sort -u)

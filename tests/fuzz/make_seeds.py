@@ -109,6 +109,37 @@ def matroska(tracks, clusters, duration_ms=1000.0, cue_track=None):
     return EBML_HEADER + el(0x18538067, body)
 
 
+def chapter(start_ns, title, hidden=False, enabled=True, nested=b""):
+    body = uint(0x73C4, start_ns + 1) + uint(0x91, start_ns)
+    if hidden:
+        body += uint(0x98, 1)
+    if not enabled:
+        body += uint(0x4598, 0)
+    return el(0xB6, body + el(0x80, el(0x85, title) + text(0x437C, "eng")) + nested)
+
+
+def edition(atoms, ordered=False, default=False):
+    return el(0x45B9, uint(0x45DD, int(ordered)) + uint(0x45DB, int(default)) + b"".join(atoms))
+
+
+def matroska_chapters(editions):
+    """A file with one text track and a Chapters element, no media."""
+    body = el(0x1549A966, uint(0x2AD7B1, 1_000_000)) + el(0x1654AE6B, track_entry(1, 0x11, "S_TEXT/UTF8"))
+    body += el(0x1043A770, b"".join(editions)) + el(0x1F43B675, uint(0xE7, 0))
+    return EBML_HEADER + el(0x18538067, body)
+
+
+def box(kind, payload):
+    return struct.pack(">I", 8 + len(payload)) + kind + payload
+
+
+def nero_chapters(entries, version):
+    body = bytes([version, 0, 0, 0]) + (bytes(4) if version else b"") + bytes([len(entries)])
+    for start, title in entries:
+        body += struct.pack(">QB", start, len(title)) + title
+    return box(b"ftyp", b"isom" + bytes(4)) + box(b"moov", box(b"udta", box(b"chpl", body)))
+
+
 def cluster(timecode, blocks):
     return timecode, el(0x1F43B675, uint(0xE7, timecode) + b"".join(blocks))
 
@@ -265,6 +296,13 @@ def main():
         (s / "in.srt").write_bytes(SRT)
         (s / "in.ass").write_bytes(ASS)
         (s / "in.vtt").write_bytes(VTT)
+        (s / "chapters.txt").write_text(";FFMETADATA1\n" + "".join(
+            f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={start + 300}\ntitle={title}\n"
+            for start, title in ((0, "Opening"), (300, "Caf\u00e9 \u7ae0"), (600, "End"))))
+        chapters_in = ["-i", str(s / "chapters.txt")]
+        two_audio = ["-map", "0:v", "-map", "1:a", "-map", "1:a", "-metadata:s:a:0", "language=eng",
+                     "-metadata:s:a:0", "title=Main", "-metadata:s:a:1", "language=fre",
+                     "-metadata:s:a:1", "title=Commentary"]
         srt_in = ["-i", str(s / "in.srt")]
 
         x264 = ["-c:v", "libx264", "-g", "5", "-bf", "2", "-pix_fmt", "yuv420p"]
@@ -306,6 +344,16 @@ def main():
                                                             "-movflags", "+faststart", "-f", "mp4"], "mp4"),
             "h264-movtext-frag.mp4": (VIDEO + srt_in + x264 + ["-c:s", "mov_text", "-movflags",
                                                                "frag_keyframe+empty_moov"], "mp4"),
+            "chapters.mkv": (AUDIO + chapters_in + ["-map_chapters", "1", "-c:a", "aac"], "chapters"),
+            "chapters.mp4": (AUDIO + chapters_in + ["-map_chapters", "1", "-c:a", "aac"], "chapters"),
+            "chapters.mov": (VIDEO + chapters_in + ["-map_chapters", "1"] + x264, "chapters"),
+            "tracks-aac-ac3.mkv": (VIDEO + AUDIO + two_audio + x264 + ["-c:a:0", "aac", "-c:a:1", "ac3"], "tracks"),
+            "tracks-aac-ac3.ts": (VIDEO + AUDIO + two_audio + x264 + ["-c:a:0", "aac", "-c:a:1", "ac3"], "tracks"),
+            "tracks-mp3-eac3.m2ts": (VIDEO + AUDIO + two_audio + x264 + [
+                "-c:a:0", "libmp3lame", "-c:a:1", "eac3", "-mpegts_m2ts_mode", "1"], "tracks"),
+            "tracks-aac.mp4": (VIDEO + AUDIO + two_audio + x264 + ["-c:a", "aac"], "tracks"),
+            "tracks-frag.mp4": (VIDEO + AUDIO + x264 + ["-c:a", "aac", "-movflags",
+                                                        "frag_keyframe+empty_moov"], "tracks"),
             "wma.asf": (AUDIO44 + ["-c:a", "wmav2", "-b:a", "32k", "-f", "asf"], None),
             # Rate, channels and bit rate pick the band layout, LSP versus VLC
             # exponents and noise coding, so each variant opens other paths.
@@ -343,6 +391,11 @@ def main():
                 put("ts_packet", name, data[:4096])
             elif group == "mp4":
                 put("mp4_subtitles", name, data)
+                put("track_inventory", name, data)
+            elif group == "chapters":
+                put("chapters", name, data)
+            if group in ("ts", "tracks"):
+                put("track_inventory", name, data)
 
         # Codec configuration records, prefixed with video_config's selector.
         selectors = {  # codec index, kind index (fuzz_video_config.cpp tables)
@@ -450,6 +503,25 @@ def main():
                          block_group(3, 700, vobsub_packet(with_stop=False), 0)])]))
 
 
+    # Chapter layouts ffmpeg never writes.
+    second = 1_000_000_000
+    put("chapters", "editions.mkv", matroska_chapters([
+        edition([chapter(0, b"First")]),
+        edition([chapter(9 * second, b"Finale"), chapter(0, "Caf\u00e9".encode()),
+                 chapter(second, b"hidden", hidden=True), chapter(2 * second, b"off", enabled=False),
+                 chapter(3 * second, b"nested", nested=chapter(4 * second, b"inner"))], default=True)]))
+    put("chapters", "ordered.mkv", matroska_chapters([edition([chapter(0, b"Ordered")], ordered=True)]))
+    for version in (0, 1):
+        put("chapters", f"nero-v{version}.mp4", nero_chapters(
+            [(0, b"One"), (40_000_000, b"\xfe\xff\x00T\x00w\x00o"), (30_000_000, b"\xffbad")], version))
+
+    # Sidecar subtitles: media stem, subtitle name, contents.
+    # Numbered: two of the names differ only in case.
+    for name, body in (("Movie.srt", SRT), ("movie.en.srt", SRT), ("Movie.forced.ass", ASS),
+                       ("movie.pt-BR.vtt", VTT), ("movie.ssa", ASS.replace(b"V4+", b"V4")),
+                       ("other.txt", SRT), ("Movie.SRT", b"\xef\xbb\xbf" + SRT)):
+        put("sidecar_subtitles", f"{len(seeds.get('sidecar_subtitles', {}))}-{name}", b"Movie" + FUZZ + name.encode() + FUZZ + body)
+
     # Bitmap subtitle payloads.
     put("pgs", "show-clear", pgs_show() + FUZZ + pgs_clear() + FUZZ + pgs_show(True))
     put("vobsub", "idx-two-packets", IDX + FUZZ + vobsub_packet() + FUZZ +
@@ -484,6 +556,12 @@ def main():
     put("state_store", "state.tsv", b"volume 0.8\nprofile 1\nrestore 1\ntheme dark\nseek_step 5\n"
         b"hugs_video 0\npreserve_pitch 1\nscroll_gestures 1\nmax_volume 1.5\n"
         b"position \"/a/b.mkv\" 12.5\nposition \"/c \\\"d\\\".mp4\" 3\n")
+    put("state_store", "state-framed.tsv", b"wam-state 1\nvolume 80\nauto_advance 1\nremember_volume 1\n"
+        b"remember_speed 1\noutput_device \"uid:1\" \"Speakers\"\nrecent \"/a/b.mkv\"\n"
+        b"subtitle_scale 120\nsubtitle_raise 5\nremember_queue 1\nqueue_current 1\nqueue \"/a/b.mkv\"\n"
+        b"queue \"/c \\\"d\\\".mp4\"\nposition \"/a/b.mkv\" 12.5\n"
+        b"memory \"/a/b.mkv\" 1 4352 2 1 0.25 80 1.5 \"\"\n"
+        b"memory \"/c.mkv\" -1 0 3 0 -1.5 -1 0 \"c.en.srt\"\nend-state\n")
 
     for harness, files in seeds.items():
         directory = out / harness

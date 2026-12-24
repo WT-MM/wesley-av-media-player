@@ -44,3 +44,12 @@
 "timestamp:"
 "custom colors:"
 "forced subs:"
+# Sidecar names (fuzz_sidecar_subtitles.cpp).
+"FUZZ"
+".srt"
+".vtt"
+".ass"
+".ssa"
+".en"
+".pt-BR"
+".forced"

@@ -1,12 +1,8 @@
 // Shared scaffolding for the fuzz harnesses in tests/fuzz/.
 //
-// Every harness is written once, as a WAM_FUZZ_TARGET body, and built two
-// ways:
-//   * WAM_BUILD_FUZZERS=ON: one libFuzzer executable per harness
-//     (fuzz_libfuzzer_main.cpp supplies LLVMFuzzerTestOneInput).
-//   * always: all harnesses linked into wam_fuzz_replay, which the
-//     fuzz_regression ctest runs over the committed corpus with no fuzzer
-//     runtime (fuzz_replay_main.cpp).
+// Every harness is a WAM_FUZZ_TARGET body, built with WAM_BUILD_FUZZERS=ON
+// into its own libFuzzer executable (fuzz_libfuzzer_main.cpp supplies
+// LLVMFuzzerTestOneInput).
 #pragma once
 
 #include "media/byte_source.hpp"
@@ -117,13 +113,14 @@ inline std::vector<std::span<const std::uint8_t>> splitInput(
 // For the loaders that only take a path: writes the input to a per-process
 // file in the working directory (the build tree; never a system temp
 // directory) and returns its path. The caller removes it.
-inline std::filesystem::path stage(const char* stem, std::span<const std::uint8_t> bytes) {
+inline std::filesystem::path stage(const char* stem, std::span<const std::uint8_t> bytes,
+                                   const std::string& extension = {}) {
 #if defined(_WIN32)
   const auto pid = _getpid();
 #else
   const auto pid = getpid();
 #endif
-  auto path = std::filesystem::current_path() / (std::string(stem) + "-" + std::to_string(pid));
+  auto path = std::filesystem::current_path() / (std::string(stem) + "-" + std::to_string(pid) + extension);
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
   return path;

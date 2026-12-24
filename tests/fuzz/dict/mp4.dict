@@ -41,3 +41,13 @@
 "\xFF\xFF\xFF\xFF"
 "\x00\x00\x00\x08"
 "\x15\xC7"
+# Chapters and the backend sniff.
+"tref"
+"chap"
+"chpl"
+"elst"
+"edts"
+"mvex"
+"mfra"
+"isom"
+"\xFE\xFF"

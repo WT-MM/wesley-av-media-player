@@ -150,3 +150,17 @@
 "A_AAC/MPEG4/LC"
 "A_MPEG/L2"
 "V_MPEG2"
+# Chapters: Chapters, EditionEntry, EditionFlagOrdered, EditionFlagDefault,
+# ChapterTimeStart, ChapterFlagHidden, ChapterFlagEnabled, ChapterDisplay,
+# ChapString, ChapLanguage, ChapterSegmentUUID.
+"\x10\x43\xA7\x70"
+"\x45\xB9"
+"\x45\xDD"
+"\x45\xDB"
+"\x91"
+"\x98"
+"\x45\x98"
+"\x80"
+"\x85"
+"\x43\x7C"
+"\x6E\x67"

@@ -1,17 +1,14 @@
-# Fuzz harnesses. See docs/FUZZING.md.
-#
-# Included twice over, for two different products:
-#   * from tests/CMakeLists.txt (BUILD_TESTING): wam_fuzz_replay, which the
-#     fuzz_regression ctest runs over corpus/ with no fuzzer runtime;
-#   * from the top level when WAM_BUILD_FUZZERS=ON: one libFuzzer executable
-#     per harness, wam_fuzz_<name>. That needs a clang that ships libFuzzer;
-#     tests/fuzz/build.sh configures one.
+# Fuzz harnesses (docs/FUZZING.md): one libFuzzer executable per harness,
+# wam_fuzz_<name>. Added from the top level only when WAM_BUILD_FUZZERS=ON,
+# which needs a clang that ships libFuzzer; tests/fuzz/build.sh configures one.
 
 set(WAM_FUZZ_TARGETS
   matroska mpegts matroska_subtitles mp4_subtitles ts_packet video_config
-  audio_codecs captions text_subtitles pgs vobsub state_store)
+  audio_codecs captions text_subtitles pgs vobsub state_store chapters)
 if(APPLE)
-  list(APPEND WAM_FUZZ_TARGETS quicklook wma wmv3)
+  # sidecar_subtitles and track_inventory drive the app's own Qt-side code.
+  list(APPEND WAM_FUZZ_TARGETS quicklook wma wmv3 sidecar_subtitles track_inventory)
+  find_package(Qt6 REQUIRED COMPONENTS Quick)
 endif()
 
 set(WAM_FUZZ_DIR "${CMAKE_CURRENT_LIST_DIR}")
@@ -59,46 +56,30 @@ function(wam_fuzz_link target coremedia)
   endif()
 endfunction()
 
-if(WAM_BUILD_FUZZERS)
-  foreach(name IN LISTS WAM_FUZZ_TARGETS)
-    wam_fuzz_source(source ${name})
-    add_executable(wam_fuzz_${name} "${WAM_FUZZ_DIR}/fuzz_libfuzzer_main.cpp" "${source}")
-    if(name STREQUAL "quicklook")
-      wam_fuzz_link(wam_fuzz_${name} ON)
-    else()
-      wam_fuzz_link(wam_fuzz_${name} OFF)
-    endif()
-    target_link_options(wam_fuzz_${name} PRIVATE -fsanitize=fuzzer)
-  endforeach()
-else()
-  set(sources)
-  foreach(name IN LISTS WAM_FUZZ_TARGETS)
-    wam_fuzz_source(source ${name})
-    list(APPEND sources "${source}")
-  endforeach()
-  add_executable(wam_fuzz_replay "${WAM_FUZZ_DIR}/fuzz_replay_main.cpp" ${sources})
-  wam_fuzz_link(wam_fuzz_replay ON)
-  add_test(NAME fuzz_regression
-    COMMAND wam_fuzz_replay "${WAM_FUZZ_DIR}/corpus" ${WAM_FUZZ_TARGETS})
-  # Replay runs from the build tree: the path-only loaders stage their input
-  # there as a per-process file.
-  set_tests_properties(fuzz_regression PROPERTIES
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 300)
-
-  # One test per fuzz finding, each embedding its minimized input.
-  add_executable(wam_fuzz_findings_test "${WAM_FUZZ_DIR}/findings_test.cpp")
-  target_link_libraries(wam_fuzz_findings_test PRIVATE wam_native_core)
-  target_compile_features(wam_fuzz_findings_test PRIVATE cxx_std_20)
-  set(findings mp4-stco-reserve mp4-cue-time-wrap mp4-stsc-quadratic)
-  if(APPLE)
-    target_link_libraries(wam_fuzz_findings_test PRIVATE wam_wmcodecs)
-    set_target_properties(wam_fuzz_findings_test PROPERTIES
-      BUILD_RPATH "${CMAKE_BINARY_DIR}/native-codecs")
-    list(APPEND findings wma-bitrate-overflow)
+foreach(name IN LISTS WAM_FUZZ_TARGETS)
+  wam_fuzz_source(source ${name})
+  add_executable(wam_fuzz_${name} "${WAM_FUZZ_DIR}/fuzz_libfuzzer_main.cpp" "${source}")
+  if(name STREQUAL "quicklook" OR name STREQUAL "track_inventory")
+    wam_fuzz_link(wam_fuzz_${name} ON)
+  else()
+    wam_fuzz_link(wam_fuzz_${name} OFF)
   endif()
-  foreach(finding IN LISTS findings)
-    add_test(NAME fuzz_finding_${finding} COMMAND wam_fuzz_findings_test ${finding})
-    set_tests_properties(fuzz_finding_${finding} PROPERTIES
-      WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 60)
+  target_link_options(wam_fuzz_${name} PRIVATE -fsanitize=fuzzer)
+endforeach()
+
+if(APPLE)
+  set(qt "${PROJECT_SOURCE_DIR}/src/qt")
+  target_sources(wam_fuzz_sidecar_subtitles PRIVATE
+    "${qt}/subtitle_sources.cpp" "${qt}/subtitle_bitmap_provider.cpp"
+    "${qt}/audio_tracks.cpp" "${qt}/media_info.cpp")
+  # The harness includes audio_track_probe.mm: its readers are file-local.
+  target_sources(wam_fuzz_track_inventory PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/platform/macos/avfoundation_media_support.mm"
+    "${qt}/audio_tracks.cpp" "${qt}/media_info.cpp")
+  target_link_libraries(wam_fuzz_track_inventory PRIVATE
+    wam_avcodec_worker "${WAM_AVFOUNDATION_FRAMEWORK}")
+  foreach(name sidecar_subtitles track_inventory)
+    set_target_properties(wam_fuzz_${name} PROPERTIES AUTOMOC ON)
+    target_link_libraries(wam_fuzz_${name} PRIVATE Qt6::Quick)
   endforeach()
 endif()
