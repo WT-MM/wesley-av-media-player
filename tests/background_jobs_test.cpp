@@ -151,6 +151,20 @@ void audioTrack() {
          "captions are made from the audio track that is playing");
 }
 
+// Another window can save to the same name while this job runs.
+void destinationTakenMeanwhile() {
+  Scene scene;
+  const auto srt = scene.root / "first.srt";
+  scene.startCaptions(srt);
+  writeFile(srt, "captions from another window");
+  scene.finishCaptions();
+  expect(readFile(srt) == "captions from another window",
+         "a file that appeared since the save dialog is not replaced");
+  expect(readFile(scene.root / "first 2.srt").find("Hello from WAM") != std::string::npos,
+         "the new captions get a numbered name");
+  expect(scene.controller.lastNotice().contains("first 2.srt"), "and the notice says which");
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -167,6 +181,7 @@ int main(int argc, char **argv) {
   std::setlocale(LC_NUMERIC, "C");
   mediaChange();
   audioTrack();
+  destinationTakenMeanwhile();
   if (failures == 0)
     std::cout << "background job checks passed\n";
   return failures == 0 ? 0 : 1;

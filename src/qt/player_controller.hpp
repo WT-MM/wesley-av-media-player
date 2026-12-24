@@ -955,7 +955,8 @@ private:
   void setLastNotice(const QString &notice) override;
   void setExportStatus(const QString &status);
   void beginExportJob(std::filesystem::path output,
-                      std::filesystem::path staging);
+                      std::filesystem::path staging,
+                      std::optional<std::filesystem::file_time_type> replaces);
   // Ends the export job, removing its staging file unless it was committed.
   void endExportJob() noexcept;
   void beginCaptionJob(std::filesystem::path input);
@@ -1141,10 +1142,12 @@ private:
   // shot means nothing over the next file's framing.
   ::wam::CropRect crop_{};
   // A running export: where it lands, the reserved staging file it encodes
-  // into, and whether the user cancelled it.
+  // into, the file it may replace (saveStagedFile), and whether the user
+  // cancelled it.
   struct ExportJob {
     std::filesystem::path output;
     std::filesystem::path staging;
+    std::optional<std::filesystem::file_time_type> replaces;
     bool cancel_requested = false;
   };
   std::optional<ExportJob> export_;

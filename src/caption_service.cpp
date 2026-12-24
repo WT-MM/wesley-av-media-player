@@ -708,82 +708,6 @@ bool fileHasVisibleContent(const fs::path &file) {
   return false;
 }
 
-bool commitCaptionFile(const fs::path &staging, const fs::path &destination,
-                       bool overwrite, std::string *error) {
-  if (error)
-    error->clear();
-  if (!fileHasVisibleContent(staging)) {
-    if (error)
-      *error = "The generated caption staging file is empty or unreadable.";
-    return false;
-  }
-
-  std::error_code path_error;
-  const auto staging_parent =
-      fs::weakly_canonical(staging.parent_path(), path_error);
-  if (path_error) {
-    if (error)
-      *error = path_error.message();
-    return false;
-  }
-  path_error.clear();
-  const auto absolute_destination = fs::absolute(destination, path_error);
-  if (path_error) {
-    if (error)
-      *error = path_error.message();
-    return false;
-  }
-  path_error.clear();
-  const auto destination_parent =
-      fs::weakly_canonical(absolute_destination.parent_path(), path_error);
-  if (path_error || staging_parent != destination_parent) {
-    if (error) {
-      *error = path_error
-                   ? path_error.message()
-                   : "Caption staging and destination must share a folder.";
-    }
-    return false;
-  }
-
-#ifdef _WIN32
-  const DWORD flags =
-      MOVEFILE_WRITE_THROUGH | (overwrite ? MOVEFILE_REPLACE_EXISTING : 0);
-  if (!MoveFileExW(staging.c_str(), absolute_destination.c_str(), flags)) {
-    if (error) {
-      *error = std::error_code(static_cast<int>(GetLastError()),
-                               std::system_category())
-                   .message();
-    }
-    return false;
-  }
-#else
-  if (overwrite) {
-    // staging lives beside the destination, so rename is a single atomic
-    // replacement: observers see either the complete old SRT or the complete
-    // new one, never a partially copied file.
-    fs::rename(staging, absolute_destination, path_error);
-    if (path_error) {
-      if (error)
-        *error = path_error.message();
-      return false;
-    }
-  } else {
-    // link() is an atomic create-if-absent operation. It preserves the
-    // no-overwrite promise even if another process creates the destination
-    // between validation and commit.
-    if (::link(staging.c_str(), absolute_destination.c_str()) != 0) {
-      if (error)
-        *error = std::error_code(errno, std::generic_category()).message();
-      return false;
-    }
-    // The destination now references the complete staged inode. Failure to
-    // remove the temporary name is harmless; RemoveFileOnExit retries it.
-    (void)::unlink(staging.c_str());
-  }
-#endif
-  return true;
-}
-
 } // namespace
 
 CaptionTools findCaptionTools(const char *argv0) {
@@ -965,9 +889,14 @@ void CaptionService::run(
       fail("Choose where to save the captions.");
       return;
     }
-    if (lowerExtension(request.output_srt) != ".srt")
+    // Only the file that was asked about may be replaced: the one at the
+    // chosen name, as it is now.
+    const bool chosen_name = lowerExtension(request.output_srt) == ".srt";
+    if (!chosen_name)
       request.output_srt += ".srt";
     request.output_srt = absolutePath(request.output_srt);
+    const auto replaces =
+        chosen_name ? lastWritten(request.output_srt) : std::nullopt;
     {
       std::lock_guard lock(status_mutex_);
       status_.output_srt = request.output_srt;
@@ -1146,7 +1075,7 @@ void CaptionService::run(
     }
     const bool cut_short =
         logged(": partial file") || logged("File ended prematurely");
-    if (cut_short && fs::exists(request.output_srt, path_error)) {
+    if (cut_short && replaces) {
       fail("The media file is cut short, so new captions would stop early. The "
            "existing captions were kept.");
       return;
@@ -1199,24 +1128,32 @@ void CaptionService::run(
       return;
 
     std::string commit_error;
-    if (!commitCaptionFile(*staged_srt, request.output_srt,
-                           request.options.overwrite, &commit_error)) {
+    const auto saved = saveStagedFile(*staged_srt, request.output_srt, replaces,
+                                      &commit_error);
+    if (saved.empty()) {
       fail("Could not safely save captions to " + request.output_srt.string() +
            ": " + commit_error);
       return;
     }
-    if (!fileHasVisibleContent(request.output_srt)) {
+    if (!fileHasVisibleContent(saved)) {
       fail("The caption file could not be verified after saving: " +
-           request.output_srt.string());
+           saved.string());
       return;
+    }
+    if (saved != request.output_srt) {
+      std::lock_guard lock(status_mutex_);
+      status_.warning = "Captions saved as " + saved.filename().string() +
+                        ", because another " +
+                        request.output_srt.filename().string() + " is there now.";
     }
     if (cut_short) {
       std::lock_guard lock(status_mutex_);
-      status_.warning = "Captions saved, but the media file is cut short, so "
-                        "they stop early.";
+      status_.warning += (status_.warning.empty() ? "" : " ") +
+                         std::string("Captions saved, but the media file is cut "
+                                     "short, so they stop early.");
     }
-    if (request.committed) request.committed(request.output_srt);
-    complete(request.output_srt);
+    if (request.committed) request.committed(saved);
+    complete(saved);
   } catch (const fs::filesystem_error &exception) {
     fail(std::string("Caption file error: ") + exception.what());
   } catch (const std::exception &exception) {

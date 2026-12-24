@@ -2406,8 +2406,11 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
   // The preset decides the container, so it decides the extension -- both for
   // an extensionless choice and for one the dialog's own default suffix
   // already supplied.
-  if (output->extension().empty())
+  // An added one makes a name nobody was asked about replacing.
+  const bool chosen_name = !output->extension().empty();
+  if (!chosen_name)
     *output += ::wam::exportFormatExtension(export_format_);
+  const auto replaces = chosen_name ? ::wam::lastWritten(*output) : std::nullopt;
 
   std::error_code path_error;
   if (!std::filesystem::is_regular_file(*input, path_error)) {
@@ -2486,7 +2489,7 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
 
   showError({});
   setExportStatus(QStringLiteral("Exporting in the background…"));
-  beginExportJob(*output, std::move(staging));
+  beginExportJob(*output, std::move(staging), replaces);
   startWorkPolling();
 }
 
@@ -2631,9 +2634,10 @@ void PlayerController::cancelCaptioning() {
   setCaptionStatus(QStringLiteral("Cancelling caption generation…"));
 }
 
-void PlayerController::beginExportJob(std::filesystem::path output,
-                                      std::filesystem::path staging) {
-  export_ = ExportJob{std::move(output), std::move(staging)};
+void PlayerController::beginExportJob(
+    std::filesystem::path output, std::filesystem::path staging,
+    std::optional<std::filesystem::file_time_type> replaces) {
+  export_ = ExportJob{std::move(output), std::move(staging), replaces};
   emit exportingChanged();
 }
 
@@ -2686,13 +2690,14 @@ void PlayerController::pollBackgroundWork() {
       setExportStatus(QStringLiteral("Export cancelled."));
     } else if (succeeded) {
       std::string commit_error;
-      if (::wam::commitExportStagingFile(job.staging, job.output,
-                                         &commit_error)) {
+      const auto saved = ::wam::saveStagedFile(job.staging, job.output,
+                                               job.replaces, &commit_error);
+      if (!saved.empty()) {
         // Committed: the staging name no longer exists to remove.
         export_->staging.clear();
         endExportJob();
         const QString filename =
-            QFileInfo(displayPath(job.output)).fileName();
+            QFileInfo(displayPath(saved)).fileName();
         setExportStatus(filename.isEmpty()
                             ? QStringLiteral("Export complete.")
                             : QStringLiteral("Saved %1").arg(filename));

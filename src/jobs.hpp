@@ -191,6 +191,19 @@ bool commitExportStagingFile(const std::filesystem::path& staging,
 void removeExportStagingFile(
     const std::filesystem::path& staging) noexcept;
 
+// When `path` was last written; empty when there is no such file.
+std::optional<std::filesystem::file_time_type> lastWritten(
+    const std::filesystem::path& path);
+// commitExportStagingFile for a destination a person chose before a long job.
+// `replaces` is lastWritten(destination) from then: the only file they agreed
+// to replace. Anything else there by now is kept and a numbered name is used.
+// Returns the path saved to, empty on failure.
+std::filesystem::path saveStagedFile(
+    const std::filesystem::path& staging,
+    const std::filesystem::path& destination,
+    std::optional<std::filesystem::file_time_type> replaces,
+    std::string* error = nullptr);
+
 class BackgroundJob {
  public:
   BackgroundJob() = default;

@@ -367,6 +367,12 @@ int main(int argc, char **argv) {
       expect(readFile(status.output_srt).find("Hello from WAM") !=
                 std::string::npos,
             "generated SRT was not committed");
+      // The save dialog asked about the name without its extension.
+      expect(readFile(request.output_srt.string() + ".srt") == "old captions" &&
+                 status.output_srt.filename() == "captions without extension 2.srt",
+             "a file nobody was asked about must not be replaced");
+      expect(status.warning.find("captions without extension 2.srt") != std::string::npos,
+             "the warning must name the file really saved");
       expect(captionTemporaryCount(temporary.path) == 0,
             "successful captioning leaked a staging file");
       const fs::path used_wav = readFile(wav_log);
