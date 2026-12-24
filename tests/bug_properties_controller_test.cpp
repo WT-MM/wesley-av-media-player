@@ -693,6 +693,26 @@ void userActionErrorsNeverFailTheOpen(const QString& folder) {
   });
 }
 
+// A YouTube stream plays through a local file of WAM's own, which holds no
+// video. Export and Generate Captions say so before asking where to save;
+// a cached download is a local file like any other.
+void aStreamIsNotALocalFile(const QString& folder) {
+  for (const bool streaming : {true, false}) {
+    PlayerController controller;
+    Access::setResolved(controller, {QUrl::fromLocalFile(folder + (streaming ? "/a.edl" : "/a.mp4")),
+                                     QUrl("https://www.youtube.com/watch?v=aaaaaaaaaaa"), "A", streaming});
+    int panels = 0;
+    QObject::connect(&controller, &PlayerController::exportSelectionRequested, [&panels] { ++panels; });
+    QObject::connect(&controller, &PlayerController::generateCaptionsRequested, [&panels] { ++panels; });
+    controller.exportSelection();
+    const bool exportTold = controller.lastError().startsWith("Save network media locally");
+    controller.generateCaptions();
+    const bool captionsTold = controller.lastError().startsWith("Save network media locally");
+    expect(panels == (streaming ? 0 : 2) && exportTold == streaming && captionsTold == streaming,
+           streaming ? "a stream is refused before the save panels" : "a cached download gets both save panels");
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -716,6 +736,7 @@ int main(int argc, char** argv) {
   subtitleLabelsAreDistinct(true);
   everySubtitleFileListedOnce();
   userActionErrorsNeverFailTheOpen(dir.path());
+  aStreamIsNotALocalFile(dir.path());
   if (failures != 0) {
     std::cerr << failures << " controller bug propert(ies) failed\n";
     return EXIT_FAILURE;

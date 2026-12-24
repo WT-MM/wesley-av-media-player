@@ -662,6 +662,10 @@ constexpr Verb kVerbs[] = {
          if (!path.isEmpty()) window->controller()->generateCaptionsTo(QUrl::fromLocalFile(path));
        }
      }},
+    // export:<i>:<path>: export the selection to <path> without the Save panel.
+    {QLatin1StringView("export"), [](const VerbContext &c) {
+       if (PlayerWindow *window = c.window()) window->controller()->exportSelectionTo(QUrl::fromLocalFile(c.tail(2)));
+     }},
     // outputs:<i>: the files Export and Save Captions would suggest, and
     // whether the title offers Show in Finder.
     {QLatin1StringView("outputs"), [](const VerbContext &c) {

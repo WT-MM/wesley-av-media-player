@@ -198,7 +198,7 @@ bool YouTubeService::interceptOpen(PlayerWindow &window, const QUrl &source) {
                       << "playing cached file" << path;
     window.playResolved(QUrl::fromLocalFile(path), canonical,
                         cached->title.isEmpty() ? canonical : cached->title,
-                        link->startSeconds);
+                        link->startSeconds, false);
     return true;
   }
 
@@ -371,7 +371,7 @@ void YouTubeService::finishResolve(PlayerWindow &window,
                       selection->title.isEmpty()
                           ? youtube::canonicalUrl(link.videoId)
                           : selection->title,
-                      link.startSeconds, selection->live, std::move(selection->chapters));
+                      link.startSeconds, true, selection->live, std::move(selection->chapters));
 
   if (manager_.settings().youtubeCacheEnabled() && !selection->live)
     startDownload(*selection, json, tools);

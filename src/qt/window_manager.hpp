@@ -147,7 +147,7 @@ public:
   // unless live, the title reads `title`, and a `startSeconds`
   // supplied by the link overrides any saved position.
   void playResolved(const QUrl &playable, const QString &stateKey,
-                    const QString &title, double startSeconds, bool live = false,
+                    const QString &title, double startSeconds, bool streaming, bool live = false,
                     std::vector<media::chapters::Chapter> chapters = {});
 
 private:

@@ -210,14 +210,15 @@ ApplicationWindow {
     // Finder could actually show, which means a local file. `controller.source`
     // is always a fully-formed URL by the time QML sees it (PlayerController's
     // displayUrlForSource resolves bare paths to file: URLs before committing
-    // them), so the scheme is the whole test -- a stream, and no media at all,
-    // have no folder to reveal. The matching "and it is still on disk" half of
+    // them), so the scheme is the test -- a stream (a YouTube one plays through
+    // a file of WAM's own) and no media at all have no folder to reveal. The matching "and it is still on disk" half of
     // the test lives in MacWindowChrome::revealInFinder, deliberately not here:
     // it is a filesystem hit, and no binding would be re-evaluated if the file
     // were deleted mid-playback anyway.
     readonly property bool titleRevealable: revealInFinderSupported
         && controller.hasMedia
         && String(controller.source).startsWith("file:")
+        && !controller.streaming
     // The source whose aspect ratio the window has already been snapped to,
     // so a re-open of the same file cannot resize the window a second time
     // (see onVideoNaturalSizeChanged).

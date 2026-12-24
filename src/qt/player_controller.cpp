@@ -88,6 +88,11 @@ QString fromUtf8(const std::string &text) {
   return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
 }
 
+const QString kExportNeedsLocalMedia =
+    QStringLiteral("Save network media locally before exporting an edited copy.");
+const QString kCaptionsNeedLocalMedia =
+    QStringLiteral("Save network media locally before generating captions.");
+
 std::optional<std::filesystem::path> localPath(const QUrl &url) {
   if (!url.isLocalFile())
     return std::nullopt;
@@ -2372,6 +2377,10 @@ void PlayerController::setCrop(double x, double y, double width,
 
 void PlayerController::resetCrop() { setCrop(0.0, 0.0, 1.0, 1.0); }
 
+std::optional<std::filesystem::path> PlayerController::localMedia() const {
+  return streaming() ? std::nullopt : localPath(source_);
+}
+
 void PlayerController::exportSelection() {
   if (!hasMedia()) {
     showError(QStringLiteral("Open media before exporting a selection."));
@@ -2384,6 +2393,10 @@ void PlayerController::exportSelection() {
   }
   if (exporting())
     return;
+  if (!localMedia()) {
+    showError(kExportNeedsLocalMedia);
+    return;
+  }
   emit exportSelectionRequested(trim_in_, trim_out_);
 }
 
@@ -2402,11 +2415,10 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
   if (exporting())
     return;
 
-  const auto input = localPath(source_);
+  const auto input = localMedia();
   auto output = localPath(destination);
   if (!input) {
-    showError(QStringLiteral(
-        "Save network media locally before exporting an edited copy."));
+    showError(kExportNeedsLocalMedia);
     return;
   }
   if (!output) {
@@ -2523,6 +2535,10 @@ void PlayerController::generateCaptions() {
     showError(QStringLiteral("Another caption task is already running."));
     return;
   }
+  if (!localMedia()) {
+    showError(kCaptionsNeedLocalMedia);
+    return;
+  }
   emit generateCaptionsRequested();
 }
 
@@ -2544,11 +2560,10 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
     return;
   }
 
-  const auto input = localPath(source_);
+  const auto input = localMedia();
   const auto output = localPath(destination);
   if (!input) {
-    showError(QStringLiteral(
-        "Save network media locally before generating captions."));
+    showError(kCaptionsNeedLocalMedia);
     return;
   }
   if (!output) {

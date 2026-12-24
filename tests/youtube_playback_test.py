@@ -196,16 +196,23 @@ with tempfile.TemporaryDirectory(prefix='wam-youtube-playback-') as root:
     check('download' not in runs and small.exists(),
           f'limit: it is not downloaded and nothing is evicted for it ({runs})')
 
-    # A queue of links, the last one failing to resolve.
+    # A queue of links, the last one failing to resolve, and what a stream refuses.
     home, cache = new_home('queue', 'youtube_cache 0\n')
     publish('f', 'First')
     publish('h', 'Second')
+    saved = root / 'saved'
+    saved.mkdir()
     text, runs = launch(home, [], f'drop:0:{watch("f")};{watch("h")};{watch("x")}@1000,'
-                                  'action:0:nextFile@5000,report@5000,'
+                                  f'outputs:0@4400,captions:0:{saved}/a.srt@1,export:0:{saved}/a.mp4@300,'
+                                  'action:0:nextFile@300,report@5000,'
                                   'queueop:0:jump:2@1,queueop:0:jump:2@2000,report@3000', 17500)
     at = [r['pos'] for r in rows(text, 'window')]
     check(runs.count(f'resolve {video("x")}') == 2, f'queue: clicking a failed entry again retries it ({runs})')
     check(len(at) == 2 and at[1] > at[0] > 0, f'queue: the video still playing is not restarted by that click ({at})')
+    check('Save network media locally before generating captions.' in errors(text) and
+          'Save network media locally before exporting an edited copy.' in errors(text) and not list(saved.iterdir()),
+          f'stream: Export and Generate Captions ask for a local copy ({errors(text)!r})')
+    check([r['finder'] for r in rows(text, 'outputs')] == [0], 'stream: Show in Finder is not offered')
 
     server.shutdown()
 

@@ -267,12 +267,12 @@ void PlayerWindow::cascadeFrom(const PlayerWindow &previous) {
 }
 
 void PlayerWindow::playResolved(const QUrl &playable, const QString &stateKey,
-                                const QString &title, double startSeconds, bool live,
+                                const QString &title, double startSeconds, bool streaming, bool live,
                                 std::vector<media::chapters::Chapter> chapters) {
   if (controller_ == nullptr)
     return;
   link_start_ = startSeconds > 0.0 && !live ? std::optional(startSeconds) : std::nullopt;
-  if (!controller_->openResolved({playable, QUrl(stateKey), title, live, std::move(chapters)}))
+  if (!controller_->openResolved({playable, QUrl(stateKey), title, streaming, live, std::move(chapters)}))
     link_start_.reset();
 }
 
