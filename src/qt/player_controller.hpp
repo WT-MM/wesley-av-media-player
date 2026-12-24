@@ -956,6 +956,8 @@ private:
   // be pure interruption. QML surfaces this as a transient toast.
   void setLastNotice(const QString &notice) override;
   void setExportStatus(const QString &status);
+  // Shows an error and returns true when In and Out select nothing.
+  bool refuseEmptySelection();
   void beginExportJob(std::filesystem::path output,
                       std::filesystem::path staging);
   // Ends the export job, removing its staging file unless it was committed.

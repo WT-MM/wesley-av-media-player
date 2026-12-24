@@ -196,7 +196,8 @@ FocusScope {
                 }
 
                 QuietButton {
-                    text: "Set Out  " + sheet.formatTime(sheet.player.trimOut)
+                    // No Out and no known length: the export runs to the end.
+                    text: "Set Out  " + (sheet.player.trimOut > 0 || sheet.player.duration > 0 ? sheet.formatTime(sheet.player.trimOut) : "End")
                     accessibleName: "Set trim end to current position"
                     foreground: sheet.foreground
                     selectedColor: sheet.quietSurface

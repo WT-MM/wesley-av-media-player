@@ -159,8 +159,68 @@ void cutShort() {
   }
 }
 
+// The mean brightness (0-255) of each frame, in order.
+std::vector<int> brightness(const fs::path& file) {
+  const std::string raw = contents(
+      make("luma.raw", {"-i", file.string(), "-map", "0:v:0", "-vf",
+                        "scale=1:1:flags=area,format=gray", "-fps_mode",
+                        "passthrough", "-f", "rawvideo"}));
+  std::vector<int> values;
+  for (const char value : raw) values.push_back(static_cast<unsigned char>(value));
+  return values;
+}
+
+// 5. In past the old Out, and Out before the old In: the sheet's markers and
+// the exported section must be the ones just set.
+void trimMarkers() {
+  // Brightness climbs from 0 to 255 over the minute, so a frame says when it
+  // is from.
+  const fs::path clip = make("ramp.mp4", {"-f", "lavfi", "-i",
+      "color=white:s=160x90:r=10:d=60,fade=t=in:st=0:d=60", "-c:v", "mpeg4", "-q:v", "2"});
+  const fs::path out = directory / "out.mp4";
+  PlayerController controller;
+  hold(controller, clip, 60.0);
+  const auto exports = [&](const char* what, double in, double end) {
+    expect(near(controller.trimIn(), in, 1e-6) && near(controller.trimOut(), end, 1e-6),
+           std::string(what) + ": the sheet shows the markers that were set");
+    expect(exportFrom(controller, out) && near(duration(out), end - in, 0.11),
+           std::string(what) + ": the export is as long as the selection");
+    const auto frames = brightness(out);
+    expect(!frames.empty() && near(frames.front() / 255.0 * 60.0, in, 1.0) &&
+               near(frames.back() / 255.0 * 60.0, end, 1.0),
+           std::string(what) + ": the export is the selected section");
+  };
+  controller.setTrimIn(10.0);
+  controller.setTrimOut(30.0);
+  exports("first clip", 10.0, 30.0);
+  controller.setTrimIn(50.0);
+  exports("In past Out", 50.0, 60.0);
+  controller.setTrimOut(58.0);
+  exports("then Out", 50.0, 58.0);
+  controller.setTrimOut(20.0);
+  exports("Out before In", 0.0, 20.0);
+
+  const auto refuses = [&](const char* what) {
+    fs::remove(out);
+    int asked = 0;
+    const auto connection = QObject::connect(
+        &controller, &PlayerController::exportSelectionRequested, [&] { ++asked; });
+    controller.exportSelection();
+    QObject::disconnect(connection);
+    expect(asked == 0 && !exportFrom(controller, out) && !fs::exists(out) &&
+               controller.lastError().contains(QStringLiteral("selection is empty")),
+           std::string(what) + ": an empty selection is refused before the save dialog");
+  };
+  controller.setTrimIn(60.0);
+  refuses("In at the end");
+  controller.setTrimIn(0.0);
+  controller.setTrimOut(0.0);
+  refuses("Out at the start");
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
+    {"trim_markers", trimMarkers},
 };
 
 }  // namespace

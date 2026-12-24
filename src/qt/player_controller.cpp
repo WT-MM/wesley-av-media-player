@@ -2246,30 +2246,47 @@ void PlayerController::setPreservePitch(bool preserve) {
   preserve_pitch_ = preserve;
 }
 
+// Each marker goes exactly where it was put. When it lands on the wrong side
+// of the other one, the other one belongs to the previous selection and
+// returns to its end of the file.
 void PlayerController::setTrimIn(double seconds) {
   if (!std::isfinite(seconds))
     return;
-  double maximum = duration_ > 0.0 ? duration_ : std::max(seconds, trim_out_);
-  if (trim_out_ > 0.0)
-    maximum = std::min(maximum, trim_out_);
-  const double bounded = std::clamp(seconds, 0.0, std::max(0.0, maximum));
-  if (nearlyEqual(trim_in_, bounded))
-    return;
-  trim_in_ = bounded;
-  emit trimInChanged();
+  const double bounded =
+      std::clamp(seconds, 0.0, duration_ > 0.0 ? duration_ : std::max(0.0, seconds));
+  const bool passes_out = trim_out_ > 0.0 && bounded >= trim_out_;
+  if (!nearlyEqual(trim_in_, bounded)) {
+    trim_in_ = bounded;
+    emit trimInChanged();
+  }
+  if (passes_out && !nearlyEqual(trim_out_, duration_)) {
+    trim_out_ = duration_;
+    emit trimOutChanged();
+  }
 }
 
 void PlayerController::setTrimOut(double seconds) {
   if (!std::isfinite(seconds))
     return;
-  const double maximum =
-      duration_ > 0.0 ? duration_ : std::max(seconds, trim_in_);
   const double bounded =
-      std::clamp(seconds, trim_in_, std::max(trim_in_, maximum));
-  if (nearlyEqual(trim_out_, bounded))
-    return;
-  trim_out_ = bounded;
-  emit trimOutChanged();
+      std::clamp(seconds, 0.0, duration_ > 0.0 ? duration_ : std::max(0.0, seconds));
+  if (!nearlyEqual(trim_out_, bounded)) {
+    trim_out_ = bounded;
+    emit trimOutChanged();
+  }
+  if (bounded <= trim_in_ && !nearlyEqual(trim_in_, 0.0)) {
+    trim_in_ = 0.0;
+    emit trimInChanged();
+  }
+}
+
+// Out at 0 means "to the end" only while the length is unknown.
+bool PlayerController::refuseEmptySelection() {
+  if (trim_out_ > trim_in_ + 0.001 || (trim_out_ <= 0.0 && duration_ <= 0.0))
+    return false;
+  showError(QStringLiteral("The selection is empty: In and Out are at the same "
+                           "place. Move one of them, then export again."));
+  return true;
 }
 
 void PlayerController::setExportSpeed(double speed) {
@@ -2369,7 +2386,7 @@ void PlayerController::exportSelection() {
         "Wait for caption generation to finish before exporting."));
     return;
   }
-  if (exporting())
+  if (exporting() || refuseEmptySelection())
     return;
   emit exportSelectionRequested(trim_in_, trim_out_);
 }
@@ -2386,7 +2403,7 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
         "Wait for caption generation to finish before exporting."));
     return;
   }
-  if (exporting())
+  if (exporting() || refuseEmptySelection())
     return;
 
   const auto input = localPath(source_);
