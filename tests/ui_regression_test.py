@@ -163,6 +163,10 @@ elif case == 'external_subtitle_memory':
     _, opened, _ = run(case + '-open', media, 'report@1500', ms=2100, home=home)
     check(all(of(rows, 'test_subtitles')[0]['text'] == 'Explicit choice' for rows in (saved, opened)),
           'Reopening restores the chosen file even with an identically named adjacent subtitle')
+    other.unlink()
+    _, gone, _ = run(case + '-gone', media, 'report@1500', ms=2100, home=home)
+    check(of(gone, 'test_subtitles')[0]['text'] == 'A subtitle near the bottom',
+          "A remembered file that is gone leaves the movie's own default")
 elif case == 'failed':
     _, reports, _ = run(case, root/'garbage.mp4', f'report@1800,menu@1,load:0:{media}@50,report@3000')
     rows = windows(reports)

@@ -355,13 +355,10 @@ void PlayerController::restoreRememberedSubtitle() {
       return;
     }
   }
-  if (memory.subtitle == Kind::File) {
-    std::error_code error;
-    if (!std::filesystem::is_regular_file(file, error) ||
-        !attachSubtitleSource(file, static_cast<int>(SubtitleSources::Origin::External), {}))
-      selectSubtitleTrack(SubtitleSources::kOffId);
+  std::error_code error;
+  if (memory.subtitle == Kind::File && std::filesystem::is_regular_file(file, error) &&
+      attachSubtitleSource(file, static_cast<int>(SubtitleSources::Origin::External), {}))
     return;
-  }
   // Gone (the sidecar was deleted, the file was re-muxed): the file's own
   // default stands, and the next change is what gets remembered.
   noteFileMemoryChange();
