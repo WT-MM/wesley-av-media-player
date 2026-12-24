@@ -5,7 +5,8 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 
 // The queue panel (View > Queue, Q): the window's play queue as a list. The
-// playing entry is marked; rows drag to reorder; a row's remove button or
+// loaded entry is marked playing or paused; a restored queue has nothing
+// loaded, so no row is marked. Rows drag to reorder; a row's remove button or
 // Delete takes it out; Shuffle keeps the playing entry and shuffles the rest;
 // Clear keeps only the playing entry; Add Files… / Add Folder… append.
 //
@@ -20,6 +21,7 @@ FocusScope {
     id: panel
 
     required property var queue
+    required property var player
     property bool shown: false
     property bool dark: false
     signal closeRequested
@@ -286,7 +288,7 @@ FocusScope {
             // Re-read on every queue change, a reorder included.
             readonly property string name: panel.queue.revision >= 0 ? panel.queue.titleAt(index) : ""
             readonly property string path: panel.queue.revision >= 0 ? panel.queue.pathAt(index) : ""
-            readonly property bool playing: panel.queue.currentIndex === index
+            readonly property bool loaded: panel.player.hasMedia && panel.queue.currentIndex === index
             readonly property bool selected: ListView.isCurrentItem
             readonly property bool thumbnailReady: thumb.status === Image.Ready && thumb.implicitWidth > 0
             width: ListView.view.width
@@ -294,7 +296,7 @@ FocusScope {
             opacity: listView.dragFrom === index ? 0.45 : 1
 
             Accessible.role: Accessible.ListItem
-            Accessible.name: (row.playing ? "Playing: " : "") + row.name
+            Accessible.name: (!row.loaded ? "" : panel.player.playing ? "Playing: " : "Paused: ") + row.name
             Accessible.selectable: true
             Accessible.description: "File " + (row.index + 1) + " of " + panel.queue.count
             Accessible.selected: row.selected
@@ -354,15 +356,28 @@ FocusScope {
                 color: panel.dark ? "#2a2b30" : "#e6e6e3"
                 clip: true
 
-                // Placeholder: a film-frame glyph until (or unless) QuickLook
+                // Placeholder: a film frame until (or unless) QuickLook
                 // returns a picture.
-                Text {
+                Rectangle {
                     anchors.centerIn: parent
                     visible: !row.thumbnailReady
-                    text: "▶"
-                    Accessible.ignored: true
-                    color: panel.secondary
-                    font.pixelSize: 14
+                    width: 24
+                    height: 17
+                    radius: 2
+                    color: "transparent"
+                    border.width: 1
+                    border.color: panel.secondary
+
+                    Repeater {
+                        model: [4, 19]
+                        Rectangle {
+                            required property int modelData
+                            x: modelData
+                            width: 1
+                            height: parent.height
+                            color: panel.secondary
+                        }
+                    }
                 }
 
                 Image {
@@ -375,6 +390,39 @@ FocusScope {
                     source: row.path.length > 0 ? "image://queuethumb/" + encodeURIComponent(row.path) : ""
                     Accessible.ignored: true
                 }
+
+                // The loaded entry, and whether it is playing or paused.
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.bottom: parent.bottom
+                    anchors.margins: 3
+                    visible: row.loaded
+                    width: 18
+                    height: 18
+                    radius: 9
+                    color: "#1b1b1e"
+
+                    Canvas {
+                        readonly property bool playing: panel.player.playing
+                        anchors.fill: parent
+                        onPlayingChanged: requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d");
+                            ctx.clearRect(0, 0, width, height);
+                            ctx.fillStyle = "#ffffff";
+                            if (playing) {
+                                ctx.beginPath();
+                                ctx.moveTo(6.5, 5);
+                                ctx.lineTo(13.5, 9);
+                                ctx.lineTo(6.5, 13);
+                                ctx.fill();
+                            } else {
+                                ctx.fillRect(5.5, 5, 2.5, 8);
+                                ctx.fillRect(10, 5, 2.5, 8);
+                            }
+                        }
+                    }
+                }
             }
 
             Text {
@@ -384,9 +432,9 @@ FocusScope {
                 anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
                 text: row.name
-                color: row.playing && !appHost.increaseContrast ? panel.accent : panel.foreground
+                color: row.loaded && !appHost.increaseContrast ? panel.accent : panel.foreground
                 font.pixelSize: 13
-                font.weight: row.playing ? Font.DemiBold : Font.Normal
+                font.weight: row.loaded ? Font.DemiBold : Font.Normal
                 elide: Text.ElideMiddle
                 maximumLineCount: 2
                 wrapMode: Text.WrapAnywhere

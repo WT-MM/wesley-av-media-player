@@ -401,6 +401,7 @@ def panels_case():
     check(field and field['role'] == 'EditableText' and field['focused'] and re.fullmatch(r'\d+:\d\d', field.get('value', '')),
           'time field takes focus with the current position')
     check(by_name(queue, 'Queue') and by_name(queue, 'Queue')['role'] == 'Grouping', 'named queue group')
+    check(by_name(queue, 'Paused: first.mp4') and by_name(queue, 'second.mp4'), 'the loaded entry says it is paused')
     check(by_name(queue, 'Remove second.mp4') is not None, 'unselected queue entry exposes Remove')
     check(of(records, 'test_queuepanel')[0]['selected'] == 1, 'Down selects the second entry')
     report = by_name(info, 'Media details')

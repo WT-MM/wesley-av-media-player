@@ -1107,11 +1107,14 @@ elif case in ('queuepanel', 'queueremember', 'queuequit'):
             saved = (home / 'Library/Application Support/WAM/state.tsv').read_text()
             check('remember_queue 1' in saved and saved.count('\nqueue "') == 4 and 'queue_current 1' in saved,
                   'The edited queue is saved with its playing index: ' + saved)
-            _, reports, _ = run('remember-second', [], 'report@1500,queuepanel:0@1', ms=2500, home=home)
+            _, reports, _ = run('remember-second', [], 'axon@1000,report@500,queuepanel:0@1,axtree:0@1', ms=2500, home=home)
             q, row = queues(reports)[-1], windows(reports)[-1]
             check(q['entries'] == ['ep10.mp4', 'ep1.mp4', 'ep2.wmv', 'ep3.mp4'] and q['current'] == 1 and
                   row['media'] == 0, 'An empty launch shows the saved queue, nothing playing: ' + str(q))
             check(panels(reports)[-1]['open'] == 1, 'The restored queue opens the panel')
+            named = [n['name'] for n in of(reports, 'test_axtree')[-1]['nodes'] if n['name'].endswith('ep1.mp4')]
+            check('ep1.mp4' in named and not any(n.startswith(('Playing', 'Paused')) for n in named),
+                  'Nothing in it is called playing before playback starts: ' + str(named))
         home = themed_home('forget', 'light')
         run('remember-off', clips / 'ep1.mp4', 'report@1800', ms=2500, home=home)
         check('queue "' not in (home / 'Library/Application Support/WAM/state.tsv').read_text(),

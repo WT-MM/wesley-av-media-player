@@ -2261,6 +2261,7 @@ ApplicationWindow {
             width: Math.min(340, Math.max(240, parent.width * 0.4))
             z: 3
             queue: root.queue
+            player: root.controller
             shown: root.queuePanelOpen && !root.quickEditOpen
             dark: root.darkAppearance
             onCloseRequested: root.closeQueuePanel()
