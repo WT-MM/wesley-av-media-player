@@ -165,6 +165,15 @@ void chosenAudioTrack(const Fixture &fixture) {
   expect(soundsAt(fixture, 2), "the chosen audio track is the one captioned");
 }
 
+void noAudioTrack(const Fixture &fixture) {
+  fixture.generate({"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=2",
+                    "-c:v", "mpeg4"}, "silent.mp4");
+  const auto status = fixture.caption(fixture.request("silent.mp4", "silent.srt"));
+  expect(!status.succeeded() && status.error.find("no audio track") != std::string::npos &&
+             status.error.find("FFmpeg") == std::string::npos,
+         "a video without sound gets a plain message: " + status.error);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -184,6 +193,7 @@ int main(int argc, char **argv) {
   sourceCutShort(fixture);
   audioTimeline(fixture);
   chosenAudioTrack(fixture);
+  noAudioTrack(fixture);
 
   fs::remove_all(fixture.root);
   if (failures == 0)

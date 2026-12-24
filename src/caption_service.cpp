@@ -1062,16 +1062,21 @@ void CaptionService::run(
     }
     if (stopIfRequested())
       return;
+    // tests/caption_extraction_test.cpp pins the wording of these messages.
+    const auto logged = [&](const char *text) {
+      return extraction.output.find(text) != std::string::npos;
+    };
+    if (request.audio_track == 0 && logged("matches no streams")) {
+      fail("This file has no audio track, so there is nothing to caption.");
+      return;
+    }
     if (!extraction.launched || extraction.exit_code != 0) {
       fail(processFailure("FFmpeg", extraction));
       return;
     }
     // FFmpeg exits zero when it could not read the source to its end, and only
-    // its log says so (tests/caption_extraction_test.cpp pins the wording).
-    // -xerror would also refuse a whole file for one damaged audio frame.
-    const auto logged = [&](const char *text) {
-      return extraction.output.find(text) != std::string::npos;
-    };
+    // its log says so. -xerror would also refuse a whole file for one damaged
+    // audio frame.
     if (logged("Error during demuxing")) {
       fail("The media file could not be read to the end, so no captions were "
            "saved. Check that its drive is still connected.");
