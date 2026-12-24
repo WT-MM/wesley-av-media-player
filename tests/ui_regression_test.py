@@ -656,6 +656,16 @@ elif case == 'screenshot':
             diffs.append(sum(abs(x - y) for x, y in zip(shot[::7], reference[::7])) / len(shot[::7]))
         print(route, 'position', position, 'mean abs diff', [round(d, 1) for d in diffs], flush=True)
         check(min(diffs) < 12, f'{route}: the pixels are the testsrc2 frame at {position}: {diffs}')
+    # A turn made while mpv is still writing the picture is not part of it.
+    shots = root / 'shots-turned-after'
+    shutil.rmtree(shots, ignore_errors=True)
+    shots.mkdir()
+    run(f'{case}-turned-after', fallback, 'pause:0@2200,action:0:saveScreenshot@800,action:0:rotateRight@0,report@1500',
+        WAM_TEST_SCREENSHOT_DIR=shots)
+    size = subprocess.run([a.ffmpeg.replace('ffmpeg', 'ffprobe'), '-v', 'error', '-select_streams', 'v',
+                           '-show_entries', 'stream=width,height', '-of', 'csv=p=0', str(next(shots.glob('*.png')))],
+                          check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+    check(size == '320,180', f'A screenshot keeps the turn it was asked for with: {size}')
 elif case == 'mediainfo':
     # Media Info on both routes: the rows come from the engine that plays the
     # file, and the compatibility route names why it is not native. The card

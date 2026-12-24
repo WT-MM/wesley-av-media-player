@@ -1169,6 +1169,10 @@ private:
     bool copy = false;
     QString title;
     double position = 0.0;
+    // How to present the frame: clockwise degrees, and its HDR transfer.
+    int turn = 0;
+    bool hdr = false;
+    bool hlg = false;
   };
   std::optional<PendingScreenshot> pending_screenshot_;
   QString last_screenshot_path_;
