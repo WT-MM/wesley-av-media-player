@@ -875,10 +875,12 @@ int main(int argc, char** argv) {
   format.setAlphaBufferSize(8);
   format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
   QSurfaceFormat::setDefaultFormat(format);
+  configureGlTestLaunch();
   QGuiApplication application(argc, argv);
   if (const int skip = skipUnlessAcceleratedGl()) return skip;
 
   QQuickWindow window;
+  parkGlTestWindow(window);
   window.resize(480, 270);
   window.setColor(Qt::black);
   window.setPersistentSceneGraph(false);

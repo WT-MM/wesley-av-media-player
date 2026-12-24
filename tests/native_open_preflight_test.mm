@@ -61,11 +61,6 @@ public:
     }
   }
 
-  [[nodiscard]] bool empty() const {
-    std::lock_guard lock(mutex_);
-    return tasks_.empty();
-  }
-
 private:
   mutable std::mutex mutex_;
   std::condition_variable condition_;
@@ -116,13 +111,6 @@ public:
   bool waitUntilExited(std::chrono::milliseconds timeout) {
     std::unique_lock lock(mutex_);
     return condition_.wait_for(lock, timeout, [this] { return exited_; });
-  }
-
-  bool waitForEvaluationCount(std::size_t count,
-                              std::chrono::milliseconds timeout) {
-    std::unique_lock lock(mutex_);
-    return condition_.wait_for(
-        lock, timeout, [this, count] { return evaluated_.size() >= count; });
   }
 
   void release() {

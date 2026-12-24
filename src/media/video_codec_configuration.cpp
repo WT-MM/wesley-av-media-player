@@ -139,6 +139,13 @@ private:
   return value == bt709Value || value == 2U;
 }
 
+// The transfers that are the BT.709 curve: BT.709 (1), SMPTE 170M (6), and
+// BT.2020's 10- and 12-bit forms (14, 15), which CoreMedia also names
+// ITU_R_709_2 and mediaTransferFunctionFromIso maps to Bt709.
+[[nodiscard]] constexpr bool bt709CurveTransfer(std::uint32_t value) noexcept {
+  return value == 1U || value == 6U || value == 14U || value == 15U;
+}
+
 // SMPTE 170M (value 6) is admitted for primaries and transfer alongside
 // BT.709: the transfer curve is the same function under two names, and the
 // primaries are the SMPTE-C set every producer in this repo maps onto the
@@ -152,8 +159,8 @@ supportedSdrColor(const VideoCodecColorFacts &color) noexcept {
   }
   return (sdrColorComponentAdmitted(color.colorPrimaries, 1U) ||
           color.colorPrimaries == 6U) &&
-         (sdrColorComponentAdmitted(color.transferCharacteristics, 1U) ||
-          color.transferCharacteristics == 6U) &&
+         (color.transferCharacteristics == 2U ||
+          bt709CurveTransfer(color.transferCharacteristics)) &&
          (color.matrixCoefficients == 1U || color.matrixCoefficients == 2U ||
           color.matrixCoefficients == 5U || color.matrixCoefficients == 6U);
 }
@@ -178,7 +185,7 @@ supportedSdrColor(const VideoCodecColorFacts &color) noexcept {
   }
   return (color.colorPrimaries == 1U || color.colorPrimaries == 2U ||
           color.colorPrimaries == 9U) &&
-         (color.transferCharacteristics == 1U ||
+         (bt709CurveTransfer(color.transferCharacteristics) ||
           color.transferCharacteristics == 2U ||
           color.transferCharacteristics == 16U ||
           color.transferCharacteristics == 18U) &&

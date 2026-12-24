@@ -495,7 +495,6 @@ struct NativePreviewFrameLane::Impl final {
   std::size_t peakCachedFrames{0};
   std::uint64_t peakLaneCompressedBytes{0};
   std::uint64_t sourceSamples{0};
-  std::uint64_t discardedLeadingPictures{0};
   // Exact presentation time of the full-sync sample the active preview epoch
   // began decoding on. Cleared with the decoder it belongs to.
   std::optional<MediaTime> generationStartPresentation;
@@ -991,7 +990,6 @@ NativePreviewFramePumpProgress NativePreviewFrameLane::pump() noexcept {
       }
       if (impl_->leadingPictureBeforeDecodeStart(*active.sample)) {
         active.sample.reset();
-        ++impl_->discardedLeadingPictures;
         return NativePreviewFramePumpProgress::Progress;
       }
       CMSampleBufferRef sample = nativeSample(*active.sample);
@@ -1163,7 +1161,6 @@ NativePreviewFrameLaneFacts NativePreviewFrameLane::facts() const noexcept {
   result.decoderReuseRequests = impl_->decoderReuseRequests;
   result.cachedFrameReuseRequests = impl_->cachedFrameReuseRequests;
   result.sourceSamples = impl_->sourceSamples;
-  result.discardedLeadingPictures = impl_->discardedLeadingPictures;
   result.decodedFramesDiscarded = impl_->decodedFramesDiscarded;
   result.framesSubmitted = impl_->framesSubmitted;
   result.framesDrawn = impl_->framesDrawn;

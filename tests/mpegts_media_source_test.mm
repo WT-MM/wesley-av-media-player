@@ -118,6 +118,8 @@ struct Fixtures {
   std::filesystem::path recutOriginal;
   std::filesystem::path recut;
   std::filesystem::path recutJump;
+  // Its first audio PES ends three bytes into an ADTS header.
+  std::filesystem::path recutHeader;
 };
 
 // ---------------------------------------------------------------------------
@@ -697,64 +699,72 @@ void testUnitsSplitAcrossPesPlayExactly(const Fixtures& fixtures) {
     return true;
   };
   Drained original;
-  Drained recut;
   expect(play(fixtures.recutOriginal, original) && original.failure.empty(),
          "the one-unit-per-PES mux plays to its end");
-  const bool opened = play(fixtures.recut, recut);
-  expect(opened && recut.failure.empty() && recut.exhausted,
-         "a mux with units split across PES packets plays to its end");
-  if (!recut.failure.empty()) {
-    std::cerr << "  " << recut.failure << '\n';
-  }
-  const auto split = [](const Drained& drained, bool video) {
-    std::vector<Drained::Unit> units;
-    for (const Drained::Unit& unit : drained.units) {
-      if (unit.video == video) units.push_back(unit);
+  // The second recut's opening PES ends inside the header of the frame that
+  // commences in it, which must still be the anchor.
+  for (const std::filesystem::path& cut : {fixtures.recut, fixtures.recutHeader}) {
+    Drained recut;
+    const bool opened = play(cut, recut);
+    expect(opened && recut.failure.empty() && recut.exhausted,
+           "a mux with units split across PES packets plays to its end");
+    if (!recut.failure.empty()) {
+      std::cerr << "  " << recut.failure << '\n';
     }
-    return units;
-  };
-  // x - y == u - v, exactly.
-  const auto sameOffset = [](MediaTime x, MediaTime y, MediaTime u,
-                             MediaTime v) {
-    const auto left = wam::media::addMediaTime(x, v);
-    const auto right = wam::media::addMediaTime(u, y);
-    return left && right && sameTime(*left, *right);
-  };
-  const std::vector<Drained::Unit> wantVideo = split(original, true);
-  const std::vector<Drained::Unit> gotVideo = split(recut, true);
-  bool videoSame = !wantVideo.empty() && wantVideo.size() == gotVideo.size();
-  for (std::size_t i = 0; videoSame && i < wantVideo.size(); ++i) {
-    videoSame = gotVideo[i].keyFrame == wantVideo[i].keyFrame &&
-                sameOffset(gotVideo[i].presentation, gotVideo[0].presentation,
-                           wantVideo[i].presentation,
-                           wantVideo[0].presentation);
-  }
-  expect(videoSame, "every picture is staged once, at its own time");
+    const auto split = [](const Drained& drained, bool video) {
+      std::vector<Drained::Unit> units;
+      for (const Drained::Unit& unit : drained.units) {
+        if (unit.video == video) units.push_back(unit);
+      }
+      return units;
+    };
+    // x - y == u - v, exactly.
+    const auto sameOffset = [](MediaTime x, MediaTime y, MediaTime u,
+                               MediaTime v) {
+      const auto left = wam::media::addMediaTime(x, v);
+      const auto right = wam::media::addMediaTime(u, y);
+      return left && right && sameTime(*left, *right);
+    };
+    const std::vector<Drained::Unit> wantVideo = split(original, true);
+    const std::vector<Drained::Unit> gotVideo = split(recut, true);
+    bool videoSame = !wantVideo.empty() && wantVideo.size() == gotVideo.size();
+    for (std::size_t i = 0; videoSame && i < wantVideo.size(); ++i) {
+      videoSame = gotVideo[i].keyFrame == wantVideo[i].keyFrame &&
+                  sameOffset(gotVideo[i].presentation, gotVideo[0].presentation,
+                             wantVideo[i].presentation,
+                             wantVideo[0].presentation);
+    }
+    expect(videoSame, "every picture is staged once, at its own time");
 
-  const std::vector<Drained::Unit> wantAudio = split(original, false);
-  const std::vector<Drained::Unit> gotAudio = split(recut, false);
-  bool contiguous = !gotAudio.empty();
-  for (std::size_t i = 1; contiguous && i < gotAudio.size(); ++i) {
-    const auto end = wam::media::addMediaTime(gotAudio[i - 1].presentation,
-                                              gotAudio[i - 1].duration);
-    contiguous = end && sameTime(*end, gotAudio[i].presentation);
+    const std::vector<Drained::Unit> wantAudio = split(original, false);
+    const std::vector<Drained::Unit> gotAudio = split(recut, false);
+    bool contiguous = !gotAudio.empty();
+    for (std::size_t i = 1; contiguous && i < gotAudio.size(); ++i) {
+      const auto end = wam::media::addMediaTime(gotAudio[i - 1].presentation,
+                                                gotAudio[i - 1].duration);
+      contiguous = end && sameTime(*end, gotAudio[i].presentation);
+    }
+    expect(contiguous, "joined ADTS frames stay contiguous on the frame grid");
+    std::uint64_t wantFrames = 0;
+    std::uint64_t gotFrames = 0;
+    for (const auto& unit : wantAudio) wantFrames += unit.sampleCount;
+    for (const auto& unit : gotAudio) gotFrames += unit.sampleCount;
+    const MediaTime oneFrame{1024, static_cast<std::int32_t>(kFullRateAudio)};
+    const auto secondFrame =
+        wantAudio.empty()
+            ? std::nullopt
+            : wam::media::addMediaTime(wantAudio[0].presentation, oneFrame);
+    expect(!gotAudio.empty() && !gotVideo.empty() && !wantVideo.empty() &&
+               gotFrames + 1 == wantFrames && secondFrame &&
+               sameOffset(gotAudio[0].presentation, gotVideo[0].presentation,
+                          *secondFrame, wantVideo[0].presentation),
+           "the split audio is the original's from its second access unit on, "
+           "at the same times");
+    if (gotFrames + 1 != wantFrames) {
+      std::cerr << "  " << cut.filename() << ": " << gotFrames << " of "
+                << wantFrames << " audio frames\n";
+    }
   }
-  expect(contiguous, "joined ADTS frames stay contiguous on the frame grid");
-  std::uint64_t wantFrames = 0;
-  std::uint64_t gotFrames = 0;
-  for (const auto& unit : wantAudio) wantFrames += unit.sampleCount;
-  for (const auto& unit : gotAudio) gotFrames += unit.sampleCount;
-  const MediaTime oneFrame{1024, static_cast<std::int32_t>(kFullRateAudio)};
-  const auto secondFrame =
-      wantAudio.empty()
-          ? std::nullopt
-          : wam::media::addMediaTime(wantAudio[0].presentation, oneFrame);
-  expect(!gotAudio.empty() && !gotVideo.empty() && !wantVideo.empty() &&
-             gotFrames + 1 == wantFrames && secondFrame &&
-             sameOffset(gotAudio[0].presentation, gotVideo[0].presentation,
-                        *secondFrame, wantVideo[0].presentation),
-         "the split audio is the original's from its second access unit on, "
-         "at the same times");
 
   Drained jumped;
   expect(play(fixtures.recutJump, jumped) &&
@@ -770,10 +780,12 @@ int main(int argc, char** argv) {
   const std::filesystem::path root(argv[1]);
   Fixtures fixtures{root / "av.ts", root / "odd.ts", root / "leadin.ts",
                     root / "dts-only.ts", root / "rejected-aac.ts", root / "audio.ts", root / "opus.ts",
-                    root / "h264-aac.ts", root / "split.ts", root / "split-jump.ts"};
+                    root / "h264-aac.ts", root / "split.ts", root / "split-jump.ts",
+                    root / "split-header.ts"};
   for (const auto& path : {fixtures.audioVideo, fixtures.oddRate, fixtures.leadIn,
                            fixtures.unroutableAudio, fixtures.rejectedAudio, fixtures.audioOnly, fixtures.opus,
-                           fixtures.recutOriginal, fixtures.recut, fixtures.recutJump}) {
+                           fixtures.recutOriginal, fixtures.recut, fixtures.recutJump,
+                           fixtures.recutHeader}) {
     if (!std::filesystem::is_regular_file(path)) {
       std::cerr << "FAIL: missing required fixture " << path << '\n';
       return 1;

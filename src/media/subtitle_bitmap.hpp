@@ -41,9 +41,6 @@ enum class BitmapCodec : std::uint8_t {
   return codec != BitmapCodec::Unknown;
 }
 
-// A short human name for the codec, for the track menu ("PGS", "VobSub").
-[[nodiscard]] std::string_view bitmapCodecName(BitmapCodec codec) noexcept;
-
 // Palette entries are 0xAARRGGBB, straight (NOT premultiplied) alpha. Straight
 // is what both formats specify -- PGS carries alpha as its own palette field
 // and VobSub carries a separate 4-bit contrast value -- and premultiplying is

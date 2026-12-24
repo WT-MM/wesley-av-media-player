@@ -210,7 +210,6 @@ struct AsyncDecodeState {
   std::uint64_t dropped{0};
   std::uint64_t backpressuredSubmissions{0};
   std::uint64_t sinkBackpressureRetries{0};
-  std::uint64_t endOfStreamBackpressureRetries{0};
   std::uint64_t surfaceBudgetRejections{0};
   std::uint64_t outOfOrderDrops{0};
   std::size_t codecReorderFrames{0};
@@ -245,19 +244,6 @@ struct AsyncDecodeState {
 void assignAsyncErrorLocked(AsyncDecodeState &state,
                             std::string_view message) noexcept {
   state.lastError.assign(message);
-}
-
-void incrementSaturated(std::uint64_t &value) noexcept {
-  if (value != std::numeric_limits<std::uint64_t>::max()) {
-    ++value;
-  }
-}
-
-[[nodiscard]] std::uint64_t saturatedAdd(std::uint64_t left,
-                                         std::uint64_t right) noexcept {
-  return right > std::numeric_limits<std::uint64_t>::max() - left
-             ? std::numeric_limits<std::uint64_t>::max()
-             : left + right;
 }
 
 // The one admission bound: decode credit, retained presentation frames, and
@@ -367,8 +353,8 @@ void collectCompletedDecodesLocked(AsyncDecodeState &state) {
     }
     if (timeBefore(completed.frame->timing().presentationTime,
                    state.lastDeliveredPresentationTime)) {
-      incrementSaturated(state.dropped);
-      incrementSaturated(state.outOfOrderDrops);
+      saturatingIncrement(state.dropped);
+      saturatingIncrement(state.outOfOrderDrops);
       assignAsyncErrorLocked(
           state,
           "decoded stream exceeded its admitted presentation-reorder depth");
@@ -380,7 +366,7 @@ void collectCompletedDecodesLocked(AsyncDecodeState &state) {
       // callback-owned vector allocation beyond its reserved ceiling.
       completed.frame.reset();
       state.admission = CallbackAdmission::FailedClosed;
-      incrementSaturated(state.dropped);
+      saturatingIncrement(state.dropped);
       assignAsyncErrorLocked(
           state, "decoded-frame retention exceeded its bounded admission");
       continue;
@@ -787,9 +773,7 @@ bool validateDecodedSdrColorAttachments(CVPixelBufferRef pixelBuffer,
     return false;
   }
 
-#if defined(__MAC_12_0) &&                                                \
-    __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_12_0
-  if (@available(macOS 12.0, *)) {
+  {
     CFTypeRef ambient = CVBufferCopyAttachment(
         pixelBuffer, kCVImageBufferAmbientViewingEnvironmentKey, nullptr);
     const bool admitted = !ambient || ambientViewingEnvironmentPayload(ambient) ==
@@ -800,7 +784,6 @@ bool validateDecodedSdrColorAttachments(CVPixelBufferRef pixelBuffer,
       return false;
     }
   }
-#endif
 #if defined(__MAC_14_0) &&                                                \
     __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_14_0
   if (@available(macOS 14.0, *)) {
@@ -902,7 +885,7 @@ void deliverDecodedFrameImpl(const std::shared_ptr<AsyncDecodeState> &state,
       return;
     }
     if (state->admission == CallbackAdmission::FailedClosed) {
-      incrementSaturated(state->dropped);
+      saturatingIncrement(state->dropped);
       insertCompletionTombstoneLocked(*state, slot, submissionSequence);
       collectCompletedDecodesLocked(*state);
     } else {
@@ -910,14 +893,14 @@ void deliverDecodedFrameImpl(const std::shared_ptr<AsyncDecodeState> &state,
       if (status != noErr) {
         assignAsyncErrorLocked(
             *state, "VideoToolbox output callback reported failure");
-        incrementSaturated(state->dropped);
+        saturatingIncrement(state->dropped);
       } else if ((infoFlags & kVTDecodeInfo_FrameDropped) != 0 ||
                  (imageBuffer == nullptr
 #if defined(WAM_NATIVE_TEST_SEAMS)
                   && !state->permitSyntheticCallbackFrame
 #endif
                   )) {
-        incrementSaturated(state->dropped);
+        saturatingIncrement(state->dropped);
         if (imageBuffer == nullptr &&
             (infoFlags & kVTDecodeInfo_FrameDropped) == 0) {
           assignAsyncErrorLocked(
@@ -928,7 +911,7 @@ void deliverDecodedFrameImpl(const std::shared_ptr<AsyncDecodeState> &state,
                  timing.generation != state->generation) {
         // A flush advances the generation before waiting for callbacks, so an
         // old frame is released here without ever reaching the new timeline.
-        incrementSaturated(state->dropped);
+        saturatingIncrement(state->dropped);
       } else {
         auto pixelBuffer = static_cast<CVPixelBufferRef>(imageBuffer);
 #if defined(WAM_NATIVE_TEST_SEAMS)
@@ -942,7 +925,7 @@ void deliverDecodedFrameImpl(const std::shared_ptr<AsyncDecodeState> &state,
               *state,
               "VideoToolbox decoded dimensions did not match the configured "
               "coded dimensions");
-          incrementSaturated(state->dropped);
+          saturatingIncrement(state->dropped);
         } else {
           // Runs before both contract checks: the surface's own tag is what
           // the layer and the shaders read, so it is restated at the port
@@ -963,20 +946,20 @@ void deliverDecodedFrameImpl(const std::shared_ptr<AsyncDecodeState> &state,
             assignAsyncErrorLocked(
                 *state,
                 "VideoToolbox decoded surface violated the output contract");
-            incrementSaturated(state->dropped);
+            saturatingIncrement(state->dropped);
           } else if (!validateDecodedSdrColorAttachments(pixelBuffer,
                                                          nullptr)) {
             assignAsyncErrorLocked(
                 *state,
                 "VideoToolbox decoded frame carried unsupported color or HDR "
                 "metadata");
-            incrementSaturated(state->dropped);
+            saturatingIncrement(state->dropped);
           } else if (!CMTIME_IS_NUMERIC(timing.presentationTime)) {
             assignAsyncErrorLocked(
                 *state,
                 "VideoToolbox returned a decoded frame without a finite "
                 "numeric presentation timestamp");
-            incrementSaturated(state->dropped);
+            saturatingIncrement(state->dropped);
           } else {
             const OSType pixelFormat =
                 CVPixelBufferGetPixelFormatType(pixelBuffer);
@@ -984,7 +967,7 @@ void deliverDecodedFrameImpl(const std::shared_ptr<AsyncDecodeState> &state,
             if (state->sink == nullptr) {
               assignAsyncErrorLocked(
                   *state, "decoded frame has no configured output sink");
-              incrementSaturated(state->dropped);
+              saturatingIncrement(state->dropped);
             } else {
               // This is the first decoded-frame owner created after
               // generation, surface-layout, color, timestamp, and sink
@@ -996,8 +979,8 @@ void deliverDecodedFrameImpl(const std::shared_ptr<AsyncDecodeState> &state,
                 // this sequence's in-flight credit without reaching the sink
                 // or poisoning later submissions as a stream-contract
                 // failure.
-                incrementSaturated(state->dropped);
-                incrementSaturated(state->surfaceBudgetRejections);
+                saturatingIncrement(state->dropped);
+                saturatingIncrement(state->surfaceBudgetRejections);
               } else {
                 decodedFrame.emplace(std::move(admittedFrame));
               }
@@ -1017,7 +1000,7 @@ void deliverDecodedFrameImpl(const std::shared_ptr<AsyncDecodeState> &state,
           (duplicate != state->completedDecodes.end() &&
            duplicate->submissionSequence == submissionSequence)) {
         if (decodedFrame) {
-          incrementSaturated(state->dropped);
+          saturatingIncrement(state->dropped);
         }
         assignAsyncErrorLocked(
             *state,
@@ -1058,7 +1041,7 @@ void failDecodedFrameCallback(
       }
       state->pendingPresentationFrames.clear();
       state->admission = CallbackAdmission::FailedClosed;
-      incrementSaturated(state->dropped);
+      saturatingIncrement(state->dropped);
       assignAsyncErrorLocked(*state, diagnostic);
       insertCompletionTombstoneLocked(*state, slot, submissionSequence);
       collectCompletedDecodesLocked(*state);
@@ -1974,7 +1957,7 @@ struct VideoToolboxDecoder::Impl {
   AsyncDecodeState::FrameRefConSlot *reserveDecodeCapacityLocked() {
     std::lock_guard stateLock(async->mutex);
     if (admissionSaturatedLocked(*async, options.maxInFlightFrames)) {
-      incrementSaturated(async->backpressuredSubmissions);
+      saturatingIncrement(async->backpressuredSubmissions);
       return nullptr;
     }
     const auto available = std::find_if(
@@ -2010,7 +1993,7 @@ struct VideoToolboxDecoder::Impl {
     slot->submissionSequence = *submissionSequence;
     slot->timing = timing;
     slot->compressedBytes = static_cast<std::uint64_t>(compressedBytes);
-    async->currentCompressedBytes = saturatedAdd(
+    async->currentCompressedBytes = saturatingSum(
         async->currentCompressedBytes, slot->compressedBytes);
     updatePeak(async->peakCompressedBytes, async->currentCompressedBytes);
     slot->state = AsyncDecodeState::FrameRefConSlotState::Submitted;
@@ -2048,9 +2031,9 @@ struct VideoToolboxDecoder::Impl {
     }
     {
       std::lock_guard stateLock(async->mutex);
-      incrementSaturated(async->submitted);
+      saturatingIncrement(async->submitted);
       async->submittedCompressedBytes =
-          saturatedAdd(async->submittedCompressedBytes,
+          saturatingSum(async->submittedCompressedBytes,
                        static_cast<std::uint64_t>(compressedBytes));
     }
     awaitingKeyFrame = false;
@@ -2389,10 +2372,7 @@ struct VideoToolboxDecoder::Impl {
 
         std::lock_guard stateLock(async->mutex);
         if (enqueueResult == FrameEnqueueResult::Backpressure) {
-          incrementSaturated(async->sinkBackpressureRetries);
-          if (ended) {
-            incrementSaturated(async->endOfStreamBackpressureRetries);
-          }
+          saturatingIncrement(async->sinkBackpressureRetries);
           // The canonical vector entry was never moved. The failed attempt was
           // only an alias of the same IOSurface accounting token, so no new
           // surface charge or replacement record is created for retry.
@@ -2411,7 +2391,7 @@ struct VideoToolboxDecoder::Impl {
         retiredFrame = std::move(accepted);
         async->pendingPresentationFrames.erase(
             async->pendingPresentationFrames.begin());
-        incrementSaturated(async->delivered);
+        saturatingIncrement(async->delivered);
         acceptedFrame = true;
         moreFrames =
             !async->pendingPresentationFrames.empty() &&
@@ -2636,7 +2616,6 @@ bool VideoToolboxDecoder::configure(
     impl_->async->dropped = 0;
     impl_->async->backpressuredSubmissions = 0;
     impl_->async->sinkBackpressureRetries = 0;
-    impl_->async->endOfStreamBackpressureRetries = 0;
     impl_->async->surfaceBudgetRejections = 0;
     impl_->async->outOfOrderDrops = 0;
     impl_->async->codecReorderFrames = admittedReorderFrames;
@@ -2946,8 +2925,6 @@ VideoDecoderStats VideoToolboxDecoder::stats() const noexcept {
     result.droppedFrames = impl_->async->dropped;
     result.backpressuredSubmissions = impl_->async->backpressuredSubmissions;
     result.sinkBackpressureRetries = impl_->async->sinkBackpressureRetries;
-    result.endOfStreamBackpressureRetries =
-        impl_->async->endOfStreamBackpressureRetries;
     result.surfaceBudgetRejections =
         impl_->async->surfaceBudgetRejections;
     result.outOfOrderDrops = impl_->async->outOfOrderDrops;
@@ -2955,12 +2932,6 @@ VideoDecoderStats VideoToolboxDecoder::stats() const noexcept {
         impl_->async->pendingPresentationFrames.size();
     result.peakPendingPresentationFrames =
         impl_->async->peakPendingPresentationFrames;
-    result.endOfStreamBegun = impl_->endOfStreamBegun();
-    result.endOfStreamCallbacksFinalized =
-        impl_->endOfStream == Impl::EndOfStream::CallbacksFinalized ||
-        impl_->endOfStream == Impl::EndOfStream::SinkNotified;
-    result.endOfStreamSinkNotified =
-        impl_->endOfStream == Impl::EndOfStream::SinkNotified;
     result.requestedOutputPixelFormat = impl_->outputPixelFormat;
     result.actualOutputPixelFormat = impl_->async->actualOutputPixelFormat;
   }
@@ -3357,7 +3328,6 @@ bool VideoToolboxDecoderTestAccess::prepareInjectedCallbacks(
     decoder.impl_->async->expectedCodedDimensions = {64, 32};
     decoder.impl_->async->lastDeliveredPresentationTime = kCMTimeInvalid;
     decoder.impl_->async->admission = CallbackAdmission::Accepting;
-    decoder.impl_->async->endOfStreamBackpressureRetries = 0;
     decoder.impl_->async->sinkBackpressureRetries = 0;
     decoder.impl_->async->surfaceBudgetRejections = 0;
     decoder.impl_->async->lastError.reset();

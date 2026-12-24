@@ -862,11 +862,8 @@ inspectVideoFormatFacts(
       format, kCMFormatDescriptionExtension_MasteringDisplayColorVolume);
   const bool contentLightPresent = extensionPresent(
       format, kCMFormatDescriptionExtension_ContentLightLevelInfo);
-  bool ambientViewingPresent = false;
-  if (@available(macOS 12.0, *)) {
-    ambientViewingPresent = extensionPresent(
-        format, kCMFormatDescriptionExtension_AmbientViewingEnvironment);
-  }
+  const bool ambientViewingPresent = extensionPresent(
+      format, kCMFormatDescriptionExtension_AmbientViewingEnvironment);
 
   unsupportedColorMetadata =
       unsupportedColorMetadata ||
@@ -944,10 +941,8 @@ inspectVideoFormatFacts(
   video.masteringDisplayColorVolumePresent = masteringDisplayPresent;
   video.contentLightLevelInfoPresent = contentLightPresent;
   video.ambientViewingEnvironmentPresent = ambientViewingPresent;
-  if (@available(macOS 12.0, *)) {
-    video.ambientViewingEnvironmentPayload = ambientViewingEnvironmentPayload(
-        CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_AmbientViewingEnvironment));
-  }
+  video.ambientViewingEnvironmentPayload = ambientViewingEnvironmentPayload(
+      CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_AmbientViewingEnvironment));
   video.dolbyVisionConfigurationPresent =
       hasDolbyVisionConfiguration(format);
   video.sampleFormat = sampleFormat;

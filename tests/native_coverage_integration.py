@@ -129,6 +129,25 @@ def prepend_stray_video_sample(data):
         return bytes(out)
     return rewrite(data)
 
+def lame_tag_frames(data, rate):
+    """The exact sample count an MP3's Info/Xing + LAME tag declares:
+    frames*spf - encoder delay - padding. ffmpeg 9.1 writes a delay 529
+    frames short for MPEG-2/2.5 (576-sample frames), so its 4 s sources
+    declare 529 primed frames as audio; the decoder must honour the tag the
+    file states, not the source length the generator asked for."""
+    import struct
+    at = max(data.find(b'Info', 0, 4096), data.find(b'Xing', 0, 4096))
+    assert at > 0, 'no Info/Xing tag'
+    flags = struct.unpack_from('>I', data, at+4)[0]
+    assert flags & 1, 'Info tag without a frame count'
+    count = struct.unpack_from('>I', data, at+8)[0]
+    lame = at + 12 + (4 if flags & 2 else 0) + (100 if flags & 4 else 0) + (4 if flags & 8 else 0)
+    assert data[lame:lame+4] in (b'LAME', b'Lavc', b'Lavf'), data[lame:lame+9]
+    delay = (data[lame+21] << 4) | (data[lame+22] >> 4)
+    padding = ((data[lame+22] & 15) << 8) | data[lame+23]
+    return count*(1152 if rate >= 32000 else 576) - delay - padding
+
+
 def main():
     test_ebml_size_growth()
     args = argparse.ArgumentParser()
@@ -157,7 +176,8 @@ def main():
             'sha256': hashlib.sha256((root/name).read_bytes()).hexdigest()})
         return root/name
 
-    def decode(path, rate, frames, target=0, reference=None, bit_exact=False, origin=False, mono=False, seek=False):
+    def decode(path, rate, frames, target=0, reference=None, bit_exact=False, origin=False, mono=False, seek=False,
+               reference_decoder=None):
         target_frame = math.ceil(Fraction(target)*rate)
         pcm = root/(path.name+f'-{str(target).replace(chr(47),chr(95))}.f32')
         result = run([a.audio, path, pcm, target, *(["origin"] if origin else ["seek"] if seek else [])])
@@ -166,7 +186,9 @@ def main():
         assert f'first={target_frame} ' in result.stderr, result.stderr
         assert pcm.stat().st_size == (frames-target_frame)*8
         ref = root/(path.name+'.reference.f32')
-        run([a.ffmpeg, '-v', 'error', '-y', '-i', reference or path, '-map', '0:a:0',
+        run([a.ffmpeg, '-v', 'error', '-y',
+             *(['-c:a', reference_decoder] if reference_decoder else []),
+             '-i', reference or path, '-map', '0:a:0',
              *(['-af','pan=stereo|c0=c0|c1=c0'] if mono else []),
              '-ac', '2', '-c:a', 'pcm_f32le', '-f', 'f32le', ref])
         output = array.array('f', pcm.read_bytes())
@@ -197,15 +219,23 @@ def main():
         path = generate('aac.m4a')
         decode(path,48000,192000)
         decode(path,48000,192000,2)
+        # Exactly one presentation frame in the last AAC-LC access unit.
+        tail = generate('aac-tail.m4a', extra=('-af', 'atrim=end_sample=32769',
+                                              '-movie_timescale', '48000'))
+        # Compare EOF handling with an independent demux/drain of the same
+        # platform decoder. Different AAC implementations can reconstruct the
+        # final overlap window differently while delivering every frame.
+        decode(tail,48000,32769,reference_decoder='aac_at')
     if a.case in ('all','mp3'):
         # Bare MP3: MPEG-2 LSF (22050/24000, 576-frame packets, gapless from
         # the LAME tag) and MPEG-1 (32000/44100). A warm seek on the open
         # source must keep the same gapless trim as the cold open.
         for rate in (8000,22050,24000,32000,44100):
             path = generate(f'mp3-{rate}.mp3',rate,'libmp3lame')
-            decode(path,rate,rate*4)
-            if rate == 22050: decode(path,rate,rate*4,2)
-            if rate in (22050,44100): decode(path,rate,rate*4,'5/2',seek=True)
+            frames = lame_tag_frames(path.read_bytes(),rate)
+            decode(path,rate,frames)
+            if rate == 22050: decode(path,rate,frames,2)
+            if rate in (22050,44100): decode(path,rate,frames,'5/2',seek=True)
     if a.case in ('all','opus'):
         for rate in (8000,24000,48000):
             path = generate(f'opus-{rate}.webm',rate,'libopus')
