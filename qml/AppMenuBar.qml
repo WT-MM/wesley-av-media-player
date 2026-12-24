@@ -575,6 +575,10 @@ Platform.MenuBar {
         Platform.Menu {
             id: outputMenu
             title: "Output Device"
+            onAboutToShow: {
+                if (root.audioOutput)
+                    root.audioOutput.startMonitoring();
+            }
 
             readonly property var deviceSlots: [
                 output0, output1, output2, output3, output4, output5, output6, output7,

@@ -695,6 +695,7 @@ constexpr Verb kVerbs[] = {
            if (submenu != nullptr && !only.isEmpty() && submenu->property("title").toString() != only)
              submenu = nullptr;
            if (submenu != nullptr) {
+             QMetaObject::invokeMethod(submenu, "aboutToShow");
              const QQmlListReference rows(submenu, "items");
              for (qsizetype r = 0; rows.isValid() && r < rows.count(); ++r) {
                QObject *row = rows.at(r);
@@ -750,7 +751,8 @@ constexpr Verb kVerbs[] = {
      }},
     // audiooutput: the output device model and what the engines were told.
     {QLatin1StringView("audiooutput"), [](const VerbContext &c) {
-       const AudioOutputModel *model = c.windows.audioOutput();
+       AudioOutputModel *model = c.windows.audioOutput();
+       model->startMonitoring();
        QStringList names;
        for (const QVariant &device : model->devices())
          names.append(device.toMap().value(QStringLiteral("uid")).toString());

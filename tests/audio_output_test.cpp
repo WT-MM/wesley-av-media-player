@@ -35,6 +35,10 @@ void chooseRemoveReturn() {
   FakeAudioDevices *devices = fake.get();
   devices->devices = {{QStringLiteral("A"), QStringLiteral("Speakers")}, {QStringLiteral("B"), QStringLiteral("Headphones")}};
   AudioOutputModel model(std::move(fake), {}, {});
+  EXPECT(model.devices().isEmpty()); // System Default has no reason to query the HAL yet.
+  devices->set(devices->devices);
+  EXPECT(model.devices().isEmpty()); // No hotplug listener before the menu opens.
+  model.startMonitoring();
   Probe probe;
   probe.watch(model);
   EXPECT(model.devices().size() == 2 && model.defaultName() == QStringLiteral("Speakers"));
@@ -87,6 +91,7 @@ void hostileList() {
     fake->devices.push_back({QStringLiteral("u%1").arg(i % 80), QStringLiteral("dev\n\t%1").arg(i)});
   fake->devices.push_back({QString(), QStringLiteral("no uid")});
   AudioOutputModel model(std::move(fake), {}, {});
+  model.startMonitoring();
   const QVariantList list = model.devices();
   EXPECT(list.size() == int(wam::qt::kMaximumAudioOutputDevices));
   QStringList uids;
