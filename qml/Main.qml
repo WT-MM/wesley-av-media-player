@@ -1951,7 +1951,11 @@ ApplicationWindow {
             readonly property bool requested: root.queuePanelOpen && !root.quickEditOpen
             // Keep the list alive through its exit animation. Creating the
             // list earlier would ask Quick Look for thumbnails during open.
-            active: requested || (item !== null && item.visible)
+            active: false
+            onRequestedChanged: {
+                if (requested)
+                    active = true;
+            }
             anchors.top: parent.top
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -1962,6 +1966,10 @@ ApplicationWindow {
             z: 3
             sourceComponent: QueuePanel {
                 objectName: "queuePanel"
+                onVisibleChanged: {
+                    if (!visible && !queuePanelLoader.requested)
+                        queuePanelLoader.active = false;
+                }
                 queue: root.queue
                 dark: root.darkAppearance
                 onCloseRequested: root.closeQueuePanel()
