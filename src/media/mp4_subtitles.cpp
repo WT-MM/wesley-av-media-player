@@ -237,6 +237,74 @@ struct TrackTiming {
   return out->timescale != 0;
 }
 
+// ticks/timescale as nanoseconds, or -1 when it does not fit.
+[[nodiscard]] std::int64_t ticksToNanoseconds(std::uint64_t ticks,
+                                              std::uint32_t timescale) {
+  if (timescale == 0) return -1;
+  const std::uint64_t whole = ticks / timescale;
+  const std::uint64_t rest = ticks % timescale;
+  if (whole > 9'000'000'000ULL) return -1;  // ~285 years
+  return static_cast<std::int64_t>(whole * 1'000'000'000ULL +
+                                   rest * 1'000'000'000ULL / timescale);
+}
+
+// Where a track's samples sit on the movie timeline.
+struct TrackEdit {
+  std::uint64_t mediaStart{0};    // ticks hidden by a head trim
+  std::int64_t movieStart{0};     // nanoseconds of leading empty edits
+};
+
+// Reads edts/elst. Modelled: no list, or leading empty edits and then one edit
+// at normal speed, which is what muxers and trims write. False for the rest.
+[[nodiscard]] bool readTrackEdit(std::string_view d, Box moov, Box trak,
+                                 TrackEdit* out) {
+  Box elst;
+  if (!findPath(d, trak, {"edts", "elst"}, &elst)) return true;
+  if (elst.begin + 8 > elst.end) return false;
+  const bool wide = at(d, elst.begin) == 1;
+  const std::size_t field = wide ? 8 : 4;
+  const std::size_t entryBytes = 2 * field + 4;
+  const std::uint32_t count = readU32(d, elst.begin + 4);
+  if (count > (elst.end - elst.begin - 8) / entryBytes) return false;
+  std::uint64_t emptyTicks = 0;
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const std::size_t entry = elst.begin + 8 + i * entryBytes;
+    const std::uint64_t duration = wide ? readU64(d, entry) : readU32(d, entry);
+    const std::int64_t mediaTime =
+        wide ? static_cast<std::int64_t>(readU64(d, entry + field))
+             : static_cast<std::int32_t>(readU32(d, entry + field));
+    if (mediaTime == -1) {
+      if (duration > UINT64_MAX - emptyTicks) return false;
+      emptyTicks += duration;
+      continue;
+    }
+    if (mediaTime < 0 || i + 1 != count ||
+        readU32(d, entry + 2 * field) != 0x10000U)
+      return false;
+    out->mediaStart = static_cast<std::uint64_t>(mediaTime);
+  }
+  if (emptyTicks == 0) return true;
+  // Empty edits are measured on the movie timescale; mvhd is laid out as mdhd.
+  Box mvhd;
+  if (!findBox(d, moov.begin, moov.end, "mvhd", &mvhd) ||
+      mvhd.begin + 24 > mvhd.end)
+    return false;
+  out->movieStart = ticksToNanoseconds(
+      emptyTicks, readU32(d, mvhd.begin + (at(d, mvhd.begin) == 1 ? 20 : 12)));
+  return out->movieStart >= 0;
+}
+
+// A track time as nanoseconds on the movie timeline, or -1 when it does not
+// fit. Time before the edit is clipped to its start.
+[[nodiscard]] std::int64_t movieTime(std::uint64_t ticks, std::uint32_t timescale,
+                                     const TrackEdit& edit) {
+  const std::int64_t offset = ticksToNanoseconds(
+      ticks > edit.mediaStart ? ticks - edit.mediaStart : 0, timescale);
+  return offset < 0 || offset > INT64_MAX - edit.movieStart
+             ? -1
+             : edit.movieStart + offset;
+}
+
 [[nodiscard]] std::uint32_t readTrackId(std::string_view d, Box trak,
                                         bool* enabled) {
   Box tkhd;
@@ -323,17 +391,6 @@ struct TrackTiming {
   return ids;
 }
 
-// ticks/timescale as nanoseconds, or -1 when it does not fit.
-[[nodiscard]] std::int64_t ticksToNanoseconds(std::uint64_t ticks,
-                                              std::uint32_t timescale) {
-  if (timescale == 0) return -1;
-  const std::uint64_t whole = ticks / timescale;
-  const std::uint64_t rest = ticks % timescale;
-  if (whole > 9'000'000'000ULL) return -1;  // ~285 years
-  return static_cast<std::int64_t>(whole * 1'000'000'000ULL +
-                                   rest * 1'000'000'000ULL / timescale);
-}
-
 // Reads at most `size` bytes at a file offset into `out`. False when nothing
 // could be read.
 using SampleReader = bool (*)(void* context, std::uint64_t offset,
@@ -363,6 +420,9 @@ constexpr std::size_t kMaximumChapterSampleRead{
   Box stbl;
   if (!found || !findPath(d, selected, {"mdia", "minf", "stbl"}, &stbl))
     return false;
+  // Wrong times are worse than none: chpl or the engine's list is used instead.
+  TrackEdit edit;
+  if (!readTrackEdit(d, moov, selected, &edit)) return false;
   std::vector<SampleEntry> samples;
   bool truncated = false;
   if (!buildSampleTable(d, stbl, &samples, &truncated, cancellation)) return false;
@@ -373,7 +433,10 @@ constexpr std::size_t kMaximumChapterSampleRead{
       load->truncated = true;
       break;
     }
-    const std::int64_t start = ticksToNanoseconds(entry.startTicks, timing.timescale);
+    if (entry.startTicks < edit.mediaStart &&
+        entry.startTicks + entry.durationTicks <= edit.mediaStart)
+      continue;
+    const std::int64_t start = movieTime(entry.startTicks, timing.timescale, edit);
     if (start < 0) break;
     chapters::Chapter chapter;
     chapter.startNanoseconds = start;
@@ -587,12 +650,9 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
     return load;
   }
 
-  const auto toNanoseconds = [&timing](std::uint64_t ticks) -> std::int64_t {
-    // Truncating integer scaling. ticks * 1e9 wraps once ticks exceeds ~1.8e10
-    // (about 2.3 days at a 90 kHz timescale), far past any subtitle track.
-    return static_cast<std::int64_t>(ticks * 1'000'000'000ULL /
-                                     timing.timescale);
-  };
+  // An edit list outside the model leaves the cues on the track's own times.
+  TrackEdit edit;
+  if (!readTrackEdit(d, moovBox, selected, &edit)) edit = {};
 
   std::size_t totalTextBytes = 0;
   std::string buffer;
@@ -629,13 +689,13 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
     if (i + 1 < samples.size()) {
       endTicks = std::min(endTicks, samples[i + 1].startTicks);
     }
-    if (endTicks <= entry.startTicks) {
+    subtitles::Cue cue;
+    cue.startNanoseconds = movieTime(entry.startTicks, timing.timescale, edit);
+    cue.endNanoseconds = movieTime(endTicks, timing.timescale, edit);
+    if (cue.startNanoseconds < 0 || cue.endNanoseconds <= cue.startNanoseconds) {
       ++load.skipped;
       continue;
     }
-    subtitles::Cue cue;
-    cue.startNanoseconds = toNanoseconds(entry.startTicks);
-    cue.endNanoseconds = toNanoseconds(endTicks);
     totalTextBytes += sample.text.size();
     cue.text = std::move(sample.text);
     load.cues.push_back(std::move(cue));
