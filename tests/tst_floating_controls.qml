@@ -20,7 +20,7 @@ Item {
         property real maximumVolume: 2
         property int seekStepSeconds: 5
     }
-    readonly property var playbackRates: ({ minimum: 0.25, maximum: 4, grid: 100 })
+    readonly property var playbackRates: ({ minimum: 0.25, maximum: 4, grid: 64 })
 
     component Command: QtObject {
         property string text: "Command"
@@ -47,6 +47,14 @@ Item {
         property real loopEnd: -1
         property url source: "file:///a.mp4"
         property var chapters: []
+        property var volumes: []
+        function snapVolumeToDetent(value) {
+            return value;
+        }
+        function setVolume(value) {
+            volumes.push(value);
+            volume = value;
+        }
         function beginScrub() {}
         function previewSeekTo(seconds) {}
         function endScrub(seconds) {
@@ -87,6 +95,20 @@ Item {
             player: Player {}
             actions: Actions {}
             onFocusReleaseRequested: picture.forceActiveFocus(Qt.OtherFocusReason)
+        }
+    }
+
+    Component {
+        id: rateComponent
+        Wam.RateSlider {
+            property var rates: []
+            width: 240
+            height: 26
+            rate: 1
+            onRateMoved: moved => {
+                rates.push(moved);
+                rate = moved;
+            }
         }
     }
 
@@ -247,6 +269,85 @@ Item {
             keyClick(Qt.Key_Escape);
             verify(picture.activeFocus);
             verify(!bar.interactionActive, "Escape lets go");
+        }
+
+        // A drag follows the pointer; only the arrow keys and VoiceOver step.
+        // Slider rounds a drag to `stepSize`, so neither slider may set it.
+        function distinct(values) {
+            return values.filter((value, index) => values.indexOf(value) === index).length;
+        }
+
+        // Presses at `from` (0..1 of the width) and drags right pixel by pixel.
+        function dragRight(slider, from, pixels) {
+            const x = slider.width * from;
+            mousePress(slider, x, slider.height / 2);
+            for (let i = 1; i <= pixels; ++i)
+                mouseMove(slider, x + i, slider.height / 2);
+            mouseRelease(slider, x + pixels, slider.height / 2);
+        }
+
+        function test_speedDragReachesEverySpeed() {
+            const slider = createTemporaryObject(rateComponent, root);
+            dragRight(slider, 0.5, 50);
+            verify(distinct(slider.rates) >= 40, distinct(slider.rates) + " speeds in a 50 px drag");
+            for (const wanted of [1.25, 1.5])
+                verify(slider.rates.some(rate => Math.abs(rate - wanted) <= 1 / 64), "a drag reaches " + wanted);
+        }
+
+        function test_speedKeysStepAQuarterOctave() {
+            const slider = createTemporaryObject(rateComponent, root);
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            fuzzyCompare(slider.rate, 1.19, 0.01);
+            for (let i = 0; i < 3; ++i)
+                keyClick(Qt.Key_Right);
+            fuzzyCompare(slider.rate, 2, 1 / 64);
+            for (let i = 0; i < 4; ++i)
+                keyClick(Qt.Key_Left);
+            fuzzyCompare(slider.rate, 1, 1 / 64);
+            fuzzyCompare(slider.value, 0.5, 0.01);
+        }
+
+        function test_volumeDragIsContinuous_data() {
+            return [{ tag: "bar", width: 660 }, { tag: "flyout", width: 500 }];
+        }
+        function test_volumeDragIsContinuous(data) {
+            bar.width = data.width;
+            const vertical = data.width < 560;
+            const slider = find(bar, item => item.orientation === (vertical ? Qt.Vertical : Qt.Horizontal)
+                && item.to === 2);
+            const across = slider.width / 2;
+            if (vertical) {
+                bar.flashVolume();
+                tryCompare(slider.parent, "opacity", 1);
+                mousePress(slider, across, 60);
+                for (let y = 59; y >= 30; --y)
+                    mouseMove(slider, across, y);
+                mouseRelease(slider, across, 30);
+            } else {
+                dragRight(slider, 0.2, 30);
+            }
+            verify(distinct(bar.player.volumes) >= 28, distinct(bar.player.volumes) + " levels in a 30 px drag");
+        }
+
+        function test_volumeKeysRunTheVolumeCommands_data() {
+            return [{ tag: "bar", width: 660, up: Qt.Key_Right, down: Qt.Key_Left, orientation: Qt.Horizontal },
+                    { tag: "flyout", width: 500, up: Qt.Key_Up, down: Qt.Key_Down, orientation: Qt.Vertical }];
+        }
+        function test_volumeKeysRunTheVolumeCommands(data) {
+            bar.width = data.width;
+            const slider = find(bar, item => item.orientation === data.orientation && item.to === 2);
+            if (data.width < 560) {
+                bar.flashVolume();
+                tryCompare(slider.parent, "opacity", 1);
+            }
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(data.up);
+            keyClick(data.up);
+            keyClick(data.down);
+            compare(bar.actions.volumeUp.count, 2);
+            compare(bar.actions.volumeDown.count, 1);
+            compare(bar.player.volumes.length, 0, "the commands change the level, not the slider");
         }
     }
 }

@@ -417,15 +417,17 @@ FocusScope {
             visible: !root.compact
             hoverEnabled: true
             focusPolicy: Qt.TabFocus
-            stepSize: 0.05
             Accessible.name: "Volume"
             Accessible.role: Accessible.Slider
             readonly property string accessibleValueText: root.formatVolume(root.player.volume) + (root.player.muted ? ", muted" : "")
             // The window's own Volume Up/Down commands: one 5% notch with the
-            // OSD, the same as the arrow keys and the wheel. Slider's built-in
-            // increase() would move the handle without changing the level.
+            // OSD, the same as the wheel. Slider's built-in increase() would
+            // move the handle without changing the level, and its `stepSize`
+            // would round a pointer drag to the notch as well.
             Accessible.onIncreaseAction: root.actions.volumeUp.trigger()
             Accessible.onDecreaseAction: root.actions.volumeDown.trigger()
+            Keys.onLeftPressed: root.actions.volumeDown.trigger()
+            Keys.onRightPressed: root.actions.volumeUp.trigger()
             Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Left
                 || event.key === Qt.Key_Right
             onMoved: {
@@ -589,15 +591,14 @@ FocusScope {
             to: root.maximumVolume
             hoverEnabled: true
             focusPolicy: Qt.TabFocus
-            stepSize: 0.05
             Accessible.name: "Volume"
             Accessible.role: Accessible.Slider
             readonly property string accessibleValueText: root.formatVolume(root.player.volume) + (root.player.muted ? ", muted" : "")
-            // The window's own Volume Up/Down commands: one 5% notch with the
-            // OSD, the same as the arrow keys and the wheel. Slider's built-in
-            // increase() would move the handle without changing the level.
+            // As the wide slider.
             Accessible.onIncreaseAction: root.actions.volumeUp.trigger()
             Accessible.onDecreaseAction: root.actions.volumeDown.trigger()
+            Keys.onUpPressed: root.actions.volumeUp.trigger()
+            Keys.onDownPressed: root.actions.volumeDown.trigger()
             Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Left
                 || event.key === Qt.Key_Right
             onMoved: {

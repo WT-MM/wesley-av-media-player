@@ -36,14 +36,14 @@ Slider {
     readonly property string accessibleValueText: Number(rate).toFixed(rate % 1 === 0 ? 0 : 2) + "×"
 
     // One keyboard or accessibility step is a quarter octave (1x -> 1.19x),
-    // so the presets' doublings are four steps apart.
+    // so the presets' doublings are four steps apart. Not `stepSize`: Slider
+    // rounds a pointer drag to that too, and most speeds would be out of reach.
     function step(direction) {
-        rateMoved(rateForTravel(Math.max(0, Math.min(1, travelForRate(rate) + direction * stepSize))));
+        rateMoved(rateForTravel(Math.max(0, Math.min(1, travelForRate(rate) + direction / 16))));
     }
 
     from: 0
     to: 1
-    stepSize: 0.0625
     hoverEnabled: true
     focusPolicy: Qt.TabFocus
     Accessible.role: Accessible.Slider
@@ -53,6 +53,8 @@ Slider {
     // skip/volume shortcuts.
     Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Left
         || event.key === Qt.Key_Right || event.key === Qt.Key_Up || event.key === Qt.Key_Down
+    Keys.onLeftPressed: step(-1)
+    Keys.onRightPressed: step(1)
 
     onMoved: {
         const moved = rateForTravel(value);
