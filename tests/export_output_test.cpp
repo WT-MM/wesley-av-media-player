@@ -700,6 +700,32 @@ void oversized() {
   saves(largest, "4096\n2160\n", "4K as H.264");
 }
 
+// 11. Music whose only picture is its cover.
+void coverArt() {
+  const fs::path cover = make("cover.png", {"-f", "lavfi", "-i", "color=red:s=200x200:d=1",
+      "-frames:v", "1"});
+  const fs::path song = make("song.m4a", {"-f", "lavfi", "-i", "sine=440:d=6", "-i", cover.string(),
+      "-map", "0", "-map", "1", "-c:a", "aac", "-c:v", "copy", "-disposition:v:0", "attached_pic"});
+  for (const auto& [format, codec] : {std::pair{ExportFormat::Mp4H264, "aac\n"},
+                                      std::pair{ExportFormat::Mp4Hevc, "aac\n"},
+                                      std::pair{ExportFormat::WebmVp9, "opus\n"},
+                                      std::pair{ExportFormat::MkvCopy, "aac\n"}}) {
+    EditOptions options;
+    options.input = song;
+    options.format = format;
+    options.output = directory / (std::string("song-out") + wam::exportFormatExtension(format));
+    options.in_seconds = 1.0;
+    options.out_seconds = 4.0;
+    const std::string what = "music with a cover, format " + std::to_string(static_cast<int>(format));
+    const auto result = exportClip(options);
+    expect(result.succeeded, what + " exports: " + result.message);
+    if (!result.succeeded) continue;
+    expect(probe(options.output, "stream=codec_name") == codec, what + ": sound alone");
+    expect(near(duration(options.output), 3.0, 0.1), what + ": length");
+    expect(near(pitch(options.output), 440.0, 15.0), what + ": the song");
+  }
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
@@ -710,6 +736,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"chapters", chapters},
     {"turned", turned},
     {"oversized", oversized},
+    {"cover_art", coverArt},
 };
 
 }  // namespace

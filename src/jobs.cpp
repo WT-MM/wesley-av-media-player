@@ -837,7 +837,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     // through it. `-filter_complex` and `-filter:v` are mutually exclusive,
     // which is why this branch builds the whole chain itself.
     std::ostringstream chain;
-    chain << "[0:v]" << pictureTiming(window, lead, speed);
+    chain << "[0:V:0]" << pictureTiming(window, lead, speed);
     chain << pictureShape(o) << pictureRetime(lead, speed) << ','
           << "fps=" << kGifFramesPerSecond << ":start_time=0,"
           // Scale AFTER the crop, never before: cropping a scaled frame would
@@ -853,7 +853,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     return command;
   }
 
-  args.insert(args.end(), {"-map", "0:v:0?"});
+  // V is video without cover art, which MP4 refuses as a picture track.
+  args.insert(args.end(), {"-map", "0:V:0?"});
 
   // Chapters keep the source's length and spacing unless FFmpeg cuts them at
   // an output -t, and in MP4 they are a track, so a five second clip of a film

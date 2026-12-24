@@ -172,7 +172,7 @@ int main(int argc, char** argv) {
     const std::vector<std::string> expected_default = {
         "-hide_banner", "-loglevel", "warning", "-nostdin", "-y",
         "-ss", "2", "-t", "6", "-i", "/tmp/a file.mov",
-        "-map", "0:v:0?", "-map", "0:a:0?",
+        "-map", "0:V:0?", "-map", "0:a:0?",
         "-filter:v",
         "trim=end=6,setpts=if(gte(T\\,6-0.0005)*gt("
         "(6-if(isnan(FR)\\,0.04\\,1/FR)*2)-PREV_INT\\,0.002)\\,"
