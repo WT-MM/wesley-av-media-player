@@ -637,6 +637,69 @@ void turned() {
          "the sheet hears that a flipped picture cannot be copied");
 }
 
+// 10. Pictures larger than the H.264 encoder takes.
+void oversized() {
+  const auto clip = [](int width, int height) {
+    const std::string size = std::to_string(width) + "x" + std::to_string(height);
+    return make("large-" + size + ".mp4", {"-f", "lavfi", "-i",
+        "color=gray:s=" + size + ":r=5:d=1", "-c:v", "mpeg4"});
+  };
+  const auto open = [](PlayerController& controller, const fs::path& file, int width, int height) {
+    hold(controller, file, 1.0);
+    Access::setVideoFacts(controller, {{width, 1}, {height, 1}});
+  };
+  const auto saves = [](PlayerController& controller, const std::string& size, const char* what) {
+    const fs::path out = directory / ("large" + controller.exportFileSuffix().toStdString());
+    expect(controller.exportObstacle().isEmpty(), std::string(what) + ": nothing is in the way");
+    expect(exportFrom(controller, out),
+           std::string(what) + " saves: " + controller.lastError().toStdString());
+    const std::string found = probe(out, "stream=width,height", "v:0");
+    expect(found == size, std::string(what) + ": size " + found);
+  };
+  const auto refuses = [](PlayerController& controller, const QString& size, const char* what) {
+    const fs::path out = directory / "refused.mp4";
+    int asked = 0;
+    const auto connection = QObject::connect(
+        &controller, &PlayerController::exportSelectionRequested, [&] { ++asked; });
+    controller.exportSelection();
+    QObject::disconnect(connection);
+    expect(asked == 0 && !exportFrom(controller, out) && !fs::exists(out),
+           std::string(what) + " is refused before the save dialog");
+    expect(controller.lastError().contains(size) &&
+               controller.lastError().contains(QStringLiteral("HEVC")) &&
+               controller.exportObstacle() == controller.lastError(),
+           std::string(what) + ": the size and a preset that works are named: " +
+               controller.lastError().toStdString());
+  };
+  const fs::path wide = clip(5120, 2880);
+  PlayerController controller;
+  open(controller, wide, 5120, 2880);
+  refuses(controller, QStringLiteral("5120 × 2880"), "5K as H.264");
+  int changes = 0;
+  QObject::connect(&controller, &PlayerController::exportObstacleChanged, [&] { ++changes; });
+  controller.setExportFormat(static_cast<int>(ExportFormat::Mp4Hevc));
+  expect(changes > 0, "the sheet hears that HEVC takes it");
+  saves(controller, "5120\n2880\n", "5K as HEVC");
+  controller.setExportFormat(static_cast<int>(ExportFormat::MkvCopy));
+  saves(controller, "5120\n2880\n", "5K copied");
+  controller.setExportSpeed(2.0);
+  refuses(controller, QStringLiteral("5120 × 2880"), "5K re-encoded into MKV");
+  controller.setExportSpeed(1.0);
+  controller.setExportFormat(static_cast<int>(ExportFormat::Mp4H264));
+  controller.setCrop(0.0, 0.0, 0.8, 1.0);
+  saves(controller, "4096\n2880\n", "5K cropped to 4096");
+  // On its side, that crop takes from the short side.
+  controller.rotateVideo(1);
+  refuses(controller, QStringLiteral("2304 × 5120"), "5K turned on its side and cropped");
+
+  PlayerController tall;
+  open(tall, clip(2160, 4098), 2160, 4098);
+  refuses(tall, QStringLiteral("2160 × 4098"), "a tall picture");
+  PlayerController largest;
+  open(largest, clip(4096, 2160), 4096, 2160);
+  saves(largest, "4096\n2160\n", "4K as H.264");
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
@@ -646,6 +709,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"tracks", tracks},
     {"chapters", chapters},
     {"turned", turned},
+    {"oversized", oversized},
 };
 
 }  // namespace

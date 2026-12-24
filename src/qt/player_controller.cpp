@@ -233,6 +233,11 @@ PlayerController::PlayerController(QObject *parent)
                             &PlayerController::volumeChanged,
                             &PlayerController::rateChanged})
     connect(this, signal, this, [this] { noteFileMemoryChange(); });
+  for (const auto signal : {&PlayerController::exportFormatChanged,
+                            &PlayerController::exportStreamCopiesChanged,
+                            &PlayerController::cropChanged,
+                            &PlayerController::videoDisplaySizeChanged})
+    connect(this, signal, this, &PlayerController::exportObstacleChanged);
 }
 
 PlayerController::~PlayerController() {
@@ -2281,12 +2286,70 @@ void PlayerController::setTrimOut(double seconds) {
 }
 
 // Out at 0 means "to the end" only while the length is unknown.
-bool PlayerController::refuseEmptySelection() {
-  if (trim_out_ > trim_in_ + 0.001 || (trim_out_ <= 0.0 && duration_ <= 0.0))
+bool PlayerController::refuseUnexportable() {
+  const bool selected =
+      trim_out_ > trim_in_ + 0.001 || (trim_out_ <= 0.0 && duration_ <= 0.0);
+  const QString reason =
+      selected ? exportObstacle()
+               : QStringLiteral("The selection is empty: In and Out are at the same "
+                                "place. Move one of them, then export again.");
+  if (reason.isEmpty())
     return false;
-  showError(QStringLiteral("The selection is empty: In and Out are at the same "
-                           "place. Move one of them, then export again."));
+  showError(reason);
   return true;
+}
+
+::wam::EditOptions PlayerController::exportEdits() const {
+  ::wam::EditOptions edits;
+  // Export retiming is its own decision: Quick Edit owns an explicit export
+  // speed that starts at 1x, and the live viewing rate (rate_) never reaches
+  // this path, so reviewing a clip at 2x does not ship a 2x cut.
+  edits.speed = export_speed_;
+  edits.preserve_pitch = export_preserve_pitch_;
+  edits.format = export_format_;
+  edits.crop = crop_;
+  edits.rotation = video_rotation_;
+  edits.flip_horizontal = video_flip_h_;
+  edits.flip_vertical = video_flip_v_;
+  return edits;
+}
+
+QString PlayerController::exportObstacle() const {
+  const int limit = ::wam::exportMaximumSide(exportEdits());
+  if (limit == 0)
+    return {};
+  // The encoder counts stored pixels, which an anamorphic picture has fewer
+  // or more of than it shows. The shown size stands in until a player has
+  // stated the stored one.
+  std::int64_t width = 0, height = 0;
+  int turn = video_rotation_;
+  if (nativeRouteActive()) {
+    if (const auto descriptor = native_->mediaDescriptor(); descriptor && descriptor->selectedVideo)
+      for (const auto &track : descriptor->tracks)
+        if (track.id == *descriptor->selectedVideo && track.video) {
+          width = track.video->codedWidth;
+          height = track.video->codedHeight;
+          turn += track.video->rotationDegrees;
+        }
+  } else if (engineReady()) {
+    width = mpv_.intProperty("video-params/w").value_or(0);
+    height = mpv_.intProperty("video-params/h").value_or(0);
+    turn += static_cast<int>(mpv_.intProperty("video-dec-params/rotate").value_or(0));
+  }
+  if (width <= 0 || height <= 0) {
+    width = std::llround(video_display_size_.width());
+    height = std::llround(video_display_size_.height());
+  } else if (turn % 180 != 0) {
+    std::swap(width, height);
+  }
+  // Rounded as wam::cropFilter rounds.
+  width = static_cast<std::int64_t>(static_cast<double>(width) * crop_.width / 2) * 2;
+  height = static_cast<std::int64_t>(static_cast<double>(height) * crop_.height / 2) * 2;
+  if (std::max(width, height) <= limit)
+    return {};
+  return QStringLiteral("This picture is %1 × %2, and the H.264 encoder takes at most %3 "
+                        "pixels a side. Choose MP4 · HEVC, or crop the picture smaller.")
+      .arg(width).arg(height).arg(limit);
 }
 
 void PlayerController::setExportSpeed(double speed) {
@@ -2321,14 +2384,7 @@ int PlayerController::exportFormat() const {
 bool PlayerController::exportStreamCopies() const {
   // Asked of the same predicate the export itself will use, with the same
   // inputs, so the sheet can never promise a copy the encoder then declines.
-  ::wam::EditOptions probe;
-  probe.format = export_format_;
-  probe.speed = export_speed_;
-  probe.crop = crop_;
-  probe.rotation = video_rotation_;
-  probe.flip_horizontal = video_flip_h_;
-  probe.flip_vertical = video_flip_v_;
-  return ::wam::exportUsesStreamCopy(probe);
+  return ::wam::exportUsesStreamCopy(exportEdits());
 }
 
 void PlayerController::setExportFormat(int format) {
@@ -2389,7 +2445,7 @@ void PlayerController::exportSelection() {
         "Wait for caption generation to finish before exporting."));
     return;
   }
-  if (exporting() || refuseEmptySelection())
+  if (exporting() || refuseUnexportable())
     return;
   emit exportSelectionRequested(trim_in_, trim_out_);
 }
@@ -2406,7 +2462,7 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
         "Wait for caption generation to finish before exporting."));
     return;
   }
-  if (exporting() || refuseEmptySelection())
+  if (exporting() || refuseUnexportable())
     return;
 
   const auto input = localPath(source_);
@@ -2443,21 +2499,10 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
     return;
   }
 
-  ::wam::EditOptions options;
+  ::wam::EditOptions options = exportEdits();
   options.input = *input;
   options.in_seconds = trim_in_;
   options.out_seconds = trim_out_;
-  // Export retiming is its own decision: Quick Edit owns an explicit export
-  // speed that starts at 1x, and the live viewing rate (rate_) never reaches
-  // this path, so reviewing a clip at 2x does not ship a 2x cut.
-  options.speed = export_speed_;
-  options.preserve_pitch = export_preserve_pitch_;
-  options.prefer_hardware_encoder = true;
-  options.format = export_format_;
-  options.crop = crop_;
-  options.rotation = video_rotation_;
-  options.flip_horizontal = video_flip_h_;
-  options.flip_vertical = video_flip_v_;
   // The list is in file order, like FFmpeg's. In a transport stream with
   // several programs it holds only the playing one's tracks, so a later
   // program would need mapping by stream id instead.

@@ -180,6 +180,9 @@ class PlayerController final : public QObject,
   // i.e. MKV at 1x with no crop. Drives the sheet's "fast copy" note.
   Q_PROPERTY(bool exportStreamCopies READ exportStreamCopies NOTIFY
                  exportStreamCopiesChanged)
+  // Why the chosen format cannot take this picture, and which one can; empty
+  // when it can.
+  Q_PROPERTY(QString exportObstacle READ exportObstacle NOTIFY exportObstacleChanged)
   // The crop rectangle in normalized source coordinates. Four scalars rather
   // than one QRectF: QML binds them individually anyway, and this keeps the
   // change notifications as coarse as the edit actually is (one signal for
@@ -319,6 +322,7 @@ public:
   [[nodiscard]] double trimOut() const { return trim_out_; }
   [[nodiscard]] double exportSpeed() const { return export_speed_; }
   [[nodiscard]] int exportFormat() const;
+  [[nodiscard]] QString exportObstacle() const;
   [[nodiscard]] bool exportStreamCopies() const;
   [[nodiscard]] double cropX() const { return crop_.x; }
   [[nodiscard]] double cropY() const { return crop_.y; }
@@ -566,6 +570,7 @@ signals:
   void exportPreservePitchChanged();
   void exportFormatChanged();
   void exportStreamCopiesChanged();
+  void exportObstacleChanged();
   void cropChanged();
   void exportingChanged();
   void exportStatusChanged();
@@ -956,8 +961,11 @@ private:
   // be pure interruption. QML surfaces this as a transient toast.
   void setLastNotice(const QString &notice) override;
   void setExportStatus(const QString &status);
-  // Shows an error and returns true when In and Out select nothing.
-  bool refuseEmptySelection();
+  // Shows an error and returns true when In and Out select nothing, or the
+  // chosen format cannot take the picture.
+  bool refuseUnexportable();
+  // The export's edits, as the sheet has them. No paths or times.
+  [[nodiscard]] ::wam::EditOptions exportEdits() const;
   void beginExportJob(std::filesystem::path output,
                       std::filesystem::path staging);
   // Ends the export job, removing its staging file unless it was committed.

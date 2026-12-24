@@ -43,6 +43,8 @@ FocusScope {
     // "near-instant, loses nothing" while silently re-encoding would be the
     // one genuinely misleading thing this section could do.
     function formatNote() {
+        if (sheet.player.exportObstacle)
+            return sheet.player.exportObstacle;
         // What a re-encode does with the source's other tracks.
         const leavesOut = " Uses the audio track that is playing; other audio tracks" + (sheet.player.exportSpeed === 1 ? " and subtitles" : ", subtitles and chapters") + " are left out.";
         switch (sheet.player.exportFormat) {
@@ -478,7 +480,7 @@ FocusScope {
                 selectedColor: sheet.accentColor
                 hoverColor: sheet.accentColor
                 selected: true
-                enabled: sheet.player.exporting || (sheet.player.hasMedia && !sheet.player.captioning)
+                enabled: sheet.player.exporting || (sheet.player.hasMedia && !sheet.player.captioning && !sheet.player.exportObstacle)
                 onClicked: {
                     if (sheet.player.exporting)
                         sheet.player.cancelExport();

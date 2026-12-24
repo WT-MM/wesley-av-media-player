@@ -594,6 +594,17 @@ bool exportUsesStreamCopy(const EditOptions& options) {
          !options.flip_horizontal && !options.flip_vertical;
 }
 
+int exportMaximumSide(const EditOptions& options) {
+#ifdef __APPLE__
+  if (options.format == ExportFormat::Mp4H264 ||
+      (options.format == ExportFormat::MkvCopy && !exportUsesStreamCopy(options)))
+    return 4096;
+#else
+  (void)options;
+#endif
+  return 0;
+}
+
 std::string cropFilter(const CropRect& crop) {
   if (!crop.active()) return {};
   // The rectangle is clamped into the frame here rather than trusted from the
