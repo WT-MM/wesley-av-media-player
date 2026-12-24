@@ -1374,6 +1374,10 @@ void MacWindowChrome::setFloatOnTop(bool floating) {
 }
 
 void MacWindowChrome::setTheaterDim(bool enabled, qreal opacity) {
+  // The command and its checkmark still run in a parked test window. Its
+  // physical overlays would cover every display on the host.
+  if (const TestSeams *seams = testSeams(); seams && seams->background && seams->allWindowGeometry)
+    return;
   if (theaterDim_ == nullptr) {
     if (!enabled)
       return; // Nothing built, nothing to take down.

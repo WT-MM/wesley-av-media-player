@@ -759,18 +759,21 @@ void WindowManager::showPreferences() {
     QQmlComponent component(&engine_, QStringLiteral("Wam"),
                             QStringLiteral("PreferencesWindow"));
     preferences_ = qobject_cast<QWindow *>(component.create(engine_.rootContext()));
-    installKeptInTreeFactory(preferences_);
     if (preferences_ == nullptr) {
       qWarning() << "WAM could not create the Preferences window:"
                  << component.errorString();
       return;
     }
+    installKeptInTreeFactory(preferences_);
   }
   // A quiet seam launch (WAM_TEST_BACKGROUND) parks Preferences beside the
   // parked player and never asks for activation, so a scripted round that
   // opens it takes no focus and covers nothing on the live user's screen.
   if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
+    if (seams->geometry)
+      preferences_->setPosition(seams->geometry->topLeft());
     preferences_->show();
+    preferences_->lower();
     // After the show: AppKit constrains a frame onto the screen when it is
     // ordered in, so the park is applied (and re-applied) once it is up.
     if (seams->geometry) {
@@ -785,14 +788,6 @@ void WindowManager::showPreferences() {
     return;
   }
   preferences_->show();
-#if defined(Q_OS_MACOS)
-  // Same rule as PlayerWindow::raiseWindow: a background test launch must
-  // never activate the app.
-  if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
-    ::wam::macos_window_chrome::orderFrontWithoutActivating(preferences_);
-    return;
-  }
-#endif
   preferences_->raise();
   preferences_->requestActivate();
 }
