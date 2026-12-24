@@ -199,12 +199,20 @@ class BackgroundJob {
   BackgroundJob& operator=(const BackgroundJob&) = delete;
 
   bool start(std::string label, ProcessCommand command);
+  // Runs buildExportProcess(ffmpeg, options) and succeeds only when
+  // options.output is complete: it opens again and is as long as the
+  // selection. A source that stops part-way fails here.
+  bool startExport(std::string label, std::filesystem::path ffmpeg,
+                   EditOptions options);
   bool running() const { return state_.load() == State::Running; }
   bool succeeded() const { return finished() && exit_code_.load() == 0; }
   bool finished() const { return state_.load() == State::Finished; }
   // -1 until finished, and when the worker could not be started.
   int exitCode() const { return exit_code_.load(); }
   std::string label() const;
+  // Why the last startExport failed, in words for the user. Empty when there
+  // is nothing more to say than the exit code.
+  std::string message() const;
   void cancel() noexcept;
   void wait();
   void reset();
@@ -225,6 +233,7 @@ class BackgroundJob {
   std::atomic<int> exit_code_{-1};
   mutable std::mutex label_mutex_;
   std::string label_;
+  std::string message_;
 };
 
 // Every external file WAM launches or loads is located through one ordered

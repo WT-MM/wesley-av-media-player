@@ -2467,8 +2467,8 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
 
   try {
     export_job_.reset();
-    const bool started = export_job_.start(
-        "Video export", ::wam::buildExportProcess(ffmpeg, options));
+    const bool started =
+        export_job_.startExport("Video export", ffmpeg, options);
     if (!started) {
       ::wam::removeExportStagingFile(staging);
       showError(QStringLiteral("Another video export is already running."));
@@ -2669,6 +2669,7 @@ void PlayerController::pollBackgroundWork() {
   if (export_ && export_job_.finished()) {
     const bool succeeded = export_job_.succeeded();
     const int exit_code = export_job_.exitCode();
+    const QString reason = fromUtf8(export_job_.message());
     export_job_.wait();
     export_job_.reset();
     ExportJob job = *export_;
@@ -2705,10 +2706,12 @@ void PlayerController::pollBackgroundWork() {
       endExportJob();
       setExportStatus(QStringLiteral("Export failed."));
       showError(
-          QStringLiteral(
-              "Video export failed (media tool exit code %1). Check that the "
-              "destination is writable and the source contains playable media.")
-              .arg(exit_code));
+          !reason.isEmpty()
+              ? reason
+              : QStringLiteral("Video export failed (media tool exit code %1). "
+                               "Check that the destination is writable and the "
+                               "source contains playable media.")
+                    .arg(exit_code));
     }
   }
 

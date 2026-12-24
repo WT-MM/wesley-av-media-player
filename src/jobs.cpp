@@ -5,6 +5,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <optional>
 #include <sstream>
@@ -383,8 +384,10 @@ int runWindowsChild(const detail::CancellationFlag& cancellation,
   return cancellation_started ? 130 : static_cast<int>(exit_code);
 }
 
+// Nothing is captured here yet: `output` stays empty.
 int runProcessCommand(const detail::CancellationFlag& cancellation,
-                      const ProcessCommand& command) {
+                      const ProcessCommand& command,
+                      std::string* /*output*/ = nullptr) {
   if (command.executable.empty()) return ERROR_FILE_NOT_FOUND;
   const auto executable = resolveWindowsExecutable(command.executable);
   std::wstring command_line = quoteWindowsArgument(executable.wstring());
@@ -399,8 +402,25 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
 
 #else
 
+// Appends what is waiting in a nonblocking pipe, keeping the last megabyte.
+void drainPipe(int pipe, std::string& output) {
+  constexpr std::size_t kMaximumOutput = 1 << 20;
+  std::array<char, 4096> buffer;
+  for (;;) {
+    const ssize_t count = read(pipe, buffer.data(), buffer.size());
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) return;
+    output.append(buffer.data(), static_cast<std::size_t>(count));
+    if (output.size() > 2 * kMaximumOutput)
+      output.erase(0, output.size() - kMaximumOutput);
+  }
+}
+
+// Runs one tool to its end. With `output`, everything it printed (both
+// streams) is collected there; otherwise it inherits this process's streams.
 int runProcessCommand(const detail::CancellationFlag& cancellation,
-                      const ProcessCommand& command) {
+                      const ProcessCommand& command,
+                      std::string* output = nullptr) {
   if (cancellation.requested()) return 130;
   if (command.executable.empty()) return ENOENT;
 
@@ -414,10 +434,27 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
   for (auto& value : storage) arguments.push_back(value.data());
   arguments.push_back(nullptr);
 
+  struct Pipe {
+    int ends[2] = {-1, -1};
+    ~Pipe() {
+      for (const int end : ends)
+        if (end >= 0) close(end);
+    }
+  } captured;
+  if (output && (pipe(captured.ends) != 0 ||
+                 fcntl(captured.ends[0], F_SETFL, O_NONBLOCK) != 0))
+    return errno ? errno : 1;
+
   const pid_t child = fork();
   if (child < 0) return errno ? errno : 1;
   if (child == 0) {
     if (setpgid(0, 0) != 0) _exit(125);
+    if (output) {
+      dup2(captured.ends[1], STDOUT_FILENO);
+      dup2(captured.ends[1], STDERR_FILENO);
+      close(captured.ends[0]);
+      close(captured.ends[1]);
+    }
     execvp(arguments.front(), arguments.data());
     _exit(errno == ENOENT ? 127 : 126);
   }
@@ -436,9 +473,13 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
     }
     int operator()(const ChildLost& lost) const { return lost.error; }
   };
-  return std::visit(
-      ExportExitCode{cancellation},
-      superviseChildGroup(child, cancellation, kGracefulShutdownTimeout, {}));
+  const auto outcome = superviseChildGroup(
+      child, cancellation, kGracefulShutdownTimeout, [&] {
+        if (output) drainPipe(captured.ends[0], *output);
+        return false;
+      });
+  if (output) drainPipe(captured.ends[0], *output);
+  return std::visit(ExportExitCode{cancellation}, outcome);
 }
 
 #endif
@@ -845,9 +886,105 @@ void removeExportStagingFile(const std::filesystem::path& staging) noexcept {
   std::filesystem::remove(staging, ignored);
 }
 
+namespace {
+
+// "1:02:03" / "2:03", rounded down like the sheet's own times.
+std::string clockTime(double seconds) {
+  const long total = static_cast<long>(std::max(0.0, seconds));
+  char text[32];
+  if (total >= 3600)
+    std::snprintf(text, sizeof(text), "%ld:%02ld:%02ld", total / 3600,
+                  total / 60 % 60, total % 60);
+  else
+    std::snprintf(text, sizeof(text), "%ld:%02ld", total / 60, total % 60);
+  return text;
+}
+
+// The container duration in the text `ffmpeg -i` prints, or -1.
+double printedDuration(const std::string& text) {
+  int hours = 0, minutes = 0;
+  double seconds = 0.0;
+  const auto at = text.find("Duration: ");
+  if (at == std::string::npos ||
+      std::sscanf(text.c_str() + at, "Duration: %d:%d:%lf", &hours, &minutes,
+                  &seconds) != 3)
+    return -1.0;
+  return hours * 3600.0 + minutes * 60.0 + seconds;
+}
+
+// Runs one export and judges it by the file it wrote. FFmpeg exits 0 when the
+// source stops early (a pulled drive, a cut-short download): it closes the
+// output with whatever it had read. -xerror is not the answer to that. It
+// also refuses a source with a single damaged packet, which exports at full
+// length today, and it still misses a cut-short Matroska, AVI or MP3.
+int runExport(const detail::CancellationFlag& cancellation,
+              const std::filesystem::path& ffmpeg, const EditOptions& options,
+              std::string& message) {
+  std::string log;
+  const int code = runProcessCommand(
+      cancellation, buildExportProcess(ffmpeg, options), &log);
+  if (code != 0) return code;
+#ifndef _WIN32  // No captured output there yet, so nothing to judge by.
+  std::string reopened;
+  // Exits 1 for want of an output file; what it prints is the answer.
+  runProcessCommand(cancellation,
+                    {ffmpeg, {"-hide_banner", "-nostdin", "-i",
+                              pathArgument(options.output)}},
+                    &reopened);
+  if (cancellation.requested()) return 130;
+  const double length = printedDuration(reopened);
+  if (length <= 0.0) {
+    message = "The exported file has no playable content, so it was not saved.";
+    return 1;
+  }
+  const double speed = std::clamp(options.speed, 0.0625, 16.0);
+  double expected = std::max(0.0, options.out_seconds - options.in_seconds) / speed;
+  if (options.format == ExportFormat::Gif)
+    expected = std::min(expected, kGifMaximumOutputSeconds);
+  const bool read_failed =
+      log.find("Error during demuxing") != std::string::npos ||
+      log.find("File ended prematurely") != std::string::npos;
+  // Containers round their length and their tracks rarely end together, so a
+  // small shortfall alone means nothing.
+  const double tolerance =
+      read_failed ? 0.25 : std::clamp(expected * 0.01, 1.0, 5.0);
+  if (expected > 0.0 ? length < expected - tolerance : read_failed) {
+    const std::string reached =
+        clockTime(options.in_seconds + length * speed);
+    message = "The source could not be read past " + reached +
+              ", so the export was not saved. Check that its drive is "
+              "connected and that the file is complete, or set Out before " +
+              reached + " to export the part that can be read.";
+    return 1;
+  }
+#endif
+  return 0;
+}
+
+}  // namespace
+
 BackgroundJob::~BackgroundJob() {
   cancel();
   wait();
+}
+
+bool BackgroundJob::startExport(std::string label, std::filesystem::path ffmpeg,
+                                EditOptions options) {
+  return startWorker(
+      std::move(label),
+      [this, ffmpeg = std::move(ffmpeg), options = std::move(options)](
+          const detail::CancellationFlag& cancellation) {
+        std::string message;
+        const int code = runExport(cancellation, ffmpeg, options, message);
+        std::lock_guard lock(label_mutex_);
+        message_ = std::move(message);
+        return code;
+      });
+}
+
+std::string BackgroundJob::message() const {
+  std::lock_guard lock(label_mutex_);
+  return message_;
 }
 
 bool BackgroundJob::start(std::string label, ProcessCommand command) {
@@ -874,6 +1011,7 @@ bool BackgroundJob::startWorker(
   {
     std::lock_guard lock(label_mutex_);
     label_ = std::move(label);
+    message_.clear();
   }
   state_.store(State::Running, std::memory_order_release);
   try {
@@ -919,6 +1057,7 @@ void BackgroundJob::reset() {
   exit_code_ = -1;
   std::lock_guard lock(label_mutex_);
   label_.clear();
+  message_.clear();
 }
 
 static std::filesystem::path executablePath(const char* argv0) {

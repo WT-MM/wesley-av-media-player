@@ -639,6 +639,16 @@ if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE)
   endif()
   add_test(NAME export_duration COMMAND wam_export_integration_test
     "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}")
+  if(APPLE)
+    add_executable(wam_export_output_test export_output_test.cpp)
+    target_link_libraries(wam_export_output_test PRIVATE
+      wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+    foreach(export_case IN ITEMS cut_short)
+      add_test(NAME export_${export_case} COMMAND wam_export_output_test
+        "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}" ${export_case})
+      set_tests_properties(export_${export_case} PROPERTIES TIMEOUT 300)
+    endforeach()
+  endif()
 endif()
 
 if(APPLE)
