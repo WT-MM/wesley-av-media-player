@@ -150,6 +150,12 @@ void testSelection() {
       R"("vcodec":"avc1","acodec":"mp4a","height":360}]})";
   expect(yt::selectFormats(R"({"id":"aaaaaaaaaaa")" + one_format, 1080).has_value(),
          "a valid id with one format selects");
+  const auto chaptered = yt::selectFormats(
+      R"({"id":"aaaaaaaaaaa","chapters":[{"start_time":4,"title":"Café"},{"start_time":0,"title":"Intro"},)"
+      R"({"start_time":4,"title":"Duplicate"},{"title":"Missing start"}])" + one_format, 1080);
+  expect(chaptered && chaptered->chapters.size() == 2 &&
+         chaptered->chapters[0].title == "Intro" && chaptered->chapters[1].title == "Café" &&
+         chaptered->chapters[1].startNanoseconds == 4000000000LL, "usable stream chapters in timeline order");
   for (const char *bad_id : {"../../../xx", "", "aaaaaaaaaa/"}) {
     error.clear();
     expect(!yt::selectFormats(QByteArray(R"({"id":")") + bad_id + '"' + one_format, 1080, &error) &&
@@ -245,6 +251,8 @@ void testArguments() {
       QStringLiteral("--no-playlist"), QStringLiteral("--no-warnings"),
       QStringLiteral("https://www.youtube.com/watch?v=jNQXAC9IVRw")};
   expect(resolve(QString()) == off_resolve, "off: resolve arguments unchanged");
+  expect(download({}).contains(QStringLiteral("--embed-chapters")),
+         "the cached file carries the resolved video's chapters");
   expect(!download(QString()).contains(QStringLiteral("--cookies-from-browser")) &&
              download(QString()).first() == QStringLiteral("--ignore-config"),
          "off: no cookie flag in the download");

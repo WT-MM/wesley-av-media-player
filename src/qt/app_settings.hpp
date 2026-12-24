@@ -106,7 +106,8 @@ public:
   [[nodiscard]] static QStringList youtubeCookieBrowsers();
   [[nodiscard]] bool autoAdvance() const;
   [[nodiscard]] QStringList recentFiles() const;
-  void noteRecentFile(const QString &path);
+  void noteRecentFile(const QString &path, const QString &title = {});
+  Q_INVOKABLE QString recentTitle(const QString &path) const;
   Q_INVOKABLE void clearRecentFiles();
   // Whether an Open Recent row is worth enabling. Paths under /Volumes
   // (external and network mounts) are assumed present rather than stat()ed

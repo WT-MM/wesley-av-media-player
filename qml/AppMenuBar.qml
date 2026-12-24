@@ -103,7 +103,7 @@ Platform.MenuBar {
                     const item = recentSlots[i];
                     const path = i < files.length ? files[i] : "";
                     item.visible = path.length > 0;
-                    item.text = path.length > 0 ? path.substring(path.lastIndexOf("/") + 1) : "";
+                    item.text = path.length > 0 ? appSettings.recentTitle(path) : "";
                     item.enabled = path.length > 0 && appSettings.recentFileAvailable(path);
                 }
                 clearRecentItem.enabled = files.length > 0;

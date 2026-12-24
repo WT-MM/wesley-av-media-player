@@ -7,6 +7,7 @@
 // The QProcess/cache/settings half lives in youtube_service.*.
 
 #include "state_store.hpp"
+#include "media/chapters.hpp"
 
 #include <QByteArray>
 #include <QIODevice>
@@ -50,6 +51,7 @@ struct Selection {
   QString title;
   double durationSeconds = 0.0;
   bool live = false;
+  std::vector<media::chapters::Chapter> chapters;
   // The stream mpv opens: a video-only format (with `audio*` below), a
   // combined format, or for audio-only content an audio format.
   QString primaryFormatId;

@@ -322,6 +322,17 @@ bool PlayerController::open(const QUrl &source) {
     return false;
   if (open_interceptor_ && open_interceptor_(source))
     return true;
+  opening_resolved_.reset();
+  return openPlayable(source);
+}
+
+bool PlayerController::openResolved(ResolvedMedia media) {
+  const QUrl playable = media.playable;
+  opening_resolved_ = std::move(media);
+  return openPlayable(playable);
+}
+
+bool PlayerController::openPlayable(const QUrl &source) {
   // A live scroll sweep belongs to the media being replaced; its settle must
   // not seek the next file to the old target.
   cancelScrollGesture();
@@ -2986,8 +2997,14 @@ void PlayerController::updateSource(const QUrl &source) {
   cancelCaptionsForMediaChange(source);
 
   const bool had_media = hasMedia();
-  if (source_ == source)
+  const bool openingResolved = opening_resolved_ && !source.isEmpty() &&
+      sourceIdentity(opening_resolved_->playable) == sourceIdentity(source);
+  if (source_ == source && !openingResolved)
     return;
+  if (openingResolved)
+    resolved_ = std::exchange(opening_resolved_, std::nullopt);
+  else if (!resolved_ || sourceIdentity(source) != sourceIdentity(resolved_->playable))
+    resolved_.reset();
   source_ = source;
   if (source_.isEmpty())
     setMediaPhase(MediaEmpty{});
@@ -2996,7 +3013,10 @@ void PlayerController::updateSource(const QUrl &source) {
   resetSubtitlesForMediaChange();
   // The file's chapters are read whichever route ends up playing it; mpv's
   // own list arrives separately (refreshEngineChapters).
-  chapters_->reset(source_.isEmpty() ? std::nullopt : localPath(source_));
+  if (resolved_ && !resolved_->chapters.empty())
+    chapters_->reset(std::nullopt, resolved_->chapters);
+  else
+    chapters_->reset(source_.isEmpty() ? std::nullopt : localPath(source_));
   resetAudioTracksForMediaChange();
   clearAbLoop();
   setSubtitleDelay(0.0);
@@ -3012,21 +3032,8 @@ void PlayerController::updateSource(const QUrl &source) {
   }
 }
 
-void PlayerController::setMediaTitleOverride(const QUrl &source,
-                                             const QString &title) {
-  media_title_override_source_ = source;
-  media_title_override_ = title;
-  if (!source_.isEmpty() && sourceIdentity(source_) == sourceIdentity(source))
-    updateMediaTitle(media_title_);
-}
-
 void PlayerController::updateMediaTitle(const QString &title) {
-  const QString &effective =
-      !media_title_override_.isEmpty() && !source_.isEmpty() &&
-              sourceIdentity(source_) ==
-                  sourceIdentity(media_title_override_source_)
-          ? media_title_override_
-          : title;
+  const QString &effective = resolved_ ? resolved_->title : title;
   if (media_title_ == effective)
     return;
   media_title_ = effective;

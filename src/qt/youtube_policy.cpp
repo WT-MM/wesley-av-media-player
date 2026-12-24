@@ -249,7 +249,7 @@ QStringList downloadArguments(const QString &cookiesBrowser,
   if (!ffmpeg.isEmpty()) {
     // MP4 whenever the codecs allow (AVFoundation then plays the copy on
     // the native engine), Matroska otherwise.
-    arguments << QStringLiteral("--ffmpeg-location") << ffmpeg
+    arguments << QStringLiteral("--embed-chapters") << QStringLiteral("--ffmpeg-location") << ffmpeg
               << QStringLiteral("--merge-output-format") << QStringLiteral("mp4/mkv");
   }
   return arguments;
@@ -419,6 +419,18 @@ std::optional<Selection> selectFormats(const QByteArray &json, int maxHeight,
   selection.title = root.value(QStringLiteral("title")).toString();
   selection.durationSeconds = numberOr(root.value(QStringLiteral("duration")), 0.0);
   selection.live = root.value(QStringLiteral("is_live")).toBool();
+
+  if (!selection.live) {
+    for (const auto &entry : root.value(QStringLiteral("chapters")).toArray()) {
+      const auto chapter = entry.toObject();
+      const double start = chapter.value(QStringLiteral("start_time")).toDouble(-1);
+      if (!(start >= 0.0 && start < 1.0e9)) continue;
+      selection.chapters.push_back({static_cast<std::int64_t>(start * 1.0e9),
+          media::chapters::sanitizeTitle(chapter.value(QStringLiteral("title")).toString().toStdString())});
+      if (selection.chapters.size() == media::chapters::kMaximumChapters) break;
+    }
+    media::chapters::finalizeChapters(&selection.chapters);
+  }
 
   const Format *best_combined = bestVideo(combined, cap);
   const Format *best_video = bestVideo(video_only, cap);

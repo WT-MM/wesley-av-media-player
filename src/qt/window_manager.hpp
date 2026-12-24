@@ -2,6 +2,7 @@
 
 #include "app_settings.hpp"
 #include "state_store.hpp"
+#include "media/chapters.hpp"
 
 #include <QList>
 #include <QObject>
@@ -143,13 +144,14 @@ public:
 
   // Plays a source that stands in for another identity (a resolved YouTube
   // stream or its cached download): resume state is keyed by `stateKey`
-  // (empty = not resumable), the title reads `title`, and a `startSeconds`
-  // past the resume margin (a link's t=) overrides any saved position.
+  // unless live, the title reads `title`, and a `startSeconds`
+  // supplied by the link overrides any saved position.
   void playResolved(const QUrl &playable, const QString &stateKey,
-                    const QString &title, double startSeconds);
+                    const QString &title, double startSeconds, bool live = false,
+                    std::vector<media::chapters::Chapter> chapters = {});
 
 private:
-  [[nodiscard]] QString stateKeyFor(const QUrl &source) const;
+  [[nodiscard]] QString resumeKey() const;
   void wireResumeTracking();
   void applyPendingResume();
   void rememberPosition(const ResumeSnapshot &snapshot);
@@ -162,14 +164,13 @@ private:
   QObject *qml_root_ = nullptr;
   QQuickWindow *window_ = nullptr;
 
-  QUrl resolved_source_;
-  QString resolved_state_key_;
-  bool opening_resolved_ = false;
+  std::optional<double> link_start_;
 
   ResumeTracker resume_tracker_;
   // The remembered position to resume this media at, until it applies or the
   // user seeks first.
   std::optional<double> pending_resume_;
+  bool resume_from_link_ = false;
 };
 
 // ---------------------------------------------------------------------------

@@ -259,8 +259,11 @@ void AppSettings::setRememberSpeed(bool enabled) {
 namespace {
 // The resume position's key (window_manager.cpp's localStateKey).
 std::string memoryKey(const QUrl &source) {
-  if (!source.isLocalFile() || source.toLocalFile().isEmpty())
-    return {};
+  if (!source.isLocalFile()) {
+    const auto key = source.toString().toStdString();
+    return ::wam::isYouTubeWatchKey(key) ? key : std::string();
+  }
+  if (source.toLocalFile().isEmpty()) return {};
   return QFileInfo(source.toLocalFile()).absoluteFilePath().toUtf8().toStdString();
 }
 } // namespace
@@ -363,10 +366,18 @@ QStringList AppSettings::recentFiles() const {
   return files;
 }
 
-void AppSettings::noteRecentFile(const QString &path) {
+QString AppSettings::recentTitle(const QString &path) const {
+  const auto &titles = store_.state().recent_titles;
+  if (auto it = titles.find(path.toStdString()); it != titles.end())
+    return QString::fromStdString(it->second);
+  return ::wam::isYouTubeWatchKey(path.toStdString()) ? path : QFileInfo(path).fileName();
+}
+
+void AppSettings::noteRecentFile(const QString &path, const QString &title) {
   const auto before = store_.state().recent_files;
-  store_.noteRecent(path.toStdString());
-  if (store_.state().recent_files == before)
+  const QString oldTitle = recentTitle(path);
+  store_.noteRecent(path.toStdString(), title.simplified().toStdString());
+  if (store_.state().recent_files == before && oldTitle == recentTitle(path))
     return;
   emit recentFilesChanged();
   emit edited();

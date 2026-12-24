@@ -1,6 +1,7 @@
 #pragma once
 
 #include "caption_service.hpp"
+#include "media/chapters.hpp"
 #include "media/subtitle_text.hpp"
 #include "media/native_display_geometry.hpp"
 #include "jobs.hpp"
@@ -537,9 +538,17 @@ public:
   void setOpenInterceptor(std::function<bool(const QUrl &)> interceptor) {
     open_interceptor_ = std::move(interceptor);
   }
-  // mediaTitle reads `title` for as long as `source` is the current source: a
-  // resolved stream's own file name is not a title anyone wants to see.
-  void setMediaTitleOverride(const QUrl &source, const QString &title);
+  struct ResolvedMedia {
+    QUrl playable;
+    QUrl watchUrl;
+    QString title;
+    bool live = false;
+    std::vector<media::chapters::Chapter> chapters;
+  };
+  bool openResolved(ResolvedMedia media);
+  [[nodiscard]] QUrl logicalSource() const { return resolved_ ? resolved_->watchUrl : source_; }
+  [[nodiscard]] bool liveStream() const { return resolved_ && resolved_->live; }
+  [[nodiscard]] QString resolvedTitle() const { return resolved_ ? resolved_->title : QString(); }
   // Window-level adapters (YouTube resolution) report through the same
   // toast/dialog channels the engines use.
   void postNotice(const QString &notice) { setLastNotice(notice); }
@@ -1121,8 +1130,9 @@ private:
   QUrl requested_source_;
   QString media_title_;
   std::function<bool(const QUrl &)> open_interceptor_;
-  QUrl media_title_override_source_;
-  QString media_title_override_;
+  bool openPlayable(const QUrl &source);
+  std::optional<ResolvedMedia> opening_resolved_;
+  std::optional<ResolvedMedia> resolved_;
   QString last_error_;
   QString last_notice_;
   QString export_status_;

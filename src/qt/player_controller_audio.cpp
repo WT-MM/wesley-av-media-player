@@ -45,13 +45,6 @@ std::optional<std::filesystem::path> localFile(const QUrl &url) {
   return QFileInfo(url.toLocalFile()).filesystemFilePath();
 }
 
-// AppSettings' memory key: the absolute path, as the resume position's.
-std::string memoryKey(const QUrl &url) {
-  return url.isLocalFile() && !url.toLocalFile().isEmpty()
-             ? QFileInfo(url.toLocalFile()).absoluteFilePath().toUtf8().toStdString()
-             : std::string();
-}
-
 } // namespace
 
 QVariantList PlayerController::audioTracks() const {
@@ -309,10 +302,11 @@ std::optional<std::uint64_t> PlayerController::beginMemoryRestore(const QUrl &so
   initial_audio_choice_ = true;
   pending_memory_.reset();
   const std::optional<::wam::FileMemory> memory =
-      settings_ ? settings_->fileMemory(source) : std::nullopt;
+      settings_ ? settings_->fileMemory(opening_resolved_ ? opening_resolved_->watchUrl : source)
+                : std::nullopt;
   if (!memory)
     return std::nullopt;
-  pending_memory_ = PendingMemory{memoryKey(source), *memory, memory->audio_track >= 0,
+  pending_memory_ = PendingMemory{sourceIdentity(source).toStdString(), *memory, memory->audio_track >= 0,
                                   memory->subtitle != ::wam::FileMemory::Subtitle::Unset};
   // Before the open: the speed decides which route may take the file.
   if (settings_->rememberVolume() && memory->volume >= 0)
@@ -325,13 +319,13 @@ std::optional<std::uint64_t> PlayerController::beginMemoryRestore(const QUrl &so
 }
 
 void PlayerController::restoreRememberedDelay() {
-  if (pending_memory_ && !source_.isEmpty() && pending_memory_->key == memoryKey(source_))
+  if (pending_memory_ && !source_.isEmpty() && pending_memory_->key == sourceIdentity(source_).toStdString())
     setSubtitleDelay(pending_memory_->memory.subtitle_delay);
 }
 
 void PlayerController::restoreRememberedSubtitle() {
   if (!pending_memory_ || !pending_memory_->subtitle || !subtitles_ ||
-      pending_memory_->key != memoryKey(source_))
+      pending_memory_->key != sourceIdentity(source_).toStdString())
     return;
   pending_memory_->subtitle = false;
   const ::wam::FileMemory &memory = pending_memory_->memory;
@@ -395,8 +389,8 @@ void PlayerController::noteFileMemoryChange() {
   // default it would otherwise record is exactly what restoring replaces.
   // A pending memory for a DIFFERENT file is the next open restoring its
   // volume/speed while source_ still names this one: never file it here.
-  if (!hasMedia() || loading() || audio_switch_ || !source_.isLocalFile() ||
-      (pending_memory_ && (pending_memory_->key != memoryKey(source_) ||
+  if (!hasMedia() || loading() || audio_switch_ || (!resolved_ && !source_.isLocalFile()) ||
+      (pending_memory_ && (pending_memory_->key != sourceIdentity(source_).toStdString() ||
                            pending_memory_->audio || pending_memory_->subtitle)))
     return;
   emit fileMemoryChanged();

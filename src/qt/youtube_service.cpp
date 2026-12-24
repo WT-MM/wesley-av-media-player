@@ -323,7 +323,7 @@ void YouTubeService::finishResolve(PlayerWindow &window,
                                    const QByteArray &json,
                                    const YouTubeTools::Tools &tools) {
   QString error;
-  const auto selection =
+  auto selection =
       youtube::selectFormats(json, screenPixelHeight(window), &error);
   if (!selection) {
     window.controller()->postError(error);
@@ -366,12 +366,11 @@ void YouTubeService::finishResolve(PlayerWindow &window,
                                                    : QStringLiteral("(combined)"))
                     << "height" << selection->primaryHeight;
   window.playResolved(playable,
-                      selection->live ? QString()
-                                      : youtube::canonicalUrl(link.videoId),
+                      youtube::canonicalUrl(link.videoId),
                       selection->title.isEmpty()
                           ? youtube::canonicalUrl(link.videoId)
                           : selection->title,
-                      selection->live ? 0.0 : link.startSeconds);
+                      link.startSeconds, selection->live, std::move(selection->chapters));
 
   if (manager_.settings().youtubeCacheEnabled() && !selection->live)
     startDownload(*selection, json, tools);

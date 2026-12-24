@@ -36,9 +36,10 @@ public:
   explicit ChapterList(QObject *parent = nullptr);
   ~ChapterList() override;
 
-  // Forgets both lists and, for a local file, starts reading its chapters.
+  // Starts with any resolver chapters, or reads a local file on a worker.
   // Any read in flight is cancelled (not waited for).
-  void reset(const std::optional<std::filesystem::path> &file);
+  void reset(const std::optional<std::filesystem::path> &file,
+             std::vector<media::chapters::Chapter> chapters = {});
   // mpv's list for the current file (seconds, title); empty clears it.
   void setEngineChapters(std::vector<media::chapters::Chapter> chapters);
   // Drops chapters at or past the end once the duration is known.
