@@ -4,6 +4,9 @@
 #include <chrono>
 #include <fstream>
 #include "support/expect.hpp"
+#ifdef __APPLE__
+#include "support/idle_sleep.hpp"
+#endif
 #include <stdexcept>
 #include <thread>
 #include <csignal>
@@ -124,6 +127,9 @@ int main(int argc,char**argv) {
    wam::CaptionService service;expect(service.start(request),"start refused");
    const auto deadline=std::chrono::steady_clock::now()+3s;
    while(!service.status().needsDownloadConsent() && std::chrono::steady_clock::now()<deadline) std::this_thread::sleep_for(2ms);
+#ifdef __APPLE__
+   expect(!preventsIdleSleep(),"a question left unanswered must not keep the Mac awake");
+#endif
    service.cancel();service.wait();expect(service.status().cancelled(),"cancel at the question failed");
    expect(run(service,1).engine==wam::CaptionEngine::Apple,"a cancelled question must be asked again");
    installs=0;

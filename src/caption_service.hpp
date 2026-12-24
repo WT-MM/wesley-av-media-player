@@ -174,6 +174,8 @@ private:
   std::mutex download_mutex_;
   std::condition_variable download_changed_;
   DownloadReply download_reply_ = DownloadReply::Pending;
+  // Length of the extracted audio, for the progress of its transcription.
+  double audio_seconds_ = 0;
   // The download prompt is shown at most once per service.
   bool download_asked_ = false;
 };

@@ -127,6 +127,7 @@ add_library(wam_app_core STATIC
   src/jobs.hpp
   src/job_records.cpp
   src/job_records.hpp
+  src/keep_awake.hpp
   src/caption_service.cpp
   src/caption_service.hpp
   src/state_store.cpp
@@ -145,6 +146,10 @@ else()
   target_compile_options(wam_app_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 target_link_libraries(wam_app_core PUBLIC wam_caption_runtime)
+if(APPLE)
+  # IOPMAssertion (keep_awake.hpp).
+  target_link_libraries(wam_app_core PUBLIC "-framework IOKit" "-framework CoreFoundation")
+endif()
 
 include(cmake/NativeTargets.cmake)
 if(APPLE)

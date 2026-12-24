@@ -2,6 +2,7 @@
 
 #include "job_records.hpp"
 #include "jobs.hpp"
+#include "keep_awake.hpp"
 #include "apple_caption_backend.hpp"
 #include <cstdio>
 
@@ -892,6 +893,7 @@ void CaptionService::run(
       return;
     }
     request.input = absolutePath(request.input);
+    std::optional<KeepAwake> awake(std::in_place);
     if (const auto error = validateNonEmptyFile(request.input, "Input media")) {
       fail(*error);
       return;
@@ -960,6 +962,12 @@ void CaptionService::run(
       }
       std::vector<CaptionSegment> snapshot;
       { std::lock_guard lock(status_mutex_);
+      if (audio_seconds_ > 0) {
+        const auto done = std::clamp(segment.end / audio_seconds_, 0.0, 1.0);
+        status_.progress = 0.35f + 0.55f * static_cast<float>(done);
+        status_.message.resize(std::min(status_.message.size(), status_.message.find(" (")));
+        status_.message += " (" + std::to_string(static_cast<int>(done * 100)) + "%)";
+      }
       reviseCaptionSegments(status_.segments,std::move(segment));
       // UI snapshot is bounded; the backend retains final SRT content.
       if (status_.segments.size()>512) status_.segments.erase(status_.segments.begin());
@@ -991,6 +999,7 @@ void CaptionService::run(
         update(CaptionStage::AwaitingDownloadConsent,0.05f,
           "Apple Speech needs a one-time on-device language download (size unknown).");
         {
+          awake.reset();  // An unanswered question is not work.
           std::unique_lock download_lock(download_mutex_);
           download_changed_.wait(download_lock, [&] {
             return download_reply_ != DownloadReply::Pending ||
@@ -999,6 +1008,7 @@ void CaptionService::run(
           consent = download_reply_ == DownloadReply::Consent;
           // A job cancelled at the question has not had its answer.
           download_asked_ = download_reply_ != DownloadReply::Pending;
+          awake.emplace();
         }
         {
           // The answer ends the consent stage; the run is back to resolving
@@ -1118,6 +1128,10 @@ void CaptionService::run(
 
     update(CaptionStage::Transcribing, 0.35f,
            useApple ? "Apple Speech: generating captions on device…" : (request.options.use_gpu ? "Whisper Metal: generating captions locally…" : "Whisper CPU: generating captions locally…"));
+    {
+      std::lock_guard lock(status_mutex_);
+      audio_seconds_ = static_cast<double>(fs::file_size(*wav)) / (16000 * 2);
+    }
     WhisperCaptionBackend whisperBackend(request.tools,request.options);
     CaptionBackend& backend = useApple ? *apple_ : static_cast<CaptionBackend&>(whisperBackend);
     if (!useApple) { auto ready = backend.prepare(false, {}); ready.get(); }

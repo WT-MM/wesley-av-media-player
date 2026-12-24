@@ -3,6 +3,7 @@
 #include "job_records.hpp"
 #include "jobs.hpp"
 #include "support/expect.hpp"
+#include "support/idle_sleep.hpp"
 #include "support/process_wait.hpp"
 
 #include <chrono>
@@ -85,6 +86,7 @@ int main(int argc, char** argv) {
     require(job.start("export", sleeper(root / "own.pid")), "own job");
     require(waitUntil([&] { return readPid(root / "own.pid") > 0; }, 10s), "own job");
     const pid_t running = readPid(root / "own.pid");
+    expect(preventsIdleSleep(), "an idle Mac stays awake while a job runs");
     // A dead WAM's record of a process number that has since been reused.
     writeFile(jobs / "2147483000-1-1", "child " + std::to_string(running) + "-1");
 
@@ -105,6 +107,7 @@ int main(int argc, char** argv) {
     job.wait();
   }
   expect(fs::is_empty(jobs), "no record outlives its job");
+  expect(!preventsIdleSleep(), "an idle Mac may sleep once the job has ended");
 
   fs::remove_all(root);
   if (failures == 0) std::cout << "job record checks passed\n";

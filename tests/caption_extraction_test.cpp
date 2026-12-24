@@ -4,6 +4,10 @@
 #include "caption_service.hpp"
 #include "jobs.hpp"
 #include "support/expect.hpp"
+#ifdef __APPLE__
+#include "support/idle_sleep.hpp"
+#endif
+#include "support/process_wait.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -37,6 +41,10 @@ int fakeWhisper(int argc, char **argv) {
     if (std::string(argv[i]) == "-of")
       writeFile(std::string(argv[i + 1]) + ".srt",
                 "1\n00:00:00,000 --> 00:00:01,000\nNew captions\n\n");
+  }
+  if (const char *release = std::getenv("WAM_CAPTION_TEST_RELEASE")) {
+    std::cout << "[00:00:00.000 --> 00:00:01.000]  New captions" << std::endl;
+    waitForFile(release, std::chrono::seconds(20));
   }
   return 0;
 }
@@ -174,6 +182,32 @@ void noAudioTrack(const Fixture &fixture) {
          "a video without sound gets a plain message: " + status.error);
 }
 
+// A long job shows how far it is, and an idle Mac does not sleep through it.
+void longJob(const Fixture &fixture) {
+  fixture.generate({"-f", "lavfi", "-i", "sine=sample_rate=48000:duration=4", "-c:a", "aac"}, "long.mp4");
+  const auto release = fixture.root / "release";
+  setenv("WAM_CAPTION_TEST_RELEASE", release.c_str(), 1);
+  wam::CaptionService service;
+  require(service.start(fixture.request("long.mp4", "long.srt")), "caption request refused");
+  std::string message;
+  expect(waitUntil([&] {
+           message = service.status().message;
+           return message.find("(24%)") != std::string::npos ||  // AAC pads the end.
+                  message.find("(25%)") != std::string::npos;
+         }, std::chrono::seconds(10)),
+         "one second of four is a quarter: " + message);
+#ifdef __APPLE__
+  expect(preventsIdleSleep(), "an idle Mac stays awake while captions are made");
+#endif
+  writeFile(release, "go");
+  service.wait();
+  unsetenv("WAM_CAPTION_TEST_RELEASE");
+  expect(service.succeeded(), "the long job ends well: " + service.status().error);
+#ifdef __APPLE__
+  expect(!preventsIdleSleep(), "an idle Mac may sleep once they are saved");
+#endif
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -194,6 +228,7 @@ int main(int argc, char **argv) {
   audioTimeline(fixture);
   chosenAudioTrack(fixture);
   noAudioTrack(fixture);
+  longJob(fixture);
 
   fs::remove_all(fixture.root);
   if (failures == 0)

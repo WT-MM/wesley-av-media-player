@@ -1,6 +1,7 @@
 #include "jobs.hpp"
 
 #include "job_records.hpp"
+#include "keep_awake.hpp"
 
 #include <algorithm>
 #include <array>
@@ -919,6 +920,7 @@ bool BackgroundJob::startWorker(
         [this, operation = std::move(operation)] {
           int code = 1;
           try {
+            const KeepAwake awake;
             code = operation(cancellation_);
           } catch (...) {
             code = 1;
