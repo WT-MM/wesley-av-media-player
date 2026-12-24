@@ -777,6 +777,10 @@ std::string pictureRetime(double lead, double speed) {
 // full scale, which nobody can hear, keeps it off that path.
 constexpr char kNeverQuiteSilent[] = ",dcshift=shift=0.00001";
 
+// The Opus encoder takes these layouts and refuses others with as many
+// channels, such as the 5.1(side) every AC-3 film has.
+constexpr char kOpusLayouts[] = ",aformat=channel_layouts=7.1|5.1|stereo|mono";
+
 // Everything the sound needs before it is retimed: the part from In to Out,
 // with silence where it starts late or has a gap. The speed filters join what
 // is on either side of a gap and leave a late start unscaled.
@@ -910,7 +914,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   args.push_back(soundTiming(window, lead) +
                  (o.preserve_pitch ? atempoFilter(speed)
                                    : varispeedFilter(speed)) +
-                 (o.format == ExportFormat::WebmVp9 ? "" : kNeverQuiteSilent));
+                 (o.format == ExportFormat::WebmVp9 ? kOpusLayouts
+                                                    : kNeverQuiteSilent));
   // A picture held from well before In moves the start of reading.
   endOutput(std::abs(speed - 1.0) <= 1e-9 && lead < 0.1);
 

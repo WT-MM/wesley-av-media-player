@@ -726,6 +726,30 @@ void coverArt() {
   }
 }
 
+// 12. Surround layouts, the first of them every AC-3 film's.
+void surround() {
+  for (const auto& [layout, kept] : {std::pair{"5.1(side)", "6\n"}, std::pair{"5.1", "6\n"},
+                                     std::pair{"7.1", "8\n"}, std::pair{"quad", "6\n"},
+                                     std::pair{"4.0", "6\n"}, std::pair{"3.0", "2\n"},
+                                     std::pair{"2.1", "2\n"}, std::pair{"stereo", "2\n"},
+                                     std::pair{"mono", "1\n"}}) {
+    EditOptions options;
+    options.input = make("surround.mkv", {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=2",
+        "-f", "lavfi", "-i", "sine=440:r=48000:d=2", "-af",
+        std::string("aformat=channel_layouts=") + layout, "-c:v", "mpeg4", "-c:a",
+        // Matroska keeps only the number of channels; AC-3 itself says "side".
+        std::string(layout) == "5.1(side)" ? "ac3" : "pcm_s16le"});
+    options.format = ExportFormat::WebmVp9;
+    options.output = directory / "surround.webm";
+    options.out_seconds = 2.0;
+    const auto result = exportClip(options);
+    expect(result.succeeded, std::string(layout) + " exports as WebM: " + result.message);
+    if (!result.succeeded) continue;
+    const std::string channels = probe(options.output, "stream=channels", "a:0");
+    expect(channels == kept, std::string(layout) + " keeps or mixes its channels: " + channels);
+  }
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
@@ -737,6 +761,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"turned", turned},
     {"oversized", oversized},
     {"cover_art", coverArt},
+    {"surround", surround},
 };
 
 }  // namespace
