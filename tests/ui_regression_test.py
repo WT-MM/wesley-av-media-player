@@ -1079,6 +1079,15 @@ elif case in ('queuepanel', 'queueremember', 'queuequit'):
         check(pnl[-1]['open'] == 0, 'Escape closes the panel')
         view = [m for m in of(reports, 'test_menu') if m['title'] == 'View']
         check(view and '[ ] Queue  Q' in view[-1]['items'], 'View > Queue with its key: ' + str(view))
+        # Shift-Up/Down raise and lower the subtitles even with the list focused.
+        _, reports, _ = run('queuepanel-shift', clips / 'ep1.mp4',
+                            'action:0:queuePanel@1800,queueop:0:key:Down@500,subtitlestyle:0@1,'
+                            'windowkey:0:Shift+Up@1,windowkey:0:Shift+Up@1,windowkey:0:Shift+Down@1,'
+                            'subtitlestyle:0@1,queuepanel:0@1', ms=4000)
+        raises = [r['raise'] for r in of(reports, 'test_subtitlestyle')]
+        panel = panels(reports)[-1]
+        check(raises[1] > raises[0] and panel['selected'] == 1 and panel['focus'] == 1,
+              f'Shift-Up/Down reach the subtitle commands past the focused list: {raises} {panel}')
         # Captures at a small and a large window, both themes, with the
         # transport up: the panel must sit above it, not on it.
         shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'queue-panel'
