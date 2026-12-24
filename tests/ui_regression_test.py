@@ -477,6 +477,20 @@ elif case == 'nowplaying':
     check(published[7]['target'] == 0, 'Focusing a window with media takes it back')
     check(published[-1]['active'] == 0 and published[-1]['target'] == -1 and published[-1]['clears'] >= 1,
           'Closing the last window clears Now Playing')
+elif case == 'queuerecalltoggle':
+    home = root / 'recall-home'
+    home.mkdir(exist_ok=True)
+    state = home / 'Library/Application Support/WAM/state.tsv'
+    state.unlink(missing_ok=True)
+    _, reports, _ = run(case, [], f'drop:0:{media.resolve()};{fallback.resolve()}@200,'
+                        'pause:0@1000,queueop:0:move:0:1@1,report@300,rememberqueue:1@1',
+                        ms=2200, home=home)
+    queue = of(reports, 'test_queue')[-1]
+    check(queue['entries'] == [fallback.name, media.name] and queue['current'] == 1,
+          'The queue was arranged before enabling recall')
+    saved = state.read_text()
+    check('remember_queue 1' in saved and saved.count('\nqueue "') == 2 and 'queue_current 1' in saved,
+          'Enabling recall checkpoints the existing order and index')
 elif case == 'queuefolderreplace':
     added = root / 'added'
     added.mkdir(exist_ok=True)

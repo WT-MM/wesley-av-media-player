@@ -391,6 +391,12 @@ WindowManager::WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
                                            &settings_);
   connect(&settings_, &AppSettings::edited, this,
           &WindowManager::requestCheckpoint);
+  // Turning queue recall on takes the queue already on screen; from then on
+  // noteQueue follows its changes.
+  connect(&settings_, &AppSettings::rememberQueueChanged, this, [this] {
+    if (const PlayerWindow *window = focusedPlayerWindow())
+      settings_.noteQueue(window->queue()->queue().entries(), window->queue()->currentIndex());
+  });
   connect(&settings_, &AppSettings::appearanceChanged, this,
           &WindowManager::darkAppearanceChanged);
   // Under "System" the scheme follows the OS, so it changes without the
