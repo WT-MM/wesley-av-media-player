@@ -197,19 +197,23 @@ with tempfile.TemporaryDirectory(prefix='wam-youtube-playback-') as root:
     check('download' not in runs and small.exists(),
           f'limit: it is not downloaded and nothing is evicted for it ({runs})')
 
-    # A queue of links, the last one failing to resolve, and what a stream refuses.
+    # A queue of links: t= offsets, a failed entry, and what a stream refuses.
     home, cache = new_home('queue', 'youtube_cache 0\n')
     publish('f', 'First')
     publish('h', 'Second')
+    publish('i', 'Added')
     saved = root / 'saved'
     saved.mkdir()
-    text, runs = launch(home, [], f'drop:0:{watch("f")};{watch("h")};{watch("x")}@1000,'
-                                  f'outputs:0@4400,captions:0:{saved}/a.srt@1,export:0:{saved}/a.mp4@300,'
+    text, runs = launch(home, [], f'drop:0:{watch("f", 8)};{watch("h", 20)};{watch("x")}@1000,'
+                                  f'report@5000,outputs:0@1,captions:0:{saved}/a.srt@1,export:0:{saved}/a.mp4@300,'
                                   'action:0:nextFile@300,report@5000,'
-                                  'queueop:0:jump:2@1,queueop:0:jump:2@2000,report@3000', 17500)
+                                  'queueop:0:jump:2@1,queueop:0:jump:2@2000,report@3000,'
+                                  f'queueop:0:add:{watch("i", 40)}@1,queueop:0:jump:3@1,report@5000', 23500)
     at = [r['pos'] for r in rows(text, 'window')]
     check(runs.count(f'resolve {video("x")}') == 2, f'queue: clicking a failed entry again retries it ({runs})')
-    check(len(at) == 2 and at[1] > at[0] > 0, f'queue: the video still playing is not restarted by that click ({at})')
+    check(len(at) == 4 and 8 <= at[0] < 20 and 20 <= at[1] < 35 and 40 <= at[3] < 55,
+          f'queue: each dropped or added link starts at its t= ({at})')
+    check(len(at) == 4 and at[2] > at[1], f'queue: the video still playing is not restarted by that click ({at})')
     check('Save network media locally before generating captions.' in errors(text) and
           'Save network media locally before exporting an edited copy.' in errors(text) and not list(saved.iterdir()),
           f'stream: Export and Generate Captions ask for a local copy ({errors(text)!r})')

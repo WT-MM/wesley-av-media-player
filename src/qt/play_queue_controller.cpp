@@ -86,6 +86,7 @@ void PlayQueueController::followSource() {
   if (source.isEmpty())
     return;
   const std::string entry = entryFor(source);
+  start_links_.erase(entry);
   if (const std::string *current = queue_.currentEntry();
       current != nullptr && *current == entry) {
     if (!player_.resolvedTitle().isEmpty()) emit changed();
@@ -99,6 +100,7 @@ void PlayQueueController::followSource() {
   // A file from outside the queue becomes the queue; its folder follows.
   explicit_ = false;
   dropped_subtitles_.clear();
+  start_links_.clear();
   ++scan_generation_;
   queue_.replace({entry}, 0);
   emit changed();
@@ -205,7 +207,8 @@ bool PlayQueueController::playIndex(int index) {
 bool PlayQueueController::openCurrent() {
   // open may synchronously publish a new source and rebuild the queue.
   const std::string entry = *queue_.currentEntry();
-  if (!player_.open(urlFor(entry)))
+  const auto link = start_links_.find(entry);
+  if (!player_.open(link != start_links_.end() ? QUrl(link->second) : urlFor(entry)))
     return false;
   if (const auto found = dropped_subtitles_.find(entry); found != dropped_subtitles_.end())
     player_.setDroppedSubtitles(found->second);
@@ -237,12 +240,16 @@ bool PlayQueueController::openUrls(const QList<QUrl> &urls) {
   std::vector<std::string> entries;
   std::vector<std::filesystem::path> subtitles;
   QSet<QString> seen;
+  std::unordered_map<std::string, QUrl> start_links;
   for (const QUrl &url : urls) {
     if (entries.size() >= ::wam::PlayQueue::kMaxEntries) break;
     if (!url.isLocalFile()) {
       if (const auto link = youtube::parseLink(url)) {
         const QString watch = youtube::canonicalUrl(link->videoId);
-        if (!seen.contains(watch)) entries.push_back(watch.toStdString());
+        if (!seen.contains(watch)) {
+          entries.push_back(watch.toStdString());
+          if (link->startSeconds > 0.0) start_links.emplace(entries.back(), url);
+        }
         seen.insert(watch);
       }
       continue;
@@ -266,6 +273,7 @@ bool PlayQueueController::openUrls(const QList<QUrl> &urls) {
   // Each subtitle goes to every video it is a sidecar of by name, the exact
   // stem first; one that matches no video is reported, not dropped silently.
   dropped_subtitles_.clear();
+  start_links_ = std::move(start_links);
   QStringList unmatched;
   for (const std::filesystem::path &subtitle : subtitles) {
     bool matched = false;
@@ -373,8 +381,11 @@ int PlayQueueController::addUrls(const QList<QUrl> &urls) {
   std::vector<std::string> entries;
   for (const QUrl &url : urls) {
     if (!url.isLocalFile()) {
-      if (const auto link = youtube::parseLink(url))
+      if (const auto link = youtube::parseLink(url)) {
         entries.push_back(youtube::canonicalUrl(link->videoId).toStdString());
+        if (link->startSeconds > 0.0 && queue_.indexOf(entries.back()) < 0)
+          start_links_[entries.back()] = url;
+      }
       continue;
     }
     const QFileInfo info(url.toLocalFile());

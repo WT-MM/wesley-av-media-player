@@ -303,8 +303,10 @@ void PlayerWindow::rememberTrackedPosition() {
 
 void PlayerWindow::applyPendingResume() {
   const QString &tracked_local_source = resume_tracker_.snapshot().local_source;
+  // While the open is loading, the duration, position and run state are still
+  // those of the video it replaces.
   if (!pending_resume_ || tracked_local_source.isEmpty() ||
-      controller_->duration() <= 0.0)
+      controller_->loading() || controller_->duration() <= 0.0)
     return;
   // Wait for the transport to actually be running. Duration and source both
   // arrive while the engine is still starting, and a seek issued into that
