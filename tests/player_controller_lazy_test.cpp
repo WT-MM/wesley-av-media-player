@@ -201,6 +201,19 @@ int main(int argc, char **argv) {
                controller.open(next) && nearlyEqual(controller.volume(), 0.42) &&
                controller.muted(), "recalling the incoming gain preserves window mute");
   }
+  {
+    using Access = wam::qt::PlayerControllerTestAccess;
+    wam::qt::PlayerController controller;
+    Access::setSource(controller, QUrl("wam-test://loop"));
+    Access::setCachedTransportState(controller, 3.0, false, false, false);
+    EXPECT(controller.cycleAbLoop() == 1);
+    Access::publishNativeMainPosition(controller, 5.0);
+    int seeks = 0;
+    QObject::connect(&controller, &wam::qt::PlayerController::seekRequested, [&] { ++seeks; });
+    EXPECT(controller.cycleAbLoop() == 2);
+    Access::publishNativeMainPosition(controller, 5.04);
+    expect(seeks == 1 && controller.playing(), "setting B in forward playback starts the loop");
+  }
   expect(std::setlocale(LC_NUMERIC, "C") != nullptr,
          "LC_NUMERIC can be restored for libmpv");
 

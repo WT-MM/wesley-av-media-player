@@ -2020,6 +2020,8 @@ int PlayerController::cycleAbLoop() {
     ab_loop_wraps_ = 0;
     ab_previous_position_ = position_;
     emit abLoopChanged();
+    if (next.active() && position_ == next.b)
+      seekTo(next.a);
   }
   return outcome;
 }
