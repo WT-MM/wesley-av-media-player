@@ -185,6 +185,22 @@ int main(int argc, char **argv) {
     controller.setRate(1.37);
     expect(nearlyEqual(controller.rate(), 88.0 / 64), "stored speed matches the engine grid");
   }
+  {
+    QTemporaryDir dir;
+    wam::StateStore store(std::filesystem::path(dir.path().toStdString()) / "state.tsv");
+    wam::qt::AppSettings settings(store);
+    settings.setRememberVolume(true);
+    const QUrl next = QUrl::fromLocalFile(dir.filePath("next.mkv"));
+    wam::FileMemory memory;
+    memory.volume = 42;
+    settings.rememberFileMemory(next, memory);
+    wam::qt::PlayerController controller;
+    controller.bindSettings(settings);
+    controller.setMuted(true);
+    expect(wam::qt::PlayerControllerTestAccess::provisionRuntime(controller) &&
+               controller.open(next) && nearlyEqual(controller.volume(), 0.42) &&
+               controller.muted(), "recalling the incoming gain preserves window mute");
+  }
   expect(std::setlocale(LC_NUMERIC, "C") != nullptr,
          "LC_NUMERIC can be restored for libmpv");
 

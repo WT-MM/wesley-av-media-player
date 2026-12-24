@@ -1399,6 +1399,10 @@ void PlayerController::setVolume(double volume) {
   if (!std::isfinite(volume))
     return;
   setMuted(false);
+  applyVolume(volume);
+}
+
+void PlayerController::applyVolume(double volume) {
   // The configured maximum, never the absolute one: the engine would happily
   // take 4.0, and the whole point of the setting is that this installation
   // has decided it should not.

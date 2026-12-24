@@ -904,6 +904,7 @@ private:
   [[nodiscard]] bool needsRenderContext() const;
   bool initializePlaybackEngine() override;
   void applyMpvPlaybackSettings();
+  void applyVolume(double volume);
   void prepareRoutedOpenIntent(const QUrl &source) override;
   [[nodiscard]] bool nativeRouteAdmissionAllowed() const noexcept override;
   [[nodiscard]] bool

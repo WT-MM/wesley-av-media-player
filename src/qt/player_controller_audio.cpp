@@ -316,7 +316,7 @@ std::optional<std::uint64_t> PlayerController::beginMemoryRestore(const QUrl &so
                                   memory->subtitle != ::wam::FileMemory::Subtitle::Unset};
   // Before the open: the speed decides which route may take the file.
   if (settings_->rememberVolume() && memory->volume >= 0)
-    setVolume(memory->volume / 100.0);
+    applyVolume(memory->volume / 100.0);
   if (settings_->rememberSpeed() && memory->speed > 0.0)
     setRate(memory->speed);
   if (memory->audio_track >= 0 && memory->audio_native_id != 0)
