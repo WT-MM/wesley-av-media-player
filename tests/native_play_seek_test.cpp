@@ -182,6 +182,9 @@ int checkSidecarDiscovery() {
   CHECK(sidecar.open(QIODevice::WriteOnly) &&
         sidecar.write("1\n00:00:00,000 --> 00:00:10,000\nSidecar\n") > 0);
   sidecar.close();
+  QFile broken(dir.filePath("broken.srt"));
+  CHECK(broken.open(QIODevice::WriteOnly) && broken.write("no cues here") > 0);
+  broken.close();
   for (const bool changeRoute : {false, true}) {
     wam::qt::PlayerController controller;
     auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
@@ -201,6 +204,11 @@ int checkSidecarDiscovery() {
     }
     CHECK(processUntil([&] { return tracks.sources().size() == 1; }));
     CHECK(tracks.activeId() == tracks.sources().front().id);
+    // A file that turns out not to be subtitles gives the selection back.
+    const int chosen = tracks.activeId();
+    controller.loadSubtitleFile(QUrl::fromLocalFile(dir.filePath("broken.srt")));
+    CHECK(processUntil([&] { return !controller.lastError().isEmpty(); }));
+    CHECK(tracks.activeId() == chosen);
   }
   return 0;
 }

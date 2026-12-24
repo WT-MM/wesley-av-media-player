@@ -208,7 +208,14 @@ PlayerController::PlayerController(QObject *parent)
   connect(subtitles_.get(), &SubtitleSources::cuesChanged, this,
           [this] { updateSubtitleForPosition(); });
   connect(subtitles_.get(), &SubtitleSources::loadFailed, this,
-          [this](const QString &reason) { setLastNotice(reason); });
+          [this](const QString &reason) {
+            if (!replaced_subtitle_)
+              return setLastNotice(reason);
+            // The file just attached is no subtitle file after all: the
+            // choice it replaced comes back.
+            selectSubtitleTrack(*replaced_subtitle_);
+            showError(reason);
+          });
   // One connection instead of a call at each of the eight sites that move the
   // playhead: every route, every seek and every rate publishes through
   // positionChanged, so this cannot be forgotten by a later change. It costs
@@ -2073,6 +2080,7 @@ int PlayerController::previousChapter() {
 
 void PlayerController::selectSubtitleTrack(int id) {
   ++subtitle_selection_revision_;
+  replaced_subtitle_.reset();
   if (!subtitles_)
     return;
   const SubtitleSources::Source *source = subtitles_->find(id);
@@ -2237,7 +2245,9 @@ bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
   emit subtitleTracksChanged();
   if (!select)
     return true;
+  const int replaced = subtitles_->activeId();
   selectSubtitleTrack(id);
+  replaced_subtitle_ = replaced;
   return true;
 }
 

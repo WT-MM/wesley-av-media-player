@@ -875,6 +875,9 @@ private:
   void attachSidecarSubtitles();
   QUrl sidecars_attached_for_;
   quint64 subtitle_selection_revision_ = 0;
+  // The selection a just-attached subtitle file took over from, until the
+  // next selection: it comes back if the file cannot be read.
+  std::optional<int> replaced_subtitle_;
   // Subtitle files dropped together with the media being opened; attached
   // with the sidecars once its subtitle list is first built.
   std::vector<std::filesystem::path> pending_dropped_subtitles_;
