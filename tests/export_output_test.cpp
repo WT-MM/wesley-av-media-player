@@ -364,6 +364,43 @@ void variableRate() {
              std::to_string(pictureTimes(options.output).size()));
 }
 
+// 3. Sound that drops out for a second, and sound that starts late.
+void audioGap() {
+  // 60 fps, because a faster export keeps the source's frame rate and FFmpeg
+  // then shows a picture up to two frames late.
+  const std::string picture =
+      "color=black:s=160x90:r=60:d=12,"
+      "drawbox=c=white:t=fill:enable='between(t,3.99,4.1)+between(t,7.99,8.1)'";
+  const fs::path gap = make("gap.mkv", {"-f", "lavfi", "-i", picture, "-f", "lavfi", "-i",
+      kBeepsAt4And8, "-af", "aselect='not(between(t,5,6))'", "-c:v", "mpeg4", "-c:a", "pcm_s16le"});
+  const fs::path late = make("late-sound.mkv", {"-f", "lavfi", "-i", picture, "-ss", "2",
+      "-f", "lavfi", "-i", kBeepsAt4And8, "-af", "asetpts=PTS+2/TB", "-c:v", "mpeg4",
+      "-c:a", "pcm_s16le"});
+  for (const fs::path& source : {gap, late}) {
+    expectTimes(beeps(source), {4.0, 8.0}, 0.03, "the fixture beeps with its flashes");
+    for (const double speed : {1.0, 2.0}) {
+      for (const bool pitch : {true, false}) {
+        for (const double in : {0.0, 1.0}) {
+          EditOptions options;
+          options.input = source;
+          options.output = directory / "out.mp4";
+          options.in_seconds = in;
+          options.out_seconds = 12.0;
+          options.speed = speed;
+          options.preserve_pitch = pitch;
+          const std::string what = source.filename().string() + " from " + std::to_string(in) +
+              " at " + std::to_string(speed) + (pitch ? "x, pitch kept" : "x, pitch shifted");
+          const auto result = exportClip(options);
+          expect(result.succeeded, what + " exports: " + result.message);
+          const std::vector<double> wanted = {(4.0 - in) / speed, (8.0 - in) / speed};
+          expectTimes(flashes(options.output), wanted, 0.06, what + ": flashes");
+          expectTimes(beeps(options.output), wanted, 0.06, what + ": beeps");
+        }
+      }
+    }
+  }
+}
+
 // 20. Beeps with nothing at all between them, which FFmpeg 9.1's AAC encoder
 // never finished.
 void silence() {
@@ -394,6 +431,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
     {"variable_rate", variableRate},
+    {"audio_gap", audioGap},
     {"silence", silence},
 };
 

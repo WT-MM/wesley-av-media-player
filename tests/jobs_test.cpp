@@ -178,7 +178,7 @@ int main(int argc, char** argv) {
         "(6-if(isnan(FR)\\,0.04\\,1/FR)*2)-PREV_INT\\,0.002)\\,"
         "(6-if(isnan(FR)\\,0.04\\,1/FR)*2)/TB\\,PTS),"
         "tpad=stop=1:stop_mode=clone,trim=end=6,setpts=PTS/2",
-        "-filter:a", "atrim=start=0:end=6,atempo=2,dcshift=shift=0.00001",
+        "-filter:a", "aresample=async=1:first_pts=0,atrim=end=6,atempo=2,dcshift=shift=0.00001",
 #ifdef __APPLE__
         "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-realtime", "1",
         "-q:v", "65", "-pix_fmt", "yuv420p",

@@ -692,13 +692,15 @@ std::string pictureRetime(double lead, double speed) {
 // full scale, which nobody can hear, keeps it off that path.
 constexpr char kNeverQuiteSilent[] = ",dcshift=shift=0.00001";
 
-// Everything the sound needs before it is retimed: the part from In to Out.
+// Everything the sound needs before it is retimed: the part from In to Out,
+// with silence where it starts late or has a gap. The speed filters join what
+// is on either side of a gap and leave a late start unscaled.
 std::string soundTiming(double window, double lead) {
   std::string chain;
   if (lead > 0.0) chain += "asetpts=PTS-" + formatNumber(lead) + "/TB,";
-  chain += "atrim=start=0";
-  if (window > 0.0) chain += ":end=" + formatNumber(window);
-  return chain + ",";
+  chain += "aresample=async=1:first_pts=0,";
+  if (window > 0.0) chain += "atrim=end=" + formatNumber(window) + ",";
+  return chain;
 }
 
 }  // namespace
