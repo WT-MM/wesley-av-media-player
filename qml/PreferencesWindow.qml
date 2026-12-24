@@ -106,6 +106,49 @@ Window {
                 width: parent.width
                 spacing: 14
                 Accessible.role: Accessible.Grouping
+                Accessible.name: "Appearance"
+
+                Text {
+                    text: "APPEARANCE"
+                    color: prefs.secondary
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 0.8
+                }
+
+                RowLayout {
+                    width: parent.width
+                    spacing: 6
+
+                    Repeater {
+                        // In the setting's own order: 0, 1, 2.
+                        model: ["Light", "Dark", "System"]
+
+                        QuietButton {
+                            required property int index
+                            required property string modelData
+                            Layout.fillWidth: true
+                            text: modelData
+                            accessibleName: "Use " + modelData.toLowerCase() + " appearance"
+                            exclusive: true
+                            foreground: prefs.foreground
+                            selectedForeground: prefs.dark ? "#17181b" : "#ffffff"
+                            selectedColor: prefs.accentColor
+                            hoverColor: prefs.quietSurface
+                            pressedColor: prefs.dark ? "#38ffffff" : "#18000000"
+                            selected: appSettings.appearance === index
+                            onClicked: appSettings.appearance = index
+                        }
+                    }
+                }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 14
+                Accessible.role: Accessible.Grouping
                 Accessible.name: "Seek step"
 
                 Text {

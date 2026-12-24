@@ -22,7 +22,6 @@ ApplicationWindow {
         const command = root.actions[name];
         return command !== undefined && command !== null && command.trigger !== undefined && command.trigger();
     }
-    readonly property int appearance: appSettings.appearance // 0 Light (default), 1 Dark, 2 Follow system.
     // The one derivation every window (and Preferences) shares.
     readonly property bool darkAppearance: appHost.darkAppearance
     // The Quick Edit sheet: "closed", "open", or "cropping" (the crop
@@ -2180,7 +2179,6 @@ ApplicationWindow {
                 player: root.controller
                 shown: root.quickEditOpen
                 dark: root.darkAppearance
-                appearance: root.appearance
                 onShownChanged: {
                     if (shown)
                         forceActiveFocus();
@@ -2190,7 +2188,6 @@ ApplicationWindow {
                 onCropModeRequested: enabled => root.setCropMode(enabled)
                 onCropAspectRequested: aspect => root.cropAspect = aspect
                 onCloseRequested: root.closeQuickEdit()
-                onAppearanceRequested: nextAppearance => appSettings.appearance = nextAppearance
                 Component.onCompleted: root.showQuickEdit()
             }
         }

@@ -78,10 +78,6 @@ Quick Edit, group
   CAPTIONS, heading
   Create private, on-device subtitles., text
   Generate Captions, button
-  APPEARANCE, heading
-  Use light appearance, radio button, checked
-  Use dark appearance, radio button, unchecked
-  Use system appearance, radio button, unchecked
   Quick Edit options, scroll bar
 Video, image
 Show in Finder, button

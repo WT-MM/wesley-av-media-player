@@ -14,10 +14,8 @@ FocusScope {
     signal cropModeRequested(bool enabled)
     signal cropAspectRequested(real aspect)
     property bool dark: false
-    property int appearance: 0 // 0 Light, 1 Dark, 2 System
     property color accentColor: dark ? "#f3f3f4" : "#232428"
     signal closeRequested
-    signal appearanceRequested(int appearance)
 
     // Export retiming uses the transport's rate window and slider
     // (RateSlider.qml), narrower than the 0.0625x-16x the export command
@@ -295,9 +293,8 @@ FocusScope {
                 height: 4
             }
 
-            // Laid out like the appearance row below rather than like the
-            // transport popup's centred mini-chips: inside this sheet a row of
-            // choices is a full-width band of equal segments.
+            // Unlike the transport popup's centred mini-chips: inside this
+            // sheet a row of choices is a full-width band of equal segments.
             RowLayout {
                 width: parent.width
                 spacing: 3
@@ -733,61 +730,6 @@ FocusScope {
                         sheet.player.cancelCaptioning();
                     else
                         sheet.player.generateCaptions();
-                }
-            }
-
-            Item {
-                width: 1
-                height: 22
-            }
-            Rectangle {
-                width: parent.width
-                height: 1
-                color: sheet.separator
-            }
-            Item {
-                width: 1
-                height: 22
-            }
-
-            Text {
-                text: "APPEARANCE"
-                Accessible.role: Accessible.Heading
-                Accessible.name: text
-                color: sheet.secondary
-                font.pixelSize: 11
-                font.weight: Font.DemiBold
-                font.letterSpacing: 0.8
-            }
-
-            Item {
-                width: 1
-                height: 10
-            }
-
-            RowLayout {
-                width: parent.width
-                spacing: 3
-
-                Repeater {
-                    model: ["Light", "Dark", "System"]
-
-                    QuietButton {
-                        required property int index
-                        required property string modelData
-                        Layout.fillWidth: true
-                        text: modelData
-                        accessibleName: "Use " + modelData.toLowerCase() + " appearance"
-                        exclusive: true
-                        foreground: sheet.foreground
-                        selectedForeground: sheet.foreground
-                        selectedColor: sheet.quietSurface
-                        hoverColor: sheet.quietSurface
-                        pressedColor: sheet.dark ? "#38ffffff" : "#18000000"
-                        selected: sheet.appearance === index
-                        compact: true
-                        onClicked: sheet.appearanceRequested(index)
-                    }
                 }
             }
 

@@ -210,8 +210,8 @@ def tree_case():
     check(escaped['objectName'] == 'videoStage', f'Escape in the transport returns to the picture: {escaped}')
     check(sheet_from['name'] == 'Quick Edit', f'focus on Quick Edit button: {sheet_from}')
     check(by_name(sheet, 'Close Quick Edit') is not None, 'sheet exposes its close button')
-    check(by_name(sheet, 'Use dark appearance') is not None,
-          'below-the-fold Quick Edit sections stay in the tree (Appearance)')
+    check(by_name(sheet, 'Generate Captions') is not None,
+          'below-the-fold Quick Edit sections stay in the tree (Captions)')
     check(sheet_closed['name'] == 'Quick Edit', f'Escape returns focus to the button that opened the sheet: {sheet_closed}')
     panel_open, panel_closed = focus[22], focus[23]
     slider = by_name(speed_panel, 'Speed')
@@ -237,12 +237,9 @@ def contrast_case():
         script = ['axon@1500', 'controls:0:1@300', 'pause:0@100']
         if arm == 'dark':
             # Appearance is an app setting and a fresh home starts on Light;
-            # switch it the way a VoiceOver user would, from the sheet.
-            # The Appearance row is below the fold: scroll to it the way a
-            # VoiceOver user does, through the sheet's scroll bar.
-            script += ['edit:0@200', 'controls:0:1@600'] + ['axaction:0:Increase:Quick Edit options@120'] * 12 + \
-                      ['axaction:0:Press:Use dark appearance@300'] + \
-                      ['axaction:0:Decrease:Quick Edit options@120'] * 12 + ['edit:0@100']
+            # switch it the way a VoiceOver user would, in Preferences.
+            script += ['menuclick:Preferences@200', 'axaction:Preferences:Press:Use dark appearance@800',
+                       'press:Preferences:Escape@200']
         script += ['controls:0:1@600', 'axtree:0@600', 'layout:0@50', 'report@50', f'grab:0:{root / arm}.png@100',
                    'edit:0@200', 'controls:0:1@100', 'axtree:0@900', f'grab:0:{root / arm}-sheet.png@100']
         extra = {'WAM_TEST_ACCESSIBILITY_DISPLAY': display} if display else {}
@@ -327,15 +324,17 @@ WINDOWS = [
     ('0', ['controls:0:1@300']),
     ('Preferences', ['menuclick:Preferences@300']),
 ]
+# Tab presses per window: more than any of them has controls.
+TABS = 30
 
 
 def windows_case():
     script = ['axon@1500']
     for target, opener in WINDOWS:
         script += opener + [f'axtree:{target}@800', f'focusreport:{target}@100']
-        script += [f'press:{target}:Tab@120', f'focusreport:{target}@60'] * 24
+        script += [f'press:{target}:Tab@120', f'focusreport:{target}@60'] * TABS
         script += [f'press:{target}:Escape@200', f'axtree:{target}@400']
-    records, _ = run('windows', script, 4000 + 4500 * len(WINDOWS), WAM_TEST_FULL_KEYBOARD_ACCESS=1)
+    records, _ = run('windows', script, 4000 + (180 * TABS + 1700) * len(WINDOWS), WAM_TEST_FULL_KEYBOARD_ACCESS=1)
     trees = {t['target']: t for t in of(records, 'test_axtree')}
     focus = of(records, 'test_focus')
     for i, (target, _) in enumerate(WINDOWS):
@@ -347,7 +346,7 @@ def windows_case():
         print(target, len(nodes), 'nodes,', len(interactive(nodes)), 'interactive', flush=True)
         for problem in window_problems(nodes, target):
             check(False, problem)
-        walk = focus[i * 25:(i + 1) * 25]
+        walk = focus[i * (TABS + 1):(i + 1) * (TABS + 1)]
         reached = {f['name'] for f in walk}
         focusable = {n['name'] for n in interactive(nodes) if n.get('focusable') and n['role'] != 'ScrollBar'}
         missing = focusable - reached - {'Pause', 'Play'}
@@ -356,6 +355,7 @@ def windows_case():
     if prefs:
         groups = [n['name'] for n in prefs['nodes'] if n['role'] == 'Grouping']
         check(len(groups) >= 6 and all(groups), f'Preferences sections are named groups: {groups}')
+        check(groups[0] == 'Appearance', f'Appearance comes first: {groups}')
         check(sum(1 for n in prefs['nodes'] if n['role'] == 'Heading') >= 6, 'Preferences section headers are headings')
         check(by_name(prefs['nodes'], 'Speak subtitles with VoiceOver') is not None, 'speak-subtitles toggle')
     # Escape closed Preferences: the second dump of it found no window.

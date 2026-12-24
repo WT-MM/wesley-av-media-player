@@ -74,8 +74,8 @@ The window's reachable tree (in-process dump, `accessibility_tree`):
 * **Show in Finder** (titlebar), the subtitle line (static text, the cue
   itself), the speed panel (dialog "Playback speed": Speed slider with "1.5×"
   as its value, six radio presets), the **Quick Edit** group (every button,
-  the export speed slider, radio groups for speed, format, crop aspect and
-  appearance, the pitch switch, and a named scroll bar), the **Crop
+  the export speed slider, radio groups for speed, format and crop
+  aspect, the pitch switch, and a named scroll bar), the **Crop
   rectangle**, and the Preferences window (radio presets, spin box,
   checkboxes).
 
