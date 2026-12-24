@@ -427,12 +427,101 @@ void silence() {
   }
 }
 
+// The pitch of a file's first audio track, in Hz.
+double pitch(const fs::path& file) {
+  const std::string raw = contents(make("pitch.raw", {"-i", file.string(), "-map", "0:a:0",
+      "-af", "aformat=sample_fmts=s16:sample_rates=8000:channel_layouts=mono", "-f", "s16le"}));
+  int rises = 0, last = 0;
+  for (std::size_t i = 0; i + 1 < raw.size(); i += 2) {
+    const int sample = static_cast<std::int16_t>(
+        static_cast<unsigned char>(raw[i]) | static_cast<unsigned char>(raw[i + 1]) << 8);
+    if (last < 0 && sample >= 0) ++rises;
+    if (sample != 0) last = sample;
+  }
+  return raw.empty() ? 0.0 : rises * 8000.0 / (static_cast<double>(raw.size()) / 2);
+}
+
+// 4. Two audio tracks (440 and 880 Hz), subtitles and a font.
+void tracks() {
+  const fs::path captions = directory / "captions.srt";
+  std::ofstream(captions) << "1\n00:00:01,000 --> 00:00:03,000\none\n\n"
+                             "2\n00:00:08,000 --> 00:00:18,000\nlong\n\n"
+                             "3\n00:00:14,000 --> 00:00:15,000\nthree\n";
+  const std::vector<std::string> inputs = {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=20",
+      "-f", "lavfi", "-i", "sine=440:d=20", "-f", "lavfi", "-i", "sine=880:d=20", "-i",
+      captions.string(), "-map", "0", "-map", "1", "-map", "2", "-map", "3", "-map", "3",
+      "-c:v", "mpeg4", "-g", "25", "-c:a", "aac"};
+  auto arguments = inputs;
+  arguments.insert(arguments.end(), {"-c:s", "mov_text"});
+  const fs::path mp4 = make("tracks.mp4", arguments);
+  arguments = inputs;
+  arguments.insert(arguments.end(), {"-c:s:0", "srt", "-c:s:1", "ass", "-attach",
+      captions.string(), "-metadata:s:t", "mimetype=application/x-truetype-font"});
+  const fs::path mkv = make("tracks.mkv", arguments);
+  const fs::path out = directory / "out.mkv";
+
+  const auto copies = [&](const fs::path& source, const std::string& codecs, const char* status) {
+    const std::string what = "MKV copy of " + source.filename().string();
+    PlayerController controller;
+    hold(controller, source, 20.0);
+    controller.setExportFormat(static_cast<int>(ExportFormat::MkvCopy));
+    controller.setTrimIn(5.0);
+    controller.setTrimOut(10.0);
+    expect(exportFrom(controller, out), what + " saves: " + controller.lastError().toStdString());
+    expect(controller.exportStatus() == QString::fromUtf8(status),
+           what + ": status " + controller.exportStatus().toStdString());
+    const std::string found = probe(out, "stream=codec_name");
+    expect(found == codecs, what + ": tracks " + found);
+    expect(near(duration(out), 5.0, 0.1), what + ": length " + std::to_string(duration(out)));
+    std::istringstream times(probe(out, "packet=pts_time,duration_time", "s:0"));
+    double start = 0.0, length = 0.0, extra = 0.0;
+    expect(times >> start >> length && near(start, 3.0, 0.02) && near(length, 2.0, 0.02) &&
+               !(times >> extra),
+           what + ": the caption up at Out ends there, and later ones are gone");
+  };
+  copies(mp4, "mpeg4\naac\naac\nsubrip\nsubrip\n", "Saved out.mkv");
+  copies(mkv, "mpeg4\naac\naac\nsubrip\nass\nttf\n", "Saved out.mkv");
+
+  // An iPhone's spatial audio track, which Matroska cannot hold, must not cost
+  // the rest of the copy.
+  std::string bytes = contents(mp4);
+  const auto details = bytes.rfind("esds");
+  const auto entry = bytes.rfind("mp4a", details);
+  require(entry != std::string::npos, "the second audio track's format is found");
+  bytes.replace(details, 4, "dapa");
+  bytes.replace(entry, 4, "apac");
+  const fs::path spatial = directory / "spatial.mp4";
+  std::ofstream(spatial, std::ios::binary) << bytes;
+  copies(spatial, "mpeg4\naac\nsubrip\nsubrip\n",
+         "Saved out.mkv. 1 audio track could not be kept in an MKV file.");
+
+  for (const auto format : {ExportFormat::Mp4H264, ExportFormat::Mp4Hevc, ExportFormat::WebmVp9,
+                            ExportFormat::MkvCopy}) {
+    for (const int track : {0, 1}) {
+      PlayerController controller;
+      hold(controller, mkv, 20.0);
+      Access::setActiveAudioTrack(controller, track);
+      controller.setExportFormat(static_cast<int>(format));
+      controller.setTrimIn(5.0);
+      controller.setTrimOut(7.0);
+      controller.setExportSpeed(format == ExportFormat::MkvCopy ? 2.0 : 1.0);
+      const fs::path file = directory / (std::string("out") + wam::exportFormatExtension(format));
+      const std::string what = "format " + std::to_string(static_cast<int>(format)) +
+                               " playing track " + std::to_string(track);
+      expect(exportFrom(controller, file), what + " saves: " + controller.lastError().toStdString());
+      expect((pitch(file) > 660.0) == (track == 1),
+             what + " exports the track that is playing: " + std::to_string(pitch(file)) + " Hz");
+    }
+  }
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
     {"trim_markers", trimMarkers},
     {"variable_rate", variableRate},
     {"audio_gap", audioGap},
     {"silence", silence},
+    {"tracks", tracks},
 };
 
 }  // namespace

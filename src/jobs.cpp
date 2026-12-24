@@ -639,8 +639,27 @@ ExportSource parseExportSource(const std::string& printed) {
   // packet. In is time zero.
   long tb_num = 0, tb_den = 0;
   std::optional<long long> shown;
+  // Before that, "  Stream #0:3[0x4](eng): Subtitle: mov_text (tx3g / ...)"
+  // for each track, up to the description of the output.
+  bool input = true;
+  const auto keep = [](std::vector<ExportSource::Track>& tracks, int index,
+                       const std::string& line, std::size_t codec) {
+    // A transport stream prints a track once for each program it is in.
+    for (const auto& track : tracks)
+      if (track.index == index) return;
+    tracks.push_back(
+        {index, line.substr(codec, line.find_first_of(" ,", codec) - codec)});
+  };
   std::istringstream lines(printed);
   for (std::string line; std::getline(lines, line);) {
+    if (line.starts_with("Output #")) input = false;
+    int index = 0;
+    if (input && std::sscanf(line.c_str(), " Stream #0:%d", &index) == 1) {
+      if (const auto at = line.find(": Audio: "); at != std::string::npos)
+        keep(source.audio, index, line, at + 9);
+      else if (const auto at = line.find(": Subtitle: "); at != std::string::npos)
+        keep(source.subtitles, index, line, at + 12);
+    }
     std::sscanf(line.c_str(), "#tb 0: %ld/%ld", &tb_num, &tb_den);
     long long dts = 0, pts = 0;
     if (std::sscanf(line.c_str(), "0, %lld, %lld,", &dts, &pts) == 2 &&
@@ -653,6 +672,43 @@ ExportSource parseExportSource(const std::string& printed) {
 }
 
 namespace {
+
+// How a subtitle track goes into Matroska: as it is, converted to plain text
+// with its times, or (empty) not at all.
+const char* matroskaSubtitleCodec(const std::string& codec) {
+  for (const char* held : {"ass", "ssa", "subrip", "text", "webvtt",
+                           "dvd_subtitle", "dvb_subtitle", "hdmv_pgs_subtitle",
+                           "hdmv_text_subtitle"})
+    if (codec == held) return "copy";
+  for (const char* text : {"mov_text", "eia_608", "ttml"})
+    if (codec == text) return "srt";
+  return "";
+}
+
+// Recent iPhones record spatial audio (apple_apac) beside the ordinary track,
+// and Matroska has no name for it. "none" is a track FFmpeg does not know.
+bool matroskaHoldsAudio(const std::string& codec) {
+  return codec != "apple_apac" && codec != "none";
+}
+
+// "1 audio track and 2 subtitle tracks", or empty when a copy keeps them all.
+std::string tracksACopyLeavesOut(const ExportSource& source) {
+  const auto counted = [](std::ptrdiff_t count, const char* kind) {
+    return count == 0 ? std::string()
+                      : std::to_string(count) + " " + kind +
+                            (count == 1 ? " track" : " tracks");
+  };
+  const std::string audio = counted(
+      std::count_if(source.audio.begin(), source.audio.end(),
+                    [](const auto& t) { return !matroskaHoldsAudio(t.codec); }),
+      "audio");
+  const std::string subtitles = counted(
+      std::count_if(
+          source.subtitles.begin(), source.subtitles.end(),
+          [](const auto& t) { return !*matroskaSubtitleCodec(t.codec); }),
+      "subtitle");
+  return audio + (audio.empty() || subtitles.empty() ? "" : " and ") + subtitles;
+}
 
 // Everything the picture needs before it is cropped or scaled: source time
 // zero is `lead` seconds before In.
@@ -770,17 +826,45 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     return command;
   }
 
-  args.insert(args.end(), {"-map", "0:v:0?", "-map", "0:a:0?"});
+  args.insert(args.end(), {"-map", "0:v:0?"});
 
   if (copy) {
+    const auto map = [&args](int index) {
+      args.insert(args.end(), {"-map", "0:" + std::to_string(index)});
+    };
+    if (source.audio.empty()) args.insert(args.end(), {"-map", "0:a?"});
+    for (const auto& track : source.audio)
+      if (matroskaHoldsAudio(track.codec)) map(track.index);
+    std::vector<std::string> subtitle_codecs;
+    for (const auto& track : source.subtitles) {
+      const std::string codec = matroskaSubtitleCodec(track.codec);
+      if (codec.empty()) continue;
+      map(track.index);
+      subtitle_codecs.insert(
+          subtitle_codecs.end(),
+          {"-c:s:" + std::to_string(subtitle_codecs.size() / 2), codec});
+    }
+    // Attachments are the fonts styled subtitles are drawn with.
+    args.insert(args.end(), {"-map", "0:t?"});
     // A pure remux: no filters (they would require decoding), no pixel format,
     // no encoder settings. The trim's IN point snaps back to the nearest
     // keyframe because a copied stream must begin on one -- surfaced in the
     // Quick Edit sheet, not swallowed here.
     args.insert(args.end(), {"-c", "copy"});
+    args.insert(args.end(), subtitle_codecs.begin(), subtitle_codecs.end());
+    if (window > 0.0) {
+      // Input -t stops reading at Out, but a caption that is up at Out still
+      // lasts as long as it did, and the file would report that length.
+      const std::string end = formatNumber(window);
+      if (!subtitle_codecs.empty())
+        args.insert(args.end(), {"-bsf:s", "setts=duration=min(DURATION\\,max(0\\," +
+                                               end + "/TB-PTS))"});
+      args.insert(args.end(), {"-t", end});
+    }
     args.push_back(pathArgument(o.output));
     return command;
   }
+  args.insert(args.end(), {"-map", "0:a:" + std::to_string(o.audio_track) + "?"});
 
   args.emplace_back("-filter:v");
   // Crop BEFORE anything that changes geometry. Nothing here scales, but the
@@ -1016,7 +1100,8 @@ int runExport(const detail::CancellationFlag& cancellation,
               const std::filesystem::path& ffmpeg, const EditOptions& options,
               std::string& message) {
   ExportSource source;
-  if (options.in_seconds > 0.001 && !exportUsesStreamCopy(options)) {
+  const bool copy = exportUsesStreamCopy(options);
+  if (copy || options.in_seconds > 0.001) {
     std::string printed;
     runProcessCommand(cancellation, inspectExportProcess(ffmpeg, options),
                       &printed);
@@ -1060,6 +1145,8 @@ int runExport(const detail::CancellationFlag& cancellation,
     return 1;
   }
 #endif
+  if (const std::string lost = tracksACopyLeavesOut(source); copy && !lost.empty())
+    message = lost + " could not be kept in an MKV file.";
   return 0;
 }
 

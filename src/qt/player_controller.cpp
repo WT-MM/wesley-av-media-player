@@ -2452,6 +2452,10 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
   options.prefer_hardware_encoder = true;
   options.format = export_format_;
   options.crop = crop_;
+  // The list is in file order, like FFmpeg's. In a transport stream with
+  // several programs it holds only the playing one's tracks, so a later
+  // program would need mapping by stream id instead.
+  options.audio_track = std::max(0, active_audio_track_);
 
 #ifdef _WIN32
   const auto ffmpeg_search =
@@ -2702,9 +2706,11 @@ void PlayerController::pollBackgroundWork() {
         endExportJob();
         const QString filename =
             QFileInfo(displayPath(job.output)).fileName();
-        setExportStatus(filename.isEmpty()
-                            ? QStringLiteral("Export complete.")
-                            : QStringLiteral("Saved %1").arg(filename));
+        // Anything the job says about a file it did save goes after the name.
+        setExportStatus((filename.isEmpty()
+                             ? QStringLiteral("Export complete.")
+                             : QStringLiteral("Saved %1").arg(filename)) +
+                        (reason.isEmpty() ? QString() : QStringLiteral(". ") + reason));
         showError({});
       } else {
         endExportJob();

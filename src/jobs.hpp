@@ -63,6 +63,9 @@ struct EditOptions {
   bool prefer_hardware_encoder = true;
   ExportFormat format = ExportFormat::Mp4H264;
   CropRect crop{};
+  // Which of the source's audio tracks a re-encode uses, counted from 0. A
+  // stream copy keeps them all.
+  int audio_track = 0;
 };
 
 // The filename extension the muxer for `format` is selected by. FFmpeg picks
@@ -184,6 +187,12 @@ struct ExportSource {
   // How long before In the picture showing at In first appeared, in source
   // seconds. A still screen recording has no new frame at In.
   double picture_lead = 0.0;
+  struct Track {
+    int index = 0;  // FFmpeg's stream index
+    std::string codec;
+  };
+  std::vector<Track> audio;
+  std::vector<Track> subtitles;
 };
 // Reads the text of the command inspectExportProcess builds.
 ExportSource parseExportSource(const std::string& printed);

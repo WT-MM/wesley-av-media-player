@@ -43,19 +43,21 @@ FocusScope {
     // "near-instant, loses nothing" while silently re-encoding would be the
     // one genuinely misleading thing this section could do.
     function formatNote() {
+        // What a re-encode does with the source's other tracks.
+        const leavesOut = " Uses the audio track that is playing; other audio tracks and subtitles are left out.";
         switch (sheet.player.exportFormat) {
         case 1:
-            return "About half the size of H.264 at the same quality. Plays on Apple devices and current browsers.";
+            return "About half the size of H.264 at the same quality. Plays on Apple devices and current browsers." + leavesOut;
         case 2:
-            return "Open and web-native. VP9 has no hardware encoder here, so expect this to take several times longer than the MP4 presets.";
+            return "Open and web-native. VP9 has no hardware encoder here, so expect this to take several times longer than the MP4 presets." + leavesOut;
         case 3:
             if (sheet.player.exportStreamCopies)
-                return "Copied, not re-encoded: near-instant and lossless. The trim start snaps back to the nearest keyframe before your In point; the Out point is exact.";
-            return "A copy is not possible with a retime or a crop, because neither can be done without new pixels — this will re-encode to H.264 in an MKV. Set speed to 1× and clear the crop for the instant lossless copy.";
+                return "Copied, not re-encoded: near-instant and lossless, with every audio and subtitle track. The trim start snaps back to the nearest keyframe before your In point; the Out point is exact.";
+            return "A copy is not possible with a retime or a crop, because neither can be done without new pixels — this will re-encode to H.264 in an MKV. Set speed to 1× and clear the crop for the instant lossless copy." + leavesOut;
         case 4:
-            return "Palette-optimised for far better colour than a default GIF. Capped at " + sheet.gifSecondsCap + " s, " + sheet.gifFpsCap + " fps and " + sheet.gifWidthCap + " px wide, and silent — GIF carries no audio.";
+            return "Palette-optimised for far better colour than a default GIF. Capped at " + sheet.gifSecondsCap + " s, " + sheet.gifFpsCap + " fps and " + sheet.gifWidthCap + " px wide, and silent — GIF carries no audio or subtitles.";
         default:
-            return "The safe default: hardware-encoded H.264 that plays essentially everywhere.";
+            return "The safe default: hardware-encoded H.264 that plays essentially everywhere." + leavesOut;
         }
     }
 

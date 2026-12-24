@@ -1029,6 +1029,10 @@ class PlayerControllerTestAccess final {
     controller.updateDuration(duration);
   }
 
+  static void setActiveAudioTrack(PlayerController &controller, int index) {
+    controller.active_audio_track_ = index;
+  }
+
   static void setCachedTransportState(PlayerController &controller,
                                       double position, bool paused,
                                       bool idle, bool eof_reached) {
