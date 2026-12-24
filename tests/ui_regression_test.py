@@ -145,6 +145,12 @@ elif case == 'm2ts_audio':
     check(windows(reports)[0]['native'] and len(labels) == 2 and
           'French' in labels[1] and all('Stereo' in text for text in labels),
           f'M2TS lists both audio languages and their channel counts: {labels}')
+elif case == 'same_source_subdrop':
+    _, reports, _ = run(case, media, f'drop:0:{media}|{root}/cue.srt@1600,report@1800,'
+                        f'load:0:{fallback}@10,report@1600')
+    first, second = of(reports, 'test_subtitles')
+    check(first['text'] == 'A subtitle near the bottom' and second['count'] == 0,
+          'Explicit subtitles on a same-file drop belong only to that open')
 elif case == 'failed':
     _, reports, _ = run(case, root/'garbage.mp4', f'report@1800,menu@1,load:0:{media}@50,report@3000')
     rows = windows(reports)

@@ -322,6 +322,7 @@ void PlayerController::setSource(const QUrl &source) {
 bool PlayerController::open(const QUrl &source) {
   if (source.isEmpty())
     return false;
+  pending_dropped_subtitles_.clear();
   // A live scroll sweep belongs to the media being replaced; its settle must
   // not seek the next file to the old target.
   cancelScrollGesture();
@@ -2163,12 +2164,14 @@ bool PlayerController::openDropped(const QList<QUrl> &files) {
 }
 
 void PlayerController::attachSidecarSubtitles() {
-  if (sidecars_attached_for_ == source_)
+  const bool scanned = sidecars_attached_for_ == source_;
+  if (scanned && pending_dropped_subtitles_.empty())
     return;
   // mpv refuses sub-add until its file has loaded; an early list build (a
   // track-list observation) waits for the next one.
-  if (!nativeRouteActive() &&
-      mpv_.intProperty("track-list/count").value_or(0) <= 0)
+  if (loading() || (!nativeRouteActive() &&
+      (mpv_.lineage.committed_entry_source != source_ ||
+       mpv_.intProperty("track-list/count").value_or(0) <= 0)))
     return;
   sidecars_attached_for_ = source_;
   const auto media = localPath(source_);
@@ -2176,18 +2179,17 @@ void PlayerController::attachSidecarSubtitles() {
     return;
   // findSidecars lists the exact-stem files first; only the first of those
   // is selected, the rest are listed.
-  bool selected = false;
-  for (const std::filesystem::path &sidecar :
-       SubtitleSources::findSidecars(*media)) {
-    const bool select = !selected && SubtitleSources::sameStem(sidecar, *media);
-    selected |= select;
-    static_cast<void>(attachSubtitleSource(
-        sidecar, static_cast<int>(SubtitleSources::Origin::External), {},
-        select));
-  }
-  // Dropped with the media: attached last, so the user's own file is the
-  // selected one.
   const auto dropped = std::exchange(pending_dropped_subtitles_, {});
+  if (!scanned) {
+    bool selected = false;
+    for (const auto &sidecar : SubtitleSources::findSidecars(*media)) {
+      const bool select = !selected && SubtitleSources::sameStem(sidecar, *media);
+      selected |= select;
+      static_cast<void>(attachSubtitleSource(
+          sidecar, static_cast<int>(SubtitleSources::Origin::External), {}, select));
+    }
+  }
+  // Explicit files are applied after discovery, even for a same-file drop.
   for (const std::filesystem::path &file : dropped)
     static_cast<void>(attachSubtitleSource(
         file, static_cast<int>(SubtitleSources::Origin::External), {}, true));
@@ -2972,6 +2974,8 @@ void PlayerController::updateLoading(bool loading) {
     setMediaPhase(MediaLoaded{});
     finishNativeAudioSwitch();
     refreshAudioTracks();
+    if (nativeRouteActive() && subtitle_list_built_ && subtitle_list_built_->native)
+      attachSidecarSubtitles();
     // An output-device change made while this open (or a track switch's
     // re-open) was in flight was deferred by setAudioOutput: apply it now.
     if (nativeRouteActive() && session_output_device_ != native_output_device_)
