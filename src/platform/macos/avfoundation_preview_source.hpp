@@ -57,6 +57,7 @@ struct AVFoundationPreviewGenerationStart {
   NativePreviewStatus status{NativePreviewStatus::Failed};
   media::MediaTime actualDecodeStart{};
   std::string error;
+  CMTime movieShift{kCMTimeZero};
 };
 
 // One video-only reader generation. start() and copyNextVideoSample() are

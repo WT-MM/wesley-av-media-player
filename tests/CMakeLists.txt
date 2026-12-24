@@ -698,9 +698,9 @@ if(APPLE)
     add_executable(wam_avfoundation_preview_source_test avfoundation_preview_source_test.mm)
     target_link_libraries(wam_avfoundation_preview_source_test PRIVATE wam_macos_native_backend_test_seams)
     add_test(NAME macos_avfoundation_preview_source
-      COMMAND wam_avfoundation_preview_source_test)
+      COMMAND wam_avfoundation_preview_source_test "${WAMKIT_TEST_FIXTURE_DIR}/av.mp4")
     set_tests_properties(macos_avfoundation_preview_source PROPERTIES
-      TIMEOUT 30)
+      TIMEOUT 30 FIXTURES_REQUIRED wamkit_media)
 
     add_executable(wam_native_apple_audio_probe native_apple_audio_probe.mm)
     target_link_libraries(wam_native_apple_audio_probe PRIVATE
