@@ -54,6 +54,7 @@ PlayQueueController::PlayQueueController(PlayerController &player,
 void PlayQueueController::setRepeatMode(int mode) {
   if (mode < 0 || mode > 2 || mode == repeatMode())
     return;
+  provisional_ = false;
   queue_.setRepeat(static_cast<::wam::RepeatMode>(mode));
   emit changed();
 }
@@ -73,6 +74,11 @@ void PlayQueueController::followSource() {
   // File still moves on from the entry that failed.
   if (source.isEmpty())
     return;
+  // A Finder open may arrive after the blank launch restored its drawer.
+  if (std::exchange(provisional_, false)) {
+    queue_.clear();
+    emit restoredQueueDismissed();
+  }
   const std::string entry = entryFor(source);
   if (const std::string *current = queue_.currentEntry();
       current != nullptr && *current == entry)
@@ -175,6 +181,7 @@ bool PlayQueueController::playIndex(int index) {
 }
 
 bool PlayQueueController::openCurrent() {
+  provisional_ = false;
   const std::string entry = *queue_.currentEntry();
   if (!player_.open(urlFor(entry)))
     return false;
@@ -274,6 +281,7 @@ QString PlayQueueController::pathAt(int index) const {
 }
 
 void PlayQueueController::edited() {
+  provisional_ = false;
   explicit_ = true;
   ++scan_generation_;
   emit changed();
@@ -352,6 +360,7 @@ void PlayQueueController::addFolder(const QUrl &folder) {
     player_.announce(QStringLiteral("Please wait for the queued folders to finish loading."));
     return;
   }
+  provisional_ = false;
   folders_.push_back(QFileInfo(folder.toLocalFile()).filesystemAbsoluteFilePath());
   if (folders_.size() == 1)
     listNextFolder();
@@ -382,6 +391,7 @@ void PlayQueueController::listNextFolder() {
 void PlayQueueController::restore(std::vector<std::string> entries, int current) {
   if (entries.empty() || !queue_.empty())
     return;
+  provisional_ = true;
   queue_.replace(std::move(entries), current);
   explicit_ = true;
   ++scan_generation_;

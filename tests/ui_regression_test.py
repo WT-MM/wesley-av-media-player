@@ -477,6 +477,23 @@ elif case == 'nowplaying':
     check(published[7]['target'] == 0, 'Focusing a window with media takes it back')
     check(published[-1]['active'] == 0 and published[-1]['target'] == -1 and published[-1]['clears'] >= 1,
           'Closing the last window clears Now Playing')
+elif case == 'queuefinder':
+    solo = root / 'solo'
+    solo.mkdir(exist_ok=True)
+    opened = (solo / 'first.mp4').resolve()
+    shutil.copyfile(media, opened)
+    home = root / 'finder-home'
+    support = home / 'Library/Application Support/WAM'
+    support.mkdir(parents=True, exist_ok=True)
+    (support / 'state.tsv').write_text(
+        f'remember_queue 1\nauto_advance 0\nqueue "{opened}"\nqueue "{fallback.resolve()}"\n')
+    _, reports, _ = run(case, [], f'queuepanel:0@300,open:{opened}@1,report@1800,queuepanel:0@1',
+                        ms=2700, home=home)
+    panels = of(reports, 'test_queuepanel')
+    check(panels[0]['open'], 'The blank launch restored the saved queue')
+    queue = of(reports, 'test_queue')[-1]
+    check(not panels[-1]['open'] and not queue['explicit'] and queue['entries'] == ['first.mp4'],
+          'An external open claims the blank window and replaces the provisional queue')
 elif case == 'nowplayingfailed':
     _, reports, _ = run(case, [media, root / 'last.mp4'],
                         f'focus:1:1@2000,nowplaying@100,load:1:{root.resolve()}/garbage.mp4@1,'

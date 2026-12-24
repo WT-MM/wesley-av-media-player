@@ -111,6 +111,7 @@ signals:
   void changed();
   // restore() filled the queue; the window shows it.
   void restored();
+  void restoredQueueDismissed();
 
 private:
   void followSource();
@@ -128,6 +129,7 @@ private:
   const AppSettings &settings_;
   ::wam::PlayQueue queue_;
   bool explicit_ = false;
+  bool provisional_ = false;
   int revision_ = 0;
   // Subtitle files dropped with the queue's videos, by entry.
   std::unordered_map<std::string, std::vector<std::filesystem::path>> dropped_subtitles_;
