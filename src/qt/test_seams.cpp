@@ -906,6 +906,10 @@ constexpr Verb kVerbs[] = {
            : key.key() == Qt::Key_Tab || key.key() == Qt::Key_Backtab ? QStringLiteral("\t")
            : key.key() == Qt::Key_Escape ? QStringLiteral("\x1b")
            : key.key() == Qt::Key_Return ? QStringLiteral("\r") : QString();
+       // The Cocoa plugin offers a key to the shortcut map itself; an injected
+       // key event does not go there.
+       if (QWindowSystemInterface::handleShortcutEvent(quick, 0, key.key(), key.keyboardModifiers(), 0, 0, 0, text))
+         return;
        for (QEvent::Type type : {QEvent::KeyPress, QEvent::KeyRelease})
          QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
              quick, type, key.key(), key.keyboardModifiers(), text);
