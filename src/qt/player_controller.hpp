@@ -896,8 +896,11 @@ private:
   void applyObservedSubtitleText(const QString &text) override;
   void mpvScreenshotFinished(std::uint64_t id, int error) override;
   void captureScreenshot(bool copy);
-  void deliverScreenshot(const QImage &image, bool copy, const QString &title,
-                         double position);
+  // Converts, encodes and places a captured frame on a worker, then says how
+  // it went. `asIs`: the staged PNG already is the picture.
+  struct PendingScreenshot;
+  void deliverScreenshot(const PendingScreenshot &shot,
+                         std::function<QImage(QString *why)> picture, bool asIs);
   void setRequestedSource(const QUrl &source) override {
     requested_source_ = source;
   }
@@ -1170,6 +1173,8 @@ private:
     double position = 0.0;
   };
   std::optional<PendingScreenshot> pending_screenshot_;
+  int screenshots_in_flight_ = 0;
+  std::uint64_t screenshot_serial_ = 0;
   QString last_screenshot_path_;
   // See beginTeardown(): silences user-facing errors once this controller's
   // window is on its way out.

@@ -246,7 +246,8 @@ bool PlayerController::reopenNative(int index, std::uint64_t nativeId) {
   const double at = position_ > 0.0 ? exactNativeSeekTarget(position_) : 0.0;
   // The retiring display layer is removed before its successor can draw.
   // Cover that interval with the last admitted picture from this window.
-  const QImage picture = native_->captureVideoFrame(nullptr);
+  const auto capture = native_->captureVideoFrame(nullptr);
+  const QImage picture = capture ? capture(nullptr) : QImage();
   if (!native_->open(source_, at, wanted.paused,
                      nativeId != 0 ? std::optional(nativeId) : std::nullopt))
     return false;

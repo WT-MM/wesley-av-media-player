@@ -7,8 +7,9 @@
 // pause()+seek.
 //
 // Also here, on the same recording engine: file work the controller must not
-// do on the GUI thread (sidecar discovery).
+// do on the GUI thread (sidecar discovery, screenshots).
 #include "qt/player_controller.hpp"
+#include "qt/screenshot.hpp"
 #include "qt/subtitle_sources.hpp"
 #include "support/process_wait.hpp"
 
@@ -57,7 +58,13 @@ public:
     reopenPaused = paused;
     return true;
   }
-  QImage captureVideoFrame(QString *) override { return {}; }
+  VideoFrameTask captureVideoFrame(QString *) override {
+    return [](QString *) {
+      QImage picture(64, 36, QImage::Format_RGBA8888);
+      picture.fill(Qt::red);
+      return picture;
+    };
+  }
   std::shared_ptr<const media::MediaSourceDescriptor> mediaDescriptor() const override { return {}; }
   QString fallbackReason() const override { return {}; }
   AudioTrackProbe audioTrackProbe() const noexcept override { return nullptr; }
@@ -198,6 +205,38 @@ int checkSidecarDiscovery() {
   return 0;
 }
 
+// Encoding and placing a screenshot happens after the command returns.
+int checkScreenshot() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  QTemporaryDir home(QDir::currentPath() + "/native-screenshot-XXXXXX");
+  CHECK(home.isValid() && QDir(home.path()).mkdir("Desktop"));
+  // Never the real Desktop: both names of the home folder point at the test's.
+  qputenv("HOME", home.path().toUtf8());
+  qputenv("CFFIXED_USER_HOME", home.path().toUtf8());
+  const QDir desktop = wam::qt::screenshot::defaultDirectory();
+  if (desktop.path() != home.filePath("Desktop")) {
+    std::cout << "screenshot check skipped: the Desktop cannot be redirected here\n";
+    return 0;
+  }
+
+  const auto saved = [&desktop] { return desktop.entryList({"*.png"}, QDir::Files); };
+  {
+    wam::qt::PlayerController controller;
+    Access::install(controller, std::make_unique<wam::qt::RecordingNativeEngine>());
+    Access::load(controller, QUrl::fromLocalFile(home.filePath("movie.mp4")), {64, 36});
+    controller.saveScreenshot();
+    CHECK(controller.lastNotice().isEmpty());
+    CHECK(processUntil([&] { return !controller.lastNotice().isEmpty(); }));
+    CHECK(controller.lastNotice().startsWith("Screenshot saved"));
+    CHECK(saved().size() == 1 && QImage(desktop.filePath(saved().first())).size() == QSize(64, 36));
+    controller.saveScreenshot();
+  }
+  // Closing the window or quitting right after the command still saves it.
+  wam::qt::screenshot::finishWrites();
+  CHECK(saved().size() == 2);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   int result;
   std::cerr << "step: construct QCoreApplication\n";
@@ -205,6 +244,7 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     result = checkRunState();
     if (result == 0) result = checkSidecarDiscovery();
+    if (result == 0) result = checkScreenshot();
     std::cerr << "step: destroy QCoreApplication\n";
   }
   std::cerr << "step: process exit after QCoreApplication destruction\n";

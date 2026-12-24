@@ -880,17 +880,28 @@ NativePlaybackOwner::mediaDescriptor() const {
   return nativeOwnsTransport() && hasNativeSession() ? nativeDescriptor() : nullptr;
 }
 
+// What a screenshot shows, read on the GUI thread.
+struct NativePlaybackOwner::FramePicture {
+  std::shared_ptr<macos::FrameLease> frame;
+  int quarterTurn = 0;
+  bool flipHorizontal = false;
+  bool flipVertical = false;
+  bool hdr = false;
+  int width = 0;
+  int height = 0;
+};
+
 // On demand only. The newest admitted frame is cloned under the output's lock
-// (a refcount, no pixels), converted here on the GUI thread, and released.
+// (a refcount, no pixels), converted by the returned task, and released.
 // Every source is written as 8-bit sRGB-tagged RGB, so a PNG looks the same
 // in every viewer. HDR (PQ/HLG) is tone-mapped to SDR by Core Image
 // (kCIImageToneMapHDRtoSDR, macOS 14+), so its highlights are compressed,
 // not preserved.
-QImage NativePlaybackOwner::captureVideoFrame(QString *why) {
+NativeEngine::VideoFrameTask NativePlaybackOwner::captureVideoFrame(QString *why) {
   const auto fail = [why](const QString &text) {
     if (why)
       *why = text;
-    return QImage();
+    return VideoFrameTask();
   };
   const std::shared_ptr<macos::NativeTrackedVideoOutput> output = presentedOutput_.lock();
   if (!nativeOwnsTransport() || output == nullptr)
@@ -911,30 +922,46 @@ QImage NativePlaybackOwner::captureVideoFrame(QString *why) {
   // The viewer's own turn (View > Rotate) adds to the track's, as on the layer.
   quarterTurn = (quarterTurn + controller_.videoRotation()) % 360;
   // The display rectangle the window shapes itself to, bounded.
-  constexpr int kMaximumEdge = 16384;
   const QSizeF display = controller_.videoDisplaySize();
-  int width = static_cast<int>(std::lround(display.width()));
-  int height = static_cast<int>(std::lround(display.height()));
+  return [picture = FramePicture{std::make_shared<macos::FrameLease>(std::move(*frame)), quarterTurn,
+                                 controller_.videoFlipHorizontal(), controller_.videoFlipVertical(),
+                                 controller_.videoHdr(), static_cast<int>(std::lround(display.width())),
+                                 static_cast<int>(std::lround(display.height()))}](QString *reason) mutable {
+    const QImage image = render(picture, reason);
+    picture.frame.reset(); // Not held through the encoding that follows.
+    return image;
+  };
+}
+
+QImage NativePlaybackOwner::render(const FramePicture &picture, QString *why) {
+  const auto fail = [why](const QString &text) {
+    if (why)
+      *why = text;
+    return QImage();
+  };
+  constexpr int kMaximumEdge = 16384;
+  int width = picture.width;
+  int height = picture.height;
 
   QImage result;
   @autoreleasepool {
     NSDictionary *options = nil;
     if (@available(macOS 14.0, *))
       options = @{kCIImageToneMapHDRtoSDR : @YES};
-    CIImage *image = [CIImage imageWithCVPixelBuffer:frame->pixelBuffer() options:options];
+    CIImage *image = [CIImage imageWithCVPixelBuffer:picture.frame->pixelBuffer() options:options];
     if (image == nil)
       return fail(QStringLiteral("the frame could not be read"));
     // Quarter turns clockwise, as the layer presents them.
-    switch (quarterTurn) {
+    switch (picture.quarterTurn) {
     case 90: image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationRight]; break;
     case 180: image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationDown]; break;
     case 270: image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationLeft]; break;
     default: break;
     }
     // The viewer's mirrors, after the turn, in screen axes (as on the layer).
-    if (controller_.videoFlipHorizontal())
+    if (picture.flipHorizontal)
       image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationUpMirrored];
-    if (controller_.videoFlipVertical())
+    if (picture.flipVertical)
       image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationDownMirrored];
     CGRect extent = image.extent;
     if (width <= 0 || height <= 0) {
@@ -961,7 +988,7 @@ QImage NativePlaybackOwner::captureVideoFrame(QString *why) {
     // in sRGB.
     CIContext *context = nil;
     CGColorSpaceRef srgb = nullptr;
-    if (controller_.videoHdr()) {
+    if (picture.hdr) {
       srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
       context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates : @NO}];
     } else {
@@ -977,7 +1004,6 @@ QImage NativePlaybackOwner::captureVideoFrame(QString *why) {
     if (srgb != nullptr)
       CGColorSpaceRelease(srgb);
   }
-  frame.reset();
   result.setColorSpace(QColorSpace::SRgb);
   return result;
 }

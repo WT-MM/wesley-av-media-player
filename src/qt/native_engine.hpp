@@ -10,6 +10,7 @@
 #include <QUrl>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -69,9 +70,11 @@ public:
   playbackFailureText(const QString &fallback) const = 0;
   // Save/Copy Screenshot, on demand only: the newest frame the native video
   // output admitted for display (exactly the frame on screen while paused),
-  // as an sRGB image at the display size. Null, with `why` set, when there is
-  // none to give.
-  [[nodiscard]] virtual QImage captureVideoFrame(QString *why) = 0;
+  // as an sRGB image at the display size. The frame is taken now; the returned
+  // task does the slow conversion and runs on any thread. Empty, or a null
+  // image, with `why` set when there is none to give.
+  using VideoFrameTask = std::function<QImage(QString *why)>;
+  [[nodiscard]] virtual VideoFrameTask captureVideoFrame(QString *why) = 0;
   // Media Info: the native session's descriptor while native owns transport,
   // else null.
   [[nodiscard]] virtual std::shared_ptr<const media::MediaSourceDescriptor>

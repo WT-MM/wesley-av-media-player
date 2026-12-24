@@ -14,6 +14,7 @@
 
 namespace {
 
+using wam::qt::screenshot::copyPng;
 using wam::qt::screenshot::fileName;
 using wam::qt::screenshot::writePng;
 
@@ -72,6 +73,15 @@ void writing() {
 
   const QImage back(first);
   EXPECT(back.size() == image.size() && back.pixelColor(10, 10) == QColor(200, 30, 40));
+  // An encoded PNG is placed under the same rules, byte for byte.
+  const QString copy = copyPng(first, dir, QStringLiteral("shot.png"), &error);
+  EXPECT(copy == dir.filePath(QStringLiteral("shot 3.png")));
+  QFile original(first), copied(copy);
+  EXPECT(original.open(QIODevice::ReadOnly) && copied.open(QIODevice::ReadOnly) &&
+         original.readAll() == copied.readAll());
+  error.clear();
+  EXPECT(copyPng(dir.filePath(QStringLiteral("other.png")), dir, QStringLiteral("x.png"), &error).isEmpty() &&
+         !error.isEmpty());
   // No staging file is left behind.
   EXPECT(dir.entryList(QStringList{QStringLiteral(".wam-screenshot-*")},
                        QDir::Files | QDir::Hidden).isEmpty());
