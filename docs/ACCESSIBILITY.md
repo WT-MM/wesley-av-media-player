@@ -253,10 +253,12 @@ changed.
 
 **Prefer closed captions and SDH** (`MACaptionAppearanceGetDisplayType` ==
 AlwaysOn): when a file asserts no default subtitle track, the open turns on
-one labelled SDH / CC / for the hard of hearing, or failing that one in the
-user's language (first two letters of the track language against the
-system locale, so `eng`/`en` match but `spa`/`es` do not). Without a
-matching track nothing changes. This lives in the controller's default-track
+the one in the first of the system's preferred languages that has any, taking
+a track labelled SDH / CC / for the hard of hearing before a plain one. Two-
+and three-letter codes both match (`es`, `spa`). An SDH track that does not
+state its language is the last resort; a foreign or forced one is never
+picked (`SubtitleSources::accessiblePreferredId`, `sidecar_subtitles`).
+Without a matching track nothing changes. This lives in the controller's default-track
 policy (`PlayerController::applySubtitleDefaultPolicy`), which also no longer
 leaves `captionsVisible` true with no track selected.
 

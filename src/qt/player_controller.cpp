@@ -28,7 +28,6 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QLocale>
-#include <QRegularExpression>
 
 #include <algorithm>
 #include <array>
@@ -1857,24 +1856,8 @@ void PlayerController::applySubtitleDefaultPolicy() {
   // file asserts one should be shown. Anything else would put burned-in-
   // looking text over every foreign film the moment it opens.
   int preferred = subtitles_->containerPreferredId();
-  if (preferred == SubtitleSources::kOffId && prefer_accessible_captions_) {
-    static const QRegularExpression accessible(
-        QStringLiteral("\\b(SDH|CC)\\b|closed caption|hearing"),
-        QRegularExpression::CaseInsensitiveOption);
-    const QString language = QLocale::system().name().left(2).toLower();
-    int native = SubtitleSources::kOffId;
-    for (const SubtitleSources::Source &source : subtitles_->sources()) {
-      if (accessible.match(source.label).hasMatch()) {
-        preferred = source.id;
-        break;
-      }
-      if (native == SubtitleSources::kOffId && !source.forcedFlag &&
-          source.language.left(2).toLower() == language)
-        native = source.id;
-    }
-    if (preferred == SubtitleSources::kOffId)
-      preferred = native;
-  }
+  if (preferred == SubtitleSources::kOffId && prefer_accessible_captions_)
+    preferred = subtitles_->accessiblePreferredId(QLocale::system().uiLanguages());
   selectSubtitleTrack(preferred);
 }
 

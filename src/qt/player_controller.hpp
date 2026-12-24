@@ -122,8 +122,9 @@ class PlayerController final : public QObject,
                  NOTIFY captionsVisibleChanged)
   // "Prefer closed captions and SDH" (System Settings > Accessibility >
   // Captions), bound by the window from appHost. When the file asserts no
-  // default track, the open turns on one labelled SDH / CC / for the hard of
-  // hearing, or failing that one in the user's language.
+  // default track, the open turns on one in the user's language, labelled
+  // SDH / CC / for the hard of hearing if there is one
+  // (SubtitleSources::accessiblePreferredId).
   Q_PROPERTY(bool preferAccessibleCaptions MEMBER prefer_accessible_captions_)
   // The one line of subtitle text that should be on screen right now, or an
   // empty string. Both engines feed this: the native route from cues this
