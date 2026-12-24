@@ -2,6 +2,7 @@
 #include "native_playback_owner.hpp"
 
 #include "mpv_video_item.hpp"
+#include "macos/qt_gl_video_item.hpp"
 #include "native_benchmark_telemetry.hpp"
 #include "native_playback_metrics.hpp"
 #include "native_media_session_adapter.hpp"
@@ -11,6 +12,9 @@
 
 #import <Foundation/Foundation.h>
 
+#include "media/native_video_admission.hpp"
+#include <CoreImage/CoreImage.h>
+#include <QColorSpace>
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QMetaObject>
@@ -19,6 +23,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <type_traits>
@@ -259,7 +264,8 @@ void NativePlaybackOwner::pruneSourceRecords() {
 }
 
 bool NativePlaybackOwner::open(const QUrl &source,
-                               double initialPositionSeconds, bool paused) {
+                               double initialPositionSeconds, bool paused,
+                               std::optional<std::uint64_t> preferredAudio) {
   Q_ASSERT(QThread::currentThread() == controller_.thread());
   if (source.isEmpty()) {
     return false;
@@ -291,6 +297,7 @@ bool NativePlaybackOwner::open(const QUrl &source,
   }
   sourceFailureDetail_.clear();
   latestOpenPreflightRequest_ = *request;
+  openPreferredAudio_ = preferredAudio;
   preflightPausedIntent_.reset();  // a fresh open carries its own intent
   if (telemetry_ != nullptr) {
     telemetry_->openRequested(*sourceKey, host_.engineReady());
@@ -317,7 +324,20 @@ void NativePlaybackOwner::completeOpenPreflight(
   record.localPath = std::move(result.absoluteLocalPath);
   record.initialPosition = std::move(result.initialPosition);
   record.sourceClass = result.sourceClass;
+  record.preferredAudio = openPreferredAudio_;
   sourceFailureDetail_.clear();
+  fallbackReason_.clear();
+  if (result.route == playback_router::Route::FallbackOnly) {
+    if (result.preflightFailed)
+      fallbackReason_ = QStringLiteral("The native route could not inspect the file.");
+    else if (result.absoluteLocalPath.empty() ||
+             result.sourceClass == PlaybackSourceClass::Network)
+      fallbackReason_ = QStringLiteral("Not a local file: network sources play through mpv.");
+    else if (!host_.nativeRouteAdmissionAllowed())
+      fallbackReason_ = QStringLiteral("Native playback is turned off for this window.");
+    else
+      fallbackReason_ = QStringLiteral("The file is not on a volume the native route reads.");
+  }
   const QUrl routedSource = record.url;
   WAM_STARTUP_STAMP(RouteIntentBegin);
   host_.prepareRoutedOpenIntent(routedSource);
@@ -413,9 +433,17 @@ NativePlaybackOwner::preparationFor(native_protocol::SourceKey sourceKey) {
   if (!record || !record->initialPosition || record->localPath.empty() || !surface_)
     return {};
   return Preparation{record->localPath, *record->initialPosition,
-      macos::qtNativePresentationFactory(&surface_->nativeVideoItem()),
+      macos::NativeMediaSessionPresentationFactory{this, &NativePlaybackOwner::createPresentation},
       controller_.captionFeed(), static_cast<float>(controller_.volume()), controller_.muted(),
-      record->sourceClass == PlaybackSourceClass::BufferedLocal};
+      record->sourceClass == PlaybackSourceClass::BufferedLocal, record->preferredAudio};
+}
+
+AudioTrackProbe NativePlaybackOwner::audioTrackProbe() const noexcept {
+  return &probeNativeAudioTracks;
+}
+
+void NativePlaybackOwner::setAudioOutputDevice(std::uint32_t device) noexcept {
+  macos::NativeEmbeddingSupport::setAudioOutputDevice(device);
 }
 
 std::optional<playback_router::Transition>
@@ -522,6 +550,18 @@ void NativePlaybackOwner::publishDiagnostic(
     const macos::NativeMediaSessionDiagnostic &diagnostic) {
   // Keep low-level diagnostics in the log; retain actionable file damage
   // separately so a generic fallback decoder error cannot erase it.
+  // The refusal that is about to hand this open to mpv, as the native route
+  // named it (Media Info). Bounded and NUL-terminated by construction; invalid
+  // UTF-8 becomes U+FFFD.
+  const QString detail = QString::fromUtf8(diagnostic.detail.data(),
+      static_cast<qsizetype>(::strnlen(diagnostic.detail.data(), diagnostic.detail.size())));
+  const QString name = QString::fromUtf8(diagnostic.name.data(),
+      static_cast<qsizetype>(::strnlen(diagnostic.name.data(), diagnostic.name.size())));
+  // A bare refusal name reads as code; say what it is.
+  const QString said = detail.isEmpty() ? name : detail;
+  fallbackReason_ = said.contains(QLatin1Char(' '))
+                        ? said
+                        : QStringLiteral("The native route refused the file (%1).").arg(said);
   if (diagnostic.refusal == media::MediaRefusalClass::MissingInitialization)
     sourceFailureDetail_ = QStringLiteral("This recording is incomplete: information needed to open it is missing.");
 }
@@ -582,6 +622,10 @@ void NativePlaybackOwner::publishLifecycle(
           // The router owns recovery. A native refusal is not a user error:
           // only failure of the final playback route is surfaced.
           Q_UNUSED(admissionRouteChoice);
+          if (fallbackReason_.isEmpty())
+            fallbackReason_ = QStringLiteral("Native playback stopped (%1).")
+                                  .arg(QLatin1StringView(
+                                      native_protocol::failureReasonName(event.reason)));
 
         }
       },
@@ -813,6 +857,129 @@ std::optional<playback_router::Transition> NativePlaybackOwner::applyFallbackRun
     host_.updatePause(action.fallback.paused);
     return std::nullopt;
 
+}
+
+} // namespace wam::qt
+
+namespace wam::qt {
+
+::wam::macos::NativeMediaSessionPresentation NativePlaybackOwner::createPresentation(
+    void *context, ::wam::macos::NativeTrackedVideoOutputWakeSeam wake,
+    std::string *error) noexcept {
+  auto *self = static_cast<NativePlaybackOwner *>(context);
+  if (self == nullptr || self->surface_ == nullptr)
+    return {};
+  const auto factory = macos::qtNativePresentationFactory(&self->surface_->nativeVideoItem());
+  auto presentation = factory.create(factory.context, wake, error);
+  self->presentedOutput_ = presentation.output;
+  return presentation;
+}
+
+std::shared_ptr<const media::MediaSourceDescriptor>
+NativePlaybackOwner::mediaDescriptor() const {
+  return nativeOwnsTransport() && hasNativeSession() ? nativeDescriptor() : nullptr;
+}
+
+// On demand only. The newest admitted frame is cloned under the output's lock
+// (a refcount, no pixels), converted here on the GUI thread, and released.
+// Every source is written as 8-bit sRGB-tagged RGB, so a PNG looks the same
+// in every viewer. HDR (PQ/HLG) is tone-mapped to SDR by Core Image
+// (kCIImageToneMapHDRtoSDR, macOS 14+), so its highlights are compressed,
+// not preserved.
+QImage NativePlaybackOwner::captureVideoFrame(QString *why) {
+  const auto fail = [why](const QString &text) {
+    if (why)
+      *why = text;
+    return QImage();
+  };
+  const std::shared_ptr<macos::NativeTrackedVideoOutput> output = presentedOutput_.lock();
+  if (!nativeOwnsTransport() || output == nullptr)
+    return fail(QStringLiteral("native playback has no picture yet"));
+  auto frame = !presentsOutsideScene() && surface_
+                   ? surface_->nativeVideoItem().retainNewestFrame()
+                   : output->retainNewestFrame();
+  if (!frame || frame->pixelBuffer() == nullptr)
+    return fail(QStringLiteral("no frame is on screen yet"));
+
+  int quarterTurn = 0;
+  if (const auto descriptor = hasNativeSession() ? nativeDescriptor() : nullptr;
+      descriptor && descriptor->selectedVideo) {
+    for (const auto &track : descriptor->tracks)
+      if (track.id == *descriptor->selectedVideo && track.video)
+        quarterTurn = media::normalizedQuarterTurn(track.video->rotationDegrees).value_or(0);
+  }
+  // The viewer's own turn (View > Rotate) adds to the track's, as on the layer.
+  quarterTurn = (quarterTurn + controller_.videoRotation()) % 360;
+  // The display rectangle the window shapes itself to, bounded.
+  constexpr int kMaximumEdge = 16384;
+  const QSizeF display = controller_.videoDisplaySize();
+  int width = static_cast<int>(std::lround(display.width()));
+  int height = static_cast<int>(std::lround(display.height()));
+
+  QImage result;
+  @autoreleasepool {
+    NSDictionary *options = nil;
+    if (@available(macOS 14.0, *))
+      options = @{kCIImageToneMapHDRtoSDR : @YES};
+    CIImage *image = [CIImage imageWithCVPixelBuffer:frame->pixelBuffer() options:options];
+    if (image == nil)
+      return fail(QStringLiteral("the frame could not be read"));
+    // Quarter turns clockwise, as the layer presents them.
+    switch (quarterTurn) {
+    case 90: image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationRight]; break;
+    case 180: image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationDown]; break;
+    case 270: image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationLeft]; break;
+    default: break;
+    }
+    // The viewer's mirrors, after the turn, in screen axes (as on the layer).
+    if (controller_.videoFlipHorizontal())
+      image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationUpMirrored];
+    if (controller_.videoFlipVertical())
+      image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationDownMirrored];
+    CGRect extent = image.extent;
+    if (width <= 0 || height <= 0) {
+      width = static_cast<int>(extent.size.width);
+      height = static_cast<int>(extent.size.height);
+    }
+    if (width <= 0 || height <= 0 || width > kMaximumEdge || height > kMaximumEdge ||
+        CGRectIsInfinite(extent) || extent.size.width <= 0 || extent.size.height <= 0)
+      return fail(QStringLiteral("the frame size is not usable"));
+    // Pixel aspect and any coded padding: scale onto the display rectangle.
+    image = [image imageByApplyingTransform:CGAffineTransformMakeTranslation(-extent.origin.x,
+                                                                            -extent.origin.y)];
+    image = [image imageByApplyingTransform:CGAffineTransformMakeScale(width / extent.size.width,
+                                                                      height / extent.size.height)];
+    result = QImage(width, height, QImage::Format_RGBA8888);
+    if (result.isNull())
+      return fail(QStringLiteral("not enough memory for the picture"));
+    // Tagged, so the PNG carries an sRGB profile: SDR is written as sRGB and
+    // HDR has just been tone-mapped into it.
+    result.setColorSpace(QColorSpace(QColorSpace::SRgb));
+    // SDR: the YCbCr matrix only, no transfer conversion -- the same pixels
+    // mpv's screenshot and ffmpeg produce, so one file gives one PNG on
+    // either route. HDR: colour-managed, so the PQ/HLG tone map above lands
+    // in sRGB.
+    CIContext *context = nil;
+    CGColorSpaceRef srgb = nullptr;
+    if (controller_.videoHdr()) {
+      srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+      context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates : @NO}];
+    } else {
+      context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates : @NO,
+                                                kCIContextWorkingColorSpace : [NSNull null]}];
+    }
+    [context render:image
+           toBitmap:result.bits()
+           rowBytes:result.bytesPerLine()
+             bounds:CGRectMake(0, 0, width, height)
+             format:kCIFormatRGBA8
+         colorSpace:srgb];
+    if (srgb != nullptr)
+      CGColorSpaceRelease(srgb);
+  }
+  frame.reset();
+  result.setColorSpace(QColorSpace::SRgb);
+  return result;
 }
 
 } // namespace wam::qt

@@ -72,10 +72,25 @@ Apple silicon only. To build from source, see
 | Speed | The `1×` control, presets or slider |
 | Fit window to screen | Double-click the video or title bar |
 | Fullscreen | F |
+| Next / previous file in the folder or queue | > / < (Previous File more than 3 s in restarts the file) |
 | Vivid mode | V |
 | Theater mode | T |
 | Quick Edit | E |
+| Save / copy a screenshot of the frame (to the Desktop) | ⌥⌘S / ⌥⌘C |
+| Media Info (codecs, size, colour, route) | ⌘I, Escape closes |
 | Close window | ⌘W |
+| Next / previous chapter | ⇧⌘→ / ⇧⌘← (Playback > Chapters) |
+| Go to time | ⌘J (`1:02:03`, `2:03`, `93`) |
+| A–B loop | L (set start, set end, clear) |
+| Subtitle delay | Z / X (−/+100 ms) |
+| Cycle audio / subtitle tracks | A / S, also in the Audio and Subtitles menus. Subtitles cycle through Off. Track choices and subtitle delay are remembered per file. |
+| Audio delay | J / K (−/+100 ms; compatibility engine only, the Audio menu says when it is not available) |
+| Output device | Audio > Output Device (System Default or a device, remembered) |
+| Load subtitles | Drop a .srt/.vtt/.ass/.ssa on the video; same-named files next to the video load automatically; dropped with several videos, each attaches to the video it is named for |
+| Subtitle size / height | = / − (bigger / smaller), ⇧↑ / ⇧↓ (raise / lower); also in Settings |
+| Queue panel | Q (View > Queue): ↑/↓ select, Return plays, ⌥↑/⌥↓ or ⌘↑/⌘↓ move, Delete removes, drag to reorder |
+| Rotate / flip | ⌘L / ⌘R (rotate left / right), ⇧⌘H / ⇧⌘V (flip horizontal / vertical) |
+| Pinch on the trackpad | Out: full screen; in: leave full screen, or Actual Size when windowed |
 
 ## Embedding (WAMKit)
 

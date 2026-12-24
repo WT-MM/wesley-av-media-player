@@ -1,13 +1,17 @@
 #pragma once
 
+#include "media/native_media_source.hpp"
 #include "media/playback_router.hpp"
+#include "qt/audio_tracks.hpp"
 #include "qt/playback_policy.hpp"
 
+#include <QImage>
 #include <QString>
 #include <QUrl>
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace wam::qt {
 
@@ -31,9 +35,13 @@ public:
 
   virtual ~NativeEngine() = default;
 
-  [[nodiscard]] virtual bool open(const QUrl &source,
-                                  double initialPositionSeconds,
-                                  bool paused) = 0;
+  // `preferredAudio` is the native id (AudioTrackInfo::nativeId) of the
+  // audio track the session should select; the backend falls back to its own
+  // choice when the file has no such track, so the caller verifies it against
+  // mediaDescriptor()->selectedAudio.
+  [[nodiscard]] virtual bool
+  open(const QUrl &source, double initialPositionSeconds, bool paused,
+       std::optional<std::uint64_t> preferredAudio = std::nullopt) = 0;
   [[nodiscard]] virtual bool stop() = 0;
   [[nodiscard]] virtual PauseDisposition setPaused(bool paused) = 0;
   [[nodiscard]] virtual PreviewHandoffDisposition preparePreviewHandoff() = 0;
@@ -59,6 +67,25 @@ public:
   [[nodiscard]] virtual bool acceptsFallbackPlaybackEvents() const noexcept = 0;
   [[nodiscard]] virtual QString
   playbackFailureText(const QString &fallback) const = 0;
+  // Save/Copy Screenshot, on demand only: the newest frame the native video
+  // output admitted for display (exactly the frame on screen while paused),
+  // as an sRGB image at the display size. Null, with `why` set, when there is
+  // none to give.
+  [[nodiscard]] virtual QImage captureVideoFrame(QString *why) = 0;
+  // Media Info: the native session's descriptor while native owns transport,
+  // else null.
+  [[nodiscard]] virtual std::shared_ptr<const media::MediaSourceDescriptor>
+  mediaDescriptor() const = 0;
+  // Why this window's current file is on the compatibility route, as the
+  // native route stated it before handing over; empty when it said nothing.
+  [[nodiscard]] virtual QString fallbackReason() const = 0;
+  // The native route's audio track inventory reader (a stateless function,
+  // safe on any thread); null when this build cannot list tracks.
+  [[nodiscard]] virtual AudioTrackProbe audioTrackProbe() const noexcept = 0;
+  // The CoreAudio device every native session opened from now on binds its
+  // output to (0: the system default output). Process-wide; a session
+  // already running keeps its device.
+  virtual void setAudioOutputDevice(std::uint32_t device) noexcept = 0;
   virtual void attachSurface(MpvVideoItem *item) noexcept = 0;
   virtual void detachSurface(MpvVideoItem *item) noexcept = 0;
 

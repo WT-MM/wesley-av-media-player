@@ -1,5 +1,6 @@
 #include "state_store.hpp"
 
+#include <algorithm>
 #include <barrier>
 #include <chrono>
 #include <thread>
@@ -191,13 +192,17 @@ int main() {
   {
     wam::StateStore saved(path);
     saved.remember("last", 42);
+    wam::FileMemory remembered;
+    remembered.audio_track = 2;
+    remembered.subtitle = wam::FileMemory::Subtitle::Off;
+    saved.rememberFile("last", remembered);
     require(saved.save(), "save the truncation fixture");
     bool rejected_all = true;
     for (auto size = std::filesystem::file_size(path); size > 0; --size) {
       std::filesystem::resize_file(path, size - 1);
       wam::StateStore truncated(path);
       if (truncated.load() || !truncated.dirty() ||
-          !truncated.state().positions.empty()) {
+          !truncated.state().positions.empty() || !truncated.state().file_memories.empty()) {
         rejected_all = false;
         break;
       }
@@ -254,6 +259,7 @@ int main() {
   first.state().preserve_pitch = false;
   first.state().scroll_gestures = false;
   first.state().maximum_volume = 400;
+  first.state().auto_advance = false;
   first.remember("/tmp/a file.mp4", 42.5);
   first.remember("https://example.com/live", 30.0);
   expect(first.dirty(), "state mutation becomes dirty");
@@ -276,6 +282,7 @@ int main() {
          "scroll gestures round trips");
   expect(second.state().maximum_volume == 400,
          "maximum volume round trips");
+  expect(second.state().auto_advance == false, "auto advance round trips");
   expect(second.positionFor("/tmp/a file.mp4") == 42.5, "position round trips");
   expect(second.positionFor("https://example.com/live") == 0.0,
          "network positions are not persisted");
@@ -298,6 +305,8 @@ int main() {
          "legacy state without scroll_gestures defaults on");
   expect(legacy.state().maximum_volume == 200,
          "legacy state without max_volume defaults to 200 percent");
+  expect(legacy.state().auto_advance == true,
+         "legacy state without auto_advance defaults on");
 
   {
     std::ofstream out_of_range(path, std::ios::trunc);
@@ -596,6 +605,229 @@ int main() {
                reloaded.positionFor(key(2)) == 0.0 &&
                reloaded.positionFor(key(1000)) == 20.0,
            "recency order survives a save and load");
+  }
+
+  {
+    // Open Recent: newest first, deduplicated, capped, local only.
+    wam::StateStore recent(path);
+    for (int i = 0; i < 14; ++i) recent.noteRecent("/m/" + std::to_string(i) + ".mkv");
+    recent.noteRecent("/m/5.mkv");
+    recent.noteRecent("https://example.com/live.m3u8");
+    recent.noteRecent(std::string(wam::StateStore::kMaxSourceBytes + 1U, 'x'));
+    recent.noteRecent("/m/with\nnewline.mkv");
+    const auto& files = recent.state().recent_files;
+    expect(files.size() == wam::StateStore::kMaxRecentFiles, "recent files are capped");
+    expect(files.front() == "/m/5.mkv" && files[1] == "/m/13.mkv" && files.back() == "/m/4.mkv",
+           "a reopened file moves to the front and the oldest fall off");
+    recent.forgetRecent("/m/13.mkv");
+    expect(files.size() == wam::StateStore::kMaxRecentFiles - 1 && files[1] == "/m/12.mkv",
+           "a missing file can be pruned");
+    recent.noteRecent("/m/a \"quoted\" \\ name.mkv");
+    expect(recent.save(), "recent files save");
+    wam::StateStore loaded(path);
+    expect(loaded.load() && loaded.state().recent_files == recent.state().recent_files,
+           "recent files round trip in order, quotes and backslashes included");
+    loaded.clearRecent();
+    expect(loaded.state().recent_files.empty() && loaded.dirty(), "Clear Menu empties the list");
+  }
+
+  {
+    // Corrupt recent records: each invalidates the cache data, keeps prefs.
+    const std::string oversize(wam::StateStore::kMaxSourceBytes + 1U, 'r');
+    const std::string cases[] = {
+        "volume 61\nrecent \"" + oversize + "\"\nposition \"/m/p.mkv\" 30\n",
+        "volume 61\nrecent \"/m/unterminated.mkv\nposition \"/m/p.mkv\" 30\n",
+        "volume 61\nrecent \"/m/a.mkv\" trailing\nposition \"/m/p.mkv\" 30\n",
+        "volume 61\nrecent \"\"\nposition \"/m/p.mkv\" 30\n",
+    };
+    for (const std::string& text : cases) {
+      { std::ofstream corrupt(path, std::ios::trunc | std::ios::binary); corrupt << text; }
+      wam::StateStore corrupt(path);
+      expect(!corrupt.load(), "a corrupt recent record fails the load");
+      expect(corrupt.state().recent_files.empty() && corrupt.state().positions.empty(),
+             "a corrupt recent record discards the cache data");
+      expect(corrupt.state().volume == 61, "a corrupt recent record keeps preferences");
+    }
+    {
+      std::ofstream many(path, std::ios::trunc);
+      for (std::size_t i = 0; i <= wam::StateStore::kMaxRecentFiles; ++i)
+        many << "recent \"/m/" << i << ".mkv\"\n";
+    }
+    wam::StateStore many(path);
+    expect(!many.load() && many.state().recent_files.empty(),
+           "more recent records than WAM ever writes are rejected");
+  }
+
+  {
+    // Per-file memory: round trip, LRU caps, clamps on load, corrupt records.
+    wam::StateStore store(path);
+    wam::FileMemory memory;
+    memory.audio_track = 1;
+    memory.audio_native_id = 0x101;
+    memory.subtitle = wam::FileMemory::Subtitle::File;
+    memory.subtitle_file = "movie \"fr\".srt";
+    memory.subtitle_delay = -1.5;
+    memory.volume = 70;
+    memory.speed = 1.25;
+    store.state().remember_volume = true;
+    store.rememberFile("/m/movie.mkv", memory);
+    wam::FileMemory off;
+    off.subtitle = wam::FileMemory::Subtitle::Off;
+    store.rememberFile("/m/other.mp4", off);
+    store.rememberFile("https://example.com/a.mp4", memory);
+    expect(store.state().file_memories.size() == 2, "network sources are not remembered");
+    expect(store.save(), "memories save");
+    wam::StateStore loaded(path);
+    expect(loaded.load(), "memories load");
+    const wam::FileMemory* back = loaded.memoryFor("/m/movie.mkv");
+    expect(back && back->audio_track == 1 && back->audio_native_id == 0x101 &&
+               back->subtitle == wam::FileMemory::Subtitle::File &&
+               back->subtitle_file == "movie \"fr\".srt" && back->subtitle_delay == -1.5 &&
+               back->volume == 70 && back->speed == 1.25,
+           "a memory round-trips every field");
+    expect(loaded.memoryFor("/m/other.mp4") &&
+               loaded.memoryFor("/m/other.mp4")->subtitle == wam::FileMemory::Subtitle::Off,
+           "an Off subtitle choice round-trips");
+    expect(loaded.state().remember_volume && !loaded.state().remember_speed,
+           "the remember preferences round-trip");
+    expect(!loaded.dirty(), "a loaded memory store is clean");
+    loaded.rememberFile("/m/other.mp4", *loaded.memoryFor("/m/other.mp4"));
+    expect(!loaded.dirty(), "re-remembering the newest memory unchanged keeps the store clean");
+
+    // The output device choice round-trips; an unterminated one is corrupt.
+    loaded.state().output_device_uid = "AppleUSBAudioEngine:Vendor:Thing:1234:1,2";
+    loaded.state().output_device_name = "Desk \"DAC\"";
+    expect(loaded.save(), "the output device saves");
+    wam::StateStore device(path);
+    expect(device.load() && device.state().output_device_uid == "AppleUSBAudioEngine:Vendor:Thing:1234:1,2" &&
+               device.state().output_device_name == "Desk \"DAC\"",
+           "the output device round-trips");
+    { std::ofstream bad(path, std::ios::trunc); bad << "volume 61\noutput_device \"x\n"; }
+    wam::StateStore badDevice(path);
+    expect(!badDevice.load() && badDevice.state().output_device_uid.empty() && badDevice.state().volume == 61,
+           "a corrupt output device record is dropped, preferences kept");
+
+    // Count cap: the least recently used goes first.
+    wam::StateStore many(path);
+    for (std::size_t i = 0; i < wam::StateStore::kMaxFileMemories + 5; ++i)
+      many.rememberFile("/m/" + std::to_string(i) + ".mkv", off);
+    many.rememberFile("/m/0.mkv", off);  // 0..4 were evicted; this evicts 5
+    expect(many.state().file_memories.size() == wam::StateStore::kMaxFileMemories,
+           "memories are capped by count");
+    expect(!many.memoryFor("/m/1.mkv") && !many.memoryFor("/m/5.mkv") && many.memoryFor("/m/6.mkv") &&
+               many.memoryFor("/m/0.mkv"),
+           "the least recently used memory is evicted first");
+    for (const auto& [key, memory] : many.state().file_memories)
+      many.remember(key, 123.125);
+    expect(many.save(), "full track and position caches save");
+    const auto savedBytes = std::filesystem::file_size(path);
+    std::cout << "200 remembered files and positions: " << savedBytes << " bytes\n";
+    wam::StateStore full(path);
+    expect(savedBytes < wam::StateStore::kMaxFileBytes / 8 && full.load() &&
+               full.state().file_memories.size() == 200 && full.state().positions.size() == 200,
+           "200 remembered files fit comfortably and reload from a framed snapshot");
+    // Byte cap: long keys evict by size before the count cap is reached.
+    wam::StateStore big(path);
+    const std::string folder(3000, 'd');
+    for (int i = 0; i < 150; ++i) big.rememberFile("/" + folder + "/" + std::to_string(i), off);
+    std::size_t bytes = 0;
+    for (const auto& [key, value] : big.state().file_memories) bytes += key.size() + value.subtitle_file.size() + 64;
+    expect(bytes <= wam::StateStore::kMaxFileMemoryBytes && big.state().file_memories.size() < 150 &&
+               big.memoryFor("/" + folder + "/149"),
+           "memories are capped by bytes, newest kept");
+
+#ifdef _WIN32
+    big.rememberQueue({"C:/Videos/first.mkv", "D:/Videos/second.mp4"}, 1);
+    expect(big.save() && big.load() && big.state().saved_queue.size() == 2 &&
+               big.state().saved_queue_current == 1, "drive-letter queue entries survive reopening");
+#endif
+
+    // Clamps on load: out-of-range numbers are pulled into range.
+    {
+      std::ofstream clamp(path, std::ios::trunc);
+      clamp << "memory \"/m/c.mkv\" 9223372036854775807 7 2 2147483647 -99 9000 99 \"\"\n"
+            << "memory \"/m/d.mkv\" -5 3 3 0 0 -7 0 \"../escape.srt\"\n";
+    }
+    wam::StateStore clamps(path);
+    expect(clamps.load(), "clamped memories still load");
+    const wam::FileMemory* c = clamps.memoryFor("/m/c.mkv");
+    expect(c && c->audio_track == wam::kMaximumRememberedTrack &&
+               c->subtitle == wam::FileMemory::Subtitle::Embedded &&
+               c->subtitle_index == wam::kMaximumRememberedTrack && c->subtitle_delay == -60.0 &&
+               c->volume == wam::kMaximumVolumePercent && c->speed == 4.0,
+           "memory fields are clamped on load");
+    const wam::FileMemory* d = clamps.memoryFor("/m/d.mkv");
+    expect(d && d->audio_track == -1 && d->audio_native_id == 0 &&
+               d->subtitle == wam::FileMemory::Subtitle::Unset && d->subtitle_file.empty() &&
+               d->volume == -1 && d->speed == 0.0,
+           "a subtitle path that leaves the folder is dropped, unset stays unset");
+
+    // Corrupt records: the cache data goes, preferences stay.
+    const std::string corrupt_cases[] = {
+        "volume 61\nmemory \"/m/a.mkv\" 1 2 3\nposition \"/m/p.mkv\" 30\n",
+        "volume 61\nmemory \"/m/a.mkv\" 1 2 0 0 nan 1 1 \"\"\n",
+        "volume 61\nmemory \"/m/a.mkv\" 1 -2 0 0 0 1 1 \"\"\n",
+        "volume 61\nmemory \"/m/a.mkv\" 1 2 0 0 0 1 1 \"\" extra\n",
+        "volume 61\nmemory \"/m/a.mkv\" 1 2 0 0 0 1 1 \"unterminated\n",
+        "volume 61\nmemory \"\" 1 2 0 0 0 1 1 \"\"\n",
+    };
+    for (const std::string& text : corrupt_cases) {
+      { std::ofstream corrupt(path, std::ios::trunc | std::ios::binary); corrupt << text; }
+      wam::StateStore corrupt(path);
+      expect(!corrupt.load(), "a corrupt memory record fails the load: " + text);
+      expect(corrupt.state().file_memories.empty() && corrupt.state().positions.empty(),
+             "a corrupt memory record discards the cache data");
+      expect(corrupt.state().volume == 61, "a corrupt memory record keeps preferences");
+    }
+    {
+      std::ofstream excess(path, std::ios::trunc);
+      for (std::size_t i = 0; i <= wam::StateStore::kMaxFileMemories; ++i)
+        excess << "memory \"/m/" << i << ".mkv\" -1 0 1 0 0 -1 0 \"\"\n";
+    }
+    wam::StateStore excess(path);
+    expect(!excess.load() && excess.state().file_memories.empty(),
+           "more memory records than WAM ever writes are rejected");
+  }
+
+  {
+    // The remembered queue: off by default, capped around the playing entry,
+    // local paths only, and dropped with the other cache data on corruption.
+    wam::StateStore queue(path);
+    expect(!queue.state().remember_queue && queue.state().saved_queue.empty(),
+           "the queue is not remembered by default");
+    std::vector<std::string> entries;
+    for (std::size_t i = 0; i < wam::StateStore::kMaxSavedQueue + 50; ++i)
+      entries.push_back("/q/" + std::to_string(i) + ".mkv");
+    entries.insert(entries.begin() + 3, "https://example.com/stream.m3u8");
+    entries.insert(entries.begin() + 4, "/q/with\nnewline.mkv");
+    queue.state().remember_queue = true;
+    queue.rememberQueue(entries, static_cast<int>(entries.size()) - 1);
+    const auto& saved = queue.state().saved_queue;
+    expect(saved.size() == wam::StateStore::kMaxSavedQueue, "the saved queue is capped");
+    expect(saved[static_cast<std::size_t>(queue.state().saved_queue_current)] == entries.back(),
+           "the capped window keeps the playing entry");
+    expect(std::none_of(saved.begin(), saved.end(),
+                        [](const std::string& s) { return s.front() != '/' || s.find('\n') != std::string::npos; }),
+           "URLs and unstorable paths are not saved");
+    expect(queue.save(), "the queue saves");
+    wam::StateStore loaded(path);
+    expect(loaded.load() && loaded.state().remember_queue && loaded.state().saved_queue == saved &&
+               loaded.state().saved_queue_current == queue.state().saved_queue_current,
+           "the queue round trips with its playing index");
+    {
+      std::ofstream corrupt(path, std::ios::trunc);
+      corrupt << "volume 33\nremember_queue 1\nqueue_current 1\nqueue \"/q/a.mkv\"\nqueue \"relative.mkv\"\n";
+    }
+    wam::StateStore corrupt(path);
+    expect(!corrupt.load() && corrupt.state().saved_queue.empty() && corrupt.state().volume == 33 &&
+               corrupt.state().remember_queue,
+           "a corrupt queue record drops the queue and keeps preferences");
+    {
+      std::ofstream stale(path, std::ios::trunc);
+      stale << "queue_current 9\nqueue \"/q/a.mkv\"\n";
+    }
+    wam::StateStore stale(path);
+    expect(stale.load() && stale.state().saved_queue_current == 0, "an out-of-range playing index clamps");
   }
 
   std::filesystem::remove(path, error);

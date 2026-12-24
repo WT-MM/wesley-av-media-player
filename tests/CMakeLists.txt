@@ -180,6 +180,10 @@ if(TARGET wam_native_core)
   target_link_libraries(wam_matroska_subtitles_test PRIVATE wam_native_core)
   add_test(NAME matroska_subtitles COMMAND wam_matroska_subtitles_test)
 
+  add_executable(wam_chapters_test chapters_test.cpp)
+  target_link_libraries(wam_chapters_test PRIVATE wam_native_core)
+  add_test(NAME chapters COMMAND wam_chapters_test)
+
   add_executable(wam_matroska_aac_test
     matroska_aac_test.cpp)
   target_link_libraries(wam_matroska_aac_test PRIVATE wam_native_core)
@@ -425,6 +429,7 @@ if(TARGET wam_native_core)
       wam_embedded_captions_test
       wam_subtitle_bitmap_test
       wam_matroska_subtitles_test
+      wam_chapters_test
       wam_matroska_opus_test
       wam_matroska_vorbis_test
       wam_matroska_ac3_test
@@ -487,6 +492,10 @@ add_executable(wam_launch_rules_test launch_rules_test.cpp)
 target_include_directories(wam_launch_rules_test PRIVATE ${PROJECT_SOURCE_DIR}/src/qt)
 target_link_libraries(wam_launch_rules_test PRIVATE wam_app_test_seams)
 add_test(NAME launch_rules COMMAND wam_launch_rules_test)
+
+add_executable(wam_sidecar_subtitles_test sidecar_subtitles_test.cpp)
+target_link_libraries(wam_sidecar_subtitles_test PRIVATE wam_app_test_seams)
+add_test(NAME sidecar_subtitles COMMAND wam_sidecar_subtitles_test)
 
 add_executable(wam_jobs_test jobs_test.cpp)
 target_link_libraries(wam_jobs_test PRIVATE wam_app_core)
@@ -556,6 +565,41 @@ target_link_libraries(wam_scroll_gesture_test PRIVATE wam_app_core)
 target_compile_options(wam_scroll_gesture_test PRIVATE
   -Wall -Wextra -Wpedantic)
 add_test(NAME scroll_gesture COMMAND wam_scroll_gesture_test)
+
+# Go to Time, the A-B loop and the subtitle delay clamp: pure arithmetic.
+add_executable(wam_transport_math_test transport_math_test.cpp)
+target_link_libraries(wam_transport_math_test PRIVATE wam_app_core)
+target_compile_options(wam_transport_math_test PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME transport_math COMMAND wam_transport_math_test)
+
+# The play queue and natural filename order, Qt-free (src/play_queue.hpp).
+add_executable(wam_play_queue_test play_queue_test.cpp)
+target_link_libraries(wam_play_queue_test PRIVATE wam_app_core)
+target_compile_options(wam_play_queue_test PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME play_queue COMMAND wam_play_queue_test)
+
+# Save Screenshot naming and its never-overwrite writer; Media Info rows.
+add_executable(wam_screenshot_test screenshot_test.cpp)
+target_link_libraries(wam_screenshot_test PRIVATE wam_app_test_seams)
+add_test(NAME screenshot COMMAND wam_screenshot_test)
+set_tests_properties(screenshot PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+add_executable(wam_media_info_test media_info_test.cpp)
+target_link_libraries(wam_media_info_test PRIVATE wam_app_test_seams)
+add_test(NAME media_info COMMAND wam_media_info_test)
+# The Audio menu's track labels (src/qt/audio_tracks.hpp).
+add_executable(wam_audio_tracks_test audio_tracks_test.cpp)
+target_link_libraries(wam_audio_tracks_test PRIVATE wam_app_test_seams)
+add_test(NAME audio_tracks COMMAND wam_audio_tracks_test)
+# The output device choice against the fake device list (src/qt/audio_output.hpp).
+add_executable(wam_audio_output_test audio_output_test.cpp)
+target_link_libraries(wam_audio_output_test PRIVATE wam_app_test_seams)
+add_test(NAME audio_output COMMAND wam_audio_output_test)
+
+# The play queue's Unicode-form dedupe and Open Recent's network-path rule.
+add_executable(wam_queue_recent_test queue_recent_test.cpp)
+target_link_libraries(wam_queue_recent_test PRIVATE wam_app_test_seams)
+add_test(NAME queue_recent COMMAND wam_queue_recent_test)
+set_tests_properties(queue_recent PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
 
 # The app's sources once, with the Qt-side test seams (WAM_QT_TEST_SEAMS) and
 # without the macOS native playback owner, which these controller and core
@@ -1413,7 +1457,7 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
       --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --size 20000 64 --budget
       --output "${PROJECT_BINARY_DIR}/ui-evidence/editor-budget")
   set_tests_properties(editor_viewport_budget PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE LABELS gui)
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle editor editortheme editorviewer editorgestures editortracks editorcuts editorv3 editora11y editorlayers editorqueue editorkeyboard editoredit editorfxagree editordocs editorinterchange editorscale editoracceptance openseek playseek)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle editor editortheme editorviewer editorgestures editortracks editorcuts editorv3 editora11y editorlayers editorqueue editorkeyboard editoredit editorfxagree editordocs editorinterchange editorscale editoracceptance chapters gototime abloop subdelay subdrop openseek playseek)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
@@ -1421,6 +1465,42 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
     # The harness bounds every launch (and samples a hung one), so a hang
     # fails there with evidence well before this backstop.
     set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE LABELS gui)
+  endforeach()
+endif()
+
+# Play queue: folder auto-advance across routes, repeat, next/previous/Up Next
+# and multi-file drops (src/qt/play_queue_controller.hpp).
+if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
+  foreach(ui_case queue repeat queuenav nowplaying float recent queuepanel queueremember queuequit subappearance rotate pinch)
+    add_test(NAME ui_${ui_case}
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
+        --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
+        --output "${PROJECT_BINARY_DIR}/ui-evidence/${ui_case}")
+    set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE LABELS gui)
+  endforeach()
+endif()
+
+# Save/Copy Screenshot and Media Info on both routes (src/qt/screenshot.hpp,
+# src/qt/media_info.hpp).
+if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
+  foreach(ui_case screenshot mediainfo shotformats scenegraph subdropmulti)
+    add_test(NAME ui_${ui_case}
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
+        --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
+        --output "${PROJECT_BINARY_DIR}/ui-evidence/${ui_case}")
+    set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE LABELS gui)
+  endforeach()
+endif()
+
+# The Audio menu on both routes: track switching (a native re-open with a
+# track preference), per-file memory, audio delay and the output device.
+if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
+  foreach(ui_case audiotracks trackmatrix filememory audiodelay outputdevice)
+    add_test(NAME ui_${ui_case}
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
+        --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
+        --output "${PROJECT_BINARY_DIR}/ui-evidence/${ui_case}")
+    set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 400 RUN_SERIAL TRUE LABELS gui)
   endforeach()
 endif()
 
@@ -1448,6 +1528,15 @@ endif()
 
 if(WAM_ENABLE_AVCODEC_STAGE)
   get_property(wam_tests_before_avcodec DIRECTORY PROPERTY TESTS)
+  add_executable(wam_avcodec_worker_order_test avcodec_worker_order_test.cpp)
+  target_link_libraries(wam_avcodec_worker_order_test PRIVATE wam_avcodec_worker_test_seams)
+  foreach(operation IN ITEMS close eos queued_audio)
+    add_test(NAME avcodec_order_${operation} COMMAND wam_avcodec_worker_order_test
+      ${operation} "${PROJECT_BINARY_DIR}/test-media/native-coverage/phase2/dts.audio-packets")
+    set_tests_properties(avcodec_order_${operation} PROPERTIES TIMEOUT 30)
+  endforeach()
+  set_tests_properties(avcodec_order_eos avcodec_order_queued_audio
+    PROPERTIES FIXTURES_REQUIRED avcodec_media)
   add_executable(wam_avcodec_admission_queue_test avcodec_admission_queue_test.cpp)
   target_link_libraries(wam_avcodec_admission_queue_test PRIVATE wam_avcodec_worker)
   add_test(NAME avcodec_admission_queue COMMAND wam_avcodec_admission_queue_test)
@@ -1782,4 +1871,6 @@ endforeach()
 # A seek issued right after play()/pause() commits the requested run state.
 add_executable(wam_native_play_seek_test native_play_seek_test.cpp)
 target_link_libraries(wam_native_play_seek_test PRIVATE wam_app_test_seams)
-add_test(NAME native_play_seek COMMAND wam_native_play_seek_test)
+add_test(NAME native_play_seek COMMAND "${Python3_EXECUTABLE}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/native_play_seek_watchdog.py" $<TARGET_FILE:wam_native_play_seek_test>)
+set_tests_properties(native_play_seek PROPERTIES TIMEOUT 90)

@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#if defined(WAM_NATIVE_TEST_SEAMS)
+#include <functional>
+#endif
 
 struct AVFrame;
 namespace wam::media::avcodec {
@@ -44,6 +47,12 @@ public:
   // a fixed FIFO. True means admitted or queued; hasCapacity stays false until
   // its existing WakeHandler publishes readiness. close cancels either state.
   bool configure(const Configuration& configuration);
+#if defined(WAM_NATIVE_TEST_SEAMS)
+  enum class Checkpoint { Iteration, EmptyQueue, StopNotified };
+  // Installed before configure. Lets tests order a single owner operation
+  // against a worker iteration without depending on scheduler timing.
+  void setCheckpointForTesting(std::function<void(Checkpoint)> checkpoint);
+#endif
   WorkerResult submit(std::span<const std::byte> bytes, PacketTiming timing);
   WorkerResult endOfStream(std::uint64_t generation);
   void retryOutput() noexcept;

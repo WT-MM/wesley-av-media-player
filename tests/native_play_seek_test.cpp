@@ -19,6 +19,8 @@ public:
   static void install(PlayerController &controller, std::unique_ptr<NativeEngine> engine) {
     controller.native_ = std::move(engine);
   }
+  static void reopen(PlayerController &controller) { controller.reopenNative(1, 2); }
+  static void armLoop(PlayerController &controller) { controller.ab_loop_ = {1.0, 2.1}; }
   static void observe(PlayerController &controller, bool paused, double position, double duration) {
     controller.updateDuration(duration);
     controller.updatePosition(position);
@@ -36,7 +38,16 @@ public:
   std::optional<bool> lastRunStatePaused;
   std::optional<bool> lastCommitPaused;
 
-  bool open(const QUrl &, double, bool) override { return true; }
+  std::optional<bool> reopenPaused;
+  bool open(const QUrl &, double, bool paused, std::optional<std::uint64_t>) override {
+    reopenPaused = paused;
+    return true;
+  }
+  QImage captureVideoFrame(QString *) override { return {}; }
+  std::shared_ptr<const media::MediaSourceDescriptor> mediaDescriptor() const override { return {}; }
+  QString fallbackReason() const override { return {}; }
+  AudioTrackProbe audioTrackProbe() const noexcept override { return nullptr; }
+  void setAudioOutputDevice(std::uint32_t) noexcept override {}
   bool stop() override { return true; }
   PauseDisposition setPaused(bool paused) override {
     lastRunStatePaused = paused; // applied later, asynchronously
@@ -74,19 +85,38 @@ public:
 } // namespace
 } // namespace wam::qt
 
-int main(int argc, char **argv) {
-  QCoreApplication app(argc, argv);
+int checkRunState() {
   int failures = 0;
   for (const bool startPaused : {true, false}) {
+    std::cerr << "step: construct controller (startPaused=" << startPaused << ")\n";
     wam::qt::PlayerController controller;
     auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
     auto *recording = engine.get();
+    std::cerr << "step: install and observe native engine\n";
     wam::qt::PlayerControllerTestAccess::install(controller, std::move(engine));
     // Natively open on a 20 s file at 2 s, confirmed paused or playing.
     wam::qt::PlayerControllerTestAccess::observe(controller, startPaused, 2.0, 20.0);
+    // A final position tick can cross B after pause() has been accepted.
+    if (!startPaused) {
+      controller.pause();
+      wam::qt::PlayerControllerTestAccess::armLoop(controller);
+      wam::qt::PlayerControllerTestAccess::observe(controller, false, 2.2, 20.0);
+      if (recording->lastCommitPaused.has_value()) {
+        std::cerr << "FAIL: a late position tick wrapped a paused loop\n";
+        ++failures;
+      }
+      controller.clearAbLoop();
+    }
     // Request the opposite, then seek in the same turn: before the engine
     // reports the request back.
+    std::cerr << (startPaused ? "step: play\n" : "step: pause\n");
     if (startPaused) controller.play(); else controller.pause();
+    wam::qt::PlayerControllerTestAccess::reopen(controller);
+    if (recording->reopenPaused != !startPaused) {
+      std::cerr << "FAIL: audio reopen discarded the pending run state\n";
+      ++failures;
+    }
+    std::cerr << "step: seek before confirmation\n";
     controller.seekRelative(5);
     const bool wanted = !startPaused;
     if (recording->lastRunStatePaused != wanted || recording->lastCommitPaused != wanted) {
@@ -97,14 +127,29 @@ int main(int argc, char **argv) {
       ++failures;
     }
     // The engine catching up must not change what a later seek carries.
+    std::cerr << "step: confirm run state\n";
     wam::qt::PlayerControllerTestAccess::observe(controller, wanted, 7.0, 20.0);
+    std::cerr << "step: seek after confirmation\n";
     controller.seekRelative(1);
     if (recording->lastCommitPaused != wanted) {
       std::cerr << "FAIL: once confirmed, a seek still carries the requested state\n";
       ++failures;
     }
+    std::cerr << "step: destroy controller\n";
   }
   if (failures != 0) return 1;
   std::cout << "a seek carries the latest requested run state\n";
   return 0;
+}
+
+int main(int argc, char **argv) {
+  int result;
+  std::cerr << "step: construct QCoreApplication\n";
+  {
+    QCoreApplication app(argc, argv);
+    result = checkRunState();
+    std::cerr << "step: destroy QCoreApplication\n";
+  }
+  std::cerr << "step: process exit after QCoreApplication destruction\n";
+  return result;
 }
