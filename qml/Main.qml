@@ -257,6 +257,7 @@ ApplicationWindow {
         || (captionDialogLoader.item && captionDialogLoader.item.visible)
         || (subtitleDialogLoader.item && subtitleDialogLoader.item.visible)
         || (errorDialogLoader.item && errorDialogLoader.item.visible)
+        || (jobDialogLoader.item && jobDialogLoader.item.visible)
 
     visible: true
     width: 1180
@@ -449,6 +450,23 @@ ApplicationWindow {
         } else {
             errorDialogLoader.active = true;
         }
+    }
+
+    // Closing this window (or quitting) would stop `jobs` running exports or
+    // caption jobs: WindowManager holds it back until this is answered.
+    function askToStopJobs(quitting, jobs) {
+        rememberDialogFocus();
+        jobDialogLoader.active = true;
+        const dialog = jobDialogLoader.item;
+        const what = jobs > 1 ? jobs + " exports or caption jobs are still running."
+                   : root.controller.captioning ? "Captions are still being generated."
+                                                : "An export is still running.";
+        dialog.quitting = quitting;
+        dialog.title = jobs > 1 ? "Stop the running jobs?"
+                     : root.controller.captioning ? "Stop generating captions?" : "Stop the export?";
+        dialog.text = what + " If you " + (quitting ? "quit WAM" : "close this window") + " now, "
+                    + (jobs > 1 ? "the unfinished files are" : "the unfinished file is") + " not saved.";
+        dialog.open();
     }
 
     // Fallback-continuation and seek-unavailable notices: playback kept
@@ -850,6 +868,7 @@ ApplicationWindow {
                 captionDialogLoader.active = false;
                 subtitleDialogLoader.active = false;
                 errorDialogLoader.active = false;
+                jobDialogLoader.active = false;
             }
         }
     }
@@ -1112,6 +1131,62 @@ ApplicationWindow {
             item.text = pendingText;
             item.open();
         }
+    }
+
+    Component {
+        id: jobDialogComponent
+
+        // Not a native alert either: a logout or shutdown must get through
+        // while the question is up.
+        Dialog {
+            id: jobDialog
+            property alias text: jobMessage.text
+            property bool quitting: false
+            modal: true
+            focus: true
+            anchors.centerIn: Overlay.overlay
+            closePolicy: Popup.CloseOnEscape
+            implicitWidth: 360
+
+            contentItem: Label {
+                id: jobMessage
+                width: jobDialog.availableWidth
+                wrapMode: Text.WordWrap
+                color: jobDialog.palette.text
+            }
+
+            footer: DialogButtonBox {
+                Button {
+                    objectName: "stopJobsButton"
+                    text: jobDialog.quitting ? "Stop and Quit" : "Stop and Close"
+                    DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+                }
+                Button {
+                    // The default: Return, Enter, Space and Escape all keep
+                    // the job.
+                    id: keepJobsButton
+                    objectName: "keepJobsButton"
+                    text: "Keep Running"
+                    highlighted: true
+                    DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+                    Keys.onReturnPressed: jobDialog.reject()
+                    Keys.onEnterPressed: jobDialog.reject()
+                }
+            }
+
+            onOpened: keepJobsButton.forceActiveFocus(Qt.TabFocusReason)
+            onAccepted: appHost.stopJobs(quitting ? null : root)
+            onVisibleChanged: {
+                if (!visible)
+                    root.restoreDialogFocusAfterClose();
+            }
+        }
+    }
+
+    Loader {
+        id: jobDialogLoader
+        active: false
+        sourceComponent: jobDialogComponent
     }
 
     // Belt and suspenders alongside the non-native Dialog above: an orderly

@@ -25,6 +25,7 @@ public:
     QObject::connect(notifier_.get(), &QSocketNotifier::activated,
                      notifier_.get(), [this] {
       notifier_->setEnabled(false);
+      received_ = true;
       QCoreApplication::quit();
     });
     ownerPid_ = ::getpid();
@@ -43,6 +44,8 @@ public:
     ::close(pipe_[0]);
     ::close(pipe_[1]);
   }
+  // SIGTERM asked for the quit in progress: nobody is there to answer.
+  [[nodiscard]] static bool received() noexcept { return received_; }
   TerminationSignal(const TerminationSignal&) = delete;
   TerminationSignal& operator=(const TerminationSignal&) = delete;
 private:
@@ -57,6 +60,7 @@ private:
   }
   inline static volatile sig_atomic_t ownerPid_{-1};
   inline static volatile sig_atomic_t writeFd_{-1};
+  inline static bool received_ = false;
   int pipe_[2]{-1, -1};
   struct sigaction previous_{};
   std::unique_ptr<QSocketNotifier> notifier_;

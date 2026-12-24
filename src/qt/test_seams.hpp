@@ -48,6 +48,7 @@ struct TestSeams {
   int openDelayMilliseconds = 0;        // WAM_TEST_OPEN_DELAY_MS
   int quitAfterMilliseconds = 0;        // WAM_TEST_QUIT_AFTER_MS
   bool quitThroughMenu = false;         // WAM_TEST_QUIT_MODE=menu
+  bool jobPrompt = false;               // WAM_TEST_JOB_PROMPT
   std::vector<SeekStep> seekScript;     // WAM_TEST_SEEK_SCRIPT
   std::vector<TimedStep> reopenScript;  // WAM_TEST_REOPEN_SCRIPT
   std::vector<TimedStep> windowScript;  // WAM_TEST_WINDOW_SCRIPT

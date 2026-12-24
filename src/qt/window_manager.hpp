@@ -257,6 +257,12 @@ public:
   // (Cmd-H, Hide Others, the Dock menu), so the system gesture and the WAM
   // gesture are indistinguishable.
   Q_INVOKABLE void pauseAll();
+  // Closing a window or quitting would stop a running export or caption job,
+  // so both ask first (Main.qml's askToStopJobs). This is the answer "stop":
+  // `root` is the window to close, null to quit.
+  Q_INVOKABLE void stopJobs(QObject *root);
+
+  bool eventFilter(QObject *watched, QEvent *event) override;
 
 signals:
   void focusChanged();
@@ -275,6 +281,10 @@ private:
   // Tells every window's engines the current output device.
   void applyAudioOutput(PlayerWindow *only = nullptr);
   void followNowPlaying(PlayerWindow *window);
+  // Asks when closing `closing` (null: quitting) would stop a running job.
+  // True when the close or quit has to wait for the answer.
+  bool holdForJobs(const PlayerWindow *closing);
+  bool stopping_jobs_ = false;
 
 public:
   // The app-level menu bar object, for the WAM_TEST_WINDOW_SCRIPT `menu` verb.

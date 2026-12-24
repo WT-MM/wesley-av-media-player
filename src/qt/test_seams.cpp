@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <csignal>
 #include <memory>
 #include <vector>
 #include <utility>
@@ -657,6 +658,27 @@ constexpr Verb kVerbs[] = {
          if (!path.isEmpty()) window->controller()->generateCaptionsTo(QUrl::fromLocalFile(path));
        }
      }},
+    // jobdialog:<i>:<stop|keep|Key>: click a button of the "stop the running
+    // job?" dialog, or send the window that key (e.g. Return).
+    {QLatin1StringView("jobdialog"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       const QString answer = c.fields.value(2);
+       if (answer == QLatin1String("stop") || answer == QLatin1String("keep")) {
+         QObject *button = window->qmlRoot()->findChild<QObject *>(answer + QStringLiteral("JobsButton"));
+         if (button == nullptr || !QMetaObject::invokeMethod(button, "click"))
+           qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no job dialog to answer";
+         return;
+       }
+       QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(window->window());
+       for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+         QKeyEvent event(type, QKeySequence::fromString(answer)[0].key(), Qt::NoModifier);
+         QCoreApplication::sendEvent(window->window(), &event);
+       }
+     }},
+    // sessionquit: the quit macOS sends at logout. sigterm: a SIGTERM.
+    {QLatin1StringView("sessionquit"), [](const VerbContext &) { macos_window_chrome::sendSessionEndQuitForTest(); }},
+    {QLatin1StringView("sigterm"), [](const VerbContext &) { std::raise(SIGTERM); }},
     // menu: one WAM_TEST_MENU line per top-level menu, read off the real
     // Qt.labs.platform menu bar (a screenshot cannot see an auto-hidden bar).
     {QLatin1StringView("menu"), [](const VerbContext &c) { reportMenus(c.windows); }},
@@ -1220,6 +1242,7 @@ bool loadTestSeams() {
   seams.openDelayMilliseconds = std::min(qEnvironmentVariableIntValue("WAM_TEST_OPEN_DELAY_MS"), 15000);
   seams.quitAfterMilliseconds = std::max(qEnvironmentVariableIntValue("WAM_TEST_QUIT_AFTER_MS"), 0);
   seams.quitThroughMenu = qEnvironmentVariable("WAM_TEST_QUIT_MODE") == QStringLiteral("menu");
+  seams.jobPrompt = wamEnvironmentTruth("WAM_TEST_JOB_PROMPT");
   ScriptParser parser;
   seams.seekScript = parser.seeks("WAM_TEST_SEEK_SCRIPT");
   seams.reopenScript = parser.timed("WAM_TEST_REOPEN_SCRIPT", true);
