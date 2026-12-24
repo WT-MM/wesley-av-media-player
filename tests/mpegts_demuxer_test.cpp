@@ -2187,8 +2187,8 @@ void testLazyIndexPlansMatchEager() {
     const MpegTsGenerationPlan& y = *b.plan;
     return x.videoPacketOffset == y.videoPacketOffset && x.audioPacketOffset == y.audioPacketOffset &&
            x.videoUnitSkipBytes == y.videoUnitSkipBytes && x.landedTick == y.landedTick &&
-           x.refineScanPackets == y.refineScanPackets &&
-           compareMediaTime(x.actualDecodeStart, y.actualDecodeStart) == MediaTimeOrder::Equal;
+           x.mode == y.mode && x.requestedTarget == y.requestedTarget &&
+           x.actualDecodeStart == y.actualDecodeStart && x.audioWindow == y.audioWindow;
   };
   for (const char* file : {"long.ts", "seek.ts", "hevc-aac.ts", "hevc-ac3.m2ts"}) {
     const auto eager = prepareMpegTsLocalFile(fixtureRoot() / file, {});
