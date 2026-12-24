@@ -2516,11 +2516,13 @@ class ProductionGeneration final : public AVFoundationGeneration {
         }
         if (aac_timeline_ && !aac_timeline_->packets().empty()) {
           const auto& last = aac_timeline_->packets().back();
-          // Asset duration can end at the last picture before the audio tail.
-          // AVAssetReader's explicit range otherwise silently omits those AUs.
-          const auto audioEnd = CMTimeAdd(CMTimeMake(last.observed.value,last.observed.timescale),
-                                         CMTimeMake(media::codec::kAacLcSamplesPerAccessUnit,aac_timeline_->rate()));
-          if (CMTimeCompare(audioEnd,readerEnd)>0) readerEnd=audioEnd;
+          const CMTime mediaEnd = CMTimeAdd(
+              CMTimeMake(last.observed.value, last.observed.timescale),
+              CMTimeMake(media::codec::kAacLcSamplesPerAccessUnit, aac_timeline_->rate()));
+          // Cover the full packet on both timelines: a leading empty edit
+          // delays it in the movie, and a priming trim leaves its media end later.
+          const CMTime movieEnd = CMTimeAdd(mediaEnd, audio_movie_shift_);
+          readerEnd = CMTimeMaximum(readerEnd, CMTimeMaximum(mediaEnd, movieEnd));
         }
         const auto range = exactReaderTimeRangeFacts(readerEnd, decodeStart);
         if (!range) {
