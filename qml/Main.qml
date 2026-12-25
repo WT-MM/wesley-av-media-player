@@ -421,6 +421,10 @@ ApplicationWindow {
         exportDialogLoader.suggestedFile = suggestedOutputUrl("-wam" + root.exportSuffix());
         rememberDialogFocus();
         if (exportDialogLoader.item) {
+            // Not released yet since it last closed: its type is the preset's
+            // from then.
+            exportDialogLoader.item.defaultSuffix = root.exportSuffix().substring(1);
+            exportDialogLoader.item.nameFilters = [root.exportFilterLabel()];
             if (exportDialogLoader.suggestedFile.toString().length > 0)
                 exportDialogLoader.item.currentFile = exportDialogLoader.suggestedFile;
             exportDialogLoader.item.open();
