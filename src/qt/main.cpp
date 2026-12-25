@@ -257,6 +257,10 @@ static int runApplication(int argc, char *argv[]) {
     qputenv("QSG_ATLAS_WIDTH", "512");
   if (!qEnvironmentVariableIsSet("QSG_ATLAS_HEIGHT"))
     qputenv("QSG_ATLAS_HEIGHT", "512");
+  // The surface below has no depth buffer. Qt Quick has to be told, or it
+  // orders opaque items by a depth test that cannot run: a stepper's + and -
+  // were painted under their own buttons.
+  qputenv("QSG_NO_DEPTH_BUFFER", "1");
 
   QSurfaceFormat format;
   format.setRenderableType(QSurfaceFormat::OpenGL);

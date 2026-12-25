@@ -222,6 +222,8 @@ a pure black picture, the two extremes any video can put behind the glass.
 For every button, checkbox and radio in the tree, and for the time labels and
 title, it takes the region's dominant colour as background and the fifth
 most distant pixel as ink, and requires 4.5:1 for text and 3:1 for glyphs.
+The signs on the Preferences steppers must stand out from their buttons by
+3:1.
 Lowest results (light and dark appearance give the same transport values;
 the transport is always dark glass):
 
