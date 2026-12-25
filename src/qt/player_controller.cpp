@@ -340,8 +340,8 @@ bool PlayerController::open(const QUrl &source) {
     return false;
   if (!isOpenableMediaUrl(source)) {
     showError(QStringLiteral(
-        "WAM can only open files and web addresses that start with http:// or "
-        "https://."));
+        "WAM can only open files and addresses that start with http://, "
+        "https:// or rtsp://."));
     return false;
   }
   pending_dropped_subtitles_.clear();

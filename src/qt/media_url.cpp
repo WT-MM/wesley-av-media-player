@@ -79,7 +79,8 @@ bool isOpenableMediaUrl(const QUrl &url) {
   if (url.isLocalFile())
     return QDir::isAbsolutePath(url.toLocalFile());
   return url.scheme() == QStringLiteral("http") ||
-         url.scheme() == QStringLiteral("https");
+         url.scheme() == QStringLiteral("https") ||
+         url.scheme() == QStringLiteral("rtsp");
 }
 
 } // namespace wam::qt

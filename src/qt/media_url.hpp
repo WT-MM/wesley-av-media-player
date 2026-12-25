@@ -11,7 +11,7 @@ namespace wam::qt {
 // -- while explicit URLs and unmistakable web hosts become remote URLs.
 [[nodiscard]] QUrl mediaUrlFromArgument(const QString &argument);
 
-// The addresses WAM opens: local files and http(s) streams. An allowlist,
+// The addresses WAM opens: local files, http(s) and rtsp streams. An allowlist,
 // because mpv's loadfile also takes protocols that are not media locations
 // (fdclose://, edl://, memory://, ...) and a dragged link can carry any of
 // them. Playlist and redirect children stay mpv's to check: it already
