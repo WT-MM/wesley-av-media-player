@@ -164,15 +164,15 @@ int main(int argc, char **argv) {
     // Two 2x2 PGS objects shown together, the second at (16000, 8000) of a
     // stated 65535x65535 canvas. The composed picture spans both, so its size
     // came from the file: 512 MB here, 17 GB in the far corner.
-    const QByteArray far = QByteArray::fromHex(
+    const QByteArray oversized = QByteArray::fromHex(
         "1a45dfa3a34286810142f7810142f2810442f381084282886d6174726f736b61428781044285810218538067"
         "40b81549a966a02ad7b1830f4240448988408f4000000000004d808466757a7a57418466757a7a1654ae6b98"
         "ae96d7810273c58102838111868a535f48444d562f5047531f43b675f1e78100a0d0a1ca8200000016001bff"
         "ffffff100000800000020000000000000000000000003e801f4014000c000001eb8080ff0252f05aff150013"
         "000000c000000c0002000201010000010100008000009b8201f4a09aa1958202580016000b00640032100001"
         "000000008000009b8101");
-    QByteArray near = far;
-    near.replace(QByteArray::fromHex("3e801f40"), QByteArray::fromHex("00640032"));
+    QByteArray drawable = oversized;
+    drawable.replace(QByteArray::fromHex("3e801f40"), QByteArray::fromHex("00640032"));
     QTemporaryDir dir;
     const auto compose = [&dir](const char *name, const QByteArray &bytes) {
       wam::qt::SubtitleSources tracks;
@@ -186,8 +186,8 @@ int main(int argc, char **argv) {
       expect(processEventsUntil([&tracks] { return !tracks.loading(); }), "the PGS track loads");
       return tracks.bitmapFrameAt(0.1).image.size();
     };
-    expect(compose("near.mkv", near) == QSize(102, 52), "two PGS objects compose into one picture");
-    expect(compose("far.mkv", far).isEmpty(), "a composition past the picture bound is not drawn");
+    expect(compose("near.mkv", drawable) == QSize(102, 52), "two PGS objects compose into one picture");
+    expect(compose("far.mkv", oversized).isEmpty(), "a composition past the picture bound is not drawn");
 
     // A PGS track with one caption more than a track may hold: the caption
     // once, then compositions a millisecond apart that show it again.
@@ -215,8 +215,8 @@ int main(int argc, char **argv) {
     source.matroskaTrack = 2;
     source.bitmapCodec = wam::media::subtitles::BitmapCodec::HdmvPgs;
     source.filePath = std::filesystem::path(dir.path().toStdString()) / "long.mkv";
-    const QByteArray file = near.first(40) +
-        element("18538067", near.sliced(46, 66) + element("1f43b675", cluster));
+    const QByteArray file = drawable.first(40) +
+        element("18538067", drawable.sliced(46, 66) + element("1f43b675", cluster));
     std::ofstream(source.filePath, std::ios::binary).write(file.constData(), file.size());
     wam::qt::PlayerController controller;
     auto &tracks = wam::qt::PlayerControllerTestAccess::subtitles(controller);
