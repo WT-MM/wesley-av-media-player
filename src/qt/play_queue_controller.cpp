@@ -76,10 +76,7 @@ void PlayQueueController::setRepeatMode(int mode) {
 QString PlayQueueController::titleAt(int index) const {
   if (index < 0 || index >= queue_.size())
     return {};
-  const std::string &entry = queue_.entries()[static_cast<std::size_t>(index)];
-  const QUrl url = urlFor(entry);
-  return url.isLocalFile() ? QFileInfo(url.toLocalFile()).fileName()
-                           : url.toDisplayString();
+  return fallbackTitle(urlFor(queue_.entries()[static_cast<std::size_t>(index)]));
 }
 
 void PlayQueueController::followSource() {
