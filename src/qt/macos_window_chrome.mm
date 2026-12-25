@@ -920,6 +920,11 @@ void sendSessionEndQuitForTest() {
   [event sendEventWithOptions:NSAppleEventSendNoReply timeout:5 error:nil];
 }
 
+void unhideApplication() { [NSApp unhideWithoutActivation]; }
+void hideApplicationForTest() { [NSApp hide:nil]; }
+bool applicationHidden() { return NSApp.hidden; }
+bool applicationActive() { return NSApp.active; }
+
 void orderFrontWithoutActivating(QWindow *window) {
   NSWindow *nsWindow = nsWindowFor(window);
   if (nsWindow == nil)

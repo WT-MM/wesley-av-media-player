@@ -4,6 +4,7 @@
 #include <iterator>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -45,7 +46,8 @@ void exitSuccessfullyOnTerm(int) { _exit(0); }
 int main(int argc, char** argv) {
   if (argc == 4 && std::string(argv[1]) == "--structured-child") {
     writeFile(argv[2], argv[3]);
-    return 0;
+    // FFmpeg ends at once if it cannot report progress on stdout.
+    return std::puts("progress") < 0 || std::fflush(stdout) != 0;
   }
   if ((argc == 2 || argc == 3) &&
       std::string(argv[1]) == "--structured-slow-child") {
@@ -113,6 +115,10 @@ int main(int argc, char** argv) {
              "0, -1300, -900, 1, 90, 0x3\n0, 0, 40, 1, 90, 0x4\n")
                  .picture_lead == 0.25,
          "the picture showing at In is found");
+  // Stored order, because that is what the copied file starts with.
+  expect(wam::parseExportSource("#tb 0: 1/1000\n0, -1500, -1400, 1, 90, 0x1\n"
+                                "0, -1400, -1500, 1, 90, 0x2\n").copy_lead == 1.5,
+         "what a copy has before In is found");
   expect(wam::parseExportSource("Invalid data found").picture_lead == 0.0,
          "an unreadable source has no picture lead");
 #ifdef __APPLE__
@@ -353,6 +359,8 @@ int main(int argc, char** argv) {
     expect(agreed && save("second", agreed) == destination &&
                readFile(destination) == "second",
            "the file agreed to is replaced");
+    // Some file systems stamp only whole seconds, or clock ticks.
+    std::filesystem::last_write_time(destination, *agreed + std::chrono::seconds(2));
     expect(save("third", agreed) == directory / "existing 2.mp4" &&
                readFile(destination) == "second" &&
                readFile(directory / "existing 2.mp4") == "third",

@@ -122,7 +122,7 @@ void cutShort() {
   const std::vector<std::string> clip = {
       "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=20", "-f", "lavfi", "-i",
       "sine=f=440:r=48000:d=20", "-c:v", "mpeg4", "-g", "50"};
-  for (const char* name : {"clip.mp4", "clip.mkv", "clip.avi"}) {
+  for (const char* name : {"clip.mp4", "clip.mkv"}) {
     auto arguments = clip;
     if (std::string(name) == "clip.mp4")
       arguments.insert(arguments.end(), {"-c:a", "aac", "-movflags", "+faststart"});
@@ -172,6 +172,137 @@ void cutShort() {
   expect(exportFrom(guessed, sound) && near(duration(sound), 20.0, 0.2),
          "a stream shorter than its guessed length exports whole: " +
              guessed.lastError().toStdString());
+}
+
+// The first `part` of a file, as a stopped download leaves it.
+fs::path cutTo(const fs::path& whole, double part) {
+  const fs::path cut = directory / ("cut-" + whole.filename().string());
+  fs::copy_file(whole, cut, fs::copy_options::overwrite_existing);
+  fs::resize_file(cut, static_cast<std::uintmax_t>(static_cast<double>(fs::file_size(whole)) * part));
+  return cut;
+}
+
+// Saves over "earlier" and says what became of it.
+struct Replaced {
+  bool saved = false, kept = false;  // `kept`: the earlier file is untouched
+  std::string status, notice, error;
+  double length = 0.0;               // of the new export, wherever it went
+};
+
+Replaced replaceWith(const fs::path& source, double length, ExportFormat format, double out = 0.0) {
+  const char* const ending = wam::exportFormatExtension(format);
+  const fs::path earlier = directory / (std::string("earlier") + ending);
+  const fs::path numbered = directory / (std::string("earlier 2") + ending);
+  fs::remove(numbered);
+  std::ofstream(earlier) << "earlier export";
+  PlayerController controller;
+  hold(controller, source, length);
+  controller.setExportFormat(static_cast<int>(format));
+  if (out > 0.0) controller.setTrimOut(out);
+  Replaced result;
+  result.saved = exportFrom(controller, earlier);
+  result.kept = contents(earlier) == "earlier export";
+  result.status = controller.exportStatus().toStdString();
+  result.notice = controller.lastNotice().toStdString();
+  result.error = controller.lastError().toStdString();
+  if (result.saved) result.length = duration(result.kept ? numbered : earlier);
+  return result;
+}
+
+// Picture and sound may end before the length a file states, in one that has
+// nothing missing and in one that was cut and does not say so.
+void endsEarly() {
+  const fs::path clip = make("clip.mp4", {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=10",
+      "-f", "lavfi", "-i", "sine=f=440:r=48000:d=10", "-c:v", "mpeg4", "-g", "50", "-c:a", "aac"});
+  const fs::path late = directory / "late.srt";
+  std::ofstream(late) << "1\n00:00:15,000 --> 00:00:20,000\nlate\n";
+  const fs::path captioned = make("captioned.mkv", {"-i", clip.string(), "-i", late.string(),
+      "-map", "0", "-map", "1", "-c", "copy", "-c:s", "srt"});
+  const fs::path dubbed = make("dubbed.mp4", {"-i", clip.string(), "-f", "lavfi", "-i",
+      "sine=f=880:r=48000:d=20", "-map", "0", "-map", "1", "-c", "copy", "-c:a:1", "aac"});
+  // Two recordings joined: the clock jumps from 10 s to 80 s.
+  const fs::path joined = directory / "joined.ts";
+  {
+    std::ofstream both(joined, std::ios::binary);
+    for (const char* offset : {"0", "80"})
+      both << contents(make("part.ts", {"-i", clip.string(), "-map", "0:v", "-map", "0:a", "-c:v",
+          "mpeg2video", "-c:a", "ac3", "-output_ts_offset", offset, "-f", "mpegts"}));
+  }
+  const fs::path outlasted = make("outlasted.mp4", {"-i", clip.string(), "-f", "lavfi", "-i",
+      "sine=f=440:r=48000:d=14", "-map", "0:v", "-map", "1", "-c:v", "copy", "-c:a", "aac"});
+  using Whole = std::tuple<fs::path, double, ExportFormat, double>;
+  for (const auto& [source, stated, format, wanted] :
+       {Whole{captioned, 20.0, ExportFormat::Mp4H264, 10.0},
+        Whole{captioned, 20.0, ExportFormat::MkvCopy, 20.0},
+        Whole{dubbed, 20.0, ExportFormat::Mp4H264, 10.0},
+        Whole{joined, 90.0, ExportFormat::Mp4H264, 20.0},
+        Whole{joined, 90.0, ExportFormat::MkvCopy, 20.0},
+        Whole{outlasted, 14.0, ExportFormat::Gif, 10.0}}) {
+    const Replaced result = replaceWith(source, stated, format);
+    const std::string what = source.filename().string() + " as " + wam::exportFormatExtension(format);
+    expect(result.saved && !result.kept && near(result.length, wanted, 0.2),
+           "a whole file replaces the earlier export: " + what + ": " + result.error);
+    expect(result.status == std::string("Saved earlier") + wam::exportFormatExtension(format) &&
+               result.notice.empty(),
+           "and nothing is said against it: " + what + ": " + result.status);
+  }
+
+  // The headers of these say how long they are; FFmpeg says nothing of the rest.
+  for (const auto& [name, codecs] :
+       {std::pair{"cut.avi", std::vector<std::string>{"-c:v", "mpeg4", "-c:a", "ac3"}},
+        std::pair{"cut.flv", std::vector<std::string>{"-c:v", "flv1", "-c:a", "aac"}},
+        std::pair{"cut.flac", std::vector<std::string>{"-vn"}},
+        std::pair{"cut.wav", std::vector<std::string>{"-vn"}}}) {
+    std::vector<std::string> arguments = {"-i", clip.string()};
+    arguments.insert(arguments.end(), codecs.begin(), codecs.end());
+    const fs::path cut = cutTo(make(name, arguments), 0.6);
+    const Replaced result = replaceWith(cut, 10.0, ExportFormat::Mp4H264);
+    const std::string what = std::string(name) + ": " + result.status + result.error;
+    expect(result.saved && result.kept && near(result.length, 6.0, 0.7),
+           "what there is goes beside the earlier export: " + what);
+    expect(result.status.starts_with("Saved earlier 2.mp4. The picture and sound in the source end at 0:0") &&
+               result.status.find(", not 0:10,") != std::string::npos,
+           "and the sheet says where it ends: " + what);
+    expect(result.notice == result.status, "and so does a notice: " + result.notice);
+    const Replaced part = replaceWith(cut, 10.0, ExportFormat::Mp4H264, 4.0);
+    expect(part.saved && !part.kept && part.status == "Saved earlier.mp4" && near(part.length, 4.0, 0.15),
+           "a selection before that end is an ordinary export: " + what);
+  }
+}
+
+// A copy starts at the keyframe before In, up to 10 s early here. That extra
+// must not make up for what is missing at the end.
+void copyCutShort() {
+  const std::vector<std::string> clip = {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=40",
+      "-f", "lavfi", "-i", "sine=f=440:r=48000:d=40", "-c:v", "mpeg4", "-g", "250",
+      "-sc_threshold", "1000000000", "-c:a", "aac", "-movflags", "+faststart"};
+  for (const char* name : {"long.mp4", "long.mkv"}) {
+    auto arguments = clip;
+    if (std::string(name) == "long.mkv") arguments.resize(arguments.size() - 2);
+    const fs::path whole = make(name, arguments);
+    const fs::path cut = cutTo(whole, 0.75);
+    const auto copy = [&](const fs::path& source, double in, double out) {
+      EditOptions options;
+      options.input = source;
+      options.output = directory / "copy.mkv";
+      options.format = ExportFormat::MkvCopy;
+      options.in_seconds = in;
+      options.out_seconds = out;
+      return exportClip(options);
+    };
+    const Result all = copy(whole, 28.0, 38.0);
+    expect(all.succeeded && near(duration(directory / "copy.mkv"), 18.0, 0.2),
+           std::string("a whole file copies from its keyframe: ") + name + ": " + all.message);
+    const Result missing = copy(cut, 28.0, 38.0);
+    expect(!missing.succeeded, std::string("a copy that stops 8 s early is not saved: ") + name);
+    expect(missing.message.find("past 0:29") != std::string::npos ||
+               missing.message.find("past 0:30") != std::string::npos,
+           std::string("the error names the source's own time: ") + name + ": " + missing.message);
+    expect(copy(cut, 28.0, 29.0).succeeded,
+           std::string("the part it says can be read copies: ") + name);
+    expect(!copy(cut, 34.0, 38.0).succeeded,
+           std::string("a copy with nothing after In is not saved: ") + name);
+  }
 }
 
 // The mean brightness (0-255) of each frame, in order.
@@ -231,6 +362,46 @@ void trimMarkers() {
   controller.setTrimIn(0.0);
   controller.setTrimOut(0.0);
   refuses("Out at the start");
+}
+
+// The pitch of a file's first audio track, in Hz.
+double pitch(const fs::path& file) {
+  const std::string raw = contents(make("pitch.raw", {"-i", file.string(), "-map", "0:a:0",
+      "-af", "aformat=sample_fmts=s16:sample_rates=8000:channel_layouts=mono", "-f", "s16le"}));
+  int rises = 0, last = 0;
+  for (std::size_t i = 0; i + 1 < raw.size(); i += 2) {
+    const int sample = static_cast<std::int16_t>(
+        static_cast<unsigned char>(raw[i]) | static_cast<unsigned char>(raw[i + 1]) << 8);
+    if (last < 0 && sample >= 0) ++rises;
+    if (sample != 0) last = sample;
+  }
+  return raw.empty() ? 0.0 : rises * 8000.0 / (static_cast<double>(raw.size()) / 2);
+}
+
+// The queue goes on to the next file while the save dialog is open.
+void nextFile() {
+  const auto tone = [](const char* name, const char* sine, const char* length) {
+    return make(name, {"-f", "lavfi", "-i", std::string("testsrc2=s=160x90:r=25:d=") + length, "-f",
+        "lavfi", "-i", std::string("sine=") + sine + ":d=" + length, "-c:v", "mpeg4", "-c:a", "aac"});
+  };
+  const fs::path first = tone("first.mp4", "440", "6"), second = tone("second.mp4", "880", "9");
+  PlayerController controller;
+  hold(controller, first, 6.0);
+  controller.setTrimIn(1.0);
+  controller.setTrimOut(4.0);
+  controller.exportSelection();
+  Access::resetTimeline(controller);
+  hold(controller, second, 9.0);
+  const fs::path out = directory / "first-wam.mp4";
+  expect(exportFrom(controller, out) && near(duration(out), 3.0, 0.15) &&
+             near(pitch(out), 440.0, 15.0),
+         "the file and edits the dialog asked about are exported: " +
+             controller.lastError().toStdString());
+  // That answer is used up.
+  controller.setExportFormat(static_cast<int>(ExportFormat::Gif));
+  const fs::path next = directory / "second-wam.gif";
+  expect(exportFrom(controller, next) && near(duration(next), 9.0, 0.2),
+         "the next export is of the playing file: " + controller.lastError().toStdString());
 }
 
 // Every video packet's time, in order.
@@ -439,20 +610,6 @@ void silence() {
   }
 }
 
-// The pitch of a file's first audio track, in Hz.
-double pitch(const fs::path& file) {
-  const std::string raw = contents(make("pitch.raw", {"-i", file.string(), "-map", "0:a:0",
-      "-af", "aformat=sample_fmts=s16:sample_rates=8000:channel_layouts=mono", "-f", "s16le"}));
-  int rises = 0, last = 0;
-  for (std::size_t i = 0; i + 1 < raw.size(); i += 2) {
-    const int sample = static_cast<std::int16_t>(
-        static_cast<unsigned char>(raw[i]) | static_cast<unsigned char>(raw[i + 1]) << 8);
-    if (last < 0 && sample >= 0) ++rises;
-    if (sample != 0) last = sample;
-  }
-  return raw.empty() ? 0.0 : rises * 8000.0 / (static_cast<double>(raw.size()) / 2);
-}
-
 // 4. Two audio tracks (440 and 880 Hz), subtitles and a font.
 void tracks() {
   const fs::path captions = directory / "captions.srt";
@@ -506,6 +663,11 @@ void tracks() {
   std::ofstream(spatial, std::ios::binary) << bytes;
   copies(spatial, "mpeg4\naac\nsubrip\nsubrip\n",
          "Saved out.mkv. 1 audio track could not be kept in an MKV file.");
+  // Nor may the formats only FFmpeg knows Matroska cannot hold.
+  copies(make("old.mov", {"-i", mp4.string(), "-map", "0:v", "-map", "0:a", "-map", "0:a", "-map",
+             "0:s", "-c", "copy", "-c:a:1", "pcm_f32be", "-c:a:2", "adpcm_ima_qt", "-c:a:3", "pcm_f32be"}),
+         "mpeg4\naac\nsubrip\nsubrip\n",
+         "Saved out.mkv. 3 audio tracks could not be kept in an MKV file.");
 
   for (const auto format : {ExportFormat::Mp4H264, ExportFormat::Mp4Hevc, ExportFormat::WebmVp9,
                             ExportFormat::MkvCopy}) {
@@ -891,7 +1053,10 @@ void gifShape() {
 
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
+    {"copy_cut_short", copyCutShort},
+    {"ends_early", endsEarly},
     {"trim_markers", trimMarkers},
+    {"next_file", nextFile},
     {"variable_rate", variableRate},
     {"audio_gap", audioGap},
     {"silence", silence},

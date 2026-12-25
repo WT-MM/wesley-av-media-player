@@ -2429,6 +2429,12 @@ bool PlayerController::refuseUnexportable() {
   edits.rotation = video_rotation_;
   edits.flip_horizontal = video_flip_h_;
   edits.flip_vertical = video_flip_v_;
+  edits.in_seconds = trim_in_;
+  edits.out_seconds = trim_out_;
+  // The list is in file order, like FFmpeg's. In a transport stream with
+  // several programs it holds only the playing one's tracks, so a later
+  // program would need mapping by stream id instead.
+  edits.audio_track = std::max(0, active_audio_track_);
   return edits;
 }
 
@@ -2565,13 +2571,15 @@ void PlayerController::exportSelection() {
   }
   if (exporting() || refuseUnexportable())
     return;
+  requested_export_ = ExportSubject{source_, exportEdits()};
   emit exportSelectionRequested(trim_in_, trim_out_);
 }
 
 void PlayerController::exportSelectionTo(const QUrl &destination) {
   if (destination.isEmpty())
     return;
-  if (!hasMedia()) {
+  const auto requested = std::exchange(requested_export_, std::nullopt);
+  if (!requested && !hasMedia()) {
     showError(QStringLiteral("Open media before exporting a selection."));
     return;
   }
@@ -2580,10 +2588,11 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
         "Wait for caption generation to finish before exporting."));
     return;
   }
-  if (exporting() || refuseUnexportable())
+  if (exporting() || (!requested && refuseUnexportable()))
     return;
 
-  const auto input = localPath(source_);
+  auto [source, options] = requested.value_or(ExportSubject{source_, exportEdits()});
+  const auto input = localPath(source);
   auto output = localPath(destination);
   if (!input) {
     showError(QStringLiteral(
@@ -2597,7 +2606,8 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
   // The preset decides the container, so it decides the extension -- both for
   // an extensionless choice and for one the dialog's own default suffix
   // already supplied.
-  const QString suffix = exportFileSuffix();
+  const QString suffix =
+      QString::fromLatin1(::wam::exportFormatExtension(options.format));
   const QString chosen = QString::fromStdString(output->extension().string()).toLower();
   // An added ending makes a name nobody was asked about replacing.
   if (chosen.isEmpty()) {
@@ -2634,14 +2644,7 @@ void PlayerController::exportSelectionTo(const QUrl &destination) {
     return;
   }
 
-  ::wam::EditOptions options = exportEdits();
   options.input = *input;
-  options.in_seconds = trim_in_;
-  options.out_seconds = trim_out_;
-  // The list is in file order, like FFmpeg's. In a transport stream with
-  // several programs it holds only the playing one's tracks, so a later
-  // program would need mapping by stream id instead.
-  options.audio_track = std::max(0, active_audio_track_);
 
 #ifdef _WIN32
   const auto ffmpeg_search =
@@ -2717,13 +2720,23 @@ void PlayerController::generateCaptions() {
     showError(QStringLiteral("Another caption task is already running."));
     return;
   }
+  requested_captions_ = captionSubject();
   emit generateCaptionsRequested();
+}
+
+PlayerController::CaptionSubject PlayerController::captionSubject() const {
+  const auto track = static_cast<std::size_t>(std::max(active_audio_track_, 0));
+  return {source_, static_cast<int>(track),
+          active_audio_track_ >= 0 && track < audio_tracks_.size()
+              ? audio_tracks_[track].language
+              : QString()};
 }
 
 void PlayerController::generateCaptionsTo(const QUrl &destination) {
   if (destination.isEmpty())
     return;
-  if (!hasMedia()) {
+  const auto requested = std::exchange(requested_captions_, std::nullopt);
+  if (!requested && !hasMedia()) {
     showError(
         QStringLiteral("Open local media before generating captions."));
     return;
@@ -2738,7 +2751,8 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
     return;
   }
 
-  const auto input = localPath(source_);
+  const auto [media, audio_track, language] = requested.value_or(captionSubject());
+  const auto input = localPath(media);
   const auto output = localPath(destination);
   if (!input) {
     showError(QStringLiteral(
@@ -2755,7 +2769,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   request.output_srt = *output;
   // By position, as mpv and the native readers list them. A track those
   // readers skip (one disabled in its file) would shift the later ones.
-  request.audio_track = std::max(active_audio_track_, 0);
+  request.audio_track = audio_track;
   request.tools = ::wam::findCaptionTools(nullptr);
   request.options.overwrite = true;
   const TestSeams *const seams = testSeams();
@@ -2764,9 +2778,8 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   auto bridge = std::shared_ptr<CaptionLiveBridge>(new CaptionLiveBridge,
       [](CaptionLiveBridge* p) { p->deleteLater(); });
   caption_live_bridge_ = bridge;
-  const QUrl media = source_;
   connect(bridge.get(), &CaptionLiveBridge::available, this,
-      [this, weak=std::weak_ptr<CaptionLiveBridge>(bridge), media, path=*output] {
+      [this, weak=std::weak_ptr<CaptionLiveBridge>(bridge), media=media, path=*output] {
     const auto bridge = weak.lock();
     if (!bridge) return;
     if (caption_live_bridge_ != bridge) return;
@@ -2825,13 +2838,11 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   showError({});
   // Neither engine here knows another language; both write nonsense for one.
   // QuickEditSheet.qml says so beside the button.
-  if (active_audio_track_ >= 0 && active_audio_track_ < static_cast<int>(audio_tracks_.size()))
-    if (const QString &language = audio_tracks_[static_cast<std::size_t>(active_audio_track_)].language;
-        !language.isEmpty() && language != QLatin1String("English"))
-      setLastNotice(QStringLiteral("This audio is marked as %1. Captions only work for English speech, "
-                                   "so these will probably be wrong.").arg(language));
+  if (!language.isEmpty() && language != QLatin1String("English"))
+    setLastNotice(QStringLiteral("This audio is marked as %1. Captions only work for English speech, "
+                                 "so these will probably be wrong.").arg(language));
   setCaptionStatus(QStringLiteral("Preparing on-device captions…"));
-  beginCaptionJob(*input);
+  beginCaptionJob(*input, media);
   startWorkPolling();
 }
 
@@ -2859,8 +2870,8 @@ void PlayerController::endExportJob() noexcept {
   emit exportingChanged();
 }
 
-void PlayerController::beginCaptionJob(std::filesystem::path input) {
-  caption_job_ = CaptionJob{std::move(input), source_};
+void PlayerController::beginCaptionJob(std::filesystem::path input, const QUrl &source) {
+  caption_job_ = CaptionJob{std::move(input), source};
   emit captioningChanged();
 }
 
@@ -2896,6 +2907,7 @@ void PlayerController::pollBackgroundWork() {
   if (export_ && export_job_.finished()) {
     const bool succeeded = export_job_.succeeded();
     const int exit_code = export_job_.exitCode();
+    const bool ends_early = export_job_.endsEarly();
     const QString reason = fromUtf8(export_job_.message());
     export_job_.wait();
     export_job_.reset();
@@ -2905,8 +2917,9 @@ void PlayerController::pollBackgroundWork() {
       setExportStatus(QStringLiteral("Export cancelled."));
     } else if (succeeded) {
       std::string commit_error;
-      const auto saved = ::wam::saveStagedFile(job.staging, job.output,
-                                               job.replaces, &commit_error);
+      const auto saved = ::wam::saveStagedFile(
+          job.staging, job.output, ends_early ? std::nullopt : job.replaces,
+          &commit_error);
       if (!saved.empty()) {
         // Committed: the staging name no longer exists to remove.
         export_->staging.clear();
@@ -2919,6 +2932,8 @@ void PlayerController::pollBackgroundWork() {
                              : QStringLiteral("Saved %1").arg(filename)) +
                         (reason.isEmpty() ? QString() : QStringLiteral(". ") + reason));
         showError({});
+        if (ends_early)
+          setLastNotice(export_status_);
       } else {
         endExportJob();
         setExportStatus(QStringLiteral("Export failed."));

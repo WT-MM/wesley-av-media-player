@@ -7,6 +7,7 @@
 #if defined(WAM_ENABLE_AVCODEC_STAGE)
 #include "media/avcodec/runtime.hpp"
 #endif
+#include "file_work.hpp"
 #include "media_url.hpp"
 #include "mpv_video_item.hpp"
 #include "subtitle_bitmap_provider.hpp"
@@ -46,7 +47,6 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QSurfaceFormat>
-#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
@@ -337,8 +337,9 @@ static int runApplication(int argc, char *argv[]) {
   const auto job_records =
       wam::StateStore::defaultPath().parent_path() / "jobs";
   wam::setJobRecordDirectory(job_records);
-  // Off the GUI thread: a leftover may be on a network drive that hangs.
-  QThreadPool::globalInstance()->start(
+  // Off the GUI thread, and on the pool that exit does not wait for: a
+  // leftover may be on a network drive that hangs.
+  wam::qt::fileWorkPool().start(
       [job_records] { wam::cleanUpAfterCrash(job_records); });
 
   // A player window is a document window: closing the last one leaves the app

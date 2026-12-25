@@ -202,6 +202,8 @@ struct ExportSource {
   // How long before In the picture showing at In first appeared, in source
   // seconds. A still screen recording has no new frame at In.
   double picture_lead = 0.0;
+  // How long before In a copy starts: at the keyframe it needs.
+  double copy_lead = 0.0;
   struct Track {
     int index = 0;  // FFmpeg's stream index
     std::string codec;
@@ -251,7 +253,8 @@ class BackgroundJob {
   bool start(std::string label, ProcessCommand command);
   // Runs buildExportProcess(ffmpeg, options) and succeeds only when
   // options.output is complete: it opens again and is as long as the
-  // selection. A source that stops part-way fails here.
+  // selection, or the source is known to have no more (endsEarly). A source
+  // that cannot be read to Out fails here.
   bool startExport(std::string label, std::filesystem::path ffmpeg,
                    EditOptions options);
   bool running() const { return state_.load() == State::Running; }
@@ -260,9 +263,12 @@ class BackgroundJob {
   // -1 until finished, and when the worker could not be started.
   int exitCode() const { return exit_code_.load(); }
   std::string label() const;
-  // Why the last startExport failed, in words for the user. Empty when there
-  // is nothing more to say than the exit code.
+  // Why the last startExport failed, or what to know about what it saved, in
+  // words for the user. Empty when there is nothing more to say.
   std::string message() const;
+  // Whether that export stops before Out because the source does, and nothing
+  // says why. It must not replace an earlier one, which may be whole.
+  bool endsEarly() const { return ends_early_.load(); }
   // How much of its output a running startExport has written, from 0 to 1.
   // Negative while that, or the length to come, is unknown.
   double progress() const { return progress_.load(); }
@@ -284,6 +290,7 @@ class BackgroundJob {
   enum class State : std::uint8_t { Idle, Running, Finished };
   std::atomic<State> state_{State::Idle};
   std::atomic<int> exit_code_{-1};
+  std::atomic<bool> ends_early_{false};
   std::atomic<double> progress_{-1.0};
   mutable std::mutex label_mutex_;
   std::string label_;

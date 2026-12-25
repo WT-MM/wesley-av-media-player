@@ -26,6 +26,7 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -103,8 +104,9 @@ int fakeTool(int argc, char **argv) {
     }
     writeFile(argv[argc - 1], "RIFF");
     for (int i = 1; i + 1 < argc; ++i)
-      if (std::string(argv[i]) == "-map")
-        writeFile(std::string(std::getenv(kRelease)) + ".map", argv[i + 1]);
+      for (const auto &[option, name] : {std::pair{"-map", ".map"}, std::pair{"-i", ".input"}})
+        if (std::string(argv[i]) == option)
+          writeFile(std::getenv(kRelease) + std::string(name), argv[i + 1]);
     return 0;
   }
   if (!waitForFile(std::getenv(kRelease), 30s))
@@ -175,6 +177,24 @@ void mediaChange() {
            "captions attach again when the player returned to their file");
     expect(scene.controller.captionsVisible(), "and show");
   }
+}
+
+// The queue goes on to the next file while the save dialog is open.
+void mediaChangeBeforeSaving() {
+  Scene scene;
+  Access::setActiveAudioTrack(scene.controller, 2, "Spanish");
+  scene.controller.generateCaptions();
+  Access::setSource(scene.controller, url(scene.second));
+  Access::setActiveAudioTrack(scene.controller, 0, "English");
+  scene.startCaptions(scene.root / "first.srt");
+  expect(scene.controller.lastNotice().contains("Spanish"), "the warning is about that file's speech");
+  scene.finishCaptions();
+  expect(readFile(scene.release.string() + ".input") == scene.first.string() &&
+             readFile(scene.release.string() + ".map") == "0:a:2",
+         "captions are made of the file and track the dialog asked about");
+  expect(scene.controller.subtitleTracks().isEmpty() &&
+             scene.controller.lastNotice().contains("first.mov"),
+         "and are not attached to the one now playing");
 }
 
 void audioTrack() {
@@ -294,6 +314,7 @@ int main(int argc, char **argv) {
   QGuiApplication app(argc, argv);
   std::setlocale(LC_NUMERIC, "C");
   mediaChange();
+  mediaChangeBeforeSaving();
   audioTrack();
   otherLanguages();
   destinationTakenMeanwhile();

@@ -378,7 +378,9 @@ elif case == 'jobclose':
     check(counts(reports) == [0] and job_stopped(pid), 'A scripted launch closes without asking')
 elif case == 'jobquit':
     # Quit asks before any window closes; a logout and SIGTERM never do.
-    quits = {'menu': f'menuclick:Quit WAM@5000,report@800,grab:1:{root}/jobquit.png@1,jobdialog:1:stop@50',
+    # `hidden` is the Dock's Quit after Cmd-H.
+    asks = f'menuclick:Quit WAM@%d,report@800,grab:1:{root}/jobquit.png@1,jobdialog:1:stop@50'
+    quits = {'menu': asks % 5000, 'hidden': 'hide@5000,report@500,' + asks % 1,
              'logout': 'sessionquit@5000', 'sigterm': 'raise:15@5000'}
     source = captionable()
     for name, script in quits.items():
@@ -387,8 +389,11 @@ elif case == 'jobquit':
                             f'captions:1:{root}/{name}.srt@2000,{script},report@5000',
                             ms=20000, WAM_TEST_JOB_PROMPT=1, **tools)
         rows = of(reports, 'test_windows')
-        check([r['count'] for r in rows] == ([2] if name == 'menu' else []), f'{name}: quits without a late report')
-        check(name != 'menu' or [r['visible'] for r in of(reports, 'test_dialog')] == [0, 1],
+        states = dict(menu=[(2, 0)], hidden=[(2, 1), (2, 0)])
+        check([(r['count'], r['hidden']) for r in rows] == states.get(name, []),
+              f'{name}: asks where it can be seen, and quits without a late report')
+        check(not any(r['active'] for r in rows), f'{name}: a quiet launch is never activated')
+        check(name not in states or [r['visible'] for r in of(reports, 'test_dialog')][-2:] == [0, 1],
               'Quit asks in the window with the job, before closing the other')
         check(job_stopped(pid), f'{name}: the job ends with the app')
 elif case == 'jobcrash':
@@ -400,9 +405,16 @@ elif case == 'jobcrash':
     leftovers = lambda: [p.name for p in root.glob('.wam-caption-*')]
     run('jobcrash-killed', source, f'captions:0:{root}/crash.srt@2000,raise:9@6000', ms=20000, expect=-9, home=home, **tools)
     check(not job_stopped(pid) and leftovers(), 'The crash left a process and a file behind')
+    # A dead WAM's record that never finishes reading, as on a drive that hangs.
+    records = home / 'Library/Application Support/WAM/jobs'
+    stuck = records / '2147483000-1-1'
+    os.mkfifo(stuck)
+    run('jobcrash-stuck', source, 'report@100', ms=3000, home=home)
+    check(leftovers() and len(list(records.iterdir())) > 1, 'Quitting during the cleanup keeps what it had not done')
+    stuck.unlink()
     run('jobcrash-next', source, 'report@100', ms=3000, home=home)
     check(job_stopped(pid) and not leftovers(), 'The next launch cleans up after the crash')
-    check(not list((home / 'Library/Application Support/WAM/jobs').iterdir()), 'and keeps no records')
+    check(not list(records.iterdir()), 'and keeps no records')
 elif case == 'badscript':
     log, _, _ = run(case, media, 'report@100,repport@100', expect=2)
     check("WAM_TEST_WINDOW_SCRIPT: unknown verb in entry 'repport'" in log, 'A bad script entry must fail the launch by name')
