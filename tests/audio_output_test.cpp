@@ -81,7 +81,9 @@ void realDefaultBindsOnlyThroughTheResolver() {
   AudioOutputModel model(std::move(fake), {}, {});
   Probe probe;
   probe.watch(model);
-  EXPECT(model.mpvDevice() == QStringLiteral("auto") && model.nativeDevice() == 42);
+  // Finding out which device the default is must not re-open what plays on it.
+  model.startMonitoring();
+  EXPECT(model.mpvDevice() == QStringLiteral("auto") && model.nativeDevice() == 42 && probe.outputs == 0);
   auto *devices = static_cast<FakeAudioDevices *>(model.system());
   devices->set({{QStringLiteral("X"), QStringLiteral("Other")}});
   EXPECT(probe.outputs == 1 && model.nativeDevice() == 0);

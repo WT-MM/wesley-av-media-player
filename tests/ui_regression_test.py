@@ -1323,6 +1323,22 @@ elif case == 'outputdevice':
           f'the session re-opened on the device and plays on from where it was: {rows[:2]}')
     check(rows[2]['playing'] == 1 and rows[2]['pos'] > rows[1]['pos'], 'and again back on the default')
     check(not any(n['error'] for n in notices(reports)), 'no errors')
+    # Nothing loaded, so nothing has listed the devices: opening the menu does.
+    _, reports, _ = run(case + '-first-open', [], 'audiodevices:spk=Studio Speakers;hp=Headphones@1500,menu@1,'
+                        'menuclick:Output Device>Headphones@1,menu@1,quit@1', ms=60000)
+    before, after = [m['items'] for m in of(reports, 'test_menu') if m['title'] == 'Audio > Output Device']
+    check(before == ['[x] System Default', '-'] and '[x] Headphones' in after and '[ ] Studio Speakers' in after,
+          f'the menu fills the first time it opens: {before} {after}')
+    # System Default moves while a file plays and the menu was never opened:
+    # the session follows it. Opening the menu then changes nothing.
+    log, reports, _ = run(case + '-default', native_clip,
+                          f'await:0:playing@100,audiodevices:{real}=Real Default@1,'
+                          'await:0:synced@1,menu@1,report@1,menuclick:Output Device>System Default@1,'
+                          'await:0:synced@500,report@1,quit@1', ms=240000)
+    menus = [m['items'] for m in of(reports, 'test_menu') if m['title'] == 'Audio > Output Device']
+    check(menus and menus[0][0] == '[x] System Default (Real Default)', f'the new default is known: {menus}')
+    opens = log.count('"event":"open_requested"')
+    check(opens == 2, f'one open and one re-open on the new default, not {opens}')
     shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'output-device'
     shots.mkdir(parents=True, exist_ok=True)
     for theme in ('light', 'dark'):

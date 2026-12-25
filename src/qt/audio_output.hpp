@@ -103,7 +103,8 @@ public:
 
   // "" chooses System Default. An unknown UID is ignored.
   Q_INVOKABLE void select(const QString &uid);
-  // Called when the Output Device menu is first opened.
+  // Lists the devices and follows them from now on. Called once the first file
+  // has loaded, or when the Output Device menu first opens.
   Q_INVOKABLE void startMonitoring();
 
 signals:
@@ -116,7 +117,7 @@ signals:
 
 private:
   void refresh();
-  void settle(bool announce);
+  void settle(bool announce, bool learning = false);
 
   std::unique_ptr<AudioDeviceSystem> system_;
   std::vector<AudioOutputDevice> devices_;

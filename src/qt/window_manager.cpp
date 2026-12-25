@@ -614,6 +614,13 @@ PlayerWindow *WindowManager::createWindow() {
   }
 
   applyAudioOutput(window);
+  // Not at launch, where CoreAudio's first answer is slow. But a file playing
+  // through System Default has to follow it, whether or not the menu opens.
+  connect(window->controller(), &PlayerController::loadingChanged, audio_output_,
+          [this, controller = window->controller()] {
+            if (!controller->loading() && controller->hasMedia())
+              audio_output_->startMonitoring();
+          });
   window->raiseWindow();
   noteFocused(window);
   return window;

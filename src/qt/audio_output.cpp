@@ -57,12 +57,14 @@ void AudioOutputModel::refresh() {
   }
   devices_ = std::move(next);
   default_uid_ = system_ ? system_->defaultOutputUid() : QString();
-  const bool announce = settled_;
+  const bool first = !settled_;
   settled_ = true;
-  settle(announce);
+  // Finding out which device System Default is does not move it: what plays
+  // already plays there.
+  settle(!first, first && selected_uid_.isEmpty());
 }
 
-void AudioOutputModel::settle(bool announce) {
+void AudioOutputModel::settle(bool announce, bool learning) {
   const auto found = std::find_if(devices_.begin(), devices_.end(), [this](const AudioOutputDevice &d) {
     return !selected_uid_.isEmpty() && d.uid == selected_uid_;
   });
@@ -83,7 +85,7 @@ void AudioOutputModel::settle(bool announce) {
   active_uid_ = active;
   native_device_ = native;
   emit changed();
-  if (moved)
+  if (moved && !learning)
     emit outputChanged();
 }
 
