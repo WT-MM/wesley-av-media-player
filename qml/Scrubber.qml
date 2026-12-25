@@ -257,7 +257,7 @@ Slider {
         Rectangle {
             anchors.fill: parent
             radius: height / 2
-            color: appHost.increaseContrast ? "#c0ffffff" : "#70ffffff"
+            color: "#70ffffff"
         }
 
         Rectangle {

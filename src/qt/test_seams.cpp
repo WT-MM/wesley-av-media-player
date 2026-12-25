@@ -737,7 +737,7 @@ constexpr Verb kVerbs[] = {
        PlayerWindow *window = c.window();
        if (window == nullptr) return;
        for (const char *name : {"subtitleLayer", "transport", "playCluster", "utilityCluster", "volumeOsd", "loadingLabel",
-                                "elapsedLabel", "durationLabel", "titleLabel", "trackSwitchPicture"}) {
+                                "elapsedLabel", "durationLabel", "titleLabel", "timeline", "trackSwitchPicture"}) {
          if (auto *item = window->qmlRoot()->findChild<QQuickItem *>(QString::fromLatin1(name))) {
            const QPointF origin = item->mapToScene(QPointF());
            Report(QLatin1StringView("LAYOUT"))

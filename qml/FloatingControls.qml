@@ -242,7 +242,7 @@ FocusScope {
     readonly property color glassColor: appHost.reduceTransparency ? "#1b1b1e" : "#d51b1b1e"
     readonly property color glassBorder: appHost.increaseContrast ? "#a0ffffff" : "transparent"
     readonly property color secondaryText: appHost.increaseContrast ? "#ffffff" : "#c8ffffff"
-    readonly property color trackColor: appHost.increaseContrast ? "#c0ffffff" : "#70ffffff"
+    readonly property color trackColor: "#70ffffff"
 
     Rectangle {
         id: glass

@@ -19,10 +19,11 @@
                  on skipped, nothing spoken with the preference off.
 --case transcript the main window read aloud in three states, diffed against
                  tests/accessibility/main_window.transcript (--update rewrites).
---case contrast  text and glyph contrast of the chrome and the Preferences
-                 steppers, measured on the window's own QML scene composited
-                 over a white and a black picture, with and without Increase
-                 Contrast / Reduce Transparency (forced through
+--case contrast  text and glyph contrast of the chrome, the played part of
+                 the timeline against the rest, and the Preferences steppers,
+                 measured on the window's own QML scene composited over a white
+                 and a black picture, with and without Increase Contrast /
+                 Reduce Transparency (forced through
                  WAM_TEST_ACCESSIBILITY_DISPLAY, never through the machine's
                  System Settings).
 
@@ -42,8 +43,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'support'))
 import wam_launch  # noqa: E402
-from wam_accessibility import (by_name, interactive, read_png, region_contrast,  # noqa: E402
-                               transcript, window_problems)
+from wam_accessibility import (by_name, contrast, interactive, luminance, read_png,  # noqa: E402
+                               region_contrast, transcript, window_problems)
 
 # Big enough that no width-gated transport control (speed, Vivid, Theater)
 # is dropped; parked off the visible screen like every seam launch.
@@ -235,7 +236,8 @@ def contrast_case():
     arms = [('default', ''), ('dark', ''), ('increase_contrast', 'increaseContrast'),
             ('reduce_transparency', 'reduceTransparency,reduceMotion')]
     for arm, display in arms:
-        script = ['axon@1500', 'controls:0:1@300', 'pause:0@100', 'menuclick:Preferences@200']
+        # Half of the 30 s clip, for a played and an unplayed part to compare.
+        script = ['axon@1500', 'controls:0:1@300', 'pause:0@100', 'gototime:0:15@100', 'menuclick:Preferences@200']
         if arm == 'dark':
             # Appearance is an app setting and a fresh home starts on Light;
             # switch it the way a VoiceOver user would, in Preferences.
@@ -260,6 +262,13 @@ def contrast_case():
             box = [int(v * w / pw) for v in (x - px, spin[1] - py, x - px + spin[3], spin[1] - py + spin[3])]
             ratio = region_contrast(rows, box, (0, 0, 0))
             check(ratio >= 3, f'{arm}: the {sign} of the Preferences stepper is {ratio:.2f}:1 on its button (< 3:1)')
+        line = next(r for r in of(records, 'test_layout') if r['name'] == 'timeline')
+        w, h, rows = read_png(root / f'{arm}.png')
+        at = [rows[int((line['y'] + line['h'] / 2) * w / gw)][int((line['x'] + line['w'] * part) * w / gw)]
+              for part in (0.25, 0.75)]
+        ratio = contrast(*(luminance([c * alpha / 255 for c in rgb]) for *rgb, alpha in at))
+        print(arm, f'timeline, played against unplayed over black video: {ratio:.2f}:1', flush=True)
+        check(ratio >= 3, f'{arm}: the played part of the timeline is {ratio:.2f}:1 against the rest (< 3:1)')
         for tree, image in zip(of(records, 'test_axtree')[1:], (f'{arm}.png', f'{arm}-sheet.png')):
             w, h, rows = read_png(root / image)
             scale = w / gw
