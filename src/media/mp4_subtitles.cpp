@@ -147,7 +147,9 @@ struct SampleEntry {
   if (stco.begin + 8 > stco.end) return false;
   const std::uint32_t chunkCount = readU32(d, stco.begin + 4);
   std::vector<std::uint64_t> chunks;
-  chunks.reserve(chunkCount);
+  // The stated count is untrusted: reserve only what the box can hold.
+  chunks.reserve(std::min<std::size_t>(
+      chunkCount, (stco.end - stco.begin - 8) / (haveCo64 ? 8U : 4U)));
   for (std::uint32_t i = 0; i < chunkCount; ++i) {
     const std::size_t entry = stco.begin + 8 + (haveCo64 ? 8ULL : 4ULL) * i;
     if (entry + (haveCo64 ? 8U : 4U) > stco.end) break;
@@ -158,15 +160,16 @@ struct SampleEntry {
   if (stsc.begin + 8 > stsc.end) return false;
   const std::uint32_t stscCount = readU32(d, stsc.begin + 4);
   std::vector<std::uint32_t> perChunk(chunks.size(), 0);
-  // first_chunk must increase; an entry that does not is skipped, which
-  // keeps the walk linear (each chunk is written once) on a hostile table.
+  // first_chunk must increase (ISO/IEC 14496-12 8.7.4); the table ends at an
+  // entry that does not, which keeps the walk linear (each chunk is written
+  // once) on a hostile table.
   std::uint32_t previousFirst = 0;
   for (std::uint32_t i = 0; i < stscCount; ++i) {
     const std::size_t entry = stsc.begin + 8 + 12ULL * i;
     if (entry + 12 > stsc.end) break;
     if ((i & 0xFFFU) == 0 && cancellation.cancelled()) return false;
     const std::uint32_t firstChunk = readU32(d, entry);
-    if (firstChunk <= previousFirst) continue;
+    if (firstChunk <= previousFirst) break;
     previousFirst = firstChunk;
     const std::uint32_t samples = readU32(d, entry + 4);
     std::uint32_t lastChunk = static_cast<std::uint32_t>(chunks.size());
@@ -587,13 +590,6 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
     return load;
   }
 
-  const auto toNanoseconds = [&timing](std::uint64_t ticks) -> std::int64_t {
-    // Truncating integer scaling. ticks * 1e9 wraps once ticks exceeds ~1.8e10
-    // (about 2.3 days at a 90 kHz timescale), far past any subtitle track.
-    return static_cast<std::int64_t>(ticks * 1'000'000'000ULL /
-                                     timing.timescale);
-  };
-
   std::size_t totalTextBytes = 0;
   std::string buffer;
   for (std::size_t i = 0; i < samples.size(); ++i) {
@@ -629,13 +625,17 @@ SubtitleTrackLoad loadMp4SubtitleTrack(const std::filesystem::path& path,
     if (i + 1 < samples.size()) {
       endTicks = std::min(endTicks, samples[i + 1].startTicks);
     }
-    if (endTicks <= entry.startTicks) {
+    const std::int64_t start = ticksToNanoseconds(entry.startTicks, timing.timescale);
+    const std::int64_t end = ticksToNanoseconds(endTicks, timing.timescale);
+    // Out of range reads as -1. A timescale above 1 GHz can also truncate a
+    // one-tick cue to nothing.
+    if (start < 0 || end <= start) {
       ++load.skipped;
       continue;
     }
     subtitles::Cue cue;
-    cue.startNanoseconds = toNanoseconds(entry.startTicks);
-    cue.endNanoseconds = toNanoseconds(endTicks);
+    cue.startNanoseconds = start;
+    cue.endNanoseconds = end;
     totalTextBytes += sample.text.size();
     cue.text = std::move(sample.text);
     load.cues.push_back(std::move(cue));

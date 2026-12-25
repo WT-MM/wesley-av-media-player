@@ -177,6 +177,11 @@ if(TARGET wam_native_core)
   target_link_libraries(wam_chapters_test PRIVATE wam_native_core)
   add_test(NAME chapters COMMAND wam_chapters_test)
 
+  add_executable(wam_mp4_subtitle_findings_test mp4_subtitle_findings_test.cpp)
+  target_link_libraries(wam_mp4_subtitle_findings_test PRIVATE wam_native_core)
+  add_test(NAME mp4_subtitle_findings COMMAND wam_mp4_subtitle_findings_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/mp4-subtitles")
+
   add_executable(wam_matroska_aac_test
     matroska_aac_test.cpp)
   target_link_libraries(wam_matroska_aac_test PRIVATE wam_native_core)
@@ -423,6 +428,7 @@ if(TARGET wam_native_core)
       wam_subtitle_bitmap_test
       wam_matroska_subtitles_test
       wam_chapters_test
+      wam_mp4_subtitle_findings_test
       wam_matroska_opus_test
       wam_matroska_vorbis_test
       wam_matroska_ac3_test

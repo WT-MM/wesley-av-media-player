@@ -392,16 +392,23 @@ void testMp4() {
     expect(load.chapters.empty(), "a wrapping 64-bit box size is refused");
     expect(mp4::inspectMp4SubtitleTracksInMemory(file).tracks.empty(), "and the inventory walk ends");
   }
-  {
-    // Review regression: stsc entries whose first_chunk does not increase
-    // ({1, 0xFFFFFFFF} alternating) made the chunk walk quadratic.
-    std::string stsc = u32(200'000);
-    for (int i = 0; i < 200'000; ++i) stsc += u32(i % 2 == 0 ? 1 : 0xFFFFFFFFU) + u32(1) + u32(1);
-    std::string stco = u32(50'000);
-    for (int i = 0; i < 50'000; ++i) stco += u32(64);
+  // Review regression: stsc entries whose first_chunk does not increase made
+  // the chunk walk quadratic. {1, 0xFFFFFFFF} alternating, and {k, 0} with k
+  // rising: a zero was skipped, but the entry before it still ran to the end.
+  for (const bool zeros : {false, true}) {
+    constexpr int kEntries = 1'600'000;
+    constexpr int kChunks = kEntries / 2;
+    std::string stsc = u32(kEntries);
+    for (int i = 0; i < kEntries; ++i) {
+      const std::uint32_t first = zeros ? (i % 2 == 0 ? static_cast<std::uint32_t>(i / 2 + 1) : 0U)
+                                        : (i % 2 == 0 ? 1U : 0xFFFFFFFFU);
+      stsc += u32(first) + u32(1) + u32(1);
+    }
+    std::string stco = u32(kChunks);
+    for (int i = 0; i < kChunks; ++i) stco += u32(64);
     const std::string stbl = box("stbl", fullBox("stsd", 0, u32(1) + box("text", std::string(40, '\0'))) +
-                                             fullBox("stts", 0, u32(1) + u32(50'000) + u32(10)) +
-                                             fullBox("stsz", 0, u32(4) + u32(50'000)) +
+                                             fullBox("stts", 0, u32(1) + u32(kChunks) + u32(10)) +
+                                             fullBox("stsz", 0, u32(4) + u32(kChunks)) +
                                              fullBox("stsc", 0, stsc) + fullBox("stco", 0, stco));
     const std::string moov = trak(1, "vide", box("tref", box("chap", u32(2))), box("stbl", "")) +
                              trak(2, "text", "", stbl);
@@ -409,6 +416,7 @@ void testMp4() {
     const auto started = std::chrono::steady_clock::now();
     const auto load = mp4::loadMp4ChaptersInMemory(file);
     const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    std::cout << "chapters: stsc walk " << (zeros ? "{k, 0}" : "{1, max}") << " " << seconds << " s\n";
     expect(seconds < 5.0, "a non-increasing stsc stays linear");
     expect(load.chapters.size() <= chapters::kMaximumChapters, "and stays capped");
   }
