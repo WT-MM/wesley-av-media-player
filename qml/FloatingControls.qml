@@ -601,8 +601,6 @@ FocusScope {
             Accessible.onDecreaseAction: root.actions.volumeDown.trigger()
             Keys.onUpPressed: root.actions.volumeUp.trigger()
             Keys.onDownPressed: root.actions.volumeDown.trigger()
-            Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Left
-                || event.key === Qt.Key_Right
             onMoved: {
                 const snapped = root.player.snapVolumeToDetent(value);
                 if (snapped !== value)

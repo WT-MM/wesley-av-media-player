@@ -77,6 +77,17 @@ Item {
         property Command dismissEdit: Command { enabled: false }
     }
 
+    // The window's skip keys, for when no control has claimed them.
+    property var windowKeys: []
+    Instantiator {
+        model: ["Left", "Right"]
+        delegate: Shortcut {
+            required property string modelData
+            sequence: modelData
+            onActivated: root.windowKeys.push(modelData)
+        }
+    }
+
     // The picture: where focus starts, and where Escape returns it.
     Item {
         id: picture
@@ -373,6 +384,11 @@ Item {
             compare(bar.actions.volumeUp.count, 2);
             compare(bar.actions.volumeDown.count, 1);
             compare(bar.player.volumes.length, 0, "the commands change the level, not the slider");
+            // Left and Right skip, unless this slider moves by them.
+            root.windowKeys = [];
+            keyClick(Qt.Key_Left);
+            keyClick(Qt.Key_Right);
+            compare(root.windowKeys, data.orientation === Qt.Vertical ? ["Left", "Right"] : []);
         }
     }
 }
