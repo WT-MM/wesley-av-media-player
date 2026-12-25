@@ -25,7 +25,7 @@ enabling it in bundled builds). PGS, VobSub, MP4 timed-text (tx3g), and
 CEA-608 subtitle tracks demux and render natively as well. Anything the
 native engine declines falls back seamlessly to libmpv/FFmpeg, which also
 provides playback on other platforms, broad container/subtitle support,
-http and https streams, background exports, and — via whisper.cpp — private, on-device
+http, https and rtsp streams, background exports, and — via whisper.cpp — private, on-device
 captions. Deeper reading:
 [ARCHITECTURE.md](ARCHITECTURE.md), [PRODUCT.md](PRODUCT.md),
 [AGENT_PERFORMANCE_PRINCIPLES.md](AGENT_PERFORMANCE_PRINCIPLES.md).

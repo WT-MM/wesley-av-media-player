@@ -40,12 +40,13 @@ void openableSources() {
   using wam::qt::isOpenableMediaUrl;
   expect(isOpenableMediaUrl(QUrl::fromLocalFile(QDir::tempPath() + QStringLiteral("/a.mkv"))),
          "an absolute local file");
-  for (const char *url : {"http://example.invalid/a.mp4", "HTTPS://example.invalid/live.m3u8"})
+  for (const char *url : {"http://example.invalid/a.mp4", "HTTPS://example.invalid/live.m3u8",
+                          "rtsp://user:pass@camera.invalid:554/stream1"})
     expect(isOpenableMediaUrl(QUrl(QString::fromLatin1(url))), url);
   // mpv protocols that are not media locations, a file: URL whose relative
   // path mpv would read as one, and no scheme at all.
   for (const char *url : {"fdclose://3", "fd://0", "edl://a.mp4", "memory://x", "av://lavfi:testsrc",
-                          "appending://x", "smb://host/a.mkv", "javascript:x", "file:edl://a.mp4",
+                          "appending://x", "smb://host/a.mkv", "ftp://host/a.mkv", "javascript:x", "file:edl://a.mp4",
                           "a.mp4", ""})
     expect(!isOpenableMediaUrl(QUrl(QString::fromLatin1(url))), url);
 }
