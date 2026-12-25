@@ -1591,6 +1591,16 @@ elif case == 'quickedit':
     check([r['crop'] for r in rows] == [0, 1, 0, 1, 0, 0, 1, 1, 1, 1],
           'the starting rectangle goes with crop mode, a moved one stays')
     check(abs(rows[-1]['cropx'] - 0.2) < 1e-6, 'the moved rectangle is kept as it was')
+    # A refused export says why in the error dialog; one that runs holds the window.
+    (root / 'saved.mp4').unlink(missing_ok=True)
+    _, reports, _ = run('quickedit-export', media, f'await:0:settled@1,export:0:{root}/wrong.mkv@1,report@400,'
+                        f'press:0:Escape@50,export:0:{root}/saved.mp4@400,close:0@1,report@300,jobdialog:0:keep@50,'
+                        'await:0:exporting=false@1,close:0@500,report@500,quit@1', ms=90000, WAM_TEST_JOB_PROMPT=1)
+    errors = [n['error'] for n in notices(reports)]
+    check(any('ending in .mp4' in error for error in errors), f'the wrong ending is refused: {errors}')
+    check([r['visible'] for r in of(reports, 'test_dialog')][0] == 1, 'the refusal is shown')
+    check([r['count'] for r in of(reports, 'test_windows')] == [1, 1, 0], 'closing waits for the export, then closes')
+    check((root / 'saved.mp4').stat().st_size > 0 and not (root / 'wrong.mkv').exists(), 'only the right name is saved')
 elif case == 'pinch':
     # Trackpad pinch: out enters full screen, in leaves it, in while windowed
     # is Actual Size; a small pinch does nothing; the scroll-gesture

@@ -589,6 +589,7 @@ FocusScope {
                 hoverColor: sheet.accentColor
                 selected: true
                 enabled: sheet.player.exporting || (sheet.player.hasMedia && !sheet.player.captioning && !sheet.player.exportObstacle)
+                opacity: enabled || !sheet.shown ? 1 : 0.4
                 onClicked: {
                     if (sheet.player.exporting)
                         sheet.player.cancelExport();
@@ -813,6 +814,7 @@ FocusScope {
                 hoverColor: sheet.quietSurface
                 pressedColor: sheet.dark ? "#38ffffff" : "#18000000"
                 enabled: sheet.player.captioning || (sheet.player.hasMedia && !sheet.player.exporting)
+                opacity: enabled || !sheet.shown ? 1 : 0.4
                 onClicked: {
                     if (sheet.player.captioning)
                         sheet.player.cancelCaptioning();
