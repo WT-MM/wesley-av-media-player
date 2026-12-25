@@ -40,6 +40,8 @@ def run(name, source, script, ms=6500, expect=0, home=None, **extra):
     out.mkdir(exist_ok=True)
     home = home or out / ('home-' + uuid.uuid4().hex)
     home.mkdir(exist_ok=True)
+    # The app appends, and a rerun must not be judged by the last run's samples.
+    (out/'samples.jsonl').unlink(missing_ok=True)
     # Cocoa is required for native menus; no window is activated.
     env = wam_launch.seam_env(home, WAM_TEST_QUIT_AFTER_MS=ms, WAM_TEST_WINDOW_SCRIPT=script,
                               WAM_TEST_NOTICE_TRACE=1, WAM_PLAYBACK_METRICS_PATH=out/'samples.jsonl',
