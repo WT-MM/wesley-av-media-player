@@ -533,9 +533,10 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
     cue.image.width = state.width;
     cue.image.height = state.height;
     cue.image.palette = *palette;
+    std::vector<std::uint8_t> indices;
     std::string error;
-    if (!decodeRunLength(state.data, state.width, state.height,
-                         &cue.image.indices, &error)) {
+    if (!decodeRunLength(state.data, state.width, state.height, &indices,
+                         &error)) {
       noteError(error);
       continue;
     }
@@ -553,21 +554,22 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
         std::vector<std::uint8_t> cropped(static_cast<std::size_t>(cw) * ch, 0);
         for (std::uint32_t row = 0; row < ch; ++row) {
           std::memcpy(cropped.data() + static_cast<std::size_t>(row) * cw,
-                      cue.image.indices.data() +
+                      indices.data() +
                           static_cast<std::size_t>(row + cy) * state.width + cx,
                       cw);
         }
-        cue.image.indices = std::move(cropped);
+        indices = std::move(cropped);
         cue.image.width = cw;
         cue.image.height = ch;
       }
     }
+    cue.image.indices =
+        std::make_shared<const std::vector<std::uint8_t>>(std::move(indices));
     if (isFullyTransparent(cue.image)) {
       continue;  // an invisible composition is not a caption
     }
     cropToOpaqueBounds(&cue);
-    indexBytes_ += cue.image.indices.size();
-    content_.cues.push_back(std::move(cue));
+    indexBytes_ += appendBitmapCue(&content_.cues, std::move(cue));
     openCues_.push_back(content_.cues.size() - 1);
   }
   return true;
