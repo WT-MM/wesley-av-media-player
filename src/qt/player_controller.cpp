@@ -401,6 +401,10 @@ void PlayerController::beginMediaTransaction(const QUrl &source) {
   if (request_serial_ == 0)
     ++request_serial_;
   requested_source_ = source;
+  // mpv drops the subtitle files it was given with the last file, also when it
+  // loads that file again: they are attached anew, as when it takes over.
+  if (subtitle_list_built_)
+    subtitle_list_built_->native = true;
 }
 
 bool PlayerController::nativeRouteAdmissionAllowed() const noexcept {

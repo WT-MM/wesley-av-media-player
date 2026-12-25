@@ -202,6 +202,11 @@ elif case == 'same_source_subdrop':
     first, second = of(reports, 'test_subtitles')
     check(first['text'] == 'A subtitle near the bottom' and second['count'] == 0,
           'Explicit subtitles on a same-file drop belong only to that open')
+    # mpv's own copy goes with the file it was loaded for: opening that file
+    # again keeps the choice, so it has to be shown again too.
+    shown = 'await:0:settled@1,await:0:subtitleText=A subtitle near the bottom@1'
+    run(case + '-again', fallback, f'await:0:settled@100,subsload:0:{root}/cue.srt@1,{shown},'
+                                   f'load:0:{fallback}@1,{shown},quit@1', ms=240000)
 elif case == 'external_subtitle_memory':
     home = root / 'external-sub-home'
     shutil.rmtree(home, ignore_errors=True)
