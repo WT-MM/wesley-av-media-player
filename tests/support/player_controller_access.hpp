@@ -34,6 +34,7 @@ class PlayerControllerTestAccess final {
     controller.updateVideoFacts(size.width, size.height, hdr);
   }
   static void resetTimeline(PlayerController& controller) { controller.resetTimeline(); }
+  static SubtitleSources &subtitles(PlayerController &controller) { return *controller.subtitles_; }
   static void setSource(PlayerController &controller, const QUrl &source) {
     controller.updateSource(source);
   }
