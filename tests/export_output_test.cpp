@@ -268,6 +268,46 @@ void endsEarly() {
     expect(part.saved && !part.kept && part.status == "Saved earlier.mp4" && near(part.length, 4.0, 0.15),
            "a selection before that end is an ordinary export: " + what);
   }
+
+  // A download that reserved its full size first and stopped, or left out a
+  // part: zeros, which the index of an MP4 still lists as picture and sound.
+  const auto zeroed = [](const fs::path& whole, double from, double to) {
+    std::string bytes = contents(whole);
+    const auto index = bytes.rfind("moov");
+    const bool last = index != std::string::npos && index > bytes.size() / 2;
+    const double size = static_cast<double>(last ? index - 4 : bytes.size());
+    const auto first = static_cast<std::size_t>(size * from);
+    const auto count = static_cast<std::size_t>(size * to) - first;
+    bytes.replace(first, count, count, '\0');
+    const fs::path file = directory / ("zeroed-" + whole.filename().string());
+    std::ofstream(file, std::ios::binary) << bytes;
+    return file;
+  };
+  const fs::path front = make("front.mp4", {"-i", clip.string(), "-c", "copy", "-movflags", "+faststart"});
+  const fs::path mkv = make("plain.mkv", {"-i", clip.string(), "-c", "copy"});
+  for (const fs::path& whole : {clip, front, mkv})
+    for (const auto& [from, to] : {std::pair{0.6, 1.0}, std::pair{0.4, 0.7}})
+      for (const auto format : {ExportFormat::Mp4H264, ExportFormat::MkvCopy}) {
+        const Replaced result = replaceWith(zeroed(whole, from, to), 10.0, format);
+        const std::string what = whole.filename().string() + (to < 1.0 ? " with a hole" : " with an empty end") +
+                                 " as " + wam::exportFormatExtension(format) + ": " + result.status + result.error;
+        expect(result.saved && result.kept, "zeros do not replace the earlier export: " + what);
+        expect(result.notice == result.status && result.status.find("The source may be") != std::string::npos,
+               "and the sheet and a notice say so: " + what);
+      }
+  // One spoiled packet is a blemish. Silence stored as it is is only zeros.
+  std::string bytes = contents(front);
+  bytes.replace(bytes.size() / 2, 200, 200, '\x5a');
+  const fs::path spoiled = directory / "spoiled.mp4";
+  std::ofstream(spoiled, std::ios::binary) << bytes;
+  const fs::path quiet = make("quiet.mov", {"-i", clip.string(), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+      "-map", "0:v", "-map", "1", "-c:v", "copy", "-c:a", "pcm_s16le", "-t", "10"});
+  for (const fs::path& whole : {spoiled, quiet})
+    for (const auto format : {ExportFormat::Mp4H264, ExportFormat::MkvCopy}) {
+      const Replaced result = replaceWith(whole, 10.0, format);
+      expect(result.saved && !result.kept && result.notice.empty() && near(result.length, 10.0, 0.2),
+             "an ordinary export: " + whole.filename().string() + ": " + result.status + result.error);
+    }
 }
 
 // A copy starts at the keyframe before In, up to 10 s early here. That extra

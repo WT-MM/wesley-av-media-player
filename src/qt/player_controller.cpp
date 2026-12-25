@@ -2901,7 +2901,7 @@ void PlayerController::pollBackgroundWork() {
   if (export_ && export_job_.finished()) {
     const bool succeeded = export_job_.succeeded();
     const int exit_code = export_job_.exitCode();
-    const bool ends_early = export_job_.endsEarly();
+    const bool incomplete = export_job_.incomplete();
     const QString reason = fromUtf8(export_job_.message());
     export_job_.wait();
     export_job_.reset();
@@ -2912,7 +2912,7 @@ void PlayerController::pollBackgroundWork() {
     } else if (succeeded) {
       std::string commit_error;
       const auto saved = ::wam::saveStagedFile(
-          job.staging, job.output, ends_early ? std::nullopt : job.replaces,
+          job.staging, job.output, incomplete ? std::nullopt : job.replaces,
           &commit_error);
       if (!saved.empty()) {
         // Committed: the staging name no longer exists to remove.
@@ -2926,7 +2926,7 @@ void PlayerController::pollBackgroundWork() {
                              : QStringLiteral("Saved %1").arg(filename)) +
                         (reason.isEmpty() ? QString() : QStringLiteral(". ") + reason));
         showError({});
-        if (ends_early)
+        if (incomplete)
           setLastNotice(export_status_);
       } else {
         endExportJob();
