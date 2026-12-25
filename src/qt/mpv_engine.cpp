@@ -2519,6 +2519,11 @@ void MpvEngine::drainMpvEvents() {
           break;
         if (value.isEmpty())
           value = fallbackTitle(host_.source());
+        // For an address whose file has no title, mpv gives what follows the
+        // last slash, or all of it when nothing does: the password with it.
+        const QUrl address(stringProperty("path").value_or(QString()));
+        if (!address.host().isEmpty() && value == stringProperty("filename"))
+          value = fallbackTitle(address);
         host_.updateMediaTitle(value);
         break;
       }

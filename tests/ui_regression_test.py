@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import shutil
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -113,6 +114,13 @@ elif case == 'pending':
     check(of(reports, 'test_loading', loading=True, title='fixture.mp4'), 'Pending request must expose loading/title')
     check(not of(reports, 'test_windows', count=2), 'Pending open must reuse its window')
     check(rows[0]['media']==1 and rows[-1]['playing']==1, 'Pending request owns media and starts')
+    # An address without a file name, whose server never answers: the window
+    # is named after the host, never by the password in it.
+    with socket.create_server(('127.0.0.1', 0)) as silent:
+        log, reports, _ = run(case + '-address', f'rtsp://user:a.secret@localhost:{silent.getsockname()[1]}',
+                              'await:0:mediaTitle=localhost@1,layout:0@2500,mediainfo:0@1,quit@1', ms=120000)
+    check([r['title'] for r in of(reports, 'test_loading')] == ['localhost'] and 'secret' not in log,
+          f"The title is the host while the address opens: {of(reports, 'test_loading')}")
 elif case == 'multiopen':
     # Two files on the command line (a Finder multi-select) open two windows:
     # the second must not claim the first while that one is still opening.

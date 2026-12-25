@@ -11,7 +11,7 @@ QVariantList PlayerController::mediaInfo() const {
   if (!hasMedia())
     return {};
   media_info::Common common;
-  common.path = source_.isLocalFile() ? source_.toLocalFile() : source_.toString();
+  common.path = source_.isLocalFile() ? source_.toLocalFile() : source_.path();
   common.fileName = media_title_.isEmpty() ? QFileInfo(common.path).fileName() : media_title_;
   if (source_.isLocalFile()) {
     // The file is open already, so this stat is served from the cache.
