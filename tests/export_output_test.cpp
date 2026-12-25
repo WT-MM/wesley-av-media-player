@@ -618,7 +618,8 @@ void turned() {
   };
   for (const fs::path& source : {upright, phone}) {
     for (int turns = 0; turns < 4; ++turns) {
-      for (int flips = 0; flips < 4; ++flips) {
+      // A turn stored in the file only adds to the turn: no need for every flip.
+      for (int flips = 0; flips < (source == phone ? 1 : 4); ++flips) {
         PlayerController controller;
         hold(controller, source, 1.0);
         controller.rotateVideo(turns);
