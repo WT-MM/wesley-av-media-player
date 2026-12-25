@@ -2,8 +2,8 @@ import QtQuick
 import QtTest
 import "../qml" as Wam
 
-// Where the keys go in the Quick Edit sheet: the real sheet over a stub
-// player, beside window shortcuts like the app's own.
+// Where the keys go in the queue panel and the Quick Edit sheet: the real
+// panels over stub players, beside window shortcuts like the app's own.
 Item {
     id: root
     width: 700
@@ -19,15 +19,28 @@ Item {
         property int seekStepSeconds: 5
     }
     readonly property var playbackRates: ({ minimum: 0.25, maximum: 4, grid: 64 })
+    readonly property string mediaFileNameFilter: "Media files (*.mp4)"
 
     // Keys the window acts on when nothing with focus claims them.
     property var windowKeys: []
     Instantiator {
-        model: ["Space"]
+        model: ["Space", "Up", "Down"]
         delegate: Shortcut {
             required property string modelData
             sequence: modelData
             onActivated: root.windowKeys.push(modelData)
+        }
+    }
+
+    component Queue: QtObject {
+        property int count: 4
+        property int currentIndex: 0
+        property int revision: 0
+        function titleAt(index) {
+            return "File " + index;
+        }
+        function pathAt(index) {
+            return "/file" + index;
         }
     }
 
@@ -60,6 +73,16 @@ Item {
     }
 
     Component {
+        id: queueComponent
+        Wam.QueuePanel {
+            width: 300
+            height: 500
+            queue: Queue {}
+            player: Player {}
+        }
+    }
+
+    Component {
         id: sheetComponent
         Wam.QuickEditSheet {
             width: 320
@@ -87,6 +110,36 @@ Item {
 
         function init() {
             root.windowKeys = [];
+        }
+
+        function openQueue() {
+            const panel = createTemporaryObject(queueComponent, root);
+            panel.shown = true;
+            tryCompare(panel, "opacity", 1);
+            verify(panel.list.activeFocus, "the list has the keys");
+            return panel;
+        }
+
+        // A click on a panel button leaves the keys with the list, the menu
+        // that Add… opens included.
+        function test_addMenuGivesTheKeysBack_data() {
+            return [{ tag: "mouse", keyboard: false }, { tag: "keyboard", keyboard: true }];
+        }
+        function test_addMenuGivesTheKeysBack(data) {
+            const panel = openQueue();
+            const add = find(panel, item => item.objectName === "queueAdd");
+            if (data.keyboard) {
+                add.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+            } else {
+                mouseClick(add);
+            }
+            tryVerify(() => !panel.activeFocus, 1000, "the menu took the keys");
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => panel.activeFocus, 1000, "Escape closed the menu");
+            compare(add.activeFocus, data.keyboard);
+            keyClick(Qt.Key_Down);
+            compare(panel.list.currentIndex, data.keyboard ? 0 : 1);
         }
 
         function test_spaceFlipsThePitchSwitch() {

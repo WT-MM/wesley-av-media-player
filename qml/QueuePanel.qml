@@ -181,7 +181,6 @@ FocusScope {
         id: addMenu
         title: "Add to the queue"
         popupType: Popup.Item
-        onClosed: addButton.forceActiveFocus(Qt.PopupFocusReason)
         MenuItem {
             text: "Add Files…"
             Accessible.name: "Add files to the queue"
