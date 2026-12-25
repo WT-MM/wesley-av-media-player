@@ -86,7 +86,7 @@ FocusScope {
     Rectangle {
         anchors.fill: parent
         radius: 12
-        color: sheet.dark ? (appHost.reduceTransparency ? "#1d1e22" : "#f21d1e22") : "#fbfbfa"
+        color: sheet.dark ? "#1d1e22" : "#fbfbfa"
         border.width: 0.5
         border.color: appHost.increaseContrast ? sheet.foreground : sheet.dark ? "#30ffffff" : "#22000000"
     }

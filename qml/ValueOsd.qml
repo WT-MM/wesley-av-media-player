@@ -95,9 +95,29 @@ Item {
         onTriggered: osd.owner = ""
     }
 
-    // Bare white text, VLC-style -- no card, no scrim. A hairline of dark text shadow is the whole legibility budget:
-    // it keeps the number readable over a white shot without reading as a
-    // background.
+    // Bare white text, VLC-style -- no card, no scrim. A dark edge about two
+    // pixels wide is the whole legibility budget: it keeps the text readable
+    // over a white shot without reading as a background. Text.Outline is only
+    // one device pixel, so a ring of translucent copies carries the width.
+    Repeater {
+        model: 12
+
+        Text {
+            required property int index
+            x: 1.5 * Math.cos(index * Math.PI / 6)
+            y: 1 + 1.5 * Math.sin(index * Math.PI / 6)
+            width: label.width
+            text: label.text
+            font: label.font
+            color: appHost.increaseContrast ? "#ff000000" : "#79000000"
+            wrapMode: label.wrapMode
+            maximumLineCount: label.maximumLineCount
+            horizontalAlignment: label.horizontalAlignment
+            elide: label.elide
+            Accessible.ignored: true
+        }
+    }
+
     Text {
         id: label
         text: osd.text
@@ -105,7 +125,7 @@ Item {
         style: Text.Outline
         // Increase Contrast: a full-strength outline, so the number holds
         // over a white shot.
-        styleColor: appHost.increaseContrast ? "#ff000000" : "#40000000"
+        styleColor: appHost.increaseContrast ? "#ff000000" : "#99000000"
         font.family: ".AppleSystemUIFont"
         font.pixelSize: Math.max(
             22,

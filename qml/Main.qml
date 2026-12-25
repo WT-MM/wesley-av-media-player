@@ -1777,6 +1777,29 @@ ApplicationWindow {
                 }
             }
 
+            // Only while the pointer is over the window or the open action
+            // has keyboard focus: at rest the empty player is the mark alone.
+            Text {
+                objectName: "emptyHint"
+                anchors.horizontalCenter: emptyMark.horizontalCenter
+                anchors.top: emptyMark.bottom
+                anchors.topMargin: 14
+                text: "Click to open a file, or drop one here"
+                color: root.darkAppearance ? "#f4f4f5" : "#17181b"
+                font.pixelSize: 12
+                opacity: !(emptyHover.hovered || openMediaTarget.activeFocus) ? 0
+                    : appHost.increaseContrast ? 1 : root.darkAppearance ? 0.62 : 0.66
+                // openMediaTarget already carries the name and description.
+                Accessible.ignored: true
+
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: 110
+                        easing.type: Easing.OutCubic
+                    }
+                }
+            }
+
             Item {
                 id: openMediaTarget
                 // Keep expanded native chrome available for window gestures;
