@@ -35,7 +35,7 @@ WAM_FUZZ_TARGET(sidecar_subtitles) {
   const int id = sources.addFileSource(path, SubtitleSources::Origin::External, {}, 0);
   sources.setActiveId(id);
   sources.beginNativeLoad(id);
-  while (sources.loading()) QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+  while (sources.loading()) QCoreApplication::processEvents();
   std::error_code ignored;
   std::filesystem::remove(path, ignored);
   const bool loaded = sources.hasCues();

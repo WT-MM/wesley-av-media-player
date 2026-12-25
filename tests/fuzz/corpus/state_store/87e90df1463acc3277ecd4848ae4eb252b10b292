@@ -1,0 +1,17 @@
+wam-state 1
+volume 80
+auto_advance 1
+remember_volume 1
+remember_speed 1
+output_device "uid:1" "Speakers"
+recent "/a/b.mkv"
+subtitle_scale 120
+subtitle_raise 5
+remember_queue 1
+queue_current 1
+queue "/a/b.mkv"
+queue "/c \"d\".mp4"
+position "/a/b.mkv" 12.5
+memory "/a/b.mkv" 1 4352 2 1 0.25 80 1.5 ""
+memory "/c.mkv" -1 0 3 0 -1.5 -1 0 "c.en.srt"
+end-state

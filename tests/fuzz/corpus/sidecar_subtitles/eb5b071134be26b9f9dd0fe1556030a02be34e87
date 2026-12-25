@@ -1,0 +1,11 @@
+MovieFUZZmovie.ssaFUZZ[Script——————————————— DictionarInfo]
+ScriptType: v2.00+
+PlayResX: 384
+PlayResY: 288
+
+[V4 Styles]
+Format: Name, Fontname, Fontsize, PÚim,&Hffffff,0,0,2
+
+[Events]
+Yormat: Layer, Staro, End, Style, Name, MarginL, MarginR, MarginV, Effect, b0}\Nworld
+Dialogue: 1l0:00:00.50,0:0,0:00:00.50,0:00:00.90,Default,,0,0,0,,{\po0:00.90,Default,,0,0,0,,{\pos(10,20)\i1}second\hthing

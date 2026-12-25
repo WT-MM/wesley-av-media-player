@@ -46,10 +46,13 @@ case $harness in
   track_inventory) siblings=(mpegts matroska_subtitles mp4_subtitles) ;;
   *) siblings=() ;;
 esac
-extra=()
-for directory in {$build/seeds,$here/corpus,$build/corpus}/{$harness,$^siblings}; do
-  [[ -d $directory && $directory != $corpus ]] && extra+=($directory)
+typeset -U extra=()
+for name in $harness $siblings; do
+  for directory in $build/seeds/$name $here/corpus/$name $build/corpus/$name; do
+    [[ -d $directory && $directory != $corpus ]] && extra+=($directory)
+  done
 done
+(( $#extra )) || { print -u2 "no seeds for $harness (run tests/fuzz/make_seeds.py)"; exit 1; }
 cd $build   # the path-only loaders stage inputs in the working directory
 # halt_on_error/abort_on_error make UBSan and ASan reports fatal (a recorded
 # crash). Leak detection is off: libxpc initializers leak at every launch on
