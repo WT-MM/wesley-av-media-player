@@ -210,19 +210,21 @@ elif case == 'external_subtitle_memory':
     other.parent.mkdir(exist_ok=True)
     adjacent.write_text((root / 'cue.srt').read_text())
     other.write_text(adjacent.read_text().replace('A subtitle near the bottom', 'Explicit choice'))
-    _, saved, _ = run(case + '-save', media, f'subsload:0:{other}@1500,report@400', ms=2500, home=home)
-    _, opened, _ = run(case + '-open', media, 'report@1500', ms=2100, home=home)
+    default = 'await:0:subtitleText=A subtitle near the bottom@100'
+    chosen = 'await:0:subtitleText=Explicit choice@1'
+    _, saved, _ = run(case + '-save', media, f'{default},subsload:0:{other}@1,{chosen},report@1,quit@1', ms=240000, home=home)
+    _, opened, _ = run(case + '-open', media, f'{chosen},report@1,quit@1', ms=120000, home=home)
     check(all(of(rows, 'test_subtitles')[0]['text'] == 'Explicit choice' for rows in (saved, opened)),
           'Reopening restores the chosen file even with an identically named adjacent subtitle')
     unreadable = root / 'external-sub-unreadable-home'
     shutil.rmtree(unreadable, ignore_errors=True)
     shutil.copytree(home, unreadable)
     other.write_text('no cues here')
-    _, broken, _ = run(case + '-unreadable', media, 'report@1500', ms=2100, home=unreadable)
+    _, broken, _ = run(case + '-unreadable', media, f'{default},report@500,quit@1', ms=120000, home=unreadable)
     check(of(broken, 'test_subtitles')[0]['text'] == 'A subtitle near the bottom',
           "A remembered file that is no longer subtitles leaves the movie's own default")
     other.unlink()
-    _, gone, _ = run(case + '-gone', media, 'report@1500', ms=2100, home=home)
+    _, gone, _ = run(case + '-gone', media, f'{default},report@500,quit@1', ms=120000, home=home)
     check(of(gone, 'test_subtitles')[0]['text'] == 'A subtitle near the bottom',
           "A remembered file that is gone leaves the movie's own default")
 elif case == 'late_cc_memory':
@@ -239,14 +241,19 @@ elif case == 'late_cc_memory':
                     '-c', 'copy', str(clip)], input=raw[:at] + sei + raw[at:], check=True)
     home = root / 'late-cc-home'
     shutil.rmtree(home, ignore_errors=True)
-    _, saved, _ = run(case + '-save', clip, 'menuclick:Closed Captions@3200,report@150', ms=3800, home=home)
-    _, opened, _ = run(case + '-open', clip, 'report@900,report@2500', ms=3800, home=home)
+    # Playing comes well before the captions, which start two seconds in.
+    playing, found = 'await:0:playing@1', 'await:0:subtitleTracks=1@1'
+    _, saved, _ = run(case + '-save', clip, f'{found},menuclick:Closed Captions@1,await:0:subtitleText=HI@1,report@1,quit@1',
+                      ms=240000, home=home)
+    _, opened, _ = run(case + '-open', clip, f'{playing},report@1,{found},await:0:subtitleText=HI@1,report@1,quit@1',
+                       ms=240000, home=home)
     early, late = of(opened, 'test_subtitles')
     check(of(saved, 'test_subtitles')[0]['text'] == 'HI' and early['count'] == 0 and late['count'] == 1,
           'The selected closed captions are discovered after the first frame')
     check(late['text'] == 'HI', 'The remembered closed captions are selected on discovery')
-    _, cancelled, _ = run(case + '-off', clip, 'menuclick:Off@900,report@2600', ms=4000, home=home)
-    check(of(cancelled, 'test_subtitles')[0]['active'] == -1, 'A choice made before discovery stands')
+    _, cancelled, _ = run(case + '-off', clip, f'{playing},report@1,menuclick:Off@1,{found},report@500,quit@1', ms=240000, home=home)
+    early, late = of(cancelled, 'test_subtitles')
+    check(early['count'] == 0 and late['count'] == 1 and late['active'] == -1, 'A choice made before discovery stands')
 elif case == 'failed':
     _, reports, _ = run(case, root/'garbage.mp4', f'report@1800,menu@1,load:0:{media}@50,report@3000')
     rows = windows(reports)
@@ -906,10 +913,12 @@ elif case == 'bitmaptransform':
     # A PGS graphic drawn over the native layer turns and mirrors with the picture.
     from track_fixtures import track_fixtures
     clip = track_fixtures(a.ffmpeg, root / 'streams', media)[0]
-    script = ('pause:0@1800,gototime:0:6@100,stagekey:0:S@600,controls:0:0@300,'
-              f'report@400,grab:0:{root}/plain.png@1800,action:0:flipHorizontal@1,grab:0:{root}/mirrored.png@500,'
-              f'action:0:rotateRight@1,grab:0:{root}/turned.png@500')
-    _, reports, _ = run(case, clip, script, ms=7500, WAM_TEST_GEOMETRY='640x360+2400+1000')
+    # Chosen from the menu: the S key would write the track's name, in white, over the picture.
+    script = ('await:0:playing@100,pause:0@1,await:0:paused=true@1,gototime:0:6@1,await:0:settled@1,'
+              'menuclick:German@1,await:0:subtitleBitmapVisible=true@1,controls:0:0@1,'
+              f'report@400,grab:0:{root}/plain.png@400,action:0:flipHorizontal@1,grab:0:{root}/mirrored.png@500,'
+              f'action:0:rotateRight@1,grab:0:{root}/turned.png@500,quit@1')
+    _, reports, _ = run(case, clip, script, ms=240000, WAM_TEST_GEOMETRY='640x360+2400+1000')
     check(windows(reports)[0]['native'] and of(reports, 'test_subtitles')[0]['bitmap'], 'WAM draws the PGS track itself')
     def centre(name):
         rgb = subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(root / f'{name}.png'), '-vf', 'scale=640:360',

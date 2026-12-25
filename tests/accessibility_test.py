@@ -388,10 +388,11 @@ def panels_case():
               # Go to Time over Media Info: Escape goes back to the report.
               'press:0:Backtab@80', 'action:0:goToTime@100', 'focusreport:0@200', 'press:0:Escape@100', 'focusreport:0@200',
               'press:0:Escape@100',
-              'focusreport:0@200', 'action:0:nextChapter@100', 'action:0:setLoopPoint@500',
+              'focusreport:0@200', 'action:0:nextChapter@100', 'await:0:settled@1', 'action:0:setLoopPoint@500',
               'action:0:rotateRight@200', 'action:0:flipHorizontal@200', 'axtree:0@400', 'menu@100',
-              'action:0:copyScreenshot@200', 'action:0:nextAudioTrack@400', 'menu@1800']
-    records, _ = run('panels', script, 13300, sources=[first], WAM_TEST_FULL_KEYBOARD_ACCESS=1,
+              'action:0:copyScreenshot@200', 'action:0:nextAudioTrack@400', 'await:0:activeAudioTrack=1@1',
+              'await:0:settled@1', 'menu@500', 'quit@1']
+    records, _ = run('panels', script, 240000, sources=[first], WAM_TEST_FULL_KEYBOARD_ACCESS=1,
                      WAM_TEST_ACCESSIBILITY_DISPLAY='reduceMotion,increaseContrast')
     time, queue, info, playback = [t['nodes'] for t in of(records, 'test_axtree')]
     for nodes, label in ((time, 'Go to Time'), (queue, 'Queue'), (info, 'Media Info')):
