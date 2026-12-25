@@ -708,6 +708,14 @@ void tracks() {
              "0:s", "-c", "copy", "-c:a:1", "pcm_f32be", "-c:a:2", "adpcm_ima_qt", "-c:a:3", "pcm_f32be"}),
          "mpeg4\naac\nsubrip\nsubrip\n",
          "Saved out.mkv. 3 audio tracks could not be kept in an MKV file.");
+  // A copy with no sound left is not worth an earlier export.
+  const fs::path deaf = make("deaf.mov", {"-i", mp4.string(), "-map", "0:v", "-map", "0:a", "-c", "copy",
+      "-c:a:0", "pcm_f32be", "-c:a:1", "adpcm_ima_qt"});
+  const Replaced silent = replaceWith(deaf, 20.0, ExportFormat::MkvCopy);
+  expect(!silent.saved && silent.kept && silent.error.find("Choose MP4") != std::string::npos,
+         "an MKV copy that would lose all sound is refused: " + silent.status + silent.error);
+  const Replaced sounding = replaceWith(deaf, 20.0, ExportFormat::Mp4H264);
+  expect(sounding.saved && !sounding.kept, "and MP4 takes it: " + sounding.error);
 
   for (const auto format : {ExportFormat::Mp4H264, ExportFormat::Mp4Hevc, ExportFormat::WebmVp9,
                             ExportFormat::MkvCopy}) {

@@ -1372,6 +1372,14 @@ int runExport(const detail::CancellationFlag& cancellation,
   StallWatch watch(options.output, options.stall_limit);
   int code = 0;
   do {
+    if (copy && !source.audio.empty() &&
+        std::none_of(source.audio.begin(), source.audio.end(),
+                     [](const auto& t) { return matroskaHoldsAudio(t.codec); })) {
+      message =
+          "None of this file's sound fits in an MKV file, so the export was "
+          "not saved. Choose MP4 instead.";
+      return 1;
+    }
     log.clear();
     code = runProcessCommand(
         cancellation, buildExportProcess(ffmpeg, options, source), &log,
