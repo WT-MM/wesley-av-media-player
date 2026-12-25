@@ -148,6 +148,35 @@ int main(int argc, char **argv) {
     expect(tracks.sources().empty(), "media change discards live source");
   }
   {
+    // Two 2x2 PGS objects shown together, the second at (16000, 8000) of a
+    // stated 65535x65535 canvas. The composed picture spans both, so its size
+    // came from the file: 512 MB here, 17 GB in the far corner.
+    const QByteArray far = QByteArray::fromHex(
+        "1a45dfa3a34286810142f7810142f2810442f381084282886d6174726f736b61428781044285810218538067"
+        "40b81549a966a02ad7b1830f4240448988408f4000000000004d808466757a7a57418466757a7a1654ae6b98"
+        "ae96d7810273c58102838111868a535f48444d562f5047531f43b675f1e78100a0d0a1ca8200000016001bff"
+        "ffffff100000800000020000000000000000000000003e801f4014000c000001eb8080ff0252f05aff150013"
+        "000000c000000c0002000201010000010100008000009b8201f4a09aa1958202580016000b00640032100001"
+        "000000008000009b8101");
+    QByteArray near = far;
+    near.replace(QByteArray::fromHex("3e801f40"), QByteArray::fromHex("00640032"));
+    QTemporaryDir dir;
+    const auto compose = [&dir](const char *name, const QByteArray &bytes) {
+      wam::qt::SubtitleSources tracks;
+      wam::qt::SubtitleSources::Source source;
+      source.matroskaTrack = 2;
+      source.bitmapCodec = wam::media::subtitles::BitmapCodec::HdmvPgs;
+      source.filePath = std::filesystem::path(dir.path().toStdString()) / name;
+      std::ofstream(source.filePath, std::ios::binary).write(bytes.constData(), bytes.size());
+      tracks.setEmbeddedTracks({source});
+      tracks.beginNativeLoad(tracks.sources().front().id);
+      expect(processEventsUntil([&tracks] { return !tracks.loading(); }), "the PGS track loads");
+      return tracks.bitmapFrameAt(0.1).image.size();
+    };
+    expect(compose("near.mkv", near) == QSize(102, 52), "two PGS objects compose into one picture");
+    expect(compose("far.mkv", far).isEmpty(), "a composition past the picture bound is not drawn");
+  }
+  {
     using namespace wam::media;
     wam::qt::PlayerController controller;
     const MediaDisplaySize exact{{615240,307},{1080,1}};

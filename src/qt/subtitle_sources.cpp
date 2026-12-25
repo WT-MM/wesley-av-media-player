@@ -657,7 +657,11 @@ void SubtitleSources::composeBitmapFrame() {
     right = std::max<std::int64_t>(right, cue.x + cue.image.width);
     bottom = std::max<std::int64_t>(bottom, cue.y + cue.image.height);
   }
-  if (right <= left || bottom <= top) {
+  // Each cue's size is bounded where it is decoded, but not where it sits: two
+  // specks in opposite corners of a stated 65535x65535 canvas span 17 GB.
+  if (right <= left || bottom <= top ||
+      (right - left) * (bottom - top) >
+          static_cast<std::int64_t>(media::subtitles::kMaximumBitmapPixels)) {
     SubtitleBitmapStore::instance().publish(key, QImage());
     return;
   }
