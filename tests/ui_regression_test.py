@@ -117,10 +117,15 @@ elif case == 'pending':
     # An address without a file name, whose server never answers: the window
     # is named after the host, never by the password in it.
     with socket.create_server(('127.0.0.1', 0)) as silent:
-        log, reports, _ = run(case + '-address', f'rtsp://user:a.secret@localhost:{silent.getsockname()[1]}',
+        port = silent.getsockname()[1]
+        log, reports, _ = run(case + '-address', f'rtsp://user:a.secret@localhost:{port}',
                               'await:0:mediaTitle=localhost@1,layout:0@2500,mediainfo:0@1,quit@1', ms=120000)
     check([r['title'] for r in of(reports, 'test_loading')] == ['localhost'] and 'secret' not in log,
           f"The title is the host while the address opens: {of(reports, 'test_loading')}")
+    # Nothing listens there any more: the error is about the stream, and names the host.
+    log, reports, _ = run(case + '-refused', f'rtsp://user:a.secret@localhost:{port}',
+                          'await:0:lastError=The stream could not be opened.@1,quit@1', ms=120000)
+    check(notices(reports)[-1]['file'] == 'localhost' and 'secret' not in log, f'The error names the host: {notices(reports)}')
 elif case == 'multiopen':
     # Two files on the command line (a Finder multi-select) open two windows:
     # the second must not claim the first while that one is still opening.

@@ -2090,6 +2090,10 @@ void MpvEngine::handleEndFile(const mpv_event_end_file &end) {
     host_.updateLoading(false);
     QString failure = mpvErrorDetail(end.error) + QLatin1Char('.');
     failure[0] = failure[0].toUpper();
+    // mpv blames the format of whatever a server sent, also when it sent nothing.
+    if (!host_.requestedSource().isLocalFile() &&
+        (end.error == MPV_ERROR_UNKNOWN_FORMAT || end.error == MPV_ERROR_LOADING_FAILED))
+      failure = QStringLiteral("The stream could not be opened.");
     NativeEngine *native = host_.nativeEngine();
     host_.failOpen(native ? native->playbackFailureText(failure) : failure);
     host_.setRequestedSource({});

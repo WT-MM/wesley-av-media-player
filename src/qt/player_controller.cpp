@@ -3358,7 +3358,7 @@ void PlayerController::failOpen(const QString &error) {
   // Named before the player lets go of it.
   const auto *opening = std::get_if<MediaOpening>(&media_phase_);
   const QUrl file = opening ? opening->requested : source_.isEmpty() ? requested_source_ : source_;
-  const QString name = file.fileName().isEmpty() ? file.toDisplayString() : file.fileName();
+  const QString name = file.fileName().isEmpty() ? file.host() : file.fileName();
   pending_dropped_subtitles_.clear();
   updateSource({});
   updateMediaTitle({});
