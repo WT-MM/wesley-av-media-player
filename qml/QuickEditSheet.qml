@@ -435,6 +435,8 @@ FocusScope {
                     implicitWidth: 42
                     implicitHeight: 24
                     focusPolicy: Qt.TabFocus
+                    // Before the window's Space (play and pause) takes it.
+                    Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Space
                     Accessible.name: "Preserve audio pitch in the export"
                     Accessible.onPressAction: toggle()
                     Accessible.onToggleAction: toggle()
@@ -466,7 +468,7 @@ FocusScope {
                             y: 3
                             x: pitchSwitch.checked ? parent.width - width - 3 : 3
                             radius: 9
-                            color: pitchSwitch.checked ? "white" : sheet.secondary
+                            color: !pitchSwitch.checked ? sheet.secondary : sheet.dark ? "#17181b" : "#ffffff"
                             Behavior on x {
                                 NumberAnimation {
                                     duration: 130
