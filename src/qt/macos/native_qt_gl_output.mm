@@ -23,6 +23,7 @@
 namespace wam::macos {
 namespace {
 
+// The GuiContext whose output owns the item, or invalid when none does.
 constexpr const char* kOutputLeaseProperty =
     "_wam_native_qt_gl_output_lease";
 
@@ -165,7 +166,7 @@ struct NativeQtGlOutput::State
             }
           }
           try {
-            item->setProperty(kOutputLeaseProperty, false);
+            item->setProperty(kOutputLeaseProperty, {});
           } catch (...) {
           }
         }
@@ -300,7 +301,7 @@ struct NativeQtGlOutput::State
       QtGlVideoItem* item = item_.data();
       if (item != nullptr) {
         try {
-          item->setProperty(kOutputLeaseProperty, false);
+          item->setProperty(kOutputLeaseProperty, {});
         } catch (...) {
           return;
         }
@@ -1151,7 +1152,16 @@ std::shared_ptr<NativeQtGlOutput> NativeQtGlOutput::createTracked(
     }
     return nullptr;
   }
-  if (item->property(kOutputLeaseProperty).toBool()) {
+  // An output retired off this thread hands its lease back from its context's
+  // queued final flush, or when Qt deletes the context. The re-open that waited
+  // for that retirement comes through the main queue, which can run before
+  // either, so deliver them now. A live output keeps its lease.
+  for (const int type : {0, static_cast<int>(QEvent::DeferredDelete)}) {
+    if (auto* holder = item->property(kOutputLeaseProperty).value<QObject*>()) {
+      QCoreApplication::sendPostedEvents(holder, type);
+    }
+  }
+  if (item->property(kOutputLeaseProperty).isValid()) {
     if (error != nullptr) {
       *error = "the Qt OpenGL video item already has a live native output";
     }
@@ -1184,7 +1194,6 @@ std::shared_ptr<NativeQtGlOutput> NativeQtGlOutput::createTracked(
     return nullptr;
   }
   baseline = confirmed;
-  item->setProperty(kOutputLeaseProperty, true);
   state->acceptedGeneration = baseline.acceptedGeneration;
   state->guiAppliedGeneration = baseline.acceptedGeneration;
   state->observedPresenterFatalSerial = baseline.fatalErrorSerial;
@@ -1218,9 +1227,10 @@ std::shared_ptr<NativeQtGlOutput> NativeQtGlOutput::createTracked(
             state->observedPresenterInvalidationSequenceAtomic,
             state->observedPresenterRejectionSequenceAtomic),
         deleter);
+    item->setProperty(kOutputLeaseProperty, QVariant::fromValue<QObject*>(state->guiContext.get()));
     state->guiContext->arm();
   } catch (...) {
-    item->setProperty(kOutputLeaseProperty, false);
+    item->setProperty(kOutputLeaseProperty, {});
     throw;
   }
   return std::shared_ptr<NativeQtGlOutput>(

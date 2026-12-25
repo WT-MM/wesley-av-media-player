@@ -589,6 +589,22 @@ void verifyOffThreadCloseAndFinalOwnerDrop(QQuickWindow& window) {
   dropItem(item);
 }
 
+// An audio track switch re-opens the file as soon as the old session is gone.
+// That is decided off the GUI thread, so no Qt event need have run since.
+void verifyReplacementRightAfterOffThreadRetirement(QQuickWindow& window) {
+  auto item = createItem(window);
+  std::atomic<std::uint64_t> wakes{0};
+  auto output = createOutput(item.get(), &wakes);
+  std::thread([owned = std::move(output)]() mutable {
+    (void)owned->closeProgress(1);
+    owned.reset();
+  }).join();
+  auto replacement = createOutput(item.get(), &wakes);
+  closeOutput(*replacement, item->stats().acceptedGeneration + 1);
+  replacement.reset();
+  dropItem(item);
+}
+
 // Presenter observation stays armed for as long as an admitted frame is
 // outstanding: a hidden, paused frame that fails only when exposed much later
 // must still be reported, after all transient delivery polling went quiet.
@@ -895,6 +911,7 @@ int main(int argc, char** argv) {
   verifyDrawGenerationsAndReuse(window);
   verifyTerminalPresenterRefusesOutput(window);
   verifyOffThreadCloseAndFinalOwnerDrop(window);
+  verifyReplacementRightAfterOffThreadRetirement(window);
   verifyTrackedDrawAndInvalidation(window);
   verifyTrackedFailedFrameStillCloses(window);
   verifyTrackedRejectionPrecedesInvalidation(window);
