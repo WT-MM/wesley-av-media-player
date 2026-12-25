@@ -178,15 +178,18 @@ QtObject {
         enabled: actions.hasWindow
         onActivated: actions.window.toggleQuickEdit()
     }
-    // Escape unwinds one level at a time: crop adjustment, then the sheet.
+    // Escape unwinds one level at a time: Go to Time (whose own Escape needs
+    // focus inside it), crop adjustment, then the sheet.
     // A stage key, so it never fires from inside one of the sheet's fields.
     readonly property Command dismissEdit: Command {
         key: "Escape"
         keyCode: Qt.Key_Escape
         scope: "stage"
-        enabled: actions.hasWindow && (actions.window.cropMode || actions.window.quickEditOpen)
+        enabled: actions.hasWindow && (actions.window.goToTimeOpen || actions.window.cropMode || actions.window.quickEditOpen)
         onActivated: {
-            if (actions.window.cropMode)
+            if (actions.window.goToTimeOpen)
+                actions.window.closeGoToTime();
+            else if (actions.window.cropMode)
                 actions.window.setCropMode(false);
             else
                 actions.window.closeQuickEdit();

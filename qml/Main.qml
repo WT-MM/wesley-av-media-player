@@ -691,6 +691,10 @@ ApplicationWindow {
         goToTimeSheet.open();
     }
 
+    function closeGoToTime() {
+        goToTimeSheet.close();
+    }
+
     // The test seam's way in (the `gototime` verb): type and press Enter.
     function submitGoToTime(text) {
         return goToTimeSheet.submit(text);
