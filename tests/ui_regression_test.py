@@ -1635,6 +1635,18 @@ elif case == 'quickedit':
     check([r['visible'] for r in of(reports, 'test_dialog')][0] == 1, 'the refusal is shown')
     check([r['count'] for r in of(reports, 'test_windows')] == [1, 1, 0], 'closing waits for the export, then closes')
     check((root / 'saved.mp4').stat().st_size > 0 and not (root / 'wrong.mkv').exists(), 'only the right name is saved')
+elif case == 'stagekeys':
+    # The one-letter keys belong to the picture. A click on the
+    # timeline takes focus into the transport, which is disabled as it fades.
+    click = 'controls:0:1@400,click:0:timeline@400,focusreport:0@1,'
+    _, reports, _ = run(case, media, 'await:0:playing@100,focus:0:1@1,pause:0@1,await:0:paused=true@1,'
+                        # Faded, then the keys.
+                        + click + 'controls:0:0@1,focusreport:0@1500,press:0:M@1,await:0:muted=true@1,'
+                        # Another app in front, and back.
+                        + click + 'focus:0:0@1,focus:0:1@1500,focusreport:0@500,press:0:M@1,await:0:muted=false@1,'
+                        'quit@1', ms=240000, WAM_TEST_GEOMETRY='900x506+2400+1000')
+    focus = [f['objectName'] for f in of(reports, 'test_focus')]
+    check(focus == ['timeline', 'videoStage', 'timeline', 'videoStage'], f'focus goes back to the picture: {focus}')
 elif case == 'pinch':
     # Trackpad pinch: out enters full screen, in leaves it, in while windowed
     # is Actual Size; a small pinch does nothing; the scroll-gesture

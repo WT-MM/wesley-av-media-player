@@ -953,6 +953,22 @@ constexpr Verb kVerbs[] = {
          QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
              quick, type, key.key(), key.keyboardModifiers(), text);
      }},
+    // click:<i>:<objectName>: the pointer enters over the middle of a named
+    // item, left-clicks and leaves again, delivered to Qt inside this process.
+    {QLatin1StringView("click"), [](const VerbContext &c) {
+       const PlayerWindow *window = c.window();
+       QQuickWindow *quick = window != nullptr ? window->window() : nullptr;
+       const auto *item = quick != nullptr ? window->qmlRoot()->findChild<QQuickItem *>(c.fields.value(2)) : nullptr;
+       if (item == nullptr) return;
+       const QPointF at = item->mapToScene(item->boundingRect().center());
+       using Synchronous = QWindowSystemInterface::SynchronousDelivery;
+       QWindowSystemInterface::handleEnterEvent<Synchronous>(quick, at, quick->mapToGlobal(at));
+       QWindowSystemInterface::handleMouseEvent<Synchronous>(quick, at, quick->mapToGlobal(at), Qt::LeftButton,
+                                                             Qt::LeftButton, QEvent::MouseButtonPress);
+       QWindowSystemInterface::handleMouseEvent<Synchronous>(quick, at, quick->mapToGlobal(at), Qt::NoButton,
+                                                             Qt::LeftButton, QEvent::MouseButtonRelease);
+       QWindowSystemInterface::handleLeaveEvent<Synchronous>(quick);
+     }},
     // focusreport:<i>: test_focus, the active focus item and its accessible
     // name, plus whether the transport is on screen.
     {QLatin1StringView("focusreport"), [](const VerbContext &c) {

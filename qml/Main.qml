@@ -116,6 +116,16 @@ ApplicationWindow {
     function returnFocus(item) {
         (item && item.enabled && item.visible ? item : stage).forceActiveFocus(Qt.PopupFocusReason);
     }
+    // The picture has the keys whenever no control does. A control disabled
+    // while it has focus (in the transport, once a scrub or an app switch is
+    // followed by the fade) leaves focus on the window's root item, the one
+    // with no parent, where no stage key is heard. Checked a turn later: a
+    // bar enabled again as the window comes back gets its own focus back.
+    onActiveFocusItemChanged: Qt.callLater(root.reclaimFocus)
+    function reclaimFocus() {
+        if (root.activeFocusItem && !root.activeFocusItem.parent)
+            stage.forceActiveFocus(Qt.OtherFocusReason);
+    }
 
     // Return focus to the control that opened this panel, including when
     // another panel was already open.
