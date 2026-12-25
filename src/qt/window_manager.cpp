@@ -10,6 +10,7 @@
 
 #if defined(Q_OS_MACOS)
 #include "macos_window_chrome.hpp"
+#include "termination_signal.hpp"
 #endif
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
 #include "platform/macos/native_embedding_support.hpp"
@@ -23,6 +24,7 @@
 #include <QQmlEngine>
 #include <QQuickWindow>
 #include <QRect>
+#include <QScopedValueRollback>
 #include <QScreen>
 #include <QVariant>
 #include <QVariantMap>
@@ -485,6 +487,7 @@ WindowManager::WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
     settings_.setSystemRecentDocuments(macos_window_chrome::hasRecentDocuments,
                                        macos_window_chrome::clearRecentDocuments);
 #endif
+  qApp->installEventFilter(this);
   engine.rootContext()->setContextProperty(QStringLiteral("appSettings"),
                                            &settings_);
   connect(&settings_, &AppSettings::edited, this,
@@ -723,6 +726,62 @@ void WindowManager::noteClosed(PlayerWindow *window) {
   // chrome bridge and the native playback session down, none of which may
   // unwind through AppKit's in-progress close.
   window->deleteLater();
+}
+
+bool WindowManager::eventFilter(QObject *watched, QEvent *event) {
+  bool hold = false;
+  if (event->type() == QEvent::Quit && watched == qApp) {
+    // Before any window closes: Qt closes them one by one on the way out.
+    hold = holdForJobs(nullptr);
+  } else if (event->type() == QEvent::Close) {
+    for (const PlayerWindow *window : windows_)
+      if (window->window() == watched) {
+        hold = holdForJobs(window);
+        break;
+      }
+  }
+  if (hold)
+    event->ignore();
+  return hold;
+}
+
+bool WindowManager::holdForJobs(const PlayerWindow *closing) {
+  if (stopping_jobs_ || tearing_down_)
+    return false;
+  // A logout, a shutdown, SIGTERM or a scripted launch has nobody to answer.
+  if (const TestSeams *seams = testSeams();
+      seams != nullptr ? !seams->jobPrompt : nowPlayingTestEnvironment())
+    return false;
+#if defined(Q_OS_MACOS)
+  if (TerminationSignal::received() || macos_window_chrome::quitEndsSession())
+    return false;
+#endif
+  PlayerWindow *host = nullptr;
+  int jobs = 0;
+  for (PlayerWindow *window : windows_) {
+    const int running = window->controller()->exporting() + window->controller()->captioning();
+    if (running == 0 || (closing != nullptr && window != closing))
+      continue;
+    host = window;
+    jobs += running;
+  }
+  if (host == nullptr)
+    return false;
+  if (!host->window()->isActive())
+    host->raiseWindow();
+  return QMetaObject::invokeMethod(host->qmlRoot(), "askToStopJobs",
+                                   Q_ARG(QVariant, closing == nullptr),
+                                   Q_ARG(QVariant, jobs));
+}
+
+void WindowManager::stopJobs(QObject *root) {
+  // Both run to completion here: Qt delivers the close and quit events
+  // synchronously.
+  const QScopedValueRollback stopping(stopping_jobs_, true);
+  if (root == nullptr)
+    QCoreApplication::quit();
+  else if (auto *window = qobject_cast<QQuickWindow *>(root))
+    window->close();
 }
 
 void WindowManager::closeAllWindows() {

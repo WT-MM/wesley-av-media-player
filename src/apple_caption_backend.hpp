@@ -44,7 +44,9 @@ public:
         output << ++index << '\n' << stamp(s.start) << " --> " << stamp(s.end)
                << '\n' << s.text << "\n\n";
       }
-      if (!output) return CaptionBackendResult{false,"Could not write Apple Speech staging file"};
+      // The last block is only written, and can only fail, on close.
+      output.close();
+      if (!output) return CaptionBackendResult{false,kCaptionsCutOff};
       return done.result;
     });
   }

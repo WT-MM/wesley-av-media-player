@@ -65,6 +65,36 @@ def check(condition, why):
 def menu_items(reports):
     return [item for menu in of(reports, 'test_menu') for item in menu['items']]
 
+def job_tools(name):
+    """A fake whisper that logs its PID and runs until it is killed. FFmpeg is
+    the build's own, which the tool search ranks above the environment."""
+    tools = root / name / 'tools'
+    tools.mkdir(parents=True, exist_ok=True)
+    pid = tools / 'whisper.pid'
+    pid.unlink(missing_ok=True)
+    (tools / 'whisper-cli').write_text(f'#!/bin/sh\necho $$ > "{pid}"; exec sleep 120\n')
+    (tools / 'whisper-cli').chmod(0o755)
+    (tools / 'model.bin').write_text('model')
+    return pid, dict(WAM_FFMPEG=a.ffmpeg, WAM_WHISPER_CLI=tools/'whisper-cli',
+                     WAM_WHISPER_MODEL=tools/'model.bin', WAM_TEST_CAPTION_METRICS=1,
+                     WAM_TEST_CAPTION_ENGINE='whisper')
+
+def captionable():
+    """The fixture with a silent audio track for the caption job to read."""
+    path = root / 'silent-audio.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono',
+                    '-c:v', 'copy', '-c:a', 'aac', '-shortest', str(path)], check=True, timeout=60)
+    return path
+
+def job_stopped(pid):
+    if not pid.exists():
+        return True  # It ended while FFmpeg was still reading.
+    try:
+        os.kill(int(pid.read_text()), 0)
+    except ProcessLookupError:
+        return True
+    return False
+
 case = a.case
 windows = lambda reports: of(reports, 'test_window')
 notices = lambda reports: of(reports, 'notice_state')
@@ -305,6 +335,52 @@ elif case == 'metrics':
     _, _, samples = run(case, solo / 'fixture.mp4', 'rate:0:4@1200,report@6000', ms=8000)
     check(any(s['clock_rate']==4 and not s['paused'] for s in samples), 'Metrics report actual configured rate')
     check(samples[-1]['paused'] is True, 'Metrics report paused at EOF')
+elif case == 'jobclose':
+    # Closing a window with a running job asks; Return keeps it, Stop closes.
+    dialogs = lambda reports: [r['visible'] for r in of(reports, 'test_dialog')]
+    counts = lambda reports: [r['count'] for r in of(reports, 'test_windows')]
+    source = captionable()
+    pid, tools = job_tools(case)
+    srt = root / 'jobclose.srt'
+    srt.write_text('good old captions')
+    _, reports, _ = run(case, source, f'captions:0:{srt}@1500,close:0@1500,report@500,jobdialog:0:Return@50,report@800,'
+                        f'close:0@50,report@500,grab:0:{root}/jobclose.png@1,jobdialog:0:stop@50,report@1200',
+                        ms=9000, WAM_TEST_JOB_PROMPT=1, **tools)
+    check(counts(reports) == [1, 1, 1, 0], 'Only Stop closes the window')
+    check(dialogs(reports) == [1, 0, 1], 'Closing asks, and Return keeps the job')
+    check(job_stopped(pid) and srt.read_text() == 'good old captions', 'Stop ends the job and keeps the old captions')
+    # Nobody answers a scripted launch: it never asks.
+    pid, tools = job_tools('jobclose-scripted')
+    _, reports, _ = run('jobclose-scripted', source, f'captions:0:{root}/scripted.srt@1500,close:0@1500,report@1200',
+                        ms=6000, **tools)
+    check(counts(reports) == [0] and job_stopped(pid), 'A scripted launch closes without asking')
+elif case == 'jobquit':
+    # Quit asks before any window closes; a logout and SIGTERM never do.
+    quits = {'menu': f'menuclick:Quit WAM@5000,report@800,grab:1:{root}/jobquit.png@1,jobdialog:1:stop@50',
+             'logout': 'sessionquit@5000', 'sigterm': 'raise:15@5000'}
+    source = captionable()
+    for name, script in quits.items():
+        pid, tools = job_tools(name)
+        _, reports, _ = run(name, [media, source],
+                            f'captions:1:{root}/{name}.srt@2000,{script},report@5000',
+                            ms=20000, WAM_TEST_JOB_PROMPT=1, **tools)
+        rows = of(reports, 'test_windows')
+        check([r['count'] for r in rows] == ([2] if name == 'menu' else []), f'{name}: quits without a late report')
+        check(name != 'menu' or [r['visible'] for r in of(reports, 'test_dialog')] == [0, 1],
+              'Quit asks in the window with the job, before closing the other')
+        check(job_stopped(pid), f'{name}: the job ends with the app')
+elif case == 'jobcrash':
+    # Force Quit during a job: the next launch stops the transcriber it left
+    # running and removes its temporary files.
+    source = captionable()
+    pid, tools = job_tools(case)
+    home = root / 'home'
+    leftovers = lambda: [p.name for p in root.glob('.wam-caption-*')]
+    run('jobcrash-killed', source, f'captions:0:{root}/crash.srt@2000,raise:9@6000', ms=20000, expect=-9, home=home, **tools)
+    check(not job_stopped(pid) and leftovers(), 'The crash left a process and a file behind')
+    run('jobcrash-next', source, 'report@100', ms=3000, home=home)
+    check(job_stopped(pid) and not leftovers(), 'The next launch cleans up after the crash')
+    check(not list((home / 'Library/Application Support/WAM/jobs').iterdir()), 'and keeps no records')
 elif case == 'badscript':
     log, _, _ = run(case, media, 'report@100,repport@100', expect=2)
     check("WAM_TEST_WINDOW_SCRIPT: unknown verb in entry 'repport'" in log, 'A bad script entry must fail the launch by name')

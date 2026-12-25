@@ -59,7 +59,8 @@ QVariantList PlayerController::audioTracks() const {
   list.reserve(static_cast<qsizetype>(audio_tracks_.size()));
   for (std::size_t i = 0; i < audio_tracks_.size(); ++i)
     list.append(QVariantMap{{QStringLiteral("id"), static_cast<int>(i)},
-                            {QStringLiteral("label"), audio_tracks_[i].label}});
+                            {QStringLiteral("label"), audio_tracks_[i].label},
+                            {QStringLiteral("language"), audio_tracks_[i].language}});
   return list;
 }
 
@@ -106,7 +107,8 @@ void PlayerController::refreshAudioTracks() {
       next.push_back({audioTrackLabel(static_cast<int>(i), QString::fromStdString(track.language),
                                       QString::fromStdString(track.title),
                                       QString::fromStdString(track.codec), track.channels),
-                      0, track.nativeId});
+                      0, track.nativeId,
+                      languageFromTag(QString::fromStdString(track.language))});
       if (selected && *selected == track.nativeId)
         active = static_cast<int>(i);
     }
@@ -131,7 +133,8 @@ void PlayerController::refreshAudioTracks() {
                                         QString::fromStdString(track.label),
                                         QString::fromLatin1(descriptorCodec(track.codec)),
                                         track.audio->channels),
-                        0, track.id});
+                        0, track.id,
+                        languageFromTag(QString::fromStdString(track.language))});
         active = 0;
       }
     }
@@ -157,7 +160,7 @@ void PlayerController::refreshAudioTracks() {
       next.push_back({audioTrackLabel(ordinal, field(index, "lang"), field(index, "title"),
                                       field(index, "codec"),
                                       field(index, "demux-channel-count").toUInt()),
-                      aid, 0});
+                      aid, 0, languageFromTag(field(index, "lang"))});
       if (aid == playing)
         active = ordinal;
     }

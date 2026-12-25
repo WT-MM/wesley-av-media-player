@@ -500,6 +500,12 @@ add_executable(wam_jobs_test jobs_test.cpp)
 target_link_libraries(wam_jobs_test PRIVATE wam_app_core)
 add_test(NAME jobs COMMAND wam_jobs_test)
 
+if(APPLE)
+  add_executable(wam_job_records_test job_records_test.cpp)
+  target_link_libraries(wam_job_records_test PRIVATE wam_app_core)
+  add_test(NAME job_records COMMAND wam_job_records_test)
+endif()
+
 # Bug properties for the application core (docs/bug-properties.md).
 add_executable(wam_bug_properties_app_test bug_properties_app_test.cpp)
 target_link_libraries(wam_bug_properties_app_test PRIVATE wam_app_core)
@@ -613,6 +619,20 @@ target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME player_controller_lazy COMMAND wam_player_controller_lazy_test)
 set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 20)
+# Caption jobs through the controller, against fake tools. The executable has
+# a directory of its own because it installs those fakes beside itself, where
+# the tool search looks first.
+if(UNIX)
+  add_executable(wam_background_jobs_test background_jobs_test.cpp)
+  set_target_properties(wam_background_jobs_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/background_jobs")
+  target_link_libraries(wam_background_jobs_test PRIVATE
+    wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+  add_test(NAME background_jobs COMMAND wam_background_jobs_test)
+  set_tests_properties(background_jobs PROPERTIES TIMEOUT 60
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
 add_executable(wam_bug_properties_controller_test
   bug_properties_controller_test.cpp)
 target_link_libraries(wam_bug_properties_controller_test PRIVATE
@@ -663,6 +683,12 @@ if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE)
         "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}" ${export_case})
       set_tests_properties(export_${export_case} PROPERTIES TIMEOUT 300)
     endforeach()
+  endif()
+  if(UNIX)
+    add_executable(wam_caption_extraction_test caption_extraction_test.cpp)
+    target_link_libraries(wam_caption_extraction_test PRIVATE wam_app_core)
+    add_test(NAME caption_extraction COMMAND wam_caption_extraction_test
+      "${WAM_DEV_FFMPEG_EXECUTABLE}")
   endif()
 endif()
 
@@ -1449,7 +1475,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

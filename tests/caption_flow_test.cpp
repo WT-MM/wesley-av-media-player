@@ -4,8 +4,14 @@
 #include <chrono>
 #include <fstream>
 #include "support/expect.hpp"
+#ifdef __APPLE__
+#include "support/idle_sleep.hpp"
+#endif
 #include <stdexcept>
 #include <thread>
+#include <csignal>
+#include <iterator>
+#include <sys/resource.h>
 using namespace std::chrono_literals;
 namespace fs=std::filesystem;
 namespace {
@@ -94,6 +100,19 @@ int main(int argc,char**argv) {
  {wam::CaptionService service; auto s=run(service,0);
   expect(s.succeeded() && s.segments.size()==512 && s.segments.front().start==89 &&
         s.segments.back().start==600,"live snapshot must retain only latest 512 segments");}
+ {
+   // A full disk that only rejects the last buffered block (a file-size limit
+   // stands in for it) must not replace the good captions already there.
+   const auto contents=[&]{std::ifstream in(request.output_srt);return std::string(std::istreambuf_iterator<char>(in),{});};
+   const auto good=contents();
+   std::signal(SIGXFSZ,SIG_IGN);
+   rlimit unlimited{};getrlimit(RLIMIT_FSIZE,&unlimited);
+   rlimit full=unlimited;full.rlim_cur=good.size()-1;setrlimit(RLIMIT_FSIZE,&full);
+   wam::CaptionService service;const auto s=run(service,0);
+   setrlimit(RLIMIT_FSIZE,&unlimited);
+   expect(!s.succeeded() && s.error.find("free space")!=std::string::npos,"a cut-off Apple Speech SRT must fail");
+   expect(contents()==good,"a cut-off Apple Speech SRT replaced good captions");
+ }
  mode=0;
  capability=0;
  {wam::CaptionService service;expect(run(service,0).engine==wam::CaptionEngine::Whisper,"unavailable must degrade");}
@@ -102,6 +121,18 @@ int main(int argc,char**argv) {
    wam::CaptionService service;expect(run(service,-1).succeeded(),"decline fallback failed");
    expect(installs==0,"declined download started");
    expect(run(service,1).engine==wam::CaptionEngine::Whisper,"decline must be asked once per service");
+ }
+ {
+   // Cancelling at the question is not an answer to it.
+   wam::CaptionService service;expect(service.start(request),"start refused");
+   const auto deadline=std::chrono::steady_clock::now()+3s;
+   while(!service.status().needsDownloadConsent() && std::chrono::steady_clock::now()<deadline) std::this_thread::sleep_for(2ms);
+#ifdef __APPLE__
+   expect(!preventsIdleSleep(),"a question left unanswered must not keep the Mac awake");
+#endif
+   service.cancel();service.wait();expect(service.status().cancelled(),"cancel at the question failed");
+   expect(run(service,1).engine==wam::CaptionEngine::Apple,"a cancelled question must be asked again");
+   installs=0;
  }
  {wam::CaptionService service;expect(run(service,1).engine==wam::CaptionEngine::Apple,"consented prepare failed");expect(installs==1,"install not explicitly consented");}
  mode=1;

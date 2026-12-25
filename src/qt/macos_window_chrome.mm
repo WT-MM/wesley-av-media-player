@@ -896,6 +896,29 @@ void installAccessibilityDisplayObserver(std::function<void()> handler) {
       CFNotificationSuspensionBehaviorDeliverImmediately);
 }
 
+bool quitEndsSession() {
+  NSAppleEventDescriptor *event =
+      NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
+  // Only a session ending gives a reason; a Dock or scripted quit has none.
+  return event != nil && event.eventClass == kCoreEventClass &&
+         event.eventID == kAEQuitApplication &&
+         ([event attributeDescriptorForKeyword:kAEQuitReason] != nil ||
+          [event paramDescriptorForKeyword:kAEQuitReason] != nil);
+}
+
+void sendSessionEndQuitForTest() {
+  NSAppleEventDescriptor *event = [NSAppleEventDescriptor
+      appleEventWithEventClass:kCoreEventClass
+                       eventID:kAEQuitApplication
+              targetDescriptor:NSAppleEventDescriptor.currentProcessDescriptor
+                      returnID:kAutoGenerateReturnID
+                 transactionID:kAnyTransactionID];
+  [event setAttributeDescriptor:[NSAppleEventDescriptor
+                                    descriptorWithEnumCode:kAEReallyLogOut]
+                     forKeyword:kAEQuitReason];
+  [event sendEventWithOptions:NSAppleEventSendNoReply timeout:5 error:nil];
+}
+
 void orderFrontWithoutActivating(QWindow *window) {
   NSWindow *nsWindow = nsWindowFor(window);
   if (nsWindow == nil)

@@ -3,6 +3,7 @@
 #include "caption_service.hpp"
 #include "media/subtitle_text.hpp"
 #include "media/native_display_geometry.hpp"
+#include "job_records.hpp"
 #include "jobs.hpp"
 #include "mpv_engine.hpp"
 #include "native_engine.hpp"
@@ -973,8 +974,6 @@ private:
   void updateSource(const QUrl &source) override;
   void updateMediaTitle(const QString &title) override;
   void resetTimeline() override;
-  // Cancels a caption job unless `incoming` is the file it is captioning.
-  void cancelCaptionsForMediaChange(const QUrl &incoming);
   // The engines' error report. During Opening an error IS the open failing
   // (failOpen); otherwise it is only shown.
   void setLastError(const QString &error) override;
@@ -983,7 +982,7 @@ private:
   // An error about a user action (a subtitle file, an export). Never changes
   // what the player holds.
   void showError(const QString &error, const QString &unopened_file = {});
-  // Burns the previous media's gesture, captions and timeline and stamps a
+  // Burns the previous media's gesture and timeline and stamps a
   // new request serial for `source` (empty on stop).
   void beginMediaTransaction(const QUrl &source);
   // Non-blocking counterpart to setLastError: fallback-continuation notices
@@ -998,7 +997,8 @@ private:
   // The export's edits, as the sheet has them. No paths or times.
   [[nodiscard]] ::wam::EditOptions exportEdits() const;
   void beginExportJob(std::filesystem::path output,
-                      std::filesystem::path staging);
+                      std::filesystem::path staging,
+                      std::optional<std::filesystem::file_time_type> replaces);
   // Ends the export job, removing its staging file unless it was committed.
   void endExportJob() noexcept;
   void beginCaptionJob(std::filesystem::path input);
@@ -1045,6 +1045,7 @@ private:
     QString label;
     std::int64_t mpvAid = 0;
     std::uint64_t nativeId = 0;
+    QString language;  // languageFromTag
     bool operator==(const AudioTrackEntry &) const = default;
   };
   std::unique_ptr<AudioTrackList> audio_list_;
@@ -1193,18 +1194,24 @@ private:
   // shot means nothing over the next file's framing.
   ::wam::CropRect crop_{};
   // A running export: where it lands, the reserved staging file it encodes
-  // into, and whether the user cancelled it.
+  // into, the file it may replace (saveStagedFile), and whether the user
+  // cancelled it.
   struct ExportJob {
     std::filesystem::path output;
     std::filesystem::path staging;
+    std::optional<std::filesystem::file_time_type> replaces;
+    std::shared_ptr<const ::wam::JobRecord> record;
     bool cancel_requested = false;
   };
   std::optional<ExportJob> export_;
-  // A running caption request: its input, why it is being cancelled (empty
-  // until cancelled), and whether its download prompt was already shown.
+  // A running caption request: its input, which the player may have moved on
+  // from, and whether its download prompt was already shown.
   struct CaptionJob {
     std::filesystem::path input;
-    QString cancel_reason;
+    // Whether `source` is that input: compared once per source, not on every
+    // poll, because the files may be on a slow drive.
+    QUrl source;
+    bool current = true;
     bool download_prompted = false;
   };
   std::optional<CaptionJob> caption_job_;

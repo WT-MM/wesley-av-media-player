@@ -779,10 +779,22 @@ FocusScope {
 
             Text {
                 width: parent.width
-                text: sheet.player.captionStatus.length > 0 ? sheet.player.captionStatus : "Create private, on-device subtitles."
+                text: sheet.player.captionStatus.length > 0 ? sheet.player.captionStatus : "Create private, on-device subtitles. English speech only."
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
                 color: sheet.secondary
+                font.pixelSize: 13
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                readonly property var track: sheet.player.audioTracks[sheet.player.activeAudioTrack]
+                readonly property string language: track ? track.language : ""
+                visible: language !== "" && language !== "English"
+                width: parent.width
+                topPadding: 6
+                text: "This audio is marked as " + language + ", so its captions will probably be wrong."
+                color: sheet.foreground
                 font.pixelSize: 13
                 wrapMode: Text.WordWrap
             }

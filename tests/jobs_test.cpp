@@ -341,6 +341,29 @@ int main(int argc, char** argv) {
            "commit atomically replaces the destination contents");
     expect(!std::filesystem::exists(completed_staging),
            "successful commit consumes the staging file");
+
+    // The overwrite question is answered before the job runs. Only the file
+    // it was about may be replaced.
+    const auto save = [&](const std::string& contents, auto replaces) {
+      const auto staging = wam::reserveExportStagingFile(destination, nullptr);
+      writeFile(staging, contents);
+      return wam::saveStagedFile(staging, destination, replaces);
+    };
+    const auto agreed = wam::lastWritten(destination);
+    expect(agreed && save("second", agreed) == destination &&
+               readFile(destination) == "second",
+           "the file agreed to is replaced");
+    expect(save("third", agreed) == directory / "existing 2.mp4" &&
+               readFile(destination) == "second" &&
+               readFile(directory / "existing 2.mp4") == "third",
+           "a file changed since the question is kept");
+    expect(save("fourth", std::optional<std::filesystem::file_time_type>{}) ==
+                   directory / "existing 3.mp4" &&
+               readFile(directory / "existing 2.mp4") == "third",
+           "a file created since the question is kept");
+    std::filesystem::remove(destination);
+    expect(save("fifth", agreed) == destination && readFile(destination) == "fifth",
+           "a destination that has gone is saved under its own name");
     std::filesystem::remove_all(directory);
   }
 

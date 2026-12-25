@@ -74,6 +74,12 @@ void adoptBackgroundLaunchPolicy();
 // Call once per show. A null or not-yet-native window is a no-op.
 void orderFrontWithoutActivating(QWindow *window);
 
+// True while the quit being handled comes from macOS ending the session (log
+// out, restart, shut down), which must not wait for an answer.
+[[nodiscard]] bool quitEndsSession();
+// Test-only: the quit Apple event macOS sends at logout, to this process.
+void sendSessionEndQuitForTest();
+
 // Hides the whole application, the way Cmd-H does: every window goes away at
 // once and comes back exactly as it was when the app is unhidden. WAM pairs
 // this with pausing every window (the "h" macro and the View menu's Hide and

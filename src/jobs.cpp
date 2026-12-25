@@ -1,5 +1,8 @@
 #include "jobs.hpp"
 
+#include "job_records.hpp"
+#include "keep_awake.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -195,6 +198,7 @@ ChildOutcome superviseChildGroup(pid_t child,
       terminateUnisolatedChild(child, 0);
     return ChildUnisolated{setup_error, std::nullopt};
   }
+  const JobRecord record(child);
 
   enum class Phase { Supervising, Terminating };
   Phase phase = Phase::Supervising;
@@ -1109,6 +1113,41 @@ bool commitExportStagingFile(const std::filesystem::path& staging,
   return true;
 }
 
+std::optional<std::filesystem::file_time_type> lastWritten(
+    const std::filesystem::path& path) {
+  std::error_code error;
+  const auto time = std::filesystem::last_write_time(path, error);
+  return error ? std::nullopt : std::optional(time);
+}
+
+std::filesystem::path saveStagedFile(
+    const std::filesystem::path& staging,
+    const std::filesystem::path& destination,
+    std::optional<std::filesystem::file_time_type> replaces,
+    std::string* error) {
+  if (replaces && lastWritten(destination) == replaces)
+    return commitExportStagingFile(staging, destination, error)
+               ? destination
+               : std::filesystem::path{};
+  // Reserving the name first makes the replacement below safe on file systems
+  // without an exclusive rename.
+  auto target = destination;
+  for (int number = 2; !reserveFileExclusively(target, error); ++number) {
+    std::error_code ignored;
+    if (number > 1000 ||
+        !std::filesystem::exists(
+            std::filesystem::symlink_status(target, ignored)))
+      return {};
+    target = destination;
+    target.replace_filename(destination.stem());
+    target += " " + std::to_string(number);
+    target += destination.extension();
+  }
+  if (commitExportStagingFile(staging, target, error)) return target;
+  removeExportStagingFile(target);
+  return {};
+}
+
 void removeExportStagingFile(const std::filesystem::path& staging) noexcept {
   if (staging.empty()) return;
   std::error_code ignored;
@@ -1343,6 +1382,7 @@ bool BackgroundJob::startWorker(
         [this, operation = std::move(operation)] {
           int code = 1;
           try {
+            const KeepAwake awake;
             code = operation(cancellation_);
           } catch (...) {
             code = 1;

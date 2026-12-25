@@ -52,6 +52,9 @@ inline constexpr std::size_t kMaximumAudioTracks = 64;
 // Lower ranks are better. ISO 639-1 and both ISO 639-2 spellings match
 // regional UI locales (for example, fre and fr-CA).
 int trackLanguageRank(const QString &language, const QStringList &uiLanguages);
+// "Spanish" for "spa", "es" or "es-MX"; empty when the tag names no language
+// Qt knows ("und", "mul", nothing).
+[[nodiscard]] QString languageFromTag(const QString &tag);
 // The menu label: "Track 2: Commentary (English) — AC-3 5.1". Language is
 // an ISO 639 code ("eng", "fr", "und"); every part but the number is
 // optional. Text is sanitized (control characters dropped, capped).

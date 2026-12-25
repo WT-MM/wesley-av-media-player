@@ -7,6 +7,7 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -45,7 +46,7 @@ std::size_t captionTemporaryCount(const fs::path &directory) {
   std::size_t count = 0;
   for (const auto &entry : fs::directory_iterator(directory)) {
     const auto name = entry.path().filename().string();
-    if (name.rfind("wam-caption-", 0) == 0)
+    if (name.rfind(".wam-caption-", 0) == 0)
       ++count;
   }
   return count;
@@ -71,6 +72,10 @@ int runFakeCaptionTool(int argc, char **argv) {
     writeFile(wav, "RIFF-fake-16-kHz-mono-audio");
     if (const char *log = std::getenv("WAM_CAPTION_TEST_WAV_LOG"))
       writeFile(log, wav.string());
+    // The source's drive went away partway: FFmpeg logs it and exits zero.
+    if (name.find("unplugged") != std::string::npos)
+      std::cerr << "[in#0/matroska,webm @ 0x9f9010000] Error during demuxing: "
+                   "Input/output error\n";
     return 0;
   }
   if (name.find("fake-whisper") != std::string::npos) {
@@ -140,7 +145,18 @@ int runFakeCaptionTool(int argc, char **argv) {
         std::this_thread::sleep_for(1h);
     fs::path srt = output_base;
     srt += ".srt";
-    if (name.find("empty") != std::string::npos)
+    // whisper-cli exits zero even when the disk filled up partway through its
+    // SRT: every cue reached stdout, but the file stops early.
+    if (name.find("cutoff") != std::string::npos) {
+      std::cout << "[00:00:00.000 --> 00:00:01.000]  First sentence.\n"
+                   "[00:00:01.000 --> 00:00:02.000]  Second sentence.\n";
+      writeFile(srt, "1\n00:00:00,000 --> 00:00:01,000\n First sentence.\n\n"
+                     "2\n00:00:01,000 --> 00:00:02,000\n Second se");
+    } else if (name.find("stream") != std::string::npos)
+      writeFile(srt, "1\n00:00:00,000 --> 00:00:01,000\n First sentence.\n\n"
+                     "2\n00:00:01,000 --> 00:00:02,000\n Second sentence.\n\n"
+                     "3\n00:00:02,000 --> 00:00:03,000\n EOF sentence.\n\n");
+    else if (name.find("empty") != std::string::npos)
       writeFile(srt, "");
     else
       writeFile(srt, "1\n00:00:00,000 --> 00:00:01,000\nHello from WAM.\n");
@@ -207,12 +223,24 @@ void waitForStage(wam::CaptionService &service, wam::CaptionStage stage) {
 
 } // namespace
 
+// Time asleep is not a stall. Nothing here can put the Mac to sleep, but one
+// that has slept since it started has clocks that disagree (one that has not,
+// such as a CI runner, cannot tell).
+void watchdogIgnoresSleep() {
+#ifdef __APPLE__
+  const std::chrono::nanoseconds awake(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+  expect(wam::detail::captionWatchdogNow() - awake < 1s,
+         "the stall watchdog must not count time asleep");
+#endif
+}
+
 int main(int argc, char **argv) {
   const int fake_result = runFakeCaptionTool(argc, argv);
   if (fake_result >= 0)
     return fake_result;
 
   try {
+    watchdogIgnoresSleep();
     TestDirectory temporary(fs::temp_directory_path());
     const fs::path this_executable = fs::weakly_canonical(argv[0]);
     const auto fake_ffmpeg =
@@ -352,6 +380,12 @@ int main(int argc, char **argv) {
       expect(readFile(status.output_srt).find("Hello from WAM") !=
                 std::string::npos,
             "generated SRT was not committed");
+      // The save dialog asked about the name without its extension.
+      expect(readFile(request.output_srt.string() + ".srt") == "old captions" &&
+                 status.output_srt.filename() == "captions without extension 2.srt",
+             "a file nobody was asked about must not be replaced");
+      expect(status.warning.find("captions without extension 2.srt") != std::string::npos,
+             "the warning must name the file really saved");
       expect(captionTemporaryCount(temporary.path) == 0,
             "successful captioning leaked a staging file");
       const fs::path used_wav = readFile(wav_log);
@@ -413,6 +447,45 @@ int main(int argc, char **argv) {
             "invalid staged SRT must not modify an existing output");
       expect(captionTemporaryCount(temporary.path) == 0,
             "failed captioning leaked a staging file");
+    }
+
+    // Nor can FFmpeg's hide that the source stopped being readable.
+    {
+      const auto unplugged_ffmpeg =
+          copyAsTool(this_executable, temporary.path, "fake-ffmpeg-unplugged");
+      auto request = requestFor(temporary.path, unplugged_ffmpeg, fake_whisper,
+                                "unplugged-output.srt");
+      writeFile(request.output_srt, "existing captions must survive");
+      wam::CaptionService service;
+      expect(service.start(request), "unplugged request should start");
+      service.wait();
+      const auto status = service.status();
+      expect(status.stage == wam::CaptionStage::Failed &&
+                 status.error.find("read to the end") != std::string::npos,
+            "a source read error must fail with its cause");
+      expect(readFile(request.output_srt) == "existing captions must survive",
+            "a partly read source must not replace existing captions");
+    }
+
+    // Nor can it turn an SRT that a full disk cut off into success.
+    {
+      const auto cutoff_whisper =
+          copyAsTool(this_executable, temporary.path, "fake-whisper-cutoff");
+      auto request = requestFor(temporary.path, fake_ffmpeg, cutoff_whisper,
+                                "cutoff-output.srt");
+      writeFile(request.output_srt, "existing captions must survive");
+      wam::CaptionService service;
+      expect(service.start(request), "cut-off request should start");
+      service.wait();
+      const auto status = service.status();
+      expect(status.stage == wam::CaptionStage::Failed,
+            "an SRT missing the end of its last cue must fail");
+      expect(status.error.find("free space") != std::string::npos,
+            "a cut-off SRT failure should name the likely cause");
+      expect(readFile(request.output_srt) == "existing captions must survive",
+            "a cut-off SRT must not replace existing captions");
+      expect(captionTemporaryCount(temporary.path) == 0,
+            "cut-off captioning leaked a staging file");
     }
 
     // Validation is also asynchronous and reports the precise bad resource.

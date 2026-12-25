@@ -1,6 +1,8 @@
 #include "caption_service.hpp"
 
+#include "job_records.hpp"
 #include "jobs.hpp"
+#include "keep_awake.hpp"
 #include "apple_caption_backend.hpp"
 #include <cstdio>
 
@@ -12,9 +14,11 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <optional>
 #include <random>
 #include <sstream>
@@ -53,10 +57,18 @@ struct ProcessResult {
   int exit_code = -1;
   std::string output;
   std::string launch_error;
+  // The last timestamped stdout line, whole.
+  std::string last_cue;
 };
 
-std::chrono::steady_clock::time_point watchdogNow() {
-  auto now = std::chrono::steady_clock::now();
+// Time this computer has been awake. On a Mac steady_clock also counts sleep,
+// and a transcriber that slept along with it is not stalled.
+std::chrono::nanoseconds watchdogNow() {
+#ifdef __APPLE__
+  std::chrono::nanoseconds now(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+#else
+  std::chrono::nanoseconds now = std::chrono::steady_clock::now().time_since_epoch();
+#endif
 #if defined(WAM_NATIVE_TEST_SEAMS)
   now += std::chrono::milliseconds(detail::captionWatchdogClockSkewMs.load());
 #endif
@@ -67,8 +79,9 @@ struct ProcessMonitor {
   unsigned timeout_ms = 0;
   CaptionBackendEvents events;
   double watermark = -1;
-  std::chrono::steady_clock::time_point last = watchdogNow();
+  std::chrono::nanoseconds last = watchdogNow();
   std::string pending;
+  std::string last_cue;
   bool overflow = false;
   void consume(const char* bytes, std::size_t size) {
     for (std::size_t i=0; i<size; ++i) {
@@ -89,6 +102,7 @@ struct ProcessMonitor {
                     &sh,&sm,&ss,&eh,&em,&es,&consumed) != 6 || consumed <= 0 ||
         sh<0 || eh<0 || sm<0 || sm>=60 || em<0 || em>=60 ||
         !std::isfinite(ss) || !std::isfinite(es) || ss<0 || ss>=60 || es<0 || es>=60) return;
+    last_cue = pending;
     const double start = sh*3600.0+sm*60+ss, end = eh*3600.0+em*60+es;
     if (end <= start || start < watermark) return;
     auto text = pending.substr(consumed);
@@ -149,8 +163,13 @@ unsigned effectiveThreadCount(const CaptionOptions &options) {
 
 } // namespace
 
+#if defined(WAM_NATIVE_TEST_SEAMS)
+std::chrono::nanoseconds detail::captionWatchdogNow() { return watchdogNow(); }
+#endif
+
 std::vector<std::string> captionAudioArguments(const fs::path &input,
-                                               const fs::path &wav) {
+                                               const fs::path &wav,
+                                               int audio_track) {
   return {"-hide_banner",
           "-loglevel",
           "error",
@@ -159,8 +178,12 @@ std::vector<std::string> captionAudioArguments(const fs::path &input,
           "-i",
           pathArgument(input),
           "-map",
-          "0:a:0",
+          "0:a:" + std::to_string(audio_track),
           "-vn",
+          // A WAV has no timestamps: fill a late start and any gap with
+          // silence, or every later caption is early by the missing time.
+          "-af",
+          "aresample=async=1:first_pts=0",
           "-ar",
           "16000",
           "-ac",
@@ -320,6 +343,7 @@ ProcessResult runProcess(const fs::path &executable,
   drainWindowsPipe(output_read, result.output, &monitor);
     drainWindowsPipe(diagnostic_read, result.output);
   monitor.finish();
+  result.last_cue = std::move(monitor.last_cue);
   DWORD exit_code = static_cast<DWORD>(-1);
   GetExitCodeProcess(process.hProcess, &exit_code);
   result.exit_code = static_cast<int>(exit_code);
@@ -438,6 +462,7 @@ ProcessResult runProcess(const fs::path &executable,
   drainPosixPipe(output_pipe[0], result.output, &monitor);
   drainPosixPipe(diagnostic_pipe[0], result.output);
   monitor.finish();
+  result.last_cue = std::move(monitor.last_cue);
   close(output_pipe[0]);
   struct CaptionExit {
     ProcessResult& result;
@@ -479,6 +504,28 @@ ProcessResult runProcess(const fs::path &executable,
 
 #endif
 
+// whisper-cli exits zero even when writing its SRT failed (a full disk), so
+// the file is only trusted once it ends with the last cue whisper printed:
+// "[HH:MM:SS.mmm --> HH:MM:SS.mmm]  text" on stdout, the same times with
+// commas, then the text, in the SRT.
+bool srtEndsWithCue(const fs::path &srt, const std::string &cue) {
+  const auto close = cue.find(']');
+  std::string times = cue.substr(1, close - 1);
+  std::replace(times.begin(), times.end(), '.', ',');
+  std::string text = cue.substr(close + 1);
+  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())))
+    text.pop_back();
+  text.erase(0, text.find_first_not_of(" \t"));
+  std::ifstream stream(srt, std::ios::binary);
+  std::string contents{std::istreambuf_iterator<char>(stream), {}};
+  std::erase(contents, '\r');
+  auto found = contents.rfind(times + '\n');
+  if (found == std::string::npos || contents.back() != '\n') return false;
+  found = contents.find_first_not_of(" \t", found + times.size() + 1);
+  return found != std::string::npos &&
+         contents.compare(found, text.size(), text) == 0;
+}
+
 class WhisperCaptionBackend final : public CaptionBackend {
 public:
   WhisperCaptionBackend(CaptionTools tools, CaptionOptions options)
@@ -502,8 +549,10 @@ public:
         auto cpu = options_; cpu.use_gpu = false;
         result = runProcess(tools_.whisper,captionWhisperArguments(tools_.model,wav,base,cpu),cancellation_,{0,events});
       }
-      return CaptionBackendResult{result.launched && result.exit_code == 0 && !result.cancelled,
-                                  processFailure("whisper.cpp",result)};
+      const bool exited = result.launched && result.exit_code == 0 && !result.cancelled;
+      if (exited && !result.last_cue.empty() && !srtEndsWithCue(staging,result.last_cue))
+        return CaptionBackendResult{false,kCaptionsCutOff};
+      return CaptionBackendResult{exited,processFailure("whisper.cpp",result)};
     });
     auto future = task.get_future();
     worker_ = std::thread(std::move(task));
@@ -602,7 +651,7 @@ std::uint64_t processIdentifier() {
 #endif
 }
 
-bool reserveFileExclusively(const fs::path &path) {
+bool reserveFileExclusively(const fs::path &path, [[maybe_unused]] int mode) {
 #ifdef _WIN32
   const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
                                   CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -611,7 +660,7 @@ bool reserveFileExclusively(const fs::path &path) {
   CloseHandle(file);
   return true;
 #else
-  const int file = open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+  const int file = open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY, mode);
   if (file < 0)
     return false;
   close(file);
@@ -620,7 +669,7 @@ bool reserveFileExclusively(const fs::path &path) {
 }
 
 std::optional<fs::path> reserveUniqueFile(const fs::path &directory,
-                                          const char *suffix) {
+                                          const char *suffix, int mode) {
   static std::atomic<std::uint64_t> sequence{0};
   std::random_device random;
   for (int attempt = 0; attempt < 100; ++attempt) {
@@ -630,10 +679,10 @@ std::optional<fs::path> reserveUniqueFile(const fs::path &directory,
     const auto entropy =
         (static_cast<std::uint64_t>(random()) << 32) ^ random();
     std::ostringstream name;
-    name << "wam-caption-" << processIdentifier() << '-' << std::hex
+    name << ".wam-caption-" << processIdentifier() << '-' << std::hex
          << (stamp ^ entropy ^ count) << suffix;
     const fs::path candidate = directory / name.str();
-    if (reserveFileExclusively(candidate))
+    if (reserveFileExclusively(candidate, mode))
       return candidate;
   }
   return std::nullopt;
@@ -641,7 +690,8 @@ std::optional<fs::path> reserveUniqueFile(const fs::path &directory,
 
 class RemoveFileOnExit {
 public:
-  explicit RemoveFileOnExit(fs::path path) : path_(std::move(path)) {}
+  explicit RemoveFileOnExit(fs::path path)
+      : path_(std::move(path)), record_(path_) {}
   ~RemoveFileOnExit() {
     std::error_code ignored;
     if (!path_.empty())
@@ -652,6 +702,7 @@ public:
 
 private:
   fs::path path_;
+  JobRecord record_;
 };
 
 bool fileHasVisibleContent(const fs::path &file) {
@@ -670,82 +721,6 @@ bool fileHasVisibleContent(const fs::path &file) {
     }
   }
   return false;
-}
-
-bool commitCaptionFile(const fs::path &staging, const fs::path &destination,
-                       bool overwrite, std::string *error) {
-  if (error)
-    error->clear();
-  if (!fileHasVisibleContent(staging)) {
-    if (error)
-      *error = "The generated caption staging file is empty or unreadable.";
-    return false;
-  }
-
-  std::error_code path_error;
-  const auto staging_parent =
-      fs::weakly_canonical(staging.parent_path(), path_error);
-  if (path_error) {
-    if (error)
-      *error = path_error.message();
-    return false;
-  }
-  path_error.clear();
-  const auto absolute_destination = fs::absolute(destination, path_error);
-  if (path_error) {
-    if (error)
-      *error = path_error.message();
-    return false;
-  }
-  path_error.clear();
-  const auto destination_parent =
-      fs::weakly_canonical(absolute_destination.parent_path(), path_error);
-  if (path_error || staging_parent != destination_parent) {
-    if (error) {
-      *error = path_error
-                   ? path_error.message()
-                   : "Caption staging and destination must share a folder.";
-    }
-    return false;
-  }
-
-#ifdef _WIN32
-  const DWORD flags =
-      MOVEFILE_WRITE_THROUGH | (overwrite ? MOVEFILE_REPLACE_EXISTING : 0);
-  if (!MoveFileExW(staging.c_str(), absolute_destination.c_str(), flags)) {
-    if (error) {
-      *error = std::error_code(static_cast<int>(GetLastError()),
-                               std::system_category())
-                   .message();
-    }
-    return false;
-  }
-#else
-  if (overwrite) {
-    // staging lives beside the destination, so rename is a single atomic
-    // replacement: observers see either the complete old SRT or the complete
-    // new one, never a partially copied file.
-    fs::rename(staging, absolute_destination, path_error);
-    if (path_error) {
-      if (error)
-        *error = path_error.message();
-      return false;
-    }
-  } else {
-    // link() is an atomic create-if-absent operation. It preserves the
-    // no-overwrite promise even if another process creates the destination
-    // between validation and commit.
-    if (::link(staging.c_str(), absolute_destination.c_str()) != 0) {
-      if (error)
-        *error = std::error_code(errno, std::generic_category()).message();
-      return false;
-    }
-    // The destination now references the complete staged inode. Failure to
-    // remove the temporary name is harmless; RemoveFileOnExit retries it.
-    (void)::unlink(staging.c_str());
-  }
-#endif
-  return true;
 }
 
 } // namespace
@@ -918,6 +893,7 @@ void CaptionService::run(
       return;
     }
     request.input = absolutePath(request.input);
+    std::optional<KeepAwake> awake(std::in_place);
     if (const auto error = validateNonEmptyFile(request.input, "Input media")) {
       fail(*error);
       return;
@@ -929,9 +905,14 @@ void CaptionService::run(
       fail("Choose where to save the captions.");
       return;
     }
-    if (lowerExtension(request.output_srt) != ".srt")
+    // Only the file that was asked about may be replaced: the one at the
+    // chosen name, as it is now.
+    const bool chosen_name = lowerExtension(request.output_srt) == ".srt";
+    if (!chosen_name)
       request.output_srt += ".srt";
     request.output_srt = absolutePath(request.output_srt);
+    const auto replaces =
+        chosen_name ? lastWritten(request.output_srt) : std::nullopt;
     {
       std::lock_guard lock(status_mutex_);
       status_.output_srt = request.output_srt;
@@ -981,6 +962,12 @@ void CaptionService::run(
       }
       std::vector<CaptionSegment> snapshot;
       { std::lock_guard lock(status_mutex_);
+      if (audio_seconds_ > 0) {
+        const auto done = std::clamp(segment.end / audio_seconds_, 0.0, 1.0);
+        status_.progress = 0.35f + 0.55f * static_cast<float>(done);
+        status_.message.resize(std::min(status_.message.size(), status_.message.find(" (")));
+        status_.message += " (" + std::to_string(static_cast<int>(done * 100)) + "%)";
+      }
       reviseCaptionSegments(status_.segments,std::move(segment));
       // UI snapshot is bounded; the backend retains final SRT content.
       if (status_.segments.size()>512) status_.segments.erase(status_.segments.begin());
@@ -1005,7 +992,6 @@ void CaptionService::run(
       auto caps = awaitBackend(query,*apple_);
       bool consent = false;
       if (caps.available && caps.needs_download && !download_asked_ && !cancellation.requested()) {
-        download_asked_ = true;
         {
           std::lock_guard lock(status_mutex_);
           status_.download_locale = caps.locale;
@@ -1013,12 +999,16 @@ void CaptionService::run(
         update(CaptionStage::AwaitingDownloadConsent,0.05f,
           "Apple Speech needs a one-time on-device language download (size unknown).");
         {
+          awake.reset();  // An unanswered question is not work.
           std::unique_lock download_lock(download_mutex_);
           download_changed_.wait(download_lock, [&] {
             return download_reply_ != DownloadReply::Pending ||
                    cancellation.requested();
           });
           consent = download_reply_ == DownloadReply::Consent;
+          // A job cancelled at the question has not had its answer.
+          download_asked_ = download_reply_ != DownloadReply::Pending;
+          awake.emplace();
         }
         {
           // The answer ends the consent stage; the run is back to resolving
@@ -1075,7 +1065,7 @@ void CaptionService::run(
       fail("The system temporary folder is unavailable.");
       return;
     }
-    const auto wav = reserveUniqueFile(temp_directory, ".wav");
+    const auto wav = reserveUniqueFile(temp_directory, ".wav", 0600);
     if (!wav) {
       fail("Could not reserve a temporary audio file.");
       return;
@@ -1085,7 +1075,7 @@ void CaptionService::run(
     update(CaptionStage::ExtractingAudio, 0.12f,
            "Preparing clean speech audio with FFmpeg…");
     const auto extraction = runProcess(
-        request.tools.ffmpeg, captionAudioArguments(request.input, *wav),
+        request.tools.ffmpeg, captionAudioArguments(request.input, *wav, request.audio_track),
         cancellation);
     if (extraction.cancelled) {
       cancelled();
@@ -1093,8 +1083,31 @@ void CaptionService::run(
     }
     if (stopIfRequested())
       return;
+    // tests/caption_extraction_test.cpp pins the wording of these messages.
+    const auto logged = [&](const char *text) {
+      return extraction.output.find(text) != std::string::npos;
+    };
+    if (request.audio_track == 0 && logged("matches no streams")) {
+      fail("This file has no audio track, so there is nothing to caption.");
+      return;
+    }
     if (!extraction.launched || extraction.exit_code != 0) {
       fail(processFailure("FFmpeg", extraction));
+      return;
+    }
+    // FFmpeg exits zero when it could not read the source to its end, and only
+    // its log says so. -xerror would also refuse a whole file for one damaged
+    // audio frame.
+    if (logged("Error during demuxing")) {
+      fail("The media file could not be read to the end, so no captions were "
+           "saved. Check that its drive is still connected.");
+      return;
+    }
+    const bool cut_short =
+        logged(": partial file") || logged("File ended prematurely");
+    if (cut_short && replaces) {
+      fail("The media file is cut short, so new captions would stop early. The "
+           "existing captions were kept.");
       return;
     }
     if (!fileHasVisibleContent(*wav)) {
@@ -1104,7 +1117,8 @@ void CaptionService::run(
       return;
     }
 
-    const auto staged_srt = reserveUniqueFile(output_directory, ".srt");
+    // This becomes the saved file, so the usual permissions apply.
+    const auto staged_srt = reserveUniqueFile(output_directory, ".srt", 0666);
     if (!staged_srt) {
       fail("Could not create a temporary caption file in: " +
            output_directory.string());
@@ -1114,6 +1128,10 @@ void CaptionService::run(
 
     update(CaptionStage::Transcribing, 0.35f,
            useApple ? "Apple Speech: generating captions on device…" : (request.options.use_gpu ? "Whisper Metal: generating captions locally…" : "Whisper CPU: generating captions locally…"));
+    {
+      std::lock_guard lock(status_mutex_);
+      audio_seconds_ = static_cast<double>(fs::file_size(*wav)) / (16000 * 2);
+    }
     WhisperCaptionBackend whisperBackend(request.tools,request.options);
     CaptionBackend& backend = useApple ? *apple_ : static_cast<CaptionBackend&>(whisperBackend);
     if (!useApple) { auto ready = backend.prepare(false, {}); ready.get(); }
@@ -1145,19 +1163,32 @@ void CaptionService::run(
       return;
 
     std::string commit_error;
-    if (!commitCaptionFile(*staged_srt, request.output_srt,
-                           request.options.overwrite, &commit_error)) {
+    const auto saved = saveStagedFile(*staged_srt, request.output_srt, replaces,
+                                      &commit_error);
+    if (saved.empty()) {
       fail("Could not safely save captions to " + request.output_srt.string() +
            ": " + commit_error);
       return;
     }
-    if (!fileHasVisibleContent(request.output_srt)) {
+    if (!fileHasVisibleContent(saved)) {
       fail("The caption file could not be verified after saving: " +
-           request.output_srt.string());
+           saved.string());
       return;
     }
-    if (request.committed) request.committed(request.output_srt);
-    complete(request.output_srt);
+    if (saved != request.output_srt) {
+      std::lock_guard lock(status_mutex_);
+      status_.warning = "Captions saved as " + saved.filename().string() +
+                        ", because another " +
+                        request.output_srt.filename().string() + " is there now.";
+    }
+    if (cut_short) {
+      std::lock_guard lock(status_mutex_);
+      status_.warning += (status_.warning.empty() ? "" : " ") +
+                         std::string("Captions saved, but the media file is cut "
+                                     "short, so they stop early.");
+    }
+    if (request.committed) request.committed(saved);
+    complete(saved);
   } catch (const fs::filesystem_error &exception) {
     fail(std::string("Caption file error: ") + exception.what());
   } catch (const std::exception &exception) {

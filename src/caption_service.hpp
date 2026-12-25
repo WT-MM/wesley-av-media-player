@@ -3,6 +3,7 @@
 #include "cancellation.hpp"
 #include "caption_backend.hpp"
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -66,6 +67,8 @@ struct CaptionOptions {
 struct CaptionRequest {
   std::filesystem::path input;
   std::filesystem::path output_srt;
+  // Which of the input's audio tracks to caption, counted from zero.
+  int audio_track = 0;
   CaptionTools tools;
   CaptionOptions options;
   // Worker-only callbacks. Consumers must queue/coalesce delivery to the UI.
@@ -100,6 +103,8 @@ struct CaptionStatus {
   bool retired = false;
   std::string message;
   std::string error;
+  // Set with a successful request whose captions are not all they seem.
+  std::string warning;
   CaptionEngine engine = CaptionEngine::Whisper;
   unsigned engine_preparations = 0;
   std::string download_locale;
@@ -118,7 +123,8 @@ struct CaptionStatus {
 // The argument vectors CaptionService executes directly, without a command
 // shell, so user paths cannot become shell syntax.
 std::vector<std::string> captionAudioArguments(const std::filesystem::path &input,
-                                               const std::filesystem::path &wav);
+                                               const std::filesystem::path &wav,
+                                               int audio_track = 0);
 std::vector<std::string>
 captionWhisperArguments(const std::filesystem::path &model,
                         const std::filesystem::path &wav,
@@ -168,6 +174,8 @@ private:
   std::mutex download_mutex_;
   std::condition_variable download_changed_;
   DownloadReply download_reply_ = DownloadReply::Pending;
+  // Length of the extracted audio, for the progress of its transcription.
+  double audio_seconds_ = 0;
   // The download prompt is shown at most once per service.
   bool download_asked_ = false;
 };
@@ -177,6 +185,7 @@ namespace detail {
 // Added to the GPU watchdog's clock, so a test can expire the no-progress
 // window after a known event instead of racing a real child's startup.
 inline std::atomic<std::int64_t> captionWatchdogClockSkewMs{0};
+std::chrono::nanoseconds captionWatchdogNow();
 } // namespace detail
 #endif
 

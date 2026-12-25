@@ -44,6 +44,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <csignal>
 #include <memory>
 #include <vector>
 #include <utility>
@@ -820,6 +821,27 @@ constexpr Verb kVerbs[] = {
          if (!path.isEmpty()) window->controller()->generateCaptionsTo(QUrl::fromLocalFile(path));
        }
      }},
+    // jobdialog:<i>:<stop|keep|Key>: click a button of the "stop the running
+    // job?" dialog, or send the window that key (e.g. Return).
+    {QLatin1StringView("jobdialog"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       const QString answer = c.fields.value(2);
+       if (answer == QLatin1String("stop") || answer == QLatin1String("keep")) {
+         QObject *button = window->qmlRoot()->findChild<QObject *>(answer + QStringLiteral("JobsButton"));
+         if (button == nullptr || !QMetaObject::invokeMethod(button, "click"))
+           qCritical().noquote() << "WAM_TEST_WINDOW_SCRIPT: no job dialog to answer";
+         return;
+       }
+       QWindowSystemInterface::handleFocusWindowChanged<QWindowSystemInterface::SynchronousDelivery>(window->window());
+       for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+         QKeyEvent event(type, QKeySequence::fromString(answer)[0].key(), Qt::NoModifier);
+         QCoreApplication::sendEvent(window->window(), &event);
+       }
+     }},
+    // sessionquit: the quit macOS sends at logout. raise:<n>: signal <n>.
+    {QLatin1StringView("sessionquit"), [](const VerbContext &) { macos_window_chrome::sendSessionEndQuitForTest(); }},
+    {QLatin1StringView("raise"), [](const VerbContext &c) { std::raise(c.fields.value(1).toInt()); }},
     // menu: one WAM_TEST_MENU line per top-level menu, read off the real
     // Qt.labs.platform menu bar (a screenshot cannot see an auto-hidden bar).
     {QLatin1StringView("menu"), [](const VerbContext &c) { reportMenus(c.windows); }},
@@ -1615,6 +1637,7 @@ bool loadTestSeams() {
       seams.captionAppearance.insert(key, value);
   }
   seams.quitThroughMenu = qEnvironmentVariable("WAM_TEST_QUIT_MODE") == QStringLiteral("menu");
+  seams.jobPrompt = wamEnvironmentTruth("WAM_TEST_JOB_PROMPT");
   ScriptParser parser;
   for (const QString &option : qEnvironmentVariable("WAM_TEST_ACCESSIBILITY_DISPLAY").split(QLatin1Char(','), Qt::SkipEmptyParts)) {
     static const QStringList known{QStringLiteral("reduceMotion"), QStringLiteral("reduceTransparency"),
