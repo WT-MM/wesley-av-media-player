@@ -872,6 +872,7 @@ private:
   // it. Idempotent and cheap to call again; it does nothing when the route and
   // the media have not changed since the last successful build.
   void refreshSubtitleSources() override;
+  void applySubtitleTrack(int id);
   void refreshEngineChapters() override;
   void updateCurrentChapter();
   void checkAbLoop();

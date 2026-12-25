@@ -1979,20 +1979,20 @@ void PlayerController::refreshSubtitleSources() {
     return;
   }
   if (same_media && !had_selection) {
-    selectSubtitleTrack(SubtitleSources::kOffId);
+    applySubtitleTrack(SubtitleSources::kOffId);
   } else if (same_media && previous_source.origin != SubtitleSources::Origin::Embedded) {
     int id = SubtitleSources::kOffId;
     for (const auto &track : subtitles_->sources())
       if (track.origin == previous_source.origin && track.filePath == previous_source.filePath)
         id = track.id;
-    selectSubtitleTrack(id);
+    applySubtitleTrack(id);
   } else if (previousEmbedded >= 0) {
     int ordinal = 0;
     int id = SubtitleSources::kOffId;
     for (const auto &track : subtitles_->sources())
       if (track.origin == SubtitleSources::Origin::Embedded && ordinal++ == previousEmbedded)
         id = track.id;
-    selectSubtitleTrack(id);
+    applySubtitleTrack(id);
   } else {
     applySubtitleDefaultPolicy();
   }
@@ -2150,11 +2150,17 @@ void PlayerController::recheckPausedSubtitle(quint64 selection, std::chrono::mil
 
 void PlayerController::selectSubtitleTrack(int id) {
   ++subtitle_selection_revision_;
+  if (pending_memory_)
+    pending_memory_->closed_captions = false; // This choice supersedes it.
+  applySubtitleTrack(id);
+}
+
+// Without the marks of a choice: a list rebuilt for another route, or for the
+// same file opened again, puts back the selection it had.
+void PlayerController::applySubtitleTrack(int id) {
   replaced_subtitle_.reset();
   if (!subtitles_)
     return;
-  if (pending_memory_)
-    pending_memory_->closed_captions = false; // This choice supersedes it.
   const SubtitleSources::Source *source = subtitles_->find(id);
   if (source == nullptr)
     id = SubtitleSources::kOffId;

@@ -40,6 +40,7 @@ public:
     controller.updateVideoFacts({size.width(), 1}, {size.height(), 1}, false);
   }
   static void refreshSubtitles(PlayerController &controller) { controller.refreshSubtitleSources(); }
+  static void listBuiltByMpv(PlayerController &controller) { controller.subtitle_list_built_->native = false; }
   static void setOpening(PlayerController &controller, const QUrl &source) {
     controller.setMediaPhase(PlayerController::MediaOpening{source});
   }
@@ -213,6 +214,19 @@ int checkSidecarDiscovery() {
     controller.loadSubtitleFile(QUrl::fromLocalFile(dir.filePath("broken.srt")));
     CHECK(processUntil([&] { return !controller.lastError().isEmpty(); }));
     CHECK(tracks.activeId() == chosen);
+  }
+  // The list is rebuilt for another route while the folder is being read. Putting
+  // the selection back is not the user's choice: the sidecar is still selected.
+  {
+    wam::qt::PlayerController controller;
+    Access::install(controller, std::make_unique<wam::qt::RecordingNativeEngine>());
+    const auto &tracks = Access::subtitles(controller);
+    Access::load(controller, QUrl::fromLocalFile(dir.filePath("movie.mp4")), {64, 36});
+    Access::refreshSubtitles(controller);
+    Access::listBuiltByMpv(controller);
+    Access::refreshSubtitles(controller);
+    CHECK(processUntil([&] { return tracks.sources().size() == 1; }));
+    CHECK(tracks.activeId() == tracks.sources().front().id);
   }
   // Files dropped with the media win over its own sidecar, also when the same
   // media is dropped again while its folder is still being read.
