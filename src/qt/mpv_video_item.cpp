@@ -5,10 +5,7 @@
 #include "player_core_p.hpp"
 
 #if defined(Q_OS_MACOS)
-#include "qt/macos/mpv_metal_texture_node.hpp"
 #include "qt/macos/qt_gl_video_item.hpp"
-
-#include <QOffscreenSurface>
 #endif
 
 #include <QOpenGLContext>
@@ -143,18 +140,6 @@ void MpvVideoItem::setController(PlayerController* controller) {
   if (controller_) controller_->detachVideoItem(this);
   controller_ = controller;
   if (controller_) controller_->attachVideoItem(this);
-#if defined(Q_OS_MACOS)
-  // Under Metal the node learns whether mpv may still draw only when it
-  // syncs, and the native layer route deliberately stops updating this item.
-  // Re-sync on every change that can end (or start) mpv presentation, so the
-  // renderer is released in the very next frame rather than whenever the
-  // chrome next repaints.
-  if (controller_ && QQuickWindow::graphicsApi() == QSGRendererInterface::Metal)
-    for (auto signal : {&PlayerController::sourceChanged,
-                        &PlayerController::loadingChanged,
-                        &PlayerController::hasMediaChanged})
-      connect(controller_, signal, this, [this] { update(); });
-#endif
   emit controllerChanged();
   update();
 }
@@ -162,20 +147,6 @@ void MpvVideoItem::setController(PlayerController* controller) {
 #if defined(Q_OS_MACOS)
 macos::QtGlVideoItem& MpvVideoItem::nativeVideoItem() noexcept {
   return *native_video_item_;
-}
-
-void MpvVideoItem::itemChange(ItemChange change, const ItemChangeData& value) {
-  QQuickItem::itemChange(change, value);
-  // The Metal route renders libmpv in a private OpenGL context, which needs a
-  // surface to be current on; QOffscreenSurface must be created on the GUI
-  // thread. Shared with the render node and deleted back on this thread, so
-  // the node can still release mpv's renderer after this item is gone.
-  if (change == ItemSceneChange && value.window != nullptr && !metal_gl_surface_ &&
-      QQuickWindow::graphicsApi() == QSGRendererInterface::Metal) {
-    metal_gl_surface_.reset(new QOffscreenSurface, [](QOffscreenSurface* s) { s->deleteLater(); });
-    metal_gl_surface_->setFormat(QSurfaceFormat::defaultFormat());
-    metal_gl_surface_->create();
-  }
 }
 
 void MpvVideoItem::geometryChange(const QRectF& new_geometry,
@@ -188,17 +159,6 @@ void MpvVideoItem::geometryChange(const QRectF& new_geometry,
 
 QSGNode* MpvVideoItem::updatePaintNode(QSGNode* old_node,
                                        UpdatePaintNodeData*) {
-#if defined(Q_OS_MACOS)
-  QQuickWindow* const quick = window();
-  if (quick != nullptr && quick->rendererInterface()->graphicsApi() ==
-                              QSGRendererInterface::Metal) {
-    PlayerController* controller = controller_.data();
-    return updateMpvMetalNode(
-        old_node, controller ? controller->coreForRendering() : nullptr, quick,
-        metal_gl_surface_, boundingRect(),
-        controller && controller->needsRenderContext());
-  }
-#endif
   auto* node = static_cast<MpvRenderNode*>(old_node);
   if (!node) node = new MpvRenderNode;
   PlayerController *controller = controller_.data();

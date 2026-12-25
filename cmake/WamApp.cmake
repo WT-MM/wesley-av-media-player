@@ -246,14 +246,11 @@ if(APPLE)
   # texture mapping lives in its opt-in archive below so the OpenGL route does
   # not acquire Metal merely by retaining decoded-frame leases.
 
-  find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
   add_library(wam_macos_native_qt_tracked STATIC
     src/qt/macos/native_qt_gl_output.hpp
     src/qt/macos/native_qt_gl_output.mm
     src/qt/macos/qt_gl_video_item.hpp
-    src/qt/macos/qt_gl_video_item.mm
-    src/qt/macos/mpv_metal_texture_node.hpp
-    src/qt/macos/mpv_metal_texture_node.mm)
+    src/qt/macos/qt_gl_video_item.mm)
   target_include_directories(wam_macos_native_qt_tracked PUBLIC src)
   target_compile_features(wam_macos_native_qt_tracked PUBLIC cxx_std_20)
   target_compile_definitions(wam_macos_native_qt_tracked PRIVATE
@@ -269,13 +266,7 @@ if(APPLE)
       Qt6::Gui
       Qt6::Quick
     PRIVATE
-      # mpv_metal_texture_node.mm drives PlayerCore's render API and reads
-      # QRhi::FramesInFlight (rhi/qrhi.h ships with GuiPrivate).
-      wam_mpv_headers
-      Qt6::GuiPrivate
       "${WAM_OPENGL_FRAMEWORK}"
-      "${WAM_METAL_FRAMEWORK}"
-      "${WAM_IOSURFACE_FRAMEWORK}"
       "-framework AVFoundation"
       "-framework QuartzCore"
       # CIFilter, for the Vivid boost's exposure filter on the display layer

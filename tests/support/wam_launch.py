@@ -37,12 +37,6 @@ def seam_env(home, run_id=None, asset_sha256='0' * 64, candidate_id='1' * 64, **
                WAM_TEST_BACKGROUND='1', WAM_TEST_MUTED='1',
                WAM_TEST_GEOMETRY=os.environ.get('WAM_TEST_GEOMETRY', '480x270+2400+1000'),
                WAM_TEST_ALL_WINDOW_GEOMETRY='1')
-    # The suite's second scene-graph configuration (tests/CMakeLists.txt, label
-    # `metal`) selects the route through this CTest-only name, so a stray
-    # WAM_SCENEGRAPH_API in a developer's shell still cannot change a run.
-    # An explicit WAM_SCENEGRAPH_API in `extra` wins.
-    if os.environ.get('CTEST_WAM_SCENEGRAPH_API'):
-        env['WAM_SCENEGRAPH_API'] = os.environ['CTEST_WAM_SCENEGRAPH_API']
     env.update({key: str(value) for key, value in extra.items()})
     parked = os.environ.get('WAM_TEST_GEOMETRY')
     if parked and '+' in parked and os.environ.get('WAM_TEST_ALL_WINDOW_GEOMETRY') == '1':

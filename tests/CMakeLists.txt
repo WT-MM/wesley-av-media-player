@@ -1413,7 +1413,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop subdelay subdrop openseek playseek metal metalstress metalcover)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop subdelay subdrop openseek playseek)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
@@ -1421,17 +1421,6 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
     # The harness bounds every launch (and samples a hung one), so a hang
     # fails there with evidence well before this backstop.
     set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE LABELS gui)
-    # The same case on the Metal scene graph (WAM_SCENEGRAPH_API=metal), so
-    # both routes stay exercised while OpenGL is the default. The metal* cases
-    # already run both routes themselves.
-    if(NOT ui_case MATCHES "^metal")
-      add_test(NAME ui_metal_${ui_case}
-        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
-          --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
-          --output "${PROJECT_BINARY_DIR}/ui-evidence/metal-${ui_case}")
-      set_tests_properties(ui_metal_${ui_case} PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE
-        LABELS "gui;metal" ENVIRONMENT CTEST_WAM_SCENEGRAPH_API=metal)
-    endif()
   endforeach()
 endif()
 
@@ -1480,11 +1469,6 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/startup_launch_test.py"
       "$<TARGET_BUNDLE_DIR:wam>" --ffmpeg "${WAM_TEST_FFMPEG}")
   set_tests_properties(macos_startup_launch PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS gui)
-  add_test(NAME macos_startup_launch_metal
-    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/startup_launch_test.py"
-      "$<TARGET_BUNDLE_DIR:wam>" --ffmpeg "${WAM_TEST_FFMPEG}")
-  set_tests_properties(macos_startup_launch_metal PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE
-    LABELS "gui;metal" ENVIRONMENT CTEST_WAM_SCENEGRAPH_API=metal)
 endif()
 
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO)
