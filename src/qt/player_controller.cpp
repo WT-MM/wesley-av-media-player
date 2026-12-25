@@ -2102,6 +2102,27 @@ int PlayerController::previousChapter() {
       media::chapters::previousChapterIndex(chapters_->starts(), position_));
 }
 
+// A paused mpv looks for a newly selected track's line once, and stays blank
+// until playback resumes if its demuxer had not read that far yet. Selecting
+// the track again makes it look again (a seek would too, but can land on the
+// next key frame). Between two cues there is no line to find: hence `tries`.
+void PlayerController::recheckPausedSubtitle(quint64 selection, int tries) {
+  QTimer::singleShot(100, this, [this, selection, tries] {
+    if (selection != subtitle_selection_revision_ || !paused_ || loading() || nativeRouteActive() ||
+        !subtitles_)
+      return;
+    const auto *source = subtitles_->find(subtitles_->activeId());
+    if (!source || source->mpvSid <= 0)
+      return;
+    if (mpv_subtitle_text_.isEmpty()) {
+      mpv_.selectSubtitleTrack(0);
+      mpv_.selectSubtitleTrack(source->mpvSid);
+    }
+    if (tries > 1)
+      recheckPausedSubtitle(selection, tries - 1);
+  });
+}
+
 void PlayerController::selectSubtitleTrack(int id) {
   ++subtitle_selection_revision_;
   replaced_subtitle_.reset();
@@ -2126,9 +2147,13 @@ void PlayerController::selectSubtitleTrack(int id) {
       mpv_.selectSubtitleTrack(0);
   } else if (source->mpvSid > 0) {
     // Compatibility route: mpv owns selection and timing; the overlay is fed
-    // by the sub-text observation.
+    // by the sub-text observation. That reports changes only, so the line it
+    // last gave stands until it says otherwise: after a quick Off and back it
+    // has nothing new to say.
     mpv_.selectSubtitleTrack(source->mpvSid, source->isBitmap());
-    publishSubtitleText({});
+    publishSubtitleText(source->isBitmap() ? QString() : mpv_subtitle_text_);
+    if (paused_ && source->origin == SubtitleSources::Origin::Embedded && !source->isBitmap())
+      recheckPausedSubtitle(subtitle_selection_revision_, 5);
   } else {
     // Native route: this process reads the cues, off the playback graph.
     publishSubtitleText({});
@@ -2969,6 +2994,7 @@ void PlayerController::applyObservedSubtitleText(const QString &text) {
   // The compatibility route's feed into the shared overlay. mpv reports the
   // line with its own markup already resolved, so nothing here has to
   // re-parse ASS or SRT: that work only exists on the native route.
+  mpv_subtitle_text_ = text;
   if (subtitles_ && subtitles_->activeIsGenerated())
     return;
   const auto *source = subtitles_ ? subtitles_->find(subtitles_->activeId()) : nullptr;

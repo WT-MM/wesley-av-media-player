@@ -857,6 +857,7 @@ private:
   void buildNativeSubtitleSources();
   void applySubtitleDefaultPolicy();
   void publishSubtitleText(const QString &text);
+  void recheckPausedSubtitle(quint64 selection, int tries);
   // Re-evaluates the on-screen line for the current position. Only the native
   // route needs this; on the compatibility route mpv pushes the text instead.
   void updateSubtitleForPosition();
@@ -1089,6 +1090,7 @@ private:
   // at creation.
   std::shared_ptr<media::captions::LiveCaptionFeed> caption_feed_;
   QString subtitle_text_;
+  QString mpv_subtitle_text_; // What mpv last reported, shown or not.
   QString subtitle_bitmap_source_;
   double subtitle_bitmap_x_{0.0};
   double subtitle_bitmap_y_{0.0};

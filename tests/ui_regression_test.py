@@ -52,6 +52,7 @@ def run(name, source, script, ms=6500, expect=0, home=None, **extra):
     samples = [r for r in wam_launch.records((out/'samples.jsonl').read_text()) if r['record'] == 'playback_sample'] \
         if (out/'samples.jsonl').exists() else []
     print(name, json.dumps(of(reports, 'test_window')), 'log=' + str(out/'stderr.log'), flush=True)
+    check(not of(reports, 'test_await', reached=0), f"{name} never reached {of(reports, 'test_await', reached=0)}")
     return log, reports, samples
 
 def of(reports, record, **match):
@@ -796,23 +797,37 @@ elif case == 'trackmatrix':
         audio_count = 3 if mkv else 2
         sub_count = 3 if mkv else int(clip.suffix == '.mp4')
         for route in ('native', 'mpv'):
-            # Inject a native refusal to run the identical bytes through mpv.
-            prefix = 'nativefail:0@1400,' if route == 'mpv' else ''
-            steps = ['pause:0@1800', 'gototime:0:6@100', 'report@700', 'menu@1',
-                     'stagekey:0:A@10', 'layout:0@1', 'report@800', 'menu@1']
+            # Every step waits for the state it needs, so a loaded machine is
+            # slower here but not different.
+            steps = ['await:0:playing@100']
+            if route == 'mpv':
+                # Inject a native refusal to run the identical bytes through mpv.
+                steps += ['nativefail:0@1', 'await:0:nativeRoute=false@1', 'await:0:playing@1']
+            steps += ['pause:0@1', 'await:0:paused=true@1', 'gototime:0:6@1',
+                      f'await:0:audioTracks={audio_count}@1', f'await:0:subtitleTracks={sub_count}@1',
+                      'await:0:settled@1']
+            if sub_count:
+                steps += [f"await:0:subtitleText={'Signs' if mkv else 'Dialogue'}@1"]
+            steps += ['report@1', 'menu@1', 'stagekey:0:A@10', 'layout:0@1',
+                      'await:0:activeAudioTrack=1@1', 'await:0:settled@1', 'report@1', 'menu@1']
             if clip.suffix == '.mp4':
-                steps += ['stagekey:0:S@10', 'report@120',
-                          'stagekey:0:S@10', 'report@300']
+                steps += ['stagekey:0:S@10', 'await:0:subtitleText=@1', 'report@1',
+                          'stagekey:0:S@10', 'await:0:subtitleText=Dialogue@1', 'report@1',
+                          # Off and back before mpv has said a word about it.
+                          'stagekey:0:S@10', 'stagekey:0:S@0', 'await:0:subtitleText=Dialogue@100',
+                          'await:0:settled@1']
             if mkv:
-                steps += ['stagekey:0:S@10', 'report@400', 'stagekey:0:S@10',
-                          'report@200', 'stagekey:0:S@10', 'report@200']
-            if mkv:
-                for marker, after in [('pgs', 'report@400'), ('off', 'report@200')]:
-                    steps.insert(steps.index(after) + 1, f'grab:0:{root}/{route}-{marker}.png@20')
-            steps += ['play:0@20', 'stagekey:0:A@1', 'report@1200']
+                # mpv says nothing when a paused picture has been redrawn with
+                # its new bitmap; the grabs are the one wait left on the clock.
+                steps += ['stagekey:0:S@10', 'await:0:settled@1',
+                          *(['await:0:subtitleBitmapVisible=true@1'] if route == 'native' else []),
+                          'report@400', f'grab:0:{root}/{route}-pgs.png@600',
+                          'stagekey:0:S@10', 'await:0:settled@1', 'report@200', f'grab:0:{root}/{route}-off.png@600',
+                          'stagekey:0:S@10', 'report@1', 'await:0:subtitleText=Dialogue@1', 'report@1']
+            steps += ['play:0@20', 'stagekey:0:A@1', 'await:0:synced@1', 'report@1']
             steps += ['stagekey:0:S@25'] * sub_count
-            steps += ['stagekey:0:A@10'] * 6 + ['report@1600']
-            _, reports, samples = run(f'{case}-{clip.suffix[1:]}-{route}', clip, prefix + ','.join(steps), ms=11500)
+            steps += ['stagekey:0:A@10'] * 6 + ['await:0:synced@1', 'report@1', 'quit@1']
+            _, reports, samples = run(f'{case}-{clip.suffix[1:]}-{route}', clip, ','.join(steps), ms=240000)
             audio, subs, rows = of(reports, 'test_audio'), of(reports, 'test_subtitles'), windows(reports)
             check(samples and any(s['backend'] == route for s in samples), f'{clip.suffix} {route}: actual playback route')
             check(audio[0]['count'] == audio_count and subs[0]['count'] == sub_count, 'Complete stream inventory')
@@ -830,10 +845,14 @@ elif case == 'trackmatrix':
                   'Handling each accepted shortcut preserves the playhead')
             if route == 'native':
                 switches = [r['before'] for r in presses if r['key'] == 'A']
-                first_frames = [r['target_seconds'] for r in of(reports, 'event', event='first_frame_drawn')][1:]
-                check(len(switches) == len(first_frames) and
-                      all(abs(old - new) <= 1.1 / 30 for old, new in zip(switches, first_frames)),
-                      f'Every reopened native session draws its requested frame: {switches} {first_frames}')
+                # Seek targets sit on a 1/64 s grid at or below the playhead,
+                # and the frame drawn is the one on screen at the target.
+                targets, first_frames = [[r['target_seconds'] for r in of(reports, 'event', event=event)][1:]
+                                         for event in ('native_selected', 'first_frame_drawn')]
+                check(len(switches) == len(targets) == len(first_frames) and
+                      all(-1e-3 <= old - target <= 1 / 64 + 1e-3 and -1e-3 <= target - new <= 1.1 / 30
+                          for old, target, new in zip(switches, targets, first_frames)),
+                      f'Every reopened native session draws its requested frame: {switches} {targets} {first_frames}')
                 check(layout(reports, 'trackSwitchPicture')[0]['visible'] and not rows[1]['holdingPicture'],
                       'The outgoing picture covers native teardown and retires after the replacement draws')
                 check(not layout(reports, 'loadingLabel')[0]['visible'], 'No loading overlay during a track change')
@@ -856,22 +875,25 @@ elif case == 'trackmatrix':
                             '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], timeout=10)
                     check(len(patch) == 108 and (min(patch) > 230) == expected_white, 'PGS pixels match selection')
                 check(subs[3]['active'] == -1 and not subs[3]['bitmap'] and not subs[3]['text'], 'Off clears both overlays')
-                check(subs[4]['text'] == 'Dialogue' and rows[4]['osd'], 'Cycle wraps to SRT and displays OSD')
+                check(subs[4]['active'] == 1 and rows[4]['osd'] and subs[5]['text'] == 'Dialogue',
+                      'Cycle wraps to SRT and displays OSD')
             if sub_count:
                 check(subs[-1]['active'] == -1, 'Subtitle cycling while playing reaches Off')
             check(rows[-2]['playing'] and rows[-2]['pos'] > rows[1]['pos'] and
                   rows[-1]['playing'] and rows[-1]['pos'] > rows[-2]['pos'], 'Playing switches keep advancing')
             check(len({r['windowId'] for r in rows}) == 1 and len({r['geom'] for r in rows}) == 1,
                   'Track switching keeps the same native window and geometry')
-            check(all(abs(r['avsync']) <= 2.1 / 30 for r in rows[-2:]), 'Audio and video stay within two frames')
+            check(all(abs(r['avsync']) <= 2.1 / 30 for r in rows[-2:]), 'Audio and video are back within two frames')
             check(all(r['count'] == 1 for r in of(reports, 'test_windows')), 'One window throughout')
     # The native GL scene can retire its node several frames into teardown.
     # Inspect a video-only region throughout the transition, including the
     # interval after the original node is gone and before the next one draws.
     prefix = root / 'scene-switch'
-    steps = ['pause:0@1600', 'gototime:0:6@150', 'controls:0:0@400', 'stagekey:0:A@50',
-             'layout:0@1'] + [f'grab:0:{prefix}-{i:02}.png@16' for i in range(24)] + ['report@2500']
-    _, reports, _ = run(f'{case}-scenegraph', fixtures[0], ','.join(steps), ms=7000,
+    steps = ['await:0:playing@100', 'pause:0@1', 'await:0:paused=true@1', 'gototime:0:6@1',
+             'await:0:audioTracks=3@1', 'await:0:settled@1', 'controls:0:0@1', 'stagekey:0:A@50',
+             'layout:0@1'] + [f'grab:0:{prefix}-{i:02}.png@16' for i in range(24)] + \
+            ['await:0:settled@1', 'report@1', 'quit@1']
+    _, reports, _ = run(f'{case}-scenegraph', fixtures[0], ','.join(steps), ms=240000,
                         WAM_PRESENTATION='scenegraph')
     check(layout(reports, 'trackSwitchPicture')[0]['visible'] and windows(reports)[-1]['native'] and
           not windows(reports)[-1]['holdingPicture'] and of(reports, 'test_audio')[-1]['active'] == 1,
@@ -887,9 +909,12 @@ elif case == 'trackmatrix':
         choice = 2 if route == 'native' else 65
         clip = many_tracks(a.ffmpeg, root / 'streams', fixtures[0], language, route, count)
         home = root / ('choice-' + route + '-' + uuid.uuid4().hex)
-        _, reports, _ = run(f'{case}-choice-{route}', clip, 'report@2600,menu@1,'
-                            f'stagekey:0:S@50,menuclick:Track {choice}:@100,report@1800',
-                            ms=5100, home=home)
+        landed = f'await:0:playing@100,await:0:audioTracks={count}@1,await:0:subtitleTracks={count}@1,'
+        _, reports, _ = run(f'{case}-choice-{route}', clip, landed + f'await:0:activeAudioTrack={count - 1}@1,'
+                            f'await:0:activeSubtitleTrack={count}@1,await:0:settled@1,report@1,menu@1,'
+                            f'stagekey:0:S@50,menuclick:Track {choice}:@100,'
+                            f'await:0:activeAudioTrack={choice - 1}@1,await:0:settled@1,report@1,quit@1',
+                            ms=240000, home=home)
         tracks, subs = of(reports, 'test_audio'), of(reports, 'test_subtitles')
         check(windows(reports)[0]['native'] == (route == 'native'), 'Initial route for language selection')
         check(tracks[0]['active'] == count - 1 and subs[0]['active'] == count,
@@ -899,7 +924,9 @@ elif case == 'trackmatrix':
               any(item.startswith(f'[x] Choice {count} (') for item in menus['Subtitles']),
               'Both menus show and check the final track')
         check(tracks[-1]['active'] == choice - 1 and subs[-1]['active'] == -1, 'Choose another audio track and Off')
-        _, reports, _ = run(f'{case}-restore-{route}', clip, 'report@2700', ms=3400, home=home)
+        # Half a second more, so a default applied late over the memory shows.
+        _, reports, _ = run(f'{case}-restore-{route}', clip, landed + f'await:0:activeAudioTrack={choice - 1}@1,'
+                            'await:0:settled@1,report@500,quit@1', ms=240000, home=home)
         check(of(reports, 'test_audio')[0]['active'] == choice - 1 and of(reports, 'test_subtitles')[0]['active'] == -1,
               'Explicit track and subtitle Off survive reopening over the system language default')
 elif case == 'audiotracks':

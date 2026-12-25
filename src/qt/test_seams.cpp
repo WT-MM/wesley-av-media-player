@@ -77,6 +77,16 @@ public:
   static QString mpvString(const PlayerController &player, const char *name) {
     return player.mpv_.stringProperty(name).value_or(QString());
   }
+  // Nothing is still landing: no open, track switch or seek, and the engine
+  // has shown a frame for where the player says it is.
+  static bool settled(const PlayerController &player) {
+    if (!player.hasMedia() || player.loading() || player.audioTrackSwitching() ||
+        !player.trackSwitchPicture().isEmpty())
+      return false;
+    if (!player.nativeRouteActive()) return mpvString(player, "seeking") == QStringLiteral("no");
+    return !player.nativeSeekInFlight() &&
+           !std::holds_alternative<PlayerController::NativeFrameUnknown>(player.native_frame_);
+  }
 };
 
 namespace {
@@ -974,7 +984,31 @@ constexpr Verb kVerbs[] = {
      }},
     // report: WAM_TEST_WINDOWS, then WINDOW / DIALOG / SUBTITLES per window.
     {QLatin1StringView("report"), [](const VerbContext &c) { reportWindows(c.windows); }},
+    // quit: end a script whose waits make its length unknown.
+    {QLatin1StringView("quit"), [](const VerbContext &) { QCoreApplication::quit(); }},
+    // await:<i>:<condition>: hold back the rest of the script until the window
+    // is in that state (see reached), so a step never runs before the app is
+    // ready for it, however slow the machine. runWindowScript implements it.
+    {QLatin1StringView("await"), nullptr},
 };
+
+// settled: see PlayerControllerTestAccess. playing: settled, and playback has
+// moved on since `from`. synced: playing, with the sound within two 30 fps
+// frames of the picture (a starved engine falls behind and catches up).
+// Otherwise <controller property>=<value>, where a list's value is its length.
+bool reached(const PlayerController &player, const QString &condition, double from) {
+  using Access = PlayerControllerTestAccess;
+  if (condition == QLatin1StringView("settled")) return Access::settled(player);
+  const bool synced = condition == QLatin1StringView("synced");
+  if (synced || condition == QLatin1StringView("playing"))
+    return Access::settled(player) && player.playing() && player.position() >= from + 0.3 &&
+           (!synced || std::abs(Access::avSync(player)) <= 2.1 / 30);
+  const qsizetype equals = condition.indexOf(QLatin1Char('='));
+  const QVariant value = player.property(condition.left(equals).toUtf8().constData());
+  const QString text = value.typeId() == QMetaType::QVariantList ? QString::number(value.toList().size())
+                                                                 : value.toString();
+  return equals > 0 && value.isValid() && text == condition.sliced(equals + 1);
+}
 
 const Verb *findVerb(QStringView text) {
   const qsizetype colon = text.indexOf(QLatin1Char(':'));
@@ -1071,6 +1105,51 @@ void schedule(QObject *context, const std::vector<TestSeams::TimedStep> &steps,
   for (const TestSeams::TimedStep &step : steps) {
     cumulative += step.delayMilliseconds;
     QTimer::singleShot(cumulative, Qt::PreciseTimer, context, [run, text = step.text] { run(text); });
+  }
+}
+
+// The window script: cumulative delays as above, except that an `await` step
+// restarts them once its state is reached. One that is not reached within a
+// minute reports what the app looked like instead, and quits.
+void runWindowScript(WindowManager &windows, UrlResolver resolve,
+                     const std::vector<TestSeams::TimedStep> &steps) {
+  int cumulative = 0;
+  for (auto step = steps.begin(); step != steps.end(); ++step) {
+    cumulative += step->delayMilliseconds;
+    const QStringList fields = step->text.split(QLatin1Char(':'));
+    const Verb *verb = findVerb(step->text);
+    if (verb->run != nullptr) {
+      QTimer::singleShot(cumulative, Qt::PreciseTimer, &windows,
+                         [&windows, resolve, fields, verb] { verb->run(VerbContext{windows, resolve, fields}); });
+      continue;
+    }
+    const std::vector<TestSeams::TimedStep> rest(step + 1, steps.end());
+    QTimer::singleShot(cumulative, Qt::PreciseTimer, &windows, [&windows, resolve, fields, rest] {
+      const auto player = [&windows, resolve, fields] {
+        const PlayerWindow *window = VerbContext{windows, resolve, fields}.window();
+        return window != nullptr ? window->controller() : nullptr;
+      };
+      auto *poll = new QTimer(&windows);
+      QElapsedTimer clock;
+      clock.start();
+      const double from = player() != nullptr ? player()->position() : 0.0;
+      QObject::connect(poll, &QTimer::timeout, &windows,
+                       [&windows, resolve, fields, rest, player, poll, clock, from, held = 0]() mutable {
+        const QString condition = fields.mid(2).join(QLatin1Char(':'));
+        // Three polls in a row: mpv takes a command before it says it is busy.
+        held = player() != nullptr && reached(*player(), condition, from) ? held + 1 : 0;
+        if (held < 3 && clock.elapsed() < 60'000) return;
+        poll->stop();
+        poll->deleteLater();
+        Report(QLatin1StringView("AWAIT"))
+            .add("condition", condition).add("reached", held >= 3).add("ms", clock.elapsed());
+        if (held >= 3) return runWindowScript(windows, resolve, rest);
+        reportWindows(windows);
+        QCoreApplication::quit();
+      });
+      poll->start(10);
+    });
+    return;
   }
 }
 
@@ -1294,10 +1373,7 @@ void startTestSeams(QGuiApplication &app, WindowManager &windows, PlayerWindow &
     if (target.isValid())
       player->open(target);
   });
-  schedule(&windows, seams->windowScript, [&windows, resolve](const QString &verb) {
-    const QStringList fields = verb.split(QLatin1Char(':'));
-    findVerb(verb)->run(VerbContext{windows, resolve, fields});
-  });
+  runWindowScript(windows, resolve, seams->windowScript);
   // Orderly quit: telemetry commits its buffered facts at the terminal drain,
   // which only runs when the event loop quits (a signal loses them).
   if (seams->quitAfterMilliseconds > 0) {
