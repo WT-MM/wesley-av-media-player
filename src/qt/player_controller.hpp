@@ -1074,9 +1074,16 @@ private:
   // preferring audio track `index` (nativeId 0: no preference, no check).
   bool reopenNative(int index, std::uint64_t nativeId);
   QString mpv_audio_device_ = QStringLiteral("auto");
-  std::uint32_t native_output_device_ = 0;
+  // Pinned is part of it: System Default reports the id it plays through now,
+  // but its session follows the system and a chosen device's does not.
+  struct NativeOutput {
+    std::uint32_t device = 0;
+    bool pinned = false;
+    bool operator==(const NativeOutput &) const = default;
+  };
+  NativeOutput native_output_;
   // The device the current native session was opened with.
-  std::uint32_t session_output_device_ = 0;
+  NativeOutput session_output_;
   // --- per-file memory (player_controller_audio.cpp) ----------------------
   // The memory read at open(), and which parts still wait for the file's
   // lists (the audio tracks, the subtitle sources and their sidecars).

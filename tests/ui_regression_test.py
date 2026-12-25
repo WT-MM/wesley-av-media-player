@@ -1356,6 +1356,20 @@ elif case == 'outputdevice':
     check(menus and menus[0][0] == '[x] System Default (Real Default)', f'the new default is known: {menus}')
     opens = log.count('"event":"open_requested"')
     check(opens == 2, f'one open and one re-open on the new default, not {opens}')
+    # Choosing the device System Default already plays through pins every
+    # window to it, the second one too (it opened knowing which device that
+    # is); the system's default then moves without them.
+    log, reports, samples = run(case + '-pin', [],
+                                f'audiodevices:{real}=Real Default;x=Fake@1,load:0:{native_clip}@1,await:0:playing@1,'
+                                f'new@1,load:1:{native_clip}@500,await:1:playing@1,'
+                                'menuclick:Output Device>Real Default@1,await:0:synced@500,await:1:synced@1,'
+                                f'audiodevices:x=Fake;{real}=Real Default@1,await:0:synced@500,await:1:synced@1,'
+                                'audiooutput@1,report@1,quit@1', ms=300000)
+    row = outputs(reports)[-1]
+    check(row['selected'] == real and len(row['windows']) == 2 and all(w != 'auto' for w in row['windows']),
+          f'both windows are told the device: {row}')
+    opens = log.count('"event":"open_requested"')
+    check(opens == 4, f'two opens, and each window re-opened once to be pinned, not {opens}')
     shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'output-device'
     shots.mkdir(parents=True, exist_ok=True)
     for theme in ('light', 'dark'):

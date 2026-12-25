@@ -255,7 +255,7 @@ bool PlayerController::reopenNative(int index, std::uint64_t nativeId) {
   if (!native_->open(source_, at, wanted.paused,
                      nativeId != 0 ? std::optional(nativeId) : std::nullopt))
     return false;
-  session_output_device_ = native_output_device_;
+  session_output_ = native_output_;
   // The new session starts paused whatever was asked of it: until it reports
   // that state, a seek or another re-open goes by the request, as in open().
   requested_paused_ = wanted.paused;
@@ -279,13 +279,13 @@ void PlayerController::clearTrackSwitchPicture() {
 
 void PlayerController::setAudioOutput(const QString &mpvDevice, std::uint32_t nativeDevice) {
   mpv_audio_device_ = mpvDevice;
-  native_output_device_ = nativeDevice;
+  native_output_ = {nativeDevice, mpvDevice != QLatin1String("auto")};
   if (native_)
-    native_->setAudioOutputDevice(mpvDevice == QLatin1String("auto") ? 0 : nativeDevice);
+    native_->setAudioOutputDevice(native_output_.pinned ? nativeDevice : 0);
   if (engineReady())
     static_cast<void>(mpv_.setPlaybackProperty("audio-device", mpvDevice.toUtf8().constData()));
   if (nativeRouteActive() && hasMedia() && !loading() && !audio_switch_ &&
-      session_output_device_ != native_output_device_ &&
+      session_output_ != native_output_ &&
       !reopenNative(active_audio_track_, audioTrackNativeId(active_audio_track_)))
     setLastNotice(QStringLiteral("The new output device applies from the next file."));
 }

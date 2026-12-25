@@ -358,7 +358,7 @@ bool PlayerController::open(const QUrl &source) {
     // Preparing/retiring a previous file can temporarily pause the engine.
     // A user open always carries fresh autoplay intent.
     const auto preferred_audio = beginMemoryRestore(source);
-    session_output_device_ = native_output_device_;
+    session_output_ = native_output_;
     const bool accepted = native_->open(source, 0.0, false, preferred_audio);
     if (accepted) {
       requested_paused_ = false;
@@ -3215,8 +3215,8 @@ void PlayerController::updateLoading(bool loading) {
       attachSidecarSubtitles();
     // An output-device change made while this open (or a track switch's
     // re-open) was in flight was deferred by setAudioOutput: apply it now.
-    if (nativeRouteActive() && session_output_device_ != native_output_device_)
-      setAudioOutput(mpv_audio_device_, native_output_device_);
+    if (nativeRouteActive() && session_output_ != native_output_)
+      setAudioOutput(mpv_audio_device_, native_output_.device);
   }
 }
 
