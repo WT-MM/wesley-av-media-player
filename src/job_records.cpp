@@ -75,9 +75,9 @@ void JobRecord::write(const std::string& contents) noexcept {
     fs::create_directories(recordDirectory(), ignored);
     record_ = recordDirectory() /
               (processName(getpid()) + "-" + std::to_string(++sequence));
-    // Best effort: a job must not fail because its record could not be kept.
     std::ofstream(record_, std::ios::binary) << contents;
   } catch (...) {
+    // Best effort: a job must not fail because its record could not be kept.
   }
 }
 
@@ -127,6 +127,8 @@ void cleanUpAfterCrash(const fs::path& directory) noexcept {
       fs::remove(record, error);
     }
   } catch (...) {
+    // Runs at launch: WAM must open even if cleanup fails. Records not yet
+    // removed are tried again at the next launch.
   }
 }
 
