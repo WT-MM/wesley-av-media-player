@@ -300,13 +300,20 @@ NSScreen *screenFor(NSWindow *nsWindow) {
 // need to remember the settled frame (resizeToFitScreen's zoom-toggle memory)
 // can use this return value directly instead of reading the frame back out of
 // nsWindow, see the animated applier's own comment below.
-std::optional<NSRect> normalizedFrame(NSRect frame) {
+std::optional<NSRect> normalizedFrame(NSWindow *nsWindow, NSRect frame) {
   if (!std::isfinite(frame.origin.x) || !std::isfinite(frame.origin.y) ||
       !std::isfinite(frame.size.width) || !std::isfinite(frame.size.height))
     return std::nullopt;
   if (frame.size.width < 1.0 || frame.size.height < 1.0)
     return std::nullopt;
 
+  // In a parked test a zoom still exercises its real size and animation,
+  // anchored at the current top-left rather than filling the owner's screen.
+  if (const auto *seams = wam::qt::testSeams();
+      seams && seams->background && seams->allWindowGeometry && seams->geometry) {
+    frame.origin.x = NSMinX(nsWindow.frame);
+    frame.origin.y = NSMaxY(nsWindow.frame) - NSHeight(frame);
+  }
   frame.origin.x = std::round(frame.origin.x);
   frame.origin.y = std::round(frame.origin.y);
   frame.size.width = std::round(frame.size.width);
@@ -332,7 +339,7 @@ std::optional<NSRect> normalizedFrame(NSRect frame) {
 bool applyWindowFrame(NSWindow *nsWindow, NSRect frame, bool &inFlight) {
   if (!nsWindow || inFlight)
     return false;
-  const std::optional<NSRect> normalized = normalizedFrame(frame);
+  const std::optional<NSRect> normalized = normalizedFrame(nsWindow, frame);
   if (!normalized)
     return false;
 
@@ -373,17 +380,11 @@ bool applyWindowFrameAnimated(QWindow *window, NSRect frame,
   NSWindow *nsWindow = nsWindowFor(window);
   if (!nsWindow || *inFlight)
     return false;
-  // A parked test still exercises the real destination size, animation and
-  // restore path. Keep its top-left fixed in AppKit's bottom-up coordinates.
   const qt::TestSeams *seams = qt::testSeams();
   const bool parked = seams && seams->background && seams->allWindowGeometry && seams->geometry;
   const QPoint parkedPosition = parked ? seams->geometry->topLeft() : QPoint();
   const QPointer<QWindow> parkedWindow = parked ? window : nullptr;
-  if (parked) {
-    frame.origin = NSMakePoint(parkedPosition.x(),
-        NSMaxY(NSScreen.screens.firstObject.frame) - parkedPosition.y() - NSHeight(frame));
-  }
-  const std::optional<NSRect> normalized = normalizedFrame(frame);
+  const std::optional<NSRect> normalized = normalizedFrame(nsWindow, frame);
   if (!normalized)
     return false;
 
@@ -1583,7 +1584,7 @@ void MacWindowChrome::resizeToFitScreen(qreal videoWidth, qreal videoHeight) {
   // forgotten with it.
   setFrameMode(FrameFitted{
       toQRect(current),
-      toQRect(chrome::normalizedFrame(target).value_or(target))});
+      toQRect(chrome::normalizedFrame(nsWindow, target).value_or(target))});
 }
 
 bool MacWindowChrome::setFillScreenPadded(bool filled) {

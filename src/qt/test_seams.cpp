@@ -878,6 +878,7 @@ constexpr Verb kVerbs[] = {
            if (submenu != nullptr && !only.isEmpty() && submenu->property("title").toString() != only)
              submenu = nullptr;
            if (submenu != nullptr) {
+             QMetaObject::invokeMethod(submenu, "aboutToShow");
              const QQmlListReference rows(submenu, "items");
              for (qsizetype r = 0; rows.isValid() && r < rows.count(); ++r) {
                QObject *row = rows.at(r);
@@ -1014,7 +1015,8 @@ constexpr Verb kVerbs[] = {
        const QImage image = quick->grabWindow();
        const QString path = c.tail(1);
        Report(QLatin1StringView("GRAB"))
-           .add("idx", -1).add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
+           .add("idx", -1).add("x", quick->x()).add("y", quick->y()).add("active", quick->isActive())
+           .add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
            .add("saved", !image.isNull() && image.save(path)).add("path", path);
      }},
     // audiodevices:<uid>=<name>[;<uid>=<name>...]: the fake output device
@@ -1032,7 +1034,8 @@ constexpr Verb kVerbs[] = {
      }},
     // audiooutput: the output device model and what the engines were told.
     {QLatin1StringView("audiooutput"), [](const VerbContext &c) {
-       const AudioOutputModel *model = c.windows.audioOutput();
+       AudioOutputModel *model = c.windows.audioOutput();
+       model->startMonitoring();
        QStringList names;
        for (const QVariant &device : model->devices())
          names.append(device.toMap().value(QStringLiteral("uid")).toString());

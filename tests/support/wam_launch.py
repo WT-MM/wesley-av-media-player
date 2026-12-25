@@ -38,6 +38,11 @@ def seam_env(home, run_id=None, asset_sha256='0' * 64, candidate_id='1' * 64, **
                WAM_TEST_GEOMETRY=os.environ.get('WAM_TEST_GEOMETRY', '480x270+2400+1000'),
                WAM_TEST_ALL_WINDOW_GEOMETRY='1')
     env.update({key: str(value) for key, value in extra.items()})
+    parked = os.environ.get('WAM_TEST_GEOMETRY')
+    if parked and '+' in parked and os.environ.get('WAM_TEST_ALL_WINDOW_GEOMETRY') == '1':
+        # Pixel tests choose their window size. The caller owns its position.
+        size = env['WAM_TEST_GEOMETRY'].partition('+')[0]
+        env['WAM_TEST_GEOMETRY'] = size + parked[parked.index('+'):]
     return env
 
 

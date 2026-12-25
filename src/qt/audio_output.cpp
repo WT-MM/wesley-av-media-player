@@ -28,6 +28,15 @@ AudioOutputModel::AudioOutputModel(std::unique_ptr<AudioDeviceSystem> system,
                                    QString uid, QString name, QObject *parent)
     : QObject(parent), system_(std::move(system)),
       selected_uid_(std::move(uid)), selected_name_(std::move(name)) {
+  // System Default is already "auto"/0 on both engines. A saved device,
+  // however, must be resolved before the first file can start playing.
+  if (!selected_uid_.isEmpty())
+    startMonitoring();
+}
+
+void AudioOutputModel::startMonitoring() {
+  if (settled_)
+    return;
   if (system_)
     system_->watch([this] { refresh(); });
   // A saved choice whose device is absent at launch is followed quietly.
@@ -48,8 +57,9 @@ void AudioOutputModel::refresh() {
   }
   devices_ = std::move(next);
   default_uid_ = system_ ? system_->defaultOutputUid() : QString();
-  settle(settled_);
+  const bool announce = settled_;
   settled_ = true;
+  settle(announce);
 }
 
 void AudioOutputModel::settle(bool announce) {
@@ -83,6 +93,7 @@ void AudioOutputModel::select(const QString &uid) {
     return;
   }
   if (!uid.isEmpty()) {
+    startMonitoring();
     const auto found = std::find_if(devices_.begin(), devices_.end(),
                                     [&](const AudioOutputDevice &d) { return d.uid == uid; });
     if (found == devices_.end()) {

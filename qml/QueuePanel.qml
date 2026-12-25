@@ -393,7 +393,9 @@ FocusScope {
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     sourceSize: Qt.size(144, 84)
-                    source: row.path.length > 0 ? "image://queuethumb/" + encodeURIComponent(row.path) : ""
+                    // Not while the panel is hidden: the rows exist from the first
+                    // open, and QuickLook would picture each one for nobody.
+                    source: panel.visible && row.path.length > 0 ? "image://queuethumb/" + encodeURIComponent(row.path) : ""
                     Accessible.ignored: true
                 }
 

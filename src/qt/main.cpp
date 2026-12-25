@@ -16,6 +16,7 @@
 #include "platform/macos/native_embedding_support.hpp"
 #endif
 #if defined(Q_OS_MACOS)
+#include "audio_output.hpp"
 #include "macos_window_chrome.hpp"
 #include "termination_signal.hpp"
 #include "macos_video_service_cleanup.hpp"
@@ -35,6 +36,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFileOpenEvent>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
@@ -56,6 +58,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -308,6 +311,29 @@ static int runApplication(int argc, char *argv[]) {
 
   if (verify_runtime)
     return verifyRuntime();
+
+#if defined(Q_OS_MACOS)
+  // The first Text the window lays out makes Qt populate its font database
+  // (every CoreText family) on the GUI thread, in the middle of creating the
+  // first window. Populate it on a worker while the engine and QML load
+  // instead; at worst the GUI thread waits for a population under way.
+  //
+  // font() must come first. It makes Qt build its theme fonts here, on the
+  // GUI thread: Qt's font-database mutex does not cover them (6.11,
+  // QCoreTextFontDatabase::themeFont), so a worker that found them missing
+  // would race the GUI thread to build them and crash at exit.
+  static_cast<void>(QGuiApplication::font());
+  // Then the process's first contact with CoreAudio (~55 ms, more under
+  // load). AudioOutputModel leaves System Default unqueried until its menu
+  // opens, so without this the first file with sound would pay for it.
+  struct JoinOnExit {
+    std::thread worker;
+    ~JoinOnExit() { worker.join(); }
+  } prewarm{std::thread([] {
+    static_cast<void>(QFontDatabase::families());
+    static_cast<void>(wam::qt::makeSystemAudioDevices()->defaultOutputUid());
+  })};
+#endif
 
   wam::qt::registerWamQtTypes();
   wam::StateStore state_store;

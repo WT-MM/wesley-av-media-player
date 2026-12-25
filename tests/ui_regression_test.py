@@ -318,6 +318,8 @@ elif case == 'fill':
     check(rows[1]['padded']==1 and rows[1]['geom']!=rows[0]['geom'], 'A refused un-fill keeps the window filled')
     check(rows[1]['geom'].split('+')[1:] == rows[0]['geom'].split('+')[1:], 'Fill stays parked during the test')
     check(rows[-1]['padded']==0 and rows[-1]['geom']==rows[0]['geom'], 'The next toggle restores the pre-fill frame')
+    check(rows[1]['geom'].split('+')[1:] == rows[0]['geom'].split('+')[1:],
+          'A background fill keeps the parked top-left through the resize')
 elif case == 'chrome':
     # An empty window's chrome never fades, including when it loses focus.
     _, reports, _ = run(case, media, 'new@1600,focus:1:1@100,focus:1:0@100,report@200')
@@ -1220,8 +1222,13 @@ elif case == 'filememory':
         home = root / f'memory-prefs-{theme}'
         (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
         (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\nremember_volume 1\n')
-        run(f'{case}-prefs-{theme}', [], f'prefs@1200,prefsscroll:1@800,prefsgrab:{shots}/preferences-{theme}.png@400', ms=3500,
-            home=home)
+        _, reports, _ = run(f'{case}-prefs-{theme}', [],
+                            f'prefs@1200,prefsscroll:1@800,prefsgrab:{shots}/preferences-{theme}.png@400',
+                            ms=3500, home=home)
+        grab = of(reports, 'test_grab', idx=-1)[-1]
+        _, x, y = wam_launch.seam_env(home)['WAM_TEST_GEOMETRY'].split('+')
+        check((grab['x'], grab['y'], grab['active']) == (int(x), int(y), 0),
+              'Preferences stays parked and inactive: ' + str(grab))
 elif case == 'audiodelay':
     # Audio delay: K/J step 100 ms on mpv (`audio-delay`, read back from
     # mpv itself), the reset names the value; on the native route the items
@@ -1351,7 +1358,7 @@ elif case in ('queuepanel', 'queueremember', 'queuequit'):
         (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n' + state)
         return home
     if case == 'queuepanel':
-        script = ('report@1800,action:0:queuePanel@1,queuepanel:0@500,'
+        script = ('report@1800,queuepanel:0@1,action:0:queuePanel@1,queuepanel:0@500,'
                   'queueop:0:move:3:1@1,report@200,'                       # ep10 to second
                   'queueop:0:key:Down@1,queueop:0:key:Alt+Down@1,queuepanel:0@100,report@100,'
                   'queueop:0:remove:3@1,report@200,'                       # drop the last
@@ -1364,6 +1371,8 @@ elif case in ('queuepanel', 'queueremember', 'queuequit'):
                   'queueop:0:key:Escape@1,queuepanel:0@400,menu@1')
         _, reports, _ = run(case, clips / 'ep1.mp4', script, ms=12000)
         q, o, pnl, rows = queues(reports), ops(reports), panels(reports), windows(reports)
+        hidden = pnl.pop(0)
+        check(hidden['open'] == 0 and hidden['thumbs'] == 0, 'A hidden panel must not ask QuickLook for thumbnails: ' + str(hidden))
         check(q[0]['entries'] == ['ep1.mp4', 'ep2.wmv', 'ep3.mp4', 'ep10.mp4'], 'Folder queued: ' + str(q[0]))
         check(pnl[0]['open'] == 1 and pnl[0]['rows'] == 4 and pnl[0]['focus'] == 1 and pnl[0]['selected'] == 0,
               'The panel opens on the playing row with focus: ' + str(pnl[0]))

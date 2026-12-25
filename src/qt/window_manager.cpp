@@ -859,6 +859,7 @@ void WindowManager::showPreferences() {
   // parked player and never asks for activation, so a scripted round that
   // opens it takes no focus and covers nothing on the live user's screen.
   if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
+    preferences_->setFlag(Qt::WindowDoesNotAcceptFocus);
     if (seams->geometry)
       preferences_->setPosition(seams->geometry->topLeft());
     preferences_->show();

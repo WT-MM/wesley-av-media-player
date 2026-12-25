@@ -28,9 +28,10 @@ struct MpegTsPrepareOutcome;
 // directory's budget.
 inline constexpr std::size_t kMaximumMpegTsIndexEntries{65'536};
 
-// How many probe points prepare() seeds the index with. Each probe is one
-// bounded read that finds the next PCR after a byte position, so an open costs
-// at most this many extra reads regardless of file size. 512 probes across a
+// How many probe points the index is built from. Each probe is one bounded
+// read that finds the next PCR after a byte position. prepare() takes only the
+// first; planning takes the rest, in order, as far as its target needs, so an
+// open costs one probe and a seek at most this many regardless of file size. 512 probes across a
 // two-hour broadcast capture puts index points ~14 s apart, which bounds the
 // post-bisection refine scan below.
 inline constexpr std::size_t kMpegTsIndexProbeCount{512};
