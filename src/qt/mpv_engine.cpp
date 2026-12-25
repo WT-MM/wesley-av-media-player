@@ -9,6 +9,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QStorageInfo>
 #include <QTimer>
 
@@ -127,6 +128,13 @@ QString fallbackTitle(const QUrl &source) {
     return QFileInfo(source.toLocalFile()).fileName();
   const QString file_name = source.fileName();
   return file_name.isEmpty() ? source.host() : file_name;
+}
+
+// `text` without the user name, password and query (?token=...) of any address
+// in it: they are not for the log.
+static QString withoutSecrets(QString text) {
+  static const QRegularExpression address(QStringLiteral(R"((://)[^/?\s]*@|\?\S*=\S*)"));
+  return text.replace(address, QStringLiteral("\\1"));
 }
 
 // The classification of an open no router classified. Probing a mount is a
@@ -2448,7 +2456,7 @@ void MpvEngine::drainMpvEvents() {
       if (message && message->text) {
         qWarning().noquote().nospace()
             << "WAM media engine [" << (message->prefix ? message->prefix : "")
-            << "]: " << QString::fromUtf8(message->text).trimmed();
+            << "]: " << withoutSecrets(QString::fromUtf8(message->text).trimmed());
       }
       continue;
     }

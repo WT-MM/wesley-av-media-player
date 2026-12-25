@@ -157,10 +157,15 @@ elif case == 'pending':
                               'await:0:mediaTitle=localhost@1,layout:0@2500,mediainfo:0@1,quit@1', ms=120000)
     check([r['title'] for r in of(reports, 'test_loading')] == ['localhost'] and 'secret' not in log,
           f"The title is the host while the address opens: {of(reports, 'test_loading')}")
-    # Nothing listens there any more: the error is about the stream, and names the host.
-    log, reports, _ = run(case + '-refused', f'rtsp://user:a.secret@localhost:{port}',
-                          'await:0:lastError=The stream could not be opened.@1,quit@1', ms=120000)
-    check(notices(reports)[-1]['file'] == 'localhost' and 'secret' not in log, f'The error names the host: {notices(reports)}')
+    # Nothing listens there any more: the error is about the stream, and it,
+    # the queue and mpv's messages in the log keep the address to its host.
+    for name, address in (('rtsp', f'rtsp://user:a.secret@localhost:{port}'),
+                          ('http', f'http://user:a.secret@localhost:{port}/?password=a.secret')):
+        log, reports, _ = run(f'{case}-refused-{name}', address,
+                              'await:0:lastError=The stream could not be opened.@1,report@1,quit@1', ms=120000)
+        check(notices(reports)[-1]['file'] == 'localhost', f'The error names the host: {notices(reports)}')
+        check(of(reports, 'test_queue')[-1]['entries'] == ['localhost'], f"So does the queue: {of(reports, 'test_queue')}")
+        check('secret' not in log, 'No password in the log: ' + str([l for l in log.splitlines() if 'secret' in l]))
 elif case == 'multiopen':
     # Two files on the command line (a Finder multi-select) open two windows:
     # the second must not claim the first while that one is still opening.
