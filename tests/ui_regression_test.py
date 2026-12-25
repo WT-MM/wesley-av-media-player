@@ -255,6 +255,19 @@ elif case == 'same_source_subdrop':
     shown = 'await:0:settled@1,await:0:subtitleText=A subtitle near the bottom@1'
     run(case + '-again', fallback, f'await:0:settled@100,subsload:0:{root}/cue.srt@1,{shown},'
                                    f'load:0:{fallback}@1,{shown},quit@1', ms=240000)
+    # mpv takes the file over partway and it is opened again: the native route
+    # lists and shows its track, or the file beside it, not through what mpv had.
+    lines = root / 'taken.srt'
+    lines.write_text('1\n00:00:00,000 --> 00:00:09,000\nEarly\n\n2\n00:00:09,000 --> 00:00:19,900\nLate\n')
+    subprocess.run([a.ffmpeg, '-nostdin', '-v', 'error', '-y', '-i', str(media), '-i', str(lines), '-c', 'copy',
+                    '-c:s', 'srt', '-disposition:s:0', 'default', str(root / 'taken-embedded.mkv')], check=True, timeout=60)
+    (root / 'taken.mp4').write_bytes(media.read_bytes())
+    early = 'await:0:subtitleText=Early@1'
+    for taken in (root / 'taken-embedded.mkv', root / 'taken.mp4'):
+        run(f'{case}-{taken.stem}', taken,
+            f'await:0:playing@100,{early},nativefail:0@1,await:0:nativeRoute=false@1,await:0:settled@1,{early},'
+            f'load:0:{taken}@1,await:0:nativeRoute=true@1,await:0:settled@1,gototime:0:12@1,'
+            'await:0:subtitleText=Late@1,quit@1', ms=300000)
     # A track cut short says so once. Opened again, the file keeps its captions
     # on the native route: nothing is read again, and nothing said again.
     from track_fixtures import long_bitmap_track

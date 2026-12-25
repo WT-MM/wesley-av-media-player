@@ -382,6 +382,7 @@ bool PlayerController::open(const QUrl &source) {
   // command reply confirms that the same renderer generation is still live.
   static_cast<void>(beginMemoryRestore(source));
   beginMediaTransaction(source);
+  reattachSubtitlesToMpv();
   mpv_.finishScrubGesture(true);
   updateEof(false);
   resetTimeline();
@@ -403,8 +404,11 @@ void PlayerController::beginMediaTransaction(const QUrl &source) {
   if (request_serial_ == 0)
     ++request_serial_;
   requested_source_ = source;
-  // mpv drops the subtitle files it was given with the last file, also when it
-  // loads that file again: they are attached anew, as when it takes over.
+}
+
+// mpv drops the subtitle files it was given with the last file, also when it
+// loads that file again: they are attached anew, as when it takes over.
+void PlayerController::reattachSubtitlesToMpv() {
   if (subtitle_list_built_)
     subtitle_list_built_->native = true;
 }
@@ -444,6 +448,7 @@ bool PlayerController::beginRoutedFallbackOpen(
   } else if (source == source_ && !initial_audio_choice_) {
     routed.audio_ordinal = active_audio_track_;
   }
+  reattachSubtitlesToMpv();
   mpv_.beginRoutedOpen(source, routed);
 
   // Keep router action execution non-reentrant. A pre-existing Ready render

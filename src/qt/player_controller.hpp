@@ -985,6 +985,7 @@ private:
   // Burns the previous media's gesture and timeline and stamps a
   // new request serial for `source` (empty on stop).
   void beginMediaTransaction(const QUrl &source);
+  void reattachSubtitlesToMpv();
   // Non-blocking counterpart to setLastError: fallback-continuation notices
   // (native playback degraded to compatibility playback, or a seek could not
   // be served natively) where playback kept going and a modal dialog would
