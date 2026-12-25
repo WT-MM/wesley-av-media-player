@@ -91,7 +91,11 @@ public:
     if (!player.hasMedia() || player.loading() || player.audioTrackSwitching() ||
         !player.trackSwitchPicture().isEmpty())
       return false;
-    if (!player.nativeRouteActive()) return mpvString(player, "seeking") == QStringLiteral("no");
+    // mpv answers a question at once, but the player hears of a finished seek by
+    // a queued event, and mpv of a new one the same way: wait until both agree.
+    if (!player.nativeRouteActive())
+      return mpvString(player, "seeking") == QStringLiteral("no") &&
+             std::abs(mpvString(player, "time-pos").toDouble() - player.position()) <= (player.playing() ? 0.5 : 0.001);
     return !player.nativeSeekInFlight() &&
            !std::holds_alternative<PlayerController::NativeFrameUnknown>(player.native_frame_);
   }

@@ -879,7 +879,7 @@ private:
   void buildNativeSubtitleSources();
   void applySubtitleDefaultPolicy();
   void publishSubtitleText(const QString &text);
-  void recheckPausedSubtitle(quint64 selection, int tries);
+  void recheckPausedSubtitle(quint64 selection, std::chrono::milliseconds delay);
   // Re-evaluates the on-screen line for the current position. Only the native
   // route needs this; on the compatibility route mpv pushes the text instead.
   void updateSubtitleForPosition();
