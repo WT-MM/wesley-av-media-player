@@ -4,6 +4,7 @@
 #include <iterator>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -45,7 +46,8 @@ void exitSuccessfullyOnTerm(int) { _exit(0); }
 int main(int argc, char** argv) {
   if (argc == 4 && std::string(argv[1]) == "--structured-child") {
     writeFile(argv[2], argv[3]);
-    return 0;
+    // FFmpeg ends at once if it cannot report progress on stdout.
+    return std::puts("progress") < 0 || std::fflush(stdout) != 0;
   }
   if ((argc == 2 || argc == 3) &&
       std::string(argv[1]) == "--structured-slow-child") {
@@ -353,6 +355,8 @@ int main(int argc, char** argv) {
     expect(agreed && save("second", agreed) == destination &&
                readFile(destination) == "second",
            "the file agreed to is replaced");
+    // Some file systems stamp only whole seconds, or clock ticks.
+    std::filesystem::last_write_time(destination, *agreed + std::chrono::seconds(2));
     expect(save("third", agreed) == directory / "existing 2.mp4" &&
                readFile(destination) == "second" &&
                readFile(directory / "existing 2.mp4") == "third",
