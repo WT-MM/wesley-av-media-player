@@ -659,7 +659,7 @@ ExportSource parseExportSource(const std::string& printed) {
   // "#tb 0: 1/600", then one "stream, dts, pts, duration, size, crc" line per
   // packet. In is time zero.
   long tb_num = 0, tb_den = 0;
-  std::optional<long long> shown;
+  std::optional<long long> first, shown;
   // Before that, "  Stream #0:3[0x4](eng): Subtitle: mov_text (tx3g / ...)"
   // for each track, up to the description of the output.
   bool input = true;
@@ -683,12 +683,15 @@ ExportSource parseExportSource(const std::string& printed) {
     }
     std::sscanf(line.c_str(), "#tb 0: %ld/%ld", &tb_num, &tb_den);
     long long dts = 0, pts = 0;
-    if (std::sscanf(line.c_str(), "0, %lld, %lld,", &dts, &pts) == 2 &&
-        pts <= 0 && (!shown || pts > *shown))
-      shown = pts;
+    if (std::sscanf(line.c_str(), "0, %lld, %lld,", &dts, &pts) != 2) continue;
+    if (!first) first = dts;
+    if (pts <= 0 && (!shown || pts > *shown)) shown = pts;
   }
-  if (shown && tb_num > 0 && tb_den > 0)
+  if (shown && tb_num > 0 && tb_den > 0) {
     source.picture_lead = -static_cast<double>(*shown) * tb_num / tb_den;
+    source.copy_lead =
+        std::max(0.0, -static_cast<double>(*first) * tb_num / tb_den);
+  }
   return source;
 }
 
@@ -1296,9 +1299,13 @@ int runExport(const detail::CancellationFlag& cancellation,
                               pathArgument(options.output)}},
                     &reopened);
   if (cancellation.requested()) return 130;
-  const double length = printedDuration(reopened);
+  // From In on, without what a copy has before it.
+  const double length =
+      printedDuration(reopened) - (copy ? source.copy_lead : 0.0);
   if (length <= 0.0) {
-    message = "The exported file has no playable content, so it was not saved.";
+    message =
+        "Nothing between In and Out could be read, so the export was not "
+        "saved.";
     return 1;
   }
   const bool read_failed =

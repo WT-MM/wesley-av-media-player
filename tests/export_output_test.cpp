@@ -174,6 +174,49 @@ void cutShort() {
              guessed.lastError().toStdString());
 }
 
+// The first `part` of a file, as a stopped download leaves it.
+fs::path cutTo(const fs::path& whole, double part) {
+  const fs::path cut = directory / ("cut-" + whole.filename().string());
+  fs::copy_file(whole, cut, fs::copy_options::overwrite_existing);
+  fs::resize_file(cut, static_cast<std::uintmax_t>(static_cast<double>(fs::file_size(whole)) * part));
+  return cut;
+}
+
+// A copy starts at the keyframe before In, up to 10 s early here. That extra
+// must not make up for what is missing at the end.
+void copyCutShort() {
+  const std::vector<std::string> clip = {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=40",
+      "-f", "lavfi", "-i", "sine=f=440:r=48000:d=40", "-c:v", "mpeg4", "-g", "250",
+      "-sc_threshold", "1000000000", "-c:a", "aac", "-movflags", "+faststart"};
+  for (const char* name : {"long.mp4", "long.mkv"}) {
+    auto arguments = clip;
+    if (std::string(name) == "long.mkv") arguments.resize(arguments.size() - 2);
+    const fs::path whole = make(name, arguments);
+    const fs::path cut = cutTo(whole, 0.75);
+    const auto copy = [&](const fs::path& source, double in, double out) {
+      EditOptions options;
+      options.input = source;
+      options.output = directory / "copy.mkv";
+      options.format = ExportFormat::MkvCopy;
+      options.in_seconds = in;
+      options.out_seconds = out;
+      return exportClip(options);
+    };
+    const Result all = copy(whole, 28.0, 38.0);
+    expect(all.succeeded && near(duration(directory / "copy.mkv"), 18.0, 0.2),
+           std::string("a whole file copies from its keyframe: ") + name + ": " + all.message);
+    const Result missing = copy(cut, 28.0, 38.0);
+    expect(!missing.succeeded, std::string("a copy that stops 8 s early is not saved: ") + name);
+    expect(missing.message.find("past 0:29") != std::string::npos ||
+               missing.message.find("past 0:30") != std::string::npos,
+           std::string("the error names the source's own time: ") + name + ": " + missing.message);
+    expect(copy(cut, 28.0, 29.0).succeeded,
+           std::string("the part it says can be read copies: ") + name);
+    expect(!copy(cut, 34.0, 38.0).succeeded,
+           std::string("a copy with nothing after In is not saved: ") + name);
+  }
+}
+
 // The mean brightness (0-255) of each frame, in order.
 std::vector<int> brightness(const fs::path& file) {
   const std::string raw = contents(
@@ -891,6 +934,7 @@ void gifShape() {
 
 const std::map<std::string, std::function<void()>> kCases = {
     {"cut_short", cutShort},
+    {"copy_cut_short", copyCutShort},
     {"trim_markers", trimMarkers},
     {"variable_rate", variableRate},
     {"audio_gap", audioGap},

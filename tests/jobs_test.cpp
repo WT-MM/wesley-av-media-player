@@ -115,6 +115,10 @@ int main(int argc, char** argv) {
              "0, -1300, -900, 1, 90, 0x3\n0, 0, 40, 1, 90, 0x4\n")
                  .picture_lead == 0.25,
          "the picture showing at In is found");
+  // Stored order, because that is what the copied file starts with.
+  expect(wam::parseExportSource("#tb 0: 1/1000\n0, -1500, -1400, 1, 90, 0x1\n"
+                                "0, -1400, -1500, 1, 90, 0x2\n").copy_lead == 1.5,
+         "what a copy has before In is found");
   expect(wam::parseExportSource("Invalid data found").picture_lead == 0.0,
          "an unreadable source has no picture lead");
 #ifdef __APPLE__

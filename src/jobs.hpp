@@ -202,6 +202,8 @@ struct ExportSource {
   // How long before In the picture showing at In first appeared, in source
   // seconds. A still screen recording has no new frame at In.
   double picture_lead = 0.0;
+  // How long before In a copy starts: at the keyframe it needs.
+  double copy_lead = 0.0;
   struct Track {
     int index = 0;  // FFmpeg's stream index
     std::string codec;
