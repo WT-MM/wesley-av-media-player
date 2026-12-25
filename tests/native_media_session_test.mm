@@ -2642,6 +2642,52 @@ void testPendingAtStartSetsBaselineAndPreRunDrawRetains() {
       *session, "pending proof Stopped"));
 }
 
+// A session opened paused may draw its only frame before Start. That frame is
+// the picture on screen, so the paused run has to prove it.
+void testPausedRunProvesTheFrameDrawnBeforeStart() {
+  auto state = std::make_shared<GraphState>();
+  state->descriptor = descriptor();
+  std::shared_ptr<NativeMediaSessionWake> wake;
+  auto session = sessionFor(&state, &wake);
+  expect(prepare(*session, prepareCommand()) ==
+             NativeMediaSessionCommandStatus::Accepted,
+         "paused-draw Prepare accepted");
+  static_cast<void>(waitFact<protocol::Prepared>(
+      *session, "paused-draw Prepared"));
+  {
+    std::lock_guard lock(state->videoEventMutex);
+    state->pendingVideoEvent = NativeTrackedVideoEvent{
+        NativeTrackedVideoEventKind::FrameDrawn,
+        40,
+        NativeTrackedFrameSequence{1},
+        7,
+        FrameTiming{CMTimeMake(2, 1), CMTimeMake(1, 30), 7, false}};
+  }
+  expect(session->start({{{1}, {2}}, {7}, true}) ==
+             NativeMediaSessionCommandStatus::Accepted,
+         "paused-draw Start accepted");
+  static_cast<void>(waitFact<protocol::Started>(
+      *session, "paused-draw Started"));
+  expect(session->setRunState({{{1}, {3}}, {7}, true, 1.0}) ==
+             NativeMediaSessionCommandStatus::Accepted,
+         "paused-draw run accepted");
+  const NativeMediaSessionObservations draw = waitObservations(
+      *session,
+      [](const NativeMediaSessionObservations& observations) {
+        return observations.videoDraw.has_value();
+      },
+      "a paused run proves the frame drawn before Start");
+  expect(draw.videoDraw->drawSequence == 40 &&
+             draw.videoDraw->stamp == protocol::Stamp{{1}, {3}} &&
+             draw.videoDraw->frameStartSeconds == 2.0,
+         "the proof names that frame and the paused command");
+  expect(session->stop(stopCommand(4)) ==
+             NativeMediaSessionCommandStatus::Accepted,
+         "paused-draw Stop accepted");
+  static_cast<void>(waitFact<protocol::Stopped>(
+      *session, "paused-draw Stopped"));
+}
+
 void testDispatcherFailureIsPublished() {
   auto state = std::make_shared<GraphState>();
   state->descriptor = descriptor();
@@ -2917,6 +2963,7 @@ int main(int argc, char** argv) {
   testStopPrecedesQuiescingNaturalEnd();
   testStopAcceptedBeforeLiveIssuePreventsMutation();
   testPendingAtStartSetsBaselineAndPreRunDrawRetains();
+  testPausedRunProvesTheFrameDrawnBeforeStart();
   testDispatcherFailureIsPublished();
   testDispatcherFailureUsesLatestQueuedStamp();
   testStopInterruptsReadWithoutConsumerCancel();

@@ -394,7 +394,8 @@ struct Started {
   Stamp stamp;
   Generation generation;
   // This is a counter snapshot, not an ID. Zero validly means that no draw
-  // preceded Start; a later draw proof must still be nonzero and greater.
+  // preceded Start. A running session's draw proofs are greater; a paused one
+  // may prove the frame it drew before Start, which is still on screen.
   std::uint64_t drawBaseline{0};
 };
 

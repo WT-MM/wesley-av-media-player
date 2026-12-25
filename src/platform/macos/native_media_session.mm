@@ -2787,12 +2787,14 @@ if (result != NativeAudioSessionProgress::Done) {
     if (!transportLive() || videoPort == nullptr) {
       return;
     }
-    if (!retainedVideoEvent.has_value()) {
+    // A frame drawn before Start is kept until something newer is drawn: if
+    // the session then stays paused, it is the picture on screen.
+    if (!retainedVideoEvent.has_value() ||
+        retainedVideoEvent->eventSequence <= startedDrawBaseline) {
       if (!beginLiveIssue()) {
         return;
       }
-      retainedVideoEvent =
-          videoPort->takeOutputEvent();
+      if (auto next = videoPort->takeOutputEvent()) retainedVideoEvent = next;
       endLiveIssue();
     }
     const std::optional<NativeTrackedVideoEvent>& event = retainedVideoEvent;
@@ -2801,7 +2803,6 @@ if (result != NativeAudioSessionProgress::Done) {
       return;
     }
     if (event->kind != NativeTrackedVideoEventKind::FrameDrawn ||
-        event->eventSequence <= startedDrawBaseline ||
         event->eventSequence <= lastVideoDrawProofSequence ||
         event->generation != activeGeneration) {
       retainedVideoEvent.reset();
@@ -2816,6 +2817,11 @@ if (result != NativeAudioSessionProgress::Done) {
           publishedStop.has_value() || published.ending || published.ended) {
         return;
       }
+    }
+    // A running session draws again, and that frame is its first proof.
+    if (event->eventSequence <= startedDrawBaseline && !appliedPaused) {
+      retainedVideoEvent.reset();
+      return;
     }
     double presentationSeconds = 0.0;
     double durationSeconds = 0.0;
