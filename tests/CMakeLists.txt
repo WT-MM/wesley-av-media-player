@@ -602,6 +602,12 @@ target_link_libraries(wam_app_test_seams PUBLIC
   $<TARGET_NAME_IF_EXISTS:wam_caption_prompt>
   $<TARGET_NAME_IF_EXISTS:wam_macos_native_qt_tracked_test_seams>)
 
+add_executable(wam_queue_controller_test queue_controller_test.cpp)
+target_link_libraries(wam_queue_controller_test PRIVATE
+  wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+add_test(NAME queue_controller COMMAND wam_queue_controller_test)
+set_tests_properties(queue_controller PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+
 add_executable(wam_player_controller_lazy_test player_controller_lazy_test.cpp)
 target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
@@ -1444,7 +1450,7 @@ endif()
 # Play queue: folder auto-advance across routes, repeat, next/previous/Up Next
 # and multi-file drops (src/qt/play_queue_controller.hpp).
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
-  foreach(ui_case queue repeat queuenav nowplaying float recent queuepanel queueremember queuequit subappearance rotate bitmaptransform pinch)
+  foreach(ui_case queue repeat queuenav queuefinder queuefolderreplace queuerecalltoggle nowplaying nowplayingfailed float recent queuepanel queueremember queuequit subappearance rotate bitmaptransform pinch)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

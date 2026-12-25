@@ -5,9 +5,18 @@
 // CommitReady restores whatever the commit carried, so a stale "paused"
 // would leave a play()+seek paused, and a stale "playing" would resume a
 // pause()+seek.
+//
+// Also here, on the same recording engine: file work the controller must not
+// do on the GUI thread (sidecar discovery, screenshots).
 #include "qt/player_controller.hpp"
+#include "qt/screenshot.hpp"
+#include "qt/subtitle_sources.hpp"
+#include "support/process_wait.hpp"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
 
 #include <iostream>
 #include <optional>
@@ -26,6 +35,16 @@ public:
     controller.updatePosition(position);
     controller.updatePause(paused);
   }
+  static void load(PlayerController &controller, const QUrl &source, QSize size) {
+    controller.updateSource(source);
+    controller.updateVideoFacts({size.width(), 1}, {size.height(), 1}, false);
+  }
+  static void refreshSubtitles(PlayerController &controller) { controller.refreshSubtitleSources(); }
+  static void setOpening(PlayerController &controller, const QUrl &source) {
+    controller.setMediaPhase(PlayerController::MediaOpening{source});
+  }
+  static void finishOpening(PlayerController &controller) { controller.updateLoading(false); }
+  static const SubtitleSources &subtitles(const PlayerController &controller) { return *controller.subtitles_; }
 };
 
 namespace {
@@ -43,7 +62,13 @@ public:
     reopenPaused = paused;
     return true;
   }
-  QImage captureVideoFrame(QString *) override { return {}; }
+  VideoFrameTask captureVideoFrame(QString *) override {
+    return [](QString *) {
+      QImage picture(64, 36, QImage::Format_RGBA8888);
+      picture.fill(Qt::red);
+      return picture;
+    };
+  }
   std::shared_ptr<const media::MediaSourceDescriptor> mediaDescriptor() const override { return {}; }
   QString fallbackReason() const override { return {}; }
   AudioTrackProbe audioTrackProbe() const noexcept override { return nullptr; }
@@ -63,7 +88,8 @@ public:
   bool setMuted(bool) override { return true; }
   bool setRate(double) override { return true; }
   bool setPreservePitch(bool) override { return true; }
-  bool nativeOwnsTransport() const noexcept override { return true; }
+  bool ownsTransport = true;
+  bool nativeOwnsTransport() const noexcept override { return ownsTransport; }
   bool presentsOutsideScene() const noexcept override { return true; }
   bool needsFallbackRenderContext() const noexcept override { return false; }
   bool acceptsFallbackPlaybackEvents() const noexcept override { return false; }
@@ -142,12 +168,122 @@ int checkRunState() {
   return 0;
 }
 
+#define CHECK(condition) \
+  if (!(condition)) { std::cerr << "FAIL: line " << __LINE__ << ": " #condition "\n"; return 1; }
+
+template <typename Predicate> bool processUntil(Predicate done) {
+  return waitUntil([&] { QCoreApplication::processEvents(); return done(); }, std::chrono::seconds(5));
+}
+
+// A slow folder must not hold up the GUI thread: discovery returns to the
+// event loop first, and its result is still attached if the route changed
+// while it ran.
+int checkSidecarDiscovery() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  QTemporaryDir dir(QDir::currentPath() + "/native-sidecar-XXXXXX");
+  CHECK(dir.isValid());
+  QFile sidecar(dir.filePath("movie.srt"));
+  CHECK(sidecar.open(QIODevice::WriteOnly) &&
+        sidecar.write("1\n00:00:00,000 --> 00:00:10,000\nSidecar\n") > 0);
+  sidecar.close();
+  QFile broken(dir.filePath("broken.srt"));
+  CHECK(broken.open(QIODevice::WriteOnly) && broken.write("no cues here") > 0);
+  broken.close();
+  for (const bool changeRoute : {false, true}) {
+    wam::qt::PlayerController controller;
+    auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
+    auto *recording = engine.get();
+    Access::install(controller, std::move(engine));
+    const auto &tracks = Access::subtitles(controller);
+    Access::load(controller, QUrl::fromLocalFile(dir.filePath("movie.mp4")), {64, 36});
+    Access::refreshSubtitles(controller);
+    CHECK(tracks.sources().empty());
+    if (changeRoute) {
+      recording->ownsTransport = false;
+      static_cast<void>(waitUntil([] { QCoreApplication::processEvents(); return false; },
+                                  std::chrono::milliseconds(300)));
+      CHECK(tracks.sources().empty());
+      recording->ownsTransport = true;
+      Access::refreshSubtitles(controller);
+    }
+    CHECK(processUntil([&] { return tracks.sources().size() == 1; }));
+    CHECK(tracks.activeId() == tracks.sources().front().id);
+    // A file that turns out not to be subtitles gives the selection back.
+    const int chosen = tracks.activeId();
+    controller.loadSubtitleFile(QUrl::fromLocalFile(dir.filePath("broken.srt")));
+    CHECK(processUntil([&] { return !controller.lastError().isEmpty(); }));
+    CHECK(tracks.activeId() == chosen);
+  }
+  // Files dropped with the media win over its own sidecar, also when the same
+  // media is dropped again while its folder is still being read.
+  QFile chosen(dir.filePath("chosen.srt"));
+  CHECK(chosen.open(QIODevice::WriteOnly) &&
+        chosen.write("1\n00:00:00,000 --> 00:00:10,000\nChosen\n") > 0);
+  chosen.close();
+  for (const bool reopen : {false, true}) {
+    wam::qt::PlayerController controller;
+    Access::install(controller, std::make_unique<wam::qt::RecordingNativeEngine>());
+    const auto &tracks = Access::subtitles(controller);
+    const QUrl movie = QUrl::fromLocalFile(dir.filePath("movie.mp4"));
+    Access::load(controller, movie, {64, 36});
+    if (!reopen)
+      controller.setDroppedSubtitles({chosen.filesystemFileName()});
+    Access::refreshSubtitles(controller);
+    if (reopen) {
+      Access::setOpening(controller, movie);
+      controller.setDroppedSubtitles({chosen.filesystemFileName()});
+      static_cast<void>(waitUntil([] { QCoreApplication::processEvents(); return false; },
+                                  std::chrono::milliseconds(300)));
+      CHECK(tracks.sources().empty());
+      Access::finishOpening(controller);
+    }
+    CHECK(processUntil([&] { return tracks.sources().size() == 2; }));
+    const auto *active = tracks.find(tracks.activeId());
+    CHECK(active != nullptr && active->filePath == chosen.filesystemFileName());
+  }
+  return 0;
+}
+
+// Encoding and placing a screenshot happens after the command returns.
+int checkScreenshot() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  QTemporaryDir home(QDir::currentPath() + "/native-screenshot-XXXXXX");
+  CHECK(home.isValid() && QDir(home.path()).mkdir("Desktop"));
+  // Never the real Desktop: both names of the home folder point at the test's.
+  qputenv("HOME", home.path().toUtf8());
+  qputenv("CFFIXED_USER_HOME", home.path().toUtf8());
+  const QDir desktop = wam::qt::screenshot::defaultDirectory();
+  if (desktop.path() != home.filePath("Desktop")) {
+    std::cout << "screenshot check skipped: the Desktop cannot be redirected here\n";
+    return 0;
+  }
+
+  const auto saved = [&desktop] { return desktop.entryList({"*.png"}, QDir::Files); };
+  {
+    wam::qt::PlayerController controller;
+    Access::install(controller, std::make_unique<wam::qt::RecordingNativeEngine>());
+    Access::load(controller, QUrl::fromLocalFile(home.filePath("movie.mp4")), {64, 36});
+    controller.saveScreenshot();
+    CHECK(controller.lastNotice().isEmpty());
+    CHECK(processUntil([&] { return !controller.lastNotice().isEmpty(); }));
+    CHECK(controller.lastNotice().startsWith("Screenshot saved"));
+    CHECK(saved().size() == 1 && QImage(desktop.filePath(saved().first())).size() == QSize(64, 36));
+    controller.saveScreenshot();
+  }
+  // Closing the window or quitting right after the command still saves it.
+  wam::qt::screenshot::finishWrites();
+  CHECK(saved().size() == 2);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   int result;
   std::cerr << "step: construct QCoreApplication\n";
   {
     QCoreApplication app(argc, argv);
     result = checkRunState();
+    if (result == 0) result = checkSidecarDiscovery();
+    if (result == 0) result = checkScreenshot();
     std::cerr << "step: destroy QCoreApplication\n";
   }
   std::cerr << "step: process exit after QCoreApplication destruction\n";

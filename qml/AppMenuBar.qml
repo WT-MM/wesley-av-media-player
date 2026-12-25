@@ -97,7 +97,7 @@ Platform.MenuBar {
                     item.text = path.length > 0 ? path.substring(path.lastIndexOf("/") + 1) : "";
                     item.enabled = path.length > 0 && appSettings.recentFileAvailable(path);
                 }
-                clearRecentItem.enabled = files.length > 0;
+                clearRecentItem.enabled = appSettings.canClearRecentFiles();
             }
 
             onAboutToShow: rebuild()

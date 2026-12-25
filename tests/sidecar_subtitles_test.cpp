@@ -2,6 +2,8 @@
 // next to a video are attached, in what order.
 #include "qt/subtitle_sources.hpp"
 
+#include <QCoreApplication>
+
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -14,10 +16,12 @@
 #endif
 
 #include "support/expect.hpp"
+#include "support/process_wait.hpp"
 
 namespace fs = std::filesystem;
 
-int main() {
+int main(int argc, char **argv) {
+  QCoreApplication app(argc, argv);
   const fs::path folder = fs::temp_directory_path() /
                           ("wam-sidecars-" + std::to_string(std::random_device{}()));
   fs::create_directories(folder);
@@ -51,22 +55,31 @@ int main() {
   {
     wam::qt::SubtitleSources sources;
     QString error;
+    QObject::connect(&sources, &wam::qt::SubtitleSources::loadFailed,
+                     [&error](const QString &reason) { error = reason; });
+    const auto loads = [&](const fs::path &path) {
+      error.clear();
+      sources.beginNativeLoad(sources.addFileSource(path, wam::qt::SubtitleSources::Origin::External, {}, 0));
+      expect(waitUntil([&] { QCoreApplication::processEvents(); return !sources.loading(); },
+                       std::chrono::seconds(10)), "the read finishes");
+      return error.isEmpty() && sources.hasCues();
+    };
     const std::string cue = "1\n00:00:00,000 --> 00:00:10,000\nHello\n\n";
     std::ofstream(folder / "plain.srt") << cue;
-    expect(sources.loadFileCues(folder / "plain.srt", &error), "an ordinary file loads");
+    expect(loads(folder / "plain.srt"), "an ordinary file loads");
     std::ofstream(folder / "large.srt") << cue;
     fs::resize_file(folder / "large.srt", 16 * 1024 * 1024 + 1);
-    expect(!sources.loadFileCues(folder / "large.srt", &error) && error.contains(QStringLiteral("too large")),
+    expect(!loads(folder / "large.srt") && error.contains(QStringLiteral("too large")),
            "a file over the cap is refused");
 #ifndef _WIN32
     fs::create_symlink(folder / "plain.srt", folder / "link.srt");
-    expect(sources.loadFileCues(folder / "link.srt", &error), "so does a link to one");
+    expect(loads(folder / "link.srt"), "so does a link to one");
     alarm(20);  // without the check both of these never return
     expect(mkfifo((folder / "pipe.srt").c_str(), 0600) == 0, "a pipe is made");
-    expect(!sources.loadFileCues(folder / "pipe.srt", &error) && error.contains(QStringLiteral("ordinary file")),
+    expect(!loads(folder / "pipe.srt") && error.contains(QStringLiteral("ordinary file")),
            "a pipe is refused");
     fs::create_symlink("/dev/zero", folder / "device.srt");
-    expect(!sources.loadFileCues(folder / "device.srt", &error) && error.contains(QStringLiteral("ordinary file")),
+    expect(!loads(folder / "device.srt") && error.contains(QStringLiteral("ordinary file")),
            "a device is refused");
     alarm(0);
 #endif

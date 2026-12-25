@@ -247,7 +247,8 @@ bool PlayerController::reopenNative(int index, std::uint64_t nativeId) {
   const double at = position_ > 0.0 ? exactNativeSeekTarget(position_) : 0.0;
   // The retiring display layer is removed before its successor can draw.
   // Cover that interval with the last admitted picture from this window.
-  const QImage picture = native_->captureVideoFrame(nullptr);
+  const auto capture = native_->captureVideoFrame(nullptr);
+  const QImage picture = capture ? capture(nullptr) : QImage();
   if (!native_->open(source_, at, wanted.paused,
                      nativeId != 0 ? std::optional(nativeId) : std::nullopt))
     return false;
@@ -330,10 +331,20 @@ void PlayerController::restoreRememberedDelay() {
     setSubtitleDelay(pending_memory_->memory.subtitle_delay);
 }
 
+std::filesystem::path PlayerController::rememberedSubtitleFile() const {
+  if (!pending_memory_ || !pending_memory_->subtitle ||
+      pending_memory_->memory.subtitle != ::wam::FileMemory::Subtitle::File ||
+      pending_memory_->key != memoryKey(source_))
+    return {};
+  return std::filesystem::path(pending_memory_->key).parent_path() /
+         pending_memory_->memory.subtitle_file;
+}
+
 void PlayerController::restoreRememberedSubtitle() {
   if (!pending_memory_ || !pending_memory_->subtitle || !subtitles_ ||
       pending_memory_->key != memoryKey(source_))
     return;
+  const std::filesystem::path file = rememberedSubtitleFile();
   pending_memory_->subtitle = false;
   const ::wam::FileMemory &memory = pending_memory_->memory;
   using Kind = ::wam::FileMemory::Subtitle;
@@ -348,7 +359,6 @@ void PlayerController::restoreRememberedSubtitle() {
     updateSubtitleForPosition();
     return;
   }
-  const auto file = std::filesystem::path(pending_memory_->key).parent_path() / memory.subtitle_file;
   int embedded = 0;
   for (const SubtitleSources::Source &candidate : subtitles_->sources()) {
     const bool match =
@@ -358,14 +368,15 @@ void PlayerController::restoreRememberedSubtitle() {
             : candidate.origin == SubtitleSources::Origin::External &&
                   candidate.filePath == file;
     if (match) {
+      const int replaced = subtitles_->activeId();
+      if (memory.subtitle == Kind::File && candidate.id == replaced)
+        return;
       selectSubtitleTrack(candidate.id);
+      if (memory.subtitle == Kind::File)
+        replaced_subtitle_ = replaced; // Back to the default if it cannot be read.
       return;
     }
   }
-  std::error_code error;
-  if (memory.subtitle == Kind::File && std::filesystem::is_regular_file(file, error) &&
-      attachSubtitleSource(file, static_cast<int>(SubtitleSources::Origin::External), {}))
-    return;
   // Gone (the sidecar was deleted, the file was re-muxed): the file's own
   // default stands, and the next change is what gets remembered.
   noteFileMemoryChange();

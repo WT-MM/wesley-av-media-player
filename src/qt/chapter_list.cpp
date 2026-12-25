@@ -12,23 +12,12 @@
 
 namespace wam::qt {
 
-ChapterList::ChapterList(QObject *parent)
-    : QObject(parent), owner_(std::make_shared<Owner>()) {
-  owner_->object = this;
-}
+ChapterList::ChapterList(QObject *parent) : QObject(parent) {}
 
-ChapterList::~ChapterList() {
-  cancelLoad();
-  // A worker still running can no longer reach this object: it posts only
-  // while holding the lock and seeing a live owner.
-  std::lock_guard lock(owner_->mutex);
-  owner_->object = nullptr;
-}
+ChapterList::~ChapterList() { cancelLoad(); }
 
-// Never waits: a hostile or slow file must not freeze the window that opens
-// another file or closes. The worker is detached, told to stop, and its late
-// result (if any) is dropped by the generation check.
 void ChapterList::cancelLoad() {
+  read_.cancel();
   if (cancel_)
     cancel_->store(true, std::memory_order_relaxed);
   cancel_.reset();
@@ -36,9 +25,6 @@ void ChapterList::cancelLoad() {
 
 void ChapterList::reset(const std::optional<std::filesystem::path> &file) {
   cancelLoad();
-  // Bumped for every reset, so a late result for the previous file cannot
-  // land on a window now holding a stream or nothing.
-  const std::uint64_t generation = ++generation_;
   file_.clear();
   file_defers_ = false;
   engine_.clear();
@@ -52,31 +38,18 @@ void ChapterList::reset(const std::optional<std::filesystem::path> &file) {
         return static_cast<const std::atomic<bool> *>(context)->load(
             std::memory_order_relaxed);
       }};
-  std::thread([owner = owner_, generation, path = *file, token,
-               keep = cancel_] {
+  read_.start(this, [path = *file, token, keep = cancel_] {
     // A Matroska walk declines a non-EBML file on its first read.
     media::chapters::ChapterLoad load =
         media::matroska::loadMatroskaChapters(path, token);
     if (!load.ok && !token.cancelled())
       load = media::mp4::loadMp4Chapters(path, token);
-    if (token.cancelled())
-      return;
-    std::lock_guard lock(owner->mutex);
-    ChapterList *self = owner->object;
-    if (self == nullptr)
-      return;
-    // Qt drops a posted call whose receiver is destroyed before delivery.
-    QMetaObject::invokeMethod(
-        self,
-        [self, generation, load = std::move(load)]() mutable {
-          if (generation != self->generation_)
-            return;
-          self->file_ = std::move(load.chapters);
-          self->file_defers_ = load.deferToEngine;
-          self->rebuild();
-        },
-        Qt::QueuedConnection);
-  }).detach();
+    return load;
+  }, [this](auto load) {
+    file_ = std::move(load.chapters);
+    file_defers_ = load.deferToEngine;
+    rebuild();
+  });
 }
 
 void ChapterList::setEngineChapters(

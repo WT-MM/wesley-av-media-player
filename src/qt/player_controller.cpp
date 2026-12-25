@@ -184,6 +184,7 @@ PlayerController::PlayerController(QObject *parent)
   native_ = std::make_unique<NativePlaybackOwner>(
       *this, static_cast<NativeEngineHost &>(*this));
 #endif
+  connect(this, &PlayerController::seekRequested, this, [this] { ++transport_revision_; });
   work_timer_ = new QTimer(this);
   work_timer_->setInterval(100);
   work_timer_->setTimerType(Qt::CoarseTimer);
@@ -208,7 +209,14 @@ PlayerController::PlayerController(QObject *parent)
   connect(subtitles_.get(), &SubtitleSources::cuesChanged, this,
           [this] { updateSubtitleForPosition(); });
   connect(subtitles_.get(), &SubtitleSources::loadFailed, this,
-          [this](const QString &reason) { setLastNotice(reason); });
+          [this](const QString &reason) {
+            if (!replaced_subtitle_)
+              return setLastNotice(reason);
+            // The file just attached is no subtitle file after all: the
+            // choice it replaced comes back.
+            selectSubtitleTrack(*replaced_subtitle_);
+            showError(reason);
+          });
   // One connection instead of a call at each of the eight sites that move the
   // playhead: every route, every seek and every rate publishes through
   // positionChanged, so this cannot be forgotten by a later change. It costs
@@ -333,6 +341,7 @@ bool PlayerController::open(const QUrl &source) {
   // A live scroll sweep belongs to the media being replaced; its settle must
   // not seek the next file to the old target.
   cancelScrollGesture();
+  ++transport_revision_;
   play_intent_ = true;
   if (native_) {
     // Burn pointer/preview completion ownership before the owner drains any
@@ -449,6 +458,7 @@ bool PlayerController::resetRoutedFallbackCoreAfterRelease(
 }
 
 void PlayerController::play() {
+  ++transport_revision_;
   play_intent_ = true;
   if (native_) {
     if (nativeRouteActive()) {
@@ -484,6 +494,7 @@ void PlayerController::play() {
 }
 
 void PlayerController::pause() {
+  ++transport_revision_;
   play_intent_ = false;
   if (native_) {
     if (nativeRouteActive()) {
@@ -517,6 +528,7 @@ bool PlayerController::atEndForReplay(double frame_duration) const noexcept {
 void PlayerController::togglePlayPause() { playing() ? pause() : play(); }
 
 void PlayerController::stop() {
+  ++transport_revision_;
   cancelScrollGesture();
   mpv_.invalidateScrubGesture();
   invalidateNativeSeekIntents();
@@ -1722,6 +1734,7 @@ void PlayerController::resetSubtitlesForMediaChange() {
   subtitles_->clear();
   subtitle_list_built_.reset();
   sidecars_attached_for_.clear();
+  discovering_sidecars_ = false; // clear() cancelled it.
   publishSubtitleText({});
   emit subtitleTracksChanged();
   emit activeSubtitleTrackChanged();
@@ -1910,7 +1923,7 @@ void PlayerController::refreshSubtitleSources() {
     int ordinal = 0;
     for (const auto &track : subtitles_->sources()) {
       if (track.origin != SubtitleSources::Origin::Embedded) {
-        if (!native && !track.generatedCues && !track.filePath.empty())
+        if (!native && !track.generatedCues && QFileInfo(displayPath(track.filePath)).isFile())
           mpv_.attachSubtitleFile(track.filePath, false);
         continue;
       }
@@ -2090,6 +2103,8 @@ int PlayerController::previousChapter() {
 }
 
 void PlayerController::selectSubtitleTrack(int id) {
+  ++subtitle_selection_revision_;
+  replaced_subtitle_.reset();
   if (!subtitles_)
     return;
   if (pending_memory_)
@@ -2176,6 +2191,9 @@ bool PlayerController::openDropped(const QList<QUrl> &files) {
 }
 
 void PlayerController::attachSidecarSubtitles() {
+  // A discovery under way attaches what was dropped meanwhile, too.
+  if (discovering_sidecars_)
+    return;
   const bool scanned = sidecars_attached_for_ == source_;
   if (scanned && pending_dropped_subtitles_.empty())
     return;
@@ -2188,27 +2206,49 @@ void PlayerController::attachSidecarSubtitles() {
   const auto media = localPath(source_);
   if (!media)
     return;
-  // findSidecars lists the exact-stem files first; only the first of those
-  // is selected, the rest are listed.
-  const auto dropped = std::exchange(pending_dropped_subtitles_, {});
-  if (!scanned) {
+  if (scanned)
+    return attachDroppedSubtitles(true);
+  discovering_sidecars_ = true;
+  subtitles_->discoverSidecars(*media, rememberedSubtitleFile(),
+                               [this, media = *media, native = nativeRouteActive(),
+                                selection = subtitle_selection_revision_](auto sidecars) {
+    if (loading() || native != nativeRouteActive()) {
+      // Re-opened, or the route changed underneath: look again once the list
+      // is settled, since mpv refuses a file before its own has loaded.
+      discovering_sidecars_ = false;
+      sidecars_attached_for_.clear();
+      if (!loading())
+        refreshSubtitleSources();
+      return;
+    }
+    const bool selectDefault = selection == subtitle_selection_revision_;
+    // findSidecars lists the exact-stem files first; only the first of those
+    // is selected, the rest are listed.
     bool selected = false;
-    for (const auto &sidecar : SubtitleSources::findSidecars(*media)) {
-      const bool select = !selected && SubtitleSources::sameStem(sidecar, *media);
+    for (const auto &sidecar : sidecars) {
+      const bool select = selectDefault && !selected && SubtitleSources::sameStem(sidecar, media);
       selected |= select;
       static_cast<void>(attachSubtitleSource(
-          sidecar, static_cast<int>(SubtitleSources::Origin::External), {}, select));
+          sidecar, static_cast<int>(SubtitleSources::Origin::External), {},
+          select));
     }
-  }
-  // Explicit files are applied after discovery, even for a same-file drop.
-  for (const std::filesystem::path &file : dropped)
+    // Every source this file will list is listed now, but for the files
+    // dropped with it: they come last, so the user's own file wins.
+    discovering_sidecars_ = false;
+    if (selectDefault && pending_dropped_subtitles_.empty())
+      restoreRememberedSubtitle();
+    else
+      attachDroppedSubtitles(selectDefault);
+  });
+}
+
+void PlayerController::attachDroppedSubtitles(bool select) {
+  for (const auto &file : std::exchange(pending_dropped_subtitles_, {}))
     static_cast<void>(attachSubtitleSource(
-        file, static_cast<int>(SubtitleSources::Origin::External), {}, true));
-  // Every source this file will list is listed now; a dropped file wins.
-  if (dropped.empty())
-    restoreRememberedSubtitle();
-  else if (pending_memory_)
-    pending_memory_->subtitle = false;
+        file, static_cast<int>(SubtitleSources::Origin::External), {}, select));
+  // A choice made while the memory waited to be restored was not recorded.
+  if (pending_memory_ && std::exchange(pending_memory_->subtitle, false))
+    noteFileMemoryChange();
 }
 
 bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
@@ -2216,13 +2256,6 @@ bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
                                             bool select) {
   if (!subtitles_ || path.empty())
     return false;
-  // For both routes, since each opens the file on this thread: a pipe would
-  // block it and a device has no end.
-  if (!QFileInfo(displayPath(path)).isFile()) {
-    showError(QStringLiteral(
-        "That subtitle file is missing or is not an ordinary file."));
-    return false;
-  }
   const auto kind = static_cast<SubtitleSources::Origin>(origin);
   if (kind == SubtitleSources::Origin::Generated &&
       std::find(generated_caption_files_.begin(),
@@ -2233,7 +2266,13 @@ bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
   if (!nativeRouteActive()) {
     // Compatibility route: hand it to mpv, which then reports it in
     // track-list and times it for us. The TrackListCount observation turns
-    // that into a menu entry.
+    // that into a menu entry. mpv opens the file on this thread: a pipe would
+    // block it and a device has no end. (The native reader asks for itself.)
+    if (!QFileInfo(displayPath(path)).isFile()) {
+      showError(QStringLiteral(
+          "That subtitle file is missing or is not an ordinary file."));
+      return false;
+    }
     if (!mpv_.attachSubtitleFile(path, select))
       return false;
     refreshSubtitleSources();
@@ -2254,12 +2293,9 @@ bool PlayerController::attachSubtitleSource(const std::filesystem::path &path,
   emit subtitleTracksChanged();
   if (!select)
     return true;
-  QString error;
-  if (!subtitles_->loadFileCues(path, &error)) {
-    showError(error);
-    return false;
-  }
+  const int replaced = subtitles_->activeId();
   selectSubtitleTrack(id);
+  replaced_subtitle_ = replaced;
   return true;
 }
 
@@ -2982,7 +3018,10 @@ void PlayerController::noteEofEdge(bool was_reached) {
   // paused is not a play-through, until play() or an open says otherwise.
   play_intent_ = false;
   QMetaObject::invokeMethod(
-      this, [this, source = source_] { emit endReached(source); },
+      this, [this, source = source_, revision = transport_revision_] {
+        if (revision == transport_revision_)
+          emit endReached(source);
+      },
       Qt::QueuedConnection);
 }
 

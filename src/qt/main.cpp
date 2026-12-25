@@ -24,6 +24,7 @@
 #include "play_queue_controller.hpp"
 #include "player_controller.hpp"
 #include "queue_thumbnails.hpp"
+#include "screenshot.hpp"
 #include "state_store.hpp"
 #include "window_manager.hpp"
 
@@ -437,6 +438,7 @@ static int runApplication(int argc, char *argv[]) {
       // graphs retire off-thread and are drained after these owners are gone.
       windows.closeAllWindows();
       windows.flushPersistence();
+      wam::qt::screenshot::finishWrites();
     });
 
     wam::qt::PlayerWindow *first = windows.createWindow();

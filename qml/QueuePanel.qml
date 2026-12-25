@@ -219,6 +219,9 @@ FocusScope {
             switch (event.key) {
             case Qt.Key_Up:
             case Qt.Key_Down:
+                // Shift-Up/Down raise and lower the subtitles.
+                event.accepted = !(event.modifiers & Qt.ShiftModifier);
+                break;
             case Qt.Key_Home:
             case Qt.Key_End:
             case Qt.Key_Return:
@@ -234,6 +237,8 @@ FocusScope {
         }
         Keys.onPressed: event => {
             const moving = (event.modifiers & (Qt.ControlModifier | Qt.AltModifier)) !== 0;
+            if ((event.key === Qt.Key_Up || event.key === Qt.Key_Down) && (event.modifiers & Qt.ShiftModifier))
+                return;
             switch (event.key) {
             case Qt.Key_Up:
                 if (moving)

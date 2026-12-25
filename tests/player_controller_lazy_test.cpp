@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
     expect(!controller.scrollGestureActive(), "opening another file ends the sweep");
   }
   {
-    // A track load superseded by an inline source (a sidecar file) must not
+    // A track load superseded by a sidecar selection must not
     // deliver its result afterwards: the cancel retires its generation.
     QTemporaryDir dir;
     const std::filesystem::path sidecar =
@@ -122,7 +122,8 @@ int main(int argc, char **argv) {
     expect(tracks.loading(), "an embedded track loads on a worker");
     tracks.setActiveId(sidecarId);
     tracks.beginNativeLoad(sidecarId);
-    expect(!tracks.loading(), "an inline sidecar load leaves no worker running");
+    expect(tracks.loading(), "sidecar reads return to the event loop before publishing cues");
+    expect(processEventsUntil([&] { return !tracks.loading(); }), "sidecar read completes");
     for (int i = 0; i < 20; ++i) {
       QCoreApplication::processEvents();
       std::this_thread::sleep_for(std::chrono::milliseconds(5));

@@ -1993,6 +1993,9 @@ ApplicationWindow {
         }
         Connections {
             target: root.queue
+            function onRestoredQueueDismissed() {
+                root.closeQueuePanel();
+            }
             function onRestored() {
                 root.queuePanelOpen = true;
             }

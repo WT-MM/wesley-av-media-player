@@ -370,6 +370,7 @@ public:
   void bindSettings(const AppSettings &settings);
 
   Q_INVOKABLE bool open(const QUrl &source);
+  [[nodiscard]] quint64 transportRevision() const { return transport_revision_; }
   Q_INVOKABLE void play();
   Q_INVOKABLE void pause();
   Q_INVOKABLE void togglePlayPause();
@@ -872,7 +873,14 @@ private:
   // (SubtitleSources::findSidecars) are attached and the exact-stem one is
   // selected.
   void attachSidecarSubtitles();
+  // Attaches the files dropped with the media, selecting the last one.
+  void attachDroppedSubtitles(bool select);
   QUrl sidecars_attached_for_;
+  bool discovering_sidecars_ = false;
+  quint64 subtitle_selection_revision_ = 0;
+  // The selection a just-attached subtitle file took over from, until the
+  // next selection: it comes back if the file cannot be read.
+  std::optional<int> replaced_subtitle_;
   // Subtitle files dropped together with the media being opened; attached
   // with the sidecars once its subtitle list is first built.
   std::vector<std::filesystem::path> pending_dropped_subtitles_;
@@ -894,8 +902,11 @@ private:
   void applyObservedSubtitleText(const QString &text) override;
   void mpvScreenshotFinished(std::uint64_t id, int error) override;
   void captureScreenshot(bool copy);
-  void deliverScreenshot(const QImage &image, bool copy, const QString &title,
-                         double position);
+  // Converts, encodes and places a captured frame on a worker, then says how
+  // it went. `asIs`: the staged PNG already is the picture.
+  struct PendingScreenshot;
+  void deliverScreenshot(const PendingScreenshot &shot,
+                         std::function<QImage(QString *why)> picture, bool asIs);
   void setRequestedSource(const QUrl &source) override {
     requested_source_ = source;
   }
@@ -1053,6 +1064,8 @@ private:
   // preferences are on) and returns the native audio preference.
   std::optional<std::uint64_t> beginMemoryRestore(const QUrl &source);
   void restoreRememberedDelay();
+  // The subtitle file waiting to be restored to this source, or empty.
+  [[nodiscard]] std::filesystem::path rememberedSubtitleFile() const;
   void restoreRememberedSubtitle();
   void noteFileMemoryChange();
   int current_chapter_ = -1;
@@ -1125,6 +1138,7 @@ private:
   // The user's last transport intent: true after open/play, false after
   // pause. Engines report paused at the end on both routes, so this, not
   // paused_, says whether an end was a play-through (endReached).
+  quint64 transport_revision_ = 0;
   bool play_intent_ = true;
   bool muted_ = false;
   bool captions_visible_ = true;
@@ -1175,6 +1189,8 @@ private:
     bool hlg = false;
   };
   std::optional<PendingScreenshot> pending_screenshot_;
+  int screenshots_in_flight_ = 0;
+  std::uint64_t screenshot_serial_ = 0;
   QString last_screenshot_path_;
   // See beginTeardown(): silences user-facing errors once this controller's
   // window is on its way out.

@@ -227,6 +227,7 @@ public:
   // playing a background window takes them, and clicking into another
   // window takes them back.
   void notePlaying(PlayerWindow *window);
+  void retargetNowPlaying(PlayerWindow *previous);
   [[nodiscard]] NowPlayingBridge *nowPlaying() const noexcept { return now_playing_; }
   [[nodiscard]] AudioOutputModel *audioOutput() const noexcept { return audio_output_; }
   [[nodiscard]] QObject *audioOutputObject() const;

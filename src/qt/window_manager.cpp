@@ -145,6 +145,10 @@ PlayerWindow::PlayerWindow(WindowManager &manager, QQmlComponent &component,
 #endif
 
   wireResumeTracking();
+  connect(controller_, &PlayerController::hasMediaChanged, this, [this] {
+    if (!controller_->hasMedia())
+      manager_.retargetNowPlaying(this);
+  });
   connect(controller_, &PlayerController::playingChanged, this, [this] {
     if (controller_->playing())
       manager_.notePlaying(this);
@@ -382,10 +386,21 @@ void PlayerWindow::wireResumeTracking() {
 WindowManager::WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
                              QObject *parent)
     : QObject(parent), engine_(engine), store_(store), settings_(store) {
+#if defined(Q_OS_MACOS)
+  if (testSeams() == nullptr && !nowPlayingTestEnvironment())
+    settings_.setSystemRecentDocuments(macos_window_chrome::hasRecentDocuments,
+                                       macos_window_chrome::clearRecentDocuments);
+#endif
   engine.rootContext()->setContextProperty(QStringLiteral("appSettings"),
                                            &settings_);
   connect(&settings_, &AppSettings::edited, this,
           &WindowManager::requestCheckpoint);
+  // Turning queue recall on takes the queue already on screen; from then on
+  // noteQueue follows its changes.
+  connect(&settings_, &AppSettings::rememberQueueChanged, this, [this] {
+    if (const PlayerWindow *window = focusedPlayerWindow())
+      settings_.noteQueue(window->queue()->queue().entries(), window->queue()->currentIndex());
+  });
   connect(&settings_, &AppSettings::appearanceChanged, this,
           &WindowManager::darkAppearanceChanged);
   // Under "System" the scheme follows the OS, so it changes without the
@@ -550,6 +565,18 @@ void WindowManager::followNowPlaying(PlayerWindow *window) {
                        window != nullptr ? window->queue() : nullptr);
 }
 
+void WindowManager::retargetNowPlaying(PlayerWindow *previous) {
+  if (tearing_down_ || now_playing_->target() != previous->controller())
+    return;
+  PlayerWindow *next = nullptr;
+  for (PlayerWindow *candidate : windows_) {
+    if (candidate != previous && candidate->controller()->hasMedia() &&
+        (!next || !next->controller()->playing() || candidate->controller()->playing()))
+      next = candidate;
+  }
+  followNowPlaying(next);
+}
+
 void WindowManager::notePlaying(PlayerWindow *window) { followNowPlaying(window); }
 
 void WindowManager::noteFocused(PlayerWindow *window) {
@@ -578,15 +605,7 @@ void WindowManager::noteClosed(PlayerWindow *window) {
     requestCheckpoint();
 
   windows_.removeAt(index);
-  if (now_playing_->target() == window->controller()) {
-    // Hand Now Playing to the newest window still playing, else the newest
-    // window, else nothing (which clears it).
-    PlayerWindow *next = windows_.isEmpty() ? nullptr : windows_.constLast();
-    for (PlayerWindow *candidate : windows_)
-      if (candidate->controller() != nullptr && candidate->controller()->playing())
-        next = candidate;
-    followNowPlaying(next);
-  }
+  retargetNowPlaying(window);
   if (last_created_ == window)
     last_created_ = windows_.isEmpty() ? nullptr : windows_.constLast();
   if (focused_.data() == window) {
@@ -655,15 +674,28 @@ void WindowManager::showPreferences() {
       return;
     }
   }
-  preferences_->show();
-#if defined(Q_OS_MACOS)
-  // Same rule as PlayerWindow::raiseWindow: a background test launch must
-  // never activate the app.
+  // A quiet seam launch (WAM_TEST_BACKGROUND) parks Preferences beside the
+  // parked player and never asks for activation, so a scripted round that
+  // opens it takes no focus and covers nothing on the live user's screen.
   if (const TestSeams *seams = testSeams(); seams != nullptr && seams->background) {
-    ::wam::macos_window_chrome::orderFrontWithoutActivating(preferences_);
+    if (seams->geometry)
+      preferences_->setPosition(seams->geometry->topLeft());
+    preferences_->show();
+    preferences_->lower();
+    // After the show: AppKit constrains a frame onto the screen when it is
+    // ordered in, so the park is applied (and re-applied) once it is up.
+    if (seams->geometry) {
+      const QPoint parked = seams->geometry->topLeft();
+      QPointer<QWindow> prefs = preferences_;
+      for (int delay : {0, 200})
+        QTimer::singleShot(delay, this, [prefs, parked] {
+          if (prefs)
+            prefs->setPosition(parked);
+        });
+    }
     return;
   }
-#endif
+  preferences_->show();
   preferences_->raise();
   preferences_->requestActivate();
 }

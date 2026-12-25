@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
-#include <mutex>
+#include "qt/file_work.hpp"
 #include <optional>
 #include <string>
 #include <vector>
@@ -86,13 +86,8 @@ private:
 
   std::vector<AudioTrackInfo> tracks_;
   bool ready_ = false;
-  struct Owner {
-    std::mutex mutex;
-    AudioTrackList *object = nullptr;
-  };
-  std::shared_ptr<Owner> owner_;
+  LatestFileRead read_;
   std::shared_ptr<std::atomic<bool>> cancel_;
-  std::uint64_t generation_ = 0;
 };
 
 } // namespace wam::qt

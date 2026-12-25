@@ -616,10 +616,9 @@ FileMemory StateStore::clamped(FileMemory m) {
   m.subtitle_index = std::clamp(m.subtitle_index, 0, kMaximumRememberedTrack);
   // Keep adjacent files relocatable. Other explicit choices use the full path.
   const bool absolute = absoluteQueuePath(m.subtitle_file);
-  if (m.subtitle != FileMemory::Subtitle::File ||
+  if (m.subtitle != FileMemory::Subtitle::File || !lineSafeSource(m.subtitle_file) ||
       (!absolute && m.subtitle_file.find_first_of("/\\") != std::string::npos) ||
       m.subtitle_file == "." || m.subtitle_file == ".." ||
-      (absolute && !lineSafeSource(m.subtitle_file)) ||
       m.subtitle_file.size() > (absolute ? kMaxSourceBytes : 255U))
     m.subtitle_file.clear();
   if (m.subtitle == FileMemory::Subtitle::File && m.subtitle_file.empty())

@@ -88,8 +88,8 @@ void NowPlayingBridge::follow(PlayerController *player, PlayQueueController *que
                                    &NowPlayingBridge::checkDiscontinuity));
   }
   if (queue != nullptr)
-    connections_.push_back(connect(queue, &PlayQueueController::changed, this,
-                                   &NowPlayingBridge::publish));
+    for (auto signal : {&PlayQueueController::changed, &PlayQueueController::canPreviousChanged})
+      connections_.push_back(connect(queue, signal, this, &NowPlayingBridge::publish));
   connections_.push_back(connect(&settings_, &AppSettings::seekStepSecondsChanged, this,
                                  &NowPlayingBridge::publish));
   publish();

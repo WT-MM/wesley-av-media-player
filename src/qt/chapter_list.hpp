@@ -10,9 +10,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
-#include <mutex>
+#include "qt/file_work.hpp"
 #include <optional>
-#include <thread>
 #include <vector>
 
 namespace wam::qt {
@@ -69,15 +68,8 @@ private:
   std::vector<media::chapters::Chapter> effective_;
   std::vector<double> starts_;
 
-  // Workers are detached and cancelled, never waited for (see cancelLoad).
-  // They reach this object only through Owner, cleared by the destructor.
-  struct Owner {
-    std::mutex mutex;
-    ChapterList *object = nullptr;
-  };
-  std::shared_ptr<Owner> owner_;
+  LatestFileRead read_;
   std::shared_ptr<std::atomic<bool>> cancel_;
-  std::uint64_t generation_ = 0;
 };
 
 } // namespace wam::qt

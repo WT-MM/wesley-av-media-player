@@ -3,11 +3,13 @@
 #include "test_seams.hpp"
 
 #include <QFileInfo>
+#include <QImageReader>
 #include <QStandardPaths>
 #include <QTemporaryFile>
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace wam::qt::screenshot {
 
@@ -59,15 +61,14 @@ QString fileName(const QString &mediaTitle, double positionSeconds) {
       .arg(milliseconds % 1000, 3, 10, QLatin1Char('0'));
 }
 
-QString writePng(const QImage &image, const QDir &directory, const QString &name,
-                 QString *error) {
+// Stages the PNG `write` produces beside its destination and renames it in.
+static QString place(const QDir &directory, const QString &name, QString *error,
+                     const std::function<bool(QFile &)> &write) {
   const auto fail = [error](const QString &why) {
     if (error)
       *error = why;
     return QString();
   };
-  if (image.isNull())
-    return fail(QStringLiteral("there is no picture to save"));
   if (!directory.exists())
     return fail(QStringLiteral("the folder %1 does not exist").arg(directory.path()));
 
@@ -75,7 +76,7 @@ QString writePng(const QImage &image, const QDir &directory, const QString &name
   if (!staging.open())
     return fail(QStringLiteral("could not write to %1 (%2)")
                     .arg(directory.path(), staging.errorString()));
-  if (!image.save(&staging, "PNG") || !staging.flush())
+  if (!write(staging) || !staging.flush())
     return fail(QStringLiteral("could not write the PNG (%1)").arg(staging.errorString()));
 
   const QString stem = QFileInfo(name).completeBaseName();
@@ -97,6 +98,46 @@ QString writePng(const QImage &image, const QDir &directory, const QString &name
   }
   return fail(QStringLiteral("too many screenshots named %1").arg(name));
 }
+
+QString writePng(const QImage &image, const QDir &directory, const QString &name,
+                 QString *error) {
+  if (image.isNull()) {
+    if (error)
+      *error = QStringLiteral("there is no picture to save");
+    return {};
+  }
+  return place(directory, name, error, [&](QFile &file) { return image.save(&file, "PNG"); });
+}
+
+QString copyPng(const QString &png, const QDir &directory, const QString &name,
+                QString *error) {
+  QFile source(png);
+  if (!QImageReader(png, "PNG").canRead() || !source.open(QIODevice::ReadOnly)) {
+    if (error)
+      *error = QStringLiteral("the player could not capture the frame");
+    return {};
+  }
+  return place(directory, name, error, [&](QFile &file) {
+    while (!source.atEnd()) {
+      const QByteArray bytes = source.read(1 << 20);
+      if (bytes.isEmpty() || file.write(bytes) != bytes.size())
+        return false;
+    }
+    return true;
+  });
+}
+
+QThreadPool &workers() {
+  // Never destroyed: exit must not wait for a write that cannot finish.
+  static auto *pool = [] {
+    auto *pool = new QThreadPool;
+    pool->setMaxThreadCount(4);
+    return pool;
+  }();
+  return *pool;
+}
+
+void finishWrites() { workers().waitForDone(10000); }
 
 QDir defaultDirectory() {
   if (const TestSeams *seams = testSeams()) {

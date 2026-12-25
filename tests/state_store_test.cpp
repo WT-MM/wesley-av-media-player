@@ -694,6 +694,17 @@ int main() {
     loaded.rememberFile("/m/other.mp4", *loaded.memoryFor("/m/other.mp4"));
     expect(!loaded.dirty(), "re-remembering the newest memory unchanged keeps the store clean");
 
+    memory.subtitle_file = "line\nbreak.srt";
+    loaded.rememberFile("/m/movie.mkv", memory);
+    loaded.state().remember_speed = true;
+    expect(loaded.save(), "a subtitle basename cannot block the settings checkpoint");
+    wam::StateStore reopened(path);
+    expect(reopened.load() && reopened.state().remember_speed, "unrelated preference survives");
+    const auto* sanitized = reopened.memoryFor("/m/movie.mkv");
+    expect(sanitized && sanitized->audio_track == 1 && sanitized->subtitle_file.empty() &&
+               sanitized->subtitle == wam::FileMemory::Subtitle::Unset,
+           "only the unrepresentable subtitle choice is discarded");
+
     // The output device choice round-trips; an unterminated one is corrupt.
     loaded.state().output_device_uid = "AppleUSBAudioEngine:Vendor:Thing:1234:1,2";
     loaded.state().output_device_name = "Desk \"DAC\"";

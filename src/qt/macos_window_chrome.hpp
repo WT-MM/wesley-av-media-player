@@ -241,6 +241,8 @@ qreal setVividBoost(QWindow *window, qreal boost);
 [[nodiscard]] int windowLevel(QWindow *window);
 // Adds a local file to macOS's own recent documents (Dock menu, Finder).
 void noteRecentDocument(const QString &path);
+bool hasRecentDocuments();
+void clearRecentDocuments();
 
 } // namespace wam::macos_window_chrome
 

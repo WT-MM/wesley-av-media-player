@@ -805,6 +805,10 @@ constexpr Verb kVerbs[] = {
            .add("skip", state.skipInterval)
            .add("title", state.title);
      }},
+    // rememberqueue:<0|1>: the "Remember the queue between launches" preference.
+    {QLatin1StringView("rememberqueue"), [](const VerbContext &c) {
+       c.windows.settings().setRememberQueue(c.fields.value(1).toInt() != 0);
+     }},
     // autoadvance:<0|1>: the "Play next file in folder automatically" preference.
     {QLatin1StringView("autoadvance"), [](const VerbContext &c) {
        c.windows.settings().setAutoAdvance(c.fields.value(1).toInt() != 0);

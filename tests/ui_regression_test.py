@@ -163,6 +163,13 @@ elif case == 'external_subtitle_memory':
     _, opened, _ = run(case + '-open', media, 'report@1500', ms=2100, home=home)
     check(all(of(rows, 'test_subtitles')[0]['text'] == 'Explicit choice' for rows in (saved, opened)),
           'Reopening restores the chosen file even with an identically named adjacent subtitle')
+    unreadable = root / 'external-sub-unreadable-home'
+    shutil.rmtree(unreadable, ignore_errors=True)
+    shutil.copytree(home, unreadable)
+    other.write_text('no cues here')
+    _, broken, _ = run(case + '-unreadable', media, 'report@1500', ms=2100, home=unreadable)
+    check(of(broken, 'test_subtitles')[0]['text'] == 'A subtitle near the bottom',
+          "A remembered file that is no longer subtitles leaves the movie's own default")
     other.unlink()
     _, gone, _ = run(case + '-gone', media, 'report@1500', ms=2100, home=home)
     check(of(gone, 'test_subtitles')[0]['text'] == 'A subtitle near the bottom',
@@ -563,9 +570,11 @@ elif case == 'nowplaying':
     check(first['active'] == 1 and first['title'] == 'a1.mp4' and abs(first['duration'] - 20) < 0.1
           and first['playing'] == 1 and first['next'] == 1 and first['previous'] == 0 and first['skip'] == 5,
           'Now Playing shows the file, its duration, playing state, queue and seek step: ' + str(first))
-    check(idle['publishes'] == first['publishes'], 'Steady playback publishes nothing (the system extrapolates)')
+    check(idle['publishes'] - first['publishes'] == idle['previous'] - first['previous'],
+          'Steady playback publishes nothing (the system extrapolates) but the restart threshold')
     check(published[2]['playing'] == 0, 'A remote pause reaches the player and is published')
     check(abs(published[3]['elapsed'] - 12) < 0.6, 'A remote position change seeks and republishes elapsed')
+    check(published[3]['previous'] == 1, 'Past the restart threshold the first entry offers Previous')
     remote = of(reports, 'test_remote')
     check(all(r['handled'] == 1 for r in remote), 'Every remote command is handled: ' + str(remote))
     rows = windows(reports)
@@ -576,6 +585,65 @@ elif case == 'nowplaying':
     check(published[7]['target'] == 0, 'Focusing a window with media takes it back')
     check(published[-1]['active'] == 0 and published[-1]['target'] == -1 and published[-1]['clears'] >= 1,
           'Closing the last window clears Now Playing')
+    # Previous File restarts the first entry once it is under way.
+    _, reports, _ = run('nowplaying-restart', np / 'a1.mp4',
+                        'menu@1500,remote:position:12@1,menu@900,windowkey:0:<@1,report@600,menu@1', ms=5000)
+    enabled = ['Previous File  <' in m['items'] for m in of(reports, 'test_menu') if m['title'] == 'Playback']
+    row = windows(reports)[-1]
+    check(enabled == [False, True, False], f'Previous File follows the restart threshold: {enabled}')
+    check(row['source'] == 'a1.mp4' and row['pos'] < 3, f'Previous File restarts the first entry: {row}')
+elif case == 'queuerecalltoggle':
+    home = root / 'recall-home'
+    home.mkdir(exist_ok=True)
+    state = home / 'Library/Application Support/WAM/state.tsv'
+    state.unlink(missing_ok=True)
+    _, reports, _ = run(case, [], f'drop:0:{media.resolve()};{fallback.resolve()}@200,'
+                        'pause:0@1000,queueop:0:move:0:1@1,report@300,rememberqueue:1@1',
+                        ms=2200, home=home)
+    queue = of(reports, 'test_queue')[-1]
+    check(queue['entries'] == [fallback.name, media.name] and queue['current'] == 1,
+          'The queue was arranged before enabling recall')
+    saved = state.read_text()
+    check('remember_queue 1' in saved and saved.count('\nqueue "') == 2 and 'queue_current 1' in saved,
+          'Enabling recall checkpoints the existing order and index')
+elif case == 'queuefolderreplace':
+    added = root / 'added'
+    added.mkdir(exist_ok=True)
+    (added / 'bonus.mp4').touch()
+    drop = f'drop:0:{media.resolve()};{fallback.resolve()}'
+    add = f'queueop:0:addfolder:{added.resolve()}'
+    _, reports, _ = run(case, [], f'{drop}@200,{add}@200,queueop:0:clear@1,report@900,'
+                        f'{add}@1,{drop}@1,report@900', ms=3000, WAM_TEST_LISTING_DELAY_MS=500)
+    first, second = of(reports, 'test_queue')
+    check(first['entries'] == [media.name], 'Clear cancels an outstanding folder addition')
+    check(second['entries'] == [media.name, fallback.name], 'Replacing the queue cancels an old folder')
+elif case == 'queuefinder':
+    solo = root / 'solo'
+    solo.mkdir(exist_ok=True)
+    opened = (solo / 'first.mp4').resolve()
+    shutil.copyfile(media, opened)
+    home = root / 'finder-home'
+    support = home / 'Library/Application Support/WAM'
+    support.mkdir(parents=True, exist_ok=True)
+    (support / 'state.tsv').write_text(
+        f'remember_queue 1\nauto_advance 0\nqueue "{opened}"\nqueue "{fallback.resolve()}"\n')
+    _, reports, _ = run(case, [], f'queuepanel:0@300,open:{opened}@1,report@1800,queuepanel:0@1',
+                        ms=2700, home=home)
+    panels = of(reports, 'test_queuepanel')
+    check(panels[0]['open'], 'The blank launch restored the saved queue')
+    queue = of(reports, 'test_queue')[-1]
+    check(not panels[-1]['open'] and not queue['explicit'] and queue['entries'] == ['first.mp4'],
+          'An external open claims the blank window and replaces the provisional queue')
+elif case == 'nowplayingfailed':
+    _, reports, _ = run(case, [media, root / 'last.mp4'],
+                        f'focus:1:1@2000,nowplaying@100,load:1:{root.resolve()}/garbage.mp4@1,'
+                        'report@2000,nowplaying@1,remote:pause@1', ms=5000)
+    before, after = of(reports, 'test_nowplaying')
+    rows = windows(reports)
+    check(before['target'] == 1 and before['playing'], 'Second window owns Now Playing')
+    check(rows[0]['playing'] and not rows[1]['media'], 'Only the first window still plays')
+    check(after['target'] == 0 and after['active'] and of(reports, 'test_remote')[-1]['handled'],
+          'Media keys return to the playing window after an open failure')
 elif case == 'float':
     # View > Float on Top sets the window's real AppKit level, per window,
     # and the View menu's check mark follows. (A background test launch
@@ -1149,6 +1217,15 @@ elif case in ('queuepanel', 'queueremember', 'queuequit'):
         check(pnl[-1]['open'] == 0, 'Escape closes the panel')
         view = [m for m in of(reports, 'test_menu') if m['title'] == 'View']
         check(view and '[ ] Queue  Q' in view[-1]['items'], 'View > Queue with its key: ' + str(view))
+        # Shift-Up/Down raise and lower the subtitles even with the list focused.
+        _, reports, _ = run('queuepanel-shift', clips / 'ep1.mp4',
+                            'action:0:queuePanel@1800,queueop:0:key:Down@500,subtitlestyle:0@1,'
+                            'windowkey:0:Shift+Up@1,windowkey:0:Shift+Up@1,windowkey:0:Shift+Down@1,'
+                            'subtitlestyle:0@1,queuepanel:0@1', ms=4000)
+        raises = [r['raise'] for r in of(reports, 'test_subtitlestyle')]
+        panel = panels(reports)[-1]
+        check(raises[1] > raises[0] and panel['selected'] == 1 and panel['focus'] == 1,
+              f'Shift-Up/Down reach the subtitle commands past the focused list: {raises} {panel}')
         # Captures at a small and a large window, both themes, with the
         # transport up: the panel must sit above it, not on it.
         shots = Path(os.environ.get('WAM_SHOTS', root / 'shots')) / 'queue-panel'

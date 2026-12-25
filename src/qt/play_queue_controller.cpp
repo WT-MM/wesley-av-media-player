@@ -42,25 +42,33 @@ QUrl urlFor(const std::string &entry) {
 PlayQueueController::PlayQueueController(PlayerController &player,
                                          const AppSettings &settings,
                                          QObject *parent)
-    : QObject(parent), player_(player), settings_(settings),
-      owner_(std::make_shared<Owner>()) {
-  owner_->object = this;
+    : QObject(parent), player_(player), settings_(settings) {
   // First connection, so QML reading `revision` on `changed` sees the new one.
   connect(this, &PlayQueueController::changed, this, [this] { ++revision_; });
   connect(&player_, &PlayerController::sourceChanged, this,
           &PlayQueueController::followSource);
   connect(&player_, &PlayerController::endReached, this,
           &PlayQueueController::finishEntry);
+  connect(this, &PlayQueueController::changed, this, &PlayQueueController::refreshCanPrevious);
+  connect(&player_, &PlayerController::positionChanged, this,
+          &PlayQueueController::refreshCanPrevious);
 }
 
-PlayQueueController::~PlayQueueController() {
-  std::lock_guard lock(owner_->mutex);
-  owner_->object = nullptr;
+bool PlayQueueController::restartsCurrent() const {
+  return player_.hasMedia() && player_.position() > kRestartThresholdSeconds;
+}
+
+void PlayQueueController::refreshCanPrevious() {
+  if (canPrevious() == could_previous_)
+    return;
+  could_previous_ = !could_previous_;
+  emit canPreviousChanged();
 }
 
 void PlayQueueController::setRepeatMode(int mode) {
   if (mode < 0 || mode > 2 || mode == repeatMode())
     return;
+  provisional_ = false;
   queue_.setRepeat(static_cast<::wam::RepeatMode>(mode));
   emit changed();
 }
@@ -80,6 +88,11 @@ void PlayQueueController::followSource() {
   // File still moves on from the entry that failed.
   if (source.isEmpty())
     return;
+  // A Finder open may arrive after the blank launch restored its drawer.
+  if (std::exchange(provisional_, false)) {
+    queue_.clear();
+    emit restoredQueueDismissed();
+  }
   const std::string entry = entryFor(source);
   if (const std::string *current = queue_.currentEntry();
       current != nullptr && *current == entry)
@@ -90,6 +103,7 @@ void PlayQueueController::followSource() {
     return;
   }
   // A file from outside the queue becomes the queue; its folder follows.
+  cancelFolderAdds();
   explicit_ = false;
   dropped_subtitles_.clear();
   ++scan_generation_;
@@ -114,47 +128,27 @@ std::vector<std::string> queueSiblingMediaFiles(const std::string &path) {
   return entries;
 }
 
-void PlayQueueController::listOffThread(
-    std::function<std::vector<std::string>()> list,
-    std::function<void(PlayQueueController &, std::vector<std::string>)> adopt) {
-  // A test launch can stretch the listing to prove a late reply is safe.
-  const int delay = testSeams() != nullptr
-                        ? std::clamp(qEnvironmentVariableIntValue("WAM_TEST_LISTING_DELAY_MS"), 0, 10000)
-                        : 0;
-  // Off the GUI thread: a network volume can take seconds to list, and the
-  // listing itself is bounded (wam::siblingMediaFiles). Detached rather than
-  // pooled so a hung volume can never hold up quitting.
-  std::thread([owner = owner_, delay, list = std::move(list), adopt = std::move(adopt)]() mutable {
-    if (delay > 0)
-      std::this_thread::sleep_for(std::chrono::milliseconds(delay));
-    std::vector<std::string> entries = list();
-    std::lock_guard lock(owner->mutex);
-    PlayQueueController *self = owner->object;
-    if (self == nullptr)
-      return;
-    // Qt drops a posted call whose receiver is destroyed before delivery,
-    // and the lock keeps the receiver alive while the call is posted.
-    QMetaObject::invokeMethod(
-        self,
-        [self, adopt = std::move(adopt), entries = std::move(entries)]() mutable {
-          adopt(*self, std::move(entries));
-        },
-        Qt::QueuedConnection);
-  }).detach();
+namespace {
+int listingDelay() {
+  return testSeams() ? std::clamp(qEnvironmentVariableIntValue("WAM_TEST_LISTING_DELAY_MS"), 0, 10000) : 0;
 }
+} // namespace
 
 void PlayQueueController::startScan(const std::string &path) {
-  ++scans_in_flight_;
-  const quint64 generation = scan_generation_;
-  listOffThread([path] { return queueSiblingMediaFiles(path); },
-                [generation, path](PlayQueueController &self, std::vector<std::string> entries) {
-                  self.adoptScan(generation, path, std::move(entries));
-                });
+  eof_transport_revision_.reset();
+  sibling_pending_ = true;
+  sibling_read_.start(this, [path, delay = listingDelay()] {
+    if (delay)
+      std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+    return queueSiblingMediaFiles(path);
+  }, [this, generation = scan_generation_, path](auto entries) {
+    sibling_pending_ = false;
+    adoptScan(generation, path, std::move(entries));
+  });
 }
 
 void PlayQueueController::adoptScan(quint64 generation, const std::string &path,
                                     std::vector<std::string> entries) {
-  --scans_in_flight_;
   // Adopt only if the queue is still the one file this listing was for.
   const std::string *current = queue_.currentEntry();
   if (generation != scan_generation_ || explicit_ || queue_.size() != 1 ||
@@ -164,16 +158,23 @@ void PlayQueueController::adoptScan(quint64 generation, const std::string &path,
   for (std::size_t i = 0; i < entries.size(); ++i)
     if (entries[i] == path)
       index = static_cast<int>(i);
+  const auto pending = std::exchange(eof_transport_revision_, {});
   queue_.replace(std::move(entries), index);
   emit changed();
+  if (pending == player_.transportRevision() && generation == scan_generation_ &&
+      !player_.source().isEmpty() && entryFor(player_.source()) == path && canNext())
+    finishEntry(player_.source());
 }
 
 void PlayQueueController::finishEntry(const QUrl &source) {
   if (source != player_.source())
     return;
   const int target = queue_.endOfEntryIndex();
-  if (target < 0)
+  if (target < 0) {
+    if (!explicit_ && scanning() && settings_.autoAdvance())
+      eof_transport_revision_ = player_.transportRevision();
     return;
+  }
   if (target == queue_.current()) {
     // Play at the end restarts the file on both routes.
     player_.play();
@@ -195,7 +196,8 @@ bool PlayQueueController::playIndex(int index) {
 }
 
 bool PlayQueueController::openCurrent() {
-  const std::string &entry = *queue_.currentEntry();
+  provisional_ = false;
+  const std::string entry = *queue_.currentEntry();
   if (!player_.open(urlFor(entry)))
     return false;
   if (const auto found = dropped_subtitles_.find(entry); found != dropped_subtitles_.end())
@@ -206,7 +208,7 @@ bool PlayQueueController::openCurrent() {
 bool PlayQueueController::next() { return playIndex(queue_.nextIndex()); }
 
 bool PlayQueueController::previous() {
-  if (player_.hasMedia() && player_.position() > kRestartThresholdSeconds) {
+  if (restartsCurrent()) {
     player_.seekTo(0.0);
     return true;
   }
@@ -224,12 +226,13 @@ bool PlayQueueController::jumpTo(int index) {
 bool PlayQueueController::openUrls(const QList<QUrl> &urls) {
   std::vector<std::string> entries;
   std::vector<std::filesystem::path> subtitles;
-  QSet<QString> seen;
+  QSet<std::string> seen;
   for (const QUrl &url : urls) {
     if (!url.isLocalFile() || entries.size() >= ::wam::PlayQueue::kMaxEntries)
       continue;
     const QFileInfo info(url.toLocalFile());
-    const std::filesystem::path path = info.absoluteFilePath().toStdString();
+    const std::string entry = entryFor(url);
+    const std::filesystem::path path = entry;
     if (SubtitleSources::isSubtitleFileName(path)) {
       // Bounded like the sidecar scan: a drop is user-sized, not a folder.
       if (subtitles.size() < SubtitleSources::kMaximumSidecarScanEntries)
@@ -237,10 +240,10 @@ bool PlayQueueController::openUrls(const QList<QUrl> &urls) {
       continue;
     }
     if (!::wam::isQueueableMediaName(info.fileName().toStdString()) ||
-        seen.contains(info.absoluteFilePath()))
+        seen.contains(entry))
       continue;
-    seen.insert(info.absoluteFilePath());
-    entries.push_back(info.absoluteFilePath().toStdString());
+    seen.insert(entry);
+    entries.push_back(entry);
   }
   if (entries.size() < 2)
     return false;
@@ -268,6 +271,7 @@ bool PlayQueueController::openUrls(const QList<QUrl> &urls) {
   }
   explicit_ = true;
   ++scan_generation_;
+  cancelFolderAdds();
   queue_.replace(std::move(entries), 0);
   const bool opened = playIndex(0);
   if (!unmatched.isEmpty())
@@ -293,6 +297,7 @@ QString PlayQueueController::pathAt(int index) const {
 }
 
 void PlayQueueController::edited() {
+  provisional_ = false;
   explicit_ = true;
   ++scan_generation_;
   emit changed();
@@ -322,6 +327,7 @@ bool PlayQueueController::remove(int index) {
 bool PlayQueueController::clear() {
   if (queue_.size() < 2)
     return false;
+  cancelFolderAdds();
   std::string playing = *queue_.currentEntry();
   queue_.replace({std::move(playing)}, 0);
   edited();
@@ -366,11 +372,28 @@ int PlayQueueController::addUrls(const QList<QUrl> &urls) {
 void PlayQueueController::addFolder(const QUrl &folder) {
   if (!folder.isLocalFile())
     return;
-  ++scans_in_flight_;
+  constexpr std::size_t kMaxPendingFolders = 8;
+  if (folders_.size() >= kMaxPendingFolders) {
+    player_.announce(QStringLiteral("Please wait for the queued folders to finish loading."));
+    return;
+  }
+  provisional_ = false;
+  folders_.push_back(QFileInfo(folder.toLocalFile()).filesystemAbsoluteFilePath());
+  if (folders_.size() == 1)
+    listNextFolder();
   emit changed();
-  const auto path = QFileInfo(folder.toLocalFile()).filesystemAbsoluteFilePath();
-  listOffThread(
-      [path] {
+}
+
+void PlayQueueController::cancelFolderAdds() {
+  folder_read_.cancel();
+  folders_.clear();
+}
+
+void PlayQueueController::listNextFolder() {
+  folder_read_.start(this,
+      [path = folders_.front(), delay = listingDelay()] {
+        if (delay)
+          std::this_thread::sleep_for(std::chrono::milliseconds(delay));
         std::vector<std::string> entries = ::wam::folderMediaFiles(path);
 #ifdef Q_OS_MACOS
         for (std::string &entry : entries)
@@ -378,16 +401,19 @@ void PlayQueueController::addFolder(const QUrl &folder) {
 #endif
         return entries;
       },
-      [](PlayQueueController &self, std::vector<std::string> entries) {
-        --self.scans_in_flight_;
-        self.appendEntries(std::move(entries));
-        emit self.changed();
+      [this](std::vector<std::string> entries) {
+        folders_.pop_front();
+        if (!folders_.empty())
+          listNextFolder();
+        appendEntries(std::move(entries));
+        emit changed();
       });
 }
 
 void PlayQueueController::restore(std::vector<std::string> entries, int current) {
   if (entries.empty() || !queue_.empty())
     return;
+  provisional_ = true;
   queue_.replace(std::move(entries), current);
   explicit_ = true;
   ++scan_generation_;

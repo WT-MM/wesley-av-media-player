@@ -94,19 +94,12 @@ QString audioTrackLabel(int ordinal, const QString &language,
   return label;
 }
 
-AudioTrackList::AudioTrackList(QObject *parent)
-    : QObject(parent), owner_(std::make_shared<Owner>()) {
-  owner_->object = this;
-}
+AudioTrackList::AudioTrackList(QObject *parent) : QObject(parent) {}
 
-AudioTrackList::~AudioTrackList() {
-  cancelLoad();
-  std::lock_guard lock(owner_->mutex);
-  owner_->object = nullptr;
-}
+AudioTrackList::~AudioTrackList() { cancelLoad(); }
 
-// Never waits (ChapterList::cancelLoad has the reasoning).
 void AudioTrackList::cancelLoad() {
+  read_.cancel();
   if (cancel_)
     cancel_->store(true, std::memory_order_relaxed);
   cancel_.reset();
@@ -115,7 +108,6 @@ void AudioTrackList::cancelLoad() {
 void AudioTrackList::reset(const std::optional<std::filesystem::path> &file,
                            AudioTrackProbe probe) {
   cancelLoad();
-  const std::uint64_t generation = ++generation_;
   const bool had = !tracks_.empty() || ready_;
   tracks_.clear();
   ready_ = !file || probe == nullptr;
@@ -129,8 +121,7 @@ void AudioTrackList::reset(const std::optional<std::filesystem::path> &file,
         return static_cast<const std::atomic<bool> *>(context)->load(
             std::memory_order_relaxed);
       }};
-  std::thread([owner = owner_, generation, path = *file, token, probe,
-               keep = cancel_] {
+  read_.start(this, [path = *file, token, probe, keep = cancel_] {
     std::vector<AudioTrackInfo> tracks;
     try {
       tracks = probe(path, token);
@@ -139,23 +130,12 @@ void AudioTrackList::reset(const std::optional<std::filesystem::path> &file,
     }
     if (tracks.size() > kMaximumAudioTracks)
       tracks.resize(kMaximumAudioTracks);
-    if (token.cancelled())
-      return;
-    std::lock_guard lock(owner->mutex);
-    AudioTrackList *self = owner->object;
-    if (self == nullptr)
-      return;
-    QMetaObject::invokeMethod(
-        self,
-        [self, generation, tracks = std::move(tracks)]() mutable {
-          if (generation != self->generation_)
-            return;
-          self->tracks_ = std::move(tracks);
-          self->ready_ = true;
-          emit self->changed();
-        },
-        Qt::QueuedConnection);
-  }).detach();
+    return tracks;
+  }, [this](auto tracks) {
+    tracks_ = std::move(tracks);
+    ready_ = true;
+    emit changed();
+  });
 }
 
 } // namespace wam::qt

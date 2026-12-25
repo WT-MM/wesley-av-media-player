@@ -2,7 +2,11 @@
 // reader's text, language names from ISO 639 codes, and hostile titles.
 #include "qt/audio_tracks.hpp"
 
+#include <QCoreApplication>
+#include <QSemaphore>
 #include <random>
+
+#include "support/process_wait.hpp"
 
 #include "support/expect.hpp"
 
@@ -10,6 +14,31 @@ namespace {
 
 using wam::qt::audioCodecName;
 using wam::qt::audioTrackLabel;
+
+QSemaphore entered;
+QSemaphore releaseProbe;
+
+std::vector<wam::qt::AudioTrackInfo> slowProbe(const std::filesystem::path &, wam::media::CancellationToken) {
+  entered.release();
+  releaseProbe.acquire();
+  return {};
+}
+
+void boundedProbes() {
+  wam::qt::AudioTrackList tracks;
+  int started = 0;
+  for (int i = 0; i < 12; ++i) {
+    tracks.reset("file.mkv", slowProbe);
+    if (entered.tryAcquire(1, 150))
+      ++started;
+  }
+  EXPECT(started > 0 && started <= 4);
+  releaseProbe.release(12);
+  REQUIRE(waitUntil([&] {
+    QCoreApplication::processEvents();
+    return tracks.ready();
+  }, std::chrono::seconds(5)));
+}
 
 void codecs() {
   // Matroska CodecIDs, MP4 fourccs, mpv/libavformat names.
@@ -63,7 +92,9 @@ void hostile() {
 
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+  QCoreApplication app(argc, argv);
+  boundedProbes();
   codecs();
   const QStringList ui{QStringLiteral("de-DE"), QStringLiteral("fr-CA")};
   EXPECT(wam::qt::trackLanguageRank(QStringLiteral("fre"), ui) == 1);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "qt/file_work.hpp"
 #include "media/live_caption_feed.hpp"
 #include "media/matroska_subtitles.hpp"
 #include "media/mp4_subtitles.hpp"
@@ -14,8 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
-#include <thread>
-#include <variant>
+#include <functional>
 #include <vector>
 
 namespace wam::qt {
@@ -161,12 +161,12 @@ public:
   // ---------------------------------------------------------------------
 
   // Starts (or replaces) the background load for `id`. Any load in flight is
-  // cancelled and joined first, so at most one worker exists at a time.
+  // cancelled first. Only the newest selection can publish cues.
   void beginNativeLoad(int id);
   void cancelNativeLoad();
   void discardLoadedCues();
   [[nodiscard]] bool loading() const noexcept {
-    return std::holds_alternative<LoadRunning>(load_);
+    return bool(cancel_);
   }
 
   // Text for a media time in seconds, or an empty string. Cheap: the previous
@@ -210,10 +210,11 @@ public:
   // costs a lookup and a comparison.
   [[nodiscard]] const BitmapFrame &bitmapFrameAt(double seconds);
 
-  // Load a sidecar file's cues synchronously. Subtitle files are small enough
-  // that a worker would only add a race; a media container is not, which is
-  // why the embedded path is asynchronous and this one is not.
-  bool loadFileCues(const std::filesystem::path &path, QString *error);
+  // findSidecars() on a worker, plus `remembered` (a file from anywhere, or
+  // empty) when it is still there.
+  void discoverSidecars(const std::filesystem::path &media,
+                        const std::filesystem::path &remembered,
+                        std::function<void(std::vector<std::filesystem::path>)> ready);
 
   // A sidecar subtitle file by name: .srt, .vtt, .ass or .ssa (any case).
   [[nodiscard]] static bool isSubtitleFileName(const std::filesystem::path &path);
@@ -246,17 +247,11 @@ signals:
   void loadFailed(const QString &reason);
 
 private:
-  void applyLoad(std::uint64_t generation,
-                 media::matroska::SubtitleTrackLoad load);
-  void applyBitmapLoad(std::uint64_t generation,
-                       media::matroska::BitmapSubtitleTrackLoad load);
+  void applyLoad(media::matroska::SubtitleTrackLoad load);
+  void applyBitmapLoad(media::matroska::BitmapSubtitleTrackLoad load);
   void clearBitmapCues();
   void composeBitmapFrame();
-  // Running -> Idle: joins the worker and announces the change. No-op when idle.
   void endLoad();
-  // Whether a delivered result belongs to the running load; if so the load
-  // ends here and the caller applies the result.
-  [[nodiscard]] bool acceptLoad(std::uint64_t generation);
 
   std::vector<Source> sources_;
   int active_id_{kOffId};
@@ -281,19 +276,10 @@ private:
   BitmapFrame bitmap_frame_;
   quint64 bitmap_serial_{0};
 
-  // The native load lane: idle, or one worker loading one generation. The
-  // worker is always joined before it is replaced or destroyed -- a detached
-  // thread holding `this` is the one way this lane could outlive its window.
-  // A generation lives only as long as its Running state, so a result that
-  // arrives after a cancel or a newer load matches nothing and is dropped.
-  struct LoadIdle {};
-  struct LoadRunning {
-    std::uint64_t generation{0};
-    std::shared_ptr<std::atomic<bool>> cancel;
-    std::thread worker;
-  };
-  std::variant<LoadIdle, LoadRunning> load_;
-  std::uint64_t last_generation_{0};
+  LatestFileRead discovery_;
+  LatestFileRead cue_read_;
+  std::shared_ptr<std::atomic<bool>> cancel_;
+
 };
 
 }  // namespace wam::qt

@@ -123,6 +123,7 @@ SubtitleSources::~SubtitleSources() {
 }
 
 void SubtitleSources::clear() {
+  discovery_.cancel();
   sources_.clear();
   active_id_ = kOffId;
   last_selected_id_ = kOffId;
@@ -317,28 +318,63 @@ int SubtitleSources::containerPreferredId() const noexcept {
 
 // ---------------------------------------------------------------------------
 
+void SubtitleSources::discoverSidecars(const std::filesystem::path &media,
+    const std::filesystem::path &remembered,
+    std::function<void(std::vector<std::filesystem::path>)> ready) {
+  discovery_.start(this, [media, remembered] {
+    auto files = findSidecars(media);
+    std::error_code error;
+    if (!remembered.empty() && std::find(files.begin(), files.end(), remembered) == files.end() &&
+        std::filesystem::is_regular_file(remembered, error))
+      files.push_back(remembered);
+    return files;
+  }, std::move(ready));
+}
+
 void SubtitleSources::cancelNativeLoad() {
-  if (auto *running = std::get_if<LoadRunning>(&load_))
-    running->cancel->store(true, std::memory_order_relaxed);
+  cue_read_.cancel();
+  if (cancel_)
+    cancel_->store(true, std::memory_order_relaxed);
   endLoad();
 }
 
 void SubtitleSources::endLoad() {
-  auto *running = std::get_if<LoadRunning>(&load_);
-  if (running == nullptr)
-    return;
-  if (running->worker.joinable())
-    running->worker.join();
-  load_ = LoadIdle{};
-  emit loadingChanged();
+  if (cancel_) {
+    cancel_.reset();
+    emit loadingChanged();
+  }
 }
 
-bool SubtitleSources::acceptLoad(std::uint64_t generation) {
-  const auto *running = std::get_if<LoadRunning>(&load_);
-  if (running == nullptr || running->generation != generation)
-    return false;
-  endLoad();
-  return true;
+static media::matroska::SubtitleTrackLoad readSidecar(const std::filesystem::path &path) {
+  media::matroska::SubtitleTrackLoad load;
+  QFile file(QString::fromStdString(path.string()));
+  // Asked before the open, which blocks on a pipe nobody writes to.
+  if (!QFileInfo(file).isFile()) {
+    load.error = "That subtitle file is missing or is not an ordinary file.";
+    return load;
+  }
+  if (!file.open(QIODevice::ReadOnly)) {
+    load.error = "The subtitle file could not be opened.";
+    return load;
+  }
+  // The read is what is bounded, not size(): a file can grow, or be replaced.
+  const QByteArray bytes = file.read(kMaximumSubtitleFileBytes + 1);
+  if (bytes.size() > kMaximumSubtitleFileBytes) {
+    load.error = "That file is too large to be subtitles.";
+    return load;
+  }
+  if (file.error() != QFile::NoError) {
+    load.error = "The subtitle file could not be read.";
+    return load;
+  }
+  auto parsed = media::subtitles::parseSubtitleFile(
+      std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())),
+      path.extension().string());
+  load.ok = !parsed.cues.empty();
+  load.error = parsed.error.empty() ? "That file contains no subtitles." : parsed.error;
+  load.cues = std::move(parsed.cues);
+  media::subtitles::finalizeCues(&load.cues, false);
+  return load;
 }
 
 void SubtitleSources::beginNativeLoad(int id) {
@@ -359,14 +395,6 @@ void SubtitleSources::beginNativeLoad(int id) {
     resetLookupHint();
     return;
   }
-  if (source->matroskaTrack == 0 && source->mp4Track == 0) {
-    // A sidecar source on the native route: small, local, and read inline.
-    QString error;
-    if (!loadFileCues(source->filePath, &error))
-      emit loadFailed(error);
-    return;
-  }
-
   if (!cues_.empty() || !bitmap_.cues.empty()) {
     cues_.clear();
     clearBitmapCues();
@@ -374,86 +402,40 @@ void SubtitleSources::beginNativeLoad(int id) {
     emit cuesChanged();
   }
 
-  const std::uint64_t generation = ++last_generation_;
-  auto cancel = std::make_shared<std::atomic<bool>>(false);
-  const std::filesystem::path path = source->filePath;
-  const std::uint64_t track = source->matroskaTrack;
-  const media::subtitles::TextCodec codec = source->codec;
-  const auto tokenFor = [](const std::shared_ptr<std::atomic<bool>> &flag) {
-    return media::CancellationToken{
-        flag.get(), [](const void *context) noexcept {
-          return static_cast<const std::atomic<bool> *>(context)->load(
-              std::memory_order_relaxed);
-        }};
-  };
-  // Results are delivered queued onto the owning thread. `this` stays alive:
-  // the destructor cancels and JOINS before it runs, so no delivery can
-  // outlive the object.
-  std::thread worker;
-
-  if (source->mp4Track != 0) {
-    // The MP4 tx3g lane. The reader opens its own descriptor and never touches
-    // the playback source, so a subtitle read cannot perturb decode -- the
-    // same rule matroska_subtitles.hpp states and for the same reason.
-    const std::uint32_t mp4Track = source->mp4Track;
-    worker = std::thread([this, generation, path, mp4Track, cancel, tokenFor]() {
-      media::mp4::SubtitleTrackLoad mp4Load =
-          media::mp4::loadMp4SubtitleTrack(path, mp4Track, tokenFor(cancel));
-      // Restated as the Matroska load the apply path already understands, so
-      // the cue lane below stays single-shaped. Style spans are dropped here:
-      // the overlay is Text.PlainText by design.
+  cancel_ = std::make_shared<std::atomic<bool>>(false);
+  const media::CancellationToken token{cancel_.get(), [](const void *flag) noexcept {
+    return static_cast<const std::atomic<bool> *>(flag)->load(std::memory_order_relaxed);
+  }};
+  auto read = [source = *source, token, keep = cancel_] {
+    if (source.mp4Track) {
+      auto mp4 = media::mp4::loadMp4SubtitleTrack(source.filePath, source.mp4Track, token);
       media::matroska::SubtitleTrackLoad load;
-      load.cues = std::move(mp4Load.cues);
-      load.ok = mp4Load.ok;
-      load.cancelled = mp4Load.cancelled;
-      load.truncated = mp4Load.truncated;
-      load.skippedWithoutDuration = mp4Load.skipped;
-      load.error = std::move(mp4Load.error);
-      QMetaObject::invokeMethod(
-          this,
-          [this, generation, load = std::move(load)]() mutable {
-            applyLoad(generation, std::move(load));
-          },
-          Qt::QueuedConnection);
-    });
-  } else if (source->isBitmap()) {
-    // The bitmap lane (PGS, VobSub).
-    const media::subtitles::BitmapCodec bitmapCodec = source->bitmapCodec;
-    worker = std::thread(
-        [this, generation, path, track, bitmapCodec, cancel, tokenFor]() {
-          media::matroska::BitmapSubtitleTrackLoad load =
-              media::matroska::loadMatroskaBitmapSubtitleTrack(
-                  path, track, bitmapCodec, tokenFor(cancel));
-          QMetaObject::invokeMethod(
-              this,
-              [this, generation, load = std::move(load)]() mutable {
-                applyBitmapLoad(generation, std::move(load));
-              },
-              Qt::QueuedConnection);
-        });
+      load.cues = std::move(mp4.cues);
+      load.ok = mp4.ok;
+      load.cancelled = mp4.cancelled;
+      load.truncated = mp4.truncated;
+      load.skippedWithoutDuration = mp4.skipped;
+      load.error = std::move(mp4.error);
+      return load;
+    }
+    if (source.matroskaTrack)
+      return media::matroska::loadMatroskaSubtitleTrack(source.filePath, source.matroskaTrack,
+                                                       source.codec, token);
+    return readSidecar(source.filePath);
+  };
+  if (source->isBitmap()) {
+    cue_read_.start(this, [source = *source, token, keep = cancel_] {
+      return media::matroska::loadMatroskaBitmapSubtitleTrack(source.filePath, source.matroskaTrack,
+                                                               source.bitmapCodec, token);
+    }, [this](auto load) { applyBitmapLoad(std::move(load)); });
   } else {
-    worker = std::thread([this, generation, path, track, codec, cancel,
-                          tokenFor]() {
-      media::matroska::SubtitleTrackLoad load =
-          media::matroska::loadMatroskaSubtitleTrack(path, track, codec,
-                                                     tokenFor(cancel));
-      QMetaObject::invokeMethod(
-          this,
-          [this, generation, load = std::move(load)]() mutable {
-            applyLoad(generation, std::move(load));
-          },
-          Qt::QueuedConnection);
-    });
+    cue_read_.start(this, std::move(read), [this](auto load) { applyLoad(std::move(load)); });
   }
-  load_ = LoadRunning{generation, std::move(cancel), std::move(worker)};
   emit loadingChanged();
 }
 
-void SubtitleSources::applyLoad(std::uint64_t generation,
-                                media::matroska::SubtitleTrackLoad load) {
-  // A cancel or a newer selection already superseded this one.
-  if (!acceptLoad(generation))
-    return;
+void SubtitleSources::applyLoad(media::matroska::SubtitleTrackLoad load) {
+  endLoad();
   if (load.cancelled)
     return;
   if (!load.ok) {
@@ -465,43 +447,6 @@ void SubtitleSources::applyLoad(std::uint64_t generation,
   cues_ = std::move(load.cues);
   resetLookupHint();
   emit cuesChanged();
-}
-
-bool SubtitleSources::loadFileCues(const std::filesystem::path &path,
-                                   QString *error) {
-  const auto fail = [error](const QString &reason) {
-    if (error != nullptr)
-      *error = reason;
-    return false;
-  };
-  QFile file(QString::fromStdString(path.string()));
-  // Asked before the open, which blocks on a pipe nobody writes to.
-  if (!QFileInfo(file).isFile())
-    return fail(QStringLiteral("That subtitle file is missing or is not an ordinary file."));
-  if (!file.open(QIODevice::ReadOnly))
-    return fail(QStringLiteral("The subtitle file could not be opened."));
-  // The read is what is bounded, not size(): a file can grow, or be replaced.
-  const QByteArray bytes = file.read(kMaximumSubtitleFileBytes + 1);
-  if (bytes.size() > kMaximumSubtitleFileBytes)
-    return fail(QStringLiteral("That file is too large to be subtitles."));
-  const std::string extension = path.extension().string();
-  const media::subtitles::ParsedFile parsed = media::subtitles::parseSubtitleFile(
-      std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())),
-      extension);
-  if (parsed.cues.empty()) {
-    return fail(parsed.error.empty()
-                    ? QStringLiteral("That file contains no subtitles.")
-                    : QString::fromStdString(parsed.error));
-  }
-  cues_ = parsed.cues;
-  media::subtitles::finalizeCues(&cues_, false);
-  // A file is a text source: a previously loaded bitmap track must not keep
-  // drawing underneath it.
-  if (!bitmap_.cues.empty())
-    clearBitmapCues();
-  resetLookupHint();
-  emit cuesChanged();
-  return true;
 }
 
 bool SubtitleSources::isSubtitleFileName(const std::filesystem::path &path) {
@@ -615,10 +560,8 @@ void SubtitleSources::clearBitmapCues() {
 }
 
 void SubtitleSources::applyBitmapLoad(
-    std::uint64_t generation, media::matroska::BitmapSubtitleTrackLoad load) {
-  // A cancel or a newer selection already superseded this one.
-  if (!acceptLoad(generation))
-    return;
+    media::matroska::BitmapSubtitleTrackLoad load) {
+  endLoad();
   if (load.cancelled)
     return;
   if (!load.ok) {
