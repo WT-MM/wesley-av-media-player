@@ -254,7 +254,9 @@ void reportWindows(const WindowManager &windows) {
       .add("active", qint64(workers.active)).add("pending", qint64(workers.pending))
       .add("peak", qint64(workers.peak)).add("bytes", qint64(workers.bytes));
   const QList<PlayerWindow *> &open = windows.windows();
-  Report(QLatin1StringView("WINDOWS")).add("count", int(open.size()));
+  Report(QLatin1StringView("WINDOWS")).add("count", int(open.size()))
+      .add("hidden", macos_window_chrome::applicationHidden())
+      .add("active", macos_window_chrome::applicationActive());
   for (qsizetype position = 0; position < open.size(); ++position) {
     const PlayerWindow *window = open.at(position);
     const PlayerController *player = window->controller();
@@ -845,6 +847,8 @@ constexpr Verb kVerbs[] = {
          QCoreApplication::sendEvent(window->window(), &event);
        }
      }},
+    // hide: what Cmd-H does.
+    {QLatin1StringView("hide"), [](const VerbContext &) { macos_window_chrome::hideApplicationForTest(); }},
     // sessionquit: the quit macOS sends at logout. raise:<n>: signal <n>.
     {QLatin1StringView("sessionquit"), [](const VerbContext &) { macos_window_chrome::sendSessionEndQuitForTest(); }},
     {QLatin1StringView("raise"), [](const VerbContext &c) { std::raise(c.fields.value(1).toInt()); }},

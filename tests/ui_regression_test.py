@@ -365,7 +365,9 @@ elif case == 'jobclose':
     check(counts(reports) == [0] and job_stopped(pid), 'A scripted launch closes without asking')
 elif case == 'jobquit':
     # Quit asks before any window closes; a logout and SIGTERM never do.
-    quits = {'menu': f'menuclick:Quit WAM@5000,report@800,grab:1:{root}/jobquit.png@1,jobdialog:1:stop@50',
+    # `hidden` is the Dock's Quit after Cmd-H.
+    asks = f'menuclick:Quit WAM@%d,report@800,grab:1:{root}/jobquit.png@1,jobdialog:1:stop@50'
+    quits = {'menu': asks % 5000, 'hidden': 'hide@5000,report@500,' + asks % 1,
              'logout': 'sessionquit@5000', 'sigterm': 'raise:15@5000'}
     source = captionable()
     for name, script in quits.items():
@@ -374,8 +376,11 @@ elif case == 'jobquit':
                             f'captions:1:{root}/{name}.srt@2000,{script},report@5000',
                             ms=20000, WAM_TEST_JOB_PROMPT=1, **tools)
         rows = of(reports, 'test_windows')
-        check([r['count'] for r in rows] == ([2] if name == 'menu' else []), f'{name}: quits without a late report')
-        check(name != 'menu' or [r['visible'] for r in of(reports, 'test_dialog')] == [0, 1],
+        states = dict(menu=[(2, 0)], hidden=[(2, 1), (2, 0)])
+        check([(r['count'], r['hidden']) for r in rows] == states.get(name, []),
+              f'{name}: asks where it can be seen, and quits without a late report')
+        check(not any(r['active'] for r in rows), f'{name}: a quiet launch is never activated')
+        check(name not in states or [r['visible'] for r in of(reports, 'test_dialog')][-2:] == [0, 1],
               'Quit asks in the window with the job, before closing the other')
         check(job_stopped(pid), f'{name}: the job ends with the app')
 elif case == 'jobcrash':

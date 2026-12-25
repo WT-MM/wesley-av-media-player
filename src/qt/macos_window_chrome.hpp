@@ -54,6 +54,13 @@ namespace wam::macos_window_chrome {
 // -[NSApplication activateIgnoringOtherApps:] -- see test_seams.cpp.
 void adoptBackgroundLaunchPolicy();
 
+// Undoes Cmd-H, without activating the app.
+void unhideApplication();
+// Test-only: what Cmd-H does, and what it left.
+void hideApplicationForTest();
+bool applicationHidden();
+bool applicationActive();
+
 // Test-only, and the other half of WAM_TEST_BACKGROUND: makes `window` visible
 // and unoccluded WITHOUT activating this process.
 //

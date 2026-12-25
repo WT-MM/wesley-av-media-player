@@ -230,6 +230,10 @@ bool PlayerWindow::open(const QUrl &source) {
 void PlayerWindow::raiseWindow() {
   if (window_ == nullptr)
     return;
+#if defined(Q_OS_MACOS)
+  // Qt raises only a window AppKit calls visible, which none is after Cmd-H.
+  ::wam::macos_window_chrome::unhideApplication();
+#endif
   window_->show();
 #if defined(Q_OS_MACOS)
   // Quiet test windows stay behind the active application. Benchmarks that
