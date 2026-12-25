@@ -159,8 +159,10 @@ QtObject {
         }
     }
     readonly property Command captions: Command {
-        text: actions.hasWindow && actions.controller.captionsVisible ? "Hide captions" : "Show captions"
+        text: "Subtitles"
         enabled: actions.hasWindow
+        checkable: true
+        checked: actions.hasWindow && actions.controller.captionsVisible
         onActivated: actions.controller.toggleCaptions()
     }
     readonly property Command loadSubtitles: Command {
@@ -272,6 +274,13 @@ QtObject {
         enabled: actions.hasWindow
         onActivated: appHost.hideAndPauseAll()
     }
+    // The titlebar's reveal chevron, as a command so it has a menu item and
+    // keyboard route too (the chevron itself is in the Tab chain).
+    readonly property Command showInFinder: Command {
+        text: "Show in Finder"
+        enabled: actions.mediaLoaded && actions.window.titleRevealable
+        onActivated: actions.window.revealInFinder()
+    }
     readonly property Command closeWindow: Command {
         text: "Close Window"
         enabled: actions.hasWindow
@@ -319,7 +328,7 @@ QtObject {
     }
     readonly property Command clearLoop: Command {
         text: "Clear A–B Loop"
-        enabled: actions.mediaLoaded && actions.loopHasStart
+        enabled: actions.mediaLoaded && actions.loopHasStart && !actions.loopActive
         onActivated: {
             actions.controller.clearAbLoop();
             actions.window.showLoopOsd(0);
@@ -379,8 +388,7 @@ QtObject {
         onActivated: {
             const c = actions.controller;
             const next = (c.activeAudioTrack + 1) % c.audioTracks.length;
-            actions.window.showAudioTrackOsd(next);
-            c.selectAudioTrack(next);
+            actions.window.chooseAudioTrack(next);
         }
     }
     readonly property Command nextSubtitleTrack: Command {
@@ -625,32 +633,47 @@ QtObject {
     readonly property Command rotateLeft: Command {
         text: actions.transformText("Rotate Left")
         enabled: actions.canTransform
-        onActivated: actions.controller.rotateVideo(-1)
+        onActivated: {
+            actions.controller.rotateVideo(-1);
+            actions.window.announceVideoTransform();
+        }
     }
     readonly property Command rotateRight: Command {
         text: actions.transformText("Rotate Right")
         enabled: actions.canTransform
-        onActivated: actions.controller.rotateVideo(1)
+        onActivated: {
+            actions.controller.rotateVideo(1);
+            actions.window.announceVideoTransform();
+        }
     }
     readonly property Command flipHorizontal: Command {
         text: actions.transformText("Flip Horizontal")
         enabled: actions.canTransform
         checkable: true
         checked: actions.hasWindow && actions.controller.videoFlipHorizontal
-        onActivated: actions.controller.flipVideo(true)
+        onActivated: {
+            actions.controller.flipVideo(true);
+            actions.window.announceVideoTransform();
+        }
     }
     readonly property Command flipVertical: Command {
         text: actions.transformText("Flip Vertical")
         enabled: actions.canTransform
         checkable: true
         checked: actions.hasWindow && actions.controller.videoFlipVertical
-        onActivated: actions.controller.flipVideo(false)
+        onActivated: {
+            actions.controller.flipVideo(false);
+            actions.window.announceVideoTransform();
+        }
     }
     readonly property Command resetTransform: Command {
         text: "Reset Rotation and Flip"
         enabled: actions.hasWindow && (actions.controller.videoRotation !== 0
             || actions.controller.videoFlipHorizontal || actions.controller.videoFlipVertical)
-        onActivated: actions.controller.resetVideoTransform()
+        onActivated: {
+            actions.controller.resetVideoTransform();
+            actions.window.announceVideoTransform();
+        }
     }
     // mpv's deinterlacer on the compatibility route. The native route has
     // none (VideoToolbox decodes fields as they are), so it is disabled there
@@ -668,7 +691,7 @@ QtObject {
         playPause, skipForward, skipBack, nextFrame, previousFrame, volumeUp, volumeDown,
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
         leaveFullScreen, actualSize, fitToScreen, fillScreenPadded, windowHugsVideo, vivid,
-        theater, hideAndPauseAll, closeWindow,
+        theater, hideAndPauseAll, showInFinder, closeWindow,
         nextChapter, previousChapter, goToTime, setLoopPoint, clearLoop,
         subtitleDelayLater, subtitleDelayEarlier, subtitleDelayReset,
         nextFile, previousFile, repeatOff, repeatOne, repeatAll,

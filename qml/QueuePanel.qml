@@ -5,7 +5,8 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 
 // The queue panel (View > Queue, Q): the window's play queue as a list. The
-// playing entry is marked; rows drag to reorder; a row's remove button or
+// loaded entry is marked playing or paused; a restored queue has nothing
+// loaded, so no row is marked. Rows drag to reorder; a row's remove button or
 // Delete takes it out; Shuffle keeps the playing entry and shuffles the rest;
 // Clear keeps only the playing entry; Add Files… / Add Folder… append.
 //
@@ -20,12 +21,13 @@ FocusScope {
     id: panel
 
     required property var queue
+    required property var player
     property bool shown: false
     property bool dark: false
     signal closeRequested
 
     readonly property color foreground: dark ? "#f4f4f5" : "#17181b"
-    readonly property color secondary: dark ? "#aeb0b7" : "#5f6166"
+    readonly property color secondary: appHost.increaseContrast ? foreground : dark ? "#aeb0b7" : "#5f6166"
     readonly property color accent: dark ? "#7fb0ff" : "#1f5fd1"
     readonly property color quietSurface: dark ? "#20ffffff" : "#0c000000"
     readonly property color selectedSurface: dark ? "#33ffffff" : "#16000000"
@@ -61,9 +63,12 @@ FocusScope {
 
     opacity: shown ? 1 : 0
     enabled: shown
-    visible: opacity > 0
-    Accessible.role: Accessible.Pane
+    visible: shown || opacity > 0
+    Accessible.role: Accessible.Grouping
     Accessible.name: "Queue"
+
+    Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Escape
+    Keys.onEscapePressed: panel.closeRequested()
 
     onShownChanged: {
         if (shown) {
@@ -82,9 +87,9 @@ FocusScope {
     Rectangle {
         anchors.fill: parent
         radius: 15
-        color: panel.dark ? "#f21d1e22" : "#fbfbfa"
+        color: panel.dark ? (appHost.reduceTransparency ? "#1d1e22" : "#f21d1e22") : "#fbfbfa"
         border.width: 1
-        border.color: panel.dark ? "#1effffff" : "#14000000"
+        border.color: appHost.increaseContrast ? panel.foreground : panel.dark ? "#1effffff" : "#14000000"
     }
 
     // Keep the wheel and clicks on the card from reaching the video below.
@@ -174,6 +179,9 @@ FocusScope {
 
     Menu {
         id: addMenu
+        title: "Add to the queue"
+        popupType: Popup.Item
+        onClosed: addButton.forceActiveFocus(Qt.PopupFocusReason)
         MenuItem {
             text: "Add Files…"
             Accessible.name: "Add files to the queue"
@@ -205,8 +213,12 @@ FocusScope {
         activeFocusOnTab: true
         Accessible.role: Accessible.List
         Accessible.name: "Queue entries"
+        Accessible.description: "Up and Down select a file. Return plays it, Delete removes it. Option-Up and Option-Down move it."
+        Accessible.onScrollDownAction: listView.currentIndex = Math.min(count - 1, currentIndex + 1)
+        Accessible.onScrollUpAction: listView.currentIndex = Math.max(0, currentIndex - 1)
         ScrollBar.vertical: ScrollBar {
             policy: ScrollBar.AsNeeded
+            Accessible.name: "Scroll queue entries"
         }
 
         // Where a dragged row would land (-1: no drag).
@@ -281,7 +293,7 @@ FocusScope {
             // Re-read on every queue change, a reorder included.
             readonly property string name: panel.queue.revision >= 0 ? panel.queue.titleAt(index) : ""
             readonly property string path: panel.queue.revision >= 0 ? panel.queue.pathAt(index) : ""
-            readonly property bool playing: panel.queue.currentIndex === index
+            readonly property bool loaded: panel.player.hasMedia && panel.queue.currentIndex === index
             readonly property bool selected: ListView.isCurrentItem
             readonly property bool thumbnailReady: thumb.status === Image.Ready && thumb.implicitWidth > 0
             width: ListView.view.width
@@ -289,13 +301,17 @@ FocusScope {
             opacity: listView.dragFrom === index ? 0.45 : 1
 
             Accessible.role: Accessible.ListItem
-            Accessible.name: (row.playing ? "Playing: " : "") + row.name
+            Accessible.name: (!row.loaded ? "" : panel.player.playing ? "Playing: " : "Paused: ") + row.name
+            Accessible.selectable: true
+            Accessible.description: "File " + (row.index + 1) + " of " + panel.queue.count
             Accessible.selected: row.selected
             Accessible.onPressAction: panel.queue.jumpTo(row.index)
 
             Rectangle {
                 anchors.fill: parent
                 radius: 9
+                border.color: panel.foreground
+                border.width: row.selected && listView.activeFocus ? (appHost.increaseContrast ? 3 : 2) : 0
                 color: row.selected && listView.activeFocus ? panel.selectedSurface
                      : (rowHover.hovered || row.selected) ? panel.quietSurface : "transparent"
             }
@@ -345,14 +361,29 @@ FocusScope {
                 color: panel.dark ? "#2a2b30" : "#e6e6e3"
                 clip: true
 
-                // Placeholder: a film-frame glyph until (or unless) QuickLook
+                // Placeholder: a film frame until (or unless) QuickLook
                 // returns a picture.
-                Text {
+                Rectangle {
+                    id: filmFrame
                     anchors.centerIn: parent
                     visible: !row.thumbnailReady
-                    text: "▶"
-                    color: panel.secondary
-                    font.pixelSize: 14
+                    width: 24
+                    height: 17
+                    radius: 2
+                    color: "transparent"
+                    border.width: 1
+                    border.color: panel.secondary
+
+                    Repeater {
+                        model: [4, 19]
+                        Rectangle {
+                            required property int modelData
+                            x: modelData
+                            width: 1
+                            height: filmFrame.height
+                            color: panel.secondary
+                        }
+                    }
                 }
 
                 Image {
@@ -365,6 +396,39 @@ FocusScope {
                     source: row.path.length > 0 ? "image://queuethumb/" + encodeURIComponent(row.path) : ""
                     Accessible.ignored: true
                 }
+
+                // The loaded entry, and whether it is playing or paused.
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.bottom: parent.bottom
+                    anchors.margins: 3
+                    visible: row.loaded
+                    width: 18
+                    height: 18
+                    radius: 9
+                    color: "#1b1b1e"
+
+                    Canvas {
+                        readonly property bool playing: panel.player.playing
+                        anchors.fill: parent
+                        onPlayingChanged: requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d");
+                            ctx.clearRect(0, 0, width, height);
+                            ctx.fillStyle = "#ffffff";
+                            if (playing) {
+                                ctx.beginPath();
+                                ctx.moveTo(6.5, 5);
+                                ctx.lineTo(13.5, 9);
+                                ctx.lineTo(6.5, 13);
+                                ctx.fill();
+                            } else {
+                                ctx.fillRect(5.5, 5, 2.5, 8);
+                                ctx.fillRect(10, 5, 2.5, 8);
+                            }
+                        }
+                    }
+                }
             }
 
             Text {
@@ -374,9 +438,9 @@ FocusScope {
                 anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
                 text: row.name
-                color: row.playing ? panel.accent : panel.foreground
+                color: row.loaded && !appHost.increaseContrast ? panel.accent : panel.foreground
                 font.pixelSize: 13
-                font.weight: row.playing ? Font.DemiBold : Font.Normal
+                font.weight: row.loaded ? Font.DemiBold : Font.Normal
                 elide: Text.ElideMiddle
                 maximumLineCount: 2
                 wrapMode: Text.WrapAnywhere
@@ -394,10 +458,14 @@ FocusScope {
                 iconColor: panel.secondary
                 hoverColor: panel.dark ? "#22ffffff" : "#10000000"
                 pressedColor: panel.dark ? "#38ffffff" : "#1c000000"
-                opacity: rowHover.hovered || row.selected || activeFocus ? 1 : 0
+                opacity: appHost.accessibilityActive || rowHover.hovered || row.selected || activeFocus ? 1 : 0
                 enabled: panel.queue.count > 1
                 accessibleName: "Remove " + row.name
                 toolTip: "Remove from the queue (Delete)"
+                onActiveFocusChanged: {
+                    if (activeFocus)
+                        listView.positionViewAtIndex(row.index, ListView.Contain);
+                }
                 onClicked: panel.removeAt(row.index)
             }
         }

@@ -316,6 +316,28 @@ int SubtitleSources::containerPreferredId() const noexcept {
   return preferred;
 }
 
+int SubtitleSources::accessiblePreferredId(const QStringList &languages) const {
+  static const QRegularExpression accessible(
+      QStringLiteral("\\b(SDH|CC)\\b|closed caption|hearing"),
+      QRegularExpression::CaseInsensitiveOption);
+  std::optional<std::pair<int, bool>> best;
+  int preferred = kOffId;
+  for (const Source &source : sources_) {
+    const bool labelled = accessible.match(source.label).hasMatch();
+    const bool unstated = source.language.isEmpty() || source.language == QLatin1String("und");
+    // The rank past the end of the list: not a language the user reads.
+    const int language = trackLanguageRank(source.language, languages);
+    if (source.forcedFlag || (language == languages.size() && !(labelled && unstated)))
+      continue;
+    const auto rank = std::pair{language, !labelled};
+    if (!best || rank < *best) {
+      best = rank;
+      preferred = source.id;
+    }
+  }
+  return preferred;
+}
+
 // ---------------------------------------------------------------------------
 
 void SubtitleSources::discoverSidecars(const std::filesystem::path &media,

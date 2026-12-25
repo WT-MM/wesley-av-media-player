@@ -114,8 +114,58 @@ Item {
 
     onLockedAspectChanged: overlay.applyAspectNow()
 
+    // Keyboard crop: the arrows move the rectangle, Shift-arrows grow or
+    // shrink it from its right and bottom edges, by 1% of the picture (Option
+    // for 10%). The aspect lock applies exactly as it does to a drag. Escape
+    // (the window's dismissEdit command) leaves crop mode.
+    function nudge(dx, dy, resize, coarse) {
+        const step = coarse ? 0.1 : 0.01;
+        const sx = dx * step * overlay.videoWidth;
+        const sy = dy * step * overlay.videoHeight;
+        if (resize) {
+            const fitted = overlay.lockAspect(overlay.rectX, overlay.rectY,
+                                              Math.max(1, overlay.rectW + sx), Math.max(1, overlay.rectH + sy), false, false);
+            overlay.commitPixels(fitted.x, fitted.y, fitted.width, fitted.height);
+        } else {
+            overlay.commitPixels(overlay.rectX + sx, overlay.rectY + sy, overlay.rectW, overlay.rectH);
+        }
+    }
+
+    function percent(fraction) {
+        return Math.round(fraction * 100) + "%";
+    }
+
+    focus: true
+    activeFocusOnTab: true
     Accessible.role: Accessible.Grouping
     Accessible.name: "Crop rectangle"
+    Accessible.focusable: true
+    Accessible.description: "Left " + percent(overlay.player.cropX) + ", top " + percent(overlay.player.cropY)
+        + ", " + percent(overlay.player.cropWidth) + " wide, " + percent(overlay.player.cropHeight) + " high. "
+        + "Arrow keys move it, Shift-arrow keys resize it, Escape finishes."
+    Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Left
+        || event.key === Qt.Key_Right || event.key === Qt.Key_Up || event.key === Qt.Key_Down
+    Keys.onPressed: event => {
+        const dx = event.key === Qt.Key_Left ? -1 : event.key === Qt.Key_Right ? 1 : 0;
+        const dy = event.key === Qt.Key_Up ? -1 : event.key === Qt.Key_Down ? 1 : 0;
+        if (dx === 0 && dy === 0)
+            return;
+        overlay.nudge(dx, dy, (event.modifiers & Qt.ShiftModifier) !== 0, (event.modifiers & Qt.AltModifier) !== 0);
+        event.accepted = true;
+    }
+
+    // Focus ring around the selection while the keyboard owns it.
+    Rectangle {
+        x: overlay.rectX - 4
+        y: overlay.rectY - 4
+        width: overlay.rectW + 8
+        height: overlay.rectH + 8
+        color: "transparent"
+        visible: overlay.activeFocus
+        border.width: appHost.increaseContrast ? 3 : 2
+        border.color: "#ffffff"
+        z: 3
+    }
 
     // ---------------------------------------------------------------------
     // The dim: four bands around the selection rather than one masked shape.

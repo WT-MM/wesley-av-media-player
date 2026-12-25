@@ -10,11 +10,12 @@ FocusScope {
     required property var player
     property bool dark: false
     property bool shown: false
+    property Item returnItem: null
     property string message: ""
     signal closed
 
     readonly property color foreground: dark ? "#f4f4f5" : "#17181b"
-    readonly property color secondary: dark ? "#aeb0b7" : "#686a70"
+    readonly property color secondary: appHost.increaseContrast ? foreground : dark ? "#aeb0b7" : "#686a70"
     readonly property color fieldSurface: dark ? "#2a2b30" : "#ffffff"
     readonly property color fieldBorder: dark ? "#40ffffff" : "#26000000"
     readonly property color quietSurface: dark ? "#20ffffff" : "#0c000000"
@@ -35,6 +36,8 @@ FocusScope {
     function open() {
         field.text = sheet.formatTime(sheet.player.position);
         sheet.message = "";
+        if (!sheet.shown)
+            sheet.returnItem = sheet.Window.window.activeFocusItem;
         sheet.shown = true;
         field.forceActiveFocus();
         field.selectAll();
@@ -45,6 +48,7 @@ FocusScope {
             return;
         sheet.shown = false;
         sheet.closed();
+        sheet.returnItem = null;
     }
 
     // True when it went; false keeps the card open with the reason.
@@ -76,14 +80,15 @@ FocusScope {
     Accessible.role: Accessible.Dialog
     Accessible.name: "Go to Time"
 
+    Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Escape
     Keys.onEscapePressed: sheet.close()
 
     Rectangle {
         anchors.fill: parent
         radius: 12
-        color: sheet.dark ? "#f21d1e22" : "#fbfbfa"
+        color: sheet.dark ? "#1d1e22" : "#fbfbfa"
         border.width: 0.5
-        border.color: sheet.dark ? "#30ffffff" : "#22000000"
+        border.color: appHost.increaseContrast ? sheet.foreground : sheet.dark ? "#30ffffff" : "#22000000"
     }
 
     // An opaque card: clicks and wheels on it never reach the video.
@@ -124,9 +129,11 @@ FocusScope {
             background: Rectangle {
                 radius: 6
                 color: sheet.fieldSurface
-                border.width: field.activeFocus ? 1.5 : 0.5
-                border.color: field.activeFocus ? (sheet.dark ? "#8fb4ff" : "#2a64d8") : sheet.fieldBorder
+                border.width: field.activeFocus ? (appHost.increaseContrast ? 3 : 2) : 1
+                border.color: appHost.increaseContrast ? sheet.foreground : field.activeFocus ? (sheet.dark ? "#8fb4ff" : "#2a64d8") : sheet.fieldBorder
             }
+            KeyNavigation.tab: cancelButton
+            KeyNavigation.backtab: goButton
             onAccepted: sheet.accept()
             onTextEdited: sheet.message = ""
             Keys.onEscapePressed: sheet.close()
@@ -149,6 +156,8 @@ FocusScope {
             spacing: 8
 
             QuietButton {
+                id: cancelButton
+                KeyNavigation.tab: goButton
                 text: "Cancel"
                 compact: true
                 foreground: sheet.foreground
@@ -157,6 +166,8 @@ FocusScope {
                 onClicked: sheet.close()
             }
             QuietButton {
+                id: goButton
+                KeyNavigation.tab: field
                 text: "Go"
                 accessibleName: "Go to this time"
                 compact: true

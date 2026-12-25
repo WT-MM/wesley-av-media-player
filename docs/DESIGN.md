@@ -65,6 +65,13 @@ pointer movement, or immediately when the pointer leaves the player window.
   and the timeline supports direct click-and-drag scrubbing.** This preserves
   the QuickTime-style ability to protect important parts of the frame while
   retaining precise seeking.
+- **2026-12-24 — One line of hint text may appear under the empty player's
+  icon while the pointer is over the window or the open action has keyboard
+  focus.** At rest
+  the empty player is still the icon alone. Chosen over a permanent button.
+- **2026-12-24 — Volume, track and other on-video readouts are white text with
+  a strong dark outline, and no card.** A hairline outline vanished over white
+  shots; a card covered the picture.
 
 ## Playback palette verification
 

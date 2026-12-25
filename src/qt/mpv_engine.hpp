@@ -66,6 +66,8 @@ public:
   virtual void updateDuration(double duration) = 0;
   virtual void updatePosition(double position) = 0;
   virtual void setLastError(const QString &error) = 0;
+  // The file could not be opened: empties the player, then says why.
+  virtual void failOpen(const QString &reason) = 0;
   // Replay-from-start at the end, and the controller's seek (either route).
   [[nodiscard]] virtual bool atEndForReplay(double frame_duration) const = 0;
   virtual void seekTo(double seconds) = 0;

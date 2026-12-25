@@ -120,6 +120,12 @@ class PlayerController final : public QObject,
   Q_PROPERTY(double rate READ rate WRITE setRate NOTIFY rateChanged)
   Q_PROPERTY(bool captionsVisible READ captionsVisible WRITE setCaptionsVisible
                  NOTIFY captionsVisibleChanged)
+  // "Prefer closed captions and SDH" (System Settings > Accessibility >
+  // Captions), bound by the window from appHost. When the file asserts no
+  // default track, the open turns on one in the user's language, labelled
+  // SDH / CC / for the hard of hearing if there is one
+  // (SubtitleSources::accessiblePreferredId).
+  Q_PROPERTY(bool preferAccessibleCaptions MEMBER prefer_accessible_captions_)
   // The one line of subtitle text that should be on screen right now, or an
   // empty string. Both engines feed this: the native route from cues this
   // process read out of the container, the compatibility route from mpv's
@@ -195,11 +201,18 @@ class PlayerController final : public QObject,
   Q_PROPERTY(
       QString captionStatus READ captionStatus NOTIFY captionStatusChanged)
   Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
+  // The name of the file lastError kept from opening; empty for any other
+  // error. The player no longer holds that file by the time it is shown.
+  Q_PROPERTY(QString lastErrorFile READ lastErrorFile NOTIFY lastErrorChanged)
   // Informational playback notices (e.g. "using compatibility playback")
   // that never interrupt the user with a modal surface. Distinct from
   // lastError, which QML still presents as a blocking dialog for genuine
   // failures where playback did not continue.
   Q_PROPERTY(QString lastNotice READ lastNotice NOTIFY lastNoticeChanged)
+  // What the notice offers to do about it, by the name Main.qml's
+  // noticeActions knows it under ("startOver", "chooseSubtitle",
+  // "showScreenshot"); empty for most notices.
+  Q_PROPERTY(QString lastNoticeAction READ lastNoticeAction NOTIFY lastNoticeChanged)
   // The current media's chapters, [{start (seconds), title}], ascending, from
   // whichever route plays it (see ChapterList), and the index of the one the
   // playhead is in (-1 before the first chapter or with none).
@@ -340,7 +353,9 @@ public:
   [[nodiscard]] bool captioning() const { return caption_job_.has_value(); }
   [[nodiscard]] QString captionStatus() const { return caption_status_; }
   [[nodiscard]] QString lastError() const { return last_error_; }
+  [[nodiscard]] QString lastErrorFile() const { return last_error_file_; }
   [[nodiscard]] QString lastNotice() const { return last_notice_; }
+  [[nodiscard]] QString lastNoticeAction() const { return last_notice_action_; }
   [[nodiscard]] QVariantList chapters() const;
   [[nodiscard]] int currentChapter() const { return current_chapter_; }
   [[nodiscard]] double loopStart() const { return ab_loop_.a; }
@@ -423,8 +438,9 @@ public:
   void setDroppedSubtitles(std::vector<std::filesystem::path> files) {
     pending_dropped_subtitles_ = std::move(files);
   }
-  // A notice from a collaborator (the queue) in the window's notice toast.
-  void announce(const QString &notice) { setLastNotice(notice); }
+  // A notice in the window's notice toast, from here or a collaborator (the
+  // queue, the resume), with an optional action (lastNoticeAction).
+  void announce(const QString &notice, const QString &action = {});
   [[nodiscard]] int videoRotation() const { return video_rotation_; }
   [[nodiscard]] bool videoFlipHorizontal() const { return video_flip_h_; }
   [[nodiscard]] bool videoFlipVertical() const { return video_flip_v_; }
@@ -500,7 +516,7 @@ public:
   Q_INVOKABLE void saveScreenshot();
   Q_INVOKABLE void copyScreenshot();
   // The last screenshot written by Save Screenshot, empty until one is.
-  [[nodiscard]] QString lastScreenshotPath() const { return last_screenshot_path_; }
+  Q_INVOKABLE QUrl lastScreenshot() const { return QUrl::fromLocalFile(last_screenshot_path_); }
   // Media Info: rows of {label, value} describing the file and how it is
   // playing, read from whichever engine plays it (media_info.hpp).
   Q_INVOKABLE QVariantList mediaInfo() const;
@@ -875,6 +891,7 @@ private:
   // selected.
   void attachSidecarSubtitles();
   // Attaches the files dropped with the media, selecting the last one.
+  bool loadSubtitlePath(const std::filesystem::path &path, bool select);
   void attachDroppedSubtitles(bool select);
   QUrl sidecars_attached_for_;
   bool discovering_sidecars_ = false;
@@ -957,10 +974,10 @@ private:
   // (failOpen); otherwise it is only shown.
   void setLastError(const QString &error) override;
   // Empties the player after its open failed, then shows why.
-  void failOpen(const QString &error);
+  void failOpen(const QString &error) override;
   // An error about a user action (a subtitle file, an export). Never changes
   // what the player holds.
-  void showError(const QString &error);
+  void showError(const QString &error, const QString &unopened_file = {});
   // Burns the previous media's gesture, captions and timeline and stamps a
   // new request serial for `source` (empty on stop).
   void beginMediaTransaction(const QUrl &source);
@@ -968,7 +985,7 @@ private:
   // (native playback degraded to compatibility playback, or a seek could not
   // be served natively) where playback kept going and a modal dialog would
   // be pure interruption. QML surfaces this as a transient toast.
-  void setLastNotice(const QString &notice) override;
+  void setLastNotice(const QString &notice) override { announce(notice); }
   void setExportStatus(const QString &status);
   void beginExportJob(std::filesystem::path output,
                       std::filesystem::path staging);
@@ -1125,7 +1142,9 @@ private:
   QUrl requested_source_;
   QString media_title_;
   QString last_error_;
+  QString last_error_file_;
   QString last_notice_;
+  QString last_notice_action_;
   QString export_status_;
   QString caption_status_;
 
@@ -1144,6 +1163,7 @@ private:
   bool play_intent_ = true;
   bool muted_ = false;
   bool captions_visible_ = true;
+  bool prefer_accessible_captions_ = false;
   bool preserve_pitch_ = true;
   double position_ = 0.0;
   double duration_ = 0.0;

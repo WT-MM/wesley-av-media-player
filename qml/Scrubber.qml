@@ -22,15 +22,24 @@ Slider {
     property real previewCadenceElapsed: 0
     property color accentColor: "#f1f1f2"
     property string accessibleName: "Playback position"
+    // The position in words ("1:05 of 3:20"), spoken as the slider's value
+    // (AXValueDescription, see macos_window_chrome.hpp) instead of seconds
+    // to two decimals.
+    property string accessibleValueText: ""
     // PlayerController.chapters: [{start, title}], ascending. Each start after
     // the first gets a tick on the track, and the chapter under the pointer
-    // (or under a drag) is named above it.
+    // (or under a drag) is named above it, after the time.
     property var chapters: []
     // The A-B loop (seconds, -1 unset): a band over the track between them,
     // or a single mark at A while only A is set.
     property real loopStart: -1
     property real loopEnd: -1
+    property string loopDescription: ""
     readonly property real hoverSeconds: scrubbing ? previewPosition : valueForPointer(scrubArea.mouseX)
+    // hoverSeconds as the owner writes times; empty when there is nothing to
+    // seek in, which hides the label.
+    property string hoverTimeText: ""
+    readonly property string currentChapterTitle: chapterTitleAt(displayPosition)
     readonly property string hoverChapterTitle: chapterTitleAt(hoverSeconds)
     readonly property real previewCadenceSeconds: 0.016
     readonly property bool scrubbing: scrubArea.pressed
@@ -54,9 +63,9 @@ Slider {
 
     Accessible.role: Accessible.Slider
     Accessible.name: accessibleName
-    Accessible.description: chapters.length > 0
-        ? "Use Left and Right Arrow to seek. Chapter: " + chapterTitleAt(displayPosition)
-        : "Use Left and Right Arrow to seek."
+    Accessible.description: "Left and Right Arrow seek; Home and End jump to the start and end."
+        + (currentChapterTitle ? " Chapter: " + currentChapterTitle + "." : "")
+        + (loopDescription ? " " + loopDescription : "")
     Accessible.onIncreaseAction: adjustBy(stepSize)
     Accessible.onDecreaseAction: adjustBy(-stepSize)
 
@@ -248,7 +257,7 @@ Slider {
         Rectangle {
             anchors.fill: parent
             radius: height / 2
-            color: "#70ffffff"
+            color: appHost.increaseContrast ? "#c0ffffff" : "#70ffffff"
         }
 
         Rectangle {
@@ -269,7 +278,9 @@ Slider {
             y: -2
             height: 6
             radius: 2
-            color: "#d9f5b942"
+            color: appHost.increaseContrast ? "#ffffff" : "#d9f5b942"
+            border.width: appHost.increaseContrast ? 1 : 0
+            border.color: "#17181b"
         }
 
         // Chapter ticks: taller than the track, so they read over both its
@@ -290,11 +301,10 @@ Slider {
         }
     }
 
-    // The hovered chapter's name, above the pointer.
+    // The time under the pointer, and its chapter's name, above the pointer.
     Rectangle {
         objectName: "chapterHoverLabel"
-        visible: control.chapters.length > 0 && control.hoverChapterTitle.length > 0
-            && (scrubArea.containsMouse || control.scrubbing)
+        visible: control.hoverTimeText.length > 0 && (scrubArea.containsMouse || control.scrubbing)
         readonly property real anchorX: control.leftPadding
             + (control.hoverSeconds - control.from) / Math.max(1e-9, control.to - control.from) * control.availableWidth
         x: Math.max(0, Math.min(control.width - width, anchorX - width / 2))
@@ -302,7 +312,7 @@ Slider {
         width: Math.min(hoverText.implicitWidth + 12, Math.max(60, control.width))
         height: hoverText.implicitHeight + 6
         radius: 5
-        color: "#e01b1c20"
+        color: appHost.reduceTransparency ? "#1b1c20" : "#e01b1c20"
         border.width: 0.5
         border.color: "#40ffffff"
         Accessible.ignored: true
@@ -313,7 +323,7 @@ Slider {
             width: parent.width - 12
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
-            text: control.hoverChapterTitle
+            text: control.hoverTimeText + (control.hoverChapterTitle.length > 0 ? " · " + control.hoverChapterTitle : "")
             color: "#ffffff"
             font.pixelSize: 11
             font.weight: Font.Medium
@@ -328,7 +338,7 @@ Slider {
         radius: width / 2
         color: "#ffffff"
         opacity: scrubArea.containsMouse || control.scrubbing || control.activeFocus ? 1 : 0
-        scale: control.scrubbing ? 1.15 : 1
+        scale: control.scrubbing && !appHost.reduceMotion ? 1.15 : 1
 
         Behavior on opacity {
             NumberAnimation {
@@ -346,8 +356,8 @@ Slider {
             anchors.margins: -3
             radius: width / 2
             color: "transparent"
-            border.width: control.activeFocus ? 2 : 0
-            border.color: "#b7b7bc"
+            border.width: control.activeFocus ? (appHost.increaseContrast ? 3 : 2) : 0
+            border.color: "#ffffff"
         }
     }
 

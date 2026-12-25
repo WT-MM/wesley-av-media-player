@@ -27,7 +27,11 @@
 #include <QVariant>
 #include <QVariantMap>
 #include <QStyleHints>
+#include <QTime>
 #include <QTimer>
+
+#include <QtQuick/private/qaccessiblequickitem_p.h>
+#include <QtQuick/private/qquickitem_p.h>
 
 #include <algorithm>
 #include <utility>
@@ -306,6 +310,17 @@ void PlayerWindow::applyPendingResume() {
   // PlayerController::exactNativeSeekTarget's job and only its job; the guard
   // above already holds this value strictly inside the duration.
   controller_->seekTo(position);
+  resuming_to_ = position;
+}
+
+void PlayerWindow::announceResume(double position) {
+  if (!resuming_to_ || position < *resuming_to_ - 0.5)
+    return;
+  resuming_to_.reset();
+  const QTime clock = QTime(0, 0).addSecs(static_cast<int>(position));
+  controller_->announce(QStringLiteral("Resumed at ") +
+                            clock.toString(clock.hour() > 0 ? QStringLiteral("h:mm:ss") : QStringLiteral("m:ss")),
+                        QStringLiteral("startOver"));
 }
 
 void PlayerWindow::wireResumeTracking() {
@@ -316,6 +331,7 @@ void PlayerWindow::wireResumeTracking() {
       return;
     const double position = controller_->position();
     if (position > 0.0) {
+      announceResume(position);
       applyPendingResume();
       resume_tracker_.observePosition(position);
       if (!resume_tracker_.snapshot().local_source.isEmpty())
@@ -364,6 +380,7 @@ void PlayerWindow::wireResumeTracking() {
 #endif
     }
     pending_resume_.reset();
+    resuming_to_.reset();
     const double remembered =
         tracked_local_source.isEmpty()
             ? 0.0
@@ -376,8 +393,85 @@ void PlayerWindow::wireResumeTracking() {
   // A seek the user makes before the resume could apply is the position they
   // want; the remembered one must not override it when playback starts.
   connect(controller_, &PlayerController::seekRequested, this,
-          [this] { pending_resume_.reset(); });
+          [this] {
+            pending_resume_.reset();
+            resuming_to_.reset();
+          });
 }
+
+// ---------------------------------------------------------------------------
+// Scrolled-away content stays in the accessibility tree.
+//
+// Qt marks an item outside the window `offscreen`, and the Cocoa bridge then
+// drops it with its subtree -- so the lower half of a scrolling panel (Quick
+// Edit in a short window) simply did not exist for VoiceOver, which can only
+// scroll to what it can see in the tree. Inside an item that declares
+// `accessibleKeepsChildren: true`, every descendant keeps its place: it is
+// reported on-screen, and the panel scrolls a focused control into view
+// itself (QuickEditSheet.qml), which is where VoiceOver's cursor puts focus.
+//
+// Qt consults the most recently installed factory first, and Qt Quick
+// installs its own again with every window it creates, so this one is
+// (re)installed after each window WAM creates. A new window type must call
+// installKeptInTreeFactory() after creating its window too.
+// ---------------------------------------------------------------------------
+namespace {
+
+class KeptInTreeItem final : public QAccessibleQuickItem {
+public:
+  using QAccessibleQuickItem::QAccessibleQuickItem;
+  QAccessible::State state() const override {
+    QAccessible::State state = QAccessibleQuickItem::state();
+    state.offscreen = false;
+    return state;
+  }
+};
+
+bool insideKeepingContainer(const QQuickItem *item);
+
+QAccessibleInterface *keepScrolledChildren(const QString &, QObject *object) {
+  auto *item = qobject_cast<QQuickItem *>(object);
+  if (item == nullptr || !QQuickItemPrivate::get(item)->isAccessible ||
+      // Text fields get Qt's own text interfaces; none live in a kept panel.
+      item->inherits("QQuickTextInput") || item->inherits("QQuickTextEdit"))
+    return nullptr;
+  return insideKeepingContainer(item) ? new KeptInTreeItem(item) : nullptr;
+}
+
+bool insideKeepingContainer(const QQuickItem *item) {
+  for (const QQuickItem *ancestor = item->parentItem(); ancestor != nullptr;
+       ancestor = ancestor->parentItem())
+    if (ancestor->property("accessibleKeepsChildren").toBool())
+      return true;
+  return false;
+}
+
+// Items a window builds while accessibility is already active get their
+// interfaces during construction -- from Qt Quick's factory, re-installed
+// ahead of ours by that very window. Those are dropped here so the next
+// query builds ours.
+void reclaimKeptInTree(QQuickItem *item) {
+  if (item == nullptr)
+    return;
+  if (QQuickItemPrivate::get(item)->isAccessible &&
+      (insideKeepingContainer(item) || item->property("accessibleKeepsChildren").toBool())) {
+    QAccessibleInterface *iface = QAccessible::queryAccessibleInterface(item);
+    if (iface != nullptr && dynamic_cast<KeptInTreeItem *>(iface) == nullptr &&
+        !item->inherits("QQuickTextInput") && !item->inherits("QQuickTextEdit"))
+      QAccessible::deleteAccessibleInterface(QAccessible::uniqueId(iface));
+  }
+  for (QQuickItem *child : item->childItems())
+    reclaimKeptInTree(child);
+}
+
+void installKeptInTreeFactory(QWindow *window = nullptr) {
+  QAccessible::removeFactory(keepScrolledChildren);
+  QAccessible::installFactory(keepScrolledChildren);
+  if (auto *quick = qobject_cast<QQuickWindow *>(window); quick != nullptr && QAccessible::isActive())
+    reclaimKeptInTree(quick->contentItem());
+}
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // WindowManager
@@ -407,6 +501,13 @@ WindowManager::WindowManager(QQmlEngine &engine, ::wam::StateStore &store,
   // setting changing.
   connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this,
           &WindowManager::darkAppearanceChanged);
+  QAccessible::installActivationObserver(this);
+  refreshAccessibilityDisplay();
+#if defined(Q_OS_MACOS)
+  ::wam::macos_window_chrome::installAccessibilityDisplayObserver(
+      [this] { refreshAccessibilityDisplay(); });
+  ::wam::macos_window_chrome::installAccessibleValueDescriptions();
+#endif
   // A test launch gets the recording fake: a scripted run must never take
   // the owner's media keys or Now Playing, seams armed or not.
   now_playing_ = new NowPlayingBridge(
@@ -457,6 +558,10 @@ WindowManager::~WindowManager() {
   // Same reasoning as ~PlayerWindow: everything that resolves `appHost` out of
   // the QML root context has to be gone before this object is, or its bindings
   // re-evaluate against a half-destroyed manager on the way out.
+  QAccessible::removeActivationObserver(this);
+#if defined(Q_OS_MACOS)
+  ::wam::macos_window_chrome::installAccessibilityDisplayObserver({});
+#endif
   closeAllWindows();
   delete preferences_;
   preferences_ = nullptr;
@@ -490,6 +595,7 @@ PlayerWindow *WindowManager::createWindow() {
     return nullptr;
   }
 
+  installKeptInTreeFactory(window->window());
   PlayerWindow *previous = last_created_;
   windows_.append(window);
   last_created_ = window;
@@ -652,9 +758,34 @@ QObject *WindowManager::focusedWindowObject() const {
   return window == nullptr ? nullptr : window->qmlRoot();
 }
 
+void WindowManager::refreshAccessibilityDisplay() {
+  decltype(display_) next;
+  QVariantMap captions;
+#if defined(Q_OS_MACOS)
+  const auto system = ::wam::macos_window_chrome::accessibilityDisplayOptions();
+  next = {system.reduceMotion, system.reduceTransparency,
+          system.increaseContrast, system.differentiateWithoutColor};
+  captions = ::wam::macos_window_chrome::captionAppearance();
+#endif
+  if (next.reduceMotion == display_.reduceMotion &&
+      next.reduceTransparency == display_.reduceTransparency &&
+      next.increaseContrast == display_.increaseContrast &&
+      next.differentiateWithoutColor == display_.differentiateWithoutColor &&
+      captions == caption_appearance_)
+    return;
+  display_ = next;
+  caption_appearance_ = captions;
+  emit accessibilityChanged();
+}
+
 bool WindowManager::darkAppearance() const {
   return QGuiApplication::styleHints() != nullptr &&
          QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+}
+
+void WindowManager::keepInAccessibilityTree(QObject *container) {
+  if (QAccessible::isActive())
+    reclaimKeptInTree(qobject_cast<QQuickItem *>(container));
 }
 
 void WindowManager::showPreferences() {
@@ -673,6 +804,7 @@ void WindowManager::showPreferences() {
                  << component.errorString();
       return;
     }
+    installKeptInTreeFactory(preferences_);
   }
   // A quiet seam launch (WAM_TEST_BACKGROUND) parks Preferences beside the
   // parked player and never asks for activation, so a scripted round that

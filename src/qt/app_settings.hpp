@@ -39,6 +39,9 @@ class AppSettings final : public QObject {
   // horizontal = timeline sweep).
   Q_PROPERTY(bool scrollGesturesEnabled READ scrollGesturesEnabled WRITE
                  setScrollGesturesEnabled NOTIFY scrollGesturesEnabledChanged)
+  // Speak new subtitle lines through VoiceOver (see StateStore).
+  Q_PROPERTY(bool speakSubtitles READ speakSubtitles WRITE setSpeakSubtitles
+                 NOTIFY speakSubtitlesChanged)
   // The ceiling any window's volume may be raised to, normalized so 1.0 is
   // 100% (no amplification) and 4.0 is the engines' own gain ceiling.
   Q_PROPERTY(double maximumVolume READ maximumVolume WRITE setMaximumVolume
@@ -81,6 +84,7 @@ public:
   [[nodiscard]] bool windowHugsVideo() const;
   [[nodiscard]] bool preservePitch() const;
   [[nodiscard]] bool scrollGesturesEnabled() const;
+  [[nodiscard]] bool speakSubtitles() const;
   [[nodiscard]] double maximumVolume() const;
   [[nodiscard]] bool autoAdvance() const;
   [[nodiscard]] QStringList recentFiles() const;
@@ -106,6 +110,7 @@ public:
   void setWindowHugsVideo(bool hugsVideo);
   void setPreservePitch(bool preserve);
   void setScrollGesturesEnabled(bool enabled);
+  void setSpeakSubtitles(bool speak);
   void setMaximumVolume(double maximum);
   void setAutoAdvance(bool enabled);
   [[nodiscard]] int subtitleScale() const;
@@ -149,6 +154,7 @@ signals:
   void windowHugsVideoChanged();
   void preservePitchChanged();
   void scrollGesturesEnabledChanged();
+  void speakSubtitlesChanged();
   void maximumVolumeChanged();
   void autoAdvanceChanged();
   void recentFilesChanged();

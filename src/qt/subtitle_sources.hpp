@@ -142,6 +142,11 @@ public:
   // default track, then nothing. Returns kOffId when the container asserts
   // neither -- which is the common case and is why subtitles start off.
   [[nodiscard]] int containerPreferredId() const noexcept;
+  // For "Prefer closed captions and SDH": the track in the best of the user's
+  // `languages`, one for the hard of hearing before a plain one; failing that
+  // an SDH/CC track that does not say its language. Never a foreign track,
+  // and never a forced one. kOffId when there is nothing.
+  [[nodiscard]] int accessiblePreferredId(const QStringList &languages) const;
 
   [[nodiscard]] int activeId() const noexcept { return active_id_; }
   // Selects without loading; the caller decides whether cues are needed.

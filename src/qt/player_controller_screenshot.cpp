@@ -142,7 +142,9 @@ void PlayerController::deliverScreenshot(const PendingScreenshot &shot,
                                      : QStringLiteral("Screenshot not saved: ")) + outcome.why);
         if (!copy) {
           last_screenshot_path_ = outcome.path;
-          return setLastNotice(QStringLiteral("Screenshot saved — ") + QFileInfo(outcome.path).fileName());
+          const QFileInfo saved(outcome.path);
+          return announce(QStringLiteral("Screenshot saved to %1 — %2").arg(saved.dir().dirName(), saved.fileName()),
+                          QStringLiteral("showScreenshot"));
         }
         if (testSeams() != nullptr) {
           // A test launch never touches the user's pasteboard: it says what it

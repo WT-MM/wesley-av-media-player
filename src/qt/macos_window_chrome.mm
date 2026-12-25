@@ -1,5 +1,7 @@
 #include "macos_window_chrome.hpp"
 
+#include <QAccessible>
+#include <QColor>
 #include <QDebug>
 #include <QFileInfo>
 #include <QPointer>
@@ -9,6 +11,7 @@
 #include <QWindow>
 
 #import <AppKit/AppKit.h>
+#import <MediaAccessibility/MediaAccessibility.h>
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -19,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <optional>
 
@@ -364,10 +368,21 @@ bool applyWindowFrame(NSWindow *nsWindow, NSRect frame, bool &inFlight) {
 // `inFlight` stays set until the animation's final frame commits; it is
 // shared so the completion can clear it after the window's MacWindowChrome
 // is gone.
-bool applyWindowFrameAnimated(NSWindow *nsWindow, NSRect frame,
+bool applyWindowFrameAnimated(QWindow *window, NSRect frame,
                               const std::shared_ptr<bool> &inFlight) {
+  NSWindow *nsWindow = nsWindowFor(window);
   if (!nsWindow || *inFlight)
     return false;
+  // A parked test still exercises the real destination size, animation and
+  // restore path. Keep its top-left fixed in AppKit's bottom-up coordinates.
+  const qt::TestSeams *seams = qt::testSeams();
+  const bool parked = seams && seams->background && seams->allWindowGeometry && seams->geometry;
+  const QPoint parkedPosition = parked ? seams->geometry->topLeft() : QPoint();
+  const QPointer<QWindow> parkedWindow = parked ? window : nullptr;
+  if (parked) {
+    frame.origin = NSMakePoint(parkedPosition.x(),
+        NSMaxY(NSScreen.screens.firstObject.frame) - parkedPosition.y() - NSHeight(frame));
+  }
   const std::optional<NSRect> normalized = normalizedFrame(frame);
   if (!normalized)
     return false;
@@ -377,12 +392,18 @@ bool applyWindowFrameAnimated(NSWindow *nsWindow, NSRect frame,
   const NSRect target = *normalized;
   [NSAnimationContext
       runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = kZoomAnimationDuration;
+        // Reduce Motion: the frame still lands in one step, and the
+        // completion still clears `inFlight`.
+        context.duration = zoomAnimationSeconds();
         context.timingFunction = easeInEaseOutTimingFunction();
         context.allowsImplicitAnimation = YES;
         [nsWindow.animator setFrame:target display:YES];
       }
       completionHandler:^{
+        // The animator can constrain a fully off-screen destination back
+        // to the display edge. Restore the parked origin after it commits.
+        if (parkedWindow)
+          parkedWindow->setPosition(parkedPosition);
         *flag = false;
       }];
   return true;
@@ -740,6 +761,139 @@ void installApplicationHideObserver(std::function<void()> handler) {
                         applicationHideHandler())
                   hidden();
               }];
+}
+
+void installAccessibleValueDescriptions() {
+  // Qt's bridge element (qcocoaaccessibilityelement.mm) answers AXValue with
+  // the raw number and has no AXValueDescription, so VoiceOver would read the
+  // scrubber as "10.07" and the speed slider as "0.5". Attaching
+  // -accessibilityValueDescription to that class lets a QML control publish
+  // the words through an `accessibleValueText` property instead.
+  //
+  // The element keeps its QAccessible::Id in the ivar `axid`. Both names are
+  // Qt internals, so each is checked before use and a mismatch (a future Qt
+  // renaming them) leaves the element exactly as Qt built it: numbers only.
+  Class element = NSClassFromString(@"QMacAccessibilityElement");
+  Ivar axid = element != nil ? class_getInstanceVariable(element, "axid") : nullptr;
+  if (axid == nullptr ||
+      std::strcmp(ivar_getTypeEncoding(axid), @encode(QAccessible::Id)) != 0)
+    return;
+  static ptrdiff_t offset = 0;
+  offset = ivar_getOffset(axid);
+  IMP describe = imp_implementationWithBlock(^NSString *(id self) {
+    const QAccessible::Id id = *reinterpret_cast<const QAccessible::Id *>(
+        static_cast<const char *>((__bridge const void *)self) + offset);
+    QAccessibleInterface *iface = QAccessible::accessibleInterface(id);
+    QObject *object = iface != nullptr && iface->isValid() ? iface->object() : nullptr;
+    const QString text = object != nullptr
+                             ? object->property("accessibleValueText").toString()
+                             : QString();
+    return text.isEmpty() ? nil : text.toNSString();
+  });
+  class_addMethod(element, @selector(accessibilityValueDescription), describe,
+                  "@@:");
+}
+
+double zoomAnimationSeconds() {
+  return accessibilityDisplayOptions().reduceMotion ? 0.0 : kZoomAnimationDuration;
+}
+
+AccessibilityDisplayOptions accessibilityDisplayOptions() {
+  NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+  AccessibilityDisplayOptions options{
+      workspace.accessibilityDisplayShouldReduceMotion == YES,
+      workspace.accessibilityDisplayShouldReduceTransparency == YES,
+      workspace.accessibilityDisplayShouldIncreaseContrast == YES,
+      workspace.accessibilityDisplayShouldDifferentiateWithoutColor == YES};
+  // WAM_TEST_ACCESSIBILITY_DISPLAY forces options on, here, so every reader
+  // (QML through appHost, and the window zoom below) sees the same values:
+  // a test must never flip the machine's own System Settings.
+  if (const qt::TestSeams *seams = qt::testSeams()) {
+    const QStringList &forced = seams->accessibilityDisplay;
+    options.reduceMotion |= forced.contains(QStringLiteral("reduceMotion"));
+    options.reduceTransparency |= forced.contains(QStringLiteral("reduceTransparency"));
+    options.increaseContrast |= forced.contains(QStringLiteral("increaseContrast"));
+    options.differentiateWithoutColor |= forced.contains(QStringLiteral("differentiateWithoutColor"));
+  }
+  return options;
+}
+
+QVariantMap captionAppearance() {
+  constexpr MACaptionAppearanceDomain user = kMACaptionAppearanceDomainUser;
+  QVariantMap style;
+  const auto colour = [&](const char *key, CGColorRef (*copy)(MACaptionAppearanceDomain, MACaptionAppearanceBehavior *),
+                          CGFloat (*opacity)(MACaptionAppearanceDomain, MACaptionAppearanceBehavior *)) {
+    MACaptionAppearanceBehavior behavior = kMACaptionAppearanceBehaviorUseContentIfAvailable;
+    CGColorRef cg = copy(user, &behavior);
+    NSColor *ns = cg != nullptr ? [[NSColor colorWithCGColor:cg] colorUsingColorSpace:NSColorSpace.sRGBColorSpace] : nil;
+    if (cg != nullptr)
+      CFRelease(cg);
+    if (ns == nil || behavior != kMACaptionAppearanceBehaviorUseValue)
+      return;
+    MACaptionAppearanceBehavior alphaBehavior = kMACaptionAppearanceBehaviorUseContentIfAvailable;
+    const CGFloat alpha = opacity(user, &alphaBehavior);
+    style.insert(QString::fromLatin1(key),
+                 QColor::fromRgbF(float(ns.redComponent), float(ns.greenComponent), float(ns.blueComponent),
+                                  float(alphaBehavior == kMACaptionAppearanceBehaviorUseValue ? alpha : ns.alphaComponent)));
+  };
+  colour("color", MACaptionAppearanceCopyForegroundColor, MACaptionAppearanceGetForegroundOpacity);
+  colour("background", MACaptionAppearanceCopyBackgroundColor, MACaptionAppearanceGetBackgroundOpacity);
+  colour("window", MACaptionAppearanceCopyWindowColor, MACaptionAppearanceGetWindowOpacity);
+
+  MACaptionAppearanceBehavior behavior = kMACaptionAppearanceBehaviorUseContentIfAvailable;
+  const CGFloat scale = MACaptionAppearanceGetRelativeCharacterSize(user, &behavior);
+  if (behavior == kMACaptionAppearanceBehaviorUseValue && scale > 0)
+    style.insert(QStringLiteral("scale"), double(scale));
+  behavior = kMACaptionAppearanceBehaviorUseContentIfAvailable;
+  const MACaptionAppearanceTextEdgeStyle edge = MACaptionAppearanceGetTextEdgeStyle(user, &behavior);
+  if (behavior == kMACaptionAppearanceBehaviorUseValue) {
+    static const char *const names[] = {"undefined", "none", "raised", "depressed", "uniform", "shadow"};
+    if (edge >= kMACaptionAppearanceTextEdgeStyleNone && edge <= kMACaptionAppearanceTextEdgeStyleDropShadow)
+      style.insert(QStringLiteral("edge"), QString::fromLatin1(names[edge]));
+  }
+  behavior = kMACaptionAppearanceBehaviorUseContentIfAvailable;
+  if (CTFontDescriptorRef font = MACaptionAppearanceCopyFontDescriptorForStyle(user, &behavior,
+                                                                              kMACaptionAppearanceFontStyleDefault)) {
+    NSString *family = CFBridgingRelease(CTFontDescriptorCopyAttribute(font, kCTFontFamilyNameAttribute));
+    CFRelease(font);
+    if (behavior == kMACaptionAppearanceBehaviorUseValue && family.length > 0)
+      style.insert(QStringLiteral("font"), QString::fromNSString(family));
+  }
+  // "Prefer closed captions and SDH".
+  if (MACaptionAppearanceGetDisplayType(user) == kMACaptionAppearanceDisplayTypeAlwaysOn)
+    style.insert(QStringLiteral("alwaysOn"), true);
+  if (const qt::TestSeams *seams = qt::testSeams())
+    for (auto it = seams->captionAppearance.cbegin(); it != seams->captionAppearance.cend(); ++it)
+      style.insert(it.key(), it.value());
+  return style;
+}
+
+void installAccessibilityDisplayObserver(std::function<void()> handler) {
+  static std::function<void()> current;
+  current = std::move(handler);
+  // Same lifetime rule as the hide observer above: app-long, never removed.
+  static id observer = nil;
+  if (observer != nil)
+    return;
+  observer = [NSWorkspace.sharedWorkspace.notificationCenter
+      addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+                  object:nil
+                   queue:[NSOperationQueue mainQueue]
+              usingBlock:^(NSNotification *) {
+                if (current)
+                  current();
+              }];
+  // MediaAccessibility posts its change on the local CF centre only.
+  CFNotificationCenterAddObserver(
+      CFNotificationCenterGetLocalCenter(), nullptr,
+      [](CFNotificationCenterRef, void *, CFNotificationName, const void *, CFDictionaryRef) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (current)
+            current();
+        });
+      },
+      kMACaptionAppearanceSettingsChangedNotification, nullptr,
+      CFNotificationSuspensionBehaviorDeliverImmediately);
 }
 
 void orderFrontWithoutActivating(QWindow *window) {
@@ -1243,6 +1397,10 @@ void MacWindowChrome::setFloatOnTop(bool floating) {
 }
 
 void MacWindowChrome::setTheaterDim(bool enabled, qreal opacity) {
+  // The command and its checkmark still run in a parked test window. Its
+  // physical overlays would cover every display on the host.
+  if (const TestSeams *seams = testSeams(); seams && seams->background && seams->allWindowGeometry)
+    return;
   if (theaterDim_ == nullptr) {
     if (!enabled)
       return; // Nothing built, nothing to take down.
@@ -1335,7 +1493,7 @@ void MacWindowChrome::resizeToActualSize(qreal videoPixelWidth,
 
   // A deliberate geometry command: neither toggle's "put it back" means
   // anything after it.
-  if (chrome::applyWindowFrameAnimated(nsWindow, target, frameChangeInFlight_))
+  if (chrome::applyWindowFrameAnimated(window_, target, frameChangeInFlight_))
     setFrameMode(FrameFree{});
 }
 
@@ -1360,7 +1518,7 @@ void MacWindowChrome::resizeToFitScreen(qreal videoWidth, qreal videoHeight) {
   // back to whatever the window was before the fit.
   if (const auto *fitted = std::get_if<FrameFitted>(&frameMode_);
       fitted != nullptr && chrome::framesMatch(current, toNSRect(fitted->fitted))) {
-    if (chrome::applyWindowFrameAnimated(nsWindow, toNSRect(fitted->restore),
+    if (chrome::applyWindowFrameAnimated(window_, toNSRect(fitted->restore),
                                          frameChangeInFlight_))
       setFrameMode(FrameFree{});
     return;
@@ -1390,7 +1548,7 @@ void MacWindowChrome::resizeToFitScreen(qreal videoWidth, qreal videoHeight) {
   target.origin.x = NSMidX(visible) - target_width / 2.0;
   target.origin.y = NSMidY(visible) - target_height / 2.0;
 
-  if (!chrome::applyWindowFrameAnimated(nsWindow, target, frameChangeInFlight_))
+  if (!chrome::applyWindowFrameAnimated(window_, target, frameChangeInFlight_))
     return;
   // `fitted` has to be the frame that was *requested*, not a read-back of
   // nsWindow.frame: with the animated applier that read would land
@@ -1425,7 +1583,7 @@ bool MacWindowChrome::setFillScreenPadded(bool filled) {
     // rectangle it left. The mode changes only once the applier accepted:
     // a refused restore (another frame change in flight) keeps it, so the
     // next toggle can still put the window back.
-    if (!chrome::applyWindowFrameAnimated(nsWindow, toNSRect(padded->restore),
+    if (!chrome::applyWindowFrameAnimated(window_, toNSRect(padded->restore),
                                           frameChangeInFlight_))
       return false;
     setFrameMode(FrameFree{});
@@ -1448,7 +1606,7 @@ bool MacWindowChrome::setFillScreenPadded(bool filled) {
   // say) keeps the first restore frame rather than remembering the filled
   // one. Any zoom-toggle memory is dropped: the fill is a deliberate frame.
   const QRectF restore = padded != nullptr ? padded->restore : toQRect(current);
-  if (!chrome::applyWindowFrameAnimated(nsWindow, visible, frameChangeInFlight_))
+  if (!chrome::applyWindowFrameAnimated(window_, visible, frameChangeInFlight_))
     return false;
   setFrameMode(FramePaddedFill{restore});
   return true;

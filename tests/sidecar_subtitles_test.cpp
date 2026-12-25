@@ -1,5 +1,6 @@
 // Sidecar subtitle discovery (SubtitleSources::findSidecars): which files
-// next to a video are attached, in what order.
+// next to a video are attached, in what order. And which embedded track comes
+// on by itself for someone who prefers closed captions and SDH.
 #include "qt/subtitle_sources.hpp"
 
 #include <QCoreApplication>
@@ -20,8 +21,55 @@
 
 namespace fs = std::filesystem;
 
+namespace {
+
+struct Track {
+  const char *language;
+  const char *label;
+  bool forced = false;
+};
+
+// The label of the track accessiblePreferredId() picks, or "off".
+std::string accessibleChoice(std::initializer_list<Track> tracks, const QStringList &languages) {
+  std::vector<wam::qt::SubtitleSources::Source> list;
+  for (const Track &track : tracks) {
+    wam::qt::SubtitleSources::Source source;
+    source.language = QString::fromLatin1(track.language);
+    source.label = QString::fromLatin1(track.label);
+    source.forcedFlag = track.forced;
+    list.push_back(std::move(source));
+  }
+  wam::qt::SubtitleSources sources;
+  sources.setEmbeddedTracks(std::move(list));
+  const auto *chosen = sources.find(sources.accessiblePreferredId(languages));
+  return chosen == nullptr ? "off" : chosen->label.toStdString();
+}
+
+void accessibleTracks() {
+  const auto is = [](const std::string &got, const char *wanted, const char *why) {
+    expect(got == wanted, std::string(why) + ": " + got);
+  };
+  const QStringList english{"en-US"}, spanish{"es-ES"}, japanese{"ja-JP"}, both{"de-DE", "en-US"};
+  is(accessibleChoice({{"spa", "Spanish SDH"}, {"eng", "English"}}, english), "English",
+     "a foreign SDH track does not beat the user's language");
+  is(accessibleChoice({{"eng", "English"}, {"eng", "English SDH"}}, english), "English SDH",
+     "SDH beats plain in the same language");
+  is(accessibleChoice({{"spa", "Spanish SDH"}, {"fre", "French CC"}}, english), "off", "nothing but foreign tracks");
+  is(accessibleChoice({{"eng", "English"}, {"spa", "Spanish"}}, spanish), "Spanish", "spa is Spanish");
+  is(accessibleChoice({{"eng", "English"}, {"jpn", "Japanese"}}, japanese), "Japanese", "jpn is Japanese");
+  is(accessibleChoice({{"eng", "English SDH"}, {"ger", "German"}}, both), "German", "the first language wins");
+  is(accessibleChoice({{"spa", "Spanish"}, {"eng", "English CC"}}, both), "English CC", "then the second");
+  is(accessibleChoice({{"und", "Commentary"}, {"und", "SDH"}}, english), "SDH", "an SDH track of unstated language");
+  is(accessibleChoice({{"und", "SDH"}, {"eng", "English"}}, english), "English", "but only as a last resort");
+  is(accessibleChoice({{"eng", "English (hearing impaired)", true}, {"eng", "Signs", true}}, english), "off",
+     "never a forced track");
+}
+
+} // namespace
+
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
+  accessibleTracks();
   const fs::path folder = fs::temp_directory_path() /
                           ("wam-sidecars-" + std::to_string(std::random_device{}()));
   fs::create_directories(folder);

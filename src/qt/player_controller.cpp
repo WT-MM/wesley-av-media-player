@@ -28,6 +28,7 @@
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
+#include <QLocale>
 
 #include <algorithm>
 #include <array>
@@ -411,8 +412,8 @@ bool PlayerController::beginRoutedFallbackOpen(
     std::uint64_t source_key, bool paused, PlaybackSourceClass source_class) {
   if (!engineReady() || source.isEmpty() || attempt == 0 || serial == 0 ||
       source_key == 0) {
-    setLastError(
-        QStringLiteral("Could not open this file."));
+    setLastError(QStringLiteral(
+        "Could not start playback. Please try again."));
     return false;
   }
 
@@ -1888,7 +1889,9 @@ void PlayerController::applySubtitleDefaultPolicy() {
   // VLC's rule, and the container's own: show a subtitle track only when the
   // file asserts one should be shown. Anything else would put burned-in-
   // looking text over every foreign film the moment it opens.
-  const int preferred = subtitles_->containerPreferredId();
+  int preferred = subtitles_->containerPreferredId();
+  if (preferred == SubtitleSources::kOffId && prefer_accessible_captions_)
+    preferred = subtitles_->accessiblePreferredId(QLocale::system().uiLanguages());
   selectSubtitleTrack(preferred);
 }
 
@@ -2179,9 +2182,18 @@ bool PlayerController::loadSubtitleFile(const QUrl &file) {
     showError(QStringLiteral("Only local subtitle files can be loaded."));
     return false;
   }
-  return attachSubtitleSource(*path, static_cast<int>(
-                                         SubtitleSources::Origin::External),
-                              {});
+  return loadSubtitlePath(*path, true);
+}
+
+bool PlayerController::loadSubtitlePath(const std::filesystem::path &path, bool select) {
+  if (attachSubtitleSource(path, static_cast<int>(SubtitleSources::Origin::External), {}, select))
+    return true;
+  // The native route has said why, and so has a file that is not an ordinary
+  // one; mpv only declines.
+  if (!nativeRouteActive() && QFileInfo(displayPath(path)).isFile())
+    announce(QStringLiteral("Could not load “%1” as subtitles.").arg(displayPath(path.filename())),
+             QStringLiteral("chooseSubtitle"));
+  return false;
 }
 
 bool PlayerController::openDropped(const QList<QUrl> &files) {
@@ -2269,8 +2281,7 @@ void PlayerController::attachSidecarSubtitles() {
 
 void PlayerController::attachDroppedSubtitles(bool select) {
   for (const auto &file : std::exchange(pending_dropped_subtitles_, {}))
-    static_cast<void>(attachSubtitleSource(
-        file, static_cast<int>(SubtitleSources::Origin::External), {}, select));
+    static_cast<void>(loadSubtitlePath(file, select));
   // A choice made while the memory waited to be restored was not recorded.
   if (pending_memory_ && std::exchange(pending_memory_->subtitle, false))
     noteFileMemoryChange();
@@ -3196,20 +3207,25 @@ void PlayerController::setLastError(const QString &error) {
 void PlayerController::failOpen(const QString &error) {
   if (tearing_down_)
     return;
+  // Named before the player lets go of it.
+  const auto *opening = std::get_if<MediaOpening>(&media_phase_);
+  const QUrl file = opening ? opening->requested : source_.isEmpty() ? requested_source_ : source_;
+  const QString name = file.fileName().isEmpty() ? file.toDisplayString() : file.fileName();
   pending_dropped_subtitles_.clear();
   updateSource({});
   updateMediaTitle({});
   resetTimeline();
   updatePause(true);
   updateIdle(true);
-  showError(error);
+  showError(error, name);
 }
 
-void PlayerController::showError(const QString &error) {
+void PlayerController::showError(const QString &error, const QString &unopened_file) {
   if (tearing_down_)
     return;
   if (!error.isEmpty())
     qWarning().noquote() << "WAM:" << error;
+  last_error_file_ = unopened_file;
   if (last_error_ == error) {
     // Error dialogs are action feedback, not merely state reflection. Emit
     // again so retrying an invalid operation never fails silently.
@@ -3221,9 +3237,10 @@ void PlayerController::showError(const QString &error) {
   emit lastErrorChanged();
 }
 
-void PlayerController::setLastNotice(const QString &notice) {
+void PlayerController::announce(const QString &notice, const QString &action) {
   if (!notice.isEmpty())
     qInfo().noquote() << "WAM:" << notice;
+  last_notice_action_ = action;
   if (last_notice_ == notice) {
     // Same treatment as setLastError: a repeated notice (e.g. the same
     // fallback text on a second file) still has to re-trigger the toast, not

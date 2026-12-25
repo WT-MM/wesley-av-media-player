@@ -22,10 +22,17 @@ FocusScope {
     function refresh() {
         panel.rows = panel.shown && panel.player ? panel.player.mediaInfo() : [];
     }
-    onShownChanged: refresh()
+    onShownChanged: {
+        refresh();
+        if (shown) {
+            scroller.contentY = 0;
+            report.cursorPosition = 0;
+            report.forceActiveFocus(Qt.PopupFocusReason);
+        }
+    }
 
     readonly property color foreground: dark ? "#f4f4f5" : "#17181b"
-    readonly property color secondary: dark ? "#aeb0b7" : "#5f6166"
+    readonly property color secondary: appHost.increaseContrast ? foreground : dark ? "#aeb0b7" : "#5f6166"
     readonly property color quietSurface: dark ? "#20ffffff" : "#0c000000"
 
     function escapeHtml(text) {
@@ -70,10 +77,10 @@ FocusScope {
     readonly property real fitHeight: 18 + title.height + 8 + report.implicitHeight + 18
     opacity: shown ? 1 : 0
     enabled: shown
-    visible: opacity > 0
-    activeFocusOnTab: shown
+    visible: shown || opacity > 0
     Accessible.role: Accessible.Dialog
     Accessible.name: "Media Info"
+    Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Escape
     Keys.onEscapePressed: panel.closeRequested()
 
     Behavior on opacity {
@@ -101,9 +108,9 @@ FocusScope {
     Rectangle {
         anchors.fill: parent
         radius: 15
-        color: panel.dark ? "#f21d1e22" : "#fbfbfa"
+        color: panel.dark ? (appHost.reduceTransparency ? "#1d1e22" : "#f21d1e22") : "#fbfbfa"
         border.width: 1
-        border.color: panel.dark ? "#1effffff" : "#14000000"
+        border.color: appHost.increaseContrast ? panel.foreground : panel.dark ? "#1effffff" : "#14000000"
     }
 
     // Keep the wheel and clicks on the card from reaching the video below.
@@ -128,6 +135,7 @@ FocusScope {
 
     QuietButton {
         id: copyButton
+        KeyNavigation.tab: closeButton
         objectName: "mediaInfoCopy"
         anchors.right: closeButton.left
         anchors.rightMargin: 4
@@ -144,6 +152,7 @@ FocusScope {
 
     IconButton {
         id: closeButton
+        KeyNavigation.tab: report
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.rightMargin: 12
@@ -173,12 +182,15 @@ FocusScope {
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {
             policy: ScrollBar.AsNeeded
+            Accessible.name: "Scroll media details"
         }
 
         TextEdit {
             id: report
+            KeyNavigation.tab: copyButton
             objectName: "mediaInfoText"
-            width: scroller.width - 8
+            x: 4
+            width: scroller.width - 12
             readOnly: true
             selectByMouse: true
             selectByKeyboard: true
@@ -190,10 +202,30 @@ FocusScope {
             selectionColor: panel.dark ? "#4d7fd8" : "#b5d2ff"
             selectedTextColor: panel.foreground
             font.pixelSize: 13
-            Accessible.role: Accessible.StaticText
-            Accessible.name: panel.plainText()
+            activeFocusOnTab: true
+            Accessible.role: Accessible.EditableText
+            Accessible.name: "Media details"
+            Accessible.readOnly: true
+            onCursorRectangleChanged: {
+                if (!activeFocus)
+                    return;
+                const top = cursorRectangle.y;
+                const bottom = top + cursorRectangle.height;
+                if (top < scroller.contentY)
+                    scroller.contentY = Math.max(0, top);
+                else if (bottom > scroller.contentY + scroller.height)
+                    scroller.contentY = Math.max(0, bottom - scroller.height);
+            }
             Keys.onEscapePressed: panel.closeRequested()
         }
+    }
+
+    Rectangle {
+        anchors.fill: scroller
+        color: "transparent"
+        border.width: report.activeFocus ? (appHost.increaseContrast ? 3 : 2) : 0
+        border.color: panel.foreground
+        radius: 3
     }
 
     // The Copy button's way to the pasteboard (QML has no clipboard API of

@@ -105,6 +105,26 @@ elif case == 'resume':
     rows = windows(reports)
     check(rows[0]['playing'] == 0, 'Exercise a paused open')
     check(rows[-1]['playing'] == 1 and rows[-1]['pos'] < 6, "The user's seek wins over the resume point")
+    check(not any(n['notice'] for n in notices(reports)), 'No resume, no resume notice')
+    # A resume says where it landed and offers the way back, one Tab from the
+    # picture, on both routes.
+    for name, source in [('native', media), ('fallback', fallback)]:
+        home = root / f'resume-notice-{name}'
+        shutil.rmtree(home, ignore_errors=True)
+        run(f'resume-{name}-first', source, f'openseek:0:10:{source}@100,report@2500', ms=4000, home=home)
+        _, reports, _ = run(f'resume-{name}-notice', source,
+                            'axon@100,axtree:0@3400,report@1,press:0:Tab@50,focusreport:0@100,press:0:Space@50,'
+                            'report@900,axtree:0@1,focusreport:0@1', ms=6500, home=home,
+                            WAM_TEST_FULL_KEYBOARD_ACCESS=1)
+        said = [n['notice'] for n in notices(reports) if n['notice']]
+        shown, gone = ({n['name'] for n in t['nodes']} for t in of(reports, 'test_axtree'))
+        rows, focus = windows(reports), of(reports, 'test_focus')
+        check(said in (['Resumed at 0:10'], ['Resumed at 0:11']), f'{name}: the notice names the restored time: {said}')
+        check(said[0] in shown and 'Start Over' in shown, f'{name}: the notice and its action are on screen')
+        check(rows[0]['pos'] > 10 and focus[0]['name'] == 'Start Over', f'{name}: the first Tab reaches it: {focus}')
+        check(rows[1]['pos'] < 4 and rows[1]['playing'] == 1, f'{name}: Start Over plays from the start')
+        check('Start Over' not in gone and focus[1]['objectName'] == 'videoStage',
+              f'{name}: it dismisses the notice and focus returns to the picture')
 elif case == 'replace_resume':
     short = root / 'short.mp4'
     subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-t', '6', '-c', 'copy', str(short)], check=True)
@@ -201,6 +221,7 @@ elif case == 'failed':
     _, reports, _ = run(case, root/'garbage.mp4', f'report@1800,menu@1,load:0:{media}@50,report@3000')
     rows = windows(reports)
     check(rows[0]['media']==0 and rows[0]['dur']==0, 'Failed open must empty the player')
+    check([n['file'] for n in notices(reports) if n['error']] == ['garbage.mp4'], 'The error names the file that would not open')
     check('Play (disabled)' in menu_items(reports), 'Failed open must disable transport')
     check(rows[-1]['playing']==1 and rows[-1]['pos']>0.2, 'Valid replacement must autoplay')
     check(of(reports, 'test_dialog', idx=0)[-1]['visible']==0, 'Replacement dismisses the obsolete error dialog')
@@ -255,16 +276,17 @@ elif case == 'rate':
         check(not any(n['error'] or n['notice'] for n in notices(reports)), 'Clamped rate needs no notice')
 elif case == 'truncated':
     _, reports, _ = run(case, root/'truncated.mp4', 'report@2400')
-    check(any('incomplete' in n['error'] for n in notices(reports)), 'Specific file damage must survive fallback failure')
+    check(any('incomplete' in n['error'] and n['file'] == 'truncated.mp4' for n in notices(reports)),
+          'Specific file damage must survive fallback failure')
     check(windows(reports)[-1]['media']==0, 'Damaged file must empty the player')
 elif case == 'fill':
     # A second Fill Screen toggle during the first one's zoom animation is
     # refused; the window must then still un-fill on the next toggle.
     _, reports, _ = run(case, media, 'report@1600,action:0:fillScreenPadded@50,action:0:fillScreenPadded@20,'
-                        'report@800,action:0:fillScreenPadded@50,report@800',
-                        WAM_TEST_GEOMETRY='480x270+120+160')
+                        'report@800,action:0:fillScreenPadded@50,report@800')
     rows = windows(reports)
     check(rows[1]['padded']==1 and rows[1]['geom']!=rows[0]['geom'], 'A refused un-fill keeps the window filled')
+    check(rows[1]['geom'].split('+')[1:] == rows[0]['geom'].split('+')[1:], 'Fill stays parked during the test')
     check(rows[-1]['padded']==0 and rows[-1]['geom']==rows[0]['geom'], 'The next toggle restores the pre-fill frame')
 elif case == 'chrome':
     # An empty window's chrome never fades, including when it loses focus.
@@ -375,6 +397,18 @@ elif case == 'chapters':
     check(any(s['backend'] == 'mpv' for s in samples), 'The refusal really flips to mpv')
     check(all(r['titles'] == titles for r in rows), 'A route flip neither loses nor duplicates chapters')
     check(rows[-1]['current'] >= 1, 'Next Chapter works after the flip')
+    # A long list is listed whole, and its last chapter is one click away.
+    many = root / 'many.ffmeta'
+    many.write_text(';FFMETADATA1\n' + ''.join(
+        f'[CHAPTER]\nTIMEBASE=1/1000\nSTART={i * 900}\nEND={i * 900 + 900}\ntitle=Scene {i + 1}\n' for i in range(20)))
+    scenes = root / 'scenes.mkv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-i', str(many), '-map', '0',
+                    '-map_chapters', '1', '-c', 'copy', str(scenes)], check=True, timeout=60)
+    _, reports, _ = run('chapters-many', scenes, 'pause:0@2000,menuclick:Chapters>Scene 20@100,report@900,menu@1', ms=4500)
+    items = [m for m in of(reports, 'test_menu') if m['title'] == 'Playback > Chapters'][-1]['items']
+    check(items == ['Next Chapter', 'Previous Chapter', '-'] + [f'[ ] Scene {i}' for i in range(1, 20)] + ['[x] Scene 20'],
+          f'every chapter is listed in order, the current one marked: {items}')
+    check(chapters(reports)[-1]['current'] == 19, 'Choosing the last chapter goes there')
     # An unchaptered file: an empty, disabled submenu.
     _, reports, _ = run('chapters-none', media, 'report@2000,menu@1', ms=3000)
     check(chapters(reports)[-1]['count'] == 0, 'No chapters in a file without them')
@@ -429,9 +463,12 @@ elif case == 'abloop':
         home = root / f'home-{theme}'
         (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
         (home / 'Library/Application Support/WAM/state.tsv').write_text(f'theme {theme}\n')
-        run('abloop-shot-' + theme, media, f'pause:0@1800,gototime:0:4@100,key:0:L@600,gototime:0:11@100,key:0:L@600,'
-            f'controls:0:1@100,grab:0:{root}/abloop-{theme}.png@400,menu@1', ms=4500, home=home,
+        _, reports, _ = run('abloop-shot-' + theme, media, f'pause:0@1800,menu@1,gototime:0:4@100,key:0:L@600,menu@50,'
+            f'gototime:0:11@100,key:0:L@600,controls:0:1@100,grab:0:{root}/abloop-{theme}.png@400,menu@1', ms=4500, home=home,
             WAM_TEST_GEOMETRY='800x450+2400+1000')
+        loops = [[i for i in m['items'] if 'Loop' in i] for m in of(reports, 'test_menu') if m['title'] == 'Playback']
+        check(loops == [['Set Loop Start  L'], ['Set Loop End  L', 'Clear A–B Loop'], ['Clear A–B Loop  L']],
+              f'one way to clear the loop at a time: {loops}')
 elif case == 'subdelay':
     # A cue at 2-3 s: X x10 shows it at 3-4 s, Z x20 at 1-2 s, on both routes.
     (root / 'delay.srt').write_text('1\n00:00:02,000 --> 00:00:03,000\nShifted cue\n')
@@ -475,6 +512,24 @@ elif case == 'subdrop':
     _, reports, _ = run('subdrop-mixed', [], f'drop:0:{root}/dropped.srt;{media}@1500,report@3000', ms=5000)
     check(windows(reports)[-1]['source'] == media.name and of(reports, 'test_subtitles')[-1]['text'] == 'Dropped cue',
           'A mixed drop opens the video and attaches the subtitle')
+    # mpv refuses a file that is not subtitles: chosen, dropped, or dropped
+    # along with its video, that is one notice naming it with a way to pick
+    # another. A sidecar nobody asked for stays quiet.
+    wrong = root / 'wrong.srt'
+    wrong.write_bytes(b'\x00\x01\x02 not subtitles \xff\xfe' * 50)
+    refused = {'notice': 'Could not load “wrong.srt” as subtitles.', 'action': 'chooseSubtitle'}
+    for name, sources, script in [('chosen', fallback, f'subsload:0:{wrong}@3000'),
+                                  ('dropped', fallback, f'drop:0:{wrong}@3000'),
+                                  ('mixed', [], f'drop:0:{wrong};{fallback}@1500')]:
+        _, reports, samples = run('subrefused-' + name, sources, script + ',report@2500', ms=6500)
+        said = [{k: n[k] for k in refused} for n in notices(reports) if n['notice']]
+        check(any(s['backend'] == 'mpv' for s in samples) and said == [refused], f'{name}: one notice names the file: {said}')
+        check(not any(n['error'] for n in notices(reports)), f'{name}: a notice, not a dialog')
+    clip = folder / 'sidecar.wmv'
+    shutil.copyfile(fallback, clip)
+    shutil.copyfile(wrong, folder / 'sidecar.srt')
+    _, reports, _ = run('subrefused-sidecar', clip, 'report@3500', ms=4500)
+    check(not any(n['notice'] or n['error'] for n in notices(reports)), 'A bad sidecar is skipped quietly')
     # Dropped on an empty window it is refused with a reason, not opened.
     _, reports, _ = run('subdrop-empty', [], f'drop:0:{root}/dropped.srt@1500,report@500', ms=2500)
     check(windows(reports)[-1]['media'] == 0 and any('subtitle' in n['error'] for n in notices(reports)),
@@ -706,8 +761,10 @@ elif case == 'screenshot':
               f'{route}: two screenshots, the second never overwriting the first: {names}')
         check(not list(shots.glob('.wam-screenshot-*')), f'{route}: no staging file left behind')
         saved = [n['notice'] for n in notices(reports) if n['notice'].startswith('Screenshot')]
-        check(saved[:2] == ['Screenshot saved — ' + n for n in names] and saved[2] == 'Screenshot copied',
+        check(saved[:2] == [f'Screenshot saved to {shots.name} — {n}' for n in names] and saved[2] == 'Screenshot copied',
               f'{route}: each outcome is a notice: {saved}')
+        offered = [n['action'] for n in notices(reports) if n['notice'].startswith('Screenshot')]
+        check(offered[:3] == ['showScreenshot', 'showScreenshot', ''], f'{route}: a saved one can be shown in Finder: {offered}')
         clip = of(reports, 'test_clipboard')
         check(clip and clip[0]['width'] == 320 and clip[0]['height'] == 180, f'{route}: clipboard image {clip}')
         width_height = subprocess.run([a.ffmpeg.replace('ffmpeg', 'ffprobe'), '-v', 'error', '-select_streams', 'v',
@@ -885,6 +942,17 @@ elif case == 'trackmatrix':
                   'Track switching keeps the same native window and geometry')
             check(all(abs(r['avsync']) <= 2.1 / 30 for r in rows[-2:]), 'Audio and video are back within two frames')
             check(all(r['count'] == 1 for r in of(reports, 'test_windows')), 'One window throughout')
+    # The new track is named once it plays, not when it is asked for.
+    _, reports, _ = run('track-osd', next(f for f in fixtures if f.suffix == '.mp4'),
+                        'await:0:playing@100,pause:0@1,await:0:paused=true@1,await:0:settled@1,'
+                        'stagekey:0:A@1,report@1,await:0:activeAudioTrack=1@1,await:0:settled@1,report@1,quit@1',
+                        ms=240000)
+    audio, rows = of(reports, 'test_audio'), windows(reports)
+    pending = [row['osdText'] for row, track in zip(rows, audio) if track['switching']]
+    landed = [row['osdText'] for row, track in zip(rows, audio) if track['active'] == 1]
+    check(pending and not any(text.startswith('Audio:') for text in pending),
+          f'No track name while the switch is pending: {pending}')
+    check('Audio: ' + audio[-1]['labels'][1] in landed, f'The name follows the switch: {landed}')
     # The native GL scene can retire its node several frames into teardown.
     # Inspect a video-only region throughout the transition, including the
     # interval after the original node is gone and before the next one draws.
@@ -1158,7 +1226,7 @@ elif case == 'outputdevice':
     check('output_device "hp" "Headphones"' in saved, 'the choice is saved by UID: ' + saved)
     _, reports, _ = run(case + '-relaunch', clip, 'audiooutput@2000', ms=3000, home=home)
     check(outputs(reports)[-1]['selected'] == 'hp' and outputs(reports)[-1]['missing'] == 1 and
-          not any(n['notice'] for n in notices(reports)), 'a saved device absent at launch is followed quietly')
+          not any('Headphones' in n['notice'] for n in notices(reports)), 'a saved device absent at launch is followed quietly')
     # Native: re-open on the chosen device where it was, then back.
     real = 'wam-test-real-default'
     _, reports, samples = run(case + '-native', native_clip,
@@ -1278,11 +1346,15 @@ elif case in ('queuepanel', 'queueremember', 'queuequit'):
             saved = (home / 'Library/Application Support/WAM/state.tsv').read_text()
             check('remember_queue 1' in saved and saved.count('\nqueue "') == 4 and 'queue_current 1' in saved,
                   'The edited queue is saved with its playing index: ' + saved)
-            _, reports, _ = run('remember-second', [], 'report@1500,queuepanel:0@1', ms=2500, home=home)
+            _, reports, _ = run('remember-second', [], 'axon@1000,report@500,queuepanel:0@1,axtree:0@1', ms=2500, home=home,
+                                WAM_TEST_GEOMETRY='640x640+2400+300')
             q, row = queues(reports)[-1], windows(reports)[-1]
             check(q['entries'] == ['ep10.mp4', 'ep1.mp4', 'ep2.wmv', 'ep3.mp4'] and q['current'] == 1 and
                   row['media'] == 0, 'An empty launch shows the saved queue, nothing playing: ' + str(q))
             check(panels(reports)[-1]['open'] == 1, 'The restored queue opens the panel')
+            named = [n['name'] for n in of(reports, 'test_axtree')[-1]['nodes'] if n['name'].endswith('ep1.mp4')]
+            check('ep1.mp4' in named and not any(n.startswith(('Playing', 'Paused')) for n in named),
+                  'Nothing in it is called playing before playback starts: ' + str(named))
         home = themed_home('forget', 'light')
         run('remember-off', clips / 'ep1.mp4', 'report@1800', ms=2500, home=home)
         check('queue "' not in (home / 'Library/Application Support/WAM/state.tsv').read_text(),

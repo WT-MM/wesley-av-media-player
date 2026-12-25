@@ -1309,7 +1309,7 @@ add_test(NAME mpv_frame_counters COMMAND wam_mpv_frame_counters_test)
 find_program(WAM_QMLTESTRUNNER qmltestrunner
   HINTS "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_BINS}" NO_DEFAULT_PATH)
 if(WAM_QMLTESTRUNNER)
-  foreach(qml_case IN ITEMS scrubber title_reveal_caret bug_properties_scrubber)
+  foreach(qml_case IN ITEMS scrubber title_reveal_caret bug_properties_scrubber floating_controls)
     add_test(NAME qml_${qml_case} COMMAND "${WAM_QMLTESTRUNNER}"
       -input "${PROJECT_SOURCE_DIR}/tests/tst_${qml_case}.qml")
     # Basic is the style main.cpp pins.
@@ -1480,6 +1480,19 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
         --output "${PROJECT_BINARY_DIR}/ui-evidence/${ui_case}")
     set_tests_properties(ui_${ui_case} PROPERTIES TIMEOUT 400 RUN_SERIAL TRUE LABELS gui)
+  endforeach()
+endif()
+
+if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
+  # The accessibility tree through Qt's own QAccessible interfaces (no
+  # Accessibility grant needed), and chrome contrast on the window's captured
+  # scene over white and black pictures. docs/ACCESSIBILITY.md.
+  foreach(a11y_case tree contrast captions windows narrow error speech transcript panels)
+    add_test(NAME accessibility_${a11y_case}
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/accessibility_test.py"
+        --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${a11y_case}"
+        --output "${PROJECT_BINARY_DIR}/ui-evidence/accessibility_${a11y_case}")
+    set_tests_properties(accessibility_${a11y_case} PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE LABELS gui)
   endforeach()
 endif()
 
