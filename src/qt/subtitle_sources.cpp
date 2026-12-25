@@ -596,6 +596,9 @@ void SubtitleSources::applyBitmapLoad(
   bitmap_active_.clear();
   bitmap_frame_ = BitmapFrame{};
   emit cuesChanged();
+  if (bitmap_.truncated)
+    emit loadNotice(QStringLiteral(
+        "This subtitle track is too large. Later captions will not appear."));
 }
 
 void SubtitleSources::composeBitmapFrame() {

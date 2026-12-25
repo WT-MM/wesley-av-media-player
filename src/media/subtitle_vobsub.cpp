@@ -453,8 +453,14 @@ bool decodeSubPicture(std::span<const std::uint8_t> packet,
   }
 
   const std::span<const std::uint8_t> body = packet.subspan(0, usable);
-  return decodeRunLength(body, topOffset, bottomOffset, width, height,
-                         &out->image.indices, error);
+  std::vector<std::uint8_t> indices;
+  if (!decodeRunLength(body, topOffset, bottomOffset, width, height, &indices,
+                       error)) {
+    return false;
+  }
+  out->image.indices =
+      std::make_shared<const std::vector<std::uint8_t>>(std::move(indices));
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -529,9 +535,8 @@ bool TrackDecoder::appendBlock(std::span<const std::uint8_t> payload,
   cue.forced = picture.forced;
   cue.image = std::move(picture.image);
   cropToOpaqueBounds(&cue);
-  indexBytes_ += cue.image.indices.size();
   const bool open = cue.endNanoseconds <= cue.startNanoseconds;
-  content_.cues.push_back(std::move(cue));
+  indexBytes_ += appendBitmapCue(&content_.cues, std::move(cue));
   if (open) {
     openCue_ = content_.cues.size() - 1;
   }

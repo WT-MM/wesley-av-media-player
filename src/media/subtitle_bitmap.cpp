@@ -56,7 +56,7 @@ bool expandToBgra(const BitmapImage& image,
   if (out == nullptr || !image.consistent() || image.empty()) {
     return false;
   }
-  const std::size_t count = image.indices.size();
+  const std::size_t count = image.indices->size();
   // On a little-endian host a 0xAARRGGBB word already reads as B,G,R,A in
   // memory order, which is what QImage::Format_ARGB32 and CoreGraphics'
   // little-endian 32-bit layout both consume. No per-pixel swizzle is needed;
@@ -66,7 +66,7 @@ bool expandToBgra(const BitmapImage& image,
   } catch (...) {
     return false;
   }
-  const std::uint8_t* src = image.indices.data();
+  const std::uint8_t* src = image.indices->data();
   std::uint32_t* dst = out->data();
   for (std::size_t i = 0; i < count; ++i) {
     dst[i] = image.palette[src[i]];
@@ -89,7 +89,7 @@ bool isFullyTransparent(const BitmapImage& image) noexcept {
   if (!anyVisible) {
     return true;
   }
-  for (const std::uint8_t index : image.indices) {
+  for (const std::uint8_t index : *image.indices) {
     if (visible[index]) {
       return false;
     }
@@ -102,9 +102,11 @@ bool cropToOpaqueBounds(BitmapCue* cue) noexcept {
     return false;
   }
   BitmapImage& image = cue->image;
-  std::array<bool, 256> visible{};
-  for (std::size_t i = 0; i < visible.size(); ++i) {
-    visible[i] = (image.palette[i] >> 24) != 0;
+  const std::uint8_t corner = image.indices->front();
+  const bool cornerIsBackground = (image.palette[corner] >> 24) == 0;
+  std::array<bool, 256> kept{};
+  for (std::size_t i = 0; i < kept.size(); ++i) {
+    kept[i] = cornerIsBackground ? i != corner : (image.palette[i] >> 24) != 0;
   }
 
   const std::uint32_t width = image.width;
@@ -115,10 +117,10 @@ bool cropToOpaqueBounds(BitmapCue* cue) noexcept {
   std::uint32_t maxY = 0;
   bool any = false;
   for (std::uint32_t row = 0; row < height; ++row) {
-    const std::uint8_t* line = image.indices.data() +
+    const std::uint8_t* line = image.indices->data() +
                                static_cast<std::size_t>(row) * width;
     for (std::uint32_t col = 0; col < width; ++col) {
-      if (!visible[line[col]]) {
+      if (!kept[line[col]]) {
         continue;
       }
       any = true;
@@ -137,16 +139,17 @@ bool cropToOpaqueBounds(BitmapCue* cue) noexcept {
 
   const std::uint32_t newWidth = maxX - minX + 1;
   const std::uint32_t newHeight = maxY - minY + 1;
-  std::vector<std::uint8_t> cropped;
+  std::shared_ptr<std::vector<std::uint8_t>> cropped;
   try {
-    cropped.resize(static_cast<std::size_t>(newWidth) * newHeight);
+    cropped = std::make_shared<std::vector<std::uint8_t>>(
+        static_cast<std::size_t>(newWidth) * newHeight);
   } catch (...) {
     return false;
   }
   for (std::uint32_t row = 0; row < newHeight; ++row) {
-    const std::uint8_t* src = image.indices.data() +
+    const std::uint8_t* src = image.indices->data() +
                               static_cast<std::size_t>(row + minY) * width + minX;
-    std::memcpy(cropped.data() + static_cast<std::size_t>(row) * newWidth, src,
+    std::memcpy(cropped->data() + static_cast<std::size_t>(row) * newWidth, src,
                 newWidth);
   }
   image.indices = std::move(cropped);
@@ -155,6 +158,24 @@ bool cropToOpaqueBounds(BitmapCue* cue) noexcept {
   cue->x += static_cast<std::int32_t>(minX);
   cue->y += static_cast<std::int32_t>(minY);
   return true;
+}
+
+std::size_t appendBitmapCue(std::vector<BitmapCue>* cues, BitmapCue cue) {
+  // Far enough back for the two objects a display set may show together.
+  constexpr std::ptrdiff_t kRecentCues{4};
+  const auto last = cues->rbegin();
+  const auto end = last + std::min(kRecentCues, cues->rend() - last);
+  const auto same = std::find_if(last, end, [&](const BitmapCue& recent) {
+    return recent.image.width == cue.image.width &&
+           recent.image.height == cue.image.height &&
+           *recent.image.indices == *cue.image.indices;
+  });
+  const std::size_t added = same == end ? cue.image.indices->size() : 0;
+  if (same != end) {
+    cue.image.indices = same->image.indices;
+  }
+  cues->push_back(std::move(cue));
+  return added;
 }
 
 void finalizeBitmapCues(std::vector<BitmapCue>* cues) {

@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -50,17 +51,18 @@ using BitmapPalette = std::array<std::uint32_t, 256>;
 struct BitmapImage {
   std::uint32_t width{0};
   std::uint32_t height{0};
-  // width * height palette indices, row-major, no padding.
-  std::vector<std::uint8_t> indices;
+  // width * height palette indices, row-major, no padding. Cues that show the
+  // same picture share it (appendBitmapCue).
+  std::shared_ptr<const std::vector<std::uint8_t>> indices;
   BitmapPalette palette{};
 
   [[nodiscard]] bool empty() const noexcept {
-    return width == 0 || height == 0 || indices.empty();
+    return width == 0 || height == 0 || !indices || indices->empty();
   }
   // True when `indices` is exactly width*height. Every decoder guarantees this
   // on success; a test asserts it rather than trusting it.
   [[nodiscard]] bool consistent() const noexcept {
-    return indices.size() ==
+    return (indices ? indices->size() : 0) ==
            static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
   }
 };
@@ -104,8 +106,8 @@ struct BitmapSubtitleContent {
 // at the limit rather than refused.
 inline constexpr std::size_t kMaximumBitmapCues{16'384};
 // Total decoded index-plane bytes retained for one track, across every PGS
-// epoch. A dense three-hour PGS track is ~3000 cues * 100 KiB = 300 MiB, so
-// this bound is real.
+// epoch; a shared picture counts once. A dense three-hour PGS track is ~3000
+// pictures * 100 KiB = 300 MiB, so this bound is real.
 inline constexpr std::size_t kMaximumBitmapIndexBytes{512U * 1024U * 1024U};
 // One cue's pixel count. 4096x2160 is beyond any real presentation graphic.
 inline constexpr std::size_t kMaximumBitmapPixels{4096U * 2160U};
@@ -130,11 +132,19 @@ inline constexpr std::int64_t kMaximumBitmapCueDurationNanoseconds{
 // the loaders drop them.
 [[nodiscard]] bool isFullyTransparent(const BitmapImage& image) noexcept;
 
-// Shrinks `cue`'s image to its opaque bounding box, moving x/y to match, so a
+// Shrinks `cue`'s image to what is not background, moving x/y to match, so a
 // mostly-empty object does not carry a screen-sized transparent plane through
-// the render path. A fully transparent image is left untouched (callers drop
-// it via isFullyTransparent first). Returns true when anything changed.
+// the render path. The background is the top-left pixel's index when that is
+// transparent, else every transparent index: a fade makes faint edge pixels
+// transparent too, and all its steps must crop alike to share one picture. A
+// fully transparent image is left untouched (callers drop it via
+// isFullyTransparent first). Returns true when anything changed.
 bool cropToOpaqueBounds(BitmapCue* cue) noexcept;
+
+// Appends `cue` and returns the index-plane bytes that adds: none when a recent
+// cue already holds the same picture, which is then shared. A fade is a run of
+// cues that differ only in palette.
+std::size_t appendBitmapCue(std::vector<BitmapCue>* cues, BitmapCue cue);
 
 // BT.601 limited-range YCrCb -> 0xAARRGGBB, the conversion both formats
 // specify for their palettes.

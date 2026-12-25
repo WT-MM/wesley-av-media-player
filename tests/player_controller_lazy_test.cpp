@@ -13,6 +13,7 @@
 #include <QTimer>
 #include <QThread>
 #include <QUrl>
+#include <QtEndian>
 
 #include <mpv/client.h>
 
@@ -187,6 +188,44 @@ int main(int argc, char **argv) {
     };
     expect(compose("near.mkv", near) == QSize(102, 52), "two PGS objects compose into one picture");
     expect(compose("far.mkv", far).isEmpty(), "a composition past the picture bound is not drawn");
+
+    // A PGS track with one caption more than a track may hold: the caption
+    // once, then compositions a millisecond apart that show it again.
+    const auto element = [](const char *id, const QByteArray &body) {
+      QByteArray size(8, '\0');
+      qToBigEndian<quint64>(quint64{1} << 56 | quint64(body.size()), size.data());
+      return QByteArray::fromHex(id) + size + body;
+    };
+    const auto composition = [](const char *state) {
+      return QByteArray::fromHex("160013" "00640032" "10" "0000") + QByteArray::fromHex(state) +
+             QByteArray::fromHex("0000" "01" "0000" "00" "00" "0000" "0000");
+    };
+    const QByteArray end = QByteArray::fromHex("800000");
+    const QByteArray caption = composition("80") +
+        QByteArray::fromHex("14000c" "0000" "01eb8080ff" "0252f05aff"
+                            "150013" "0000" "00" "c0" "00000c" "00020002" "0101000001010000") + end;
+    QByteArray cluster = QByteArray::fromHex("e78100");
+    for (std::size_t i = 0; i <= wam::media::subtitles::kMaximumBitmapCues; ++i) {
+      QByteArray time(2, '\0');
+      qToBigEndian<qint16>(qint16(i), time.data());
+      cluster += element("a3", QByteArray::fromHex("82") + time + QByteArray::fromHex("80") +
+                                   (i == 0 ? caption : composition("00") + end));
+    }
+    wam::qt::SubtitleSources::Source source;
+    source.matroskaTrack = 2;
+    source.bitmapCodec = wam::media::subtitles::BitmapCodec::HdmvPgs;
+    source.filePath = std::filesystem::path(dir.path().toStdString()) / "long.mkv";
+    const QByteArray file = near.first(40) +
+        element("18538067", near.sliced(46, 66) + element("1f43b675", cluster));
+    std::ofstream(source.filePath, std::ios::binary).write(file.constData(), file.size());
+    wam::qt::PlayerController controller;
+    auto &tracks = wam::qt::PlayerControllerTestAccess::subtitles(controller);
+    tracks.setEmbeddedTracks({source});
+    tracks.beginNativeLoad(tracks.sources().front().id);
+    expect(processEventsUntil([&tracks] { return !tracks.loading(); }), "the long PGS track loads");
+    expect(controller.lastNotice().startsWith(QStringLiteral("This subtitle track is too large")),
+           "a track cut short says so");
+    expect(tracks.bitmapFrameAt(16.0).visible, "the captions before the cut are shown");
   }
   {
     using namespace wam::media;

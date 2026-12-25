@@ -19,7 +19,7 @@ void checkContent(const wam::media::subtitles::BitmapSubtitleContent& content) {
     previous = cue.startNanoseconds;
     std::vector<std::uint32_t> pixels;
     if (expandToBgra(cue.image, &pixels)) {
-      WAM_FUZZ_CHECK(pixels.size() == cue.image.indices.size());
+      WAM_FUZZ_CHECK(pixels.size() == cue.image.indices->size());
     }
   }
 }

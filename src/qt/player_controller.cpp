@@ -219,6 +219,8 @@ PlayerController::PlayerController(QObject *parent)
             selectSubtitleTrack(*replaced_subtitle_);
             showError(reason);
           });
+  connect(subtitles_.get(), &SubtitleSources::loadNotice, this,
+          &PlayerController::setLastNotice);
   // One connection instead of a call at each of the eight sites that move the
   // playhead: every route, every seek and every rate publishes through
   // positionChanged, so this cannot be forgotten by a later change. It costs

@@ -250,6 +250,8 @@ signals:
   void cuesChanged();
   void loadingChanged();
   void loadFailed(const QString &reason);
+  // The track loaded, with something the user should know about it.
+  void loadNotice(const QString &notice);
 
 private:
   void applyLoad(media::matroska::SubtitleTrackLoad load);
