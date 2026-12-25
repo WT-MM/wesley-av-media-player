@@ -732,6 +732,24 @@ bool matroskaHoldsAudio(const std::string& codec) {
   return codec != "apple_apac" && codec != "none";
 }
 
+// Other formats it has no place for (old QuickTime sound, Blu-ray PCM) FFmpeg
+// names itself, before it writes anything. Marks those tracks as not held;
+// false when `log` names none.
+bool dropRefusedAudio(const std::string& log, ExportSource& source) {
+  constexpr std::string_view kRefused = "No wav codec tag found for codec ";
+  const auto at = log.find(kRefused);
+  if (at == std::string::npos) return false;
+  const auto from = at + kRefused.size();
+  const auto codec = log.substr(from, log.find_first_of("\r\n", from) - from);
+  bool dropped = false;
+  for (auto& track : source.audio)
+    if (track.codec == codec) {
+      track.codec = "none";
+      dropped = true;
+    }
+  return dropped;
+}
+
 // "1 audio track and 2 subtitle tracks", or empty when a copy keeps them all.
 std::string tracksACopyLeavesOut(const ExportSource& source) {
   const auto counted = [](std::ptrdiff_t count, const char* kind) {
@@ -1319,18 +1337,22 @@ int runExport(const detail::CancellationFlag& cancellation,
   }
   std::string log;
   StallWatch watch(options.output, options.stall_limit);
-  const int code = runProcessCommand(
-      cancellation, buildExportProcess(ffmpeg, options, source), &log,
-      [&] {
-        // "N/A" until the first picture is written.
-        constexpr std::string_view kWritten = "\nout_time_us=";
-        long long written = 0;
-        const auto at = log.rfind(kWritten);
-        if (expected > 0.0 && at != std::string::npos &&
-            std::sscanf(log.c_str() + at + kWritten.size(), "%lld", &written) == 1)
-          progress = std::clamp(written / 1e6 / expected, 0.0, 1.0);
-        return watch.stalled(log);
-      });
+  int code = 0;
+  do {
+    log.clear();
+    code = runProcessCommand(
+        cancellation, buildExportProcess(ffmpeg, options, source), &log,
+        [&] {
+          // "N/A" until the first picture is written.
+          constexpr std::string_view kWritten = "\nout_time_us=";
+          long long written = 0;
+          const auto at = log.rfind(kWritten);
+          if (expected > 0.0 && at != std::string::npos &&
+              std::sscanf(log.c_str() + at + kWritten.size(), "%lld", &written) == 1)
+            progress = std::clamp(written / 1e6 / expected, 0.0, 1.0);
+          return watch.stalled(log);
+        });
+  } while (code != 0 && copy && dropRefusedAudio(log, source));
   if (watch.stalled() && !cancellation.requested()) {
     message =
         "The export stopped making progress, so it was ended and nothing was "

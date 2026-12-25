@@ -663,6 +663,11 @@ void tracks() {
   std::ofstream(spatial, std::ios::binary) << bytes;
   copies(spatial, "mpeg4\naac\nsubrip\nsubrip\n",
          "Saved out.mkv. 1 audio track could not be kept in an MKV file.");
+  // Nor may the formats only FFmpeg knows Matroska cannot hold.
+  copies(make("old.mov", {"-i", mp4.string(), "-map", "0:v", "-map", "0:a", "-map", "0:a", "-map",
+             "0:s", "-c", "copy", "-c:a:1", "pcm_f32be", "-c:a:2", "adpcm_ima_qt", "-c:a:3", "pcm_f32be"}),
+         "mpeg4\naac\nsubrip\nsubrip\n",
+         "Saved out.mkv. 3 audio tracks could not be kept in an MKV file.");
 
   for (const auto format : {ExportFormat::Mp4H264, ExportFormat::Mp4Hevc, ExportFormat::WebmVp9,
                             ExportFormat::MkvCopy}) {
