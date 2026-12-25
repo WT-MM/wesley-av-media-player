@@ -2527,14 +2527,17 @@ void MpvEngine::drainMpvEvents() {
         // A title is trusted only from an entry known to be the current
         // request's (the open's or the committed file's, a redirect child
         // included); an outgoing file's late title is dropped.
-        if (!activeEntryIsCurrent() && !value.isEmpty())
+        const std::optional<QString> path = stringProperty("path"), name = stringProperty("filename");
+        // Nor is one whose file is gone already: it can no longer be told
+        // whether that title is only the address, password included.
+        if ((!activeEntryIsCurrent() || !path || !name) && !value.isEmpty())
           break;
         if (value.isEmpty())
           value = fallbackTitle(host_.source());
         // For an address whose file has no title, mpv gives what follows the
         // last slash, or all of it when nothing does: the password with it.
-        const QUrl address(stringProperty("path").value_or(QString()));
-        if (!address.host().isEmpty() && value == stringProperty("filename"))
+        const QUrl address(path.value_or(QString()));
+        if (!address.host().isEmpty() && value == name)
           value = fallbackTitle(address);
         host_.updateMediaTitle(value);
         break;
