@@ -675,8 +675,8 @@ if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE)
     add_executable(wam_export_output_test export_output_test.cpp)
     target_link_libraries(wam_export_output_test PRIVATE
       wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
-    foreach(export_case IN ITEMS cut_short copy_cut_short trim_markers variable_rate audio_gap
-                                 silence tracks chapters turned oversized
+    foreach(export_case IN ITEMS cut_short copy_cut_short ends_early
+                                 trim_markers variable_rate audio_gap silence tracks chapters turned oversized
                                  cover_art surround stalled file_type
                                  failures copy_note gif_shape)
       add_test(NAME export_${export_case} COMMAND wam_export_output_test
