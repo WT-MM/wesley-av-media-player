@@ -364,6 +364,46 @@ void trimMarkers() {
   refuses("Out at the start");
 }
 
+// The pitch of a file's first audio track, in Hz.
+double pitch(const fs::path& file) {
+  const std::string raw = contents(make("pitch.raw", {"-i", file.string(), "-map", "0:a:0",
+      "-af", "aformat=sample_fmts=s16:sample_rates=8000:channel_layouts=mono", "-f", "s16le"}));
+  int rises = 0, last = 0;
+  for (std::size_t i = 0; i + 1 < raw.size(); i += 2) {
+    const int sample = static_cast<std::int16_t>(
+        static_cast<unsigned char>(raw[i]) | static_cast<unsigned char>(raw[i + 1]) << 8);
+    if (last < 0 && sample >= 0) ++rises;
+    if (sample != 0) last = sample;
+  }
+  return raw.empty() ? 0.0 : rises * 8000.0 / (static_cast<double>(raw.size()) / 2);
+}
+
+// The queue goes on to the next file while the save dialog is open.
+void nextFile() {
+  const auto tone = [](const char* name, const char* sine, const char* length) {
+    return make(name, {"-f", "lavfi", "-i", std::string("testsrc2=s=160x90:r=25:d=") + length, "-f",
+        "lavfi", "-i", std::string("sine=") + sine + ":d=" + length, "-c:v", "mpeg4", "-c:a", "aac"});
+  };
+  const fs::path first = tone("first.mp4", "440", "6"), second = tone("second.mp4", "880", "9");
+  PlayerController controller;
+  hold(controller, first, 6.0);
+  controller.setTrimIn(1.0);
+  controller.setTrimOut(4.0);
+  controller.exportSelection();
+  Access::resetTimeline(controller);
+  hold(controller, second, 9.0);
+  const fs::path out = directory / "first-wam.mp4";
+  expect(exportFrom(controller, out) && near(duration(out), 3.0, 0.15) &&
+             near(pitch(out), 440.0, 15.0),
+         "the file and edits the dialog asked about are exported: " +
+             controller.lastError().toStdString());
+  // That answer is used up.
+  controller.setExportFormat(static_cast<int>(ExportFormat::Gif));
+  const fs::path next = directory / "second-wam.gif";
+  expect(exportFrom(controller, next) && near(duration(next), 9.0, 0.2),
+         "the next export is of the playing file: " + controller.lastError().toStdString());
+}
+
 // Every video packet's time, in order.
 std::vector<double> pictureTimes(const fs::path& file) {
   std::istringstream lines(probe(file, "packet=pts_time", "v:0"));
@@ -568,20 +608,6 @@ void silence() {
       expectTimes(beeps(options.output), {4.0 - in, 8.0 - in}, 0.03, "beeps in silence");
     }
   }
-}
-
-// The pitch of a file's first audio track, in Hz.
-double pitch(const fs::path& file) {
-  const std::string raw = contents(make("pitch.raw", {"-i", file.string(), "-map", "0:a:0",
-      "-af", "aformat=sample_fmts=s16:sample_rates=8000:channel_layouts=mono", "-f", "s16le"}));
-  int rises = 0, last = 0;
-  for (std::size_t i = 0; i + 1 < raw.size(); i += 2) {
-    const int sample = static_cast<std::int16_t>(
-        static_cast<unsigned char>(raw[i]) | static_cast<unsigned char>(raw[i + 1]) << 8);
-    if (last < 0 && sample >= 0) ++rises;
-    if (sample != 0) last = sample;
-  }
-  return raw.empty() ? 0.0 : rises * 8000.0 / (static_cast<double>(raw.size()) / 2);
 }
 
 // 4. Two audio tracks (440 and 880 Hz), subtitles and a font.
@@ -1025,6 +1051,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"copy_cut_short", copyCutShort},
     {"ends_early", endsEarly},
     {"trim_markers", trimMarkers},
+    {"next_file", nextFile},
     {"variable_rate", variableRate},
     {"audio_gap", audioGap},
     {"silence", silence},

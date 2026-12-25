@@ -994,14 +994,28 @@ private:
   // Shows an error and returns true when In and Out select nothing, or the
   // chosen format cannot take the picture.
   bool refuseUnexportable();
-  // The export's edits, as the sheet has them. No paths or times.
+  // The export's edits, as the sheet has them. No paths.
   [[nodiscard]] ::wam::EditOptions exportEdits() const;
+  // What a save dialog asks about, taken when it opens: the player can go on
+  // to the next file while it waits for an answer.
+  struct ExportSubject {
+    QUrl source;
+    ::wam::EditOptions edits;
+  };
+  std::optional<ExportSubject> requested_export_;
+  struct CaptionSubject {
+    QUrl source;
+    int audio_track = 0;
+    QString language;
+  };
+  std::optional<CaptionSubject> requested_captions_;
+  [[nodiscard]] CaptionSubject captionSubject() const;
   void beginExportJob(std::filesystem::path output,
                       std::filesystem::path staging,
                       std::optional<std::filesystem::file_time_type> replaces);
   // Ends the export job, removing its staging file unless it was committed.
   void endExportJob() noexcept;
-  void beginCaptionJob(std::filesystem::path input);
+  void beginCaptionJob(std::filesystem::path input, const QUrl &source);
   void endCaptionJob();
   void startWorkPolling();
   void pollBackgroundWork();
