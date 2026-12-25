@@ -313,19 +313,14 @@ static int runApplication(int argc, char *argv[]) {
     return verifyRuntime();
 
 #if defined(Q_OS_MACOS)
-  // The first Text the window lays out makes Qt populate its font database
-  // (every CoreText family) on the GUI thread, in the middle of creating the
-  // first window. Populate it on a worker while the engine and QML load
-  // instead; at worst the GUI thread waits for a population under way.
-  //
-  // font() must come first. It makes Qt build its theme fonts here, on the
-  // GUI thread: Qt's font-database mutex does not cover them (6.11,
-  // QCoreTextFontDatabase::themeFont), so a worker that found them missing
-  // would race the GUI thread to build them and crash at exit.
+  // Fill Qt's font database on a worker while QML loads; the first Text would
+  // otherwise do it on this thread. font() must come first: it builds Qt's
+  // theme fonts here, which Qt's font mutex does not cover (6.11,
+  // QCoreTextFontDatabase::themeFont), and a worker racing us to build them
+  // crashed at exit.
   static_cast<void>(QGuiApplication::font());
   // Then the process's first contact with CoreAudio (~55 ms, more under
-  // load). AudioOutputModel leaves System Default unqueried until its menu
-  // opens, so without this the first file with sound would pay for it.
+  // load), which the first file with sound would otherwise pay for.
   struct JoinOnExit {
     std::thread worker;
     ~JoinOnExit() { worker.join(); }
