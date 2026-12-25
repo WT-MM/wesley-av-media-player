@@ -133,6 +133,10 @@ void SubtitleSources::clear() {
 
 void SubtitleSources::discardLoadedCues() {
   cancelNativeLoad();
+  // Nor do the added files keep the track numbers mpv gave them: it may not
+  // play the media any more, and gives them new ones if it does.
+  for (Source &source : sources_)
+    source.mpvSid = 0;
   if (!cues_.empty() || !bitmap_.cues.empty()) {
     cues_.clear();
     clearBitmapCues();
