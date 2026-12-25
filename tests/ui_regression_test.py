@@ -1209,6 +1209,14 @@ elif case == 'filememory':
         check(abs(row['volume'] - 0.45) < 0.01, f'{route}: the volume comes back with its preference on: {row}')
         check(abs(row['rate'] - 1) < 1e-6, f'{route}: the speed does not without its preference: {row}')
         check(of(reports, 'test_abloop')[-1]['a'] < 0, f'{route}: the A-B loop is not remembered')
+        # Opened again before its choice is back, and again once it is: the
+        # choice stands both times, and a later one is still remembered.
+        shown = 'await:0:settled@1,await:0:subtitleText=' + ('German line' if route == 'native' else 'French sidecar') + '@1,'
+        run(f'{case}-{route}-same', clip, f'load:0:{clip}@1,{shown}load:0:{clip}@1,{shown}menuclick:Off@1,quit@100',
+            ms=300000, home=home)
+        filed = [l for l in (state_dir / 'state.tsv').read_text().splitlines() if l.startswith(f'memory "{clip}" ')]
+        check(len(filed) == 1 and filed[0].removeprefix(f'memory "{clip}" ').split()[2] == '1',
+              f'{route}: subtitles turned off after re-opening the file are remembered: {filed}')
     # With "remember speed" on, the speed comes back too.
     home = root / 'memory-home-native'
     state = home / 'Library' / 'Application Support' / 'WAM' / 'state.tsv'

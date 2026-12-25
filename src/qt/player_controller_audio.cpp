@@ -315,13 +315,19 @@ namespace wam::qt {
 
 std::optional<std::uint64_t> PlayerController::beginMemoryRestore(const QUrl &source) {
   initial_audio_choice_ = true;
-  pending_memory_.reset();
+  const auto previous = std::exchange(pending_memory_, std::nullopt);
   const std::optional<::wam::FileMemory> memory =
       settings_ ? settings_->fileMemory(source) : std::nullopt;
   if (!memory)
     return std::nullopt;
   pending_memory_ = PendingMemory{memoryKey(source), *memory, memory->audio_track >= 0,
                                   memory->subtitle != ::wam::FileMemory::Subtitle::Unset};
+  if (source == source_) {
+    // The file that is open keeps its subtitle list and choice: only what its
+    // last open has not put back yet is still to be restored.
+    pending_memory_->subtitle = previous && previous->subtitle;
+    pending_memory_->closed_captions = previous && previous->closed_captions;
+  }
   // Before the open: the speed decides which route may take the file.
   if (settings_->rememberVolume() && memory->volume >= 0)
     applyVolume(memory->volume / 100.0);
