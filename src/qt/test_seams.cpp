@@ -42,6 +42,7 @@
 #include <private/qguiapplication_p.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <csignal>
@@ -437,6 +438,13 @@ void deliverWheel(QQuickWindow *window, QPointF fraction, QPoint pixelDelta, boo
   }
 }
 
+// The clock of the test_step and test_await records, and of the telemetry's
+// monotonic_ns: how long the app took over a step, however late it ran.
+qint64 monotonicMilliseconds() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 struct VerbContext {
   WindowManager &windows;
   UrlResolver resolve;
@@ -739,7 +747,8 @@ constexpr Verb kVerbs[] = {
        PlayerWindow *window = c.window();
        if (window == nullptr) return;
        for (const char *name : {"subtitleLayer", "transport", "playCluster", "utilityCluster", "volumeOsd", "loadingLabel",
-                                "elapsedLabel", "durationLabel", "titleLabel", "trackSwitchPicture"}) {
+                                "elapsedLabel", "durationLabel", "titleLabel", "timeline", "goToTimeSheet",
+                                "trackSwitchPicture"}) {
          if (auto *item = window->qmlRoot()->findChild<QQuickItem *>(QString::fromLatin1(name))) {
            const QPointF origin = item->mapToScene(QPointF());
            Report(QLatin1StringView("LAYOUT"))
@@ -956,6 +965,22 @@ constexpr Verb kVerbs[] = {
        for (QEvent::Type type : {QEvent::KeyPress, QEvent::KeyRelease})
          QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
              quick, type, key.key(), key.keyboardModifiers(), text);
+     }},
+    // click:<i>:<objectName>: the pointer enters over the middle of a named
+    // item, left-clicks and leaves again, delivered to Qt inside this process.
+    {QLatin1StringView("click"), [](const VerbContext &c) {
+       const PlayerWindow *window = c.window();
+       QQuickWindow *quick = window != nullptr ? window->window() : nullptr;
+       const auto *item = quick != nullptr ? window->qmlRoot()->findChild<QQuickItem *>(c.fields.value(2)) : nullptr;
+       if (item == nullptr) return;
+       const QPointF at = item->mapToScene(item->boundingRect().center());
+       using Synchronous = QWindowSystemInterface::SynchronousDelivery;
+       QWindowSystemInterface::handleEnterEvent<Synchronous>(quick, at, quick->mapToGlobal(at));
+       QWindowSystemInterface::handleMouseEvent<Synchronous>(quick, at, quick->mapToGlobal(at), Qt::LeftButton,
+                                                             Qt::LeftButton, QEvent::MouseButtonPress);
+       QWindowSystemInterface::handleMouseEvent<Synchronous>(quick, at, quick->mapToGlobal(at), Qt::NoButton,
+                                                             Qt::LeftButton, QEvent::MouseButtonRelease);
+       QWindowSystemInterface::handleLeaveEvent<Synchronous>(quick);
      }},
     // focusreport:<i>: test_focus, the active focus item and its accessible
     // name, plus whether the transport is on screen.
@@ -1454,7 +1479,10 @@ void runWindowScript(WindowManager &windows, UrlResolver resolve,
     const Verb *verb = findVerb(step->text);
     if (verb->run != nullptr) {
       QTimer::singleShot(cumulative, Qt::PreciseTimer, &windows,
-                         [&windows, resolve, fields, verb] { verb->run(VerbContext{windows, resolve, fields}); });
+                         [&windows, resolve, fields, verb] {
+        Report(QLatin1StringView("STEP")).add("step", fields.join(QLatin1Char(':'))).add("at", monotonicMilliseconds());
+        verb->run(VerbContext{windows, resolve, fields});
+      });
       continue;
     }
     const std::vector<TestSeams::TimedStep> rest(step + 1, steps.end());
@@ -1476,7 +1504,8 @@ void runWindowScript(WindowManager &windows, UrlResolver resolve,
         poll->stop();
         poll->deleteLater();
         Report(QLatin1StringView("AWAIT"))
-            .add("condition", condition).add("reached", held >= 3).add("ms", clock.elapsed());
+            .add("condition", condition).add("reached", held >= 3).add("ms", clock.elapsed())
+            .add("at", monotonicMilliseconds());
         if (held >= 3) return runWindowScript(windows, resolve, rest);
         reportWindows(windows);
         QCoreApplication::quit();

@@ -750,9 +750,12 @@ bool WindowManager::holdForJobs(const PlayerWindow *closing) {
   if (stopping_jobs_ || tearing_down_)
     return false;
   // A logout, a shutdown, SIGTERM or a scripted launch has nobody to answer.
+  // Only a build with the test seams can be launched by a script.
+#if defined(WAM_NATIVE_BENCHMARK_TELEMETRY)
   if (const TestSeams *seams = testSeams();
       seams != nullptr ? !seams->jobPrompt : nowPlayingTestEnvironment())
     return false;
+#endif
 #if defined(Q_OS_MACOS)
   if (TerminationSignal::received() || macos_window_chrome::quitEndsSession())
     return false;

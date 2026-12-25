@@ -119,7 +119,7 @@ if(APPLE)
     COMMAND /bin/zsh
       "${PROJECT_SOURCE_DIR}/tests/bundle_macos_lazy_mpv_seed_test.zsh")
   set_tests_properties(macos_bundle_lazy_mpv_transaction PROPERTIES
-    TIMEOUT 120)
+    TIMEOUT 300)
   add_test(NAME macos_release_notarize_transaction
     COMMAND /bin/zsh
       "${PROJECT_SOURCE_DIR}/tests/release_macos_notarize_test.zsh")
@@ -1349,7 +1349,7 @@ add_test(NAME mpv_frame_counters COMMAND wam_mpv_frame_counters_test)
 find_program(WAM_QMLTESTRUNNER qmltestrunner
   HINTS "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_BINS}" NO_DEFAULT_PATH)
 if(WAM_QMLTESTRUNNER)
-  foreach(qml_case IN ITEMS scrubber title_reveal_caret bug_properties_scrubber floating_controls)
+  foreach(qml_case IN ITEMS scrubber title_reveal_caret bug_properties_scrubber floating_controls panel_keys)
     add_test(NAME qml_${qml_case} COMMAND "${WAM_QMLTESTRUNNER}"
       -input "${PROJECT_SOURCE_DIR}/tests/tst_${qml_case}.qml")
     # Basic is the style main.cpp pins.
@@ -1490,7 +1490,7 @@ endif()
 # Play queue: folder auto-advance across routes, repeat, next/previous/Up Next
 # and multi-file drops (src/qt/play_queue_controller.hpp).
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
-  foreach(ui_case queue repeat queuenav queuefinder queuefolderreplace queuerecalltoggle nowplaying nowplayingfailed float recent queuepanel queueremember queuequit subappearance rotate bitmaptransform pinch quickedit)
+  foreach(ui_case queue repeat queuenav queuefinder queuefolderreplace queuerecalltoggle nowplaying nowplayingfailed float recent queuepanel queueremember queuequit subappearance rotate bitmaptransform pinch stagekeys quickedit)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

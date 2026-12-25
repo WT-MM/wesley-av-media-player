@@ -41,6 +41,8 @@ def run(name, source, script, ms=6500, expect=0, home=None, **extra):
     out.mkdir(exist_ok=True)
     home = home or out / ('home-' + uuid.uuid4().hex)
     home.mkdir(exist_ok=True)
+    # The app appends, and a rerun must not be judged by the last run's samples.
+    (out/'samples.jsonl').unlink(missing_ok=True)
     # Cocoa is required for native menus; no window is activated.
     env = wam_launch.seam_env(home, WAM_TEST_QUIT_AFTER_MS=ms, WAM_TEST_WINDOW_SCRIPT=script,
                               WAM_TEST_NOTICE_TRACE=1, WAM_PLAYBACK_METRICS_PATH=out/'samples.jsonl',
@@ -54,7 +56,40 @@ def run(name, source, script, ms=6500, expect=0, home=None, **extra):
         if (out/'samples.jsonl').exists() else []
     print(name, json.dumps(of(reports, 'test_window')), 'log=' + str(out/'stderr.log'), flush=True)
     check(not of(reports, 'test_await', reached=0), f"{name} never reached {of(reports, 'test_await', reached=0)}")
+    for action, condition, seconds, limit in noticed_waits(reports):
+        print(f'{name}: {action} -> {condition} took {seconds:.2f} s (limit {limit} s)', flush=True)
+        check(seconds < limit, f'{name}: {action} -> {condition} took {seconds:.2f} s, limit {limit} s')
     return log, reports, samples
+
+# The longest a user should wait, on a Mac at a load average of a few hundred.
+# A subtitle change needs no new session: 0.34 s at worst when these were set,
+# at loads of 130 to 410. Opening a file, or opening it again for another audio
+# track or output device, took up to 3.3 s. A wait on its own would allow 60.
+SUBTITLE_SECONDS, REOPEN_SECONDS = 3, 10
+
+def noticed_waits(reports):
+    """(action, condition, seconds, limit) for each await a user would sit
+    through: one after something they did (a key, a menu item, a subtitle file,
+    an output device), or one for the choices remembered for the file being
+    opened. The app stamps both ends. An await after any other step only waits
+    for the app to be ready for the next one."""
+    opens = of(reports, 'event', event='open_requested')
+    since = ('open', opens[0]['monotonic_ns'] / 1e6) if opens else None
+    waits = []
+    for r in reports:
+        if r.get('record') == 'test_step':
+            verb = r['step'].partition(':')[0]
+            if verb in ('stagekey', 'press', 'menuclick', 'subsload', 'audiodevices'):
+                since = r['step'], r['at']
+            elif verb not in ('report', 'menu', 'layout'):
+                since = None
+        elif r.get('record') == 'test_await' and since:
+            (action, at), condition = since, r['condition']
+            if condition.startswith(('subtitleText=', 'subtitleBitmapVisible=', 'active')) or \
+                    action != 'open' and condition in ('settled', 'synced'):
+                subtitle = action != 'open' and condition.startswith('subtitle')
+                waits.append((action, condition, (r['at'] - at) / 1000, SUBTITLE_SECONDS if subtitle else REOPEN_SECONDS))
+    return waits
 
 def of(reports, record, **match):
     return [r for r in reports if r.get('record') == record and all(r.get(k) == v for k, v in match.items())]
@@ -1695,6 +1730,22 @@ elif case == 'quickedit':
     check([r['visible'] for r in of(reports, 'test_dialog')][0] == 1, 'the refusal is shown')
     check([r['count'] for r in of(reports, 'test_windows')] == [1, 1, 0], 'closing waits for the export, then closes')
     check((root / 'saved.mp4').stat().st_size > 0 and not (root / 'wrong.mkv').exists(), 'only the right name is saved')
+elif case == 'stagekeys':
+    # The one-letter keys and Escape belong to the picture. A click on the
+    # timeline takes focus into the transport, which is disabled as it fades.
+    click = 'controls:0:1@400,click:0:timeline@400,focusreport:0@1,'
+    _, reports, _ = run(case, media, 'await:0:playing@100,focus:0:1@1,pause:0@1,await:0:paused=true@1,'
+                        # Faded, then the keys.
+                        + click + 'controls:0:0@1,focusreport:0@1500,press:0:M@1,await:0:muted=true@1,'
+                        # Another app in front, and back.
+                        + click + 'focus:0:0@1,focus:0:1@1500,focusreport:0@500,press:0:M@1,await:0:muted=false@1,'
+                        # Go to Time open: Escape closes it wherever the focus is.
+                        'action:0:goToTime@300,layout:0@100,' + click + 'press:0:Escape@1,press:0:Escape@300,layout:0@300,'
+                        'press:0:M@1,await:0:muted=true@1,quit@1', ms=240000, WAM_TEST_GEOMETRY='900x506+2400+1000')
+    focus = [f['objectName'] for f in of(reports, 'test_focus')]
+    check(focus == ['timeline', 'videoStage', 'timeline', 'videoStage', 'timeline'], f'focus goes back to the picture: {focus}')
+    sheet = [r['visible'] for r in layout(reports, 'goToTimeSheet')]
+    check(sheet == [1, 0], f'Escape closes Go to Time: {sheet}')
 elif case == 'pinch':
     # Trackpad pinch: out enters full screen, in leaves it, in while windowed
     # is Actual Size; a small pinch does nothing; the scroll-gesture

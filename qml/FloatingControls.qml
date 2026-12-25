@@ -72,10 +72,10 @@ FocusScope {
     // bar's controls. It holds the chrome up exactly like a hovering
     // pointer: a focus ring on a control that has faded out is no focus ring.
     // Focus a pointer press left behind (a scrub focuses the scrubber) must
-    // not pin the bar, and the focus reason alone cannot tell: Qt takes focus
-    // away as the bar fades and hands it back, for another reason, as it
-    // reappears, and so does a closing panel. So the control the pointer took
-    // is remembered until focus moves on to another one or arrives by Tab.
+    // not pin the bar, and the focus reason alone cannot tell: a closing
+    // panel hands focus back for another reason, and so does Qt when a bar
+    // disabled with focus in it is enabled again. So the control the pointer
+    // took is remembered until focus moves on to another one or arrives by Tab.
     readonly property Item focusedControl: Window.activeFocusItem
     property Item pointerControl: null
     readonly property bool keyboardFocusInside: root.activeFocus && focusedControl !== null
@@ -242,7 +242,7 @@ FocusScope {
     readonly property color glassColor: appHost.reduceTransparency ? "#1b1b1e" : "#d51b1b1e"
     readonly property color glassBorder: appHost.increaseContrast ? "#a0ffffff" : "transparent"
     readonly property color secondaryText: appHost.increaseContrast ? "#ffffff" : "#c8ffffff"
-    readonly property color trackColor: appHost.increaseContrast ? "#c0ffffff" : "#70ffffff"
+    readonly property color trackColor: "#70ffffff"
 
     Rectangle {
         id: glass
@@ -317,6 +317,7 @@ FocusScope {
 
     Scrubber {
         id: timeline
+        objectName: "timeline"
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
@@ -600,8 +601,6 @@ FocusScope {
             Accessible.onDecreaseAction: root.actions.volumeDown.trigger()
             Keys.onUpPressed: root.actions.volumeUp.trigger()
             Keys.onDownPressed: root.actions.volumeDown.trigger()
-            Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Left
-                || event.key === Qt.Key_Right
             onMoved: {
                 const snapped = root.player.snapVolumeToDetent(value);
                 if (snapped !== value)

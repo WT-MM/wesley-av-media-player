@@ -205,9 +205,10 @@ Read live from `NSWorkspace` (`accessibilityDisplayShould…`, re-read on
   what Apple's guidance substitutes for motion.
 * **Reduce Transparency**: the transport, volume flyout, speed panel,
   titlebar band, toast and dark Quick Edit sheet become opaque.
-* **Increase Contrast**: secondary text and tracks go to full white, glass
-  panels get a hairline edge, focus rings thicken to 3 px, the bare OSD text
-  gets a solid outline.
+* **Increase Contrast**: secondary text goes to full white, glass panels get
+  a hairline edge, focus rings thicken to 3 px, the bare OSD text gets a
+  solid outline. The slider tracks stay as they are: a whiter track hides
+  how much of it is filled.
 * **Differentiate Without Colour**: a selected chip whose fill is only a
   faint tint also gets a hairline (toggles were already a luminance
   inversion, not a hue).
@@ -222,6 +223,9 @@ a pure black picture, the two extremes any video can put behind the glass.
 For every button, checkbox and radio in the tree, and for the time labels and
 title, it takes the region's dominant colour as background and the fifth
 most distant pixel as ink, and requires 4.5:1 for text and 3:1 for glyphs.
+The played part of the timeline must stand out from the rest by 3:1 over
+black (3.64:1, or 3.54:1 under Reduce Transparency), and so must the signs
+on the Preferences steppers from their buttons.
 Lowest results (light and dark appearance give the same transport values;
 the transport is always dark glass):
 
@@ -328,8 +332,9 @@ paused.
   else (`zoomAnimationSeconds()`, asserted by `accessibility_contrast`), but
   `ui_fill` exercises the animated resize and restore with the test window
   parked. Its real on-screen placement is unverified.
-* Bitmap subtitle scale and opacity follow the caption style but no test
-  renders a PGS/VobSub cue (no synthetic encoder for them here).
+* Bitmap subtitle scale and opacity follow the caption style, which no test
+  checks: `ui_bitmaptransform` and `ui_trackmatrix` draw a PGS cue in the
+  default style only, and nothing draws a VobSub one.
 * The kept-in-tree factory and the `AXValueDescription` hook both depend on
   Qt internals (private header; Cocoa bridge class and ivar names). The hook
   checks and stands down; the factory is compiled against the Qt it ships
