@@ -9,14 +9,19 @@ the campaign reached and what it found.
 
 Apple's toolchain ships no libFuzzer runtime, so the fuzzers build with
 Homebrew LLVM (`WAM_FUZZ_LLVM`, default `/opt/homebrew/opt/llvm`) in their own
-tree. Nothing here touches a normal build: `WAM_BUILD_FUZZERS` is `OFF` by
-default and the normal tree only ever builds the replay test.
+tree. `WAM_BUILD_FUZZERS` is `OFF` by default, and then nothing under
+`tests/fuzz` is configured, built or run: a normal build and CI never see it.
 
 ```sh
 tests/fuzz/build.sh                       # -> <repo>-fuzz-build/tests/fuzz/wam_fuzz_<name>
 python3 tests/fuzz/make_seeds.py <repo>-fuzz-build/seeds   # synthetic seeds (needs ffmpeg)
 tests/fuzz/run.sh matroska 1200           # one harness, 20 minutes
+tests/fuzz/run.sh matroska 0              # replay the committed corpus once
 ```
+
+Two harnesses compile the app's Qt-side code, so the build also needs Qt
+(`WAM_FUZZ_QT`, default `/opt/homebrew/opt/qt`) and the pinned FFmpeg headers
+in `third_party/ffmpeg-lgpl`.
 
 `build.sh` links against Homebrew's own libc++ (its libFuzzer crashes in
 `AddToCorpus` against the system one), names the Xcode `ld` explicitly (a conda
@@ -28,27 +33,24 @@ ooms`, so a long run collects every distinct finding) with `-timeout=10
 -rss_limit_mb=2048 -malloc_limit_mb=1024`; any single allocation above 1 GiB is
 a finding. Corpus, findings and logs go to `<build>/corpus/<name>`,
 `<build>/artifacts/<name>` and `<build>/logs/<name>.log`. Harnesses that parse
-the same container (Matroska, QuickLook, Matroska subtitles; MPEG-TS and
-QuickLook) read each other's corpora. Keep at most four running at once, for
-example:
+the same container read each other's corpora. Keep at most three running at
+once, for example:
 
 ```sh
-printf '%s\n' "matroska 1800" "mpegts 1500" ... |
-  xargs -P 4 -L 1 zsh -c 'tests/fuzz/run.sh $0 $1'
+printf '%s\n' "matroska 1200" "mpegts 1200" ... |
+  xargs -P 3 -L 1 zsh -c 'tests/fuzz/run.sh $0 $1'
 ```
 
 `WAM_FUZZ_VERBOSE=1 <fuzzer> <file>` makes the demux harnesses say how deep an
 input got (prepare verdict, samples per cursor, format description, sample
-build), which is how the seed set was checked to actually reach the code each
-harness is for.
+build; chapters, tracks and cues for the others), which is how the seed set was
+checked to actually reach the code each harness is for.
 
-### In ctest
+### Regression cases
 
-`fuzz_regression` replays the committed corpus (`tests/fuzz/corpus/<name>/`)
-through every harness entry point with no fuzzer runtime (`wam_fuzz_replay`),
-so a change that makes a corpus input crash or trip a harness invariant fails
-the normal suite. `fuzz_finding_<id>` are the per-finding regression tests
-(`tests/fuzz/findings_test.cpp`), each embedding its minimized input.
+Every fuzz finding is a test of the normal suite, next to the other tests of
+the code it broke, so it runs without a fuzzer build: see the findings table.
+After changing a parser, replay its corpus with `run.sh <harness> 0`.
 
 ## Harnesses
 
@@ -75,7 +77,10 @@ does not terminate shows up as a libFuzzer timeout.
 | `vobsub` | VobSub .idx metadata and SPU packets, RLE, the duration policy | track pick |
 | `wma` | The in-tree WMA v2 decoder (`third_party/wam-wmcodecs`), configured as `WamWmaBackend` does, superframe count, decode, flush, drain | open of an ASF/WMA file |
 | `wmv3` | The in-tree WMV3 (VC-1 Simple/Main) decoder, STRUCT_C admission and frames at any coded size up to 200x200; every plane's stated geometry is touched | open of an ASF/WMV file |
-| `state_store` | The state file loader, then save and reload | launch (hostile only: the file is WAM's own) |
+| `state_store` | The state file loader (settings, positions, recent files, saved queue, per-file memory), then save and reload, which must keep all of it | launch (hostile only: the file is WAM's own) |
+| `chapters` | `loadMatroskaChapters` (editions, atoms, displays), `loadMp4Chapters` (QuickTime chapter track, Nero `chpl`) by path and in memory, which must agree, and `sanitizeTitle`; lists must be sorted, bounded and valid UTF-8 | open |
+| `sidecar_subtitles` | `SubtitleSources`: the sidecar naming rule, then the file as a selected source (extension, bounded read, parse, cue lookup) | open (a subtitle next to the video attaches by itself), drag-and-drop |
+| `track_inventory` | `probeNativeAudioTracks` for MPEG-TS (PAT/PMT, languages, channel counts) and Matroska, the container sniff and MP4 top-level box walk that pick the backend, the menu labels, `inspectMp4SubtitleTracks`; the first two listed audio tracks are then opened with `preferredAudio` | open; Audio menu |
 
 ## Seeds and corpus
 
@@ -88,48 +93,52 @@ exponent flag). No private media is used. `tests/fuzz/dict/` holds the
 Matroska element IDs and CodecIDs, TS/PES/start-code tokens, ISO BMFF box names
 and subtitle syntax.
 
-The full campaign corpus is ~125 MB, so what is committed is a budget:
-`tests/fuzz/corpus/` (1.99 MB, 7,105 inputs) is each harness's corpus run
-through `-merge=1` (set cover over coverage features) restricted to inputs
-under a per-harness size cap (800 B to 6 KB), plus the minimized findings.
-It reaches the "committed edges" column below; the rest of the coverage is
-reproduced by regenerating the seeds and fuzzing.
+The full campaign corpora are over 100 MB, so what is committed is a budget:
+`tests/fuzz/corpus/` (3.4 MB, 7,866 inputs) is each harness's corpus reduced to
+the inputs that add coverage (`-merge=1`, or `-set_cover_merge=1` for
+`chapters`, `sidecar_subtitles`, `track_inventory` and `state_store`), from
+inputs under a per-harness size cap (800 B to 6 KB), plus the minimised
+findings. It reaches the "committed edges" below; the rest is reproduced by
+regenerating the seeds and fuzzing.
 
 ## Campaign
 
-Four rounds, at most four fuzzing processes at a time. Rounds 2-4 ran with
-the MP4 fixes and `origin/main` merged; round 4 also had the WMA fix. "Execs" and "time" sum
-all rounds; "edges" and "features" are libFuzzer's `cov`/`ft` when the
-final corpus is reloaded (`-runs=0`), so they are comparable across
-harnesses; "committed" is the edge count the committed corpus alone reaches.
+The first campaign ran on the code before #70: 180,938,939 executions over the
+first fifteen harnesses, which found F1, F2 and F4. The second ran on the
+merged code (`main` at #72 plus the input-bounds fixes), three processes at a
+time on a busy machine, which is why the counts are lower. It found nothing
+new; "edges" is libFuzzer's `cov` at its end, "committed" what the committed
+corpus alone reaches.
 
-| Harness | Rounds | Time (min) | Execs | Edges | Features | Corpus | Committed edges |
-|---|---|---:|---:|---:|---:|---:|---:|
-| `matroska` | 1-4 | 96 | 3,743,071 | 4997 | 13008 | 926 | 2769 |
-| `mpegts` | 1-4 | 91 | 937,443 | 2753 | 7508 | 852 | 907 |
-| `quicklook` | 1-4 | 105 | 3,520,831 | 5793 | 15211 | 1467 | 2287 |
-| `matroska_subtitles` | 1-3 | 60 | 41,591,142 | 2771 | 9624 | 1178 | 1872 |
-| `mp4_subtitles` | 1-3 | 56 | 2,146,470 | 842 | 3398 | 354 | 682 |
-| `ts_packet` | 1-2 | 18 | 6,415,217 | 659 | 1875 | 414 | 653 |
-| `video_config` | 1-3 | 28 | 48,114,008 | 2069 | 4216 | 995 | 2063 |
-| `audio_codecs` | 1-2 | 15 | 35,612,773 | 531 | 989 | 301 | 546 |
-| `captions` | 1-2 | 13 | 4,268,185 | 654 | 3224 | 575 | 654 |
-| `text_subtitles` | 1-2 | 15 | 18,649,361 | 980 | 4111 | 781 | 980 |
-| `pgs` | 1-2 | 13 | 1,666,596 | 751 | 2240 | 275 | 751 |
-| `vobsub` | 1-2 | 13 | 524,611 | 480 | 1977 | 366 | 480 |
-| `wma` | 1-4 | 101 | 217,745 | 601 | 2303 | 361 | 579 |
-| `wmv3` | 1-2 | 25 | 12,326,393 | 1444 | 8450 | 2230 | 1444 |
-| `state_store` | 1-2 | 10 | 1,205,093 | 744 | 2478 | 388 | 744 |
+| Harness | First campaign execs | Second: min | Second: execs | Edges | Committed edges |
+|---|---:|---:|---:|---:|---:|
+| `matroska` | 3,743,071 | 20 | 229,363 | 4308 | 2790 |
+| `mpegts` | 937,443 | 20 | 115,757 | 2477 | 914 |
+| `quicklook` | 3,520,831 | 20 | 105,388 | 5390 | 2314 |
+| `matroska_subtitles` | 41,591,142 | 20 | 935,309 | 2529 | 1872 |
+| `mp4_subtitles` | 2,146,470 | 16 | 201,698 | 856 | 715 |
+| `ts_packet` | 6,415,217 | 20 | 1,076,063 | 664 | 653 |
+| `video_config` | 48,114,008 | 20 | 6,721,592 | 2083 | 2064 |
+| `audio_codecs` | 35,612,773 | 20 | 23,937,065 | 572 | 546 |
+| `captions` | 4,268,185 | 20 | 2,324,481 | 662 | 654 |
+| `text_subtitles` | 18,649,361 | 20 | 4,434,882 | 985 | 980 |
+| `pgs` | 1,666,596 | 20 | 320,862 | 695 | 678 |
+| `vobsub` | 524,611 | 20 | 177,026 | 484 | 480 |
+| `wma` | 217,745 | 20 | 10,360 | 594 | 579 |
+| `wmv3` | 12,326,393 | 20 | 1,379,485 | 1448 | 1444 |
+| `state_store` | 1,205,093 | 20 | 430,492 | 1397 | 1393 |
+| `chapters` | - | 20 | 3,543,881 | 1969 | 1848 |
+| `sidecar_subtitles` | - | 16 | 212,428 | 1199 | 1195 |
+| `track_inventory` | - | 20 | 551,580 | 5368 | 2733 |
 
-180,938,939 executions in all. Round 4 added 2-4 % edges to the big
-demuxers and found nothing, which is where the campaign stopped. After the
-final merge of `origin/main` (Matroska open rewrite #54, MPEG-TS #55) every
-full campaign corpus was replayed clean under ASan/UBSan, and a short top-up
-on `matroska`, `mpegts`, `quicklook` and `matroska_subtitles` was stopped
-early with no findings: the new main code has had a replay, not a campaign.
+46,707,712 executions in the second campaign, plus 2,996,964 from 20-minute
+runs of `mp4_subtitles` and `sidecar_subtitles` that a bug in `run.sh` (fixed)
+started without seeds. Their seeded reruns were stopped at 16 minutes. All
+of it preceded the F6 fix; afterwards the `pgs` and `matroska_subtitles`
+campaign corpora were replayed clean, not fuzzed further.
 
 Per product file, the union of the harnesses' edge coverage (from
-`-print_coverage`) is about 36 % of `matroska_demuxer.cpp`, 45 % of
+`-print_coverage`, first campaign) was about 36 % of `matroska_demuxer.cpp`, 45 % of
 `matroska_ebml.cpp`, 44 % of `mpegts_demuxer.cpp`, 59 % of
 `mpegts_packet.cpp`, 63 % of `video_codec_configuration.cpp`, 55 % of
 `mp4_subtitles.cpp`, 40 % of `wmv3dec.c` and 38 % of `wma_decoder.cpp`.
@@ -138,32 +147,20 @@ what is exercised, not targets.
 
 ## Findings
 
-Three are in `src/media/mp4_subtitles.cpp`'s sample-table builder and cue
-loader; one is in the WMA decoder. MP4 text tracks are inventoried on every
-open but never auto-selected (`player_controller.cpp`), so the MP4 three need
-the user to pick the subtitle track: open + one click. None is reachable from
-QuickLook.
+None is reachable from QuickLook. MP4 text tracks are never auto-selected, so
+F1-F3 need the user to pick the subtitle track: open + one click. F5 and F6
+also apply to a default or forced PGS track, which loads by itself. F3, F5 and
+F6 were found by reading the code while writing a harness and confirmed by
+measurement, the others by fuzzing.
 
-Ranked by exposure. Commits are on `test/fuzzing`; line numbers are before
-the fix.
-
-| # | Input | Effect | Root cause | Exposure | Fixed in |
-|---|---:|---|---|---|---|
-| F3 | generated, 13 MB moov (800k chunks) | O(entries x chunks) stsc pass: ~16 s Release at 800k, hours at the 64 MB moov cap, on a worker the `SubtitleSources` destructor joins, so the UI freezes on the next open or close | `src/media/mp4_subtitles.cpp:163-173`: every stsc entry rewrote its chunk run with no ordering check; alternating `first_chunk` 1 and N+1 re-covers all N chunks per entry | MP4 open + pick the subtitle track | `f010dca4` |
-| F1 | 592 B | `reserve(0xFFFFFFFF)` of `uint64_t`: a 32 GiB allocation (`bad_alloc` inside a `noexcept` function terminates the app, or 32 GB of address space) | `src/media/mp4_subtitles.cpp:149`: the stco/co64 entry count was trusted before the box bounded it | MP4 open + pick the subtitle track | `09e73357` |
-| F2 | 592 B | cues that end before they start (negative or wrapped nanoseconds) reach cue lookup and the overlay | `src/media/mp4_subtitles.cpp:408`: `ticks * 1e9` in 64 bits wraps past 1.8e10 ticks, and a >1 GHz timescale truncates a one-tick cue to zero length | MP4 open + pick the subtitle track | `37ed538b` |
-| F4 | 18 B (a WAVEFORMATEX) | undefined float-to-int conversion; on arm64 it saturates and the stream is then refused, so no live misbehaviour was observed | `third_party/wam-wmcodecs/src/wma_decoder.cpp:289`: `nAvgBytesPerSec` up to 2^32-1 makes bytes per frame exceed `int` | ASF/WMA open | `42fb7ef2` |
-
-Each has a `fuzz_finding_<name>` ctest that fails without its fix (checked by
-reverting each fix alone): `mp4-stsc-quadratic`, `mp4-stco-reserve`,
-`mp4-cue-time-wrap`, `wma-bitrate-overflow`. F3 was found by reading the
-sample-table builder while fixing F1 and confirmed by measurement (the bad
-case needs a moov larger than `-max_len`); the other three are fuzzer
-findings. Nothing was found in the QuickLook-reachable code.
-
-The MP4 ones are twins of defects already fixed on the Matroska side by
-`fix/invariant-counterexamples` (time overflow, untrusted sizes), in the
-sample-table code that branch's seeded sweep never reached.
+| # | Input | Effect | Root cause | Regression test (normal suite) |
+|---|---:|---|---|---|
+| F1 | 592 B | `reserve(0xFFFFFFFF)` of `uint64_t`: a 32 GiB allocation inside a `noexcept` function | `mp4_subtitles.cpp`: the stco/co64 entry count was trusted before the box bounded it | `mp4_subtitle_findings` |
+| F2 | 592 B | cues that end before they start reach cue lookup and the overlay | `mp4_subtitles.cpp`: `ticks * 1e9` wraps in 64 bits, and a >1 GHz timescale truncates a one-tick cue to nothing | `mp4_subtitle_findings` |
+| F3 | generated, 13 MB moov (800k chunks) | ~16 s at 800k chunks, hours at the 64 MB moov cap, on a worker the UI joins at the next open or close | `mp4_subtitles.cpp`: every stsc entry rewrote its chunk run with no ordering check, so entries x chunks | `chapters` |
+| F4 | 18 B (a WAVEFORMATEX) | undefined float-to-int conversion; no live misbehaviour observed | `wma_decoder.cpp`: `nAvgBytesPerSec` up to 2^32-1 makes bytes per frame exceed `int` | `wma_decoder_limits` |
+| F5 | 230 B | a 512 MB picture composed on the GUI thread (17 GB in the far corner of the canvas) | `subtitle_sources.cpp`: each PGS object's size is bounded, the rectangle around two objects placed anywhere on a 65535x65535 canvas was not | `player_controller_lazy` |
+| F6 | 13 KB per 8.8 MB kept | decoded PGS cues held without a byte limit | `subtitle_pgs.cpp`: the running total was reset at every epoch start while the cues were kept | `subtitle_bitmap` |
 
 ## What is not covered
 
@@ -195,6 +192,9 @@ sample-table code that branch's seeded sweep never reached.
   scan and `buildAvcCFromAnnexB` remain partly uncovered: they need large,
   internally consistent files that byte mutation of 64x48 seeds rarely builds.
   A structure-aware (EBML/TS-aware) mutator would be the next step.
+* **M2TS track inventory**: `probeNativeAudioTracks` lists no audio tracks for
+  192-byte-packet files, so `track_inventory` stays shallow there until that is
+  fixed.
 * **Matroska subtitle path form** (`loadMatroskaSubtitleTrack(path, ...)`): the
   harness drives the reader form; the path form adds only the open and the
   file-identity recheck.
