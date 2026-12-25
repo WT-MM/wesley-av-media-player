@@ -905,8 +905,7 @@ void CaptionService::run(
       fail("Choose where to save the captions.");
       return;
     }
-    // Only the file that was asked about may be replaced: the one at the
-    // chosen name, as it is now.
+    // Only the file that was asked about may be replaced.
     const bool chosen_name = lowerExtension(request.output_srt) == ".srt";
     if (!chosen_name)
       request.output_srt += ".srt";

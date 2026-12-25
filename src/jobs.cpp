@@ -747,21 +747,16 @@ std::string tracksACopyLeavesOut(const ExportSource& source) {
   return audio + (audio.empty() || subtitles.empty() ? "" : " and ") + subtitles;
 }
 
-// Everything the picture needs before it is cropped or scaled: source time
-// zero is `lead` seconds before In.
-//
-// The trims are absolute. FFmpeg's own -t counts from the first frame it
-// sees, so a selection whose first new frame comes late would run past Out.
-//
-// The last picture is held to Out. Without that a clip ends at its last
-// frame's timestamp, and a still stretch before Out is lost from a file with
-// no audio. FFmpeg reports the end of the stream at the time of the frame
-// that was cut off, so tpad's one cloned frame says whether the source went
-// on; it is placed one frame before Out, or dropped by the second trim when
-// a real frame is already there.
+// What the picture needs before it is cropped or scaled: source time zero is
+// `lead` seconds before In. The trims are absolute, because FFmpeg's own -t
+// counts from the first frame and runs past Out when that one comes late.
 std::string pictureTiming(double window, double lead, double speed) {
   std::ostringstream chain;
   if (window > 0.0) {
+    // Hold the last picture to Out, or a still stretch there is lost from a
+    // file with no audio. tpad's clone, stamped with the frame that was cut
+    // off, says whether the source went on; it goes one frame before Out, or
+    // the second trim drops it when a real frame is already there.
     const std::string end = formatNumber(window + lead);
     const std::string last =
         "(" + end + "-if(isnan(FR)\\,0.04\\,1/FR)*" + formatNumber(speed) + ")";
@@ -1180,11 +1175,6 @@ double printedDuration(const std::string& text) {
   return hours * 3600.0 + minutes * 60.0 + seconds;
 }
 
-// Runs one export and judges it by the file it wrote. FFmpeg exits 0 when the
-// source stops early (a pulled drive, a cut-short download): it closes the
-// output with whatever it had read. -xerror is not the answer to that. It
-// also refuses a source with a single damaged packet, which exports at full
-// length today, and it still misses a cut-short Matroska, AVI or MP3.
 // Notices an export that has stopped getting anywhere: none of FFmpeg's own
 // counts move, and nothing is written (moving an MP4's index to the front at
 // the end only does that).
@@ -1255,6 +1245,10 @@ std::string failureReason(const std::string& log, ExportFormat format) {
   return {};
 }
 
+// Runs one export and judges it by the file it wrote: FFmpeg exits 0 when the
+// source stops early (a pulled drive, a cut-short download). -xerror is no
+// answer. It refuses a source with one damaged packet, which exports at full
+// length today, and misses a cut-short Matroska, AVI or MP3.
 int runExport(const detail::CancellationFlag& cancellation,
               const std::filesystem::path& ffmpeg, const EditOptions& options,
               std::string& message, std::atomic<double>& progress) {

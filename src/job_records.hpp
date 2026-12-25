@@ -5,13 +5,10 @@
 
 namespace wam {
 
-// Crash clean-up for background jobs. While a job has a temporary file or a
-// child process, a small record of it lives in one directory. A WAM that is
-// killed leaves its records behind, and the next launch reads them: that is
-// the only thing it will ever stop or remove.
-//
-// macOS only, where a process has a start time precise enough to tell it from
-// a later one with the same number. Elsewhere nothing is recorded.
+// Notes a job's temporary file or child process in one directory while it
+// lives. A killed WAM leaves its notes behind, and what they name is all the
+// next launch will ever stop or remove. macOS only: elsewhere no start time is
+// precise enough to tell a process from a later one with the same number.
 class JobRecord {
  public:
   JobRecord() = default;

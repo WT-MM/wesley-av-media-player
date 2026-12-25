@@ -401,22 +401,10 @@ void PlayerWindow::wireResumeTracking() {
           });
 }
 
-// ---------------------------------------------------------------------------
-// Scrolled-away content stays in the accessibility tree.
-//
-// Qt marks an item outside the window `offscreen`, and the Cocoa bridge then
-// drops it with its subtree -- so the lower half of a scrolling panel (Quick
-// Edit in a short window) simply did not exist for VoiceOver, which can only
-// scroll to what it can see in the tree. Inside an item that declares
-// `accessibleKeepsChildren: true`, every descendant keeps its place: it is
-// reported on-screen, and the panel scrolls a focused control into view
-// itself (QuickEditSheet.qml), which is where VoiceOver's cursor puts focus.
-//
-// Qt consults the most recently installed factory first, and Qt Quick
-// installs its own again with every window it creates, so this one is
-// (re)installed after each window WAM creates. A new window type must call
-// installKeptInTreeFactory() after creating its window too.
-// ---------------------------------------------------------------------------
+// The Cocoa bridge drops what Qt marks `offscreen`, so VoiceOver could not
+// reach the scrolled-away half of a panel. Inside an item with
+// `accessibleKeepsChildren: true` every descendant is reported on-screen, and
+// the panel scrolls a focused control into view (QuickEditSheet.qml).
 namespace {
 
 class KeptInTreeItem final : public QAccessibleQuickItem {
@@ -466,6 +454,8 @@ void reclaimKeptInTree(QQuickItem *item) {
     reclaimKeptInTree(child);
 }
 
+// Call it after creating any window: Qt asks the newest factory first, and Qt
+// Quick installs its own again with every window.
 void installKeptInTreeFactory(QWindow *window = nullptr) {
   QAccessible::removeFactory(keepScrolledChildren);
   QAccessible::installFactory(keepScrolledChildren);

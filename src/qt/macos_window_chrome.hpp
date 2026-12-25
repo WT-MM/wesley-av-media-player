@@ -128,14 +128,11 @@ struct AccessibilityDisplayOptions {
 // QGuiApplication exists; a Qt whose bridge does not match is left alone.
 void installAccessibleValueDescriptions();
 
-// The system caption style (System Settings > Accessibility > Captions),
-// reduced to what WAM's text subtitle renderer can draw: keys `color`,
-// `background`, `window` (QColor, opacity folded in), `scale` (relative
-// character size), `edge` ("none", "raised", "depressed", "uniform",
-// "shadow") and `font` (family). A key is present only when the user's style
-// says to use its value rather than "allow video to override" -- WAM's own
-// look is the video's styling, so a user on the default style sees no change.
-// `alwaysOn` is present (true) when the user prefers closed captions and SDH.
+// The system caption style, reduced to what WAM can draw: `color`,
+// `background`, `window` (QColor with opacity), `scale`, `edge` ("none",
+// "raised", "depressed", "uniform", "shadow"), `font` (family). A key is there
+// only when the user's style does not let the video override it, so the
+// default style changes nothing. `alwaysOn`: they prefer captions and SDH.
 [[nodiscard]] QVariantMap captionAppearance();
 
 // Calls `handler` whenever any of those options (or the caption style)

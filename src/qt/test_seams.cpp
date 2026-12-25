@@ -458,13 +458,10 @@ void triggerAction(const VerbContext &c, const QString &name) {
 }
 
 // ---- Accessibility (the `ax*` verbs) ------------------------------------
-//
-// The tree an assistive client sees, read through Qt's own QAccessible
-// interfaces from inside the process, so it needs no Accessibility grant and
-// no System Events. The Cocoa bridge (qcocoaaccessibility.mm) prunes an
-// invisible or offscreen interface WITH its subtree, and flattens the
-// container roles below into their children; the dump applies the same two
-// rules, so what it lists is what VoiceOver can reach.
+// The tree VoiceOver can reach, read from inside the process so it needs no
+// Accessibility grant. As the Cocoa bridge (qcocoaaccessibility.mm) does, the
+// dump drops an invisible or offscreen interface with its subtree, and
+// flattens the container roles below into their children.
 bool cocoaFlattens(QAccessible::Role role) {
   switch (role) {
   case QAccessible::NoRole:
@@ -820,6 +817,11 @@ constexpr Verb kVerbs[] = {
          const QString path = c.tail(2);
          if (!path.isEmpty()) window->controller()->generateCaptionsTo(QUrl::fromLocalFile(path));
        }
+     }},
+    // export:<i>:<path>: export the selection to <path> without the Save panel.
+    {QLatin1StringView("export"), [](const VerbContext &c) {
+       if (PlayerWindow *window = c.window())
+         window->controller()->exportSelectionTo(QUrl::fromLocalFile(c.tail(2)));
      }},
     // jobdialog:<i>:<stop|keep|Key>: click a button of the "stop the running
     // job?" dialog, or send the window that key (e.g. Return).
