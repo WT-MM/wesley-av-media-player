@@ -674,13 +674,13 @@ void NativePlaybackOwner::consumeObservations(
   // CommitReady embeds the exact target-generation clock and covering draw.
   // Promote the router and controller before processing coalesced generic
   // proof slots; those may already carry a later run-state serial.
+  if (observations.commitReady.has_value()) {
+    consumeCommitReady(*observations.commitReady);
+  }
   if (observations.diagnostic) {
     const auto snapshot = router_.snapshot();
     if (observations.diagnostic->stamp == native_protocol::Stamp{snapshot.attempt, snapshot.serial})
       publishDiagnostic(*observations.diagnostic);
-  }
-  if (observations.commitReady.has_value()) {
-    consumeCommitReady(*observations.commitReady);
   }
   if (observations.previewPresented.has_value()) {
     consumePreviewPresented(*observations.previewPresented);
@@ -984,7 +984,7 @@ NativePlaybackOwner::beginNativePrepare(const playback_router::Action& action) {
   std::unique_ptr<macos::NativeMediaSession> session =
       createNativeMediaSessionSystem(
           {action.prepare.sourceKey, configuration->path,
-           configuration->bufferedStorage},
+           configuration->bufferedStorage, configuration->preferredAudio},
           bridge, configuration->presentation, &error,
           configuration->captionFeed, &presentationUnavailable);
   WAM_STARTUP_STAMP(NativeSessionCreateEnd);

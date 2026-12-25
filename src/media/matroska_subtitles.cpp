@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <optional>
 
 namespace wam::media::matroska {
@@ -602,6 +603,95 @@ BitmapSubtitleTrackLoad loadMatroskaBitmapSubtitleTrack(
     load.error = "the subtitle track could not be parsed";
     return load;
   }
+  load.ok = true;
+  return load;
+}
+
+namespace {
+
+class ChapterVisitor final : public Visitor {
+ public:
+  VisitorAction onChapterFeatures(const ChapterFeatures& value) noexcept override {
+    try {
+      features = value;
+    } catch (...) {
+      allocationFailure = true;
+    }
+    seen = true;
+    return VisitorAction::Stop;
+  }
+
+  ChapterFeatures features;
+  bool seen{false};
+  bool allocationFailure{false};
+};
+
+// A ChapString is a short UTF-8 string; read a little past the title cap so
+// the sanitizer can cut on a character boundary, never more.
+constexpr std::uint64_t kMaximumChapStringReadBytes{
+    chapters::kMaximumTitleBytes + 8};
+
+}  // namespace
+
+chapters::ChapterLoad loadMatroskaChapters(
+    const std::filesystem::path& path, CancellationToken cancellation) noexcept {
+  auto file = openSubtitleFile(path);
+  if (!file)
+    return {};
+  chapters::ChapterLoad load = loadMatroskaChapters(*file, cancellation);
+  if (load.ok && !file->unchanged())
+    return {};
+  return load;
+}
+
+chapters::ChapterLoad loadMatroskaChapters(SeekableByteReader& reader,
+                                           CancellationToken cancellation) noexcept {
+  chapters::ChapterLoad load;
+  ParseOptions options;
+  options.visitClusterBlocks = false;
+  options.scanClusterMetadata = false;
+  options.collectChapterAtoms = true;
+  ChapterVisitor visitor;
+  const ParseOutcome outcome =
+      parseDocument(reader, visitor, options, cancellation);
+  if (cancellation.cancelled() || visitor.allocationFailure)
+    return load;
+  if (!visitor.seen) {
+    // No Chapters element: a whole, valid walk means "no chapters"; anything
+    // else means "could not tell".
+    load.ok = outcome.ok();
+    return load;
+  }
+  if (visitor.features.orderedEditionPresent) {
+    load.ok = true;
+    load.deferToEngine = true;
+    return load;
+  }
+  try {
+    load.chapters.reserve(visitor.features.atoms.size());
+    for (const ChapterAtomRecord& atom : visitor.features.atoms) {
+      chapters::Chapter chapter;
+      // ChapterTimeStart is unsigned nanoseconds; past INT64_MAX is not a
+      // time on any real timeline.
+      if (atom.startNanoseconds >
+          static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+        continue;
+      chapter.startNanoseconds = static_cast<std::int64_t>(atom.startNanoseconds);
+      if (atom.title && atom.title->size > 0) {
+        std::string bytes(static_cast<std::size_t>(
+                              std::min(atom.title->size, kMaximumChapStringReadBytes)),
+                          '\0');
+        if (reader.readAt(atom.title->offset,
+                          std::as_writable_bytes(std::span<char>(bytes))))
+          chapter.title = chapters::sanitizeTitle(bytes);
+      }
+      load.chapters.push_back(std::move(chapter));
+    }
+    chapters::finalizeChapters(&load.chapters);
+  } catch (...) {
+    return {};
+  }
+  load.truncated = visitor.features.atomsTruncated;
   load.ok = true;
   return load;
 }

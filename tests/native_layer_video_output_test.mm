@@ -198,6 +198,28 @@ std::shared_ptr<NativeLayerVideoOutput> createDetached(
   return output;
 }
 
+// A pin models a renderer completion preempted immediately after admission.
+// Keep State alive independently so the test never touches freed storage.
+void verifyDestructionDrainsEnteredWake() {
+  std::atomic<std::uint64_t> wakes{};
+  auto output = createDetached(&wakes);
+  auto gate = output->wakeGateForTesting();
+  REQUIRE(gate->tryPin());
+  std::atomic<bool> retired{false};
+  std::thread retirement([&] {
+    output.reset();
+    retired.store(true);
+  });
+  REQUIRE(waitUntil([&] {
+    if (!gate->tryPin()) return true;
+    gate->unpin();
+    return false;
+  }, std::chrono::seconds(2)));
+  EXPECT(!waitUntil([&] { return retired.load(); }, std::chrono::milliseconds(50)));
+  gate->unpin();
+  retirement.join();
+}
+
 // Arms the first generation the way production does: a flush from 0.
 void armFirstGeneration(NativeLayerVideoOutput& output) {
   EXPECT(spinUntil([&] {
@@ -1037,6 +1059,7 @@ int main() {
   }
 
   @autoreleasepool {
+    verifyDestructionDrainsEnteredWake();
     verifyConcurrentDisplayMetadata();
     verifyAutomaticDynamicRange();
     verifyDetachedConstructionAndActivation();

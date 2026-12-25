@@ -1652,7 +1652,7 @@ PlayerController *EditorController::ensureViewer() {
         break;
       }
       session = new PlayerController(this);
-      session->bindSettings(windows_.settings());
+      session->bindSettings(windows_.settings(), false);
       session->setVolume(windows_.settings().initialVolume());
       PlayerController *player = session;
       connect(player, &PlayerController::positionChanged, this, [this, player] {
@@ -2306,7 +2306,7 @@ void EditorController::followAudio() {
       if (!windows_.reservePreviewSession())
         break;
       auto *player = new PlayerController(this);
-      player->bindSettings(windows_.settings());
+      player->bindSettings(windows_.settings(), false);
       lanes_.push_back(AudioLane{player, 0});
       emit audioPlayerChanged();  // QML attaches its video item, synchronously
     }
@@ -3578,7 +3578,7 @@ bool EditorController::loadSource(int mediaId) {
       return false;
     }
     source_ = new PlayerController(this);
-    source_->bindSettings(windows_.settings());
+    source_->bindSettings(windows_.settings(), false);
     source_->setVolume(windows_.settings().initialVolume());
     connect(source_, &PlayerController::positionChanged, this, [this] {
       if (!source_seek_)

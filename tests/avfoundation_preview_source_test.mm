@@ -1,4 +1,5 @@
 #include "platform/macos/avfoundation_preview_source.hpp"
+#include "platform/macos/avfoundation_media_source.hpp"
 #include "platform/macos/avfoundation_media_support.hpp"
 
 #import <AVFoundation/AVFoundation.h>
@@ -510,6 +511,34 @@ void testProductionSharedContextLoadAndReaderAccounting() {
   }
 }
 
+// The B-frame fixture's edit shifts the first picture to movie time zero.
+void testPreviewUsesMainTimeline(const std::filesystem::path& path) {
+  AVFoundationMediaSource main;
+  REQUIRE(main.armOperation(1));
+  const auto opened = main.openLocalFile(path, {}, 1);
+  REQUIRE_DETAIL(opened.status == MediaSourceOpenStatus::Ready, opened.error);
+  auto preview = AVFoundationPreviewSource::create(
+      {path, opened.descriptor, {}, opened.preparedContext});
+  REQUIRE(preview);
+  REQUIRE(preview->begin({1, {0, 1}}).status == NativePreviewStatus::Ready);
+  auto read = preview->readNext(1);
+  while (std::holds_alternative<MediaDiscontinuity>(read)) read = preview->readNext(1);
+  if (const auto* failure = std::get_if<NativePreviewFailure>(&read)) fail(failure->error.c_str());
+  REQUIRE(std::holds_alternative<MediaSample>(read));
+  const auto& picture = std::get<MediaSample>(read);
+  for (;;) {
+    auto next = main.readNext(1);
+    const auto* sample = std::get_if<MediaSample>(&next);
+    REQUIRE(sample);
+    if (sample->kind != MediaSampleKind::EncodedVideo) continue;
+    EXPECT(sample->presentationTime.value == 0);
+    EXPECT(compareMediaTime(picture.presentationTime, sample->presentationTime) ==
+           MediaTimeOrder::Equal);
+    EXPECT(compareMediaTime(picture.decodeTime, sample->decodeTime) == MediaTimeOrder::Equal);
+    return;
+  }
+}
+
 void testVideoOnlyReadAndBound() {
   auto format = makeFormat();
   auto discontinuity = makeDiscontinuity(CMTimeMake(4, 1));
@@ -806,7 +835,8 @@ void testReadExceptionReleasesStageAndOwnership() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2) testPreviewUsesMainTimeline(argv[1]);
   testSharedAssetContextIdentityAndLifetime();
   testProductionSharedContextLoadAndReaderAccounting();
   testVideoOnlyReadAndBound();

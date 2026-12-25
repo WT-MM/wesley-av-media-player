@@ -2623,7 +2623,10 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
         if (requested.selection.ignoreAudio) {
           continue;
         }
-        if (audioStream == nullptr && stream.codec != MediaCodec::Unknown) {
+        // The first routable audio stream, unless the caller prefers a PID.
+        if (requested.selection.preferredAudio &&
+            stream.elementaryPid != *requested.selection.preferredAudio) continue;
+        if (stream.codec != MediaCodec::Unknown && audioStream == nullptr) {
           audioStream = &stream;
         } else if (audioStream == nullptr && rejectedAudioType == 0) {
           rejectedAudioType = stream.streamType;
@@ -2683,6 +2686,12 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
       state->hasAudio = true;
     }
     // A present soundtrack requires an admitted selection.
+    if (!requested.selection.ignoreAudio && requested.selection.preferredAudio && !audioStream) {
+      result.status = MediaSourceOpenStatus::Unsupported;
+      result.error = MediaRefusalClass::UnsupportedStreamType;
+      result.message = "Requested audio PID is unavailable";
+      return result;
+    }
     if (audioStream == nullptr && rejectedAudioType != 0) {
       result.status = MediaSourceOpenStatus::Unsupported;
       result.error = MediaRefusalClass::UnsupportedStreamType;

@@ -60,7 +60,7 @@ Item {
         hideTimer.restart();
     }
 
-    implicitWidth: label.implicitWidth
+    implicitWidth: label.width
     implicitHeight: label.implicitHeight
     opacity: osd.shown ? 1 : 0
     // Gone from the scene graph entirely once faded -- see the note above.
@@ -100,6 +100,9 @@ Item {
             Math.round(Math.min(osd.referenceWidth,
                                 osd.referenceHeight * 1.6) * 0.030))
         font.weight: Font.DemiBold
+        // A chapter title can be long; the card never runs off the window.
+        width: osd.referenceWidth > 0 ? Math.min(implicitWidth, osd.referenceWidth * 0.8) : implicitWidth
+        elide: Text.ElideRight
         // A sighted-only restatement of a value the volume slider already
         // exposes to accessibility clients; announcing it twice is noise.
         Accessible.ignored: true

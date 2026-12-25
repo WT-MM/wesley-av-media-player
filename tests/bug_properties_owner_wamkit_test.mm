@@ -35,6 +35,7 @@
 #pragma clang diagnostic pop
 
 #include "support/property.hpp"
+#include "support/process_wait.hpp"
 
 namespace {
 
@@ -119,10 +120,28 @@ void abiCodeIsAFunctionOfTheTypedCode(Engine& engine) {
   });
 }
 
+// ARC can drop the last reference on any thread. The detached view's
+// lifetime witnesses the public wrapper's ownership of the native handle.
+void offMainReleaseDisposesPlayer() {
+  __weak WAMPresentationView* view;
+  @autoreleasepool {
+    WAMPlayer* player = [[WAMPlayer alloc] initWithError:nullptr];
+    REQUIRE(player != nil);
+    view = player.presentationView;
+    REQUIRE(view != nil);
+    std::thread([&player] { @autoreleasepool { player = nil; } }).join();
+  }
+  EXPECT(waitUntil([&] { @autoreleasepool { return view == nil; } },
+                   std::chrono::seconds(2), [] {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, true);
+  }));
+}
+
 }  // namespace
 
 int bugPropertiesOwnerWamkitMain() {
   const int before = failures;
+  offMainReleaseDisposesPlayer();
   std::shared_ptr<Engine> engine;
   try {
     engine = std::make_shared<Engine>();

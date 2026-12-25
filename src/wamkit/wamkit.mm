@@ -334,7 +334,11 @@ private:
   }
 };
 }
-struct wam_player { std::shared_ptr<Engine> engine; unsigned references{1}; };
+struct wam_player {
+  std::shared_ptr<Engine> engine;
+  unsigned references{1};
+  __weak WAMPlayer* objcOwner{nil};
+};
 namespace {
 wam_status_t valid(wam_player_t player){if(![NSThread isMainThread])return WAM_WRONG_THREAD;return player?WAM_OK:WAM_INVALID_ARGUMENT;}
 wam_status_t failure(wam_error_t* error,const char* name){if(error)*error=errorValue(name);return WAM_INVALID_ARGUMENT;}
@@ -399,10 +403,25 @@ void* wam_player_presentation_view(wam_player_t player){return valid(player)?nul
 - (instancetype)initWithError:(NSError**)error {
   self=[super init];if(self){wam_error_t failure{};if(wam_player_create(&_handle,&failure)!=WAM_OK){
     if(error)*error=[NSError errorWithDomain:@"WAMKitErrorDomain" code:failure.code userInfo:@{NSLocalizedDescriptionKey:@(failure.name)}];return nil;}
-    wam_player_observe(_handle,[](void* context,const wam_event_t* event){WAMPlayer* player=(__bridge WAMPlayer*)context;if(player.eventHandler)player.eventHandler(event);},(__bridge void*)self);
+    _handle->objcOwner = self;
+    wam_player_observe(_handle, [](void* context, const wam_event_t* event) {
+      WAMPlayer* player = static_cast<wam_player_t>(context)->objcOwner;
+      auto handler = player.eventHandler;
+      if (handler) handler(event);
+    }, _handle);
   }return self;
 }
-- (void)dealloc { if(_handle)wam_player_release(_handle); }
+- (void)dealloc {
+  wam_player_t handle = _handle;
+  if (!handle) return;
+  if ([NSThread isMainThread]) {
+    wam_player_release(handle);
+  } else {
+    // The wrapper can die on any thread. Its weak observer is safe while
+    // the owned handle awaits disposal on the engine's queue.
+    dispatch_async(dispatch_get_main_queue(), ^{ wam_player_release(handle); });
+  }
+}
 - (WAMPresentationView*)presentationView {return (__bridge WAMPresentationView*)wam_player_presentation_view(_handle);}
 - (BOOL)result:(wam_status_t)status errorValue:(wam_error_t)value error:(NSError**)error {
   if(status==WAM_OK)return YES;if(error)*error=[NSError errorWithDomain:@"WAMKitErrorDomain" code:status userInfo:@{NSLocalizedDescriptionKey:@(value.name)}];return NO;

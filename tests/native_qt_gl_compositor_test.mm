@@ -565,6 +565,7 @@ int main(int argc, char** argv) {
   format.setAlphaBufferSize(8);
   format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
   QSurfaceFormat::setDefaultFormat(format);
+  configureGlTestLaunch();
   WAMInstallBackgroundWindowParking();
   QGuiApplication application(argc, argv);
   if (const int skip = skipUnlessAcceleratedGl()) return skip;
@@ -595,6 +596,7 @@ int main(int argc, char** argv) {
   REQUIRE(verifyContextLocalVaoPolicy());
 
   QQuickWindow window;
+  parkGlTestWindow(window);
   window.resize(400, 300);
   window.setColor(Qt::black);
   window.setPersistentSceneGraph(false);
@@ -1847,6 +1849,7 @@ Item {
   // Moving the paused frame to another live window creates another node and
   // potentially another Qt context/share group. No decoder resubmit occurs.
   QQuickWindow migrationWindow;
+  parkGlTestWindow(migrationWindow);
   migrationWindow.resize(400, 300);
   migrationWindow.setColor(Qt::black);
   migrationWindow.setPersistentSceneGraph(false);

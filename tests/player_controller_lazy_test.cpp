@@ -277,6 +277,28 @@ int main(int argc, char **argv) {
   }
 
   {
+    // A player window reopens a file at its remembered speed. The timeline
+    // editor's viewers bind the same settings but take no per-file memory.
+    QTemporaryDir dir;
+    wam::StateStore store(std::filesystem::path(dir.path().toStdString()) / "state.tsv");
+    wam::qt::AppSettings settings(store);
+    settings.setRememberSpeed(true);
+    const QUrl file = QUrl::fromLocalFile(dir.path() + QStringLiteral("/remembered.mp4"));
+    wam::FileMemory memory;
+    memory.speed = 1.5;
+    settings.rememberFileMemory(file, memory);
+    wam::qt::PlayerController window, viewer;
+    window.bindSettings(settings);
+    viewer.bindSettings(settings, false);
+    for (auto *player : {&window, &viewer}) {
+      expect(wam::qt::PlayerControllerTestAccess::provisionRuntime(*player), "a memory fixture has a runtime");
+      expect(player->open(file), "a memory fixture opens");
+    }
+    expect(nearlyEqual(window.rate(), 1.5), "a player window restores the file's speed");
+    expect(nearlyEqual(viewer.rate(), 1.0), "an editor viewer keeps its own speed");
+  }
+
+  {
     using Access = wam::qt::PlayerControllerTestAccess;
     // Both legal event orders must leave the GUI free to deliver frame one.
     // An accepted command alone must not run the synchronous metadata commit.
