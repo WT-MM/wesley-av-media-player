@@ -1292,11 +1292,11 @@ elif case == 'outputdevice':
     state_dir = home / 'Library' / 'Application Support' / 'WAM'
     state_dir.mkdir(parents=True)
     _, reports, samples = run(case + '-mpv', clip,
-                              'audiodevices:spk=Studio Speakers;hp=Headphones@1800,audiooutput@300,'
+                              'await:0:playing@100,audiodevices:spk=Studio Speakers;hp=Headphones@1,audiooutput@300,'
                               'menuclick:Output Device>Headphones@100,audiooutput@500,menu@1,'
                               'audiodevices:spk=Studio Speakers@200,audiooutput@500,menu@1,'
-                              'audiodevices:spk=Studio Speakers;hp=Headphones@200,audiooutput@500,report@1',
-                              ms=6500, home=home)
+                              'audiodevices:spk=Studio Speakers;hp=Headphones@200,audiooutput@500,report@1,quit@1',
+                              ms=120000, home=home)
     rows = outputs(reports)
     check(any(s['backend'] == 'mpv' for s in samples), 'the WMV plays on mpv')
     check(rows[0]['selected'] == '' and rows[0]['windows'] == ['auto'] and rows[0]['devices'] == ['spk', 'hp'],
