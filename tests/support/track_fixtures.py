@@ -62,3 +62,23 @@ def many_tracks(ffmpeg, folder, source, language, route, count):
     subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-y', '-i', str(source), *args, '-c', 'copy',
                     '-c:v', 'copy' if route == 'native' else 'wmv2', str(clip)], check=True, timeout=90)
     return clip
+
+
+def long_bitmap_track(ffmpeg, folder, video, cues):
+    """`video` with one PGS track of `cues` captions a millisecond apart, all showing one white square."""
+    sup, mkv = folder / 'long.sup', folder / 'long.mkv'
+    with sup.open('wb') as stream:
+        def segment(milliseconds, kind, payload):
+            stream.write(struct.pack('>2sIIBH', b'PG', milliseconds * 90, 0, kind, len(payload)) + payload)
+        pixels = (bytes([1]) * 16 + bytes(2)) * 16
+        for i in range(cues):
+            segment(i, 0x16, struct.pack('>HHBHBBBBHBBHH', 320, 180, 0x10, i, 0 if i else 0x80, 0, 0, 1, 0, 0, 0, 20, 20))
+            if i == 0:
+                segment(i, 0x17, struct.pack('>BBHHHH', 1, 0, 20, 20, 16, 16))
+                segment(i, 0x14, bytes([0, 0, 1, 235, 128, 128, 255]))
+                segment(i, 0x15, bytes([0, 0, 0, 0xc0]) + (4 + len(pixels)).to_bytes(3, 'big')
+                        + struct.pack('>HH', 16, 16) + pixels)
+            segment(i, 0x80, b'')
+    subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-y', '-i', video, '-f', 'sup', '-i', sup, '-map', '0:v', '-map', '1',
+                    '-c', 'copy', '-disposition:s:0', 'default', mkv], check=True, timeout=90)
+    return mkv

@@ -70,8 +70,8 @@ SUBTITLE_SECONDS, REOPEN_SECONDS = 3, 10
 def noticed_waits(reports):
     """(action, condition, seconds, limit) for each await a user would sit
     through: one after something they did (a key, a menu item, a subtitle file,
-    an output device), or one for the choices remembered for the file being
-    opened. The app stamps both ends. An await after any other step only waits
+    an output device, a file), or one for the choices remembered for the file
+    being opened. The app stamps both ends. An await after any other step only waits
     for the app to be ready for the next one."""
     opens = of(reports, 'event', event='open_requested')
     since = ('open', opens[0]['monotonic_ns'] / 1e6) if opens else None
@@ -79,15 +79,15 @@ def noticed_waits(reports):
     for r in reports:
         if r.get('record') == 'test_step':
             verb = r['step'].partition(':')[0]
-            if verb in ('stagekey', 'press', 'menuclick', 'subsload', 'audiodevices'):
+            if verb in ('stagekey', 'press', 'menuclick', 'subsload', 'audiodevices', 'load'):
                 since = r['step'], r['at']
-            elif verb not in ('report', 'menu', 'layout'):
+            elif verb not in ('report', 'menu', 'layout', 'audiooutput'):
                 since = None
         elif r.get('record') == 'test_await' and since:
             (action, at), condition = since, r['condition']
             if condition.startswith(('subtitleText=', 'subtitleBitmapVisible=', 'active')) or \
-                    action != 'open' and condition in ('settled', 'synced'):
-                subtitle = action != 'open' and condition.startswith('subtitle')
+                    action != 'open' and condition in ('settled', 'synced', 'playing'):
+                subtitle = not action.startswith(('open', 'load')) and condition.startswith('subtitle')
                 waits.append((action, condition, (r['at'] - at) / 1000, SUBTITLE_SECONDS if subtitle else REOPEN_SECONDS))
     return waits
 
@@ -255,6 +255,15 @@ elif case == 'same_source_subdrop':
     shown = 'await:0:settled@1,await:0:subtitleText=A subtitle near the bottom@1'
     run(case + '-again', fallback, f'await:0:settled@100,subsload:0:{root}/cue.srt@1,{shown},'
                                    f'load:0:{fallback}@1,{shown},quit@1', ms=240000)
+    # A track cut short says so once. Opened again, the file keeps its captions
+    # on the native route: nothing is read again, and nothing said again.
+    from track_fixtures import long_bitmap_track
+    long = long_bitmap_track(a.ffmpeg, root, media, 16384 + 8)
+    said = 'This subtitle track is too large. Later captions will not appear.'
+    _, reports, samples = run(case + '-long', long, f'await:0:lastNotice={said}@100,load:0:{long}@1,await:0:settled@1,'
+                              'await:0:subtitleBitmapVisible=true@1,quit@1500', ms=240000)
+    check(all(s['backend'] in ('native', None) for s in samples), 'the long track plays on the native route')
+    check([n['notice'] for n in notices(reports)].count(said) == 1, f'A cut track is named once: {notices(reports)}')
 elif case == 'external_subtitle_memory':
     home = root / 'external-sub-home'
     shutil.rmtree(home, ignore_errors=True)
