@@ -1461,7 +1461,8 @@ int runExport(const detail::CancellationFlag& cancellation,
   if (cancellation.requested()) return 130;
   const std::string reached = clockTime(options.in_seconds + length * speed);
   if (found.unreadable) {
-    message = "The source could not be read past " + reached +
+    // One of them may go on: a file can hold all its picture before its sound.
+    message = "The source's picture or sound could not be read past " + reached +
               ", so the export was not saved. Check that its drive is "
               "connected and that the file is complete, or set Out before " +
               reached + " to export the part that can be read.";

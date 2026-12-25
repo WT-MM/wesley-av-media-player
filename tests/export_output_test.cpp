@@ -141,7 +141,7 @@ void cutShort() {
            std::string("a cut-short source is not saved: ") + name);
     expect(contents(destination) == "earlier export",
            std::string("the earlier export survives: ") + name);
-    expect(controller.lastError().contains(QStringLiteral("could not be read past 0:0")),
+    expect(controller.lastError().contains(QStringLiteral("picture or sound could not be read past 0:0")),
            std::string("the error says how far the source reads: ") + name + ": " +
                controller.lastError().toStdString());
     controller.setTrimOut(5.0);
