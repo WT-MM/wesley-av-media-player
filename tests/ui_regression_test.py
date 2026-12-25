@@ -70,7 +70,7 @@ SUBTITLE_SECONDS, REOPEN_SECONDS = 3, 10
 def noticed_waits(reports):
     """(action, condition, seconds, limit) for each await a user would sit
     through: one after something they did (a key, a menu item, a subtitle file,
-    an output device, a file), or one for the choices remembered for the file
+    an output device, a file, Go to Time), or one for the choices remembered for the file
     being opened. The app stamps both ends. An await after any other step only waits
     for the app to be ready for the next one."""
     opens = of(reports, 'event', event='open_requested')
@@ -79,9 +79,9 @@ def noticed_waits(reports):
     for r in reports:
         if r.get('record') == 'test_step':
             verb = r['step'].partition(':')[0]
-            if verb in ('stagekey', 'press', 'menuclick', 'subsload', 'audiodevices', 'load'):
+            if verb in ('stagekey', 'press', 'menuclick', 'subsload', 'audiodevices', 'load', 'gototime'):
                 since = r['step'], r['at']
-            elif verb not in ('report', 'menu', 'layout', 'audiooutput'):
+            elif verb not in ('report', 'menu', 'layout', 'audiooutput', 'grab'):
                 since = None
         elif r.get('record') == 'test_await' and since:
             (action, at), condition = since, r['condition']
