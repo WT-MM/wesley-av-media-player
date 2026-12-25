@@ -1332,6 +1332,14 @@ elif case == 'outputdevice':
           f'the session re-opened on the device and plays on from where it was: {rows[:2]}')
     check(rows[2]['playing'] == 1 and rows[2]['pos'] > rows[1]['pos'], 'and again back on the default')
     check(not any(n['error'] for n in notices(reports)), 'no errors')
+    # A second change while the re-open for the first is under way: another
+    # re-open follows it, and the file still plays.
+    log, reports, _ = run(case + '-twice', native_clip,
+                          f'await:0:playing@100,audiodevices:{real}=Real Default;x=Fake@1,'
+                          'menuclick:Output Device>Fake@1,audiooutput@1,await:0:playing@1000,report@1,quit@1', ms=240000)
+    opens = log.count('"event":"open_requested"')
+    check(opens == 3 and windows(reports)[-1]['playing'] == 1,
+          f'one open and two re-opens, still playing, not {opens}: {windows(reports)[-1]}')
     # Nothing loaded, so nothing has listed the devices: opening the menu does.
     _, reports, _ = run(case + '-first-open', [], 'audiodevices:spk=Studio Speakers;hp=Headphones@1500,menu@1,'
                         'menuclick:Output Device>Headphones@1,menu@1,quit@1', ms=60000)

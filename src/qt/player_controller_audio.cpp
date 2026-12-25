@@ -256,6 +256,9 @@ bool PlayerController::reopenNative(int index, std::uint64_t nativeId) {
                      nativeId != 0 ? std::optional(nativeId) : std::nullopt))
     return false;
   session_output_device_ = native_output_device_;
+  // The new session starts paused whatever was asked of it: until it reports
+  // that state, a seek or another re-open goes by the request, as in open().
+  requested_paused_ = wanted.paused;
   audio_switch_ = wanted;
   if (!picture.isNull()) {
     const auto key = quint64(reinterpret_cast<quintptr>(this));
