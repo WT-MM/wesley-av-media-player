@@ -1257,7 +1257,11 @@ std::string failureReason(const std::string& log, ExportFormat format) {
 
 int runExport(const detail::CancellationFlag& cancellation,
               const std::filesystem::path& ffmpeg, const EditOptions& options,
-              std::string& message) {
+              std::string& message, std::atomic<double>& progress) {
+  const double speed = std::clamp(options.speed, 0.0625, 16.0);
+  double expected = std::max(0.0, options.out_seconds - options.in_seconds) / speed;
+  if (options.format == ExportFormat::Gif)
+    expected = std::min(expected, kGifMaximumOutputSeconds);
   ExportSource source;
   const bool copy = exportUsesStreamCopy(options);
   if (copy || options.in_seconds > 0.001) {
@@ -1270,7 +1274,16 @@ int runExport(const detail::CancellationFlag& cancellation,
   StallWatch watch(options.output, options.stall_limit);
   const int code = runProcessCommand(
       cancellation, buildExportProcess(ffmpeg, options, source), &log,
-      [&] { return watch.stalled(log); });
+      [&] {
+        // "N/A" until the first picture is written.
+        constexpr std::string_view kWritten = "\nout_time_us=";
+        long long written = 0;
+        const auto at = log.rfind(kWritten);
+        if (expected > 0.0 && at != std::string::npos &&
+            std::sscanf(log.c_str() + at + kWritten.size(), "%lld", &written) == 1)
+          progress = std::clamp(written / 1e6 / expected, 0.0, 1.0);
+        return watch.stalled(log);
+      });
   if (watch.stalled() && !cancellation.requested()) {
     message =
         "The export stopped making progress, so it was ended and nothing was "
@@ -1294,10 +1307,6 @@ int runExport(const detail::CancellationFlag& cancellation,
     message = "The exported file has no playable content, so it was not saved.";
     return 1;
   }
-  const double speed = std::clamp(options.speed, 0.0625, 16.0);
-  double expected = std::max(0.0, options.out_seconds - options.in_seconds) / speed;
-  if (options.format == ExportFormat::Gif)
-    expected = std::min(expected, kGifMaximumOutputSeconds);
   const bool read_failed =
       log.find("Error during demuxing") != std::string::npos ||
       log.find("File ended prematurely") != std::string::npos;
@@ -1338,7 +1347,7 @@ bool BackgroundJob::startExport(std::string label, std::filesystem::path ffmpeg,
       [this, ffmpeg = std::move(ffmpeg), options = std::move(options)](
           const detail::CancellationFlag& cancellation) {
         std::string message;
-        const int code = runExport(cancellation, ffmpeg, options, message);
+        const int code = runExport(cancellation, ffmpeg, options, message, progress_);
         std::lock_guard lock(label_mutex_);
         message_ = std::move(message);
         return code;
@@ -1376,6 +1385,7 @@ bool BackgroundJob::startWorker(
     label_ = std::move(label);
     message_.clear();
   }
+  progress_ = -1.0;
   state_.store(State::Running, std::memory_order_release);
   try {
     worker_ = std::thread(

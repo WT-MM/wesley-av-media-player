@@ -2881,6 +2881,10 @@ void PlayerController::startWorkPolling() {
 }
 
 void PlayerController::pollBackgroundWork() {
+  if (const double done = export_job_.progress();
+      export_ && !export_->cancel_requested && !export_job_.finished() && done >= 0.0)
+    setExportStatus(QStringLiteral("Exporting in the background… (%1%)")
+                        .arg(static_cast<int>(done * 100)));
   if (export_ && export_job_.finished()) {
     const bool succeeded = export_job_.succeeded();
     const int exit_code = export_job_.exitCode();

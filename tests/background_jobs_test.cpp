@@ -17,13 +17,16 @@
 #include <QTemporaryDir>
 #include <QUrl>
 
+#include <algorithm>
 #include <chrono>
 #include <clocale>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
@@ -75,8 +78,29 @@ void writeFile(const fs::path &path, const std::string &contents) {
 // The fake transcriber finishes once the file named here exists.
 constexpr char kRelease[] = "WAM_JOBS_TEST_RELEASE";
 
+// An export half way through 3 seconds of output until it is released.
+int fakeExport(const std::string &output) {
+  std::cout << "frame=0\nout_time_us=N/A\nframe=45\nout_time_us=1500000\n" << std::flush;
+  if (!waitForFile(std::getenv(kRelease), 30s))
+    return 1;
+  writeFile(output, "exported");
+  return 0;
+}
+
 int fakeTool(int argc, char **argv) {
   if (fs::path(argv[0]).filename() == "ffmpeg") {
+    const std::vector<std::string> arguments(argv + 1, argv + argc);
+    const auto contains = [&](const char *wanted) {
+      return std::find(arguments.begin(), arguments.end(), wanted) != arguments.end();
+    };
+    if (contains("framecrc"))
+      return 0;  // The look at the source before an export.
+    if (contains("-progress"))
+      return fakeExport(arguments.back());
+    if (arguments[arguments.size() - 2] == "-i") {  // The look at the result.
+      std::cerr << "  Duration: 00:00:03.00, start: 0.000000\n";
+      return 1;
+    }
     writeFile(argv[argc - 1], "RIFF");
     for (int i = 1; i + 1 < argc; ++i)
       if (std::string(argv[i]) == "-map")
@@ -178,6 +202,36 @@ void otherLanguages() {
     expect(notice(tag).isEmpty(), "English or unmarked speech gets none");
 }
 
+// The percentage is of the file being made: 6 seconds of the source at 2x are
+// 3 seconds of output. A source of unknown length has none.
+void exportProgress() {
+  for (const bool known : {true, false}) {
+    Scene scene;
+    auto &controller = scene.controller;
+    Access::setPhaseLoaded(controller);
+    if (known) {
+      Access::setDuration(controller, 20.0);
+      controller.setTrimIn(4.0);
+      controller.setTrimOut(10.0);
+    }
+    controller.setExportSpeed(2.0);
+    bool percentage = false;
+    QObject::connect(&controller, &wam::qt::PlayerController::exportStatusChanged,
+                     [&] { percentage |= controller.exportStatus().contains('%'); });
+    controller.exportSelectionTo(url(scene.root / "out.mp4"));
+    require(controller.exporting(), "the export did not start");
+    if (known)
+      expect(pump([&] { return controller.exportStatus().contains("(50%)"); }),
+             "the sheet says half of the output is written");
+    else
+      waitUntil([&] { QCoreApplication::processEvents(QEventLoop::AllEvents); return false; }, 1s);
+    writeFile(scene.release, "go");
+    expect(pump([&] { return !controller.exporting(); }), "the export did not end");
+    expect(controller.exportStatus().startsWith("Saved"), "the last word is where it was saved");
+    expect(percentage == known, "a percentage only of a known length");
+  }
+}
+
 // Another window can save to the same name while this job runs.
 void destinationTakenMeanwhile() {
   Scene scene;
@@ -243,6 +297,7 @@ int main(int argc, char **argv) {
   audioTrack();
   otherLanguages();
   destinationTakenMeanwhile();
+  exportProgress();
 #ifdef __APPLE__
   downloadQuestion();
 #endif

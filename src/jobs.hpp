@@ -263,6 +263,9 @@ class BackgroundJob {
   // Why the last startExport failed, in words for the user. Empty when there
   // is nothing more to say than the exit code.
   std::string message() const;
+  // How much of its output a running startExport has written, from 0 to 1.
+  // Negative while that, or the length to come, is unknown.
+  double progress() const { return progress_.load(); }
   void cancel() noexcept;
   void wait();
   void reset();
@@ -281,6 +284,7 @@ class BackgroundJob {
   enum class State : std::uint8_t { Idle, Running, Finished };
   std::atomic<State> state_{State::Idle};
   std::atomic<int> exit_code_{-1};
+  std::atomic<double> progress_{-1.0};
   mutable std::mutex label_mutex_;
   std::string label_;
   std::string message_;
