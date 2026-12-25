@@ -269,8 +269,10 @@ bool PlayerController::available() const {
 bool PlayerController::engineReady() const { return mpv_.ready(); }
 
 bool PlayerController::initializePlaybackEngine() {
-  if (engineReady())
+  if (engineReady()) {
+    applyMpvPlaybackSettings();
     return true;
+  }
   if (const QString failure = mpv_.provisionRuntime(); !failure.isEmpty()) {
     setLastError(failure);
     return false;
@@ -288,6 +290,16 @@ bool PlayerController::initializePlaybackEngine() {
   // Restore cached UI settings synchronously before observing properties.
   // This prevents mpv's defaults from briefly overwriting the saved state on
   // the first file open.
+  applyMpvPlaybackSettings();
+  static_cast<void>(mpv_.setPlaybackProperty("audio-device", mpv_audio_device_.toUtf8().constData()));
+  // Text comes through sub-text for WAM's overlay until a bitmap is selected.
+  int engine_subtitles_hidden = 0;
+  mpv_.setCoreProperty("sub-visibility", MPV_FORMAT_FLAG, &engine_subtitles_hidden);
+  mpv_.observeProperties();
+  return true;
+}
+
+void PlayerController::applyMpvPlaybackSettings() {
   double engine_volume = volume_ * 100.0;
   double engine_rate = rate_;
   int engine_muted = muted_ ? 1 : 0;
@@ -297,17 +309,7 @@ bool PlayerController::initializePlaybackEngine() {
   mpv_.setCoreProperty("volume", MPV_FORMAT_DOUBLE, &engine_volume);
   mpv_.setCoreProperty("speed", MPV_FORMAT_DOUBLE, &engine_rate);
   mpv_.setCoreProperty("mute", MPV_FORMAT_FLAG, &engine_muted);
-  static_cast<void>(mpv_.setPlaybackProperty("audio-device", mpv_audio_device_.toUtf8().constData()));
-  // Text comes through sub-text for WAM's overlay. Enable mpv's own
-  // compositor only when a bitmap subtitle track is selected.
-  int engine_subtitles_hidden = 0;
-  mpv_.setCoreProperty("sub-visibility", MPV_FORMAT_FLAG,
-                  &engine_subtitles_hidden);
-  mpv_.setCoreProperty("audio-pitch-correction", MPV_FORMAT_FLAG,
-                  &engine_preserve_pitch);
-
-  mpv_.observeProperties();
-  return true;
+  mpv_.setCoreProperty("audio-pitch-correction", MPV_FORMAT_FLAG, &engine_preserve_pitch);
 }
 
 void PlayerController::setSource(const QUrl &source) {
@@ -327,6 +329,7 @@ bool PlayerController::open(const QUrl &source) {
         "https://."));
     return false;
   }
+  pending_dropped_subtitles_.clear();
   // A live scroll sweep belongs to the media being replaced; its settle must
   // not seek the next file to the old target.
   cancelScrollGesture();
@@ -411,6 +414,10 @@ bool PlayerController::beginRoutedFallbackOpen(
   }
 
   MpvEngine::RoutedFallbackOpen routed{attempt, serial, source_key, source_class};
+  // A loaded source can lose its native output between ordinary progress
+  // ticks. A new open is still Loading and has no position to carry over.
+  if (source == source_ && !loading())
+    routed.initial_position = position_;
   if (audio_switch_ && source == source_) {
     routed.initial_position = audio_switch_->position;
     routed.audio_ordinal = audio_switch_->index;
@@ -1404,6 +1411,10 @@ void PlayerController::setVolume(double volume) {
   if (!std::isfinite(volume))
     return;
   setMuted(false);
+  applyVolume(volume);
+}
+
+void PlayerController::applyVolume(double volume) {
   // The configured maximum, never the absolute one: the engine would happily
   // take 4.0, and the whole point of the setting is that this installation
   // has decided it should not.
@@ -1688,6 +1699,9 @@ void PlayerController::updateSubtitleForPosition() {
     subtitles_->addClosedCaptionsSource();
     emit subtitleTracksChanged();
   }
+  if (pending_memory_ && pending_memory_->closed_captions)
+    if (const int id = subtitles_->closedCaptionsId(); id != SubtitleSources::kOffId)
+      selectSubtitleTrack(id);
   // On the compatibility route mpv pushes the line through `sub-text`; asking
   // an empty local cue list for it here would immediately blank it again.
   if (!subtitles_->hasCues())
@@ -1896,7 +1910,7 @@ void PlayerController::refreshSubtitleSources() {
     int ordinal = 0;
     for (const auto &track : subtitles_->sources()) {
       if (track.origin != SubtitleSources::Origin::Embedded) {
-        if (!native && !track.filePath.empty())
+        if (!native && !track.generatedCues && !track.filePath.empty())
           mpv_.attachSubtitleFile(track.filePath, false);
         continue;
       }
@@ -2017,6 +2031,8 @@ int PlayerController::cycleAbLoop() {
     ab_loop_wraps_ = 0;
     ab_previous_position_ = position_;
     emit abLoopChanged();
+    if (next.active() && position_ == next.b)
+      seekTo(next.a);
   }
   return outcome;
 }
@@ -2076,6 +2092,8 @@ int PlayerController::previousChapter() {
 void PlayerController::selectSubtitleTrack(int id) {
   if (!subtitles_)
     return;
+  if (pending_memory_)
+    pending_memory_->closed_captions = false; // This choice supersedes it.
   const SubtitleSources::Source *source = subtitles_->find(id);
   if (source == nullptr)
     id = SubtitleSources::kOffId;
@@ -2088,7 +2106,9 @@ void PlayerController::selectSubtitleTrack(int id) {
     subtitles_->cancelNativeLoad();
     publishSubtitleText({});
   } else if (source->generatedCues) {
-    // Both playback routes use the same in-memory generated track.
+    // The generated text overlay now owns presentation, including after PGS.
+    if (engineReady() && !nativeRouteActive())
+      mpv_.selectSubtitleTrack(0);
   } else if (source->mpvSid > 0) {
     // Compatibility route: mpv owns selection and timing; the overlay is fed
     // by the sub-text observation.
@@ -2156,12 +2176,13 @@ bool PlayerController::openDropped(const QList<QUrl> &files) {
 }
 
 void PlayerController::attachSidecarSubtitles() {
-  if (sidecars_attached_for_ == source_)
+  const bool scanned = sidecars_attached_for_ == source_;
+  if (scanned && pending_dropped_subtitles_.empty())
     return;
   // mpv refuses sub-add until its file has loaded; an early list build (a
   // track-list observation) waits for the next one.
-  if (!nativeRouteActive() &&
-      mpv_.intProperty("track-list/count").value_or(0) <= 0)
+  if (loading() || (!nativeRouteActive() &&
+                    mpv_.intProperty("track-list/count").value_or(0) <= 0))
     return;
   sidecars_attached_for_ = source_;
   const auto media = localPath(source_);
@@ -2169,18 +2190,17 @@ void PlayerController::attachSidecarSubtitles() {
     return;
   // findSidecars lists the exact-stem files first; only the first of those
   // is selected, the rest are listed.
-  bool selected = false;
-  for (const std::filesystem::path &sidecar :
-       SubtitleSources::findSidecars(*media)) {
-    const bool select = !selected && SubtitleSources::sameStem(sidecar, *media);
-    selected |= select;
-    static_cast<void>(attachSubtitleSource(
-        sidecar, static_cast<int>(SubtitleSources::Origin::External), {},
-        select));
-  }
-  // Dropped with the media: attached last, so the user's own file is the
-  // selected one.
   const auto dropped = std::exchange(pending_dropped_subtitles_, {});
+  if (!scanned) {
+    bool selected = false;
+    for (const auto &sidecar : SubtitleSources::findSidecars(*media)) {
+      const bool select = !selected && SubtitleSources::sameStem(sidecar, *media);
+      selected |= select;
+      static_cast<void>(attachSubtitleSource(
+          sidecar, static_cast<int>(SubtitleSources::Origin::External), {}, select));
+    }
+  }
+  // Explicit files are applied after discovery, even for a same-file drop.
   for (const std::filesystem::path &file : dropped)
     static_cast<void>(attachSubtitleSource(
         file, static_cast<int>(SubtitleSources::Origin::External), {}, true));
@@ -2972,6 +2992,10 @@ void PlayerController::updateLoading(bool loading) {
     setMediaPhase(MediaLoaded{});
     finishNativeAudioSwitch();
     refreshAudioTracks();
+    // A list built while loading (mpv's FILE_LOADED) still waits for its files.
+    if (subtitle_list_built_ && subtitle_list_built_->source == source_ &&
+        subtitle_list_built_->native == nativeRouteActive())
+      attachSidecarSubtitles();
     // An output-device change made while this open (or a track switch's
     // re-open) was in flight was deferred by setAudioOutput: apply it now.
     if (nativeRouteActive() && session_output_device_ != native_output_device_)

@@ -135,7 +135,8 @@ void PlayerController::refreshAudioTracks() {
         active = 0;
       }
     }
-  } else if (engineReady() && !mpv_.opening()) {
+  } else if (engineReady() && !loading() && !mpv_.opening()) {
+    // While loading, mpv may still hold the file being replaced.
     const std::int64_t count = std::min<std::int64_t>(
         mpv_.intProperty("track-list/count").value_or(0), std::numeric_limits<int>::max());
     const auto field = [this](std::int64_t index, const char *name) {
@@ -273,7 +274,7 @@ void PlayerController::setAudioOutput(const QString &mpvDevice, std::uint32_t na
   mpv_audio_device_ = mpvDevice;
   native_output_device_ = nativeDevice;
   if (native_)
-    native_->setAudioOutputDevice(nativeDevice);
+    native_->setAudioOutputDevice(mpvDevice == QLatin1String("auto") ? 0 : nativeDevice);
   if (engineReady())
     static_cast<void>(mpv_.setPlaybackProperty("audio-device", mpvDevice.toUtf8().constData()));
   if (nativeRouteActive() && hasMedia() && !loading() && !audio_switch_ &&
@@ -316,7 +317,7 @@ std::optional<std::uint64_t> PlayerController::beginMemoryRestore(const QUrl &so
                                   memory->subtitle != ::wam::FileMemory::Subtitle::Unset};
   // Before the open: the speed decides which route may take the file.
   if (settings_->rememberVolume() && memory->volume >= 0)
-    setVolume(memory->volume / 100.0);
+    applyVolume(memory->volume / 100.0);
   if (settings_->rememberSpeed() && memory->speed > 0.0)
     setRate(memory->speed);
   if (memory->audio_track >= 0 && memory->audio_native_id != 0)
@@ -340,6 +341,14 @@ void PlayerController::restoreRememberedSubtitle() {
     selectSubtitleTrack(SubtitleSources::kOffId);
     return;
   }
+  if (memory.subtitle == Kind::ClosedCaptions) {
+    // Listed only once the stream has carried one: updateSubtitleForPosition
+    // selects them then, unless another choice is made first.
+    pending_memory_->closed_captions = true;
+    updateSubtitleForPosition();
+    return;
+  }
+  const auto file = std::filesystem::path(pending_memory_->key).parent_path() / memory.subtitle_file;
   int embedded = 0;
   for (const SubtitleSources::Source &candidate : subtitles_->sources()) {
     const bool match =
@@ -347,12 +356,16 @@ void PlayerController::restoreRememberedSubtitle() {
             ? candidate.origin == SubtitleSources::Origin::Embedded &&
                   embedded++ == memory.subtitle_index
             : candidate.origin == SubtitleSources::Origin::External &&
-                  candidate.filePath.filename().string() == memory.subtitle_file;
+                  candidate.filePath == file;
     if (match) {
       selectSubtitleTrack(candidate.id);
       return;
     }
   }
+  std::error_code error;
+  if (memory.subtitle == Kind::File && std::filesystem::is_regular_file(file, error) &&
+      attachSubtitleSource(file, static_cast<int>(SubtitleSources::Origin::External), {}))
+    return;
   // Gone (the sidecar was deleted, the file was re-muxed): the file's own
   // default stands, and the next change is what gets remembered.
   noteFileMemoryChange();
@@ -363,20 +376,26 @@ void PlayerController::restoreRememberedSubtitle() {
   memory.audio_track = active_audio_track_;
   memory.audio_native_id = audioTrackNativeId(active_audio_track_);
   const int active = activeSubtitleTrack();
-  if (active == SubtitleSources::kOffId) {
+  if (pending_memory_ && pending_memory_->closed_captions) {
+    memory.subtitle = ::wam::FileMemory::Subtitle::ClosedCaptions;
+  } else if (active == SubtitleSources::kOffId) {
     memory.subtitle = ::wam::FileMemory::Subtitle::Off;
   } else if (subtitles_) {
     int embedded = 0;
     for (const SubtitleSources::Source &candidate : subtitles_->sources()) {
       const bool isEmbedded = candidate.origin == SubtitleSources::Origin::Embedded;
       if (candidate.id == active) {
-        if (isEmbedded) {
+        if (candidate.closedCaptions) {
+          memory.subtitle = ::wam::FileMemory::Subtitle::ClosedCaptions;
+        } else if (isEmbedded) {
           memory.subtitle = ::wam::FileMemory::Subtitle::Embedded;
           memory.subtitle_index = embedded;
         } else if (candidate.origin == SubtitleSources::Origin::External &&
                    !candidate.filePath.empty()) {
           memory.subtitle = ::wam::FileMemory::Subtitle::File;
-          memory.subtitle_file = candidate.filePath.filename().string();
+          const auto folder = std::filesystem::path(memoryKey(source_)).parent_path();
+          memory.subtitle_file = (candidate.filePath.parent_path() == folder
+                                      ? candidate.filePath.filename() : candidate.filePath).generic_string();
         }
         break;
       }

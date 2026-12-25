@@ -903,6 +903,8 @@ private:
   [[nodiscard]] MpvEngine &mpvEngine() noexcept override { return mpv_; }
   [[nodiscard]] bool needsRenderContext() const;
   bool initializePlaybackEngine() override;
+  void applyMpvPlaybackSettings();
+  void applyVolume(double volume);
   void prepareRoutedOpenIntent(const QUrl &source) override;
   [[nodiscard]] bool nativeRouteAdmissionAllowed() const noexcept override;
   [[nodiscard]] bool
@@ -1043,6 +1045,8 @@ private:
     ::wam::FileMemory memory;
     bool audio = false;
     bool subtitle = false;
+    // Restored, but the stream has not shown its first caption yet.
+    bool closed_captions = false;
   };
   std::optional<PendingMemory> pending_memory_;
   // Reads the memory for `source`, applies volume/speed (when their
@@ -1165,6 +1169,10 @@ private:
     bool copy = false;
     QString title;
     double position = 0.0;
+    // How to present the frame: clockwise degrees, and its HDR transfer.
+    int turn = 0;
+    bool hdr = false;
+    bool hlg = false;
   };
   std::optional<PendingScreenshot> pending_screenshot_;
   QString last_screenshot_path_;

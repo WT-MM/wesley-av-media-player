@@ -276,7 +276,7 @@ void PlayerWindow::rememberTrackedPosition() {
 
 void PlayerWindow::applyPendingResume() {
   const QString &tracked_local_source = resume_tracker_.snapshot().local_source;
-  if (!pending_resume_ || tracked_local_source.isEmpty() ||
+  if (!pending_resume_ || controller_->loading() || tracked_local_source.isEmpty() ||
       controller_->duration() <= 0.0)
     return;
   // Wait for the transport to actually be running. Duration and source both
@@ -306,6 +306,10 @@ void PlayerWindow::applyPendingResume() {
 
 void PlayerWindow::wireResumeTracking() {
   connect(controller_, &PlayerController::positionChanged, this, [this] {
+    // During native preflight the URL is already new, but the old transport
+    // can still publish positions. They do not belong in the incoming bookmark.
+    if (controller_->loading())
+      return;
     const double position = controller_->position();
     if (position > 0.0) {
       applyPendingResume();

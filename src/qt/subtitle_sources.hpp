@@ -118,7 +118,10 @@ public:
       std::shared_ptr<media::captions::LiveCaptionFeed> feed) noexcept {
     caption_feed_ = std::move(feed);
   }
-  [[nodiscard]] bool hasClosedCaptionsSource() const noexcept;
+  [[nodiscard]] int closedCaptionsId() const noexcept;
+  [[nodiscard]] bool hasClosedCaptionsSource() const noexcept {
+    return closedCaptionsId() != kOffId;
+  }
   // Appends the source (an embedded one, so a rebuild of the embedded list
   // drops it and the controller re-adds it while captions are still seen).
   void addClosedCaptionsSource();

@@ -69,7 +69,10 @@ windows = lambda reports: of(reports, 'test_window')
 notices = lambda reports: of(reports, 'notice_state')
 layout = lambda reports, name: of(reports, 'test_layout', name=name)
 if case == 'refusal':
-    _, reports, samples = run(case, media, 'nativefail:0@1800,report@2200')
+    _, reports, samples = run(case, media, 'gototime:0:9@1800,report@800,nativefail:0@50,report@2200')
+    before, after = windows(reports)
+    check(before['native'] and before['pos'] >= 9 and after['pos'] >= before['pos'] - 0.1,
+          'A same-file native failure resumes from the last presented position')
     check(any(s['backend']=='mpv' for s in samples), 'Injected refusal must really recover through mpv')
     check(not any(n['error'] or n['notice'] for n in notices(reports)), 'Recovered refusal must be quiet')
     check(windows(reports)[-1]['playing']==1, 'Recovery continues playing')
@@ -101,6 +104,91 @@ elif case == 'resume':
     rows = windows(reports)
     check(rows[0]['playing'] == 0, 'Exercise a paused open')
     check(rows[-1]['playing'] == 1 and rows[-1]['pos'] < 6, "The user's seek wins over the resume point")
+elif case == 'replace_resume':
+    short = root / 'short.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-t', '6', '-c', 'copy', str(short)], check=True)
+    home = root / 'replace-resume'
+    state = home / 'Library/Application Support/WAM/state.tsv'
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(f'position "{media.resolve()}" 12\n')
+    _, reports, _ = run(case, [], f'drop:0:{short}|{media}@250,report@1500,action:0:nextFile@50,report@2000', home=home)
+    outgoing, incoming = windows(reports)
+    check(outgoing['playing'] and outgoing['source'] == short.name and 0 < outgoing['pos'] < 6,
+          'Next replaces a playing short movie')
+    check(incoming['source'] == media.name and incoming['pos'] >= 12,
+          'Next restores the incoming bookmark against its own duration')
+elif case == 'replace_audio':
+    dual = root / 'dual.wmv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(fallback), '-f', 'lavfi', '-i',
+                    'anullsrc=r=48000:cl=stereo', '-map', '0:v', '-map', '1:a', '-map', '1:a',
+                    '-c:v', 'copy', '-c:a', 'wmav2', '-shortest', str(dual)], check=True)
+    home = root / 'replace-audio'
+    state = home / 'Library/Application Support/WAM/state.tsv'
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(f'memory "{dual.resolve()}" 1 0 0 0 0 -1 0 ""\n')
+    _, reports, _ = run(case, fallback, f'report@1500,load:0:{dual}@50,report@2000', home=home)
+    before, after = of(reports, 'test_audio')
+    check(before['count'] == 0 and after['count'] == 2 and after['active'] == 1,
+          'Remembered audio is selected using the incoming mpv inventory')
+elif case == 'm2ts_audio':
+    stream = root / 'dual.ts'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-f', 'lavfi', '-i',
+                    'anullsrc=r=48000:cl=stereo', '-map', '0:v', '-map', '1:a', '-map', '1:a',
+                    '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=fra',
+                    '-c:v', 'copy', '-c:a', 'aac', '-t', '5', str(stream)], check=True)
+    m2ts = root / 'dual.m2ts'
+    with stream.open('rb') as src, m2ts.open('wb') as dst:
+        while packet := src.read(188):
+            dst.write(bytes(4) + packet)
+    _, reports, _ = run(case, m2ts, 'report@1800', ms=2500)
+    labels = of(reports, 'test_audio')[0]['labels']
+    check(windows(reports)[0]['native'] and len(labels) == 2 and
+          'French' in labels[1] and all('Stereo' in text for text in labels),
+          f'M2TS lists both audio languages and their channel counts: {labels}')
+elif case == 'same_source_subdrop':
+    _, reports, _ = run(case, media, f'drop:0:{media}|{root}/cue.srt@1600,report@1800,'
+                        f'load:0:{fallback}@10,report@1600')
+    first, second = of(reports, 'test_subtitles')
+    check(first['text'] == 'A subtitle near the bottom' and second['count'] == 0,
+          'Explicit subtitles on a same-file drop belong only to that open')
+elif case == 'external_subtitle_memory':
+    home = root / 'external-sub-home'
+    shutil.rmtree(home, ignore_errors=True)
+    adjacent = media.with_suffix('.srt')
+    other = root / 'elsewhere' / adjacent.name
+    other.parent.mkdir(exist_ok=True)
+    adjacent.write_text((root / 'cue.srt').read_text())
+    other.write_text(adjacent.read_text().replace('A subtitle near the bottom', 'Explicit choice'))
+    _, saved, _ = run(case + '-save', media, f'subsload:0:{other}@1500,report@400', ms=2500, home=home)
+    _, opened, _ = run(case + '-open', media, 'report@1500', ms=2100, home=home)
+    check(all(of(rows, 'test_subtitles')[0]['text'] == 'Explicit choice' for rows in (saved, opened)),
+          'Reopening restores the chosen file even with an identically named adjacent subtitle')
+    other.unlink()
+    _, gone, _ = run(case + '-gone', media, 'report@1500', ms=2100, home=home)
+    check(of(gone, 'test_subtitles')[0]['text'] == 'A subtitle near the bottom',
+          "A remembered file that is gone leaves the movie's own default")
+elif case == 'late_cc_memory':
+    import re
+    # Insert one A/53 SEI into the 60th picture. No caption source exists on the first frame.
+    raw = subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(media), '-t', '8',
+                                   '-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb,h264_metadata=aud=insert',
+                                   '-f', 'h264', '-'])
+    at = list(re.finditer(bytes.fromhex('00000109'), raw))[59].end() + 1
+    payload = bytes.fromhex('b50031') + b'GA94' + bytes.fromhex('034300fc9420fcc849fc942fff')
+    sei = bytes.fromhex('0000010604') + bytes([len(payload)]) + payload + bytes([0x80])
+    clip = root / 'late.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-r', '30', '-f', 'h264', '-i', '-',
+                    '-c', 'copy', str(clip)], input=raw[:at] + sei + raw[at:], check=True)
+    home = root / 'late-cc-home'
+    shutil.rmtree(home, ignore_errors=True)
+    _, saved, _ = run(case + '-save', clip, 'menuclick:Closed Captions@3200,report@150', ms=3800, home=home)
+    _, opened, _ = run(case + '-open', clip, 'report@900,report@2500', ms=3800, home=home)
+    early, late = of(opened, 'test_subtitles')
+    check(of(saved, 'test_subtitles')[0]['text'] == 'HI' and early['count'] == 0 and late['count'] == 1,
+          'The selected closed captions are discovered after the first frame')
+    check(late['text'] == 'HI', 'The remembered closed captions are selected on discovery')
+    _, cancelled, _ = run(case + '-off', clip, 'menuclick:Off@900,report@2600', ms=4000, home=home)
+    check(of(cancelled, 'test_subtitles')[0]['active'] == -1, 'A choice made before discovery stands')
 elif case == 'failed':
     _, reports, _ = run(case, root/'garbage.mp4', f'report@1800,menu@1,load:0:{media}@50,report@3000')
     rows = windows(reports)
@@ -226,6 +314,17 @@ elif case == 'playlisttitle':
     check(any(s['backend']=='mpv' for s in samples), 'Playlist must use fallback')
     check(of(reports, 'test_loading')[-1]['title'] == 'Synthetic Entry Title',
           'A redirected entry must show its own title')
+    # The window's source stays the playlist; the entry's tracks are still its own.
+    dual = root / 'entry.wmv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(fallback), '-f', 'lavfi', '-i',
+                    'anullsrc=r=48000:cl=stereo', '-map', '0:v', '-map', '1:a', '-map', '1:a',
+                    '-c:v', 'copy', '-c:a', 'wmav2', '-shortest', str(dual)], check=True, timeout=60)
+    playlist.write_text('#EXTM3U\n' + str(dual) + '\n')
+    playlist.with_suffix('.srt').write_text((root / 'cue.srt').read_text())
+    _, reports, _ = run(case + '-tracks', playlist, 'report@3000', ms=4500)
+    check(of(reports, 'test_audio')[0]['count'] == 2 and
+          of(reports, 'test_subtitles')[0]['text'] == 'A subtitle near the bottom',
+          "A redirected entry lists its audio tracks and the playlist's sidecar")
 elif case == 'chapters':
     # Chapters read by the neutral readers (MP4 chapter track/chpl, Matroska)
     # on the native route, a route flip that must neither lose nor duplicate
@@ -557,6 +656,16 @@ elif case == 'screenshot':
             diffs.append(sum(abs(x - y) for x, y in zip(shot[::7], reference[::7])) / len(shot[::7]))
         print(route, 'position', position, 'mean abs diff', [round(d, 1) for d in diffs], flush=True)
         check(min(diffs) < 12, f'{route}: the pixels are the testsrc2 frame at {position}: {diffs}')
+    # A turn made while mpv is still writing the picture is not part of it.
+    shots = root / 'shots-turned-after'
+    shutil.rmtree(shots, ignore_errors=True)
+    shots.mkdir()
+    run(f'{case}-turned-after', fallback, 'pause:0@2200,action:0:saveScreenshot@800,action:0:rotateRight@0,report@1500',
+        WAM_TEST_SCREENSHOT_DIR=shots)
+    size = subprocess.run([a.ffmpeg.replace('ffmpeg', 'ffprobe'), '-v', 'error', '-select_streams', 'v',
+                           '-show_entries', 'stream=width,height', '-of', 'csv=p=0', str(next(shots.glob('*.png')))],
+                          check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+    check(size == '320,180', f'A screenshot keeps the turn it was asked for with: {size}')
 elif case == 'mediainfo':
     # Media Info on both routes: the rows come from the engine that plays the
     # file, and the compatibility route names why it is not native. The card
@@ -589,6 +698,28 @@ elif case == 'mediainfo':
           mpv.get('Display size') == '320 × 180', 'mpv rows come from mpv: ' + str(mpv))
     check(mpv.get('Why not native', 'not stated') != 'not stated',
           'The compatibility route names the native refusal: ' + str(mpv))
+elif case == 'bitmaptransform':
+    # A PGS graphic drawn over the native layer turns and mirrors with the picture.
+    from track_fixtures import track_fixtures
+    clip = track_fixtures(a.ffmpeg, root / 'streams', media)[0]
+    script = ('pause:0@1800,gototime:0:6@100,stagekey:0:S@600,controls:0:0@300,'
+              f'report@400,grab:0:{root}/plain.png@1800,action:0:flipHorizontal@1,grab:0:{root}/mirrored.png@500,'
+              f'action:0:rotateRight@1,grab:0:{root}/turned.png@500')
+    _, reports, _ = run(case, clip, script, ms=7500, WAM_TEST_GEOMETRY='640x360+2400+1000')
+    check(windows(reports)[0]['native'] and of(reports, 'test_subtitles')[0]['bitmap'], 'WAM draws the PGS track itself')
+    def centre(name):
+        rgb = subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(root / f'{name}.png'), '-vf', 'scale=640:360',
+                                       '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], timeout=30)
+        white = [divmod(i, 640) for i, value in enumerate(rgb) if value > 230]
+        check(white, f'{name}: the graphic is drawn')
+        return sum(x for _, x in white) / len(white), sum(y for y, _ in white) / len(white)
+    # The square's centre is (28, 28) in the 320x180 picture. A clockwise turn
+    # makes that (152, 28) of 180x320, which the mirror brings back to (28, 28).
+    for name, x, y in (('plain', 56, 56), ('mirrored', 640 - 56, 56),
+                       ('turned', (640 - 202.5) / 2 + 28 * 360 / 320, 28 * 360 / 320)):
+        cx, cy = centre(name)
+        print(name, (cx, cy), 'expected', (x, y), flush=True)
+        check(abs(cx - x) < 3 and abs(cy - y) < 3, f'{name}: the graphic is at {cx:.0f},{cy:.0f}, not {x:.0f},{y:.0f}')
 elif case == 'trackmatrix':
     from track_fixtures import many_tracks, track_fixtures
     fixtures = track_fixtures(a.ffmpeg, root / 'streams', media)

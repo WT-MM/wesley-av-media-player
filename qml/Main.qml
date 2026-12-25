@@ -1183,7 +1183,19 @@ ApplicationWindow {
         Item {
             id: bitmapSubtitleLayer
             objectName: "bitmapSubtitleLayer"
-            anchors.fill: parent
+            // View > Rotate / Flip, as the native layer applies them: this is
+            // the untransformed box, turned first and then mirrored on screen.
+            readonly property bool quarterTurned: root.controller.videoRotation % 180 !== 0
+            anchors.centerIn: parent
+            width: quarterTurned ? parent.height : parent.width
+            height: quarterTurned ? parent.width : parent.height
+            rotation: root.controller.videoRotation
+            transform: Scale {
+                origin.x: bitmapSubtitleLayer.width / 2
+                origin.y: bitmapSubtitleLayer.height / 2
+                xScale: root.controller.videoFlipHorizontal ? -1 : 1
+                yScale: root.controller.videoFlipVertical ? -1 : 1
+            }
             visible: root.controller.hasMedia
                      && root.controller.subtitleBitmapVisible
                      && root.controller.subtitleBitmapWidth > 0
@@ -1191,7 +1203,10 @@ ApplicationWindow {
             // The letterboxed picture inside this item. The video item fills
             // its parent and centres the picture inside itself, so this
             // repeats that arithmetic -- the same reason CropOverlay does.
-            readonly property size sourceSize: root.controller.videoDisplaySize
+            // videoDisplaySize already includes the turn, so a quarter turn
+            // swaps it back.
+            readonly property size displaySize: root.controller.videoDisplaySize
+            readonly property size sourceSize: quarterTurned ? Qt.size(displaySize.height, displaySize.width) : displaySize
             readonly property real sourceAspect: sourceSize.height > 0 ? sourceSize.width / sourceSize.height : 0
             readonly property real boxAspect: height > 0 ? width / height : 0
             readonly property real videoWidth: sourceAspect <= 0 ? width : (sourceAspect > boxAspect ? width : height * sourceAspect)

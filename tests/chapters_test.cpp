@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <random>
 #include <string>
 #include <vector>
@@ -327,7 +329,7 @@ std::string sample(std::string_view text) { return u16(static_cast<std::uint16_t
 
 // ftyp + mdat(samples) + moov(video trak referencing chapter trak 2 [+ udta]).
 std::string mp4(const std::vector<std::uint32_t>& durations, const std::vector<std::string>& samples,
-                const std::string& udta, bool withChapterTrack = true) {
+                const std::string& udta, bool withChapterTrack = true, const std::string& edits = "") {
   const std::string ftyp = box("ftyp", "isom" + u32(0));
   std::string payload;
   for (const std::string& s : samples) payload += s;
@@ -335,9 +337,50 @@ std::string mp4(const std::vector<std::uint32_t>& durations, const std::vector<s
   const std::uint64_t dataOffset = ftyp.size() + 8;
   const std::string emptyStbl = box("stbl", fullBox("stsd", 0, u32(0)));
   std::string moov = trak(1, "vide", withChapterTrack ? box("tref", box("chap", u32(2))) : "", emptyStbl);
-  if (withChapterTrack) moov += trak(2, "text", "", chapterStbl(dataOffset, durations, samples));
+  if (withChapterTrack) moov += trak(2, "text", edits, chapterStbl(dataOffset, durations, samples));
+  moov += fullBox("mvhd", 0, u32(0) + u32(0) + u32(600) + std::string(84, '\0'));
   moov += udta;
   return ftyp + mdat + box("moov", moov);
+}
+
+// An edit list: { duration on the 600 movie timescale, media time in ms or -1, rate }.
+struct Edit { std::uint32_t duration; std::int32_t mediaTime; std::uint32_t rate{0x10000}; };
+std::string edts(const std::vector<Edit>& edits) {
+  std::string body = u32(static_cast<std::uint32_t>(edits.size()));
+  for (const Edit& e : edits) body += u32(e.duration) + u32(static_cast<std::uint32_t>(e.mediaTime)) + u32(e.rate);
+  return box("edts", fullBox("elst", 0, body));
+}
+
+void testMp4Edits() {
+  const std::vector<std::uint32_t> durations{10'000, 5'000, 5'000};
+  const std::vector<std::string> samples{sample("One"), sample("Two"), sample("Three")};
+  const std::string nero = box("udta", chpl({{70'000'000, "Nero"}}));
+  const auto starts = [&](const std::vector<Edit>& edits) {
+    std::vector<std::int64_t> result;
+    for (const auto& chapter :
+         mp4::loadMp4ChaptersInMemory(mp4(durations, samples, nero, true, edts(edits))).chapters)
+      result.push_back(chapter.startNanoseconds);
+    return result;
+  };
+  using Starts = std::vector<std::int64_t>;
+  expect(starts({{12'000, 0}}) == Starts{0, 10 * kSecond, 15 * kSecond}, "a whole-track edit changes nothing");
+  expect(starts({{3'000, -1}, {12'000, 0}}) == Starts{5 * kSecond, 15 * kSecond, 20 * kSecond},
+         "a leading empty edit delays every chapter");
+  expect(starts({{6'000, 12'000}}) == Starts{0, 3 * kSecond},
+         "a head trim drops what ends before it and clips what spans it");
+  expect(starts({{600, 0}, {600, 10'000}}) == Starts{7 * kSecond} &&
+             starts({{6'000, 0, 0x20000}}) == Starts{7 * kSecond},
+         "an edit list this reader does not model yields to the next chapter source");
+
+  // The same track read as timed text goes through the same mapping.
+  const auto path = std::filesystem::temp_directory_path() /
+                    ("wam-edits-" + std::to_string(std::random_device{}()) + ".mp4");
+  std::ofstream(path, std::ios::binary) << mp4(durations, samples, "", true, edts({{3'000, -1}, {6'000, 12'000}}));
+  const auto load = mp4::loadMp4SubtitleTrack(path, 2);
+  std::filesystem::remove(path);
+  expect(load.ok && load.cues.size() == 2 && load.cues[0].startNanoseconds == 5 * kSecond &&
+             load.cues[0].endNanoseconds == 8 * kSecond && load.cues[1].endNanoseconds == 13 * kSecond,
+         "timed text follows its edit list");
 }
 
 void testMp4() {
@@ -431,6 +474,7 @@ int main() {
   testNavigationProperties();
   testMatroska();
   testMp4();
+  testMp4Edits();
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

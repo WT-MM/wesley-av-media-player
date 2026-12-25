@@ -128,6 +128,8 @@ int main(int argc, char **argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     expect(failures == 0, "a superseded track load delivers nothing");
+    expect(tracks.textAt(-0.001).isEmpty() && tracks.textAt(0.0) == QStringLiteral("Sidecar"),
+           "a positive delay leaves the interval before a time-zero cue empty");
     expect(tracks.textAt(1.0) == QStringLiteral("Sidecar"),
            "the sidecar's cues are the ones shown");
   }
@@ -142,6 +144,15 @@ int main(int argc, char **argv) {
     expect(tracks.updateGenerated("captions.srt",final,true)==id,
            "commit replaces source without duplicate or selection change");
     expect(tracks.sources().size()==1 && tracks.textAt(1)=="Final.", "atomic committed cue swap");
+    const auto generated = *tracks.find(id);
+    wam::qt::SubtitleSources::Source external;
+    external.origin = wam::qt::SubtitleSources::Origin::External;
+    external.filePath = generated.filePath;
+    external.mpvSid = 1;
+    tracks.setEmbeddedTracks({external});
+    tracks.setActiveId(tracks.remap(generated));
+    expect(tracks.sources().size() == 1 && tracks.activeIsGenerated() &&
+               tracks.textAt(1) == "Final.", "mpv listing the caption file preserves generated cues");
     tracks.setActiveId(-1);
     expect(!tracks.activeIsGenerated(), "Off suppresses live captions");
     tracks.clear();
@@ -187,6 +198,55 @@ int main(int argc, char **argv) {
   }
   expect(std::setlocale(LC_NUMERIC, "C") != nullptr,
          "LC_NUMERIC can be restored for libmpv");
+
+  {
+    QTemporaryDir dir;
+    wam::StateStore store(std::filesystem::path(dir.path().toStdString()) / "state.tsv");
+    wam::qt::AppSettings settings(store);
+    settings.setRememberVolume(true);
+    const QUrl next = QUrl::fromLocalFile(dir.filePath("next.mkv"));
+    wam::FileMemory memory;
+    memory.volume = 42;
+    settings.rememberFileMemory(next, memory);
+    wam::qt::PlayerController controller;
+    controller.bindSettings(settings);
+    controller.setMuted(true);
+    expect(wam::qt::PlayerControllerTestAccess::provisionRuntime(controller) &&
+               controller.open(next) && nearlyEqual(controller.volume(), 0.42) &&
+               controller.muted(), "recalling the incoming gain preserves window mute");
+  }
+  {
+    using Access = wam::qt::PlayerControllerTestAccess;
+    wam::qt::PlayerController controller;
+    Access::setSource(controller, QUrl("wam-test://loop"));
+    Access::setCachedTransportState(controller, 3.0, false, false, false);
+    EXPECT(controller.cycleAbLoop() == 1);
+    Access::publishNativeMainPosition(controller, 5.0);
+    int seeks = 0;
+    QObject::connect(&controller, &wam::qt::PlayerController::seekRequested, [&] { ++seeks; });
+    EXPECT(controller.cycleAbLoop() == 2);
+    Access::publishNativeMainPosition(controller, 5.04);
+    expect(seeks == 1 && controller.playing(), "setting B in forward playback starts the loop");
+  }
+  {
+    using Access = wam::qt::PlayerControllerTestAccess;
+    wam::qt::PlayerController controller;
+    REQUIRE(Access::initializeEngine(controller));
+    auto *tracks = controller.findChild<wam::qt::SubtitleSources *>();
+    REQUIRE(tracks);
+    wam::qt::SubtitleSources::Source bitmap;
+    bitmap.mpvSid = 1;
+    bitmap.bitmapCodec = wam::media::subtitles::BitmapCodec::HdmvPgs;
+    tracks->setEmbeddedTracks({bitmap});
+    controller.selectSubtitleTrack(tracks->sources().front().id);
+    auto *handle = Access::core(controller)->handle();
+    REQUIRE(readFlag(handle, "sub-visibility"));
+    auto cues = std::make_shared<const std::vector<wam::media::subtitles::Cue>>(
+        std::vector<wam::media::subtitles::Cue>{{0, 2000000000, "Generated"}});
+    controller.selectSubtitleTrack(tracks->updateGenerated("captions.srt", cues, true));
+    expect(controller.subtitleText() == "Generated" && !readFlag(handle, "sub-visibility"),
+           "generated captions take over from the mpv bitmap compositor");
+  }
 
   {
     wam::qt::PlayerController controller;
@@ -288,6 +348,16 @@ int main(int argc, char **argv) {
            "initial property events preserve cached captions");
     expect(!controller.preservePitch(),
            "initial property events preserve cached pitch correction");
+
+    // While native owns playback the retained mpv core has its old settings.
+    int unmuted = 0;
+    double oldGain = 100.0;
+    expect(mpv_set_property(handle, "mute", MPV_FORMAT_FLAG, &unmuted) >= 0 &&
+               mpv_set_property(handle, "volume", MPV_FORMAT_DOUBLE, &oldGain) >= 0,
+           "seed the previous mpv session");
+    expect(wam::qt::PlayerControllerTestAccess::initializeEngine(controller) &&
+               readFlag(handle, "mute") && nearlyEqual(readDouble(handle, "volume"), 37.0),
+           "reusing the fallback core restores the window mute and gain before playback");
   }
 
   {

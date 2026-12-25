@@ -52,10 +52,18 @@ void PlayerController::captureScreenshot(bool copy) {
           .arg(QCoreApplication::applicationPid())
           .arg(reinterpret_cast<quintptr>(this), 0, 16));
   QFile::remove(staging);
+  // mpv's screenshot carries the vf chain (the flips) but neither the file's
+  // rotation metadata nor video-rotate, both applied only at output, and an
+  // HDR frame is still PQ or HLG. All of it is this frame's, not the reply's.
+  // Read before the request: a synchronous read while mpv takes the picture
+  // can wait on the render thread.
+  const int turn = (static_cast<int>(mpv_.intProperty("video-dec-params/rotate").value_or(0)) +
+                    video_rotation_) % 360;
+  const bool hlg = mpv_.stringProperty("video-params/gamma").value_or(QString()) == QLatin1String("hlg");
   const std::uint64_t id = mpv_.requestScreenshot(staging);
   if (id == 0)
     return setLastNotice(verb + QStringLiteral(": the player did not accept the request"));
-  pending_screenshot_ = PendingScreenshot{id, staging, copy, media_title_, position_};
+  pending_screenshot_ = PendingScreenshot{id, staging, copy, media_title_, position_, turn, video_hdr_, hlg};
   QTimer::singleShot(kMpvScreenshotTimeoutMilliseconds, this, [this, id] {
     if (pending_screenshot_ && pending_screenshot_->id == id)
       mpvScreenshotFinished(id, -1);
@@ -71,20 +79,14 @@ void PlayerController::mpvScreenshotFinished(std::uint64_t id, int error) {
   if (error >= 0)
     image.load(pending.staging, "PNG");
   QFile::remove(pending.staging);
-  // mpv's screenshot carries the vf chain (the flips) but neither the file's
-  // rotation metadata nor video-rotate, both applied only at output: turn it
-  // here, as the window shows it.
-  const int turn = (static_cast<int>(mpv_.intProperty("video-dec-params/rotate").value_or(0)) +
-                    video_rotation_) % 360;
-  if (!image.isNull() && turn % 90 == 0 && turn != 0)
-    image = image.transformed(QTransform().rotate(turn));
+  if (!image.isNull() && pending.turn % 90 == 0 && pending.turn != 0)
+    image = image.transformed(QTransform().rotate(pending.turn));
   // mpv writes an HDR frame as a high-bit-depth PNG still in its PQ/HLG
   // BT.2020 encoding. Converted here to 8-bit sRGB through Qt's colour
   // management, so a screenshot is SDR sRGB on both routes (the native route
   // tone-maps with Core Image).
-  if (!image.isNull() && video_hdr_) {
-    const bool hlg = mpv_.stringProperty("video-params/gamma").value_or(QString()) == QLatin1String("hlg");
-    image.setColorSpace(QColorSpace(hlg ? QColorSpace::Bt2100Hlg : QColorSpace::Bt2100Pq));
+  if (!image.isNull() && pending.hdr) {
+    image.setColorSpace(QColorSpace(pending.hlg ? QColorSpace::Bt2100Hlg : QColorSpace::Bt2100Pq));
     image = image.convertedToColorSpace(QColorSpace(QColorSpace::SRgb), QImage::Format_RGBA8888);
   }
   if (image.isNull())
