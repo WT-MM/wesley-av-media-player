@@ -332,8 +332,9 @@ paused.
   else (`zoomAnimationSeconds()`, asserted by `accessibility_contrast`), but
   `ui_fill` exercises the animated resize and restore with the test window
   parked. Its real on-screen placement is unverified.
-* Bitmap subtitle scale and opacity follow the caption style but no test
-  renders a PGS/VobSub cue (no synthetic encoder for them here).
+* Bitmap subtitle scale and opacity follow the caption style, which no test
+  checks: `ui_bitmaptransform` and `ui_trackmatrix` draw a PGS cue in the
+  default style only, and nothing draws a VobSub one.
 * The kept-in-tree factory and the `AXValueDescription` hook both depend on
   Qt internals (private header; Cocoa bridge class and ivar names). The hook
   checks and stands down; the factory is compiled against the Qt it ships
