@@ -29,12 +29,14 @@ void PlayerController::rotateVideo(int quarterTurns) {
   applyMpvVideoTransform();
   publishVideoDisplaySize();
   emit videoTransformChanged();
+  emit exportStreamCopiesChanged();
 }
 
 void PlayerController::flipVideo(bool horizontal) {
   (horizontal ? video_flip_h_ : video_flip_v_) = !(horizontal ? video_flip_h_ : video_flip_v_);
   applyMpvVideoTransform();
   emit videoTransformChanged();
+  emit exportStreamCopiesChanged();
 }
 
 void PlayerController::resetVideoTransform() {
@@ -46,6 +48,7 @@ void PlayerController::resetVideoTransform() {
   applyMpvVideoTransform();
   publishVideoDisplaySize();
   emit videoTransformChanged();
+  emit exportStreamCopiesChanged();
 }
 
 void PlayerController::setDeinterlace(bool enabled) {

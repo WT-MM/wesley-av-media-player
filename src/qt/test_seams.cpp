@@ -1201,6 +1201,30 @@ constexpr Verb kVerbs[] = {
            .add("mpv", QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(mpv)).toJson(QJsonDocument::Compact)),
                 QJsonObject::fromVariantMap(mpv));
      }},
+    // crop:<i>:<x>:<y>:<width>:<height>: what dragging the rectangle stores.
+    {QLatin1StringView("crop"), [](const VerbContext &c) {
+       if (PlayerWindow *window = c.window())
+         window->controller()->setCrop(c.number(2), c.number(3), c.number(4), c.number(5));
+     }},
+    // quickedit:<i>[:<function>[:<0|1>]]: call one of Main.qml's Quick Edit
+    // functions, then report what the sheet and an export would work from.
+    {QLatin1StringView("quickedit"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       const QByteArray function = c.fields.value(2).toLatin1();
+       if (!function.isEmpty() && c.fields.size() > 3)
+         QMetaObject::invokeMethod(window->qmlRoot(), function.constData(),
+                                   Q_ARG(QVariant, QVariant(c.fields.value(3) == QLatin1String("1"))));
+       else if (!function.isEmpty())
+         QMetaObject::invokeMethod(window->qmlRoot(), function.constData());
+       const PlayerController *player = window->controller();
+       Report(QLatin1StringView("QUICKEDIT"))
+           .add("open", window->qmlRoot()->property("quickEditOpen").toBool())
+           .add("cropping", window->qmlRoot()->property("cropMode").toBool())
+           .add("crop", player->cropActive())
+           .add("cropx", player->property("cropX").toDouble())
+           .add("copies", player->exportStreamCopies());
+     }},
     // pinch:<i>:<scale>: a trackpad pinch over the picture, as the Cocoa
     // plugin delivers one (BeginNativeGesture, ZoomNativeGesture steps that
     // multiply to <scale>, EndNativeGesture), then what the window did.

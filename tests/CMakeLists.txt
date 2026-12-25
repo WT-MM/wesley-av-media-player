@@ -651,6 +651,19 @@ if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE)
   endif()
   add_test(NAME export_duration COMMAND wam_export_integration_test
     "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}")
+  if(APPLE)
+    add_executable(wam_export_output_test export_output_test.cpp)
+    target_link_libraries(wam_export_output_test PRIVATE
+      wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+    foreach(export_case IN ITEMS cut_short trim_markers variable_rate audio_gap
+                                 silence tracks chapters turned oversized
+                                 cover_art surround stalled file_type
+                                 failures copy_note gif_shape)
+      add_test(NAME export_${export_case} COMMAND wam_export_output_test
+        "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}" ${export_case})
+      set_tests_properties(export_${export_case} PROPERTIES TIMEOUT 300)
+    endforeach()
+  endif()
 endif()
 
 if(APPLE)
@@ -1450,7 +1463,7 @@ endif()
 # Play queue: folder auto-advance across routes, repeat, next/previous/Up Next
 # and multi-file drops (src/qt/play_queue_controller.hpp).
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
-  foreach(ui_case queue repeat queuenav queuefinder queuefolderreplace queuerecalltoggle nowplaying nowplayingfailed float recent queuepanel queueremember queuequit subappearance rotate bitmaptransform pinch)
+  foreach(ui_case queue repeat queuenav queuefinder queuefolderreplace queuerecalltoggle nowplaying nowplayingfailed float recent queuepanel queueremember queuequit subappearance rotate bitmaptransform pinch quickedit)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

@@ -5,9 +5,11 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <optional>
 #include <sstream>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <variant>
@@ -383,8 +385,11 @@ int runWindowsChild(const detail::CancellationFlag& cancellation,
   return cancellation_started ? 130 : static_cast<int>(exit_code);
 }
 
+// Nothing is captured here yet: `output` stays empty.
 int runProcessCommand(const detail::CancellationFlag& cancellation,
-                      const ProcessCommand& command) {
+                      const ProcessCommand& command,
+                      std::string* /*output*/ = nullptr,
+                      const std::function<bool()>& /*stop*/ = {}) {
   if (command.executable.empty()) return ERROR_FILE_NOT_FOUND;
   const auto executable = resolveWindowsExecutable(command.executable);
   std::wstring command_line = quoteWindowsArgument(executable.wstring());
@@ -399,8 +404,27 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
 
 #else
 
+// Appends what is waiting in a nonblocking pipe, keeping the last megabyte.
+void drainPipe(int pipe, std::string& output) {
+  constexpr std::size_t kMaximumOutput = 1 << 20;
+  std::array<char, 4096> buffer;
+  for (;;) {
+    const ssize_t count = read(pipe, buffer.data(), buffer.size());
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) return;
+    output.append(buffer.data(), static_cast<std::size_t>(count));
+    if (output.size() > 2 * kMaximumOutput)
+      output.erase(0, output.size() - kMaximumOutput);
+  }
+}
+
+// Runs one tool to its end. With `output`, everything it printed (both
+// streams) is collected there; otherwise it inherits this process's streams.
+// `stop`, polled throughout, ends the tool when it returns true.
 int runProcessCommand(const detail::CancellationFlag& cancellation,
-                      const ProcessCommand& command) {
+                      const ProcessCommand& command,
+                      std::string* output = nullptr,
+                      const std::function<bool()>& stop = {}) {
   if (cancellation.requested()) return 130;
   if (command.executable.empty()) return ENOENT;
 
@@ -414,10 +438,27 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
   for (auto& value : storage) arguments.push_back(value.data());
   arguments.push_back(nullptr);
 
+  struct Pipe {
+    int ends[2] = {-1, -1};
+    ~Pipe() {
+      for (const int end : ends)
+        if (end >= 0) close(end);
+    }
+  } captured;
+  if (output && (pipe(captured.ends) != 0 ||
+                 fcntl(captured.ends[0], F_SETFL, O_NONBLOCK) != 0))
+    return errno ? errno : 1;
+
   const pid_t child = fork();
   if (child < 0) return errno ? errno : 1;
   if (child == 0) {
     if (setpgid(0, 0) != 0) _exit(125);
+    if (output) {
+      dup2(captured.ends[1], STDOUT_FILENO);
+      dup2(captured.ends[1], STDERR_FILENO);
+      close(captured.ends[0]);
+      close(captured.ends[1]);
+    }
     execvp(arguments.front(), arguments.data());
     _exit(errno == ENOENT ? 127 : 126);
   }
@@ -436,9 +477,13 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
     }
     int operator()(const ChildLost& lost) const { return lost.error; }
   };
-  return std::visit(
-      ExportExitCode{cancellation},
-      superviseChildGroup(child, cancellation, kGracefulShutdownTimeout, {}));
+  const auto outcome = superviseChildGroup(
+      child, cancellation, kGracefulShutdownTimeout, [&] {
+        if (output) drainPipe(captured.ends[0], *output);
+        return stop && stop();
+      });
+  if (output) drainPipe(captured.ends[0], *output);
+  return std::visit(ExportExitCode{cancellation}, outcome);
 }
 
 #endif
@@ -544,11 +589,24 @@ const char* exportFormatExtension(ExportFormat format) {
 
 bool exportUsesStreamCopy(const EditOptions& options) {
   if (options.format != ExportFormat::MkvCopy) return false;
-  // Copying never decodes, so it can neither retime nor crop. There is no
-  // partial version of this: either both are absent and the export is a pure
-  // remux, or the request needs pixels and a re-encode is the honest answer.
+  // Copying never decodes, so it can neither retime nor change the picture.
+  // There is no partial version of this: either nothing is asked for and the
+  // export is a pure remux, or the request needs pixels and a re-encode is the
+  // honest answer.
   if (std::abs(options.speed - 1.0) > 1e-9) return false;
-  return !options.crop.active();
+  return !options.crop.active() && options.rotation == 0 &&
+         !options.flip_horizontal && !options.flip_vertical;
+}
+
+int exportMaximumSide(const EditOptions& options) {
+#ifdef __APPLE__
+  if (options.format == ExportFormat::Mp4H264 ||
+      (options.format == ExportFormat::MkvCopy && !exportUsesStreamCopy(options)))
+    return 4096;
+#else
+  (void)options;
+#endif
+  return 0;
 }
 
 std::string cropFilter(const CropRect& crop) {
@@ -576,36 +634,208 @@ std::string cropFilter(const CropRect& crop) {
   return filter.str();
 }
 
+ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
+                                    const EditOptions& o) {
+  // Lists the video packets from the keyframe before In up to In, without
+  // decoding any.
+  ProcessCommand command;
+  command.executable = ffmpeg;
+  command.arguments = {"-hide_banner", "-nostats", "-nostdin"};
+  if (o.in_seconds > 0.001)
+    command.arguments.insert(command.arguments.end(),
+                             {"-ss", formatNumber(o.in_seconds)});
+  command.arguments.insert(command.arguments.end(),
+                           {"-t", "0.001", "-i", pathArgument(o.input), "-map",
+                            "0:V:0?", "-c", "copy", "-f", "framecrc", "-"});
+  return command;
+}
+
+ExportSource parseExportSource(const std::string& printed) {
+  ExportSource source;
+  // "#tb 0: 1/600", then one "stream, dts, pts, duration, size, crc" line per
+  // packet. In is time zero.
+  long tb_num = 0, tb_den = 0;
+  std::optional<long long> shown;
+  // Before that, "  Stream #0:3[0x4](eng): Subtitle: mov_text (tx3g / ...)"
+  // for each track, up to the description of the output.
+  bool input = true;
+  const auto keep = [](std::vector<ExportSource::Track>& tracks, int index,
+                       const std::string& line, std::size_t codec) {
+    // A transport stream prints a track once for each program it is in.
+    for (const auto& track : tracks)
+      if (track.index == index) return;
+    tracks.push_back(
+        {index, line.substr(codec, line.find_first_of(" ,", codec) - codec)});
+  };
+  std::istringstream lines(printed);
+  for (std::string line; std::getline(lines, line);) {
+    if (line.starts_with("Output #")) input = false;
+    int index = 0;
+    if (input && std::sscanf(line.c_str(), " Stream #0:%d", &index) == 1) {
+      if (const auto at = line.find(": Audio: "); at != std::string::npos)
+        keep(source.audio, index, line, at + 9);
+      else if (const auto at = line.find(": Subtitle: "); at != std::string::npos)
+        keep(source.subtitles, index, line, at + 12);
+    }
+    std::sscanf(line.c_str(), "#tb 0: %ld/%ld", &tb_num, &tb_den);
+    long long dts = 0, pts = 0;
+    if (std::sscanf(line.c_str(), "0, %lld, %lld,", &dts, &pts) == 2 &&
+        pts <= 0 && (!shown || pts > *shown))
+      shown = pts;
+  }
+  if (shown && tb_num > 0 && tb_den > 0)
+    source.picture_lead = -static_cast<double>(*shown) * tb_num / tb_den;
+  return source;
+}
+
+namespace {
+
+// The picture as it is on screen: turned, mirrored, then cropped. FFmpeg has
+// already applied the rotation stored in the file. Each filter ends in ','.
+std::string pictureShape(const EditOptions& o) {
+  std::string chain;
+  switch (o.rotation) {
+    case 90: chain = "transpose=clock,"; break;
+    case 180: chain = "hflip,vflip,"; break;
+    case 270: chain = "transpose=cclock,"; break;
+    default: break;
+  }
+  if (o.flip_horizontal) chain += "hflip,";
+  if (o.flip_vertical) chain += "vflip,";
+  const std::string crop = cropFilter(o.crop);
+  return chain + (crop.empty() ? "" : crop + ",");
+}
+
+// How a subtitle track goes into Matroska: as it is, converted to plain text
+// with its times, or (empty) not at all.
+const char* matroskaSubtitleCodec(const std::string& codec) {
+  for (const char* held : {"ass", "ssa", "subrip", "text", "webvtt",
+                           "dvd_subtitle", "dvb_subtitle", "hdmv_pgs_subtitle",
+                           "hdmv_text_subtitle"})
+    if (codec == held) return "copy";
+  for (const char* text : {"mov_text", "eia_608", "ttml"})
+    if (codec == text) return "srt";
+  return "";
+}
+
+// Recent iPhones record spatial audio (apple_apac) beside the ordinary track,
+// and Matroska has no name for it. "none" is a track FFmpeg does not know.
+bool matroskaHoldsAudio(const std::string& codec) {
+  return codec != "apple_apac" && codec != "none";
+}
+
+// "1 audio track and 2 subtitle tracks", or empty when a copy keeps them all.
+std::string tracksACopyLeavesOut(const ExportSource& source) {
+  const auto counted = [](std::ptrdiff_t count, const char* kind) {
+    return count == 0 ? std::string()
+                      : std::to_string(count) + " " + kind +
+                            (count == 1 ? " track" : " tracks");
+  };
+  const std::string audio = counted(
+      std::count_if(source.audio.begin(), source.audio.end(),
+                    [](const auto& t) { return !matroskaHoldsAudio(t.codec); }),
+      "audio");
+  const std::string subtitles = counted(
+      std::count_if(
+          source.subtitles.begin(), source.subtitles.end(),
+          [](const auto& t) { return !*matroskaSubtitleCodec(t.codec); }),
+      "subtitle");
+  return audio + (audio.empty() || subtitles.empty() ? "" : " and ") + subtitles;
+}
+
+// Everything the picture needs before it is cropped or scaled: source time
+// zero is `lead` seconds before In.
+//
+// The trims are absolute. FFmpeg's own -t counts from the first frame it
+// sees, so a selection whose first new frame comes late would run past Out.
+//
+// The last picture is held to Out. Without that a clip ends at its last
+// frame's timestamp, and a still stretch before Out is lost from a file with
+// no audio. FFmpeg reports the end of the stream at the time of the frame
+// that was cut off, so tpad's one cloned frame says whether the source went
+// on; it is placed one frame before Out, or dropped by the second trim when
+// a real frame is already there.
+std::string pictureTiming(double window, double lead, double speed) {
+  std::ostringstream chain;
+  if (window > 0.0) {
+    const std::string end = formatNumber(window + lead);
+    const std::string last =
+        "(" + end + "-if(isnan(FR)\\,0.04\\,1/FR)*" + formatNumber(speed) + ")";
+    chain << "trim=end=" << end << ",setpts=if(gte(T\\," << end
+          << "-0.0005)*gt(" << last << "-PREV_INT\\,0.002)\\," << last
+          << "/TB\\,PTS),tpad=stop=1:stop_mode=clone,trim=end=" << end << ',';
+  }
+  return chain.str();
+}
+
+// Retimes the picture. Time zero stays In rather than the first frame, so a
+// picture that starts later than the sound still does.
+std::string pictureRetime(double lead, double speed) {
+  if (lead <= 0.0) return "setpts=PTS/" + formatNumber(speed);
+  return "setpts=max(PTS-" + formatNumber(lead) + "/TB\\,0)/" +
+         formatNumber(speed);
+}
+
+// FFmpeg 9.1's AAC encoder can spin for ever on a mono track that falls to
+// digital silence, and the export then never ends. An offset 100 dB below
+// full scale, which nobody can hear, keeps it off that path.
+constexpr char kNeverQuiteSilent[] = ",dcshift=shift=0.00001";
+
+// The Opus encoder takes these layouts and refuses others with as many
+// channels, such as the 5.1(side) every AC-3 film has.
+constexpr char kOpusLayouts[] = ",aformat=channel_layouts=7.1|5.1|stereo|mono";
+
+// Everything the sound needs before it is retimed: the part from In to Out,
+// with silence where it starts late or has a gap. The speed filters join what
+// is on either side of a gap and leave a late start unscaled.
+std::string soundTiming(double window, double lead) {
+  std::string chain;
+  if (lead > 0.0) chain += "asetpts=PTS-" + formatNumber(lead) + "/TB,";
+  chain += "aresample=async=1:first_pts=0,";
+  if (window > 0.0) chain += "atrim=end=" + formatNumber(window) + ",";
+  return chain;
+}
+
+}  // namespace
+
 ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
-                                  const EditOptions& o) {
+                                  const EditOptions& o,
+                                  const ExportSource& source) {
   const double speed = std::clamp(o.speed, 0.0625, 16.0);
   const bool copy = exportUsesStreamCopy(o);
   const bool gif = o.format == ExportFormat::Gif;
-  const std::string crop = cropFilter(o.crop);
   ProcessCommand command;
   command.executable = ffmpeg;
   auto& args = command.arguments;
-  args = {"-hide_banner", "-loglevel", "warning", "-nostdin", "-y"};
-  if (o.in_seconds > 0.001) {
+  // StallWatch reads the progress; every 5 s keeps the log of a long export
+  // small. failureReason reads the levels.
+  args = {"-hide_banner", "-loglevel", "level+warning", "-nostdin", "-y",
+          "-progress", "pipe:1", "-stats_period", "5"};
+  // A copy starts at a keyframe whatever is asked. Otherwise reading starts
+  // just before the picture showing at In, which is then held from In on.
+  const double start =
+      copy || source.picture_lead <= 0.0
+          ? o.in_seconds
+          : std::max(0.0, o.in_seconds - source.picture_lead - 0.0005);
+  const double lead = o.in_seconds - start;
+  if (start > 0.001) {
     args.emplace_back("-ss");
-    args.push_back(formatNumber(o.in_seconds));
+    args.push_back(formatNumber(start));
   }
   // `-t` is deliberately an input option. If it is placed after `-i`, FFmpeg
   // limits the already-retimed output and a 2x export reads twice as much of
   // the source as the selected trim range.
-  if (o.out_seconds > o.in_seconds + 0.001) {
-    double window = o.out_seconds - o.in_seconds;
-    if (gif) {
-      // The cap is on the GIF's own playing time, so the amount of SOURCE it
-      // may consume scales with the retime: a 2x export fits twice as much
-      // source into the same capped output.
-      window = std::min(window, kGifMaximumOutputSeconds * speed);
-    }
+  double window = std::max(0.0, o.out_seconds - o.in_seconds);
+  if (gif) {
+    // The cap is on the GIF's own playing time, so the amount of SOURCE it
+    // may consume scales with the retime: a 2x export fits twice as much
+    // source into the same capped output.
+    const double cap = kGifMaximumOutputSeconds * speed;
+    window = window > 0.0 ? std::min(window, cap) : cap;
+  }
+  if (window > 0.0) {
     args.emplace_back("-t");
-    args.push_back(formatNumber(window));
-  } else if (gif) {
-    args.emplace_back("-t");
-    args.push_back(formatNumber(kGifMaximumOutputSeconds * speed));
+    args.push_back(formatNumber(window + lead));
   }
   args.emplace_back("-i");
   args.push_back(pathArgument(o.input));
@@ -618,14 +848,15 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     // through it. `-filter_complex` and `-filter:v` are mutually exclusive,
     // which is why this branch builds the whole chain itself.
     std::ostringstream chain;
-    chain << "[0:v]";
-    if (!crop.empty()) chain << crop << ',';
-    chain << "setpts=(PTS-STARTPTS)/" << formatNumber(speed) << ','
-          << "fps=" << kGifFramesPerSecond << ','
+    chain << "[0:V:0]" << pictureTiming(window, lead, speed);
+    chain << pictureShape(o) << pictureRetime(lead, speed) << ','
+          << "fps=" << kGifFramesPerSecond << ":start_time=0,"
           // Scale AFTER the crop, never before: cropping a scaled frame would
-          // map the rectangle to the wrong source pixels. -2 keeps the aspect
-          // and lands on an even height. `min(iw,cap)` never upscales.
-          << "scale=w=min(iw\\," << kGifMaximumWidth << "):h=-2:flags=lanczos,"
+          // map the rectangle to the wrong source pixels. Few GIF viewers
+          // honour a pixel shape, so the picture is given the shape it is
+          // shown with (sar, dar), on an even height. The cap never upscales.
+          << "scale=w=min(iw*sar\\," << kGifMaximumWidth
+          << "):h=round(ow/dar/2)*2:flags=lanczos,setsar=1,"
           << "split[s0][s1];[s0]palettegen=stats_mode=diff[p];"
           << "[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle";
     args.emplace_back("-filter_complex");
@@ -635,28 +866,67 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     return command;
   }
 
-  args.insert(args.end(), {"-map", "0:v:0?", "-map", "0:a:0?"});
+  // V is video without cover art, which MP4 refuses as a picture track.
+  args.insert(args.end(), {"-map", "0:V:0?"});
+
+  // Chapters keep the source's length and spacing unless FFmpeg cuts them at
+  // an output -t, and in MP4 they are a track, so a five second clip of a film
+  // reported the film's length. FFmpeg counts them from where reading starts
+  // and never retimes them: when that is not In at 1x, they are dropped.
+  const auto endOutput = [&](bool chapters_fit) {
+    if (window > 0.0) args.insert(args.end(), {"-t", formatNumber(window / speed)});
+    if (!chapters_fit) args.insert(args.end(), {"-map_chapters", "-1"});
+  };
 
   if (copy) {
+    const auto map = [&args](int index) {
+      args.insert(args.end(), {"-map", "0:" + std::to_string(index)});
+    };
+    if (source.audio.empty()) args.insert(args.end(), {"-map", "0:a?"});
+    for (const auto& track : source.audio)
+      if (matroskaHoldsAudio(track.codec)) map(track.index);
+    std::vector<std::string> subtitle_codecs;
+    for (const auto& track : source.subtitles) {
+      const std::string codec = matroskaSubtitleCodec(track.codec);
+      if (codec.empty()) continue;
+      map(track.index);
+      subtitle_codecs.insert(
+          subtitle_codecs.end(),
+          {"-c:s:" + std::to_string(subtitle_codecs.size() / 2), codec});
+    }
+    // Attachments are the fonts styled subtitles are drawn with.
+    args.insert(args.end(), {"-map", "0:t?"});
     // A pure remux: no filters (they would require decoding), no pixel format,
     // no encoder settings. The trim's IN point snaps back to the nearest
     // keyframe because a copied stream must begin on one -- surfaced in the
     // Quick Edit sheet, not swallowed here.
     args.insert(args.end(), {"-c", "copy"});
+    args.insert(args.end(), subtitle_codecs.begin(), subtitle_codecs.end());
+    // Input -t stops reading at Out, but a caption that is up at Out still
+    // lasts as long as it did, and the file would report that length.
+    if (window > 0.0 && !subtitle_codecs.empty())
+      args.insert(args.end(), {"-bsf:s", "setts=duration=min(DURATION\\,max(0\\," +
+                                             formatNumber(window) + "/TB-PTS))"});
+    endOutput(start <= 0.001);
     args.push_back(pathArgument(o.output));
     return command;
   }
+  args.insert(args.end(), {"-map", "0:a:" + std::to_string(o.audio_track) + "?"});
 
   args.emplace_back("-filter:v");
   // Crop BEFORE anything that changes geometry. Nothing here scales, but the
   // ordering is the rule the GIF branch also follows and the one a future
   // scale step must not break.
-  args.push_back(crop.empty()
-                     ? "setpts=(PTS-STARTPTS)/" + formatNumber(speed)
-                     : crop + ",setpts=(PTS-STARTPTS)/" + formatNumber(speed));
+  args.push_back(pictureTiming(window, lead, speed) + pictureShape(o) +
+                 pictureRetime(lead, speed));
   args.emplace_back("-filter:a");
-  args.push_back(o.preserve_pitch ? atempoFilter(speed)
-                                  : varispeedFilter(speed));
+  args.push_back(soundTiming(window, lead) +
+                 (o.preserve_pitch ? atempoFilter(speed)
+                                   : varispeedFilter(speed)) +
+                 (o.format == ExportFormat::WebmVp9 ? kOpusLayouts
+                                                    : kNeverQuiteSilent));
+  // A picture held from well before In moves the start of reading.
+  endOutput(std::abs(speed - 1.0) <= 1e-9 && lead < 0.1);
 
   switch (o.format) {
     case ExportFormat::Mp4Hevc:
@@ -679,7 +949,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
       args.insert(args.end(), {"-c:a", "libopus", "-b:a", "128k"});
       break;
     case ExportFormat::MkvCopy:
-      // MkvCopy that reached here needs pixels (a retime or a crop), so it is
+      // MkvCopy that reached here needs pixels (exportUsesStreamCopy), so it is
       // an MKV RE-ENCODE. Same video settings as the default preset; Matroska
       // takes AAC happily and has no faststart concept.
       args.insert(args.end(), {"-c:v", "h264_videotoolbox", "-allow_sw", "1",
@@ -845,9 +1115,200 @@ void removeExportStagingFile(const std::filesystem::path& staging) noexcept {
   std::filesystem::remove(staging, ignored);
 }
 
+namespace {
+
+// "1:02:03" / "2:03", rounded down like the sheet's own times.
+std::string clockTime(double seconds) {
+  const long total = static_cast<long>(std::max(0.0, seconds));
+  char text[32];
+  if (total >= 3600)
+    std::snprintf(text, sizeof(text), "%ld:%02ld:%02ld", total / 3600,
+                  total / 60 % 60, total % 60);
+  else
+    std::snprintf(text, sizeof(text), "%ld:%02ld", total / 60, total % 60);
+  return text;
+}
+
+// The container duration in the text `ffmpeg -i` prints, or -1.
+double printedDuration(const std::string& text) {
+  int hours = 0, minutes = 0;
+  double seconds = 0.0;
+  const auto at = text.find("Duration: ");
+  if (at == std::string::npos ||
+      std::sscanf(text.c_str() + at, "Duration: %d:%d:%lf", &hours, &minutes,
+                  &seconds) != 3)
+    return -1.0;
+  return hours * 3600.0 + minutes * 60.0 + seconds;
+}
+
+// Runs one export and judges it by the file it wrote. FFmpeg exits 0 when the
+// source stops early (a pulled drive, a cut-short download): it closes the
+// output with whatever it had read. -xerror is not the answer to that. It
+// also refuses a source with a single damaged packet, which exports at full
+// length today, and it still misses a cut-short Matroska, AVI or MP3.
+// Notices an export that has stopped getting anywhere: none of FFmpeg's own
+// counts move, and nothing is written (moving an MP4's index to the front at
+// the end only does that).
+class StallWatch {
+ public:
+  StallWatch(std::filesystem::path file, std::chrono::seconds limit)
+      : file_(std::move(file)), limit_(limit) {}
+
+  bool stalled(const std::string& log) {
+    const auto now = std::chrono::steady_clock::now();
+    // A gap between two polls is the Mac asleep, not the encoder idle.
+    idle_ += std::min<std::chrono::steady_clock::duration>(
+        now - last_poll_, std::chrono::seconds(1));
+    last_poll_ = now;
+    if (now < next_look_) return stalled_;
+    next_look_ = now + std::chrono::milliseconds(500);
+    std::string mark;
+    for (const char* count : {"\nframe=", "\ntotal_size=", "\nout_time_us="}) {
+      const auto at = log.rfind(count);
+      if (at != std::string::npos)
+        mark += log.substr(at, log.find('\n', at + 1) - at);
+    }
+    std::error_code error;
+    const auto written = std::filesystem::last_write_time(file_, error);
+    if (mark != mark_ || written != written_) {
+      mark_ = std::move(mark);
+      written_ = written;
+      idle_ = {};
+    }
+    return stalled_ = idle_ >= limit_;
+  }
+  bool stalled() const { return stalled_; }
+
+ private:
+  const std::filesystem::path file_;
+  const std::chrono::seconds limit_;
+  std::chrono::steady_clock::time_point last_poll_ = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::time_point next_look_{};
+  std::chrono::steady_clock::duration idle_{};
+  std::filesystem::file_time_type written_{};
+  std::string mark_;
+  bool stalled_ = false;
+};
+
+// Why an export failed, for a person, from what FFmpeg printed. Empty when it
+// printed no error.
+std::string failureReason(const std::string& log, ExportFormat format) {
+  if (log.find("No space left on device") != std::string::npos)
+    return "The disk is full, so the export was not saved. Free some space, or "
+           "choose another disk, then export again.";
+  if (format == ExportFormat::Gif &&
+      log.find("matches no streams") != std::string::npos)
+    return "This file has no video to make a GIF from.";
+  if (log.find("Error opening input") != std::string::npos)
+    return "The source could not be opened for export. Check that its drive is "
+           "connected and that the file is complete.";
+  // The first error is the cause and the rest follow from it:
+  // "[libopus @ 0x1] [error] Invalid channel layout ...".
+  std::istringstream lines(log);
+  for (std::string line; std::getline(lines, line);) {
+    for (const std::string_view level : {"[error] ", "[fatal] "}) {
+      const auto at = line.find(level);
+      if (at != std::string::npos)
+        return "The export failed, and nothing was saved. FFmpeg reported: " +
+               line.substr(at + level.size(), 300);
+    }
+  }
+  return {};
+}
+
+int runExport(const detail::CancellationFlag& cancellation,
+              const std::filesystem::path& ffmpeg, const EditOptions& options,
+              std::string& message) {
+  ExportSource source;
+  const bool copy = exportUsesStreamCopy(options);
+  if (copy || options.in_seconds > 0.001) {
+    std::string printed;
+    runProcessCommand(cancellation, inspectExportProcess(ffmpeg, options),
+                      &printed);
+    source = parseExportSource(printed);
+  }
+  std::string log;
+  StallWatch watch(options.output, options.stall_limit);
+  const int code = runProcessCommand(
+      cancellation, buildExportProcess(ffmpeg, options, source), &log,
+      [&] { return watch.stalled(log); });
+  if (watch.stalled() && !cancellation.requested()) {
+    message =
+        "The export stopped making progress, so it was ended and nothing was "
+        "saved. Try another format: WebM uses different encoders.";
+    return 1;
+  }
+  if (code != 0) {
+    message = failureReason(log, options.format);
+    return code;
+  }
+#ifndef _WIN32  // No captured output there yet, so nothing to judge by.
+  std::string reopened;
+  // Exits 1 for want of an output file; what it prints is the answer.
+  runProcessCommand(cancellation,
+                    {ffmpeg, {"-hide_banner", "-nostdin", "-i",
+                              pathArgument(options.output)}},
+                    &reopened);
+  if (cancellation.requested()) return 130;
+  const double length = printedDuration(reopened);
+  if (length <= 0.0) {
+    message = "The exported file has no playable content, so it was not saved.";
+    return 1;
+  }
+  const double speed = std::clamp(options.speed, 0.0625, 16.0);
+  double expected = std::max(0.0, options.out_seconds - options.in_seconds) / speed;
+  if (options.format == ExportFormat::Gif)
+    expected = std::min(expected, kGifMaximumOutputSeconds);
+  const bool read_failed =
+      log.find("Error during demuxing") != std::string::npos ||
+      log.find("File ended prematurely") != std::string::npos;
+  // A bare AAC, AC-3 or MP3 stream does not state its length, so the player's
+  // was a guess too and falling short of it proves nothing.
+  const bool guessed =
+      log.find("Estimating duration from bitrate") != std::string::npos;
+  // Containers round their length and their tracks rarely end together, so a
+  // small shortfall alone means nothing.
+  const double tolerance =
+      read_failed ? 0.25 : std::clamp(expected * 0.01, 1.0, 5.0);
+  if (expected > 0.0 && !guessed ? length < expected - tolerance : read_failed) {
+    const std::string reached =
+        clockTime(options.in_seconds + length * speed);
+    message = "The source could not be read past " + reached +
+              ", so the export was not saved. Check that its drive is "
+              "connected and that the file is complete, or set Out before " +
+              reached + " to export the part that can be read.";
+    return 1;
+  }
+#endif
+  if (const std::string lost = tracksACopyLeavesOut(source); copy && !lost.empty())
+    message = lost + " could not be kept in an MKV file.";
+  return 0;
+}
+
+}  // namespace
+
 BackgroundJob::~BackgroundJob() {
   cancel();
   wait();
+}
+
+bool BackgroundJob::startExport(std::string label, std::filesystem::path ffmpeg,
+                                EditOptions options) {
+  return startWorker(
+      std::move(label),
+      [this, ffmpeg = std::move(ffmpeg), options = std::move(options)](
+          const detail::CancellationFlag& cancellation) {
+        std::string message;
+        const int code = runExport(cancellation, ffmpeg, options, message);
+        std::lock_guard lock(label_mutex_);
+        message_ = std::move(message);
+        return code;
+      });
+}
+
+std::string BackgroundJob::message() const {
+  std::lock_guard lock(label_mutex_);
+  return message_;
 }
 
 bool BackgroundJob::start(std::string label, ProcessCommand command) {
@@ -874,6 +1335,7 @@ bool BackgroundJob::startWorker(
   {
     std::lock_guard lock(label_mutex_);
     label_ = std::move(label);
+    message_.clear();
   }
   state_.store(State::Running, std::memory_order_release);
   try {
@@ -919,6 +1381,7 @@ void BackgroundJob::reset() {
   exit_code_ = -1;
   std::lock_guard lock(label_mutex_);
   label_.clear();
+  message_.clear();
 }
 
 static std::filesystem::path executablePath(const char* argv0) {

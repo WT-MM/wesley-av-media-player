@@ -47,7 +47,15 @@ ApplicationWindow {
         // different shape, so the starting rectangle still says "the whole
         // picture, roughly".
         if (enabled && !root.controller.cropActive)
-            root.controller.setCrop(0.1, 0.1, 0.8, 0.8);
+            root.controller.setCrop(root.startingCrop.x, root.startingCrop.y, root.startingCrop.width, root.startingCrop.height);
+    }
+    readonly property rect startingCrop: Qt.rect(0.1, 0.1, 0.8, 0.8)
+    // Left as it was put there, that rectangle is not a choice: however crop
+    // mode ends, take it away again, or the export loses every edge.
+    onCropModeChanged: {
+        const crop = root.controller;
+        if (!cropMode && [crop.cropX - startingCrop.x, crop.cropY - startingCrop.y, crop.cropWidth - startingCrop.width, crop.cropHeight - startingCrop.height].every(difference => Math.abs(difference) < 1e-6))
+            crop.resetCrop();
     }
     property bool quickEditInstantiated: false
     readonly property real quickEditWidth: Math.min(340, root.width - 24)
@@ -494,6 +502,10 @@ ApplicationWindow {
         exportDialogLoader.suggestedFile = suggestedOutputUrl("-wam" + root.exportSuffix());
         rememberDialogFocus();
         if (exportDialogLoader.item) {
+            // Not released yet since it last closed: its type is the preset's
+            // from then.
+            exportDialogLoader.item.defaultSuffix = root.exportSuffix().substring(1);
+            exportDialogLoader.item.nameFilters = [root.exportFilterLabel()];
             if (exportDialogLoader.suggestedFile.toString().length > 0)
                 exportDialogLoader.item.currentFile = exportDialogLoader.suggestedFile;
             exportDialogLoader.item.open();
