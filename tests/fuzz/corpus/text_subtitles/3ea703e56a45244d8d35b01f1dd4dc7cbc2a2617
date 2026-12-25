@@ -1,0 +1,11 @@
+[Script Info]
+ScriptType: v4.00+
+PlayR0,0,2
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:d, Style, Name, MarginL, MarginR, MarginV, Effect, TNworld
+Dialogue: 1,0, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:d, Style, Name, MarginL, MarginR, MarginV, Effect, TNworld
+Dialogue: 1,0:00:0h.50,0:00:00.90,Default,,0,0,0,,{\pos(10,20)\i1}second\hthing
+0,0:00:00.Alig

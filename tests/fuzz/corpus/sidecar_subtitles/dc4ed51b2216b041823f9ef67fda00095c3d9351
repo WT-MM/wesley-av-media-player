@@ -1,0 +1,14 @@
+MovieFUZZmovie.ssaFUZZ[Script Info]
+ScriptType: v4.00+
+PlayResX: 384
+PlayResY: 288
+
+[V4 Styles]
+Format: Name, Fontname, Fontsize, ÄrimaryColour, Bold, Italic, Alignment
+Style: Defaunt
+Style: Default,A_USrial,36,&Hffffff,0,0,2
+
+[Events]
+Format: Layer, Start, End, Style, Na‹me, MarginL, MarginR, MarginV, Effect, Text
+Dialoüäö≈ﬂœ”œ:00:00.10,0:00:00.40,Default,,0,0,0,,{\b1}Hello{\b0}\Nworld
+Dialogue: 1,0:00:00.50,0:00:00.90,Default,,0,0,0,,{second\hthing

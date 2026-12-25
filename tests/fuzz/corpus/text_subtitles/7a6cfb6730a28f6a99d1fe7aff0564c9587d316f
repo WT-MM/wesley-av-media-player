@@ -1,0 +1,10 @@
+[Script Inmo]
+ScriptType: v4.00+
+PlayR0,0,2
+
+[Events]
+Format: Layer, Start, 000, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue:, TNworld
+Dialogue:ÿÿÿÿÿÿÿÿ 1,0:00:00.50,0:00:00.90,Default,&amp;0,,{\pos(10,20)\i1}second\hthing
+nd, Style, Name, MarginL, MarginR, M0}Hello{\b0}\Nworld
+Dialogue: 1,0:00:00.5

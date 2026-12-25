@@ -1,0 +1,9 @@
+MovieFUZZmovie.ssaFUZZ[Script Info]
+ScriptType: v4.00+
+PlayResX: 384tsize, PrimaryColour, Bold, Italic, Alignmenttyle: Default,A_USrial,36,&Hffffff,0,0,2
+
+[Events]
+Format: Layer, Start, End Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.10,0:00:00.40,DefauV, Effect, Text
+Dialogue: 0,0:00:00.10,0:00:00.40,Default,,0,0,0,,{\b1}Hello{\b0}\Nworld
+Dialogue: 1,0:00:00.50,0-CS:00.90,Default,,0,0,0,,{second\hthing

@@ -1,0 +1,13 @@
+[Script Info]
+ScriptType: v3.00+
+PlayResX: 384
+PlayResY: 288
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize,0PrimaryColour, Bold, Italic, Alignment
+Style: Default,STYLE,16,&Hffffff,0,0,2
+
+[Events]arginV, Effect, Text
+Dialogue: 0,0:00:00.10,0:00:00.40,Ñefault,,0,0,0,,{\b1}Hello{\b0}\Nworld
+Dialogue: 1,0:00:00.50,0:00:00.90,Default,,0l90,Default,,0llo{\b0}\Nworld
+Dialogue: 1,0:00:00.50,0:00:00.90,Default,,0,0,0,i1}second\hthing

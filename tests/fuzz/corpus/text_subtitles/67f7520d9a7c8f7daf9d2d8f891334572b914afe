@@ -1,0 +1,10 @@
+[ScripptÄ PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP.00+
+PlayRes\bX: 192
+PlayRes!: 288
+
+[V4+ Styles]
+ormat: Name, Fontname, Fontsize, PrimaryColour, Bold, Ita0,2
+
+[Events]
+Format: Layer, Start, End, Style, Name, arginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.10,0:00:00.40,Default,,0,0,0,,{\b1}Hello{Y: 2881}second\hth,0,,{\b1}Hello{Y: 2881}second\hthing

@@ -1,0 +1,9 @@
+[ScripptÄ PPPPPPPPPPPPPPPPPPPPPPPyColour, Bold, Italic, Alignment
+Style: Default,Arial,08,&Hffffff,0,0,2
+
+[Events]
+Format: Layer, Start, End, Style, Name, arginL, MarginR, MarginV, Effect, Text
+Dialoguf,0,0,2
+
+[Events]
+Format: Layer, Start, End, Style, Name, argihthing

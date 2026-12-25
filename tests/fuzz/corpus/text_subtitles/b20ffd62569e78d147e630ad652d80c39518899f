@@ -1,0 +1,29 @@
+[pt Info]
+ScriptType: v8.00+
+PlayR0,0,2
+
+[Events]
+, Text
+Dialogue: 0,0:d, e: v4.00+
+PlayR0,0,2
+
+[Evet
+ns]Format: L Effect, Text
+Dialogue: 0,0:d, : v4.00+
+PlayR0,0,2
+
+[Evet
+ns]Format: L Effect, Text
+Dialogue: 0,0:d, e: v4.00+
+PlayR0,0,2
+
+[Evet
+ns]Format: Layer, S, ,0,0,,{\pos(10,20: v4.00+
+PlayR0,0,2
+
+[Events]
+Format: Layer, S, ,0,0,,{\po e: v4.00+
+PlayR0,0,2
+
+[Evet
+:00:00.Alig

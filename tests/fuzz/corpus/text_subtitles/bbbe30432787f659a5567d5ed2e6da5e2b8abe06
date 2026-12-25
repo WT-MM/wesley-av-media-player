@@ -1,0 +1,6 @@
+[?Scrld, Italic, Alignment
+Style: Default,Arial,16,&Hffffff,0,0,2
+
+[Events]
+Format: Layer, Star Style, N~ame, MarginL, MarginR, MarginV, Effect, Text
+Dialogueng

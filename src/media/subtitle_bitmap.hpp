@@ -103,9 +103,10 @@ struct BitmapSubtitleContent {
 // Bounds, mirroring subtitle_text.hpp's. A track exceeding either is truncated
 // at the limit rather than refused.
 inline constexpr std::size_t kMaximumBitmapCues{16'384};
-// Total decoded index-plane bytes retained for one track. A two-hour PGS track
-// of 1000x100 cues is ~1500 cues * 100 KiB = 150 MiB, so this bound is real.
-inline constexpr std::size_t kMaximumBitmapIndexBytes{192U * 1024U * 1024U};
+// Total decoded index-plane bytes retained for one track, across every PGS
+// epoch. A dense three-hour PGS track is ~3000 cues * 100 KiB = 300 MiB, so
+// this bound is real.
+inline constexpr std::size_t kMaximumBitmapIndexBytes{512U * 1024U * 1024U};
 // One cue's pixel count. 4096x2160 is beyond any real presentation graphic.
 inline constexpr std::size_t kMaximumBitmapPixels{4096U * 2160U};
 // Longest duration a cue may claim from its own payload. Both formats can

@@ -1,0 +1,18 @@
+# VobSub index file, v7
+size: 720x487
+size: 720x480
+org:00%, 100%x file, v7
+size: 720x480
+org: 0, 0
+scale: 100%, 100%
+alpha: 100%
+palette: 000e: 720x487
+size: 720x480
+org:00%, 100%x file, v7
+size: 720x480
+org: 0, 0
+scale: 100%, 100%
+a 000000, ffffff, # VobSub index file, v7
+size: 720x480
+org: 0u 0scale: 100%, 100%
+alpha:ff

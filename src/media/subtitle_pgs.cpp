@@ -387,7 +387,6 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
           // A new epoch invalidates every retained object and palette.
           objects_.clear();
           palettes_.clear();
-          indexBytes_ = 0;
         }
         if (parsed.width != 0 && parsed.height != 0) {
           content_.canvasWidth = parsed.width;

@@ -1,0 +1,12 @@
+MovieFU-CSZZmovieFUMovieFUZZmovie.ssaFUZZ[Script Info]
+ScriptType: v4.00+
+PlayResX: 384
+PlayResY: 288
+
+[V4 Styles]
+Format: Name, Fontname, Fontsize, Prim;aryColour, Bold, Italic, Alignment
+Style: Default,Arial,Zmoo16,&Hffffff,0,0,2
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 

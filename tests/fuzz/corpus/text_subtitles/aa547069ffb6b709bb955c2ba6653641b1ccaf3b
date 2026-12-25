@@ -1,0 +1,14 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 384
+PlayResY: 288
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, Bold, Italic, Alignment
+Style: Default,Arial,16,&Hffffƒ1
+00:00:00,100 --> 00:00:00,400
+<b>Hello</b> <i>world</i>
+ff,0,0,2
+
+[Events]
+Format: Layer, Start, 

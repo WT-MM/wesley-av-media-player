@@ -1,0 +1,12 @@
+[Script 0+
+PlayR0,0,2
+
+[Events]
+Format: Layer, Start, End, StyleÎß±ž’šÓßMarginL, MarginR, MarginV, Effect, Text, MarginInfo]
+ScriptType: v4.00+
+PlayR0,0,2
+
+[Events]
+Format: Layer, Start, End, StyleÎß±ž’šÓßMarginL, MarginR, MarginV, Effect, Text, MarginV, Effect, Text
+DnV, Effect, Textme,MarginL, MarginR, MarginV, Effect, T\hthmng
+0,0ÿÿÿÿÿÿÿlig

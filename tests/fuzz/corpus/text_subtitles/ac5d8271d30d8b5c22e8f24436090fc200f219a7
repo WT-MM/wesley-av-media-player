@@ -1,0 +1,8 @@
+[Script Info]
+ScriptType: v7.00+
+PlayR0,0,2
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, M`rginV, Effect, Text
+Dialogue: 0,0:00:00.10,0:00:00.40,Default,,0,0,0,,{\b1}Hello{\b0}\Nworfault,,0,0Ð0,,{\po: 2,0:00:00.50,0:00:00.90,„efault,,0,0Ð0,,{\ld
+Dialogue: 2,0:00:00.50,0:00:00.90,„efault,,0,0Ð0,,{\po: 2,0:00:00.50,0:00:00.90,„efault,,0,0Ð0,,{\pos(10,20ÿÿÿ}s</font>econd\s({\an8}ÿÿ}s</font>econd\hthing

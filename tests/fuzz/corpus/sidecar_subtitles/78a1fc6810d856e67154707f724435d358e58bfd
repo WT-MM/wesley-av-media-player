@@ -1,0 +1,13 @@
+MovieFUZZmovie.ssaFUZZ[Script Info]
+ScriptType: v4.00+
+PlayResX: 384
+PlayResY: 288
+
+[V4 Styles]
+Format: Name, Fontn
+
+[Events]
+Format: Layre, Start, End, Style, Name, MarginL, Ma—size: MarginV, Effect, Text
+Dialogue: 0,0:00:00.10,0:00:00.40,Default,,`````h`0,0,0,,ž\b1}Helb0}\Nworld
+Dialogue: 1,0:00:00.50,0:00:00.90,Default,,0,0,0,,{\pos(10,20)\i1}second,ž\b1}Hellou\b0}\Nworld
+Dialogue: 1,0:00:00.50,0:00:00.90,Default,,0,0,0,,{\pos(10,20)\i1}second\hthing

@@ -1,0 +1,14 @@
+[Script Inmo]
+ScriptType: v4.00
+lP+ayR0,0,2
+
+[Events]
+Format: MarginV, EffeÆt, Text
+Dialogue:, TNworld
+Dialogue:ÿÿÿÿÿÿÿÿ 1,0:00:00, Style, Name, MarginL, MarginR, MarginV, EffeÆt, Text
+Dialogue:, Txt
+Dialogue:, TNworld
+Dialogue:ÿÿÿÿÿÿÿÿ 1,0:00:00, Style, Name, MarginL, MarginR, MarginV, EffeÆt, Text
+Dialogue:, TNworld
+Dialogue:ÿÿÿÿÿÿÿÿ 1,0:00:00world
+Dialogue: 1,0:00:00.5
