@@ -631,7 +631,7 @@ FocusScope {
                 Rectangle {
                     anchors.bottom: parent.bottom
                     width: parent.width
-                    height: popupVolumeSlider.visualPosition * parent.height
+                    height: popupVolumeSlider.position * parent.height
                     radius: 2
                     color: "#d8ffffff"
                 }
@@ -649,7 +649,7 @@ FocusScope {
 
             handle: Rectangle {
                 x: popupVolumeSlider.leftPadding + popupVolumeSlider.availableWidth / 2 - width / 2
-                y: popupVolumeSlider.topPadding + (1 - popupVolumeSlider.visualPosition) * (popupVolumeSlider.availableHeight - height)
+                y: popupVolumeSlider.topPadding + popupVolumeSlider.visualPosition * (popupVolumeSlider.availableHeight - height)
                 implicitWidth: 8
                 implicitHeight: 8
                 radius: width / 2

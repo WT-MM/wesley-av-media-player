@@ -366,6 +366,20 @@ Item {
             verify(distinct(bar.player.volumes) >= 28, distinct(bar.player.volumes) + " levels in a 30 px drag");
         }
 
+        // The flyout's handle and fill once ran the wrong way: empty at 200%.
+        function test_flyoutHandleRisesWithTheVolume() {
+            bar.width = 500;
+            const slider = find(bar, item => item.orientation === Qt.Vertical && item.to === 2);
+            const fill = slider.background.children[1];
+            for (const level of [0, 0.5, 2]) {
+                bar.player.volume = level;
+                tryCompare(slider, "value", level);
+                fuzzyCompare(slider.handle.y - slider.topPadding,
+                             (1 - level / 2) * (slider.availableHeight - slider.handle.height), 0.5);
+                fuzzyCompare(fill.height, level / 2 * slider.availableHeight, 0.5);
+            }
+        }
+
         function test_volumeKeysRunTheVolumeCommands_data() {
             return [{ tag: "bar", width: 660, up: Qt.Key_Right, down: Qt.Key_Left, orientation: Qt.Horizontal },
                     { tag: "flyout", width: 500, up: Qt.Key_Up, down: Qt.Key_Down, orientation: Qt.Vertical }];
