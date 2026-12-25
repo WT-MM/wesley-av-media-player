@@ -16,7 +16,7 @@ tree. `WAM_BUILD_FUZZERS` is `OFF` by default, and then nothing under
 tests/fuzz/build.sh                       # -> <repo>-fuzz-build/tests/fuzz/wam_fuzz_<name>
 python3 tests/fuzz/make_seeds.py <repo>-fuzz-build/seeds   # synthetic seeds (needs ffmpeg)
 tests/fuzz/run.sh matroska 1200           # one harness, 20 minutes
-tests/fuzz/run.sh matroska 0              # replay the committed corpus once
+tests/fuzz/run.sh wma 0                   # replay the committed corpus once
 ```
 
 Two harnesses compile the app's Qt-side code, so the build also needs Qt
@@ -50,7 +50,8 @@ checked to actually reach the code each harness is for.
 
 Every fuzz finding is a test of the normal suite, next to the other tests of
 the code it broke, so it runs without a fuzzer build: see the findings table.
-After changing a parser, replay its corpus with `run.sh <harness> 0`.
+After changing a parser, replay its full corpus (see "Seeds and corpus") with
+`run.sh <harness> 0`.
 
 ## Harnesses
 
@@ -93,13 +94,22 @@ exponent flag). No private media is used. `tests/fuzz/dict/` holds the
 Matroska element IDs and CodecIDs, TS/PES/start-code tokens, ISO BMFF box names
 and subtitle syntax.
 
-The full campaign corpora are over 100 MB, so what is committed is a budget:
-`tests/fuzz/corpus/` (3.4 MB, 7,866 inputs) is each harness's corpus reduced to
-the inputs that add coverage (`-merge=1`, or `-set_cover_merge=1` for
+`tests/fuzz/corpus/` holds only the three minimised inputs that found F1, F2
+and F4. `run.sh <harness> 0` replays them, and says so when a harness has none.
+
+The campaign's corpus is kept on the `test/fuzzing` branch, at f4421e81
+(3.4 MB, 7,866 inputs). To use it, put it in the working tree without
+committing it:
+
+```sh
+git restore --source=f4421e81 -- tests/fuzz/corpus
+```
+
+It is each harness's corpus reduced to the inputs that add coverage (`-merge=1`, or `-set_cover_merge=1` for
 `chapters`, `sidecar_subtitles`, `track_inventory` and `state_store`), from
 inputs under a per-harness size cap (800 B to 6 KB), plus the minimised
-findings. It reaches the "committed edges" below; the rest is reproduced by
-regenerating the seeds and fuzzing.
+findings. It reaches the "reduced edges" below; the rest of the full corpora
+(over 100 MB) is reproduced by regenerating the seeds and fuzzing.
 
 ## Campaign
 
@@ -107,10 +117,10 @@ The first campaign ran on the code before #70: 180,938,939 executions over the
 first fifteen harnesses, which found F1, F2 and F4. The second ran on the
 merged code (`main` at #72 plus the input-bounds fixes), three processes at a
 time on a busy machine, which is why the counts are lower. It found nothing
-new; "edges" is libFuzzer's `cov` at its end, "committed" what the committed
-corpus alone reaches.
+new; "edges" is libFuzzer's `cov` at its end, "reduced" what the corpus at
+f4421e81 alone reaches.
 
-| Harness | First campaign execs | Second: min | Second: execs | Edges | Committed edges |
+| Harness | First campaign execs | Second: min | Second: execs | Edges | Reduced edges |
 |---|---:|---:|---:|---:|---:|
 | `matroska` | 3,743,071 | 20 | 229,363 | 4308 | 2790 |
 | `mpegts` | 937,443 | 20 | 115,757 | 2477 | 914 |
@@ -192,9 +202,9 @@ measurement, the others by fuzzing.
   scan and `buildAvcCFromAnnexB` remain partly uncovered: they need large,
   internally consistent files that byte mutation of 64x48 seeds rarely builds.
   A structure-aware (EBML/TS-aware) mutator would be the next step.
-* **M2TS track inventory**: `probeNativeAudioTracks` lists no audio tracks for
-  192-byte-packet files, so `track_inventory` stays shallow there until that is
-  fixed.
+* **M2TS track inventory**: the campaign ran before `probeNativeAudioTracks`
+  could read 192-byte-packet files (4513545b), so `track_inventory` has barely
+  been there.
 * **Matroska subtitle path form** (`loadMatroskaSubtitleTrack(path, ...)`): the
   harness drives the reader form; the path form adds only the open and the
   file-identity recheck.

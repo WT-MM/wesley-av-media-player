@@ -1,7 +1,8 @@
 #!/bin/zsh
 # Runs one harness for a wall-clock budget, one fuzzing process at a time.
 #   tests/fuzz/run.sh <harness> <seconds> [build-dir]
-# <seconds> 0 replays the committed corpus once instead of fuzzing.
+# <seconds> 0 replays the committed corpus once instead of fuzzing. Most
+# harnesses have none (docs/FUZZING.md, "Seeds and corpus").
 # Corpus:    <build>/corpus/<harness>   (seeded from <build>/seeds/<harness>
 #                                        and the committed tests/fuzz/corpus)
 # Findings:  <build>/artifacts/<harness>/{crash,timeout,oom,leak}-*
@@ -15,6 +16,10 @@ harness=$1
 seconds=$2
 build=${3:-${here:h:h}-fuzz-build}
 binary=$build/tests/fuzz/wam_fuzz_$harness
+if [[ $seconds == 0 && ! -d $here/corpus/$harness ]]; then
+  print "$harness has no committed corpus; nothing to replay"
+  exit 0
+fi
 [[ -x $binary ]] || { print -u2 "missing $binary (run tests/fuzz/build.sh)"; exit 1; }
 corpus=$build/corpus/$harness
 artifacts=$build/artifacts/$harness
