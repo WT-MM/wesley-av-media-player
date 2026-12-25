@@ -387,9 +387,16 @@ elif case == 'jobcrash':
     leftovers = lambda: [p.name for p in root.glob('.wam-caption-*')]
     run('jobcrash-killed', source, f'captions:0:{root}/crash.srt@2000,raise:9@6000', ms=20000, expect=-9, home=home, **tools)
     check(not job_stopped(pid) and leftovers(), 'The crash left a process and a file behind')
+    # A dead WAM's record that never finishes reading, as on a drive that hangs.
+    records = home / 'Library/Application Support/WAM/jobs'
+    stuck = records / '2147483000-1-1'
+    os.mkfifo(stuck)
+    run('jobcrash-stuck', source, 'report@100', ms=3000, home=home)
+    check(leftovers() and len(list(records.iterdir())) > 1, 'Quitting during the cleanup keeps what it had not done')
+    stuck.unlink()
     run('jobcrash-next', source, 'report@100', ms=3000, home=home)
     check(job_stopped(pid) and not leftovers(), 'The next launch cleans up after the crash')
-    check(not list((home / 'Library/Application Support/WAM/jobs').iterdir()), 'and keeps no records')
+    check(not list(records.iterdir()), 'and keeps no records')
 elif case == 'badscript':
     log, _, _ = run(case, media, 'report@100,repport@100', expect=2)
     check("WAM_TEST_WINDOW_SCRIPT: unknown verb in entry 'repport'" in log, 'A bad script entry must fail the launch by name')
