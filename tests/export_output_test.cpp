@@ -163,6 +163,15 @@ void cutShort() {
              "a source that reads to its end exports whole: " + source.filename().string());
     }
   }
+
+  // A bare stream has no length to fall short of: the player guessed 30 s.
+  const fs::path bare = make("bare.aac", {"-f", "lavfi", "-i", "sine=440:d=20", "-c:a", "aac"});
+  PlayerController guessed;
+  hold(guessed, bare, 30.0);
+  const fs::path sound = directory / "sound.mp4";
+  expect(exportFrom(guessed, sound) && near(duration(sound), 20.0, 0.2),
+         "a stream shorter than its guessed length exports whole: " +
+             guessed.lastError().toStdString());
 }
 
 // The mean brightness (0-255) of each frame, in order.

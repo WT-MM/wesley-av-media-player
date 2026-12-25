@@ -388,7 +388,8 @@ int runWindowsChild(const detail::CancellationFlag& cancellation,
 // Nothing is captured here yet: `output` stays empty.
 int runProcessCommand(const detail::CancellationFlag& cancellation,
                       const ProcessCommand& command,
-                      std::string* /*output*/ = nullptr) {
+                      std::string* /*output*/ = nullptr,
+                      const std::function<bool()>& /*stop*/ = {}) {
   if (command.executable.empty()) return ERROR_FILE_NOT_FOUND;
   const auto executable = resolveWindowsExecutable(command.executable);
   std::wstring command_line = quoteWindowsArgument(executable.wstring());
@@ -1261,11 +1262,15 @@ int runExport(const detail::CancellationFlag& cancellation,
   const bool read_failed =
       log.find("Error during demuxing") != std::string::npos ||
       log.find("File ended prematurely") != std::string::npos;
+  // A bare AAC, AC-3 or MP3 stream does not state its length, so the player's
+  // was a guess too and falling short of it proves nothing.
+  const bool guessed =
+      log.find("Estimating duration from bitrate") != std::string::npos;
   // Containers round their length and their tracks rarely end together, so a
   // small shortfall alone means nothing.
   const double tolerance =
       read_failed ? 0.25 : std::clamp(expected * 0.01, 1.0, 5.0);
-  if (expected > 0.0 ? length < expected - tolerance : read_failed) {
+  if (expected > 0.0 && !guessed ? length < expected - tolerance : read_failed) {
     const std::string reached =
         clockTime(options.in_seconds + length * speed);
     message = "The source could not be read past " + reached +
