@@ -69,6 +69,8 @@ struct CaptionRequest {
   std::filesystem::path output_srt;
   // Which of the input's audio tracks to caption, counted from zero.
   int audio_track = 0;
+  // How long the player says the input is, in seconds; 0 when it cannot.
+  double duration = 0.0;
   CaptionTools tools;
   CaptionOptions options;
   // Worker-only callbacks. Consumers must queue/coalesce delivery to the UI.

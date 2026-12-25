@@ -128,6 +128,38 @@ void sourceCutShort(const Fixture &fixture) {
   }
 }
 
+// Files that were cut but do not say so, and whole ones whose sound ends early.
+void sourceEndsEarly(const Fixture &fixture) {
+  fixture.generate({"-i", (fixture.root / "whole.mp4").string(), "-f", "lavfi", "-i",
+                    "sine=frequency=880:sample_rate=48000:duration=20", "-map", "0", "-map", "1",
+                    "-c:v", "copy", "-c:a", "aac"}, "dubbed.mp4");
+  const auto captioned = [&](const std::string &name, double duration) {
+    const std::string old = name + ".early.srt";
+    writeFile(fixture.root / old, "good old captions");
+    auto request = fixture.request(name.c_str(), old.c_str());
+    request.duration = duration;
+    const auto status = fixture.caption(std::move(request));
+    const bool kept = readFile(fixture.root / old) == "good old captions";
+    expect(status.succeeded() != kept, name + ": kept exactly when refused: " + status.error);
+    return status.succeeded() && status.warning.empty();
+  };
+  expect(captioned("whole.mp4", 12.0), "a whole file is captioned");
+  expect(captioned("dubbed.mp4", 20.0), "and one that another track makes longer");
+
+  for (const char *name : {"early.flac", "early.avi", "early.wav"}) {
+    fixture.generate({"-i", (fixture.root / "whole.mp4").string(), "-c:a",
+                      name == std::string("early.flac") ? "flac" : "pcm_s16le",
+                      name == std::string("early.avi") ? "-c:v" : "-vn",
+                      name == std::string("early.avi") ? "copy" : "-dn"}, name);
+    cutShort(fixture.root / name, fixture.root / (std::string("cut-") + name));
+    expect(!captioned(std::string("cut-") + name, 12.0), std::string("a cut file is found out: ") + name);
+  }
+  auto zeroed = readFile(fixture.root / "whole.mp4");
+  std::fill(zeroed.begin() + static_cast<std::ptrdiff_t>(zeroed.size() * 3 / 5), zeroed.end(), '\0');
+  writeFile(fixture.root / "zeroed.mp4", zeroed);
+  expect(!captioned("zeroed.mp4", 12.0), "and one with zeros for an end");
+}
+
 // Whether the extracted audio (16 kHz mono 16-bit WAV) sounds at `seconds`.
 bool soundsAt(const Fixture &fixture, double seconds) {
   const auto wav = readFile(fixture.root / "extracted.wav");
@@ -225,6 +257,7 @@ int main(int argc, char **argv) {
   setenv("WAM_CAPTION_TEST_WAV_COPY", (fixture.root / "extracted.wav").c_str(), 1);
 
   sourceCutShort(fixture);
+  sourceEndsEarly(fixture);
   audioTimeline(fixture);
   chosenAudioTrack(fixture);
   noAudioTrack(fixture);

@@ -2720,7 +2720,7 @@ void PlayerController::generateCaptions() {
 
 PlayerController::CaptionSubject PlayerController::captionSubject() const {
   const auto track = static_cast<std::size_t>(std::max(active_audio_track_, 0));
-  return {source_, static_cast<int>(track),
+  return {source_, duration_, static_cast<int>(track),
           active_audio_track_ >= 0 && track < audio_tracks_.size()
               ? audio_tracks_[track].language
               : QString()};
@@ -2745,7 +2745,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
     return;
   }
 
-  const auto [media, audio_track, language] = requested.value_or(captionSubject());
+  const auto [media, duration, audio_track, language] = requested.value_or(captionSubject());
   const auto input = localPath(media);
   const auto output = localPath(destination);
   if (!input) {
@@ -2764,6 +2764,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   // By position, as mpv and the native readers list them. A track those
   // readers skip (one disabled in its file) would shift the later ones.
   request.audio_track = audio_track;
+  request.duration = duration;
   request.tools = ::wam::findCaptionTools(nullptr);
   request.options.overwrite = true;
   const TestSeams *const seams = testSeams();
