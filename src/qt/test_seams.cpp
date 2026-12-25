@@ -42,6 +42,7 @@
 #include <private/qguiapplication_p.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <csignal>
@@ -433,6 +434,13 @@ void deliverWheel(QQuickWindow *window, QPointF fraction, QPoint pixelDelta, boo
                       inverted, Qt::MouseEventSynthesizedByApplication);
     QCoreApplication::sendEvent(window, &event);
   }
+}
+
+// The clock of the test_step and test_await records, and of the telemetry's
+// monotonic_ns: how long the app took over a step, however late it ran.
+qint64 monotonicMilliseconds() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 struct VerbContext {
@@ -1467,7 +1475,10 @@ void runWindowScript(WindowManager &windows, UrlResolver resolve,
     const Verb *verb = findVerb(step->text);
     if (verb->run != nullptr) {
       QTimer::singleShot(cumulative, Qt::PreciseTimer, &windows,
-                         [&windows, resolve, fields, verb] { verb->run(VerbContext{windows, resolve, fields}); });
+                         [&windows, resolve, fields, verb] {
+        Report(QLatin1StringView("STEP")).add("step", fields.join(QLatin1Char(':'))).add("at", monotonicMilliseconds());
+        verb->run(VerbContext{windows, resolve, fields});
+      });
       continue;
     }
     const std::vector<TestSeams::TimedStep> rest(step + 1, steps.end());
@@ -1489,7 +1500,8 @@ void runWindowScript(WindowManager &windows, UrlResolver resolve,
         poll->stop();
         poll->deleteLater();
         Report(QLatin1StringView("AWAIT"))
-            .add("condition", condition).add("reached", held >= 3).add("ms", clock.elapsed());
+            .add("condition", condition).add("reached", held >= 3).add("ms", clock.elapsed())
+            .add("at", monotonicMilliseconds());
         if (held >= 3) return runWindowScript(windows, resolve, rest);
         reportWindows(windows);
         QCoreApplication::quit();

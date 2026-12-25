@@ -55,7 +55,40 @@ def run(name, source, script, ms=6500, expect=0, home=None, **extra):
         if (out/'samples.jsonl').exists() else []
     print(name, json.dumps(of(reports, 'test_window')), 'log=' + str(out/'stderr.log'), flush=True)
     check(not of(reports, 'test_await', reached=0), f"{name} never reached {of(reports, 'test_await', reached=0)}")
+    for action, condition, seconds, limit in noticed_waits(reports):
+        print(f'{name}: {action} -> {condition} took {seconds:.2f} s (limit {limit} s)', flush=True)
+        check(seconds < limit, f'{name}: {action} -> {condition} took {seconds:.2f} s, limit {limit} s')
     return log, reports, samples
+
+# The longest a user should wait, on a Mac at a load average of a few hundred.
+# A subtitle change needs no new session: 0.34 s at worst when these were set,
+# at loads of 130 to 410. Opening a file, or opening it again for another audio
+# track or output device, took up to 3.3 s. A wait on its own would allow 60.
+SUBTITLE_SECONDS, REOPEN_SECONDS = 3, 10
+
+def noticed_waits(reports):
+    """(action, condition, seconds, limit) for each await a user would sit
+    through: one after something they did (a key, a menu item, a subtitle file,
+    an output device), or one for the choices remembered for the file being
+    opened. The app stamps both ends. An await after any other step only waits
+    for the app to be ready for the next one."""
+    opens = of(reports, 'event', event='open_requested')
+    since = ('open', opens[0]['monotonic_ns'] / 1e6) if opens else None
+    waits = []
+    for r in reports:
+        if r.get('record') == 'test_step':
+            verb = r['step'].partition(':')[0]
+            if verb in ('stagekey', 'press', 'menuclick', 'subsload', 'audiodevices'):
+                since = r['step'], r['at']
+            elif verb not in ('report', 'menu', 'layout'):
+                since = None
+        elif r.get('record') == 'test_await' and since:
+            (action, at), condition = since, r['condition']
+            if condition.startswith(('subtitleText=', 'subtitleBitmapVisible=', 'active')) or \
+                    action != 'open' and condition in ('settled', 'synced'):
+                subtitle = action != 'open' and condition.startswith('subtitle')
+                waits.append((action, condition, (r['at'] - at) / 1000, SUBTITLE_SECONDS if subtitle else REOPEN_SECONDS))
+    return waits
 
 def of(reports, record, **match):
     return [r for r in reports if r.get('record') == record and all(r.get(k) == v for k, v in match.items())]
