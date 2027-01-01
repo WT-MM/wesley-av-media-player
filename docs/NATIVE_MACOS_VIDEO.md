@@ -15,8 +15,16 @@ and is unavailable elsewhere.
 - `src/platform/macos/avfoundation_media_source.mm`,
   `matroska_media_source.mm`, `mpegts_media_source.mm` — the three container
   backends, each producing CoreMedia sample buffers on the movie timeline.
+- `src/platform/macos/avfoundation_cursor_reader.mm` — reads the
+  pictures and AAC packets of an MP4 or MOV by sample cursor, so a seek makes
+  no `AVAssetReader`. The asset reader serves everything else: other audio
+  codecs, audio-only files, media in another file, files cut short, and tracks
+  with pictures past their edit's end. Both hand their samples to the same
+  restatement code; `macos_avfoundation_seek` compares them.
 - `src/platform/macos/video_toolbox_decoder.mm` — VideoToolbox sessions
   (hardware H.264/HEVC/VP9/AV1/ProRes; software MPEG-2, MPEG-4 Part 2, MJPEG)
+  kept across seeks, except that a start on an H.264 recovery point gets a new
+  one: it does not clear the old references (`macos_seek_pixels`),
   plus the libvpx VP8 stage in `software_vp8_decoder.mm`.
 - `src/platform/macos/native_video_presenter.*` and
   `native_surface_budget.*` — retained `CVPixelBuffer` frame leases and the

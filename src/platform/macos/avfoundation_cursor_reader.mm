@@ -7,7 +7,6 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
-#include <exception>
 #include <mutex>
 #include <span>
 #include <utility>
@@ -42,6 +41,12 @@ void cutToEdit(CMSampleTimingInfo& timing, CMTime editStart) noexcept {
     timing.presentationTimeStamp = editStart;
     timing.duration = CMTimeSubtract(end, editStart);
   }
+}
+
+bool sameFile(NSURL* a, NSString* path) {
+  return [a.path isEqualToString:path] ||
+         [a.URLByResolvingSymlinksInPath.path
+             isEqualToString:[NSURL fileURLWithPath:path].URLByResolvingSymlinksInPath.path];
 }
 
 struct Block {
@@ -227,8 +232,8 @@ struct AVFoundationCursorReader::State {
             built.push_back(std::move(buffer));
           }
         }
-      } catch (const std::exception&) {
-        failure = "MP4 samples do not fit in memory";
+      } catch (...) {  // memory, or an Objective-C exception from a bad table
+        failure = "MP4 samples could not be prepared";
       }
     }
     std::lock_guard lock(mutex);
@@ -258,9 +263,7 @@ std::unique_ptr<AVFoundationCursorReader> AVFoundationCursorReader::create(
       static_cast<std::uint64_t>(place.length) > file->size() ||
       static_cast<std::uint64_t>(place.offset) >
           file->size() - static_cast<std::uint64_t>(place.length) ||
-      ![storage.URLByResolvingSymlinksInPath.path
-          isEqualToString:[NSURL fileURLWithPath:@(path.c_str())]
-                              .URLByResolvingSymlinksInPath.path]) {
+      !sameFile(storage, @(path.c_str()))) {
     return nullptr;
   }
   auto state = std::make_shared<State>();
