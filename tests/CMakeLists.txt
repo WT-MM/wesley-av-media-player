@@ -776,6 +776,18 @@ if(APPLE)
       -c:v libx264 -bf 0 -c:a aac "${offset_audio_fixture}")
     set_tests_properties(avfoundation_offset_audio_fixture PROPERTIES
       FIXTURES_SETUP avfoundation_offset_audio)
+    # Every picture of clips whose sync samples do not all clear the decoder.
+    set(seek_pixels "${PROJECT_BINARY_DIR}/seek-pixels")
+    add_executable(wam_seek_pixels_test seek_pixels_test.mm)
+    target_link_libraries(wam_seek_pixels_test PRIVATE wam_macos_native_backend_test_seams)
+    add_test(NAME seek_pixels_fixtures COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/seek_pixels_fixtures.py" "${WAM_TEST_FFMPEG}" "${seek_pixels}")
+    set_tests_properties(seek_pixels_fixtures PROPERTIES FIXTURES_SETUP seek_pixels TIMEOUT 120)
+    add_test(NAME macos_seek_pixels COMMAND wam_seek_pixels_test
+      "${seek_pixels}/h264-closed.mp4" "${seek_pixels}/h264-open.mp4"
+      "${seek_pixels}/h264-no-idr.mp4" "${seek_pixels}/hevc-cra.mp4"
+      "${seek_pixels}/hevc-bla.mp4" "${seek_pixels}/hevc-idr10.mp4")
+    set_tests_properties(macos_seek_pixels PROPERTIES FIXTURES_REQUIRED seek_pixels TIMEOUT 180)
     # Reordered pictures, a sync sample every second and edited AAC.
     set(seek_fixture "${PROJECT_BINARY_DIR}/seek-reordered.mp4")
     add_test(NAME seek_reordered_fixture COMMAND "${WAM_TEST_FFMPEG}"
@@ -783,18 +795,16 @@ if(APPLE)
       -f lavfi -i sine=frequency=330:sample_rate=48000:duration=4
       -c:v libx264 -preset veryfast -g 30 -bf 2 -pix_fmt yuv420p
       -c:a aac -ac 2 "${seek_fixture}")
-    # Sync samples that are recovery points, not IDR pictures.
-    set(seek_open_gop_fixture "${PROJECT_BINARY_DIR}/seek-open-gop.mp4")
-    add_test(NAME seek_open_gop_fixture COMMAND "${WAM_TEST_FFMPEG}"
-      -v error -y -f lavfi
-      -i testsrc2=size=320x180:rate=30:duration=4,noise=alls=10:allf=t,format=yuv420p
-      -c:v libx264 -preset veryfast
-      -x264-params keyint=30:min-keyint=30:scenecut=0:bframes=3:open-gop=1:ref=4
-      "${seek_open_gop_fixture}")
-    set_tests_properties(seek_reordered_fixture seek_open_gop_fixture
-      PROPERTIES FIXTURES_SETUP seek_reordered)
+    set_tests_properties(seek_reordered_fixture PROPERTIES FIXTURES_SETUP seek_reordered)
+    # The same media behind an edit that begins inside a picture.
+    set(seek_trimmed_fixture "${PROJECT_BINARY_DIR}/seek-trimmed.mp4")
+    add_test(NAME seek_trimmed_fixture COMMAND "${WAM_TEST_FFMPEG}"
+      -v error -y -ss 1.517 -i "${seek_fixture}" -c copy "${seek_trimmed_fixture}")
+    set_tests_properties(seek_trimmed_fixture PROPERTIES DEPENDS seek_reordered_fixture
+      FIXTURES_SETUP seek_reordered)
     add_test(NAME macos_avfoundation_seek
-      COMMAND wam_avfoundation_media_source_test --seek "${seek_fixture}")
+      COMMAND wam_avfoundation_media_source_test --seek "${seek_fixture}"
+        "${seek_pixels}/h264-open.mp4" "${seek_trimmed_fixture}" "${offset_audio_fixture}")
     add_test(NAME macos_avfoundation_seek_audio_tail
       COMMAND wam_avfoundation_media_source_test --seek-audio-tail "${offset_audio_fixture}")
     set_tests_properties(macos_avfoundation_seek_audio_tail PROPERTIES
@@ -1274,9 +1284,9 @@ if(APPLE)
       TIMEOUT 10)
     add_test(NAME macos_video_toolbox_decoder_seek
       COMMAND wam_video_toolbox_decoder_test --seek "${seek_fixture}"
-        "${seek_open_gop_fixture}")
+        "${seek_pixels}/h264-open.mp4")
     set_tests_properties(macos_avfoundation_seek macos_video_toolbox_decoder_seek
-      PROPERTIES FIXTURES_REQUIRED seek_reordered TIMEOUT 30)
+      PROPERTIES FIXTURES_REQUIRED "seek_reordered;seek_pixels;avfoundation_offset_audio" TIMEOUT 60)
     set(WAM_RESOLVED_NATIVE_VIDEO_TEST_FIXTURE
       "${WAM_NATIVE_VIDEO_TEST_FIXTURE}")
     set(WAM_RESOLVED_NATIVE_VIDEO_10BIT_TEST_FIXTURE

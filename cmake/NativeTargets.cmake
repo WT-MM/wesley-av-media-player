@@ -199,6 +199,8 @@ find_library(WAM_QUICKLOOKTHUMBNAILING_FRAMEWORK QuickLookThumbnailing REQUIRED)
       src/platform/macos/native_custom_source_core.hpp
       src/platform/macos/avfoundation_media_support.hpp
       src/platform/macos/avfoundation_media_support.mm
+      src/platform/macos/avfoundation_cursor_reader.hpp
+      src/platform/macos/avfoundation_cursor_reader.mm
       src/platform/macos/avfoundation_asset_context.hpp
       src/platform/macos/avfoundation_asset_context.mm
       src/platform/macos/avfoundation_media_source.hpp

@@ -1,4 +1,5 @@
 #include "platform/macos/avfoundation_media_source.hpp"
+#include "platform/macos/avfoundation_cursor_reader.hpp"
 #include "platform/macos/avfoundation_media_support.hpp"
 
 #include "media/codec/aac.hpp"
@@ -3424,6 +3425,254 @@ void testSeekDoesNotAskForSbrAgain(const char* path) {
   EXPECT(asked == 0);
 }
 
+// While this lives, every movie seems to keep its media in another file, and
+// seeks are served by an asset reader.
+class SeeksByReader final {
+ public:
+  SeeksByReader()
+      : method_(class_getInstanceMethod([AVSampleCursor class], @selector(currentChunkStorageURL))),
+        real_(method_getImplementation(method_)),
+        none_(imp_implementationWithBlock(^NSURL*(AVSampleCursor*) { return nil; })) {
+    method_setImplementation(method_, none_);
+  }
+  ~SeeksByReader() {
+    method_setImplementation(method_, real_);
+    imp_removeBlock(none_);
+  }
+
+ private:
+  Method method_;
+  IMP real_, none_;
+};
+
+MediaSourceOpenOptions anyTracks() {
+  auto result = options();
+  result.selection.requireAudio = false;
+  return result;
+}
+
+// Everything a generation says of one compressed unit.
+struct Unit {
+  MediaTime start{}, decode{}, duration{};
+  bool sync{false}, decodeOnly{false}, neverShown{false};
+  std::vector<std::byte> bytes;
+};
+
+struct Delivered {
+  MediaSourceSeekOutcome sought;
+  std::vector<Unit> pictures, packets;
+  std::string failure;
+};
+
+// Seeks, then reads until both tracks are half a second past the target, or to
+// the end.
+Delivered seekAndRead(AVFoundationMediaSource& source, MediaGeneration generation,
+                      MediaTime target, bool toTheEnd) {
+  Delivered out;
+  REQUIRE(source.armOperation(generation));
+  out.sought = source.seek({generation, target, MediaSeekMode::Accurate});
+  const double enough = mediaTimeSeconds(target).value_or(0) + 0.5;
+  bool picturesDone = false, packetsDone = !out.sought.audioWindow.decodeStart.valid();
+  while (out.sought.accepted && (toTheEnd || !picturesDone || !packetsDone)) {
+    auto read = source.readNext(generation);
+    if (const auto* failed = std::get_if<MediaSourceFailure>(&read)) out.failure = failed->error;
+    const auto* sample = std::get_if<MediaSample>(&read);
+    if (sample == nullptr) {
+      if (std::holds_alternative<MediaEndOfStream>(read)) continue;
+      break;
+    }
+    (sample->kind == MediaSampleKind::EncodedVideo ? picturesDone : packetsDone) |=
+        mediaTimeSeconds(sample->presentationTime).value_or(-1) > enough;
+    std::vector<std::byte> bytes(sample->payload.byteSize());
+    REQUIRE(sample->payload.copyBytes(0, bytes));
+    if (sample->kind == MediaSampleKind::EncodedVideo) {
+      out.pictures.push_back({sample->presentationTime, sample->decodeTime, sample->duration,
+                              sample->keyFrame, sample->decodeOnly, sample->neverShown,
+                              std::move(bytes)});
+      continue;
+    }
+    // Buffers may hold any number of packets; the packets are what counts.
+    const auto native = sample->payload.borrowNative<NativePayloadKind::CoreMediaSampleBuffer>();
+    const auto buffer = static_cast<CMSampleBufferRef>(const_cast<void*>(native->opaqueAddress()));
+    std::size_t at = 0;
+    for (CMItemCount i = 0; i != CMSampleBufferGetNumSamples(buffer); ++i) {
+      CMSampleTimingInfo timing{};
+      REQUIRE(CMSampleBufferGetSampleTimingInfo(buffer, i, &timing) == noErr);
+      const std::size_t size = CMSampleBufferGetSampleSize(buffer, i);
+      REQUIRE(at + size <= bytes.size());
+      out.packets.push_back({{timing.presentationTimeStamp.value, timing.presentationTimeStamp.timescale},
+                             {}, {timing.duration.value, timing.duration.timescale}, true, false, false,
+                             {bytes.begin() + static_cast<std::ptrdiff_t>(at),
+                              bytes.begin() + static_cast<std::ptrdiff_t>(at + size)}});
+      at += size;
+    }
+  }
+  return out;
+}
+
+// From the first unit both suppliers give, they give the same units. Usually
+// that is the cursors' first. Where a picture after the target's audio priming
+// starts the track, a reader's one range leaves some of the priming out.
+void expectSameUnits(std::vector<Unit> reader, std::vector<Unit> cursor,
+                     bool wholeTrack, const std::string& what) {
+  // An asset reader leaves out HEVC leading pictures after an open GOP's sync
+  // sample. Cursors give them, and the consumer drops them for every route.
+  for (auto* units : {&reader, &cursor}) {
+    std::optional<MediaTime> sync;
+    std::erase_if(*units, [&](const Unit& unit) {
+      if (unit.sync) sync = unit.start;
+      return !unit.sync && sync && !cursor.empty() &&
+             compareMediaTime(unit.start, *sync) == MediaTimeOrder::Less &&
+             compareMediaTime(*sync, cursor.front().start) == MediaTimeOrder::Equal;
+    });
+  }
+  const auto same = [](const Unit& a, const Unit& b) {
+    const auto equal = [](MediaTime x, MediaTime y) {
+      return x.valid() == y.valid() &&
+             (!x.valid() || compareMediaTime(x, y) == MediaTimeOrder::Equal);
+    };
+    // For a picture that the edit cuts, at the movie's origin, the reader may
+    // state the whole duration, over the next picture. Cursors state the rest.
+    const bool cut = a.start.value == 0 && compareMediaTime(b.duration, a.duration) == MediaTimeOrder::Less;
+    return equal(a.start, b.start) && equal(a.decode, b.decode) &&
+           (cut || equal(a.duration, b.duration)) && a.sync == b.sync && a.decodeOnly == b.decodeOnly &&
+           a.neverShown == b.neverShown && a.bytes == b.bytes;
+  };
+  if (cursor.empty()) {
+    expect(reader.empty(), what);
+    return;
+  }
+  std::erase_if(cursor, [&](const Unit& unit) {
+    return !reader.empty() && compareMediaTime(unit.start, reader.front().start) == MediaTimeOrder::Less;
+  });
+  const auto from = std::find_if(reader.begin(), reader.end(),
+                                 [&](const Unit& unit) { return same(unit, cursor.front()); });
+  expect(from != reader.end(), what + ": first unit");
+  const auto left = static_cast<std::size_t>(reader.end() - from);
+  expect(!wholeTrack || left == cursor.size(),
+                what + ": " + std::to_string(left) + " units, cursors " + std::to_string(cursor.size()));
+  for (std::size_t i = 0; i != std::min(left, cursor.size()); ++i) {
+    if (same(from[static_cast<std::ptrdiff_t>(i)], cursor[i])) continue;
+    const Unit &a = from[static_cast<std::ptrdiff_t>(i)], &b = cursor[i];
+    const auto text = [](const Unit& u) {
+      return std::to_string(u.start.value) + "/" + std::to_string(u.start.timescale) + " +" +
+             std::to_string(u.duration.value) + "/" + std::to_string(u.duration.timescale) + " " +
+             std::to_string(u.bytes.size()) + " bytes" + (u.sync ? " sync" : "") +
+             (u.decodeOnly ? " early" : "") + (u.neverShown ? " hidden" : "");
+    };
+    expect(false, what + ": unit " + std::to_string(i) + " reader " + text(a) + ", cursors " + text(b));
+    return;
+  }
+}
+
+// A seek reads by cursor what an asset reader would have handed out, and
+// starts no reader. Returns the seeks that cursors served.
+unsigned testCursorsReadWhatTheReaderReads(const char* path, unsigned targets) {
+  Method start = class_getInstanceMethod([AVAssetReader class], @selector(startReading));
+  const IMP startReader = method_getImplementation(start);
+  __block unsigned started = 0;
+  IMP countStart = imp_implementationWithBlock(^BOOL(AVAssetReader* reader) {
+    ++started;
+    return reinterpret_cast<BOOL (*)(id, SEL)>(startReader)(reader, @selector(startReading));
+  });
+  method_setImplementation(start, countStart);
+  AVFoundationMediaSource byReader, byCursor;
+  REQUIRE(byReader.armOperation(1) && byCursor.armOperation(1));
+  const auto opened = byReader.openLocalFile(path, anyTracks(), 1);
+  const auto other = byCursor.openLocalFile(path, anyTracks(), 1);
+  EXPECT(opened.status == other.status);
+  unsigned served = 0;
+  const auto seconds = opened.descriptor ? mediaTimeSeconds(opened.descriptor->duration) : std::nullopt;
+  for (unsigned i = 0; seconds && i <= targets; ++i) {
+    // Past the last target, the track from its origin to its end.
+    const MediaTime target = i == targets
+        ? MediaTime{0, 1}
+        : MediaTime{static_cast<std::int64_t>(*seconds * 997 * i / targets), 997};
+    const bool toTheEnd = i + 1 >= targets;
+    const Delivered expected = [&] {
+      const SeeksByReader reader;
+      return seekAndRead(byReader, i + 2, target, toTheEnd);
+    }();
+    started = 0;
+    const Delivered got = seekAndRead(byCursor, i + 2, target, toTheEnd);
+    const std::string what = std::string(path) + " at " + std::to_string(target.value) + "/997";
+    expect(expected.sought.accepted == got.sought.accepted,
+                  what + ": " + expected.sought.error + " | " + got.sought.error);
+    expect(expected.failure == got.failure, what + ": " + expected.failure + " | " + got.failure);
+    if (!expected.sought.accepted || !got.sought.accepted) break;
+    served += started == 0;
+    const auto &a = expected.sought.audioWindow, &b = got.sought.audioWindow;
+    expect(a.presentationStart == b.presentationStart && a.mediaStart == b.mediaStart &&
+                      a.presentationEnd == b.presentationEnd && a.audioEnd == b.audioEnd,
+                  what + ": audio window");
+    expectSameUnits(expected.pictures, got.pictures, toTheEnd, what + " video");
+    expectSameUnits(expected.packets, got.packets, toTheEnd, what + " audio");
+  }
+  method_setImplementation(start, startReader);
+  imp_removeBlock(countStart);
+  return served;
+}
+
+// A disk that does not answer, as far as cursor readers can tell.
+std::atomic<bool> diskStalled{false};
+std::atomic<unsigned> stalledReads{0};
+void waitForDisk() noexcept {
+  if (!diskStalled.load()) return;
+  stalledReads.fetch_add(1);
+  while (diskStalled.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  stalledReads.fetch_sub(1);
+}
+
+// While the disk does not answer, a cancel still ends a seek and a read at
+// once, and the source can seek again, close and go away. The reads that hang
+// are left to finish by themselves.
+void testAStalledDiskHoldsNobody(const char* path) {
+  cursorReadHookForTesting.store(&waitForDisk);
+  const auto until = [](auto&& done) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!done() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return done();
+  };
+  const auto milliseconds = [](auto&& work) {
+    const auto begin = std::chrono::steady_clock::now();
+    work();
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+  };
+  for (const bool stallInSeek : {true, false}) {
+    auto source = std::make_unique<AVFoundationMediaSource>();
+    REQUIRE(source->armOperation(1));
+    REQUIRE(source->openLocalFile(path, options(), 1).status == MediaSourceOpenStatus::Ready);
+    REQUIRE(source->armOperation(2));
+    diskStalled.store(stallInSeek);
+    std::atomic<bool> returned{false};
+    std::thread worker([&] {
+      if (source->seek({2, {1, 2}, MediaSeekMode::Accurate}).accepted) {
+        diskStalled.store(true);
+        while (!std::holds_alternative<MediaSourceCancelled>(source->readNext(2))) {
+        }
+      }
+      returned.store(true);
+    });
+    REQUIRE(until([] { return stalledReads.load() != 0; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // what was read ahead is used up
+    EXPECT(!returned.load());
+    const double cancelled = milliseconds([&] {
+      source->requestCancel(2);
+      REQUIRE(until([&] { return returned.load(); }));
+    });
+    worker.join();
+    const double gone = milliseconds([&] { source.reset(); });
+    std::cout << (stallInSeek ? "stalled seek" : "stalled read") << ": cancelled in " << cancelled
+              << " ms, source gone in " << gone << " ms\n";
+    EXPECT(stalledReads.load() != 0 && cancelled < 500 && gone < 500);
+    diskStalled.store(false);
+    REQUIRE(until([] { return stalledReads.load() == 0; }));
+  }
+  cursorReadHookForTesting.store(nullptr);
+}
+
 // Of the pictures decoded before a target only the one visible at the target
 // can be shown, and the sample table names it before any is decoded.
 void testOnlyTheCoveringPictureOwesOutput(const char* path) {
@@ -4107,6 +4356,7 @@ void testSeekReaderStartsBeforeCancellation(const char* path) {
     });
     method_setImplementation(cancel, observeCancel);
     method_setImplementation(start, interruptStart);
+    const SeeksByReader reader;
     const auto sought = source.seek({2, {1, 1}, MediaSeekMode::Accurate});
     source.close();  // Join the generation's cancellation worker before restoring the methods.
     method_setImplementation(start, reinterpret_cast<IMP>(startReader));
@@ -4268,8 +4518,22 @@ int main(int argc, char** argv) {
       testSeekDoesNotAskForSbrAgain(argv[2]);
       return failures ? 1 : 0;
     }
-    if (argc == 3 && std::string(argv[1]) == "--seek") {
+    if (argc >= 3 && std::string(argv[1]) == "--seek") {
       testOnlyTheCoveringPictureOwesOutput(argv[2]);
+      testAStalledDiskHoldsNobody(argv[2]);
+      for (int i = 2; i != argc; ++i) {
+        expect(testCursorsReadWhatTheReaderReads(argv[i], 12) == 13, argv[i]);
+      }
+      return failures ? 1 : 0;
+    }
+    // Any number of files of any kind: which are served by cursors, and alike?
+    if (argc >= 3 && std::string(argv[1]) == "--compare-suppliers") {
+      for (int i = 2; i != argc; ++i) {
+        const int before = failures;
+        const unsigned served = testCursorsReadWhatTheReaderReads(argv[i], 12);
+        std::cout << (failures == before ? "same " : "DIFFERENT ") << served << "/13 by cursor  "
+                  << argv[i] << '\n';
+      }
       return failures ? 1 : 0;
     }
     if (argc == 3 && std::string(argv[1]) == "--cancel-only") {
