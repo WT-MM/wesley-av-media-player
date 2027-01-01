@@ -302,7 +302,7 @@ if __name__ == '__main__':
     homes.mkdir(parents=True, exist_ok=True)
     steps = dict(launch=launch, open=opens, steady=steady, seek=seek, scrub=scrub, subs=subs, report=report)
     try:
-        for name in (['launch', 'open', 'steady', 'seek', 'subs'] if a.what == 'all' else a.what.split(',')):
+        for name in (['launch', 'open', 'steady', 'seek', 'scrub', 'subs'] if a.what == 'all' else a.what.split(',')):
             steps[name]()
     finally:
         shutil.rmtree(homes, ignore_errors=True)
