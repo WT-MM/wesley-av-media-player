@@ -49,10 +49,9 @@ on Apple) is described in `docs/NATIVE_MACOS_VIDEO.md`: container backends
 (AVFoundation for MP4/MOV, WAM's own Matroska and MPEG-TS demuxers) feed
 VideoToolbox sessions through `native_media_session`, retained `CVPixelBuffer`
 frame leases carry decoded surfaces under a process-wide surface budget, and
-presentation goes either to an `AVSampleBufferDisplayLayer` composited by the
-WindowServer (default) or to the Qt scene graph through `QtGlVideoItem`
-(`WAM_PRESENTATION=scenegraph`). libmpv remains the compatibility fallback for
-anything the native path refuses.
+presentation goes to an `AVSampleBufferDisplayLayer` composited by the
+WindowServer. libmpv remains the compatibility fallback for
+anything the native path refuses, including a window that can have no layer.
 Pipeline stop, detach, and destruction transfer their demux/VideoToolbox drain
 to a self-owned background retirement slot, so the AppKit thread never joins
 those producers. A process-wide admission lease permits at most one native
@@ -113,6 +112,5 @@ Automated coverage includes playback policy and state parsing, process-tree job
 cancellation, caption success/failure/cancellation/cleanup, lazy libmpv startup,
 render-generation and controller recovery races, and an actual FFmpeg duration
 assertion for a trimmed 2× export. The opt-in macOS native build additionally
-exercises VideoToolbox decode ordering, IOSurface/Metal import, Qt scene-graph
-color/composition/lifetime behavior, and pipeline lifecycle on supported
-hardware.
+exercises VideoToolbox decode ordering, IOSurface/Metal import, and pipeline
+lifecycle on supported hardware.

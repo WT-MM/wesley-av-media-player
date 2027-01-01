@@ -367,16 +367,10 @@ static int runApplication(int argc, char *argv[]) {
     wam::qt::registerSubtitleBitmapProvider(engine);
     wam::qt::registerQueueThumbnailProvider(engine);
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
-    // On the CALayer presentation route the video is an
-    // AVSampleBufferDisplayLayer sitting *below* Qt's view, so the QML
-    // background must stop painting opaque black over it. The route decision
-    // is process-wide and shared with the session factory
-    // (native_layer_presentation_state.hpp) so the two cannot disagree; it is
-    // therefore an app-level context property, inherited by every window's
-    // own child context.
+    // Native video is an AVSampleBufferDisplayLayer sitting *below* Qt's view,
+    // so the QML background must stop painting opaque black over it.
     engine.rootContext()->setContextProperty(
-        QStringLiteral("layerPresentation"),
-        wam::macos::NativeEmbeddingSupport::layerRouteSelected());
+        QStringLiteral("layerPresentation"), true);
 #else
     engine.rootContext()->setContextProperty(
         QStringLiteral("layerPresentation"), false);

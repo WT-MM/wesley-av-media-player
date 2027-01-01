@@ -9,6 +9,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
+#include <atomic>
 #include <cmath>
 #include <dlfcn.h>
 #include <utility>
@@ -34,6 +35,8 @@ namespace {
 // compositing path, which is exactly the cost the mode is supposed to give
 // back when it is switched off.
 constexpr double kVividBoostOffThreshold = 1.001;
+
+std::atomic<bool> predatesMacOS14ForTesting{false};
 
 // CALayer.preferredDynamicRange and the CADynamicRange* constants are macOS 26
 // SDK declarations; the release builders compile against an older SDK, so both
@@ -99,7 +102,10 @@ void applyVividBoostToLayer(CALayer* layer, double boost) noexcept {
   // dictionary only silences bounds/position/contents/sublayers.
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  if (!(std::isfinite(boost)) || boost < kVividBoostOffThreshold) {
+  // Before macOS 14 there is no extended-range opt-in, so a boost would only
+  // clip to white.
+  if (!(std::isfinite(boost)) || boost < kVividBoostOffThreshold ||
+      nativeLayerPredatesMacOS14()) {
     layer.filters = nil;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -340,6 +346,17 @@ AVSampleBufferDisplayLayer* findDisplayLayer(NSView* view) {
 }
 
 }  // namespace
+
+void setNativeLayerPredatesMacOS14ForTesting(bool predates) noexcept {
+  predatesMacOS14ForTesting.store(predates);
+}
+
+bool nativeLayerPredatesMacOS14() noexcept {
+  if (@available(macOS 14.0, *)) {
+    return predatesMacOS14ForTesting.load();
+  }
+  return true;
+}
 
 void setNativeLayerVividBoost(void* nsWindow, double boost) noexcept {
   if (nsWindow == nullptr || ![NSThread isMainThread]) {
@@ -627,9 +644,9 @@ std::shared_ptr<NativeLayerHostView> NativeLayerHostView::create(
 
     // The whole route depends on this one ordering fact, and AppKit is free to
     // decline a requested position (NSThemeFrame manages its own children), so
-    // it is asserted rather than assumed. Failing here falls back to the GL
-    // route, which is correct-but-slower -- strictly better than shipping a
-    // window whose chrome is invisible.
+    // it is asserted rather than assumed. Failing here sends the file to
+    // the compatibility engine -- strictly better than shipping a window whose
+    // chrome is invisible.
     const NSUInteger hostIndex = [siblingParent.subviews indexOfObject:hostView];
     const NSUInteger qtIndex = [siblingParent.subviews indexOfObject:sibling];
     if (hostIndex == NSNotFound || qtIndex == NSNotFound ||

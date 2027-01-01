@@ -2546,8 +2546,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
       // mediaVideoDisplaySize() is the one place the quarter turn is applied
       // to the rectangle, and it transposes these itself; transposing them
       // here as well would turn the portrait window back into a landscape
-      // one, and would break mediaVideoHasSquarePixels/HasFullCodedAperture,
-      // which compare the display rectangle against the coded one.
+      // one, and would break mediaVideoHasFullCodedAperture, which compares the display rectangle against the coded one.
     }
     if (result && !copyBoundedString(language, limits.maximumTrackTextBytes,
                                      &result->language)) {

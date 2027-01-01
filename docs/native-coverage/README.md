@@ -68,10 +68,7 @@ plane; it ignores alpha rather than compositing it. These results are pixel
 comparisons with stated conversion tolerances, **not byte-exact RGB** or a proof
 of transparent-alpha compositing or preservation of all 12 coded bits.
 
-ProRes 4444 is refused on the scene-graph route by
-`SceneGraphProRes4444OpaqueUnsupported`; PQ/HLG packed-RGB presentation is refused
-by `ProRes4444OpaqueRgbHdrUnsupported`. Both 4:2:2 surface depths are refused on
-the scene-graph route by `SceneGraph422Unsupported`. No shader was widened.
+PQ/HLG packed-RGB presentation is refused by `ProRes4444OpaqueRgbHdrUnsupported`.
 The earlier ProRes 422 route retains its existing output conversion.
 
 An unpinned `p422` readback did not establish color parity. Production therefore

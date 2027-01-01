@@ -120,7 +120,6 @@ public:
   bool setPreservePitch(bool) override { return true; }
   bool ownsTransport = true;
   bool nativeOwnsTransport() const noexcept override { return ownsTransport; }
-  bool presentsOutsideScene() const noexcept override { return true; }
   bool needsFallbackRenderContext() const noexcept override { return false; }
   bool acceptsFallbackPlaybackEvents() const noexcept override { return false; }
   QString playbackFailureText(const QString &fallback) const override { return fallback; }

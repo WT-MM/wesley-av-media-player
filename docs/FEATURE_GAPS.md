@@ -30,7 +30,7 @@ records what branch feat/player-features did about it.
 | 15 | Subtitle size / position | missing | low-med | S–M / low | done (feat/player-features-ui): = / − size, ⇧↑/⇧↓ raise, Subtitles menu and Settings, persisted and clamped; one layer serves both routes; bitmap subtitles keep their own size |
 | 16 | Audio delay | missing | low | S on mpv / L on native (audio is the master clock) | mpv: done (K/J ±100 ms within ±10 s, reset, OSD, `audio-delay`, per window). Native: disabled with the reason in the Audio menu; no safe hook exists (see notes) |
 | 17 | Audio output device selection | missing (follows the system default) | low-med | L / medium (native AudioUnit device binding) | done: Audio > Output Device (System Default, following the system, plus each CoreAudio output device), app-wide, saved by UID; mpv `audio-device`; native binds a HAL output unit to the device at configure and a playing session re-opens where it was; a device leaving falls back to the default with a notice and is taken back when it returns (device-list listener); test launches use a fake list |
-| 18 | Video rotate / flip | missing (container rotation is honoured) | low | M / medium | done (feat/player-features-ui): ⌘L/⌘R, ⇧⌘H/⇧⌘V, per window, reset per file; native layer transform composed with the track's, mpv video-rotate + vf; window and screenshots follow; disabled with reason on the scene-graph presentation |
+| 18 | Video rotate / flip | missing (container rotation is honoured) | low | M / medium | done (feat/player-features-ui): ⌘L/⌘R, ⇧⌘H/⇧⌘V, per window, reset per file; native layer transform composed with the track's, mpv video-rotate + vf; window and screenshots follow |
 | 19 | Deinterlace | missing on native; mpv could | low | M / medium | done on mpv (feat/player-features-ui): View > Deinterlace; disabled with its reason on the native route (VideoToolbox does not deinterlace) |
 | 20 | Trackpad gestures beyond scroll (pinch to fit/full screen) | partial (scroll volume/seek) | low | S / low | done (feat/player-features-ui): pinch out = full screen, pinch in = leave it / Actual Size, behind the scroll-gesture preference; two-finger horizontal scroll already seeks |
 | — | Playback-speed presets with pitch correction | **have** (0.25–4×, presets, Preferences toggle) | | | — |
@@ -49,8 +49,7 @@ records what branch feat/player-features did about it.
 - The play queue drives `open`, so it crosses routes freely (a native file,
   then an mpv-only one, then native again).
 - Screenshots: the native route reads the layer output's newest admitted
-  frame (exact while paused); the scene-graph presentation path keeps no
-  frame and reports so. "With subtitles" is not offered: WAM draws subtitles
+  frame (exact while paused). "With subtitles" is not offered: WAM draws subtitles
   in its own overlay on both routes, so neither engine's frame has them.
 - Audio delay on the native route needs engine work, not a shell hook.
   Audio is the master clock: `NativeMediaClock` maps rendered PCM frames to
@@ -74,8 +73,7 @@ records what branch feat/player-features did about it.
   own layer on both routes (mpv composites bitmap tracks itself), so subtitle
   size and position are one QML multiplier/offset rather than mpv's
   sub-scale/sub-pos; the system caption style multiplies into the same
-  font size. Screenshots: disabled with reason on the scene-graph
-  presentation; HDR is written as 8-bit SDR tagged sRGB on both routes
+  font size. Screenshots: HDR is written as 8-bit SDR tagged sRGB on both routes
   (native: Core Image tone map; mpv: Qt colour conversion of mpv's 16-bit
   PQ PNG, which clips above SDR white); rotation metadata, user rotation and
   non-square pixels are honoured on both routes.

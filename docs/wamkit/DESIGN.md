@@ -234,7 +234,7 @@ Use bounded delivery: reserve terminal-result capacity when accepting commands, 
 
 Normal events require no telemetry environment variables. Metrics are explicitly enabled per player and create no periodic sampler when disabled. The current sampler is lazily armed, but lacks a corresponding public disarm contract; add that rather than assuming unsubscribe removes its worker cost.
 
-Exclude `WAM_TEST_*`, `WAM_PRESENTATION`, and file-output telemetry configuration from shipping WAMKit behavior. WAM’s harness can translate its validated environment into a private test-support adapter. Preserve its existing identity gate and committed telemetry format; ordinary SDK events are not substitutes for benchmark evidence. The gate is documented at [`docs/DEVELOPING.md:206`](../../docs/DEVELOPING.md).
+Exclude `WAM_TEST_*` and file-output telemetry configuration from shipping WAMKit behavior. WAM’s harness can translate its validated environment into a private test-support adapter. Preserve its existing identity gate and committed telemetry format; ordinary SDK events are not substitutes for benchmark evidence. The gate is documented at [`docs/DEVELOPING.md:206`](../../docs/DEVELOPING.md).
 
 **Errors should distinguish refusal, misuse, runtime failure, and cancellation.**
 
@@ -265,7 +265,7 @@ A player window becomes a playback admission in SDK terminology. Multiple player
 | Process decoded-surface bytes | 6 GiB |
 | Layer-presentation bookkeeping, including transition overlap | 32 |
 
-Sources: [`native_concurrency_limits.hpp:35`](../../src/platform/macos/native_concurrency_limits.hpp), [`native_surface_budget.hpp:27`](../../src/platform/macos/native_surface_budget.hpp), [`native_surface_budget.hpp:88`](../../src/platform/macos/native_surface_budget.hpp), and [`native_layer_presentation_state.hpp:75`](../../src/platform/macos/native_layer_presentation_state.hpp).
+Sources: [`native_concurrency_limits.hpp:35`](../../src/platform/macos/native_concurrency_limits.hpp), [`native_surface_budget.hpp:27`](../../src/platform/macos/native_surface_budget.hpp), and [`native_surface_budget.hpp:88`](../../src/platform/macos/native_surface_budget.hpp).
 
 These are ceilings, not preallocations, memory forecasts, or promises that sixteen 4K streams run in real time. The 32-layer allowance does not authorize 32 playback graphs. Surface accounting also does not bound the host’s total RSS or decoder-service memory.
 
@@ -340,8 +340,6 @@ Recommend dogfooding the dynamic framework, rather than retaining direct native-
 `PlayerController` becomes a QML adapter over WAMKit commands and observations. `WindowManager` retains window creation, focus, menus, and app limits. The Qt presentation installer places WAMKit’s view beneath the transparent chrome using the app-specific sibling arrangement.
 
 The app retains a compatibility coordinator for mpv. It reacts to WAMKit refusal or failure only after receiving the required native retirement result. It preserves source/request lineage and exclusive audio ownership. It must not independently recreate native Start/Seek/Stop sequencing.
-
-The optional Qt scenegraph route requires an app-private, version-matched output adapter if retained. That adapter uses the same WAMKit session/owner implementation; it must not bring a second statically linked backend into the app. It is not part of the public embedding ABI.
 
 This migration is complete only when the shipping native route has one owner, one set of process budgets, one subtitle service, and one teardown implementation. A temporary comparison build is useful during migration, but permanent direct linkage would leave the app testing a different integration from SDK customers.
 
