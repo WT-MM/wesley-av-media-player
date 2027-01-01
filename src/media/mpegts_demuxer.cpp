@@ -2616,51 +2616,56 @@ struct LastSound {
     bytes.insert(bytes.end(), payload.begin() + static_cast<std::ptrdiff_t>(taken),
                  payload.end());
   }
-  // A frame that began in the PES before has no header here: look for the first.
-  __int128 ticks = 0;
-  for (std::size_t at = 0; at < bytes.size();) {
+  struct Frame {
+    std::uint32_t bytes{0}, rate{0}, samples{0};
+  };
+  const auto frameAt = [&](std::size_t at) -> Frame {
     const auto rest = std::span<const std::byte>(bytes).subspan(at);
-    std::uint32_t frameBytes = 0, rate = 0, frames = codec::kAacLcSamplesPerAccessUnit;
     if (latm != nullptr) {
       LatmFrame frame{};
       if (parseLatmFrame(rest, latm, frame) == LatmStatus::Ok) {
-        frameBytes = frame.frameBytes;
-        rate = latm->sampleRate;
+        return {frame.frameBytes, latm->sampleRate, codec::kAacLcSamplesPerAccessUnit};
       }
     } else if (codec == MediaCodec::Aac) {
       AdtsHeader frame{};
       if (parseAdtsHeader(rest, frame)) {
-        frameBytes = frame.frameBytes;
-        rate = frame.sampleRate;
+        return {frame.frameBytes, frame.sampleRate, codec::kAacLcSamplesPerAccessUnit};
       }
     } else if (codec == MediaCodec::Ac3 || codec == MediaCodec::Eac3) {
       codec::Ac3SyncFrame frame{};
       if (codec::readAc3SyncframeHeader(rest, frame) == codec::Ac3AdmissionError::None) {
-        frameBytes = frame.frameBytes;
-        rate = frame.sampleRate;
-        frames = frame.samplesPerFrame;
+        return {frame.frameBytes, frame.sampleRate, frame.samplesPerFrame};
       }
     } else if (codec == MediaCodec::Mp3) {
       codec::MpegAudioFrame frame{};
       if (codec::readMpegAudioFrameHeader(rest, frame) ==
           codec::MpegAudioAdmissionError::None) {
-        frameBytes = frame.frameBytes;
-        rate = frame.sampleRate;
-        frames = frame.samplesPerFrame;
+        return {frame.frameBytes, frame.sampleRate, frame.samplesPerFrame};
       }
     }
-    if (frameBytes == 0 || rate == 0) {
-      if (ticks != 0) {
-        break;
-      }
-      ++at;
+    return {};
+  };
+  // The PES may begin within a frame, whose bytes may look like a header. The
+  // first real one is followed by another, or by the end.
+  std::size_t at = 0;
+  for (; at < bytes.size(); ++at) {
+    const Frame frame = frameAt(at);
+    if (frame.bytes == 0 || frame.rate == 0) {
       continue;
     }
-    if (frameBytes > rest.size()) {
+    const std::size_t next = at + frame.bytes;
+    if (next == bytes.size() || (next < bytes.size() && frameAt(next).bytes != 0)) {
       break;
     }
-    at += frameBytes;
-    ticks += static_cast<__int128>(frames) * kTimestampHz * 1024 / rate;
+  }
+  __int128 ticks = 0;
+  while (at < bytes.size()) {
+    const Frame frame = frameAt(at);
+    if (frame.bytes == 0 || frame.rate == 0 || frame.bytes > bytes.size() - at) {
+      break;
+    }
+    at += frame.bytes;
+    ticks += static_cast<__int128>(frame.samples) * kTimestampHz * 1024 / frame.rate;
   }
   // Summed in 1/1024 ticks; the next whole one, so that no frame is cut.
   return static_cast<std::int64_t>((ticks + 1023) / 1024);
