@@ -1,10 +1,10 @@
 #!/usr/bin/env sh
 set -eu
 
-# This is the ggml base.en model at the pinned Hugging Face repository commit.
+# The multilingual ggml base model at the pinned Hugging Face repository commit.
 MODEL_REVISION="5359861c739e955e79d9a303bcbc70fb988958b1"
-MODEL_SHA256="a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"
-DESTINATION="${1:-build/runtime/models/ggml-base.en.bin}"
+MODEL_SHA256="60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
+DESTINATION="${1:-build/runtime/models/ggml-base.bin}"
 PARTIAL="$DESTINATION.part"
 
 sha256_file() {
@@ -27,7 +27,7 @@ fi
 mkdir -p "$(dirname "$DESTINATION")"
 rm -f "$PARTIAL"
 curl --fail --location --retry 3 \
-  "https://huggingface.co/ggerganov/whisper.cpp/resolve/$MODEL_REVISION/ggml-base.en.bin" \
+  "https://huggingface.co/ggerganov/whisper.cpp/resolve/$MODEL_REVISION/ggml-base.bin" \
   --output "$PARTIAL"
 if test "$(sha256_file "$PARTIAL")" != "$MODEL_SHA256"; then
   rm -f "$PARTIAL"

@@ -2761,7 +2761,7 @@ void MpvEngine::play() {
   }
   const double fps = doubleProperty("estimated-vf-fps").value_or(0.0);
   if (host_.atEndForReplay(std::isfinite(fps) && fps > 0.0 ? 1.0 / fps : 0.0))
-    host_.seekTo(0.0);
+    host_.seekTo(host_.replayPosition());
   host_.updateEof(false);
   overrideIntendedPause(false);
   int paused = 0;
@@ -2788,14 +2788,16 @@ void MpvEngine::seek(double target) {
   host_.updatePosition(target);
 }
 
-void MpvEngine::selectSubtitleTrack(std::int64_t sid, bool renderBitmap) {
+bool MpvEngine::selectSubtitleTrack(std::int64_t sid, bool renderBitmap) {
   // Text comes through sub-text into the Qt overlay. Bitmap tracks have no
   // text representation and must be composited by the video renderer.
   lineage.render_bitmap_subtitle = renderBitmap;
   int visible = renderBitmap;
   setCoreProperty("sub-visibility", MPV_FORMAT_FLAG, &visible);
+  const auto asked = std::chrono::steady_clock::now();
   static_cast<void>(setTrackSelection("sid", sid));
   lineage.selected_subtitle_track_id = sid;
+  return std::chrono::steady_clock::now() - asked >= std::chrono::milliseconds(50);
 }
 
 bool MpvEngine::attachSubtitleFile(

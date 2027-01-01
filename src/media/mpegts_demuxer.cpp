@@ -179,6 +179,8 @@ struct AssetState {
   std::uint32_t videoFrameDurationTicks{0};
   // Extended 90 kHz tick of the first video access unit, before rebasing.
   std::int64_t videoOriginTick{0};
+  // And of the first audio PES.
+  std::int64_t audioOriginTick{0};
   // The StreamMuxConfig proved at preparation for an AAC-LATM audio stream.
   //
   // It is retained and PUBLISHED rather than re-derived because a LOAS frame
@@ -528,6 +530,14 @@ MediaTime MpegTsPreparedAsset::videoOriginTime() const noexcept {
   const std::optional<MediaTime> time =
       rebasedTime(state.videoOriginTick, state.originTick);
   return time.value_or(MediaTime{});
+}
+
+MediaTime MpegTsPreparedAsset::audioOriginTime() const noexcept {
+  const AssetState& state = *impl_->state;
+  return state.hasAudio
+             ? rebasedTime(state.audioOriginTick, state.originTick)
+                   .value_or(MediaTime{})
+             : MediaTime{};
 }
 
 // ---------------------------------------------------------------------------
@@ -1260,11 +1270,18 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
   std::uint64_t position = framing.firstSyncOffset;
   const std::uint64_t limit = std::min<std::uint64_t>(
       window.fileSize(), position + kMpegTsProgramScanBytes);
+  const std::uint64_t lateLimit = std::min<std::uint64_t>(
+      window.fileSize(), position + kMpegTsLateAudioScanBytes);
   std::uint64_t probes = 0;
   const bool wantVideo = videoPid != kNullPid;
   const bool wantAudio = audioPid != kNullPid;
+  const auto soundMayFollow = [&] {
+    return wantAudio && !facts.hasAudioPts && facts.hasVideoPts &&
+           video.ptsTick &&
+           *video.ptsTick - facts.firstVideoPts <= kMpegTsLateAudioTicks;
+  };
 
-  while (position < limit) {
+  while (position < limit || (position < lateLimit && soundMayFollow())) {
     if ((++probes & 0x3FFU) == 0 && cancellation.cancelled()) {
       return MediaRefusalClass::Cancelled;
     }
@@ -1452,6 +1469,78 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
   return false;
 }
 
+// The last PES packet of the sound, and the first packet it is in.
+struct LastSound {
+  std::int64_t tick{0};
+  std::uint64_t packetOffset{0};
+  bool found{false};
+};
+
+// How long the sound lasts that begins in that PES: all the frames that are
+// whole. One PES holds several, so that its time alone is up to a fifth of a
+// second before the end. Zero if the framing is not known.
+[[nodiscard]] std::int64_t lastSoundTicks(
+    SeekableByteReader& file, const MpegTsFraming& framing, std::uint16_t pid,
+    MediaCodec codec, const LatmStreamMuxConfig* latm, const LastSound& sound) {
+  // Unknown: sound comes by the PES, whatever its codec.
+  const auto reader =
+      std::make_unique<UnitReader>(file, framing, pid, MediaCodec::Unknown);
+  reader->start(sound.packetOffset, std::nullopt, sound.tick);
+  Unit unit;
+  if (reader->next(unit)) {
+    return 0;
+  }
+  const std::span<const std::byte> bytes = unit.bytes;
+  // A frame that began in the PES before has no header here: look for the first.
+  __int128 ticks = 0;
+  for (std::size_t at = 0; at < bytes.size();) {
+    const auto rest = bytes.subspan(at);
+    std::uint32_t frameBytes = 0, rate = 0, frames = codec::kAacLcSamplesPerAccessUnit;
+    if (latm != nullptr) {
+      LatmFrame frame{};
+      if (parseLatmFrame(rest, latm, frame) == LatmStatus::Ok) {
+        frameBytes = frame.frameBytes;
+        rate = latm->sampleRate;
+      }
+    } else if (codec == MediaCodec::Aac) {
+      AdtsHeader frame{};
+      if (parseAdtsHeader(rest, frame)) {
+        frameBytes = frame.frameBytes;
+        rate = frame.sampleRate;
+      }
+    } else if (codec == MediaCodec::Ac3 || codec == MediaCodec::Eac3) {
+      codec::Ac3SyncFrame frame{};
+      if (codec::readAc3SyncframeHeader(rest, frame) == codec::Ac3AdmissionError::None) {
+        frameBytes = frame.frameBytes;
+        rate = frame.sampleRate;
+        frames = frame.samplesPerFrame;
+      }
+    } else if (codec == MediaCodec::Mp3) {
+      codec::MpegAudioFrame frame{};
+      if (codec::readMpegAudioFrameHeader(rest, frame) ==
+          codec::MpegAudioAdmissionError::None) {
+        frameBytes = frame.frameBytes;
+        rate = frame.sampleRate;
+        frames = frame.samplesPerFrame;
+      }
+    }
+    if (frameBytes == 0 || rate == 0) {
+      if (ticks != 0) {
+        break;
+      }
+      ++at;
+      continue;
+    }
+    if (frameBytes > rest.size()) {
+      break;
+    }
+    at += frameBytes;
+    ticks += static_cast<__int128>(frames) * kTimestampHz * 1024 / rate;
+  }
+  // Summed in 1/1024 ticks; the next whole one, so that no frame is cut.
+  return static_cast<std::int64_t>((ticks + 1023) / 1024);
+}
+
 // Highest presentation timestamp carried by either selected elementary stream,
 // found by scanning the tail of the file.
 //
@@ -1476,7 +1565,8 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
                                              std::uint16_t videoPid,
                                              std::uint16_t audioPid,
                                              std::int64_t anchor,
-                                             std::int64_t& lastTick) noexcept {
+                                             std::int64_t& lastTick,
+                                             LastSound& lastSound) noexcept {
   const std::uint64_t size = window.fileSize();
   bool found = false;
   // The same four-window (2 MiB) tail budget probeLastPcr uses, and for the
@@ -1511,6 +1601,9 @@ scanFirstUnits(ReadWindow& window, const MpegTsFraming& framing,
         continue;
       }
       const std::int64_t tick = liftNearAnchor(pes.pts, anchor);
+      if (header.pid == audioPid) {
+        lastSound = {tick, walker.startOf(position), true};
+      }
       if (!found || tick > lastTick) {
         lastTick = tick;
         found = true;
@@ -1766,6 +1859,7 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
 
     // --- timeline ----------------------------------------------------------
     state->videoOriginTick = facts.firstVideoPts;
+    state->audioOriginTick = facts.firstAudioPts;
     const auto originFrom = [&](std::int64_t video, std::int64_t audio) {
       return facts.hasAudioPts ? std::min(video, audio) : video;
     };
@@ -1792,21 +1886,32 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
             static_cast<std::uint64_t>(tick % kTimestampModulus), first);
       };
       state->videoOriginTick = lift(facts.firstVideoPts);
+      state->audioOriginTick = lift(facts.firstAudioPts);
       state->originTick =
-          originFrom(state->videoOriginTick, lift(facts.firstAudioPts));
+          originFrom(state->videoOriginTick, state->audioOriginTick);
       std::int64_t endTick = last;
       // The last PCR is a floor on the end of the media, never the end itself.
       // Prefer the highest presentation timestamp either selected stream
       // carries, extended by one video frame so the final picture's whole
       // interval is inside the timeline.
       std::int64_t lastPresentation = 0;
+      LastSound lastSound;
       if (probeLastPresentationTick(
               window, state->framing, state->video.pid,
               state->hasAudio ? state->audio.pid : kNullPid, last,
-              lastPresentation)) {
-        const std::int64_t presentationEnd =
+              lastPresentation, lastSound)) {
+        std::int64_t presentationEnd =
             lastPresentation +
             static_cast<std::int64_t>(state->videoFrameDurationTicks);
+        if (lastSound.found) {
+          presentationEnd = std::max(
+              presentationEnd,
+              lastSound.tick +
+                  lastSoundTicks(*state->reader, state->framing,
+                                 state->audio.pid, state->audio.codec,
+                                 facts.hasLatmConfig ? &facts.latmConfig : nullptr,
+                                 lastSound));
+        }
         if (presentationEnd > endTick) {
           endTick = presentationEnd;
         }

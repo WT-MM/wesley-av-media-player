@@ -65,6 +65,40 @@ bool readFlag(mpv_handle *handle, const char *name) {
   return value != 0;
 }
 
+// mpv, paused on a slow file. Selecting a subtitle track waits 50 ms for its
+// line, which can be read some time after that; nothing reports that it can.
+// Or mpv misses the track: it answers at once, and never has the line.
+struct SlowSubtitleMpv {
+  static inline std::chrono::steady_clock::time_point selected;
+  static inline int selections = 0;
+  static inline int asked = 0;
+  static inline bool line = true;
+  static inline int misses = 0;
+
+  static int setProperty(mpv_handle *handle, const char *name, mpv_format format, void *data) {
+    if (std::string_view(name) == "sid") {
+      selected = std::chrono::steady_clock::now();
+      if (++selections > misses)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return mpv_set_property(handle, name, format, data);
+  }
+  static char *getPropertyString(mpv_handle *handle, const char *name) {
+    if (std::string_view(name) != "sub-text")
+      return mpv_get_property_string(handle, name);
+    ++asked;
+    const bool read = selections > misses &&
+                      std::chrono::steady_clock::now() - selected >= std::chrono::milliseconds(450);
+    // Through an unused option of this mpv, so that mpv_free can free it.
+    mpv_set_property_string(handle, "term-title", line && read ? "Slow line" : "");
+    return mpv_get_property_string(handle, "term-title");
+  }
+  static std::shared_ptr<const wam::playback::mpv::MpvRuntime> runtime() {
+    return wam::playback::mpv::makeInjectedLinkedMpvRuntime(
+        &setProperty, &getPropertyString);
+  }
+};
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -78,7 +112,7 @@ int main(int argc, char **argv) {
     }, Qt::QueuedConnection);
     std::thread producer([&] {
       for (int i=0;i<1000;++i)
-        bridge.publish(std::make_shared<wam::qt::CaptionLiveBridge::Snapshot>());
+        bridge.publish({});
     });
     producer.join();
     expect(notifications==0, "caption worker cannot call UI directly");
@@ -139,11 +173,11 @@ int main(int argc, char **argv) {
     wam::qt::SubtitleSources tracks;
     using Cue = wam::media::subtitles::Cue;
     auto live = std::make_shared<const std::vector<Cue>>(std::vector<Cue>{{0,2000000000,"volatile"}});
-    const auto id = tracks.updateGenerated("captions.srt",live,false);
+    const auto id = tracks.updateGenerated(1,"captions.srt","Captions","en",live);
     tracks.setActiveId(id);
     expect(tracks.textAt(1)=="volatile", "live cue reaches selected track");
     auto final = std::make_shared<const std::vector<Cue>>(std::vector<Cue>{{0,2000000000,"Final."}});
-    expect(tracks.updateGenerated("captions.srt",final,true)==id,
+    expect(tracks.updateGenerated(1,"captions.srt","Captions","en",final)==id,
            "commit replaces source without duplicate or selection change");
     expect(tracks.sources().size()==1 && tracks.textAt(1)=="Final.", "atomic committed cue swap");
     const auto generated = *tracks.find(id);
@@ -232,6 +266,10 @@ int main(int argc, char **argv) {
     expect(controller.lastNotice().startsWith(QStringLiteral("This subtitle track is too large")),
            "a track cut short says so");
     expect(tracks.bitmapFrameAt(65.0).visible, "the captions before the cut are shown");
+    EXPECT(!tracks.rangeAt(65.0));
+    tracks.setActiveId(tracks.sources().front().id);
+    const auto shown = tracks.rangeAt(65.0);
+    expect(shown && shown->first <= 65.0 && shown->second > 65.0, "a picture caption can be looped");
   }
   {
     using namespace wam::media;
@@ -302,6 +340,106 @@ int main(int argc, char **argv) {
     EXPECT(controller.cycleAbLoop() == 2);
     Access::publishNativeMainPosition(controller, 5.04);
     expect(seeks == 1 && controller.playing(), "setting B in forward playback starts the loop");
+    // A loop asked for plays now, wherever the playhead was; one around the
+    // playhead goes on from there.
+    EXPECT(controller.setLoop(4.0, 9.0) == 2 && seeks == 1);
+    EXPECT(controller.setLoop(8.0, 9.0) == 2 && seeks == 2);
+    EXPECT(controller.setLoopPoint(true, 2.0) == 2 && seeks == 3);
+    EXPECT(controller.loopStart() == 0.0 && controller.loopEnd() == 2.0);
+    EXPECT(controller.setLoopPoint(true, 0.05) == 3 && controller.setLoop(3.0, 3.01) == 3);
+    EXPECT(controller.loopEnd() == 2.0 && seeks == 3);
+    EXPECT(controller.setLoopPoint(false, 7.0) == 1 && controller.loopEnd() < 0.0);
+  }
+  {
+    // mpv repeats the file by itself, but not past an A-B loop: one that ends
+    // with the file goes round there, to its own start.
+    using Access = wam::qt::PlayerControllerTestAccess;
+    wam::qt::PlayerController controller;
+    REQUIRE(Access::initializeEngine(controller));
+    Access::setSource(controller, QUrl("wam-test://repeat"));
+    const auto repeats = [&](const QString &value) {
+      return waitUntil([&] { return Access::mpvString(controller, "loop-file") == value; }, std::chrono::seconds(5));
+    };
+    controller.setRepeatsFile(true);
+    EXPECT(repeats("inf"));
+    EXPECT(controller.setLoop(3.0, 9.0) == 2);
+    EXPECT(repeats("no"));
+    Access::setSource(controller, QUrl("wam-test://another"));
+    EXPECT(repeats("inf"));
+    controller.setRepeatsFile(false);
+    EXPECT(repeats("no"));
+  }
+  {
+    // The end of the file: a loop that reaches it goes round there, and only
+    // that; the queue (and Repeat One) hear of an end outside the loop.
+    using Access = wam::qt::PlayerControllerTestAccess;
+    const auto endsAfter = [](double start, double end, double from, double &position) {
+      wam::qt::PlayerController controller;
+      REQUIRE(Access::initializeEngine(controller));
+      Access::setSource(controller, QUrl("wam-test://end"));
+      Access::setCachedTransportState(controller, from, false, false, false);
+      if (end > 0.0)
+        EXPECT(controller.setLoop(start, end) == 2);
+      int ended = 0;
+      QObject::connect(&controller, &wam::qt::PlayerController::endReached, [&] { ++ended; });
+      Access::playToEnd(controller, 19.97, 20.0);
+      QCoreApplication::processEvents();
+      position = controller.position();
+      return ended;
+    };
+    double position = 0.0;
+    EXPECT(endsAfter(0, 0, 18, position) == 1);
+    expect(endsAfter(15, 20, 18, position) == 0 && position == 15.0, "a loop to the end goes round at the end");
+    expect(endsAfter(15, 30, 18, position) == 0 && position == 15.0, "so does one past the end");
+    expect(endsAfter(15, 19, 18, position) == 1, "a loop left behind does not hold the end");
+  }
+  {
+    // The loop is kept with the file.
+    using Access = wam::qt::PlayerControllerTestAccess;
+    QTemporaryDir dir;
+    wam::StateStore store(std::filesystem::path(dir.path().toStdString()) / "state.tsv");
+    wam::qt::AppSettings settings(store);
+    const QUrl looped = QUrl::fromLocalFile(dir.filePath("looped.mkv"));
+    const QUrl other = QUrl::fromLocalFile(dir.filePath("other.mkv"));
+    settings.rememberFileMemory(looped, {.loop_start = 2.0, .loop_end = 4.0});
+    wam::qt::PlayerController controller;
+    controller.bindSettings(settings);
+    REQUIRE(Access::provisionRuntime(controller));
+    int restored = 0;
+    std::optional<wam::FileMemory> filed;
+    QObject::connect(&controller, &wam::qt::PlayerController::loopRestored, [&] { ++restored; });
+    QObject::connect(&controller, &wam::qt::PlayerController::fileMemoryChanged,
+                     [&] { filed = controller.fileMemory(); });
+    REQUIRE(controller.open(looped));
+    Access::startLoading(controller, looped);
+    Access::setSource(controller, looped);
+    expect(controller.loopStart() == 2.0 && controller.loopEnd() == 4.0, "opening a file puts its loop back");
+    int seeks = 0;
+    QObject::connect(&controller, &wam::qt::PlayerController::seekRequested, [&] { ++seeks; });
+    Access::setCachedTransportState(controller, 3.5, false, false, false);
+    for (const double position : {3.9, 4.1})
+      Access::publishNativeMainPosition(controller, position);
+    expect(seeks == 0, "the file being replaced does not run into the new one's loop");
+    Access::finishLoading(controller);
+    controller.announceRestoredLoop();
+    expect(restored == 0, "a loop the playhead is past is not said to be on");
+    Access::publishNativeMainPosition(controller, 1.0);
+    controller.announceRestoredLoop();
+    controller.announceRestoredLoop();
+    expect(restored == 1, "it is once playback can run into it, and only once");
+    EXPECT(controller.setLoop(3.0, 5.0) == 2);
+    expect(filed && filed->loop_start == 3.0 && filed->loop_end == 5.0, "a changed loop is filed");
+    controller.clearAbLoop();
+    expect(filed && filed->loop_end == -1.0, "a cleared loop is forgotten");
+    REQUIRE(controller.open(other));
+    Access::setSource(controller, other);
+    expect(controller.loopStart() == -1.0, "another file has no loop");
+    REQUIRE(controller.open(looped));
+    Access::setSource(controller, looped);
+    EXPECT(controller.loopStart() == 2.0);
+    EXPECT(controller.setLoop(0.5, 3.0) == 2);
+    controller.announceRestoredLoop();
+    expect(restored == 1, "a loop just set needs no such line");
   }
   {
     using Access = wam::qt::PlayerControllerTestAccess;
@@ -318,9 +456,75 @@ int main(int argc, char **argv) {
     REQUIRE(readFlag(handle, "sub-visibility"));
     auto cues = std::make_shared<const std::vector<wam::media::subtitles::Cue>>(
         std::vector<wam::media::subtitles::Cue>{{0, 2000000000, "Generated"}});
-    controller.selectSubtitleTrack(tracks->updateGenerated("captions.srt", cues, true));
+    controller.selectSubtitleTrack(tracks->updateGenerated(1, "captions.srt", "Captions", "en", cues));
     expect(controller.subtitleText() == "Generated" && !readFlag(handle, "sub-visibility"),
            "generated captions take over from the mpv bitmap compositor");
+  }
+
+  {
+    using Access = wam::qt::PlayerControllerTestAccess;
+    using Mpv = SlowSubtitleMpv;
+    wam::qt::PlayerController controller;
+    REQUIRE(Access::provisionRuntime(controller, Mpv::runtime()) && Access::initializeEngine(controller));
+    Access::setSource(controller, QUrl(QStringLiteral("wam-test://subtitles/slow")));
+    auto &tracks = Access::subtitles(controller);
+    wam::qt::SubtitleSources::Source text;
+    text.mpvSid = 1;
+    tracks.setEmbeddedTracks({text});
+    const int track = tracks.sources().front().id;
+    const auto select = [&] {
+      Access::setCachedPlaybackState(controller, 4.0, true);
+      Mpv::asked = Mpv::selections = 0;
+      controller.selectSubtitleTrack(track);
+    };
+    const auto asksNoMore = [&] {
+      // What is already on its way may still come.
+      processEventsUntil([] { return false; }, std::chrono::milliseconds(150));
+      const int asked = Mpv::asked;
+      processEventsUntil([] { return false; }, std::chrono::milliseconds(400));
+      return Mpv::asked == asked;
+    };
+
+    select();
+    processEventsUntil([&] { return !controller.subtitleText().isEmpty(); }, std::chrono::seconds(4));
+    expect(Mpv::selections == 1, "a track mpv is reading is not selected again, which starts that read anew");
+    expect(controller.subtitleText() == "Slow line", "the line is shown once mpv has read it");
+    expect(asksNoMore(), "with the line there, mpv is asked no more");
+
+    Mpv::misses = 2;
+    select();
+    expect(processEventsUntil([&] { return Mpv::selections == 3 && controller.subtitleText().isEmpty(); },
+                              std::chrono::seconds(4)),
+           "a track mpv missed is selected again until mpv reads it");
+    expect(processEventsUntil([&] { return !controller.subtitleText().isEmpty(); }, std::chrono::seconds(4)) &&
+               Mpv::selections == 3,
+           "and is then left alone until its line is there");
+    Mpv::misses = 0;
+
+    Mpv::line = false;
+    select();
+    expect(processEventsUntil([] { return Mpv::asked > 1; }), "while there is no line, mpv is asked for it");
+    expect(controller.subtitleText().isEmpty(), "the line of the track before is gone");
+    controller.selectSubtitleTrack(wam::qt::SubtitleSources::kOffId);
+    expect(asksNoMore(), "with subtitles off, mpv is asked no more");
+    select();
+    REQUIRE(processEventsUntil([] { return Mpv::asked > 0; }));
+    Access::setCachedPlaybackState(controller, 4.0, false);
+    expect(asksNoMore(), "once it plays, mpv is asked no more");
+    select();
+    REQUIRE(processEventsUntil([] { return Mpv::asked > 0; }));
+    Access::setSource(controller, QUrl(QStringLiteral("wam-test://subtitles/other")));
+    expect(asksNoMore(), "with another file open, mpv is asked no more");
+
+    Access::setSource(controller, QUrl(QStringLiteral("wam-test://subtitles/between")));
+    tracks.setEmbeddedTracks({text});
+    controller.selectSubtitleTrack(tracks.sources().front().id);
+    Access::setCachedPlaybackState(controller, 4.0, true);
+    Mpv::asked = 0;
+    controller.selectSubtitleTrack(tracks.sources().front().id);
+    REQUIRE(processEventsUntil([] { return Mpv::asked > 0; }));
+    expect(processEventsUntil(asksNoMore, std::chrono::seconds(20)) && Mpv::asked < 100,
+           "paused between two lines, mpv is asked no more after some seconds");
   }
 
   {

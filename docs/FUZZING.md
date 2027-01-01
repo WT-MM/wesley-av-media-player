@@ -69,6 +69,8 @@ does not terminate shows up as a libFuzzer timeout.
 | `mpegts` | `prepareMpegTs` (188/192-byte framing, PAT/PMT and program grading, the PES/PTS index scan, codec configuration capture incl. LATM StreamMuxConfig), planning, cursors, `copyAccessUnit` gathers | open, drag-and-drop, QuickLook |
 | `matroska_subtitles` | The subtitle inventory pass and every track's load: S_TEXT/UTF8, ASS, SSA, WebVTT Blocks and BlockGroups, S_HDMV/PGS and S_VOBSUB (with the .idx CodecPrivate), zlib streams, and the Cues and Tags that name and count a track's Blocks. A text track read through its index must have every caption the walk alone finds | open (inventory); track pick (load); default/forced tracks auto-load |
 | `mp4_subtitles` | `inspectMp4SubtitleTracks` and `loadMp4SubtitleTrack` (moov walk, stsd/stts/stsz/stsc/stco/co64, tx3g samples with styl) | open (inventory); track pick (load) |
+| `fragmented_mp4` | `fmp4::readMovie` and `fmp4::Walk` (moov, moof, tfhd/tfdt/trun) through a large and a tiny window, and every seek against a full list of the samples | open and playback of a fragmented MP4 |
+| `flv_tags` | `flv::Walk` and `flv::readEnds` (tag headers, AVC and AAC packet types) through a large and a tiny window, every seek against a full list of the samples, and the end read backwards against the walk | open and playback of an FLV |
 | `ts_packet` | TS headers/adaptation fields, PSI section assembly, PAT/PMT, PES headers, the Annex B walker and AVCC conversion, access-unit scans, HEVC SPS, MPEG-2 sequence headers, ADTS, a LOAS/LATM frame chain | as `mpegts`, without needing a valid stream first |
 | `video_config` | `inspectVideoCodecConfiguration` for every codec x record kind, VP8/VP9 keyframe headers, MPEG-4 Visual VOL/esds and the esds builder | open, QuickLook (via the demuxers); libavformat open (extradata) |
 | `audio_codecs` | AAC AudioSpecificConfig, AC-3/E-AC-3 syncframes and their per-packet match, MPEG audio headers and the LAME/Xing tag, OpusHead and TOC, Vorbis and FLAC CodecPrivate, WAVEFORMATEX for WMA, ADPCM MS/IMA formats and block decode | open (all routes) |
@@ -94,8 +96,8 @@ exponent flag). No private media is used. `tests/fuzz/dict/` holds the
 Matroska element IDs and CodecIDs, TS/PES/start-code tokens, ISO BMFF box names
 and subtitle syntax.
 
-`tests/fuzz/corpus/` holds only the three minimised inputs that found F1, F2
-and F4. `run.sh <harness> 0` replays them, and says so when a harness has none.
+`tests/fuzz/corpus/` holds only the minimised inputs of F1, F2, F4
+and F7. `run.sh <harness> 0` replays them, and says so when a harness has none.
 
 The campaign's corpus is kept on the `test/fuzzing` branch, at f4421e81
 (3.4 MB, 7,866 inputs). To use it, put it in the working tree without
@@ -158,10 +160,10 @@ what is exercised, not targets.
 ## Findings
 
 None is reachable from QuickLook. MP4 text tracks are never auto-selected, so
-F1-F3 need the user to pick the subtitle track: open + one click. F5 and F6
-also apply to a default or forced PGS track, which loads by itself. F3, F5 and
-F6 were found by reading the code while writing a harness and confirmed by
-measurement, the others by fuzzing.
+F1-F3 need the user to pick the subtitle track: open + one click. F5, F6
+and F7 also apply to a default or forced PGS track, which loads by itself. F3,
+F5 and F6 were found by reading the code while writing a harness and confirmed
+by measurement, F7 in review, the others by fuzzing.
 
 | # | Input | Effect | Root cause | Regression test (normal suite) |
 |---|---:|---|---|---|
@@ -171,6 +173,7 @@ measurement, the others by fuzzing.
 | F4 | 18 B (a WAVEFORMATEX) | undefined float-to-int conversion; no live misbehaviour observed | `wma_decoder.cpp`: `nAvgBytesPerSec` up to 2^32-1 makes bytes per frame exceed `int` | `wma_decoder_limits` |
 | F5 | 230 B | a 512 MB picture composed on the GUI thread (17 GB in the far corner of the canvas) | `subtitle_sources.cpp`: each PGS object's size is bounded, the rectangle around two objects placed anywhere on a 65535x65535 canvas was not | `player_controller_lazy` |
 | F6 | 13 KB per 8.8 MB kept | decoded PGS cues held without a byte limit | `subtitle_pgs.cpp`: the running total was reset at every epoch start while the cues were kept | `subtitle_bitmap` |
+| F7 | 1.9 KB (zlib) | 13 s of drawing, with no cancel within a Block; 335 KB of another kind held 290 MB | `subtitle_pgs.cpp`: a composition could show a full-screen object 255 times, and an epoch's objects were kept without a limit | `subtitle_bitmap` |
 
 ## What is not covered
 

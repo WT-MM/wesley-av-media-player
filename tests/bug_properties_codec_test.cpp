@@ -233,8 +233,8 @@ void subRipTagsAreInvisible() {
 // whole pre-skip, though the decoder itself swallows 120 frames; and streams
 // declaring an input rate other than 48 kHz (8 or 24 kHz from libopus) were
 // not treated as the 48 kHz the decoder produces. Rule: for any OpusHead, the
-// trim owed is pre-skip minus 120, a pre-skip under 120 is refused, and the
-// declared input rate never changes admission.
+// trim owed is pre-skip minus 120, there is none to state for a pre-skip under
+// 120, and the declared input rate never changes admission.
 void opusTrimIsPreSkipLessTheDecoderDelay() {
   forAll("C-05 Opus head trim is pre-skip minus the decoder delay", 0xC501,
          4000, [](Random& random, std::ostream& describe) {
@@ -259,15 +259,14 @@ void opusTrimIsPreSkipLessTheDecoderDelay() {
     describe << "pre-skip " << preSkip << ", input rate " << rate;
     const OpusAdmission stated = parseOpusIdentificationHeader(header(rate));
     const OpusAdmission plain = parseOpusIdentificationHeader(header(48'000));
-    if (stated.admitted() != plain.admitted() ||
-        (preSkip < 120 && stated.admitted())) {
+    if (stated.admitted() != plain.admitted()) {
       return false;
     }
     if (!stated.admitted()) {
-      return preSkip < 120 || preSkip > 3840;  // only the stated bounds refuse
+      return preSkip > 3840;  // only the stated bound refuses
     }
     const auto trim = opusHeadTrimFrames(*stated.configuration);
-    return trim && *trim == preSkip - 120 &&
+    return (preSkip < 120 ? !trim : trim && *trim == preSkip - 120) &&
            stated.configuration->inputSampleRate == rate;
   });
 }

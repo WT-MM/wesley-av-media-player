@@ -166,6 +166,7 @@ struct FakePlatform final {
   bool failInitialize{false};
   int disposeFailures{0};
   std::uint32_t maximumFrames{NativeAudioOutput::kMaximumFramesPerSlice};
+  AudioDeviceID boundDevice{0};
   AudioStreamBasicDescription clientFormat{};
   AURenderCallback callback{nullptr};
   void* callbackContext{nullptr};
@@ -206,7 +207,8 @@ struct FakePlatform final {
     FakePlatform& fake = self(context);
     if (description == nullptr ||
         description->componentType != kAudioUnitType_Output ||
-        description->componentSubType != kAudioUnitSubType_DefaultOutput ||
+        (description->componentSubType != kAudioUnitSubType_DefaultOutput &&
+         description->componentSubType != kAudioUnitSubType_HALOutput) ||
         description->componentManufacturer != kAudioUnitManufacturer_Apple) {
       return nullptr;
     }
@@ -245,6 +247,11 @@ struct FakePlatform final {
     if (property == kAudioUnitProperty_MaximumFramesPerSlice &&
         size == sizeof(UInt32) && data != nullptr) {
       fake.maximumFrames = *static_cast<const UInt32*>(data);
+      return noErr;
+    }
+    if (property == kAudioOutputUnitProperty_CurrentDevice &&
+        size == sizeof(AudioDeviceID) && data != nullptr) {
+      fake.boundDevice = *static_cast<const AudioDeviceID*>(data);
       return noErr;
     }
     if (property == kAudioUnitProperty_StreamFormat &&
@@ -1409,6 +1416,26 @@ void expectExactRetirement(const NativeAudioSession& session,
          message);
 }
 
+// Each session plays through the device it was created with, whatever the
+// others were given.
+void testEachSessionKeepsItsOwnDevice() {
+  const auto boundBy = [](AudioDeviceID device) {
+    auto platform = std::make_shared<FakePlatform>();
+    NativeAudioSessionDependencies given = dependencies(
+        platform, std::make_unique<FakeBackend>(std::make_shared<BackendState>()));
+    given.outputDevice = device;
+    auto session = NativeAudioSession::create(1, std::move(given));
+    expect(session->configure(audioTrack(), 1, timeline(1, 0), nullptr) ==
+               NativeMediaConsumeResult::Accepted,
+           "a session with a chosen device configures");
+    expect(session->close() == NativeMediaConsumerProgress::Done,
+           "a session with a chosen device closes");
+    return platform->boundDevice;
+  };
+  expect(boundBy(77) == 77 && boundBy(78) == 78 && boundBy(0) == 0,
+         "a session binds its own device, and none when it follows the system");
+}
+
 void testExactTerminalRetirement() {
   {
     auto platform = std::make_shared<FakePlatform>();
@@ -1878,6 +1905,7 @@ int main(int argc, char** argv) {
   testFirstAudioSampleBindsSourceDecodeStart();
   testBackpressurePreservesDispatcherDelivery();
   testCloseSupersedesStagedFlush();
+  testEachSessionKeepsItsOwnDevice();
   testExactTerminalRetirement();
   testRetirementQuiescingAndExactRetry();
   testQuiescingDestructorQuarantineRecovery();

@@ -1103,9 +1103,8 @@ void checkDescriptorValidation() {
   exactAperture.tracks[0].video->cleanAperture = MediaCleanAperture{
       {1920, 1}, {1080, 1}, {0, 1}, {0, 1}};
   expect(validateMediaSourceDescriptor(exactAperture, {}, &error) &&
-             mediaVideoHasFullCodedAperture(*exactAperture.tracks[0].video) &&
-             mediaVideoHasSquarePixels(*exactAperture.tracks[0].video),
-         "exact full-coded aperture and square PAR are preserved");
+             mediaVideoHasFullCodedAperture(*exactAperture.tracks[0].video),
+         "an exact full-coded aperture is preserved");
   exactAperture.tracks[0].video->cleanAperture->width = {3839, 2};
   expect(validateMediaSourceDescriptor(exactAperture, {}, &error) &&
              !mediaVideoHasFullCodedAperture(

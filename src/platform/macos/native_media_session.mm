@@ -257,10 +257,9 @@ class NativeV1AdmissionSource final : public media::MediaSource {
  public:
   explicit NativeV1AdmissionSource(
       std::unique_ptr<media::MediaSource> source,
-      std::shared_ptr<NativeMediaSessionCancellation> cancellation,
-      std::shared_ptr<NativeTrackedVideoOutput> output) noexcept
+      std::shared_ptr<NativeMediaSessionCancellation> cancellation) noexcept
       : source_(std::move(source)),
-        cancellation_(std::move(cancellation)), output_(std::move(output)) {}
+        cancellation_(std::move(cancellation)) {}
 
   bool armOperation(MediaGeneration generation) noexcept override {
     if (source_ == nullptr || generation == 0) {
@@ -329,8 +328,7 @@ class NativeV1AdmissionSource final : public media::MediaSource {
       const auto* video = selectedTrack(*result.descriptor,
                                        result.descriptor->selectedVideo);
       if (video != nullptr && video->video) {
-        refusal = nativePresentationRefusal(
-            *video->video, output_->presentationCapabilities(), video->codec);
+        refusal = nativePresentationRefusal(*video->video, video->codec);
       }
     }
     if (refusal != nullptr) {
@@ -370,7 +368,6 @@ class NativeV1AdmissionSource final : public media::MediaSource {
  private:
   std::unique_ptr<media::MediaSource> source_;
   std::shared_ptr<NativeMediaSessionCancellation> cancellation_;
-  std::shared_ptr<NativeTrackedVideoOutput> output_;
 };
 
 struct NativeMediaSessionChildLifetime final {
@@ -1290,7 +1287,7 @@ struct NativeMediaSession::Impl final {
         {binding.localPath, reservedGeneration, childLifetime,
          NativeVideoClockSeam{&sampleCachedClock, childLifetime->clock.get(),
                               dependencies.hostClock.ticksPerSecond, true},
-         dependencies});
+         binding.output.pinned ? binding.output.device : 0, dependencies});
     if (graph.source == nullptr || graph.video == nullptr ||
         graph.audio == nullptr || graph.videoPort == nullptr ||
         graph.audioPort == nullptr) {
@@ -1298,7 +1295,7 @@ struct NativeMediaSession::Impl final {
     }
     try {
       sourceOwned = std::make_unique<NativeV1AdmissionSource>(
-          std::move(graph.source), cancellation, dependencies.videoOutput);
+          std::move(graph.source), cancellation);
     } catch (...) {
       return false;
     }
@@ -2319,10 +2316,14 @@ if (result != NativeAudioSessionProgress::Done) {
   // Quiescing and Invalid are both benign: the output re-arms the wake seam
   // before returning Quiescing, so the exiting callback brings the worker
   // straight back here, and Invalid only means the precondition moved.
+  //
+  // Start, like CommitReady below, is a paused landing and not a user pause:
+  // the host answers Started with the run state it wants, and to stop the
+  // output before that would cost a playing open a stop and a second start.
   void progressAudioSuspend() noexcept {
     if (authority == nullptr || !authority->suspendsForPause() ||
         startPhase != StartPhase::Started || !transportLive() ||
-        commitInFlight() ||
+        !protocol::validLive(appliedRunStamp) || commitInFlight() ||
         previewRequestPending() || previewLane != PreviewLane::Idle ||
         runPending || !appliedPaused ||
         audioProofPending.has_value()) {
@@ -3666,6 +3667,10 @@ NativeMediaSession::preflightCommitTarget(media::MediaTime target) noexcept {
     return {};
   return NativeMediaSessionCommitTarget{*seconds, *exact,
       impl_->publicLastOutputEventSequence, impl_->publicActiveGeneration};
+}
+
+protocol::OutputDevice NativeMediaSession::outputDevice() const noexcept {
+  return impl_ != nullptr ? impl_->binding.output : protocol::OutputDevice{};
 }
 
 double NativeMediaSession::seekCeilingSeconds() const noexcept {

@@ -213,6 +213,7 @@ bool SubtitleSources::Source::matches(const Source &other) const noexcept {
   return origin == other.origin && matroskaTrack == other.matroskaTrack &&
          mp4Track == other.mp4Track && mpvSid == other.mpvSid &&
          closedCaptions == other.closedCaptions &&
+         generatedKey == other.generatedKey &&
          filePath == other.filePath && label == other.label;
 }
 
@@ -276,15 +277,44 @@ int SubtitleSources::addFileSource(const std::filesystem::path &path,
   return assigned;
 }
 
-int SubtitleSources::updateGenerated(const std::filesystem::path& path,
-    std::shared_ptr<const std::vector<media::subtitles::Cue>> cues, bool committed) {
-  const int id = addFileSource(path, Origin::Generated, {}, 0);
-  for (auto& source : sources_) if (source.id == id) {
-    source.generatedCues = std::move(cues);
-    source.label = committed ? QStringLiteral("Generated Captions")
-                             : QStringLiteral("Live Captions");
+int SubtitleSources::updateGenerated(quint64 key, const std::filesystem::path &path,
+                                     const QString &label, const QString &language,
+                                     std::shared_ptr<const std::vector<media::subtitles::Cue>> cues) {
+  auto source = std::find_if(sources_.begin(), sources_.end(),
+                             [&](const Source &each) { return each.generatedKey == key; });
+  if (source == sources_.end() && !path.empty())
+    source = std::find_if(sources_.begin(), sources_.end(),
+                          [&](const Source &each) { return each.filePath == path; });
+  const bool added = source == sources_.end();
+  if (added) {
+    source = sources_.insert(sources_.end(), Source{});
+    source->id = next_id_++;
+  }
+  source->origin = Origin::Generated;
+  source->generatedKey = key;
+  source->generatedCues = std::move(cues);
+  source->language = language;
+  source->filePath = path;
+  const int id = source->id;
+  if (added || !source->label.startsWith(label)) {
+    source->label = label;
+    disambiguateSourceLabels(sources_);
   }
   return id;
+}
+
+int SubtitleSources::idForGenerated(quint64 key) const noexcept {
+  const auto found = std::find_if(sources_.begin(), sources_.end(),
+                                  [&](const Source &each) { return each.generatedKey == key; });
+  return key == 0 || found == sources_.end() ? kOffId : found->id;
+}
+
+void SubtitleSources::removeSource(int id) {
+  std::erase_if(sources_, [&](const Source &each) { return each.id == id; });
+  if (active_id_ == id)
+    active_id_ = kOffId;
+  if (last_selected_id_ == id)
+    last_selected_id_ = kOffId;
 }
 
 QVariantList SubtitleSources::toVariantList() const {
@@ -427,6 +457,25 @@ static media::matroska::SubtitleTrackLoad readSidecar(const std::filesystem::pat
   return load;
 }
 
+media::matroska::SubtitleTrackLoad SubtitleSources::readCues(const Source &source,
+                                                            media::CancellationToken token) {
+  if (source.mp4Track) {
+    auto mp4 = media::mp4::loadMp4SubtitleTrack(source.filePath, source.mp4Track, token);
+    media::matroska::SubtitleTrackLoad load;
+    load.cues = std::move(mp4.cues);
+    load.ok = mp4.ok;
+    load.cancelled = mp4.cancelled;
+    load.truncated = mp4.truncated;
+    load.skippedWithoutDuration = mp4.skipped;
+    load.error = std::move(mp4.error);
+    return load;
+  }
+  if (source.matroskaTrack)
+    return media::matroska::loadMatroskaSubtitleTrack(source.filePath, source.matroskaTrack,
+                                                     source.codec, token);
+  return readSidecar(source.filePath);
+}
+
 // A Matroska track is shown as it is read. Each step is twice as long as the
 // one before, so a whole film is a dozen of them, and decoding what is there
 // after each costs no more than twice decoding it once.
@@ -495,20 +544,8 @@ void SubtitleSources::beginNativeLoad(int id, double seconds) {
     emit loadingChanged();
     return;
   }
-  cue_read_.start(this, [source = *source, token, keep = cancel_] {
-    if (source.mp4Track) {
-      auto mp4 = media::mp4::loadMp4SubtitleTrack(source.filePath, source.mp4Track, token);
-      media::matroska::SubtitleTrackLoad load;
-      load.cues = std::move(mp4.cues);
-      load.ok = mp4.ok;
-      load.cancelled = mp4.cancelled;
-      load.truncated = mp4.truncated;
-      load.skippedWithoutDuration = mp4.skipped;
-      load.error = std::move(mp4.error);
-      return load;
-    }
-    return readSidecar(source.filePath);
-  }, [this](auto load) {
+  cue_read_.start(this, [source = *source, token, keep = cancel_] { return readCues(source, token); },
+                  [this](auto load) {
     endLoad();
     applyLoad(std::move(load));
   });
@@ -631,6 +668,24 @@ QString SubtitleSources::textAt(double seconds) noexcept {
                            : QString::fromStdString(
                                  cues_[static_cast<std::size_t>(index)].text);
   return cached_text_;
+}
+
+std::optional<std::pair<double, double>> SubtitleSources::rangeAt(double seconds) const {
+  if (!std::isfinite(seconds) || seconds < 0.0 || seconds > 1.0e7)
+    return std::nullopt;
+  const auto t = static_cast<std::int64_t>(seconds * kNanosecondsPerSecond);
+  const auto range = [t](const auto &cues) -> std::optional<std::pair<double, double>> {
+    for (const auto &cue : cues)
+      if (cue.covers(t))
+        return std::pair(static_cast<double>(cue.startNanoseconds) / kNanosecondsPerSecond,
+                         static_cast<double>(cue.endNanoseconds) / kNanosecondsPerSecond);
+    return std::nullopt;
+  };
+  if (activeIsGenerated())
+    return range(*find(active_id_)->generatedCues);
+  if (activeIsClosedCaptions() || active_id_ == kOffId)
+    return std::nullopt;
+  return cues_.empty() ? range(bitmap_.cues) : range(cues_);
 }
 
 void SubtitleSources::clearBitmapCues() {

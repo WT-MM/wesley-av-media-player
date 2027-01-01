@@ -969,11 +969,6 @@ BitmapSubtitleTrackLoad SubtitleTrackReader::bitmaps(
     std::int64_t lastEnd = 0;
     std::vector<std::uint8_t> raw;
     for (const State::Block* block : state.inFileOrder()) {
-      if (state.cancellation.cancelled()) {
-        load = {};
-        load.cancelled = true;
-        return load;
-      }
       if (!state.readPayload(*block, raw))
         return refuse("the subtitle track could not be read");
       lastEnd = block->startNanoseconds + block->durationNanoseconds;
@@ -981,9 +976,14 @@ BitmapSubtitleTrackLoad SubtitleTrackReader::bitmaps(
       // beats losing the track. VobSub receives the duration as a hint; PGS
       // has no use for it.
       if (isPgs)
-        (void)pgs.appendBlock(raw, block->startNanoseconds);
+        (void)pgs.appendBlock(raw, block->startNanoseconds, state.cancellation);
       else
         (void)vobsub.appendBlock(raw, block->startNanoseconds, block->durationNanoseconds);
+      if (state.cancellation.cancelled()) {
+        load = {};
+        load.cancelled = true;
+        return load;
+      }
     }
     // Close anything still open a beat after the last Block that was read, so a
     // final caption with no clear still has an honest lifetime.

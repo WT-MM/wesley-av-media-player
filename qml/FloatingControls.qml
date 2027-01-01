@@ -121,6 +121,7 @@ FocusScope {
         || moreMenu.visible
         || panelDrag.pressed
         || timeline.scrubbing
+        || timeline.loopBusy
         || volumeSlider.pressed
         || popupVolumeSlider.pressed
         || muteButton.down
@@ -162,7 +163,7 @@ FocusScope {
     }
 
     function formatLoopTime(seconds) {
-        return formatTime(seconds) + "." + Math.floor((seconds - Math.floor(seconds)) * 10);
+        return timeline.formatLoopTime(seconds);
     }
 
     implicitWidth: 660
@@ -334,14 +335,16 @@ FocusScope {
         mediaPosition: root.opacity > 0.01 ? root.player.position
             : root.visible ? Math.floor(root.player.position) : 0
         accessibleValueText: root.formatTime(root.elapsedWholeSeconds) + " of " + root.formatTime(root.player.duration)
-        loopDescription: loopStart >= 0 ? "Loop start " + root.formatLoopTime(loopStart)
-            + (loopEnd >= 0 ? ", end " + root.formatLoopTime(loopEnd) : "") + "." : ""
         source: root.player.source
         accentColor: root.accentColor
         hoverTimeText: root.player.duration > 0 ? root.formatTime(hoverSeconds) : ""
         chapters: root.player.chapters
         loopStart: root.player.loopStart
         loopEnd: root.player.loopEnd
+        onLoopPointRequested: (end, seconds) => root.actions.setLoopEnd(end, seconds)
+        onLoopRequested: (start, end) => root.player.setLoop(start, end)
+        onLoopClearRequested: root.actions.clearLoop.trigger()
+        onLoopBusyChanged: root.interaction()
         onPreviewSeekRequested: seconds => {
             root.player.previewSeekTo(seconds);
         }

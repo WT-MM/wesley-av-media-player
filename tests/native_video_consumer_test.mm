@@ -28,56 +28,27 @@ using namespace wam;
 using namespace wam::macos;
 
 void testPresentationBackstop() {
-  {
-    Fixture fixture;
-    media::MediaVideoFormat video;
-    video.sampleFormat = media::MediaVideoSampleFormat::Yuv444EightBit;
-    const char* refusal = nativePresentationRefusal(video, fixture.output->presentationCapabilities(), media::MediaCodec::H264);
-    expect(refusal && std::string(refusal) == "SceneGraph444Unsupported",
-           "scene graph refuses hardware 444 without a shader contract");
-  }
-  {
-    Fixture fixture;
-    media::MediaVideoFormat video;
-    const char* refusal = nativePresentationRefusal(video, fixture.output->presentationCapabilities(), media::MediaCodec::ProRes4444);
-    expect(refusal && std::string(refusal) == "SceneGraphProRes4444OpaqueUnsupported",
-           "scene graph refuses opaque packed RGB without a shader contract");
-  }
-  for (const auto format : {media::MediaVideoSampleFormat::Yuv422EightBit,
-                            media::MediaVideoSampleFormat::Yuv422TenBit}) {
-    Fixture fixture;
-    media::MediaVideoFormat video;
-    video.sampleFormat = format;
-    const char* refusal = nativePresentationRefusal(video, fixture.output->presentationCapabilities(), media::MediaCodec::H264);
-    expect(refusal && std::string(refusal) == "SceneGraph422Unsupported",
-           "scene graph refuses both 422 families by name");
-  }
-
-  for (const auto& entry : {std::pair{media::MediaTransferFunction::Pq, "SceneGraphPqUnsupported"},
-                            std::pair{media::MediaTransferFunction::Hlg, "SceneGraphHlgUnsupported"}}) {
-    Fixture fixture;
-    expect(fixture.consumer->armFirstGeneration(7) == NativeVideoConsumerArmProgress::Done,
-           "presentation fixture arms");
-    media::MediaTrackDescriptor track;
-    track.id = 1;
-    track.kind = media::MediaTrackKind::Video;
-    track.codec = media::MediaCodec::Mpeg2Video;
-    track.duration = {10, 1};
-    track.timeBase = {1, 90'000};
-    track.video = media::MediaVideoFormat{};
-    track.video->codedWidth = track.video->displayWidth = 16;
-    track.video->codedHeight = track.video->displayHeight = 16;
-    track.video->bitsPerComponent = 8;
-    track.video->sampleFormat = media::MediaVideoSampleFormat::Yuv420EightBit;
-    track.video->progressive = true;
-    track.video->transferFunction = entry.first;
-    track.video->colorPrimaries = media::MediaColorPrimaries::Bt2020;
-    track.video->matrixCoefficients = media::MediaMatrixCoefficients::Bt2020Ncl;
-    std::string error;
-    expect(fixture.consumer->configure(track, 7, timeline(7, {0, 1}), &error) ==
-               media::NativeMediaConsumeResult::Unsupported && error == entry.second,
-           "consumer refuses HDR on its actual GL output before decoder configuration");
-  }
+  Fixture fixture;
+  expect(fixture.consumer->armFirstGeneration(7) == NativeVideoConsumerArmProgress::Done,
+         "presentation fixture arms");
+  media::MediaTrackDescriptor track;
+  track.id = 1;
+  track.kind = media::MediaTrackKind::Video;
+  track.codec = media::MediaCodec::ProRes4444;
+  track.duration = {10, 1};
+  track.timeBase = {1, 90'000};
+  track.video = media::MediaVideoFormat{};
+  track.video->codedWidth = track.video->displayWidth = 16;
+  track.video->codedHeight = track.video->displayHeight = 16;
+  track.video->progressive = true;
+  track.video->transferFunction = media::MediaTransferFunction::Pq;
+  track.video->colorPrimaries = media::MediaColorPrimaries::Bt2020;
+  track.video->matrixCoefficients = media::MediaMatrixCoefficients::Bt2020Ncl;
+  std::string error;
+  expect(fixture.consumer->configure(track, 7, timeline(7, {0, 1}), &error) ==
+             media::NativeMediaConsumeResult::Unsupported &&
+             error == "ProRes4444OpaqueRgbHdrUnsupported",
+         "consumer names its presentation refusal before decoder configuration");
 }
 
 void testArmContract() {

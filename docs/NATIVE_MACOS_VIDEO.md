@@ -24,12 +24,9 @@ and is unavailable elsewhere.
 - `src/platform/macos/native_media_session.mm` and the audio session — the
   audio-authoritative exact-rational clock, seek commit, and the dispatcher
   that routes samples between lanes.
-- Presentation routes, both implementing `NativeTrackedVideoOutput`:
-  `native_layer_video_output.mm` (default; an `AVSampleBufferDisplayLayer`
-  composited by the WindowServer with no in-process render pass) and
-  `native_qt_gl_output.mm` over `qt_gl_video_item.mm` (opt-in with
-  `WAM_PRESENTATION=scenegraph`). The route decision lives in
-  `native_layer_presentation_state.hpp`.
+- Presentation: `native_layer_video_output.mm`, an
+  `AVSampleBufferDisplayLayer` composited by the WindowServer with no
+  in-process render pass.
 
 ## Tests
 

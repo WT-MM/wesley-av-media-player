@@ -57,33 +57,6 @@ using media::mpegts::MpegTsGenerationPlan;
 // that is NOT presented media would move the anchor
 // (media::unstatedDecoderLeadInShiftFrames). AAC swallows nothing.
 
-// Nearest audio frame ordinal to a container timestamp, computed in 128 bits.
-//
-// This exists because a transport stream states audio time on a 90 kHz grid
-// and 90 kHz does not divide a 44.1 kHz frame grid: 1024 AAC frames are
-// 2089.79... ticks, so a PES timestamp is ALWAYS a rounded value. The
-// converter, meanwhile, requires audio samples to be exactly contiguous on the
-// codec's own frame grid. Rounding to the nearest frame here is therefore not
-// an approximation of the truth -- it RECOVERS the truth the muxer rounded,
-// and the ordinal counter that follows never rounds again.
-[[nodiscard]] std::optional<std::int64_t> nearestAudioFrame(
-    MediaTime time, std::uint32_t sampleRate) noexcept {
-  if (!time.valid() || sampleRate == 0) {
-    return std::nullopt;
-  }
-  const auto scale = static_cast<__int128>(time.timescale);
-  const __int128 numerator =
-      static_cast<__int128>(time.value) * static_cast<__int128>(sampleRate);
-  const __int128 rounded =
-      numerator >= 0 ? (numerator * 2 + scale) / (scale * 2)
-                     : -((-numerator * 2 + scale) / (scale * 2));
-  if (rounded < std::numeric_limits<std::int64_t>::min() ||
-      rounded > std::numeric_limits<std::int64_t>::max()) {
-    return std::nullopt;
-  }
-  return static_cast<std::int64_t>(rounded);
-}
-
 // Exact frame ordinal -> MediaTime, reduced to lowest terms so comparisons
 // against timestamps from the 90 kHz base stay exact and cheap.
 [[nodiscard]] std::optional<MediaTime> audioFrameTime(
@@ -231,7 +204,12 @@ struct MpegTsMediaSource::Impl final
           assignError(error, "mpeg-ts sample has no exact nonnegative timing");
           return false;
         }
-        const auto pesFrame = nearestAudioFrame(raw.presentationTime, rate);
+        // A transport stream states audio time on a 90 kHz grid, which a 44.1
+        // kHz frame grid does not divide: 1024 frames are 2089.79... ticks, so
+        // a PES timestamp is always a rounded value. Rounding to the nearest
+        // frame recovers the truth the muxer rounded, and the ordinal counter
+        // that follows never rounds again.
+        const auto pesFrame = media::nearestAudioFrameIndex(raw.presentationTime, rate);
         if (!pesFrame) {
           assignError(error, "mpeg-ts audio timestamp is not representable");
           return false;
@@ -521,11 +499,26 @@ struct MpegTsMediaSource::Impl final
       return false;
     }
     window.presentationStart = *floor;
-    // The stream-origin generation can publish nothing before the decoder's
-    // first output; the span up to it is declared silence.
-    const auto decodeAgainstZero =
-        media::compareMediaTime(window.decodeStart, MediaTime{0, 1});
-    if (decodeAgainstZero && *decodeAgainstZero != MediaTimeOrder::Greater) {
+    // A generation that begins with the track's own first unit, at zero or
+    // later than the picture, can publish nothing before the decoder's first
+    // output; the span up to it is declared silence.
+    const auto trackStart = media::nearestAudioFrameIndex(
+        assetContext->asset()->audioOriginTime(),
+        static_cast<std::uint32_t>(audioSampleRate));
+    const auto trackStartTime = audioFrameTime(
+        std::max<std::int64_t>(0, trackStart.value_or(0)),
+        static_cast<std::uint32_t>(audioSampleRate));
+    const auto againstTrackStart =
+        trackStartTime
+            ? media::compareMediaTime(window.decodeStart, *trackStartTime)
+            : std::nullopt;
+    if (!againstTrackStart) {
+      assignError(error, "mpeg-ts audio decode start is not comparable");
+      return false;
+    }
+    window.startsAtStreamOrigin =
+        *againstTrackStart != MediaTimeOrder::Greater;
+    if (window.startsAtStreamOrigin) {
       const auto decodable = media::firstDecodableAudioTime(
           window.decodeStart, audioCodec,
           static_cast<std::uint32_t>(audioFramesPerPacket),
@@ -555,16 +548,6 @@ struct MpegTsMediaSource::Impl final
                   "floor");
       return false;
     }
-    // startsAtStreamOrigin is not a free choice: the neutral timeline check
-    // requires it to be exactly `decodeStart <= 0`.
-    const auto decodeAgainstOrigin =
-        media::compareMediaTime(window.decodeStart, MediaTime{0, 1});
-    if (!decodeAgainstOrigin) {
-      assignError(error, "mpeg-ts audio decode start is not comparable");
-      return false;
-    }
-    window.startsAtStreamOrigin =
-        *decodeAgainstOrigin != MediaTimeOrder::Greater;
     if (!window.startsAtStreamOrigin) {
       const auto presentationFrame = media::exactAudioFrameIndex(
           window.presentationStart,

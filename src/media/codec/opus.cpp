@@ -77,12 +77,6 @@ parseOpusIdentificationHeader(std::span<const std::byte> bytes) noexcept {
     return admission;
   }
   const std::uint16_t preSkip = readLittleEndian16(bytes, 10U);
-  if (preSkip < kOpusDecoderDelayFrames) {
-    // 120 frames is the minimum CELT decoder delay, so no real encoder can
-    // report less. Falling back beats guessing at a negative trim.
-    admission.error = OpusAdmissionError::PreSkipBelowDecoderDelay;
-    return admission;
-  }
   if (preSkip > kMaximumOpusPreSkipFrames) {
     admission.error = OpusAdmissionError::PreSkipExceedsMaximum;
     return admission;

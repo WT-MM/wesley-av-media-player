@@ -17,6 +17,8 @@
 #include <filesystem>
 #include <memory>
 #include <functional>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace wam::qt {
@@ -78,7 +80,10 @@ public:
     // A/53 SEI). Not a track and not a file: the cues come from the live
     // caption feed as the pictures are presented.
     bool closedCaptions{false};
+    // A track this player made (captions, a translation): its complete cues so
+    // far, and the number updateGenerated knows it by.
     std::shared_ptr<const std::vector<media::subtitles::Cue>> generatedCues;
+    quint64 generatedKey{0};
     std::filesystem::path filePath;
 
     [[nodiscard]] bool isBitmap() const noexcept {
@@ -105,8 +110,16 @@ public:
   int addFileSource(const std::filesystem::path &path, Origin origin,
                     const QString &label, std::int64_t mpvSid);
 
-  int updateGenerated(const std::filesystem::path& path,
-      std::shared_ptr<const std::vector<media::subtitles::Cue>> cues, bool committed);
+  // Adds the generated track `key`, or replaces its cues. `path` is the file it
+  // was saved to, which then lists once; empty while there is none.
+  int updateGenerated(quint64 key, const std::filesystem::path &path,
+                      const QString &label, const QString &language,
+                      std::shared_ptr<const std::vector<media::subtitles::Cue>> cues);
+  [[nodiscard]] int idForGenerated(quint64 key) const noexcept;
+  void removeSource(int id);
+  // A source's own cues, read where it is called: a worker.
+  [[nodiscard]] static media::matroska::SubtitleTrackLoad readCues(const Source &source,
+                                                                  media::CancellationToken token);
   bool activeIsGenerated() const noexcept {
     const auto* source = find(active_id_);
     return source && bool(source->generatedCues);
@@ -179,6 +192,10 @@ public:
   // Text for a media time in seconds, or an empty string. Cheap: the previous
   // index is used as a hint, so steady playback costs two comparisons.
   [[nodiscard]] QString textAt(double seconds) noexcept;
+  // When the line (or picture) on screen at `seconds` starts and ends.
+  // std::nullopt with none there, and for the live caption feed, whose line
+  // has no end until the next one comes.
+  [[nodiscard]] std::optional<std::pair<double, double>> rangeAt(double seconds) const;
   // Drops the cue lookup hint, so the next lookup is a fresh search. Called on
   // a seek; not required for correctness (a wrong hint is always safe) but it
   // keeps the backwards case off the slow path.

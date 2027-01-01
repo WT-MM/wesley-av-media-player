@@ -168,11 +168,19 @@ Platform.MenuBar {
             shortcut: "Ctrl+J"
         }
         Platform.MenuSeparator {}
-        ActionMenuItem { command: root.commands.setLoopPoint }
-        // Only between A and B: with both set, L's own item says Clear.
-        ActionMenuItem {
-            command: root.commands.clearLoop
-            visible: root.commands.clearLoop.enabled
+        Platform.Menu {
+            title: "Loop"
+            ActionMenuItem { command: root.commands.loopVideo }
+            Platform.MenuSeparator {}
+            ActionMenuItem { command: root.commands.loopStart }
+            ActionMenuItem { command: root.commands.loopEnd }
+            ActionMenuItem { command: root.commands.clearLoop }
+            Platform.MenuSeparator {}
+            ActionMenuItem {
+                command: root.commands.loopChapter
+                visible: root.commands.hasChapters
+            }
+            ActionMenuItem { command: root.commands.loopSubtitle }
         }
 
         // Built like the Subtitles menu below, for the same reasons: a pool
@@ -262,11 +270,7 @@ Platform.MenuBar {
             }
         }
 
-        Platform.MenuSeparator {}
-        ActionMenuItem { command: root.commands.repeatOff }
-        ActionMenuItem { command: root.commands.repeatOne }
         ActionMenuItem { command: root.commands.repeatAll }
-
     }
 
     // The Chapters submenu's labels and radio mark, from the focused
@@ -364,10 +368,10 @@ Platform.MenuBar {
         onTriggered: selected(trackIndex)
     }
     readonly property Component trackItem: Component { TrackItem {} }
-    function growTrackItems(menu, items, count, offset) {
+    function growTrackItems(menu, items, count, offset, checkable = true) {
         while (items.length < count) {
             const i = items.length;
-            const item = trackItem.createObject(menu, {trackIndex: i});
+            const item = trackItem.createObject(menu, {trackIndex: i, checkable: checkable});
             item.selected.connect(menu.selectSlot);
             menu.insertItem(offset + i, item);
             items.push(item);
@@ -434,6 +438,43 @@ Platform.MenuBar {
 
         ActionMenuItem { command: root.commands.nextSubtitleTrack }
         ActionMenuItem { command: root.commands.loadSubtitles }
+
+        // The languages the shown track can be translated into, or why it
+        // cannot be: a greyed submenu could not say so.
+        Platform.Menu {
+            id: translateMenu
+            title: "Translate To"
+            enabled: root.mediaLoaded
+
+            readonly property string obstacle: root.hasController ? root.controller.translationObstacle : ""
+            readonly property var languages: root.hasController ? root.controller.translationLanguages : []
+            readonly property var languageSlots: []
+
+            function selectSlot(index) {
+                root.controller.translateSubtitles(languages[index].code);
+            }
+            function rebuild() {
+                root.growTrackItems(translateMenu, languageSlots, languages.length, 1, false);
+                for (let i = 0; i < languageSlots.length; ++i) {
+                    languageSlots[i].text = i < languages.length ? languages[i].name : "";
+                    languageSlots[i].visible = i < languages.length && obstacle === "";
+                }
+            }
+            onObstacleChanged: rebuild()
+            onLanguagesChanged: rebuild()
+            Component.onCompleted: rebuild()
+
+            Platform.MenuItem {
+                text: translateMenu.obstacle
+                enabled: false
+                visible: text !== ""
+            }
+        }
+        Platform.MenuItem {
+            text: root.hasController && root.controller.translatingSubtitles ? "Stop Translating" : "Stop Generating Captions"
+            visible: root.hasController && root.controller.captioning
+            onTriggered: root.controller.cancelCaptioning()
+        }
 
         Platform.MenuSeparator {}
         ActionMenuItem { command: root.commands.subtitleDelayLater }

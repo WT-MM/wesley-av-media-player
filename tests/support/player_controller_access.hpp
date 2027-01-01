@@ -35,8 +35,16 @@ class PlayerControllerTestAccess final {
   }
   static void resetTimeline(PlayerController& controller) { controller.resetTimeline(); }
   static SubtitleSources &subtitles(PlayerController &controller) { return *controller.subtitles_; }
+  // As when the route that plays the file has listed its tracks.
+  static void listSubtitles(PlayerController &controller, bool native, std::vector<SubtitleSources::Source> tracks) {
+    controller.listSubtitleSources(native, false, [&] { controller.subtitles_->setEmbeddedTracks(std::move(tracks)); });
+  }
   static void setSource(PlayerController &controller, const QUrl &source) {
     controller.updateSource(source);
+  }
+
+  static void setTranslator(PlayerController &controller, std::shared_ptr<::wam::Translator> translator) {
+    controller.translator_ = std::move(translator);
   }
 
   static void setActiveAudioTrack(PlayerController &controller, int track,
@@ -52,9 +60,10 @@ class PlayerControllerTestAccess final {
     return injected;
   }
 
-  static bool provisionRuntime(PlayerController &controller) {
+  static bool provisionRuntime(PlayerController &controller,
+                               std::shared_ptr<const ::wam::playback::mpv::MpvRuntime> with = runtime()) {
     return controller.engineReady() || controller.mpv_.provisioned() ||
-           controller.mpv_.provision(runtime());
+           controller.mpv_.provision(std::move(with));
   }
 
   static std::shared_ptr<PlayerCore> core(const PlayerController &controller) {
@@ -1045,6 +1054,23 @@ class PlayerControllerTestAccess final {
     controller.idle_ = idle;
     controller.eof_reached_ = eof_reached;
   }
+
+  // What mpv itself holds.
+  static QString mpvString(const PlayerController &controller, const char *name) {
+    return controller.mpv_.stringProperty(name).value_or(QString());
+  }
+  // Playback ran from `position` to the end of a file of `duration` seconds.
+  static void playToEnd(PlayerController &controller, double position, double duration) {
+    controller.play();
+    controller.updateDuration(duration);
+    controller.updatePosition(position);
+    controller.updateEof(true);
+  }
+  // The file opens; the one it replaces can still publish positions.
+  static void startLoading(PlayerController &controller, const QUrl &source) {
+    controller.setMediaPhase(PlayerController::MediaOpening{source});
+  }
+  static void finishLoading(PlayerController &controller) { controller.updateLoading(false); }
 
   static void queueRecoveryCompletion(PlayerController &controller) {
     if (!controller.mpv_.lineage.recovery())

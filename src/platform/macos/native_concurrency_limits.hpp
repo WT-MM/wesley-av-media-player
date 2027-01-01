@@ -8,14 +8,13 @@ namespace wam::macos {
 // WAM is a multi-window player (the QuickTime model: every open gets its own
 // window, all of them playing at the same time). The native chokepoints -- the
 // audio output's AudioUnit callback bridge, the audio session, the video
-// consumer graph, the layer-presentation gate -- are bounded registries of
-// exactly this many slots, which gives a fixed, statically sized resource
+// consumer graph -- are bounded registries of exactly this many slots, which gives a fixed, statically sized resource
 // envelope, no unbounded leak on a quarantined teardown, and a hard refusal
 // rather than an overrun when the envelope is full.
 //
-// This header exists so that cap is stated ONCE. Every derived bound --
-// kMaxConcurrentLayerPresentations, the audio-output slot table, the audio
-// session and video consumer quarantine tables -- is computed from it and
+// This header exists so that cap is stated ONCE. Every derived bound -- the
+// audio-output slot table, the audio session and video consumer quarantine
+// tables -- is computed from it and
 // static_asserted, never bumped independently.
 //
 // 16 is chosen against the real ceilings, not as a round number:

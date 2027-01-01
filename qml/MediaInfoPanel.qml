@@ -190,7 +190,7 @@ FocusScope {
             KeyNavigation.tab: copyButton
             objectName: "mediaInfoText"
             x: 4
-            width: scroller.width - 12
+            width: scroller.width - 20 // Clear of the scroll bar.
             readOnly: true
             selectByMouse: true
             selectByKeyboard: true

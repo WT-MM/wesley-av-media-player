@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -2407,8 +2409,7 @@ void testDescriptorExtractionAndBounds() {
       {60, 1}, MediaSourceLimits{}, &error);
   expect(nonSquareTrack && nonSquareTrack->video &&
              nonSquareTrack->video->pixelAspectNumerator == 2 &&
-             nonSquareTrack->video->pixelAspectDenominator == 1 &&
-             !mediaVideoHasSquarePixels(*nonSquareTrack->video),
+             nonSquareTrack->video->pixelAspectDenominator == 1,
          "non-square pixel aspect ratio must remain exact");
 
   auto pqFormat = makeVideoFormat(
@@ -2516,17 +2517,11 @@ void testDescriptorExtractionAndBounds() {
   MediaSourceDescriptor admitted = *descriptor();
   expect(preservesLegacyNativeAdmission(admitted, &error),
          "selected A/V inventory should preserve legacy native admission");
-  const char* previousRoute = std::getenv("WAM_PRESENTATION");
-  const std::optional<std::string> savedRoute = previousRoute
-      ? std::optional<std::string>(previousRoute) : std::nullopt;
-  setenv("WAM_PRESENTATION", "scenegraph", 1);
   MediaSourceDescriptor rotatedForOutput = admitted;
   rotatedForOutput.tracks[0].video->rotationDegrees = 90;
   rotatedForOutput.tracks[0].video->identityTransform = false;
   expect(preservesLegacyNativeAdmission(rotatedForOutput, &error),
-         "container rotation admission is independent of presentation preference");
-  if (savedRoute) setenv("WAM_PRESENTATION", savedRoute->c_str(), 1);
-  else unsetenv("WAM_PRESENTATION");
+         "a quarter turn in the container is admitted");
   MediaSourceDescriptor multipleVideo = admitted;
   multipleVideo.inventory.video = 2;
   multipleVideo.inventory.total = 3;
@@ -4108,10 +4103,99 @@ void testReaderCancellationWaitsForSampleCopy(const char* path) {
   EXPECT(cancelledAfterCopy);
 }
 
+
+// An open at the origin needs no second reader to prove that AAC priming
+// arrives: its own first sample proves it or ends the open. Any other target
+// starts past that sample, so there the witness reader stays.
+void testOriginOpenStartsOneReader(const char* path) {
+  Method start = class_getInstanceMethod([AVAssetReader class], @selector(startReading));
+  Method copy = class_getInstanceMethod([AVAssetReaderTrackOutput class], @selector(copyNextSampleBuffer));
+  auto startReader = reinterpret_cast<BOOL (*)(id, SEL)>(method_getImplementation(start));
+  auto copySample = reinterpret_cast<CMSampleBufferRef (*)(id, SEL)>(method_getImplementation(copy));
+  __block unsigned starts = 0;
+  __block unsigned omit = 0;
+  IMP countStart = imp_implementationWithBlock(^BOOL(AVAssetReader* reader) {
+    ++starts;
+    return startReader(reader, @selector(startReading));
+  });
+  IMP omitFirst = imp_implementationWithBlock(^CMSampleBufferRef(AVAssetReaderTrackOutput* output) {
+    CMSampleBufferRef sample = copySample(output, @selector(copyNextSampleBuffer));
+    for (; omit != 0 && sample && [output.mediaType isEqualToString:AVMediaTypeAudio]; --omit) {
+      CFRelease(sample);
+      sample = copySample(output, @selector(copyNextSampleBuffer));
+    }
+    return sample;
+  });
+  method_setImplementation(start, countStart);
+  method_setImplementation(copy, omitFirst);
+  const auto open = [path](MediaTime position) {
+    AVFoundationMediaSource source;
+    auto request = options();
+    request.initialPosition = MediaSourceInitialPosition{position, MediaSeekMode::Accurate};
+    REQUIRE(source.armOperation(1));
+    auto outcome = source.openLocalFile(path, request, 1);
+    source.close();
+    return outcome;
+  };
+  EXPECT(open({0, 1}).status == MediaSourceOpenStatus::Ready);
+  EXPECT(starts == 1);
+  EXPECT(open({1, 1}).status == MediaSourceOpenStatus::Ready);
+  EXPECT(starts == 3);
+  omit = 2;  // the priming packet, and the first one that is heard
+  const auto refused = open({0, 1});
+  EXPECT(refused.status == MediaSourceOpenStatus::Unsupported);
+  EXPECT(refused.error.starts_with("AacEditedReaderOriginUnproven"));
+  method_setImplementation(start, reinterpret_cast<IMP>(startReader));
+  method_setImplementation(copy, reinterpret_cast<IMP>(copySample));
+  imp_removeBlock(countStart);
+  imp_removeBlock(omitFirst);
+}
+
+}
+
+// AVFoundation does not list an MP4's MP3 track: such a film must not play in
+// silence, nor with a disabled second track in its place.
+void testHiddenSoundIsNotSilence(const std::filesystem::path& mp3, const std::filesystem::path& mp3ThenAac) {
+  const auto open = [](const std::filesystem::path& path, const MediaSourceOpenOptions& request) {
+    AVFoundationMediaSource source;
+    REQUIRE(source.armOperation(1));
+    return source.openLocalFile(path, request, 1);
+  };
+  // As the app opens a file.
+  MediaSourceOpenOptions any;
+  any.selection.requireVideo = false;
+  const auto refused = open(mp3, any);
+  EXPECT(refused.status == MediaSourceOpenStatus::Unsupported);
+  EXPECT(refused.error == "AVFoundation does not offer the file's sound track");
+  EXPECT(open(mp3ThenAac, any).status == MediaSourceOpenStatus::Unsupported);
+  // Asked for, the second track plays; and a thumbnail needs no sound.
+  auto second = any;
+  second.selection.preferredAudio = 3;
+  const auto chosen = open(mp3ThenAac, second);
+  EXPECT(chosen.status == MediaSourceOpenStatus::Ready && chosen.descriptor->selectedAudio == 3);
+  auto pictures = any;
+  pictures.selection.ignoreAudio = true;
+  EXPECT(open(mp3, pictures).status == MediaSourceOpenStatus::Ready);
+  // Without its enabled flag nobody is meant to hear it.
+  std::ifstream file(mp3, std::ios::binary);
+  std::string bytes{std::istreambuf_iterator<char>(file), {}};
+  const auto header = bytes.rfind("tkhd");
+  REQUIRE(header != std::string::npos);
+  bytes[header + 7] &= ~1;
+  auto disabled = mp3;
+  disabled.replace_filename("disabled-sound.mp4");
+  std::ofstream(disabled, std::ios::binary) << bytes;
+  const auto silent = open(disabled, any);
+  EXPECT(silent.status == MediaSourceOpenStatus::Ready && !silent.descriptor->selectedAudio);
+  std::filesystem::remove(disabled);
 }
 
 int main(int argc, char** argv) {
   @autoreleasepool {
+    if (argc == 4 && std::string(argv[1]) == "--hidden-sound") {
+      testHiddenSoundIsNotSilence(argv[2], argv[3]);
+      return failures ? 1 : 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "--seek-audio-tail") {
       testSeekKeepsOffsetAudioTail(argv[2]);
       return failures ? 1 : 0;
@@ -4121,6 +4205,7 @@ int main(int argc, char** argv) {
       testRealConcurrentReaderCancellation(argv[2]);
       testSeekReaderStartsBeforeCancellation(argv[2]);
       testReaderCancellationWaitsForSampleCopy(argv[2]);
+      testOriginOpenStartsOneReader(argv[2]);
       return failures ? 1 : 0;
     }
     const bool timingOnly =

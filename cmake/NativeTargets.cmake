@@ -45,6 +45,10 @@ if(APPLE OR WAM_BUILD_APP)
     src/media/codec/mpeg_audio.cpp
     src/media/byte_source.hpp
     src/media/byte_source.cpp
+    src/media/fragmented_mp4.hpp
+    src/media/fragmented_mp4.cpp
+    src/media/flv_tags.hpp
+    src/media/flv_tags.cpp
     src/media/matroska_ebml.hpp
     src/media/matroska_ebml.cpp
     src/media/matroska_walk.hpp

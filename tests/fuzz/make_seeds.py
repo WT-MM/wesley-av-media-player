@@ -424,6 +424,8 @@ def main():
                 put("track_inventory", name, data)
             elif group == "chapters":
                 put("chapters", name, data)
+            if "frag" in name:
+                put("fragmented_mp4", name, data)
             if group in ("ts", "tracks"):
                 put("track_inventory", name, data)
 
@@ -542,6 +544,17 @@ def main():
         "S_TEXT/UTF8", [zlib.compress(line) for line in lines], extra=packed))
     put("matroska_subtitles", "indexed-pgs-zlib.mkv", indexed_subtitles(
         "S_HDMV/PGS", [zlib.compress(p) for p in (pgs_show(), pgs_clear()) * 2], extra=packed))
+    # What a small zlib Block can ask for: 20,000 objects that nothing shows, and
+    # 255 pictures of 4096x2160.
+    ods = lambda number, width, height: segment(0x15, struct.pack(">HBB", number, 0, 0xC0) +
+                                                    b"\0\0\5" + struct.pack(">HH", width, height) + b"\1")
+    pcs = lambda count: segment(0x16, struct.pack(">HHBHBBBB", 1920, 1080, 16, 0, 0, 0, 0, count) + bytes(8 * count))
+    many = pcs(0) + b"".join(ods(number, 1, 1) for number in range(20_000))
+    large = pcs(255) + segment(0x14, bytes([0, 0, 1, 235, 128, 128, 255])) + ods(0, 4096, 2160)
+    put("matroska_subtitles", "pgs-epoch-objects.mkv", indexed_subtitles(
+        "S_HDMV/PGS", [zlib.compress(many, 9)], extra=packed))
+    put("matroska_subtitles", "pgs-composition-pixels.mkv", indexed_subtitles(
+        "S_HDMV/PGS", [zlib.compress(large, 9)] * 16, extra=packed))
     put("matroska_subtitles", "indexed-vobsub.mkv", indexed_subtitles("S_VOBSUB", [vobsub_packet()] * 3, IDX))
 
     # Chapter layouts ffmpeg never writes.
@@ -597,11 +610,12 @@ def main():
     put("state_store", "state.tsv", b"volume 0.8\nprofile 1\nrestore 1\ntheme dark\nseek_step 5\n"
         b"hugs_video 0\npreserve_pitch 1\nscroll_gestures 1\nmax_volume 1.5\n"
         b"position \"/a/b.mkv\" 12.5\nposition \"/c \\\"d\\\".mp4\" 3\n")
-    put("state_store", "state-framed.tsv", b"wam-state 1\nvolume 80\nauto_advance 1\nremember_volume 1\n"
+    put("state_store", "state-framed.tsv", b"wam-state 1\nvolume 80\nat_end 2\nremember_volume 1\n"
         b"remember_speed 1\noutput_device \"uid:1\" \"Speakers\"\nrecent \"/a/b.mkv\"\n"
         b"subtitle_scale 120\nsubtitle_raise 5\nremember_queue 1\nqueue_current 1\nqueue \"/a/b.mkv\"\n"
         b"queue \"/c \\\"d\\\".mp4\"\nposition \"/a/b.mkv\" 12.5\n"
         b"memory \"/a/b.mkv\" 1 4352 2 1 0.25 80 1.5 \"\"\n"
+        b"loop \"/a/b.mkv\" 3.25 9.5\n"
         b"memory \"/c.mkv\" -1 0 3 0 -1.5 -1 0 \"c.en.srt\"\nend-state\n")
 
     for harness, files in seeds.items():

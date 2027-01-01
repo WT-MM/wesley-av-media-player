@@ -1,8 +1,8 @@
 #include "platform/macos/native_layer_video_output.hpp"
 #include "platform/macos/native_layer_host_view.hpp"
+#include "platform/macos/native_presentation_admission.hpp"
 #include "platform/macos/video_quarter_turn.hpp"
 
-#include "platform/macos/native_layer_presentation_state.hpp"
 #include "platform/macos/native_surface_budget.hpp"
 #include "platform/macos/native_tracked_video_output.hpp"
 #include "platform/macos/native_video_presenter.hpp"
@@ -13,7 +13,9 @@
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
 #import <QuartzCore/QuartzCore.h>
+#import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
 #include <dlfcn.h>
 
 #include <cmath>
@@ -28,19 +30,17 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 
-// Contract conformance for the CALayer presentation route's
-// NativeTrackedVideoOutput (DESIGN.md file-change item #8, modelled on
-// tests/native_qt_gl_output_test.mm).
+// Contract conformance for NativeLayerVideoOutput.
 //
 // HEADLESS BY CONSTRUCTION. Every case below runs through
 // NativeLayerVideoOutput::createTracked(nullptr, ...), which builds its own
 // detached AVSampleBufferDisplayLayer. An ASBDL accepts and acknowledges
 // enqueues without ever joining a view hierarchy, so no window, no NSApp, and
-// no compositing session is required. Nothing in this file grabs pixels or
-// asserts anything about photons, which is exactly what the presenter's own
-// "DRAW PROOF CLASS" comment says FrameDrawn does and does not mean.
+// no compositing session is required. Only verifyDisplayedPicture looks at
+// pixels; FrameDrawn itself claims none (the presenter's "DRAW PROOF CLASS").
 //
 // NO UNBOUNDED WAIT. The renderer's flush completion handler is the layer
 // route's only asynchronous edge, and it is the sole thing any spin here waits
@@ -228,9 +228,8 @@ void armFirstGeneration(NativeLayerVideoOutput& output) {
   }));
 }
 
-// Terminal teardown shared by every case, so no test can leave the
-// process-global presentation flag or the surface budget dirty for the next
-// one. finalGeneration must be strictly newer than the accepted generation.
+// Terminal teardown shared by every case, so no test can leave the surface
+// budget dirty for the next one. finalGeneration must be strictly newer than the accepted generation.
 void closeAndDrop(std::shared_ptr<NativeLayerVideoOutput> output,
                   std::uint64_t finalGeneration) {
   EXPECT(spinUntil([&] {
@@ -238,19 +237,15 @@ void closeAndDrop(std::shared_ptr<NativeLayerVideoOutput> output,
            NativeTrackedVideoOutputProgress::Done;
   }));
   EXPECT(output->facts().closed);
-  output.reset();
-  EXPECT(!nativeLayerPresentationActive());
 }
 
 // ---------------------------------------------------------------- case 1 + 2
 
-// createTracked(nullptr, ...) builds its own detached layer, publishes the
-// presentation flag, and refuses every submit until a generation is armed.
+// createTracked(nullptr, ...) builds its own detached layer and refuses every
+// submit until a generation is armed.
 void verifyDetachedConstructionAndActivation() {
-  EXPECT(!nativeLayerPresentationActive());
   std::atomic<std::uint64_t> wakes{0};
   auto output = createDetached(&wakes);
-  EXPECT(nativeLayerPresentationActive());
 
   const auto initial = output->facts();
   EXPECT(initial.generation == 0);
@@ -579,6 +574,71 @@ void verifyFlushProgressRetiresGeneration() {
   closeAndDrop(std::move(output), 3);
 }
 
+// The pixels the layer shows, drawn by CARenderer so no screen is involved:
+// each frame in turn, the last one kept across a seek's flush until the next
+// arrives, and nothing once the output closes.
+void verifyDisplayedPicture() {
+  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+  // The texture is read back without a blit. Whether the virtual GPU of a CI
+  // runner draws a video layer at all is not known.
+  if (!device.hasUnifiedMemory || [device.name containsString:@"Paravirtual"]) {
+    std::cout << "displayed picture not checked: no unified-memory GPU\n";
+    return;
+  }
+  MTLTextureDescriptor* descriptor =
+      [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                         width:64 height:64 mipmapped:NO];
+  descriptor.usage = MTLTextureUsageRenderTarget;
+  descriptor.storageMode = MTLStorageModeShared;
+  id<MTLTexture> texture = [device newTextureWithDescriptor:descriptor];
+  AVSampleBufferDisplayLayer* layer = [[AVSampleBufferDisplayLayer alloc] init];
+  layer.frame = CGRectMake(0, 0, 64, 64);
+  layer.videoGravity = AVLayerVideoGravityResize;
+  layer.backgroundColor = NSColor.blackColor.CGColor;
+  CARenderer* renderer = [CARenderer rendererWithMTLTexture:texture options:nil];
+  renderer.layer = layer;
+  renderer.bounds = layer.frame;
+  const auto shows = [&](int luma) {
+    [CATransaction flush];
+    [renderer beginFrameAtTime:CACurrentMediaTime() timeStamp:nullptr];
+    [renderer addUpdateRect:renderer.bounds];
+    [renderer render];
+    [renderer endFrame];
+    std::uint8_t pixel[4] = {};
+    [texture getBytes:pixel bytesPerRow:256 fromRegion:MTLRegionMake2D(32, 32, 1, 1) mipmapLevel:0];
+    // Video-range grey, through whatever colour match CoreAnimation applies.
+    const int expected = luma == 0 ? 0 : (luma - 16) * 255 / 219;
+    return std::abs(pixel[1] - expected) < 20;
+  };
+
+  std::atomic<std::uint64_t> wakes{0};
+  std::string error;
+  auto output = NativeLayerVideoOutput::createTracked(
+      (__bridge void*)layer, NativeTrackedVideoOutputWakeSeam{trackedWake, &wakes}, &error);
+  WAM_REQUIRE_DETAIL(output != nullptr, error);
+  armFirstGeneration(*output);
+  std::uint64_t sequence = 0;
+  const auto submit = [&](std::uint64_t generation, int luma) {
+    auto frame = makeFrame(generation, 0, static_cast<std::uint8_t>(luma));
+    EXPECT(output->submit(frame, NativeTrackedFrameSequence{++sequence}, &error) ==
+              NativeTrackedVideoSubmitStatus::Accepted);
+    REQUIRE(output->takeEvent().has_value());
+    EXPECT(spinUntil([&] { return shows(luma); }));
+  };
+  submit(1, 80);
+  submit(1, 200);
+  EXPECT(spinUntil([&] {
+    return output->flushProgress(1, 2) == NativeTrackedVideoOutputProgress::Done;
+  }));
+  for (int pass = 0; pass < 5; ++pass) {  // A removal shows a pass late.
+    pumpFor(30);
+    EXPECT(shows(200));
+  }
+  submit(2, 120);
+  closeAndDrop(std::move(output), 3);
+  EXPECT(spinUntil([&] { return shows(0); }));
+}
+
 // ------------------------------------------------------------------- case 7
 
 // closeProgress(): the least-exercised path on the layer route. Terminal
@@ -666,8 +726,7 @@ void verifyCloseProgressIsTerminal() {
   // not advance acceptedGeneration during close could never retire ("Native
   // playback could not retire safely" on a warm file replacement).
   // closeProgress() moves the output onto the invalidation generation exactly
-  // as flushProgress() moves it onto the flush target, and exactly as
-  // NativeQtGlOutput does.
+  // as flushProgress() moves it onto the flush target.
   EXPECT(closed.generation == 2);
 
   // Restate that as the exact predicate the owner applies, so a future change
@@ -707,12 +766,6 @@ void verifyCloseProgressIsTerminal() {
     EXPECT(output->submit(rejected, NativeTrackedFrameSequence{5},
                              &error) == NativeTrackedVideoSubmitStatus::Failed);
   }
-  // The Qt video item's per-frame update must be restored the moment the route
-  // stops presenting, so a libmpv fallback still paints.
-  EXPECT(!nativeLayerPresentationActive());
-
-  output.reset();
-  EXPECT(!nativeLayerPresentationActive());
 }
 
 // closeProgress() overtaking an in-flight flushProgress(). The route can be
@@ -755,8 +808,6 @@ void verifyCloseSupersedesPendingFlush() {
   EXPECT(output->flushProgress(1, 2) ==
             NativeTrackedVideoOutputProgress::Failed);
 
-  output.reset();
-  EXPECT(!nativeLayerPresentationActive());
 }
 
 // ------------------------------------------------------------------- case 8
@@ -850,7 +901,7 @@ void verifyRetainedLeaseCeilingAndRelease() {
 // covering movie time zero carries a NEGATIVE movie stamp. The consumer models
 // this deliberately -- it retires by the presentation floor, not by sign, and
 // submits the straddling frame, so this output must not reject a negative
-// presentation time outright (the scene-graph route has no sign check either).
+// presentation time outright.
 //
 // The contract proved here: a straddling frame is ACCEPTED, a frame that ends
 // at or before the origin is still REFUSED (it is genuinely never visible), and
@@ -1018,6 +1069,9 @@ void verifyAutomaticDynamicRange() {
     NSString* automatic = (__bridge NSString*)*static_cast<void**>(symbol);
     EXPECT([[layer valueForKey:@"preferredDynamicRange"] isEqual:automatic]);
     EXPECT(layer.filters.count == 0);
+    // Vivid needs the macOS 14 extended-range opt-in; without it, no filter.
+    setNativeLayerVividBoost((__bridge void*)window, 1.6);
+    EXPECT(layer.filters.count == (nativeLayerPredatesMacOS14() ? 0U : 1U));
     host->detach();
     [window close];
   }
@@ -1048,17 +1102,19 @@ void verifyConcurrentDisplayMetadata() {
   writer.join();
 }
 
-int main() {
-  if (@available(macOS 14.0, *)) {
-  } else {
-    // createTracked refuses below macOS 14 by design: there is no
-    // sampleBufferRenderer, and the deprecated queue-management category is the
-    // only alternative. Nothing here is testable on such a system.
-    std::cout << "SKIP: layer presentation requires macOS 14 or newer\n";
-    return 77;
-  }
+// --macos13 runs the same contract through the layer's own older calls.
+// --picture checks only what the layer shows, which needs a real GPU.
+int main(int argc, char** argv) {
+  const auto given = [&](std::string_view argument) {
+    return std::find(argv + 1, argv + argc, argument) != argv + argc;
+  };
+  nativeLayerPredatesMacOS14ForTesting.store(given("--macos13"));
 
   @autoreleasepool {
+    if (given("--picture")) {
+      verifyDisplayedPicture();
+      return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     verifyDestructionDrainsEnteredWake();
     verifyConcurrentDisplayMetadata();
     verifyAutomaticDynamicRange();

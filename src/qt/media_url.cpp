@@ -4,6 +4,7 @@
 
 #include <QByteArrayView>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 
 #include <algorithm>
@@ -81,6 +82,17 @@ bool isOpenableMediaUrl(const QUrl &url) {
   return url.scheme() == QStringLiteral("http") ||
          url.scheme() == QStringLiteral("https") ||
          url.scheme() == QStringLiteral("rtsp");
+}
+
+std::optional<std::filesystem::path> localPath(const QUrl &url) {
+  const QString path = url.isLocalFile() ? url.toLocalFile() : QString();
+  if (path.isEmpty())
+    return std::nullopt;
+#ifdef _WIN32
+  return std::filesystem::path(path.toStdWString());
+#else
+  return std::filesystem::path(QFile::encodeName(path).constData());
+#endif
 }
 
 } // namespace wam::qt

@@ -33,6 +33,13 @@ inline constexpr std::size_t kMpegTsProbeWindowBytes{512U * 1024U};
 // rather than an unbounded hunt through a file that is not a transport stream.
 inline constexpr std::size_t kMpegTsProgramScanBytes{4U * 1024U * 1024U};
 
+// How much later than the picture a program's sound may begin, in the 90 kHz
+// of its timestamps. At 80 Mbit/s the bytes above are 0.4 s, less than sound
+// that is a little late, so the scan for its first unit goes on by time; and
+// no further than these bytes, whatever the timestamps say.
+inline constexpr std::int64_t kMpegTsLateAudioTicks{5 * 90'000};
+inline constexpr std::size_t kMpegTsLateAudioScanBytes{64U * 1024U * 1024U};
+
 // How much a seek reads at most from one place while it looks for a unit that
 // playback can start at.
 inline constexpr std::size_t kMpegTsSeekScanBytes{32U * 1024U * 1024U};
@@ -153,6 +160,9 @@ class MpegTsPreparedAsset final
   // content, which is the same distinction Matroska draws against its first
   // Cue.
   [[nodiscard]] MediaTime videoOriginTime() const noexcept;
+  // And of the first audio PES: the silence before it, if it is not zero.
+  // Invalid without audio.
+  [[nodiscard]] MediaTime audioOriginTime() const noexcept;
   // The StreamMuxConfig of the selected audio stream when -- and only when --
   // it is AAC in LOAS/LATM framing (stream type 0x11). Null for ADTS AAC and
   // for every other codec, so it doubles as the framing discriminator the

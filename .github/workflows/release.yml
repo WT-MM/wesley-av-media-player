@@ -67,7 +67,7 @@ jobs:
         id: model-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: build/runtime/models/ggml-base.en.bin
+          path: build/runtime/models/ggml-base.bin
           key: whisper-model-${{ hashFiles('scripts/fetch_whisper_model.sh') }}
 
       # whisper.cpp is a checksum-pinned source build; key on the build script
@@ -103,7 +103,7 @@ jobs:
           if [[ ! -x build/runtime/whisper-cli ]]; then
             scripts/build_whisper.sh build/runtime/whisper-cli
           fi
-          scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.en.bin
+          scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.bin
           [[ "$(/usr/bin/lipo -archs build/runtime/whisper-cli)" == "arm64" ]]
 
       - name: Stage, repair, and bundle the app
@@ -116,7 +116,7 @@ jobs:
           scripts/bundle_macos.zsh \
             stage/WAM.app \
             build/runtime/whisper-cli \
-            build/runtime/models/ggml-base.en.bin
+            build/runtime/models/ggml-base.bin
           stage/WAM.app/Contents/MacOS/WAM --verify-runtime
 
       # The bundle script signs ad-hoc and validates the closure itself. Prove

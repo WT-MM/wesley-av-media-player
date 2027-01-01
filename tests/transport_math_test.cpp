@@ -53,6 +53,34 @@ void testAbLoopCycle() {
   expect(!cycleAbLoop(AbLoop{}, std::nan("")).hasStart(), "a non-finite position sets nothing");
 }
 
+bool is(const std::optional<AbLoop>& loop, double a, double b) {
+  return loop && loop->a == a && loop->b == b;
+}
+
+void testLoopPoints() {
+  expect(is(setLoopPoint(AbLoop{}, false, 4), 4, -1), "a start alone waits for its end");
+  expect(is(setLoopPoint(AbLoop{}, true, 4), 0, 4), "an end alone loops from the beginning");
+  expect(is(setLoopPoint(AbLoop{4, -1}, true, 9), 4, 9), "an end after a start completes the loop");
+  expect(is(setLoopPoint(AbLoop{4, -1}, true, 1), 1, 4), "an end before a lone start swaps, as L does");
+  expect(is(setLoopPoint(AbLoop{2, 8}, false, 5), 5, 8), "a new start keeps the end");
+  expect(is(setLoopPoint(AbLoop{2, 8}, true, 5), 2, 5), "a new end keeps the start");
+  expect(is(setLoopPoint(AbLoop{2, 8}, false, 9), 9, -1), "a start past the end unsets the end");
+  expect(is(setLoopPoint(AbLoop{2, 8}, true, 1), 0, 1), "an end before the start loops from the beginning");
+  expect(!setLoopPoint(AbLoop{}, true, 0.05), "an end at the very start of the file is too short a loop");
+  expect(!setLoopPoint(AbLoop{4, -1}, true, 4.05), "an end on its start is too short a loop");
+  expect(!setLoopPoint(AbLoop{2, 8}, true, 2.05) && !setLoopPoint(AbLoop{2, 8}, false, 7.95),
+         "an end moved onto the other one is too short a loop");
+  expect(!setLoopPoint(AbLoop{2, 8}, true, std::nan("")), "a non-finite time sets nothing");
+}
+
+void testFitLoop() {
+  expect(is(fitLoop(2, 8, 0), 2, 8), "a length not known yet cuts nothing");
+  expect(is(fitLoop(2, 30, 20), 2, 20), "a loop past the end of the file ends with it");
+  expect(!fitLoop(21, 30, 20), "a loop outside the file is none");
+  expect(!fitLoop(5, 5.05, 20) && !fitLoop(6, 5, 20), "a loop shorter than the minimum is none");
+  expect(fitLoop(7.7, 7.7 + kMinimumLoopSeconds, 20).has_value(), "exactly the minimum is a loop");
+}
+
 void testAbLoopWrap() {
   const AbLoop loop{2, 5};
   expect(abLoopShouldWrap(loop, 4.97, 5.0, 1.0), "exactly at B wraps");
@@ -79,6 +107,8 @@ void testSubtitleDelay() {
 int main() {
   testParseTimecode();
   testAbLoopCycle();
+  testLoopPoints();
+  testFitLoop();
   testAbLoopWrap();
   testSubtitleDelay();
   if (failures != 0) {
