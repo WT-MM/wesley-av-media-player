@@ -107,6 +107,7 @@ qt_add_qml_module(wam
   VERSION 1.0
   QML_FILES
     qml/Main.qml
+    qml/AppText.qml
     qml/FloatingControls.qml
     qml/NoticeToast.qml
     qml/ValueOsd.qml

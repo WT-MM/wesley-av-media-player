@@ -666,6 +666,16 @@ target_link_libraries(wam_player_controller_lazy_test PRIVATE
 add_test(NAME player_controller_lazy COMMAND wam_player_controller_lazy_test)
 set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 20)
 if(APPLE)
+  find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
+  add_executable(wam_app_text_test app_text_test.cpp)
+  target_compile_definitions(wam_app_text_test PRIVATE
+    WAM_QML_DIR="${PROJECT_SOURCE_DIR}/qml")
+  target_link_libraries(wam_app_text_test PRIVATE Qt6::Quick Qt6::GuiPrivate)
+  foreach(scale IN ITEMS 1 2)
+    add_test(NAME app_text_${scale}x COMMAND wam_app_text_test)
+    set_tests_properties(app_text_${scale}x PROPERTIES TIMEOUT 60
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${scale}")
+  endforeach()
   add_executable(wam_mpv_surface_test mpv_surface_test.mm)
   target_compile_options(wam_mpv_surface_test PRIVATE -fobjc-arc)
   target_link_libraries(wam_mpv_surface_test PRIVATE

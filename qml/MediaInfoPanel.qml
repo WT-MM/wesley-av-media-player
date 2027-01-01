@@ -119,7 +119,7 @@ FocusScope {
         onWheel: wheel => wheel.accepted = true
     }
 
-    Text {
+    AppText {
         id: title
         anchors.top: parent.top
         anchors.left: parent.left

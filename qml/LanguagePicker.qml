@@ -57,7 +57,7 @@ ComboBox {
         }
     }
 
-    contentItem: Text {
+    contentItem: AppText {
         leftPadding: 14
         rightPadding: 24
         text: control.displayText
@@ -69,7 +69,7 @@ ComboBox {
         Accessible.ignored: true
     }
 
-    indicator: Text {
+    indicator: AppText {
         x: control.width - width - 12
         anchors.verticalCenter: parent.verticalCenter
         text: "\u25be"
@@ -90,7 +90,7 @@ ComboBox {
             radius: 6
             color: row.highlighted ? control.surface : "transparent"
         }
-        contentItem: Text {
+        contentItem: AppText {
             text: row.modelData.name
             color: control.foreground
             font.pixelSize: 13

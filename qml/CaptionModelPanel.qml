@@ -15,7 +15,7 @@ Column {
 
     spacing: 8
 
-    Text {
+    AppText {
         width: parent.width
         text: captionModel.verifying ? "Checking the better caption model…"
             : captionModel.downloading ? "Downloading the better caption model: " + panel.percent + " of " + captionModel.size
@@ -32,7 +32,7 @@ Column {
         wrapMode: Text.WordWrap
     }
 
-    Text {
+    AppText {
         width: parent.width
         visible: text.length > 0
         text: captionModel.error

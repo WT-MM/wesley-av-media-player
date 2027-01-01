@@ -1594,7 +1594,7 @@ ApplicationWindow {
                 }
             }
 
-            Text {
+            AppText {
                 id: titleLabel
                 objectName: "titleLabel"
                 anchors.centerIn: parent
@@ -1899,7 +1899,7 @@ ApplicationWindow {
 
             // Only while the pointer is over the window or the open action
             // has keyboard focus: at rest the empty player is the mark alone.
-            Text {
+            AppText {
                 objectName: "emptyHint"
                 anchors.horizontalCenter: emptyMark.horizontalCenter
                 anchors.top: emptyMark.bottom
@@ -2183,7 +2183,7 @@ ApplicationWindow {
                 }
             }
 
-            Text {
+            AppText {
                 id: subtitleText
                 objectName: "subtitleText"
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -2330,7 +2330,7 @@ ApplicationWindow {
             onClosed: root.returnFocus(returnItem)
         }
 
-        Text {
+        AppText {
             objectName: "loadingLabel"
             anchors.centerIn: parent
             visible: root.controller.loading && !root.controller.audioTrackSwitching
