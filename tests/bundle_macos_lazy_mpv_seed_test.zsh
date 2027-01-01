@@ -533,7 +533,7 @@ for defect reason in \
   if (
       source "$bundle_library"
       wam_bundle_macos "$defect_app" "$source_root/whisper-cli" \
-        "$defect_app/Contents/Resources/models/ggml-base.en.bin"
+        "$defect_app/Contents/Resources/models/ggml-base.bin"
     ) >/dev/null 2>"$defect_root/stderr"; then
     print -u2 "Qt deployment defect was accepted: $defect"
     exit 1
@@ -679,7 +679,7 @@ create_app "$both_app"
 print -r -- 'ARCH=arm64 x86_64 i386' >> "$both_plugin"
 WAM_FIXTURE_ARCHES='arm64 x86_64' "$bundle_entry" "$both_app" \
   "$source_root/whisper-cli" \
-  "$both_app/Contents/Resources/models/ggml-base.en.bin"
+  "$both_app/Contents/Resources/models/ggml-base.bin"
 if [[ "$(grep '^ARCH=' "$both_plugin")" != 'ARCH=arm64 x86_64' ]]; then
   print -u2 "universal app's plugin does not match its processors"
   exit 1
