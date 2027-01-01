@@ -342,7 +342,6 @@ struct AssetState {
   options.maximumLaceFrames = std::min(
       ParseOptions::kHardMaximumLaceFrames,
       limits.maximumAudioSampleCount);
-  options.maximumCues = kMaximumMatroskaCues;
   options.trackConstraints = constraints;
   return options;
 }
@@ -2938,7 +2937,7 @@ struct ScannedCueIndexOutcome {
 // by offset arithmetic without a read at all.
 //
 // Bounded three ways, all derived in matroska_demuxer.hpp: entries are capped
-// at kMaximumMatroskaCues (the same 1 MiB budget a file-supplied index gets),
+// at kMaximumMatroskaCues, 1 MiB,
 // decimated to one per kMatroskaScannedCueSpacingNanoseconds so that cap spans
 // 18.2 hours, and each entry's Block offset is relative to a Cluster already
 // capped inside 32 bits.
@@ -4223,8 +4222,8 @@ inline constexpr AudioHeaderVerdictRow kAudioHeaderVerdicts[] = {
 //     through parseSegmentChild(), so each keeps the validation parseDocument
 //     gave it, charged against one cumulative element budget;
 //   * the Cues parse is the only one that changes: it is handed the track
-//     table with proveUnselectedTrackCues = false, so a subtitle cue costs its
-//     bounds check and its Cluster lookup and nothing else.
+//     table with visitUnselectedTrackCues = false, so a subtitle cue is read
+//     over, however many captions there are.
 //
 // THE ANTI-POLYGLOT PROOF IS NOT RE-DERIVED -- IT IS GATED ON.
 //
@@ -4355,7 +4354,7 @@ inline constexpr AudioHeaderVerdictRow kAudioHeaderVerdicts[] = {
     ParseOptions cueOptions = options;
     cueOptions.trackConstraints = constraints;
     // The whole point of this pass.
-    cueOptions.proveUnselectedTrackCues = false;
+    cueOptions.visitUnselectedTrackCues = false;
     if (!parseSegmentChild(reader, *cursor, *cues, MasterKind::Cues,
                            *document, cueOptions, cancellation)
              .ok()) {
@@ -4423,7 +4422,6 @@ MatroskaPrepareOutcome prepareMatroska(
     options.maximumBlockBytes = state->limits.maximumVideoSampleBytes;
     options.maximumEncodedBlockBytes = kMaximumMatroskaEncodedBlockBytes;
     options.maximumTrackTextBytes = state->limits.maximumTrackTextBytes;
-    options.maximumCues = kMaximumMatroskaCues;
     options.visitClusterBlocks = false;
 
     // Cheap pre-admission pass -- see matroskaHeaderRefusal. Refusing here
@@ -4829,9 +4827,6 @@ MatroskaPrepareOutcome prepareMatroska(
     if (state->video) {
       if (degenerate == nullptr && state->cues.empty()) {
         degenerate = "the file carries no Cues for the selected video track";
-      }
-      if (degenerate == nullptr && state->cues.size() > kMaximumMatroskaCues) {
-        degenerate = "the selected video Cue index is over its bound";
       }
       if (degenerate != nullptr) {
         const ScannedCueIndexOutcome scanned = buildScannedVideoCueIndex(
