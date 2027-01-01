@@ -406,7 +406,6 @@ void reportWindows(const WindowManager &windows) {
         .add("idx", index)
         .add("a", player->loopStart(), 3)
         .add("b", player->loopEnd(), 3)
-        .add("wraps", player->abLoopWraps())
         .add("pos", player->position(), 4);
     Report(QLatin1StringView("CHAPTERS"))
         .add("idx", index)

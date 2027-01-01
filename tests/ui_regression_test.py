@@ -632,8 +632,8 @@ elif case == 'abloop':
         check(not samples or any(s['backend'] == ('mpv' if name == 'fallback' else 'native') for s in samples),
               f'{name} route')
         check(abs(loops[0]['a'] - 3) < 0.05 and abs(loops[0]['b'] - 5) < 0.05, f'{name}: L then Set Loop End set A and B')
-        check(loops[1]['wraps'] >= 1 and 3 - 0.1 <= loops[1]['pos'] <= 5.1, f'{name}: playback wrapped from B to A')
-        check(loops[3]['b'] > 0 and loops[3]['pos'] > loops[2]['pos'] > 12 and loops[3]['wraps'] == loops[2]['wraps'],
+        check(3 - 0.1 <= loops[1]['pos'] <= 5.1, f'{name}: 3.5 s after 3.5 s playback is still between A and B')
+        check(loops[3]['b'] > 0 and loops[3]['pos'] > loops[2]['pos'] > 12,
               f'{name}: a seek outside keeps the loop, plays on and does not wrap')
         check(loops[4]['a'] < 0 and loops[4]['b'] < 0, f'{name}: the third press clears the loop')
     for theme in ('light', 'dark'):
@@ -685,7 +685,9 @@ elif case == 'loops':
             check(any(s['backend'] == route for s in samples), f'{route}: plays on the {route} route')
             last, rows = loops(reports)[-1], windows(reports)
             check(rows[0]['osdText'] == 'Loop kept: 0:18.0 – 0:20.0', f"{route}: says the loop is back: {rows[0]['osdText']}")
-            check(last['a'] == 18 and last['b'] == 20 and last['wraps'] >= 2, f'{route}: a loop to the end wraps there: {last}')
+            check(last['a'] == 18 and last['b'] == 20, f'{route}: {last}')
+            rounds = sum(later['pos'] < earlier['pos'] - 1 for earlier, later in zip(rows[1:], rows[2:]))
+            check(rounds >= 2, f"{route}: a loop to the end wraps there: {[r['pos'] for r in rows]}")
             check({r['source'] for r in rows} == {clip.name} and all(r['pos'] > 17.9 for r in rows[3:]) and
                   sum(r['playing'] for r in rows[3:]) > len(rows[3:]) * 2 / 3,
                   f"{route}: and nothing else happens at the end: {[r['pos'] for r in rows]}")
@@ -693,18 +695,18 @@ elif case == 'loops':
         remembered(0, 1.2, 0)
         _, reports, _ = run(f'{case}-{route}-start', clip, 'report@3500,key:0:L@1,report@100,'
                             f'action:0:seekToStart@1,gototime:0:1@200,action:0:loopEnd@700,report@1,load:0:{folder}/next.mp4@300,'
-                            f'await:0:playing@1,report@1500,load:0:{clip}@1,await:0:playing@1,report@1500', ms=15000, home=home)
+                            f'await:0:playing@1,report@1500,load:0:{clip}@1,await:0:playing@1,report@3000', ms=16500, home=home)
         start, cleared, again, other, back = loops(reports)
-        check(start['a'] == 0 and start['wraps'] >= 1, f'{route}: a loop from the start of the file wraps: {start}')
+        check(start['a'] == 0 and start['pos'] < 1.3, f'{route}: a loop from the start of the file wraps: {start}')
         check(cleared['a'] < 0, f'{route}: L clears it')
         check(again['a'] == 0 and 0.9 < again['b'] < 2.5, f'{route}: an end alone loops from the beginning: {again}')
         check(other['a'] < 0 and windows(reports)[3]['pos'] > 1.2, f'{route}: another file has no loop and plays on: {other}')
-        check(back['a'] == 0 and back['b'] == again['b'] and back['wraps'] >= 1, f'{route}: its loop comes back with the file: {back}')
+        check(back['a'] == 0 and back['b'] == again['b'] and back['pos'] < 2.6, f'{route}: its loop comes back with the file: {back}')
         check(filed() == [f"0 {again['b']}"] or abs(float(filed()[0].split()[1]) - again['b']) < 1e-3, f'{route}: saved: {filed()}')
         # Opened past its end, a remembered loop holds nobody.
         remembered(3, 5, 9)
         _, reports, _ = run(f'{case}-{route}-past', clip, 'await:0:playing@1,report@2500', ms=6500, home=home)
-        check(loops(reports)[-1]['b'] == 5 and loops(reports)[-1]['wraps'] == 0 and windows(reports)[-1]['pos'] > 10,
+        check(loops(reports)[-1]['b'] == 5 and windows(reports)[-1]['pos'] > 10,
               f'{route}: a position past the loop plays on: {windows(reports)[-1]["pos"]}')
         # The subtitle line on screen, 0.5 s later than its file says.
         _, reports, _ = run(f'{case}-{route}-line', clip, f'pause:0@1800,subsload:0:{lines}@1,gototime:0:4.5@300,' + 'key:0:X@40,' * 5 +
@@ -749,13 +751,16 @@ elif case == 'atend':
                                    '-pix_fmt', 'rgb24', '-'], check=True, capture_output=True, timeout=60).stdout
             check(shot[0] > 200 and shot[1] < 60, f'{route} {name}: the last picture is on screen: {list(shot)}')
             check(again['playing'] == 1 and 0.2 < again['pos'] < 2, f"{route} {name}: Space plays from the start: {again['pos']}")
-    _, reports, _ = run(f'{case}-change', clips / 'picture-longer.mp4', 'report@1000,atend:2@1,report@1,menu@1' + ',report@500' * 11 +
-                        ',atend:0@1,report@5500', ms=14500)
-    rows, queues = windows(reports), of(reports, 'test_queue')
-    check([q['repeat'] for q in queues[:2]] == [0, 1] and '[x] Loop This Video' in menu_items(reports), 'Loop applies to the file that plays')
-    check(any(later['pos'] < earlier['pos'] for earlier, later in zip(rows, rows[1:-1])) and rows[-2]['playing'] == 1, 'and it goes round')
-    check(rows[-1]['playing'] == 0 and queues[-1]['repeat'] == 0, 'Stop then ends it')
-    check({r['source'] for r in rows} == {'picture-longer.mp4'}, 'on the file it was')
+    for route, suffix in (('native', '.mp4'), ('mpv', '.wmv')):
+        _, reports, _ = run(f'{case}-change-{route}', clips / ('picture-longer' + suffix), 'report@1000,atend:2@1,report@1,menu@1' +
+                            ',report@500' * 11 + ',atend:0@1,report@5500', ms=14500)
+        rows, queues = windows(reports), of(reports, 'test_queue')
+        check([q['repeat'] for q in queues[:2]] == [0, 1] and '[x] Loop This Video' in menu_items(reports),
+              f'{route}: Loop applies to the file that plays')
+        check(any(later['pos'] < earlier['pos'] for earlier, later in zip(rows, rows[1:-1])) and rows[-2]['playing'] == 1,
+              f"{route}: and it goes round: {[r['pos'] for r in rows]}")
+        check(rows[-1]['playing'] == 0 and queues[-1]['repeat'] == 0, f'{route}: Stop then ends it')
+        check({r['source'] for r in rows} == {'picture-longer' + suffix}, f'{route}: on the file it was')
 elif case == 'subdelay':
     # A cue at 2-3 s: X x10 shows it at 3-4 s, Z x20 at 1-2 s, on both routes.
     (root / 'delay.srt').write_text('1\n00:00:02,000 --> 00:00:03,000\nShifted cue\n')

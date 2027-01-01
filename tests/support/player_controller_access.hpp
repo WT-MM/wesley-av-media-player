@@ -1046,6 +1046,10 @@ class PlayerControllerTestAccess final {
     controller.eof_reached_ = eof_reached;
   }
 
+  // What mpv itself holds.
+  static QString mpvString(const PlayerController &controller, const char *name) {
+    return controller.mpv_.stringProperty(name).value_or(QString());
+  }
   // Playback ran from `position` to the end of a file of `duration` seconds.
   static void playToEnd(PlayerController &controller, double position, double duration) {
     controller.play();

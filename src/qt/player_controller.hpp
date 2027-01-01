@@ -366,8 +366,6 @@ public:
   [[nodiscard]] int currentChapter() const { return current_chapter_; }
   [[nodiscard]] double loopStart() const { return ab_loop_.a; }
   [[nodiscard]] double loopEnd() const { return ab_loop_.active() ? ab_loop_.b : -1.0; }
-  // How many times the loop has wrapped since it was set (test seam).
-  [[nodiscard]] int abLoopWraps() const { return ab_loop_wraps_; }
   [[nodiscard]] double subtitleDelay() const { return subtitle_delay_; }
   [[nodiscard]] QVariantList audioTracks() const;
   [[nodiscard]] int activeAudioTrack() const { return active_audio_track_; }
@@ -430,6 +428,9 @@ public:
   // closed captions).
   Q_INVOKABLE int loopSubtitleLine();
   Q_INVOKABLE void clearAbLoop();
+  // The queue's Repeat One. Only mpv acts on it, and then never reports the
+  // end; the native route does (endReached), and is asked to play again.
+  void setRepeatsFile(bool repeats);
   Q_INVOKABLE void setSubtitleDelay(double seconds);
   // Selects audio track `index` of audioTracks. mpv switches `aid`; the
   // native route, which admits one audio track at open, re-opens the file at
@@ -888,6 +889,7 @@ private:
   void updateCurrentChapter();
   int adoptLoop(transport::AbLoop next);
   void checkAbLoop();
+  void applyMpvRepeat();
   // At the end of the file, or at its last frame: playback goes on from the
   // loop's start. It ends with the file (checkAbLoop leaves the last frame to
   // the end-of-file report), or later than the file turned out to.
@@ -1142,7 +1144,7 @@ private:
   int current_chapter_ = -1;
   transport::AbLoop ab_loop_;
   double ab_previous_position_ = 0.0;
-  int ab_loop_wraps_ = 0;
+  bool repeats_file_ = false;
   bool loop_restored_ = false;  // Not announced yet.
   double subtitle_delay_ = 0.0;
   void applyMpvSubtitleDelay();

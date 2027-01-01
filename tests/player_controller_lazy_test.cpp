@@ -311,6 +311,25 @@ int main(int argc, char **argv) {
     EXPECT(controller.setLoopPoint(false, 7.0) == 1 && controller.loopEnd() < 0.0);
   }
   {
+    // mpv repeats the file by itself, but not past an A-B loop: one that ends
+    // with the file goes round there, to its own start.
+    using Access = wam::qt::PlayerControllerTestAccess;
+    wam::qt::PlayerController controller;
+    REQUIRE(Access::initializeEngine(controller));
+    Access::setSource(controller, QUrl("wam-test://repeat"));
+    const auto repeats = [&](const QString &value) {
+      return waitUntil([&] { return Access::mpvString(controller, "loop-file") == value; }, std::chrono::seconds(5));
+    };
+    controller.setRepeatsFile(true);
+    EXPECT(repeats("inf"));
+    EXPECT(controller.setLoop(3.0, 9.0) == 2);
+    EXPECT(repeats("no"));
+    Access::setSource(controller, QUrl("wam-test://another"));
+    EXPECT(repeats("inf"));
+    controller.setRepeatsFile(false);
+    EXPECT(repeats("no"));
+  }
+  {
     // The end of the file: a loop that reaches it goes round there, and only
     // that; the queue (and Repeat One) hear of an end outside the loop.
     using Access = wam::qt::PlayerControllerTestAccess;
