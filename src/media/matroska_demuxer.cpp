@@ -50,7 +50,6 @@ using codec::MpegAudioConfiguration;
 using codec::mpegAudioFrameMatches;
 using codec::OpusAdmission;
 using codec::OpusConfiguration;
-using codec::opusHeadTrimFrames;
 using codec::opusPacketFrameCount;
 using codec::parseAacLcAudioSpecificConfig;
 using codec::parseAc3Syncframe;
@@ -1296,6 +1295,43 @@ struct OpusPacketGridProbe {
   return status == WalkOk ? tick : std::nullopt;
 }
 
+// When the last of a track's Blocks ends, or begins if nothing says how long it
+// lasts: of a picture that is as long as the one before it was, which is also
+// how the cursor ends it.
+[[nodiscard]] std::optional<MediaTime> lastBlockEnd(
+    TrackWalk& walk, std::span<const MatroskaClusterIndexEntry> clusters,
+    const TrackEntry& entry, std::uint64_t timestampScaleNanoseconds) {
+  for (std::size_t index = clusters.size(); index-- > 0;) {
+    std::optional<std::int64_t> last, before;
+    std::optional<std::uint64_t> stated;
+    const auto status = walk.visit(
+        index, index + 1, [&](std::size_t, const CapturedBlock& block) {
+          const auto tick = signedBlockTick(clusters[index].timestampTick,
+                                            block.relativeTimestamp);
+          if (!tick) return true;
+          if (!last || *tick > *last) {
+            before = last;
+            last = tick;
+            stated = block.duration;
+          } else if (!before || *tick > *before) {
+            before = tick;
+          }
+          return true;
+        });
+    if (status != WalkOk) return std::nullopt;
+    if (!last) continue;
+    const auto begins = timeFromSignedTick(*last, timestampScaleNanoseconds);
+    const auto lasts =
+        stated ? timeFromSignedTick(static_cast<std::int64_t>(*stated), timestampScaleNanoseconds)
+        : entry.defaultDurationNanoseconds
+            ? timeFromNanosecondsUnsigned(*entry.defaultDurationNanoseconds)
+        : before ? timeFromSignedTick(*last - *before, timestampScaleNanoseconds)
+                 : std::nullopt;
+    return begins && lasts ? addMediaTime(*begins, *lasts) : begins;
+  }
+  return std::nullopt;
+}
+
 // Where a sound track begins: the silence before its first Block, which the
 // container states by that Block's timestamp. Ticks are too coarse to name a
 // frame, so it is the nearest, as in ffmpeg.
@@ -1574,7 +1610,7 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   // CodecDelay (mkvmerge) presents the raw decode from access unit 0's
   // timestamp, so AudioToolbox's first output lands 256 frames late and those
   // frames -- which no decode can return -- are declared leading silence by
-  // the plan (firstDecodableAudioTime). A
+  // the plan. A
   // CodecDelay above the decoder delay would owe a head trim nothing here has
   // measured, so it falls back. The comparison is made in the frame domain the
   // nanosecond value was rounded from.
@@ -2219,8 +2255,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   //   (lastOrdinal + lacedFrames) * samplesPerAccessUnit
   //     - preSkip - discardPadding
   ExactAudioDuration exact;
-  if (!opusHeadTrimFrames(configuration) ||
-      !exactAudioDurationFromTail(probe, *start, kOpusOutputSampleRate,
+  if (!exactAudioDurationFromTail(probe, *start, kOpusOutputSampleRate,
                                   probe.samplesPerAccessUnit,
                                   timestampScaleNanoseconds,
                                   configuration.preSkipFrames, 0U,
@@ -3537,14 +3572,18 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
                                    state.audio->audioSampleRate,
                                    samplesPerAccessUnit});
       };
-      // The first packet decodes to nothing, so with packets of differing
-      // length the first decodable frame is where the second one starts. What a
-      // late track decodes before its own start is the encoder's priming, and
-      // silence as the rest of that span.
+      // The decoder's first output. What it drops of the first packet is before
+      // zero if the container states it, and is silence if not, as for AC-3 from
+      // mkvmerge and Opus from a browser. With packets of differing length it is
+      // the whole first packet. What a late track decodes before its own start is
+      // the encoder's priming, and silence as the rest of that span.
       const auto gridStart = ordinalTime(timeline ? 1U : 0U);
-      auto mediaStart = gridStart ? firstDecodableAudioTime(*gridStart,
-          state.audio->codec, samplesPerAccessUnit, state.audio->audioSampleRate)
-          : std::nullopt;
+      auto mediaStart = gridStart && !timeline
+          ? addMediaTime(*gridStart,
+                         {static_cast<std::int64_t>(decoderLeadInFrames(
+                              state.audio->codec, samplesPerAccessUnit)),
+                          static_cast<std::int32_t>(state.audio->audioSampleRate)})
+          : gridStart;
       if (!mediaStart) { outcome.error = MediaRefusalClass::InvalidTimeline; return outcome; }
       const auto stated = mediaTimeFromTicks(state.audio->audioOriginFrame,
                                              state.audio->audioSampleRate);
@@ -4306,12 +4345,6 @@ MatroskaPrepareOutcome prepareMatroska(
       result.message = "v1 requires one finite unlinked Matroska Segment";
       return result;
     }
-    const auto duration = trackDuration(*document.info);
-    if (!duration || duration->value <= 0) {
-      result.error = MediaRefusalClass::InvalidTimeline;
-      result.message = "finite positive Duration is required";
-      return result;
-    }
     state->timestampScaleNanoseconds =
         document.info->timestampScaleNanoseconds;
     const EbmlDocumentType documentType =
@@ -4327,7 +4360,6 @@ MatroskaPrepareOutcome prepareMatroska(
     }
 
     auto descriptor = std::make_shared<MediaSourceDescriptor>();
-    descriptor->duration = *duration;
     for (const TrackEntry& track : document.tracks) {
       incrementInventory(&descriptor->inventory, inventoryKind(track.type));
       const auto id = trackId(track.number);
@@ -4352,6 +4384,24 @@ MatroskaPrepareOutcome prepareMatroska(
       result.message = directory.message;
       return result;
     }
+    // A recording that was written as it was made, such as a browser's, has no
+    // length: it lasts until its last Block does.
+    auto duration = trackDuration(*document.info);
+    const bool lengthStated = document.info->durationTicks.has_value();
+    if (const TrackEntry* const track = video != nullptr ? video : audio;
+        !lengthStated && track != nullptr) {
+      TrackWalk walk(metadata, state->limits, state->constraints, track->number,
+                     state->clusters, cancellation);
+      duration = lastBlockEnd(walk, state->clusters, *track,
+                              state->timestampScaleNanoseconds);
+    }
+    if (!duration || duration->value <= 0) {
+      result.error = MediaRefusalClass::InvalidTimeline;
+      result.message = lengthStated ? "finite positive Duration is required"
+                                    : "the file states no length, and has no last Block to tell it";
+      return result;
+    }
+    descriptor->duration = *duration;
     if (video != nullptr) {
       MediaTrackDescriptor videoDescriptor;
       TrackRuntime videoRuntime;
@@ -4462,6 +4512,11 @@ MatroskaPrepareOutcome prepareMatroska(
                                                  : MediaSourceOpenStatus::Unsupported;
         result.message = bestRefusal + "; candidates: [" + candidateRefusals + "]";
         return result;
+      }
+      if (!lengthStated &&
+          (video == nullptr || compareMediaTime(audioDescriptor.duration, descriptor->duration) ==
+                                   MediaTimeOrder::Greater)) {
+        descriptor->duration = audioDescriptor.duration;
       }
       descriptor->selectedAudio = audioDescriptor.id;
       descriptor->tracks.push_back(std::move(audioDescriptor));

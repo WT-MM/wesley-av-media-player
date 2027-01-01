@@ -41,6 +41,8 @@ checked = 0
 for name, codec, after, options in [
     ('aac.mkv', 'aac', .002, {}), ('aac-44k.mkv', 'aac', .002, dict(rate=44100)), ('ac3.mkv', 'ac3', .002, {}),
     ('flac-44k.mkv', 'flac', 1e-4, dict(rate=44100)), ('pcm.mkv', 'pcm_s16le', 1e-4, {}), ('opus.mkv', 'libopus', .05, {}),
+    # Written as they are made: no length and no index.
+    ('opus-live.mkv', 'libopus', .05, dict(extra=('-live', '1'))), ('aac-live.mkv', 'aac', .002, dict(extra=('-live', '1'))),
     ('mp3.mkv', 'libmp3lame', .25, {}), ('aac.ts', 'aac', .002, {}), ('aac.flv', 'aac', .002, dict(video=('-bf', '0'))),
     ('aac-b-44k.flv', 'aac', .002, dict(rate=44100)),
     ('aac-fragmented.mp4', 'aac', .002, dict(extra=('-movflags', 'frag_keyframe+empty_moov+delay_moov+default_base_moof')))]:

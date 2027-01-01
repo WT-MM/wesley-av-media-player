@@ -306,7 +306,8 @@ bool audioDescriptor(const LibavformatCursor::Stream& stream, MediaTrackDescript
   track.codecConfigurationKind=MediaCodecConfigurationKind::AudioMagicCookie;
   if(stream.codecId==AV_CODEC_ID_OPUS) {
     const auto opus=codec::parseOpusIdentificationHeader(stream.extradata);
-    if(!opus.admitted() || opus.configuration->channelCount!=stream.channels) {
+    if(!opus.admitted() || opus.configuration->channelCount!=stream.channels ||
+       !codec::opusHeadTrimFrames(*opus.configuration)) {
       error="LibavformatOpusConfigurationUnqualified";return false;
     }
     track.codec=MediaCodec::Opus;format.formatTag=kAudioFormatOpus;

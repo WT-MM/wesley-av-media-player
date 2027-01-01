@@ -522,6 +522,7 @@ struct FixtureSpec {
   std::optional<std::uint64_t> audioOmitOrdinal;
   std::vector<std::uint64_t> clusterTimestamps{0, 500, 1000};
   double durationTicks{1500.0};
+  bool includeDuration{true};
   bool includeVideoTrack{true};
   bool includeAudioTrack{true};
   bool includeSubtitleTrack{true};
@@ -872,7 +873,7 @@ Fixture buildFixture(const FixtureSpec& spec) {
   Bytes infoPayload;
   append(infoPayload,
          uintElement(kTimestampScaleId, kTimestampScaleNanoseconds));
-  append(infoPayload, doubleElement(kDurationId, spec.durationTicks));
+  if (spec.includeDuration) append(infoPayload, doubleElement(kDurationId, spec.durationTicks));
   const Bytes infoElement = element(kInfoId, infoPayload);
 
   Bytes trackEntries;
