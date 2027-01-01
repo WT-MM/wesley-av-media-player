@@ -114,6 +114,11 @@ Item {
         }
     }
 
+    Component {
+        id: preferencesComponent
+        Wam.PreferencesWindow { visible: false }
+    }
+
     TestCase {
         name: "PanelKeys"
         when: windowShown
@@ -251,6 +256,18 @@ Item {
             const [low, high] = [pitch.indicator.color, pitch.indicator.children[0].color].map(luminance).sort((a, b) => a - b);
             const ratio = (high + 0.05) / (low + 0.05);
             verify(ratio >= 3, "the knob is " + ratio.toFixed(2) + ":1 on its track");
+        }
+
+        // What Preferences says a file remembers, against what it does
+        // (wam::FileMemory).
+        function test_preferencesNameWhatAFileRemembers() {
+            const prefs = createTemporaryObject(preferencesComponent, root);
+            verify(prefs !== null);
+            const said = (function texts(item) {
+                return Array.from(item.children).reduce((all, child) => all.concat(texts(child)), item.text ? [item.text] : []);
+            })(prefs.contentItem).find(text => text.startsWith("Each file remembers"));
+            for (const kept of ["audio track", "subtitle choice", "subtitle delay", "loop", "volume", "speed"])
+                verify(said.includes(kept), "does not mention its " + kept + ": " + said);
         }
     }
 }

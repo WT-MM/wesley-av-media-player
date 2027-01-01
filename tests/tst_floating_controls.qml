@@ -60,6 +60,10 @@ Item {
         function endScrub(seconds) {
             position = seconds;
         }
+        function setLoop(start, end) {
+            loopStart = start;
+            loopEnd = end;
+        }
     }
 
     component Actions: QtObject {
@@ -285,6 +289,35 @@ Item {
             keyClick(Qt.Key_Escape);
             verify(picture.activeFocus);
             verify(!bar.interactionActive, "Escape lets go");
+        }
+
+        // L clears the loop, or Set Loop Start past its end drops the end,
+        // while the keyboard is on one of its ends: the end is gone, so it may
+        // keep neither the arrow keys nor the bar.
+        function test_aLoopEndThatGoesLetsGo_data() {
+            return [{ tag: "cleared", start: -1, hidden: false }, { tag: "only a start left", start: 90, hidden: false },
+                    { tag: "cleared behind another window", start: -1, hidden: true }];
+        }
+        function test_aLoopEndThatGoesLetsGo(data) {
+            bar.player.setLoop(20, 60);
+            const end = find(bar, item => item.objectName === "loopEndHandle");
+            end.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            fuzzyCompare(bar.player.loopEnd, 60.1, 1e-9);
+            verify(bar.interactionActive, "on an end, the keyboard holds the bar");
+            bar.suppressed = data.hidden;
+            tryCompare(bar, "opacity", data.hidden ? 0 : 1);
+            bar.player.setLoop(data.start, -1);
+            bar.suppressed = false;
+            tryCompare(bar, "opacity", 1);
+            verify(!end.activeFocus);
+            root.windowKeys = [];
+            const before = bar.player.position;
+            keyClick(Qt.Key_Right);
+            compare(bar.player.loopEnd, -1, "the arrow makes no new loop");
+            compare(bar.player.position + 5 * root.windowKeys.length, before + 5, "it skips forward again");
+            verify(!bar.interactionActive, "and the bar may fade");
+            fade();
         }
 
         // A bar on its way in already takes clicks; one that is faded, or
