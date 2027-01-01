@@ -261,7 +261,7 @@ int main() {
   first.state().scroll_gestures = false;
   first.state().speak_subtitles = false;
   first.state().maximum_volume = 400;
-  first.state().auto_advance = false;
+  first.state().auto_advance = true;
   first.remember("/tmp/a file.mp4", 42.5);
   first.remember("https://example.com/live", 30.0);
   expect(first.dirty(), "state mutation becomes dirty");
@@ -286,7 +286,7 @@ int main() {
          "speak subtitles round trips");
   expect(second.state().maximum_volume == 400,
          "maximum volume round trips");
-  expect(second.state().auto_advance == false, "auto advance round trips");
+  expect(second.state().auto_advance == true, "auto advance round trips");
   expect(second.positionFor("/tmp/a file.mp4") == 42.5, "position round trips");
   expect(second.positionFor("https://example.com/live") == 0.0,
          "network positions are not persisted");
@@ -311,8 +311,15 @@ int main() {
          "legacy state without speak_subtitles defaults on");
   expect(legacy.state().maximum_volume == 200,
          "legacy state without max_volume defaults to 200 percent");
-  expect(legacy.state().auto_advance == true,
-         "legacy state without auto_advance defaults on");
+  expect(legacy.state().auto_advance == false,
+         "legacy state without at_end stops at the end of a file");
+  {
+    std::ofstream old_default(path, std::ios::trunc);
+    old_default << "volume 80\nauto_advance 1\nposition \"/m/a.mp4\" 12\n";
+  }
+  wam::StateStore upgraded(path);
+  expect(upgraded.load() && !upgraded.state().auto_advance && upgraded.state().positions.size() == 1,
+         "the old default that every file carries is not taken for a choice");
 
   {
     std::ofstream out_of_range(path, std::ios::trunc);

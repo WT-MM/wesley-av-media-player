@@ -21,6 +21,7 @@ int main(int argc, char **argv) {
   REQUIRE(dir.isValid());
   wam::StateStore store(dir.filePath("state.tsv").toStdString());
   AppSettings settings(store);
+  settings.setAutoAdvance(true);
   PlayerController player;
   REQUIRE(PlayerControllerTestAccess::provisionRuntime(player));
   PlayQueueController queue(player, settings);

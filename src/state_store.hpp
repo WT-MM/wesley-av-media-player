@@ -130,9 +130,10 @@ struct PersistentState {
   // own kMaximumGain (+12 dB), which nothing may exceed.
   int maximum_volume = 200;
   // At the end of a file opened on its own, play the next media file in its
-  // folder (natural order). Default on. Off still lists the folder for Next
-  // File / Previous File; only the automatic advance stops.
-  bool auto_advance = true;
+  // folder (natural order). Default off. The folder is still listed for Next
+  // File / Previous File; only the automatic advance stops. Stored as
+  // `at_end`: 0 stop, 1 play the next file, 2 reserved for looping.
+  bool auto_advance = false;
   // Per-file memory (FileMemory) also restores the volume and the speed
   // when these are on. Both default off: a quiet file should not make the
   // next one quiet, and a lecture at 1.5x is not how a film should open.
