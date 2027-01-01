@@ -12,6 +12,7 @@
 #include <QLocale>
 #include <QLockFile>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QStandardPaths>
@@ -56,6 +57,12 @@ QString gigabytes(qint64 bytes) {
   return QLocale::c().toString(static_cast<double>(bytes) / 1e9, 'f', 1) + QStringLiteral("\u00a0GB");
 }
 
+// The host Qt will look up to reach `url`: behind a proxy, the proxy.
+QString hostToReach(const QUrl &url) {
+  const auto proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(url));
+  return proxies.isEmpty() || proxies.first().hostName().isEmpty() ? url.host() : proxies.first().hostName();
+}
+
 // Whether `host` has an address; nothing after a cancel. Asked on the pool that
 // exit does not wait for, because a dead name server answers nobody for a long
 // time and exit would wait for a lookup of Qt's own. Qt keeps this answer for a
@@ -93,8 +100,9 @@ QString fetch(const CaptionModel &model, const std::filesystem::path &part, cons
     return QStringLiteral("There is not enough room: %1 are needed and %2 are free.")
         .arg(gigabytes(missing + kSpareBytes), gigabytes(disk.bytesAvailable()));
 
-  if (const auto found = findHost(model.url.host(), cancelled); !found.value_or(false))
-    return found ? unknown(model.url.host()) : QString();
+  const QString host = hostToReach(model.url);
+  if (const auto found = findHost(host, cancelled); !found.value_or(false))
+    return found ? unknown(host) : QString();
   QNetworkAccessManager network;
   QNetworkRequest request(model.url);
   request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::UserVerifiedRedirectPolicy);
@@ -136,8 +144,9 @@ QString fetch(const CaptionModel &model, const std::filesystem::path &part, cons
   QObject::connect(reply.get(), &QNetworkReply::redirected, &loop, [&](const QUrl &url) {
     if (url.scheme() != model.url.scheme() && url.scheme() != QLatin1StringView("https"))
       return stop(broken.arg(QStringLiteral("%1 sent it to an address that is not secure").arg(model.url.host())));
-    if (const auto found = findHost(url.host(), cancelled); !found.value_or(false))
-      return stop(found ? unknown(url.host()) : QString());
+    const QString next = hostToReach(url);
+    if (const auto found = findHost(next, cancelled); !found.value_or(false))
+      return stop(found ? unknown(next) : QString());
     emit reply->redirectAllowed();
   });
   QObject::connect(reply.get(), &QNetworkReply::readyRead, &loop, take);

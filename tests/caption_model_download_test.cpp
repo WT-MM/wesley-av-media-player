@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QEventLoop>
+#include <QNetworkProxy>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -260,6 +261,21 @@ int countLookups() {
   return failures == 0 ? 0 : 1;
 }
 
+// Behind a proxy only the proxy may know the names of hosts outside.
+void throughProxy() {
+  Scene scene;
+  const QUrl server = scene.model.url;
+  scene.model.url.setHost(QStringLiteral("models.invalid"));
+  scene.model.url.setPort(-1);
+  QNetworkProxy::setApplicationProxy(
+      QNetworkProxy(QNetworkProxy::HttpProxy, server.host(), static_cast<quint16>(server.port())));
+  scene.download = scene.open();
+  scene.run();
+  QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+  expect(scene.download->installed() && scene.server.asked.size() == 1,
+         "a proxy finds the host: " + scene.download->error().toStdString());
+}
+
 // --fetch FOLDER: the real model from the real server, by hand. Killed and
 // started again, it goes on from where it was.
 int fetchRealModel(const fs::path &folder) {
@@ -299,6 +315,7 @@ int main(int argc, char **argv) {
   resumed();
   cancelled();
   refused();
+  throughProxy();
   if (failures == 0)
     std::cout << "caption model download checks passed\n";
   return failures == 0 ? 0 : 1;
