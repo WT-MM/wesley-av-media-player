@@ -136,15 +136,16 @@ int main(int argc, char** argv) {
   expect(wide.gpu && wide.pixel_width == 64 && wide.pixel_height == 45,
          "8-bit H.264 stays on the GPU, and the shape of its pixels is known");
   expect(described("hevc (Main), yuv420p, 1920x1080").gpu &&
-             described("vp9 (Profile 0), yuv420p(tv, progressive), 1280x720, SAR 1:1 DAR 16:9").gpu,
-         "so do HEVC and VP9");
+             described("vp9 (Profile 0), yuv420p(tv, progressive), 1280x720, SAR 1:1 DAR 16:9").gpu &&
+             // The release's FFmpeg has no other decoder for it.
+             described("av1 (Main) (av01 / 0x1), yuv420p(tv, progressive), 9x9").gpu,
+         "so do HEVC, VP9 and AV1");
   for (const char* other :
        {"hevc (Main 10) (hvc1 / 0x1), yuv420p10le(tv, bt2020nc/bt2020/smpte2084, progressive), 9x9",
         "h264 (High 4:2:2), yuv422p(tv, progressive), 9x9", "h264 (High), yuvj420p(pc, progressive), 9x9",
         "vp9 (Profile 0), yuv420p(pc, progressive), 9x9", "h264 (High), yuv420p(tv, top first), 9x9",
         "h264 (High), yuv420p(bottom coded first (swapped)), 9x9",
-        "prores (HQ) (apch / 0x1), yuv422p10le(tv, progressive), 9x9", "mpeg4, yuv420p, 9x9",
-        "av1 (Main) (av01 / 0x1), yuv420p(tv, progressive), 9x9"})
+        "prores (HQ) (apch / 0x1), yuv422p10le(tv, progressive), 9x9", "mpeg4, yuv420p, 9x9"})
     expect(!described(other).gpu, std::string("not on the GPU: ") + other);
   expect(!described("h264 (High), yuv420p(progressive), 9x9", turned).gpu,
          "nor a picture the file turns, which FFmpeg leaves as it is there");

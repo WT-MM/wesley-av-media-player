@@ -714,7 +714,8 @@ ExportSource parseExportSource(const std::string& printed) {
   };
   const std::string codec = video.substr(0, video.find_first_of(" ,"));
   source.gpu = as_stored &&
-               (codec == "h264" || codec == "hevc" || codec == "vp9") &&
+               (codec == "h264" || codec == "hevc" || codec == "vp9" ||
+                codec == "av1") &&
                (says(", yuv420p(") || says(", yuv420p,")) &&
                !says("yuv420p(pc") && !says("top first") &&
                !says("bottom first") && !says("coded first");
