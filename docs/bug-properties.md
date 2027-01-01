@@ -173,16 +173,10 @@ ADTS frame whose header straddles the opening audio PES", "Write
 otherDataLenBits as a LatmGetValue in the LOAS fixture"); TS-06 and P-01
 accept the fixed behaviour, so they still pass. The text is kept as found.
 
-- **A seek to a keyframe that is the file's last access unit starts one
-  keyframe early.** The plan's refine scan (`planGeneration`) completes a unit
-  only when the next one begins, and at end of stream never finishes the open
-  one, so the last unit is never a candidate. The seek is still correct -- the
-  cursor delivers the last unit after a longer preroll -- but costs one extra
-  GOP of decode, and a KeyFrame-mode seek to that target lands a GOP early.
-  TS-06 shows this is the only case: every other keyframe target starts
-  exactly on its keyframe. Not `decodableFromCold` or `probeEndedBeforeSlice`:
-  the unit is simply never emitted by the scan. TS-06 accepts either start, so
-  fixing it will not break the test.
+- **A seek to a keyframe that is the file's last access unit started one
+  keyframe early.** Fixed since: the plan finishes the unit that is open at the
+  end of the file. TS-06 accepts either start; `mpegts_units` and the demuxer
+  test pin the right one.
 - **An opening audio PES that ends inside an ADTS header gives up that one
   frame.** `findAdtsAccessUnitStart` can anchor a unit only once its whole
   seven-byte header is in view; the source then drops the fragment and anchors

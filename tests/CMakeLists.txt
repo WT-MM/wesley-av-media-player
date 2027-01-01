@@ -428,7 +428,6 @@ if(TARGET wam_native_core)
       tx3g-style-cap-is-per-box
       running-clock-rate-fails-its-own-proof
       annexb-keeps-trailing-zeros
-      annexb-zero-length-nal-drops-slice
       pes-header-length-above-246-refused
       router-drops-ended-after-rate-change
       router-swallows-open-after-failed-stop)

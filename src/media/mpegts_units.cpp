@@ -194,7 +194,9 @@ WalkStatus UnitReader::repeats(const TsPacketHeader& header,
   }
   std::array<std::byte, kTsPacketBytes> before;
   const auto bytes = std::span(before).first(payload.size());
-  if (!window_.copy(payload_.offset, bytes)) return window_.cancelled() ? WalkCancelled : WalkReadFailed;
+  // That packet may be gone from the window, and then this is a read.
+  if (window_.cancelled()) return WalkCancelled;
+  if (!window_.copy(payload_.offset, bytes)) return WalkReadFailed;
   repeated = std::ranges::equal(bytes, payload);
   return WalkOk;
 }

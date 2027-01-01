@@ -410,13 +410,10 @@ void seeksPastTheTimestampWrapKeepTheTimeline() {
   });
 }
 
-// TS-06: finding, by design or not, recorded so it is not rediscovered. An
-// accurate seek whose target keyframe is the LAST access unit of the file
-// starts from the keyframe before it: the plan's refine scan completes a unit
-// only when the next one begins, and at end of stream never finishes the open
-// one. The seek is still correct (the cursor does deliver the last unit, after
-// a longer preroll); it is one GOP slower. Rule checked: every other keyframe
-// target starts exactly on its keyframe.
+// TS-06: a seek to a keyframe starts exactly on it. For one that is the LAST
+// access unit of the file the plan once started a keyframe early, because its
+// scan never finished the open unit; that is accepted here and pinned in
+// mpegts_demuxer_test.cpp (testSeekLandsOnFinalAccessUnit).
 void seeksStartOnTheTargetKeyframeUnlessItIsTheLastUnit() {
   forAll("TS-06 a seek to a keyframe starts on it (last unit excepted)", 0x7506,
          200, [](Random& random, std::ostream& describe) {
