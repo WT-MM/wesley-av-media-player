@@ -4,7 +4,6 @@
 
 #include "media/media_iso_color.hpp"
 #include "platform/macos/mpegts_sample_builder.hpp"
-#include "platform/macos/native_layer_presentation_state.hpp"
 #include "platform/macos/native_presentation_admission.hpp"
 #include "platform/macos/native_tracked_video_output.hpp"
 #include "platform/macos/native_video_color.hpp"
@@ -285,22 +284,15 @@ concept PresentationRefusalCallable =
     requires(Arguments... arguments) {
       wam::macos::nativePresentationRefusal(arguments...);
     };
-static_assert(!PresentationRefusalCallable<const MediaVideoFormat&,
-                                           const wam::macos::NativePresentationCapabilities&>,
+static_assert(!PresentationRefusalCallable<const MediaVideoFormat&>,
               "B068: nativePresentationRefusal must not default the codec");
-static_assert(PresentationRefusalCallable<const MediaVideoFormat&,
-                                          const wam::macos::NativePresentationCapabilities&,
-                                          MediaCodec>);
+static_assert(PresentationRefusalCallable<const MediaVideoFormat&, MediaCodec>);
 
-// P-04 (B203, B098): the scene-graph route admitted PQ/HLG and BT.2020 its
-// shader never reads, and the presentation verdict did not normalise rotation.
-// Rule: for any track and output, (a) an output that does not convert
-// transfer and gamut refuses every transfer other than unknown/BT.709 and
-// every primaries other than unknown/BT.709; and (b) the verdict for rotation
-// r is the verdict for r + 360k for every k.
-void presentationVerdictIsColourAndTurnSafe() {
+// P-04 (B098): the presentation verdict did not normalise rotation. Rule: for
+// any track, the verdict for rotation r is the verdict for r + 360k for every k.
+void presentationVerdictIsTurnSafe() {
   using namespace wam::macos;
-  forAll("P-04 presentation refuses unread colour and normalises turns",
+  forAll("P-04 presentation normalises turns",
          0x7401, 6000, [](Random& random, std::ostream& describe) {
     MediaVideoFormat video;
     video.codedWidth = static_cast<std::uint32_t>(random.range(16, 4096));
@@ -321,32 +313,18 @@ void presentationVerdictIsColourAndTurnSafe() {
         static_cast<MediaMatrixCoefficients>(random.range(0, 4));
     constexpr int kTurns[] = {0, 90, 180, 270, 45, 1, 359};
     video.rotationDegrees = random.pick(kTurns);
-    NativePresentationCapabilities output;
-    output.samplesBeyondYuv420 = random.chance(1, 2);
-    output.convertsTransferAndGamut = random.chance(1, 2);
-    output.rationalDisplaySize = random.chance(1, 2);
-    output.quarterTurns = random.chance(1, 2);
     constexpr MediaCodec kCodecs[] = {MediaCodec::H264, MediaCodec::Hevc,
                                       MediaCodec::ProRes4444, MediaCodec::Vp9};
     const MediaCodec codec = random.pick(kCodecs);
-    const char* verdict = nativePresentationRefusal(video, output, codec);
+    const char* verdict = nativePresentationRefusal(video, codec);
     describe << "transfer " << static_cast<int>(video.transferFunction)
              << " primaries " << static_cast<int>(video.colorPrimaries)
-             << " rotation " << video.rotationDegrees << " converts "
-             << output.convertsTransferAndGamut << " -> "
+             << " rotation " << video.rotationDegrees << " -> "
              << (verdict ? verdict : "admitted");
-    const bool unreadColour =
-        (video.transferFunction != MediaTransferFunction::Unknown &&
-         video.transferFunction != MediaTransferFunction::Bt709) ||
-        (video.colorPrimaries != MediaColorPrimaries::Unknown &&
-         video.colorPrimaries != MediaColorPrimaries::Bt709);
-    if (!output.convertsTransferAndGamut && unreadColour && verdict == nullptr) {
-      return false;
-    }
     for (const int turns : {-3, -1, 1, 2, 7}) {
       MediaVideoFormat turned = video;
       turned.rotationDegrees = video.rotationDegrees + 360 * turns;
-      const char* again = nativePresentationRefusal(turned, output, codec);
+      const char* again = nativePresentationRefusal(turned, codec);
       if ((again == nullptr) != (verdict == nullptr) ||
           (again != nullptr && std::string(again) != verdict)) {
         describe << "; at " << turned.rotationDegrees << " -> "
@@ -659,79 +637,6 @@ void wakeGateNeverWraps() {
   });
 }
 
-// O-03 (B289 409b794, B350 f16ab13): the layer-presentation gate was a bare
-// bool, so a route swap that builds its replacement before dropping the old
-// output cleared it while presenting; and its bound was 2 where windows x
-// swap overlap is 32. Rule: for any number of windows up to the window cap,
-// each doing route swaps in either order (build-then-drop or drop-then-build)
-// interleaved arbitrarily with the others, the gate is active iff some output
-// is retained, the counter equals the retained outputs and never exceeds
-// kMaxConcurrentLayerPresentations, and it returns to zero once all release.
-//
-// Scope: the process-global counter; the once-only release latch inside
-// NativeLayerVideoOutput::State needs a real layer output.
-void layerPresentationGateCountsOverlaps() {
-  using namespace wam::macos;
-  forAll("O-03 the layer-presentation gate counts overlapping outputs",
-         0xB4401, 2000, [](Random& random, std::ostream& describe) {
-    if (nativeLayerPresentationCounter().load() != 0) {
-      describe << "counter not zero at start";
-      return false;
-    }
-    const auto windows = static_cast<std::size_t>(
-        random.range(1, kMaximumConcurrentPlayerWindows));
-    // Outputs each window holds: 0 (closed), 1, or 2 mid-swap.
-    std::vector<int> held(windows, 0);
-    int outstanding = 0;
-    describe << windows << " windows:";
-    const auto check = [&] {
-      const int counter = nativeLayerPresentationCounter().load();
-      return counter == outstanding &&
-             counter <= kMaxConcurrentLayerPresentations &&
-             nativeLayerPresentationActive() == (outstanding > 0);
-    };
-    const int steps = static_cast<int>(random.range(10, 200));
-    for (int step = 0; step < steps; ++step) {
-      const auto window = static_cast<std::size_t>(
-          random.range(0, static_cast<std::int64_t>(windows) - 1));
-      // Build when the window has room and either wants it or must.
-      const bool build =
-          held[window] == 0 || (held[window] == 1 && random.chance(1, 2));
-      describe << ' ' << (build ? '+' : '-') << window;
-      if (build) {
-        retainNativeLayerPresentation();
-        ++held[window];
-        ++outstanding;
-      } else {
-        releaseNativeLayerPresentation();
-        --held[window];
-        --outstanding;
-      }
-      if (!check()) {
-        describe << " -> counter " << nativeLayerPresentationCounter().load()
-                 << " for " << outstanding << " outputs";
-        while (nativeLayerPresentationCounter().load() > 0) {
-          releaseNativeLayerPresentation();
-        }
-        nativeLayerPresentationCounter().store(0);
-        return false;
-      }
-    }
-    for (std::size_t window = 0; window < windows; ++window) {
-      for (; held[window] > 0; --held[window]) {
-        releaseNativeLayerPresentation();
-        --outstanding;
-        if (!check()) {
-          describe << " -> teardown counter "
-                   << nativeLayerPresentationCounter().load();
-          nativeLayerPresentationCounter().store(0);
-          return false;
-        }
-      }
-    }
-    return nativeLayerPresentationCounter().load() == 0;
-  });
-}
 // One ADTS AAC-LC 48 kHz stereo frame; the body avoids 0xFF so no syncword is
 // emulated.
 std::byte octetOf(Random& random) {
@@ -1027,10 +932,9 @@ int main() {
   adtsFramesSurviveAnyPesCut();
   isoColourCodesAgreeWithCoreVideo();
   untaggedDefaultIsOneRule();
-  presentationVerdictIsColourAndTurnSafe();
+  presentationVerdictIsTurnSafe();
   trackedOutputProtocolKeepsTheContract();
   wakeGateNeverWraps();
-  layerPresentationGateCountsOverlaps();
   if (failures != 0) {
     std::cerr << failures << " platform bug propert(ies) failed\n";
     return EXIT_FAILURE;

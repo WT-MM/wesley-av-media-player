@@ -136,8 +136,7 @@ struct NativeVideoConsumerQuarantineFacts {
 // decode, so the route is paced by the media clock rather than by the
 // display, and a compositor that stops presenting cannot pin the decoder.
 //
-// The shared output reference is a scene-graph
-// lifetime requirement, not a fan-out seam: exactly one consumer may submit
+// The shared output reference is not a fan-out seam: exactly one consumer may submit
 // through a tracked output instance. The process admits at most
 // kMaximumConcurrentPlayerWindows graphs at once -- one per open player window
 // -- and a graph occupies its slot from create() until that same graph proves
@@ -181,31 +180,13 @@ class NativeVideoConsumer final : public media::NativeVideoConsumer {
   // cheap compressed bytes instead of scarce decoded surfaces.
   static constexpr std::size_t kMaximumDecodedSurfaceOwnership = 5;
 
-  // Decoded surfaces the tracked output itself may hold at once. This is a
-  // property of the presenter, not of the consumer, so it is stated here as the
-  // budget input it is and asserted against each implementation's own ceiling.
-  //
-  //   NativeQtGlOutput          1 -- the single admitted FrameLease. Qt's
-  //                                  scene graph copies nothing and the item
-  //                                  releases on the next delivery.
-  //   NativeLayerVideoOutput    2 -- the admitted FrameLease plus its
-  //                                  predecessor, retired only one enqueue
-  //                                  later. AVSampleBufferDisplayLayer retains
-  //                                  the CVPixelBuffer it is displaying, so
-  //                                  releasing the predecessor at enqueue time
-  //                                  would leave a live IOSurface that the
-  //                                  renderer still owns and this process no
-  //                                  longer charges against NativeSurfaceBudget
-  //                                  -- an accounting lie, and the decoder pool
-  //                                  would grow behind the budget's back.
-  //                                  Measured renderer retention is at
-  //                                  max 1 (median 1) in decoded mode, so one
-  //                                  retirement slot covers it with the
-  //                                  capacity-one admission this boundary
-  //                                  already enforces.
-  //
-  // The maximum across implementations is what the budget must absorb, because
-  // the construction site selects one at runtime.
+  // Decoded surfaces the tracked output itself may hold at once, asserted
+  // against NativeLayerVideoOutput's own ceiling: the admitted FrameLease plus
+  // its predecessor, retired only one enqueue later. AVSampleBufferDisplayLayer
+  // retains the CVPixelBuffer it is displaying, so releasing the predecessor at
+  // enqueue time would leave a live IOSurface that this process no longer
+  // charges against NativeSurfaceBudget. Measured renderer retention is at max
+  // 1 (median 1) in decoded mode.
   static constexpr std::size_t kMaximumTrackedOutputSurfaceOwnership = 2;
 
   // The ownership paragraph above is arithmetic, so assert it rather than

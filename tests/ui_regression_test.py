@@ -1132,23 +1132,6 @@ elif case == 'trackmatrix':
     check(pending and not any(text.startswith('Audio:') for text in pending),
           f'No track name while the switch is pending: {pending}')
     check('Audio: ' + audio[-1]['labels'][1] in landed, f'The name follows the switch: {landed}')
-    # The native GL scene can retire its node several frames into teardown.
-    # Inspect a video-only region throughout the transition, including the
-    # interval after the original node is gone and before the next one draws.
-    prefix = root / 'scene-switch'
-    steps = ['await:0:playing@100', 'pause:0@1', 'await:0:paused=true@1', 'gototime:0:6@1',
-             'await:0:audioTracks=3@1', 'await:0:settled@1', 'controls:0:0@1', 'stagekey:0:A@50',
-             'layout:0@1'] + [f'grab:0:{prefix}-{i:02}.png@16' for i in range(24)] + \
-            ['await:0:settled@1', 'report@1', 'quit@1']
-    _, reports, _ = run(f'{case}-scenegraph', fixtures[0], ','.join(steps), ms=240000,
-                        WAM_PRESENTATION='scenegraph')
-    check(layout(reports, 'trackSwitchPicture')[0]['visible'] and windows(reports)[-1]['native'] and
-          not windows(reports)[-1]['holdingPicture'] and of(reports, 'test_audio')[-1]['active'] == 1,
-          'Scene-graph switch retains and then releases the outgoing picture')
-    pixels = subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(prefix) + '-%02d.png',
-                                      '-vf', 'scale=160:90,crop=130:32:10:21,scale=1:1:flags=area',
-                                      '-frames:v', '24', '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1'], timeout=10)
-    check(len(pixels) == 24 and min(pixels) > 60, 'Scene-graph switch keeps video visible in every sampled frame')
     for route in ('native', 'mpv'):
         language = audio[0]['systemLanguage']
         check(bool(language), 'System UI has a language for disposition ties')
@@ -1874,18 +1857,6 @@ elif case == 'macos13':
     for new, old in zip(grabs['14'], grabs['13']):
         difference = sum(abs(x - y) for x, y in zip(new, old)) / len(new)
         check(sum(new) / len(new) > 40 and difference < 3, f'The same picture either way: {difference}')
-elif case == 'scenegraph':
-    # The native scene-graph presentation keeps no frame to read back and
-    # cannot turn its picture: those commands are disabled and say why.
-    _, reports, samples = run(case, media, 'report@2200,menu@1', ms=3500, WAM_PRESENTATION='scenegraph')
-    menus = {m['title']: m['items'] for m in of(reports, 'test_menu')}
-    print(menus.get('File'), menus.get('View'), flush=True)
-    check(windows(reports)[-1]['media'] == 1, 'The file plays on the scene-graph route')
-    check('Save Screenshot (unavailable with scene-graph presentation) (disabled)' in menus.get('File', []) and
-          'Copy Screenshot (unavailable with scene-graph presentation) (disabled)' in menus.get('File', []),
-          'Screenshots are disabled with the reason: ' + str(menus.get('File')))
-    check('Rotate Right (unavailable with scene-graph presentation) (disabled)' in menus.get('View', []),
-          'Rotate is disabled with the reason: ' + str(menus.get('View')))
 elif case == 'subdropmulti':
     # Several videos dropped with subtitle files: each subtitle attaches to
     # the video it is named for when that video plays (on either route); one

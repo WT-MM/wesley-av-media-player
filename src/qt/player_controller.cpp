@@ -3047,21 +3047,12 @@ void PlayerController::pollBackgroundWork() {
 }
 
 void PlayerController::requestVideoUpdate() {
-  // On the CALayer presentation route the frame is already on screen: the
-  // AVSampleBufferDisplayLayer sitting below Qt's view was handed the decoded
-  // IOSurface and WindowServer composites it directly. The Qt video item has
-  // nothing to paint, so dirtying the scene here would buy a full scene-graph
-  // render+swap per frame for no pixels -- measured at ~30 render passes per
-  // second, against zero when the item stops updating and the chrome is hidden.
-  //
-  // The route flag is process-wide, but the suppression is NOT: it is only
-  // correct for a window whose own playback the native route owns. WAM is a
-  // multi-window player, so one window can be playing natively on the layer
-  // route while another has fallen back to the compatibility engine and is
-  // painting through the scene graph -- and suppressing that window's updates
-  // because some OTHER window is on the layer route would freeze its video on
-  // its first frame. Both halves of the test are therefore required.
-  if (native_ && native_->presentsOutsideScene())
+  // While this window plays natively its video is an AVSampleBufferDisplayLayer
+  // below Qt's view and the Qt item has nothing to paint, so dirtying the scene
+  // would buy a full render+swap per frame for no pixels (~30 passes a second,
+  // against zero with the chrome hidden). Another window's route says nothing
+  // about this one: it may be painting mpv through the scene.
+  if (native_ && native_->nativeOwnsTransport())
     return;
   if (video_item_)
     video_item_->update();

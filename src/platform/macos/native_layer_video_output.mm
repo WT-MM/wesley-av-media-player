@@ -6,7 +6,6 @@
 #include "native_layer_video_output.hpp"
 
 #include "native_layer_host_view.hpp"
-#include "native_layer_presentation_state.hpp"
 #include "native_video_consumer.hpp"
 
 #import <AVFoundation/AVFoundation.h>
@@ -93,19 +92,6 @@ struct NativeLayerVideoOutput::State
   std::uint64_t framesSinceMetricsLoad{0};
 
   NativeLayerVideoOutputHealth healthCounters{};
-
-  // Once-only latch for this output's share of the process-wide presentation
-  // gate. closeProgress() and ~NativeLayerVideoOutput both end presentation and
-  // either may run first (or both, in that order), so the release has to be
-  // idempotent per output or a normal close-then-destroy would double-release a
-  // counter that other outputs share.
-  std::atomic<bool> presentationRetained{false};
-
-  void releasePresentationOnceNoexcept() noexcept {
-    if (presentationRetained.exchange(false, std::memory_order_acq_rel)) {
-      releaseNativeLayerPresentation();
-    }
-  }
 
   ~State() {
     if (formatDescription != nullptr) {
@@ -385,7 +371,6 @@ NativeLayerVideoOutput::~NativeLayerVideoOutput() {
   while (!state->tracked.wakeGate.drained()) {
     std::this_thread::yield();
   }
-  state->releasePresentationOnceNoexcept();
   std::lock_guard lock(state->mutex);
   state->releaseAllLeasesLocked();
   state->tracked.wake = {};
@@ -431,32 +416,12 @@ std::shared_ptr<NativeLayerVideoOutput> NativeLayerVideoOutput::createTracked(
       state->renderer = renderer;
     }
     state->tracked.wake = wake;
-    auto output = std::shared_ptr<NativeLayerVideoOutput>(
+    return std::shared_ptr<NativeLayerVideoOutput>(
         new NativeLayerVideoOutput(state));
-    // Retained only once the output exists, so a throwing construction cannot
-    // leak a share of the gate; released exactly once by closeProgress() or the
-    // destructor. Nothing can submit a frame before this returns.
-    state->presentationRetained.store(true, std::memory_order_release);
-    retainNativeLayerPresentation();
-    return output;
   } catch (...) {
     assignError(error, "layer video output construction threw");
     return {};
   }
-}
-
-NativePresentationCapabilities
-NativeLayerVideoOutput::presentationCapabilities() const noexcept {
-  bool hasLayer = false;
-  {
-    std::lock_guard lock(state_->mutex);
-    hasLayer = state_->layer != nil;
-  }
-  return {.presentsDecodedSurfacesDirectly = true,
-          .samplesBeyondYuv420 = true,
-          .convertsTransferAndGamut = true,
-          .rationalDisplaySize = true,
-          .quarterTurns = hasLayer};
 }
 
 bool NativeLayerVideoOutput::applyPresentationGeometry(
@@ -751,9 +716,6 @@ NativeTrackedVideoOutputProgress NativeLayerVideoOutput::closeProgress(
     state->releaseAllLeasesLocked();
     state->tracked.completeClose();
   }
-  // This output is no longer presenting. Once the last one has released, the
-  // Qt video item resumes per-frame updates so a libmpv fallback still paints.
-  state->releasePresentationOnceNoexcept();
   return NativeTrackedVideoOutputProgress::Done;
 }
 

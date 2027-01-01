@@ -354,7 +354,7 @@ struct NativePreviewFrameLane::Impl final {
         wake(wakeSeam), source(std::move(previewSource)), sink(wakeSeam),
         decoder(VideoDecoderOptions{
             1, kMaximumPreviewReorderFrames,
-            VideoDecoderOutputInterop::OpenGL,
+            VideoDecoderOutputInterop::Metal,
             VideoDecoderProgressHandler{wake.signal, wake.context}}),
         bypassDecoder(bypass), acceptedThrough(binding.acceptedThrough) {}
 

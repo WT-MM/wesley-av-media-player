@@ -19,8 +19,6 @@ struct NativeEmbeddingSupport {
   static bool testMuted() noexcept;
   static bool supportsAv1() noexcept;
   static bool supportsVp9() noexcept;
-  static bool layerRouteSelected() noexcept;
-  static bool layerActive() noexcept;
   static void setVividBoost(void* window, double) noexcept;
   // The output device the native audio route binds new sessions to
   // (an AudioDeviceID; 0 is the system default). native_audio_output.hpp.

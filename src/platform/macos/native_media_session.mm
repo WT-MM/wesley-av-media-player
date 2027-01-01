@@ -257,10 +257,9 @@ class NativeV1AdmissionSource final : public media::MediaSource {
  public:
   explicit NativeV1AdmissionSource(
       std::unique_ptr<media::MediaSource> source,
-      std::shared_ptr<NativeMediaSessionCancellation> cancellation,
-      std::shared_ptr<NativeTrackedVideoOutput> output) noexcept
+      std::shared_ptr<NativeMediaSessionCancellation> cancellation) noexcept
       : source_(std::move(source)),
-        cancellation_(std::move(cancellation)), output_(std::move(output)) {}
+        cancellation_(std::move(cancellation)) {}
 
   bool armOperation(MediaGeneration generation) noexcept override {
     if (source_ == nullptr || generation == 0) {
@@ -329,8 +328,7 @@ class NativeV1AdmissionSource final : public media::MediaSource {
       const auto* video = selectedTrack(*result.descriptor,
                                        result.descriptor->selectedVideo);
       if (video != nullptr && video->video) {
-        refusal = nativePresentationRefusal(
-            *video->video, output_->presentationCapabilities(), video->codec);
+        refusal = nativePresentationRefusal(*video->video, video->codec);
       }
     }
     if (refusal != nullptr) {
@@ -370,7 +368,6 @@ class NativeV1AdmissionSource final : public media::MediaSource {
  private:
   std::unique_ptr<media::MediaSource> source_;
   std::shared_ptr<NativeMediaSessionCancellation> cancellation_;
-  std::shared_ptr<NativeTrackedVideoOutput> output_;
 };
 
 struct NativeMediaSessionChildLifetime final {
@@ -1298,7 +1295,7 @@ struct NativeMediaSession::Impl final {
     }
     try {
       sourceOwned = std::make_unique<NativeV1AdmissionSource>(
-          std::move(graph.source), cancellation, dependencies.videoOutput);
+          std::move(graph.source), cancellation);
     } catch (...) {
       return false;
     }

@@ -1,15 +1,14 @@
-// Without a display layer the file goes to the compatibility engine, never to
-// another native output.
-#include "qt/macos/qt_gl_video_item.hpp"
+// Without a display layer the file goes to the compatibility engine.
 #include "qt/native_media_session_adapter.hpp"
 #include "support/expect.hpp"
 #include "support/owner_rig.hpp"
 
 #include <QGuiApplication>
+#include <QQuickItem>
 
 int main(int argc, char** argv) {
   const QGuiApplication application(argc, argv);
-  wam::macos::QtGlVideoItem item;  // In no window, so there is no view to put a layer under.
+  QQuickItem item;  // In no window, so there is no view to put a layer under.
   OwnerHost host;
   host.presentation = wam::macos::qtNativePresentationFactory(&item);
   host.open(1);

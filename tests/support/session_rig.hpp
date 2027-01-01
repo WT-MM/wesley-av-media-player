@@ -171,7 +171,6 @@ struct GraphState {
   std::atomic<media::MediaGeneration> trackedCommitGeneration{0};
   std::mutex commitLifecycleMutex;
   std::vector<CommitLifecycleEvent> commitLifecycle;
-  bool directPresentation{false};
   std::filesystem::path transportPath;
   media::MediaSourceOpenStatus openStatus{
       media::MediaSourceOpenStatus::Ready};
@@ -547,14 +546,9 @@ class FakeConsumer : public Base {
 
 class NullOutput final : public NativeTrackedVideoOutput {
  public:
-  explicit NullOutput(bool direct = false) : direct_(direct) {}
-  NativePresentationCapabilities presentationCapabilities()
-      const noexcept override {
-    return {direct_, direct_, direct_, direct_, direct_};
-  }
   bool applyPresentationGeometry(wam::media::MediaDisplaySize,
-                                 int quarterTurnDegrees) noexcept override {
-    return direct_ || quarterTurnDegrees == 0;
+                                 int) noexcept override {
+    return true;
   }
   NativeTrackedVideoCapacity capacity(std::uint64_t) const noexcept override {
     return NativeTrackedVideoCapacity::Available;
@@ -587,7 +581,6 @@ class NullOutput final : public NativeTrackedVideoOutput {
   }
 
  private:
-  bool direct_;
   std::uint64_t generation_{0};
   std::uint64_t lastEventSequence_{0};
   bool closed_{false};
@@ -1054,7 +1047,7 @@ std::unique_ptr<NativeMediaSession> sessionFor(
   dependencies.graphFactoryContext = state;
   dependencies.externalLifetime = *state;
   dependencies.wake = wake;
-  dependencies.videoOutput = std::make_shared<NullOutput>((*state)->directPresentation);
+  dependencies.videoOutput = std::make_shared<NullOutput>();
   dependencies.previewOutput = std::make_shared<NullPreviewOutput>();
   dependencies.hostClock = {&ticks, nullptr, 1'000};
   if (realtimeDeadline) dependencies.hostClock = {

@@ -30,12 +30,10 @@ captions. Deeper reading:
 [ARCHITECTURE.md](ARCHITECTURE.md), [PRODUCT.md](PRODUCT.md),
 [AGENT_PERFORMANCE_PRINCIPLES.md](AGENT_PERFORMANCE_PRINCIPLES.md).
 
-The presentation route is runtime-selectable: the CALayer presenter is the
-default; `WAM_PRESENTATION=scenegraph` opts back to the Qt OpenGL route with a
-relaunch. The GL route remains a full implementation but retires most
-post-seek frames late; the CALayer route is both cheaper and more correct.
-HDR, Dolby Vision, and 4:2:2 surfaces are admitted only on the CALayer route
-and refused by name on the GL route.
+Native video has one output, an `AVSampleBufferDisplayLayer`. macOS 13 has no
+`sampleBufferRenderer`, so there the frames go through the layer's own older
+queue methods; `WAM_TEST_MACOS13=1` runs any UI test through them on a newer
+Mac. A window that can have no layer plays through libmpv.
 
 An additional native decode stage sits behind `WAM_ENABLE_AVCODEC_STAGE`
 (default OFF): a pinned, offline-built LGPL-only FFmpeg 9.0.1 (libavcodec and
@@ -227,7 +225,7 @@ results and remaining macOS 13.3 and fallback telemetry qualification.
 1. Playback never round-trips frames through an application-owned CPU buffer.
 2. The Qt shell is retained and event-driven; no UI polling loop runs while the
    player is paused or its fade is finished.
-3. On the default macOS route, video never enters the Qt scene graph at all:
+3. On the native macOS route, video never enters the Qt scene graph at all:
    decoded frames go straight to a WindowServer-composited layer, and the
    scene graph renders only when chrome is visible.
 4. Hardware decode is preferred only when the platform decoder considers the
@@ -247,30 +245,30 @@ identical discipline and parked at the same 640×360 window, machine idle and
 display awake, playback health verified from telemetry (30.00 fps drawn, zero
 late frames, clock rate 1.0000) for each arm.
 
-| | WAM (default, CALayer) | WAM (`WAM_PRESENTATION=scenegraph`) | QuickTime Player |
-| --- | --- | --- | --- |
-| CPU, app + decoder services (mean) | **13.2%** | 17.7% | 13.3% |
-| CPU, app process alone | **7.6%** | 13.1% | 10.5% |
-| GPU (share of device) | **0.0000%** | 4.40% | 0.0000% |
-| Energy impact (`top` POWER) | 10.3 | 13.4 | 9.8 |
-| Memory, app-attributable | 140.6 MB | 138.5 MB | 111.2 MB |
+| | WAM | QuickTime Player |
+| --- | --- | --- |
+| CPU, app + decoder services (mean) | **13.2%** | 13.3% |
+| CPU, app process alone | **7.6%** | 10.5% |
+| GPU (share of device) | **0.0000%** | 0.0000% |
+| Energy impact (`top` POWER) | 10.3 | 9.8 |
+| Memory, app-attributable | 140.6 MB | 111.2 MB |
 
 Every number above is a **1080p** measurement, and stays one. The native
 admission envelope was raised to 4096x2320 on 2026-08-21, so 4K content now
 takes the native route and carries proportionally larger decoded surfaces —
 every player pays this. Measured on the same machine with the same quiet seams,
-`footprint` on the default CALayer route, 3840x2160 HEVC against a matched
+`footprint` on the native route, 3840x2160 HEVC against a matched
 1920x1080 HEVC encode of the same source: app footprint 65 MB vs 56 MB, and the
 IOSurface reservation 123.4 MB vs 36.5 MB virtual (9.9 MB vs 8.1 MB resident —
 the CPU never touches decoded pixels on this route). The AGX render-target pool
 is unchanged at 2.4 MB, because the layer route still issues zero render passes
-at 4K; the scene-graph route pays 226 MB of it at the same window size.
+at 4K.
 
-On the default route the video layer is composited by WindowServer directly
+On the native route the video layer is composited by WindowServer directly
 from decoder output, so WAM issues zero GPU render passes during chrome-hidden
 playback — the same property that makes QuickTime cheap — while WAM's own
 process runs lighter than QuickTime's. The MKV repeat reproduces the table
-(QuickTime cannot open Matroska at all). Seeks on the default route retire
+(QuickTime cannot open Matroska at all). Seeks on the native route retire
 zero late frames; playback holds 30 fps at clock 1.0000 while fully occluded
 and under saturated CPU/GPU load. Warm open is 61 ms median, ≤ 73 ms p95.
 

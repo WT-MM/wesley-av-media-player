@@ -2,7 +2,6 @@
 #include "platform/macos/native_layer_host_view.hpp"
 #include "platform/macos/video_quarter_turn.hpp"
 
-#include "platform/macos/native_layer_presentation_state.hpp"
 #include "platform/macos/native_surface_budget.hpp"
 #include "platform/macos/native_tracked_video_output.hpp"
 #include "platform/macos/native_video_presenter.hpp"
@@ -31,9 +30,7 @@
 #include <string_view>
 #include <thread>
 
-// Contract conformance for the CALayer presentation route's
-// NativeTrackedVideoOutput (DESIGN.md file-change item #8, modelled on
-// tests/native_qt_gl_output_test.mm).
+// Contract conformance for NativeLayerVideoOutput.
 //
 // HEADLESS BY CONSTRUCTION. Every case below runs through
 // NativeLayerVideoOutput::createTracked(nullptr, ...), which builds its own
@@ -229,9 +226,8 @@ void armFirstGeneration(NativeLayerVideoOutput& output) {
   }));
 }
 
-// Terminal teardown shared by every case, so no test can leave the
-// process-global presentation flag or the surface budget dirty for the next
-// one. finalGeneration must be strictly newer than the accepted generation.
+// Terminal teardown shared by every case, so no test can leave the surface
+// budget dirty for the next one. finalGeneration must be strictly newer than the accepted generation.
 void closeAndDrop(std::shared_ptr<NativeLayerVideoOutput> output,
                   std::uint64_t finalGeneration) {
   EXPECT(spinUntil([&] {
@@ -239,19 +235,15 @@ void closeAndDrop(std::shared_ptr<NativeLayerVideoOutput> output,
            NativeTrackedVideoOutputProgress::Done;
   }));
   EXPECT(output->facts().closed);
-  output.reset();
-  EXPECT(!nativeLayerPresentationActive());
 }
 
 // ---------------------------------------------------------------- case 1 + 2
 
-// createTracked(nullptr, ...) builds its own detached layer, publishes the
-// presentation flag, and refuses every submit until a generation is armed.
+// createTracked(nullptr, ...) builds its own detached layer and refuses every
+// submit until a generation is armed.
 void verifyDetachedConstructionAndActivation() {
-  EXPECT(!nativeLayerPresentationActive());
   std::atomic<std::uint64_t> wakes{0};
   auto output = createDetached(&wakes);
-  EXPECT(nativeLayerPresentationActive());
 
   const auto initial = output->facts();
   EXPECT(initial.generation == 0);
@@ -667,8 +659,7 @@ void verifyCloseProgressIsTerminal() {
   // not advance acceptedGeneration during close could never retire ("Native
   // playback could not retire safely" on a warm file replacement).
   // closeProgress() moves the output onto the invalidation generation exactly
-  // as flushProgress() moves it onto the flush target, and exactly as
-  // NativeQtGlOutput does.
+  // as flushProgress() moves it onto the flush target.
   EXPECT(closed.generation == 2);
 
   // Restate that as the exact predicate the owner applies, so a future change
@@ -708,12 +699,6 @@ void verifyCloseProgressIsTerminal() {
     EXPECT(output->submit(rejected, NativeTrackedFrameSequence{5},
                              &error) == NativeTrackedVideoSubmitStatus::Failed);
   }
-  // The Qt video item's per-frame update must be restored the moment the route
-  // stops presenting, so a libmpv fallback still paints.
-  EXPECT(!nativeLayerPresentationActive());
-
-  output.reset();
-  EXPECT(!nativeLayerPresentationActive());
 }
 
 // closeProgress() overtaking an in-flight flushProgress(). The route can be
@@ -756,8 +741,6 @@ void verifyCloseSupersedesPendingFlush() {
   EXPECT(output->flushProgress(1, 2) ==
             NativeTrackedVideoOutputProgress::Failed);
 
-  output.reset();
-  EXPECT(!nativeLayerPresentationActive());
 }
 
 // ------------------------------------------------------------------- case 8
@@ -851,7 +834,7 @@ void verifyRetainedLeaseCeilingAndRelease() {
 // covering movie time zero carries a NEGATIVE movie stamp. The consumer models
 // this deliberately -- it retires by the presentation floor, not by sign, and
 // submits the straddling frame, so this output must not reject a negative
-// presentation time outright (the scene-graph route has no sign check either).
+// presentation time outright.
 //
 // The contract proved here: a straddling frame is ACCEPTED, a frame that ends
 // at or before the origin is still REFUSED (it is genuinely never visible), and

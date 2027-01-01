@@ -102,7 +102,6 @@ public:
   [[nodiscard]] bool nativeOwnsTransport() const noexcept override {
     return macos::NativePlaybackOwner::nativeOwnsTransport();
   }
-  [[nodiscard]] bool presentsOutsideScene() const noexcept override;
   [[nodiscard]] bool needsFallbackRenderContext() const noexcept override {
     return macos::NativePlaybackOwner::needsFallbackRenderContext();
   }

@@ -80,7 +80,8 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO)
     ${PROJECT_SOURCE_DIR}/src/qt/macos/qt_native_presentation_adapter.mm)
   target_link_libraries(wam_qt_native_presentation_test PRIVATE
     wam_macos_native_session_system_test_seams
-    wam_macos_native_qt_tracked_test_seams)
+    wam_macos_native_layer_test_seams
+    Qt6::Quick)
   add_test(NAME qt_native_presentation COMMAND wam_qt_native_presentation_test)
   set_tests_properties(qt_native_presentation PROPERTIES TIMEOUT 20
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -613,8 +614,7 @@ target_link_libraries(wam_app_test_seams PUBLIC
   wam_mpv_runtime_test_seams
   wam_native_core_test_seams
   wam_caption_runtime
-  $<TARGET_NAME_IF_EXISTS:wam_caption_prompt>
-  $<TARGET_NAME_IF_EXISTS:wam_macos_native_qt_tracked_test_seams>)
+  $<TARGET_NAME_IF_EXISTS:wam_caption_prompt>)
 
 add_executable(wam_queue_controller_test queue_controller_test.cpp)
 target_link_libraries(wam_queue_controller_test PRIVATE
@@ -715,19 +715,6 @@ if(APPLE)
   set_tests_properties(macos_deployment_target PROPERTIES
     PASS_REGULAR_EXPRESSION
       "minos ${WAM_MACOS_DEPLOYMENT_TARGET_REGEX}")
-
-  # Structural, unshown-window gate for the one native child owned by the
-  # macOS stage, against the same controller/core closure as production.
-  add_executable(wam_mpv_video_item_native_host_test
-    mpv_video_item_native_host_test.cpp)
-  target_link_libraries(wam_mpv_video_item_native_host_test PRIVATE
-    wam_app_test_seams)
-  target_compile_options(wam_mpv_video_item_native_host_test PRIVATE
-    -Wall -Wextra -Wpedantic)
-  add_test(NAME macos_mpv_video_item_native_host
-    COMMAND wam_mpv_video_item_native_host_test)
-  set_tests_properties(macos_mpv_video_item_native_host PROPERTIES
-    TIMEOUT 20)
 
   if(WAM_ENABLE_MACOS_NATIVE_VIDEO)
     # Tests that drive WAM_NATIVE_TEST_SEAMS link the *_test_seams twins
@@ -915,7 +902,6 @@ if(APPLE)
     add_executable(wam_native_concurrency_limits_test
       native_concurrency_limits_test.cpp
       ${PROJECT_SOURCE_DIR}/src/platform/macos/native_concurrency_limits.hpp
-      ${PROJECT_SOURCE_DIR}/src/platform/macos/native_layer_presentation_state.hpp
       ${PROJECT_SOURCE_DIR}/src/platform/macos/native_surface_budget.hpp)
     target_include_directories(wam_native_concurrency_limits_test
       PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -1182,58 +1168,14 @@ if(APPLE)
     add_test(NAME macos_native_video COMMAND wam_native_video_test)
     set_tests_properties(macos_native_video PROPERTIES SKIP_RETURN_CODE 77)
 
-    # OpenGL/CGL hardware gate matching the shipping Qt graphics backend.
-    add_executable(wam_native_qt_gl_compositor_test
-      native_qt_gl_compositor_test.mm)
-    # The test drives raw GL (gl3.h) next to Qt's QOpenGLContext (gl.h).
-    target_compile_definitions(wam_native_qt_gl_compositor_test PRIVATE
-      GL_SILENCE_DEPRECATION=1
-      GL_DO_NOT_WARN_IF_MULTI_GL_VERSION_HEADERS_INCLUDED=1)
-    target_link_libraries(wam_native_qt_gl_compositor_test PRIVATE
-      wam_macos_native_qt_tracked_test_seams
-      Qt6::Qml
-      "${WAM_OPENGL_FRAMEWORK}")
-    target_compile_options(wam_native_qt_gl_compositor_test PRIVATE
-      "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
-      -Wall -Wextra -Wpedantic)
-    set_target_properties(wam_native_qt_gl_compositor_test PROPERTIES
-      AUTOMOC ON
-      LINKER_LANGUAGE OBJCXX)
-    add_test(NAME macos_native_qt_gl_compositor
-      COMMAND wam_native_qt_gl_compositor_test)
-    set_tests_properties(macos_native_qt_gl_compositor PROPERTIES
-      TIMEOUT 120 SKIP_RETURN_CODE 77)
-
-    # Scene-graph route adapter gate (WAM_PRESENTATION=scenegraph).
-    add_executable(wam_native_qt_gl_output_test
-      native_qt_gl_output_test.mm)
-    target_compile_definitions(wam_native_qt_gl_output_test PRIVATE
-      GL_SILENCE_DEPRECATION=1)
-    target_link_libraries(wam_native_qt_gl_output_test PRIVATE
-      wam_macos_native_qt_tracked_test_seams
-      Qt6::Qml
-      "${WAM_OPENGL_FRAMEWORK}")
-    target_compile_options(wam_native_qt_gl_output_test PRIVATE
-      "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
-      -Wall -Wextra -Wpedantic)
-    set_target_properties(wam_native_qt_gl_output_test PROPERTIES
-      AUTOMOC ON
-      LINKER_LANGUAGE OBJCXX)
-    add_test(NAME macos_native_qt_gl_output
-      COMMAND wam_native_qt_gl_output_test)
-    set_tests_properties(macos_native_qt_gl_output PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
-
     # The backend twin carries the video core twin plus core_media_carriage,
     # which builds the test's sample buffers.
     add_executable(wam_video_toolbox_decoder_test
       video_toolbox_decoder_test.mm
       ${WAM_MACOS_NATIVE_VIDEO_METAL_MAPPER_SOURCES})
-    target_compile_definitions(wam_video_toolbox_decoder_test PRIVATE
-      GL_SILENCE_DEPRECATION=1)
     target_link_libraries(wam_video_toolbox_decoder_test PRIVATE
       wam_macos_native_backend_test_seams
       "${WAM_METAL_FRAMEWORK}"
-      "${WAM_OPENGL_FRAMEWORK}"
       "${WAM_AVFOUNDATION_FRAMEWORK}")
     target_compile_options(wam_video_toolbox_decoder_test PRIVATE
       "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
@@ -1512,7 +1454,7 @@ endif()
 # Save/Copy Screenshot and Media Info on both routes (src/qt/screenshot.hpp,
 # src/qt/media_info.hpp).
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
-  foreach(ui_case screenshot mediainfo shotformats scenegraph macos13 subdropmulti)
+  foreach(ui_case screenshot mediainfo shotformats macos13 subdropmulti)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
@@ -1889,7 +1831,7 @@ endif()
 #   avcodec        exercises the default-off libavcodec stage (labelled above)
 foreach(label_and_tests IN ITEMS
     "gui;native_coverage_wiring;macos_video_service_lifetime"
-    "gpu;macos_native_qt_gl_compositor;macos_native_qt_gl_output;player_core_render_context_permission"
+    "gpu;player_core_render_context_permission"
     "hardware;macos_video_toolbox_decoder;macos_native_headless_performance;macos_native_phase0b_integration"
     "fixtures-local;macos_video_toolbox_decoder;macos_native_headless_performance")
   list(POP_FRONT label_and_tests label)

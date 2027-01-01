@@ -91,8 +91,7 @@ ApplicationWindow {
     // The bars themselves are free: on the layer-presentation route the
     // AVSampleBufferDisplayLayer is already AVLayerVideoGravityResizeAspect
     // over a black layer background (see
-    // src/platform/macos/native_layer_host_view.mm), and on the other route
-    // videoBackdrop below is already "#000000" whenever media is open. So
+    // src/platform/macos/native_layer_host_view.mm), and mpv paints its own. So
     // nothing is drawn for this mode that was not already being drawn, and a
     // padded window with its chrome hidden costs exactly what an unpadded one
     // does. The mode itself lives on the chrome bridge, which changes it only
