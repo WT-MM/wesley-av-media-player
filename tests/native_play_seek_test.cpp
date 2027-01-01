@@ -35,6 +35,17 @@ public:
     controller.updatePosition(position);
     controller.updatePause(paused);
   }
+  static void end(PlayerController &controller) {
+    controller.updatePosition(controller.duration());
+    controller.updatePause(true);
+    controller.updateIdle(true);
+    controller.updateEof(true);
+  }
+  static void confirmPaused(PlayerController &controller, bool paused) {
+    controller.updatePause(paused);
+    controller.updateIdle(false);
+    controller.updateEof(false);
+  }
   static void load(PlayerController &controller, const QUrl &source, QSize size) {
     controller.updateSource(source);
     controller.updateVideoFacts({size.width(), 1}, {size.height(), 1}, false);
@@ -57,6 +68,7 @@ class RecordingNativeEngine final : public NativeEngine {
 public:
   std::optional<bool> lastRunStatePaused;
   std::optional<bool> lastCommitPaused;
+  int commits = 0;
 
   std::optional<bool> reopenPaused;
   bool open(const QUrl &, double, bool paused, std::optional<std::uint64_t>) override {
@@ -77,12 +89,14 @@ public:
   bool stop() override { return true; }
   PauseDisposition setPaused(bool paused) override {
     lastRunStatePaused = paused; // applied later, asynchronously
-    return PauseDisposition::NativeHandled;
+    return pauseDisposition;
   }
+  PauseDisposition pauseDisposition = PauseDisposition::NativeHandled;
   PreviewHandoffDisposition preparePreviewHandoff() override { return PreviewHandoffDisposition::Unsupported; }
   PreviewDisposition previewFrame(double, std::uint64_t, std::uint64_t) override { return PreviewDisposition::Rejected; }
   SeekDisposition commitSeek(double, std::uint64_t, std::uint64_t, bool paused) override {
     lastCommitPaused = paused;
+    ++commits;
     return SeekDisposition::NativeHandled;
   }
   bool setGain(float) override { return true; }
@@ -174,6 +188,83 @@ int checkRunState() {
 
 template <typename Predicate> bool processUntil(Predicate done) {
   return waitUntil([&] { QCoreApplication::processEvents(); return done(); }, std::chrono::seconds(5));
+}
+
+// Space (or a media key) pressed again before the engine reports the first
+// press undoes it: each press turns round what the user last asked for.
+int checkToggle() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  using Pause = wam::qt::NativeEngine::PauseDisposition;
+  const QUrl movie = QUrl::fromLocalFile(QStringLiteral("/movie.mp4"));
+  for (const bool startPaused : {true, false}) {
+    wam::qt::PlayerController controller;
+    auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
+    auto *recording = engine.get();
+    Access::install(controller, std::move(engine));
+    Access::observe(controller, startPaused, 2.0, 20.0);
+    Access::confirmPaused(controller, startPaused);
+
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == !startPaused);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == startPaused);
+    // The engine reports both presses late, one after the other.
+    Access::confirmPaused(controller, !startPaused);
+    Access::confirmPaused(controller, startPaused);
+    CHECK(controller.paused() == startPaused);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == !startPaused);
+    controller.togglePlayPause();
+
+    // During a seek that has not landed, and during a drag: the seek carries
+    // what was asked for last.
+    controller.seekTo(5.0);
+    CHECK(recording->lastCommitPaused == startPaused);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == !startPaused);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == startPaused);
+    controller.beginScrub();
+    controller.togglePlayPause();
+    controller.togglePlayPause();
+    controller.togglePlayPause();
+    controller.endScrub(7.0);
+    CHECK(recording->lastCommitPaused == !startPaused);
+  }
+
+  // At the end Space starts over, also when the play() that got there was
+  // never confirmed; pressed again while that replay seeks, it pauses.
+  for (const bool pending : {false, true}) {
+    wam::qt::PlayerController controller;
+    auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
+    auto *recording = engine.get();
+    Access::install(controller, std::move(engine));
+    Access::observe(controller, false, 19.0, 20.0);
+    if (pending) controller.play();
+    Access::end(controller);
+    controller.togglePlayPause();
+    CHECK(recording->commits == 1 && recording->lastCommitPaused == false);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == true);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == false && recording->commits == 1);
+  }
+
+  // A file still opening is on its way to playing: Space holds it, again lets
+  // it go. So too while the compatibility engine is being started for it.
+  for (const auto disposition : {Pause::NotOwned, Pause::NativeHandled, Pause::FallbackHandled}) {
+    wam::qt::PlayerController controller;
+    auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
+    auto *recording = engine.get();
+    recording->pauseDisposition = disposition;
+    Access::install(controller, std::move(engine));
+    CHECK(controller.open(movie) && controller.loading());
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == true);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == false);
+  }
+  return 0;
 }
 
 // A slow folder must not hold up the GUI thread: discovery returns to the
@@ -296,6 +387,7 @@ int main(int argc, char **argv) {
   {
     QCoreApplication app(argc, argv);
     result = checkRunState();
+    if (result == 0) result = checkToggle();
     if (result == 0) result = checkSidecarDiscovery();
     if (result == 0) result = checkScreenshot();
     std::cerr << "step: destroy QCoreApplication\n";

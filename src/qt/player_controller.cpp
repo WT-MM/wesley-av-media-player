@@ -505,6 +505,7 @@ void PlayerController::play() {
       return;
     }
   }
+  requested_paused_ = false; // mpv reports it at once; until mpv runs, this stands.
   if (engineReady())
     mpv_.play();
 }
@@ -531,6 +532,7 @@ void PlayerController::pause() {
       return;
     }
   }
+  requested_paused_ = true;
   if (engineReady())
     mpv_.pause();
 }
@@ -541,7 +543,13 @@ bool PlayerController::atEndForReplay(double frame_duration) const noexcept {
           position_ >= duration_ - std::max(0.05, frame_duration));
 }
 
-void PlayerController::togglePlayPause() { playing() ? pause() : play(); }
+void PlayerController::togglePlayPause() {
+  // Turns round what was last asked for: what the engine last confirmed lags
+  // by a worker round trip. At rest at the end nothing is asked for, whatever
+  // the last request was, and play starts over.
+  const bool at_rest = (idle_ || eof_reached_) && !loading() && !nativeSeekInFlight();
+  at_rest || nativeIntendedPaused() ? play() : pause();
+}
 
 void PlayerController::stop() {
   ++transport_revision_;
