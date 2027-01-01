@@ -433,6 +433,26 @@ std::optional<std::int64_t> exactAudioFrameIndex(
   return static_cast<std::int64_t>(frame);
 }
 
+std::optional<std::int64_t> nearestAudioFrameIndex(
+    MediaTime time, std::uint32_t sampleRate) noexcept {
+  if (!time.valid() || sampleRate == 0) {
+    return std::nullopt;
+  }
+  using Wide = __int128_t;
+  const Wide denominator = 2 * static_cast<Wide>(time.timescale);
+  const Wide scaled = 2 * static_cast<Wide>(time.value) * static_cast<Wide>(sampleRate) +
+                      static_cast<Wide>(time.timescale);
+  Wide frame = scaled / denominator;
+  if (scaled % denominator < 0) {
+    --frame;
+  }
+  if (frame < static_cast<Wide>(std::numeric_limits<std::int64_t>::min()) ||
+      frame > static_cast<Wide>(std::numeric_limits<std::int64_t>::max())) {
+    return std::nullopt;
+  }
+  return static_cast<std::int64_t>(frame);
+}
+
 std::optional<MediaTime> audioFrameAtOrAfter(
     MediaTime time, std::uint32_t sampleRate) noexcept {
   if (!time.valid() || sampleRate == 0) {

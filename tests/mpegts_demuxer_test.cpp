@@ -1200,6 +1200,135 @@ MpegTsPrepareOutcome prepareAudioSelection(
                        "audio-selection.ts", options);
 }
 
+// A program whose sound begins after the picture, or never. The pictures are
+// made only as they are read, so that a file may be as long as it likes.
+class LateSoundFile final : public SeekableByteReader {
+ public:
+  // `pictureBytes` and `ticks` per picture; `sound` is the picture that the
+  // first of three audio PES packets follows, each of `audioFrames` frames.
+  LateSoundFile(std::uint64_t pictures, std::size_t pictureBytes, std::uint64_t ticks,
+                std::uint64_t sound, int audioFrames)
+      : pictures_(pictures), ticks_(ticks), sound_(sound) {
+    const auto section = [&](std::uint16_t pid, Bytes payload) {
+      payload.insert(payload.begin(), octet(0));
+      PacketSpec spec;
+      spec.pid = pid;
+      spec.payloadUnitStart = true;
+      spec.payload = std::move(payload);
+      const Bytes packet = makePacket(spec);
+      head_.insert(head_.end(), packet.begin(), packet.end());
+    };
+    section(0, makePatSection(1, {{1, 0x1000}}));
+    section(0x1000, makePmtSection(1, 0x100, {{0x1b, 0x100, {}}, {0x0f, 0x101, {}}}));
+    append(unit_, {0,0,0,1,9,0xf0, 0,0,0,1,
+        0x67,0x64,0,0x1f,0xac,0xd9,0x40,0x50,0x05,0xbb,0x01,0x10,
+        0,0,3,0,0x10,0,0,3,3,0xc0,0xf1,0x83,0x19,0x60,
+        0,0,0,1,0x68,0xef,0x8f,0xcb, 0,0,0,1,0x65,0x88,0x80,0x10});
+    unit_.resize(pictureBytes, octet(0x55));
+    for (int i = 0; i < audioFrames; ++i)
+      append(sounds_, {0xff,0xf1,0x50,0x80,0x01,0x1f,0xfc,0});
+    pictureSize_ = picture(0).size();
+    audioSize_ = audio(0).size();
+  }
+  std::uint64_t size() const noexcept override { return at(pictures_); }
+  bool readAt(std::uint64_t offset, std::span<std::byte> out) noexcept override {
+    if (offset > size() || out.size() > size() - offset) return false;
+    read += out.size();
+    while (!out.empty()) {
+      const Bytes* part = &head_;
+      std::uint64_t start = 0;
+      if (offset >= head_.size()) {
+        // The picture that `offset` is in, with the sound that follows it.
+        std::uint64_t i = (offset - head_.size()) / (pictureSize_ + audioSize_);
+        while (i + 1 < pictures_ && at(i + 1) <= offset) ++i;
+        if (held_ != i) {
+          block_ = picture(i);
+          if (i >= sound_ && i < sound_ + 3) {
+            const Bytes more = audio(i);
+            block_.insert(block_.end(), more.begin(), more.end());
+          }
+          held_ = i;
+        }
+        part = &block_;
+        start = at(i);
+      }
+      const auto within = static_cast<std::size_t>(offset - start);
+      const std::size_t count = std::min(out.size(), part->size() - within);
+      std::memcpy(out.data(), part->data() + within, count);
+      out = out.subspan(count);
+      offset += count;
+    }
+    return true;
+  }
+  std::uint64_t read{0};
+
+ private:
+  std::uint64_t at(std::uint64_t i) const noexcept {
+    const std::uint64_t before = i <= sound_ ? 0 : std::min<std::uint64_t>(i - sound_, 3);
+    return head_.size() + i * pictureSize_ + before * audioSize_;
+  }
+  static Bytes pes(std::uint16_t pid, std::uint64_t pts, std::uint64_t counter, const Bytes& unit,
+                   std::optional<std::uint64_t> pcr) {
+    Bytes whole = makePesPacket(pid == 0x100 ? 0xe0 : 0xc0, pts, std::nullopt, unit), packets;
+    if (pid == 0x100) whole[4] = whole[5] = octet(0);  // a picture of any length
+    for (std::size_t begin = 0; begin < whole.size();) {
+      PacketSpec spec;
+      spec.pid = pid;
+      spec.payloadUnitStart = begin == 0;
+      spec.randomAccess = spec.withPcr = begin == 0 && pcr.has_value();
+      spec.pcrBase = pcr.value_or(0);
+      spec.continuityCounter = static_cast<std::uint8_t>(counter++ & 15U);
+      const std::size_t count = std::min<std::size_t>(spec.withPcr ? 176 : 184, whole.size() - begin);
+      spec.payload.assign(whole.begin() + static_cast<std::ptrdiff_t>(begin),
+                          whole.begin() + static_cast<std::ptrdiff_t>(begin + count));
+      begin += count;
+      const Bytes packet = makePacket(spec);
+      packets.insert(packets.end(), packet.begin(), packet.end());
+    }
+    return packets;
+  }
+  Bytes picture(std::uint64_t i) const {
+    return pes(0x100, 153'000 + i * ticks_, i * (pictureSize_ / kTsPacketBytes), unit_, 90'000 + i * ticks_);
+  }
+  Bytes audio(std::uint64_t i) const {
+    return pes(0x101, 153'000 + sound_ * ticks_ + (i - sound_) * 7'200, (i - sound_) * (audioSize_ / kTsPacketBytes), sounds_, std::nullopt);
+  }
+
+  Bytes head_, unit_, sounds_, block_;
+  std::uint64_t pictures_, ticks_, sound_;
+  std::uint64_t pictureSize_{0}, audioSize_{0};
+  std::uint64_t held_{UINT64_MAX};
+};
+
+void testLateSoundIsFoundByTime() {
+  // 80 Mbit/s: the sound after 0.8 s is 8 MB into the file.
+  const auto prepare = [](std::shared_ptr<LateSoundFile> file) {
+    return prepareMpegTs(std::move(file), "late.ts", MediaSourceOpenOptions{});
+  };
+  const auto film = prepare(std::make_shared<LateSoundFile>(40, 330'000, 3'000, 24, 3));
+  expect(film.asset && film.asset->descriptor()->selectedAudio == 0x101 &&
+             film.asset->audioOriginTime() == MediaTime{4, 5},
+         "sound that begins 0.8 s and 8 MB after the picture is found");
+  if (!film.asset) std::cerr << "  " << film.message << '\n';
+  // The last PES is 0.16 s after the first and holds 3 x 1024 frames at 44.1 kHz.
+  const auto sound = prepare(std::make_shared<LateSoundFile>(27, 2'000, 3'000, 24, 3));
+  expect(sound.asset && compareMediaTime(sound.asset->descriptor()->duration, MediaTime{92'670, 90'000}) ==
+                            wam::media::MediaTimeOrder::Equal,
+         "the film lasts until the last frame of its last audio PES ends");
+  // Six seconds is later than sound that is a little late.
+  const auto never = std::make_shared<LateSoundFile>(200, 330'000, 9'000, 60, 3);
+  const auto later = prepare(never);
+  expect(!later.asset && later.message.find("0x0F") != std::string::npos &&
+             never->read < 64U * 330'000U,
+         "sound after more than five seconds is not waited for");
+  // A clock that stands still, and sound that never comes.
+  const auto hostile = std::make_shared<LateSoundFile>(2'000, 330'000, 0, 5'000, 3);
+  expect(!prepare(hostile).asset && hostile->read < (64U + 16U) * 1024U * 1024U,
+         "timestamps that do not advance cannot make the open read on");
+  std::cout << "late sound: " << never->read / 1'000'000 << " MB read before giving up after five seconds, "
+            << hostile->read / 1'000'000 << " MB of " << hostile->size() / 1'000'000 << " if the clock stands still\n";
+}
+
 void testAudioSelectionRefusals() {
   const auto unsupported = prepareAudioSelection(0x82);
   expect(unsupported.status == MediaSourceOpenStatus::Unsupported &&
@@ -2891,7 +3020,8 @@ int main(int argc, char** argv) {
     testProgramGradeRule();
     testFramingDetection();
     testPreparationRequestValidation();
-    testAudioSelectionRefusals();
+    testLateSoundIsFoundByTime();
+  testAudioSelectionRefusals();
     testSeekLandsOnFinalAccessUnit();
     testPesHeaderLongerThanAPacket();
     testFirstPtsAndPcrAcrossTheWrap();

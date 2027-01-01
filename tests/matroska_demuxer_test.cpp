@@ -2634,12 +2634,11 @@ void testLeadingAudioOrdinal() {
     const auto outcome = prepared.asset().planGeneration(target, MediaSeekMode::Accurate);
     expect(outcome.plan.has_value(), "leading AAC plans without scanning for missing ordinal zero");
     if (outcome.plan) {
-      expect(outcome.plan->audioAccessUnitOrdinal >= 1, "preroll clamps to first present AU");
       expect(compareMediaTime(outcome.plan->audioWindow.mediaStart, MediaTime{21,1000}) == wam::media::MediaTimeOrder::Equal, "leading silence stays declared");
       expect(compareMediaTime(outcome.plan->audioWindow.presentationStart, MediaTime{21,1000}) != wam::media::MediaTimeOrder::Less,
              "PCM publication starts after declared silence");
       expect(outcome.plan->audioWindow.startsAtStreamOrigin ==
-             (outcome.plan->audioAccessUnitOrdinal == 1), "origin means first present packet");
+             (outcome.plan->audioAccessUnitOrdinal == 0), "origin means first present packet");
     }
   }
 }

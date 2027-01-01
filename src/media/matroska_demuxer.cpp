@@ -273,13 +273,17 @@ struct TrackRuntime {
   //
   // Presentation times live on the PRESENTATION grid, whose origin is
   // -CodecDelay. Ordinal 0 of an Opus track legitimately presents preSkip
-  // frames before media time zero. AAC additionally preserves its first
-  // packet timestamp when the nearest container-grid ordinal is nonzero.
+  // frames before media time zero.
+  //
+  // Both begin audioOrigin later in a track whose first Block does: the codec
+  // grid at exactly that Block's tick.
   std::uint32_t audioSamplesPerAccessUnit{kAacLcSamplesPerAccessUnit};
   MediaTime audioPresentationOrigin{0, 1};
-  std::uint64_t audioFirstOrdinal{0};
+  std::int64_t audioOriginTick{0};
+  // Where the sound that is meant to be heard begins, if that is after zero.
+  std::int64_t audioOriginFrame{0};
   // Presentation frame index of ordinal 0 is -audioGridOffsetFrames. It is the
-  // codec delay, plus any exact AAC origin displacement.
+  // codec delay, less the origin.
   std::int64_t audioGridOffsetFrames{0};
   // Always assigned by makeAudioDescriptor; the literal keeps this struct
   // declarable above kMaximumAacGridTickResidual, which is 1.
@@ -1394,10 +1398,66 @@ template <typename OnBlock>
   return found;
 }
 
+// The tick of a track's first Block, without reading past it.
+[[nodiscard]] std::optional<std::int64_t> firstBlockTick(
+    SeekableByteReader& reader, std::span<const Cluster> clusters,
+    const ParseOptions& options, std::uint64_t trackNumber,
+    CancellationToken cancellation) {
+  for (std::size_t index = 0; index < clusters.size(); ++index) {
+    if (cancellation.cancelled() || !clusters[index].timestamp) {
+      return std::nullopt;
+    }
+    bool found = false;
+    std::optional<std::int64_t> tick;
+    const bool visited = visitTrackBlocksInCluster(
+        reader, clusters[index], options, trackNumber, cancellation, index,
+        [&](std::size_t, const CapturedBlockVisitor& block) {
+          tick = signedBlockTick(*clusters[index].timestamp,
+                                 block.header.relativeTimestamp);
+          found = true;
+          return false;
+        });
+    if (found || !visited) {
+      return tick;
+    }
+  }
+  return std::nullopt;
+}
+
+// Where a sound track begins: the silence before its first Block, which the
+// container states by that Block's timestamp. Ticks are too coarse to name a
+// frame, so it is the nearest, as in ffmpeg.
+struct AudioOrigin {
+  std::int64_t tick{0};
+  std::int64_t frame{0};
+};
+[[nodiscard]] std::optional<AudioOrigin> audioOrigin(
+    SeekableByteReader& reader, std::span<const Cluster> clusters,
+    const ParseOptions& options, std::uint64_t trackNumber,
+    std::uint32_t sampleRate, std::uint64_t timestampScaleNanoseconds,
+    std::int64_t tickTolerance, CancellationToken cancellation) {
+  const auto tick = firstBlockTick(reader, clusters, options, trackNumber,
+                                   cancellation);
+  if (!tick) {
+    return std::nullopt;
+  }
+  // Within a muxer's rounding of zero it is zero.
+  if (*tick <= tickTolerance) {
+    return AudioOrigin{};
+  }
+  const auto time = timeFromSignedTick(*tick, timestampScaleNanoseconds);
+  const auto frame =
+      time ? nearestAudioFrameIndex(*time, sampleRate) : std::nullopt;
+  if (!frame) {
+    return std::nullopt;
+  }
+  return AudioOrigin{*tick, *frame};
+}
+
 // The exact end of a decoded audio stream, in track-rate frames from media
 // zero, shared by every codec whose duration is derived rather than read:
 //
-//   published = (lastOrdinal + lacedFrames) * S - CodecDelay - tailTrim
+//   published = origin + (lastOrdinal + lacedFrames) * S - CodecDelay - tailTrim
 //
 // which is the Opus identity with the pre-skip generalised to CodecDelay. The
 // tail trim is the LARGER of what the container asks for (DiscardPadding) and
@@ -1409,12 +1469,11 @@ template <typename OnBlock>
 struct ExactAudioDuration {
   MediaTime duration{0, 1};
   std::uint32_t discardFrames{0};
-  std::uint64_t endFrame{0};
 };
 
 [[nodiscard]] bool exactAudioDurationFromTail(
-    const OpusPacketGridProbe& probe, std::uint32_t sampleRate,
-    std::uint32_t samplesPerAccessUnit,
+    const OpusPacketGridProbe& probe, const AudioOrigin& start,
+    std::uint32_t sampleRate, std::uint32_t samplesPerAccessUnit,
     std::uint64_t timestampScaleNanoseconds, std::uint32_t codecDelayFrames,
     std::uint32_t decoderTailShortfallFrames, std::int64_t tickTolerance,
     ExactAudioDuration* out, bool trimMaySpanTwoBlocks = false) noexcept {
@@ -1432,7 +1491,7 @@ struct ExactAudioDuration {
   const bool twoBlocks =
       trimMaySpanTwoBlocks && probe.penultimateDiscardPaddingNanoseconds != 0;
   const auto tailProjection = nearestAudioPacketForMatroskaTick(
-      twoBlocks ? probe.penultimateBlockTick : probe.tailBlockTick,
+      (twoBlocks ? probe.penultimateBlockTick : probe.tailBlockTick) - start.tick,
       MediaTime{0, 1}, sampleRate, timestampScaleNanoseconds,
       samplesPerAccessUnit);
   if (!aacProjectionOnGrid(tailProjection, tickTolerance)) {
@@ -1445,7 +1504,7 @@ struct ExactAudioDuration {
     const auto whole = matroskaFramesFromNanoseconds(
         probe.tailDiscardPaddingNanoseconds, sampleRate, samplesPerAccessUnit);
     const auto follower = nearestAudioPacketForMatroskaTick(
-        probe.tailBlockTick, MediaTime{0, 1}, sampleRate,
+        probe.tailBlockTick - start.tick, MediaTime{0, 1}, sampleRate,
         timestampScaleNanoseconds, samplesPerAccessUnit);
     if (probe.tailBlockFrameCount != 1U || probe.penultimateBlockFrameCount != 1U ||
         whole != samplesPerAccessUnit || !follower ||
@@ -1476,7 +1535,7 @@ struct ExactAudioDuration {
       static_cast<__int128>(tailProjection->accessUnitOrdinal) +
       static_cast<__int128>(endBlockFrames);
   const __int128 endFrame =
-      endOrdinal * static_cast<__int128>(samplesPerAccessUnit) -
+      static_cast<__int128>(start.frame) + endOrdinal * static_cast<__int128>(samplesPerAccessUnit) -
       static_cast<__int128>(codecDelayFrames) -
       static_cast<__int128>(tailTrim);
   if (endFrame <= 0 ||
@@ -1489,18 +1548,19 @@ struct ExactAudioDuration {
   }
   out->duration = *duration;
   out->discardFrames = wholeBlockFrames + *discardFrames;
-  out->endFrame = static_cast<std::uint64_t>(endFrame);
   return true;
 }
 
 // The presentation-grid origin for a track whose access unit 0 presents
-// codecDelayFrames early. Reduced in the frame domain so no nanosecond
-// rounding can ever enter the origin.
-[[nodiscard]] bool exactPresentationOrigin(std::uint32_t codecDelayFrames,
+// codecDelayFrames before its start. Reduced in the frame domain so no
+// nanosecond rounding can ever enter the origin.
+[[nodiscard]] bool exactPresentationOrigin(const AudioOrigin& start,
+                                           std::uint32_t codecDelayFrames,
                                            std::uint32_t sampleRate,
                                            MediaTime* origin) noexcept {
   const auto candidate =
-      mediaTimeFromTicks(-static_cast<__int128_t>(codecDelayFrames), sampleRate);
+      mediaTimeFromTicks(static_cast<__int128_t>(start.frame) - codecDelayFrames,
+                         sampleRate);
   if (!candidate) {
     return false;
   }
@@ -1519,6 +1579,7 @@ struct AudioDescriptorFields {
   std::uint32_t samplesPerAccessUnit{0};
   std::uint32_t codecDelayFrames{0};
   MediaTime duration{0, 1};
+  AudioOrigin start{};
   MediaTime origin{0, 1};
   std::span<const std::byte> magicCookie{};
   bool tailBlockKnown{false};
@@ -1565,7 +1626,9 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   // 26 for MP3, 21 for AAC, 104 for FLAC), so a Block misplaced by whole
   // access units is still rejected.
   runtime->audioTickResidualTolerance = kMaximumOpusGridTickResidual;
-  runtime->audioGridOffsetFrames = fields.codecDelayFrames;
+  runtime->audioOriginTick = fields.start.tick;
+  runtime->audioOriginFrame = fields.start.frame;
+  runtime->audioGridOffsetFrames = fields.codecDelayFrames - fields.start.frame;
   runtime->audioPrimingAccessUnits = kAudioPrimingAccessUnits;
   runtime->audioTailBlockKnown = fields.tailBlockKnown;
   runtime->audioTailBlockOffset = fields.tailBlockOffset;
@@ -1664,16 +1727,22 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
                            cancellation, &probe)) {
     return false;
   }
+  const auto start = audioOrigin(reader, clusters, options, entry.number,
+                                 configuration.sampleRate, timestampScaleNanoseconds,
+                                 kMaximumOpusGridTickResidual, cancellation);
+  if (!start) {
+    return false;
+  }
   ExactAudioDuration exact;
   if (!exactAudioDurationFromTail(
-          probe, configuration.sampleRate, configuration.samplesPerAccessUnit,
+          probe, *start, configuration.sampleRate, configuration.samplesPerAccessUnit,
           timestampScaleNanoseconds, *codecDelayFrames,
           kAc3DecoderTailShortfallFrames, kMaximumOpusGridTickResidual,
           &exact)) {
     return false;
   }
   MediaTime origin;
-  if (!exactPresentationOrigin(*codecDelayFrames, configuration.sampleRate,
+  if (!exactPresentationOrigin(*start, *codecDelayFrames, configuration.sampleRate,
                                &origin)) {
     return false;
   }
@@ -1688,6 +1757,7 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   fields.samplesPerAccessUnit = configuration.samplesPerAccessUnit;
   fields.codecDelayFrames = *codecDelayFrames;
   fields.duration = exact.duration;
+  fields.start = *start;
   fields.origin = origin;
   // AC-3 takes no magic cookie at all -- measured: AudioConverterNew succeeds
   // and decodes with the property never set.
@@ -1749,15 +1819,21 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
                            cancellation, &probe)) {
     return false;
   }
+  const auto start = audioOrigin(reader, clusters, options, entry.number,
+                                 configuration.sampleRate, timestampScaleNanoseconds,
+                                 kMaximumOpusGridTickResidual, cancellation);
+  if (!start) {
+    return false;
+  }
   ExactAudioDuration exact;
-  if (!exactAudioDurationFromTail(probe, configuration.sampleRate,
+  if (!exactAudioDurationFromTail(probe, *start, configuration.sampleRate,
                                   configuration.samplesPerAccessUnit,
                                   timestampScaleNanoseconds, *codecDelayFrames,
                                   0U, kMaximumOpusGridTickResidual, &exact)) {
     return false;
   }
   MediaTime origin;
-  if (!exactPresentationOrigin(*codecDelayFrames, configuration.sampleRate,
+  if (!exactPresentationOrigin(*start, *codecDelayFrames, configuration.sampleRate,
                                &origin)) {
     return false;
   }
@@ -1770,6 +1846,7 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   fields.samplesPerAccessUnit = configuration.samplesPerAccessUnit;
   fields.codecDelayFrames = *codecDelayFrames;
   fields.duration = exact.duration;
+  fields.start = *start;
   fields.origin = origin;
   fields.magicCookie = {};
   fields.tailBlockKnown = true;
@@ -1829,8 +1906,14 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   if (probe.tailDiscardPaddingNanoseconds != 0) {
     return false;
   }
+  const auto start = audioOrigin(reader, clusters, options, entry.number,
+                                 configuration.sampleRate, timestampScaleNanoseconds,
+                                 kMaximumOpusGridTickResidual, cancellation);
+  if (!start) {
+    return false;
+  }
   const auto tailProjection = nearestAudioPacketForMatroskaTick(
-      probe.tailBlockTick, MediaTime{0, 1}, configuration.sampleRate,
+      probe.tailBlockTick - start->tick, MediaTime{0, 1}, configuration.sampleRate,
       timestampScaleNanoseconds, configuration.blockSize);
   if (!aacProjectionOnGrid(tailProjection, kMaximumOpusGridTickResidual)) {
     return false;
@@ -1851,8 +1934,9 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
     return false;
   }
   const auto exactDuration =
-      mediaTimeFromTicks(total, configuration.sampleRate);
-  if (!exactDuration) {
+      mediaTimeFromTicks(start->frame + total, configuration.sampleRate);
+  MediaTime origin;
+  if (!exactDuration || !exactPresentationOrigin(*start, 0, configuration.sampleRate, &origin)) {
     return false;
   }
   const MediaTime duration = *exactDuration;
@@ -1865,7 +1949,8 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   fields.samplesPerAccessUnit = configuration.blockSize;
   fields.codecDelayFrames = 0;
   fields.duration = duration;
-  fields.origin = MediaTime{0, 1};
+  fields.start = *start;
+  fields.origin = origin;
   fields.magicCookie = cookie->view();
   // Deliberately false: with no DiscardPadding admitted anywhere, the cursor's
   // blockFeaturesSupported refuses every Block that carries one.
@@ -2009,7 +2094,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
                 const auto time =
                     timeFromSignedTick(*tick, timestampScaleNanoseconds);
                 const auto frame =
-                    time ? exactAudioFrameIndex(*time, rate) : std::nullopt;
+                    time ? nearestAudioFrameIndex(*time, rate) : std::nullopt;
                 if (!frame) return valid = false;
                 firstTickFrame = *frame;
               }
@@ -2150,8 +2235,11 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   // so ordinal 0 presents samplesPerAccessUnit frames early. This is the exact
   // structural analogue of the Opus pre-skip and it flows through the same
   // fields. Reduced in the frame domain so no rounding enters the origin.
+  const auto start = audioOrigin(reader, clusters, options, entry.number,
+                                 sampleRate, timestampScaleNanoseconds,
+                                 kMaximumOpusGridTickResidual, cancellation);
   MediaTime origin;
-  if (!exactPresentationOrigin(samplesPerAccessUnit, sampleRate, &origin)) {
+  if (!start || !exactPresentationOrigin(*start, samplesPerAccessUnit, sampleRate, &origin)) {
     return false;
   }
 
@@ -2159,7 +2247,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   //   (lastOrdinal + lacedFrames) * samplesPerAccessUnit
   //     - samplesPerAccessUnit - discardPadding
   ExactAudioDuration exact;
-  if (!exactAudioDurationFromTail(probe, sampleRate, samplesPerAccessUnit,
+  if (!exactAudioDurationFromTail(probe, *start, sampleRate, samplesPerAccessUnit,
                                   timestampScaleNanoseconds,
                                   samplesPerAccessUnit, 0U,
                                   kMaximumOpusGridTickResidual, &exact)) {
@@ -2175,7 +2263,9 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   // still an order of magnitude below one access unit (23 ticks at 1024
   // frames / 44.1 kHz).
   runtime->audioTickResidualTolerance = kMaximumOpusGridTickResidual;
-  runtime->audioGridOffsetFrames = samplesPerAccessUnit;
+  runtime->audioOriginTick = start->tick;
+  runtime->audioOriginFrame = start->frame;
+  runtime->audioGridOffsetFrames = samplesPerAccessUnit - start->frame;
   runtime->audioPrimingAccessUnits = priming;
   runtime->audioTailBlockKnown = true;
   runtime->audioTailBlockOffset = probe.tailBlockOffset;
@@ -2257,8 +2347,11 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   // Presentation-grid origin is -CodecDelay exactly: ordinal 0 presents
   // preSkip frames before media time zero. Reduced in the 48 kHz frame domain
   // so no nanosecond rounding can ever enter the origin.
+  const auto start = audioOrigin(reader, clusters, options, entry.number,
+                                 kOpusOutputSampleRate, timestampScaleNanoseconds,
+                                 kMaximumOpusGridTickResidual, cancellation);
   MediaTime origin;
-  if (!exactPresentationOrigin(configuration.preSkipFrames,
+  if (!start || !exactPresentationOrigin(*start, configuration.preSkipFrames,
                                kOpusOutputSampleRate, &origin)) {
     return false;
   }
@@ -2268,7 +2361,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   //     - preSkip - discardPadding
   ExactAudioDuration exact;
   if (!opusHeadTrimFrames(configuration) ||
-      !exactAudioDurationFromTail(probe, kOpusOutputSampleRate,
+      !exactAudioDurationFromTail(probe, *start, kOpusOutputSampleRate,
                                   probe.samplesPerAccessUnit,
                                   timestampScaleNanoseconds,
                                   configuration.preSkipFrames, 0U,
@@ -2305,7 +2398,9 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   runtime->audioSamplesPerAccessUnit = probe.samplesPerAccessUnit;
   runtime->audioPresentationOrigin = origin;
   runtime->audioTickResidualTolerance = kMaximumOpusGridTickResidual;
-  runtime->audioGridOffsetFrames = configuration.preSkipFrames;
+  runtime->audioOriginTick = start->tick;
+  runtime->audioOriginFrame = start->frame;
+  runtime->audioGridOffsetFrames = configuration.preSkipFrames - start->frame;
   runtime->audioPrimingAccessUnits = priming;
   runtime->audioTailBlockKnown = true;
   runtime->audioTailBlockOffset = probe.tailBlockOffset;
@@ -2368,6 +2463,9 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   bool shortTail = false, valid = true;
   std::uint64_t tailOffset = 0;
   std::int64_t tailPadding = 0;
+  const auto start = audioOrigin(reader, clusters, options, entry.number,
+      static_cast<std::uint32_t>(rate), tickScale, kMaximumOpusGridTickResidual, cancellation);
+  if (!start) return false;
   for (std::size_t ci = 0; ci < clusters.size(); ++ci) {
     if (cancellation.cancelled() || !clusters[ci].timestamp) return false;
     if (!visitTrackBlocksInCluster(reader, clusters[ci], options, entry.number, cancellation, ci,
@@ -2389,7 +2487,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
             } else if (bytes.size != format.format.bytesPerPacket) { valid = false; return false; }
             if (count == 0 || count > format.blockFrames || shortTail) { valid = false; return false; }
             if (i == 0) {
-              const auto projected = nearestAudioPacketForMatroskaTick(*tick, {0,1},
+              const auto projected = nearestAudioPacketForMatroskaTick(*tick - start->tick, {0,1},
                   static_cast<std::uint32_t>(rate), tickScale, format.blockFrames);
               if (!aacProjectionOnGrid(projected, kMaximumOpusGridTickResidual) ||
                   projected->accessUnitOrdinal != ordinal) { valid = false; return false; }
@@ -2412,8 +2510,9 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
         }) || !valid) return false;
   }
   if (!totalFrames || totalFrames > INT64_MAX) return false;
-  const auto duration = mediaTimeFromTicks(totalFrames, rate);
-  if (!duration) return false;
+  const auto duration = mediaTimeFromTicks(static_cast<__int128_t>(start->frame) + totalFrames, rate);
+  MediaTime origin;
+  if (!duration || !exactPresentationOrigin(*start, 0, static_cast<std::uint32_t>(rate), &origin)) return false;
   AudioDescriptorFields fields;
   fields.codec = format.codec;
   fields.formatTag = format.format.formatTag;
@@ -2421,6 +2520,8 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   fields.channelCount = static_cast<std::uint8_t>(entry.audio->channels);
   fields.samplesPerAccessUnit = format.blockFrames;
   fields.duration = *duration;
+  fields.start = *start;
+  fields.origin = origin;
   fields.magicCookie = format.cookie;
   fields.tailBlockKnown = tailOffset != 0;
   fields.tailBlockOffset = tailOffset;
@@ -2612,8 +2713,15 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
                            cancellation, &probe)) {
     return false;
   }
+  // Its first stamp counts to the tick: FFmpeg rounds an AAC track's to zero.
+  const auto start = audioOrigin(reader, clusters, options, entry.number,
+                                 sampleRate, timestampScaleNanoseconds, 0,
+                                 cancellation);
+  if (!start) {
+    return false;
+  }
   ExactAudioDuration exact;
-  if (!exactAudioDurationFromTail(probe, sampleRate,
+  if (!exactAudioDurationFromTail(probe, *start, sampleRate,
                                   kAacLcSamplesPerAccessUnit,
                                   timestampScaleNanoseconds, *codecDelayFrames,
                                   0U, kMaximumOpusGridTickResidual, &exact,
@@ -2621,7 +2729,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
     return false;
   }
   MediaTime origin;
-  if (!exactPresentationOrigin(*codecDelayFrames, sampleRate, &origin)) {
+  if (!exactPresentationOrigin(*start, *codecDelayFrames, sampleRate, &origin)) {
     return false;
   }
 
@@ -2633,6 +2741,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   fields.samplesPerAccessUnit = kAacLcSamplesPerAccessUnit;
   fields.codecDelayFrames = *codecDelayFrames;
   fields.duration = exact.duration;
+  fields.start = *start;
   fields.origin = origin;
   fields.magicCookie = cookie->view();
   fields.tailBlockKnown = true;
@@ -2642,42 +2751,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   fields.penultimateDiscardPaddingNanoseconds =
       probe.penultimateDiscardPaddingNanoseconds;
   fillAudioDescriptor(entry, *id, fields, result, runtime);
-  // Retain the first present AU; a positive timestamp is declared leading
-  // silence, not a promise that an earlier ordinal exists in the file.
-  bool found = false;
-  for (std::size_t i = 0; i < clusters.size() && !found; ++i) {
-    bool valid = true;
-    if (!visitTrackBlocksInCluster(reader, clusters[i], options, entry.number,
-        cancellation, i, [&](std::size_t, const CapturedBlockVisitor& block) {
-          if (found) return true;
-          const auto tick = signedBlockTick(*clusters[i].timestamp, block.header.relativeTimestamp);
-          const auto projection = tick ? nearestAudioPacketForMatroskaTick(*tick,
-              {0,1}, sampleRate, timestampScaleNanoseconds, kAacLcSamplesPerAccessUnit)
-              : std::nullopt;
-          valid = aacProjectionOnGrid(projection, runtime->audioTickResidualTolerance);
-          if (valid) {
-            runtime->audioFirstOrdinal = projection->accessUnitOrdinal;
-            const auto time = timeFromSignedTick(*tick,timestampScaleNanoseconds);
-            const auto frame = time ? exactAudioFrameIndex(*time,sampleRate) : std::nullopt;
-            const __int128 grid = __int128(projection->accessUnitOrdinal)*kAacLcSamplesPerAccessUnit;
-            if (!frame || grid > INT64_MAX) valid = false;
-            else {
-              const auto residual = *frame-static_cast<std::int64_t>(grid);
-              const __int128 end = __int128(exact.endFrame)+residual;
-              if (end <= 0 || end > INT64_MAX) valid = false;
-              else if (residual != 0) {
-                result->duration = {static_cast<std::int64_t>(end),static_cast<std::int32_t>(sampleRate)};
-                runtime->audioPresentationOrigin = {residual-static_cast<std::int64_t>(*codecDelayFrames),
-                                                    static_cast<std::int32_t>(sampleRate)};
-                runtime->audioGridOffsetFrames = static_cast<std::int64_t>(*codecDelayFrames)-residual;
-              }
-            }
-          }
-          found = true;
-          return valid;
-        }) || !valid) return false;
-  }
-  return found;
+  return true;
 }
 
 
@@ -3213,7 +3287,7 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
                                    state.timestampScaleNanoseconds)
                   ? std::optional<AacTickGridProjection>(AacTickGridProjection{impl_->expectedAudioOrdinal})
                   : std::nullopt)
-              : nearestAudioPacketForMatroskaTick(*tick, MediaTime{0, 1}, state.audio->audioSampleRate,
+              : nearestAudioPacketForMatroskaTick(*tick - state.audio->audioOriginTick, MediaTime{0, 1}, state.audio->audioSampleRate,
                   state.timestampScaleNanoseconds, samplesPerAccessUnit);
           if (!aacProjectionOnGrid(projection,
                                    state.audio->audioTickResidualTolerance)) {
@@ -3692,7 +3766,7 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
           state.audio->audioTickResidualTolerance;
       // Ordinal k spans media frames [k*S - offset, (k+1)*S - offset), so the
       // ordinal containing a media frame is (frame + offset) / S. The offset is
-      // codec delay plus any exact displacement of the first AAC packet.
+      // codec delay less where the track begins.
       const std::uint64_t desiredOrdinal = static_cast<std::uint64_t>(
           std::max<__int128>(0,__int128(*pcmFrame)+state.audio->audioGridOffsetFrames) /
           samplesPerAccessUnit);
@@ -3715,10 +3789,41 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
           ? timeline->ordinalContaining(*pcmFrame - audioPrimingFrames(
                 state.audio->codec, samplesPerAccessUnit))
           : std::optional<std::uint64_t>();
-      const std::uint64_t startOrdinal = softwareAudio ? 0 :
+      std::uint64_t startOrdinal = softwareAudio ? 0 :
           timeline ? primedOrdinal.value_or(0) :
-          std::max(state.audio->audioFirstOrdinal,
-                   desiredOrdinal >= priming ? desiredOrdinal - priming : 0);
+          desiredOrdinal >= priming ? desiredOrdinal - priming : 0;
+      // decodeStart must name the first access unit the audio cursor actually
+      // emits, which is startOrdinal -- not the first AU of the Block that
+      // contains it. Naming the Block's first AU would disagree with the
+      // cursor whenever the seek lands mid-Block.
+      const auto ordinalTime = [&](std::uint64_t ordinal) {
+        return timeline
+            ? mediaTimeFromTicks(timeline->starts[ordinal],
+                                 state.audio->audioSampleRate)
+            : audioPacketGridTime({presentationOrigin, ordinal,
+                                   state.audio->audioSampleRate,
+                                   samplesPerAccessUnit});
+      };
+      // The first packet decodes to nothing, so with packets of differing
+      // length the first decodable frame is where the second one starts. What a
+      // late track decodes before its own start is the encoder's priming, and
+      // silence as the rest of that span.
+      const auto gridStart = ordinalTime(timeline ? 1U : 0U);
+      auto mediaStart = gridStart ? firstDecodableAudioTime(*gridStart,
+          state.audio->codec, samplesPerAccessUnit, state.audio->audioSampleRate)
+          : std::nullopt;
+      if (!mediaStart) { outcome.error = MediaRefusalClass::InvalidTimeline; return outcome; }
+      const auto stated = mediaTimeFromTicks(state.audio->audioOriginFrame,
+                                             state.audio->audioSampleRate);
+      if (stated && compareMediaTime(*mediaStart, *stated) == MediaTimeOrder::Less) {
+        mediaStart = *stated;
+      }
+      // A window that begins no later than the sound does is the track's own
+      // beginning, so it begins there.
+      if (const auto early = ordinalTime(startOrdinal);
+          !early || compareMediaTime(*early, *mediaStart) != MediaTimeOrder::Greater) {
+        startOrdinal = 0;
+      }
       // One Cluster of backoff covers the priming access units, which are tens
       // of milliseconds against Clusters that are whole seconds long. An
       // audio-only generation backs off two, because its seed is the Cluster
@@ -3743,7 +3848,7 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
             const auto projection = timeline
                 ? timeline->project(block.header.containerEncoded.offset)
                 : nearestAudioPacketForMatroskaTick(
-                      *tick, MediaTime{0, 1}, state.audio->audioSampleRate,
+                      *tick - state.audio->audioOriginTick, MediaTime{0, 1}, state.audio->audioSampleRate,
                       state.timestampScaleNanoseconds, samplesPerAccessUnit);
             passedTarget = !aacProjectionOnGrid(projection,tickTolerance) ||
                            projection->accessUnitOrdinal > startOrdinal;
@@ -3766,40 +3871,19 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
       const auto projection = timeline
           ? timeline->project(audioBlock.block->header.containerEncoded.offset)
           : nearestAudioPacketForMatroskaTick(
-                *audioTick, MediaTime{0, 1}, state.audio->audioSampleRate,
+                *audioTick - state.audio->audioOriginTick, MediaTime{0, 1}, state.audio->audioSampleRate,
                 state.timestampScaleNanoseconds, samplesPerAccessUnit);
       plan.audioClusterIndex = audioBlock.clusterIndex;
       plan.audioBlockOffset = audioBlock.block->header.containerEncoded.offset;
       plan.audioFrameIndex = static_cast<std::uint16_t>(
           startOrdinal - projection->accessUnitOrdinal);
       plan.audioAccessUnitOrdinal = startOrdinal;
-      // decodeStart must name the first access unit the audio cursor actually
-      // emits, which is startOrdinal -- not the first AU of the Block that
-      // contains it. Naming the Block's first AU would disagree with the
-      // cursor whenever the seek lands mid-Block.
-      const auto ordinalTime = [&](std::uint64_t ordinal) {
-        return timeline
-            ? mediaTimeFromTicks(timeline->starts[ordinal],
-                                 state.audio->audioSampleRate)
-            : audioPacketGridTime({presentationOrigin, ordinal,
-                                   state.audio->audioSampleRate,
-                                   samplesPerAccessUnit});
-      };
       const auto decode = ordinalTime(startOrdinal);
       if (!decode) {
         outcome.error = MediaRefusalClass::InvalidTimeline;
         return outcome;
       }
-      // The first packet decodes to nothing, so with packets of differing
-      // length the first decodable frame is where the second one starts.
-      const auto gridStart = ordinalTime(state.audio->audioFirstOrdinal +
-                                         (timeline ? 1U : 0U));
-      const auto mediaStart = gridStart ? firstDecodableAudioTime(*gridStart,
-          state.audio->codec, samplesPerAccessUnit, state.audio->audioSampleRate)
-          : std::nullopt;
-      if (!mediaStart) { outcome.error = MediaRefusalClass::InvalidTimeline; return outcome; }
-      plan.audioWindow = {*decode, *presentationStart,
-                          startOrdinal == state.audio->audioFirstOrdinal};
+      plan.audioWindow = {*decode, *presentationStart, startOrdinal == 0};
       if (mediaStart->value > 0) {
         plan.audioWindow.mediaStart = *mediaStart;
         if (compareMediaTime(*mediaStart,plan.audioWindow.presentationStart)==MediaTimeOrder::Greater)
@@ -3810,16 +3894,19 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
         // window's, floored at the stream origin. Opus states a negative
         // presentation origin (the pre-skip), and the downstream timeline
         // contract requires 0 <= actualDecodeStart <= target; the audio window
-        // keeps the exact signed value, which is where the pre-skip is
-        // actually honoured.
+        // keeps the exact signed value, which is where the pre-skip, or the
+        // silence before a late start, is actually honoured.
         constexpr MediaTime kOrigin{0, 1};
         const auto againstOrigin = compareMediaTime(*decode, kOrigin);
-        if (!againstOrigin) {
+        const auto againstTarget = compareMediaTime(*decode, target);
+        if (!againstOrigin || !againstTarget) {
           outcome.error = MediaRefusalClass::InvalidTimeline;
           return outcome;
         }
         plan.actualDecodeStart =
-            *againstOrigin == MediaTimeOrder::Less ? kOrigin : *decode;
+            *againstOrigin == MediaTimeOrder::Less      ? kOrigin
+            : *againstTarget == MediaTimeOrder::Greater ? target
+                                                        : *decode;
       }
     }
     outcome.status = MediaSourceOpenStatus::Ready;
@@ -4641,7 +4728,7 @@ MatroskaPrepareOutcome prepareMatroska(
       }
       std::string candidateRefusals;
       std::string bestRefusal = "AudioCodecConfigurationRefused";
-      bool specificRefusal = false;
+      int bestRank = 0;
       const auto selected = selectAdmittedAudioTrack(
           std::span(candidates).first(document.tracks.size()),
           requested.selection.preferredAudio, [&](std::size_t i) {
@@ -4666,10 +4753,11 @@ MatroskaPrepareOutcome prepareMatroska(
               const std::string reason = header
                   ? std::string(audioHeaderVerdictRow(*header).message)
                   : software ? "SoftwareAudioPacketTimelineUnqualified"
-                             : "AudioCodecConfigurationRefused";
-              const bool named = header && audioHeaderVerdictRow(*header).specific;
-              if (named || (!specificRefusal && header)) bestRefusal = reason;
-              specificRefusal = specificRefusal || named;
+                             : "AudioPacketTimelineUnqualified";
+              // A reason that names its cause, then one from the header.
+              const int rank = !header ? 0 : audioHeaderVerdictRow(*header).specific ? 2 : 1;
+              if (rank >= bestRank) bestRefusal = reason;
+              bestRank = std::max(bestRank, rank);
               if (!candidateRefusals.empty()) candidateRefusals += "; ";
               candidateRefusals += "track " + std::to_string(candidates[i].id) +
                   " (" + std::string(inlineString(candidate.codecId)) + "): " + reason;
@@ -4691,6 +4779,24 @@ MatroskaPrepareOutcome prepareMatroska(
       descriptor->selectedAudio = audioDescriptor.id;
       descriptor->tracks.push_back(std::move(audioDescriptor));
       state->audio = audioRuntime;
+    }
+    const auto begins = [&](const std::optional<TrackRuntime>& track)
+        -> std::optional<MediaTime> {
+      if (!track) return std::nullopt;
+      const auto tick = firstBlockTick(
+          metadata, document.clusters, parserOptions(state->limits, state->constraints),
+          track->entry.number, cancellation);
+      return tick ? timeFromSignedTick(*tick, state->timestampScaleNanoseconds)
+                  : std::nullopt;
+    };
+    const auto picture = begins(state->video);
+    const auto sound = begins(state->audio);
+    if ((picture || sound) && !startsNearZero(picture, sound)) {
+      result.status = MediaSourceOpenStatus::Unsupported;
+      result.error = MediaRefusalClass::InvalidTimeline;
+      result.message =
+          "MatroskaTimelineStartsLate: neither picture nor sound in the first half second";
+      return result;
     }
     std::string descriptorError;
     if (!validateMediaSourceDescriptor(*descriptor, state->limits,

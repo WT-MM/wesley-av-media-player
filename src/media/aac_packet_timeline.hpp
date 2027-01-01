@@ -14,8 +14,10 @@ class AacPacketTimeline {
 
 public:
   struct Packet { std::int64_t start; std::int64_t duration; };
-  explicit AacPacketTimeline(std::uint32_t rate)
-      : rate_(rate) {}
+  // `coarse` for a container whose stamps, in milliseconds say, cannot name a
+  // frame: a run then begins at the nearest one.
+  explicit AacPacketTimeline(std::uint32_t rate, bool coarse = false)
+      : rate_(rate), coarse_(coarse) {}
   bool append(MediaTime pts, MediaTime duration) {
     if (!follows(pts) || !duration.valid() || duration.value <= 0) return false;
     // Packet durations describe timestamp jitter as well as real edits.
@@ -24,7 +26,7 @@ public:
     auto grid = size_ ? projectAacPacketGrid(pts, runs_.back().origin, size_-runs_.back().ordinal, rate_)
                       : std::nullopt;
     if (!grid) {
-      const auto exact = exactAudioFrameIndex(pts, rate_);
+      const auto exact = coarse_ ? nearestAudioFrameIndex(pts, rate_) : exactAudioFrameIndex(pts, rate_);
       if (!exact) return false;
       if (size_) {
         // The last packet of the run now ends where this one begins: a gap
@@ -137,6 +139,7 @@ private:
   }
 
   std::uint32_t rate_;
+  bool coarse_;
   std::size_t size_{};
   MediaTime last_{}, previousDuration_{};
   Runs runs_;

@@ -53,6 +53,10 @@ enum class MediaTimeOrder : std::int8_t {
 // converting through floating point.
 [[nodiscard]] std::optional<std::int64_t> exactAudioFrameIndex(
     MediaTime time, std::uint32_t sampleRate) noexcept;
+// The PCM frame a container means by a time too coarse to name one, such as a
+// millisecond at 44.1 kHz: the nearest, and of two the later.
+[[nodiscard]] std::optional<std::int64_t> nearestAudioFrameIndex(
+    MediaTime time, std::uint32_t sampleRate) noexcept;
 // Returns the canonical timestamp of the first PCM-frame boundary at or after
 // time. Signed inputs use mathematical ceiling (toward positive infinity).
 [[nodiscard]] std::optional<MediaTime> audioFrameAtOrAfter(

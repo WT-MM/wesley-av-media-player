@@ -1743,14 +1743,17 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
 
   add_test(NAME libavformat_avi_missing_pts COMMAND wam_libavformat_source_test
     "${WAM_AVFORMAT_FIXTURES}/reordered-asp.avi" "LibavformatExactVideoTimelineUnavailable")
-  add_test(NAME libavformat_flv_audio_refusal COMMAND wam_libavformat_source_test
-    "${WAM_MIXED_FIXTURES}/positive-aac.flv" "LibavformatAudioTimingUnproven: aac")
+  add_test(NAME libavformat_late_timeline_refusal COMMAND wam_libavformat_source_test
+    "${WAM_MIXED_FIXTURES}/already-running.flv"
+    "LibavformatTimelineStartsLate: neither picture nor sound in the first half second")
+  add_test(NAME libavformat_late_picture_only COMMAND wam_libavformat_source_test
+    "${WAM_MIXED_FIXTURES}/late-picture-only.flv" ready routed)
   # Its WMA v2 audio is admitted; its WMV2 video is not.
   add_test(NAME libavformat_asf_wmv2_refusal COMMAND wam_libavformat_source_test
     "${WAM_AVFORMAT_FIXTURES}/legacy.asf" "LibavformatVideoCodecNotAdmitted")
   add_test(NAME libavformat_routed_avi COMMAND wam_libavformat_source_test
     "${WAM_AVFORMAT_FIXTURES}/asp.avi" ready routed)
-  set_tests_properties(libavformat_avi_missing_pts libavformat_flv_audio_refusal
+  set_tests_properties(libavformat_avi_missing_pts
     libavformat_asf_wmv2_refusal libavformat_routed_avi PROPERTIES FIXTURES_REQUIRED avformat_media TIMEOUT 30)
 
   add_test(NAME libavformat_opus_audio_exact COMMAND "${Python3_EXECUTABLE}"
@@ -1837,7 +1840,21 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
     --asset "${WAM_MIXED_FIXTURES}/mixed-fragmented.mp4" --asset "${WAM_MIXED_FIXTURES}/mixed.flv"
     --asset "${WAM_MIXED_FIXTURES}/mixed-opus.mkv" --asset "${WAM_MIXED_FIXTURES}/hev1-chapters.mp4")
   set_tests_properties(libavformat_mixed_exact PROPERTIES FIXTURES_REQUIRED mixed_media TIMEOUT 120)
-  set_tests_properties(libavformat_flv_audio_refusal PROPERTIES FIXTURES_REQUIRED mixed_media)
+  set_tests_properties(libavformat_late_timeline_refusal libavformat_late_picture_only PROPERTIES
+    FIXTURES_REQUIRED mixed_media TIMEOUT 30)
+  add_test(NAME late_start_exact COMMAND "${Python3_EXECUTABLE}"
+    "${PROJECT_SOURCE_DIR}/tests/late_start_proof.py" --root "${PROJECT_BINARY_DIR}/late-start"
+    --probe "$<TARGET_FILE:wam_native_coverage_audio_probe>"
+    --ffmpeg "${WAM_TEST_FFMPEG}" --ffprobe "${WAM_TEST_FFPROBE}")
+  set_tests_properties(late_start_exact PROPERTIES TIMEOUT 180)
+  add_test(NAME libavformat_late_flv_exact COMMAND "${Python3_EXECUTABLE}"
+    "${PROJECT_SOURCE_DIR}/tests/libavformat_mixed_proof.py"
+    --video-probe "$<TARGET_FILE:wam_libavformat_mixed_decode_test>"
+    --audio-probe "$<TARGET_FILE:wam_libavformat_mixed_audio_probe>"
+    --ffmpeg "${WAM_TEST_FFMPEG}" --ffprobe "${WAM_TEST_FFPROBE}"
+    --output "${PROJECT_BINARY_DIR}/late-flv-proof.json"
+    --asset "${WAM_MIXED_FIXTURES}/late.flv" --asset "${WAM_MIXED_FIXTURES}/positive-aac.flv")
+  set_tests_properties(libavformat_late_flv_exact PROPERTIES FIXTURES_REQUIRED mixed_media TIMEOUT 120)
   add_test(NAME libavformat_flv_audio_exact COMMAND "${Python3_EXECUTABLE}"
     "${PROJECT_SOURCE_DIR}/tests/libavformat_mixed_proof.py"
     --video-probe "$<TARGET_FILE:wam_libavformat_mixed_decode_test>"

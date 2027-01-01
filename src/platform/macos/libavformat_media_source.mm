@@ -377,7 +377,9 @@ bool audioPacket(LibavformatCursor::Packet& packet, const MediaTrackDescriptor& 
   const __int128 exact=demuxWide*packet.pts.timescale;
   const auto residual=observed-exact;
   const auto bound=__int128(rate)*packet.pts.timescale*quantum.value;
-  if(!ordinal && track.codec==MediaCodec::Aac && residual!=0) {
+  // The first packet is where its stamp says, to the nearest frame.
+  if(!ordinal && track.codec==MediaCodec::Aac &&
+     (2*residual>packet.pts.timescale || 2*residual<-__int128(packet.pts.timescale))) {
     error="LibavformatAudioTimingUnproven: aac";return false;
   }
   const bool onGrid = track.codec == MediaCodec::Aac || track.codec == MediaCodec::Wma2
@@ -821,6 +823,9 @@ struct LibavformatMediaSource::Impl final
   std::optional<MediaTime> aacProvedEnd;
   std::optional<LibavformatAacEdit> aacEditEnd;
   const bool flv = std::string_view(reader->cursor.formatName()) == "flv";
+  // An edit list says itself how long a movie shows nothing, and its times are
+  // exact; any other container's may be milliseconds.
+  const bool edited = std::string_view(reader->cursor.formatName()).find("mov") != std::string_view::npos;
   const auto enough = flv ? addMediaTime(position, {2, 1}) : std::nullopt;
   MediaTime pictureEnd{}, lastSound{};
   bool toEnd = true, endsAsked = false;
@@ -867,7 +872,8 @@ struct LibavformatMediaSource::Impl final
       if (!audioPackets && audioTrack.codec == MediaCodec::Aac) {
         const auto witnessStarted = Clock::now();
         const auto rate = static_cast<std::uint32_t>(audioTrack.audio->sampleRate);
-        const auto origin = exactAudioFrameIndex(packet.pts, rate);
+        const auto origin = packet.pts.value > 0 ? nearestAudioFrameIndex(packet.pts, rate)
+                                                 : exactAudioFrameIndex(packet.pts, rate);
         if (!origin || (*origin < 0 && packet.skipStart != std::uint64_t(-*origin)) ||
             (*origin >= 0 && packet.skipStart)) {
           error="LibavformatAudioPrimingUnproven: aac";return nullptr;
@@ -878,11 +884,6 @@ struct LibavformatMediaSource::Impl final
         // Fragmented Apple MOV can add an extra encoder edit; it is proved by
         // an independent byte-and-output-timing witness instead of guessed.
         const std::string_view container = reader->cursor.formatName();
-        // FLV has no edit/CodecDelay witness for a displaced AAC origin, so
-        // FLV AAC is admitted only at a zero origin.
-        if (container=="flv" && (*origin!=0 || packet.skipStart)) {
-          error="LibavformatAudioTimingUnproven: aac";return nullptr;
-        }
         if (container.find("mov") != std::string_view::npos) {
           aacEditEnd = inspectLibavformatAacEdit(path,reader->cursor.stream(*audio).containerTrackId);
           if (!aacEditEnd) {error="LibavformatAudioTimingUnproven: aac";return nullptr;}
@@ -938,7 +939,7 @@ struct LibavformatMediaSource::Impl final
       }
       if (audioTrack.codec == MediaCodec::Aac) {
         if (!index.packetTimeline) index.packetTimeline = std::make_shared<AacPacketTimeline>(
-            static_cast<std::uint32_t>(audioTrack.audio->sampleRate));
+            static_cast<std::uint32_t>(audioTrack.audio->sampleRate), !edited);
         if (!appendAac(*index.packetTimeline, packet, error)) return nullptr;
       }
       if(!audioPacket(packet,audioTrack,audioOrigin,context->audioDemuxOrigin,context->audioQuantum,audioPackets++,audioFrames,audioTail,error,
@@ -958,11 +959,16 @@ struct LibavformatMediaSource::Impl final
     if (!toEnd) break;
   }
   t.scanFinished = Clock::now();
-  if (toEnd && audio && audioTrack.codec==MediaCodec::Aac && index.packetTimeline && !index.packetTimeline->finish(std::string_view(reader->cursor.formatName()).find("mov")!=std::string_view::npos)) {
+  if (toEnd && audio && audioTrack.codec==MediaCodec::Aac && index.packetTimeline && !index.packetTimeline->finish(edited)) {
     error="AacPacketTailTrimUnproven";return nullptr;
   }
-  if (index.raps.empty() || (!audio && index.raps.front().value != 0)) {
+  if (index.raps.empty()) {
     error = "LibavformatStreamOriginRapMissing";
+    return nullptr;
+  }
+  if (!edited && !startsNearZero(audioOnly ? std::nullopt : std::optional(index.raps.front()),
+                                 audio ? std::optional(context->audioMediaStart) : std::nullopt)) {
+    error = "LibavformatTimelineStartsLate: neither picture nor sound in the first half second";
     return nullptr;
   }
   if (!toEnd) {
@@ -984,7 +990,8 @@ struct LibavformatMediaSource::Impl final
     audioEnd={*frame,static_cast<std::int32_t>(rate)};
     if (!toEnd) {
       // Without a gap in the sound it ends a whole number of packets on.
-      const auto whole=(*frame+audioFrames/2)/audioFrames*audioFrames;
+      const auto begin=context->audioOrigin.value;
+      const auto whole=begin+(*frame-begin+audioFrames/2)/audioFrames*audioFrames;
       if (std::abs(whole-*frame)<=rate/1000+1) audioEnd.value=whole;
       if (compareMediaTime(audioEnd,end)==MediaTimeOrder::Greater) end=audioEnd;
     }
