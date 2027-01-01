@@ -47,7 +47,7 @@ qint64 fileSize(const std::filesystem::path &path) {
 std::filesystem::path partOf(std::filesystem::path path) { return path += ".part"; }
 
 QString gigabytes(qint64 bytes) {
-  return QLocale::c().toString(static_cast<double>(bytes) / 1e9, 'f', 2) + QStringLiteral(" GB");
+  return QLocale::c().toString(static_cast<double>(bytes) / 1e9, 'f', 2) + QStringLiteral("\u00a0GB");
 }
 
 // Fetches what is missing of `part`. Returns why it stopped early; empty when

@@ -826,7 +826,7 @@ FocusScope {
 
             Item {
                 width: 1
-                height: 8
+                height: 12
             }
 
             LanguageRow {

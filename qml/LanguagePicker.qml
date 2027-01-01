@@ -74,7 +74,7 @@ ComboBox {
         anchors.verticalCenter: parent.verticalCenter
         text: "\u25be"
         color: control.foreground
-        font.pixelSize: 11
+        font.pixelSize: 15
         Accessible.ignored: true
     }
 
