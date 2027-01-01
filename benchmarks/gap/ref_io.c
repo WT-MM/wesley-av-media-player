@@ -1,6 +1,9 @@
 // The bytes an open needs, read and nothing else: the floor for container work.
 //   ref_io mp4 <file>        box headers, moov once, every sample table entry
-//   ref_io mkv-sub <file>    every block of one subtitle track, block headers only
+//   ref_io mkv-sub <file> [window]  every block of one subtitle track, each header read
+//                                   through one buffer of that many bytes (64 KiB)
+//   ref_io mkv-map <file>    the same through mmap: only pages with headers are touched
+//   ref_io mkv-cues <file>   the same through the Cues index: only the captions are read
 //   ref_io mkv-open <file>   EBML head to the first cluster
 //   ref_io state <file>      read a state.tsv and split it into lines and fields
 // Prints reads, bytes and milliseconds. Buffered (256 KiB) where it scans.
@@ -9,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -19,7 +23,10 @@ static uint8_t buffer[256 << 10];
 static uint64_t bufferAt;
 static size_t bufferLength, window = sizeof buffer;
 
+static const uint8_t* mapped;
+
 static const uint8_t* at(uint64_t offset, size_t need) {
+  if (mapped) return offset + need <= fileSize ? mapped + offset : NULL;
   if (offset < bufferAt || offset + need > bufferAt + bufferLength) {
     ssize_t n = pread(fd, buffer, window, (off_t)offset);
     ++reads;
@@ -85,7 +92,6 @@ static int element(uint64_t o, uint32_t* id, uint64_t* size) {
   return il + sl;
 }
 static uint64_t mkv(int subtitle) {
-  window = 64 << 10;
   uint64_t found = 0, wanted = 0;
   uint32_t id; uint64_t size; int h;
   for (uint64_t o = 0; o < fileSize && (h = element(o, &id, &size)); ) {
@@ -114,6 +120,54 @@ static uint64_t mkv(int subtitle) {
   }
   return found;
 }
+// SeekHead -> Cues -> each caption's block: its cluster's head for the time, then the block.
+static uint64_t cues(uint64_t wanted) {
+  uint32_t id; uint64_t size, found = 0, segment = 0, index = 0; int h;
+  for (uint64_t o = 0; o < fileSize && (h = element(o, &id, &size));) {
+    if (id == 0x18538067) { o += (uint64_t)h; segment = o; continue; }
+    if (id == 0x114D9B74) { o += (uint64_t)h; continue; }
+    if (id == 0x4DBB) {
+      uint32_t target = 0; uint64_t position = 0;
+      for (uint64_t e = o + (uint64_t)h, end = e + size; e < end;) {
+        uint32_t i; uint64_t s; const int k = element(e, &i, &s);
+        if (!k) return 0;
+        if (i == 0x53AB) target = (uint32_t)be(at(e + (uint64_t)k, s), (int)s);
+        if (i == 0x53AC) position = be(at(e + (uint64_t)k, s), (int)s);
+        e += (uint64_t)k + s;
+      }
+      if (target == 0x1C53BB6B) index = segment + position;
+    }
+    if (index || id == 0x1F43B675) break;
+    o += (uint64_t)h + size;
+  }
+  if (!index || !(h = element(index, &id, &size)) || id != 0x1C53BB6B) return 0;
+  uint8_t* table = malloc(size);
+  bytes += (uint64_t)pread(fd, table, size, (off_t)(index + (uint64_t)h)); ++reads;
+  const uint64_t end = size;
+  // The table is walked in place: point, positions, then track, cluster and relative offset.
+  window = 4096;
+  uint64_t track = 0, cluster = 0;
+  for (uint64_t e = 0; e < end;) {
+    const uint8_t* p = table + e;
+    const int il = __builtin_clz((unsigned)p[0] << 24 | 1) + 1, sl = __builtin_clz((unsigned)p[il] << 24 | 1) + 1;
+    const uint32_t i = (uint32_t)be(p, il);
+    const uint64_t s = be(p + il, sl) & ((1ull << (7 * sl)) - 1);
+    e += (uint64_t)(il + sl);
+    if (i == 0xBB || i == 0xB7) continue;
+    const uint64_t v = s <= 8 ? be(table + e, (int)s) : 0;
+    if (i == 0xF7) track = v;
+    if (i == 0xF1) cluster = v;
+    if (i == 0xF0 && track == wanted) {
+      uint32_t ci; uint64_t cs; const int ch = element(segment + cluster, &ci, &cs);
+      uint32_t bi; uint64_t bs; const uint64_t block = segment + cluster + (uint64_t)ch + v;
+      const int bh = ci == 0x1F43B675 ? element(block, &bi, &bs) : 0;
+      if (bh && (bi == 0xA0 || bi == 0xA3) && at(block + (uint64_t)bh, bs)) ++found;
+    }
+    e += s;
+  }
+  free(table);
+  return found;
+}
 static uint64_t state(void) {
   char* text = malloc(fileSize + 1);
   bytes = (uint64_t)read(fd, text, fileSize); ++reads;
@@ -127,7 +181,12 @@ int main(int argc, char** argv) {
   if (argc < 3 || (fd = open(argv[2], O_RDONLY)) < 0) return 2;
   struct stat s; fstat(fd, &s); fileSize = (uint64_t)s.st_size;
   const uint64_t t = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-  const uint64_t result = !strcmp(argv[1], "mp4") ? mp4() : !strcmp(argv[1], "state") ? state() : mkv(!strcmp(argv[1], "mkv-sub"));
+  if (!strncmp(argv[1], "mkv", 3)) window = argc > 3 ? strtoull(argv[3], NULL, 10) : 64 << 10;
+  if (!strcmp(argv[1], "mkv-map")) {
+    mapped = mmap(NULL, fileSize, PROT_READ, MAP_PRIVATE, fd, 0);
+    madvise((void*)mapped, fileSize, MADV_RANDOM);
+  }
+  const uint64_t result = !strcmp(argv[1], "mkv-cues") ? cues(3) : !strcmp(argv[1], "mp4") ? mp4() : !strcmp(argv[1], "state") ? state() : mkv(strcmp(argv[1], "mkv-open") != 0);
   printf("{\"result\":%llu,\"reads\":%llu,\"read_bytes\":%llu,\"ms\":%.3f}\n", result, reads, bytes,
          (double)(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t) / 1e6);
 }
