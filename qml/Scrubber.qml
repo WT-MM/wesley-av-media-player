@@ -430,21 +430,39 @@ Slider {
         }
     }
 
+    component LoopMenuItem: MenuItem {
+        height: 30
+        leftPadding: 12
+        opacity: enabled ? 1 : 0.45
+    }
+
+    // On the transport's dark material, as the time label is.
     Menu {
         id: loopMenu
         objectName: "loopMenu"
         title: "Loop"
         popupType: Popup.Item
         property real seconds: 0
-        MenuItem {
+        padding: 5
+        palette.windowText: "#ffffff"
+        palette.light: "#30ffffff"
+        palette.midlight: "#48ffffff"
+        background: Rectangle {
+            implicitWidth: 160
+            radius: 8
+            color: "#1b1c20"
+            border.width: appHost.increaseContrast ? 1 : 0.5
+            border.color: appHost.increaseContrast ? "#ffffff" : "#40ffffff"
+        }
+        LoopMenuItem {
             text: "Loop From Here"
             onTriggered: control.loopPointRequested(false, loopMenu.seconds)
         }
-        MenuItem {
+        LoopMenuItem {
             text: "Loop To Here"
             onTriggered: control.loopPointRequested(true, loopMenu.seconds)
         }
-        MenuItem {
+        LoopMenuItem {
             text: "Clear Loop"
             enabled: control.loopStart >= 0
             onTriggered: control.loopClearRequested()
