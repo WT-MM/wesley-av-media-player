@@ -46,8 +46,9 @@ Item {
     // enough that it is gone before it becomes furniture.
     property int holdMs: 1000
     property int nameHoldMs: 2500
-    // The card shows a name (or news nobody asked for) rather than a number. Kept through the fade, so
-    // the text does not re-wrap on its way out.
+    // The card shows a name, or something the user did not just do, rather
+    // than a number. Kept through the fade, so the text does not re-wrap on
+    // its way out.
     property bool showsName: false
     // Scaled from the window rather than fixed, the same rule the subtitle
     // overlay uses, so the readout is VLC-class large on a full-screen window

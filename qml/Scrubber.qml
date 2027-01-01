@@ -466,7 +466,9 @@ Slider {
         readonly property real to: end ? control.to : control.loopEnd - 0.1
         readonly property real value: dragging ? dragValue : loopValue
         readonly property string accessibleValueText: control.formatLoopTime(value)
-        readonly property bool active: visible && (dragging || activeFocus || grip.containsMouse)
+        // Its time shows. Focus alone gives way to the pointer on the track.
+        readonly property bool active: visible && (dragging || grip.containsMouse
+            || activeFocus && !scrubArea.containsMouse && !control.scrubbing)
 
         function bounded(seconds) {
             return Math.max(from, Math.min(to, seconds));
