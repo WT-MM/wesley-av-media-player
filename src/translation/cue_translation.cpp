@@ -20,6 +20,8 @@ constexpr std::size_t kMaximumBytes = 1000;
 constexpr std::int64_t kMaximumPause = 3'000'000'000;
 // Columns a line of subtitles may have before a wrapped cue is wrapped again.
 constexpr std::size_t kLineColumns = 42;
+// What fits two such lines, not counting the spaces.
+constexpr std::size_t kCueColumns = 70;
 
 struct Character {
   char32_t code = 0;
@@ -307,6 +309,24 @@ std::vector<std::string> divideText(std::string_view text, const std::vector<std
   }
   pieces.push_back(trim(text.substr(from)));
   return pieces;
+}
+
+std::vector<Cue> splitCue(const Cue &cue) {
+  const std::size_t width = columns(cue.text);
+  const auto pieces = divideText(cue.text, std::vector<std::size_t>((width + kCueColumns - 1) / kCueColumns, 1));
+  if (pieces.size() < 2 || pieces[0] == pieces[1])
+    return {cue};
+  std::vector<Cue> parts;
+  const auto length = static_cast<double>(cue.endNanoseconds - cue.startNanoseconds);
+  std::size_t shown = 0;
+  for (const auto &piece : pieces) {
+    const auto start = parts.empty() ? cue.startNanoseconds : parts.back().endNanoseconds;
+    shown += columns(piece);
+    parts.push_back({start, cue.startNanoseconds + static_cast<std::int64_t>(
+                                length * static_cast<double>(shown) / static_cast<double>(width)), piece});
+  }
+  parts.back().endNanoseconds = cue.endNanoseconds;
+  return parts;
 }
 
 std::string translateCues(std::vector<Cue> &cues, const std::string &from, const std::string &to,

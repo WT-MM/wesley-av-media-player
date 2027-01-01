@@ -1531,7 +1531,7 @@ void CaptionService::run(
           const auto done = std::clamp(segment.end / std::max(audio_seconds_, 1.0), 0.0, 1.0);
           // A run made again on the CPU starts over.
           if (!cues.empty() && cueFrom(segment).startNanoseconds < cues.back().startNanoseconds) cues.clear();
-          cues.push_back(cueFrom(segment));
+          for (auto &cue : splitCue(cueFrom(segment))) cues.push_back(std::move(cue));
           update(CaptionStage::Translating, 0.93f + 0.06f * static_cast<float>(done),
                  message + (" (" + std::to_string(static_cast<int>(done * 100))) + "%)");
           if (request.translated) request.translated(cues, {language, to, false, {}});
