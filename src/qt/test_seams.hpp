@@ -39,6 +39,7 @@ struct TestSeams {
   bool background = false;              // WAM_TEST_BACKGROUND
   bool muted = false;                   // WAM_TEST_MUTED
   bool noVideoHardware = false;         // WAM_TEST_NO_VIDEO_HARDWARE
+  bool macos13 = false;                 // WAM_TEST_MACOS13: the layer calls macOS 13 has
   std::optional<QRect> geometry;        // WAM_TEST_GEOMETRY "WxH+X+Y"
   bool allWindowGeometry = false;       // WAM_TEST_ALL_WINDOW_GEOMETRY
   bool noticeTrace = false;             // WAM_TEST_NOTICE_TRACE

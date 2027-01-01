@@ -1854,6 +1854,26 @@ elif case == 'shotformats':
         w, h = (int(x) for x in vnat.split('x'))
         check(info and (info['width'], info['height']) == (w, h) and abs(w / h - 16 / 9) < 0.01,
               f'{route}: SAR 32:27 is shown and saved at {vnat}: {info}')
+elif case == 'macos13':
+    # The layer output through the calls macOS 13 has composites the same
+    # picture after a seek and after another file as the macOS 14 renderer.
+    grabs = {}
+    for name in ('14', '13'):
+        pictures = [root / f'macos{name}-{step}.png' for step in ('seek', 'reopen')]
+        script = ''.join(f'await:0:playing@100,pause:0@1,await:0:paused=true@1,gototime:0:{seconds}@1,'
+                         f'await:0:settled@1,controls:0:0@1,report@1,videograb:0:{picture}@600,{then}'
+                         for seconds, picture, then in ((9, pictures[0], f'load:0:{root}/last.mp4@1,'),
+                                                        (4, pictures[1], 'quit@1')))
+        _, reports, _ = run(f'macos{name}', media, script, ms=60000, WAM_TEST_MACOS13=int(name == '13'),
+                            WAM_TEST_GEOMETRY='640x360+2400+1000')
+        check(all(row['native'] for row in windows(reports)), f'macOS {name}: both files play natively')
+        grabs[name] = [subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(picture), '-vf', 'scale=160:90',
+                                                '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], timeout=30)
+                       for picture, saved in zip(pictures, of(reports, 'test_videograb')) if saved['saved']]
+    print('compared', [len(g) for g in grabs.values()], flush=True)  # None with the screen locked.
+    for new, old in zip(grabs['14'], grabs['13']):
+        difference = sum(abs(x - y) for x, y in zip(new, old)) / len(new)
+        check(sum(new) / len(new) > 40 and difference < 3, f'The same picture either way: {difference}')
 elif case == 'scenegraph':
     # The native scene-graph presentation keeps no frame to read back and
     # cannot turn its picture: those commands are disabled and say why.

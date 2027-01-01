@@ -14,6 +14,7 @@ void NativeEmbeddingSupport::drainRetirementsForProcessExit() noexcept {
   NativeRetirement::drainForProcessExit();
 }
 void NativeEmbeddingSupport::setTestNoVideoHardware(bool value) noexcept { setNativeVideoHardwareDisabledForTesting(value); }
+void NativeEmbeddingSupport::setTestPredatesMacOS14(bool value) noexcept { setNativeLayerPredatesMacOS14ForTesting(value); }
 NativeEmbeddingSupport::SoftwareWorkers NativeEmbeddingSupport::softwareWorkers() noexcept {
 #if defined(WAM_ENABLE_AVCODEC_STAGE)
   using media::avcodec::DecodeWorker;

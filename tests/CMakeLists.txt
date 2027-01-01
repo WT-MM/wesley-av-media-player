@@ -951,9 +951,11 @@ if(APPLE)
       wam_macos_native_layer_test_seams)
     add_test(NAME macos_native_layer_video_output
       COMMAND wam_native_layer_video_output_test)
-    set_tests_properties(macos_native_layer_video_output PROPERTIES
-      TIMEOUT 30
-      SKIP_RETURN_CODE 77)
+    # Again with the calls macOS 13 has.
+    add_test(NAME macos_native_layer_video_output_macos13
+      COMMAND wam_native_layer_video_output_test --macos13)
+    set_tests_properties(macos_native_layer_video_output
+      macos_native_layer_video_output_macos13 PROPERTIES TIMEOUT 30)
 
     # The arbiter has no test-only class layout. Exercise the single
     # production implementation through the backend archive instead of
@@ -1502,7 +1504,7 @@ endif()
 # Save/Copy Screenshot and Media Info on both routes (src/qt/screenshot.hpp,
 # src/qt/media_info.hpp).
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
-  foreach(ui_case screenshot mediainfo shotformats scenegraph subdropmulti)
+  foreach(ui_case screenshot mediainfo shotformats scenegraph macos13 subdropmulti)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

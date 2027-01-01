@@ -28,6 +28,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 
 // Contract conformance for the CALayer presentation route's
@@ -1018,6 +1019,9 @@ void verifyAutomaticDynamicRange() {
     NSString* automatic = (__bridge NSString*)*static_cast<void**>(symbol);
     EXPECT([[layer valueForKey:@"preferredDynamicRange"] isEqual:automatic]);
     EXPECT(layer.filters.count == 0);
+    // Vivid needs the macOS 14 extended-range opt-in; without it, no filter.
+    setNativeLayerVividBoost((__bridge void*)window, 1.6);
+    EXPECT(layer.filters.count == (nativeLayerPredatesMacOS14() ? 0U : 1U));
     host->detach();
     [window close];
   }
@@ -1048,15 +1052,10 @@ void verifyConcurrentDisplayMetadata() {
   writer.join();
 }
 
-int main() {
-  if (@available(macOS 14.0, *)) {
-  } else {
-    // createTracked refuses below macOS 14 by design: there is no
-    // sampleBufferRenderer, and the deprecated queue-management category is the
-    // only alternative. Nothing here is testable on such a system.
-    std::cout << "SKIP: layer presentation requires macOS 14 or newer\n";
-    return 77;
-  }
+// --macos13 runs the same contract through the layer's own older calls.
+int main(int argc, char** argv) {
+  setNativeLayerPredatesMacOS14ForTesting(
+      argc > 1 && std::string_view(argv[1]) == "--macos13");
 
   @autoreleasepool {
     verifyDestructionDrainsEnteredWake();

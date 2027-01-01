@@ -9,6 +9,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
+#include <atomic>
 #include <cmath>
 #include <dlfcn.h>
 #include <utility>
@@ -34,6 +35,8 @@ namespace {
 // compositing path, which is exactly the cost the mode is supposed to give
 // back when it is switched off.
 constexpr double kVividBoostOffThreshold = 1.001;
+
+std::atomic<bool> predatesMacOS14ForTesting{false};
 
 // CALayer.preferredDynamicRange and the CADynamicRange* constants are macOS 26
 // SDK declarations; the release builders compile against an older SDK, so both
@@ -99,7 +102,10 @@ void applyVividBoostToLayer(CALayer* layer, double boost) noexcept {
   // dictionary only silences bounds/position/contents/sublayers.
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  if (!(std::isfinite(boost)) || boost < kVividBoostOffThreshold) {
+  // Before macOS 14 there is no extended-range opt-in, so a boost would only
+  // clip to white.
+  if (!(std::isfinite(boost)) || boost < kVividBoostOffThreshold ||
+      nativeLayerPredatesMacOS14()) {
     layer.filters = nil;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -340,6 +346,17 @@ AVSampleBufferDisplayLayer* findDisplayLayer(NSView* view) {
 }
 
 }  // namespace
+
+void setNativeLayerPredatesMacOS14ForTesting(bool predates) noexcept {
+  predatesMacOS14ForTesting.store(predates);
+}
+
+bool nativeLayerPredatesMacOS14() noexcept {
+  if (@available(macOS 14.0, *)) {
+    return predatesMacOS14ForTesting.load();
+  }
+  return true;
+}
 
 void setNativeLayerVividBoost(void* nsWindow, double boost) noexcept {
   if (nsWindow == nullptr || ![NSThread isMainThread]) {

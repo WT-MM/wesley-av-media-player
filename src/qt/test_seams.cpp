@@ -1655,6 +1655,7 @@ bool loadTestSeams() {
   seams.background = wamEnvironmentTruth("WAM_TEST_BACKGROUND");
   seams.muted = wamEnvironmentTruth("WAM_TEST_MUTED");
   seams.noVideoHardware = wamEnvironmentTruth("WAM_TEST_NO_VIDEO_HARDWARE");
+  seams.macos13 = wamEnvironmentTruth("WAM_TEST_MACOS13");
   seams.geometry = parseGeometry(qgetenv("WAM_TEST_GEOMETRY"));
   seams.allWindowGeometry = wamEnvironmentTruth("WAM_TEST_ALL_WINDOW_GEOMETRY");
   seams.noticeTrace = qEnvironmentVariableIsSet("WAM_TEST_NOTICE_TRACE");
@@ -1721,6 +1722,8 @@ void armTestSeamsBeforeApplication() {
     qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
   if (seams->muted)
     macos::NativeEmbeddingSupport::setTestMuted(true);
+  if (seams->macos13)
+    macos::NativeEmbeddingSupport::setTestPredatesMacOS14(true);
 }
 
 void armTestSeamsAfterApplication() {

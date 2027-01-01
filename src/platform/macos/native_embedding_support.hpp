@@ -10,6 +10,7 @@ struct NativeEmbeddingSupport {
   static constexpr auto maximumWindows = kMaximumConcurrentPlayerWindows;
   static void setTestMuted(bool) noexcept;
   static void setTestNoVideoHardware(bool) noexcept;
+  static void setTestPredatesMacOS14(bool) noexcept;
   struct SoftwareWorkers { unsigned active{}, pending{}, peak{}; std::uint64_t bytes{}; };
   static SoftwareWorkers softwareWorkers() noexcept;
   // Terminal host barrier, after every playback/window owner is destroyed.

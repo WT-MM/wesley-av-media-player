@@ -33,9 +33,9 @@ struct NativeLayerVideoOutputHealth {
 };
 
 // NativeTrackedVideoOutput implemented over AVSampleBufferDisplayLayer's
-// sampleBufferRenderer (AVSampleBufferVideoRenderer). Decoded, IOSurface-backed
-// CVPixelBuffers are wrapped in CMSampleBuffers carrying the exact submitted
-// FrameTiming and enqueued directly; the process issues no render pass, which
+// sampleBufferRenderer (AVSampleBufferVideoRenderer), or the layer's own older
+// queue methods on macOS 13. Decoded, IOSurface-backed CVPixelBuffers are
+// wrapped in CMSampleBuffers carrying the exact submitted FrameTiming and enqueued directly; the process issues no render pass, which
 // is the point of the layer route (DESIGN.md section 6).
 //
 // CLOCK AUTHORITY. The layer is driven in manual-enqueue mode: no
