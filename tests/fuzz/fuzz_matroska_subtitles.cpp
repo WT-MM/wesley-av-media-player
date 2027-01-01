@@ -67,6 +67,28 @@ void checkIndexLosesNothing(std::span<const std::uint8_t> file, const matroska::
   WAM_FUZZ_CHECK(std::includes(found.begin(), found.end(), expected.begin(), expected.end()));
 }
 
+// The pictures of a bitmap track, in an order that jumps back and forth.
+void checkPictures(wam::fuzz::MemoryReader& file, const matroska::SubtitleTrackInfo& track) {
+  matroska::SubtitleTrackReader reader(file, track.number, subtitles::TextCodec::Unknown);
+  while (reader.readMore(std::chrono::hours(1))) {
+  }
+  const auto load = reader.bitmaps(track.bitmapCodec);
+  const std::size_t blocks = load.track ? load.track->size() : 0;
+  std::size_t parts = 0;
+  for (std::size_t i = 0; i < std::min<std::size_t>(blocks, 64); ++i) {
+    const std::size_t block = i * 7'919 % blocks;
+    const auto picture = load.track->picture(block);
+    WAM_FUZZ_CHECK(picture.has_value());
+    parts += picture->parts.size();
+    for (const auto& part : picture->parts) {
+      WAM_FUZZ_CHECK(part.image.consistent() && !part.image.indices.empty());
+    }
+    WAM_FUZZ_CHECK(load.track->at(load.track->startOf(block)) >= block);
+  }
+  if (wam::fuzz::verbose()) std::fprintf(stderr, "bitmap track %llu: %zu blocks, %zu parts %s\n",
+      static_cast<unsigned long long>(track.number), blocks, parts, load.error.c_str());
+}
+
 }  // namespace
 
 WAM_FUZZ_TARGET(matroska_subtitles) {
@@ -78,14 +100,7 @@ WAM_FUZZ_TARGET(matroska_subtitles) {
     if (++loaded > 4) break;
     wam::fuzz::MemoryReader trackReader({data, size});
     if (track.bitmapCodec != subtitles::BitmapCodec::Unknown) {
-      const auto load =
-          matroska::loadMatroskaBitmapSubtitleTrack(trackReader, track.number, track.bitmapCodec);
-      if (wam::fuzz::verbose()) std::fprintf(stderr, "bitmap track %llu: %zu cues %s\n",
-          static_cast<unsigned long long>(track.number), load.content.cues.size(), load.error.c_str());
-      for (const auto& cue : load.content.cues) {
-        WAM_FUZZ_CHECK(cue.image.consistent());
-        WAM_FUZZ_CHECK(cue.endNanoseconds > cue.startNanoseconds);
-      }
+      checkPictures(trackReader, track);
     } else {
       const auto load = matroska::loadMatroskaSubtitleTrack(trackReader, track.number, track.codec);
       if (wam::fuzz::verbose()) std::fprintf(stderr, "text track %llu: %zu cues %s\n",

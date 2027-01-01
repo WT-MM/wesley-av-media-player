@@ -6,6 +6,7 @@
 #include "ebml_builder.hpp"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <optional>
 #include <string>
@@ -84,6 +85,7 @@ struct IndexedFilm {
   // Put in the middle of every picture.
   Bytes inPicture;
   std::string_view codec{"S_TEXT/UTF8"};
+  std::array<std::uint64_t, 3> captionTimes{1'000, 1'000, 3'000};
   std::function<Bytes(std::size_t)> payload;
   Bytes trackExtras;
 };
@@ -167,7 +169,7 @@ inline Bytes indexedFilm(const IndexedFilm& shape) {
       if (i == 3)
         continue;
       const std::size_t caption = c * 3 + i;
-      const std::uint64_t relative = i == 2 ? 3'000 : 1'000;
+      const std::uint64_t relative = shape.captionTimes[i];
       IndexedFilm::Entry entry{c * 5'000 + relative, at, cluster.size()};
       if (shape.lie)
         shape.lie(caption, entry);

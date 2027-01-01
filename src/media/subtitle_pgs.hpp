@@ -1,6 +1,5 @@
 #pragma once
 
-#include "media/byte_source.hpp"
 #include "media/subtitle_bitmap.hpp"
 
 #include <cstdint>
@@ -164,35 +163,27 @@ struct ObjectDefinition {
                                    std::string* error);
 
 // ---------------------------------------------------------------------------
-// Track decoding.
+// Following a track.
 // ---------------------------------------------------------------------------
 
-// Accumulates display sets into timed cues. Epoch state -- palettes and object
-// bitmaps -- persists across display sets exactly as the format requires, so
-// this must be fed a track's Blocks in order.
+// The composition a Block payload carries, if it carries a whole one.
+[[nodiscard]] std::optional<PresentationComposition> compositionOf(
+    std::span<const std::uint8_t> payload);
+
+// Palettes and objects persist from one display set to the next, exactly as the
+// format requires, until a set that starts an epoch or is an acquisition point:
+// either brings everything it needs. So a picture can be had by feeding the
+// decoder from the last such set on.
 //
-// Timing: a display set carrying composition objects opens cues at that
-// timestamp; the next display set with zero composition objects closes them.
-// Matroska muxes carry the clear as its own Block, which is why the decoder is
-// stateful rather than per-Block.
-class TrackDecoder {
+// Following a set costs a copy of its data. Only picture() decodes.
+class Decoder {
  public:
-  TrackDecoder();
+  // One Matroska Block payload (a whole display set, no "PG" prefix). Malformed
+  // sub-parts are skipped; false when it could not be parsed at all.
+  bool apply(std::span<const std::uint8_t> payload);
 
-  // One Matroska Block payload (a whole display set, no "PG" prefix) at
-  // `timestampNanoseconds` on the media timeline. Returns false when the block
-  // could not be parsed at all; malformed sub-parts are skipped and recorded in
-  // `error()` without failing the track. Also false when cancelled: a Block of
-  // 1 MiB may ask for a good deal of work.
-  bool appendBlock(std::span<const std::uint8_t> payload,
-                   std::int64_t timestampNanoseconds,
-                   CancellationToken cancellation = {});
-
-  // Closes any cue still open at `endNanoseconds` and returns the track. The
-  // decoder must not be used afterwards.
-  [[nodiscard]] BitmapSubtitleContent finish(std::int64_t endNanoseconds);
-
-  [[nodiscard]] const std::string& error() const noexcept { return error_; }
+  // What the last composition puts on the screen, without its times.
+  [[nodiscard]] BitmapPicture picture() const;
 
  private:
   struct ObjectState {
@@ -203,28 +194,13 @@ class TrackDecoder {
     bool complete{false};
   };
 
-  bool applyDisplaySet(const std::vector<Segment>& segments,
-                       std::int64_t timestampNanoseconds,
-                       CancellationToken cancellation);
-  void closeOpenCues(std::int64_t endNanoseconds);
-  void noteError(std::string_view reason);
-
   // objectId -> most recent complete bitmap for this epoch, oldest first.
   std::vector<std::pair<std::uint16_t, ObjectState>> objects_;
-  // Run-length data held in objects_.
-  std::size_t objectBytes_{0};
   // paletteId -> palette, retained across display sets within an epoch.
   std::vector<std::pair<std::uint8_t, BitmapPalette>> palettes_;
-  std::vector<WindowRect> windows_;
-
-  BitmapSubtitleContent content_;
-  // Cues opened by the last composition and not yet closed.
-  std::vector<std::size_t> openCues_;
-  std::int64_t openSince_{0};
-  std::size_t indexBytes_{0};
-  std::uint64_t drawnPixels_{0};
-  std::string error_;
-  bool errorSet_{false};
+  std::optional<PresentationComposition> composition_;
+  // Run-length data held in objects_.
+  std::size_t objectBytes_{0};
 };
 
 }  // namespace wam::media::subtitles::pgs
