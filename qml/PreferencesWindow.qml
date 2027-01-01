@@ -669,6 +669,32 @@ Window {
                 width: parent.width
                 spacing: 10
                 Accessible.role: Accessible.Grouping
+                Accessible.name: "Captions"
+
+                Text {
+                    text: "CAPTIONS"
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
+                    color: prefs.secondary
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 0.8
+                }
+
+                CaptionModelPanel {
+                    width: parent.width
+                    foreground: prefs.foreground
+                    secondary: prefs.secondary
+                    surface: prefs.quietSurface
+                    pressedColor: prefs.dark ? "#38ffffff" : "#18000000"
+                    canDelete: true
+                }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 10
+                Accessible.role: Accessible.Grouping
                 Accessible.name: "Per-file memory"
 
                 Text {

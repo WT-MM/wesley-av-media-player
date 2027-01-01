@@ -888,6 +888,19 @@ FocusScope {
 
             Item {
                 width: 1
+                height: 12
+            }
+
+            CaptionModelPanel {
+                width: parent.width
+                foreground: sheet.foreground
+                secondary: sheet.secondary
+                surface: sheet.quietSurface
+                pressedColor: sheet.dark ? "#38ffffff" : "#18000000"
+            }
+
+            Item {
+                width: 1
                 height: 8
             }
         }

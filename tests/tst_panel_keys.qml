@@ -19,6 +19,20 @@ Item {
         property int seekStepSeconds: 5
         property string captionTranslation: ""
     }
+    readonly property var captionModel: QtObject {
+        property bool installed: false
+        property bool downloading: false
+        property bool verifying: false
+        property real progress: 0
+        property string error: ""
+        property string size: "1.62 GB"
+        property string exactSize: "1,624,555,275 bytes"
+        property string source: "huggingface.co"
+        property var asked: []
+        function download() { asked.push("download"); }
+        function cancel() { asked.push("cancel"); }
+        function remove() { asked.push("remove"); }
+    }
     readonly property var playbackRates: ({ minimum: 0.25, maximum: 4, grid: 64 })
     readonly property string mediaFileNameFilter: "Media files (*.mp4)"
 
@@ -196,6 +210,31 @@ Item {
             compare(picker.displayText, "Off");
             sheet.player.captioning = true;
             verify(!picker.enabled, "a running job keeps its languages");
+        }
+
+        // What a download is and costs stands beside the button that starts it.
+        function test_betterModelPanel() {
+            const sheet = createTemporaryObject(sheetComponent, root);
+            const named = name => find(sheet, item => item.visible && item.Accessible.name === name);
+            const said = text => find(sheet, item => item.visible && String(item.Accessible.name).includes(text)) !== null;
+            verify(said("1,624,555,275 bytes") && said("huggingface.co"), "size and source before the click");
+            compare(root.captionModel.asked, []);
+            named("Download Better Model").clicked();
+            root.captionModel.downloading = true;
+            root.captionModel.progress = 0.419;
+            verify(said("41% of 1.62 GB"));
+            named("Cancel Download").clicked();
+            compare(root.captionModel.asked, ["download", "cancel"]);
+            root.captionModel.downloading = false;
+            root.captionModel.error = "The download stopped.";
+            verify(named("Resume Download") !== null && said("41% of it is here") && said("The download stopped."));
+            root.captionModel.error = "";
+            root.captionModel.installed = true;
+            root.captionModel.progress = 1;
+            verify(named("Download Better Model") === null && said("made by the better model"));
+            verify(named("Delete Better Model") === null, "deleting is for Preferences");
+            root.captionModel.installed = false;
+            root.captionModel.progress = 0;
         }
 
         function luminance(colour) {

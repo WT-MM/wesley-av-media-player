@@ -41,6 +41,10 @@ struct CaptionTools {
   std::filesystem::path ffmpeg;
   std::filesystem::path whisper;
   std::filesystem::path model;
+  // The better model the user downloaded, when there is one. It transcribes
+  // every language; `model` still listens for the language and translates,
+  // which the better one (large-v3-turbo) was not trained to do.
+  std::filesystem::path better_model = {};
 };
 
 // Resolves the tools through wam::executableSearch / wam::captionModelSearch

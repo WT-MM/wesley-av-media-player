@@ -2,6 +2,7 @@
 #ifdef Q_OS_MACOS
 #include "caption_download_prompt.hpp"
 #include "caption_languages.hpp"
+#include "caption_model_download.hpp"
 #endif
 
 #include "app_settings.hpp"
@@ -2845,6 +2846,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   // readers skip (one disabled in its file) would shift the later ones.
   request.audio_track = audio_track;
   request.tools = ::wam::findCaptionTools(nullptr);
+  request.tools.better_model = CaptionModelDownload::installedModel();
   request.options.overwrite = true;
   const TestSeams *const seams = testSeams();
   if (seams != nullptr && seams->captionMetrics && seams->captionEngineWhisper)

@@ -89,6 +89,21 @@ int runFakeCaptionTool(int argc, char **argv) {
       if (std::string(argv[i]) == "-of")
         output_base = argv[++i];
     }
+    // What each run was asked: its model, its language, and for what.
+    if (const char *log = std::getenv("WAM_CAPTION_TEST_RUN_LOG")) {
+      std::ofstream line(log, std::ios::app);
+      for (int i = 1; i < argc; ++i) {
+        const std::string argument = argv[i];
+        if (argument == "-m") line << fs::path(argv[i + 1]).stem().string();
+        if (argument == "-l") line << " " << argv[i + 1];
+        if (argument == "-dl" || argument == "-tr") line << " " << argument;
+      }
+      line << "\n";
+    }
+    if (std::string(argv[argc - 1]) == "-dl") {
+      std::cerr << "whisper_full_with_state: auto-detected language: yue (p = 0.9)\n";
+      return 0;
+    }
     if (output_base.empty())
       return 3;
     for (int i = 1; i < argc; ++i)
@@ -323,6 +338,38 @@ wam::CaptionStatus finish(wam::CaptionRequest request, const std::function<void(
   return service.status();
 }
 
+// The better model writes the captions; the one that ships goes on listening
+// for the language and translating.
+void betterModel(const fs::path &directory, const fs::path &ffmpeg, const fs::path &whisper) {
+  const auto log = directory / "runs.log";
+#ifdef _WIN32
+  _putenv_s("WAM_CAPTION_TEST_RUN_LOG", log.string().c_str());
+#else
+  setenv("WAM_CAPTION_TEST_RUN_LOG", log.c_str(), 1);
+#endif
+  const auto runs = [&](const fs::path &better) {
+    fs::remove(log);
+    auto request = requestFor(directory, ffmpeg, whisper, "better.srt");
+    request.options.language = "auto";
+    request.options.prefer_apple = !better.empty(); // It is not asked beside a better model.
+    request.translate_to = "en";
+    request.tools.better_model = better;
+    if (!better.empty()) writeFile(better, "better");
+    const auto status = finish(std::move(request));
+    expect(status.succeeded() && status.engine == wam::CaptionEngine::Whisper && status.language == "yue",
+           "captions with a chosen model: " + status.error);
+    return readFile(log);
+  };
+  const auto with = runs(directory / "better.bin"), without = runs({});
+  expect(with == "model auto -dl\nbetter yue\nmodel zh -tr\n", "the better model only transcribes: " + with);
+  expect(without == "model auto -dl\nmodel zh\nmodel zh -tr\n", "the base model takes Cantonese as Chinese: " + without);
+#ifdef _WIN32
+  _putenv_s("WAM_CAPTION_TEST_RUN_LOG", "");
+#else
+  unsetenv("WAM_CAPTION_TEST_RUN_LOG");
+#endif
+}
+
 void translation(const fs::path &directory, const fs::path &ffmpeg, const fs::path &whisper) {
   using Readiness = wam::Translator::Readiness;
   using Cues = std::vector<wam::media::subtitles::Cue>;
@@ -494,6 +541,7 @@ int main(int argc, char **argv) {
     languageSample(temporary.path);
     englishOnlyModel(temporary.path, fake_ffmpeg, fake_whisper);
     translation(temporary.path, fake_ffmpeg, fake_whisper);
+    betterModel(temporary.path, fake_ffmpeg, fake_whisper);
 
     const fs::path awkward = temporary.path / "media ' ; & $ file.mov";
     const fs::path awkward_wav = temporary.path / "audio ' ; & $ file.wav";

@@ -604,6 +604,7 @@ target_link_libraries(wam_app_test_seams PUBLIC
   Qt6::Qml
   Qt6::Quick
   Qt6::OpenGL
+  Qt6::Network
   wam_app_core_test_seams
   wam_mpv_runtime_test_seams
   wam_native_core_test_seams
@@ -635,6 +636,13 @@ if(UNIX)
   set_tests_properties(background_jobs PROPERTIES TIMEOUT 60
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
+
+# Against a server of its own on this computer; nothing leaves it.
+add_executable(wam_caption_model_download_test caption_model_download_test.cpp)
+target_link_libraries(wam_caption_model_download_test PRIVATE
+  wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+add_test(NAME caption_model_download COMMAND wam_caption_model_download_test)
+set_tests_properties(caption_model_download PROPERTIES TIMEOUT 60)
 
 add_executable(wam_bug_properties_controller_test
   bug_properties_controller_test.cpp)

@@ -1231,7 +1231,8 @@ void CaptionService::run(
     std::string language = request.options.language;
     bool useApple = false;
     const auto prepareApple = [&] {
-      if (!request.options.prefer_apple) return;
+      // Somebody fetched the better model to have it used.
+      if (!request.options.prefer_apple || !request.tools.better_model.empty()) return;
       if (!apple_) apple_ = std::make_unique<AppleCaptionBackend>();
       auto query = std::async(std::launch::async,[&] {
         return apple_->capabilities(language == "en" ? "en-US" : language);
@@ -1305,6 +1306,7 @@ void CaptionService::run(
         fail(error);
         return false;
       }
+      if (!request.tools.better_model.empty()) return true;
       if (language != "en" && captionModelIsEnglishOnly(request.tools.model)) {
         fail("The caption model in this copy of WAM knows only English. Reinstall "
              "WAM for captions in " + captionLanguageName(language) + ".");
@@ -1427,7 +1429,16 @@ void CaptionService::run(
       std::lock_guard lock(status_mutex_);
       audio_seconds_ = static_cast<double>(fs::file_size(*wav)) / (16000 * 2);
     }
-    WhisperCaptionBackend whisperBackend(request.tools,request.options);
+    auto whisper_tools = request.tools;
+    auto whisper_options = request.options;
+    if (const auto &better = request.tools.better_model; !better.empty()) {
+      whisper_tools.model = better;
+      // It takes longer to load, and longer over each half minute of sound.
+      whisper_options.gpu_watchdog_ms *= 4;
+    } else if (language == "yue") {
+      whisper_options.language = "zh"; // All the base model knows of Cantonese.
+    }
+    WhisperCaptionBackend whisperBackend(whisper_tools,whisper_options);
     CaptionBackend& backend = useApple ? *apple_ : static_cast<CaptionBackend&>(whisperBackend);
     if (!useApple) { auto ready = backend.prepare(false, {}); ready.get(); }
     auto operation = backend.start(*wav,*staged_srt,events);
@@ -1495,6 +1506,7 @@ void CaptionService::run(
         RemoveFileOnExit remove_ignored(*ignored);
         auto options = request.options;
         options.translate = true;
+        if (language == "yue") options.language = "zh";
         WhisperCaptionBackend whisper(request.tools, options);
         CaptionBackendEvents heard;
         heard.segment = [&](CaptionSegment segment) {
