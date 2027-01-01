@@ -13,7 +13,7 @@ private final class Box<Value>: @unchecked Sendable { var value: Value? }
 
 // Runs `body` while the calling worker waits. After a cancel it is told to stop
 // and not waited for.
-private func wait<Value>(_ cancelled: () -> Bool = { false }, _ body: @escaping @Sendable () async -> Value) -> Value? {
+private func wait<Value>(_ cancelled: () -> Bool, _ body: @escaping @Sendable () async -> Value) -> Value? {
     let done = DispatchSemaphore(value: 0), box = Box<Value>()
     let task = Task.detached { box.value = await body(); done.signal() }
     while done.wait(timeout: .now() + .milliseconds(20)) == .timedOut {
@@ -28,7 +28,9 @@ private func language(_ code: UnsafePointer<CChar>) -> Locale.Language { .init(i
 public func readiness(_ from: UnsafePointer<CChar>, _ to: UnsafePointer<CChar>) -> Int32 {
     guard #available(macOS 26, *) else { return 0 }
     let source = language(from), target = language(to)
-    switch wait({ false }, { await LanguageAvailability().status(from: source, to: target) }) {
+    // A lookup; a system service that hangs must not hang the caller.
+    let deadline = Date(timeIntervalSinceNow: 10)
+    switch wait({ Date() > deadline }, { await LanguageAvailability().status(from: source, to: target) }) {
     case .installed: return 2
     case .supported: return 1
     default: return 0

@@ -1011,13 +1011,14 @@ std::optional<bool> CaptionService::ask(CaptionStage question, std::string messa
 std::string CaptionService::prepareTranslator(const CaptionRequest &request, const std::string &from,
                                               const detail::CancellationFlag &cancellation) {
   const auto source = captionLanguageName(from), target = captionLanguageName(request.translate_to);
+  // Speech can always go into English, through Whisper; text cannot.
   const auto never = source + " cannot be translated into " + target +
-                     (baseLanguage(request.translate_to) == "en" ? "." : ", only into English.");
+                     (request.subtitles || baseLanguage(request.translate_to) == "en" ? "." : ", only into English.");
   if (!request.translator || !appleTranslates(from)) return never;
   auto readiness = request.translator->readiness(from, request.translate_to);
   if (readiness == Translator::Readiness::NeedsDownload && !cancellation.requested()) {
     // Whisper can translate into English instead, so that is asked only once.
-    const bool optional = baseLanguage(request.translate_to) == "en";
+    const bool optional = !request.subtitles && baseLanguage(request.translate_to) == "en";
     if (!optional || !pack_asked_) {
       {
         std::lock_guard lock(status_mutex_);

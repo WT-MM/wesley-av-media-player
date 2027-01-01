@@ -485,6 +485,9 @@ void translation(const fs::path &directory, const fs::path &ffmpeg, const fs::pa
          "subtitles are translated without a file");
   expect(existing({{5, 9, "?"}}, "auto").error.find("language") != std::string::npos, "an unknown language is an error");
   expect(existing(spanish, "de").error.find("already in German") != std::string::npos, "German is not translated into German");
+  const auto swahili_text = existing(spanish, "sw").error;
+  expect(swahili_text.find("Swahili") != std::string::npos && swahili_text.find("English") == std::string::npos,
+         "text has no way into English: " + swahili_text);
   expect(existing({}, "es").error.find("could not be read") != std::string::npos, "the reason is passed on");
   translator->ready = Readiness::NeedsDownload;
   expect(existing(spanish, "es").error.find("Translation Languages") != std::string::npos, "a missing language is an error");

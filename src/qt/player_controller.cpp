@@ -1989,7 +1989,8 @@ void PlayerController::refreshSubtitleSources() {
   } else if (same_media && previous_source.origin != SubtitleSources::Origin::Embedded) {
     int id = SubtitleSources::kOffId;
     for (const auto &track : subtitles_->sources())
-      if (track.origin == previous_source.origin && track.filePath == previous_source.filePath)
+      if (track.origin == previous_source.origin && track.filePath == previous_source.filePath &&
+          track.generatedKey == previous_source.generatedKey)
         id = track.id;
     applySubtitleTrack(id);
   } else if (previousEmbedded >= 0) {

@@ -60,7 +60,7 @@ public:
         *static_cast<std::string *>(context) = code;
       });
     // "zh-Hans" is the list's "zh"; "zh-Hant" its "zh-TW".
-    return language == "zh-Hant" ? "zh-TW" : language.substr(0, language.find('-'));
+    return language == "zh-Hant" ? "zh-TW" : language == "nb" ? "no" : language.substr(0, language.find('-'));
   }
 
   Result translate(const std::vector<std::string> &texts, const std::string &from,

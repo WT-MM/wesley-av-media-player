@@ -323,7 +323,7 @@ void translatedSubtitles() {
   auto &tracks = Access::subtitles(controller);
   const auto none = controller.translationObstacle();
   expect(!none.isEmpty(), "there is nothing to translate yet");
-  const int original = tracks.updateGenerated(900, {}, "Dialogue", "spa",
+  const int original = tracks.updateGenerated(900, scene.root / "first.es.srt", "Dialogue", "spa",
       std::make_shared<const Cues>(Cues{{0, 2'000'000'000, "Hola."}}));
   controller.selectSubtitleTrack(original);
   expect(controller.translationObstacle().isEmpty(), "text can be translated");
@@ -338,6 +338,7 @@ void translatedSubtitles() {
              controller.activeSubtitleTrack() == trackId(controller, 1) && controller.subtitleText() == "es>de Hola.",
          "the translation is a track, and shows");
   expect(files() == before, "no file is written");
+  expect(controller.fileMemory().subtitle_file == "first.es.srt", "the next open shows what it was made from");
   controller.selectSubtitleTrack(original);
   translate();
   expect(controller.subtitleTracks().size() == 2 && controller.activeSubtitleTrack() == trackId(controller, 1),
