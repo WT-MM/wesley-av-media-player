@@ -53,22 +53,23 @@ Bytes picture(std::size_t number, bool key, std::size_t size = 900) {
   return unit;
 }
 
-// Pictures with a key frame every ten, one to a PES.
+// Pictures with a key frame every `gop`, one to a PES.
 struct Film {
+  std::size_t gop{10};
   ts::Mux mux;
   std::vector<Bytes> pictures;
   std::vector<std::size_t> starts;  // of the PES in the file
   Bytes file;
-  Film() { mux.tables(kPid, {{0x1B, kPid}}); }
+  explicit Film(std::size_t pictures = 10) : gop(pictures) { mux.tables(kPid, {{0x1B, kPid}}); }
 
   void show(std::size_t count, std::size_t size = 900) {
     for (std::size_t i = 0; i < count; ++i) {
       const std::size_t number = pictures.size();
-      pictures.push_back(picture(number, number % 10 == 0, size));
+      pictures.push_back(picture(number, number % gop == 0, size));
       const std::uint64_t pts = kFirst + number * kPicture;
       starts.push_back(file.size() + tables_);
       const Bytes pes = ts::pes(0xE0, pts, std::nullopt, pictures.back());
-      mux.write(kPid, pes, pts - 63'000, number % 10 == 0);
+      mux.write(kPid, pes, pts - 63'000, number % gop == 0);
       add(file, mux.take());
       tables_ = 0;
     }
@@ -221,15 +222,21 @@ void aWalkThatStartsAnywhereGivesWholePictures() {
   ts::Mux mux;
   std::vector<Bytes> pictures;
   Bytes stream;
+  std::vector<std::size_t> cuts;
   for (std::size_t i = 0; i < 12; ++i) {
     Bytes one = bytesOf({0, 0, 1, 0x06, 0x05, 0x01, 0xAA, 0x80, 0, 0, 1, 0x41, 0x88});  // SEI, slice
     one.resize(600 + i * 37, static_cast<std::byte>(0x20 + i));
     pictures.push_back(one);
+    // PES packets that begin inside a picture, and inside what comes before the
+    // slice: a walk that starts there finds the slice, and may not believe it.
+    for (const std::size_t at : {std::size_t{0}, std::size_t{4}, std::size_t{300}}) {
+      if (at != 0 || i == 0) cuts.push_back(stream.size() + at);
+    }
     add(stream, one);
   }
-  // PES packets of one size, as some segmenters cut them.
-  for (std::size_t at = 0; at < stream.size(); at += 500) {
-    mux.write(kPid, ts::pes(0xE0, kFirst + at, std::nullopt, std::span(stream).subspan(at, std::min<std::size_t>(500, stream.size() - at))));
+  cuts.push_back(stream.size());
+  for (std::size_t i = 0; i + 1 < cuts.size(); ++i) {
+    mux.write(kPid, ts::pes(0xE0, kFirst + i, std::nullopt, std::span(stream).subspan(cuts[i], cuts[i + 1] - cuts[i])));
   }
   ts::MemoryReader file(mux.take());
   UnitReader units(file, {0, 188, 0, false}, kPid, MediaCodec::H264);
@@ -396,9 +403,11 @@ class Faulty final : public SeekableByteReader {
     if (number == failIn) return false;
     if (badByte >= offset && badByte - offset < into.size()) return false;
     std::copy_n(bytes_.begin() + static_cast<std::ptrdiff_t>(offset), into.size(), into.begin());
+    bytes += into.size();
     return true;
   }
   int reads{0};
+  std::uint64_t bytes{0};
   int failIn{-1};
   int stopIn{-1};
   std::uint64_t badByte{UINT64_MAX};
@@ -413,7 +422,9 @@ void aCallCanBeMadeAgain() {
   Film film;
   film.show(200);  // four windows
   // With every packet sent twice, one of them is now and then in another window.
-  Bytes twice;
+  // A packet of nobody in front makes windows end between two that are equal.
+  Bytes twice = bytesOf({0x47, 0x1F, 0xFF, 0x10});
+  twice.resize(188, std::byte{0xFF});
   for (std::size_t at = 0; at < film.file.size(); at += 188) {
     for (int i = 0; i < 2; ++i) twice.insert(twice.end(), film.file.begin() + static_cast<std::ptrdiff_t>(at), film.file.begin() + static_cast<std::ptrdiff_t>(at + 188));
   }
@@ -500,7 +511,45 @@ void seeksReadLittle() {
     expect(start == at / 10 * 10 * static_cast<std::int64_t>(kPicture), "a seek lands on the last key frame before it");
   }
   std::printf("at most %d reads for a seek in %zu KB\n", most, film.file.size() / 1024);
-  expect(most <= 16, "a seek finds its place by the clock in a few reads");
+  expect(most <= 8, "a seek finds its place by the clock in a few reads");
+  // Far behind the end there is the last key frame, and no search for more.
+  file->reads = 0;
+  const auto behind = opened.asset->planGeneration({1'000'000, 1}, MediaSeekMode::Accurate);
+  expect(behind.plan && mediaTimeToTicks(behind.plan->actualDecodeStart, kTimestampHz, 1, TickRounding::Exact) == 2'490 * static_cast<std::int64_t>(kPicture) &&
+             file->reads <= 8,
+         "a target behind the end costs no more");
+
+  // A key frame every 40 seconds: going back to it reads nothing twice, and
+  // nothing far behind the target.
+  Film rare(1000);
+  rare.show(2500, 3000);
+  const auto slow = std::make_shared<Faulty>(rare.file);
+  const auto asset = prepareMpegTs(slow, "units.ts", {}).asset;
+  expect(asset != nullptr, "a film with few key frames opens");
+  if (!asset) return;
+  slow->bytes = 0;
+  const auto late = asset->planGeneration({1'900 * static_cast<std::int64_t>(kPicture), kTimestampHz}, MediaSeekMode::Accurate);
+  const auto start = late.plan ? mediaTimeToTicks(late.plan->actualDecodeStart, kTimestampHz, 1, TickRounding::Exact) : std::nullopt;
+  const std::uint64_t needed = rare.starts[1'900] - rare.starts[1'000];
+  expect(start == 1'000 * static_cast<std::int64_t>(kPicture), "a seek goes back as far as it must");
+  // It doubles its steps, so up to twice the way, and the clocks it looked at.
+  expect(slow->bytes < needed * 5 / 2, "and reads little more than lies between");
+  slow->bytes = 0;
+  static_cast<void>(asset->planGeneration({1'020 * static_cast<std::int64_t>(kPicture), kTimestampHz}, MediaSeekMode::Accurate));
+  expect(slow->bytes < (rare.starts[1'200] - rare.starts[1'000]), "a seek stops behind its target");
+}
+
+// A time stamp that is damaged does not end the search for the key frame.
+void oneWrongTimeEndsNoSearch() {
+  Film film(30);
+  film.show(200);
+  // The first of its five bytes, behind 4 of the packet, 8 of adaptation field
+  // and 9 of the PES header: three hours later.
+  film.file[film.starts[143] + 21] = std::byte{0x23};
+  const auto opened = prepareMpegTs(std::make_shared<ts::MemoryReader>(film.file), "units.ts", {});
+  const auto plan = opened.asset ? opened.asset->planGeneration({155 * static_cast<std::int64_t>(kPicture), kTimestampHz}, MediaSeekMode::Accurate) : MpegTsPlanOutcome{};
+  expect(plan.plan && mediaTimeToTicks(plan.plan->actualDecodeStart, kTimestampHz, 1, TickRounding::Exact) == 150 * static_cast<std::int64_t>(kPicture),
+         "a picture with a wrong time does not end a seek");
 }
 
 // Sound that the end of the file cuts off is not handed out.
@@ -538,6 +587,7 @@ int main() {
   decodersGetLengthsForStartCodes();
   aCallCanBeMadeAgain();
   seeksReadLittle();
+  oneWrongTimeEndsNoSearch();
   soundThatIsCutOffIsLeftOut();
   if (failures == 0) std::puts("transport stream units: all good");
   return failures == 0 ? 0 : 1;
