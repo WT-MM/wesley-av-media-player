@@ -295,6 +295,22 @@ void endsEarly() {
         expect(result.notice == result.status && result.status.find("The source may be") != std::string::npos,
                "and the sheet and a notice say so: " + what);
       }
+  // What is selected may be there all the same.
+  const fs::path ts = make("plain.ts", {"-i", clip.string(), "-c:v", "mpeg2video", "-c:a", "ac3"});
+  const fs::path seldom = directory / "seldom.srt";
+  std::ofstream(seldom) << "1\n00:00:01,000 --> 00:00:02,000\none\n\n2\n00:00:09,000 --> 00:00:10,000\ntwo\n";
+  const fs::path subtitled = make("subtitled.mkv", {"-i", clip.string(), "-i", seldom.string(), "-map",
+      "0", "-map", "1", "-c", "copy", "-c:s", "srt"});
+  for (const fs::path& whole : {clip, front, mkv, ts, subtitled})
+    for (const auto format : {ExportFormat::Mp4H264, ExportFormat::MkvCopy}) {
+      const Replaced result = replaceWith(zeroed(whole, 0.6, 1.0), 10.0, format, 5.0);
+      expect(result.saved && !result.kept && result.notice.empty() && near(result.length, 5.0, 0.2),
+             "a selection before the zeros is an ordinary export: " + whole.filename().string() + ": " +
+                 result.status + result.error);
+    }
+  const Replaced hole = replaceWith(zeroed(ts, 0.4, 0.7), 10.0, ExportFormat::MkvCopy);
+  expect(hole.saved && hole.kept && !hole.notice.empty(), "zeros inside a transport stream are noticed");
+
   // One spoiled packet is a blemish. Silence stored as it is is only zeros.
   std::string bytes = contents(front);
   bytes.replace(bytes.size() / 2, 200, 200, '\x5a');

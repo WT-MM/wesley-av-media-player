@@ -200,6 +200,7 @@ struct SourceLook {
   // well before it in a file that has nothing missing.
   bool reaches = false;
   bool empty = false;  // there is sound or picture that is only zeros
+  bool gap = false;    // for half a second or more there is neither
 };
 // `keyframes` lists only the picture's, which in an MP4 skips all the rest.
 SourceLook lookAtSource(const CancellationFlag& cancellation,

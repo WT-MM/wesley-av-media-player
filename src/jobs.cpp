@@ -1190,12 +1190,14 @@ detail::SourceLook detail::lookAtSource(const CancellationFlag& cancellation,
                            "copy", "-f", "framecrc", "-"});
   struct Track {
     double tick = 0.0;
-    bool compressed = false;  // sound or picture that is never only zeros
+    bool shown = false;       // sound or picture
+    bool compressed = false;  // and never only zeros
   };
   std::map<int, Track> tracks;
   std::string printed;
   SourceLook found;
   bool guessed = false, corrupt = false, past = false;
+  std::optional<double> covered;  // where the sound and picture so far end
   const auto read = [&](const std::string& line) {
     int stream = 0;
     long num = 0, den = 0;
@@ -1208,7 +1210,8 @@ detail::SourceLook detail::lookAtSource(const CancellationFlag& cancellation,
       if (den > 0) tracks[stream].tick = static_cast<double>(num) / den;
     } else if (std::sscanf(line.c_str(), "#media_type %d: %31s", &stream, word) == 2) {
       const std::string_view kind = word;
-      tracks[stream].compressed = kind == "video" || kind == "audio";
+      tracks[stream].shown = tracks[stream].compressed =
+          kind == "video" || kind == "audio";
     } else if (std::sscanf(line.c_str(), "#codec_id %d: %31s", &stream, word) == 2) {
       // Silence and black are zeros where nothing is compressed.
       const std::string_view codec = word;
@@ -1218,13 +1221,19 @@ detail::SourceLook detail::lookAtSource(const CancellationFlag& cancellation,
     } else if (std::sscanf(line.c_str(), "%d, %*d, %lld, %lld, %lu, %lx", &stream,
                            &pts, &length, &size, &sum) == 5) {
       const Track& track = tracks[stream];
+      const double start = static_cast<double>(pts) * track.tick;
+      const double end = static_cast<double>(pts + length) * track.tick;
       // This checksum starts at zero, and only zeros keep it there.
       if (track.compressed && size > 0 && sum == 0)
-        found.empty = true;
-      else if (static_cast<double>(pts + length) * track.tick >= seconds)
+        found.empty |= start < seconds;
+      else if (end >= seconds)
         found.reaches = true;
+      if (track.shown) {
+        found.gap |= covered && start > *covered + 0.5 && start < seconds;
+        covered = std::max(covered.value_or(end), end);
+      }
       // Tracks are stored up to a second or so apart.
-      past |= static_cast<double>(pts) * track.tick >= seconds + 2.0;
+      past |= start >= seconds + 2.0;
     } else {
       const auto says = [&](const char* text) {
         return line.find(text) != std::string::npos;
@@ -1450,8 +1459,11 @@ int runExport(const detail::CancellationFlag& cancellation,
     found.unreadable = shorter || expected <= 0.0;
   } else if (expected > 0.0) {
     // Zeros where data belongs, left by a download that reserved its full size
-    // first. Matroska and transport streams stumble over them.
-    found.empty = logged("] 0x00 at pos ") || logged("could not find sync byte");
+    // first. Matroska and transport streams stumble over them, selected or
+    // not, and have a gap there.
+    if (logged("] 0x00 at pos ") || logged("could not find sync byte"))
+      found.empty = detail::lookAtSource(cancellation, ffmpeg, options.input,
+                                         options.in_seconds, nearly).gap;
     // An MP4's index leads straight to them: decoding fails there, and a copy
     // takes them along without a word.
     const bool listed = (copy && source.indexed) ||
