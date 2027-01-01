@@ -274,7 +274,7 @@ bool audioDescriptor(const LibavformatCursor::Stream& stream, MediaTrackDescript
 }
 bool audioPacket(LibavformatCursor::Packet& packet, const MediaTrackDescriptor& track,
                  MediaTime origin, MediaTime demuxOrigin, MediaTime quantum, std::uint64_t ordinal, std::uint32_t& frames,
-                 bool& tail, std::string& error, const AacPacketTimeline::Packet* proof = nullptr) {
+                 bool& tail, std::string& error, std::optional<AacPacketTimeline::Packet> proof = {}) {
   if(track.codec==MediaCodec::Opus && (packet.bytes.empty() || (std::to_integer<unsigned>(packet.bytes.front())>>3)<16)) {
     error="LibavformatOpusModeUnqualified";return false;
   }
@@ -302,7 +302,7 @@ bool audioPacket(LibavformatCursor::Packet& packet, const MediaTrackDescriptor& 
     error="LibavformatAudioTimingUnproven: aac";return false;
   }
   const bool onGrid = track.codec == MediaCodec::Aac || track.codec == MediaCodec::Wma2
-      ? proof != nullptr
+      ? proof.has_value()
       : quantum.valid() && quantum.value>0 && residual*quantum.timescale>=-bound && residual*quantum.timescale<=bound;
   if (!onGrid && track.codec==MediaCodec::Aac) {
     error="AacPacketTimelineDiscontinuity: packet residual exceeds 256 samples";return false;
@@ -507,10 +507,12 @@ struct LibavformatMediaSource::Impl final
     const auto* track=packetTrack(packet.stream);
     if(!track || !track->audio)return true;
     auto frames=context->audioPacketFrames;
-    const auto* proof=context->packetTimeline ? context->packetTimeline->find(packet.pts) : nullptr;
-    if (context->packetTimeline && (!proof || audioOrdinal >= context->packetTimeline->packets().size() ||
-        proof != &context->packetTimeline->packets()[audioOrdinal])) {
-      error="LibavformatAudioPacketSequenceChanged";return false;
+    std::optional<AacPacketTimeline::Packet> proof;
+    if (context->packetTimeline) {
+      if (context->packetTimeline->find(packet.pts) != audioOrdinal) {
+        error="LibavformatAudioPacketSequenceChanged";return false;
+      }
+      proof = context->packetTimeline->packet(audioOrdinal);
     }
     return audioPacket(packet,*track,context->audioOrigin,context->audioDemuxOrigin,context->audioQuantum,audioOrdinal++,frames,audioTail,error,proof);
   }
@@ -773,7 +775,7 @@ struct LibavformatMediaSource::Impl final
         }
       }
       if(!audioPacket(packet,audioTrack,audioOrigin,context->audioDemuxOrigin,context->audioQuantum,audioPackets++,audioFrames,audioTail,error,
-          context->packetTimeline ? &context->packetTimeline->packets().back() : nullptr))return nullptr;
+          context->packetTimeline ? std::optional(context->packetTimeline->back()) : std::nullopt))return nullptr;
       audioTrack.audio->framesPerPacket=audioFrames;
     }
     const auto packetEnd = media::addMediaTime(packet.pts, packet.duration);
@@ -821,7 +823,7 @@ struct LibavformatMediaSource::Impl final
       error="LibavformatAudioTimingUnproven: wmav2 superframe counts disagree with packet times";return nullptr;
     }
     // The final payload also states the decoder's end-of-stream overlap frame.
-    const auto& last=context->packetTimeline->packets().back();
+    const auto last=context->packetTimeline->back();
     if (last.start+last.duration>INT64_MAX-wma->frameLength) {error="LibavformatAudioEndUnrepresentable";return nullptr;}
     context->packetTimeline->extendLast(wma->frameLength);
     // The largest payload is the packet grid the shared seek preroll (two
@@ -829,12 +831,12 @@ struct LibavformatMediaSource::Impl final
     // payload states at least two frames, and the final payload with its
     // overlap frame at least two.
     std::int64_t largest=0;
-    for (const auto& packet : context->packetTimeline->packets()) largest=std::max(largest,packet.duration);
+    for (std::size_t i=0;i<context->packetTimeline->size();++i) largest=std::max(largest,context->packetTimeline->packet(i).duration);
     audioFrames=static_cast<std::uint32_t>(largest);
     audioTrack.audio->framesPerPacket=audioFrames;
   }
   if (context->packetTimeline) {
-    const auto& last = context->packetTimeline->packets().back();
+    const auto last = context->packetTimeline->back();
     const MediaTime provedEnd{last.start+last.duration+context->audioOrigin.value-context->audioDemuxOrigin.value,
                              context->audioOrigin.timescale};
     if (wma || compareMediaTime(provedEnd,audioEnd)==MediaTimeOrder::Less) audioEnd=provedEnd;
@@ -849,7 +851,7 @@ struct LibavformatMediaSource::Impl final
     }
   }
   if (aacProvedEnd && compareMediaTime(audioEnd,*aacProvedEnd)!=MediaTimeOrder::Equal) {
-    error="LibavformatAudioTimingUnproven: aac endpoint " + std::to_string(audioEnd.value) + "/" + std::to_string(audioEnd.timescale) + " tail=" + std::to_string(context->packetTimeline->packets().back().start) + "+" + std::to_string(context->packetTimeline->packets().back().duration) + " shift=" + std::to_string(context->audioOrigin.value-context->audioDemuxOrigin.value) + " versus " + std::to_string(aacProvedEnd->value) + "/" + std::to_string(aacProvedEnd->timescale);return nullptr;
+    error="LibavformatAudioTimingUnproven: aac endpoint " + std::to_string(audioEnd.value) + "/" + std::to_string(audioEnd.timescale) + " tail=" + std::to_string(context->packetTimeline->back().start) + "+" + std::to_string(context->packetTimeline->back().duration) + " shift=" + std::to_string(context->audioOrigin.value-context->audioDemuxOrigin.value) + " versus " + std::to_string(aacProvedEnd->value) + "/" + std::to_string(aacProvedEnd->timescale);return nullptr;
   }
   if (context->videoDurationFromNextPacket) {
     const auto& videoStream = reader->cursor.stream(*video);
@@ -900,7 +902,7 @@ struct LibavformatMediaSource::Impl final
       const auto targetIndex=context->packetTimeline->indexAtFrame(demuxFrame);
       const auto index=std::min(targetIndex > kAacSeekBackoffPackets ? targetIndex-kAacSeekBackoffPackets : 0,
           context->packetTimeline->indexAtFrame(demuxFrame-2*preroll));
-      seekTime=context->packetTimeline->packets()[index].observed;
+      seekTime=context->packetTimeline->seekStamp(index);
     } else if(demuxFrame-2*preroll>demuxOrigin.value) {
       const auto ordinal=(demuxFrame-2*preroll-demuxOrigin.value)/packetFrames;
       seekTime={demuxOrigin.value+ordinal*packetFrames,demuxOrigin.timescale};
@@ -918,9 +920,9 @@ struct LibavformatMediaSource::Impl final
         if(packet.stream==*context->audioStream)break;
       }
       if(context->packetTimeline) {
-        const auto* proof=context->packetTimeline->find(packet.pts);
-        if (!proof) {error="LibavformatAudioSeekOrdinal";return false;}
-        audioOrdinal=static_cast<std::uint64_t>(proof-context->packetTimeline->packets().data());
+        const auto found=context->packetTimeline->find(packet.pts);
+        if (!found) {error="LibavformatAudioSeekOrdinal";return false;}
+        audioOrdinal=*found;
       } else {
         // The nearest ordinal on the constant grid; normalize then holds the
         // packet to within one container tick of it.
