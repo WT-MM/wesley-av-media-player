@@ -1,0 +1,225 @@
+{
+ "film": "2.00 GB, 2 h, 1,400 captions",
+ "rows": [
+  {
+   "side": "new",
+   "source": "memory",
+   "turn": 0,
+   "ms": 340.74,
+   "minstr": 2436.473,
+   "load": 16.9,
+   "resident": 1.0,
+   "disk_mb": 0,
+   "at": "2027-01-01 08:31:58"
+  },
+  {
+   "side": "old",
+   "source": "memory",
+   "turn": 0,
+   "ms": 2202.438,
+   "minstr": 26588.275,
+   "load": 16.9,
+   "resident": 1.0,
+   "disk_mb": 0,
+   "at": "2027-01-01 08:32:00"
+  },
+  {
+   "side": "new",
+   "source": "disk",
+   "turn": 0,
+   "ms": 4720.815,
+   "minstr": 4974.439,
+   "load": 16.9,
+   "resident": 0.0,
+   "disk_mb": 1928,
+   "at": "2027-01-01 08:32:05"
+  },
+  {
+   "side": "old",
+   "source": "disk",
+   "turn": 0,
+   "ms": 25521.456,
+   "minstr": 39007.234,
+   "load": 16.3,
+   "resident": 0.0,
+   "disk_mb": 3192,
+   "at": "2027-01-01 08:32:31"
+  },
+  {
+   "side": "old",
+   "source": "memory",
+   "turn": 1,
+   "ms": 2207.233,
+   "minstr": 26583.894,
+   "load": 17.7,
+   "resident": 1.0,
+   "disk_mb": 0,
+   "at": "2027-01-01 08:32:35"
+  },
+  {
+   "side": "new",
+   "source": "memory",
+   "turn": 1,
+   "ms": 302.647,
+   "minstr": 2434.02,
+   "load": 17.7,
+   "resident": 1.0,
+   "disk_mb": 1,
+   "at": "2027-01-01 08:32:35"
+  },
+  {
+   "side": "old",
+   "source": "disk",
+   "turn": 1,
+   "ms": 19357.477,
+   "minstr": 36170.546,
+   "load": 17.7,
+   "resident": 0.0,
+   "disk_mb": 2454,
+   "at": "2027-01-01 08:32:55"
+  },
+  {
+   "side": "new",
+   "source": "disk",
+   "turn": 1,
+   "ms": 5105.782,
+   "minstr": 4976.906,
+   "load": 17.3,
+   "resident": 0.0,
+   "disk_mb": 1929,
+   "at": "2027-01-01 08:33:00"
+  },
+  {
+   "side": "new",
+   "source": "memory",
+   "turn": 2,
+   "ms": 288.249,
+   "minstr": 2430.598,
+   "load": 16.4,
+   "resident": 1.0,
+   "disk_mb": 0,
+   "at": "2027-01-01 08:33:00"
+  },
+  {
+   "side": "old",
+   "source": "memory",
+   "turn": 2,
+   "ms": 2133.016,
+   "minstr": 26574.997,
+   "load": 16.4,
+   "resident": 1.0,
+   "disk_mb": 0,
+   "at": "2027-01-01 08:33:03"
+  },
+  {
+   "side": "new",
+   "source": "disk",
+   "turn": 2,
+   "ms": 4835.676,
+   "minstr": 5017.084,
+   "load": 16.1,
+   "resident": 0.0,
+   "disk_mb": 1928,
+   "at": "2027-01-01 08:33:08"
+  },
+  {
+   "side": "old",
+   "source": "disk",
+   "turn": 2,
+   "ms": 18311.713,
+   "minstr": 35003.261,
+   "load": 15.7,
+   "resident": 0.0,
+   "disk_mb": 2109,
+   "at": "2027-01-01 08:33:26"
+  },
+  {
+   "side": "old",
+   "source": "memory",
+   "turn": 3,
+   "ms": 2444.228,
+   "minstr": 26592.745,
+   "load": 18.0,
+   "resident": 1.0,
+   "disk_mb": 0,
+   "at": "2027-01-01 08:33:29"
+  },
+  {
+   "side": "new",
+   "source": "memory",
+   "turn": 3,
+   "ms": 358.455,
+   "minstr": 2443.307,
+   "load": 18.0,
+   "resident": 1.0,
+   "disk_mb": 1,
+   "at": "2027-01-01 08:33:30"
+  },
+  {
+   "side": "old",
+   "source": "disk",
+   "turn": 3,
+   "ms": 28819.949,
+   "minstr": 39234.627,
+   "load": 18.0,
+   "resident": 0.0,
+   "disk_mb": 3202,
+   "at": "2027-01-01 08:33:59"
+  },
+  {
+   "side": "new",
+   "source": "disk",
+   "turn": 3,
+   "ms": 5531.308,
+   "minstr": 5112.744,
+   "load": 15.2,
+   "resident": 0.0,
+   "disk_mb": 1929,
+   "at": "2027-01-01 08:34:05"
+  },
+  {
+   "side": "new",
+   "source": "memory",
+   "turn": 4,
+   "ms": 327.352,
+   "minstr": 2437.163,
+   "load": 14.7,
+   "resident": 1.0,
+   "disk_mb": 0,
+   "at": "2027-01-01 08:34:05"
+  },
+  {
+   "side": "old",
+   "source": "memory",
+   "turn": 4,
+   "ms": 2472.628,
+   "minstr": 26589.461,
+   "load": 14.7,
+   "resident": 1.0,
+   "disk_mb": 0,
+   "at": "2027-01-01 08:34:08"
+  },
+  {
+   "side": "new",
+   "source": "disk",
+   "turn": 4,
+   "ms": 9400.854,
+   "minstr": 5029.696,
+   "load": 14.9,
+   "resident": 0.0,
+   "disk_mb": 1928,
+   "at": "2027-01-01 08:34:18"
+  },
+  {
+   "side": "old",
+   "source": "disk",
+   "turn": 4,
+   "ms": 16257.37,
+   "minstr": 33676.622,
+   "load": 14.8,
+   "resident": 0.0,
+   "disk_mb": 1812,
+   "at": "2027-01-01 08:34:34"
+  }
+ ]
+}
