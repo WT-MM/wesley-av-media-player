@@ -204,8 +204,9 @@ class MatroskaPreparedAsset final
   [[nodiscard]] std::unique_ptr<MatroskaCursor>
   makeAudioCursor(const MatroskaGenerationPlan& plan) const noexcept;
 
-  // Copies the exact concatenation of ranges. Reads are split into at most
-  // 64 KiB and cancellation/file-identity checks bracket every read.
+  // Copies the exact concatenation of ranges, in reads of at most 64 KiB with a
+  // look at the cancellation between them. True only if the file is still the
+  // one that was opened, which also vouches for the sample that named the ranges.
   [[nodiscard]] bool copyRanges(
       std::span<const FrameRange> ranges, std::span<std::byte> destination,
       CancellationToken cancellation = {},

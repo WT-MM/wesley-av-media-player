@@ -336,9 +336,13 @@ struct AssetState {
   std::vector<MatroskaClusterIndexEntry> clusters;
   std::vector<MatroskaCueIndexEntry> cues;
 
+  [[nodiscard]] bool sameSize() const noexcept {
+    return reader->size() == readerSize;
+  }
+  // Asks the file system. What was read before a yes is from the file that was
+  // opened, so this belongs after a read; before one it proves nothing more.
   [[nodiscard]] bool unchanged() const noexcept {
-    return reader != nullptr && reader->size() == readerSize &&
-           (localReader == nullptr || localReader->unchanged());
+    return sameSize() && (localReader == nullptr || localReader->unchanged());
   }
 };
 
@@ -2832,8 +2836,9 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
     if (cancellation.cancelled()) {
       return MatroskaCursorCancelled{};
     }
+    // A sample says where bytes are, and is checked when they are copied.
     const AssetState& state = *impl_->state;
-    if (!state.unchanged()) {
+    if (!state.sameSize()) {
       return MatroskaCursorFailure{MediaRefusalClass::FileChanged,
                                    "Matroska file changed"};
     }
@@ -3616,7 +3621,7 @@ bool MatroskaPreparedAsset::copyRanges(
     *error = MediaRefusalClass::None;
   }
   const AssetState& state = *impl_->state;
-  if (!state.unchanged()) {
+  if (!state.sameSize()) {
     if (error != nullptr) {
       *error = MediaRefusalClass::FileChanged;
     }
@@ -3657,9 +3662,8 @@ bool MatroskaPreparedAsset::copyRanges(
               sourceOffset,
               destination.subspan(destinationOffset, amount))) {
         if (error != nullptr) {
-          *error = state.reader->size() == state.readerSize
-                       ? MediaRefusalClass::Io
-                       : MediaRefusalClass::FileChanged;
+          *error = state.unchanged() ? MediaRefusalClass::Io
+                                     : MediaRefusalClass::FileChanged;
         }
         return false;
       }
@@ -3668,13 +3672,8 @@ bool MatroskaPreparedAsset::copyRanges(
       remaining -= amount;
     }
   }
-  // File identity brackets the whole copy rather than each 64 KiB chunk. The
-  // destination is only ever reported complete when the retained identity held
-  // from before the first read to after the last one, so a mid-copy
-  // substitution is still caught here before this function returns true.
-  // Checking per chunk would cost extra fstat calls per 64 KiB read and would
-  // only make a doomed copy abandon sooner; it would never make a returned
-  // buffer more trustworthy.
+  // Once, after the last read: the identity is compared with the one at open,
+  // so a file that was replaced or written to at any time since is caught here.
   if (!state.unchanged()) {
     if (error != nullptr) {
       *error = MediaRefusalClass::FileChanged;

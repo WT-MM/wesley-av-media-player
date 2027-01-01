@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <atomic>
 #include <bit>
 #include <cerrno>
@@ -4173,8 +4174,25 @@ void testLocalFilePreparation() {
            "the local-file asset plans a mid-stream key-frame seek");
     if (plan.plan) {
       auto cursor = outcome.asset->makeVideoCursor(*plan.plan);
-      expect(cursor != nullptr && sampleOf(cursor->readNext()) != nullptr,
+      const auto read = cursor ? cursor->readNext()
+                               : MatroskaCursorReadResult{MatroskaCursorEnd{}};
+      const auto* sample = std::get_if<MatroskaCompressedSample>(&read);
+      expect(sample != nullptr,
              "the local-file asset emits its planned video sample");
+      if (sample != nullptr) {
+        const std::span frame(sample->frames.data(), 1);
+        std::vector<std::byte> bytes(sample->aggregateBytes);
+        MediaRefusalClass error = MediaRefusalClass::None;
+        expect(outcome.asset->copyRanges(frame, bytes, {}, &error),
+               "its frame is copied while the file is the one that was opened");
+        const auto written = std::filesystem::last_write_time(localPath);
+        std::filesystem::last_write_time(localPath,
+                                         written + std::chrono::seconds(2));
+        expect(!outcome.asset->copyRanges(frame, bytes, {}, &error) &&
+                   error == MediaRefusalClass::FileChanged,
+               "a sample of a file that was written to since is not handed out");
+        std::filesystem::last_write_time(localPath, written);
+      }
     }
     const int appender = ::open(path.data(), O_WRONLY | O_APPEND);
     if (appender >= 0) {
