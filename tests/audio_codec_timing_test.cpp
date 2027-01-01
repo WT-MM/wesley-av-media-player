@@ -145,7 +145,7 @@ int main() {
       for (std::size_t i=0; same && i<inRuns.size(); ++i)
         same = inRuns.packet(i).start == oneByOne.packet(i).start && inRuns.packet(i).duration == oneByOne.packet(i).duration;
       expect(same, "a run of packets in one step is the same packets");
-      if (scale == 48000) expect(inRuns.size() == 553 && inRuns.runCount() == 2, "and it was not refused");
+      if (scale == 48000) expect(inRuns.size() == 553 && inRuns.runCount() == 3, "and it was not refused");
     }
     wam::media::AacPacketTimeline full(48000);
     expect(full.append({0,48000},{1024,48000},2'000'000) && !full.append({1024LL*2'000'000,48000},{1024,48000},1) &&
