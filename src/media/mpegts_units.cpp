@@ -88,6 +88,7 @@ void UnitReader::start(std::uint64_t offset, std::optional<std::uint32_t> skip,
   end_ = end;
   ended_ = over_ = clockRestarts_ = false;
   counter_.reset();
+  payload_ = {};
   carrying_ = Carrying::Nothing;
   pts_ = dts_ = TimestampUnwrapper{};
   pts_.seedNear(expected);
