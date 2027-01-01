@@ -695,7 +695,7 @@ elif case == 'loops':
         remembered(0, 1.2, 0)
         _, reports, _ = run(f'{case}-{route}-start', clip, 'report@3500,key:0:L@1,report@100,'
                             f'action:0:seekToStart@1,gototime:0:1@200,action:0:loopEnd@700,report@1,load:0:{folder}/next.mp4@300,'
-                            f'await:0:playing@1,report@1500,load:0:{clip}@1,await:0:playing@1,report@3000', ms=16500, home=home)
+                            f'await:0:playing@1,report@1500,load:0:{clip}@1,await:0:settled@1,report@3500,quit@1', ms=60000, home=home)
         start, cleared, again, other, back = loops(reports)
         check(start['a'] == 0 and start['pos'] < 1.3, f'{route}: a loop from the start of the file wraps: {start}')
         check(cleared['a'] < 0, f'{route}: L clears it')
@@ -705,7 +705,7 @@ elif case == 'loops':
         check(filed() == [f"0 {again['b']}"] or abs(float(filed()[0].split()[1]) - again['b']) < 1e-3, f'{route}: saved: {filed()}')
         # Opened past its end, a remembered loop holds nobody.
         remembered(3, 5, 9)
-        _, reports, _ = run(f'{case}-{route}-past', clip, 'await:0:playing@1,report@2500', ms=6500, home=home)
+        _, reports, _ = run(f'{case}-{route}-past', clip, 'await:0:playing@1,report@2500,quit@1', ms=60000, home=home)
         check(loops(reports)[-1]['b'] == 5 and windows(reports)[-1]['pos'] > 10,
               f'{route}: a position past the loop plays on: {windows(reports)[-1]["pos"]}')
         # The subtitle line on screen, 0.5 s later than its file says.
