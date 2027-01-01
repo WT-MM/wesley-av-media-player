@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstring>
 #include <limits>
 
 namespace wam::media::matroska {
@@ -184,8 +185,7 @@ struct ClusterWalk::Step {
     const auto window = std::span(walk.window_);
     const std::uint64_t from = std::min(at - walk.base_, walk.present_);
     walk.present_ -= from;
-    std::copy_n(window.begin() + static_cast<std::ptrdiff_t>(from),
-                walk.present_, window.begin());
+    std::memmove(window.data(), window.data() + from, walk.present_);
     walk.base_ = at;
     const std::uint64_t need = at + count;
     std::uint64_t ahead = std::min((0 - need) % kPage, walk.stop_ - need);
