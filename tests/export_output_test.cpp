@@ -1228,6 +1228,30 @@ void onGpu() {
            std::string("made again in memory after ") + what + ": " + routes() + result.message);
   }
 
+  // FFmpeg could hang when its video encoder reached Out before the source had
+  // been decoded to the end: nearly every time on the GPU, now and then off it.
+  options.in_seconds = 0.21;
+  options.out_seconds = 2.5;
+  options.speed = 4.0;
+  options.stall_limit = std::chrono::seconds(10);
+  for (int i = 0; i < 4; ++i) {
+    const Result result = finish(tool(""), options);
+    expect(result.succeeded && routes() == "gpu " && near(duration(options.output), 2.29 / 4, 0.05),
+           "a short part at speed ends, on the GPU: " + routes() + result.message);
+  }
+  options.input = make("old.mpg", {"-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=3", "-f", "lavfi", "-i",
+      "sine=f=440:r=48000:d=3", "-c:v", "mpeg2video", "-q:v", "4", "-c:a", "mp2"});
+  options.in_seconds = 0.0;
+  options.out_seconds = 3.0;
+  options.speed = 8.0;
+  for (int i = 0; i < 4; ++i) {
+    const Result result = finish(tool(""), options);
+    expect(result.succeeded && routes() == "memory ", "and off it: " + routes() + result.message);
+  }
+  options = {};
+  options.output = directory / "out.mp4";
+  options.out_seconds = 3.0;
+
   // What a file says about its own picture is not done on the GPU.
   options.input = directory / "turned.mp4";
   require(run(ffmpeg, {"-v", "error", "-nostdin", "-y", "-display_rotation", "90", "-i",

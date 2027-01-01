@@ -373,9 +373,8 @@ int main(int argc, char** argv) {
                has(line(wam::ExportFormat::Mp4H264), "-map_chapters 1"),
            "chapters come cut already");
     source.chapters.reset();
-    expect(!has(line(wam::ExportFormat::Mp4H264), "hwaccel") &&
-               has(line(wam::ExportFormat::Mp4H264), "-t 6 -c:v"),
-           "chapters nobody could list are cut by -t, without the GPU");
+    expect(has(line(wam::ExportFormat::Mp4H264), "-t 6 -c:v"),
+           "chapters nobody could list are cut by -t");
     source.chapters = "";
     for (const auto format : {wam::ExportFormat::WebmVp9, wam::ExportFormat::Gif})
       expect(!has(line(format), "hwaccel") && !has(line(format), "_vt"),

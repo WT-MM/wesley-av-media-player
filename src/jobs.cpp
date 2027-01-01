@@ -925,7 +925,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   const double speed = std::clamp(o.speed, 0.0625, 16.0);
   const bool copy = exportUsesStreamCopy(o);
   const bool gif = o.format == ExportFormat::Gif;
-  const bool gpu = source.gpu && source.chapters && encodesOnGpu(o);
+  const bool gpu = source.gpu && encodesOnGpu(o);
   ProcessCommand command;
   command.executable = ffmpeg;
   auto& args = command.arguments;
@@ -1655,9 +1655,13 @@ int runExport(const detail::CancellationFlag& cancellation,
       std::string listed;
       runProcessCommand(cancellation, chaptersProcess(ffmpeg, options, source),
                         &listed);
-      // Without an answer the usual -t has to cut them.
-      if (listed.starts_with(";FFMETADATA")) source.chapters = std::move(listed);
-      else source.chapters.reset();
+      if (listed.starts_with(";FFMETADATA")) {
+        source.chapters = std::move(listed);
+      } else {
+        // The usual -t has to cut them, and that is no good on the GPU.
+        source.chapters.reset();
+        source.gpu = false;
+      }
     }
   }
   const auto attempt = [&] {
