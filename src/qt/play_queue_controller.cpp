@@ -43,16 +43,11 @@ PlayQueueController::PlayQueueController(PlayerController &player,
                                          const AppSettings &settings,
                                          QObject *parent)
     : QObject(parent), player_(player), settings_(settings) {
-  // First connection, so QML reading `revision` on `changed` sees the new one.
-  connect(this, &PlayQueueController::changed, this, [this] {
-    ++revision_;
-    syncRepeat();
-  });
   connect(&settings_, &AppSettings::atEndChosen, this, [this] {
     chosen_repeat_.reset();
-    emit changed();
+    publish();
   });
-  syncRepeat();
+  publish();
   connect(&player_, &PlayerController::sourceChanged, this,
           &PlayQueueController::followSource);
   connect(&player_, &PlayerController::endReached, this,
@@ -78,13 +73,15 @@ void PlayQueueController::setRepeatMode(int mode) {
     return;
   provisional_ = false;
   chosen_repeat_ = static_cast<::wam::RepeatMode>(mode);
-  emit changed();
+  publish();
 }
 
-void PlayQueueController::syncRepeat() {
+void PlayQueueController::publish() {
   const bool loop = ::wam::atEnd(settings_.atEnd()) == ::wam::AtEnd::Loop &&
                     !(explicit_ && queue_.size() > 1);
   queue_.setRepeat(chosen_repeat_.value_or(loop ? ::wam::RepeatMode::One : ::wam::RepeatMode::Off));
+  ++revision_;
+  emit changed();
 }
 
 QString PlayQueueController::titleAt(int index) const {
@@ -110,7 +107,7 @@ void PlayQueueController::followSource() {
     return;
   if (const int index = queue_.indexOf(entry); index >= 0) {
     queue_.jumpTo(index);
-    emit changed();
+    publish();
     return;
   }
   // A file from outside the queue becomes the queue; its folder follows.
@@ -119,7 +116,7 @@ void PlayQueueController::followSource() {
   dropped_subtitles_.clear();
   ++scan_generation_;
   queue_.replace({entry}, 0);
-  emit changed();
+  publish();
   if (source.isLocalFile() &&
       ::wam::isQueueableMediaName(QFileInfo(source.toLocalFile()).fileName().toStdString()))
     startScan(entry);
@@ -171,7 +168,7 @@ void PlayQueueController::adoptScan(quint64 generation, const std::string &path,
       index = static_cast<int>(i);
   const auto pending = std::exchange(eof_transport_revision_, {});
   queue_.replace(std::move(entries), index);
-  emit changed();
+  publish();
   if (pending == player_.transportRevision() && generation == scan_generation_ &&
       !player_.source().isEmpty() && entryFor(player_.source()) == path && canNext())
     finishEntry(player_.source());
@@ -200,7 +197,7 @@ void PlayQueueController::finishEntry(const QUrl &source) {
 bool PlayQueueController::playIndex(int index) {
   if (!queue_.jumpTo(index))
     return false;
-  emit changed();
+  publish();
   // The current index moves first, so a file that fails to open is still
   // the one Next File moves on from.
   return openCurrent();
@@ -311,7 +308,7 @@ void PlayQueueController::edited() {
   provisional_ = false;
   explicit_ = true;
   ++scan_generation_;
-  emit changed();
+  publish();
 }
 
 bool PlayQueueController::move(int from, int to) {
@@ -392,7 +389,7 @@ void PlayQueueController::addFolder(const QUrl &folder) {
   folders_.push_back(QFileInfo(folder.toLocalFile()).filesystemAbsoluteFilePath());
   if (folders_.size() == 1)
     listNextFolder();
-  emit changed();
+  publish();
 }
 
 void PlayQueueController::cancelFolderAdds() {
@@ -417,7 +414,7 @@ void PlayQueueController::listNextFolder() {
         if (!folders_.empty())
           listNextFolder();
         appendEntries(std::move(entries));
-        emit changed();
+        publish();
       });
 }
 
@@ -428,7 +425,7 @@ void PlayQueueController::restore(std::vector<std::string> entries, int current)
   queue_.replace(std::move(entries), current);
   explicit_ = true;
   ++scan_generation_;
-  emit changed();
+  publish();
   emit restored();
 }
 

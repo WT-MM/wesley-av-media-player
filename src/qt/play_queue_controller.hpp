@@ -120,7 +120,9 @@ signals:
 
 private:
   void followSource();
-  void syncRepeat();
+  // After every change: brings the repeat mode and `revision` up to date, then
+  // says so. QML hears `changed` before any C++ connection would.
+  void publish();
   [[nodiscard]] bool restartsCurrent() const;
   void refreshCanPrevious();
   void finishEntry(const QUrl &source);

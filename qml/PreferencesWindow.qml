@@ -193,7 +193,7 @@ Window {
 
                 Text {
                     width: parent.width
-                    text: "Stop leaves the last frame on screen. Play next goes through the video's folder in name order (Episode 2 before Episode 10).\nA queue you build yourself always plays through. Loop This Video and Repeat All, in the Playback menu, change one window until you choose here again."
+                    text: "Stop leaves the last frame on screen. Play next follows the folder in name order. A queue you build yourself always plays through. Loop This Video and Repeat All in the Playback menu change one window only."
                     color: prefs.secondary
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap

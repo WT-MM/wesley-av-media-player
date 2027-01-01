@@ -2104,11 +2104,11 @@ int PlayerController::loopSubtitleLine() {
   if (const auto line = subtitles_->rangeAt(position_ - subtitle_delay_))
     return setLoop(line->first + subtitle_delay_, line->second + subtitle_delay_);
   if (!nativeRouteActive() && engineReady() && !subtitles_->activeIsGenerated()) {
-    // mpv times its own lines; both already carry its sub-delay.
+    // mpv times its own lines, without its sub-delay.
     const auto start = mpv_.doubleProperty("sub-start");
     const auto end = mpv_.doubleProperty("sub-end");
     if (start && end)
-      return setLoop(*start, *end);
+      return setLoop(*start + subtitle_delay_, *end + subtitle_delay_);
   }
   return 4;
 }
