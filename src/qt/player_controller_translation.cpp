@@ -21,11 +21,6 @@
 namespace wam::qt {
 namespace {
 
-std::filesystem::path translationLibrary() {
-  return std::filesystem::path(QCoreApplication::applicationDirPath().toStdString()) /
-         "../Frameworks/libwam-translation.dylib";
-}
-
 QVariantMap languageEntry(const char *code, const char *name) {
   return {{QStringLiteral("code"), QLatin1StringView(code)}, {QStringLiteral("name"), QLatin1StringView(name)}};
 }
@@ -52,6 +47,11 @@ std::string subtitleLanguage(const SubtitleSources::Source &source) {
 }
 
 } // namespace
+
+std::filesystem::path PlayerController::translationLibrary() {
+  return std::filesystem::path(QCoreApplication::applicationDirPath().toStdString()) /
+         "../Frameworks/libwam-translation.dylib";
+}
 
 std::shared_ptr<::wam::Translator> PlayerController::systemTranslator() {
   if (testSeams() != nullptr && testSeams()->translator)
@@ -86,7 +86,9 @@ QString PlayerController::captionTranslationNote() const {
   const std::string spoken = (chosen.isEmpty() ? detectedCaptionLanguage() : chosen).toStdString();
   if (!translator_) {
 #ifdef Q_OS_MACOS
-    const auto reason = QStringLiteral("before macOS 26");
+    const auto reason = ::wam::systemHasAppleTranslation()
+                            ? QStringLiteral("because part of this copy of WAM is missing")
+                            : QStringLiteral("before macOS 26");
 #else
     const auto reason = QStringLiteral("on this system");
 #endif
@@ -110,7 +112,9 @@ QString PlayerController::captionTranslation() const {
 QString PlayerController::translationObstacle() const {
   if (!translator_)
 #ifdef Q_OS_MACOS
-    return QStringLiteral("Translating subtitles needs macOS 26 or later");
+    return ::wam::systemHasAppleTranslation()
+               ? QStringLiteral("The part of WAM that translates is missing. Installing WAM again adds it")
+               : QStringLiteral("Translating subtitles needs macOS 26 or later");
 #else
     return QStringLiteral("Translating subtitles needs a Mac with macOS 26 or later");
 #endif

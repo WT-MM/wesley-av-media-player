@@ -397,6 +397,8 @@ public:
   [[nodiscard]] QString captionTranslationNote() const;
   [[nodiscard]] static QVariantList translationLanguages();
   [[nodiscard]] QString translationObstacle() const;
+  // Where the app's bundle has libwam-translation.
+  [[nodiscard]] static std::filesystem::path translationLibrary();
   [[nodiscard]] bool translatingSubtitles() const { return caption_job_ && caption_job_->translates; }
   [[nodiscard]] QString lastError() const { return last_error_; }
   [[nodiscard]] QString lastErrorFile() const { return last_error_file_; }

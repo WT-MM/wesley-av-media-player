@@ -542,6 +542,8 @@ endif()
 
 if(TARGET wam_translation)
   add_dependencies(wam wam_translation)
+  # What a build has, its bundle must have: --verify-runtime.
+  target_compile_definitions(wam PRIVATE WAM_HAS_TRANSLATION)
   add_custom_command(TARGET wam POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:wam>/Contents/Frameworks"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WAM_TRANSLATION_LIBRARY}"

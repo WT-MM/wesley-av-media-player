@@ -29,6 +29,7 @@
 #include "job_records.hpp"
 #include "screenshot.hpp"
 #include "state_store.hpp"
+#include "translation/apple_translator.hpp"
 #include "window_manager.hpp"
 
 #include <QByteArrayView>
@@ -183,6 +184,11 @@ int verifyRuntime() {
                        "audio_routing=disabled";
   qInfo().noquote() << "native_hardware_capabilities av1=" << wam::macos::NativeEmbeddingSupport::supportsAv1()
                    << "vp9=" << wam::macos::NativeEmbeddingSupport::supportsVp9();
+#endif
+#ifdef WAM_HAS_TRANSLATION
+  if (const auto problem = wam::appleTranslationProblem(wam::qt::PlayerController::translationLibrary()); !problem.empty())
+    return runtimeVerificationFailure(
+        8, QStringLiteral("WAM runtime verification failed: %1.").arg(QString::fromStdString(problem)));
 #endif
 #ifndef Q_OS_MACOS
   const auto linked_runtime =

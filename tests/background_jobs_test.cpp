@@ -12,6 +12,7 @@
 #include "support/indexed_film.hpp"
 #include "support/player_controller_access.hpp"
 #include "support/process_wait.hpp"
+#include "translation/apple_translator.hpp"
 #include "wamkit/include/WAMKit/WAMCaption.h"
 
 #include <QEventLoop>
@@ -339,7 +340,13 @@ void translatedSubtitles() {
   Scene scene;
   auto &controller = scene.controller;
   const auto fake = std::make_shared<FakeTranslator>();
+  // This test has no libwam-translation beside it. Where the system could
+  // translate, that is what has to be said.
+  const bool able = wam::systemHasAppleTranslation();
   expect(!controller.translationObstacle().isEmpty(), "a system without Translation says so");
+  for (const QString &why : {controller.translationObstacle(), controller.captionTranslationNote()})
+    expect(able ? !why.contains("macOS") && why.contains("missing") : !why.contains("missing"),
+           "the reason given is the real one: " + why.toStdString());
   Access::setTranslator(controller, fake);
   auto &tracks = Access::subtitles(controller);
   const auto none = controller.translationObstacle();

@@ -14,6 +14,10 @@ int main(int argc, char **argv) {
   if (argc != 2)
     return 2;
   expect(!wam::appleTranslationExists("/nowhere/libwam-translation.dylib"), "a build without the library offers nothing");
+  expect(wam::appleTranslationProblem("/nowhere/libwam-translation.dylib") == "libwam-translation.dylib is missing" &&
+             wam::appleTranslationProblem(argv[1]).empty(), "and a runtime check finds that: " + wam::appleTranslationProblem(argv[1]));
+  if (wam::systemHasAppleTranslation())
+    expect(wam::appleTranslationProblem(argv[0]).find("could not be opened") != std::string::npos, "or that it is something else");
   const auto translator = wam::appleTranslator(argv[1]);
   const wam::detail::CancellationFlag running;
   if (!wam::appleTranslationExists(argv[1])) {

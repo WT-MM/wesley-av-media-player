@@ -757,6 +757,13 @@ if(APPLE)
     PASS_REGULAR_EXPRESSION
       "minos ${WAM_MACOS_DEPLOYMENT_TARGET_REGEX}")
 
+  if(TARGET wam_translation)
+    add_test(NAME verify_runtime COMMAND sh "${PROJECT_SOURCE_DIR}/tests/verify_runtime_test.sh"
+      "$<TARGET_BUNDLE_DIR:wam>" "${PROJECT_BINARY_DIR}/verify-runtime")
+    set_tests_properties(verify_runtime PROPERTIES TIMEOUT 120
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  endif()
+
   if(WAM_ENABLE_MACOS_NATIVE_VIDEO)
     # Tests that drive WAM_NATIVE_TEST_SEAMS link the *_test_seams twins
     # (cmake/TestSeams.cmake); the rest link the production libraries.
