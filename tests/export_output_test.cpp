@@ -1142,7 +1142,114 @@ void gifShape() {
   }
 }
 
+// Pictures that stay on the GPU come out as they do from FFmpeg's own decoder
+// and filters, and when the GPU lets an export down, that is what makes it.
+void onGpu() {
+  const fs::path calls = directory / "calls";
+  // FFmpeg, except that `trouble` may come between on the GPU.
+  const auto tool = [&](const std::string& trouble) {
+    const fs::path path = directory / "tool";
+    std::ofstream(path) << "#!/bin/sh\ncase \"$*\" in *-progress*) echo \"$*\" >> '" << calls.string()
+                        << "' ;; esac\nfor last; do :; done\ncase \"$*\" in *-hwaccel*)\n" << trouble
+                        << "\n;; esac\nexec '" << ffmpeg.string() << "' \"$@\"\n";
+    fs::permissions(path, fs::perms::owner_all);
+    return path;
+  };
+  const auto finish = [&](const fs::path& program, const EditOptions& options) {
+    fs::remove(calls);
+    wam::BackgroundJob job;
+    require(job.startExport("export", program, options), "export did not start");
+    job.wait();
+    return Result{job.succeeded(), job.message()};
+  };
+  // "gpu", "memory", or both in that order, for the exports FFmpeg was asked for.
+  const auto routes = [&] {
+    std::string found;
+    std::ifstream lines(calls);
+    for (std::string line; std::getline(lines, line);)
+      found += line.find("-hwaccel") != std::string::npos ? "gpu " : "memory ";
+    return found;
+  };
+  const auto facts = [](const fs::path& file) {
+    return probe(file, "stream=width,height,sample_aspect_ratio,color_range,color_space,nb_frames", "v:0") +
+           probe(file, "packet=pts_time", "v:0");
+  };
+  EditOptions options;
+  options.input = make("wide.mp4", {"-f", "lavfi", "-i", "testsrc2=s=720x576:r=25:d=3,setsar=64/45",
+      "-f", "lavfi", "-i", "sine=f=440:r=48000:d=3", "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "6M",
+      "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_range", "tv", "-c:a", "aac"});
+  const fs::path by_gpu = directory / "gpu.mp4", in_memory = directory / "memory.mp4";
+  for (const int rotation : {0, 90, 180, 270}) {
+    options.in_seconds = rotation ? 0.5 : 0.0;
+    options.out_seconds = 2.5;
+    options.speed = rotation ? 1.25 : 1.0;
+    options.rotation = rotation;
+    options.flip_horizontal = rotation == 90;
+    options.flip_vertical = rotation == 270;
+    options.crop = rotation ? wam::CropRect{0.1, 0.2, 0.5, 0.6} : wam::CropRect{};
+    const std::string what = " turned " + std::to_string(rotation);
+    options.output = by_gpu;
+    expect(finish(tool(""), options).succeeded && routes() == "gpu ", "on the GPU:" + what + ": " + routes());
+    options.output = in_memory;
+    expect(finish(tool("echo '[h264 @ 0x1] [error] no' >&2; exit 1"), options).succeeded &&
+               routes() == "gpu memory ",
+           "a GPU that refuses is done without:" + what + ": " + routes());
+    expect(facts(by_gpu) == facts(in_memory), "the same size, shape, tags and times:" + what + "\n" +
+           facts(by_gpu) + "---\n" + facts(in_memory));
+    const fs::path score = directory / "score.txt";
+    require(run(ffmpeg, {"-v", "error", "-nostdin", "-y", "-i", by_gpu.string(), "-i", in_memory.string(),
+                         "-lavfi", "[0:v][1:v]psnr=stats_file=" + score.string(), "-an", "-f", "null", "-"}),
+            "could not compare the pictures");
+    double worst = 100.0;
+    std::ifstream lines(score);
+    for (std::string line; std::getline(lines, line);)
+      if (const auto at = line.find("psnr_y:"); at != std::string::npos)
+        worst = std::min(worst, std::strtod(line.c_str() + at + 7, nullptr));
+    expect(worst > 34.0, "the same pictures:" + what + ": " + std::to_string(worst));
+  }
+
+  options = {};
+  options.input = directory / "wide.mp4";
+  options.output = directory / "out.mp4";
+  options.out_seconds = 3.0;
+  const std::string half = "'" + ffmpeg.string() + "' -v error -y -f lavfi -i testsrc2=d=1.5 \"$last\"; ";
+  for (const auto& [trouble, what] : {
+           std::pair{half + "exit 0", "a shorter file without a word"},
+           std::pair{half + "echo '[h264 @ 0x1] [error] hardware accelerator failed to decode picture' >&2; "
+                            "sleep 60; exit 0", "a picture that could not be decoded"},
+           std::pair{half + "echo '[h264 @ 0x1] [warning] vt decoder cb: output image buffer is null: -12909' "
+                            ">&2; exit 0", "a picture that went missing"},
+           std::pair{half + "kill -9 $$", "a crash"}}) {
+    const auto started = std::chrono::steady_clock::now();
+    const Result result = finish(tool(trouble), options);
+    expect(result.succeeded && result.message.empty() && routes() == "gpu memory " &&
+               near(duration(options.output), 3.0, 0.1) &&
+               std::chrono::steady_clock::now() - started < std::chrono::seconds(40),
+           std::string("made again in memory after ") + what + ": " + routes() + result.message);
+  }
+
+  // What a file says about its own picture is not done on the GPU.
+  options.input = directory / "turned.mp4";
+  require(run(ffmpeg, {"-v", "error", "-nostdin", "-y", "-display_rotation", "90", "-i",
+                       (directory / "wide.mp4").string(), "-c", "copy", options.input.string()}),
+          "could not turn the clip");
+  expect(finish(tool(""), options).succeeded && routes() == "memory " &&
+             probe(options.output, "stream=width,height", "v:0") == "576\n720\n",
+         "a picture stored on its side is turned: " + routes());
+
+  // A source cut short is judged by what FFmpeg's own decoder says of it.
+  options.input = directory / "cut.mp4";
+  require(run(ffmpeg, {"-v", "error", "-nostdin", "-y", "-i", (directory / "wide.mp4").string(), "-c", "copy",
+                       "-movflags", "+faststart", options.input.string()}), "could not move the index");
+  fs::resize_file(options.input, fs::file_size(options.input) / 2);
+  const Result cut = finish(tool(""), options);
+  expect(!cut.succeeded && cut.message.find("could not be read past") != std::string::npos &&
+             routes() == "gpu memory ",
+         "a source cut short is refused as ever: " + routes() + cut.message);
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
+    {"on_gpu", onGpu},
     {"cut_short", cutShort},
     {"copy_cut_short", copyCutShort},
     {"ends_early", endsEarly},

@@ -121,6 +121,39 @@ int main(int argc, char** argv) {
          "what a copy has before In is found");
   expect(wam::parseExportSource("Invalid data found").picture_lead == 0.0,
          "an unreadable source has no picture lead");
+
+  // Which pictures stay on the GPU from the decoder to the encoder: those that
+  // come out the same there, and no others.
+  const auto described = [](const std::string& video, const std::string& more = {}) {
+    return wam::parseExportSource("Input #0, mov, from 'a':\n  Stream #0:0[0x1](und): Video: " +
+                                  video + ", 4283 kb/s, 30 fps (default)\n" + more +
+                                  "Output #0, framecrc, to 'pipe:':\n"
+                                  "  Stream #0:0(und): Video: h264, yuv420p(progressive), 9x9\n");
+  };
+  const std::string turned = "    Side data:\n      Display Matrix: rotation of -90.00 degrees\n";
+  const auto wide = described("h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709, progressive), "
+                              "720x576 [SAR 64:45 DAR 16:9]");
+  expect(wide.gpu && wide.pixel_width == 64 && wide.pixel_height == 45,
+         "8-bit H.264 stays on the GPU, and the shape of its pixels is known");
+  expect(described("hevc (Main), yuv420p, 1920x1080").gpu &&
+             described("vp9 (Profile 0), yuv420p(tv, progressive), 1280x720, SAR 1:1 DAR 16:9").gpu,
+         "so do HEVC and VP9");
+  for (const char* other :
+       {"hevc (Main 10) (hvc1 / 0x1), yuv420p10le(tv, bt2020nc/bt2020/smpte2084, progressive), 9x9",
+        "h264 (High 4:2:2), yuv422p(tv, progressive), 9x9", "h264 (High), yuvj420p(pc, progressive), 9x9",
+        "vp9 (Profile 0), yuv420p(pc, progressive), 9x9", "h264 (High), yuv420p(tv, top first), 9x9",
+        "h264 (High), yuv420p(bottom coded first (swapped)), 9x9",
+        "prores (HQ) (apch / 0x1), yuv422p10le(tv, progressive), 9x9", "mpeg4, yuv420p, 9x9",
+        "av1 (Main) (av01 / 0x1), yuv420p(tv, progressive), 9x9"})
+    expect(!described(other).gpu, std::string("not on the GPU: ") + other);
+  expect(!described("h264 (High), yuv420p(progressive), 9x9", turned).gpu,
+         "nor a picture the file turns, which FFmpeg leaves as it is there");
+  expect(!described("h264 (High), yuv420p(progressive), 9x9",
+                    "    Side data:\n      Frame Cropping: 80/80/40/40\n").gpu,
+         "nor one the file crops");
+  expect(!described("mjpeg, yuvj420p(pc), 300x300 (attached pic)",
+                    "  Stream #0:1: Video: hevc (Main 10), yuv420p10le(tv), 9x9\n").gpu,
+         "a cover is not the picture");
 #ifdef __APPLE__
   expect(std::find(process.arguments.begin(), process.arguments.end(),
                    "h264_videotoolbox") != process.arguments.end(),
@@ -293,6 +326,62 @@ int main(int argc, char** argv) {
                    std::next(filter)->rfind(",setpts=PTS/2"),
            "crop is composed BEFORE the retime in the video filter chain");
   }
+
+#ifdef __APPLE__
+  {
+    wam::EditOptions edit = options;
+    edit.rotation = 270;
+    edit.flip_vertical = true;
+    edit.crop = {0.25, 0.5, 0.5, 0.25};
+    wam::ExportSource source;
+    source.gpu = true;
+    source.chapters = "";
+    source.pixel_width = 64;
+    source.pixel_height = 45;
+    const auto line = [&](wam::ExportFormat format) {
+      edit.format = format;
+      std::string text;
+      for (const auto& argument : wam::buildExportProcess("ffmpeg", edit, source).arguments)
+        text += argument + " ";
+      return text;
+    };
+    const auto has = [](const std::string& text, const char* part) {
+      return text.find(part) != std::string::npos;
+    };
+    for (const auto format : {wam::ExportFormat::Mp4H264, wam::ExportFormat::Mp4Hevc,
+                              wam::ExportFormat::MkvCopy}) {
+      const std::string command = line(format);
+      expect(has(command, "-threads 1 -hwaccel videotoolbox -hwaccel_output_format "
+                          "videotoolbox_vld -i ") &&
+                 has(command, "-pix_fmt videotoolbox_vld") && !has(command, "yuv420p"),
+             "the picture is never copied to memory");
+      expect(has(command, ",transpose_vt=cclock,transpose_vt=vflip,crop=w=floor(iw*0.5/2)*2:"
+                          "h=floor(ih*0.25/2)*2:x=floor(iw*0.25/2)*2:y=floor(ih*0.5/2)*2,"
+                          "scale_vt=w=floor(iw*0.5/2)*2:h=floor(ih*0.25/2)*2,"
+                          "setsar=45/64:max=100000,setpts="),
+             "every edit has its filter there, and the turned pixels their shape: " + command);
+    }
+    // FFmpeg may never end when its video encoder is stopped by an output -t.
+    edit.speed = 1.0;
+    const std::string cut = line(wam::ExportFormat::Mp4H264);
+    expect(cut.find("-t ") == cut.rfind("-t ") && cut.find("-t ") < cut.find("-i ") &&
+               has(cut, ",atrim=end=6 ") && has(cut, "-map_chapters -1") &&
+               has(cut, "-bsf:v noise=drop=gte(pts*tb+0.0000005\\,6) -bsf:a noise=drop="),
+           "filters end the export at Out, not an output -t: " + cut);
+    source.chapters = ";FFMETADATA1\n[CHAPTER]\nSTART=0\nEND=5\n";
+    expect(has(line(wam::ExportFormat::Mp4H264), "-f ffmetadata -i data:,;FFMETADATA1") &&
+               has(line(wam::ExportFormat::Mp4H264), "-map_chapters 1"),
+           "chapters come cut already");
+    source.chapters.reset();
+    expect(!has(line(wam::ExportFormat::Mp4H264), "hwaccel") &&
+               has(line(wam::ExportFormat::Mp4H264), "-t 6 -c:v"),
+           "chapters nobody could list are cut by -t, without the GPU");
+    source.chapters = "";
+    for (const auto format : {wam::ExportFormat::WebmVp9, wam::ExportFormat::Gif})
+      expect(!has(line(format), "hwaccel") && !has(line(format), "_vt"),
+             "WebM and GIF, encoded in memory, are decoded there");
+  }
+#endif
 
   {
     wam::EditOptions unicode_options;

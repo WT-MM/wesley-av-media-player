@@ -706,7 +706,7 @@ if(WAM_DEV_FFMPEG_EXECUTABLE AND WAM_TEST_FFPROBE)
                                  trim_markers next_file variable_rate
                                  audio_gap silence tracks chapters turned oversized
                                  cover_art surround stalled file_type
-                                 failures copy_note gif_shape)
+                                 failures copy_note gif_shape on_gpu)
       add_test(NAME export_${export_case} COMMAND wam_export_output_test
         "${WAM_DEV_FFMPEG_EXECUTABLE}" "${WAM_TEST_FFPROBE}" ${export_case})
       set_tests_properties(export_${export_case} PROPERTIES TIMEOUT 300)

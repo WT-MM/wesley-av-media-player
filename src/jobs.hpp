@@ -223,6 +223,17 @@ struct ExportSource {
   double copy_lead = 0.0;
   // An MP4 or MOV, whose index is trusted for where every packet lies.
   bool indexed = false;
+  // A picture VideoToolbox can hand from the decoder through the edits to the
+  // encoder and that comes out as it does from FFmpeg's own decoder and
+  // filters: 8-bit 4:2:0, limited range, not interlaced, and with no turn or
+  // crop of its own in the file.
+  bool gpu = false;
+  // The shape of its pixels, 64 and 45, or 0 when the source states none.
+  int pixel_width = 0;
+  int pixel_height = 0;
+  // The chapters of the part that is exported, in FFmpeg's metadata format;
+  // empty when it has none. Unset when nobody looked.
+  std::optional<std::string> chapters;
   struct Track {
     int index = 0;  // FFmpeg's stream index
     std::string codec;
