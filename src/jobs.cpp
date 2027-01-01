@@ -649,9 +649,11 @@ ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
   if (o.in_seconds > 0.001)
     command.arguments.insert(command.arguments.end(),
                              {"-ss", formatNumber(o.in_seconds)});
+  // With nothing to map, FFmpeg would list a song's cover, which has one time.
   command.arguments.insert(command.arguments.end(),
                            {"-t", "0.001", "-i", pathArgument(o.input), "-map",
-                            "0:V:0?", "-c", "copy", "-f", "framecrc", "-"});
+                            "0:V:0?", "-map", "0:a:0?", "-c", "copy", "-f",
+                            "framecrc", "-"});
   return command;
 }
 
@@ -674,6 +676,7 @@ ExportSource parseExportSource(const std::string& printed) {
   };
   std::istringstream lines(printed);
   for (std::string line; std::getline(lines, line);) {
+    if (line.starts_with("Input #0, mov,")) source.indexed = true;
     if (line.starts_with("Output #")) input = false;
     int index = 0;
     if (input && std::sscanf(line.c_str(), " Stream #0:%d", &index) == 1) {
@@ -1171,6 +1174,100 @@ void removeExportStagingFile(const std::filesystem::path& staging) noexcept {
   std::filesystem::remove(staging, ignored);
 }
 
+#ifndef _WIN32
+// Reading every frame of a film of keyframes takes as long as the copy did,
+// and a drive that hangs never answers: what is seen by then has to do.
+constexpr std::chrono::seconds kLookLimit{30};
+
+detail::SourceLook detail::lookAtSource(const CancellationFlag& cancellation,
+                                        const std::filesystem::path& ffmpeg,
+                                        const std::filesystem::path& source,
+                                        double from, double seconds,
+                                        bool keyframes) {
+  ProcessCommand list{ffmpeg,
+                      {"-hide_banner", "-nostats", "-nostdin", "-copyts",
+                       "-start_at_zero", "-ss", formatNumber(from)}};
+  auto& args = list.arguments;
+  if (keyframes) args.insert(args.end(), {"-discard:v", "nokey"});
+  args.insert(args.end(), {"-i", pathArgument(source), "-map",
+                           keyframes ? "0:V:0?" : "0", "-ignore_unknown", "-c",
+                           "copy", "-f", "framecrc", "-"});
+  struct Track {
+    double tick = 0.0;
+    bool shown = false;       // sound or picture
+    bool compressed = false;  // and never only zeros
+  };
+  std::map<int, Track> tracks;
+  std::string printed;
+  SourceLook found;
+  bool guessed = false, corrupt = false, past = false, mp4 = false;
+  double offset = 0.0;
+  std::optional<double> covered;  // where the sound and picture so far end
+  const auto read = [&](const std::string& line) {
+    int stream = 0;
+    long num = 0, den = 0;
+    long long pts = 0, length = 0;
+    unsigned long size = 0, sum = 0;
+    char word[32] = {};
+    // "#tb 0: 1/600", "#media_type 0: video", "#codec_id 0: h264", then
+    // "stream, dts, pts, duration, size, checksum" for each packet.
+    if (std::sscanf(line.c_str(), "#tb %d: %ld/%ld", &stream, &num, &den) == 3) {
+      if (den > 0) tracks[stream].tick = static_cast<double>(num) / den;
+    } else if (std::sscanf(line.c_str(), "#media_type %d: %31s", &stream, word) == 2) {
+      const std::string_view kind = word;
+      tracks[stream].shown = tracks[stream].compressed =
+          kind == "video" || kind == "audio";
+    } else if (std::sscanf(line.c_str(), "#codec_id %d: %31s", &stream, word) == 2) {
+      // Silence and black are zeros where nothing is compressed.
+      const std::string_view codec = word;
+      for (const char* plain : {"pcm_", "adpcm_", "rawvideo", "r210", "r10k", "avrp"})
+        if (codec.starts_with(plain)) tracks[stream].compressed = false;
+    } else if (std::sscanf(line.c_str(), "%d, %*d, %lld, %lld, %lu, %lx", &stream,
+                           &pts, &length, &size, &sum) == 5) {
+      const Track& track = tracks[stream];
+      const double start = static_cast<double>(pts) * track.tick + offset;
+      const double end = start + static_cast<double>(length) * track.tick;
+      // This checksum starts at zero, and only zeros keep it there.
+      if (track.compressed && size > 0 && sum == 0)
+        found.empty |= start < seconds;
+      else if (end >= seconds)
+        found.reaches = true;
+      if (track.shown) {
+        found.gap |= covered && start > *covered + 0.5 && start < seconds;
+        covered = std::max(covered.value_or(end), end);
+      }
+      // Tracks are stored up to a second or so apart.
+      past |= start >= seconds + 2.0;
+    } else {
+      const auto says = [&](const char* text) {
+        return line.find(text) != std::string::npos;
+      };
+      found.unreadable |=
+          says("Error opening input") || says("Error during demuxing");
+      // The player counts an MP4 from zero, FFmpeg from its first track.
+      mp4 |= line.starts_with("Input #0, mov,");
+      if (mp4) std::sscanf(line.c_str(), " Duration: %*[^,], start: %lf", &offset);
+      guessed |= says("Estimating duration from bitrate");
+      corrupt |= says("Packet corrupt");
+    }
+  };
+  const auto until = std::chrono::steady_clock::now() + kLookLimit;
+  const auto look = [&] {
+    const auto whole = printed.rfind('\n') + 1;
+    std::istringstream lines(printed.substr(0, whole));
+    printed.erase(0, whole);
+    for (std::string line; std::getline(lines, line);) read(line);
+    return past || std::chrono::steady_clock::now() > until;
+  };
+  runProcessCommand(cancellation, list, &printed, look);
+  look();
+  // A bare AAC, AC-3 or MP3 stream does not state its length, so `seconds` was
+  // a guess too and falling short of it proves nothing.
+  found.reaches |= guessed && !corrupt;
+  return found;
+}
+#endif
+
 namespace {
 
 // "1:02:03" / "2:03", rounded down like the sheet's own times.
@@ -1196,54 +1293,6 @@ double printedDuration(const std::string& text) {
     return -1.0;
   return hours * 3600.0 + minutes * 60.0 + seconds;
 }
-
-#ifndef _WIN32
-enum class SourceEnd { Reaches, StopsBefore, Unreadable };
-
-// Whether any track of a source goes on to `seconds`. The length a file states
-// is that of its longest track, or of a jump in its clock, so picture and
-// sound can end well before it in a file that has nothing missing.
-SourceEnd findSourceEnd(const detail::CancellationFlag& cancellation,
-                        const std::filesystem::path& ffmpeg,
-                        const std::filesystem::path& source, double seconds) {
-  // From a little before, or the start where the file cannot be searched.
-  const ProcessCommand list{
-      ffmpeg,
-      {"-hide_banner", "-nostats", "-nostdin", "-copyts", "-start_at_zero",
-       "-ss", formatNumber(std::max(0.0, seconds - 30.0)), "-i",
-       pathArgument(source), "-map", "0", "-ignore_unknown", "-c", "copy",
-       "-f", "framecrc", "-"}};
-  std::string printed;
-  std::map<int, double> tick;
-  auto end = SourceEnd::StopsBefore;
-  const auto look = [&] {
-    // Whole lines only: "#tb 0: 1/600", then "stream, dts, pts, duration, ...".
-    const auto whole = printed.rfind('\n') + 1;
-    std::istringstream lines(printed.substr(0, whole));
-    printed.erase(0, whole);
-    for (std::string line;
-         end == SourceEnd::StopsBefore && std::getline(lines, line);) {
-      int stream = 0;
-      long num = 0, den = 0;
-      long long pts = 0, length = 0;
-      if (std::sscanf(line.c_str(), "#tb %d: %ld/%ld", &stream, &num, &den) == 3 &&
-          den > 0)
-        tick[stream] = static_cast<double>(num) / den;
-      else if (std::sscanf(line.c_str(), "%d, %*d, %lld, %lld,", &stream, &pts,
-                           &length) == 3 &&
-               static_cast<double>(pts + length) * tick[stream] >= seconds)
-        end = SourceEnd::Reaches;
-      else if (line.find("Error opening input") != std::string::npos ||
-               line.find("Error during demuxing") != std::string::npos)
-        end = SourceEnd::Unreadable;
-    }
-    return end != SourceEnd::StopsBefore;
-  };
-  runProcessCommand(cancellation, list, &printed, look);
-  look();
-  return end;
-}
-#endif
 
 // Notices an export that has stopped getting anywhere: none of FFmpeg's own
 // counts move, and nothing is written (moving an MP4's index to the front at
@@ -1321,7 +1370,7 @@ std::string failureReason(const std::string& log, ExportFormat format) {
 // length today, and misses a cut-short Matroska, AVI or MP3.
 int runExport(const detail::CancellationFlag& cancellation,
               const std::filesystem::path& ffmpeg, const EditOptions& options,
-              std::string& message, std::atomic<bool>& ends_early,
+              std::string& message, std::atomic<bool>& incomplete,
               std::atomic<double>& progress) {
   const double speed = std::clamp(options.speed, 0.0625, 16.0);
   double expected = std::max(0.0, options.out_seconds - options.in_seconds) / speed;
@@ -1339,6 +1388,14 @@ int runExport(const detail::CancellationFlag& cancellation,
   StallWatch watch(options.output, options.stall_limit);
   int code = 0;
   do {
+    if (copy && !source.audio.empty() &&
+        std::none_of(source.audio.begin(), source.audio.end(),
+                     [](const auto& t) { return matroskaHoldsAudio(t.codec); })) {
+      message =
+          "None of this file's sound fits in an MKV file, so the export was "
+          "not saved. Choose MP4 instead.";
+      return 1;
+    }
     log.clear();
     code = runProcessCommand(
         cancellation, buildExportProcess(ffmpeg, options, source), &log,
@@ -1388,38 +1445,60 @@ int runExport(const detail::CancellationFlag& cancellation,
   const bool read_failed = logged("Error during demuxing") ||
                            logged("File ended prematurely") ||
                            logged(": partial file");
-  // A bare AAC, AC-3 or MP3 stream does not state its length, so the player's
-  // was a guess too and falling short of it proves nothing.
-  const bool guessed = logged("Estimating duration from bitrate") &&
-                       !logged("Packet corrupt");
   // Containers round their length and their tracks rarely end together, so a
   // small shortfall alone means nothing.
   const double tolerance =
       read_failed ? 0.25 : std::clamp(expected * 0.01, 1.0, 5.0);
   const bool shorter = length < expected - tolerance;
-  if (read_failed ? shorter || expected <= 0.0 : shorter && !guessed) {
-    const double out = options.in_seconds + expected * speed;
-    const std::string reached = clockTime(options.in_seconds + length * speed);
-    const SourceEnd end =
-        read_failed ? SourceEnd::Unreadable
-                    : findSourceEnd(cancellation, ffmpeg, options.input,
-                                    out - tolerance * speed);
-    if (cancellation.requested()) return 130;
-    if (end == SourceEnd::Unreadable) {
-      message = "The source could not be read past " + reached +
-                ", so the export was not saved. Check that its drive is "
-                "connected and that the file is complete, or set Out before " +
-                reached + " to export the part that can be read.";
-      return 1;
-    }
-    if (end == SourceEnd::StopsBefore) {
-      ends_early = true;
-      message = "The picture and sound in the source end at " + reached +
-                ", not " + clockTime(out) +
-                ", so the export is shorter than asked. The source may be "
-                "incomplete.";
-    }
+  const double out = options.in_seconds + expected * speed;
+  const double nearly = out - tolerance * speed;
+  detail::SourceLook found;
+  const auto until = std::chrono::steady_clock::now() + kLookLimit;
+  const auto look = [&](double from, bool keyframes) {
+    if (std::chrono::steady_clock::now() > until) return;
+    const auto more = detail::lookAtSource(cancellation, ffmpeg, options.input,
+                                           from, nearly, keyframes);
+    found.unreadable |= shorter && more.unreadable;
+    found.reaches |= more.reaches;
+    found.empty |= more.empty;
+  };
+  if (read_failed) {
+    found.unreadable = shorter || expected <= 0.0;
+  } else if (expected > 0.0) {
+    // Zeros where data belongs, left by a download that reserved its full size
+    // first. Matroska and transport streams stumble over them, selected or
+    // not, and have a gap there.
+    if (logged("] 0x00 at pos ") || logged("could not find sync byte"))
+      found.empty = detail::lookAtSource(cancellation, ffmpeg, options.input,
+                                         options.in_seconds, nearly).gap;
+    // An MP4's index leads straight to them: decoding fails there, and a copy
+    // takes them along without a word.
+    const bool listed = (copy && source.indexed) ||
+                        logged("Error submitting packet to decoder");
+    if (shorter || listed)
+      look(std::max(shorter ? 0.0 : options.in_seconds, nearly - 30.0), false);
+    if (listed && !found.empty) look(options.in_seconds, true);
   }
+  if (cancellation.requested()) return 130;
+  const std::string reached = clockTime(options.in_seconds + length * speed);
+  if (found.unreadable) {
+    // One of them may go on: a file can hold all its picture before its sound.
+    message = "The source's picture or sound could not be read past " + reached +
+              ", so the export was not saved. Check that its drive is "
+              "connected and that the file is complete, or set Out before " +
+              reached + " to export the part that can be read.";
+    return 1;
+  }
+  incomplete = found.empty || (shorter && !found.reaches);
+  if (shorter && !found.reaches)
+    message = "The picture and sound in the source end at " + reached +
+              ", not " + clockTime(out) +
+              ", so the export is shorter than asked. The source may be "
+              "incomplete.";
+  else if (found.empty)
+    message =
+        "Parts of the source are empty, so the export has gaps or stops "
+        "early. The source may be an unfinished download.";
 #endif
   if (const std::string lost = tracksACopyLeavesOut(source); copy && !lost.empty())
     message += (message.empty() ? "" : " ") + lost +
@@ -1442,7 +1521,7 @@ bool BackgroundJob::startExport(std::string label, std::filesystem::path ffmpeg,
           const detail::CancellationFlag& cancellation) {
         std::string message;
         const int code = runExport(cancellation, ffmpeg, options, message,
-                                   ends_early_, progress_);
+                                   incomplete_, progress_);
         std::lock_guard lock(label_mutex_);
         message_ = std::move(message);
         return code;
@@ -1480,7 +1559,7 @@ bool BackgroundJob::startWorker(
     label_ = std::move(label);
     message_.clear();
   }
-  ends_early_ = false;
+  incomplete_ = false;
   progress_ = -1.0;
   state_.store(State::Running, std::memory_order_release);
   try {

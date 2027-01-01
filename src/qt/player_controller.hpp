@@ -1007,6 +1007,7 @@ private:
   std::optional<ExportSubject> requested_export_;
   struct CaptionSubject {
     QUrl source;
+    double duration = 0.0;
     int audio_track = 0;
     QString language;
   };

@@ -1102,8 +1102,23 @@ void CaptionService::run(
            "saved. Check that its drive is still connected.");
       return;
     }
-    const bool cut_short =
+    bool cut_short =
         logged(": partial file") || logged("File ended prematurely");
+#ifndef _WIN32
+    // Other files that were cut, or hold only zeros from some point on, leave
+    // no such line. A track that ends early is no sign by itself: another one
+    // may be what makes the file as long as it is.
+    const double nearly =
+        request.duration - std::clamp(request.duration * 0.01, 1.0, 5.0);
+    if (!cut_short && static_cast<double>(fs::file_size(*wav)) / (16000 * 2) < nearly) {
+      const SourceLook found =
+          lookAtSource(cancellation, request.tools.ffmpeg, request.input,
+                       std::max(0.0, nearly - 30.0), nearly);
+      if (stopIfRequested())
+        return;
+      cut_short = found.empty || !found.reaches;
+    }
+#endif
     if (cut_short && replaces) {
       fail("The media file is cut short, so new captions would stop early. The "
            "existing captions were kept.");

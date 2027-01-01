@@ -2737,7 +2737,7 @@ void PlayerController::generateCaptions() {
 
 PlayerController::CaptionSubject PlayerController::captionSubject() const {
   const auto track = static_cast<std::size_t>(std::max(active_audio_track_, 0));
-  return {source_, static_cast<int>(track),
+  return {source_, duration_, static_cast<int>(track),
           active_audio_track_ >= 0 && track < audio_tracks_.size()
               ? audio_tracks_[track].language
               : QString()};
@@ -2762,7 +2762,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
     return;
   }
 
-  const auto [media, audio_track, language] = requested.value_or(captionSubject());
+  const auto [media, duration, audio_track, language] = requested.value_or(captionSubject());
   const auto input = localPath(media);
   const auto output = localPath(destination);
   if (!input) {
@@ -2781,6 +2781,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   // By position, as mpv and the native readers list them. A track those
   // readers skip (one disabled in its file) would shift the later ones.
   request.audio_track = audio_track;
+  request.duration = duration;
   request.tools = ::wam::findCaptionTools(nullptr);
   request.options.overwrite = true;
   const TestSeams *const seams = testSeams();
@@ -2918,7 +2919,7 @@ void PlayerController::pollBackgroundWork() {
   if (export_ && export_job_.finished()) {
     const bool succeeded = export_job_.succeeded();
     const int exit_code = export_job_.exitCode();
-    const bool ends_early = export_job_.endsEarly();
+    const bool incomplete = export_job_.incomplete();
     const QString reason = fromUtf8(export_job_.message());
     export_job_.wait();
     export_job_.reset();
@@ -2929,7 +2930,7 @@ void PlayerController::pollBackgroundWork() {
     } else if (succeeded) {
       std::string commit_error;
       const auto saved = ::wam::saveStagedFile(
-          job.staging, job.output, ends_early ? std::nullopt : job.replaces,
+          job.staging, job.output, incomplete ? std::nullopt : job.replaces,
           &commit_error);
       if (!saved.empty()) {
         // Committed: the staging name no longer exists to remove.
@@ -2943,7 +2944,7 @@ void PlayerController::pollBackgroundWork() {
                              : QStringLiteral("Saved %1").arg(filename)) +
                         (reason.isEmpty() ? QString() : QStringLiteral(". ") + reason));
         showError({});
-        if (ends_early)
+        if (incomplete)
           setLastNotice(export_status_);
       } else {
         endExportJob();
