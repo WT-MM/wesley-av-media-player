@@ -329,12 +329,13 @@ std::vector<Cue> splitCue(const Cue &cue) {
   return parts;
 }
 
-std::string translateCues(std::vector<Cue> &cues, const std::string &from, const std::string &to,
+CueTranslation translateCues(std::vector<Cue> &cues, const std::string &from, const std::string &to,
                           Translator &translator, const detail::CancellationFlag &cancellation,
                           const std::function<double()> &playhead,
                           const std::function<void(const std::vector<Cue> &, double)> &publish) {
   auto waiting = joinCues(cues);
   const std::size_t all = waiting.size();
+  std::size_t left = 0, made = 0;
   // Each cue's lines as they stand: a cue of several speakers is put together
   // again from them.
   std::vector<std::vector<Line>> written;
@@ -365,11 +366,14 @@ std::string translateCues(std::vector<Cue> &cues, const std::string &from, const
     if (cancellation.requested())
       return {};
     if (!result.error.empty() || result.texts.size() != count)
-      return result.error.empty() ? "The translation was incomplete." : result.error;
+      return {result.error.empty() ? "The translation was incomplete." : result.error};
     for (std::size_t i = 0; i < count; ++i) {
       const auto &parts = waiting[i].parts;
-      if (columns(result.texts[i]) == 0)
-        continue; // Its own text is better than none.
+      if (columns(result.texts[i]) == 0) {
+        left += parts.size(); // Its own text is better than none.
+        continue;
+      }
+      made += parts.size();
       std::vector<std::size_t> shares;
       for (const auto &part : parts)
         shares.push_back(part.width);
@@ -393,7 +397,9 @@ std::string translateCues(std::vector<Cue> &cues, const std::string &from, const
     batch = std::max<std::size_t>(16, all / 100);
     publish(cues, 1.0 - static_cast<double>(waiting.size()) / static_cast<double>(all));
   }
-  return {};
+  if (left > 0 && made == 0)
+    return {"Nothing came back for any line."};
+  return {{}, left};
 }
 
 } // namespace wam

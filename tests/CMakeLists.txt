@@ -667,6 +667,20 @@ target_link_libraries(wam_caption_model_download_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME caption_model_download COMMAND wam_caption_model_download_test)
 set_tests_properties(caption_model_download PROPERTIES TIMEOUT 60)
+if(APPLE)
+  # The process has to end long before a lookup of 20 seconds does.
+  add_library(wam_slow_lookup SHARED support/slow_lookup.cpp)
+  add_dependencies(wam_caption_model_download_test wam_slow_lookup)
+  foreach(lookup_case "--quit-during-lookup first" "--quit-during-lookup redirect" "--count-lookups")
+    string(REPLACE " " ";" lookup_arguments "${lookup_case}")
+    string(REGEX REPLACE "[^a-z]+" "_" lookup_name "${lookup_case}")
+    add_test(NAME caption_model${lookup_name} COMMAND "${CMAKE_COMMAND}" -E env
+      "WAM_TEST_LOOKUPS=${PROJECT_BINARY_DIR}/lookups${lookup_name}.log"
+      "DYLD_INSERT_LIBRARIES=$<TARGET_FILE:wam_slow_lookup>"
+      "$<TARGET_FILE:wam_caption_model_download_test>" ${lookup_arguments})
+    set_tests_properties(caption_model${lookup_name} PROPERTIES TIMEOUT 12)
+  endforeach()
+endif()
 
 add_executable(wam_bug_properties_controller_test
   bug_properties_controller_test.cpp)
@@ -742,6 +756,13 @@ if(APPLE)
   set_tests_properties(macos_deployment_target PROPERTIES
     PASS_REGULAR_EXPRESSION
       "minos ${WAM_MACOS_DEPLOYMENT_TARGET_REGEX}")
+
+  if(TARGET wam_translation)
+    add_test(NAME verify_runtime COMMAND sh "${PROJECT_SOURCE_DIR}/tests/verify_runtime_test.sh"
+      "$<TARGET_BUNDLE_DIR:wam>" "${PROJECT_BINARY_DIR}/verify-runtime")
+    set_tests_properties(verify_runtime PROPERTIES TIMEOUT 120
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  endif()
 
   if(WAM_ENABLE_MACOS_NATIVE_VIDEO)
     # Tests that drive WAM_NATIVE_TEST_SEAMS link the *_test_seams twins

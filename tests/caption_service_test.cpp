@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #ifndef _WIN32
@@ -89,6 +90,12 @@ int runFakeCaptionTool(int argc, char **argv) {
       if (std::string(argv[i]) == "-of")
         output_base = argv[++i];
     }
+    // Like the real one, it cannot do without its model.
+    for (int i = 1; i + 1 < argc; ++i)
+      if (std::string(argv[i]) == "-m" && !fs::exists(argv[i + 1])) {
+        std::cerr << "error: failed to open '" << argv[i + 1] << "'\n";
+        return 3;
+      }
     // What each run was asked: its model, its language, and for what.
     if (const char *log = std::getenv("WAM_CAPTION_TEST_RUN_LOG")) {
       std::ofstream line(log, std::ios::app | std::ios::binary);
@@ -309,7 +316,19 @@ struct FakeTranslator final : wam::Translator {
   std::atomic<int> batches{0};
   std::function<void()> during = [] {};
   std::string failure;
-  Readiness readiness(const std::string &, const std::string &) override { return ready; }
+  std::string unknown = "-";  // A sentence it has nothing for.
+  // Asked this many times, the system stops answering, for as long as Apple's
+  // was seen not to.
+  std::atomic<int> silent_after{1000};
+  std::atomic<bool> waiting{false};
+  Readiness readiness(const std::string &, const std::string &,
+                      const wam::detail::CancellationFlag &cancellation) override {
+    if (silent_after-- > 0) return ready;
+    waiting = true;
+    waitUntil([&] { return cancellation.requested(); }, 9s);
+    waiting = false;
+    return Readiness::NoAnswer;
+  }
   std::string identify(const std::string &text) override {
     return text.find("Hola") != std::string::npos ? "es" : "";
   }
@@ -319,7 +338,8 @@ struct FakeTranslator final : wam::Translator {
     during();
     if (!failure.empty()) return {{}, failure};
     Result result;
-    for (const auto &text : texts) result.texts.push_back(from + ">" + to + " " + text);
+    for (const auto &text : texts)
+      result.texts.push_back(text == unknown ? "" : from + ">" + to + " " + text);
     return result;
   }
 };
@@ -342,6 +362,7 @@ wam::CaptionStatus finish(wam::CaptionRequest request, const std::function<void(
 // for the language and translating.
 void betterModel(const fs::path &directory, const fs::path &ffmpeg, const fs::path &whisper) {
   const auto log = directory / "runs.log";
+  bool keep = true;
 #ifdef _WIN32
   _putenv_s("WAM_CAPTION_TEST_RUN_LOG", log.string().c_str());
 #else
@@ -354,13 +375,18 @@ void betterModel(const fs::path &directory, const fs::path &ffmpeg, const fs::pa
     request.options.prefer_apple = !better.empty(); // It is not asked beside a better model.
     request.translate_to = "en";
     request.tools.better_model = better;
-    if (!better.empty()) writeFile(better, "better");
+    fs::remove(directory / "better.bin");
+    if (!better.empty() && keep) writeFile(better, "better");
     const auto status = finish(std::move(request));
     expect(status.succeeded() && status.engine == wam::CaptionEngine::Whisper && status.language == "yue",
            "captions with a chosen model: " + status.error);
     return readFile(log);
   };
   const auto with = runs(directory / "better.bin"), without = runs({});
+  // Deleted in Preferences after the job began: the captions are made anyway.
+  keep = false;
+  const auto deleted = runs(directory / "better.bin");
+  expect(deleted == without, "without its model the base model does it: " + deleted);
   expect(with == "model auto -dl\nbetter yue\nmodel zh -tr\n", "the better model only transcribes: " + with);
   expect(without == "model auto -dl\nmodel zh\nmodel zh -tr\n", "the base model takes Cantonese as Chinese: " + without);
 #ifdef _WIN32
@@ -429,6 +455,19 @@ void translation(const fs::path &directory, const fs::path &ffmpeg, const fs::pa
   status = finish(request("es", translator));
   expect(status.succeeded() && status.warning.empty() && !last.complete, "Spanish is not translated into Spanish");
 
+  // Chinese was heard, the other script is wanted, and Apple has no such pair.
+  // English in another spelling is nothing to speak of.
+  translator->ready = Readiness::Unsupported;
+  for (const auto &[spoken, wanted, said] : {std::tuple{"zh", "zh-TW", "Chinese (Traditional)"}, std::tuple{"en", "en-GB", ""}}) {
+    auto variant = request(wanted, translator);
+    variant.options.language = spoken;
+    status = finish(std::move(variant));
+    expect(status.succeeded() && !last.complete && !fs::exists(film(std::string(".") + wanted + ".srt")) &&
+               status.warning.empty() == std::string(said).empty() && status.warning.find(said) != std::string::npos,
+           std::string("why ") + wanted + " is missing is said where it matters: " + status.warning);
+  }
+  translator->ready = Readiness::Ready;
+
   // A language the system has to download first.
   translator->ready = Readiness::NeedsDownload;
   int questions = 0;
@@ -473,6 +512,27 @@ void translation(const fs::path &directory, const fs::path &ffmpeg, const fs::pa
   }
   expect(captionTemporaryCount(directory) == 0, "no staging file is left");
 
+  // Closing the window or quitting waits for the worker, so a system that does
+  // not answer must not hold it: not at the first question, nor after a pack.
+  for (const int answered : {0, 1}) {
+    translator->ready = Readiness::NeedsDownload;
+    translator->silent_after = answered;
+    auto stuck = request("de", translator);
+    wam::CaptionService service;
+    expect(service.start(std::move(stuck)), "stuck request refused");
+    expect(waitUntil([&] {
+      if (service.status().needsLanguagePack()) service.respondToDownload(true);
+      return translator->waiting.load();
+    }, 20s), "the system was not asked");
+    const auto closed = std::chrono::steady_clock::now();
+    service.cancel();
+    service.wait();
+    expect(std::chrono::steady_clock::now() - closed < 2s && service.status().cancelled(),
+           "a cancel ends the wait for Apple's answer");
+  }
+  translator->silent_after = 1000;
+  translator->ready = Readiness::Ready;
+
   // Subtitles that exist already: nothing is saved.
   const auto existing = [&](Cues cues, const std::string &language) {
     auto made = request("de", translator);
@@ -488,11 +548,31 @@ void translation(const fs::path &directory, const fs::path &ffmpeg, const fs::pa
   expect(status.succeeded() && status.language == "es" && last.complete && last.saved.empty() &&
              shown.size() == 1 && shown[0].text == "es>de Hola." && shown[0].endNanoseconds == 9 && !fs::exists(film(".srt")),
          "subtitles are translated without a file");
+  translator->unknown = "Adiós.";
+  status = existing({{5, 9, "Hola."}, {9, 12, "Adiós."}}, "es");
+  expect(status.succeeded() && shown.size() == 2 && shown[1].text == "Adiós." &&
+             status.warning == "1 line could not be translated and is still in Spanish.",
+         "a line left in the old language is not passed over in silence: " + status.warning);
+  translator->unknown = "Hola a todos.";
+  status = finish(request("de", translator));
+  expect(status.succeeded() && !fs::exists(film(".de.srt")) && status.warning.find("without a translation") != std::string::npos,
+         "a translation of nothing is none: " + status.warning);
+  translator->unknown = "-";
   expect(existing({{5, 9, "?"}}, "auto").error.find("language") != std::string::npos, "an unknown language is an error");
   expect(existing(spanish, "de").error.find("already in German") != std::string::npos, "German is not translated into German");
   const auto swahili_text = existing(spanish, "sw").error;
   expect(swahili_text.find("Swahili") != std::string::npos && swahili_text.find("English") == std::string::npos,
          "text has no way into English: " + swahili_text);
+  const auto script = [&] {
+    auto made = request("zh-TW", translator);
+    made.options.language = "zh";
+    made.subtitles = [](const wam::detail::CancellationFlag &) { return Cues{{5, 9, "你好。"}}; };
+    return finish(std::move(made)).error;
+  };
+  translator->ready = Readiness::Unsupported;
+  expect(script().find("does not turn Chinese into") != std::string::npos, "subtitles in the other script are not the same: " + script());
+  translator->ready = Readiness::Ready;
+  expect(script().empty(), "and are translated once Apple can");
   expect(existing({}, "es").error.find("could not be read") != std::string::npos, "the reason is passed on");
   translator->ready = Readiness::NeedsDownload;
   expect(existing(spanish, "es").error.find("Translation Languages") != std::string::npos, "a missing language is an error");

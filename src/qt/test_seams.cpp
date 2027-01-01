@@ -1657,7 +1657,8 @@ void startCaptionHeartbeat(QGuiApplication &app, PlayerController *player) {
 
 // WAM_TEST_TRANSLATOR=fake.
 struct FakeTranslator final : ::wam::Translator {
-  Readiness readiness(const std::string &, const std::string &) override { return Readiness::Ready; }
+  Readiness readiness(const std::string &, const std::string &,
+                      const ::wam::detail::CancellationFlag &) override { return Readiness::Ready; }
   std::string identify(const std::string &) override { return "es"; }
   Result translate(const std::vector<std::string> &texts, const std::string &, const std::string &to,
                    const ::wam::detail::CancellationFlag &) override {
