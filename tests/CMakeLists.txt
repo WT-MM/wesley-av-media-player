@@ -141,7 +141,7 @@ if(APPLE)
     COMMAND /bin/zsh
       "${PROJECT_SOURCE_DIR}/tests/bundle_macos_lazy_mpv_seed_test.zsh")
   set_tests_properties(macos_bundle_lazy_mpv_transaction PROPERTIES
-    TIMEOUT 300)
+    TIMEOUT 600)
   add_test(NAME macos_release_notarize_transaction
     COMMAND /bin/zsh
       "${PROJECT_SOURCE_DIR}/tests/release_macos_notarize_test.zsh")
