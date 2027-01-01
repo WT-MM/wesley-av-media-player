@@ -587,7 +587,9 @@ public:
   void pause();
   void seek(double target);
   // `sid` 0 deselects.
-  void selectSubtitleTrack(std::int64_t sid, bool renderBitmap = false);
+  // True when a paused mpv is still reading the track's line: it waits 50 ms
+  // for it here, then goes on by itself. Else it has the line, or missed it.
+  bool selectSubtitleTrack(std::int64_t sid, bool renderBitmap = false);
   // `select` false adds the track without selecting it (sub-add's "auto").
   bool attachSubtitleFile(const std::filesystem::path &subtitle,
                           bool select = true);
