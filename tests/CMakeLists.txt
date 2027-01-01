@@ -759,6 +759,18 @@ if(APPLE)
       COMMAND wam_avfoundation_media_source_test --seek-audio-tail "${offset_audio_fixture}")
     set_tests_properties(macos_avfoundation_seek_audio_tail PROPERTIES
       FIXTURES_REQUIRED avfoundation_offset_audio TIMEOUT 15)
+    set(hidden_sound_fixture "${PROJECT_BINARY_DIR}/hidden-sound.mp4")
+    set(hidden_then_aac_fixture "${PROJECT_BINARY_DIR}/hidden-then-aac.mp4")
+    add_test(NAME avfoundation_hidden_sound_fixture COMMAND "${WAM_TEST_FFMPEG}"
+      -v error -y -f lavfi -i color=size=32x32:rate=25:duration=2 -f lavfi -i anullsrc=r=48000:cl=stereo:d=2
+      -c:v libx264 -bf 0 -c:a libmp3lame "${hidden_sound_fixture}"
+      -map 0 -map 1 -map 1 -c:v libx264 -bf 0 -c:a:0 libmp3lame -c:a:1 aac "${hidden_then_aac_fixture}")
+    set_tests_properties(avfoundation_hidden_sound_fixture PROPERTIES
+      FIXTURES_SETUP avfoundation_hidden_sound)
+    add_test(NAME macos_avfoundation_hidden_sound
+      COMMAND wam_avfoundation_media_source_test --hidden-sound "${hidden_sound_fixture}" "${hidden_then_aac_fixture}")
+    set_tests_properties(macos_avfoundation_hidden_sound PROPERTIES
+      FIXTURES_REQUIRED avfoundation_hidden_sound TIMEOUT 15)
     add_test(NAME macos_avfoundation_reader_cancellation
       COMMAND wam_avfoundation_media_source_test --cancel-only
         "${WAMKIT_TEST_FIXTURE_DIR}/av.mp4")

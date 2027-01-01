@@ -136,6 +136,28 @@ struct TrackBoxes {
   });
 }
 
+struct TrackSound {
+  bool enabled{}, sound{}, samples{};
+};
+[[nodiscard]] Status readTrackSound(Window& window, const Box& box, std::uint64_t until,
+                                    TrackSound& track) noexcept {
+  return eachChild(window, box, until, [&](const Box& child) noexcept {
+    const auto type = child.type;
+    if (type == tag("mdia") || type == tag("minf") || type == tag("stbl")) {
+      return readTrackSound(window, child, until, track);
+    }
+    const bool sizes = type == tag("stsz") || type == tag("stz2");
+    if (!sizes && type != tag("tkhd") && type != tag("hdlr")) return Status::Ok;
+    const std::byte* const at = content(window, child, 12, until);
+    if (at == nullptr) return window.fault();
+    if (type == tag("tkhd")) track.enabled = (at[3] & std::byte{1}) != std::byte{0};
+    // A MOV's minf has an hdlr too, which names the kind of data reference.
+    if (type == tag("hdlr") && be32(at + 8) == tag("soun")) track.sound = true;
+    if (sizes) track.samples = be32(at + 8) != 0;
+    return Status::Ok;
+  });
+}
+
 }  // namespace
 
 const std::byte* Window::read(std::uint64_t offset, std::size_t count,
@@ -215,6 +237,28 @@ Status readMovie(Window& window, ByteRange moov, Movie& movie) noexcept {
              given->defaultFlags};
   }
   return Status::Ok;
+}
+
+std::optional<bool> hasSound(Window& window, std::uint64_t fileBytes) noexcept {
+  bool tracks = false, filled = false, empty = false, fragmented = false;
+  const Box file{0, 0, fileBytes};
+  const Status status = eachChild(window, file, 0, [&](const Box& top) noexcept {
+    if (top.type != tag("moov")) return Status::Ok;
+    const Status read = eachChild(window, top, top.end, [&](const Box& box) noexcept {
+      fragmented = fragmented || box.type == tag("mvex");
+      if (box.type != tag("trak")) return Status::Ok;
+      tracks = true;
+      TrackSound track;
+      const Status status = readTrackSound(window, box, top.end, track);
+      if (track.enabled && track.sound) (track.samples ? filled : empty) = true;
+      return status;
+    });
+    return read == Status::Ok ? Status::End : read;  // what follows does not matter
+  });
+  if (filled) return true;
+  if (status != Status::End || !tracks) return std::nullopt;
+  // Its samples are in the fragments.
+  return empty && fragmented;
 }
 
 Walk::Walk(Window& window, std::uint64_t begin, std::uint64_t end,
