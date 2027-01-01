@@ -22,6 +22,8 @@ Column {
             : captionModel.installed ? "Captions are made by the better model (" + captionModel.size + ")."
             : "A larger model makes better captions in every language. It is a download of " + captionModel.size
               + " (" + captionModel.exactSize + ") from " + captionModel.source + ", and it runs on this computer."
+              // Whisper has the GPU on a Mac only.
+              + (Qt.platform.os === "osx" ? "" : " It is slow here: captions can take longer than the video.")
               + (captionModel.progress > 0 ? " " + panel.percent + " of it is here already." : "")
         Accessible.role: Accessible.StaticText
         Accessible.name: text

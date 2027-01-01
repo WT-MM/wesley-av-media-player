@@ -546,7 +546,8 @@ def transcript_case():
     script = ['axon@1500', 'pause:0@100', 'controls:0:1@300', 'axtree:0@500',
               f'subsload:0:{cue}@200', 'play:0@100', 'controls:0:1@300', 'axtree:0@800',
               'pause:0@100', 'edit:0@200', 'controls:0:1@100', 'axtree:0@900']
-    records, _ = run('transcript', script, 8000)
+    # What can be translated depends on the macOS version; the fake is the same.
+    records, _ = run('transcript', script, 8000, WAM_TEST_TRANSLATOR='fake')
     states = ['idle (paused)', 'playing with captions', 'Quick Edit open']
     lines = []
     for state, tree in zip(states, of(records, 'test_axtree')):

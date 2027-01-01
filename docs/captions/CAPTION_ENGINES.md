@@ -62,11 +62,17 @@ here it writes the captions of every language, instead of Apple Speech too:
 somebody fetched it to have it used. The base model goes on listening for the
 language and translating, which turbo was not trained to do.
 
-| | Download | In memory while captioning |
-| --- | --- | --- |
-| `ggml-base.bin` (ships) | 147,951,465 bytes | see below |
-| `ggml-large-v3-turbo.bin` (offered) | 1,624,555,275 bytes | see below |
-| `ggml-large-v3-turbo-q5_0.bin` | 574,041,195 bytes | not measured |
+| | Bytes | Peak memory | 5 minutes of speech on Metal | Words recognised |
+| --- | --- | --- | --- | --- |
+| `ggml-base.bin` (ships) | 147,951,465 | 0.47 GB | 14 to 16 s | 79 to 100% |
+| `ggml-large-v3-turbo.bin` (offered) | 1,624,555,275 | 2.05 GB | 23 to 25 s | 96 to 100% |
+| `ggml-large-v3-turbo-q5_0.bin` | 574,041,195 | not measured | not measured | not measured |
+
+M3 Max, 2027-01-01, other builds running, whisper.cpp 1.9.2. The last column is
+`caption_language_proof.py` in seven languages: synthetic speech, a check and not
+an accuracy figure. Without a GPU, as on Linux and Windows, turbo takes longer
+than the sound lasts, and the offer says so there. Asked to translate (`-tr`),
+turbo answered Swedish, Russian and Spanish speech in its own language.
 
 Reserve the resolved locale before inspecting readiness. An asset is ready when
 `AssetInventory.status(forModules:) == .installed` **or**

@@ -102,13 +102,16 @@ def menu_items(reports):
     return [item for menu in of(reports, 'test_menu') for item in menu['items']]
 
 def job_tools(name):
-    """A fake whisper that logs its PID and runs until it is killed. FFmpeg is
-    the build's own, which the tool search ranks above the environment."""
+    """A fake whisper that names the language at once, and for captions logs its
+    PID and runs until it is killed. FFmpeg is the build's own, which the tool
+    search ranks above the environment."""
     tools = root / name / 'tools'
     tools.mkdir(parents=True, exist_ok=True)
     pid = tools / 'whisper.pid'
     pid.unlink(missing_ok=True)
-    (tools / 'whisper-cli').write_text(f'#!/bin/sh\necho $$ > "{pid}"; exec sleep 120\n')
+    (tools / 'whisper-cli').write_text(
+        '#!/bin/sh\ncase "$*" in *-dl*) echo "auto-detected language: en" >&2; exit;; esac\n'
+        f'echo $$ > "{pid}"; exec sleep 120\n')
     (tools / 'whisper-cli').chmod(0o755)
     (tools / 'model.bin').write_text('model')
     return pid, dict(WAM_FFMPEG=a.ffmpeg, WAM_WHISPER_CLI=tools/'whisper-cli',
