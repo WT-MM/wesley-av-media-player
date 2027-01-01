@@ -2160,6 +2160,29 @@ ApplicationWindow {
                 color: visible ? subtitleLayer.captionStyle.background : "transparent"
             }
 
+            // Qt draws a text edge one point wide with the GPU, but one pixel
+            // wide without it: half the width on a Retina display, where the
+            // edge is all that keeps white text readable on a white shot. So
+            // without the GPU the edge is these copies, one point off.
+            Repeater {
+                model: subtitleText.drawsOwnEdge ? subtitleText.edgeOffsets : []
+
+                Text {
+                    required property point modelData
+                    x: subtitleText.x + modelData.x
+                    y: subtitleText.y + modelData.y
+                    width: subtitleText.width
+                    horizontalAlignment: subtitleText.horizontalAlignment
+                    wrapMode: subtitleText.wrapMode
+                    textFormat: subtitleText.textFormat
+                    text: subtitleText.text
+                    font: subtitleText.font
+                    lineHeight: subtitleText.lineHeight
+                    color: subtitleText.styleColor
+                    Accessible.ignored: true
+                }
+            }
+
             Text {
                 id: subtitleText
                 objectName: "subtitleText"
@@ -2181,7 +2204,7 @@ ApplicationWindow {
                 font.family: subtitleLayer.captionStyle.font !== undefined ? subtitleLayer.captionStyle.font : subtitleFontMetrics.font.family
                 // A soft dark shadow rather than a box: readable over both a
                 // bright and a dark frame without covering the picture.
-                style: {
+                readonly property int edge: {
                     switch (subtitleLayer.captionStyle.edge) {
                     case "none": return Text.Normal;
                     case "raised":
@@ -2190,6 +2213,16 @@ ApplicationWindow {
                     default: return Text.Outline;
                     }
                 }
+                readonly property bool drawsOwnEdge: GraphicsInfo.api === GraphicsInfo.Software
+                readonly property list<point> edgeOffsets: {
+                    switch (edge) {
+                    case Text.Normal: return [];
+                    case Text.Raised: return [Qt.point(0, 1)];
+                    case Text.Sunken: return [Qt.point(0, -1)];
+                    default: return [Qt.point(0, 1), Qt.point(0, -1), Qt.point(1, 0), Qt.point(-1, 0)];
+                    }
+                }
+                style: drawsOwnEdge ? Text.Normal : edge
                 styleColor: "#c0000000"
                 lineHeight: 1.15
                 Accessible.role: Accessible.StaticText

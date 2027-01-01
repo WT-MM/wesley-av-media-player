@@ -225,9 +225,9 @@ results and remaining macOS 13.3 and fallback telemetry qualification.
 1. Playback never round-trips frames through an application-owned CPU buffer.
 2. The Qt shell is retained and event-driven; no UI polling loop runs while the
    player is paused or its fade is finished.
-3. On the native macOS route, video never enters the Qt scene graph at all:
-   decoded frames go straight to a WindowServer-composited layer, and the
-   scene graph renders only when chrome is visible.
+3. On macOS, video never enters the Qt scene graph at all: decoded frames go
+   straight to a WindowServer-composited layer, and Qt draws the chrome with the
+   CPU, only when it is visible and only where it changes.
 4. Hardware decode is preferred only when the platform decoder considers the
    path safe.
 5. Export and caption work run off the UI/render threads and support bounded

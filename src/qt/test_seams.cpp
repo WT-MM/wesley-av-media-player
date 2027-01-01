@@ -43,6 +43,10 @@
 #include <qpa/qwindowsysteminterface.h>
 #include <private/qguiapplication_p.h>
 
+#include <libproc.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1074,6 +1078,17 @@ constexpr Verb kVerbs[] = {
        }, Qt::DirectConnection);
        QObject::connect(quick, &QQuickWindow::afterFrameEnd, timing,
                         [timing, now] { timing->cost.append(now() - timing->begin); }, Qt::DirectConnection);
+     }},
+    // ledger: test_ledger, what the kernel has charged this process so far: its
+    // footprint now and at its highest in MB, and its wake-ups.
+    {QLatin1StringView("ledger"), [](const VerbContext &) {
+       rusage_info_v4 usage{};
+       if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t *>(&usage)) != 0) return;
+       Report(QLatin1StringView("LEDGER"))
+           .add("footprint", double(usage.ri_phys_footprint) / 0x100000, 1)
+           .add("peak", double(usage.ri_lifetime_max_phys_footprint) / 0x100000, 1)
+           .add("wakeups", qint64(usage.ri_pkg_idle_wkups + usage.ri_interrupt_wkups))
+           .add("ms", monotonicMilliseconds());
      }},
     // focusreport:<i>: test_focus, the active focus item and its accessible
     // name, plus whether the transport is on screen.

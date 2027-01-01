@@ -415,6 +415,37 @@ elif case == 'chrome':
     _, reports, _ = run(case, media, 'new@1600,focus:1:1@100,focus:1:0@100,report@200')
     rows = windows(reports)
     check(rows[1]['media']==0 and rows[1]['chrome']==1, 'An empty window keeps its chrome when deactivated')
+elif case == 'interfacecost':
+    # Qt Quick draws without the GPU: one pass of any kind costs 170 to 400 MB
+    # for as long as the controls keep changing.
+    ledger = lambda reports: of(reports, 'test_ledger')
+    _, reports, _ = run(case, media, 'controls:0:1@1500,ledger@3000', ms=6000)
+    last = ledger(reports)[-1]
+    print(last, flush=True)
+    check(last['peak'] < 200, f'The controls over a playing video cost no GPU memory: {last}')
+    # The edge that keeps a subtitle readable on a white shot is a point wide,
+    # which is two pixels on a Retina display.
+    picture = root / case / 'subtitle.png'
+    _, reports, _ = run(case + '-subtitle', media, f'subsload:0:{root}/cue.srt@1600,pause:0@200,controls:0:0@100,'
+                        f'grab:0:{picture}@700,report@1', ms=4500, WAM_TEST_GEOMETRY='800x450+2400+1000')
+    width, height = map(int, of(reports, 'test_grab')[0]['size'].split('x'))
+    scale = width // int(windows(reports)[0]['geom'].split('x')[0])
+    raw = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(picture), '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'],
+                         check=True, capture_output=True, timeout=60).stdout
+    edges = []
+    for y in range(height * 3 // 4, height):
+        row, dark = raw[y * width * 4:(y + 1) * width * 4], 0
+        for x in range(width):
+            r, g, b, alpha = row[x * 4:x * 4 + 4]
+            if alpha > 90 and max(r, g, b) < 110:
+                dark += 1
+                continue
+            if dark and alpha > 200 and min(r, g, b) > 60:
+                edges.append(dark)
+            dark = 0
+    edges.sort()
+    print(f'{len(edges)} edges, median {edges[len(edges) // 2] if edges else 0} px at {scale}x', flush=True)
+    check(len(edges) > 200 and edges[len(edges) // 2] >= scale, f'The subtitle has a dark edge a point wide: {edges[:5]}')
 elif case == 'menu':
     _, reports, _ = run(case, media, 'seekstep:1@1600,menu@50,seekstep:5@50,menu@50')
     items = menu_items(reports)

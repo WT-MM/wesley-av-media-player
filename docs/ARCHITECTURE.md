@@ -16,12 +16,12 @@ consumer-grade accessibility, platform behavior, typography, focus, and input.
 `PlayerController` is the QML-facing state/command facade. A small `PlayerCore`
 lifetime wrapper exists at launch, but it does not create or initialize libmpv
 until the first valid media request. The render context is then created only
-when Qt's render thread has a current OpenGL context. An always-live
-`MpvVideoItem` completes that handshake before the newest pending `loadfile`
-command is released.
+with a current OpenGL context: Qt's own on Linux and Windows, one that belongs to
+mpv's layer on macOS. An always-live `MpvVideoItem` completes that handshake
+before the newest pending `loadfile` command is released.
 
-Render contexts carry generation tickets. Qt scene-graph teardown invalidates a
-ticket before freeing libmpv's context; stale command replies and file events
+Render contexts carry generation tickets. Scene-graph teardown (or, on macOS, the
+end of mpv's layer) invalidates a ticket before freeing libmpv's context; stale command replies and file events
 cannot commit against a replacement generation. WAM retains the authoritative
 open request through asynchronous loading. For ordinary A/V media it restores
 the exact numeric video track after the replacement renderer is ready, keeping
@@ -33,16 +33,19 @@ playlist children are tracked by their inserted entry lineage. Stop and newer
 opens invalidate all older intent without making the render thread wait on
 normal libmpv calls.
 
-`MpvVideoItem` injects libmpv rendering through a `QSGRenderNode` directly into
-Qt Quick's active full-window target. QML overlays render afterward. This avoids
+On Linux and Windows `MpvVideoItem` injects libmpv rendering through a
+`QSGRenderNode` directly into Qt Quick's active full-window target. QML overlays render afterward. This avoids
 the full-size texture and composite pass imposed by `QQuickFramebufferObject`,
 which Qt now documents as a legacy integration API. Hardware interop remains a
 libmpv/driver decision; WAM does not claim every codec/platform path is zero-copy.
 
 libmpv's public high-performance render API currently exposes OpenGL rather than
-Metal, Direct3D, or Vulkan targets, so the first Qt release forces Qt Quick to
-OpenGL on all platforms. A later native presenter can preserve the QML shell
-while importing Metal/D3D/Vulkan images from an FFmpeg/libplacebo boundary.
+Metal, Direct3D, or Vulkan targets, so Qt Quick is forced to OpenGL there. A
+later native presenter can preserve the QML shell while importing D3D/Vulkan
+images from an FFmpeg/libplacebo boundary.
+
+On macOS Qt Quick draws with the CPU and both engines' video is a layer beneath
+it (`docs/NATIVE_MACOS_VIDEO.md`, "The interface above the video").
 
 The shipping macOS native path (`WAM_ENABLE_MACOS_NATIVE_VIDEO`, default ON
 on Apple) is described in `docs/NATIVE_MACOS_VIDEO.md`: container backends

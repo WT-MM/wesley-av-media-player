@@ -28,6 +28,28 @@ and is unavailable elsewhere.
   `AVSampleBufferDisplayLayer` composited by the WindowServer with no
   in-process render pass.
 
+## The interface above the video
+
+Qt Quick draws WAM's interface with the CPU (its software renderer, chosen in
+`src/qt/main.cpp`). One GPU pass of any kind makes Apple's driver hold 170 to
+400 MB for the process until about a second after the last one. That is not Qt:
+clearing a 100x40 Metal layer does it. With the controls on screen something
+changes every second, so WAM used to hold that memory for as long as they showed.
+The QML has no layer, shader, blur, shadow or gradient, so nothing needed the
+GPU, and only the rectangles that change are drawn again.
+
+- **Do not add** `ShaderEffect`, `MultiEffect`, `layer.effect` or particles to the
+  QML: the software renderer does not draw them.
+- Text edges (`Text.Outline` and the like) are one pixel wide, not one point. The
+  subtitle draws its own (`edgeOffsets` in `qml/Main.qml`).
+- A fractional `QT_SCALE_FACTOR` leaves unpainted lines. No Mac display has one.
+  To see the interface at 1x on a Retina Mac, set `NSHighResolutionCapable` to
+  false in a copy of the app.
+
+mpv still renders with OpenGL, into IOSurfaces that a layer of its own shows
+(`src/qt/macos/mpv_surface.mm`), so that memory is used only while mpv plays. The
+layer sits where the native route's display layer does.
+
 ## Tests
 
 The native suites run under `ctest` from the build directory. Fixture-backed
