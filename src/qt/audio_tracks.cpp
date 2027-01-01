@@ -78,7 +78,8 @@ QString captionLanguageFromTag(const QString &tag) {
     return {};
   const QString code = QLocale::languageToCode(language);
   // The four Whisper names its own way.
-  for (const auto &[qt, whisper] : {std::pair{"nb", "no"}, {"jv", "jw"}, {"fil", "tl"}, {"iw", "he"}})
+  for (const auto &[qt, whisper] : {std::pair{"nb", "no"}, std::pair{"jv", "jw"}, std::pair{"fil", "tl"},
+                                    std::pair{"iw", "he"}})
     if (code == QLatin1StringView(qt))
       return QLatin1StringView(whisper);
   return ::wam::findLanguage(std::begin(::wam::kCaptionLanguages), std::end(::wam::kCaptionLanguages),

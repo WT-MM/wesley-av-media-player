@@ -222,9 +222,9 @@ void audioTrack() {
 void spokenLanguage() {
   struct Case { const char *tag, *chosen, *asked, *label; };
   for (const auto &[tag, chosen, asked, label] :
-       {Case{"spa", nullptr, "es", "Spanish captions"}, {"nob", nullptr, "no", "Norwegian captions"},
-        {"und", nullptr, "ru", "Russian captions"}, {"", nullptr, "ru", "Russian captions"},
-        {"eng", "de", "de", "German captions"}, {"eng", "", "ru", "Russian captions"}}) {
+       {Case{"spa", nullptr, "es", "Spanish captions"}, Case{"nob", nullptr, "no", "Norwegian captions"},
+        Case{"und", nullptr, "ru", "Russian captions"}, Case{"", nullptr, "ru", "Russian captions"},
+        Case{"eng", "de", "de", "German captions"}, Case{"eng", "", "ru", "Russian captions"}}) {
     Scene scene;
     auto &controller = scene.controller;
     Access::setActiveAudioTrack(controller, 0, wam::qt::captionLanguageFromTag(QString::fromLatin1(tag)));

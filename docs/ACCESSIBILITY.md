@@ -237,9 +237,10 @@ the transport is always dark glass):
 | Increase Contrast | 5.95:1 | chevron over white |
 | Reduce Transparency | 8.24:1 | chevron (independent of the picture) |
 
-The earlier report of a low-contrast "Off" in a closed ComboBox in dark mode
-has no source on this branch: WAM has no ComboBox. The only "Off" is the
-native Subtitles > Off menu item, which AppKit draws.
+Quick Edit's two language choices (`LanguagePicker.qml`) are the only
+ComboBoxes: named by their label, with the choice as their value. Space or
+Return opens the list, a letter goes to the next name that starts with it, and
+the closed box takes Up and Down. Their text has the sheet's own contrast.
 
 ## Captions
 

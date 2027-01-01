@@ -91,10 +91,11 @@ QString PlayerController::captionTranslationNote() const {
     const auto reason = QStringLiteral("on this system");
 #endif
     return (spoken == "en" ? QStringLiteral("English speech cannot be translated %1.")
-                           : QStringLiteral("Speech can only be translated into English %1.")).arg(reason);
+                           : QStringLiteral("Speech can only be translated into English %1, and only roughly."))
+        .arg(reason);
   }
   if (!spoken.empty() && !::wam::appleTranslates(spoken))
-    return QStringLiteral("%1 can only be translated into English.").arg(nameOf(spoken));
+    return QStringLiteral("%1 can only be translated into English, and only roughly.").arg(nameOf(spoken));
   return {};
 }
 
@@ -151,6 +152,12 @@ void PlayerController::translateSubtitles(const QString &to) {
         return selectSubtitleTrack(id);
 
   ::wam::CaptionRequest request;
+  request.options.language = subtitleLanguage(source);
+  request.translate_to = to.toStdString();
+  if (request.options.language == ::wam::baseLanguage(request.translate_to)) {
+    setLastNotice(QStringLiteral("These subtitles are already in %1.").arg(nameOf(request.options.language)));
+    return;
+  }
   if (source.mpvSid > 0 && source.origin == SubtitleSources::Origin::Embedded && !source.generatedCues) {
     // mpv keeps the text to itself. FFmpeg numbers the same streams in the
     // same order.
@@ -183,8 +190,6 @@ void PlayerController::translateSubtitles(const QString &to) {
       return std::move(load.cues);
     };
   }
-  request.options.language = subtitleLanguage(source);
-  request.translate_to = to.toStdString();
   bindTranslation(request, source_);
   if (!caption_service_->start(std::move(request))) {
     translation_bridge_.reset();
