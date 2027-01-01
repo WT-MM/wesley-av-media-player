@@ -230,11 +230,13 @@ void endsEarly() {
   }
   const fs::path outlasted = make("outlasted.mp4", {"-i", clip.string(), "-f", "lavfi", "-i",
       "sine=f=440:r=48000:d=14", "-map", "0:v", "-map", "1", "-c:v", "copy", "-c:a", "aac"});
+  const fs::path later = make("later.mp4", {"-i", clip.string(), "-c", "copy", "-output_ts_offset", "5"});
   using Whole = std::tuple<fs::path, double, ExportFormat, double>;
   for (const auto& [source, stated, format, wanted] :
        {Whole{captioned, 20.0, ExportFormat::Mp4H264, 10.0},
         Whole{captioned, 20.0, ExportFormat::MkvCopy, 20.0},
         Whole{dubbed, 20.0, ExportFormat::Mp4H264, 10.0},
+        Whole{later, 15.0, ExportFormat::Mp4H264, 10.0},
         Whole{joined, 90.0, ExportFormat::Mp4H264, 20.0},
         Whole{joined, 90.0, ExportFormat::MkvCopy, 20.0},
         Whole{outlasted, 14.0, ExportFormat::Gif, 10.0}}) {

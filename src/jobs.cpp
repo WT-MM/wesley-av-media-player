@@ -1200,7 +1200,8 @@ detail::SourceLook detail::lookAtSource(const CancellationFlag& cancellation,
   std::map<int, Track> tracks;
   std::string printed;
   SourceLook found;
-  bool guessed = false, corrupt = false, past = false;
+  bool guessed = false, corrupt = false, past = false, mp4 = false;
+  double offset = 0.0;
   std::optional<double> covered;  // where the sound and picture so far end
   const auto read = [&](const std::string& line) {
     int stream = 0;
@@ -1224,8 +1225,8 @@ detail::SourceLook detail::lookAtSource(const CancellationFlag& cancellation,
     } else if (std::sscanf(line.c_str(), "%d, %*d, %lld, %lld, %lu, %lx", &stream,
                            &pts, &length, &size, &sum) == 5) {
       const Track& track = tracks[stream];
-      const double start = static_cast<double>(pts) * track.tick;
-      const double end = static_cast<double>(pts + length) * track.tick;
+      const double start = static_cast<double>(pts) * track.tick + offset;
+      const double end = start + static_cast<double>(length) * track.tick;
       // This checksum starts at zero, and only zeros keep it there.
       if (track.compressed && size > 0 && sum == 0)
         found.empty |= start < seconds;
@@ -1243,6 +1244,9 @@ detail::SourceLook detail::lookAtSource(const CancellationFlag& cancellation,
       };
       found.unreadable |=
           says("Error opening input") || says("Error during demuxing");
+      // The player counts an MP4 from zero, FFmpeg from its first track.
+      mp4 |= line.starts_with("Input #0, mov,");
+      if (mp4) std::sscanf(line.c_str(), " Duration: %*[^,], start: %lf", &offset);
       guessed |= says("Estimating duration from bitrate");
       corrupt |= says("Packet corrupt");
     }

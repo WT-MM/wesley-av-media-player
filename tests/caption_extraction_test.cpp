@@ -145,6 +145,9 @@ void sourceEndsEarly(const Fixture &fixture) {
   };
   expect(captioned("whole.mp4", 12.0), "a whole file is captioned");
   expect(captioned("dubbed.mp4", 20.0), "and one that another track makes longer");
+  fixture.generate({"-i", (fixture.root / "whole.mp4").string(), "-c", "copy", "-output_ts_offset", "5"},
+                   "later.mp4");
+  expect(captioned("later.mp4", 17.0), "and one that starts late");
 
   for (const char *name : {"early.flac", "early.avi", "early.wav"}) {
     fixture.generate({"-i", (fixture.root / "whole.mp4").string(), "-c:a",
