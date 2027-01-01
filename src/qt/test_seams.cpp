@@ -5,6 +5,7 @@
 #include "native_benchmark_telemetry.hpp"
 #include "qt/native_playback_owner.hpp"
 #include "platform/macos/native_embedding_support.hpp"
+#include "mpv_video_item.hpp"
 #include "now_playing.hpp"
 #include "play_queue_controller.hpp"
 #include "player_controller.hpp"
@@ -25,6 +26,7 @@
 #include <QLocale>
 #include <QKeyEvent>
 #include <QNativeGestureEvent>
+#include <QPainter>
 #include <QPointingDevice>
 #include <QKeySequence>
 #include <QMetaEnum>
@@ -800,8 +802,17 @@ constexpr Verb kVerbs[] = {
     // layer route the video is composited below Qt's view and is not in it.
     {QLatin1StringView("grab"), [](const VerbContext &c) {
        QQuickWindow *quick = targetWindow(c);
+       const PlayerWindow *window = c.window();
        if (quick == nullptr) return;
-       const QImage image = quick->grabWindow();
+       QImage image = quick->grabWindow();
+       // mpv's picture is a layer of its own beneath the scene: put it there.
+       if (auto *video = window != nullptr && window->window() == quick ? window->qmlRoot()->findChild<MpvVideoItem *>() : nullptr;
+           video != nullptr && !video->picture().isNull()) {
+         QImage whole = video->picture();
+         whole.setDevicePixelRatio(image.devicePixelRatio());
+         QPainter(&whole).drawImage(QPoint(), image);
+         image = whole;
+       }
        const QString path = c.tail(2);
        Report(QLatin1StringView("GRAB"))
            .add("idx", c.index()).add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))

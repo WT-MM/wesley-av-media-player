@@ -635,6 +635,12 @@ target_link_libraries(wam_app_test_seams PUBLIC
   wam_native_core_test_seams
   wam_caption_runtime
   $<TARGET_NAME_IF_EXISTS:wam_caption_prompt>)
+if(APPLE)
+  target_compile_options(wam_app_test_seams PRIVATE
+    "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+  target_link_libraries(wam_app_test_seams PUBLIC wam_macos_native_layer
+    "${WAM_OPENGL_FRAMEWORK}" "${WAM_IOSURFACE_FRAMEWORK}")
+endif()
 
 add_executable(wam_queue_controller_test queue_controller_test.cpp)
 target_link_libraries(wam_queue_controller_test PRIVATE
@@ -647,6 +653,14 @@ target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME player_controller_lazy COMMAND wam_player_controller_lazy_test)
 set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 20)
+if(APPLE)
+  add_executable(wam_mpv_surface_test mpv_surface_test.mm)
+  target_compile_options(wam_mpv_surface_test PRIVATE -fobjc-arc)
+  target_link_libraries(wam_mpv_surface_test PRIVATE
+    wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+  add_test(NAME mpv_surface COMMAND wam_mpv_surface_test)
+  set_tests_properties(mpv_surface PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+endif()
 # Caption jobs through the controller, against fake tools. The executable has
 # a directory of its own because it installs those fakes beside itself, where
 # the tool search looks first.
@@ -1887,7 +1901,7 @@ endif()
 #   avcodec        exercises the default-off libavcodec stage (labelled above)
 foreach(label_and_tests IN ITEMS
     "gui;native_coverage_wiring;macos_video_service_lifetime"
-    "gpu;player_core_render_context_permission"
+    "gpu;player_core_render_context_permission;mpv_surface"
     "hardware;macos_video_toolbox_decoder;macos_native_headless_performance;macos_native_phase0b_integration"
     "fixtures-local;macos_video_toolbox_decoder;macos_native_headless_performance")
   list(POP_FRONT label_and_tests label)

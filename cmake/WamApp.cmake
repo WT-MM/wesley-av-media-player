@@ -92,6 +92,12 @@ set(WAM_APP_SOURCES
   src/qt/audio_output.hpp
   src/qt/player_controller_video_transform.cpp
 )
+if(APPLE)
+  # mpv's own surface beneath Qt's view.
+  list(APPEND WAM_APP_SOURCES
+    src/qt/macos/mpv_surface.hpp
+    src/qt/macos/mpv_surface.mm)
+endif()
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
 target_link_libraries(wam PRIVATE wam_app_core)
@@ -273,6 +279,9 @@ if(APPLE)
   # ARC-agnostic by design and pay per-frame retain/release costs under ARC.
   set_source_files_properties(src/qt/macos_window_chrome.mm PROPERTIES
     COMPILE_OPTIONS "-fobjc-arc")
+  set_source_files_properties(src/qt/macos/mpv_surface.mm PROPERTIES
+    COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(wam PRIVATE "${WAM_OPENGL_FRAMEWORK}" "${WAM_IOSURFACE_FRAMEWORK}")
   # Now Playing and media keys (src/qt/now_playing.hpp).
   find_library(WAM_MEDIAPLAYER_FRAMEWORK MediaPlayer REQUIRED)
   target_sources(wam PRIVATE src/qt/macos/now_playing_center.mm)

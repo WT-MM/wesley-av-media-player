@@ -19,6 +19,11 @@ media::MediaDisplaySize nativeLayerPresentationDisplaySize(void* layer) noexcept
 [[nodiscard]] bool nativeLayerPredatesMacOS14() noexcept;
 void setNativeLayerPredatesMacOS14ForTesting(bool predates) noexcept;
 
+// Puts `hostView` directly beneath Qt's view (the NSView* behind
+// QWindow::winId()), filling the same area. Both are NSView*, bridged to void*.
+// False, with error set and nothing installed, when that order cannot be had.
+bool placeBeneathQtView(void* qtViewHandle, void* hostView, std::string* error);
+
 // All members require AppKit main. Retire the presenter before releasing its host.
 class NativeLayerHostView final {
  public:

@@ -3201,15 +3201,11 @@ void PlayerController::pollBackgroundWork() {
 }
 
 void PlayerController::requestVideoUpdate() {
-  // While this window plays natively its video is an AVSampleBufferDisplayLayer
-  // below Qt's view and the Qt item has nothing to paint, so dirtying the scene
-  // would buy a full render+swap per frame for no pixels (~30 passes a second,
-  // against zero with the chrome hidden). Another window's route says nothing
-  // about this one: it may be painting mpv through the scene.
+  // While this window plays natively mpv has nothing to draw in it.
   if (native_ && native_->nativeOwnsTransport())
     return;
   if (video_item_)
-    video_item_->update();
+    video_item_->requestDraw();
 }
 
 bool PlayerController::needsRenderContext() const {
