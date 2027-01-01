@@ -2229,26 +2229,26 @@ int PlayerController::previousChapter() {
       media::chapters::previousChapterIndex(chapters_->starts(), position_));
 }
 
-// A paused mpv looks for a newly selected track's line once, and stays blank
-// until playback resumes if its demuxer had not read that far yet. Selecting
-// the track again makes it look again (a seek would too, but can land on the
-// next key frame). Each look can lose the same race, more so on a busy Mac, so
-// wait twice as long each time; between two cues there is no line to find, so
-// stop after about 13 seconds.
-void PlayerController::recheckPausedSubtitle(quint64 selection, std::chrono::milliseconds delay) {
-  QTimer::singleShot(delay, this, [this, selection, delay] {
+// Paused, mpv reads a new track's line by itself but may not report it: ask.
+// It can also miss it for good (1 in 5 with a single subtitle track), when it
+// judges the track by its old read-ahead. Only then is it selected again, as
+// that restarts a read. Between two lines there is none: stop after 7 seconds.
+void PlayerController::awaitPausedSubtitle(quint64 selection, bool reading, int look) {
+  QTimer::singleShot(100, this, [this, selection, reading, look]() mutable {
     if (selection != subtitle_selection_revision_ || !paused_ || loading() || nativeRouteActive() ||
         !subtitles_)
       return;
     const auto *source = subtitles_->find(subtitles_->activeId());
     if (!source || source->mpvSid <= 0)
       return;
-    if (mpv_subtitle_text_.isEmpty()) {
+    applyObservedSubtitleText(mpv_.stringProperty("sub-text").value_or(QString()));
+    if (!mpv_subtitle_text_.isEmpty() || look == 70)
+      return;
+    if (!reading && (look & (look + 1)) == 0) { // after 0.1, 0.3, 0.7, 1.5, 3.1 and 6.3 s
       mpv_.selectSubtitleTrack(0);
-      mpv_.selectSubtitleTrack(source->mpvSid);
+      reading = mpv_.selectSubtitleTrack(source->mpvSid);
     }
-    if (delay < std::chrono::seconds(6))
-      recheckPausedSubtitle(selection, delay * 2);
+    awaitPausedSubtitle(selection, reading, look + 1);
   });
 }
 
@@ -2285,10 +2285,10 @@ void PlayerController::applySubtitleTrack(int id) {
     // by the sub-text observation. That reports changes only, so the line it
     // last gave stands until it says otherwise: after a quick Off and back it
     // has nothing new to say.
-    mpv_.selectSubtitleTrack(source->mpvSid, source->isBitmap());
+    const bool reading = mpv_.selectSubtitleTrack(source->mpvSid, source->isBitmap());
     publishSubtitleText(source->isBitmap() ? QString() : mpv_subtitle_text_);
     if (paused_ && source->origin == SubtitleSources::Origin::Embedded && !source->isBitmap())
-      recheckPausedSubtitle(subtitle_selection_revision_, std::chrono::milliseconds(100));
+      awaitPausedSubtitle(subtitle_selection_revision_, reading);
   } else {
     // Native route: this process reads the cues, off the playback graph.
     publishSubtitleText({});

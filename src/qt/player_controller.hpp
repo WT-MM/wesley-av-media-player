@@ -950,7 +950,7 @@ private:
   void listSubtitleSources(bool native, bool chosen, const std::function<void()> &build);
   void applySubtitleDefaultPolicy();
   void publishSubtitleText(const QString &text);
-  void recheckPausedSubtitle(quint64 selection, std::chrono::milliseconds delay);
+  void awaitPausedSubtitle(quint64 selection, bool reading, int look = 1);
   // Re-evaluates the on-screen line for the current position. Only the native
   // route needs this; on the compatibility route mpv pushes the text instead.
   void updateSubtitleForPosition();
