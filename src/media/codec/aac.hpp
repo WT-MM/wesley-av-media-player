@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -111,7 +112,10 @@ enum class AacSbrDetection : std::uint8_t { Absent, Present, Unavailable };
 using AacSbrDetector = AacSbrDetection (*)(
     std::span<const std::byte> audioSpecificConfig,
     std::span<const std::span<const std::byte>> accessUnits);
-void installAacSbrDetector(AacSbrDetector detector) noexcept;
+// What the detector needs loaded, held by the pointer. Loading it costs far
+// more than the decoding, so a check holds it from first unit to verdict.
+using AacSbrRuntime = std::shared_ptr<void> (*)();
+void installAacSbrDetector(AacSbrDetector detector, AacSbrRuntime runtime = nullptr) noexcept;
 
 // The two-byte AAC-LC AudioSpecificConfig for a core rate and channel count,
 // for routes whose container states only those (empty when neither a
@@ -147,6 +151,7 @@ private:
   std::vector<std::byte> config_;
   std::vector<std::byte> units_;
   std::vector<std::size_t> unitEnds_;
+  std::shared_ptr<void> runtime_;
   std::uint32_t coreSampleRate_{0};
   bool decided_{true};
 };
