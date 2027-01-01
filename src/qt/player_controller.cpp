@@ -543,9 +543,13 @@ void PlayerController::pause() {
 }
 
 bool PlayerController::atEndForReplay(double frame_duration) const noexcept {
+  // A native seek to the end stops where the picture or the sound does,
+  // whichever is first. Paused there, a short rest of the other one is not
+  // something left to play: ordinary files have up to about 0.1 s of it.
+  const double limit = nativeSeekLimit();
+  const double end = paused_ && duration_ - limit <= 0.25 ? limit : duration_;
   return eof_reached_ ||
-         (duration_ > 0.0 &&
-          position_ >= duration_ - std::max(0.05, frame_duration));
+         (duration_ > 0.0 && position_ >= end - std::max(0.05, frame_duration));
 }
 
 double PlayerController::replayPosition() const noexcept {
