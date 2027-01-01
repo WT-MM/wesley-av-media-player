@@ -11,6 +11,7 @@
 #include <QTemporaryDir>
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -29,6 +30,7 @@ struct Server {
   QByteArray body;
   bool ranges = true;     // Answers "Range" with the rest only.
   bool redirects = false; // Sends every caller to another address first.
+  QByteArray elsewhere = "/elsewhere";
   int status = 200;
   qint64 sends = -1;      // Breaks off after this many bytes.
   bool hangs = false;     // Sends those, then nothing, with the line open.
@@ -51,7 +53,7 @@ struct Server {
     const QByteArray request = socket->readAll();
     asked << request;
     if (redirects && !request.startsWith("GET /elsewhere")) {
-      socket->write("HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      socket->write("HTTP/1.1 302 Found\r\nLocation: " + elsewhere + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
       return socket->disconnectFromHost();
     }
     qint64 from = 0;
@@ -217,6 +219,47 @@ void refused() {
 
 } // namespace
 
+// Under slow_lookup.cpp, where names ending in ".invalid" are asked of a name
+// server that does not answer: 20 seconds each.
+std::string lookups() {
+  return readFile(std::getenv("WAM_TEST_LOOKUPS"));
+}
+
+// Cancels or quits while a host is being looked up, the first one or the one
+// the first sends to, and leaves. The process has to end long before the lookup.
+int quitDuringLookup(const std::string &when) {
+  fs::remove(std::getenv("WAM_TEST_LOOKUPS"));
+  Scene scene;
+  scene.server.redirects = true;
+  scene.server.elsewhere = "http://models.invalid/elsewhere";
+  if (when == "first")
+    scene.model.url = QUrl(QStringLiteral("https://models.invalid/model.bin"));
+  scene.download = scene.open();
+  scene.download->download();
+  expect(pump([&] { return lookups().find("models.invalid") != std::string::npos; }), "the host was not asked for");
+  const auto asked = std::chrono::steady_clock::now();
+  if (when == "first") {
+    scene.download->cancel();
+    expect(pump([&] { return !scene.download->downloading(); }), "the download did not end");
+    expect(scene.download->error().isEmpty(), "a cancel needs no message");
+  }
+  scene.download.reset();
+  expect(std::chrono::steady_clock::now() - asked < 2s, "a cancel or a quit waits for no name server");
+  return failures == 0 ? 0 : 1;
+}
+
+// One lookup for each host: Qt makes none of its own, which exit would wait for.
+int countLookups() {
+  fs::remove(std::getenv("WAM_TEST_LOOKUPS"));
+  Scene scene;
+  scene.model.url.setHost(QStringLiteral("localhost"));
+  scene.download = scene.open();
+  scene.run();
+  expect(scene.download->installed(), scene.download->error().toStdString());
+  expect(lookups() == "localhost\n", "asked for: " + lookups());
+  return failures == 0 ? 0 : 1;
+}
+
 // --fetch FOLDER: the real model from the real server, by hand. Killed and
 // started again, it goes on from where it was.
 int fetchRealModel(const fs::path &folder) {
@@ -245,6 +288,10 @@ int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
   if (argc == 3 && std::string(argv[1]) == "--fetch")
     return fetchRealModel(argv[2]);
+  if (argc == 3 && std::string(argv[1]) == "--quit-during-lookup")
+    return quitDuringLookup(argv[2]);
+  if (argc == 2 && std::string(argv[1]) == "--count-lookups")
+    return countLookups();
   const auto &model = wam::qt::betterCaptionModel();
   expect(model.url.scheme() == "https" && model.url.path().contains(model.file) && model.sha256.size() == 64,
          "the real model is pinned and comes over https");
