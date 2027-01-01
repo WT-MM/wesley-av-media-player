@@ -33,8 +33,8 @@ decides, stays as it is.
    `keyFrame` is that or the random_access_indicator of its PES.
 8. Units with holes are given as they are, and the decoder judges them, but for
    two kinds of picture. One that nothing refers to is left out if packets were
-   lost in it or right behind it, and one without a time is left out after any
-   loss. If H.264's frame_num then says that a picture is missing that others may
+   lost in it or right behind it, and so is one without a time if they were lost
+   since the last one that was given. If H.264's frame_num then says that a picture is missing that others may
    need, the next one says `referenceMissing`; without a loss its numbers are not
    looked at, since some encoders write them wrongly.
 9. The bytes are valid until the next call for the same lane.

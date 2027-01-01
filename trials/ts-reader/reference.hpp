@@ -219,8 +219,8 @@ class Reference {
         const bool follows = !last || number == *last || number == (*last + 1) % 16 || (unit.key && number == 0);
         unit.referenceMissing = lost && !follows && broken != 17;
         if (unit.referred) last = number;
-        lost = unit.holed;
       }
+      lost = unit.holed;
       all.push_back(std::move(unit));
     }
     return all;

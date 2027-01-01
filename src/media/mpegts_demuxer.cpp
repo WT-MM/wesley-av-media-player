@@ -558,16 +558,16 @@ class LossWatch {
     pending_ |= unit.afterLoss || unit.holed;
     // It was whole but nobody knows when to show it: its PES header was lost.
     if (pending_ && !unit.pts) return false;
-    if (codec != MediaCodec::H264 && codec != MediaCodec::Hevc) return true;
-    const PictureRole role = pictureRole(unit.bytes, unit.nals, codec == MediaCodec::Hevc, state.frameNumberBits);
-    // A decoder would refuse it, and all up to the next key frame with it.
-    if (unit.holed && !role.referred && !unit.keyFrame) return false;
-    if (!role.number) return true;
-    const std::uint32_t mask = (1U << state.frameNumberBits) - 1U;
-    referenceMissing = pending_ && last_ && *role.number != *last_ && *role.number != ((*last_ + 1U) & mask) &&
-                       !(unit.keyFrame && *role.number == 0);
+    if (codec == MediaCodec::H264 || codec == MediaCodec::Hevc) {
+      const PictureRole role = pictureRole(unit.bytes, unit.nals, codec == MediaCodec::Hevc, state.frameNumberBits);
+      // A decoder would refuse it, and all up to the next key frame with it.
+      if (unit.holed && !role.referred && !unit.keyFrame) return false;
+      const std::uint32_t mask = (1U << state.frameNumberBits) - 1U;
+      referenceMissing = pending_ && last_ && role.number && *role.number != *last_ &&
+                         *role.number != ((*last_ + 1U) & mask) && !(unit.keyFrame && *role.number == 0);
+      if (role.referred && role.number) last_ = role.number;
+    }
     pending_ = unit.holed;
-    if (role.referred) last_ = role.number;
     return true;
   }
 
