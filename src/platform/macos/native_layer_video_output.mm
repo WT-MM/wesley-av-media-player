@@ -369,10 +369,7 @@ NativeLayerVideoOutput::~NativeLayerVideoOutput() {
   }
   // A flush completion may already hold a pin. Let it leave before the
   // caller can retire its wake context. The callback never waits on us.
-  state->tracked.wakeGate.close();
-  while (!state->tracked.wakeGate.drained()) {
-    std::this_thread::yield();
-  }
+  state->tracked.wakeGate.closeAndDrain();
   std::lock_guard lock(state->mutex);
   state->releaseAllLeasesLocked();
   state->tracked.wake = {};
@@ -683,11 +680,6 @@ NativeTrackedVideoOutputProgress NativeLayerVideoOutput::closeProgress(
     std::lock_guard lock(state->mutex);
     const auto step =
         state->tracked.beginClose(finalGeneration, state->acceptedGeneration);
-    if (step == NativeTrackedOutputProtocol::Step::Done) {
-      return state->tracked.detachWake()
-                 ? NativeTrackedVideoOutputProgress::Done
-                 : NativeTrackedVideoOutputProgress::Quiescing;
-    }
     if (const auto settled = NativeTrackedOutputProtocol::settled(step)) {
       return *settled;
     }
@@ -712,9 +704,7 @@ NativeTrackedVideoOutputProgress NativeLayerVideoOutput::closeProgress(
         !state->invalidationObservedLocked(finalGeneration)) {
       return NativeTrackedVideoOutputProgress::Quiescing;
     }
-    if (!state->tracked.detachWake()) {
-      return NativeTrackedVideoOutputProgress::Quiescing;
-    }
+    state->tracked.detachWake();
     state->releaseAllLeasesLocked();
     state->tracked.completeClose();
   }
