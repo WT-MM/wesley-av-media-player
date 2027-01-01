@@ -568,16 +568,17 @@ void testHeaderPassStaysOutOfClusters() {
          "the cue load does read inside Clusters, unlike the header pass");
 }
 
-// A film with one video track and one text track, and one line of text in its
+// A film with one video track and one subtitle track, and one caption in its
 // first and its last Cluster.
 struct FilmShape {
   std::size_t clusters{2};
   std::size_t videoBlocksPerCluster{1};
   bool unknownClusterSizes{false};
   std::size_t cuePointsBeforeClusters{0};
-  // Goes between the two lines, in place of a line of its own.
-  std::size_t hugeTextBlockBytes{0};
-  std::string_view textCodec{"S_TEXT/UTF8"};
+  // A Block of this size follows the first caption.
+  std::size_t hugeCaptionBytes{0};
+  std::string_view codec{"S_TEXT/UTF8"};
+  Bytes caption{std::byte{'H'}, std::byte{'i'}};
 };
 
 Bytes film(const FilmShape& shape) {
@@ -593,14 +594,14 @@ Bytes film(const FilmShape& shape) {
   Bytes size = uintElement(0xB0, 64);
   append(size, uintElement(0xBA, 48));
   Bytes tracks = track(1, 1, "V_MPEG4/ISO/AVC", element(0xE0, size));
-  append(tracks, track(2, 0x11, shape.textCodec, {}));
+  append(tracks, track(2, 0x11, shape.codec, {}));
 
   Bytes segment = element(0x1549A966, uintElement(0x2AD7B1, 1'000'000));
   append(segment, element(0x1654AE6B, tracks));
 
-  const auto text = [](const Bytes& line) {
+  const auto captionGroup = [](const Bytes& caption) {
     Bytes block{std::byte{0x82}, std::byte{0}, std::byte{0}, std::byte{0}};
-    append(block, line);
+    append(block, caption);
     Bytes group = element(0xA1, block);
     append(group, uintElement(0x9B, 1'000));
     return element(0xA0, group);
@@ -613,9 +614,9 @@ Bytes film(const FilmShape& shape) {
       append(body, element(0xA3, {std::byte{0x81}, std::byte{0}, std::byte{0},
                                   std::byte{0}, std::byte{0}}));
     if (index == 0 || index + 1 == shape.clusters)
-      append(body, text({std::byte{'H'}, std::byte{'i'}}));
-    if (index == 0 && shape.hugeTextBlockBytes != 0)
-      append(body, text(Bytes(shape.hugeTextBlockBytes, std::byte{'x'})));
+      append(body, captionGroup(shape.caption));
+    if (index == 0 && shape.hugeCaptionBytes != 0)
+      append(body, captionGroup(Bytes(shape.hugeCaptionBytes, std::byte{'x'})));
     if (index == 1)
       secondCluster = clusters.size();
     if (shape.unknownClusterSizes) {
@@ -700,14 +701,30 @@ void testSubtitlesDoNotNeedTheCues() {
 }
 
 void testReachedLimitIsReported() {
-  // A Block over the size limit ends the walk. The lines before it are kept,
-  // and the load has to say that later ones are missing.
-  const TemporaryFile text(
-      octets(film({.hugeTextBlockBytes = 64U * 1024U + 1U})));
+  // A Block over the size limit ends the walk. The captions before it are
+  // kept, and the load has to say that later ones are missing.
+  const TemporaryFile text(octets(film({.hugeCaptionBytes = 64U * 1024U + 1U})));
   const SubtitleTrackLoad lines = loadMatroskaSubtitleTrack(
       text.path(), 2, subtitles::TextCodec::SubRip);
   expect(lines.ok && lines.truncated && lines.cues.size() == 1,
          "a text track cut at a limit says so");
+
+  // One white 2x2 picture: composition, palette, object, end.
+  Bytes picture;
+  for (const int octet :
+       {0x16, 0, 19, 0, 100, 0, 50, 0x10, 0, 0, 0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x14, 0, 7, 0, 0, 1, 235, 128, 128, 255,
+        0x15, 0, 19, 0, 0, 0, 0xC0, 0, 0, 12, 0, 2, 0, 2, 1, 1, 0, 0, 1, 1, 0, 0,
+        0x80, 0, 0})
+    picture.push_back(static_cast<std::byte>(octet));
+  const TemporaryFile bitmap(octets(film({.hugeCaptionBytes = 1024U * 1024U + 1U,
+                                          .codec = "S_HDMV/PGS",
+                                          .caption = picture})));
+  const BitmapSubtitleTrackLoad pictures = loadMatroskaBitmapSubtitleTrack(
+      bitmap.path(), 2, subtitles::BitmapCodec::HdmvPgs);
+  expect(pictures.ok && pictures.content.truncated &&
+             pictures.content.cues.size() == 1,
+         "a bitmap track cut at a limit says so");
 }
 
 }  // namespace
