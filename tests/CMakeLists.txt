@@ -170,6 +170,11 @@ if(TARGET wam_native_core)
   add_test(NAME media_container_routing
     COMMAND wam_media_container_routing_test)
 
+  add_executable(wam_matroska_walk_test
+    matroska_walk_test.cpp)
+  target_link_libraries(wam_matroska_walk_test PRIVATE wam_native_core)
+  add_test(NAME matroska_walk COMMAND wam_matroska_walk_test)
+
   add_executable(wam_matroska_ebml_test
     matroska_ebml_test.cpp)
   target_link_libraries(wam_matroska_ebml_test PRIVATE wam_native_core)
@@ -451,6 +456,7 @@ if(TARGET wam_native_core)
   add_test(NAME bug_properties_render COMMAND wam_bug_properties_render_test)
 
   foreach(WAM_NATIVE_CORE_TEST_TARGET IN ITEMS
+      wam_matroska_walk_test
       wam_matroska_aac_test
       wam_matroska_ebml_test
       wam_fragmented_mp4_test
@@ -487,6 +493,7 @@ if(TARGET wam_native_core)
       -Wall -Wextra -Wpedantic)
   endforeach()
   set_tests_properties(
+    matroska_walk
     matroska_aac
     matroska_ebml
     fragmented_mp4

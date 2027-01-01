@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <atomic>
 #include <bit>
 #include <cerrno>
@@ -75,7 +76,7 @@ static_assert(kMaximumMatroskaEncodedBlockBytes ==
 static_assert(std::is_trivially_copyable_v<MatroskaCompressedSample>);
 static_assert(sizeof(MatroskaCompressedSample) <=
               (sizeof(FrameRange) + sizeof(std::uint16_t)) *
-                      ParseOptions::kHardMaximumLaceFrames +
+                      kMaximumLaceFrames +
                   128U);
 
 
@@ -4185,8 +4186,25 @@ void testLocalFilePreparation() {
            "the local-file asset plans a mid-stream key-frame seek");
     if (plan.plan) {
       auto cursor = outcome.asset->makeVideoCursor(*plan.plan);
-      expect(cursor != nullptr && sampleOf(cursor->readNext()) != nullptr,
+      const auto read = cursor ? cursor->readNext()
+                               : MatroskaCursorReadResult{MatroskaCursorEnd{}};
+      const auto* sample = std::get_if<MatroskaCompressedSample>(&read);
+      expect(sample != nullptr,
              "the local-file asset emits its planned video sample");
+      if (sample != nullptr) {
+        const std::span frame(sample->frames.data(), 1);
+        std::vector<std::byte> bytes(sample->aggregateBytes);
+        MediaRefusalClass error = MediaRefusalClass::None;
+        expect(outcome.asset->copyRanges(frame, bytes, {}, &error),
+               "its frame is copied while the file is the one that was opened");
+        const auto written = std::filesystem::last_write_time(localPath);
+        std::filesystem::last_write_time(localPath,
+                                         written + std::chrono::seconds(2));
+        expect(!outcome.asset->copyRanges(frame, bytes, {}, &error) &&
+                   error == MediaRefusalClass::FileChanged,
+               "a sample of a file that was written to since is not handed out");
+        std::filesystem::last_write_time(localPath, written);
+      }
     }
     const int appender = ::open(path.data(), O_WRONLY | O_APPEND);
     if (appender >= 0) {
@@ -4301,69 +4319,31 @@ void testInadmissibleAacRefusedBeforeClusterScan() {
 
 // The other half of the same defect: what an ADMITTED file costs.
 //
-// The refusal above became header-fast, but a file that plays natively still
-// paid ParseOptions::scanClusterMetadata -- a walk that abandons the parser's
-// O(1) skip-by-declared-size and reads an element header for every Block of
-// every Cluster in the file, purely to collect one ClusterTimestamp each. On
-// the 2.2 GB HEVC/5.1-AAC movie this was written for that walk was 2,152,353
-// of preparation's 3,270,191 reads and about 1.1 s of the dead window, and it
-// grows with file length. The Timestamp it wants is a handful of bytes at the
-// HEAD of each Cluster.
-//
-// Preparation now skips the Clusters and harvests those Timestamps from each
-// Cluster's bounded head, so it must never reach a Cluster's TAIL. That is
-// what this pins, and it is the assertion no fixture size can dilute: adding
-// Blocks to a Cluster moves the last Block further out, and a pass that still
-// walked the chain would read further out with it.
-// Mutation-measured on this exact fixture:
-//   1,347 reads with the bounded head harvest   (this pass)
-//   1,499 reads with scanClusterMetadata = true (the pass it replaced)
-// The ceiling sits between them. The margin is small because these Clusters
-// hold a dozen Blocks each, so the walk has almost nothing to walk -- the
-// fixture cannot express a cost that is 2,152,353 of 3,270,191 reads on a real
-// 2.2 GB file. It is still the assertion that fails loudly if the whole-file
-// walk comes back, and the number is meant to be re-derived deliberately, by
-// re-running the mutation, rather than nudged.
-constexpr std::size_t kAdmittedPreparationReadCeiling = 1'400;
-
-void testAdmittedPreparationDoesNotWalkClusterTails() {
-  const PreparedFixture prepared = prepareFixture({});
+// Everything preparation needs of a Cluster is next to a header: its Timestamp,
+// the Blocks that Cues name, the first and the last audio Block. So it skips
+// what is between them by size, and what it reads does not grow with the file.
+// On a 2.2 GB movie, reading every Block header instead took 3,270,191 reads.
+void testAdmittedPreparationSkipsBySize() {
+  FixtureSpec spec;
+  spec.voidPaddingBytes = 200'000;  // before and in every Cluster
+  const PreparedFixture prepared = prepareFixture(spec);
   expect(prepared.outcome.status == MediaSourceOpenStatus::Ready &&
              prepared.outcome.asset != nullptr,
          "the canonical fixture is admitted natively");
   if (prepared.outcome.asset == nullptr) {
     return;
   }
-  // The COST, pinned as a ceiling on preparation's total reads.
-  //
-  // A per-Cluster "never reads the tail" assertion cannot discriminate on a
-  // fixture this small: the video descriptor inspects the first random access
-  // point, the audio descriptor walks the AAC ordinal grid to its tail Block,
-  // and the Cue proof walks to each Cue target -- all bounded, all named, and
-  // together they already touch most of a 274-byte Cluster. What the removed
-  // cluster-metadata walk added on top is still plainly visible in the total:
-  //
-  //   with ParseOptions::scanClusterMetadata = true   (the old pass)
-  //   with the bounded head harvest                   (this pass)
-  //
-  // The two numbers are printed by this test on failure so the ceiling can be
-  // re-derived deliberately rather than nudged. It exists to fail loudly if
-  // the whole-file walk ever comes back -- on a real 2.2 GB file that walk is
-  // 2,152,353 of 3,270,191 reads, which no fixture can express, so this is the
-  // fixture-scale shadow of it.
-  const std::size_t reads = prepared.reader->readOffsets.size();
-  if (reads > kAdmittedPreparationReadCeiling) {
-    std::cerr << "  (preparation issued " << reads << " reads, ceiling "
-              << kAdmittedPreparationReadCeiling << ")\n";
-  }
-  expect(reads <= kAdmittedPreparationReadCeiling,
-         "admitted preparation stays under its pinned read ceiling");
+  const auto& sizes = prepared.reader->readSizes;
+  const std::size_t total =
+      std::accumulate(sizes.begin(), sizes.end(), std::size_t{0});
+  expect(total < prepared.fixture.bytes.size() / 2U,
+         "an admitted open does not read what it can skip");
 
   // And the values are the ones the walk would have produced: the asset's
   // Cluster directory still states every Timestamp the fixture wrote.
   const auto& clusters = prepared.outcome.asset->clusters();
   expect(clusters.size() == prepared.fixture.clusterTimestamps.size(),
-         "the harvested directory has one entry per Cluster");
+         "the Cluster directory has one entry per Cluster");
   bool timestampsMatch = clusters.size() ==
                          prepared.fixture.clusterTimestamps.size();
   for (std::size_t index = 0;
@@ -4372,42 +4352,13 @@ void testAdmittedPreparationDoesNotWalkClusterTails() {
                       prepared.fixture.clusterTimestamps[index];
   }
   expect(timestampsMatch,
-         "every harvested ClusterTimestamp equals the one the file states");
+         "every Timestamp in it equals the one the file states");
 }
 
-// The last, and largest, share of an admitted open: the file's OWN Cues.
-//
-// After the Cluster walk was removed, 1,079,956 of preparation's remaining
-// 1,137,251 reads on the 2.2 GB movie -- 95 % -- were its Cues. Not parsing
-// them: PROVING them. 3,847 CueTrackPositions, of which 3,087 belong to two
-// SUBTITLE tracks, and every one was proven by walking its Cluster's Block
-// chain from the data start to the CueRelativePosition it names. The demuxer
-// then discarded all 3,087: the seek index is selected-video-only and always
-// has been (see the harvest loop's `continue`).
-//
-// Preparation now hands the targeted Cues parse the track table with
-// ParseOptions::visitUnselectedTrackCues = false, so a cue for a track no
-// cursor will ever read is passed over.
-//
-// The fixture is built for exactly that shape: every Cluster carries six
-// subtitle SimpleBlocks at the TAIL of its Block chain and a CuePoint for each
-// one, so a pass that still proved them would walk each chain to its far end.
-// Mutation-measured on this exact fixture:
-//
-//   4,059 reads  visitUnselectedTrackCues = false          (this pass)
-//   4,771 reads  visitUnselectedTrackCues = true            (the mutation)
-//   5,224 reads  the whole directory-driven pass disabled,
-//                i.e. parseDocument() to EOF as before      (the pass it replaced)
-//
-// The ceiling sits between the first two. The margin is 712 reads because
-// these Clusters hold about twenty Blocks each, so a chain walk has almost
-// nothing to walk -- the fixture cannot express a cost that is 1,079,956 of
-// 1,137,251 reads on a real 2.2 GB file with 3,847 cues. It is still the
-// assertion that fails loudly if the proof comes back, and the number is meant
-// to be re-derived by re-running the mutation rather than nudged.
-constexpr std::size_t kSubtitleCueProofReadCeiling = 4'400;
-
-void testSubtitleCuesAreNotProvenAtOpen() {
+// A subtitle-heavy file has thousands of Cues that no seek will ever use. They
+// are read over (matroska_ebml_test checks that their Clusters are left alone),
+// and the index must be the same without them.
+void testSubtitleCuesLeaveTheIndexAlone() {
   FixtureSpec spec;
   spec.clusterTimestamps = {0, 500, 1'000, 1'500, 2'000, 2'500, 3'000, 3'500};
   spec.durationTicks = 4'000.0;
@@ -4420,16 +4371,8 @@ void testSubtitleCuesAreNotProvenAtOpen() {
   if (prepared.outcome.asset == nullptr) {
     return;
   }
-  const std::size_t reads = prepared.reader->readOffsets.size();
-  if (reads > kSubtitleCueProofReadCeiling) {
-    std::cerr << "  (preparation issued " << reads << " reads, ceiling "
-              << kSubtitleCueProofReadCeiling << ")\n";
-  }
-  expect(reads <= kSubtitleCueProofReadCeiling,
-         "an admitted open does not prove unselected-track Cues");
-
-  // Correctness, which the saving must not have bought: the seek index is
-  // exactly the file's selected-video Cues, one per Cluster, in order.
+  // The seek index is exactly the file's selected-video Cues, one per Cluster,
+  // in order.
   const auto& cues = prepared.outcome.asset->cues();
   bool indexMatches =
       cues.size() == prepared.fixture.clusterTimestamps.size();
@@ -4997,8 +4940,8 @@ int main() {
   testVariableFrameRateLookaheadSurvivesCancellation();
   testContainerColourMapping();
   testHdrMetadataPresenceIsModelledNotRefused();
-  testAdmittedPreparationDoesNotWalkClusterTails();
-  testSubtitleCuesAreNotProvenAtOpen();
+  testAdmittedPreparationSkipsBySize();
+  testSubtitleCuesLeaveTheIndexAlone();
   testVideoDisplayGeometry();
   testProjectionQuarterTurn();
   testDolbyVisionMappingAdmission();
