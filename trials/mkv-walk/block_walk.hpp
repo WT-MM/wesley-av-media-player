@@ -39,6 +39,10 @@ struct Range {
 // something else is read.
 struct Cursor : Range {
   std::uint64_t held;
+
+  [[nodiscard]] Cursor first(std::uint64_t size) const noexcept {
+    return {{at, at + size}, std::min(held, at + size)};
+  }
 };
 
 // The bytes of the last read. They belong to the file, not to a walk over it.
@@ -61,6 +65,7 @@ class ReadWindow {
   WalkStatus peek(Cursor& from, std::uint64_t count, std::uint64_t& word) noexcept {
     if (count > from.held - from.at) [[unlikely]] {
       if (const auto stop = fill(from, count)) return stop;
+      from = cursor(from);
     }
     std::memcpy(&word, bytes_.data() + (from.at - begin_), sizeof word);
     word = (word & 0x00FF00FF00FF00FFU) << 8U | (word >> 8U & 0x00FF00FF00FF00FFU);
@@ -70,7 +75,7 @@ class ReadWindow {
   }
 
  private:
-  WalkStatus fill(Cursor& from, std::uint64_t count) noexcept;
+  WalkStatus fill(Range from, std::uint64_t count) noexcept;
 
   static constexpr std::uint64_t kPage{16384};
   static constexpr std::uint64_t kWord{8};
@@ -85,23 +90,6 @@ class ReadWindow {
   std::array<std::uint8_t, kPage + 2 * kWord> bytes_;
 };
 
-struct Element {
-  std::uint32_t id;
-  unsigned size_width;
-  bool unknown_size;
-  std::uint64_t at;
-  Cursor data;
-
-  [[nodiscard]] std::uint64_t size() const noexcept { return data.end - at; }
-};
-
-struct BlockHead {
-  std::uint64_t track;
-  std::int16_t time;
-  std::uint8_t flags;
-  Range rest;  // the lace and the frames
-};
-
 // Borrows the reader for its life. Not to be moved while in use by a caller's
 // pointer; nothing in it has to be released.
 class BlockWalk {
@@ -112,23 +100,13 @@ class BlockWalk {
   WalkStatus next(mkw_event& out, std::span<mkw_frame> frames) noexcept;
 
  private:
+  struct Step;  // one call of next
   struct Cluster {
     std::uint64_t end;
     bool unknown_size;
     std::uint32_t elements_left;
     std::optional<std::uint64_t> timestamp_at;  // empty when the Cluster was all that was asked for
   };
-
-  WalkStatus segmentChild(const Element& child, mkw_event& out) noexcept;
-  WalkStatus clusterChild(const Element& child, mkw_event& out,
-                          std::span<mkw_frame> frames) noexcept;
-  WalkStatus blockGroup(const Element& group, mkw_event& out,
-                        std::span<mkw_frame> frames) noexcept;
-  WalkStatus admit(const Element& child, std::uint32_t& elements_left) const noexcept;
-  WalkStatus report(const Element& element, const BlockHead& block, mkw_event& out,
-                    std::span<mkw_frame> frames) noexcept;
-  WalkStatus placeFrames(Cursor rest, std::uint64_t largest, mkw_event& out,
-                         std::span<mkw_frame> frames) noexcept;
 
   std::uint64_t at_{0};
   std::uint64_t end_{0};
