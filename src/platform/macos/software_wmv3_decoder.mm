@@ -1,5 +1,6 @@
 #include "software_wmv3_decoder.hpp"
 
+#include "media/damage.hpp"
 #include "media/avcodec/library_directory.hpp"
 #include "native_primitives.hpp"
 #include "native_video_color.hpp"
@@ -110,11 +111,24 @@ struct SoftwareWmv3Decoder::Impl {
   std::uint64_t submittedFrames{0};
   std::uint64_t deliveredFrames{0};
   std::uint64_t droppedFrames{0};
+  media::PictureDamage damage;
   std::uint64_t backpressuredSubmissions{0};
   std::uint64_t surfaceBudgetRejections{0};
   std::uint64_t directSubmissions{0};
   std::uint64_t directBytes{0};
   std::uint64_t peakCompressedBytes{0};
+
+  // A picture that is damaged, or that needs one that is.
+  VideoDecodeSubmitResult dropDamaged(const FrameTiming &timing,
+                                      std::string *error) {
+    const ShownSpan span = ShownSpan::of(timing);
+    ++droppedFrames;
+    if (damage.drop(span.begin, span.end, timing.keyFrame)) {
+      return VideoDecodeSubmitResult::Accepted;
+    }
+    latch(kTooMuchDamage, error);
+    return VideoDecodeSubmitResult::Rejected;
+  }
 
   void latch(const char *message, std::string *error) {
     assignError(error, message);
@@ -237,6 +251,7 @@ bool SoftwareWmv3Decoder::configure(const VideoStreamConfiguration &configuratio
   impl.awaitingKeyFrame = true;
   impl.endOfStream = Impl::EndOfStream::Streaming;
   impl.lastError.reset();
+  impl.damage = {};
   sink.flush(configuration.generation);
   return true;
 }
@@ -263,6 +278,12 @@ SoftwareWmv3Decoder::submitCMSampleBuffer(CMSampleBufferRef sample,
     return VideoDecodeSubmitResult::Backpressure;
   }
   const bool keyFrame = sampleIsSyncSample(sample);
+  const FrameTiming timing{CMSampleBufferGetPresentationTimeStamp(sample),
+                           CMSampleBufferGetDuration(sample), generation,
+                           keyFrame};
+  if (impl.damage.leavesOut(ShownSpan::of(timing).begin, keyFrame)) {
+    return impl.dropDamaged(timing, error);
+  }
   if (impl.awaitingKeyFrame && !keyFrame) {
     impl.latch("decoder requires a key frame after configure or flush", error);
     return VideoDecodeSubmitResult::Rejected;
@@ -314,8 +335,7 @@ SoftwareWmv3Decoder::submitCMSampleBuffer(CMSampleBufferRef sample,
   if (result < 0) {
     CVPixelBufferRelease(destination);
     impl.havePicture = false;
-    impl.latch("WMV3 decoder failed to decode an access unit", error);
-    return VideoDecodeSubmitResult::Rejected;
+    return impl.dropDamaged(timing, error);
   }
   if (result == 1) {
     impl.picture = decoded;
@@ -344,11 +364,8 @@ SoftwareWmv3Decoder::submitCMSampleBuffer(CMSampleBufferRef sample,
   }
   CVBufferSetAttachments(destination, impl.colorAttachments,
                          kCVAttachmentMode_ShouldPropagate);
-  FrameTiming timing{};
-  timing.presentationTime = CMSampleBufferGetPresentationTimeStamp(sample);
-  timing.duration = CMSampleBufferGetDuration(sample);
-  timing.generation = generation;
-  timing.keyFrame = keyFrame;
+  const ShownSpan span = ShownSpan::of(timing);
+  impl.damage.show(span.begin, span.end, keyFrame);
   FrameLease lease(destination, timing);
   CVPixelBufferRelease(destination);
   if (!lease) {
@@ -446,6 +463,7 @@ void SoftwareWmv3Decoder::flush(std::uint64_t nextGeneration) noexcept {
   impl.pending.reset();
   impl.generation = nextGeneration;
   impl.awaitingKeyFrame = true;
+  impl.damage.restart();
   impl.endOfStream = Impl::EndOfStream::Streaming;
   impl.lastError.reset();
   if (impl.sink != nullptr) {
@@ -501,6 +519,8 @@ VideoDecoderStats SoftwareWmv3Decoder::stats() const noexcept {
   result.directSampleBufferBytes = impl.directBytes;
   result.deliveredFrames = impl.deliveredFrames;
   result.droppedFrames = impl.droppedFrames;
+  result.damagedFrames = impl.damage.totals().pictures;
+  result.stillSeconds = impl.damage.totals().seconds;
   result.backpressuredSubmissions = impl.backpressuredSubmissions;
   result.surfaceBudgetRejections = impl.surfaceBudgetRejections;
   result.pendingPresentationFrames = impl.pending ? 1U : 0U;

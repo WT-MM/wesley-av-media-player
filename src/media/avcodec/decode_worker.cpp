@@ -46,6 +46,7 @@ struct DecodeWorker::Impl {
   FrameHandler handler;
   WakeHandler wake;
   Configuration configuration;
+  std::atomic<std::uint32_t> invalid{0};
   std::unique_ptr<std::byte[]> extra, conversion;
   std::array<Slot, kPacketSlots> slots;
   std::array<Provenance, kProvenanceSlots> provenance;
@@ -98,6 +99,11 @@ struct DecodeWorker::Impl {
   void* allocationDomain{};
   void notify() noexcept { signal.fetch_add(1, std::memory_order_release); signal.notify_one(); }
   void ownerWake() noexcept { if (wake.wake) wake.wake(wake.context); }
+  bool skip(int error) noexcept {
+    if (error != AVERROR_INVALIDDATA || !configuration.skipsInvalid) return false;
+    invalid.fetch_add(1, std::memory_order_release);
+    return true;
+  }
   void fail(const char* reason) noexcept {
     if (allocationDomain && api().av_wam_reservation_exhausted(allocationDomain))
       reason = "AvcodecDecoderPrivateBudgetExceeded";
@@ -191,7 +197,10 @@ struct DecodeWorker::Impl {
         retainedFrame = true; continue;
       }
       if (received == AVERROR_EOF) { done.store(true, std::memory_order_release); ownerWake(); break; }
-      if (received != AVERROR(EAGAIN)) { fail("AvcodecReceiveFailed"); break; }
+      if (received != AVERROR(EAGAIN)) {
+        if (!skip(received)) { fail("AvcodecReceiveFailed"); break; }
+        continue;
+      }
       // EOS is published after the last write. An acquired EOS must be
       // paired with a queue-tail snapshot taken after that publication.
       const bool inputEnded = eos.load(std::memory_order_acquire);
@@ -229,7 +238,7 @@ struct DecodeWorker::Impl {
         }
         const int sent = wam::media::avcodec::api().avcodec_send_packet(context, packet);
         // receive EAGAIN followed by send EAGAIN violates the codec API contract.
-        if (sent < 0) { fail(sent == AVERROR(EAGAIN) ? "AvcodecSendReceiveDeadlock" : "AvcodecPacketRefused"); break; }
+        if (sent < 0 && !skip(sent)) { fail(sent == AVERROR(EAGAIN) ? "AvcodecSendReceiveDeadlock" : "AvcodecPacketRefused"); break; }
         wam::media::avcodec::api().av_packet_unref(packet);
         retainedPacket = false;
         bytes.fetch_sub(slot.size, std::memory_order_relaxed);
@@ -383,4 +392,5 @@ unsigned DecodeWorker::reservedWorkers() noexcept { return activeWorkers.load();
 unsigned DecodeWorker::pendingWorkers() noexcept { return queuedWorkers.load(); }
 unsigned DecodeWorker::peakReservedWorkers() noexcept { return peakWorkers.load(); }
 const char* DecodeWorker::failure() const noexcept { return impl_->error.load(std::memory_order_acquire); }
+std::uint32_t DecodeWorker::invalidPackets() const noexcept { return impl_->invalid.load(std::memory_order_acquire); }
 }

@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <condition_variable>
 #include <exception>
@@ -309,24 +310,10 @@ void maybeFailCallbackAllocationLocked(
 // What VideoToolbox says of a picture that is broken, or that needs one that is.
 // After either it refuses all others up to the next key frame.
 bool saysDamaged(OSStatus status) noexcept {
-  return status == kVTVideoDecoderBadDataErr ||
+  constexpr OSStatus kCodecBadData{-8969};  // from the older software decoders
+  return status == kVTVideoDecoderBadDataErr || status == kCodecBadData ||
          status == kVTVideoDecoderReferenceMissingErr;
 }
-
-constexpr std::string_view kTooDamaged{
-    "too much of the picture is damaged for this player"};
-
-struct ShownSpan {
-  double begin;
-  double end;
-
-  [[nodiscard]] static ShownSpan of(const FrameTiming &timing) noexcept {
-    const double begin = CMTimeGetSeconds(timing.presentationTime);
-    return {begin, begin + (CMTIME_IS_NUMERIC(timing.duration)
-                                ? CMTimeGetSeconds(timing.duration)
-                                : 0.0)};
-  }
-};
 
 bool timeBefore(CMTime left, CMTime right) noexcept {
   return CMTIME_IS_NUMERIC(left) && CMTIME_IS_NUMERIC(right) &&
@@ -358,7 +345,7 @@ void collectCompletedDecodesLocked(AsyncDecodeState &state) {
       } else {
         completed.frame.reset();
         if (!state.damage.drop(span.begin, span.end, timing.keyFrame)) {
-          assignAsyncErrorLocked(state, kTooDamaged);
+          assignAsyncErrorLocked(state, kTooMuchDamage);
         }
       }
     }
@@ -833,8 +820,11 @@ void deliverDecodedFrameImpl(const std::shared_ptr<AsyncDecodeState> &state,
       if (verdict == Verdict::Damaged) {
         saturatingIncrement(state->dropped);
       } else if (status != noErr) {
-        assignAsyncErrorLocked(
-            *state, "VideoToolbox output callback reported failure");
+        std::array<char, 64> text{};
+        std::snprintf(text.data(), text.size(),
+                      "VideoToolbox output callback reported failure %d",
+                      static_cast<int>(status));
+        assignAsyncErrorLocked(*state, text.data());
         saturatingIncrement(state->dropped);
       } else if (slot != nullptr && slot->neverShown) {
         // DoNotOutputFrame is a hint: a decoder that outputs all the same has
@@ -2779,7 +2769,7 @@ VideoDecodeSubmitResult VideoToolboxDecoder::submitCMSampleBuffer(
   case Impl::Damage::LeftOut:
     return VideoDecodeSubmitResult::Accepted;
   case Impl::Damage::TooMuch:
-    assignError(error, std::string(kTooDamaged));
+    assignError(error, kTooMuchDamage);
     return VideoDecodeSubmitResult::Rejected;
   }
   if (impl_->awaitingKeyFrame && !metadata.keyFrame) {

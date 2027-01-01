@@ -113,6 +113,10 @@ public:
 // - retire() is idempotent for its first valid (retired, invalidation) pair;
 //   a different pair is StaleGeneration. Once retired, flush() and close()
 //   are inert.
+// Why a decoder gives up a film that media::PictureDamage says should be left.
+inline constexpr const char* kTooMuchDamage{
+    "too much of the picture is damaged for this player"};
+
 // Selects the decoded-surface contract requested from CoreVideo.
 //
 // DisplayLayer (playback) hands the decoded surface straight to a CoreAnimation

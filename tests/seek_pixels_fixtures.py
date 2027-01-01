@@ -32,6 +32,10 @@ make('h264-no-idr.ts', '-ss', '0.5', '-i', str(root / 'h264-open.ts'), '-c', 'co
 make('hevc-cra.ts', *SOURCE, '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', f'{GOP}:bframes=3:open-gop=1:log-level=none')
 make('h264-open.mkv', '-i', str(root / 'h264-open.mp4'), '-c', 'copy')
 
+# Decoders other than VideoToolbox's.
+make('vp8.webm', *SOURCE, '-c:v', 'libvpx', '-g', '30', '-b:v', '2M', '-deadline', 'realtime')
+make('mpeg4.avi', *SOURCE, '-c:v', 'mpeg4', '-g', '30', '-bf', '0', '-b:v', '2M', '-vtag', 'XVID')
+
 # No encoder writes BLA pictures. They are what a splice makes of CRA pictures,
 # with the same slice header, so only the unit type changes. Without B pictures
 # there are no leading ones, which a splice leaves without their references.

@@ -809,7 +809,8 @@ if(APPLE)
     add_test(NAME macos_damaged_pixels COMMAND wam_seek_pixels_test --damaged
       "${seek_pixels}/h264-closed.mp4" "${seek_pixels}/h264-open.mp4"
       "${seek_pixels}/h264-open.ts" "${seek_pixels}/hevc-cra.mp4"
-      "${seek_pixels}/hevc-idr10.mp4" "${seek_pixels}/h264-open.mkv")
+      "${seek_pixels}/hevc-idr10.mp4" "${seek_pixels}/h264-open.mkv"
+      "${seek_pixels}/vp8.webm" "${seek_pixels}/mpeg4.avi")
     set_tests_properties(macos_seek_pixels macos_damaged_pixels PROPERTIES
       FIXTURES_REQUIRED seek_pixels TIMEOUT 180)
     # Reordered pictures, a sync sample every second and edited AAC.
