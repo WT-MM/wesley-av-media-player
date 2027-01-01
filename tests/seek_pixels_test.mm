@@ -3,7 +3,12 @@
 // serve all seeks, in an order that jumps about the file, so nothing an
 // earlier seek left behind may show. Takes any number of files, and reads each
 // with the source that the app reads it with.
+//
+// The same after damage (--damaged): what is shown is right or is not shown, and
+// that is only what comes before the next key frame.
 #include "bounded_frame_queue.hpp"
+#include "media/damage.hpp"
+#include "platform/macos/core_media_carriage.hpp"
 #include "platform/macos/core_media_time.hpp"
 #include "platform/macos/routed_media_source.hpp"
 #include "platform/macos/video_decode_lane.hpp"
@@ -20,6 +25,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -80,14 +86,26 @@ class Player {
   // presentation order until it returns false. `begins` sees every sample.
   template <typename Take, typename Begins>
   void play(Take&& take, Begins&& begins) {
+    const std::string error = tryToPlay(take, begins, [](const MediaSample&, CMSampleBufferRef) { return ScopedSampleBuffer(); });
+    REQUIRE_DETAIL(error.empty(), error);
+  }
+
+  // `hurt` may give another buffer for a sample. Returns why the decoder gave
+  // up, if it did.
+  template <typename Take, typename Begins, typename Hurt>
+  std::string tryToPlay(Take&& take, Begins&& begins, Hurt&& hurt) {
     std::optional<MediaTime> start;
     std::string error;
+    bool failed = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
     const auto drain = [&](bool ended) {
       for (;;) {
         const auto progress = ended ? decoder.drainEndOfStream(generation, &error)
                                     : decoder.drainPresentation(generation, &error);
-        REQUIRE_DETAIL(progress != VideoDecodeDrainProgress::Failed, error);
+        if (progress == VideoDecodeDrainProgress::Failed) {
+          failed = true;
+          return false;
+        }
         while (auto frame = queue.tryTake()) {
           if (!take(*exactMediaTime(frame->timing().presentationTime),
                     *exactMediaTime(frame->timing().duration), pixelHash(frame->pixelBuffer()))) {
@@ -112,18 +130,21 @@ class Player {
       if (leadingPictureBeforeGenerationStart(sample->presentationTime, sample->keyFrame, start)) continue;
       begins(*sample);
       const auto native = sample->payload.borrowNative<NativePayloadKind::CoreMediaSampleBuffer>();
-      const auto buffer = static_cast<CMSampleBufferRef>(const_cast<void*>(native->opaqueAddress()));
+      auto buffer = static_cast<CMSampleBufferRef>(const_cast<void*>(native->opaqueAddress()));
+      const ScopedSampleBuffer broken = hurt(*sample, buffer);
+      if (broken.get() != nullptr) buffer = broken.get();
       VideoDecodeSubmitResult result;
       while ((result = decoder.submitCMSampleBuffer(buffer, generation, &error, sample->neverShown)) ==
              VideoDecodeSubmitResult::Backpressure) {
-        if (!drain(false)) return;
+        if (!drain(false)) return failed ? error : std::string();
         std::this_thread::sleep_for(std::chrono::microseconds(100));
       }
-      REQUIRE_DETAIL(result == VideoDecodeSubmitResult::Accepted, error);
-      if (!drain(false)) return;
+      if (result != VideoDecodeSubmitResult::Accepted) return error;
+      if (!drain(false)) return failed ? error : std::string();
     }
     static_cast<void>(decoder.beginEndOfStream(generation, &error));
     static_cast<void>(drain(true));
+    return failed ? error : std::string();
   }
 
   std::unique_ptr<MediaSource> source{createRoutedMediaSource()};
@@ -179,13 +200,92 @@ void check(const char* path) {
             << seeker.decoder.stats().sessionsCreated << " sessions\n";
   expect(sought > 50 && wrongPicture == 0 && wrongPixels == 0, name);
 }
+// The same picture with three wrong bits.
+ScopedSampleBuffer withWrongBits(CMSampleBufferRef sample) {
+  const CMBlockBufferRef data = CMSampleBufferGetDataBuffer(sample);
+  const std::size_t size = CMBlockBufferGetDataLength(data);
+  CMBlockBufferRef block = nullptr;
+  std::span<std::byte> bytes;
+  std::string error;
+  REQUIRE(allocateSampleBlock(size, "test", &block, &bytes, &error));
+  REQUIRE(CMBlockBufferCopyDataBytes(data, 0, size, bytes.data()) == noErr);
+  for (std::size_t part = 3; part != 6; ++part) bytes[size * part / 6] ^= std::byte{0x10};
+  CMSampleTimingInfo timing;
+  REQUIRE(CMSampleBufferGetSampleTimingInfo(sample, 0, &timing) == noErr);
+  ScopedSampleBuffer broken;
+  CMSampleBufferRef made = nullptr;
+  REQUIRE(CMSampleBufferCreateReady(nullptr, block, CMSampleBufferGetFormatDescription(sample), 1, 1, &timing, 1, &size, &made) == noErr);
+  CFRelease(block);
+  broken.reset(made);
+  const auto from = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(CMSampleBufferGetSampleAttachmentsArray(sample, true), 0));
+  const auto to = static_cast<CFMutableDictionaryRef>(const_cast<void*>(CFArrayGetValueAtIndex(CMSampleBufferGetSampleAttachmentsArray(made, true), 0)));
+  CFDictionaryApplyFunction(from, [](const void* key, const void* value, void* into) { CFDictionarySetValue(static_cast<CFMutableDictionaryRef>(into), key, value); }, to);
+  return broken;
+}
+
+void checkDamage(const char* path) {
+  const std::string name = std::string(path).substr(std::string(path).rfind('/') + 1);
+  Pictures truth;
+  std::vector<std::pair<MediaTime, bool>> samples;  // in the order of decoding; key frame?
+  Player whole(path);
+  whole.play([&](MediaTime start, MediaTime, std::uint64_t hash) { truth[start] = hash; return true; },
+             [&](const MediaSample& sample) { samples.push_back({sample.presentationTime, sample.keyFrame}); });
+  unsigned wrongPixels = 0, tooMuchMissing = 0, gaveUp = 0, missing = 0, runs = 0, unnoticed = 0;
+  // One broken picture, at many places.
+  for (std::size_t hurt = 5; hurt + 5 < samples.size(); hurt += 6) {
+    ++runs;
+    Player player(path);
+    Pictures shown;
+    std::size_t at = 0;
+    const std::string error = player.tryToPlay(
+        [&](MediaTime start, MediaTime, std::uint64_t hash) { shown[start] = hash; return true; }, [](const MediaSample&) {},
+        [&](const MediaSample&, CMSampleBufferRef buffer) { return at++ == hurt ? withWrongBits(buffer) : ScopedSampleBuffer(); });
+    gaveUp += !error.empty();
+    if (!error.empty()) std::cout << name << ": " << error << '\n';
+    // Some wrong bits decode to something; then there is nothing to be right.
+    if (error.empty() && player.decoder.stats().damagedFrames == 0) {
+      ++unnoticed;
+      continue;
+    }
+    // Nothing is missing before the broken one, or from the next key frame on.
+    std::size_t next = hurt + 1;
+    while (next != samples.size() && !samples[next].second) ++next;
+    for (const auto& [time, hash] : truth) {
+      const auto found = shown.find(time);
+      if (found != shown.end()) {
+        wrongPixels += found->second != hash && compareMediaTime(time, samples[hurt].first) != MediaTimeOrder::Equal;
+        continue;
+      }
+      ++missing;
+      const bool before = std::any_of(samples.begin(), samples.begin() + static_cast<std::ptrdiff_t>(hurt), [&](const auto& one) { return one.first == time; });
+      const bool after = next != samples.size() && !Earlier{}(time, samples[next].first);
+      tooMuchMissing += before || after;
+    }
+  }
+  std::cout << name << ": one broken picture, " << runs << " times: " << unnoticed << " not noticed, " << missing / (runs - unnoticed) << " pictures missing on average, " << tooMuchMissing
+            << " that should be there, " << wrongPixels << " with other pixels, " << gaveUp << " times given up\n";
+  expect(runs - unnoticed > 10 && wrongPixels == 0 && tooMuchMissing == 0 && gaveUp == 0, name);
+
+  // Every key frame but the first is broken: a still that does not end.
+  Player player(path);
+  double until = 0;
+  bool first = true;
+  const std::string error = player.tryToPlay(
+      [&](MediaTime start, MediaTime, std::uint64_t) { until = std::max(until, static_cast<double>(start.value) / start.timescale); return true; },
+      [](const MediaSample&) {},
+      [&](const MediaSample& sample, CMSampleBufferRef buffer) { return sample.keyFrame && !std::exchange(first, false) ? withWrongBits(buffer) : ScopedSampleBuffer(); });
+  const double length = static_cast<double>(samples.back().first.value) / samples.back().first.timescale;
+  std::cout << name << ": no whole key frame after the first: shown until " << until << " of " << length << " s, then \"" << error << "\"\n";
+  expect(length - until <= DamageCredit::kFull + 0.1 || !error.empty(), name + " is left when it is damaged throughout");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
-  REQUIRE(argc > 1);
-  for (int i = 1; i != argc; ++i) {
+  const bool damaged = argc > 1 && std::string(argv[1]) == "--damaged";
+  REQUIRE(argc > (damaged ? 2 : 1));
+  for (int i = damaged ? 2 : 1; i != argc; ++i) {
     @autoreleasepool {
-      check(argv[i]);
+      damaged ? checkDamage(argv[i]) : check(argv[i]);
     }
   }
   return failures ? 1 : 0;

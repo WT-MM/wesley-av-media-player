@@ -1,3 +1,4 @@
+#include "media/damage.hpp"
 #include "media/native_late_frame_trace.hpp"
 #include "platform/macos/native_primitives.hpp"
 #if defined(WAM_NATIVE_BENCHMARK_TELEMETRY) && WAM_NATIVE_BENCHMARK_TELEMETRY
@@ -175,6 +176,8 @@ struct AsyncDecodeState {
     std::uint64_t submissionSequence{0};
     std::optional<FrameLease> frame;
     FrameRefConSlot *slot{nullptr};
+    // Of a picture that VideoToolbox answered for, whether it gave one or not.
+    enum class Verdict : std::uint8_t { None, Good, Damaged } verdict{Verdict::None};
   };
 
   struct AsyncError {
@@ -210,6 +213,7 @@ struct AsyncDecodeState {
   std::uint64_t delivered{0};
   std::uint64_t dropped{0};
   std::uint64_t neverShown{0};
+  media::PictureDamage damage;
   std::uint64_t backpressuredSubmissions{0};
   std::uint64_t sinkBackpressureRetries{0};
   std::uint64_t surfaceBudgetRejections{0};
@@ -302,6 +306,28 @@ void maybeFailCallbackAllocationLocked(
 }
 #endif
 
+// What VideoToolbox says of a picture that is broken, or that needs one that is.
+// After either it refuses all others up to the next key frame.
+bool saysDamaged(OSStatus status) noexcept {
+  return status == kVTVideoDecoderBadDataErr ||
+         status == kVTVideoDecoderReferenceMissingErr;
+}
+
+constexpr std::string_view kTooDamaged{
+    "too much of the picture is damaged for this player"};
+
+struct ShownSpan {
+  double begin;
+  double end;
+
+  [[nodiscard]] static ShownSpan of(const FrameTiming &timing) noexcept {
+    const double begin = CMTimeGetSeconds(timing.presentationTime);
+    return {begin, begin + (CMTIME_IS_NUMERIC(timing.duration)
+                                ? CMTimeGetSeconds(timing.duration)
+                                : 0.0)};
+  }
+};
+
 bool timeBefore(CMTime left, CMTime right) noexcept {
   return CMTIME_IS_NUMERIC(left) && CMTIME_IS_NUMERIC(right) &&
          CMTimeCompare(left, right) < 0;
@@ -322,6 +348,20 @@ void collectCompletedDecodesLocked(AsyncDecodeState &state) {
     AsyncDecodeState::CompletedDecode completed =
         std::move(state.completedDecodes.front());
     state.completedDecodes.erase(state.completedDecodes.begin());
+    if (completed.slot != nullptr &&
+        completed.verdict != AsyncDecodeState::CompletedDecode::Verdict::None) {
+      const FrameTiming &timing = completed.slot->timing;
+      const ShownSpan span = ShownSpan::of(timing);
+      if (completed.verdict == AsyncDecodeState::CompletedDecode::Verdict::Good &&
+          !state.damage.unusable(span.begin, timing.keyFrame)) {
+        state.damage.show(span.begin, span.end, timing.keyFrame);
+      } else {
+        completed.frame.reset();
+        if (!state.damage.drop(span.begin, span.end, timing.keyFrame)) {
+          assignAsyncErrorLocked(state, kTooDamaged);
+        }
+      }
+    }
     if (completed.slot != nullptr) {
       if (completed.slot->state !=
           AsyncDecodeState::FrameRefConSlotState::CallbackComplete) {
@@ -408,6 +448,7 @@ void resetPresentationState(
     }
     state->currentCompressedBytes = 0;
     state->lastDeliveredPresentationTime = kCMTimeInvalid;
+    state->damage.restart();
     if (state->admission == CallbackAdmission::FailedClosed) {
       state->admission = CallbackAdmission::Discarding;
     }
@@ -785,7 +826,13 @@ void deliverDecodedFrameImpl(const std::shared_ptr<AsyncDecodeState> &state,
       collectCompletedDecodesLocked(*state);
     } else {
       std::optional<FrameLease> decodedFrame;
-      if (status != noErr) {
+      using Verdict = AsyncDecodeState::CompletedDecode::Verdict;
+      const Verdict verdict = status == noErr       ? Verdict::Good
+                              : saysDamaged(status) ? Verdict::Damaged
+                                                    : Verdict::None;
+      if (verdict == Verdict::Damaged) {
+        saturatingIncrement(state->dropped);
+      } else if (status != noErr) {
         assignAsyncErrorLocked(
             *state, "VideoToolbox output callback reported failure");
         saturatingIncrement(state->dropped);
@@ -909,8 +956,9 @@ void deliverDecodedFrameImpl(const std::shared_ptr<AsyncDecodeState> &state,
             *state, VideoToolboxDecoderTestAllocationPoint::CompletedDecode);
 #endif
         state->completedDecodes.insert(
-            duplicate, AsyncDecodeState::CompletedDecode{
-                           submissionSequence, std::move(decodedFrame), slot});
+            duplicate,
+            AsyncDecodeState::CompletedDecode{
+                submissionSequence, std::move(decodedFrame), slot, verdict});
         if (slot != nullptr) {
           slot->state =
               AsyncDecodeState::FrameRefConSlotState::CallbackComplete;
@@ -1930,6 +1978,9 @@ struct VideoToolboxDecoder::Impl {
     slot->submissionSequence = *submissionSequence;
     slot->timing = timing;
     slot->neverShown = neverShown;
+    if (timing.keyFrame) {
+      async->damage.tries(ShownSpan::of(timing).begin);
+    }
     slot->compressedBytes = static_cast<std::uint64_t>(compressedBytes);
     async->currentCompressedBytes = saturatingSum(
         async->currentCompressedBytes, slot->compressedBytes);
@@ -1958,7 +2009,7 @@ struct VideoToolboxDecoder::Impl {
         session, sample,
         neverShown ? decodeFlags | kVTDecodeFrame_DoNotOutputFrame : decodeFlags,
         slot, &infoFlags);
-    if (decodeStatus != noErr) {
+    if (decodeStatus != noErr && !saysDamaged(decodeStatus)) {
       // Retire the assigned sequence through the same ordering gate. Otherwise
       // a recoverable caller could leave every later callback waiting behind
       // a sequence that VideoToolbox never accepted.
@@ -1969,6 +2020,12 @@ struct VideoToolboxDecoder::Impl {
           error,
           statusError("VTDecompressionSessionDecodeFrame", decodeStatus));
       return VideoDecodeSubmitResult::Rejected;
+    }
+    if (decodeStatus != noErr) {
+      // Damage that it saw at once: the same as if the callback had said so.
+      deliverDecodedFrame(async, slot, submissionSequence, timing,
+                          decodeStatus, 0, nullptr, kCMTimeInvalid,
+                          kCMTimeInvalid);
     }
     {
       std::lock_guard stateLock(async->mutex);
@@ -1990,6 +2047,30 @@ struct VideoToolboxDecoder::Impl {
       session = nullptr;
       usingHardware = false;
     }
+  }
+
+  enum class Damage : std::uint8_t { None, LeftOut, TooMuch };
+  // Drops a picture that nothing good can come of, without decoding it.
+  [[nodiscard]] Damage leaveOutDamagedLocked(const FrameTiming &timing) noexcept {
+    const ShownSpan span = ShownSpan::of(timing);
+    std::lock_guard stateLock(async->mutex);
+    if (!async->damage.leavesOut(span.begin, timing.keyFrame)) {
+      return Damage::None;
+    }
+    saturatingIncrement(async->dropped);
+    return async->damage.drop(span.begin, span.end, timing.keyFrame)
+               ? Damage::LeftOut
+               : Damage::TooMuch;
+  }
+
+  // Whether a key frame that is next ends a still. VideoToolbox also refuses
+  // what is in it behind the key frame when it finds the damage before it, and
+  // then the still would last a whole group longer. So a key frame waits for the
+  // answers to all that came before it: 3 ms for 4K, under 1 ms for HD.
+  [[nodiscard]] bool endsStillLocked() noexcept {
+    static_cast<void>(waitForCallbacksLocked());
+    std::lock_guard stateLock(async->mutex);
+    return async->damage.waiting();
   }
 
   OSStatus waitForCallbacksLocked() noexcept {
@@ -2317,8 +2398,9 @@ struct VideoToolboxDecoder::Impl {
         }
         const bool presentable =
             !async->pendingPresentationFrames.empty() &&
-            (ended || async->pendingPresentationFrames.size() >
-                          async->codecReorderFrames);
+            (ended || async->damage.waiting() ||
+             async->pendingPresentationFrames.size() >
+                 async->codecReorderFrames);
         if (presentable) {
           FrameLease &candidate = async->pendingPresentationFrames.front();
           if (!candidate ||
@@ -2374,8 +2456,9 @@ struct VideoToolboxDecoder::Impl {
         acceptedFrame = true;
         moreFrames =
             !async->pendingPresentationFrames.empty() &&
-            (ended || async->pendingPresentationFrames.size() >
-                          async->codecReorderFrames);
+            (ended || async->damage.waiting() ||
+             async->pendingPresentationFrames.size() >
+                 async->codecReorderFrames);
       }
       notifySinkEnd = ended && !moreFrames;
     }
@@ -2593,6 +2676,7 @@ bool VideoToolboxDecoder::configure(
     impl_->async->delivered = 0;
     impl_->async->dropped = 0;
     impl_->async->neverShown = 0;
+    impl_->async->damage = {};
     impl_->async->backpressuredSubmissions = 0;
     impl_->async->sinkBackpressureRetries = 0;
     impl_->async->surfaceBudgetRejections = 0;
@@ -2687,6 +2771,17 @@ VideoDecodeSubmitResult VideoToolboxDecoder::submitCMSampleBuffer(
                 "codec and coded dimensions");
     return VideoDecodeSubmitResult::Rejected;
   }
+  const FrameTiming timing{metadata.presentationTime, metadata.duration,
+                           generation, metadata.keyFrame};
+  switch (impl_->leaveOutDamagedLocked(timing)) {
+  case Impl::Damage::None:
+    break;
+  case Impl::Damage::LeftOut:
+    return VideoDecodeSubmitResult::Accepted;
+  case Impl::Damage::TooMuch:
+    assignError(error, std::string(kTooDamaged));
+    return VideoDecodeSubmitResult::Rejected;
+  }
   if (impl_->awaitingKeyFrame && !metadata.keyFrame) {
     assignError(error, "decoder requires a key frame after configure or flush");
     return VideoDecodeSubmitResult::Rejected;
@@ -2765,7 +2860,8 @@ VideoDecodeSubmitResult VideoToolboxDecoder::submitCMSampleBuffer(
   if (!impl_->adoptDirectFormatLocked(metadata, error)) {
     return VideoDecodeSubmitResult::Rejected;
   }
-  if (impl_->awaitingKeyFrame && impl_->sessionUsedNanoseconds != 0 &&
+  if (metadata.keyFrame && impl_->sessionUsedNanoseconds != 0 &&
+      (impl_->awaitingKeyFrame || impl_->endsStillLocked()) &&
       !clearsReferences(sample, metadata)) {
     impl_->waitAndInvalidateSessionLocked();
   }
@@ -2785,8 +2881,6 @@ VideoDecodeSubmitResult VideoToolboxDecoder::submitCMSampleBuffer(
     return VideoDecodeSubmitResult::Backpressure;
   }
 
-  const FrameTiming timing{metadata.presentationTime, metadata.duration,
-                           generation, metadata.keyFrame};
   return impl_->submitPreparedSampleLocked(sample, slot, timing,
                                           metadata.dataLength, error,
                                           neverShown);
@@ -2903,6 +2997,8 @@ VideoDecoderStats VideoToolboxDecoder::stats() const noexcept {
     result.deliveredFrames = impl_->async->delivered;
     result.droppedFrames = impl_->async->dropped;
     result.neverShownFrames = impl_->async->neverShown;
+    result.damagedFrames = impl_->async->damage.totals().pictures;
+    result.stillSeconds = impl_->async->damage.totals().seconds;
     result.backpressuredSubmissions = impl_->async->backpressuredSubmissions;
     result.sinkBackpressureRetries = impl_->async->sinkBackpressureRetries;
     result.surfaceBudgetRejections =
