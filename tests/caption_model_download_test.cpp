@@ -114,6 +114,13 @@ void whole() {
   expect(download.installed() && download.error().isEmpty() && partly, "it arrives: " + download.error().toStdString());
   expect(readFile(scene.file) == scene.server.body.toStdString() && !fs::exists(scene.part), "whole, and nothing beside it");
   expect(scene.server.asked.size() == 2, "a second click does not start a second download");
+  for (const QByteArray &request : scene.server.asked)
+    for (const QByteArray &line : request.toLower().trimmed().split('\n').sliced(1)) {
+      const QByteArray header = line.trimmed();
+      expect(header.startsWith("host:") || header.startsWith("connection:") || header == "user-agent: wam" ||
+                 header == "accept-language: *" || header == "accept-encoding: identity",
+             "a request says nothing about the user: " + header.toStdString());
+    }
   expect(scene.open()->installed(), "the next launch finds it");
   download.remove();
   expect(!download.installed() && !fs::exists(scene.file) && download.progress() == 0, "and it can be deleted");

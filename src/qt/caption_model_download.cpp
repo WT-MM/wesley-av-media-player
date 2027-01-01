@@ -70,7 +70,9 @@ QString fetch(const CaptionModel &model, const std::filesystem::path &part, cons
   QNetworkRequest request(model.url);
   // The host answers from another one. Never from https to http.
   request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+  // Qt would name itself and the user's language.
   request.setRawHeader("User-Agent", "WAM");
+  request.setRawHeader("Accept-Language", "*");
   request.setRawHeader("Accept-Encoding", "identity");
   request.setTransferTimeout(kStallMilliseconds);
   const qint64 start = file.size();
