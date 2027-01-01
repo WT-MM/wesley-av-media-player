@@ -604,6 +604,8 @@ struct FixtureSpec {
   // on the 2.2 GB file this was measured against.
   std::size_t subtitleBlocksPerCluster{0};
   bool subtitleCues{false};
+  // Each of those CuePoints this many times over: a long film with many tracks.
+  std::size_t subtitleCueCopies{1};
   // Explicit audio Blocks (tick, one unlaced frame each) in place of the
   // AAC-sized grid, for codecs whose packets have a shape of their own.
   std::vector<std::pair<std::int64_t, Bytes>> audioBlocks;
@@ -1101,7 +1103,7 @@ Fixture buildFixture(const FixtureSpec& spec) {
         subtitlePoint.clusterPosition = clusterRelativeOffsets[index];
         subtitlePoint.relativePosition =
             block.containerOffset - cluster.dataOffset;
-        cuePoints.push_back(subtitlePoint);
+        cuePoints.insert(cuePoints.end(), spec.subtitleCueCopies, subtitlePoint);
       }
     }
     if (spec.cues == CueVariant::NonZeroFirst && !cuePoints.empty()) {
@@ -1183,7 +1185,8 @@ Bytes buildMinimalClusterDocument(std::size_t clusterCount) {
 
 // One real Cluster plus a caller-controlled number of CuePoints that name it
 // without a CueRelativePosition, so the Cue cap is reached without payloads.
-Bytes buildRepeatedCueDocument(std::size_t cueCount) {
+Bytes buildRepeatedCueDocument(std::size_t cueCount,
+                              std::size_t paddingBytes = 0) {
   FixtureSpec spec;
   spec.includeAudioTrack = false;
   spec.includeSubtitleTrack = false;
@@ -1208,6 +1211,7 @@ Bytes buildRepeatedCueDocument(std::size_t cueCount) {
     points.push_back(point);
   }
   append(segmentPayload, cuesElement(points));
+  append(segmentPayload, element(0xEC, Bytes(paddingBytes)));
   Bytes bytes = ebmlHeader();
   append(bytes, element(kSegmentId, segmentPayload));
   return bytes;
@@ -1772,6 +1776,16 @@ void testBoundedIndexes() {
     expect(outcome.asset == nullptr &&
                outcome.error == MediaRefusalClass::IndexLimit,
            "65,537 cues are rejected with IndexLimit");
+  }
+  {
+    // A film of nothing but key frames has one for each. Its size says that it
+    // may: 256 bytes for every cue.
+    auto reader = std::make_shared<ProbeReader>(buildRepeatedCueDocument(
+        kMaximumMatroskaCues + 1U, 256U * (kMaximumMatroskaCues + 1U)));
+    const auto outcome = prepareMatroska(reader, kFixturePath, {});
+    expect(outcome.asset == nullptr &&
+               outcome.error == MediaRefusalClass::SparseRandomAccess,
+           "65,537 cues are admitted in a file large enough to need them");
   }
   static_assert(sizeof(MatroskaClusterIndexEntry) == 24U);
   static_assert(sizeof(MatroskaCueIndexEntry) == 16U);
@@ -3598,8 +3612,7 @@ void testScannedRandomAccessIndex() {
   // --- 4. Bounds: the entry cap and the span it buys are arithmetic. --------
   //
   // These are the derivation the header states, restated where a reader of the
-  // tests can see it. The scanned index reuses the file-supplied index's cap
-  // and therefore its 1 MiB budget exactly.
+  // tests can see it.
   static_assert(kMatroskaScannedCueSpacingNanoseconds <=
                 static_cast<std::uint64_t>(
                     MediaSourceLimits::kHardMaximumVideoSeekPrerollSeconds) *
@@ -4374,18 +4387,16 @@ void testAdmittedPreparationDoesNotWalkClusterTails() {
 // has been (see the harvest loop's `continue`).
 //
 // Preparation now hands the targeted Cues parse the track table with
-// ParseOptions::proveUnselectedTrackCues = false, so a cue for a track no
-// cursor will ever read keeps its cheap checks -- its track must be declared,
-// its CueClusterPosition must name a real Cluster -- and skips the in-Cluster
-// walk and the target Block parse.
+// ParseOptions::visitUnselectedTrackCues = false, so a cue for a track no
+// cursor will ever read is passed over.
 //
 // The fixture is built for exactly that shape: every Cluster carries six
 // subtitle SimpleBlocks at the TAIL of its Block chain and a CuePoint for each
 // one, so a pass that still proved them would walk each chain to its far end.
 // Mutation-measured on this exact fixture:
 //
-//   4,059 reads  proveUnselectedTrackCues = false          (this pass)
-//   4,771 reads  proveUnselectedTrackCues = true            (the mutation)
+//   4,059 reads  visitUnselectedTrackCues = false          (this pass)
+//   4,771 reads  visitUnselectedTrackCues = true            (the mutation)
 //   5,224 reads  the whole directory-driven pass disabled,
 //                i.e. parseDocument() to EOF as before      (the pass it replaced)
 //
@@ -4429,6 +4440,15 @@ void testSubtitleCuesAreNotProvenAtOpen() {
   }
   expect(indexMatches,
          "the seek index still holds one selected-video Cue per Cluster");
+
+  // However many captions there are: a muxer indexes every one, and a long film
+  // with several tracks has more than the index may hold.
+  spec.subtitleCueCopies = 1'500;
+  const PreparedFixture many = prepareFixture(spec);
+  expect(many.outcome.status == MediaSourceOpenStatus::Ready &&
+             many.outcome.asset != nullptr &&
+             many.outcome.asset->cues().size() == cues.size(),
+         "72,000 captions in the index do not refuse the film");
 
   // And the subtitle track is still there to be read lazily by its own lane.
   const auto descriptor = prepared.outcome.asset->descriptor();

@@ -552,7 +552,10 @@ static ParseOptions clampParseOptions(const ParseOptions& requested,
       std::min(requested.maximumCueTrackPositionsPerPoint,
                ParseOptions::kHardMaximumCueTrackPositionsPerPoint);
   result.maximumCues =
-      std::min(requested.maximumCues, ParseOptions::kHardMaximumCues);
+      std::min(requested.maximumCues,
+               static_cast<std::size_t>(std::clamp<std::uint64_t>(
+                   fileSize / 256U, ParseOptions::kMinimumCueBudget,
+                   ParseOptions::kHardMaximumCues)));
   result.maximumSeekEntries = std::min(requested.maximumSeekEntries,
                                        ParseOptions::kHardMaximumSeekEntries);
   const auto elementBudget = static_cast<std::size_t>(std::clamp<std::uint64_t>(
@@ -1109,6 +1112,7 @@ class Parser final {
                                std::uint64_t segmentDataOffset,
                                std::uint64_t segmentEnd,
                                std::uint8_t depth) noexcept;
+  [[nodiscard]] bool isUnselectedTrack(std::uint64_t track) const noexcept;
   [[nodiscard]] bool collectCuePoint(
       const ElementHeader& header, std::uint8_t depth,
       std::vector<CueTrackPosition>& positions);
@@ -3181,6 +3185,21 @@ bool Parser::lookupCueCluster(std::uint64_t requestedOffset,
   return true;
 }
 
+bool Parser::isUnselectedTrack(std::uint64_t track) const noexcept {
+  // Only a caller that supplied its own table has said which tracks it will
+  // read; a table the parser discovered from Tracks marks nothing unselected.
+  if (access_.options().visitUnselectedTrackCues ||
+      access_.options().trackConstraints.empty()) {
+    return false;
+  }
+  const auto end = track_constraints_.begin() +
+                   static_cast<std::ptrdiff_t>(track_constraint_count_);
+  return std::any_of(track_constraints_.begin(), end,
+                     [track](const TrackConstraint& constraint) {
+                       return constraint.number == track && !constraint.selected;
+                     });
+}
+
 bool Parser::collectCuePoint(const ElementHeader& header,
                              std::uint8_t depth,
                              std::vector<CueTrackPosition>& positions) {
@@ -3188,6 +3207,7 @@ bool Parser::collectCuePoint(const ElementHeader& header,
     return false;
   }
   std::optional<std::uint64_t> cueTime;
+  bool seenPosition = false;
   const auto firstPosition = positions.size();
   auto cursor = header.data.offset;
   const auto end = rangeEnd(header.data);
@@ -3216,10 +3236,14 @@ bool Parser::collectCuePoint(const ElementHeader& header,
       if (!parseCuePosition(field, depth + 1, positions.back())) {
         return false;
       }
+      seenPosition = true;
+      if (isUnselectedTrack(positions.back().track)) {
+        positions.pop_back();
+      }
     }
     cursor = rangeEnd(field.encoded);
   }
-  if (!cueTime || positions.size() == firstPosition) {
+  if (!cueTime || !seenPosition) {
     return access_.fail(ParseError::MissingElement, header.data.offset);
   }
   for (auto index = firstPosition; index < positions.size(); ++index) {
@@ -3234,11 +3258,6 @@ bool Parser::validateCuePositions(
   const TrackConstraint* const constraintsBegin = track_constraints_.data();
   const TrackConstraint* const constraintsEnd =
       constraintsBegin + track_constraint_count_;
-  // Only a caller that supplied its own table has said which tracks it will
-  // read; a table the parser discovered from Tracks marks nothing unselected.
-  const bool honourSelection =
-      !access_.options().proveUnselectedTrackCues &&
-      !access_.options().trackConstraints.empty();
   for (std::size_t index = 0; index < positions.size(); ++index) {
     auto& cue = positions[index];
     const auto* declared =
@@ -3267,13 +3286,7 @@ bool Parser::validateCuePositions(
       return access_.fail(ParseError::InvalidVint,
                           cue.absoluteClusterOffset);
     }
-    // A cue for a track the caller will never read has no consumer, and
-    // proving it is the single most expensive thing preparation does. Its
-    // Cluster is still proven above; only the in-Cluster child walk is
-    // skipped, and absoluteBlockOffset stays unset to say so.
-    const bool proveTarget =
-        !honourSelection || declared == constraintsEnd || declared->selected;
-    if (cue.relativePosition && proveTarget) {
+    if (cue.relativePosition) {
       std::uint64_t absolute = 0;
       if (!checkedAdd(clusterHeader.data.offset, *cue.relativePosition,
                       absolute) ||
