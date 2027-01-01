@@ -8,6 +8,13 @@ namespace wam::media::subtitles::pgs {
 namespace {
 
 constexpr std::size_t kSegmentHeaderBytes = 3;   // type + u16 size
+// The format allows 64 objects in an epoch and two in a composition, as FFmpeg's
+// decoder has it, and a disc player holds 4 MB of them decoded. So no disc comes
+// near these. A stream that does is not refused: the oldest objects are
+// forgotten, and a muxer that never starts an epoch keeps its captions.
+constexpr std::size_t kMaximumEpochObjects = 64;
+constexpr std::size_t kMaximumEpochBytes = 16U * 1024U * 1024U;
+constexpr std::size_t kMaximumCompositionPixels = 2 * kMaximumBitmapPixels;
 
 [[nodiscard]] std::uint16_t readU16(const std::uint8_t* p) noexcept {
   return static_cast<std::uint16_t>((static_cast<std::uint16_t>(p[0]) << 8) |
@@ -360,21 +367,26 @@ void TrackDecoder::closeOpenCues(std::int64_t endNanoseconds) {
 }
 
 bool TrackDecoder::appendBlock(std::span<const std::uint8_t> payload,
-                               std::int64_t timestampNanoseconds) {
+                               std::int64_t timestampNanoseconds,
+                               CancellationToken cancellation) {
   std::vector<Segment> segments;
   std::string error;
   if (!parseSegments(payload, &segments, &error)) {
     noteError(error);
     return false;
   }
-  return applyDisplaySet(segments, timestampNanoseconds);
+  return applyDisplaySet(segments, timestampNanoseconds, cancellation);
 }
 
 bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
-                                   std::int64_t timestampNanoseconds) {
+                                   std::int64_t timestampNanoseconds,
+                                   CancellationToken cancellation) {
   std::optional<PresentationComposition> composition;
 
   for (const Segment& segment : segments) {
+    if (cancellation.cancelled()) {
+      return false;
+    }
     std::string error;
     switch (segment.type) {
       case SegmentType::PresentationComposition: {
@@ -386,6 +398,7 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
         if (parsed.state == CompositionState::EpochStart) {
           // A new epoch invalidates every retained object and palette.
           objects_.clear();
+          objectBytes_ = 0;
           palettes_.clear();
         }
         if (parsed.width != 0 && parsed.height != 0) {
@@ -432,15 +445,22 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
           noteError(error);
           break;
         }
+        const auto forget = [this](auto entry) {
+          objectBytes_ -= entry->second.data.size();
+          objects_.erase(entry);
+        };
         auto it = std::find_if(
             objects_.begin(), objects_.end(),
             [&](const auto& entry) { return entry.first == object.objectId; });
         if (object.first) {
-          if (it == objects_.end()) {
-            objects_.emplace_back(object.objectId, ObjectState{});
-            it = std::prev(objects_.end());
+          if (it != objects_.end()) {
+            forget(it);
           }
-          it->second = ObjectState{};
+          while (objects_.size() >= kMaximumEpochObjects ||
+                 objectBytes_ >= kMaximumEpochBytes) {
+            forget(objects_.begin());
+          }
+          it = objects_.emplace(objects_.end(), object.objectId, ObjectState{});
           it->second.width = object.width;
           it->second.height = object.height;
           it->second.declaredDataLength = object.declaredDataLength;
@@ -462,19 +482,16 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
             state.declaredDataLength >= 4
                 ? static_cast<std::size_t>(state.declaredDataLength) - 4
                 : 0;
-        if (state.data.size() + object.data.size() > declaredRle) {
-          const std::size_t room =
-              declaredRle > state.data.size() ? declaredRle - state.data.size()
-                                              : 0;
-          state.data.insert(state.data.end(), object.data.begin(),
-                            object.data.begin() +
-                                static_cast<std::ptrdiff_t>(
-                                    std::min(room, object.data.size())));
+        const std::size_t room =
+            declaredRle - std::min(declaredRle, state.data.size());
+        if (object.data.size() > room) {
           noteError("PGS object data exceeds its declared length");
-        } else {
-          state.data.insert(state.data.end(), object.data.begin(),
-                            object.data.end());
         }
+        const std::size_t added = std::min(room, object.data.size());
+        state.data.insert(
+            state.data.end(), object.data.begin(),
+            object.data.begin() + static_cast<std::ptrdiff_t>(added));
+        objectBytes_ += added;
         state.complete = object.last;
         break;
       }
@@ -508,7 +525,11 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
     return true;
   }
 
+  std::size_t pixelsLeft = kMaximumCompositionPixels;
   for (const CompositionObject& object : composition->objects) {
+    if (cancellation.cancelled()) {
+      return false;
+    }
     if (content_.cues.size() >= kMaximumBitmapCues ||
         indexBytes_ >= kMaximumBitmapIndexBytes ||
         drawnPixels_ >= kMaximumBitmapDrawnPixels) {
@@ -523,6 +544,12 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
       continue;
     }
     const ObjectState& state = it->second;
+    const std::size_t pixels = static_cast<std::size_t>(state.width) * state.height;
+    if (pixels > pixelsLeft) {
+      noteError("PGS composition exceeds the pixel bound");
+      break;
+    }
+    pixelsLeft -= pixels;
 
     BitmapCue cue;
     cue.startNanoseconds = timestampNanoseconds;
@@ -536,7 +563,7 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
     cue.image.palette = *palette;
     std::vector<std::uint8_t> indices;
     std::string error;
-    drawnPixels_ += std::uint64_t{state.width} * state.height;
+    drawnPixels_ += pixels;
     if (!decodeRunLength(state.data, state.width, state.height, &indices,
                          &error)) {
       noteError(error);
