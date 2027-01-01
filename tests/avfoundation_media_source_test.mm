@@ -3602,6 +3602,12 @@ unsigned testCursorsReadWhatTheReaderReads(const char* path, unsigned targets) {
     if (!expected.sought.accepted || !got.sought.accepted) break;
     served += started == 0;
     const auto &a = expected.sought.audioWindow, &b = got.sought.audioWindow;
+    // Cursors may start the sound later, but never without its priming.
+    const auto primed = addMediaTime(target, {-2 * 1024, 48000});
+    expect(!a.decodeStart.valid() || a.decodeStart == b.decodeStart ||
+               (primed && compareMediaTime(b.decodeStart, *primed) != MediaTimeOrder::Greater),
+           what + ": audio starts at " + std::to_string(b.decodeStart.value) + "/" +
+               std::to_string(b.decodeStart.timescale) + ", reader at " + std::to_string(a.decodeStart.value));
     expect(a.presentationStart == b.presentationStart && a.mediaStart == b.mediaStart &&
                       a.presentationEnd == b.presentationEnd && a.audioEnd == b.audioEnd,
                   what + ": audio window");

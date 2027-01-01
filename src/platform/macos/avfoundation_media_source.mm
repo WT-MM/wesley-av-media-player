@@ -2092,11 +2092,14 @@ class ProductionGeneration final : public AVFoundationGeneration {
             const auto shiftFrame = media::exactAudioFrameIndex({shift->value,shift->timescale},aac_timeline_->rate());
             if (!shiftFrame) { result.error="AacSeekEditUnrepresentable"; return result; }
             const auto index = aac_timeline_->indexAtFrame(*targetFrame-*shiftFrame);
-            const auto packet = aac_timeline_->packet(index > media::kAacSeekBackoffPackets ? index-media::kAacSeekBackoffPackets : 0);
+            const auto primed = index > media::kAacSeekBackoffPackets ? index-media::kAacSeekBackoffPackets : 0;
+            const auto packet = aac_timeline_->packet(primed);
             const auto packetFloor = CMTimeMake(std::max<std::int64_t>(0,packet.start+*shiftFrame),aac_timeline_->rate());
             if (CMTimeCompare(packetFloor,searchStart)<0) searchStart=packetFloor;
-            const auto startFrame = media::exactAudioFrameIndex({searchStart.value,searchStart.timescale},aac_timeline_->rate());
-            if (startFrame) firstPacket = aac_timeline_->indexAtFrame(*startFrame-*shiftFrame);
+            // By packet, not by time: movie time stops at zero, and the packets
+            // that prime the movie's first sound lie before it.
+            const auto floorFrame = media::exactAudioFrameIndex(priming->searchFloor,aac_timeline_->rate());
+            if (floorFrame) firstPacket = std::min(primed, aac_timeline_->indexAtFrame(*floorFrame-*shiftFrame));
           }
           audio_playout_proof_ceiling_ = priming->proofCeiling;
         }
