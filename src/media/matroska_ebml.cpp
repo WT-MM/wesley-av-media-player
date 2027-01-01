@@ -519,7 +519,8 @@ VintOutcome decodeVint(std::span<const std::byte> input,
   return {VintStatus::Ready, result};
 }
 
-static ParseOptions clampParseOptions(const ParseOptions& requested) noexcept {
+static ParseOptions clampParseOptions(const ParseOptions& requested,
+                                      std::uint64_t fileSize) noexcept {
   ParseOptions result = requested;
   result.maximumReadBytes = std::clamp<std::size_t>(
       requested.maximumReadBytes, 1, ParseOptions::kHardMaximumReadBytes);
@@ -551,11 +552,19 @@ static ParseOptions clampParseOptions(const ParseOptions& requested) noexcept {
       std::min(requested.maximumCueTrackPositionsPerPoint,
                ParseOptions::kHardMaximumCueTrackPositionsPerPoint);
   result.maximumCues =
-      std::min(requested.maximumCues, ParseOptions::kHardMaximumCues);
+      std::min(requested.maximumCues,
+               static_cast<std::size_t>(std::clamp<std::uint64_t>(
+                   fileSize / 256U, ParseOptions::kMinimumCueBudget,
+                   ParseOptions::kHardMaximumCues)));
   result.maximumSeekEntries = std::min(requested.maximumSeekEntries,
                                        ParseOptions::kHardMaximumSeekEntries);
-  result.maximumElements = std::clamp<std::size_t>(
-      requested.maximumElements, 1, ParseOptions::kHardMaximumElements);
+  const auto elementBudget = static_cast<std::size_t>(std::clamp<std::uint64_t>(
+      fileSize / 2U, ParseOptions::kMinimumElementBudget,
+      ParseOptions::kHardMaximumElements));
+  result.maximumElements =
+      requested.maximumElements == 0
+          ? elementBudget
+          : std::min(requested.maximumElements, elementBudget);
   result.maximumDocuments = std::clamp<std::uint32_t>(
       requested.maximumDocuments, 1, ParseOptions::kHardMaximumDocuments);
   return result;
@@ -564,7 +573,7 @@ static ParseOptions clampParseOptions(const ParseOptions& requested) noexcept {
 ElementHeaderOutcome readElementHeader(
     SeekableByteReader& reader, std::uint64_t offset,
     std::uint64_t parentEnd, CancellationToken cancellation) noexcept {
-  Access access(reader, clampParseOptions({}), cancellation);
+  Access access(reader, clampParseOptions({}, reader.size()), cancellation);
   ElementHeader header;
   if (!readHeader(access, offset, parentEnd, header)) {
     return {access.takeOutcome(), std::nullopt};
@@ -956,7 +965,8 @@ BlockLayoutOutcome parseBlockLayout(SeekableByteReader& reader,
                                     ByteRange blockData, bool simpleBlock,
                                     const ParseOptions& requested,
                                     CancellationToken cancellation) noexcept {
-  Access access(reader, clampParseOptions(requested), cancellation);
+  Access access(reader, clampParseOptions(requested, reader.size()),
+                cancellation);
   return parseBlockLayoutImpl(access, blockData, simpleBlock);
 }
 
@@ -1102,6 +1112,7 @@ class Parser final {
                                std::uint64_t segmentDataOffset,
                                std::uint64_t segmentEnd,
                                std::uint8_t depth) noexcept;
+  [[nodiscard]] bool isUnselectedTrack(std::uint64_t track) const noexcept;
   [[nodiscard]] bool collectCuePoint(
       const ElementHeader& header, std::uint8_t depth,
       std::vector<CueTrackPosition>& positions);
@@ -3174,6 +3185,21 @@ bool Parser::lookupCueCluster(std::uint64_t requestedOffset,
   return true;
 }
 
+bool Parser::isUnselectedTrack(std::uint64_t track) const noexcept {
+  // Only a caller that supplied its own table has said which tracks it will
+  // read; a table the parser discovered from Tracks marks nothing unselected.
+  if (access_.options().visitUnselectedTrackCues ||
+      access_.options().trackConstraints.empty()) {
+    return false;
+  }
+  const auto end = track_constraints_.begin() +
+                   static_cast<std::ptrdiff_t>(track_constraint_count_);
+  return std::any_of(track_constraints_.begin(), end,
+                     [track](const TrackConstraint& constraint) {
+                       return constraint.number == track && !constraint.selected;
+                     });
+}
+
 bool Parser::collectCuePoint(const ElementHeader& header,
                              std::uint8_t depth,
                              std::vector<CueTrackPosition>& positions) {
@@ -3181,6 +3207,7 @@ bool Parser::collectCuePoint(const ElementHeader& header,
     return false;
   }
   std::optional<std::uint64_t> cueTime;
+  bool seenPosition = false;
   const auto firstPosition = positions.size();
   auto cursor = header.data.offset;
   const auto end = rangeEnd(header.data);
@@ -3209,10 +3236,14 @@ bool Parser::collectCuePoint(const ElementHeader& header,
       if (!parseCuePosition(field, depth + 1, positions.back())) {
         return false;
       }
+      seenPosition = true;
+      if (isUnselectedTrack(positions.back().track)) {
+        positions.pop_back();
+      }
     }
     cursor = rangeEnd(field.encoded);
   }
-  if (!cueTime || positions.size() == firstPosition) {
+  if (!cueTime || !seenPosition) {
     return access_.fail(ParseError::MissingElement, header.data.offset);
   }
   for (auto index = firstPosition; index < positions.size(); ++index) {
@@ -3227,11 +3258,6 @@ bool Parser::validateCuePositions(
   const TrackConstraint* const constraintsBegin = track_constraints_.data();
   const TrackConstraint* const constraintsEnd =
       constraintsBegin + track_constraint_count_;
-  // Only a caller that supplied its own table has said which tracks it will
-  // read; a table the parser discovered from Tracks marks nothing unselected.
-  const bool honourSelection =
-      !access_.options().proveUnselectedTrackCues &&
-      !access_.options().trackConstraints.empty();
   for (std::size_t index = 0; index < positions.size(); ++index) {
     auto& cue = positions[index];
     const auto* declared =
@@ -3260,13 +3286,7 @@ bool Parser::validateCuePositions(
       return access_.fail(ParseError::InvalidVint,
                           cue.absoluteClusterOffset);
     }
-    // A cue for a track the caller will never read has no consumer, and
-    // proving it is the single most expensive thing preparation does. Its
-    // Cluster is still proven above; only the in-Cluster child walk is
-    // skipped, and absoluteBlockOffset stays unset to say so.
-    const bool proveTarget =
-        !honourSelection || declared == constraintsEnd || declared->selected;
-    if (cue.relativePosition && proveTarget) {
+    if (cue.relativePosition) {
       std::uint64_t absolute = 0;
       if (!checkedAdd(clusterHeader.data.offset, *cue.relativePosition,
                       absolute) ||
@@ -3912,7 +3932,7 @@ bool Parser::parseSegment(const ElementHeader& header,
       if (!parseCluster(field, segmentEnd, 1, fieldEnd)) {
         return false;
       }
-    } else if (field.id == kCues) {
+    } else if (field.id == kCues && access_.options().visitCues) {
       if (seenCues) {
         return access_.fail(ParseError::DuplicateElement,
                             field.encoded.offset);
@@ -4211,9 +4231,9 @@ ParseOutcome Parser::parseProvenSegmentChild(
   return outcome;
 }
 
-[[nodiscard]] ParseOptions cursorBounds(
-    const ParseOptions& requested) noexcept {
-  auto bounds = clampParseOptions(requested);
+[[nodiscard]] ParseOptions cursorBounds(const ParseOptions& requested,
+                                        std::uint64_t fileSize) noexcept {
+  auto bounds = clampParseOptions(requested, fileSize);
   // A cursor owns only scalar structural bounds. Selection spans remain a
   // phase-local input to parseSegmentChild()/parseClusterChildAt().
   bounds.trackConstraints = {};
@@ -4225,7 +4245,8 @@ ParseOutcome Parser::parseProvenSegmentChild(
 [[nodiscard]] ParseOptions optionsWithinCursorBounds(
     const ParseOptions& requested, const ParseOptions& bounds,
     std::size_t remainingElements) noexcept {
-  auto result = clampParseOptions(requested);
+  // The file's element budget is already in `bounds`.
+  auto result = clampParseOptions(requested, UINT64_MAX);
   result.maximumReadBytes =
       std::min(result.maximumReadBytes, bounds.maximumReadBytes);
   result.maximumElementSizeWidth = std::min(
@@ -4276,7 +4297,7 @@ ParseOutcome parseMasterAt(SeekableByteReader& reader,
                            MasterKind expected, Visitor& visitor,
                            const ParseOptions& options,
                            CancellationToken cancellation) noexcept {
-  auto targetedOptions = clampParseOptions(options);
+  auto targetedOptions = clampParseOptions(options, reader.size());
   if (expected == MasterKind::Cluster) {
     targetedOptions.scanClusterMetadata = true;
   }
@@ -4291,7 +4312,7 @@ ParseOutcome parseSegmentChildAt(SeekableByteReader& reader,
                                  MasterKind expected, Visitor& visitor,
                                  const ParseOptions& options,
                                  CancellationToken cancellation) noexcept {
-  auto targetedOptions = clampParseOptions(options);
+  auto targetedOptions = clampParseOptions(options, reader.size());
   if (expected == MasterKind::Cluster) {
     targetedOptions.scanClusterMetadata = true;
   }
@@ -4307,7 +4328,7 @@ std::optional<SegmentChildCursor> beginSegmentChildCursor(
       segmentEnd > reader.size()) {
     return std::nullopt;
   }
-  auto bounds = cursorBounds(options);
+  auto bounds = cursorBounds(options, reader.size());
   return SegmentChildCursor(reader, segmentData, segmentEnd, bounds,
                             nextCursorCapability());
 }
@@ -4455,7 +4476,7 @@ std::optional<ClusterChildCursor> beginClusterChildCursor(
       clusterEnd > reader.size()) {
     return std::nullopt;
   }
-  auto bounds = cursorBounds(options);
+  auto bounds = cursorBounds(options, reader.size());
   return ClusterChildCursor(reader, clusterData, clusterEnd, bounds);
 }
 
@@ -4506,7 +4527,8 @@ ParseOutcome parseClusterChildAt(SeekableByteReader& reader,
 ParseOutcome parseDocument(SeekableByteReader& reader, Visitor& visitor,
                            const ParseOptions& options,
                            CancellationToken cancellation) noexcept {
-  Parser parser(reader, visitor, clampParseOptions(options), cancellation);
+  Parser parser(reader, visitor, clampParseOptions(options, reader.size()),
+                cancellation);
   return parser.parseDocuments();
 }
 

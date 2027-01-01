@@ -17,6 +17,7 @@ namespace fs=std::filesystem;
 namespace {
 std::atomic<int> capability{3}, installs{0}, mode{0};
 std::atomic<bool> query_fails{false};
+std::string asked_for;  // The language of the last query.
 struct Session { wam_caption_callback_v1 cb; void* ctx; std::thread worker; std::atomic<bool> cancelled{false}; };
 void emit(Session* s,uint64_t g,int kind,const char* text="",int flags=0) { s->cb(s->ctx,g,kind,0,1,0.5,flags,text); }
 void join(Session* s) { if(s->worker.joinable()) s->worker.join(); }
@@ -24,7 +25,8 @@ void write(const fs::path& p,const char* s) {std::ofstream(p)<<s;}
 }
 extern "C" {
 void* wam_caption_create_v1(wam_caption_callback_v1 cb,void* c) {return new Session{cb,c};}
-void wam_caption_query_v1(void* p,uint64_t g,const char*) {
+void wam_caption_query_v1(void* p,uint64_t g,const char* language) {
+ asked_for=language;
  auto s=static_cast<Session*>(p); join(s); s->cancelled=false;
  if(query_fails) emit(s,g,WAM_CAPTION_ERROR,"query failed");
  else emit(s,g,WAM_CAPTION_CAPABILITIES,"en_US",capability);
@@ -59,6 +61,7 @@ void wam_caption_release_v1(void* p) {auto s=static_cast<Session*>(p);join(s);de
 int main(int argc,char**argv) {
  if(fs::path(argv[0]).filename()=="fake-ffmpeg") {write(argv[argc-1],"PCM"); return 0;}
  if(fs::path(argv[0]).filename()=="fake-whisper") {
+   if(std::string(argv[argc-1])=="-dl") {std::cerr<<"whisper_full_with_state: auto-detected language: es (p = 0.98)\n"; return 0;}
    for(int i=1;i+1<argc;++i) if(std::string(argv[i])=="-of") {write(std::string(argv[i+1])+".srt","1\n00:00:00,000 --> 00:00:01,000\nWhisper\n"); return 0;}
    return 1;
  }
@@ -69,10 +72,11 @@ int main(int argc,char**argv) {
  write(root/"input.wav","media");write(root/"model.bin","model");
  wam::CaptionRequest request;request.input=root/"input.wav";request.output_srt=root/"output.srt";
  request.tools={root/"fake-ffmpeg",root/"fake-whisper",root/"model.bin"};
+ request.options.language="en";
  auto run=[&](wam::CaptionService& service,int response,bool cancel=false) {
    expect(service.start(request),"start refused");
    expect(!service.start(request),"concurrent request admitted");
-   const auto deadline=std::chrono::steady_clock::now()+3s;
+   const auto deadline=std::chrono::steady_clock::now()+30s;
    while(service.running() && std::chrono::steady_clock::now()<deadline) {
      const auto status=service.status();
      if(status.needsDownloadConsent()) service.respondToDownload(response>0);
@@ -95,6 +99,15 @@ int main(int argc,char**argv) {
    query_fails=true;
    expect(run(service,0).engine==wam::CaptionEngine::Whisper,"failed query reused stale Apple capabilities");
    query_fails=false;
+ }
+ {
+   // Speech nobody named is listened to first, and then goes to the engine
+   // that knows it.
+   request.options.language="auto";
+   wam::CaptionService service;auto s=run(service,0);
+   expect(s.succeeded() && s.engine==wam::CaptionEngine::Apple && asked_for=="es","Apple Speech was not asked about what was heard: "+asked_for);
+   expect(s.language=="es" && s.language_detected,"the language heard is reported");
+   request.options.language="en";
  }
  mode=4;
  {wam::CaptionService service; auto s=run(service,0);

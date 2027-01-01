@@ -216,6 +216,7 @@ class TrackDecoder {
   std::vector<std::size_t> openCues_;
   std::int64_t openSince_{0};
   std::size_t indexBytes_{0};
+  std::uint64_t drawnPixels_{0};
   std::string error_;
   bool errorSet_{false};
 };

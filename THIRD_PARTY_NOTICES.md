@@ -20,9 +20,9 @@ notices continue to apply; WAM does not relicense them.
   directly for the software VP8 decode stage:
   https://github.com/webmproject/libvpx
 - whisper.cpp / ggml — MIT: https://github.com/ggml-org/whisper.cpp
-- The bundled `ggml-base.en` speech model is a GGML conversion of OpenAI's
-  Whisper `base.en`, distributed under MIT:
-  https://huggingface.co/ggerganov/whisper.cpp
+- The bundled `ggml-base` speech model, and the `ggml-large-v3-turbo` model WAM
+  downloads only when asked to, are GGML conversions of OpenAI's Whisper models,
+  distributed under MIT: https://huggingface.co/ggerganov/whisper.cpp
 - Qt's own bundled and transitively linked libraries — including ICU, HarfBuzz,
   FreeType, PCRE2, libpng, libjpeg-turbo, libtiff, libwebp, Brotli, zstd, xz,
   OpenSSL, GLib, and double-conversion — retain the licenses shipped by their

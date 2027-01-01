@@ -8,6 +8,15 @@
 
 namespace wam::media::native_playback {
 
+// Where a session's sound goes. Not pinned, it follows the system's default
+// output, and `device` only says which one that was.
+struct OutputDevice {
+  std::uint32_t device{0};
+  bool pinned{false};
+
+  friend constexpr bool operator==(OutputDevice, OutputDevice) = default;
+};
+
 // Identifiers deliberately have distinct types. Accidentally comparing a
 // request to a generation (or a source to an attempt) must not compile.
 struct AttemptId {

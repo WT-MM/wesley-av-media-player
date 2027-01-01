@@ -2761,7 +2761,7 @@ void MpvEngine::play() {
   }
   const double fps = doubleProperty("estimated-vf-fps").value_or(0.0);
   if (host_.atEndForReplay(std::isfinite(fps) && fps > 0.0 ? 1.0 / fps : 0.0))
-    host_.seekTo(0.0);
+    host_.seekTo(host_.replayPosition());
   host_.updateEof(false);
   overrideIntendedPause(false);
   int paused = 0;

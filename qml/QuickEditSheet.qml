@@ -75,6 +75,40 @@ FocusScope {
         return hours > 0 ? hours + ":" + String(minutes).padStart(2, "0") + ":" + String(secs).padStart(2, "0") : minutes + ":" + String(secs).padStart(2, "0");
     }
 
+    // A label and the LanguagePicker it names.
+    component LanguageRow: RowLayout {
+        property string label
+        property alias languages: picker.model
+        property alias code: picker.code
+        property alias shownText: picker.displayText
+        signal chosen(string code)
+        function nameOf(code) {
+            return picker.nameOf(code);
+        }
+
+        width: parent.width
+        spacing: 10
+
+        Text {
+            text: parent.label
+            color: sheet.foreground
+            font.pixelSize: 15
+            Layout.fillWidth: true
+        }
+
+        LanguagePicker {
+            id: picker
+            Accessible.name: parent.label
+            dark: sheet.dark
+            foreground: sheet.foreground
+            surface: sheet.quietSurface
+            enabled: !sheet.player.captioning
+            opacity: enabled || !sheet.shown ? 1 : 0.4
+            Layout.preferredWidth: 168
+            onChosen: code => parent.chosen(code)
+        }
+    }
+
     readonly property color foreground: dark ? "#f4f4f5" : "#17181b"
     readonly property color secondary: dark ? "#aeb0b7" : "#686a70"
     readonly property color separator: dark ? "#1effffff" : "#12000000"
@@ -160,7 +194,8 @@ FocusScope {
         anchors.bottom: parent.bottom
         anchors.topMargin: 17
         anchors.leftMargin: 22
-        anchors.rightMargin: 22
+        // The scroll bar has the sheet's margin to itself.
+        anchors.rightMargin: 6
         anchors.bottomMargin: 17
         contentWidth: width
         contentHeight: editColumn.implicitHeight
@@ -198,7 +233,7 @@ FocusScope {
 
         Column {
             id: editColumn
-            width: scroller.width
+            width: scroller.width - 16
             spacing: 0
 
             Text {
@@ -256,6 +291,9 @@ FocusScope {
                     chapters: sheet.player.chapters
                     loopStart: sheet.player.loopStart
                     loopEnd: sheet.player.loopEnd
+                    onLoopPointRequested: (end, seconds) => sheet.actions.setLoopEnd(end, seconds)
+                    onLoopRequested: (start, end) => sheet.player.setLoop(start, end)
+                    onLoopClearRequested: sheet.actions.clearLoop.trigger()
                     onPreviewSeekRequested: seconds => sheet.player.previewSeekTo(seconds)
                     onSeekRequested: seconds => sheet.player.endScrub(seconds)
                     onScrubbingChanged: {
@@ -782,7 +820,7 @@ FocusScope {
 
             Text {
                 width: parent.width
-                text: sheet.player.captionStatus.length > 0 ? sheet.player.captionStatus : "Create private, on-device subtitles. English speech only."
+                text: sheet.player.captionStatus.length > 0 ? sheet.player.captionStatus : "Create private, on-device subtitles."
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
                 color: sheet.secondary
@@ -790,15 +828,42 @@ FocusScope {
                 wrapMode: Text.WordWrap
             }
 
+            Item {
+                width: 1
+                height: 12
+            }
+
+            LanguageRow {
+                label: "Spoken language"
+                languages: sheet.player.captionLanguages
+                code: sheet.player.captionLanguage
+                // What listening found, until another language is chosen.
+                shownText: code === "" && sheet.player.detectedCaptionLanguage !== ""
+                    ? nameOf(sheet.player.detectedCaptionLanguage) + " (detected)" : nameOf(code)
+                onChosen: code => sheet.player.captionLanguage = code
+            }
+
+            Item {
+                width: 1
+                height: 6
+            }
+
+            LanguageRow {
+                label: "Translate to"
+                languages: sheet.player.captionTranslations
+                code: sheet.player.captionTranslation
+                onChosen: code => appSettings.captionTranslation = code
+            }
+
             Text {
-                readonly property var track: sheet.player.audioTracks[sheet.player.activeAudioTrack]
-                readonly property string language: track ? track.language : ""
-                visible: language !== "" && language !== "English"
                 width: parent.width
+                text: sheet.player.captionTranslationNote
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+                visible: text.length > 0
                 topPadding: 6
-                text: "This audio is marked as " + language + ", so its captions will probably be wrong."
-                color: sheet.foreground
-                font.pixelSize: 13
+                color: sheet.secondary
+                font.pixelSize: 12
                 wrapMode: Text.WordWrap
             }
 
@@ -823,6 +888,19 @@ FocusScope {
                     else
                         sheet.player.generateCaptions();
                 }
+            }
+
+            Item {
+                width: 1
+                height: 12
+            }
+
+            CaptionModelPanel {
+                width: parent.width
+                foreground: sheet.foreground
+                secondary: sheet.secondary
+                surface: sheet.quietSurface
+                pressedColor: sheet.dark ? "#38ffffff" : "#18000000"
             }
 
             Item {

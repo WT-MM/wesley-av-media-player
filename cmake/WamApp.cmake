@@ -11,7 +11,9 @@ find_package(Qt6 6.10 REQUIRED COMPONENTS
   QuickDialogs2
   QuickLayouts
   OpenGL
-  LabsPlatform)
+  LabsPlatform
+  # The optional caption model. QtQml brings it along in any case.
+  Network)
 find_package(PkgConfig REQUIRED)
 if(APPLE)
   # The native-first macOS executable needs libmpv's declarations to compile
@@ -52,6 +54,8 @@ set(WAM_APP_SOURCES
   src/qt/player_controller.hpp
   src/qt/app_settings.cpp
   src/qt/app_settings.hpp
+  src/qt/caption_model_download.cpp
+  src/qt/caption_model_download.hpp
   src/qt/mpv_engine.cpp
   src/qt/mpv_engine.hpp
   src/qt/subtitle_sources.cpp
@@ -81,6 +85,7 @@ set(WAM_APP_SOURCES
   src/qt/media_info.hpp
   src/qt/player_controller_media_info.cpp
   src/qt/player_controller_audio.cpp
+  src/qt/player_controller_translation.cpp
   src/qt/audio_tracks.cpp
   src/qt/audio_tracks.hpp
   src/qt/audio_output.cpp
@@ -103,6 +108,8 @@ qt_add_qml_module(wam
     qml/QuietButton.qml
     qml/ChromeToolTip.qml
     qml/QuickEditSheet.qml
+    qml/LanguagePicker.qml
+    qml/CaptionModelPanel.qml
     qml/CropOverlay.qml
     qml/PreferencesWindow.qml
     qml/Scrubber.qml
@@ -128,6 +135,7 @@ target_link_libraries(wam PRIVATE
   Qt6::QuickLayouts
   Qt6::OpenGL
   Qt6::LabsPlatform
+  Qt6::Network
   wam_mpv_headers
   wam_caption_runtime)
 # QAccessibleQuickItem, so scrolled-away panel content stays in the
@@ -244,44 +252,7 @@ if(APPLE)
     BUILD_RPATH "/opt/homebrew/lib;/opt/homebrew/opt/qt/lib"
     INSTALL_RPATH "@executable_path/../Frameworks")
 
-  # The macOS stage always owns one tracked native surface, even before a
-  # native media epoch is selected. Keep its implementation and the neutral
-  # FrameLease/video primitives in one Apple-only production closure. Metal
-  # texture mapping lives in its opt-in archive below so the OpenGL route does
-  # not acquire Metal merely by retaining decoded-frame leases.
-
-  add_library(wam_macos_native_qt_tracked STATIC
-    src/qt/macos/native_qt_gl_output.hpp
-    src/qt/macos/native_qt_gl_output.mm
-    src/qt/macos/qt_gl_video_item.hpp
-    src/qt/macos/qt_gl_video_item.mm)
-  target_include_directories(wam_macos_native_qt_tracked PUBLIC src)
-  target_compile_features(wam_macos_native_qt_tracked PUBLIC cxx_std_20)
-  target_compile_definitions(wam_macos_native_qt_tracked PRIVATE
-    GL_SILENCE_DEPRECATION=1)
-  target_compile_options(wam_macos_native_qt_tracked PRIVATE
-    "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
-    -Wall -Wextra -Wpedantic)
-  target_link_libraries(wam_macos_native_qt_tracked
-    PUBLIC
-      wam_macos_native_video_core
-      wam_macos_native_layer
-      Qt6::Core
-      Qt6::Gui
-      Qt6::Quick
-    PRIVATE
-      "${WAM_OPENGL_FRAMEWORK}"
-      "-framework AVFoundation"
-      "-framework QuartzCore"
-      # CIFilter, for the Vivid boost's exposure filter on the display layer
-      # (src/platform/macos/native_layer_host_view.mm). CoreAnimation applies
-      # it during compositing, so this buys the EDR brightness change without
-      # a per-frame pass in this process.
-      "-framework CoreImage")
-  set_target_properties(wam_macos_native_qt_tracked PROPERTIES
-    AUTOMOC ON
-    LINKER_LANGUAGE OBJCXX)
-  target_link_libraries(wam PRIVATE wam_macos_native_qt_tracked)
+  target_link_libraries(wam PRIVATE wam_macos_native_layer)
 
   # QuickTime-style window chrome (transparent full-size-content titlebar,
   # aspect-ratio-locked interactive resizing, double-click Actual Size) is a
@@ -387,8 +358,8 @@ if(APPLE)
   # binaries, so an appex it had to rewrite would hard-fail the release. This
   # target therefore links NOTHING but static archives and system frameworks:
   #
-  #   * wam_native_core          -- Qt-free, and declares no link dependencies
-  #                                 of its own, so it contributes no dylib edge.
+  #   * wam_native_core          -- Qt-free, and links nothing but the system's
+  #                                 zlib, so it contributes no dylib edge to repair.
   #   * the two sample builders  -- compiled directly, exactly as
   #     + the codec capability      wam_matroska_preview_source_test does.
   #
@@ -567,6 +538,14 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
       "${CMAKE_SOURCE_DIR}/third_party/wam-wmcodecs/LICENSE"
       "${CMAKE_SOURCE_DIR}/third_party/wam-wmcodecs/NOTICE"
       "$<TARGET_BUNDLE_DIR:wam>/Contents/Resources/wam-wmcodecs/")
+endif()
+
+if(TARGET wam_translation)
+  add_dependencies(wam wam_translation)
+  add_custom_command(TARGET wam POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:wam>/Contents/Frameworks"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WAM_TRANSLATION_LIBRARY}"
+      "$<TARGET_BUNDLE_DIR:wam>/Contents/Frameworks/libwam-translation.dylib")
 endif()
 
 set(CPACK_PACKAGE_NAME "WAM")

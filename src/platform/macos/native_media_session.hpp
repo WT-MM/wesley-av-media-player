@@ -145,6 +145,7 @@ struct NativeMediaSessionSourceBinding {
   bool bufferedStorage{false};
   // The host's audio track choice (MediaTrackSelection::preferredAudio).
   std::optional<media::MediaTrackId> preferredAudio;
+  native_playback::OutputDevice output;
 };
 
 // The children of one session. Production builds them on the worker after
@@ -166,6 +167,8 @@ struct NativeMediaSessionGraphRequest {
   // Retained by every child; it carries the session's cached clock control.
   std::shared_ptr<void> childLifetime;
   NativeVideoClockSeam videoClock{};
+  // NativeAudioOutputConfiguration::outputDevice
+  AudioDeviceID outputDevice{0};
   NativeMediaSessionDependencies& dependencies;
 };
 
@@ -411,6 +414,9 @@ class NativeMediaSession final {
   // a drag to the end of the timeline lands on the last frame instead of
   // being refused here.
   [[nodiscard]] double seekCeilingSeconds() const noexcept;
+
+  // The device this session plays through, for its whole life.
+  [[nodiscard]] native_playback::OutputDevice outputDevice() const noexcept;
 
   // Must be bound exactly once before Prepare. The edge is retained and
   // capacity-one; no controller polling is needed to discover observations.

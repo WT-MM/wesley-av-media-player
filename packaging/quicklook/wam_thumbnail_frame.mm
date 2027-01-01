@@ -3,7 +3,7 @@
 // packaging/quicklook/README.md for the evidence behind each choice.
 //
 // HARD CONSTRAINT: Qt-free, and no non-system dynamic library. It links
-// wam_native_core (which declares no link dependencies of its own) and
+// wam_native_core (which links nothing but the system's zlib) and
 // compiles the two Qt-free sample builders plus the VideoToolbox capability
 // probe directly. It deliberately does NOT link wam_macos_native_video_core:
 // that archive carries software_vp8_decoder and therefore a Homebrew libvpx

@@ -56,8 +56,7 @@ wam_add_test_seams_twins(
   wam_macos_native_video_core
   wam_macos_native_layer
   wam_macos_native_backend
-  wam_macos_native_session_system
-  wam_macos_native_qt_tracked)
+  wam_macos_native_session_system)
 
 # The audio pipeline compiles with a stricter warning set in its test twins,
 # where the audio session and device-recovery tests exercise it.

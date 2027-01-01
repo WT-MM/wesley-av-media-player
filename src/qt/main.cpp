@@ -202,12 +202,17 @@ int verifyRuntime() {
   QQmlComponent component(&qml_engine);
   // Import and instantiate the same controls stack as the real shell. A plain
   // QtQuick Item does not load QtQuick.Controls' dynamic QML plugin, so it
-  // cannot detect a rewritten-but-unsigned plugin in a packaged app.
+  // cannot detect a rewritten-but-unsigned plugin in a packaged app. The file
+  // dialog is the one Qt draws where the system has none.
   component.setData(
       QByteArrayLiteral("import QtQuick\n"
                         "import QtQuick.Controls\n"
                         "import QtQuick.Dialogs\n"
-                        "ApplicationWindow { visible: false; Button {} }"),
+                        "import QtQuick.Dialogs.quickimpl as Drawn\n"
+                        "ApplicationWindow {\n"
+                        "  visible: false; Button {}\n"
+                        "  property Component dialog: Component { Drawn.FileDialog {} }\n"
+                        "}"),
       QUrl(QStringLiteral("qrc:/wam-runtime-check.qml")));
   std::unique_ptr<QObject> instance(component.create());
   if (!instance) {
@@ -215,6 +220,16 @@ int verifyRuntime() {
         2, QStringLiteral(
                "WAM runtime verification failed: Qt Quick is unavailable: %1")
                .arg(component.errorString()));
+  }
+  // Compile, without creating, every QML root WindowManager opens: a module
+  // that packaging left out shows here instead of in a window that stays shut.
+  wam::qt::registerWamQtTypes();
+  for (const char *root : {"Main", "PreferencesWindow", "AppMenu"}) {
+    const QQmlComponent window(&qml_engine, QStringLiteral("Wam"),
+                               QString::fromLatin1(root));
+    if (!window.isReady())
+      return runtimeVerificationFailure(
+          2, QStringLiteral("WAM runtime verification failed: %1").arg(window.errorString()));
   }
 
   qInfo() << "WAM runtime verification passed.";
@@ -367,16 +382,10 @@ static int runApplication(int argc, char *argv[]) {
     wam::qt::registerSubtitleBitmapProvider(engine);
     wam::qt::registerQueueThumbnailProvider(engine);
 #if defined(WAM_HAS_MACOS_NATIVE_PLAYBACK)
-    // On the CALayer presentation route the video is an
-    // AVSampleBufferDisplayLayer sitting *below* Qt's view, so the QML
-    // background must stop painting opaque black over it. The route decision
-    // is process-wide and shared with the session factory
-    // (native_layer_presentation_state.hpp) so the two cannot disagree; it is
-    // therefore an app-level context property, inherited by every window's
-    // own child context.
+    // Native video is an AVSampleBufferDisplayLayer sitting *below* Qt's view,
+    // so the QML background must stop painting opaque black over it.
     engine.rootContext()->setContextProperty(
-        QStringLiteral("layerPresentation"),
-        wam::macos::NativeEmbeddingSupport::layerRouteSelected());
+        QStringLiteral("layerPresentation"), true);
 #else
     engine.rootContext()->setContextProperty(
         QStringLiteral("layerPresentation"), false);

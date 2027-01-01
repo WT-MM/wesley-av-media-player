@@ -2,6 +2,8 @@
 
 #include "cancellation.hpp"
 #include "caption_backend.hpp"
+#include "keep_awake.hpp"
+#include "translation/translator.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -27,6 +29,9 @@ enum class CaptionStage {
   AwaitingDownloadConsent,
   PreparingEngine,
   VerifyingOutput,
+  // The system can download the languages a translation needs, and wants to ask.
+  AwaitingLanguagePack,
+  Translating,
   Completed,
   Failed,
   Cancelled,
@@ -36,6 +41,10 @@ struct CaptionTools {
   std::filesystem::path ffmpeg;
   std::filesystem::path whisper;
   std::filesystem::path model;
+  // The better model the user downloaded, when there is one. It transcribes
+  // every language; `model` still listens for the language and translates,
+  // which the better one (large-v3-turbo) was not trained to do.
+  std::filesystem::path better_model = {};
 };
 
 // Resolves the tools through wam::executableSearch / wam::captionModelSearch
@@ -59,9 +68,20 @@ struct CaptionOptions {
   // Testable no-caption-progress deadline; applies whenever use_gpu is set.
   unsigned gpu_watchdog_ms = 30000;
   bool overwrite = true;
-  // "auto" uses whisper.cpp language detection. A BCP-47/whisper language
-  // code such as "en", "es", or "ja" can be supplied instead.
+  // The language being spoken, as a kCaptionLanguages code. "auto" listens to
+  // the audio first; CaptionStatus::language then says what it heard.
   std::string language = "auto";
+  // Whisper only: writes what is said in English instead.
+  bool translate = false;
+};
+
+// Where a translation comes from and goes to, and how far it is.
+struct CaptionTranslation {
+  std::string from, to;
+  bool complete = false;
+  // The file it was saved to; empty until then, and for subtitles that were
+  // only to be shown.
+  std::filesystem::path saved;
 };
 
 struct CaptionRequest {
@@ -73,9 +93,22 @@ struct CaptionRequest {
   double duration = 0.0;
   CaptionTools tools;
   CaptionOptions options;
-  // Worker-only callbacks. Consumers must queue/coalesce delivery to the UI.
-  std::function<void(std::vector<CaptionSegment>)> live_segments;
-  std::function<void(const std::filesystem::path&)> committed;
+  // Also translate the captions into this kTranslationLanguages code, and save
+  // them beside the captions. `translator` takes the text; without one, or for
+  // a language it does not know, Whisper translates the speech into English.
+  std::string translate_to;
+  std::shared_ptr<Translator> translator;
+  // Seconds; asked from the worker, because what is on screen comes first.
+  std::function<double()> playhead;
+  // Translate these subtitles instead of captioning `input`; options.language
+  // is theirs. Nothing is saved. Throws the reason when they cannot be read.
+  std::function<std::vector<media::subtitles::Cue>(const detail::CancellationFlag &)> subtitles;
+  // Worker-only callbacks, given the language the captions are in. Consumers
+  // must queue/coalesce delivery to the UI. `committed` returns what was saved.
+  std::function<void(std::vector<CaptionSegment>, const std::string &language)> live_segments;
+  std::function<std::vector<media::subtitles::Cue>(const std::filesystem::path &,
+                                                   const std::string &language)> committed;
+  std::function<void(std::vector<media::subtitles::Cue>, const CaptionTranslation &)> translated;
 };
 
 constexpr bool captionStageIsTerminal(CaptionStage stage) noexcept {
@@ -87,6 +120,8 @@ constexpr bool captionStageIsTerminal(CaptionStage stage) noexcept {
     case CaptionStage::AwaitingDownloadConsent:
     case CaptionStage::PreparingEngine:
     case CaptionStage::VerifyingOutput:
+    case CaptionStage::AwaitingLanguagePack:
+    case CaptionStage::Translating:
       return false;
     case CaptionStage::Completed:
     case CaptionStage::Failed:
@@ -110,6 +145,11 @@ struct CaptionStatus {
   CaptionEngine engine = CaptionEngine::Whisper;
   unsigned engine_preparations = 0;
   std::string download_locale;
+  // The language the captions are in, once it is known.
+  std::string language;
+  bool language_detected = false;
+  // What AwaitingLanguagePack is about.
+  std::string pack_from, pack_to;
   std::vector<CaptionSegment> segments;
   std::filesystem::path output_srt;
 
@@ -119,6 +159,9 @@ struct CaptionStatus {
   bool cancelled() const noexcept { return stage == CaptionStage::Cancelled; }
   bool needsDownloadConsent() const noexcept {
     return stage == CaptionStage::AwaitingDownloadConsent;
+  }
+  bool needsLanguagePack() const noexcept {
+    return stage == CaptionStage::AwaitingLanguagePack;
   }
 };
 
@@ -133,6 +176,29 @@ captionWhisperArguments(const std::filesystem::path &model,
                         const std::filesystem::path &output_base,
                         const CaptionOptions &options = {});
 
+// Whisper's own "say which language this is and stop".
+std::vector<std::string>
+captionDetectionArguments(const std::filesystem::path &model,
+                          const std::filesystem::path &wav,
+                          const CaptionOptions &options = {});
+// Writes a 30 second WAV of short stretches from all over `wav`, which is all
+// Whisper listens to when it names a language: the first 30 seconds of a film
+// are often music. False when `wav` is no longer than that, or not one of ours.
+bool captionLanguageSample(const std::filesystem::path &wav,
+                           const std::filesystem::path &sample);
+// Text subtitle stream `index`, counted among the file's subtitle streams, as
+// SubRip. Blocks on FFmpeg. Throws the reason when it cannot be read.
+std::string readSubtitleStream(const std::filesystem::path &input, int index,
+                               const detail::CancellationFlag &cancellation);
+
+// "movie.en.srt" beside "movie.srt", which is how players find a sidecar; the
+// captions' own language is replaced when their name ends in it ("movie.es.srt").
+std::filesystem::path translatedCaptionPath(const std::filesystem::path &captions,
+                                            const std::string &from, const std::string &to);
+// Whether the model knows nothing but English, from its header. WAM shipped
+// such a model before, and WAM_WHISPER_MODEL can name one.
+bool captionModelIsEnglishOnly(const std::filesystem::path &model);
+
 class AppleCaptionBackend;
 
 class CaptionService {
@@ -146,6 +212,8 @@ public:
   // media work happen on the worker thread; callers should poll status().
   bool start(CaptionRequest request);
   void cancel() noexcept;
+  // The answer to either question: whether to download the speech language, or
+  // that the system's own question about a language pack has been answered.
   void respondToDownload(bool consent) noexcept;
   void wait();
 
@@ -159,6 +227,19 @@ public:
 private:
   void run(CaptionRequest request,
            const detail::CancellationFlag &cancellation) noexcept;
+  void translateSubtitles(const CaptionRequest &request,
+                          const detail::CancellationFlag &cancellation);
+  // Why `from` cannot be translated as text now; empty when it can. Asks for
+  // the languages when the system has them to download.
+  std::string prepareTranslator(const CaptionRequest &request, const std::string &from,
+                                const detail::CancellationFlag &cancellation);
+  std::string translateText(const CaptionRequest &request, const std::string &from,
+                            std::vector<media::subtitles::Cue> &cues,
+                            const detail::CancellationFlag &cancellation);
+  // Publishes the question and waits for respondToDownload(). Empty: cancelled.
+  std::optional<bool> ask(CaptionStage question, std::string message,
+                          const detail::CancellationFlag &cancellation);
+  void warn(const std::string &warning);
   void update(CaptionStage stage, float progress, std::string message);
   void complete(const std::filesystem::path &output);
   void fail(std::string error);
@@ -178,8 +259,12 @@ private:
   DownloadReply download_reply_ = DownloadReply::Pending;
   // Length of the extracted audio, for the progress of its transcription.
   double audio_seconds_ = 0;
-  // The download prompt is shown at most once per service.
+  // The download prompt is shown at most once per service, and so is the one
+  // for a translation Whisper can make instead.
   bool download_asked_ = false;
+  bool pack_asked_ = false;
+  // Worker-only. Let go of while a question waits: that is not work.
+  std::optional<KeepAwake> awake_;
 };
 
 #if defined(WAM_NATIVE_TEST_SEAMS)

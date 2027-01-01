@@ -1740,12 +1740,15 @@ ToolSearch executableSearch(const char* tool, const char* file,
 ToolSearch captionModelSearch(const char* argv0) {
   ToolSearch search;
   search.tool = "The Whisper caption model";
-  search.file = "ggml-base.en.bin";
+  search.file = "ggml-base.bin";
   for (const auto& directory : packagedModelDirectories(argv0))
     appendNormalized(search.candidates, directory / search.file);
   // A model is data, not a program: there is no standard install prefix and
-  // PATH is meaningless for it, so the explicit override is the last word.
+  // PATH is meaningless for it.
   appendOverride(search.candidates, "WAM_WHISPER_MODEL");
+  // What WAM shipped before. It knows English only, so it comes last.
+  for (const auto& directory : packagedModelDirectories(argv0))
+    appendNormalized(search.candidates, directory / "ggml-base.en.bin");
   return search;
 }
 

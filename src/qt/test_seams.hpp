@@ -1,11 +1,14 @@
 #pragma once
 
+#include "translation/translator.hpp"
+
 #include <QRect>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
 #include <QVariantMap>
 
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -39,12 +42,16 @@ struct TestSeams {
   bool background = false;              // WAM_TEST_BACKGROUND
   bool muted = false;                   // WAM_TEST_MUTED
   bool noVideoHardware = false;         // WAM_TEST_NO_VIDEO_HARDWARE
+  bool macos13 = false;                 // WAM_TEST_MACOS13: the layer calls macOS 13 has
   std::optional<QRect> geometry;        // WAM_TEST_GEOMETRY "WxH+X+Y"
   bool allWindowGeometry = false;       // WAM_TEST_ALL_WINDOW_GEOMETRY
   bool noticeTrace = false;             // WAM_TEST_NOTICE_TRACE
   bool captionMetrics = false;          // WAM_TEST_CAPTION_METRICS
   bool captionEngineWhisper = false;    // WAM_TEST_CAPTION_ENGINE=whisper
   QString captionOutput;                // WAM_TEST_CAPTION_OUTPUT
+  // WAM_TEST_TRANSLATOR=fake: marks each sentence with the language instead of
+  // translating it, so no system download is ever asked for.
+  std::shared_ptr<::wam::Translator> translator;
   QString screenshotDirectory;          // WAM_TEST_SCREENSHOT_DIR
   bool capturePhysical = false;         // WAM_TEST_CAPTURE_PHYSICAL=1
   int openDelayMilliseconds = 0;        // WAM_TEST_OPEN_DELAY_MS

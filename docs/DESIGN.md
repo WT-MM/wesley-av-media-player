@@ -72,6 +72,24 @@ pointer movement, or immediately when the pointer leaves the player window.
 - **2026-12-24 — Volume, track and other on-video readouts are white text with
   a strong dark outline, and no card.** A hairline outline vanished over white
   shots; a card covered the picture.
+- **2027-01-01 — What the end of a video does is one three-way choice near the
+  top of Preferences: Stop, Play next, Loop. Stop is the default.** The owner
+  expected the last frame to stay, and did not find the old checkbox near the
+  bottom. The full sentences ("Stop on the last frame") are the buttons'
+  spoken names; the short words keep the row in the style of Appearance.
+- **2027-01-01 — "Loop This Video" is the only name for repeating one file, and
+  there is no "Repeat Off".** The menu shows a mark when this window repeats
+  and none when it does not, so it cannot contradict Preferences: it starts
+  from that choice, may differ for one window, and follows the next choice
+  made there. A queue built by hand plays through whatever Preferences says.
+- **2027-01-01 — A loop is edited where it is drawn: its ends are grips on the
+  timeline, and a right-click sets either end.** No button was added to the
+  transport. The grips lie outside the loop, so a press inside the band, or a
+  little way off it, still scrubs, and the ends of a very short loop stay
+  apart. A click on a grip seeks there; only a drag moves the end. The time shows while an end is dragged, pointed at or focused.
+- **2027-01-01 — A loop is kept with its file, and the picture says so when it
+  comes back.** A loop nobody remembers setting would otherwise look like a
+  fault. It holds only what plays into it: a file opened past its end plays on.
 
 ## Playback palette verification
 
@@ -100,3 +118,6 @@ must also include these deterministic manual checks:
    seconds. Confirm the playback palette still hides while the editor remains
    open, then move the pointer and confirm the palette reappears without moving
    or closing the editor.
+7. Set a loop (L twice), then drag each end of its band, also past the other
+   end and off the track. Confirm the time follows, the other end stays, and a
+   press between the ends still scrubs.

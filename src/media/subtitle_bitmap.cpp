@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 
 namespace wam::media::subtitles {
 namespace {
@@ -190,6 +191,10 @@ void finalizeBitmapCues(std::vector<BitmapCue>* cues) {
                    [](const BitmapCue& a, const BitmapCue& b) {
                      return a.startNanoseconds < b.startNanoseconds;
                    });
+  std::int64_t latest = 0;
+  for (BitmapCue& cue : *cues) {
+    cue.latestEndNanoseconds = latest = std::max(latest, cue.endNanoseconds);
+  }
 }
 
 void bitmapCuesAt(const std::vector<BitmapCue>& cues, std::int64_t t,
@@ -199,15 +204,17 @@ void bitmapCuesAt(const std::vector<BitmapCue>& cues, std::int64_t t,
   }
   out->clear();
   // Cues are sorted by start, so every candidate lies before the first cue
-  // whose start exceeds t. Ends are not sorted, so every cue before that point
-  // is checked: O(n) per lookup, acceptable because bitmap cue lists are small
-  // (a movie is ~1500 cues).
+  // whose start exceeds t, and after the last one by which all had ended.
   const auto upper = std::upper_bound(
       cues.begin(), cues.end(), t,
       [](std::int64_t value, const BitmapCue& cue) {
         return value < cue.startNanoseconds;
       });
-  for (auto it = cues.begin(); it != upper; ++it) {
+  auto first = upper;
+  while (first != cues.begin() && std::prev(first)->latestEndNanoseconds > t) {
+    --first;
+  }
+  for (auto it = first; it != upper; ++it) {
     if (it->covers(t)) {
       out->push_back(static_cast<std::size_t>(it - cues.begin()));
     }

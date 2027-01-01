@@ -360,17 +360,7 @@ class RenderGateGuard final {
   std::atomic_flag &gate_;
 };
 
-std::atomic<AudioDeviceID> gOutputDevice{0};
-
 }  // namespace
-
-void setNativeAudioOutputDevice(AudioDeviceID device) noexcept {
-  gOutputDevice.store(device, std::memory_order_release);
-}
-
-AudioDeviceID nativeAudioOutputDevice() noexcept {
-  return gOutputDevice.load(std::memory_order_acquire);
-}
 
 const char* nativeAudioOutputFailureName(
     NativeAudioOutputFailure failure) noexcept {
@@ -908,7 +898,7 @@ NativeAudioOutputProgress NativeAudioOutput::configure(
 
   // A chosen device needs the HAL output unit; the default output unit
   // cannot be pointed at a device and instead follows the system default.
-  const AudioDeviceID chosenDevice = nativeAudioOutputDevice();
+  const AudioDeviceID chosenDevice = configuration.outputDevice;
   AudioComponentDescription description{};
   description.componentType = kAudioUnitType_Output;
   description.componentSubType =

@@ -17,6 +17,7 @@
 #endif
 
 #include "support/expect.hpp"
+#include "support/indexed_film.hpp"
 #include "support/process_wait.hpp"
 
 namespace fs = std::filesystem;
@@ -63,6 +64,68 @@ void accessibleTracks() {
   is(accessibleChoice({{"und", "SDH"}, {"eng", "English"}}, english), "English", "but only as a last resort");
   is(accessibleChoice({{"eng", "English (hearing impaired)", true}, {"eng", "Signs", true}}, english), "off",
      "never a forced track");
+}
+
+// A track inside a film is shown from the film's index at once. What the index
+// left out is added later, and what is on screen stays there meanwhile.
+void embeddedTrack(const fs::path &folder) {
+  using wam::qt::SubtitleSources;
+  const auto write = [&](const char *name, const IndexedFilm &shape) {
+    const Bytes film = indexedFilm(shape);
+    std::ofstream(folder / name, std::ios::binary)
+        .write(reinterpret_cast<const char *>(film.data()), static_cast<std::streamsize>(film.size()));
+    SubtitleSources::Source source;
+    source.matroskaTrack = 2;
+    source.filePath = folder / name;
+    return source;
+  };
+  SubtitleSources sources;
+  const auto finish = [&] {
+    expect(waitUntil([&] { QCoreApplication::processEvents(); return !sources.loading(); },
+                     std::chrono::seconds(10)), "the track is read to its end");
+  };
+  const auto named = [](std::size_t caption) { return caption % 3 != 1; };
+  auto lines = write("lines.mkv", {.named = named, .count = {}});
+  lines.codec = wam::media::subtitles::TextCodec::SubRip;
+  auto pictures = write("pictures.mkv", {.named = named, .count = {}, .codec = "S_HDMV/PGS",
+                                         .payload = [](std::size_t caption) {
+                                           return caption % 3 == 2 ? pgsPicture() : pgsClear();
+                                         }});
+  pictures.bitmapCodec = wam::media::subtitles::BitmapCodec::HdmvPgs;
+  sources.setEmbeddedTracks({lines, pictures});
+  const int linesId = sources.sources()[0].id, picturesId = sources.sources()[1].id;
+
+  int changes = 0;
+  bool shown = true;
+  std::string early;
+  const auto watch = QObject::connect(&sources, &SubtitleSources::cuesChanged, [&] {
+    if (!sources.hasCues())
+      return;
+    if (++changes == 1)
+      early = sources.textAt(6.2).toStdString();
+    shown = shown && sources.textAt(8.2) == QStringLiteral("5");
+  });
+  sources.beginNativeLoad(linesId);
+  finish();
+  expect(changes == 2 && early == "3", "the captions of the index come before the walk ends");
+  expect(sources.textAt(6.2) == QStringLiteral("4"), "the walk adds what the index left out");
+  expect(shown, "a caption on screen stays through the change");
+  QObject::disconnect(watch);
+
+  sources.beginNativeLoad(picturesId);
+  finish();
+  expect(sources.bitmapFrameAt(8.2).visible && !sources.bitmapFrameAt(11.2).visible,
+         "a bitmap track is read the same way");
+
+  // Another choice, made while a track is still being read, wins.
+  const int plainId = sources.addFileSource(folder / "plain.srt", SubtitleSources::Origin::External, {}, 0);
+  QObject::connect(&sources, &SubtitleSources::cuesChanged, [&, chosen = false]() mutable {
+    if (sources.hasCues() && !std::exchange(chosen, true))
+      sources.beginNativeLoad(plainId);
+  });
+  sources.beginNativeLoad(linesId);
+  finish();
+  expect(sources.textAt(1.0) == QStringLiteral("Hello"), "the newest choice is the one that is read");
 }
 
 } // namespace
@@ -114,11 +177,22 @@ int main(int argc, char **argv) {
     };
     const std::string cue = "1\n00:00:00,000 --> 00:00:10,000\nHello\n\n";
     std::ofstream(folder / "plain.srt") << cue;
-    expect(loads(folder / "plain.srt"), "an ordinary file loads");
+    QString notice;
+    QObject::connect(&sources, &wam::qt::SubtitleSources::loadNotice,
+                     [&notice](const QString &text) { notice = text; });
+    expect(loads(folder / "plain.srt") && notice.isEmpty(), "an ordinary file loads");
+    {
+      std::ofstream many(folder / "many.srt");
+      for (std::size_t i = 0; i <= wam::media::subtitles::kMaximumCues; ++i)
+        many << cue;
+    }
+    expect(loads(folder / "many.srt") && notice.contains(QStringLiteral("too large")),
+           "text past the cue limit says that it is cut short");
     std::ofstream(folder / "large.srt") << cue;
     fs::resize_file(folder / "large.srt", 16 * 1024 * 1024 + 1);
     expect(!loads(folder / "large.srt") && error.contains(QStringLiteral("too large")),
            "a file over the cap is refused");
+    embeddedTrack(folder);
 #ifndef _WIN32
     fs::create_symlink(folder / "plain.srt", folder / "link.srt");
     expect(loads(folder / "link.srt"), "so does a link to one");

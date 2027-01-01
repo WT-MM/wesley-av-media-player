@@ -5,8 +5,10 @@
 #include "media/subtitle_bitmap.hpp"
 #include "media/subtitle_text.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -79,6 +81,9 @@ struct SubtitleTrackLoad {
   bool ok{false};
   bool truncated{false};
   bool cancelled{false};
+  // SubtitleTrackReader only: nothing was added since the last call, and `cues`
+  // is left empty.
+  bool unchanged{false};
   // Number of Blocks that carried no usable duration and were therefore not
   // shown. Reported rather than hidden: a track that loses cues this way is a
   // fact worth being able to see.
@@ -86,10 +91,8 @@ struct SubtitleTrackLoad {
   std::string error;
 };
 
-// One bounded pass over the container, with only `trackNumber` selected, so
-// every other track's Blocks are skipped from a bounded prefix with no payload
-// read. Text payloads ARE read (they are the point) through the same
-// descriptor. Intended to run on a worker thread; honour `cancellation`.
+// The whole track, by a SubtitleTrackReader run to its end (see below). Intended
+// to run on a worker thread; honour `cancellation`.
 [[nodiscard]] SubtitleTrackLoad loadMatroskaSubtitleTrack(
     const std::filesystem::path& path, std::uint64_t trackNumber,
     subtitles::TextCodec codec, CancellationToken cancellation = {}) noexcept;
@@ -110,20 +113,14 @@ struct BitmapSubtitleTrackLoad {
   subtitles::BitmapSubtitleContent content;
   bool ok{false};
   bool cancelled{false};
+  // As in SubtitleTrackLoad; only `content.truncated` is then meaningful.
+  bool unchanged{false};
   std::string error;
 };
 
-// One bounded pass over the container with only `trackNumber` selected, exactly
-// like the text loader, decoding each Block through the PGS or VobSub decoder.
-//
-// A bitmap Block is larger than a text Block -- a full-width presentation
-// graphic is tens of kilobytes -- so this pass uses its own, larger per-Block
-// bound. It is still a few hundred kilobytes per cue at worst, read on a worker
-// thread through this lane's own descriptor.
-//
-// VobSub needs the track's CodecPrivate (the .idx palette); the loader reads it
-// during the header pass and hands it to the decoder, so the caller does not
-// have to.
+// Exactly like the text loader, decoding each Block through the PGS or VobSub
+// decoder. VobSub needs the track's CodecPrivate (the .idx palette); the loader
+// hands it to the decoder, so the caller does not have to.
 [[nodiscard]] BitmapSubtitleTrackLoad loadMatroskaBitmapSubtitleTrack(
     const std::filesystem::path& path, std::uint64_t trackNumber,
     subtitles::BitmapCodec codec, CancellationToken cancellation = {}) noexcept;
@@ -131,6 +128,46 @@ struct BitmapSubtitleTrackLoad {
 [[nodiscard]] BitmapSubtitleTrackLoad loadMatroskaBitmapSubtitleTrack(
     SeekableByteReader& reader, std::uint64_t trackNumber,
     subtitles::BitmapCodec codec, CancellationToken cancellation = {}) noexcept;
+
+// Reads one track in steps, so that its captions can be shown before all of the
+// file has been looked at.
+//
+//   1. The file's index (Cues) names the Blocks of the track, if the muxer
+//      wrote it to. They are read directly: the cost follows the number of
+//      captions, not the size of the film.
+//   2. An index may leave captions out, or be wrong, and does not say so. It is
+//      enough only where the writer also counted the track's Blocks for this
+//      very file and the index led to that many. Otherwise every Cluster is
+//      walked, adding what the index left out and dropping what is not there.
+//
+// Either part starts near `fromNanoseconds`, the playhead, and comes to what is
+// before it last.
+class SubtitleTrackReader {
+ public:
+  // `codec` is Unknown for a bitmap track. Nothing is read, or opened, yet.
+  SubtitleTrackReader(std::filesystem::path path, std::uint64_t trackNumber,
+                      subtitles::TextCodec codec, std::int64_t fromNanoseconds = 0,
+                      CancellationToken cancellation = {});
+  // `file` must outlive this object.
+  SubtitleTrackReader(SeekableByteReader& file, std::uint64_t trackNumber,
+                      subtitles::TextCodec codec, std::int64_t fromNanoseconds = 0,
+                      CancellationToken cancellation = {});
+  ~SubtitleTrackReader();
+
+  // Reads on for about `budget`, or to the end of the index where that gave
+  // captions. False when nothing is left to read.
+  bool readMore(std::chrono::nanoseconds budget) noexcept;
+  // The captions of the index are read and the walk is still to come.
+  [[nodiscard]] bool onlyChecking() const noexcept;
+
+  // The captions so far: one or the other, by the kind of track.
+  [[nodiscard]] SubtitleTrackLoad text() noexcept;
+  [[nodiscard]] BitmapSubtitleTrackLoad bitmaps(subtitles::BitmapCodec codec) noexcept;
+
+ private:
+  struct State;
+  std::unique_ptr<State> state_;
+};
 
 // ---------------------------------------------------------------------------
 // Chapters.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "caption_service.hpp"
+#include "file_work.hpp"
 #include "media/subtitle_text.hpp"
 #include "media/native_display_geometry.hpp"
 #include "job_records.hpp"
@@ -17,11 +18,14 @@
 #include <QPointer>
 #include <QSize>
 #include <QSizeF>
+#include "subtitle_sources.hpp"
+
 #include <QString>
 #include <QUrl>
 #include <QVariantList>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -40,7 +44,6 @@ class PlayerCore;
 class PlayerControllerTestAccess;
 class PlayerCoreTestAccess;
 #endif
-class SubtitleSources;
 class ChapterList;
 class AudioTrackList;
 
@@ -66,16 +69,22 @@ public:
   struct Snapshot {
     std::shared_ptr<const std::vector<media::subtitles::Cue>> cues;
     bool committed = false;
+    // What the track is called, the language it is in and where it is saved.
+    QString label;
+    QString language;
+    std::filesystem::path path;
   };
   std::mutex mutex;
   std::shared_ptr<const Snapshot> latest;
   std::atomic<bool> queued{false};
-  // GUI thread only: the generated track was auto-selected once, and the
-  // committed SRT replaced the live cues.
+  // GUI thread only: the generated track (by this key) was auto-selected once,
+  // and the committed SRT replaced the live cues.
+  quint64 key = 0;
   bool selected = false;
   bool committed = false;
-  void publish(std::shared_ptr<const Snapshot> value) {
-    { std::lock_guard lock(mutex); latest = std::move(value); }
+  void publish(Snapshot value) {
+    auto next = std::make_shared<const Snapshot>(std::move(value));
+    { std::lock_guard lock(mutex); latest = std::move(next); }
     if (!queued.exchange(true)) emit available();
   }
 signals:
@@ -204,6 +213,24 @@ class PlayerController final : public QObject,
   Q_PROPERTY(bool captioning READ captioning NOTIFY captioningChanged)
   Q_PROPERTY(
       QString captionStatus READ captionStatus NOTIFY captionStatusChanged)
+  // The language spoken in the audio track that plays, as a code from
+  // captionLanguages: the one chosen for it, else the track's own tag. Empty:
+  // the captioner listens, and detectedCaptionLanguage is what it heard.
+  Q_PROPERTY(QString captionLanguage READ captionLanguage WRITE setCaptionLanguage
+                 NOTIFY captionLanguageChanged)
+  Q_PROPERTY(QString detectedCaptionLanguage READ detectedCaptionLanguage
+                 NOTIFY captionLanguageChanged)
+  Q_PROPERTY(QVariantList captionLanguages READ captionLanguages CONSTANT)
+  // What captions of that speech can be translated into ("" first: not at all),
+  // the remembered choice where it is one of them, and why there are so few.
+  Q_PROPERTY(QVariantList captionTranslations READ captionTranslations NOTIFY captionLanguageChanged)
+  Q_PROPERTY(QString captionTranslation READ captionTranslation NOTIFY captionLanguageChanged)
+  Q_PROPERTY(QString captionTranslationNote READ captionTranslationNote NOTIFY captionLanguageChanged)
+  // Subtitles > Translate To: the languages, and why the track that is shown
+  // cannot be translated ("" when it can).
+  Q_PROPERTY(QVariantList translationLanguages READ translationLanguages CONSTANT)
+  Q_PROPERTY(QString translationObstacle READ translationObstacle NOTIFY translationObstacleChanged)
+  Q_PROPERTY(bool translatingSubtitles READ translatingSubtitles NOTIFY captioningChanged)
   Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
   // The name of the file lastError kept from opening; empty for any other
   // error. The player no longer holds that file by the time it is shown.
@@ -222,8 +249,9 @@ class PlayerController final : public QObject,
   // playhead is in (-1 before the first chapter or with none).
   Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
   Q_PROPERTY(int currentChapter READ currentChapter NOTIFY currentChapterChanged)
-  // The A-B loop, in seconds; -1 while unset. Per window, cleared on every
-  // media change. See transport::abLoopShouldWrap for when it wraps.
+  // The A-B loop, in seconds; -1 while unset. Remembered per file, so a media
+  // change puts back the new file's. See transport::abLoopShouldWrap for when
+  // it wraps.
   Q_PROPERTY(double loopStart READ loopStart NOTIFY abLoopChanged)
   Q_PROPERTY(double loopEnd READ loopEnd NOTIFY abLoopChanged)
   // Seconds the subtitles are shifted by (positive: later), clamped to
@@ -357,6 +385,19 @@ public:
   }
   [[nodiscard]] bool captioning() const { return caption_job_.has_value(); }
   [[nodiscard]] QString captionStatus() const { return caption_status_; }
+  [[nodiscard]] QString captionLanguage() const;
+  void setCaptionLanguage(const QString &code);
+  [[nodiscard]] QString detectedCaptionLanguage() const {
+    return detected_caption_language_.first == active_audio_track_ ? detected_caption_language_.second
+                                                                   : QString();
+  }
+  [[nodiscard]] static QVariantList captionLanguages();
+  [[nodiscard]] QVariantList captionTranslations() const;
+  [[nodiscard]] QString captionTranslation() const;
+  [[nodiscard]] QString captionTranslationNote() const;
+  [[nodiscard]] static QVariantList translationLanguages();
+  [[nodiscard]] QString translationObstacle() const;
+  [[nodiscard]] bool translatingSubtitles() const { return caption_job_ && caption_job_->translates; }
   [[nodiscard]] QString lastError() const { return last_error_; }
   [[nodiscard]] QString lastErrorFile() const { return last_error_file_; }
   [[nodiscard]] QString lastNotice() const { return last_notice_; }
@@ -365,13 +406,11 @@ public:
   [[nodiscard]] int currentChapter() const { return current_chapter_; }
   [[nodiscard]] double loopStart() const { return ab_loop_.a; }
   [[nodiscard]] double loopEnd() const { return ab_loop_.active() ? ab_loop_.b : -1.0; }
-  // How many times the loop has wrapped since it was set (test seam).
-  [[nodiscard]] int abLoopWraps() const { return ab_loop_wraps_; }
   [[nodiscard]] double subtitleDelay() const { return subtitle_delay_; }
   [[nodiscard]] QVariantList audioTracks() const;
   [[nodiscard]] int activeAudioTrack() const { return active_audio_track_; }
   [[nodiscard]] QString trackSwitchPicture() const { return track_switch_picture_; }
-  [[nodiscard]] bool audioTrackSwitching() const { return audio_switch_.has_value(); }
+  [[nodiscard]] bool audioTrackSwitching() const;
   static constexpr double kMaximumAudioDelay = 10.0;
   [[nodiscard]] double audioDelay() const { return audio_delay_; }
   [[nodiscard]] bool audioDelayAvailable() const;
@@ -421,7 +460,17 @@ public:
   // swaps); a loop -> cleared. Returns what it did: 0 cleared, 1 start set,
   // 2 loop set, 3 refused (B within transport::kMinimumLoopSeconds of A).
   Q_INVOKABLE int cycleAbLoop();
+  // The same results, for a named end at a given time
+  // (transport::setLoopPoint), and for both ends at once.
+  Q_INVOKABLE int setLoopPoint(bool end, double seconds);
+  Q_INVOKABLE int setLoop(double start, double end);
+  // Loops the subtitle line on screen. 4: nothing says when it ends (live
+  // closed captions).
+  Q_INVOKABLE int loopSubtitleLine();
   Q_INVOKABLE void clearAbLoop();
+  // The queue's Repeat One. Only mpv acts on it, and then never reports the
+  // end; the native route does (endReached), and is asked to play again.
+  void setRepeatsFile(bool repeats);
   Q_INVOKABLE void setSubtitleDelay(double seconds);
   // Selects audio track `index` of audioTracks. mpv switches `aid`; the
   // native route, which admits one audio track at open, re-opens the file at
@@ -433,6 +482,9 @@ public:
   // the native output's AudioDeviceID. A native session playing on another
   // device is re-opened where it is so the change is heard now.
   void setAudioOutput(const QString &mpvDevice, std::uint32_t nativeDevice);
+  // What the next native session is prepared with. Not pinned, `device` is
+  // the one System Default means now: when that moves, so does the session.
+  [[nodiscard]] NativeEngine::OutputDevice nativeOutput() const { return native_output_; }
   // A notice about the output device (it left, it came back).
   void noteAudioOutput(const QString &notice) { setLastNotice(notice); }
   // A no-op (beyond resetting to 0) while audioDelayAvailable is false.
@@ -538,6 +590,9 @@ public:
   Q_INVOKABLE void generateCaptions();
   Q_INVOKABLE void generateCaptionsTo(const QUrl &destination);
   Q_INVOKABLE void cancelCaptioning();
+  // Adds the selected subtitles in another language as a track, for as long as
+  // the file is open.
+  Q_INVOKABLE void translateSubtitles(const QString &to);
 
   // Announces that this controller's window is being torn down, so nothing
   // that happens from here on is worth telling a user about.
@@ -594,11 +649,15 @@ signals:
   void exportStatusChanged();
   void captioningChanged();
   void captionStatusChanged();
+  void captionLanguageChanged();
+  void translationObstacleChanged();
   void lastErrorChanged();
   void lastNoticeChanged();
   void chaptersChanged();
   void currentChapterChanged();
   void abLoopChanged();
+  // The file that just opened got its remembered loop back.
+  void loopRestored();
   void subtitleDelayChanged();
   void audioTracksChanged();
   void activeAudioTrackChanged();
@@ -852,6 +911,7 @@ private:
   // replays from the start. `frame_duration` is the playing engine's own
   // frame duration, 0 when it knows none.
   [[nodiscard]] bool atEndForReplay(double frame_duration) const noexcept override;
+  [[nodiscard]] double replayPosition() const noexcept override;
   [[nodiscard]] bool nativeSeekInFlight() const noexcept override {
     return !std::holds_alternative<NativeGestureIdle>(native_gesture_);
   }
@@ -875,9 +935,19 @@ private:
   void applySubtitleTrack(int id);
   void refreshEngineChapters() override;
   void updateCurrentChapter();
+  int adoptLoop(transport::AbLoop next);
   void checkAbLoop();
+  void applyMpvRepeat();
+  // At the end of the file, or at its last frame: playback goes on from the
+  // loop's start. It ends with the file (checkAbLoop leaves the last frame to
+  // the end-of-file report), or later than the file turned out to.
+  [[nodiscard]] bool loopWrapsAtEnd() const noexcept;
+  [[nodiscard]] bool loopEndsWithFile() const noexcept;
   void buildMpvSubtitleSources();
-  void buildNativeSubtitleSources();
+  // The rest of refreshSubtitleSources, once the engine's own tracks are at
+  // hand: `build` puts them in the list. `chosen`: the user selected something
+  // while they were being read, which stands against every default.
+  void listSubtitleSources(bool native, bool chosen, const std::function<void()> &build);
   void applySubtitleDefaultPolicy();
   void publishSubtitleText(const QString &text);
   void recheckPausedSubtitle(quint64 selection, std::chrono::milliseconds delay);
@@ -896,12 +966,15 @@ private:
   // Once per media, on the first subtitle-list build: same-folder sidecars
   // (SubtitleSources::findSidecars) are attached and the exact-stem one is
   // selected.
-  void attachSidecarSubtitles();
+  void attachSidecarSubtitles(bool chosen = false);
   // Attaches the files dropped with the media, selecting the last one.
   bool loadSubtitlePath(const std::filesystem::path &path, bool select);
   void attachDroppedSubtitles(bool select);
   QUrl sidecars_attached_for_;
   bool discovering_sidecars_ = false;
+  // The native list waits for this read of the container's own tracks.
+  LatestFileRead subtitle_read_;
+  bool reading_subtitles_ = false;
   quint64 subtitle_selection_revision_ = 0;
   // The selection a just-attached subtitle file took over from, until the
   // next selection: it comes back if the file cannot be read.
@@ -1010,6 +1083,7 @@ private:
     double duration = 0.0;
     int audio_track = 0;
     QString language;
+    QString translation;
   };
   std::optional<CaptionSubject> requested_captions_;
   [[nodiscard]] CaptionSubject captionSubject() const;
@@ -1018,7 +1092,9 @@ private:
                       std::optional<std::filesystem::file_time_type> replaces);
   // Ends the export job, removing its staging file unless it was committed.
   void endExportJob() noexcept;
-  void beginCaptionJob(std::filesystem::path input, const QUrl &source);
+  // A live generated track of `media`, fed by the bridge from any thread.
+  std::shared_ptr<CaptionLiveBridge> addLiveTrack(const QUrl &media);
+  void beginCaptionJob(std::filesystem::path input, const QUrl &source, int audio_track);
   void endCaptionJob();
   void startWorkPolling();
   void pollBackgroundWork();
@@ -1055,6 +1131,23 @@ private:
   // The live generated track of the latest caption request. It outlives the
   // job on success, so the committed cues keep arriving after it ends.
   std::shared_ptr<CaptionLiveBridge> caption_live_bridge_;
+  // --- translation (player_controller_translation.cpp) ---------------------
+  // Null where the system has none.
+  [[nodiscard]] static std::shared_ptr<::wam::Translator> systemTranslator();
+  std::shared_ptr<::wam::Translator> translator_ = systemTranslator();
+  std::shared_ptr<CaptionLiveBridge> translation_bridge_;
+  // The position, for a worker that translates what is on screen first.
+  std::shared_ptr<std::atomic<double>> playhead_ = std::make_shared<std::atomic<double>>(0.0);
+  // The translations made for this file, so each is made once.
+  struct Translation {
+    SubtitleSources::Source from;
+    QString to;
+    quint64 key = 0;
+  };
+  std::vector<Translation> translations_;
+  void bindTranslation(::wam::CaptionRequest &request, const QUrl &media);
+  void settleTranslation(const std::optional<SubtitleSources::Source> &from);
+  void askForLanguagePack(const std::string &from, const std::string &to);
   std::unique_ptr<SubtitleSources> subtitles_;
   std::unique_ptr<ChapterList> chapters_;
   // --- audio tracks (player_controller_audio.cpp) -------------------------
@@ -1062,7 +1155,7 @@ private:
     QString label;
     std::int64_t mpvAid = 0;
     std::uint64_t nativeId = 0;
-    QString language;  // languageFromTag
+    QString language;  // captionLanguageFromTag
     bool operator==(const AudioTrackEntry &) const = default;
   };
   std::unique_ptr<AudioTrackList> audio_list_;
@@ -1079,7 +1172,6 @@ private:
   void clearTrackSwitchPicture();
   QString track_switch_picture_;
   quint64 track_switch_serial_ = 0;
-  std::optional<AudioSwitch> audio_switch_;
   bool initial_audio_choice_ = true;
   double audio_delay_ = 0.0;
   bool audio_delay_available_ = false;
@@ -1091,16 +1183,7 @@ private:
   // preferring audio track `index` (nativeId 0: no preference, no check).
   bool reopenNative(int index, std::uint64_t nativeId);
   QString mpv_audio_device_ = QStringLiteral("auto");
-  // Pinned is part of it: System Default reports the id it plays through now,
-  // but its session follows the system and a chosen device's does not.
-  struct NativeOutput {
-    std::uint32_t device = 0;
-    bool pinned = false;
-    bool operator==(const NativeOutput &) const = default;
-  };
-  NativeOutput native_output_;
-  // The device the current native session was opened with.
-  NativeOutput session_output_;
+  NativeEngine::OutputDevice native_output_;
   // --- per-file memory (player_controller_audio.cpp) ----------------------
   // The memory read at open(), and which parts still wait for the file's
   // lists (the audio tracks, the subtitle sources and their sidecars).
@@ -1117,6 +1200,7 @@ private:
   // preferences are on) and returns the native audio preference.
   std::optional<std::uint64_t> beginMemoryRestore(const QUrl &source);
   void restoreRememberedDelay();
+  void restoreRememberedLoop();
   // The subtitle file waiting to be restored to this source, or empty.
   [[nodiscard]] std::filesystem::path rememberedSubtitleFile() const;
   void restoreRememberedSubtitle();
@@ -1124,7 +1208,8 @@ private:
   int current_chapter_ = -1;
   transport::AbLoop ab_loop_;
   double ab_previous_position_ = 0.0;
-  int ab_loop_wraps_ = 0;
+  bool repeats_file_ = false;
+  bool loop_restored_ = false;  // Not announced yet.
   double subtitle_delay_ = 0.0;
   void applyMpvSubtitleDelay();
   int video_rotation_ = 0;
@@ -1162,12 +1247,17 @@ private:
   // What the player holds. Empty <=> source_ is empty. Opening is the
   // native route's open in flight, carrying the URL the user asked for (the
   // compatibility route goes straight from Empty to Loaded when mpv reports
-  // the path).
+  // the path). An audio switch lives in the open that carries it out, so no
+  // other open can inherit it; mpv names its tracks only some time after it has
+  // loaded, and the switch waits in Loaded for that.
   struct MediaEmpty {};
   struct MediaOpening {
     QUrl requested;
+    std::optional<AudioSwitch> audio_switch{};
   };
-  struct MediaLoaded {};
+  struct MediaLoaded {
+    std::optional<AudioSwitch> audio_switch{};
+  };
   using MediaPhase = std::variant<MediaEmpty, MediaOpening, MediaLoaded>;
   MediaPhase media_phase_;
   void setMediaPhase(MediaPhase phase);
@@ -1182,6 +1272,11 @@ private:
   QString last_notice_action_;
   QString export_status_;
   QString caption_status_;
+  // What the user chose and what listening found, each about one audio track of
+  // the current file.
+  std::optional<std::pair<int, QString>> chosen_caption_language_;
+  std::pair<int, QString> detected_caption_language_;
+  quint64 generated_tracks_ = 0;
 
   bool paused_ = true;
   // The run state last requested of the native engine and not yet reported
@@ -1235,8 +1330,12 @@ private:
     // Whether `source` is that input: compared once per source, not on every
     // poll, because the files may be on a slow drive.
     QUrl source;
+    int audio_track = 0;
     bool current = true;
     bool download_prompted = false;
+    bool pack_prompted = false;
+    // Set when the job translates these subtitles and captions nothing.
+    std::optional<SubtitleSources::Source> translates = {};
   };
   std::optional<CaptionJob> caption_job_;
   // A compatibility-route screenshot mpv is writing to `staging`.

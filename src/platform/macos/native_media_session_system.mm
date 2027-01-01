@@ -160,6 +160,7 @@ NativeMediaSessionGraph buildSystemGraph(
     audioDependencies.outputWake = dependencies.wake->audio();
     audioDependencies.converterBackend =
         std::move(dependencies.audioConverterBackend);
+    audioDependencies.outputDevice = request.outputDevice;
     auto audio = NativeAudioSession::create(request.reservedGeneration,
                                             std::move(audioDependencies));
     auto video = NativeVideoConsumer::create(

@@ -1354,8 +1354,7 @@ void testMpegTsRefusalFallback() {
   namespace router = media::playback_router;
   const char* root = std::getenv("WAM_MPEGTS_FIXTURES");
   require(root != nullptr, "MPEG-TS session fixtures are required");
-  for (const char* name : {"dts-only.ts", "rejected-aac.ts", "opus.ts",
-                           "hevc-main10-pq.ts", "hevc-main10-hlg.ts"}) {
+  for (const char* name : {"dts-only.ts", "rejected-aac.ts", "opus.ts"}) {
     auto state = std::make_shared<GraphState>();
     state->transportPath = std::filesystem::path(root) / name;
     expect(std::filesystem::is_regular_file(state->transportPath), "required soundtrack fixture exists");
@@ -1377,15 +1376,14 @@ void testMpegTsRefusalFallback() {
     expect(fallback.action && fallback.action->kind == router::ActionKind::CreateFallback &&
                fallback.action->fallback.sourceKey == protocol::SourceKey{1},
            "unsupported transport releases mpv fallback for the same source");
-    if (std::string(name).starts_with("hevc-")) {
-      auto layerState = std::make_shared<GraphState>();
-      layerState->transportPath = state->transportPath;
-      layerState->directPresentation = true;
-      auto layerSession = sessionFor(&layerState);
-      expect(prepare(*layerSession, prepareCommand()) == NativeMediaSessionCommandStatus::Accepted,
-             "real HDR source accepts layer Prepare");
-      static_cast<void>(waitFact<protocol::Prepared>(*layerSession, "real HDR source remains admitted on layer"));
-    }
+  }
+  for (const char* name : {"hevc-main10-pq.ts", "hevc-main10-hlg.ts"}) {
+    auto state = std::make_shared<GraphState>();
+    state->transportPath = std::filesystem::path(root) / name;
+    auto session = sessionFor(&state);
+    expect(prepare(*session, prepareCommand()) == NativeMediaSessionCommandStatus::Accepted,
+           "real HDR source accepts Prepare");
+    static_cast<void>(waitFact<protocol::Prepared>(*session, "real HDR source is admitted"));
   }
 }
 
@@ -1395,79 +1393,74 @@ void testPresentationAdmissionAndFallback() {
     media::MediaTransferFunction transfer;
     media::MediaColorPrimaries primaries;
     int rotation;
+    media::MediaCodec codec;
     const char* refusal;
+    const char* macos13Refusal;
   };
+  constexpr const char* rotated = "PresentationRotationUnsupported";
+  constexpr const char* hdr4444 = "ProRes4444OpaqueRgbHdrUnsupported";
   const Case cases[] = {
       {media::MediaTransferFunction::Pq, media::MediaColorPrimaries::Bt2020,
-       0, "SceneGraphPqUnsupported"},
+       0, media::MediaCodec::H264, nullptr, "HdrRequiresMacOS14"},
       {media::MediaTransferFunction::Hlg, media::MediaColorPrimaries::Bt2020,
-       0, "SceneGraphHlgUnsupported"},
-      {media::MediaTransferFunction::Bt709, media::MediaColorPrimaries::Bt2020,
-       0, "SceneGraphPrimariesUnsupported"},
+       0, media::MediaCodec::H264, nullptr, "HdrRequiresMacOS14"},
       {media::MediaTransferFunction::Bt709, media::MediaColorPrimaries::Bt601,
-       0, "SceneGraphPrimariesUnsupported"},
+       0, media::MediaCodec::H264, nullptr, nullptr},
       {media::MediaTransferFunction::Unknown, media::MediaColorPrimaries::Unknown,
-       0, nullptr},
+       0, media::MediaCodec::H264, nullptr, nullptr},
       {media::MediaTransferFunction::Bt709, media::MediaColorPrimaries::Bt709,
-       90, "PresentationRotationUnsupported"},
+       90, media::MediaCodec::H264, nullptr, nullptr},
       {media::MediaTransferFunction::Bt709, media::MediaColorPrimaries::Bt709,
-       0, nullptr},
+       45, media::MediaCodec::H264, rotated, rotated},
+      {media::MediaTransferFunction::Pq, media::MediaColorPrimaries::Bt2020,
+       0, media::MediaCodec::ProRes4444, hdr4444, hdr4444},
   };
-  const char* previous = std::getenv("WAM_PRESENTATION");
-  const std::optional<std::string> saved = previous ? std::optional<std::string>(previous)
-                                                   : std::nullopt;
-  for (bool direct : {false, true}) {
-    // The default layer preference can still produce a scene-graph output.
-    setenv("WAM_PRESENTATION", direct ? "scenegraph" : "layer", 1);
-    for (const auto& entry : cases) {
-      auto state = std::make_shared<GraphState>();
-      auto source = std::make_shared<media::MediaSourceDescriptor>(*descriptor());
-      auto& video = *source->tracks.front().video;
-      video.transferFunction = entry.transfer;
-      video.colorPrimaries = entry.primaries;
-      video.rotationDegrees = static_cast<std::int16_t>(entry.rotation);
-      video.identityTransform = entry.rotation == 0;
-      state->descriptor = source;
-      state->directPresentation = direct;
-      NullOutput output(direct);
-      const char* refusal =
-          nativePresentationRefusal(video, output.presentationCapabilities(),
-                                    source->tracks.front().codec);
-      const bool refused = !direct && entry.refusal != nullptr;
-      require(refused ? refusal && std::string(refusal) == entry.refusal
-                     : refusal == nullptr,
-             "actual output returns the exact named presentation verdict");
-      auto session = sessionFor(&state);
-      router::PlaybackRouter route;
-      const auto opened = route.open({{1}, router::Route::NativeEligibleLocal,
-                                      0.0, false}, {1});
-      expect(opened.action && prepare(*session, opened.action->prepare) ==
-                                    NativeMediaSessionCommandStatus::Accepted,
-             "presentation session accepts router Prepare");
-      if (refused) {
-        const auto failed = waitFact<protocol::Failed>(*session,
-                                                     "presentation refusal fails startup");
-        expect(failed.reason == protocol::FailureReason::Startup &&
-                   state->videoConfigures == 0 && state->audioConfigures == 0,
-               "presentation refusal precedes either consumer configuration");
-        const auto stopping = route.onNativeFailed(failed, {2});
-        expect(stopping.action && stopping.action->kind == router::ActionKind::NativeStop,
-               "presentation failure requires native retirement");
-        expect(session->stop(stopping.action->stop) == NativeMediaSessionCommandStatus::Accepted,
-               "session accepts router retirement");
-        const auto stopped = waitFact<protocol::Stopped>(*session, "presentation retirement completes");
-        const auto fallback = route.onNativeStopped(stopped, {3});
-        expect(fallback.action && fallback.action->kind == router::ActionKind::CreateFallback &&
-                   fallback.action->fallback.sourceKey == protocol::SourceKey{1},
-               "named presentation refusal releases mpv fallback for the same source");
-      } else {
-        static_cast<void>(waitFact<protocol::Prepared>(*session, "supported presentation prepares"));
-        expect(state->videoConfigures == 1, "supported presentation reaches video configuration");
-      }
+  for (const bool macos13 : {false, true}) for (const auto& entry : cases) {
+    nativeLayerPredatesMacOS14ForTesting.store(macos13);
+    const char* const expected = macos13 ? entry.macos13Refusal : entry.refusal;
+    auto state = std::make_shared<GraphState>();
+    auto source = std::make_shared<media::MediaSourceDescriptor>(*descriptor());
+    auto& video = *source->tracks.front().video;
+    source->tracks.front().codec = entry.codec;
+    video.transferFunction = entry.transfer;
+    video.colorPrimaries = entry.primaries;
+    video.rotationDegrees = static_cast<std::int16_t>(entry.rotation);
+    video.identityTransform = entry.rotation == 0;
+    state->descriptor = source;
+    const char* refusal = nativePresentationRefusal(video, entry.codec);
+    require(expected != nullptr
+                ? refusal && std::string(refusal) == expected
+                : refusal == nullptr,
+            "the track gets the exact named presentation verdict");
+    auto session = sessionFor(&state);
+    router::PlaybackRouter route;
+    const auto opened = route.open({{1}, router::Route::NativeEligibleLocal,
+                                    0.0, false}, {1});
+    expect(opened.action && prepare(*session, opened.action->prepare) ==
+                                  NativeMediaSessionCommandStatus::Accepted,
+           "presentation session accepts router Prepare");
+    if (expected != nullptr) {
+      const auto failed = waitFact<protocol::Failed>(*session,
+                                                   "presentation refusal fails startup");
+      expect(failed.reason == protocol::FailureReason::Startup &&
+                 state->videoConfigures == 0 && state->audioConfigures == 0,
+             "presentation refusal precedes either consumer configuration");
+      const auto stopping = route.onNativeFailed(failed, {2});
+      expect(stopping.action && stopping.action->kind == router::ActionKind::NativeStop,
+             "presentation failure requires native retirement");
+      expect(session->stop(stopping.action->stop) == NativeMediaSessionCommandStatus::Accepted,
+             "session accepts router retirement");
+      const auto stopped = waitFact<protocol::Stopped>(*session, "presentation retirement completes");
+      const auto fallback = route.onNativeStopped(stopped, {3});
+      expect(fallback.action && fallback.action->kind == router::ActionKind::CreateFallback &&
+                 fallback.action->fallback.sourceKey == protocol::SourceKey{1},
+             "named presentation refusal releases mpv fallback for the same source");
+    } else {
+      static_cast<void>(waitFact<protocol::Prepared>(*session, "supported presentation prepares"));
+      expect(state->videoConfigures == 1, "supported presentation reaches video configuration");
     }
   }
-  if (saved) setenv("WAM_PRESENTATION", saved->c_str(), 1);
-  else unsetenv("WAM_PRESENTATION");
+  nativeLayerPredatesMacOS14ForTesting.store(false);
 }
 
 void testUnobservedDirectRetireBarrier() {

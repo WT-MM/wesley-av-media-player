@@ -102,7 +102,6 @@ public:
   [[nodiscard]] bool nativeOwnsTransport() const noexcept override {
     return macos::NativePlaybackOwner::nativeOwnsTransport();
   }
-  [[nodiscard]] bool presentsOutsideScene() const noexcept override;
   [[nodiscard]] bool needsFallbackRenderContext() const noexcept override {
     return macos::NativePlaybackOwner::needsFallbackRenderContext();
   }
@@ -138,7 +137,9 @@ public:
   void attachSurface(MpvVideoItem *item) noexcept override;
   void detachSurface(MpvVideoItem *item) noexcept override;
   [[nodiscard]] AudioTrackProbe audioTrackProbe() const noexcept override;
-  void setAudioOutputDevice(std::uint32_t device) noexcept override;
+  [[nodiscard]] OutputDevice sessionOutput() const noexcept override {
+    return nativeOutputDevice();
+  }
 
 private:
   struct FramePicture;
