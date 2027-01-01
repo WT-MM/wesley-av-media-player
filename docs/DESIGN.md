@@ -86,7 +86,7 @@ pointer movement, or immediately when the pointer leaves the player window.
   timeline, and a right-click sets either end.** No button was added to the
   transport. The grips lie outside the loop, so a press inside the band, or a
   little way off it, still scrubs, and the ends of a very short loop stay
-  apart. The time shows while an end is dragged, pointed at or focused.
+  apart. A click on a grip seeks there; only a drag moves the end. The time shows while an end is dragged, pointed at or focused.
 - **2027-01-01 — A loop is kept with its file, and the picture says so when it
   comes back.** A loop nobody remembers setting would otherwise look like a
   fault. It holds only what plays into it: a file opened past its end plays on.

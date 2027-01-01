@@ -6,6 +6,7 @@
 #include "native_layer_video_output.hpp"
 
 #include "native_layer_host_view.hpp"
+#include "native_presentation_admission.hpp"
 #include "native_video_consumer.hpp"
 
 #import <AVFoundation/AVFoundation.h>

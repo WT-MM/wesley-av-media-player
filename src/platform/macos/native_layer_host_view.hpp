@@ -13,12 +13,6 @@ media::MediaDisplayProjection nativeLayerDisplayGeometry(void* nsWindow) noexcep
 bool setNativeLayerPresentationDisplaySize(void* layer, media::MediaDisplaySize size) noexcept;
 media::MediaDisplaySize nativeLayerPresentationDisplaySize(void* layer) noexcept;
 
-// True before macOS 14, which added the display layer's sampleBufferRenderer
-// and the extended-range opt-in the Vivid boost needs. Tests force it, to run
-// the macOS 13 calls on a newer Mac.
-[[nodiscard]] bool nativeLayerPredatesMacOS14() noexcept;
-void setNativeLayerPredatesMacOS14ForTesting(bool predates) noexcept;
-
 // Puts `hostView` directly beneath Qt's view (the NSView* behind
 // QWindow::winId()), filling the same area. Both are NSView*, bridged to void*.
 // False, with error set and nothing installed, when that order cannot be had.

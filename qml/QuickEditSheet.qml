@@ -194,7 +194,8 @@ FocusScope {
         anchors.bottom: parent.bottom
         anchors.topMargin: 17
         anchors.leftMargin: 22
-        anchors.rightMargin: 22
+        // The scroll bar has the sheet's margin to itself.
+        anchors.rightMargin: 6
         anchors.bottomMargin: 17
         contentWidth: width
         contentHeight: editColumn.implicitHeight
@@ -232,7 +233,7 @@ FocusScope {
 
         Column {
             id: editColumn
-            width: scroller.width
+            width: scroller.width - 16
             spacing: 0
 
             AppText {

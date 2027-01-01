@@ -21,7 +21,8 @@ ComboBox {
     readonly property string accessibleValueText: displayText
     readonly property int codeIndex: model.findIndex(each => each.code === code)
 
-    textRole: "name"
+    // No textRole: with one, ComboBox searches for typed letters itself, also
+    // while it is closed, and passes them on to the window's commands as well.
     currentIndex: codeIndex
     displayText: nameOf(code)
     implicitHeight: 34
@@ -33,15 +34,48 @@ ComboBox {
         currentIndex = Qt.binding(() => control.codeIndex);
     }
 
-    // While focused it owns the keys that open it and move in it; while open,
-    // the letters that search it too.
-    Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Space
-        || event.key === Qt.Key_Up || event.key === Qt.Key_Down
-        || (popup.visible && event.modifiers === Qt.NoModifier)
-    Keys.onReturnPressed: event => {
-        event.accepted = !popup.visible;
-        if (event.accepted)
-            popup.open();
+    // Moves the highlight to the next name that starts with `text`.
+    function search(text) {
+        for (let step = 1; step <= count; ++step) {
+            const index = (highlightedIndex + step) % count;
+            if (!model[index].name.toLowerCase().startsWith(text.toLowerCase()))
+                continue;
+            while (highlightedIndex < index)
+                incrementCurrentIndex();
+            while (highlightedIndex > index)
+                decrementCurrentIndex();
+            return;
+        }
+    }
+
+    // Closed and focused it owns the keys that open it and step through it. Open
+    // it owns all but Tab and the chords of the menus: a letter is a command to
+    // the window (H hides it). ComboBox itself answers only to these.
+    readonly property var listKeys: [Qt.Key_Space, Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End,
+        Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape]
+    property bool opening: false
+    function isReturn(event) {
+        return event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
+    }
+    function ownsKey(event) {
+        return popup.visible && event.key !== Qt.Key_Tab && event.key !== Qt.Key_Backtab
+            && !(event.modifiers & (Qt.ControlModifier | Qt.MetaModifier | Qt.AltModifier));
+    }
+    Keys.onShortcutOverride: event => event.accepted = ownsKey(event) || event.key === Qt.Key_Space
+        || event.key === Qt.Key_Up || event.key === Qt.Key_Down || isReturn(event)
+    Keys.onPressed: event => {
+        // ComboBox closes an open list when Return is let go, so that opens it.
+        opening = isReturn(event) && !popup.visible;
+        event.accepted = opening || (ownsKey(event) && !listKeys.includes(event.key));
+        if (event.accepted && !opening && event.text.trim() !== "")
+            search(event.text);
+    }
+    Keys.onReleased: event => {
+        event.accepted = opening && isReturn(event) && !event.isAutoRepeat;
+        if (!event.accepted)
+            return;
+        opening = false;
+        popup.open();
     }
 
     background: Rectangle {
@@ -52,7 +86,7 @@ ComboBox {
             anchors.margins: 2
             radius: height / 2
             color: "transparent"
-            border.width: control.activeFocus ? (appHost.increaseContrast ? 3 : 2) : appHost.increaseContrast ? 1 : 0
+            border.width: control.activeFocus && !list.borrowed ? (appHost.increaseContrast ? 3 : 2) : appHost.increaseContrast ? 1 : 0
             border.color: control.foreground
         }
     }
@@ -82,13 +116,17 @@ ComboBox {
         id: row
         required property var modelData
         required property int index
-        width: ListView.view.width
+        // Clear of the scroll bar, when there is one.
+        width: ListView.view.width - (ListView.view.contentHeight > ListView.view.height ? 12 : 0)
         height: 30
         highlighted: control.highlightedIndex === index
         Accessible.name: modelData.name
         background: Rectangle {
             radius: 6
             color: row.highlighted ? control.surface : "transparent"
+            // The tint is faint; under the pointer that is enough.
+            border.width: !row.highlighted ? 0 : appHost.increaseContrast ? 3 : row.hovered ? 0 : 2
+            border.color: control.foreground
         }
         contentItem: AppText {
             text: row.modelData.name
@@ -101,6 +139,27 @@ ComboBox {
     }
 
     popup: Popup {
+        id: list
+
+        // Opened with the pointer, the list borrows the keys from who has them.
+        property bool borrowed: false
+        property Item lender: null
+        onAboutToShow: {
+            borrowed = !control.activeFocus;
+            lender = borrowed ? control.Window.activeFocusItem : null;
+            control.forceActiveFocus(Qt.PopupFocusReason);
+        }
+        onClosed: {
+            if (borrowed && control.activeFocus) {
+                // Or a lender that is a focus scope gives them straight back.
+                control.focus = false;
+                if (lender)
+                    lender.forceActiveFocus(Qt.PopupFocusReason);
+            }
+            borrowed = false;
+            lender = null;
+        }
+
         y: control.height + 4
         width: Math.max(control.width, 200)
         x: control.width - width

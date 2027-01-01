@@ -96,8 +96,8 @@ StateStore persists appearance, volume, and local-file resume positions.
 
 Qt deployment runs first. Platform packages then add mpv/FFmpeg dependencies,
 FFmpeg CLI, a statically built whisper CLI, and the pinned model. The macOS
-bundler preserves Qt frameworks/QML/plugins, rewrites only WAM's media closure,
-audits all Mach-O paths, and signs inside-out. Windows deploys Qt/QML before
+bundler keeps only the Qt modules, plugins and architectures WAM loads, rewrites
+WAM's media closure, audits all Mach-O paths, and signs inside-out. Windows deploys Qt/QML before
 copying media DLL graphs. Linux packages Qt imports/plugins and the tool/model
 payload in an AppImage.
 

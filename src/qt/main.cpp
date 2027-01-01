@@ -30,6 +30,7 @@
 #include "job_records.hpp"
 #include "screenshot.hpp"
 #include "state_store.hpp"
+#include "translation/apple_translator.hpp"
 #include "window_manager.hpp"
 
 #include <QByteArrayView>
@@ -185,6 +186,11 @@ int verifyRuntime() {
   qInfo().noquote() << "native_hardware_capabilities av1=" << wam::macos::NativeEmbeddingSupport::supportsAv1()
                    << "vp9=" << wam::macos::NativeEmbeddingSupport::supportsVp9();
 #endif
+#ifdef WAM_HAS_TRANSLATION
+  if (const auto problem = wam::appleTranslationProblem(wam::qt::PlayerController::translationLibrary()); !problem.empty())
+    return runtimeVerificationFailure(
+        8, QStringLiteral("WAM runtime verification failed: %1.").arg(QString::fromStdString(problem)));
+#endif
 #ifndef Q_OS_MACOS
   const auto linked_runtime =
       wam::playback::mpv::MpvLinkedRuntimeFactory::create();
@@ -203,12 +209,17 @@ int verifyRuntime() {
   QQmlComponent component(&qml_engine);
   // Import and instantiate the same controls stack as the real shell. A plain
   // QtQuick Item does not load QtQuick.Controls' dynamic QML plugin, so it
-  // cannot detect a rewritten-but-unsigned plugin in a packaged app.
+  // cannot detect a rewritten-but-unsigned plugin in a packaged app. The file
+  // dialog is the one Qt draws where the system has none.
   component.setData(
       QByteArrayLiteral("import QtQuick\n"
                         "import QtQuick.Controls\n"
                         "import QtQuick.Dialogs\n"
-                        "ApplicationWindow { visible: false; Button {} }"),
+                        "import QtQuick.Dialogs.quickimpl as Drawn\n"
+                        "ApplicationWindow {\n"
+                        "  visible: false; Button {}\n"
+                        "  property Component dialog: Component { Drawn.FileDialog {} }\n"
+                        "}"),
       QUrl(QStringLiteral("qrc:/wam-runtime-check.qml")));
   std::unique_ptr<QObject> instance(component.create());
   if (!instance) {
@@ -216,6 +227,16 @@ int verifyRuntime() {
         2, QStringLiteral(
                "WAM runtime verification failed: Qt Quick is unavailable: %1")
                .arg(component.errorString()));
+  }
+  // Compile, without creating, every QML root WindowManager opens: a module
+  // that packaging left out shows here instead of in a window that stays shut.
+  wam::qt::registerWamQtTypes();
+  for (const char *root : {"Main", "PreferencesWindow", "AppMenu"}) {
+    const QQmlComponent window(&qml_engine, QStringLiteral("Wam"),
+                               QString::fromLatin1(root));
+    if (!window.isReady())
+      return runtimeVerificationFailure(
+          2, QStringLiteral("WAM runtime verification failed: %1").arg(window.errorString()));
   }
 
   qInfo() << "WAM runtime verification passed.";

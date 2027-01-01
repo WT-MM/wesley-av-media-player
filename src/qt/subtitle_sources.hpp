@@ -12,6 +12,7 @@
 #include <QVariantList>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -179,8 +180,9 @@ public:
   // ---------------------------------------------------------------------
 
   // Starts (or replaces) the background load for `id`. Any load in flight is
-  // cancelled first. Only the newest selection can publish cues.
-  void beginNativeLoad(int id);
+  // cancelled first. Only the newest selection can publish cues. A Matroska
+  // track publishes several times, with the captions around `seconds` first.
+  void beginNativeLoad(int id, double seconds = 0.0);
   void cancelNativeLoad();
   void discardLoadedCues();
   [[nodiscard]] bool loading() const noexcept {
@@ -271,6 +273,8 @@ signals:
   void loadNotice(const QString &notice);
 
 private:
+  void readMatroska(std::shared_ptr<media::matroska::SubtitleTrackReader> track,
+                    media::subtitles::BitmapCodec bitmapCodec, std::chrono::milliseconds budget);
   void applyLoad(media::matroska::SubtitleTrackLoad load);
   void applyBitmapLoad(media::matroska::BitmapSubtitleTrackLoad load);
   void clearBitmapCues();

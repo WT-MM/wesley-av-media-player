@@ -1,5 +1,6 @@
 #include "platform/macos/native_layer_video_output.hpp"
 #include "platform/macos/native_layer_host_view.hpp"
+#include "platform/macos/native_presentation_admission.hpp"
 #include "platform/macos/video_quarter_turn.hpp"
 
 #include "platform/macos/native_surface_budget.hpp"
@@ -578,7 +579,9 @@ void verifyFlushProgressRetiresGeneration() {
 // arrives, and nothing once the output closes.
 void verifyDisplayedPicture() {
   id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-  if (!device.hasUnifiedMemory) {  // The texture is read back without a blit.
+  // The texture is read back without a blit. Whether the virtual GPU of a CI
+  // runner draws a video layer at all is not known.
+  if (!device.hasUnifiedMemory || [device.name containsString:@"Paravirtual"]) {
     std::cout << "displayed picture not checked: no unified-memory GPU\n";
     return;
   }
@@ -1100,11 +1103,18 @@ void verifyConcurrentDisplayMetadata() {
 }
 
 // --macos13 runs the same contract through the layer's own older calls.
+// --picture checks only what the layer shows, which needs a real GPU.
 int main(int argc, char** argv) {
-  setNativeLayerPredatesMacOS14ForTesting(
-      argc > 1 && std::string_view(argv[1]) == "--macos13");
+  const auto given = [&](std::string_view argument) {
+    return std::find(argv + 1, argv + argc, argument) != argv + argc;
+  };
+  nativeLayerPredatesMacOS14ForTesting.store(given("--macos13"));
 
   @autoreleasepool {
+    if (given("--picture")) {
+      verifyDisplayedPicture();
+      return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     verifyDestructionDrainsEnteredWake();
     verifyConcurrentDisplayMetadata();
     verifyAutomaticDynamicRange();
@@ -1112,7 +1122,6 @@ int main(int argc, char** argv) {
     verifyCapacityOneAdmissionAndExactTimingEcho();
     verifySequenceRegressionIsFatalAndStillCloses();
     verifyFlushProgressRetiresGeneration();
-    verifyDisplayedPicture();
     verifyCloseProgressIsTerminal();
     verifyCloseSupersedesPendingFlush();
     verifyRetainedLeaseCeilingAndRelease();

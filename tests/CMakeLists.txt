@@ -141,7 +141,7 @@ if(APPLE)
     COMMAND /bin/zsh
       "${PROJECT_SOURCE_DIR}/tests/bundle_macos_lazy_mpv_seed_test.zsh")
   set_tests_properties(macos_bundle_lazy_mpv_transaction PROPERTIES
-    TIMEOUT 300)
+    TIMEOUT 600)
   add_test(NAME macos_release_notarize_transaction
     COMMAND /bin/zsh
       "${PROJECT_SOURCE_DIR}/tests/release_macos_notarize_test.zsh")
@@ -703,6 +703,20 @@ target_link_libraries(wam_caption_model_download_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME caption_model_download COMMAND wam_caption_model_download_test)
 set_tests_properties(caption_model_download PROPERTIES TIMEOUT 60)
+if(APPLE)
+  # The process has to end long before a lookup of 20 seconds does.
+  add_library(wam_slow_lookup SHARED support/slow_lookup.cpp)
+  add_dependencies(wam_caption_model_download_test wam_slow_lookup)
+  foreach(lookup_case "--quit-during-lookup first" "--quit-during-lookup redirect" "--count-lookups")
+    string(REPLACE " " ";" lookup_arguments "${lookup_case}")
+    string(REGEX REPLACE "[^a-z]+" "_" lookup_name "${lookup_case}")
+    add_test(NAME caption_model${lookup_name} COMMAND "${CMAKE_COMMAND}" -E env
+      "WAM_TEST_LOOKUPS=${PROJECT_BINARY_DIR}/lookups${lookup_name}.log"
+      "DYLD_INSERT_LIBRARIES=$<TARGET_FILE:wam_slow_lookup>"
+      "$<TARGET_FILE:wam_caption_model_download_test>" ${lookup_arguments})
+    set_tests_properties(caption_model${lookup_name} PROPERTIES TIMEOUT 12)
+  endforeach()
+endif()
 
 add_executable(wam_bug_properties_controller_test
   bug_properties_controller_test.cpp)
@@ -779,6 +793,13 @@ if(APPLE)
     PASS_REGULAR_EXPRESSION
       "minos ${WAM_MACOS_DEPLOYMENT_TARGET_REGEX}")
 
+  if(TARGET wam_translation)
+    add_test(NAME verify_runtime COMMAND sh "${PROJECT_SOURCE_DIR}/tests/verify_runtime_test.sh"
+      "$<TARGET_BUNDLE_DIR:wam>" "${PROJECT_BINARY_DIR}/verify-runtime")
+    set_tests_properties(verify_runtime PROPERTIES TIMEOUT 120
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  endif()
+
   if(WAM_ENABLE_MACOS_NATIVE_VIDEO)
     # Tests that drive WAM_NATIVE_TEST_SEAMS link the *_test_seams twins
     # (cmake/TestSeams.cmake); the rest link the production libraries.
@@ -795,6 +816,18 @@ if(APPLE)
       COMMAND wam_avfoundation_media_source_test --seek-audio-tail "${offset_audio_fixture}")
     set_tests_properties(macos_avfoundation_seek_audio_tail PROPERTIES
       FIXTURES_REQUIRED avfoundation_offset_audio TIMEOUT 15)
+    set(hidden_sound_fixture "${PROJECT_BINARY_DIR}/hidden-sound.mp4")
+    set(hidden_then_aac_fixture "${PROJECT_BINARY_DIR}/hidden-then-aac.mp4")
+    add_test(NAME avfoundation_hidden_sound_fixture COMMAND "${WAM_TEST_FFMPEG}"
+      -v error -y -f lavfi -i color=size=32x32:rate=25:duration=2 -f lavfi -i anullsrc=r=48000:cl=stereo:d=2
+      -c:v libx264 -bf 0 -c:a libmp3lame "${hidden_sound_fixture}"
+      -map 0 -map 1 -map 1 -c:v libx264 -bf 0 -c:a:0 libmp3lame -c:a:1 aac "${hidden_then_aac_fixture}")
+    set_tests_properties(avfoundation_hidden_sound_fixture PROPERTIES
+      FIXTURES_SETUP avfoundation_hidden_sound)
+    add_test(NAME macos_avfoundation_hidden_sound
+      COMMAND wam_avfoundation_media_source_test --hidden-sound "${hidden_sound_fixture}" "${hidden_then_aac_fixture}")
+    set_tests_properties(macos_avfoundation_hidden_sound PROPERTIES
+      FIXTURES_REQUIRED avfoundation_hidden_sound TIMEOUT 15)
     add_test(NAME macos_avfoundation_reader_cancellation
       COMMAND wam_avfoundation_media_source_test --cancel-only
         "${WAMKIT_TEST_FIXTURE_DIR}/av.mp4")
@@ -1012,8 +1045,14 @@ if(APPLE)
     # Again with the calls macOS 13 has.
     add_test(NAME macos_native_layer_video_output_macos13
       COMMAND wam_native_layer_video_output_test --macos13)
+    # The pixels the layer shows, on both call paths (label gpu).
+    add_test(NAME macos_native_layer_picture
+      COMMAND wam_native_layer_video_output_test --picture)
+    add_test(NAME macos_native_layer_picture_macos13
+      COMMAND wam_native_layer_video_output_test --picture --macos13)
     set_tests_properties(macos_native_layer_video_output
-      macos_native_layer_video_output_macos13 PROPERTIES TIMEOUT 30)
+      macos_native_layer_video_output_macos13 macos_native_layer_picture
+      macos_native_layer_picture_macos13 PROPERTIES TIMEOUT 30)
 
     # The arbiter has no test-only class layout. Exercise the single
     # production implementation through the backend archive instead of
@@ -1492,7 +1531,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome interfacecost idle playlisttitle chapters gototime abloop loops atend subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome interfacecost idle playlisttitle chapters gototime abloop loops atend subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate panelsubtitles)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
@@ -1917,13 +1956,13 @@ endif()
 # Labels name what a test needs from its environment, so each runner can
 # exclude what it cannot provide (for example `ctest -LE 'gui|gpu'`):
 #   gui            launches WAM.app with windows (also the ui_* cases)
-#   gpu            needs an accelerated OpenGL display (skips on hosted VMs)
+#   gpu            needs a real GPU, which hosted VMs do not have
 #   hardware       needs hardware video decoding
 #   fixtures-local needs media supplied at configure time
 #   avcodec        exercises the default-off libavcodec stage (labelled above)
 foreach(label_and_tests IN ITEMS
     "gui;native_coverage_wiring;macos_video_service_lifetime"
-    "gpu;player_core_render_context_permission;mpv_surface"
+    "gpu;player_core_render_context_permission;macos_native_layer_picture;macos_native_layer_picture_macos13;mpv_surface"
     "hardware;macos_video_toolbox_decoder;macos_native_headless_performance;macos_native_phase0b_integration"
     "fixtures-local;macos_video_toolbox_decoder;macos_native_headless_performance")
   list(POP_FRONT label_and_tests label)

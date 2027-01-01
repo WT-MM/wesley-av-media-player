@@ -772,7 +772,7 @@ constexpr Verb kVerbs[] = {
        if (window == nullptr) return;
        for (const char *name : {"subtitleLayer", "transport", "playCluster", "utilityCluster", "volumeOsd", "loadingLabel",
                                 "elapsedLabel", "durationLabel", "titleLabel", "timeline", "goToTimeSheet",
-                                "trackSwitchPicture"}) {
+                                "trackSwitchPicture", "quickEditSheet", "queuePanel", "mediaInfoPanel"}) {
          if (auto *item = window->qmlRoot()->findChild<QQuickItem *>(QString::fromLatin1(name))) {
            const QPointF origin = item->mapToScene(QPointF());
            Report(QLatin1StringView("LAYOUT"))
@@ -1760,7 +1760,8 @@ void startCaptionHeartbeat(QGuiApplication &app, PlayerController *player) {
 
 // WAM_TEST_TRANSLATOR=fake.
 struct FakeTranslator final : ::wam::Translator {
-  Readiness readiness(const std::string &, const std::string &) override { return Readiness::Ready; }
+  Readiness readiness(const std::string &, const std::string &,
+                      const ::wam::detail::CancellationFlag &) override { return Readiness::Ready; }
   std::string identify(const std::string &) override { return "es"; }
   Result translate(const std::vector<std::string> &texts, const std::string &, const std::string &to,
                    const ::wam::detail::CancellationFlag &) override {

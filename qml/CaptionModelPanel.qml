@@ -17,14 +17,14 @@ Column {
 
     AppText {
         width: parent.width
-        text: captionModel.verifying ? "Checking the better caption model…"
-            : captionModel.downloading ? "Downloading the better caption model: " + panel.percent + " of " + captionModel.size
-            : captionModel.installed ? "Captions are made by the better model (" + captionModel.size + ")."
-            : "A larger model makes better captions in every language. It is a download of " + captionModel.size
-              + " (" + captionModel.exactSize + ") from " + captionModel.source + ", and it runs on this computer."
+        text: captionModel.verifying ? "Checking the download…"
+            : captionModel.downloading ? "Downloading: " + panel.percent + " of " + captionModel.size
+            : captionModel.installed ? "Captions use the better model (" + captionModel.size + ")."
+            : "A larger model makes better captions in every language. It is a " + captionModel.size + " download from "
+              + captionModel.source + " and runs on this "
               // Whisper has the GPU on a Mac only.
-              + (Qt.platform.os === "osx" ? "" : " It is slow here: captions can take longer than the video.")
-              + (captionModel.progress > 0 ? " " + panel.percent + " of it is here already." : "")
+              + (Qt.platform.os === "osx" ? "Mac." : "computer, where captions can take longer than the video.")
+              + (captionModel.progress > 0 ? " " + panel.percent + " is already here." : "")
         Accessible.role: Accessible.StaticText
         Accessible.name: text
         color: panel.secondary

@@ -776,7 +776,7 @@ Window {
 
                 AppText {
                     width: parent.width
-                    text: "Each file remembers its audio track, its subtitle choice and its subtitle delay, and gets them back when you open it again. It can remember its volume and speed too."
+                    text: "Each file remembers its audio track, its subtitle choice, its subtitle delay and its loop, and gets them back when you open it again. It can remember its volume and speed too."
                     color: prefs.secondary
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap

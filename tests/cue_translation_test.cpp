@@ -54,7 +54,8 @@ struct Fake final : wam::Translator {
   std::function<std::string(const std::string &)> answer = [](const std::string &text) { return text; };
   std::vector<std::vector<std::string>> asked;
   std::string failure;
-  Readiness readiness(const std::string &, const std::string &) override { return Readiness::Ready; }
+  Readiness readiness(const std::string &, const std::string &,
+                      const wam::detail::CancellationFlag &) override { return Readiness::Ready; }
   std::string identify(const std::string &) override { return "es"; }
   Result translate(const std::vector<std::string> &texts, const std::string &, const std::string &,
                    const wam::detail::CancellationFlag &) override {
@@ -68,16 +69,17 @@ struct Fake final : wam::Translator {
   }
 };
 
-std::vector<Cue> translated(std::vector<Cue> cues, Fake &fake, double playhead = 0) {
+std::vector<Cue> translated(std::vector<Cue> cues, Fake &fake, double playhead = 0, std::size_t left = 0) {
   const auto before = cues;
   const wam::detail::CancellationFlag running;
   double done = 0;
-  const auto error = wam::translateCues(cues, "es", "en", fake, running, [&] { return playhead; },
+  const auto result = wam::translateCues(cues, "es", "en", fake, running, [&] { return playhead; },
       [&](const std::vector<Cue> &now, double fraction) {
         expect(now.size() == before.size() && fraction > done, "every step has every cue");
         done = fraction;
       });
-  expect(error.empty(), error);
+  expect(result.error.empty(), result.error);
+  expect(result.left == left, std::to_string(result.left) + " lines are said to be left");
   for (std::size_t i = 0; i < before.size(); ++i)
     expect(cues[i].startNanoseconds == before[i].startNanoseconds &&
                cues[i].endNanoseconds == before[i].endNanoseconds && !cues[i].text.empty(),
@@ -120,6 +122,25 @@ void dividing() {
   expect(wam::divideText("one two", {0, 0}).size() == 2, "no widths");
 }
 
+void splitting() {
+  const Cue paragraph{kSecond, 13 * kSecond,
+                      "Good morning. Today we are going to talk about the weather. Tomorrow it will rain in the north of the "
+                      "country. But in the south it will be sunny. If you travel this weekend, take an umbrella."};
+  const auto parts = wam::splitCue(paragraph);
+  same(textsOf(parts), {"Good morning. Today we are going to talk about the weather.",
+                        "Tomorrow it will rain in the north of the country. But in the south",
+                        "it will be sunny. If you travel this weekend, take an umbrella."},
+       "a paragraph is shown in turns of two lines");
+  bool joined = parts.front().startNanoseconds == paragraph.startNanoseconds && parts.back().endNanoseconds == paragraph.endNanoseconds;
+  for (std::size_t i = 0; i < parts.size(); ++i)
+    joined &= parts[i].endNanoseconds - parts[i].startNanoseconds > 2 * kSecond &&
+              (i == 0 || parts[i].startNanoseconds == parts[i - 1].endNanoseconds);
+  expect(joined, "one after the other, over the same time");
+  same(textsOf(wam::splitCue({0, kSecond, "Short."})), {"Short."}, "a short one stays");
+  same(textsOf(wam::splitCue({0, kSecond, std::string(300, 'a')})), {std::string(300, 'a')}, "so does one with no place to cut");
+  same(textsOf(wam::splitCue({0, kSecond, ""})), {""}, "and nothing stays nothing");
+}
+
 void wholeCues() {
   Fake fake;
   fake.answer = [](const std::string &text) {
@@ -133,8 +154,9 @@ void wholeCues() {
        {"The first half of this is long\nand so is the second half of it."}, "a wrapped cue is wrapped again");
   same(textsOf(translated(spoken({"Uno dos tres cuatro cinco."}), fake)),
        {"The first half of this is long and so is the second half of it."}, "and only a wrapped one");
-  fake.answer = [](const std::string &) { return " \n"; };
-  same(textsOf(translated(spoken({"Hola."}), fake)), {"Hola."}, "no answer leaves the cue alone");
+  fake.answer = [](const std::string &text) { return text.starts_with("Hola") ? " \n" : "Yes."; };
+  same(textsOf(translated(spoken({"Hola,", "amigo.", "Sí.", "♪"}), fake, 0, 2)), {"Hola,", "amigo.", "Yes.", "♪"},
+       "a sentence without an answer keeps its own text, and its lines are counted");
 }
 
 void order() {
@@ -154,9 +176,17 @@ void stopping() {
   wam::detail::CancellationFlag flag;
   const auto run = [&] {
     return wam::translateCues(cues, "es", "en", fake, flag, {},
-                              [](const auto &, double) { expect(false, "published after a failure"); });
+                              [](const auto &, double) { expect(false, "published after a failure"); }).error;
   };
   expect(run() == "No.", "a failure is reported");
+  fake.failure.clear();
+  fake.answer = [](const std::string &) { return std::string(); };
+  cues = spoken({"Hola."});
+  wam::detail::CancellationFlag silent;
+  expect(!wam::translateCues(cues, "es", "en", fake, silent, {}, [](const auto &, double) {}).error.empty() &&
+             cues[0].text == "Hola.", "and so is a translator with nothing to say");
+  fake.asked.clear();
+  fake.asked.push_back({});
   fake.failure.clear();
   fake.answer = [&](const std::string &) { flag.request(); return std::string("Hello."); };
   expect(run().empty() && cues[0].text == "Hola.", "a cancel during a batch ends it there");
@@ -182,6 +212,7 @@ void hostile() {
 int main() {
   joining();
   dividing();
+  splitting();
   wholeCues();
   order();
   stopping();
