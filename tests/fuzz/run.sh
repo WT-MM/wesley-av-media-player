@@ -28,7 +28,7 @@ dicts=()
 case $harness in
   matroska|matroska_subtitles|quicklook) dicts=(matroska) ;;
   mpegts|ts_packet)                      dicts=(mpegts) ;;
-  mp4_subtitles)                         dicts=(mp4) ;;
+  mp4_subtitles|fragmented_mp4)          dicts=(mp4) ;;
   chapters)                              dicts=(matroska mp4) ;;
   track_inventory)                       dicts=(matroska mpegts mp4) ;;
   text_subtitles|vobsub|sidecar_subtitles) dicts=(subtitles) ;;
@@ -39,7 +39,7 @@ if (( $#dicts )); then   # libFuzzer takes one dictionary
   dict=(-dict=$build/logs/$harness.dict)
 fi
 case $harness in
-  matroska|mpegts|quicklook|matroska_subtitles|mp4_subtitles|chapters|track_inventory) max_len=262144 ;;
+  matroska|mpegts|quicklook|matroska_subtitles|mp4_subtitles|fragmented_mp4|chapters|track_inventory) max_len=262144 ;;
   *) max_len=16384 ;;
 esac
 # Harnesses that parse the same container read each other's corpora (inputs
