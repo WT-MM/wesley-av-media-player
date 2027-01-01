@@ -225,9 +225,13 @@ struct ExportSource {
   bool indexed = false;
   // A picture VideoToolbox can hand from the decoder through the edits to the
   // encoder and that comes out as it does from FFmpeg's own decoder and
-  // filters: 8-bit 4:2:0, limited range, not interlaced, and with no turn or
-  // crop of its own in the file.
+  // filters: 8-bit 4:2:0, limited range and not interlaced.
   bool gpu = false;
+  // Whether the file says to turn or mirror the picture, as phones do. FFmpeg
+  // does that in memory but not on the GPU, and the same goes for a crop.
+  bool turned = false;
+  // The filters that do both there, each ending in ','.
+  std::string stored_shape;
   // The shape of its pixels, 64 and 45, or 0 when the source states none.
   int pixel_width = 0;
   int pixel_height = 0;
@@ -243,6 +247,10 @@ struct ExportSource {
 };
 // Reads the text of the command inspectExportProcess builds.
 ExportSource parseExportSource(const std::string& printed);
+// The GPU filter for the turn in `header`, the start of an MP4 with the track,
+// and the one FFmpeg would take in memory. Empty for an upright picture, unset
+// for one turned by anything but right angles.
+std::optional<std::string> storedTurnOnGpu(const std::string& header);
 ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
                                     const EditOptions& options);
 

@@ -1179,15 +1179,7 @@ void onGpu() {
       "-f", "lavfi", "-i", "sine=f=440:r=48000:d=3", "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "6M",
       "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_range", "tv", "-c:a", "aac"});
   const fs::path by_gpu = directory / "gpu.mp4", in_memory = directory / "memory.mp4";
-  for (const int rotation : {0, 90, 180, 270}) {
-    options.in_seconds = rotation ? 0.5 : 0.0;
-    options.out_seconds = 2.5;
-    options.speed = rotation ? 1.25 : 1.0;
-    options.rotation = rotation;
-    options.flip_horizontal = rotation == 90;
-    options.flip_vertical = rotation == 270;
-    options.crop = rotation ? wam::CropRect{0.1, 0.2, 0.5, 0.6} : wam::CropRect{};
-    const std::string what = " turned " + std::to_string(rotation);
+  const auto sameBothWays = [&](const std::string& what) {
     options.output = by_gpu;
     expect(finish(tool(""), options).succeeded && routes() == "gpu ", "on the GPU:" + what + ": " + routes());
     options.output = in_memory;
@@ -1206,6 +1198,36 @@ void onGpu() {
       if (const auto at = line.find("psnr_y:"); at != std::string::npos)
         worst = std::min(worst, std::strtod(line.c_str() + at + 7, nullptr));
     expect(worst > 34.0, "the same pictures:" + what + ": " + std::to_string(worst));
+  };
+  const auto edit = [&](int rotation) {
+    options.in_seconds = rotation ? 0.5 : 0.0;
+    options.out_seconds = 2.5;
+    options.speed = rotation ? 1.25 : 1.0;
+    options.rotation = rotation;
+    options.flip_horizontal = rotation == 90;
+    options.flip_vertical = rotation == 270;
+    options.crop = rotation ? wam::CropRect{0.1, 0.2, 0.5, 0.6} : wam::CropRect{};
+  };
+  for (const int rotation : {0, 90, 180, 270}) {
+    edit(rotation);
+    sameBothWays(" turned " + std::to_string(rotation));
+  }
+  // The eight ways a phone can store it, alone and under an edit.
+  for (const char* turn : {"0", "90", "180", "270"}) {
+    for (const bool mirrored : {false, true}) {
+      const fs::path wide = directory / "wide.mp4";
+      options.input = directory / "phone.mp4";
+      std::vector<std::string> arguments = {"-v", "error", "-nostdin", "-y", "-display_rotation", turn};
+      if (mirrored) arguments.push_back("-display_hflip");
+      arguments.insert(arguments.end(), {"-i", wide.string(), "-c", "copy", options.input.string()});
+      require(run(ffmpeg, arguments), "could not turn the clip");
+      for (const int rotation : {0, 90, 270}) {
+        edit(rotation);
+        sameBothWays(std::string(" stored at ") + turn + (mirrored ? " mirrored" : "") +
+                     ", turned " + std::to_string(rotation));
+        expect(probe(by_gpu, "stream_side_data=rotation", "v:0").empty(), "and not turned twice");
+      }
+    }
   }
 
   options = {};
@@ -1251,15 +1273,6 @@ void onGpu() {
   options = {};
   options.output = directory / "out.mp4";
   options.out_seconds = 3.0;
-
-  // What a file says about its own picture is not done on the GPU.
-  options.input = directory / "turned.mp4";
-  require(run(ffmpeg, {"-v", "error", "-nostdin", "-y", "-display_rotation", "90", "-i",
-                       (directory / "wide.mp4").string(), "-c", "copy", options.input.string()}),
-          "could not turn the clip");
-  expect(finish(tool(""), options).succeeded && routes() == "memory " &&
-             probe(options.output, "stream=width,height", "v:0") == "576\n720\n",
-         "a picture stored on its side is turned: " + routes());
 
   // A source cut short is judged by what FFmpeg's own decoder says of it.
   options.input = directory / "cut.mp4";

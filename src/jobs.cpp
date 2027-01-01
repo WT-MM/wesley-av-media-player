@@ -667,7 +667,6 @@ ExportSource parseExportSource(const std::string& printed) {
   // for each track, up to the description of the output.
   bool input = true;
   std::string video;
-  bool as_stored = true;
   const auto keep = [](std::vector<ExportSource::Track>& tracks, int index,
                        const std::string& line, std::size_t codec) {
     // A transport stream prints a track once for each program it is in.
@@ -691,11 +690,15 @@ ExportSource parseExportSource(const std::string& printed) {
                line.find("(attached pic)") == std::string::npos)
         video = line.substr(at + 9);
     }
-    // FFmpeg turns and crops a picture as its file says, but without a word not
-    // one on the GPU. Nor does it name here whether a turned one is mirrored.
-    if (input && (line.find(": rotation of ") != std::string::npos ||
-                  line.find("Frame Cropping: ") != std::string::npos))
-      as_stored = false;
+    if (input && line.find(": rotation of ") != std::string::npos)
+      source.turned = true;
+    // FFmpeg marks the crop on a GPU picture, but something has to take it.
+    int left = 0, right = 0, top = 0, bottom = 0;
+    if (input && std::sscanf(line.c_str(), " Frame Cropping: %d/%d/%d/%d", &left,
+                             &right, &top, &bottom) == 4)
+      source.stored_shape = "scale_vt=w=floor((iw-" + std::to_string(left + right) +
+                            ")/2)*2:h=floor((ih-" + std::to_string(top + bottom) +
+                            ")/2)*2,";
     std::sscanf(line.c_str(), "#tb 0: %ld/%ld", &tb_num, &tb_den);
     long long dts = 0, pts = 0;
     if (std::sscanf(line.c_str(), "0, %lld, %lld,", &dts, &pts) != 2) continue;
@@ -713,8 +716,7 @@ ExportSource parseExportSource(const std::string& printed) {
     return video.find(text) != std::string::npos;
   };
   const std::string codec = video.substr(0, video.find_first_of(" ,"));
-  source.gpu = as_stored &&
-               (codec == "h264" || codec == "hevc" || codec == "vp9" ||
+  source.gpu = (codec == "h264" || codec == "hevc" || codec == "vp9" ||
                 codec == "av1") &&
                (says(", yuv420p(") || says(", yuv420p,")) &&
                !says("yuv420p(pc") && !says("top first") &&
@@ -723,6 +725,30 @@ ExportSource parseExportSource(const std::string& printed) {
     std::sscanf(video.c_str() + at, "SAR %d:%d", &source.pixel_width,
                 &source.pixel_height);
   return source;
+}
+
+std::optional<std::string> storedTurnOnGpu(const std::string& header) {
+  const auto track = header.find("tkhd");
+  if (track == std::string::npos || track + 76 > header.size()) return {};
+  const std::size_t matrix = track + (header[track + 4] == 1 ? 56 : 44);
+  const auto entry = [&](int index) {
+    std::uint32_t value = 0;
+    for (int i = 0; i < 4; ++i)
+      value = value << 8 | static_cast<unsigned char>(header[matrix + 4 * index + i]);
+    return static_cast<std::int32_t>(value);
+  };
+  // Where the picture's right (a, b) and down (c, d) go on screen.
+  constexpr int kOne = 1 << 16;
+  const int a = entry(0), b = entry(1), c = entry(3), d = entry(4);
+  if (b == 0 && c == 0 && std::abs(a) == kOne && std::abs(d) == kOne) {
+    if (a > 0) return d > 0 ? "" : "transpose_vt=vflip,";
+    return d > 0 ? "transpose_vt=hflip," : "transpose_vt=reversal,";
+  }
+  if (a == 0 && d == 0 && std::abs(b) == kOne && std::abs(c) == kOne) {
+    if (b > 0) return c > 0 ? "transpose_vt=cclock_flip," : "transpose_vt=clock,";
+    return c > 0 ? "transpose_vt=cclock," : "transpose_vt=clock_flip,";
+  }
+  return {};
 }
 
 namespace {
@@ -755,13 +781,13 @@ std::string pictureShape(const EditOptions& o) {
   return chain + (crop.empty() ? "" : crop + ",");
 }
 
-// The same for a picture that stays on the GPU.
+// The same for a picture that stays on the GPU, what its file says included.
 std::string pictureShapeOnGpu(const EditOptions& o, const ExportSource& source) {
-  std::string chain;
+  std::string chain = source.stored_shape;
   switch (o.rotation) {
-    case 90: chain = "transpose_vt=clock,"; break;
-    case 180: chain = "transpose_vt=reversal,"; break;
-    case 270: chain = "transpose_vt=cclock,"; break;
+    case 90: chain += "transpose_vt=clock,"; break;
+    case 180: chain += "transpose_vt=reversal,"; break;
+    case 270: chain += "transpose_vt=cclock,"; break;
     default: break;
   }
   if (o.flip_horizontal) chain += "transpose_vt=hflip,";
@@ -772,14 +798,13 @@ std::string pictureShapeOnGpu(const EditOptions& o, const ExportSource& source) 
   if (!crop.empty())
     chain += crop + ",scale_vt=" + crop.substr(5, crop.find(":x=") - 5) + ",";
   // transpose_vt forgets that a quarter turn turns the pixels too, and scale_vt
-  // takes the crop for a squeeze.
-  const bool quarter = o.rotation == 90 || o.rotation == 270;
-  if (source.pixel_width > 0 && source.pixel_height > 0) {
+  // takes a crop for a squeeze.
+  const bool stored_quarter = source.stored_shape.find("clock") != std::string::npos;
+  if (!chain.empty() && source.pixel_width > 0 && source.pixel_height > 0) {
     int width = source.pixel_width, height = source.pixel_height;
-    if (quarter) std::swap(width, height);
-    if (quarter || !crop.empty())
-      chain += "setsar=" + std::to_string(width) + "/" +
-               std::to_string(height) + ":max=100000,";
+    if ((o.rotation % 180 != 0) != stored_quarter) std::swap(width, height);
+    chain += "setsar=" + std::to_string(width) + "/" + std::to_string(height) +
+             ":max=100000,";
   }
   return chain;
 }
@@ -917,6 +942,16 @@ ProcessCommand chaptersProcess(const std::filesystem::path& ffmpeg,
            formatNumber(o.out_seconds - o.in_seconds), "-f", "ffmetadata", "-"}};
 }
 
+// Prints the start of an MP4 with the picture's track and nothing in it: FFmpeg's
+// own log names the angle of a turn but not whether the picture is mirrored.
+ProcessCommand storedTurnProcess(const std::filesystem::path& ffmpeg,
+                                 const EditOptions& o) {
+  return {ffmpeg,
+          {"-hide_banner", "-loglevel", "quiet", "-nostdin", "-t", "0.001", "-i",
+           pathArgument(o.input), "-map", "0:V:0", "-c", "copy", "-bsf:v",
+           "noise=drop=1", "-movflags", "empty_moov", "-f", "mp4", "pipe:1"}};
+}
+
 }  // namespace
 
 ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
@@ -959,6 +994,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   if (gpu)
     args.insert(args.end(), {"-threads", "1", "-hwaccel", "videotoolbox",
                              "-hwaccel_output_format", "videotoolbox_vld"});
+  // The turn is done by the filters below; the export must not ask for it again.
+  if (gpu && source.turned) args.insert(args.end(), {"-display_rotation", "0"});
   args.emplace_back("-i");
   args.push_back(pathArgument(o.input));
   const bool keeps_chapters = !copy && !gif && window > 0.0 && source.chapters &&
@@ -1648,6 +1685,12 @@ int runExport(const detail::CancellationFlag& cancellation,
     runProcessCommand(cancellation, inspectExportProcess(ffmpeg, options),
                       &printed);
     source = parseExportSource(printed);
+    if (source.gpu && source.turned && encodesOnGpu(options)) {
+      std::string header;
+      runProcessCommand(cancellation, storedTurnProcess(ffmpeg, options), &header);
+      if (const auto turn = storedTurnOnGpu(header)) source.stored_shape += *turn;
+      else source.gpu = false;
+    }
     if (encodes_sound) source.chapters = "";
     if (encodes_sound && options.out_seconds > options.in_seconds &&
         printed.find("\n  Chapters:") != std::string::npos &&

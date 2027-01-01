@@ -147,11 +147,34 @@ int main(int argc, char** argv) {
         "h264 (High), yuv420p(bottom coded first (swapped)), 9x9",
         "prores (HQ) (apch / 0x1), yuv422p10le(tv, progressive), 9x9", "mpeg4, yuv420p, 9x9"})
     expect(!described(other).gpu, std::string("not on the GPU: ") + other);
-  expect(!described("h264 (High), yuv420p(progressive), 9x9", turned).gpu,
-         "nor a picture the file turns, which FFmpeg leaves as it is there");
-  expect(!described("h264 (High), yuv420p(progressive), 9x9",
-                    "    Side data:\n      Frame Cropping: 80/80/40/40\n").gpu,
-         "nor one the file crops");
+  const auto phone = described("h264 (High), yuv420p(progressive), 9x9", turned);
+  expect(phone.gpu && phone.turned && !wide.turned, "a turn the file asks for is noticed");
+  expect(described("h264 (High), yuv420p(progressive), 9x9",
+                   "    Side data:\n      Frame Cropping: 80/82/40/40\n").stored_shape ==
+             "scale_vt=w=floor((iw-162)/2)*2:h=floor((ih-80)/2)*2,",
+         "a crop the file asks for is taken there too");
+  // The matrix of a track header, and what FFmpeg does for it in memory.
+  const auto stored = [](int a, int b, int c, int d, char version = 0) {
+    std::string header = std::string("moovtrak\0\0\0\\tkhd", 16) + version +
+                         std::string(version ? 51 : 39, '\0');
+    for (const int entry : {a, b, 0, c, d, 0, 0, 0, 1 << 14}) {
+      const auto value = static_cast<std::uint32_t>(entry) * (1U << 16);
+      for (const int shift : {24, 16, 8, 0}) header += static_cast<char>(value >> shift);
+    }
+    return wam::storedTurnOnGpu(header);
+  };
+  using Turn = std::optional<std::string>;
+  expect(stored(1, 0, 0, 1) == Turn("") && stored(-1, 0, 0, 1) == Turn("transpose_vt=hflip,") &&
+             stored(1, 0, 0, -1) == Turn("transpose_vt=vflip,") &&
+             stored(-1, 0, 0, -1) == Turn("transpose_vt=reversal,") &&
+             stored(0, 1, -1, 0) == Turn("transpose_vt=clock,") &&
+             stored(0, -1, 1, 0) == Turn("transpose_vt=cclock,") &&
+             stored(0, 1, 1, 0) == Turn("transpose_vt=cclock_flip,") &&
+             stored(0, -1, -1, 0, 1) == Turn("transpose_vt=clock_flip,"),
+         "the eight ways a picture can be stored");
+  expect(!stored(1, 1, -1, 1) && !stored(2, 0, 0, 1) && !wam::storedTurnOnGpu("tkhd") &&
+             !wam::storedTurnOnGpu(""),
+         "any other, and a header cut short, are not for the GPU");
   expect(!described("mjpeg, yuvj420p(pc), 300x300 (attached pic)",
                     "  Stream #0:1: Video: hevc (Main 10), yuv420p10le(tv), 9x9\n").gpu,
          "a cover is not the picture");
@@ -362,6 +385,16 @@ int main(int argc, char** argv) {
                           "setsar=45/64:max=100000,setpts="),
              "every edit has its filter there, and the turned pixels their shape: " + command);
     }
+    // A phone's picture, stored on its side: its own turn first, and told once.
+    source.turned = true;
+    source.stored_shape = "transpose_vt=clock,";
+    const std::string upright = line(wam::ExportFormat::Mp4H264);
+    expect(has(upright, "-display_rotation 0 -i ") &&
+               has(upright, ",transpose_vt=clock,transpose_vt=cclock,transpose_vt=vflip,crop=") &&
+               has(upright, "setsar=64/45:"),
+           "the file's turn comes before the one asked for: " + upright);
+    source.turned = false;
+    source.stored_shape.clear();
     // FFmpeg may never end when its video encoder is stopped by an output -t.
     edit.speed = 1.0;
     const std::string cut = line(wam::ExportFormat::Mp4H264);
