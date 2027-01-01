@@ -350,9 +350,8 @@ WalkStatus BlockWalk::next(mkw_event& out, std::span<mkw_frame> frames) noexcept
     Element child;
     if (const auto stop = readElement(window_, {at_, cluster_ ? cluster_->end : end_}, child)) return stop;
     if (cluster_ && cluster_->unknown_size && isAboveCluster(child.id)) cluster_.reset();
-    const std::uint64_t data = child.data.at;
     if (const auto stop = cluster_ ? step.clusterChild(child) : step.segmentChild(child)) return stop;
-    at_ = out.kind == MKW_CLUSTER ? data : child.data.end;
+    at_ = out.kind == MKW_CLUSTER ? child.data.at : child.data.end;
     if (out.kind != 0) return kOk;
   }
   return kEnd;

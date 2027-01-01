@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -67,6 +68,8 @@ class ReadWindow {
       if (const auto stop = fill(from, count)) return stop;
       from = cursor(from);
     }
+    // One load and one swap to the compiler, so that it puts this in its callers.
+    static_assert(std::endian::native == std::endian::little);
     std::memcpy(&word, bytes_.data() + (from.at - begin_), sizeof word);
     word = (word & 0x00FF00FF00FF00FFU) << 8U | (word >> 8U & 0x00FF00FF00FF00FFU);
     word = (word & 0x0000FFFF0000FFFFU) << 16U | (word >> 16U & 0x0000FFFF0000FFFFU);
@@ -90,8 +93,7 @@ class ReadWindow {
   std::array<std::uint8_t, kPage + 2 * kWord> bytes_;
 };
 
-// Borrows the reader for its life. Not to be moved while in use by a caller's
-// pointer; nothing in it has to be released.
+// Borrows the reader for its life. Nothing in it has to be released.
 class BlockWalk {
  public:
   BlockWalk(SeekableByteReader& reader, CancellationToken token, const mkw_limits& limits,
