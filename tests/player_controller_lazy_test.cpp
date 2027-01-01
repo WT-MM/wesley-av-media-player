@@ -226,6 +226,10 @@ int main(int argc, char **argv) {
     expect(controller.lastNotice().startsWith(QStringLiteral("This subtitle track is too large")),
            "a track cut short says so");
     expect(tracks.bitmapFrameAt(16.0).visible, "the captions before the cut are shown");
+    EXPECT(!tracks.rangeAt(16.0));
+    tracks.setActiveId(tracks.sources().front().id);
+    const auto shown = tracks.rangeAt(16.0);
+    expect(shown && shown->first <= 16.0 && shown->second > 16.0, "a picture caption can be looped");
   }
   {
     using namespace wam::media;
