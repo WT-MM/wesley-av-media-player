@@ -305,7 +305,7 @@ std::vector<Case> cases(const Damage& damage, std::uint64_t seed) {
     recipe.pesPerUnit = recipe.codec == MediaCodec::Mpeg2Video || i >= 9;
     recipe.delimiters = random.chance(1, 2);
     recipe.splitHeaders = damage.splitHeaders;
-    recipe.audioLate = random.chance(1, 4) ? 1.0 : 0;
+    recipe.audioLate = random.chance(1, 3) ? static_cast<double>(random.below(28)) / 10 : 0;
     if (random.chance(1, 4)) recipe.firstPts = kWrap - random.below(2 * kClock);
     Film film(recipe);
     if (damage.jump != 0) jump(film, damage.jump);

@@ -1097,7 +1097,7 @@ class LateSoundFile final : public SeekableByteReader {
   // `pictureBytes` and `ticks` per picture; `sound` is the picture that the
   // first of three audio PES packets follows, each of `audioFrames` frames.
   LateSoundFile(std::uint64_t pictures, std::size_t pictureBytes, std::uint64_t ticks,
-                std::uint64_t sound, int audioFrames)
+                std::uint64_t sound, int audioFrames, const Bytes& beforeFrames = {})
       : pictures_(pictures), ticks_(ticks), sound_(sound) {
     const auto section = [&](std::uint16_t pid, Bytes payload) {
       payload.insert(payload.begin(), octet(0));
@@ -1115,6 +1115,7 @@ class LateSoundFile final : public SeekableByteReader {
         0,0,3,0,0x10,0,0,3,3,0xc0,0xf1,0x83,0x19,0x60,
         0,0,0,1,0x68,0xef,0x8f,0xcb, 0,0,0,1,0x65,0x88,0x80,0x10});
     unit_.resize(pictureBytes, octet(0x55));
+    sounds_ = beforeFrames;
     for (int i = 0; i < audioFrames; ++i)
       append(sounds_, {0xff,0xf1,0x50,0x80,0x01,0x1f,0xfc,0});
     pictureSize_ = picture(0).size();
@@ -1205,6 +1206,13 @@ void testLateSoundIsFoundByTime() {
   expect(sound.asset && compareMediaTime(sound.asset->descriptor()->duration, MediaTime{92'670, 90'000}) ==
                             wam::media::MediaTimeOrder::Equal,
          "the film lasts until the last frame of its last audio PES ends");
+  // What is left of a frame from the PES before, with a header's look in it.
+  Bytes rest;
+  append(rest, {1, 2, 3, 0xff,0xf1,0x50,0x80,0x01,0x7f,0xfc, 4, 5, 6});
+  const auto within = prepare(std::make_shared<LateSoundFile>(27, 2'000, 3'000, 24, 3, rest));
+  expect(within.asset && compareMediaTime(within.asset->descriptor()->duration, MediaTime{92'670, 90'000}) ==
+                             wam::media::MediaTimeOrder::Equal,
+         "a header's look within a frame is not one more frame");
   // Six seconds is later than sound that is a little late.
   const auto never = std::make_shared<LateSoundFile>(200, 330'000, 9'000, 60, 3);
   const auto later = prepare(never);
