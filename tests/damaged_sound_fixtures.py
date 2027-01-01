@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""The same sound in many codecs: damaged_sound_fixtures.py <ffmpeg> <directory>."""
+"""The same sound in many codecs, next to a picture: damaged_sound_fixtures.py <ffmpeg> <directory>."""
 import subprocess
 import sys
 from pathlib import Path
 
 ffmpeg, root = sys.argv[1], Path(sys.argv[2])
 root.mkdir(parents=True, exist_ok=True)
-SOUND = ['-f', 'lavfi', '-i', 'aevalsrc=0.3*sin(2*PI*330*t)+0.01*random(0)|0.3*sin(2*PI*440*t)+0.01*random(1):s=48000:d=12:c=stereo']
+SOUND = ['-f', 'lavfi', '-i', 'aevalsrc=0.3*sin(2*PI*330*t)+0.01*random(0)|0.3*sin(2*PI*440*t)+0.01*random(1):s=48000:d=30:c=stereo']
+
+
+def run(*args):
+    subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-y', *args], check=True, stdin=subprocess.DEVNULL)
+
+
+picture = str(root / 'picture.mp4')
+run('-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=25:duration=30,format=yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '25', picture)
 
 
 def make(name, *codec):
-    subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-y', *SOUND, *codec, str(root / name)], check=True,
-                   stdin=subprocess.DEVNULL)
+    run('-i', picture, *SOUND, '-map', '0:v', '-map', '1:a', '-c:v', 'copy', *codec, str(root / name))
 
 
 make('aac.m4a', '-c:a', 'aac', '-b:a', '160k')

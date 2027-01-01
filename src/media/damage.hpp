@@ -90,7 +90,7 @@ class PictureDamage {
   [[nodiscard]] bool show(double begin, double end, bool key) noexcept {
     proven_ = true;
     if (waiting_ && key) {
-      const double still = std::max(0.0, begin - shownUntil_);
+      const double still = shownUntil_ == kNever ? 0 : std::max(0.0, begin - shownUntil_);
       credit_.missed(still);
       totals_.seconds += still;
     } else {

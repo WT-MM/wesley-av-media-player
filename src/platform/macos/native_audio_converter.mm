@@ -1858,6 +1858,10 @@ NativeAudioPumpResult NativeAudioConverter::pump(std::string *error) {
   if (silent) {
     state.silence_frames -= converted.producedFrames;
   } else if (converted.lost) {
+    if (!state.proven) {
+      state.failPump(error, "the first sound of the track cannot be decoded");
+      return NativeAudioPumpResult::Failed;
+    }
     if (!state.miss(cursorAfter, error)) return NativeAudioPumpResult::Failed;
   } else if (converted.producedFrames != 0) {
     state.proven = true;

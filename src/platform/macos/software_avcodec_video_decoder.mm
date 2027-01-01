@@ -275,10 +275,9 @@ VideoDecodeDrainProgress SoftwareAvcodecVideoDecoder::drainPresentation(std::uin
     s.fail("AvcodecSinkRejectedFrame"); s.latch("AvcodecSinkRejectedFrame",error);
     return VideoDecodeDrainProgress::Failed;
   }
-  if(!unusable) {
-    ++s.delivered;
-    if(!s.damage.show(span.begin,span.end,timing.keyFrame)) s.fail(kTooMuchDamage);
-  }
+  s.delivered+=!unusable;
+  const bool stays=unusable?s.damage.drop(span.begin,span.end,timing.keyFrame):s.damage.show(span.begin,span.end,timing.keyFrame);
+  if(!stays) s.fail(kTooMuchDamage);
   s.pending.reset(); s.published.store(false,std::memory_order_release);
   worker->retryOutput(); return VideoDecodeDrainProgress::Progress;
 }

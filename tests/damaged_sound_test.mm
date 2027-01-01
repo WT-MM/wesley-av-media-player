@@ -12,8 +12,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <random>
@@ -94,7 +97,7 @@ Sound play(const char* path, const Harm& harm) {
       lost = true;
       continue;
     }
-    sample->discontinuity = std::exchange(lost, false);
+    sample->discontinuity = std::exchange(lost, false) || sample->discontinuity;
     auto prepared = converter.prepare(*sample, &sound.error);
     if (prepared.result != NativeAudioSubmitResult::Accepted) return sound;
     REQUIRE(converter.commitPrepared(std::move(prepared.prepared), std::move(*sample)));
@@ -121,6 +124,26 @@ float largestStep(const std::vector<float>& pcm, std::size_t from, std::size_t t
   float step = 0;
   for (std::size_t i = std::max(from, kChannels); i < std::min(to, pcm.size()); ++i) step = std::max(step, std::abs(pcm[i] - pcm[i - kChannels]));
   return step;
+}
+
+// The file itself is damaged, far behind what its source reads to open it: a
+// Matroska Cluster that cannot be read costs its rest.
+void checkSpoiledFile(const std::string& path, const std::string& name, const Sound& truth) {
+  std::ifstream file(path, std::ios::binary);
+  std::string bytes((std::istreambuf_iterator<char>(file)), {});
+  std::mt19937 random(7);
+  const std::string spoiled = path + ".spoiled.mkv";
+  std::generate_n(bytes.begin() + static_cast<std::ptrdiff_t>(bytes.size() * 7 / 10), 3000, [&] { return static_cast<char>(random()); });
+  std::ofstream(spoiled, std::ios::binary) << bytes;
+  const Sound sound = play(spoiled.c_str(), [](std::size_t, MediaSample&) { return true; });
+  std::remove(spoiled.c_str());
+  std::cout << name << ", spoiled in the file: " << sound.damagedFrames * 1000 / truth.rate << " ms of silence " << sound.error << '\n';
+  expect(sound.error.empty() && sound.damagedFrames != 0, name + ": sound goes on behind a spoiled Cluster: " + sound.error);
+  expect(sound.pcm.size() == truth.pcm.size(), name + ": as long as without damage");
+  std::size_t different = 0;
+  const std::size_t tail = truth.pcm.size() * 95 / 100;
+  for (std::size_t i = tail; i < std::min(truth.pcm.size(), sound.pcm.size()); ++i) different += std::abs(sound.pcm[i] - truth.pcm[i]) > 0.02f;
+  expect(different == 0, name + ": and at its own time");
 }
 
 void check(const char* path) {
@@ -171,6 +194,7 @@ void check(const char* path) {
   }
 
   if (truth.piecewise) return;
+  if (name.ends_with(".mkv")) checkSpoiledFile(path, name, truth);
   // Everything after the first third is damaged.
   const std::size_t third = truth.starts.size() / 3;
   const Sound bad = play(path, [&](std::size_t index, MediaSample&) { return index < third || index + 1 == truth.starts.size(); });

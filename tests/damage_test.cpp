@@ -58,6 +58,9 @@ void aSeekStartsAnew() {
   damage.restart();
   expect(!damage.waiting() && damage.drop(10, 10.04, true), "a seek waits for nothing and has full credit");
   expect(damage.totals().pictures == 2, "the count goes on");
+  damage.restart();
+  damage.lose();
+  expect(damage.show(900, 900.04, true), "a loss before anything was shown is no still");
 }
 
 void theWrongDecoderIsNoDamage() {

@@ -151,6 +151,11 @@ NativeAudioBackendResult SoftwareAvcodecAudioBackend::convert(NativeAudioBackend
     s.given+=static_cast<std::int64_t>(s.slabFrames);
     std::copy_n(s.conversionSamples().data(),samples,output.data());result.producedFrames=s.slabFrames;
     s.filled.store(false,std::memory_order_release);s.worker->retryOutput();
+  } else if(s.worker->invalidPackets()!=0) {
+    // Nothing may ever come of what is older than all that the worker can hold:
+    // its queue, the packet in the decoder and the one that it gives out.
+    const auto held=std::int64_t(DecodeWorker::kPacketSlots+2)*s.configuration.input.framesPerPacket;
+    if(s.nextFrame-s.given>held) silence(s.nextFrame-held);
   }
   for(const auto& packet:input.packets) {
     if(packet.startOffset<0 || std::uint64_t(packet.startOffset)>input.bytes.size() ||
