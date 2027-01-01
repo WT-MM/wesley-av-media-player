@@ -42,7 +42,8 @@ GPU, and only the rectangles that change are drawn again.
   QML: the software renderer does not draw them.
 - Use `AppText`, not `Text`. macOS thickens the strokes of text drawn without the
   GPU, by 12 to 18 % in light mode and up to 45 % in dark; `qml/AppText.qml` asks
-  for a weight lighter by as much. Dialogs in Qt's own style keep Apple's weight.
+  for a weight lighter by as much. The subtitle is the exception, and so are
+  dialogs in Qt's own style.
 - Text edges (`Text.Outline` and the like) are one pixel wide, not one point. The
   subtitle draws its own (`edgeOffsets` in `qml/Main.qml`).
 - A fractional `QT_SCALE_FACTOR` leaves unpainted lines. No Mac display has one.

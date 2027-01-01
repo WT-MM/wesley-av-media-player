@@ -2192,7 +2192,9 @@ ApplicationWindow {
                 }
             }
 
-            AppText {
+            // Not an AppText: the scene graph drew text that has an edge heavier,
+            // which is what macOS's thickening gives too.
+            Text {
                 id: subtitleText
                 objectName: "subtitleText"
                 anchors.horizontalCenter: parent.horizontalCenter
