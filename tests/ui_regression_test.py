@@ -1858,7 +1858,7 @@ elif case == 'macos13':
         difference = sum(abs(x - y) for x, y in zip(new, old)) / len(new)
         check(sum(new) / len(new) > 40 and difference < 3, f'The same picture either way: {difference}')
     # HDR there stays with mpv; SDR the layer converts (4:2:2, turned, anamorphic) does not.
-    def clip(name, *options, source=['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30']):
+    def clip(name, *options, source=('-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30')):
         path = root / f'{name}.mov'
         subprocess.run([a.ffmpeg, '-v', 'error', '-y', *source, '-t', '4', '-an', *options, str(path)],
                        check=True, timeout=60)
