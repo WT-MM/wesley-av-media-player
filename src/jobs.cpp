@@ -805,6 +805,12 @@ std::string pictureRetime(double lead, double speed) {
 // full scale, which nobody can hear, keeps it off that path.
 constexpr char kNeverQuiteSilent[] = ",dcshift=shift=0.00001";
 
+// VideoToolbox takes -realtime 1 as leave to run at a third of its speed. At
+// full speed it uses both of its engines, which costs 5 to 15% in size. FFmpeg's
+// own interval is 12 pictures; a longer one wins that back and more, and a seek
+// in the exported file still lands within two seconds.
+constexpr char kKeyframeInterval[] = "48";
+
 // The Opus encoder takes these layouts and refuses others with as many
 // channels, such as the 5.1(side) every AC-3 film has.
 constexpr char kOpusLayouts[] = ",aformat=channel_layouts=7.1|5.1|stereo|mono";
@@ -955,8 +961,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   switch (o.format) {
     case ExportFormat::Mp4Hevc:
       args.insert(args.end(), {"-c:v", "hevc_videotoolbox", "-allow_sw", "1",
-                               "-realtime", "1", "-q:v", "65", "-pix_fmt",
-                               "yuv420p",
+                               "-q:v", "65", "-g", kKeyframeInterval,
+                               "-pix_fmt", "yuv420p",
                                // Apple's players refuse the `hev1` sample
                                // entry FFmpeg writes by default; `hvc1` is the
                                // tag QuickTime, Safari and Photos accept.
@@ -977,8 +983,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
       // an MKV RE-ENCODE. Same video settings as the default preset; Matroska
       // takes AAC happily and has no faststart concept.
       args.insert(args.end(), {"-c:v", "h264_videotoolbox", "-allow_sw", "1",
-                               "-realtime", "1", "-q:v", "65", "-pix_fmt",
-                               "yuv420p"});
+                               "-q:v", "65", "-g", kKeyframeInterval,
+                               "-pix_fmt", "yuv420p"});
       args.insert(args.end(), {"-c:a", "aac", "-b:a", "192k"});
       break;
     case ExportFormat::Gif:
@@ -988,8 +994,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
       // VideoToolbox permits software encoding too, keeping both preferences
       // available with the LGPL macOS media closure.
       args.insert(args.end(), {"-c:v", "h264_videotoolbox", "-allow_sw", "1",
-                               "-realtime", "1", "-q:v", "65", "-pix_fmt",
-                               "yuv420p"});
+                               "-q:v", "65", "-g", kKeyframeInterval,
+                               "-pix_fmt", "yuv420p"});
 #else
       args.insert(args.end(), {"-c:v", "libx264", "-preset", "veryfast",
                                "-crf", "18", "-pix_fmt", "yuv420p"});

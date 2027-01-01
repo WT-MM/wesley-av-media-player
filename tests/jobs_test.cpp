@@ -188,8 +188,8 @@ int main(int argc, char** argv) {
         "-filter:a", "aresample=async=1:first_pts=0,atrim=end=6,atempo=2,dcshift=shift=0.00001",
         "-t", "3", "-map_chapters", "-1",
 #ifdef __APPLE__
-        "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-realtime", "1",
-        "-q:v", "65", "-pix_fmt", "yuv420p",
+        "-c:v", "h264_videotoolbox", "-allow_sw", "1",
+        "-q:v", "65", "-g", "48", "-pix_fmt", "yuv420p",
 #else
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
         "-pix_fmt", "yuv420p",
@@ -243,6 +243,13 @@ int main(int argc, char** argv) {
     expect(contains(hevc_command, "hevc_videotoolbox") &&
                contains(hevc_command, "hvc1"),
            "HEVC exports are tagged hvc1, not FFmpeg's default hev1");
+    // It halves the encoder's speed or worse, and FFmpeg's 12 pictures between
+    // keyframes make the file larger.
+    wam::EditOptions mkv = baseline;
+    mkv.format = ExportFormat::MkvCopy;
+    for (const auto& command : {process, hevc_command, wam::buildExportProcess("ffmpeg", mkv)})
+      expect(!contains(command, "-realtime"), "no export is held to real time");
+    expect(contains(hevc_command, "48"), "HEVC keyframes are two seconds of film apart");
 
     // VP9 needs -b:v 0 or the CRF is ignored and libvpx uses a very low
     // default bitrate instead.
