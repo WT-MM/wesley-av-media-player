@@ -74,6 +74,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
       require(count < want.size(), "more units");
       const RefUnit& right = want[count++];
       if (std::getenv("SAY") != nullptr) {
+        std::printf("%zu: holed %d for %d, after a loss %d for %d\n", count - 1, unit.holed, right.holed, unit.afterLoss, right.afterLoss);
         std::printf("%zu: pts %lld for %lld, dts %lld for %lld, %zu bytes for %zu, pes %llu for %llu\n", count - 1,
                     static_cast<long long>(unit.pts.value_or(-1)), static_cast<long long>(right.pts.value_or(-1)), static_cast<long long>(unit.dts),
                     static_cast<long long>(right.dts), ts::decoderBytes(unit.bytes, unit.nals), right.bytes.size(),

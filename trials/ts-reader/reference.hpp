@@ -107,9 +107,9 @@ class Reference {
       if (all.empty()) return;
       Pes& pes = all.back();
       ts::PesHeader header{};
-      pes.judged = raw.back().size();
-      for (std::size_t n = 1; n < shares.back().size(); ++n) {
-        const std::size_t sofar = shares.back()[n].first;
+      pes.judged = std::numeric_limits<std::size_t>::max();
+      for (std::size_t n = 1; n <= shares.back().size(); ++n) {
+        const std::size_t sofar = n < shares.back().size() ? shares.back()[n].first : raw.back().size();
         if (ts::decodePesHeader(std::span(raw.back()).first(std::min<std::size_t>(sofar, 264)), header) == ts::PesStatus::Incomplete) continue;
         pes.judged = sofar;
         break;

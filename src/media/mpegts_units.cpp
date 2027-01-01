@@ -396,7 +396,7 @@ bool UnitReader::give(std::size_t end, Unit& unit) {
   given_ = end;
   endNal(end);
   open_ = false;
-  if (doubtful_) return false;
+  if (doubtful_ || (cutsPictures() && nals_.empty())) return false;
   const auto bytes = held().first(end);
   unit = {unitPts_, unitDts_, pesOffset_, pesSkip_, randomAccess_, false, false, false, bytes, {}};
   for (const std::uint64_t at : losses_) {
@@ -412,7 +412,7 @@ bool UnitReader::give(std::size_t end, Unit& unit) {
     unit.keyFrame |= intra_;
     unit.cold = intra_ && sets;
     unit.nals = nals_;
-    return !nals_.empty();
+    return true;
   }
   // The file ends in the middle of it. If another PES has begun since, this one
   // only has a hole.
