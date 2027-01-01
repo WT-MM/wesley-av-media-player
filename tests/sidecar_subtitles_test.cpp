@@ -114,7 +114,17 @@ int main(int argc, char **argv) {
     };
     const std::string cue = "1\n00:00:00,000 --> 00:00:10,000\nHello\n\n";
     std::ofstream(folder / "plain.srt") << cue;
-    expect(loads(folder / "plain.srt"), "an ordinary file loads");
+    QString notice;
+    QObject::connect(&sources, &wam::qt::SubtitleSources::loadNotice,
+                     [&notice](const QString &text) { notice = text; });
+    expect(loads(folder / "plain.srt") && notice.isEmpty(), "an ordinary file loads");
+    {
+      std::ofstream many(folder / "many.srt");
+      for (std::size_t i = 0; i <= wam::media::subtitles::kMaximumCues; ++i)
+        many << cue;
+    }
+    expect(loads(folder / "many.srt") && notice.contains(QStringLiteral("too large")),
+           "text past the cue limit says that it is cut short");
     std::ofstream(folder / "large.srt") << cue;
     fs::resize_file(folder / "large.srt", 16 * 1024 * 1024 + 1);
     expect(!loads(folder / "large.srt") && error.contains(QStringLiteral("too large")),

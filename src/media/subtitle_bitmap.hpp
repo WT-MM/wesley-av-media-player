@@ -78,6 +78,9 @@ struct BitmapCue {
   // PGS composition-object forced flag / VobSub forced-display. Drives the
   // forced-subtitle policy.
   bool forced{false};
+  // The latest end of this cue and every cue before it in its track, set by
+  // finalizeBitmapCues so that a lookup knows where to stop.
+  std::int64_t latestEndNanoseconds{0};
 
   [[nodiscard]] bool covers(std::int64_t t) const noexcept {
     return t >= startNanoseconds && t < endNanoseconds;
@@ -104,13 +107,22 @@ struct BitmapSubtitleContent {
 
 // Bounds, mirroring subtitle_text.hpp's. A track exceeding either is truncated
 // at the limit rather than refused.
-inline constexpr std::size_t kMaximumBitmapCues{16'384};
+//
+// A caption that fades is a cue per step: three thousand captions of fourteen
+// steps, a four-hour film, are 42,000 cues. A cue is 1.1 KB without its
+// picture, so a full track is 71 MB.
+inline constexpr std::size_t kMaximumBitmapCues{65'536};
 // Total decoded index-plane bytes retained for one track, across every PGS
 // epoch; a shared picture counts once. A dense three-hour PGS track is ~3000
 // pictures * 100 KiB = 300 MiB, so this bound is real.
 inline constexpr std::size_t kMaximumBitmapIndexBytes{512U * 1024U * 1024U};
 // One cue's pixel count. 4096x2160 is beyond any real presentation graphic.
 inline constexpr std::size_t kMaximumBitmapPixels{4096U * 2160U};
+// Pixels drawn for one track, counting a picture each time it is drawn: a few
+// bytes can ask for the same one again. This bounds the time a track takes, and
+// leaves room for kMaximumBitmapCues pictures of full HD.
+inline constexpr std::uint64_t kMaximumBitmapDrawnPixels{
+    std::uint64_t{16'384} * kMaximumBitmapPixels};
 // Longest duration a cue may claim from its own payload. Both formats can
 // encode "no stop" as a maximal delay -- a VobSub stop delay of 0xFFFF is 745
 // seconds -- and a caption stuck on screen for twelve minutes is worse than one
@@ -159,7 +171,7 @@ void finalizeBitmapCues(std::vector<BitmapCue>* cues);
 
 // Indices of every cue covering `t`, written to `out` (cleared first). Unlike text cues, more
 // than one bitmap cue can be on screen at once, so this returns a set rather
-// than a single index. Cues must be sorted by start.
+// than a single index. Cues must come from finalizeBitmapCues.
 void bitmapCuesAt(const std::vector<BitmapCue>& cues, std::int64_t t,
                   std::vector<std::size_t>* out);
 

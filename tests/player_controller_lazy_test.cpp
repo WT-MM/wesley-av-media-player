@@ -204,19 +204,25 @@ int main(int argc, char **argv) {
     const QByteArray caption = composition("80") +
         QByteArray::fromHex("14000c" "0000" "01eb8080ff" "0252f05aff"
                             "150013" "0000" "00" "c0" "00000c" "00020002" "0101000001010000") + end;
-    QByteArray cluster = QByteArray::fromHex("e78100");
-    for (std::size_t i = 0; i <= wam::media::subtitles::kMaximumBitmapCues; ++i) {
-      QByteArray time(2, '\0');
-      qToBigEndian<qint16>(qint16(i), time.data());
-      cluster += element("a3", QByteArray::fromHex("82") + time + QByteArray::fromHex("80") +
-                                   (i == 0 ? caption : composition("00") + end));
+    QByteArray clusters;
+    for (std::size_t i = 0; i <= wam::media::subtitles::kMaximumBitmapCues;) {
+      QByteArray start(4, '\0');
+      qToBigEndian<quint32>(quint32(i), start.data());
+      QByteArray cluster = QByteArray::fromHex("e784") + start;
+      for (qint16 into = 0; into < 30'000 && i <= wam::media::subtitles::kMaximumBitmapCues; ++into, ++i) {
+        QByteArray time(2, '\0');
+        qToBigEndian<qint16>(into, time.data());
+        cluster += element("a3", QByteArray::fromHex("82") + time + QByteArray::fromHex("80") +
+                                     (i == 0 ? caption : composition("00") + end));
+      }
+      clusters += element("1f43b675", cluster);
     }
     wam::qt::SubtitleSources::Source source;
     source.matroskaTrack = 2;
     source.bitmapCodec = wam::media::subtitles::BitmapCodec::HdmvPgs;
     source.filePath = std::filesystem::path(dir.path().toStdString()) / "long.mkv";
     const QByteArray file = drawable.first(40) +
-        element("18538067", drawable.sliced(46, 66) + element("1f43b675", cluster));
+        element("18538067", drawable.sliced(46, 66) + clusters);
     std::ofstream(source.filePath, std::ios::binary).write(file.constData(), file.size());
     wam::qt::PlayerController controller;
     auto &tracks = wam::qt::PlayerControllerTestAccess::subtitles(controller);
@@ -225,7 +231,7 @@ int main(int argc, char **argv) {
     expect(processEventsUntil([&tracks] { return !tracks.loading(); }), "the long PGS track loads");
     expect(controller.lastNotice().startsWith(QStringLiteral("This subtitle track is too large")),
            "a track cut short says so");
-    expect(tracks.bitmapFrameAt(16.0).visible, "the captions before the cut are shown");
+    expect(tracks.bitmapFrameAt(65.0).visible, "the captions before the cut are shown");
   }
   {
     using namespace wam::media;

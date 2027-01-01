@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "support/ebml_builder.hpp"
 #include "support/expect.hpp"
 
 namespace {
@@ -567,6 +568,165 @@ void testHeaderPassStaysOutOfClusters() {
          "the cue load does read inside Clusters, unlike the header pass");
 }
 
+// A film with one video track and one subtitle track, and one caption in its
+// first and its last Cluster.
+struct FilmShape {
+  std::size_t clusters{2};
+  std::size_t videoBlocksPerCluster{1};
+  bool unknownClusterSizes{false};
+  std::size_t cuePointsBeforeClusters{0};
+  // A Block of this size follows the first caption.
+  std::size_t hugeCaptionBytes{0};
+  std::string_view codec{"S_TEXT/UTF8"};
+  Bytes caption{std::byte{'H'}, std::byte{'i'}};
+};
+
+Bytes film(const FilmShape& shape) {
+  const auto track = [](std::uint64_t number, std::uint64_t type,
+                        std::string_view codec, const Bytes& more) {
+    Bytes entry = uintElement(0xD7, number);
+    append(entry, uintElement(0x73C5, number));
+    append(entry, uintElement(0x83, type));
+    append(entry, asciiElement(0x86, codec));
+    append(entry, more);
+    return element(0xAE, entry);
+  };
+  Bytes size = uintElement(0xB0, 64);
+  append(size, uintElement(0xBA, 48));
+  Bytes tracks = track(1, 1, "V_MPEG4/ISO/AVC", element(0xE0, size));
+  append(tracks, track(2, 0x11, shape.codec, {}));
+
+  Bytes segment = element(0x1549A966, uintElement(0x2AD7B1, 1'000'000));
+  append(segment, element(0x1654AE6B, tracks));
+
+  const auto captionGroup = [](const Bytes& caption) {
+    Bytes block{std::byte{0x82}, std::byte{0}, std::byte{0}, std::byte{0}};
+    append(block, caption);
+    Bytes group = element(0xA1, block);
+    append(group, uintElement(0x9B, 1'000));
+    return element(0xA0, group);
+  };
+  Bytes clusters;
+  std::uint64_t secondCluster = 0;
+  for (std::size_t index = 0; index < shape.clusters; ++index) {
+    Bytes body = uintElement(0xE7, index * 5'000);
+    for (std::size_t i = 0; i < shape.videoBlocksPerCluster; ++i)
+      append(body, element(0xA3, {std::byte{0x81}, std::byte{0}, std::byte{0},
+                                  std::byte{0}, std::byte{0}}));
+    if (index == 0 || index + 1 == shape.clusters)
+      append(body, captionGroup(shape.caption));
+    if (index == 0 && shape.hugeCaptionBytes != 0)
+      append(body, captionGroup(Bytes(shape.hugeCaptionBytes, std::byte{'x'})));
+    if (index == 1)
+      secondCluster = clusters.size();
+    if (shape.unknownClusterSizes) {
+      appendId(clusters, 0x1F43B675);
+      clusters.push_back(std::byte{0xFF});
+      append(clusters, body);
+    } else {
+      append(clusters, element(0x1F43B675, body));
+    }
+  }
+  if (shape.cuePointsBeforeClusters != 0) {
+    // One size for every CuePoint, so that the offset they state is known.
+    const auto cues = [&](std::uint64_t position) {
+      Bytes points;
+      for (std::size_t i = 0; i < shape.cuePointsBeforeClusters; ++i) {
+        Bytes time;
+        for (int shift = 24; shift >= 0; shift -= 8)
+          time.push_back(static_cast<std::byte>(i >> shift));
+        Bytes where = uintElement(0xF7, 1);
+        Bytes offset;
+        for (int shift = 24; shift >= 0; shift -= 8)
+          offset.push_back(static_cast<std::byte>(position >> shift));
+        append(where, element(0xF1, offset));
+        Bytes point = element(0xB3, time);
+        append(point, element(0xB7, where));
+        append(points, element(0xBB, point));
+      }
+      return element(0x1C53BB6B, points);
+    };
+    append(segment, cues(segment.size() + cues(0).size() + secondCluster));
+  }
+  append(segment, clusters);
+  // Chapters last, where an editor that adds them later puts them.
+  Bytes atom = uintElement(0x73C4, 1);
+  append(atom, uintElement(0x91, 0));
+  append(segment, element(0x1043A770, element(0x45B9, element(0xB6, atom))));
+  Bytes file = ebmlHeader();
+  append(file, element(0x18538067, segment));
+  return file;
+}
+
+std::span<const unsigned char> octets(const Bytes& bytes) {
+  return {reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size()};
+}
+
+void testLongFilmKeepsItsLastLine() {
+  // The parser once visited at most a million elements, whatever the file:
+  // the subtitles of a film with three AAC tracks stopped after an hour and
+  // forty minutes, and the load said that all was well.
+  for (const bool unknown : {false, true}) {
+    const TemporaryFile file(octets(film({.clusters = 101,
+                                          .videoBlocksPerCluster = 10'000,
+                                          .unknownClusterSizes = unknown})));
+    const SubtitleTrackInventory inventory =
+        inspectMatroskaSubtitleTracks(file.path());
+    expect(inventory.valid && inventory.tracks.size() == 1,
+           "a long film lists its subtitle track");
+    const SubtitleTrackLoad load = loadMatroskaSubtitleTrack(
+        file.path(), 2, subtitles::TextCodec::SubRip);
+    expect(load.ok && !load.truncated && load.cues.size() == 2 &&
+               load.cues.back().startNanoseconds == 500 * kSecond,
+           "a long film keeps the line past its millionth Block");
+    const chapters::ChapterLoad chapters = loadMatroskaChapters(file.path());
+    expect(chapters.ok && chapters.chapters.size() == 1,
+           "a long film keeps the chapters past its millionth Block");
+  }
+}
+
+void testSubtitlesDoNotNeedTheCues() {
+  // A file of nothing but key frames has one CuePoint for each, and the
+  // parser takes 65,536 of them. No caption and no chapter needs any.
+  const TemporaryFile file(
+      octets(film({.cuePointsBeforeClusters = 65'537})));
+  expect(inspectMatroskaSubtitleTracks(file.path()).tracks.size() == 1,
+         "a file with very many CuePoints lists its subtitle track");
+  const SubtitleTrackLoad load = loadMatroskaSubtitleTrack(
+      file.path(), 2, subtitles::TextCodec::SubRip);
+  expect(load.ok && !load.truncated && load.cues.size() == 2,
+         "a file with very many CuePoints loads its lines");
+  expect(loadMatroskaChapters(file.path()).chapters.size() == 1,
+         "a file with very many CuePoints loads its chapters");
+}
+
+void testReachedLimitIsReported() {
+  // A Block over the size limit ends the walk. The captions before it are
+  // kept, and the load has to say that later ones are missing.
+  const TemporaryFile text(octets(film({.hugeCaptionBytes = 64U * 1024U + 1U})));
+  const SubtitleTrackLoad lines = loadMatroskaSubtitleTrack(
+      text.path(), 2, subtitles::TextCodec::SubRip);
+  expect(lines.ok && lines.truncated && lines.cues.size() == 1,
+         "a text track cut at a limit says so");
+
+  // One white 2x2 picture: composition, palette, object, end.
+  Bytes picture;
+  for (const int octet :
+       {0x16, 0, 19, 0, 100, 0, 50, 0x10, 0, 0, 0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x14, 0, 7, 0, 0, 1, 235, 128, 128, 255,
+        0x15, 0, 19, 0, 0, 0, 0xC0, 0, 0, 12, 0, 2, 0, 2, 1, 1, 0, 0, 1, 1, 0, 0,
+        0x80, 0, 0})
+    picture.push_back(static_cast<std::byte>(octet));
+  const TemporaryFile bitmap(octets(film({.hugeCaptionBytes = 1024U * 1024U + 1U,
+                                          .codec = "S_HDMV/PGS",
+                                          .caption = picture})));
+  const BitmapSubtitleTrackLoad pictures = loadMatroskaBitmapSubtitleTrack(
+      bitmap.path(), 2, subtitles::BitmapCodec::HdmvPgs);
+  expect(pictures.ok && pictures.content.truncated &&
+             pictures.content.cues.size() == 1,
+         "a bitmap track cut at a limit says so");
+}
+
 }  // namespace
 
 int main() {
@@ -578,6 +738,9 @@ int main() {
   testMissingAndMalformedFiles();
   testCancellation();
   testHeaderPassStaysOutOfClusters();
+  testLongFilmKeepsItsLastLine();
+  testSubtitlesDoNotNeedTheCues();
+  testReachedLimitIsReported();
   if (failures != 0) {
     std::cerr << failures << " Matroska subtitle test(s) failed\n";
     return EXIT_FAILURE;

@@ -24,10 +24,9 @@ constexpr std::size_t kMaximumSubtitleBlockBytes{64U * 1024U};
 // own u16 size field, so 1 MiB is generous for both while still bounding what a
 // malformed file can make us allocate per Block.
 constexpr std::size_t kMaximumBitmapBlockBytes{1024U * 1024U};
-// Blocks read from one bitmap track. PGS uses two display sets per caption, so
-// this admits ~16k captions -- more than any feature film -- and stops a
-// pathological file from being walked forever.
-constexpr std::size_t kMaximumBitmapBlocks{32'768};
+// Blocks read from one bitmap track. A fading caption is a Block per step, as
+// it is a cue per step.
+constexpr std::size_t kMaximumBitmapBlocks{subtitles::kMaximumBitmapCues};
 
 // Latest block time admitted, ~73 years. Deliberately far below INT64_MAX so
 // that start + duration, and the decoders' later small offsets, cannot
@@ -394,6 +393,8 @@ SubtitleTrackInventory inspectMatroskaSubtitleTracks(
   // probe: no Cluster is descended into, so cost is O(header), not O(file).
   options.visitClusterBlocks = false;
   options.scanClusterMetadata = false;
+  options.visitCues = false;
+  options.maximumElements = ParseOptions::kMinimumElementBudget;
 
   HeaderVisitor visitor(*reader);
   const ParseOutcome outcome =
@@ -446,6 +447,8 @@ SubtitleTrackLoad loadMatroskaSubtitleTrack(SeekableByteReader& fileReader,
   ParseOptions headerOptions;
   headerOptions.visitClusterBlocks = false;
   headerOptions.scanClusterMetadata = false;
+  headerOptions.visitCues = false;
+  headerOptions.maximumElements = ParseOptions::kMinimumElementBudget;
   HeaderVisitor headerVisitor(*reader);
   const ParseOutcome headerOutcome =
       parseDocument(*reader, headerVisitor, headerOptions, cancellation);
@@ -459,7 +462,9 @@ SubtitleTrackLoad loadMatroskaSubtitleTrack(SeekableByteReader& fileReader,
   }
 
   std::vector<TrackConstraint> constraints;
+  std::optional<WindowedReader> blocks;
   try {
+    blocks.emplace(fileReader, kHeaderWalkPageBytes, true);
     constraints.reserve(headerVisitor.shapes.size());
     for (const TrackShape& shape : headerVisitor.shapes) {
       TrackConstraint constraint;
@@ -478,18 +483,21 @@ SubtitleTrackLoad loadMatroskaSubtitleTrack(SeekableByteReader& fileReader,
   ParseOptions options;
   options.visitClusterBlocks = true;
   options.scanClusterMetadata = true;
+  options.visitCues = false;
   options.trackConstraints = constraints;
   options.maximumBlockBytes = kMaximumSubtitleBlockBytes;
 
-  CueVisitor visitor(*reader, trackNumber, codec);
+  CueVisitor visitor(*blocks, trackNumber, codec);
   const ParseOutcome outcome =
-      parseDocument(*reader, visitor, options, cancellation);
+      parseDocument(*blocks, visitor, options, cancellation);
   if (cancellation.cancelled()) {
     load.cancelled = true;
     return load;
   }
   load.skippedWithoutDuration = visitor.skippedWithoutDuration;
-  load.truncated = visitor.truncated;
+  // A walk that a limit ended has not seen the later Blocks.
+  load.truncated = visitor.truncated ||
+                   outcome.status == ParseStatus::LimitExceeded;
   if (visitor.readFailed || visitor.allocationFailure) {
     load.error = "the subtitle track could not be read";
     return load;
@@ -544,6 +552,8 @@ BitmapSubtitleTrackLoad loadMatroskaBitmapSubtitleTrack(
   ParseOptions headerOptions;
   headerOptions.visitClusterBlocks = false;
   headerOptions.scanClusterMetadata = false;
+  headerOptions.visitCues = false;
+  headerOptions.maximumElements = ParseOptions::kMinimumElementBudget;
   HeaderVisitor headerVisitor(*reader);
   headerVisitor.codecPrivateTrackNumber = trackNumber;
   const ParseOutcome headerOutcome =
@@ -559,7 +569,9 @@ BitmapSubtitleTrackLoad loadMatroskaBitmapSubtitleTrack(
 
   std::string codecPrivate;
   std::vector<TrackConstraint> constraints;
+  std::optional<WindowedReader> blocks;
   try {
+    blocks.emplace(fileReader, kHeaderWalkPageBytes, true);
     codecPrivate = headerVisitor.readCodecPrivate();
     constraints.reserve(headerVisitor.shapes.size());
     for (const TrackShape& shape : headerVisitor.shapes) {
@@ -579,12 +591,13 @@ BitmapSubtitleTrackLoad loadMatroskaBitmapSubtitleTrack(
   ParseOptions options;
   options.visitClusterBlocks = true;
   options.scanClusterMetadata = true;
+  options.visitCues = false;
   options.trackConstraints = constraints;
   options.maximumBlockBytes = kMaximumBitmapBlockBytes;
 
-  BitmapCueVisitor visitor(*reader, trackNumber, codec, codecPrivate);
+  BitmapCueVisitor visitor(*blocks, trackNumber, codec, codecPrivate);
   const ParseOutcome outcome =
-      parseDocument(*reader, visitor, options, cancellation);
+      parseDocument(*blocks, visitor, options, cancellation);
   if (cancellation.cancelled()) {
     load.cancelled = true;
     return load;
@@ -594,6 +607,7 @@ BitmapSubtitleTrackLoad loadMatroskaBitmapSubtitleTrack(
     return load;
   }
   try {
+    visitor.truncated |= outcome.status == ParseStatus::LimitExceeded;
     load.content = visitor.finish();
   } catch (...) {
     load.error = "out of memory while decoding the subtitle track";
@@ -644,12 +658,20 @@ chapters::ChapterLoad loadMatroskaChapters(
   return load;
 }
 
-chapters::ChapterLoad loadMatroskaChapters(SeekableByteReader& reader,
+chapters::ChapterLoad loadMatroskaChapters(SeekableByteReader& fileReader,
                                            CancellationToken cancellation) noexcept {
   chapters::ChapterLoad load;
+  std::optional<WindowedReader> window;
+  try {
+    window.emplace(fileReader, kHeaderWalkPageBytes, true);
+  } catch (...) {
+    return load;
+  }
+  SeekableByteReader& reader = *window;
   ParseOptions options;
   options.visitClusterBlocks = false;
   options.scanClusterMetadata = false;
+  options.visitCues = false;
   options.collectChapterAtoms = true;
   ChapterVisitor visitor;
   const ParseOutcome outcome =

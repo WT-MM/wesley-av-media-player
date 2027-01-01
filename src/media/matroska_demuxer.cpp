@@ -385,9 +385,6 @@ inline constexpr std::uint64_t kMaximumAudioPrimingAccessUnits{64};
 // tail trim is only representable when it is found, so this bound is a
 // fall-back-to-mpv threshold rather than a heuristic.
 inline constexpr std::size_t kOpusTailProbeClusters{8};
-// The arm64 macOS VM page. A smaller page elsewhere only means a header walk
-// reads up to this much around each header instead of one page.
-inline constexpr std::size_t kHeaderWalkPageBytes{16U * 1024U};
 
 [[nodiscard]] bool aacProjectionOnGrid(
     const std::optional<AacTickGridProjection>& projection,
@@ -1196,61 +1193,6 @@ struct OpusPacketGridProbe {
   std::uint16_t penultimateBlockFrameCount{0};
   std::int64_t penultimateDiscardPaddingNanoseconds{0};
   bool found{false};
-};
-
-// Serves a whole-file walk from one sequential window instead of a pread per
-// Block header and payload byte: the walk visits every Block of every track in
-// file order. Reads larger than the window go straight to the file.
-//
-// `pageAligned` is for walks that read only headers and skip the payloads
-// between them: the window is then the aligned page holding the request, which
-// the kernel faults in whole for a one-byte pread anyway, so the walk touches
-// exactly the pages it touched unbuffered. A request straddling two pages goes
-// straight to the file.
-class WindowedReader final : public SeekableByteReader {
- public:
-  explicit WindowedReader(SeekableByteReader& file,
-                          std::size_t windowBytes = 1U << 20U,
-                          bool pageAligned = false)
-      : file_(file), window_(windowBytes), pageAligned_(pageAligned) {}
-  [[nodiscard]] std::uint64_t size() const noexcept override {
-    return file_.size();
-  }
-  [[nodiscard]] bool readAt(std::uint64_t offset,
-                            std::span<std::byte> destination) noexcept override {
-    if (destination.size() > window_.size()) {
-      return file_.readAt(offset, destination);
-    }
-    if (offset < start_ || offset - start_ > length_ ||
-        destination.size() > length_ - (offset - start_)) {
-      const std::uint64_t size = file_.size();
-      if (offset > size || destination.size() > size - offset) {
-        return false;
-      }
-      const std::uint64_t start =
-          pageAligned_ ? offset - offset % window_.size() : offset;
-      if (destination.size() > window_.size() - (offset - start)) {
-        return file_.readAt(offset, destination);
-      }
-      length_ = static_cast<std::size_t>(
-          std::min<std::uint64_t>(window_.size(), size - start));
-      start_ = start;
-      if (!file_.readAt(start, std::span(window_).first(length_))) {
-        length_ = 0;
-        return false;
-      }
-    }
-    std::copy_n(window_.begin() + static_cast<std::ptrdiff_t>(offset - start_),
-                destination.size(), destination.begin());
-    return true;
-  }
-
- private:
-  SeekableByteReader& file_;
-  std::vector<std::byte> window_;
-  bool pageAligned_;
-  std::uint64_t start_{0};
-  std::size_t length_{0};
 };
 
 // Visits every Block belonging to one track inside one cluster. Shared by the

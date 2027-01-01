@@ -123,7 +123,14 @@ struct ParseOptions {
   static constexpr std::size_t kHardMaximumCueTrackPositionsPerPoint{64};
   static constexpr std::size_t kHardMaximumCues{65'536};
   static constexpr std::size_t kHardMaximumSeekEntries{4'096};
-  static constexpr std::size_t kHardMaximumElements{1'000'000};
+  // One parse may visit an element for every two bytes of the file, which is
+  // the least an element takes. An intact file never needs that many, however
+  // long it is: its Blocks take seven bytes and more, and are walked three
+  // times at most. It keeps a hostile file, whose Cues may ask for the same
+  // Cluster again and again, linear in its size. The ceiling is a day at 1,000
+  // Blocks a second, walked three times.
+  static constexpr std::size_t kMinimumElementBudget{1'000'000};
+  static constexpr std::size_t kHardMaximumElements{256'000'000};
   static constexpr std::uint64_t kHardMaximumEncodedBlockBytes{
       512ULL * 1024ULL * 1024ULL};
   static constexpr std::uint32_t kHardMaximumDocuments{4};
@@ -151,7 +158,8 @@ struct ParseOptions {
       kHardMaximumCueTrackPositionsPerPoint};
   std::size_t maximumCues{kHardMaximumCues};
   std::size_t maximumSeekEntries{kHardMaximumSeekEntries};
-  std::size_t maximumElements{kHardMaximumElements};
+  // Zero asks for the whole budget of the file.
+  std::size_t maximumElements{0};
   std::uint32_t maximumDocuments{kHardMaximumDocuments};
   // Targeted Cluster callers supply the constraints collected from Tracks.
   // Full-document parsing populates the same fixed table internally.
@@ -178,6 +186,9 @@ struct ParseOptions {
   // Default true: a caller that has not said which tracks it will read gets
   // every cue proven.
   bool proveUnselectedTrackCues{true};
+  // False skips the Cues element like any other the caller has no use for, so
+  // that neither its faults nor its size end the walk.
+  bool visitCues{true};
   // Collect ChapterFeatures::atoms (the chapter reader; the demuxer only
   // needs the ordered/linked refusal facts and leaves this off).
   bool collectChapterAtoms{false};

@@ -25,6 +25,10 @@ constexpr std::int64_t kNanosecondsPerSecond = 1'000'000'000;
 // disk image) is refused instead of read into memory.
 constexpr qint64 kMaximumSubtitleFileBytes = 16LL * 1024LL * 1024LL;
 
+QString tooLargeNotice() {
+  return QStringLiteral("This subtitle track is too large. Later captions will not appear.");
+}
+
 QString originName(SubtitleSources::Origin origin) {
   switch (origin) {
     case SubtitleSources::Origin::Embedded:
@@ -399,6 +403,7 @@ static media::matroska::SubtitleTrackLoad readSidecar(const std::filesystem::pat
   load.ok = !parsed.cues.empty();
   load.error = parsed.error.empty() ? "That file contains no subtitles." : parsed.error;
   load.cues = std::move(parsed.cues);
+  load.truncated = parsed.truncated;
   media::subtitles::finalizeCues(&load.cues, false);
   return load;
 }
@@ -473,6 +478,8 @@ void SubtitleSources::applyLoad(media::matroska::SubtitleTrackLoad load) {
   cues_ = std::move(load.cues);
   resetLookupHint();
   emit cuesChanged();
+  if (load.truncated)
+    emit loadNotice(tooLargeNotice());
 }
 
 bool SubtitleSources::isSubtitleFileName(const std::filesystem::path &path) {
@@ -601,8 +608,7 @@ void SubtitleSources::applyBitmapLoad(
   bitmap_frame_ = BitmapFrame{};
   emit cuesChanged();
   if (bitmap_.truncated)
-    emit loadNotice(QStringLiteral(
-        "This subtitle track is too large. Later captions will not appear."));
+    emit loadNotice(tooLargeNotice());
 }
 
 void SubtitleSources::composeBitmapFrame() {
