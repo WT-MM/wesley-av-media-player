@@ -109,7 +109,7 @@ enum class OpenConfigureVerdict : std::uint8_t {
 [[nodiscard]] std::optional<NativeMediaGenerationTimeline> deriveTimeline(
     MediaGeneration generation, MediaSeekMode mode, MediaTime requestedTarget,
     MediaTime actualDecodeStart, MediaTime duration,
-    const MediaTrackDescriptor* selectedAudio,
+    const MediaTrackDescriptor* selectedAudio, bool videoSelected,
     MediaAudioGenerationWindow audioWindow,
     std::uint32_t maximumAudioSeekPrerollSeconds,
     const char** reason = nullptr) noexcept {
@@ -215,6 +215,27 @@ enum class OpenConfigureVerdict : std::uint8_t {
       !presentationAgainstMediaStart ||
       *presentationAgainstMediaStart == MediaTimeOrder::Less) {
     return refuse("audio media start is invalid or after presentation start");
+  }
+  // Only AVFoundation's reader says what follows a sound that ends before the
+  // picture. For the others it is silence to the end of the file: the clock
+  // follows the sound, and would stop with it, the last pictures never due and
+  // the end never reached.
+  if (videoSelected && !audioWindow.presentationEnd.valid() &&
+      !audioWindow.audioEnd.valid()) {
+    const auto soundEnd =
+        audioFrameAtOrAfter(selectedAudio->duration, sampleRate);
+    auto fileEnd = audioFrameAtOrAfter(duration, sampleRate);
+    if (fileEnd &&
+        compareMediaTime(*fileEnd, duration) == MediaTimeOrder::Greater) {
+      const auto frame = exactAudioFrameIndex(*fileEnd, sampleRate);
+      fileEnd = frame ? mediaTimeFromTicks(*frame - 1, sampleRate)
+                      : std::nullopt;
+    }
+    if (soundEnd && fileEnd &&
+        compareMediaTime(*soundEnd, *fileEnd) == MediaTimeOrder::Less) {
+      audioWindow.audioEnd = *soundEnd;
+      audioWindow.presentationEnd = *fileEnd;
+    }
   }
   if (audioWindow.presentationEnd.valid() != audioWindow.audioEnd.valid()) {
     return refuse("audio presentation end and audio end disagree on presence");
@@ -535,6 +556,7 @@ NativeMediaDispatcherOpenOutcome NativeMediaDispatcher::openLocalFile(
                 ? findMediaTrack(*opened.descriptor,
                                  *opened.descriptor->selectedAudio)
                 : nullptr,
+            opened.descriptor->selectedVideo.has_value(),
             opened.audioWindow, limits_.maximumAudioSeekPrerollSeconds,
             &timelineRefusal);
     if (!timeline) {
@@ -975,7 +997,7 @@ NativeMediaDispatcherSeekOutcome NativeMediaDispatcher::seek(
                 descriptor_->selectedAudio
                     ? findMediaTrack(*descriptor_, *descriptor_->selectedAudio)
                     : nullptr,
-                sought.audioWindow,
+                descriptor_->selectedVideo.has_value(), sought.audioWindow,
                 limits_.maximumAudioSeekPrerollSeconds, &seekRefusal);
   if (!nextTimeline) {
     failure_message_ = seekRefusal == nullptr

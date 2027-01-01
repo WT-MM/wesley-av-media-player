@@ -439,6 +439,55 @@ void checkArmFailureNeverEntersAndHighWaterNeverReuses() {
          "an arm, entering seek, or disturbing old media");
 }
 
+// The clock follows the sound. Where a reader does not say what comes after a
+// sound that ends before the file does (only AVFoundation's does), the
+// timeline says it: silence to the end, on open and after a seek alike.
+void checkSoundThatEndsFirst() {
+  const auto opened = [](MediaTime soundEnd, MediaTime fileEnd, bool picture,
+                         std::optional<MediaAudioGenerationWindow> stated = std::nullopt) {
+    auto value = std::make_shared<MediaSourceDescriptor>(*descriptor());
+    value->duration = fileEnd;
+    value->tracks[0].duration = fileEnd;
+    value->tracks[1].duration = soundEnd;
+    MediaSourceOpenOptions options = requiredAvOptions();
+    if (!picture) {
+      value->tracks.erase(value->tracks.begin());
+      value->selectedVideo.reset();
+      value->inventory.video = 0;
+      value->inventory.total = 1;
+      options.selection.requireVideo = false;
+    }
+    TestRig rig = makeRigWithDescriptor(std::move(value), {});
+    rig.source->openAudioWindow = stated;
+    const auto outcome = rig.dispatcher->openLocalFile("sound.mkv", options, 1);
+    require(outcome.status == NativeMediaDispatcherOpenStatus::Ready, "the fixture opens");
+    return std::pair(std::move(rig), outcome.timeline.audioWindow);
+  };
+  {
+    auto [rig, window] = opened({987, 100}, {10, 1}, true);
+    expect(window.audioEnd == MediaTime{987, 100} && window.presentationEnd == MediaTime{10, 1},
+           "sound that ends first is followed by silence to the end of the file");
+    const auto sought = rig.dispatcher->seek({2, {3, 1}, MediaSeekMode::Accurate});
+    expect(sought.status == NativeMediaDispatcherSeekStatus::Accepted &&
+               sought.timeline.audioWindow.audioEnd == MediaTime{987, 100} &&
+               sought.timeline.audioWindow.presentationEnd == MediaTime{10, 1},
+           "and so it is after a seek");
+  }
+  {
+    // 10.0003 s is between two samples: the last whole one before it.
+    const auto window = opened({987, 100}, {100'003, 10'000}, true).second;
+    const auto frame = exactAudioFrameIndex(window.presentationEnd, 48'000);
+    expect(frame && *frame == 480'014, "the stated end never passes the file's own");
+  }
+  expect(!opened({10, 1}, {10, 1}, true).second.presentationEnd.valid(),
+         "sound as long as the file needs no silence");
+  expect(!opened({987, 100}, {10, 1}, false).second.presentationEnd.valid(),
+         "sound alone ends where it ends");
+  const MediaAudioGenerationWindow own{{0, 1}, {0, 1}, true, {0, 1}, {99, 10}, {98, 10}};
+  expect(opened({987, 100}, {10, 1}, true, own).second == own,
+         "an end the reader states itself stands");
+}
+
 void checkCapacityGateAndSingleOpen() {
   auto destructions = std::make_shared<std::atomic<std::uint64_t>>(0);
   std::vector<MediaSourceReadResult> events;
@@ -1384,6 +1433,7 @@ int main() {
   checkPreparedContextIdentity();
   checkExactGenerationTimelines();
   checkExactAudioGenerationWindows();
+  checkSoundThatEndsFirst();
   checkCapacityGateAndSingleOpen();
   checkLosslessSampleBackpressureAndProtocolGuard();
   checkDiscontinuityEndAndPerTrackCapacity();
