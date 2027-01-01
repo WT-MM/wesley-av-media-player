@@ -261,7 +261,7 @@ int main() {
   first.state().scroll_gestures = false;
   first.state().speak_subtitles = false;
   first.state().maximum_volume = 400;
-  first.state().auto_advance = true;
+  first.state().at_end = wam::AtEnd::Loop;
   first.remember("/tmp/a file.mp4", 42.5);
   first.remember("https://example.com/live", 30.0);
   expect(first.dirty(), "state mutation becomes dirty");
@@ -286,7 +286,7 @@ int main() {
          "speak subtitles round trips");
   expect(second.state().maximum_volume == 400,
          "maximum volume round trips");
-  expect(second.state().auto_advance == true, "auto advance round trips");
+  expect(second.state().at_end == wam::AtEnd::Loop, "what the end of a video does round trips");
   expect(second.positionFor("/tmp/a file.mp4") == 42.5, "position round trips");
   expect(second.positionFor("https://example.com/live") == 0.0,
          "network positions are not persisted");
@@ -311,15 +311,21 @@ int main() {
          "legacy state without speak_subtitles defaults on");
   expect(legacy.state().maximum_volume == 200,
          "legacy state without max_volume defaults to 200 percent");
-  expect(legacy.state().auto_advance == false,
+  expect(legacy.state().at_end == wam::AtEnd::Stop,
          "legacy state without at_end stops at the end of a file");
   {
     std::ofstream old_default(path, std::ios::trunc);
     old_default << "volume 80\nauto_advance 1\nposition \"/m/a.mp4\" 12\n";
   }
   wam::StateStore upgraded(path);
-  expect(upgraded.load() && !upgraded.state().auto_advance && upgraded.state().positions.size() == 1,
+  expect(upgraded.load() && upgraded.state().at_end == wam::AtEnd::Stop && upgraded.state().positions.size() == 1,
          "the old default that every file carries is not taken for a choice");
+  for (const int stored : {-1, 0, 1, 2, 3}) {
+    { std::ofstream file(path, std::ios::trunc); file << "volume 80\nat_end " << stored << '\n'; }
+    wam::StateStore ends(path);
+    const auto meant = stored == 1 ? wam::AtEnd::Next : stored == 2 ? wam::AtEnd::Loop : wam::AtEnd::Stop;
+    expect(ends.load() && ends.state().at_end == meant, "at_end " + std::to_string(stored));
+  }
 
   {
     std::ofstream out_of_range(path, std::ios::trunc);

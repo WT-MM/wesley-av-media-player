@@ -150,6 +150,60 @@ Window {
                 width: parent.width
                 spacing: 10
                 Accessible.role: Accessible.Grouping
+                Accessible.name: "When a video ends"
+
+                Text {
+                    text: "WHEN A VIDEO ENDS"
+                    color: prefs.secondary
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 0.8
+                }
+
+                RowLayout {
+                    width: parent.width
+                    spacing: 6
+
+                    Repeater {
+                        // In the setting's own order: 0, 1, 2 (wam::AtEnd).
+                        model: [["Stop", "Stop on the last frame"],
+                                ["Play next", "Play the next video in the folder"],
+                                ["Loop", "Loop the video"]]
+
+                        QuietButton {
+                            required property int index
+                            required property var modelData
+                            objectName: "atEnd" + index
+                            Layout.fillWidth: true
+                            text: modelData[0]
+                            accessibleName: modelData[1]
+                            exclusive: true
+                            foreground: prefs.foreground
+                            selectedForeground: prefs.dark ? "#17181b" : "#ffffff"
+                            selectedColor: prefs.accentColor
+                            hoverColor: prefs.quietSurface
+                            pressedColor: prefs.dark ? "#38ffffff" : "#18000000"
+                            selected: appSettings.atEnd === index
+                            onClicked: appSettings.atEnd = index
+                        }
+                    }
+                }
+
+                Text {
+                    width: parent.width
+                    text: "Stop leaves the last frame on screen. Play next goes through the video's folder in name order (Episode 2 before Episode 10).\nA queue you build yourself always plays through. Loop This Video and Repeat All, in the Playback menu, change one window until you choose here again."
+                    color: prefs.secondary
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            Column {
+                width: parent.width
+                spacing: 10
+                Accessible.role: Accessible.Grouping
                 Accessible.name: "Seek step"
 
                 Text {
@@ -516,46 +570,16 @@ Window {
                 width: parent.width
                 spacing: 10
                 Accessible.role: Accessible.Grouping
-                Accessible.name: "Next file"
+                Accessible.name: "Queue"
 
                 Text {
-                    text: "NEXT FILE"
+                    text: "QUEUE"
                     Accessible.role: Accessible.Heading
                     Accessible.name: text
                     color: prefs.secondary
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.8
-                }
-
-                CheckBox {
-                    id: autoAdvanceCheck
-                    objectName: "autoAdvanceCheck"
-                    text: "Play next file in folder automatically"
-                    Accessible.name: "Play next file in folder automatically"
-                    // Same binding hazard, same guard as the boxes above.
-                    checked: appSettings.autoAdvance
-                    Accessible.onPressAction: toggle()
-                    Accessible.onToggleAction: toggle()
-                    onCheckedChanged: appSettings.autoAdvance = checked
-
-                    palette.text: prefs.foreground
-                    palette.windowText: prefs.foreground
-
-                    Connections {
-                        target: appSettings
-                        function onAutoAdvanceChanged() {
-                            autoAdvanceCheck.checked = appSettings.autoAdvance;
-                        }
-                    }
-                }
-
-                Text {
-                    width: parent.width
-                    text: "When a file you opened on its own ends, play the next one in its folder, in name order (Episode 2 before Episode 10). Off, the default, stops at the end; Next File and Previous File still step through the folder."
-                    color: prefs.secondary
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
                 }
 
                 CheckBox {

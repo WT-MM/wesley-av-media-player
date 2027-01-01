@@ -44,7 +44,15 @@ PlayQueueController::PlayQueueController(PlayerController &player,
                                          QObject *parent)
     : QObject(parent), player_(player), settings_(settings) {
   // First connection, so QML reading `revision` on `changed` sees the new one.
-  connect(this, &PlayQueueController::changed, this, [this] { ++revision_; });
+  connect(this, &PlayQueueController::changed, this, [this] {
+    ++revision_;
+    syncRepeat();
+  });
+  connect(&settings_, &AppSettings::atEndChosen, this, [this] {
+    chosen_repeat_.reset();
+    emit changed();
+  });
+  syncRepeat();
   connect(&player_, &PlayerController::sourceChanged, this,
           &PlayQueueController::followSource);
   connect(&player_, &PlayerController::endReached, this,
@@ -69,8 +77,14 @@ void PlayQueueController::setRepeatMode(int mode) {
   if (mode < 0 || mode > 2 || mode == repeatMode())
     return;
   provisional_ = false;
-  queue_.setRepeat(static_cast<::wam::RepeatMode>(mode));
+  chosen_repeat_ = static_cast<::wam::RepeatMode>(mode);
   emit changed();
+}
+
+void PlayQueueController::syncRepeat() {
+  const bool loop = ::wam::atEnd(settings_.atEnd()) == ::wam::AtEnd::Loop &&
+                    !(explicit_ && queue_.size() > 1);
+  queue_.setRepeat(chosen_repeat_.value_or(loop ? ::wam::RepeatMode::One : ::wam::RepeatMode::Off));
 }
 
 QString PlayQueueController::titleAt(int index) const {
@@ -168,7 +182,7 @@ void PlayQueueController::finishEntry(const QUrl &source) {
     return;
   const int target = queue_.endOfEntryIndex();
   if (target < 0) {
-    if (!explicit_ && scanning() && settings_.autoAdvance())
+    if (!explicit_ && scanning() && ::wam::atEnd(settings_.atEnd()) == ::wam::AtEnd::Next)
       eof_transport_revision_ = player_.transportRevision();
     return;
   }
@@ -178,7 +192,7 @@ void PlayQueueController::finishEntry(const QUrl &source) {
     return;
   }
   if (!explicit_ && queue_.repeat() == ::wam::RepeatMode::Off &&
-      !settings_.autoAdvance())
+      ::wam::atEnd(settings_.atEnd()) != ::wam::AtEnd::Next)
     return;
   playIndex(target);
 }

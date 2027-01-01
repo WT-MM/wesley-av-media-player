@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
   REQUIRE(dir.isValid());
   wam::StateStore store(dir.filePath("state.tsv").toStdString());
   AppSettings settings(store);
-  settings.setAutoAdvance(true);
+  settings.setAtEnd(1);
   PlayerController player;
   REQUIRE(PlayerControllerTestAccess::provisionRuntime(player));
   PlayQueueController queue(player, settings);
@@ -58,6 +58,49 @@ int main(int argc, char **argv) {
     }, std::chrono::seconds(5)));
     EXPECT(queue.count() == 2);
     EXPECT(queue.currentIndex() == (pauseAtEnd ? 0 : 1));
+  }
+  // What the preference, the window's own menu and a hand-built queue each
+  // make of the end of a file.
+  {
+    PlayerController player;
+    REQUIRE(PlayerControllerTestAccess::provisionRuntime(player));
+    settings.setAtEnd(2);
+    PlayQueueController queue(player, settings);
+    EXPECT(queue.repeatMode() == 1); // Loop: a new window starts in Repeat One.
+    PlayerControllerTestAccess::setSource(player, a);
+    REQUIRE(waitUntil([&] {
+      app.processEvents();
+      return queue.count() == 2;
+    }, std::chrono::seconds(5)));
+    EXPECT(queue.repeatMode() == 1);
+    emit player.endReached(a);
+    EXPECT(queue.currentIndex() == 0);
+    settings.setAtEnd(0); // Applies to the file that is playing.
+    EXPECT(queue.repeatMode() == 0);
+    emit player.endReached(a);
+    EXPECT(queue.currentIndex() == 0);
+    queue.setRepeatMode(1); // This window only.
+    EXPECT(queue.repeatMode() == 1 && settings.atEnd() == 0);
+    settings.setAtEnd(0); // The same choice again still takes over.
+    EXPECT(queue.repeatMode() == 0);
+    queue.setRepeatMode(2);
+    settings.setAtEnd(1);
+    EXPECT(queue.repeatMode() == 0);
+    emit player.endReached(a);
+    EXPECT(queue.currentIndex() == 1);
+    // A queue built by hand plays through whatever the preference says...
+    for (const int atEnd : {0, 2}) {
+      settings.setAtEnd(atEnd);
+      REQUIRE(queue.openUrls({a, b}));
+      PlayerControllerTestAccess::setSource(player, a);
+      EXPECT(queue.isExplicit() && queue.repeatMode() == 0);
+      emit player.endReached(a);
+      EXPECT(queue.currentIndex() == 1);
+    }
+    // ...and is no queue any more once cleared down to the playing file.
+    REQUIRE(queue.clear());
+    EXPECT(queue.repeatMode() == 1);
+    settings.setAtEnd(1);
   }
   for (int i = 0; i < 9; ++i)
     queue.addFolder(QUrl::fromLocalFile(dir.path()));

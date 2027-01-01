@@ -35,9 +35,12 @@ class PlayerController;
 //
 // At the end of a played-through file (PlayerController::endReached): Repeat
 // One replays it; otherwise the next entry opens in the same window, Repeat
-// All wrapping at the end. A folder queue advances on its own only while the
-// "Play next file in folder automatically" preference is on; an explicit
-// queue (several files dropped) and an explicit Repeat All always advance.
+// All wrapping at the end. A folder queue advances on its own only while
+// Preferences > "When a video ends" says Play Next; an explicit queue
+// (several files dropped) and an explicit Repeat All always advance.
+// That preference also decides the repeat mode until the window's own menu
+// does: Loop is Repeat One, except for an explicit queue of several files,
+// which still plays through. Choosing the preference takes over again.
 // An advanced-to file resumes at its remembered position like any open.
 class PlayQueueController final : public QObject {
   Q_OBJECT
@@ -117,6 +120,7 @@ signals:
 
 private:
   void followSource();
+  void syncRepeat();
   [[nodiscard]] bool restartsCurrent() const;
   void refreshCanPrevious();
   void finishEntry(const QUrl &source);
@@ -133,6 +137,8 @@ private:
   PlayerController &player_;
   const AppSettings &settings_;
   ::wam::PlayQueue queue_;
+  // The repeat mode chosen in this window's menu, over the preference's.
+  std::optional<::wam::RepeatMode> chosen_repeat_;
   bool explicit_ = false;
   bool provisional_ = false;
   bool could_previous_ = false; // As last announced.

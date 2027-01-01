@@ -281,7 +281,7 @@ bool parseRecord(std::string_view line, PersistentState& state,
   if (key == "at_end") {
     int value = 0;
     if (!parseNumber(line, value)) return false;
-    state.auto_advance = value == 1;
+    state.at_end = atEnd(value);
     return true;
   }
   if (key == "remember_volume" || key == "remember_speed") {
@@ -562,7 +562,7 @@ bool StateStore::save() const {
     output << "speak_subtitles " << (snapshot.speak_subtitles ? 1 : 0)
            << '\n';
     output << "max_volume " << snapshot.maximum_volume << '\n';
-    output << "at_end " << (snapshot.auto_advance ? 1 : 0) << '\n';
+    output << "at_end " << static_cast<int>(snapshot.at_end) << '\n';
     output << "remember_volume " << (snapshot.remember_volume ? 1 : 0) << '\n';
     output << "remember_speed " << (snapshot.remember_speed ? 1 : 0) << '\n';
     if (!snapshot.output_device_uid.empty() &&

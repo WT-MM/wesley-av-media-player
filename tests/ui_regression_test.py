@@ -728,7 +728,7 @@ elif case in ('queue', 'repeat', 'queuenav'):
     order = ['ep1.mp4', 'ep2.wmv', 'ep10.mp4']
     if case == 'queue':
         # Auto-advance native -> fallback -> native, then Repeat Off stops.
-        _, reports, samples = run(case, clips / 'ep1.mp4', 'autoadvance:1@100,report@1400' + ',report@700' * 22, ms=19000)
+        _, reports, samples = run(case, clips / 'ep1.mp4', 'atend:1@100,report@1400' + ',report@700' * 22, ms=19000)
         check(queues(reports)[-1]['entries'] == order, 'The folder is queued in natural order, media only')
         sources = [s for i, s in enumerate(seen(reports)) if i == 0 or seen(reports)[i - 1] != s]
         check(sources == order, 'Every sibling plays in order: ' + str(sources))

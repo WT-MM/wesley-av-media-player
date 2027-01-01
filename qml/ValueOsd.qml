@@ -46,7 +46,7 @@ Item {
     // enough that it is gone before it becomes furniture.
     property int holdMs: 1000
     property int nameHoldMs: 2500
-    // The card shows a name rather than a number. Kept through the fade, so
+    // The card shows a name (or news nobody asked for) rather than a number. Kept through the fade, so
     // the text does not re-wrap on its way out.
     property bool showsName: false
     // Scaled from the window rather than fixed, the same rule the subtitle
@@ -62,7 +62,7 @@ Item {
     function show(line, client) {
         osd.text = line;
         osd.owner = client;
-        osd.showsName = ["audio", "subtitles", "chapter"].includes(client);
+        osd.showsName = ["audio", "subtitles", "chapter", "keptLoop"].includes(client);
         hideTimer.restart();
         // Volume already has a spoken slider value. Chapter, loop and delay
         // changes and frame steps otherwise have only a fleeting visual result.
