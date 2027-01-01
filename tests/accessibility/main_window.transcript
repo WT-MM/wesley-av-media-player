@@ -80,7 +80,7 @@ Quick Edit, group
   Spoken language, Detect Automatically, pop-up button
   Translate to, Off, pop-up button
   Generate Captions, button
-  A larger model makes better captions in every language. It is a download of 1.62 GB (1,624,555,275 bytes) from huggingface.co, and it runs on this computer., text
+  A larger model makes better captions in every language. It is a 1.6 GB download from huggingface.co and runs on this Mac., text
   Download Better Model, button
   Quick Edit options, scroll bar
 Video, image

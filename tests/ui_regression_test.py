@@ -485,6 +485,36 @@ elif case == 'jobcrash':
     run('jobcrash-next', source, 'report@100', ms=3000, home=home)
     check(job_stopped(pid) and not leftovers(), 'The next launch cleans up after the crash')
     check(not list(records.iterdir()), 'and keeps no records')
+elif case == 'panelsubtitles':
+    # An open panel covers the subtitles, never the other way round; with enough
+    # picture left beside it, they are centred there and not covered at all.
+    shown = 'A subtitle near the bottom'
+    for panel, opens in (('quickEditSheet', 'quickedit:0:openQuickEdit'), ('queuePanel', 'action:0:queuePanel'),
+                         ('mediaInfoPanel', 'action:0:mediaInfo')):
+        for width, height in ((1100, 619), (640, 360), (560, 315)):
+            name = f'{panel}-{width}'
+            grabs = [root / f'{name}-{state}.png' for state in ('on', 'off')]
+            _, reports, _ = run(name, media, f'pause:0@1800,subsload:0:{root}/cue.srt@1,await:0:subtitleText={shown}@1,'
+                                f'{opens}@1,layout:0@900,grab:0:{grabs[0]}@1,menuclick:Off@1,await:0:subtitleText=@1,'
+                                f'grab:0:{grabs[1]}@300,quit@1', ms=60000, WAM_TEST_GEOMETRY=f'{width}x{height}+2400+1000')
+            box, line, osd = (layout(reports, n)[-1] for n in (panel, 'subtitleLayer', 'volumeOsd'))
+            pixels = [int(n) for n in of(reports, 'test_grab')[0]['size'].split('x')]
+            scale = pixels[0] / width
+            check(box['visible'] and box['w'] > 200, f'{name}: the panel is open: {box}')
+            # Between its rounded corners.
+            inside = [round(v * scale) for v in (box['w'] - 32, box['h'] - 4, box['x'] + 16, box['y'] + 2)]
+            crops = [subprocess.run([a.ffmpeg, '-v', 'error', '-nostdin', '-i', str(grab), '-vf',
+                                     'crop=' + ':'.join(map(str, inside)), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                                    check=True, capture_output=True, timeout=60).stdout for grab in grabs]
+            check(crops[0] and crops[0] == crops[1], f'{name}: nothing of the subtitle is drawn on the panel')
+            left, right = (box['x'] + box['w'], width) if panel == 'mediaInfoPanel' else (0, box['x'])
+            if right - left >= 280:
+                check(left <= line['x'] and line['x'] + line['w'] <= right and
+                      abs(line['x'] + line['w'] / 2 - (left + right) / 2) < 20,
+                      f'{name}: the subtitle is centred beside the panel: {line} in {left}..{right}')
+                check(osd['x'] >= left and osd['x'] + osd['w'] <= right, f'{name}: and the readout is beside it: {osd}')
+            else:
+                check(abs(line['x'] + line['w'] / 2 - width / 2) < 1, f'{name}: without room it stays in the middle')
 elif case == 'translate':
     # Subtitles > Translate To, with a translator that only marks the text:
     # an embedded track on both routes becomes a second track, which shows.

@@ -82,7 +82,8 @@ ComboBox {
         id: row
         required property var modelData
         required property int index
-        width: ListView.view.width
+        // Clear of the scroll bar, when there is one.
+        width: ListView.view.width - (ListView.view.contentHeight > ListView.view.height ? 12 : 0)
         height: 30
         highlighted: control.highlightedIndex === index
         Accessible.name: modelData.name

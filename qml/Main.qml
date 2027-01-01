@@ -62,6 +62,15 @@ ApplicationWindow {
     // Too narrow for the transport beside Quick Edit: the sheet carries one.
     readonly property bool quickEditCarriesTransport: quickEditOpen && width < 760
     readonly property real quickEditRightMargin: Math.max(16, SafeArea.margins.right + 16)
+    // What open panels cover at each side, where enough of the picture is left
+    // between them: subtitles and readouts are centred in that. Otherwise 0, and
+    // the panels cover them.
+    readonly property real leftPanelWidth: mediaInfoPanel.shown ? mediaInfoPanel.width + mediaInfoPanel.anchors.leftMargin : 0
+    readonly property real rightPanelWidth: quickEditOpen ? quickEditWidth + quickEditRightMargin
+        : queuePanel.shown ? queuePanel.width + queuePanel.anchors.rightMargin : 0
+    readonly property bool roomBetweenPanels: width - leftPanelWidth - rightPanelWidth >= 280
+    readonly property real coveredLeft: roomBetweenPanels ? leftPanelWidth : 0
+    readonly property real coveredRight: roomBetweenPanels ? rightPanelWidth : 0
     // The chrome (titlebar band, floating transport, traffic lights) is in
     // exactly one of these states, and only setChromeState changes it:
     //   "empty"     no media: always shown, never fades
@@ -2117,8 +2126,8 @@ ApplicationWindow {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.leftMargin: 24 + SafeArea.margins.left
-            anchors.rightMargin: 24 + SafeArea.margins.right
+            anchors.leftMargin: 24 + Math.max(SafeArea.margins.left, root.coveredLeft)
+            anchors.rightMargin: 24 + Math.max(SafeArea.margins.right, root.coveredRight)
             anchors.bottomMargin: Math.round(Math.min(Math.max(12, parent.height * 0.045,
                 SafeArea.margins.bottom + 10,
                 transport.visible && transport.opacity > 0.01 && !transport.suppressed
@@ -2275,7 +2284,7 @@ ApplicationWindow {
             // Upper-right, VLC's spot, clear of the traffic lights on the
             // left and below the titlebar band's interaction zone.
             anchors.right: stage.right
-            anchors.rightMargin: 24
+            anchors.rightMargin: 24 + root.coveredRight
             anchors.top: stage.top
             anchors.topMargin: Math.round(Math.max(20, root.titlebarInteractionHeight + 16))
             referenceWidth: stage.width
@@ -2315,10 +2324,9 @@ ApplicationWindow {
         // anchors.fill of the same window, so the alignment is identical and
         // the events arrive.
         //
-        // z: 1 puts it over the picture and under the transport (z: 1 sibling
-        // declared later), the OSD (z: 2) and the Quick Edit sheet, so the
-        // chrome a user needs in order to LEAVE crop mode is never underneath
-        // the thing they are dragging.
+        // z: 1 puts it over the picture and under the OSD (z: 2) and the Quick
+        // Edit sheet (z: 1, declared later), so the chrome a user needs in order
+        // to LEAVE crop mode is never underneath the thing they are dragging.
         //
         // Loaded only once crop mode has been entered, and unloaded with it:
         // a window that never crops pays nothing for this.
@@ -2368,6 +2376,10 @@ ApplicationWindow {
 
         Loader {
             id: editorLoader
+            objectName: "quickEditSheet"
+            // Over the subtitles and the crop rectangle, which share this z and
+            // are declared earlier.
+            z: 1
             anchors.top: parent.top
             anchors.right: parent.right
             anchors.bottom: parent.bottom
