@@ -1,4 +1,4 @@
-#include "cue_translation.hpp"
+#include "translation/cue_translation.hpp"
 
 #include <algorithm>
 #include <array>

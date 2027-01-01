@@ -1,7 +1,7 @@
 #pragma once
 
 #include "media/subtitle_text.hpp"
-#include "translator.hpp"
+#include "translation/translator.hpp"
 
 #include <functional>
 #include <string>

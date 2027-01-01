@@ -130,8 +130,10 @@ add_library(wam_app_core STATIC
   src/keep_awake.hpp
   src/caption_service.cpp
   src/caption_service.hpp
-  src/cue_translation.cpp
-  src/cue_translation.hpp
+  src/translation/cue_translation.cpp
+  src/translation/cue_translation.hpp
+  src/translation/apple_translator.cpp
+  src/translation/apple_translator.hpp
   src/state_store.cpp
   src/state_store.hpp
   src/qt/scroll_gesture.cpp

@@ -2871,8 +2871,9 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
     auto parsed = media::subtitles::parseSubRip(std::string_view(bytes.constData(),bytes.size()));
     if (parsed.cues.empty()) throw std::runtime_error("Committed captions contain no cues");
     media::subtitles::finalizeCues(&parsed.cues, false);
-    bridge->publish({std::make_shared<const std::vector<media::subtitles::Cue>>(std::move(parsed.cues)),
-                     true, captionTrackLabel(spoken), QString::fromStdString(spoken), path});
+    bridge->publish({std::make_shared<const std::vector<media::subtitles::Cue>>(parsed.cues), true,
+                     captionTrackLabel(spoken), QString::fromStdString(spoken), path});
+    return std::move(parsed.cues);
   };
 
   if (!caption_service_->start(std::move(request))) {

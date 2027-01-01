@@ -3,7 +3,7 @@
 #include "caption_languages.hpp"
 #include "job_records.hpp"
 #include "jobs.hpp"
-#include "keep_awake.hpp"
+#include "translation/cue_translation.hpp"
 #include "apple_caption_backend.hpp"
 #include <cstdio>
 
@@ -213,7 +213,18 @@ std::vector<std::string> captionWhisperArguments(const fs::path &model,
     args.emplace_back("-l");
     args.emplace_back(options.language);
   }
+  if (options.translate)
+    args.emplace_back("-tr");
   return args;
+}
+
+fs::path translatedCaptionPath(const fs::path &captions, const std::string &from,
+                               const std::string &to) {
+  auto name = captions.stem();
+  if (name.extension() == "." + from)
+    name.replace_extension();
+  name += "." + to + ".srt";
+  return captions.parent_path() / name;
 }
 
 std::vector<std::string>
@@ -875,10 +886,6 @@ bool CaptionService::start(CaptionRequest request) {
     worker_.join();
   cancellation_.reset();
   {
-    std::lock_guard download_lock(download_mutex_);
-    download_reply_ = DownloadReply::Pending;
-  }
-  {
     std::lock_guard status_lock(status_mutex_);
     status_ = {};
     status_.stage = CaptionStage::Validating;
@@ -962,6 +969,105 @@ void CaptionService::update(CaptionStage stage, float progress,
   status_.message = std::move(message);
 }
 
+void CaptionService::warn(const std::string &warning) {
+  std::lock_guard lock(status_mutex_);
+  status_.warning += (status_.warning.empty() ? "" : " ") + warning;
+}
+
+std::optional<bool> CaptionService::ask(CaptionStage question, std::string message,
+                                        const detail::CancellationFlag &cancellation) {
+  {
+    std::lock_guard download_lock(download_mutex_);
+    download_reply_ = DownloadReply::Pending;
+  }
+  update(question, 0.05f, std::move(message));
+  awake_.reset();  // An unanswered question is not work.
+  std::unique_lock download_lock(download_mutex_);
+  download_changed_.wait(download_lock, [&] {
+    return download_reply_ != DownloadReply::Pending || cancellation.requested();
+  });
+  awake_.emplace();
+  if (download_reply_ == DownloadReply::Pending) return std::nullopt;
+  return download_reply_ == DownloadReply::Consent;
+}
+
+std::string CaptionService::prepareTranslator(const CaptionRequest &request, const std::string &from,
+                                              const detail::CancellationFlag &cancellation) {
+  const auto source = captionLanguageName(from), target = captionLanguageName(request.translate_to);
+  const auto never = source + " cannot be translated into " + target +
+                     (baseLanguage(request.translate_to) == "en" ? "." : ", only into English.");
+  if (!request.translator || !appleTranslates(from)) return never;
+  auto readiness = request.translator->readiness(from, request.translate_to);
+  if (readiness == Translator::Readiness::NeedsDownload && !cancellation.requested()) {
+    // Whisper can translate into English instead, so that is asked only once.
+    const bool optional = baseLanguage(request.translate_to) == "en";
+    if (!optional || !pack_asked_) {
+      {
+        std::lock_guard lock(status_mutex_);
+        status_.pack_from = from;
+        status_.pack_to = request.translate_to;
+      }
+      if (ask(CaptionStage::AwaitingLanguagePack,
+              "Translating " + source + " into " + target + " needs a one-time download from Apple.",
+              cancellation)) {
+        pack_asked_ |= optional;
+        readiness = request.translator->readiness(from, request.translate_to);
+      }
+    }
+  }
+  switch (readiness) {
+    case Translator::Readiness::Ready: return {};
+    case Translator::Readiness::NeedsDownload:
+      return "Translating " + source + " into " + target + " needs both languages on this Mac. Add them in "
+             "System Settings > General > Language & Region > Translation Languages.";
+    case Translator::Readiness::Unsupported: break;
+  }
+  return never;
+}
+
+std::string CaptionService::translateText(const CaptionRequest &request, const std::string &from,
+                                          std::vector<media::subtitles::Cue> &cues,
+                                          const detail::CancellationFlag &cancellation) {
+  const auto message = "Translating into " + captionLanguageName(request.translate_to) + "…";
+  update(CaptionStage::Translating, 0.93f, message);
+  return translateCues(cues, from, request.translate_to, *request.translator, cancellation, request.playhead,
+                       [&](const std::vector<media::subtitles::Cue> &translated, double done) {
+    update(CaptionStage::Translating, 0.93f + 0.06f * static_cast<float>(done),
+           message + " (" + std::to_string(static_cast<int>(done * 100)) + "%)");
+    if (request.translated) request.translated(translated, {from, request.translate_to, false, {}});
+  });
+}
+
+void CaptionService::translateSubtitles(const CaptionRequest &request,
+                                        const detail::CancellationFlag &cancellation) {
+  update(CaptionStage::Validating, 0.02f, "Reading the subtitles…");
+  auto cues = request.subtitles(cancellation);
+  if (cancellation.requested()) return cancelled();
+  std::string from = request.options.language;
+  if ((from.empty() || from == "auto") && request.translator) {
+    // A few thousand characters from the middle are plenty.
+    std::string text;
+    for (std::size_t i = cues.size() / 4; i < cues.size() && text.size() < 4000; ++i)
+      text += cues[i].text + "\n";
+    from = request.translator->identify(text);
+  }
+  if (from.empty() || from == "auto")
+    return fail("The language of these subtitles could not be recognised.");
+  {
+    std::lock_guard lock(status_mutex_);
+    status_.language = from;
+  }
+  if (from == request.translate_to || from == baseLanguage(request.translate_to))
+    return fail("These subtitles are already in " + captionLanguageName(from) + ".");
+  if (const auto problem = prepareTranslator(request, from, cancellation); !problem.empty())
+    return cancellation.requested() ? cancelled() : fail(problem);
+  const auto problem = translateText(request, from, cues, cancellation);
+  if (cancellation.requested()) return cancelled();
+  if (!problem.empty()) return fail("The subtitles could not be translated: " + problem);
+  if (request.translated) request.translated(std::move(cues), {from, request.translate_to, true, {}});
+  complete({});
+}
+
 void CaptionService::complete(const fs::path &output) {
   std::lock_guard lock(status_mutex_);
   status_.stage = CaptionStage::Completed;
@@ -1006,12 +1112,20 @@ void CaptionService::run(
       return true;
     };
 
+    awake_.emplace();
+    const struct LetSleep {
+      std::optional<KeepAwake> &awake;
+      ~LetSleep() { awake.reset(); }
+    } let_sleep{awake_};
+    if (request.subtitles) {
+      translateSubtitles(request, cancellation);
+      return;
+    }
     if (request.input.empty()) {
       fail("Choose an input media file first.");
       return;
     }
     request.input = absolutePath(request.input);
-    std::optional<KeepAwake> awake(std::in_place);
     if (const auto error = validateNonEmptyFile(request.input, "Input media")) {
       fail(*error);
       return;
@@ -1112,20 +1226,11 @@ void CaptionService::run(
           std::lock_guard lock(status_mutex_);
           status_.download_locale = caps.locale;
         }
-        update(CaptionStage::AwaitingDownloadConsent,0.05f,
-          "Apple Speech needs a one-time on-device language download (size unknown).");
-        {
-          awake.reset();  // An unanswered question is not work.
-          std::unique_lock download_lock(download_mutex_);
-          download_changed_.wait(download_lock, [&] {
-            return download_reply_ != DownloadReply::Pending ||
-                   cancellation.requested();
-          });
-          consent = download_reply_ == DownloadReply::Consent;
-          // A job cancelled at the question has not had its answer.
-          download_asked_ = download_reply_ != DownloadReply::Pending;
-          awake.emplace();
-        }
+        const auto answer = ask(CaptionStage::AwaitingDownloadConsent,
+            "Apple Speech needs a one-time on-device language download (size unknown).", cancellation);
+        consent = answer.value_or(false);
+        // A job cancelled at the question has not had its answer.
+        download_asked_ = answer.has_value();
         {
           // The answer ends the consent stage; the run is back to resolving
           // its engine and tools.
@@ -1190,7 +1295,30 @@ void CaptionService::run(
       }
       return true;
     };
-    if (!detects && (!chooseEngine() || !requireWhisper())) return;
+    // Decided as soon as the language is known: a question about a language
+    // pack comes now, not after the captions are made.
+    enum class Translation { None, Text, Speech };
+    auto translation = Translation::None;
+    std::string untranslated;
+    const auto planTranslation = [&] {
+      const auto &to = request.translate_to;
+      if (to.empty() || language == to || language == baseLanguage(to)) return;
+      untranslated = prepareTranslator(request, language, cancellation);
+      if (untranslated.empty()) {
+        translation = Translation::Text;
+      } else if (baseLanguage(to) == "en" && !cancellation.requested()) {
+        // Whisper puts speech into English, and into nothing else.
+        untranslated = resolveWhisper();
+        if (untranslated.empty() && captionModelIsEnglishOnly(request.tools.model))
+          untranslated = "The caption model in this copy of WAM knows only English.";
+        if (untranslated.empty()) translation = Translation::Speech;
+      }
+    };
+    if (!detects) {
+      if (!chooseEngine() || !requireWhisper()) return;
+      planTranslation();
+      if (stopIfRequested()) return;
+    }
     request.tools.ffmpeg = ffmpeg.path;
 
     std::error_code temp_error;
@@ -1262,6 +1390,8 @@ void CaptionService::run(
         return;
       }
       if (!chooseEngine() || !requireWhisper()) return;
+      planTranslation();
+      if (stopIfRequested()) return;
     }
     request.options.language = language;
 
@@ -1323,19 +1453,69 @@ void CaptionService::run(
            saved.string());
       return;
     }
-    if (saved != request.output_srt) {
-      std::lock_guard lock(status_mutex_);
-      status_.warning = "Captions saved as " + saved.filename().string() +
-                        ", because another " +
-                        request.output_srt.filename().string() + " is there now.";
+    const auto warnIfRenamed = [&](const char *what, const fs::path &file, const fs::path &wanted) {
+      if (file != wanted)
+        warn(what + (" saved as " + file.filename().string()) + ", because another " +
+             wanted.filename().string() + " is there now.");
+    };
+    warnIfRenamed("Captions", saved, request.output_srt);
+    if (cut_short)
+      warn("Captions saved, but the media file is cut short, so they stop early.");
+    std::vector<media::subtitles::Cue> cues;
+    if (request.committed) cues = request.committed(saved, language);
+
+    // The captions are safe by now; whatever goes wrong here leaves them.
+    if (translation != Translation::None) try {
+      const auto &to = request.translate_to;
+      if (translation == Translation::Text) {
+        untranslated = translateText(request, language, cues, cancellation);
+      } else {
+        cues.clear();
+        const auto message = "Translating the speech into English…";
+        update(CaptionStage::Translating, 0.93f, message);
+        const auto ignored = reserveUniqueFile(temp_directory, ".srt", 0600);
+        if (!ignored) throw std::runtime_error("The system temporary folder is unavailable.");
+        RemoveFileOnExit remove_ignored(*ignored);
+        auto options = request.options;
+        options.translate = true;
+        WhisperCaptionBackend whisper(request.tools, options);
+        CaptionBackendEvents heard;
+        heard.segment = [&](CaptionSegment segment) {
+          const auto done = std::clamp(segment.end / std::max(audio_seconds_, 1.0), 0.0, 1.0);
+          // A run made again on the CPU starts over.
+          if (!cues.empty() && cueFrom(segment).startNanoseconds < cues.back().startNanoseconds) cues.clear();
+          cues.push_back(cueFrom(segment));
+          update(CaptionStage::Translating, 0.93f + 0.06f * static_cast<float>(done),
+                 message + (" (" + std::to_string(static_cast<int>(done * 100))) + "%)");
+          if (request.translated) request.translated(cues, {language, to, false, {}});
+        };
+        whisper.prepare(false, {}).get();
+        auto run = whisper.start(*wav, *ignored, heard);
+        const auto result = awaitBackend(run, whisper);
+        untranslated = result.succeeded ? "" : result.error;
+        if (result.succeeded && cues.empty()) untranslated = "No speech was understood.";
+      }
+      if (cancellation.requested()) {
+        untranslated = "It was cancelled.";
+      } else if (untranslated.empty()) {
+        const auto staged = reserveUniqueFile(saved.parent_path(), ".srt", 0666);
+        if (!staged) throw std::runtime_error("There is no room for it in " + saved.parent_path().string() + ".");
+        RemoveFileOnExit remove_staged(*staged);
+        if (!writeSubRip(*staged, cues)) throw std::runtime_error(kCaptionsCutOff);
+        const auto wanted = translatedCaptionPath(saved, language, to);
+        // Nobody was asked about this name, so an existing file always stays.
+        const auto translated = saveStagedFile(*staged, wanted, std::nullopt, &untranslated);
+        if (!translated.empty()) {
+          untranslated.clear();
+          warnIfRenamed("The translation was", translated, wanted);
+          if (request.translated) request.translated(std::move(cues), {language, to, true, translated});
+        }
+      }
+    } catch (const std::exception &exception) {
+      untranslated = exception.what();
     }
-    if (cut_short) {
-      std::lock_guard lock(status_mutex_);
-      status_.warning += (status_.warning.empty() ? "" : " ") +
-                         std::string("Captions saved, but the media file is cut "
-                                     "short, so they stop early.");
-    }
-    if (request.committed) request.committed(saved, language);
+    if (!untranslated.empty())
+      warn("The captions were saved without a translation. " + untranslated);
     complete(saved);
   } catch (const fs::filesystem_error &exception) {
     fail(std::string("Caption file error: ") + exception.what());

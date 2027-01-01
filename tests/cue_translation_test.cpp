@@ -1,5 +1,5 @@
 // Joining cues into sentences and dividing a translation over them again.
-#include "cue_translation.hpp"
+#include "translation/cue_translation.hpp"
 #include "support/expect.hpp"
 
 #include <algorithm>

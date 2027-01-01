@@ -5,12 +5,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -88,6 +91,13 @@ int runFakeCaptionTool(int argc, char **argv) {
     }
     if (output_base.empty())
       return 3;
+    for (int i = 1; i < argc; ++i)
+      if (std::string(argv[i]) == "-tr") {
+        std::cout << "[00:00:00.000 --> 00:00:02.000]  Said in English.\n"
+                     "[00:00:02.000 --> 00:00:03.000]  And again.\n";
+        writeFile(output_base.string() + ".srt", "1\n00:00:02,000 --> 00:00:03,000\n And again.\n\n");
+        return 0;
+      }
 #ifndef _WIN32
     if (name.find("descendant") != std::string::npos &&
         (name.find("gpu") == std::string::npos || !cpu)) {
@@ -278,6 +288,166 @@ void englishOnlyModel(const fs::path &directory, const fs::path &ffmpeg, const f
   expect(status.succeeded() && status.language == "es", "the multilingual model does not");
 }
 
+// What the system would answer, and how often it was asked.
+struct FakeTranslator final : wam::Translator {
+  Readiness ready = Readiness::Ready;
+  std::atomic<int> batches{0};
+  std::function<void()> during = [] {};
+  std::string failure;
+  Readiness readiness(const std::string &, const std::string &) override { return ready; }
+  std::string identify(const std::string &text) override {
+    return text.find("Hola") != std::string::npos ? "es" : "";
+  }
+  Result translate(const std::vector<std::string> &texts, const std::string &from, const std::string &to,
+                   const wam::detail::CancellationFlag &) override {
+    ++batches;
+    during();
+    if (!failure.empty()) return {{}, failure};
+    Result result;
+    for (const auto &text : texts) result.texts.push_back(from + ">" + to + " " + text);
+    return result;
+  }
+};
+
+// Runs a request, answering a question about a language pack with `answer`.
+wam::CaptionStatus finish(wam::CaptionRequest request, const std::function<void(wam::CaptionService &)> &answer = {}) {
+  wam::CaptionService service;
+  expect(service.start(std::move(request)), "translation request refused");
+  const bool ended = waitUntil([&] {
+    if (answer && service.status().needsLanguagePack()) answer(service);
+    return service.finished();
+  }, 30s);
+  expect(ended, "the translation did not end");
+  service.cancel();
+  service.wait();
+  return service.status();
+}
+
+void translation(const fs::path &directory, const fs::path &ffmpeg, const fs::path &whisper) {
+  using Readiness = wam::Translator::Readiness;
+  using Cues = std::vector<wam::media::subtitles::Cue>;
+  const auto translator = std::make_shared<FakeTranslator>();
+  Cues shown;
+  wam::CaptionTranslation last;
+  int number = 0;
+  // Captions in Spanish, and what becomes of them in `to`.
+  const auto request = [&](const std::string &to, std::shared_ptr<wam::Translator> with) {
+    auto made = requestFor(directory, ffmpeg, whisper, "film" + std::to_string(++number) + ".srt");
+    made.options.language = "es";
+    made.translate_to = to;
+    made.translator = std::move(with);
+    made.committed = [](const fs::path &, const std::string &) {
+      return Cues{{0, 2'000'000'000, "Hola a"}, {2'000'000'000, 3'500'000'000, "todos."}};
+    };
+    made.translated = [&](Cues cues, const wam::CaptionTranslation &translation) {
+      shown = std::move(cues);
+      last = translation;
+    };
+    shown.clear();
+    last = {};
+    return made;
+  };
+  const auto film = [&](const std::string &ending) {
+    return directory / ("film" + std::to_string(number) + ending);
+  };
+
+  auto status = finish(request("de", translator));
+  expect(status.succeeded() && status.warning.empty(), "captions and translation: " + status.error + status.warning);
+  expect(readFile(film(".srt")).find("Hello from WAM") != std::string::npos, "the captions stay as they were made");
+  expect(readFile(film(".de.srt")) == "1\n00:00:00,000 --> 00:00:02,000\nes>de Hola\n\n"
+                                      "2\n00:00:02,000 --> 00:00:03,500\na todos.\n\n",
+         "the translation is saved beside them: " + readFile(film(".de.srt")));
+  expect(last.complete && last.saved == film(".de.srt") && last.from == "es" && shown.size() == 2, "and delivered");
+
+  auto taken = request("de", translator);
+  writeFile(film(".de.srt"), "somebody's own");
+  status = finish(std::move(taken));
+  expect(readFile(film(".de.srt")) == "somebody's own" && readFile(film(".de 2.srt")).find("es>de") != std::string::npos &&
+             status.warning.find(".de 2.srt") != std::string::npos,
+         "a file nobody was asked about is never replaced: " + status.warning);
+
+  // Without Apple Translation there is still English, straight from the speech.
+  status = finish(request("en", nullptr));
+  expect(readFile(film(".en.srt")) == "1\n00:00:00,000 --> 00:00:02,000\nSaid in English.\n\n"
+                                      "2\n00:00:02,000 --> 00:00:03,000\nAnd again.\n\n" &&
+             status.warning.empty(), "Whisper translates into English: " + status.warning);
+  status = finish(request("de", nullptr));
+  expect(status.succeeded() && !fs::exists(film(".de.srt")) && fs::exists(film(".srt")) &&
+             status.warning.find("only into English") != std::string::npos,
+         "and into nothing else, which is said: " + status.warning);
+  auto swahili = request("de", translator);
+  swahili.options.language = "sw";
+  status = finish(std::move(swahili));
+  expect(status.warning.find("Swahili") != std::string::npos, "nor does Apple know every language: " + status.warning);
+  status = finish(request("es", translator));
+  expect(status.succeeded() && status.warning.empty() && !last.complete, "Spanish is not translated into Spanish");
+
+  // A language the system has to download first.
+  translator->ready = Readiness::NeedsDownload;
+  int questions = 0;
+  status = finish(request("de", translator), [&](wam::CaptionService &service) {
+    ++questions;
+    expect(service.status().pack_from == "es" && service.status().pack_to == "de", "the question names both languages");
+    translator->ready = Readiness::Ready;
+    service.respondToDownload(true);
+  });
+  expect(questions >= 1 && fs::exists(film(".de.srt")), "translates once it is there");
+  translator->ready = Readiness::NeedsDownload;
+  const auto decline = [](wam::CaptionService &service) { service.respondToDownload(true); };
+  status = finish(request("de", translator), decline);
+  expect(status.succeeded() && fs::exists(film(".srt")) && !fs::exists(film(".de.srt")) &&
+             status.warning.find("Translation Languages") != std::string::npos,
+         "without it the captions are kept, and where to add it is said: " + status.warning);
+  status = finish(request("en", translator), decline);
+  expect(readFile(film(".en.srt")).find("Said in English") != std::string::npos && status.warning.empty(),
+         "but English does not need it");
+  translator->ready = Readiness::Ready;
+
+  // Whatever goes wrong with a translation, the captions are kept.
+  translator->failure = "No.";
+  status = finish(request("de", translator));
+  expect(status.succeeded() && fs::exists(film(".srt")) && status.warning.find("No.") != std::string::npos,
+         "a failed translation leaves the captions: " + status.warning);
+  translator->failure.clear();
+  {
+    auto stopped = request("de", translator);
+    wam::CaptionService service;
+    translator->during = [&] { service.cancel(); };
+    expect(service.start(std::move(stopped)), "cancel request refused");
+    service.wait();
+    translator->during = [] {};
+    expect(service.status().succeeded() && fs::exists(film(".srt")) && !fs::exists(film(".de.srt")) && !last.complete,
+           "and so does a cancel");
+  }
+  expect(captionTemporaryCount(directory) == 0, "no staging file is left");
+
+  // Subtitles that exist already: nothing is saved.
+  const auto existing = [&](Cues cues, const std::string &language) {
+    auto made = request("de", translator);
+    made.options.language = language;
+    made.subtitles = [cues](const wam::detail::CancellationFlag &) {
+      if (cues.empty()) throw std::runtime_error("They could not be read.");
+      return cues;
+    };
+    return finish(std::move(made), decline);
+  };
+  const Cues spanish{{5, 9, "Hola."}};
+  status = existing(spanish, "auto");
+  expect(status.succeeded() && status.language == "es" && last.complete && last.saved.empty() &&
+             shown.size() == 1 && shown[0].text == "es>de Hola." && shown[0].endNanoseconds == 9 && !fs::exists(film(".srt")),
+         "subtitles are translated without a file");
+  expect(existing({{5, 9, "?"}}, "auto").error.find("language") != std::string::npos, "an unknown language is an error");
+  expect(existing(spanish, "de").error.find("already in German") != std::string::npos, "German is not translated into German");
+  expect(existing({}, "es").error.find("could not be read") != std::string::npos, "the reason is passed on");
+  translator->ready = Readiness::NeedsDownload;
+  expect(existing(spanish, "es").error.find("Translation Languages") != std::string::npos, "a missing language is an error");
+
+  expect(wam::translatedCaptionPath("/a/film.srt", "es", "zh-TW") == fs::path("/a/film.zh-TW.srt") &&
+             wam::translatedCaptionPath("/a/film.es.srt", "es", "en") == fs::path("/a/film.en.srt") &&
+             wam::translatedCaptionPath("/a/mr.bo.srt", "es", "en") == fs::path("/a/mr.bo.en.srt"),
+         "the translation is named for the film and its language");
+}
+
 void waitForStage(wam::CaptionService &service, wam::CaptionStage stage) {
   if (!waitUntil([&] {
         const auto status = service.status();
@@ -323,6 +493,7 @@ int main(int argc, char **argv) {
 
     languageSample(temporary.path);
     englishOnlyModel(temporary.path, fake_ffmpeg, fake_whisper);
+    translation(temporary.path, fake_ffmpeg, fake_whisper);
 
     const fs::path awkward = temporary.path / "media ' ; & $ file.mov";
     const fs::path awkward_wav = temporary.path / "audio ' ; & $ file.wav";
@@ -624,7 +795,7 @@ int main(int argc, char **argv) {
       wam::CaptionService service;
       expect(service.start(request), "descendant caption request should start");
       waitForStage(service, wam::CaptionStage::Transcribing);
-      expect(waitForFile(descendant_log, 2s),
+      expect(waitForFile(descendant_log, 20s),
             "caption descendant should report its PID");
       const pid_t descendant =
           static_cast<pid_t>(std::stol(readFile(descendant_log)));

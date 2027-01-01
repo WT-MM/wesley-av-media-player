@@ -570,6 +570,14 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
       "$<TARGET_BUNDLE_DIR:wam>/Contents/Resources/wam-wmcodecs/")
 endif()
 
+if(TARGET wam_translation)
+  add_dependencies(wam wam_translation)
+  add_custom_command(TARGET wam POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:wam>/Contents/Frameworks"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WAM_TRANSLATION_LIBRARY}"
+      "$<TARGET_BUNDLE_DIR:wam>/Contents/Frameworks/libwam-translation.dylib")
+endif()
+
 set(CPACK_PACKAGE_NAME "WAM")
 set(CPACK_PACKAGE_VENDOR "Wesley Maa")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")

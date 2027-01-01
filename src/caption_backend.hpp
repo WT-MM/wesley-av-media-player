@@ -1,9 +1,11 @@
 #pragma once
 #include "cancellation.hpp"
+#include "media/subtitle_text.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <string>
@@ -46,6 +48,29 @@ inline void reviseCaptionSegments(std::vector<CaptionSegment>& store,
   std::stable_sort(store.begin(), store.end(), [](const auto& a, const auto& b) {
     return a.start < b.start;
   });
+}
+inline media::subtitles::Cue cueFrom(const CaptionSegment& segment) {
+  return {std::llround(segment.start * 1e9), std::llround(segment.end * 1e9), segment.text};
+}
+// False when the file could not be written to its end.
+inline bool writeSubRip(const std::filesystem::path& path,
+                        const std::vector<media::subtitles::Cue>& cues) {
+  const auto stamp = [](std::int64_t nanoseconds) {
+    const std::int64_t n = (nanoseconds + 500'000) / 1'000'000;
+    char text[40];
+    std::snprintf(text, sizeof text, "%02lld:%02lld:%02lld,%03lld",
+                  static_cast<long long>(n / 3600000), static_cast<long long>(n / 60000 % 60),
+                  static_cast<long long>(n / 1000 % 60), static_cast<long long>(n % 1000));
+    return std::string(text);
+  };
+  std::ofstream output(path, std::ios::binary | std::ios::trunc);
+  std::size_t index = 0;
+  for (const auto& cue : cues)
+    output << ++index << '\n' << stamp(cue.startNanoseconds) << " --> "
+           << stamp(cue.endNanoseconds) << '\n' << cue.text << "\n\n";
+  // The last block is only written, and can only fail, on close.
+  output.close();
+  return bool(output);
 }
 struct CaptionBackendEvents {
   std::function<void(float, const std::string&)> progress;
