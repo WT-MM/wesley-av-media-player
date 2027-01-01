@@ -829,7 +829,8 @@ if(APPLE)
       "${damaged_sound}/mp3.mkv" "${damaged_sound}/ac3.mkv"
       "${damaged_sound}/eac3.mp4" "${damaged_sound}/opus.mkv"
       "${damaged_sound}/flac.mkv" "${damaged_sound}/pcm.mkv"
-      "${damaged_sound}/dts.mkv" "${damaged_sound}/truehd.mkv")
+      $<$<BOOL:${WAM_ENABLE_AVCODEC_STAGE}>:${damaged_sound}/dts.mkv>
+      $<$<BOOL:${WAM_ENABLE_AVCODEC_STAGE}>:${damaged_sound}/truehd.mkv>)
     set_tests_properties(macos_damaged_sound PROPERTIES
       FIXTURES_REQUIRED damaged_sound TIMEOUT 180)
     # Reordered pictures, a sync sample every second and edited AAC.

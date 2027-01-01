@@ -39,8 +39,8 @@ std::uint64_t ticks(MediaTime time) {
   return value ? static_cast<std::uint64_t>(*value) : kNoTime - 1;
 }
 
-void say(Stream& stream, std::uint64_t pts, std::uint64_t dts, bool key, bool cold, std::span<const std::byte> bytes) {
-  for (const std::uint64_t word : {pts, dts, std::uint64_t{key} << 1U | std::uint64_t{cold}, std::uint64_t{bytes.size()}, digest(bytes)}) stream.word(word);
+void say(Stream& stream, std::uint64_t pts, std::uint64_t dts, bool key, bool cold, bool missing, std::span<const std::byte> bytes) {
+  for (const std::uint64_t word : {pts, dts, std::uint64_t{missing} << 2U | std::uint64_t{key} << 1U | std::uint64_t{cold}, std::uint64_t{bytes.size()}, digest(bytes)}) stream.word(word);
   stream.close();
 }
 
@@ -74,6 +74,8 @@ struct Lists {
   std::vector<RefUnit> video;
   std::vector<RefUnit> audio;
   std::int64_t origin{0};  // the first time stamp of either
+  MediaCodec codec{};
+  int broken{0};
 };
 
 Lists listsOf(const Case& test, int broken = 0) {
@@ -83,6 +85,8 @@ Lists listsOf(const Case& test, int broken = 0) {
   lists.video = codec == MediaCodec::Mpeg2Video ? reference.pesUnits(Film::kVideoPid, true) : reference.pictures(Film::kVideoPid, codec);
   lists.audio = reference.pesUnits(Film::kAudioPid, false);
   lists.origin = INT64_MAX;
+  lists.codec = codec;
+  lists.broken = broken;
   for (const std::uint16_t pid : {Film::kVideoPid, Film::kAudioPid}) {
     for (const auto& pes : reference.pesOf(pid)) {
       if (!pes.good || !pes.pts) continue;
@@ -124,7 +128,7 @@ Said play(Lanes& lanes, CancellationToken token, trial::Reader& reader, std::siz
     Unit unit;
     switch (lanes.next(video, unit, token)) {
       case Got::Unit: {
-        say(said.lanes[video ? 1 : 0], ticks(unit.presentation), video ? ticks(unit.decode) : 0, unit.keyFrame, unit.cold, unit.bytes);
+        say(said.lanes[video ? 1 : 0], ticks(unit.presentation), video ? ticks(unit.decode) : 0, unit.keyFrame, unit.cold, unit.referenceMissing, unit.bytes);
         if (const auto at = ticks(unit.decode); at < kNoTime - 1) order[video ? 1 : 0] = at;
         ++taken;
         tries = 0;
@@ -165,12 +169,11 @@ std::vector<std::size_t> landings(const std::vector<RefUnit>& video, std::int64_
 Said expected(const Lists& lists, std::size_t from) {
   const std::int64_t origin = lists.origin;
   Said said;
-  for (std::size_t i = from; i < lists.video.size(); ++i) {
-    const RefUnit& unit = lists.video[i];
-    say(said.lanes[1], unit.pts ? static_cast<std::uint64_t>(*unit.pts - origin) : kNoTime, static_cast<std::uint64_t>(unit.dts - origin), unit.key, unit.cold, unit.bytes);
+  for (const RefUnit& unit : Reference::given(std::span(lists.video).subspan(from), lists.codec, lists.broken)) {
+    say(said.lanes[1], unit.pts ? static_cast<std::uint64_t>(*unit.pts - origin) : kNoTime, static_cast<std::uint64_t>(unit.dts - origin), unit.key, unit.cold, unit.referenceMissing, unit.bytes);
   }
   for (const RefUnit& unit : lists.audio) {
-    if (unit.pes >= lists.video[from].pes) say(said.lanes[0], unit.pts ? static_cast<std::uint64_t>(*unit.pts - origin) : kNoTime, 0, true, true, unit.bytes);
+    if (unit.pes >= lists.video[from].pes) say(said.lanes[0], unit.pts ? static_cast<std::uint64_t>(*unit.pts - origin) : kNoTime, 0, true, true, false, unit.bytes);
   }
   return said;
 }

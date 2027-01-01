@@ -6,7 +6,9 @@
 #include "film.hpp"
 #include "media/byte_source.hpp"
 
+#include <limits>
 #include <optional>
+#include <utility>
 
 namespace tsr {
 
@@ -28,6 +30,8 @@ inline constexpr const char* kBreaks[]{
     "the decode time is the presentation time",
     "a length prefix is one too big",
     "only IDR pictures of H.264 are cold",
+    "a broken picture that nothing refers to is given",
+    "a missing reference is not said",
 };
 
 struct Packet {
@@ -42,6 +46,14 @@ struct RefUnit {
   bool key{false};
   bool cold{false};
   Bytes bytes;  // as a decoder gets them
+  // Packets were lost in it or right behind it; or since the one before it began;
+  // or before it in its PES, which is all that a walk sees that starts there.
+  bool holed{false};
+  bool afterLoss{false};
+  bool lostInPes{false};
+  bool referred{false};
+  std::optional<unsigned> number;  // frame_num
+  bool referenceMissing{false};
   std::uint64_t pes{0};    // where the PES begins that holds its first byte
   std::uint64_t ended{0};  // the packet that showed that it is complete
 };
@@ -67,6 +79,9 @@ class Reference {
     std::vector<std::uint64_t> from;  // and where that packet is
     std::size_t length{0};            // as its header states it, or 0
     bool good{false};
+    // How much of it came before each loss, and whether its first packet had.
+    std::vector<std::pair<std::size_t, bool>> losses;
+    std::size_t judged{0};            // and how much of it says whether it is good
   };
 
   [[nodiscard]] std::int64_t firstClock() const {
@@ -87,10 +102,18 @@ class Reference {
     std::span<const std::byte> payload;  // the last one
     bool restarts = false;
     std::vector<std::vector<std::pair<std::size_t, std::uint64_t>>> shares;
+    bool early = false;  // lost before the first PES
     const auto finish = [&] {
       if (all.empty()) return;
       Pes& pes = all.back();
       ts::PesHeader header{};
+      pes.judged = raw.back().size();
+      for (std::size_t n = 1; n < shares.back().size(); ++n) {
+        const std::size_t sofar = shares.back()[n].first;
+        if (ts::decodePesHeader(std::span(raw.back()).first(std::min<std::size_t>(sofar, 264)), header) == ts::PesStatus::Incomplete) continue;
+        pes.judged = sofar;
+        break;
+      }
       if (ts::decodePesHeader(raw.back(), header) != ts::PesStatus::Ok) return;
       pes.good = true;
       if (header.packetLength != 0 && header.packetLength + 6U > header.headerBytes) pes.length = header.packetLength + 6U - header.headerBytes;
@@ -100,6 +123,7 @@ class Reference {
         pes.starts.push_back(start > skip ? start - skip : 0);
         pes.from.push_back(at);
       }
+      for (auto& [loss, inside] : pes.losses) loss = loss > skip ? loss - skip : 0;
       if (header.hasPts) pes.pts = pts.extend(header.pts);
       if (header.hasPts) pes.dts = dts.extend(header.hasDts && broken_ != 13 ? header.dts : header.pts);
     };
@@ -108,8 +132,13 @@ class Reference {
       if (header.pid != pid || (header.transportError && broken_ != 1)) continue;
       const bool repeats = !header.discontinuity && header.hasPayload && header.continuityCounter == counter;
       if (repeats && (broken_ == 3 || (broken_ != 2 && std::ranges::equal(packet.payload, payload)))) continue;
+      const bool lost = counter && !header.discontinuity && header.continuityCounter != (*counter + (header.hasPayload ? 1U : 0U)) % 16;
       restarts |= header.discontinuity;
       counter = header.continuityCounter;
+      if (lost && !(header.payloadUnitStart && !packet.payload.empty())) {
+        if (all.empty()) early = true;
+        else all.back().losses.emplace_back(raw.back().size(), true);
+      }
       if (packet.payload.empty()) continue;
       payload = packet.payload;
       if (header.payloadUnitStart) {
@@ -119,7 +148,9 @@ class Reference {
           dts.resynchronize();
           restarts = false;
         }
-        all.push_back({packet.at, header.randomAccess, {}, {}, {}, {}, {}, 0, false});
+        all.push_back({packet.at, header.randomAccess, {}, {}, {}, {}, {}, 0, false, {}, 0});
+        if (lost || early) all.back().losses.emplace_back(0, false);
+        early = false;
         raw.emplace_back();
         shares.emplace_back();
       } else if (all.empty()) {
@@ -137,12 +168,17 @@ class Reference {
     std::vector<RefUnit> units;
     std::int64_t dts = 0;
     const auto all = pesOf(pid);
+    const Losses losses = lossesOf(all);
     for (const Pes& pes : all) {
       if (!pes.good || pes.stream.empty()) continue;
       if (pes.dts) dts = *pes.dts;
       if (&pes == &all.back() && pes.stream.size() < pes.length) continue;
       const auto scan = ts::scanMpeg2AccessUnit(std::span(pes.stream).first(std::min<std::size_t>(pes.stream.size(), 16'384)));
-      units.push_back({pes.pts, dts, !video || scan.keyFrame || pes.random, !video || scan.decodableFromCold, pes.stream, pes.at, 0});
+      RefUnit unit{pes.pts, dts, !video || scan.keyFrame || pes.random, !video || scan.decodableFromCold, pes.stream};
+      unit.pes = pes.at;
+      const std::uint64_t from = losses.begins[static_cast<std::size_t>(&pes - all.data())];
+      losses.judge(unit, units, from, from + pes.stream.size());
+      units.push_back(std::move(unit));
     }
     if (broken_ == 10 && !units.empty()) units.pop_back();
     return units;
@@ -152,19 +188,103 @@ class Reference {
   [[nodiscard]] std::vector<RefUnit> pictures(std::uint16_t pid, MediaCodec codec) const {
     std::vector<RefUnit> units;
     const auto all = pesOf(pid);
+    const Losses losses = lossesOf(all);
     std::int64_t dts = 0;
     for (std::size_t first = 0; first < all.size();) {
       // A run of PES packets that parse; what is between two runs is lost.
       std::size_t last = first;
       while (last < all.size() && all[last].good) ++last;
-      if (last > first) run({all.begin() + static_cast<std::ptrdiff_t>(first), all.begin() + static_cast<std::ptrdiff_t>(last)}, codec, dts, units);
+      if (last > first) run({all.begin() + static_cast<std::ptrdiff_t>(first), all.begin() + static_cast<std::ptrdiff_t>(last)}, codec, dts, units, losses, losses.begins[first]);
       first = last + 1;
     }
     if (broken_ == 10 && !units.empty()) units.pop_back();
     return units;
   }
 
+  // What the app is given of them: after a loss, no picture without a time, and
+  // no broken one that nothing refers to.
+  // `units` are from where the walk starts.
+  [[nodiscard]] static std::vector<RefUnit> given(std::span<const RefUnit> units, MediaCodec codec, int broken) {
+    std::vector<RefUnit> all;
+    bool lost = false;
+    bool first = true;
+    std::optional<unsigned> last;
+    for (RefUnit unit : units) {
+      lost |= (std::exchange(first, false) ? unit.lostInPes : unit.afterLoss) || unit.holed;
+      if (lost && !unit.pts) continue;
+      const bool cut = codec == MediaCodec::H264 || codec == MediaCodec::Hevc;
+      if (cut && unit.holed && !unit.referred && !unit.key && broken != 16) continue;
+      if (codec == MediaCodec::H264 && unit.number) {
+        const unsigned number = *unit.number;
+        const bool follows = !last || number == *last || number == (*last + 1) % 16 || (unit.key && number == 0);
+        unit.referenceMissing = lost && !follows && broken != 17;
+        if (unit.referred) last = number;
+        lost = unit.holed;
+      }
+      all.push_back(std::move(unit));
+    }
+    return all;
+  }
+
  private:
+  // Losses as places in the stream that the good PES packets make, each of the
+  // others being one byte long. What is lost once a header is known to be bad
+  // comes after that byte.
+  struct Losses {
+    std::vector<std::uint64_t> begins;  // of each PES
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> places;  // and where the PES begins, if its first packet was there
+    mutable std::uint64_t before{0};  // where the unit before began, and one more
+
+    void judge(RefUnit& unit, const std::vector<RefUnit>& units, std::uint64_t from, std::uint64_t to) const {
+      if (units.empty()) before = 0;
+      const std::uint64_t home = *std::prev(std::ranges::upper_bound(begins, from));
+      for (const auto& [at, within] : places) {
+        unit.afterLoss |= at >= before && at <= from;
+        unit.holed |= at > from && at <= to;
+        unit.lostInPes |= within == home && at <= from;
+      }
+      before = from + 1;
+    }
+  };
+
+  [[nodiscard]] static Losses lossesOf(const std::vector<Pes>& all) {
+    Losses losses;
+    std::uint64_t at = 0;
+    for (const Pes& pes : all) {
+      losses.begins.push_back(at);
+      for (const auto& [loss, inside] : pes.losses) {
+        losses.places.emplace_back(at + (pes.good ? loss : loss < pes.judged ? 0 : 1), inside ? at : std::numeric_limits<std::uint64_t>::max());
+      }
+      at += pes.good ? pes.stream.size() : 1;
+    }
+    return losses;
+  }
+
+  // The first bits of a slice: two or three numbers in Exp-Golomb code.
+  [[nodiscard]] static std::optional<unsigned> frameNumber(std::span<const std::byte> nal) {
+    std::vector<bool> bits;
+    unsigned zeros = 0;
+    for (const std::byte one : nal.subspan(1)) {
+      const auto value = std::to_integer<unsigned>(one);
+      if (zeros >= 2 && value == 3) {
+        zeros = 0;
+        continue;
+      }
+      zeros = value == 0 ? zeros + 1 : 0;
+      for (int bit = 7; bit >= 0; --bit) bits.push_back((value >> bit & 1U) != 0);
+      if (bits.size() > 300) break;
+    }
+    std::size_t at = 0;
+    for (int number = 0; number < 3; ++number) {
+      std::size_t leading = 0;
+      while (at < bits.size() && !bits[at]) ++at, ++leading;
+      if (leading > 31) return std::nullopt;
+      at += 1 + leading;
+    }
+    if (at + 4 > bits.size()) return std::nullopt;
+    return bits[at] * 8U + bits[at + 1] * 4U + bits[at + 2] * 2U + bits[at + 3] * 1U;
+  }
+
   void readPackets() {
     for (std::uint64_t at = framing.firstSyncOffset; const auto packet = next(at);) packets.push_back(*packet);
   }
@@ -198,7 +318,7 @@ class Reference {
     }
   }
 
-  void run(std::span<const Pes> pes, MediaCodec codec, std::int64_t& dts, std::vector<RefUnit>& units) const {
+  void run(std::span<const Pes> pes, MediaCodec codec, std::int64_t& dts, std::vector<RefUnit>& units, const Losses& losses, std::uint64_t base) const {
     const bool hevc = codec == MediaCodec::Hevc;
     Bytes stream;
     std::vector<std::size_t> pesAt;
@@ -279,6 +399,10 @@ class Reference {
         std::size_t end = std::min(nal.end, to);
         while (end > nal.payload && byte(end - 1) == 0 && broken_ != 11) --end;
         if (end == nal.payload) continue;
+        if (hevc ? type < 32 : type >= 1 && type <= 5) {
+          unit.referred |= hevc ? type >= 16 || type % 2 == 1 : (byte(nal.payload) & 0x60U) != 0;
+          if (!hevc && !unit.number) unit.number = frameNumber(std::span(stream).subspan(nal.payload, end - nal.payload));
+        }
         const auto size = static_cast<unsigned>(end - nal.payload) + (broken_ == 14 ? 1U : 0U);
         put(unit.bytes, {size >> 24U, size >> 16U & 0xFFU, size >> 8U & 0xFFU, size & 0xFFU});
         unit.bytes.insert(unit.bytes.end(), stream.begin() + static_cast<std::ptrdiff_t>(nal.payload),
@@ -287,7 +411,9 @@ class Reference {
       intra |= recovery && sets[0] && sets[1] && broken_ != 15;
       unit.key |= intra;
       unit.cold = intra && ((sets[0] && sets[1] && sets[2]) || broken_ == 9);
-      if (certain && !unit.bytes.empty()) units.push_back(std::move(unit));
+      if (!certain || unit.bytes.empty()) continue;
+      losses.judge(unit, units, base + from, base + to);
+      units.push_back(std::move(unit));
     }
   }
 

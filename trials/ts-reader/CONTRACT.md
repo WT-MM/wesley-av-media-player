@@ -28,10 +28,24 @@ decides, stays as it is.
 6. The time of a PES belongs to the first unit that begins in it. Others have no
    presentation time and keep the decode time before them. Times are unwrapped
    and count from the origin that the open found.
-7. `cold` is what the unit says itself, all of it: an intra picture with its
-   parameter sets. `keyFrame` is that or the random_access_indicator of its PES.
-8. Units with holes are given as they are. The app decides what to do with them.
+7. `cold` is what the unit says itself, all of it: parameter sets, and an IDR,
+   CRA or BLA picture or an H.264 recovery point with no pictures to wait for.
+   `keyFrame` is that or the random_access_indicator of its PES.
+8. Units with holes are given as they are, and the decoder judges them, but for
+   two kinds of picture. One that nothing refers to is left out if packets were
+   lost in it or right behind it, and one without a time is left out after any
+   loss. If H.264's frame_num then says that a picture is missing that others may
+   need, the next one says `referenceMissing`; without a loss its numbers are not
+   looked at, since some encoders write them wrongly.
 9. The bytes are valid until the next call for the same lane.
+
+Not covered: the two field pictures of an H.264 frame are two units here. In one
+PES the second has no time, and with one PES each every field would be shown as
+a picture. No release gets that far: VideoToolbox has no hardware decoder for
+H.264 that may contain fields, so mpv plays it from the start. A build with the
+FFmpeg stage does (its plan goes on to VideoToolbox's software decoder). Before
+that ships, such streams have to be refused or their fields paired.
+`field_pictures.py` writes both kinds.
 
 ## Seeks
 10. A seek starts at a cold unit that is not after the target while the next

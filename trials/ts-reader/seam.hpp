@@ -25,6 +25,7 @@ struct Unit {
   MediaTime duration{};
   bool keyFrame{false};
   bool cold{false};  // decodable by a decoder that has seen nothing
+  bool referenceMissing{false};  // a picture that it may need was lost
   // H.264 and HEVC with length prefixes, everything else as in the stream.
   // Valid until the next call for the same lane.
   std::span<const std::byte> bytes;

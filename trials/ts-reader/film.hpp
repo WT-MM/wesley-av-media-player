@@ -263,12 +263,21 @@ inline void Film::videoUnit(Lane& lane, std::uint64_t number, Bytes& out) {
       late ? put(out, {0x06, 0x05, 0x02, 0xAA, 0xBB, 0x06, 0x02, 0x34, 0x40, 0x80}) : put(out, {0x06, 0x05, 0x02, 0xAA, 0xBB, 0x06, 0x01, 0xC4, 0x80});
     }
   }
+  // In groups of P, B, B; nothing refers to the last B of a group.
+  const std::uint64_t place = number % recipe_.gop;
+  const bool referred = key || place % 3 != 0;
+  // frame_num: how many that are referred to came before, since the IDR picture.
+  const auto before = [](std::uint64_t pictures) { return pictures == 0 ? 0 : 1 + (pictures - 1) / 3 * 2 + std::min<std::uint64_t>((pictures - 1) % 3, 2); };
+  const std::uint64_t count = before(place) + (recipe_.openGops ? number / recipe_.gop * before(recipe_.gop) : 0);
+  const auto frame = static_cast<unsigned>(count % 16);
   for (unsigned i = 0; i < recipe_.slices; ++i) {
     put(out, {0, 0, 1});
     if (hevc) {
-      put(out, {key ? 0x28U : 0x02U, 0x01, (i == 0 ? 0x80U : 0U) | 0x21U});
+      put(out, {key ? 0x28U : referred ? 0x02U : 0x00U, 0x01, (i == 0 ? 0x80U : 0U) | 0x21U});
     } else {
-      put(out, {key && (number == 0 || !recipe_.openGops) ? 0x65U : 0x41U, i == 0 ? 0x88U : 0x42U});
+      put(out, {key && (number == 0 || !recipe_.openGops) ? 0x65U : referred ? 0x41U : 0x01U});
+      // The first macroblock (0 or 1), slice type 0, PPS 0, the number.
+      i == 0 ? put(out, {0xE1U | frame << 1U}) : put(out, {0x58U | frame >> 1U, (frame & 1U) << 7U | 0x7FU});
     }
     noise(out, slice, lane.random);
   }

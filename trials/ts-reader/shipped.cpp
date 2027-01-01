@@ -31,7 +31,7 @@ class ShippedLanes final : public Lanes {
     auto& block = blocks_[video ? 1 : 0];
     block.resize(decoderBytes(sample.bytes, sample.nals));
     copyForDecoder(sample.bytes, sample.nals, block);
-    unit = {sample.presentationTime, sample.decodeTime, sample.duration, sample.keyFrame, sample.decodableFromCold, block};
+    unit = {sample.presentationTime, sample.decodeTime, sample.duration, sample.keyFrame, sample.decodableFromCold, sample.referenceMissing, block};
     return Got::Unit;
   }
 

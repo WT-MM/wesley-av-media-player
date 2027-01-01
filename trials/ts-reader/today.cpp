@@ -34,7 +34,7 @@ class TodayLanes final : public Lanes {
       held = std::get<MpegTsCompressedSample>(read);
     }
     const auto& sample = *held;
-    unit = {sample.presentationTime, sample.decodeTime, sample.duration, sample.keyFrame, sample.decodableFromCold, {}};
+    unit = {sample.presentationTime, sample.decodeTime, sample.duration, sample.keyFrame, sample.decodableFromCold, false, {}};
     const bool repack = video && (codec_ == MediaCodec::H264 || codec_ == MediaCodec::Hevc);
     auto& block = blocks_[video ? 1 : 0];
     auto& gathered = repack ? workspace_ : block;

@@ -82,6 +82,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
       require(unit.pts == right.pts, "presentation time");
       require(unit.dts == right.dts, "decode time");
       require(unit.keyFrame == right.key && unit.cold == right.cold, "key frame");
+      require(unit.holed == right.holed && unit.afterLoss == right.afterLoss, "what is missing");
       require(unit.pesOffset == right.pes, "where it starts");
       Bytes block(ts::decoderBytes(unit.bytes, unit.nals));
       ts::copyForDecoder(unit.bytes, unit.nals, block);
