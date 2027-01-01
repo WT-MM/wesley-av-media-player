@@ -1,0 +1,63 @@
+# Transport stream reader: cursor, gather and seek
+
+From an opened file to the bytes that a decoder is given, and where a seek
+starts. `seam.hpp` is the interface, `reference.hpp` is this text as code.
+Which program and which streams are played, and everything else that the open
+decides, stays as it is.
+
+## What is read
+1. A file of 188, 192 or 204 bytes a packet. A packet that does not start with
+   0x47 is lost sync: the next packet is at the first 0x47 that is followed by
+   another one packet later (or by the end of the file), searched for 4 MiB.
+2. Of a stream, these packets count: its PID, no transport_error_indicator, a
+   payload, and not the packet before it once more (same counter, same payload,
+   no discontinuity_indicator). A repeated counter with other bytes is new data.
+3. Its payloads, one after the other, are its PES packets. A PES header may run
+   over several packets. One that does not parse costs its own PES packet and
+   nothing of the unit before it.
+
+## What is given
+4. H.264 and HEVC: one access unit, cut where the standards say, wherever a PES
+   ends; length prefixes of four bytes instead of start codes, no zeros after a
+   NAL unit. MPEG-2 and sound: the payload of one PES packet, unchanged.
+5. A unit starts with its first start code. A zero in front belongs to it, but
+   not across the start of a PES. Every 00 00 01 is a start code, also one right
+   behind another.
+6. The time of a PES belongs to the first unit that begins in it. Others have no
+   presentation time and keep the decode time before them. Times are unwrapped
+   and count from the origin that the open found.
+7. `cold` is what the unit says itself, all of it: an intra picture with its
+   parameter sets. `keyFrame` is that or the random_access_indicator of its PES.
+8. Units with holes are given as they are. The app decides what to do with them.
+9. The bytes are valid until the next call for the same lane.
+
+## Seeks
+10. A seek starts at a cold unit that is not after the target while the next
+    cold one is, or at the first cold one if all are after it. To a key frame: at
+    the next one if that is nearer. If the clock steps back where recordings were
+    joined, every unit with that property will do.
+11. Video starts exactly at that unit, wherever in the file its packet lies.
+    Sound starts with the first PES at or after the PES that the unit begins in.
+
+## Failure
+12. A call that failed or was cancelled can be made again and goes on as if
+    nothing had been. No read starts after cancellation was raised.
+13. A file whose identity changes (size or time of change, so also a recording
+    that is still being written) fails with FileChanged, at the latest at the
+    next unit. No unit is given that was read after the change.
+14. Limits: 8 MiB and 262,144 packets a unit. Memory of a lane: its window and
+    its largest unit. Nothing is allocated for a unit that is no larger than one
+    before it.
+
+## Budgets
+Per second of film, kernel included, against `floor` in `bench.cpp`:
+instructions at most twice, bytes read at most twice (each lane has to look at
+every packet). A seek in a film of two hours: at most 20 reads besides those of
+the part from the key frame to the target.
+
+## Inputs
+2 to 80 Mbit/s, H.264, HEVC and MPEG-2, 188/192/204, one and three programs,
+sound that starts late, PES packets that end anywhere, and `damage.hpp`: lost,
+marked, repeated and wrong packets, missing and extra bytes, a hole of zeros,
+new counters, clocks that jump, a start and an end anywhere. A read that fails
+once, and a caller that stops, at every read there is.
