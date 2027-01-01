@@ -352,8 +352,13 @@ void PlayerController::restoreRememberedLoop() {
   // the end of the file (loopWrapsAtEnd).
   if (const auto loop = transport::fitLoop(memory.loop_start, memory.loop_end, 0.0)) {
     ab_loop_ = *loop;
-    loop_restored_ = true;
     emit abLoopChanged();
+    // Without the native engine nothing reports an open as loading: the
+    // source changes once the file is there.
+    if (loading())
+      loop_restored_ = true;
+    else
+      emit loopRestored();
   }
 }
 

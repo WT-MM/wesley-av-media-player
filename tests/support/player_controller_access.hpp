@@ -1046,6 +1046,19 @@ class PlayerControllerTestAccess final {
     controller.eof_reached_ = eof_reached;
   }
 
+  // Playback ran from `position` to the end of a file of `duration` seconds.
+  static void playToEnd(PlayerController &controller, double position, double duration) {
+    controller.play();
+    controller.updateDuration(duration);
+    controller.updatePosition(position);
+    controller.updateEof(true);
+  }
+  // The file opens; the one it replaces can still publish positions.
+  static void startLoading(PlayerController &controller, const QUrl &source) {
+    controller.setMediaPhase(PlayerController::MediaOpening{source});
+  }
+  static void finishLoading(PlayerController &controller) { controller.updateLoading(false); }
+
   static void queueRecoveryCompletion(PlayerController &controller) {
     if (!controller.mpv_.lineage.recovery())
       return;
