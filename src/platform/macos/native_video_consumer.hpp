@@ -386,6 +386,8 @@ struct NativeVideoConsumerTestAccess {
       NativeVideoConsumer& consumer, FrameLease frame) noexcept;
   [[nodiscard]] static bool pumpScheduler(
       NativeVideoConsumer& consumer) noexcept;
+  // The decoder has emitted its last frame.
+  static void finishDecoding(NativeVideoConsumer& consumer) noexcept;
   [[nodiscard]] static std::optional<media::MediaTime> checkedIntervalEnd(
       media::MediaTime presentation,
       media::MediaTime duration) noexcept;

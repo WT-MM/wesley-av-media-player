@@ -1074,7 +1074,9 @@ struct NativeVideoConsumer::Impl {
       // only once its successor (decoders emit presentation order) starts at
       // or before the floor; otherwise this frame is presented, extended to
       // meet the successor. Idle lets pumpPresentation drain the decoder for
-      // that successor while this frame is held.
+      // that successor while this frame is held. The last frame has none and
+      // is extended past the floor: a file that states one length for picture
+      // and sound can be sought to where only sound is left.
       const FrameLease* next = sink.peek();
       if (next == nullptr && !sink.ended() && !decoderEndOfStreamDone()) {
         return PumpStatus::Idle;
@@ -1086,7 +1088,13 @@ struct NativeVideoConsumer::Impl {
                                               timeline.presentationFloor)
                     : std::nullopt;
       const CMTime bridged =
-          nextAgainstFloor == MediaTimeOrder::Greater
+          next == nullptr
+              ? CMTimeAdd(CMTimeSubtract(
+                              CMTimeMake(timeline.presentationFloor.value,
+                                         timeline.presentationFloor.timescale),
+                              timing.presentationTime),
+                          timing.duration)
+          : nextAgainstFloor == MediaTimeOrder::Greater
               ? CMTimeSubtract(next->timing().presentationTime,
                                timing.presentationTime)
               : kCMTimeInvalid;
@@ -2596,6 +2604,11 @@ bool NativeVideoConsumerTestAccess::pumpScheduler(
   }
   const PumpStatus status = consumer.impl_->scheduleHeld(nullptr);
   return status != PumpStatus::Failed && status != PumpStatus::Stale;
+}
+
+void NativeVideoConsumerTestAccess::finishDecoding(
+    NativeVideoConsumer& consumer) noexcept {
+  consumer.impl_->decoderEndOfStreamDrained();
 }
 
 std::optional<MediaTime> NativeVideoConsumerTestAccess::checkedIntervalEnd(
