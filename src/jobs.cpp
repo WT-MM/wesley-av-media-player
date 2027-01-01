@@ -872,10 +872,9 @@ std::string pictureRetime(double lead, double speed) {
 // full scale, which nobody can hear, keeps it off that path.
 constexpr char kNeverQuiteSilent[] = ",dcshift=shift=0.00001";
 
-// VideoToolbox takes -realtime 1 as leave to run at a third of its speed. At
-// full speed it uses both of its engines, which costs 5 to 15% in size. FFmpeg's
-// own interval is 12 pictures; a longer one wins that back and more, and a seek
-// in the exported file still lands within two seconds.
+// VideoToolbox takes -realtime 1 as leave to run at a third of its speed. Without
+// it files are 4 to 17% larger. FFmpeg's own interval is 12 pictures; a longer one
+// wins that back and more, and for film keyframes are still two seconds apart.
 constexpr char kKeyframeInterval[] = "48";
 
 // The Opus encoder takes these layouts and refuses others with as many
