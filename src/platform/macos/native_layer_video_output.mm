@@ -297,10 +297,9 @@ struct NativeLayerVideoOutput::State
           error, "layer video output could not stage the decoded frame");
       return nullptr;
     }
-    // Manual-enqueue mode: no controlTimebase and no render synchronizer is
-    // attached anywhere in this file, so DisplayImmediately is both permitted
-    // and required. Without it the renderer's own timebase sits at rate 0 and
-    // at most one frame ever reaches the screen (DESIGN.md section 3.1b).
+    // Manual-enqueue mode: the layer's timebase never runs (createTracked), so
+    // DisplayImmediately is required. Without it at most one frame ever
+    // reaches the screen (DESIGN.md section 3.1b).
     CFArrayRef attachments =
         CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, true);
     if (attachments != nullptr && CFArrayGetCount(attachments) > 0) {
@@ -434,6 +433,15 @@ std::shared_ptr<NativeLayerVideoOutput> NativeLayerVideoOutput::createTracked(
         assignError(
             error, "layer video output requires macOS 14 sampleBufferRenderer");
         return {};
+      }
+      // Without a timebase the layer times pictures by the host clock, and
+      // CoreMedia runs a display link for that, 56 wake-ups a second even while
+      // paused. Nothing here waits for a time, so the clock stands still.
+      CMTimebaseRef still = nullptr;
+      if (CMTimebaseCreateWithSourceClock(kCFAllocatorDefault, CMClockGetHostTimeClock(),
+                                          &still) == noErr) {
+        layer.controlTimebase = still;
+        CFRelease(still);
       }
       state->layer = layer;
       state->renderer = renderer;
