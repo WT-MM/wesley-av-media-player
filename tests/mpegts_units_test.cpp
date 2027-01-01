@@ -175,6 +175,22 @@ void aCounterAloneIsNoRepeat() {
          "a counter that repeats with other bytes is new data");
 }
 
+// A seek starts the same reader over, and nothing from before may matter.
+void aWalkStartsOver() {
+  Bytes bytes = bytesOf({0x47, 0x01, 0x00, 0x20, 183, 0});  // carries nothing, counter 0
+  bytes.resize(188, std::byte{0xFF});
+  ts::Mux mux;
+  mux.write(kPid, ts::pes(0xC0, kFirst, std::nullopt, Bytes(100, std::byte{0x42})));
+  add(bytes, mux.take());
+  ts::MemoryReader file(bytes);
+  UnitReader units(file, {0, 188, 0, false}, kPid, MediaCodec::Unknown);
+  for (int i = 0; i < 2; ++i) {
+    units.start(0, std::nullopt, 0);
+    Unit unit;
+    expect(units.next(unit) == WalkOk && unit.bytes.size() == 100 && units.next(unit) == WalkEnd, "a second walk finds what the first one found");
+  }
+}
+
 // What a unit says of itself.
 void unitsKnowTheirTimeAndKind() {
   const auto next = [](UnitReader& units) {
@@ -578,6 +594,7 @@ int main() {
   packetsThatDoNotCountAreInNoUnit();
   seeksStartAtThePacketAndNotOnAGrid();
   aCounterAloneIsNoRepeat();
+  aWalkStartsOver();
   unitsKnowTheirTimeAndKind();
   aWalkThatStartsAnywhereGivesWholePictures();
   aUnitHasALimit();
