@@ -22,7 +22,8 @@ const UNKNOWN_SIZE: u32 = 256
 const XIPH: u32 = 1
 const FIXED: u32 = 2
 
-const PAGE: u64 = 16384
+/// Reads end at multiples of this in the file.
+const STRIDE: u64 = 28672
 
 extern service Host {
     @indirect fn read(fp: u64, context: u64, offset: u64, mut into: [u8]) -> i64
@@ -61,7 +62,7 @@ pub struct File {
     stop: u64      // nothing is read past it
     base: u64      // file offset of window[0]
     length: u64
-    window: [u8; 16408]    // a page, what may precede it, and 8 bytes so that a load never runs out
+    window: [u8; 28692]    // 12 bytes of something split, a stride, and 8 so that a load never runs out
 }
 
 @repr(C)
@@ -190,15 +191,15 @@ fn File.take<T: Decode>(mut f: File, at: u64, end: u64) -> T needs { Host } fail
     }
 }
 
-/// Makes `count` bytes at `at` present, and reads ahead to the end of their page.
+/// Makes `count` bytes at `at` present, and reads ahead to the next multiple of STRIDE.
 @cold
 fn File.fetch(mut f: File, at: u64, count: u64) needs { Host } fails { Fault } {
     let from = std.num.min(at.wrapping_sub(f.base), f.length)
     f.length -= from
     for i in 0..f.length { f.window[i] = f.window[from + i] }
     f.base = at
-    let past = (at + count) % PAGE
-    let ahead = std.num.min(if past == 0 { 0 } else { PAGE - past }, f.stop - at - count)
+    let past = (at + count) % STRIDE
+    let ahead = std.num.min(if past == 0 { 0 } else { STRIDE - past }, f.stop - at - count)
     while f.length < count {
         let have = f.length
         let got = Host.read(f.read, f.context, at + have, mut f.window[have..count + ahead])

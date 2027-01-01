@@ -188,7 +188,8 @@ struct ClusterWalk::Step {
     std::memmove(window.data(), window.data() + from, walk.present_);
     walk.base_ = at;
     const std::uint64_t need = at + count;
-    std::uint64_t ahead = std::min((0 - need) % kPage, walk.stop_ - need);
+    std::uint64_t ahead =
+        std::min(kStride - 1 - (need - 1) % kStride, walk.stop_ - need);
     for (;; ahead = 0) {
       const std::uint64_t missing = count + ahead - walk.present_;
       const bool read = walk.reader_.readAt(

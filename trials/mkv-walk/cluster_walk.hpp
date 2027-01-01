@@ -48,12 +48,14 @@ class ClusterWalk {
     OpenCluster  // of unknown size
   };
 
-  // Reading ahead ends with a page of the file.
-  static constexpr std::uint64_t kPage{16384};
+  // Reads end at multiples of this in the file. It is whole pages, and the most
+  // that leaves the walk under 32 KiB; 16 KiB costs 70% more reads.
+  static constexpr std::uint64_t kStride{28672};
   // The longest thing that is decoded in one piece: an ID and a size.
   static constexpr std::uint64_t kLongest{12};
-  // One that begins just before the page, and room to load 8 bytes at the last.
-  static constexpr std::uint64_t kWindow{kLongest + kPage + 8};
+  // One that begins just before the stride, and room to load 8 bytes at the
+  // last one.
+  static constexpr std::uint64_t kWindow{kLongest + kStride + 8};
 
   std::uint64_t at_{0};         // the next child
   std::uint64_t end_{0};        // of the Cluster, or of the range

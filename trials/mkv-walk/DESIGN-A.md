@@ -1,4 +1,4 @@
-# Design A: a walk over one window (version 3)
+# Design A: a walk over one window
 
 ## What the walk needs from the file
 At most 23 bytes of a Block: an element header (12) and a Block head (11). A lace
@@ -13,13 +13,13 @@ range has is INVALID, otherwise it fetches that many and runs the decoder again.
 This is the only place that knows "cut short" from "not read yet", so no decoder
 checks a parent's end twice, and a byte is only insisted on when a decoder that saw
 everything before it has asked for it. Running again costs nothing: it happens once
-per page.
+per read.
 
 ## Data
-    Walk (the caller's memory, one object, 18 KB)
+    Walk (the caller's memory, one object, 30 KB)
       reader, cancellation, limits, tracks[64]      set once, borrowed or copied
       at, end, stop, timestamp, left, level         the walk itself, 40 bytes
-      base, present, window[12 + 16384 + 8]         what was read last
+      base, present, window[12 + 28672 + 8]         what was read last
 `level` says what `at` points into: Segment, LoneCluster (the range is one Cluster),
 Cluster, OpenCluster (unknown size). "Unknown size" outside a Segment cannot be
 written down. END needs no state: it is at == end == stop, and stays so.
@@ -33,7 +33,7 @@ and handed over whole when nothing can fail any more.
 
 ## When a read happens
 Only in fetch(), only for bytes that are not in the window. It keeps the few bytes
-it has of the value (under 12), and reads ahead to the end of the 16 KiB page of the
+it has of the value (under 12), and reads ahead to the next multiple of 28 KiB in the
 file, never past the range. If that fails it asks once more for exactly the missing
 bytes, and only that can fail the walk. Cancellation is looked at when next() starts
 and after each read, so no read starts once it was seen, and the bytes are kept.
@@ -47,11 +47,11 @@ which is all of "any other result leaves the walk before the child".
 at, end, stop: a position and two ends, since a walk of a Segment returns from inside
 a Cluster. level, timestamp: two rules of the contract depend on them. left: the
 budget is per Cluster. The window could be dropped without changing an event; it
-stays because one page holds the next few children.
+stays because one read holds the next few children.
 
 ## Known price
 The lace of a BlockGroup is read after its other children, as the contract orders
-it. If the Block is larger than a page its first bytes are read twice. Likewise the
+it. If the Block is larger than the window its first bytes are read twice. Likewise the
 children before a late Timestamp. Both are rare, and remembering would be state.
 
 ## How it changed
@@ -70,3 +70,9 @@ children before a late Timestamp. Both are rare, and remembering would be state.
 5. *The port* (C++): a decoder returns the number of bytes it takes. More than it has
    means run again, and "refused" is more than any piece has. One number replaces
    the value, the two failures and the width.
+6. *The benchmark* (harness): reading ahead to a 16 KiB page costs 1,044-1,074 Mcycles
+   for two hours of playback with the kernel, to 28 KiB 953-996; 8 KiB 1,115; windows
+   that do not end on a page cost more although they read less often. 28 KiB is what
+   the state budget leaves. The walk's own work is then 4% of the cycles and 18% of
+   the instructions. Stopped there: inlining the decoders by hand would take some of
+   it, at the price of the two layers.
