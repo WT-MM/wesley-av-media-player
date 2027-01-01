@@ -17,8 +17,9 @@
 
 namespace wam::media::matroska {
 
+// 0 is good, so `if (const auto stop = f()) return stop;` passes on all else.
 enum [[nodiscard]] WalkStatus : std::int32_t {
-  kOk = MKW_OK,
+  kOk = 0,
   kEnd = MKW_END,
   kCancelled = MKW_CANCELLED,
   kReadFailed = MKW_IO,
@@ -59,7 +60,7 @@ class ReadWindow {
   // be unreadable, or not in the parent.
   WalkStatus peek(Cursor& from, std::uint64_t count, std::uint64_t& word) noexcept {
     if (count > from.held - from.at) [[unlikely]] {
-      if (const auto status = fill(from, count); status != kOk) return status;
+      if (const auto stop = fill(from, count)) return stop;
     }
     std::memcpy(&word, bytes_.data() + (from.at - begin_), sizeof word);
     word = (word & 0x00FF00FF00FF00FFU) << 8U | (word >> 8U & 0x00FF00FF00FF00FFU);
