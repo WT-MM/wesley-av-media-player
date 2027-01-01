@@ -66,8 +66,8 @@ every check that has to wait for the last size.
    the private functions out of the header.
 4. The premise "read to the end of the page, the kernel handles it whole" was wrong. A read costs
    4,800 instructions and 2,300 cycles, a KiB 310 and 250 (fitted, reader of the harness included).
-   Whole windows: 25% fewer reads. But on a
-   film of ten times the bitrate they cost 80% more cycles than they should, which the trial's film
-   does not show; hence the 4 KiB after a long gap. 28 KiB instead of 16: 12% fewer instructions.
+   Whole windows: 25% fewer reads. But on a film of ten times the bitrate they cost 80% more cycles
+   than they should, which the trial's film does not show; hence the 4 KiB after a long gap. 28 KiB
+   instead of 16: 12% fewer instructions.
 Tried and dropped: separate loops for Segment and Cluster children (more code, 6% slower); bytes
 joined by eight shifts (not inlined, 30% slower); a 1 or 2 KiB glance (misses laced audio).
