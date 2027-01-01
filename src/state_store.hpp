@@ -162,6 +162,9 @@ struct PersistentState {
   // Remember the play queue between launches (Preferences), default off.
   // The queue last edited or followed by any window: absolute local paths, at
   // most StateStore::kMaxSavedQueue, and the index that was playing.
+  // The language captions are also translated into (a kTranslationLanguages
+  // code); empty for none.
+  std::string caption_translation;
   int subtitle_scale = 100;
   int subtitle_raise = 0;
   bool remember_queue = false;

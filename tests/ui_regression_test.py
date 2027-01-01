@@ -102,13 +102,16 @@ def menu_items(reports):
     return [item for menu in of(reports, 'test_menu') for item in menu['items']]
 
 def job_tools(name):
-    """A fake whisper that logs its PID and runs until it is killed. FFmpeg is
-    the build's own, which the tool search ranks above the environment."""
+    """A fake whisper that names the language at once, and for captions logs its
+    PID and runs until it is killed. FFmpeg is the build's own, which the tool
+    search ranks above the environment."""
     tools = root / name / 'tools'
     tools.mkdir(parents=True, exist_ok=True)
     pid = tools / 'whisper.pid'
     pid.unlink(missing_ok=True)
-    (tools / 'whisper-cli').write_text(f'#!/bin/sh\necho $$ > "{pid}"; exec sleep 120\n')
+    (tools / 'whisper-cli').write_text(
+        '#!/bin/sh\ncase "$*" in *-dl*) echo "auto-detected language: en" >&2; exit;; esac\n'
+        f'echo $$ > "{pid}"; exec sleep 120\n')
     (tools / 'whisper-cli').chmod(0o755)
     (tools / 'model.bin').write_text('model')
     return pid, dict(WAM_FFMPEG=a.ffmpeg, WAM_WHISPER_CLI=tools/'whisper-cli',
@@ -482,6 +485,34 @@ elif case == 'jobcrash':
     run('jobcrash-next', source, 'report@100', ms=3000, home=home)
     check(job_stopped(pid) and not leftovers(), 'The next launch cleans up after the crash')
     check(not list(records.iterdir()), 'and keeps no records')
+elif case == 'translate':
+    # Subtitles > Translate To, with a translator that only marks the text:
+    # an embedded track on both routes becomes a second track, which shows.
+    talk = root / 'talk.srt'
+    talk.write_text('1\n00:00:00,000 --> 00:00:10,000\nCuando llegué a la estación\n\n'
+                    '2\n00:00:10,000 --> 00:00:19,900\nno había nadie.\n', 'utf-8')
+    for route, video in (('native', media), ('fallback', fallback)):
+        clip = root / f'translate-{route}.mkv'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(video), '-i', str(talk), '-c', 'copy', '-c:s', 'srt',
+                        '-metadata:s:s:0', 'language=spa', '-disposition:s:0', '0', str(clip)], check=True, timeout=60)
+        files = sorted(p.name for p in root.iterdir())
+        original, translated = 'Cuando llegué a la estación', '(de) Cuando llegué a la estación'
+        _, reports, _ = run(f'{case}-{route}', clip,
+                            'await:0:settled@1,pause:0@1,menu@300,menuclick:Spanish@1,'
+                            f'await:0:subtitleText={original}@1,menu@300,menuclick:Translate To>German@1,'
+                            f'await:0:subtitleText={translated}@1,await:0:captioning=false@1,report@1,'
+                            f'menuclick:Spanish@1,await:0:subtitleText={original}@1,menuclick:Translate To>German@1,'
+                            f'await:0:subtitleText={translated}@1,report@1,quit@1', ms=60000, WAM_TEST_TRANSLATOR='fake')
+        offered = [m['items'] for m in of(reports, 'test_menu', title='Subtitles > Translate To')]
+        check(len(offered[0]) == 1 and '(disabled)' in offered[0][0], f'{route}: with no track on, it says what to do: {offered[0]}')
+        check('German' in offered[1] and 'Chinese (Traditional)' in offered[1], f'{route}: then it lists the languages: {offered[1]}')
+        first, again = of(reports, 'test_subtitles')
+        labels = [track['label'] for track in first['tracks']]
+        check(labels == ['Spanish', 'German, translated from Spanish'], f'{route}: one more track: {labels}')
+        check(again['tracks'] == first['tracks'], f'{route}: asked again, nothing is made twice')
+        check(windows(reports)[0]['native'] == (route == 'native'), f'{route}: the intended route plays')
+        check(sorted(p.name for p in root.iterdir() if p.name != f'{case}-{route}') == [f for f in files if f != f'{case}-{route}'],
+              f'{route}: no file is written')
 elif case == 'badscript':
     log, _, _ = run(case, media, 'report@100,repport@100', expect=2)
     check("WAM_TEST_WINDOW_SCRIPT: unknown verb in entry 'repport'" in log, 'A bad script entry must fail the launch by name')

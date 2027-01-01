@@ -255,6 +255,7 @@ int main() {
   first.state().volume = 73;
   first.state().performance_profile = 0;
   first.state().appearance_theme = wam::AppearanceTheme::Dark;
+  first.state().caption_translation = "zh-TW";
   first.state().seek_step_seconds = 15;
   first.state().window_hugs_video = false;
   first.state().preserve_pitch = false;
@@ -273,6 +274,8 @@ int main() {
   expect(!second.dirty(), "successful load establishes clean state");
   expect(second.state().volume == 73, "volume round trips");
   expect(second.state().performance_profile == 0, "profile round trips");
+  expect(second.state().caption_translation == "zh-TW",
+         "the language captions are translated into survives");
   expect(second.state().appearance_theme == wam::AppearanceTheme::Dark,
          "theme round trips");
   expect(second.state().seek_step_seconds == 15, "seek step round trips");

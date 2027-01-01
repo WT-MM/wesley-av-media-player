@@ -58,8 +58,9 @@ Apple silicon only. To build from source, see
   Vivid mode (EDR luminance boost on capable displays), Theater mode
   (dims everything but the player), multiple windows, and playback
   continues when a window is unfocused or covered.
-- Trim and retimed MP4 export, plus on-device subtitle generation via
-  whisper.cpp.
+- Trim and retimed MP4 export, plus on-device captions in about 99 languages
+  (Apple Speech or whisper.cpp) and their translation: into English everywhere,
+  into 21 languages on macOS 26, which can also translate existing subtitles.
 
 ## Keys
 

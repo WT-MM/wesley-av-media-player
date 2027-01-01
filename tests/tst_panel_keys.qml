@@ -17,6 +17,21 @@ Item {
     }
     readonly property var appSettings: QtObject {
         property int seekStepSeconds: 5
+        property string captionTranslation: ""
+    }
+    readonly property var captionModel: QtObject {
+        property bool installed: false
+        property bool downloading: false
+        property bool verifying: false
+        property real progress: 0
+        property string error: ""
+        property string size: "1.62 GB"
+        property string exactSize: "1,624,555,275 bytes"
+        property string source: "huggingface.co"
+        property var asked: []
+        function download() { asked.push("download"); }
+        function cancel() { asked.push("cancel"); }
+        function remove() { asked.push("remove"); }
     }
     readonly property var playbackRates: ({ minimum: 0.25, maximum: 4, grid: 64 })
     readonly property string mediaFileNameFilter: "Media files (*.mp4)"
@@ -67,6 +82,13 @@ Item {
         property var chapters: []
         property var audioTracks: []
         property int activeAudioTrack: 0
+        property var captionLanguages: [{ code: "", name: "Detect Automatically" }, { code: "de", name: "German" },
+            { code: "el", name: "Greek" }, { code: "es", name: "Spanish" }]
+        property string captionLanguage: ""
+        property string detectedCaptionLanguage: ""
+        property var captionTranslations: [{ code: "", name: "Off" }, { code: "en", name: "English" }, { code: "de", name: "German" }]
+        property string captionTranslation: root.appSettings.captionTranslation
+        property string captionTranslationNote: ""
         function setExportPreservePitch(preserve) {
             exportPreservePitch = preserve;
         }
@@ -150,6 +172,69 @@ Item {
             keyClick(Qt.Key_Space);
             compare(root.windowKeys, []);
             verify(!sheet.player.exportPreservePitch);
+        }
+
+        // The spoken language: opened and searched from the keyboard, without
+        // the window taking a key, and following the player either way.
+        function test_spokenLanguagePicker() {
+            const sheet = createTemporaryObject(sheetComponent, root);
+            const picker = find(sheet, item => item.Accessible.name === "Spoken language");
+            compare(picker.displayText, "Detect Automatically");
+            sheet.player.detectedCaptionLanguage = "es";
+            compare(picker.displayText, "Spanish (detected)");
+            picker.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => picker.popup.opened);
+            keyClick(Qt.Key_G);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !picker.popup.visible);
+            compare(sheet.player.captionLanguage, "de");
+            compare(picker.displayText, "German");
+            compare(root.windowKeys, []);
+            sheet.player.captionLanguage = "el";
+            compare(picker.displayText, "Greek");
+            compare(picker.currentIndex, 2);
+        }
+
+        function test_translateToPicker() {
+            const sheet = createTemporaryObject(sheetComponent, root);
+            const picker = find(sheet, item => item.Accessible.name === "Translate to");
+            compare(picker.displayText, "Off");
+            picker.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            compare(root.appSettings.captionTranslation, "en");
+            compare(picker.displayText, "English");
+            // A file that cannot go there shows what will really happen.
+            sheet.player.captionTranslations = [{ code: "", name: "Off" }];
+            sheet.player.captionTranslation = "";
+            compare(picker.displayText, "Off");
+            sheet.player.captioning = true;
+            verify(!picker.enabled, "a running job keeps its languages");
+        }
+
+        // What a download is and costs stands beside the button that starts it.
+        function test_betterModelPanel() {
+            const sheet = createTemporaryObject(sheetComponent, root);
+            const named = name => find(sheet, item => item.visible && item.Accessible.name === name);
+            const said = text => find(sheet, item => item.visible && String(item.Accessible.name).includes(text)) !== null;
+            verify(said("1,624,555,275 bytes") && said("huggingface.co"), "size and source before the click");
+            compare(root.captionModel.asked, []);
+            named("Download Better Model").clicked();
+            root.captionModel.downloading = true;
+            root.captionModel.progress = 0.419;
+            verify(said("41% of 1.62 GB"));
+            named("Cancel Download").clicked();
+            compare(root.captionModel.asked, ["download", "cancel"]);
+            root.captionModel.downloading = false;
+            root.captionModel.error = "The download stopped.";
+            verify(named("Resume Download") !== null && said("41% of it is here") && said("The download stopped."));
+            root.captionModel.error = "";
+            root.captionModel.installed = true;
+            root.captionModel.progress = 1;
+            verify(named("Download Better Model") === null && said("made by the better model"));
+            verify(named("Delete Better Model") === null, "deleting is for Preferences");
+            root.captionModel.installed = false;
+            root.captionModel.progress = 0;
         }
 
         function luminance(colour) {

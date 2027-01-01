@@ -48,6 +48,7 @@
 #include <csignal>
 #include <memory>
 #include <vector>
+#include <thread>
 #include <utility>
 
 namespace wam::qt {
@@ -1654,6 +1655,20 @@ void startCaptionHeartbeat(QGuiApplication &app, PlayerController *player) {
   timer->start();
 }
 
+// WAM_TEST_TRANSLATOR=fake.
+struct FakeTranslator final : ::wam::Translator {
+  Readiness readiness(const std::string &, const std::string &) override { return Readiness::Ready; }
+  std::string identify(const std::string &) override { return "es"; }
+  Result translate(const std::vector<std::string> &texts, const std::string &, const std::string &to,
+                   const ::wam::detail::CancellationFlag &) override {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    Result result;
+    for (const auto &text : texts)
+      result.texts.push_back("(" + to + ") " + text);
+    return result;
+  }
+};
+
 } // namespace
 
 bool loadTestSeams() {
@@ -1669,6 +1684,8 @@ bool loadTestSeams() {
   seams.captionMetrics = qEnvironmentVariableIsSet("WAM_TEST_CAPTION_METRICS");
   seams.captionEngineWhisper = qgetenv("WAM_TEST_CAPTION_ENGINE") == "whisper";
   seams.captionOutput = qEnvironmentVariable("WAM_TEST_CAPTION_OUTPUT");
+  if (qgetenv("WAM_TEST_TRANSLATOR") == "fake")
+    seams.translator = std::make_shared<FakeTranslator>();
   seams.screenshotDirectory = qEnvironmentVariable("WAM_TEST_SCREENSHOT_DIR");
   seams.capturePhysical = qEnvironmentVariableIntValue("WAM_TEST_CAPTURE_PHYSICAL") == 1;
   seams.openDelayMilliseconds = std::min(qEnvironmentVariableIntValue("WAM_TEST_OPEN_DELAY_MS"), 15000);

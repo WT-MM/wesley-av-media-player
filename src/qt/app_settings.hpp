@@ -67,6 +67,9 @@ class AppSettings final : public QObject {
   Q_PROPERTY(int subtitleScaleStep READ subtitleScaleStep CONSTANT)
   Q_PROPERTY(int maximumSubtitleRaise READ maximumSubtitleRaise CONSTANT)
   Q_PROPERTY(int subtitleRaiseStep READ subtitleRaiseStep CONSTANT)
+  // The language captions are also translated into, as a code; "" for none.
+  Q_PROPERTY(QString captionTranslation READ captionTranslation WRITE setCaptionTranslation
+                 NOTIFY captionTranslationChanged)
   // Remember the play queue between launches (default off).
   Q_PROPERTY(bool rememberQueue READ rememberQueue WRITE setRememberQueue NOTIFY
                  rememberQueueChanged)
@@ -123,6 +126,8 @@ public:
   static constexpr int subtitleScaleStep() { return ::wam::kSubtitleScaleStepPercent; }
   static constexpr int maximumSubtitleRaise() { return ::wam::kMaximumSubtitleRaisePercent; }
   static constexpr int subtitleRaiseStep() { return ::wam::kSubtitleRaiseStepPercent; }
+  [[nodiscard]] QString captionTranslation() const;
+  void setCaptionTranslation(const QString &code);
   [[nodiscard]] bool rememberQueue() const;
   // Off also forgets the saved queue.
   void setRememberQueue(bool enabled);
@@ -163,6 +168,7 @@ signals:
   void rememberSpeedChanged();
   void rememberQueueChanged();
   void subtitleAppearanceChanged();
+  void captionTranslationChanged();
   // Any persisted value changed; the store needs a checkpoint.
   void edited();
 

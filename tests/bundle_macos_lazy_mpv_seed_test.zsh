@@ -285,7 +285,7 @@ create_app() {
     'ID=@rpath/old-media.dylib' \
     'LOAD=/usr/lib/libSystem.B.dylib' 'MINOS=13.0'
   print -r -- model > \
-    "$app/Contents/Resources/models/ggml-base.en.bin"
+    "$app/Contents/Resources/models/ggml-base.bin"
   print -r -- '<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>LSMinimumSystemVersion</key><string>13.0</string></dict></plist>' > \
@@ -360,7 +360,7 @@ run_fault_case() {
   if (
       source "$bundle_library"
       wam_bundle_macos "$app" "$source_root/whisper-cli" \
-        "$app/Contents/Resources/models/ggml-base.en.bin" \
+        "$app/Contents/Resources/models/ggml-base.bin" \
         "$fault" "$fixture_root"
     ); then
     print -u2 "fault case unexpectedly succeeded: $fault"
@@ -405,7 +405,7 @@ for traversal_root in System usr-lib Data-volume; do
   if (
       source "$bundle_library"
       wam_bundle_macos "$app" "$source_root/whisper-cli" \
-        "$app/Contents/Resources/models/ggml-base.en.bin"
+        "$app/Contents/Resources/models/ggml-base.bin"
     ) >/dev/null 2>&1; then
     print -u2 "absolute dependency traversal was accepted: $traversal_root"
     exit 1
@@ -426,7 +426,7 @@ snapshot_app "$wrong_arch_app"
 if (
     source "$bundle_library"
     wam_bundle_macos "$wrong_arch_app" "$wrong_arch_whisper" \
-      "$wrong_arch_app/Contents/Resources/models/ggml-base.en.bin"
+      "$wrong_arch_app/Contents/Resources/models/ggml-base.bin"
   ) >/dev/null 2>&1; then
   print -u2 "wrong-architecture whisper root was accepted"
   exit 1
@@ -446,7 +446,7 @@ snapshot_app "$wrong_type_app"
 if (
     source "$bundle_library"
     wam_bundle_macos "$wrong_type_app" "$wrong_type_whisper" \
-      "$wrong_type_app/Contents/Resources/models/ggml-base.en.bin"
+      "$wrong_type_app/Contents/Resources/models/ggml-base.bin"
   ) >/dev/null 2>&1; then
   print -u2 "dylib masquerading as whisper executable was accepted"
   exit 1
@@ -464,7 +464,7 @@ snapshot_app "$wrong_plugin_app"
 if (
     source "$bundle_library"
     wam_bundle_macos "$wrong_plugin_app" "$source_root/whisper-cli" \
-      "$wrong_plugin_app/Contents/Resources/models/ggml-base.en.bin"
+      "$wrong_plugin_app/Contents/Resources/models/ggml-base.bin"
   ) >/dev/null 2>&1; then
   print -u2 "wrong-architecture packaged plugin was accepted"
   exit 1
@@ -482,7 +482,7 @@ snapshot_app "$escape_app"
 if (
     source "$bundle_library"
     wam_bundle_macos "$escape_app" "$source_root/whisper-cli" \
-      "$escape_app/Contents/Resources/models/ggml-base.en.bin"
+      "$escape_app/Contents/Resources/models/ggml-base.bin"
   ) >/dev/null 2>&1; then
   print -u2 "source app symlink escape was accepted"
   exit 1
@@ -517,7 +517,7 @@ if (
     export WAM_MPV_FALLBACK_LIBRARY="$ambiguity_source/libmpv.2.dylib"
     source "$bundle_library"
     wam_bundle_macos "$ambiguity_app" "$source_root/whisper-cli" \
-      "$ambiguity_app/Contents/Resources/models/ggml-base.en.bin"
+      "$ambiguity_app/Contents/Resources/models/ggml-base.bin"
   ) >/dev/null 2>&1; then
   print -u2 "different inherited @rpath sources were accepted"
   exit 1
@@ -535,7 +535,7 @@ mkdir -p "$success_root"
 create_app "$success_app"
 old_success_id="$(stat -f '%d:%i' "$success_app")"
 "$bundle_entry" "$success_app" "$source_root/whisper-cli" \
-  "$success_app/Contents/Resources/models/ggml-base.en.bin"
+  "$success_app/Contents/Resources/models/ggml-base.bin"
 [[ "$(stat -f '%d:%i' "$success_app")" != "$old_success_id" ]]
 [[ -x "$success_app/Contents/MacOS/WAM" ]]
 [[ -x "$success_app/Contents/Resources/tools/ffmpeg" ]]
@@ -562,7 +562,7 @@ create_app "$fat_app"
 print -r -- 'RPATH=@loader_path/../../../lib' >> "$fat_plugin"
 print -r -- 'RPATH=@loader_path/../../../lib' >> "$fat_plugin"
 "$bundle_entry" "$fat_app" "$source_root/whisper-cli" \
-  "$fat_app/Contents/Resources/models/ggml-base.en.bin"
+  "$fat_app/Contents/Resources/models/ggml-base.bin"
 if grep -q '^RPATH=@loader_path/../../../lib$' "$fat_plugin"; then
   print -u2 "universal plugin kept its external rpath"
   exit 1
@@ -622,7 +622,7 @@ run_release_floor_failure() {
       export WAM_MACOS_RELEASE_FLOOR=13.3
       source "$bundle_library"
       wam_bundle_macos "$app" "$source_root/whisper-cli" \
-        "$app/Contents/Resources/models/ggml-base.en.bin"
+        "$app/Contents/Resources/models/ggml-base.bin"
     ) >/dev/null 2>&1; then
     print -u2 "release floor defect was accepted: $label"
     return 1
@@ -650,7 +650,7 @@ if (
     export WAM_MACOS_CODESIGN_IDENTITY=0123456789ABCDEF0123456789ABCDEF01234567
     source "$bundle_library"
     wam_bundle_macos "$partial_policy_app" "$source_root/whisper-cli" \
-      "$partial_policy_app/Contents/Resources/models/ggml-base.en.bin"
+      "$partial_policy_app/Contents/Resources/models/ggml-base.bin"
   ) >/dev/null 2>&1; then
   print -u2 "partial Developer ID policy was accepted"
   exit 1
@@ -672,7 +672,7 @@ if (
     export WAM_MACOS_EXPECTED_TEAM_ID=ABCDE12345
     source "$bundle_library"
     wam_bundle_macos "$invalid_identity_app" "$source_root/whisper-cli" \
-      "$invalid_identity_app/Contents/Resources/models/ggml-base.en.bin"
+      "$invalid_identity_app/Contents/Resources/models/ggml-base.bin"
   ) >/dev/null 2>&1; then
   print -u2 "invalid Developer ID identity was accepted"
   exit 1
@@ -699,7 +699,7 @@ if ! (
     export WAM_MACOS_EXPECTED_TEAM_ID=ABCDE12345
     source "$bundle_library"
     wam_bundle_macos "$release_app" "$source_root/whisper-cli" \
-      "$release_app/Contents/Resources/models/ggml-base.en.bin"
+      "$release_app/Contents/Resources/models/ggml-base.bin"
   ); then
   print -u2 "valid Developer ID release policy was rejected"
   exit 1
@@ -735,7 +735,7 @@ for signature_defect in sign authority team runtime timestamp get-task-allow tru
       export WAM_FIXTURE_SIGNATURE_DEFECT="$signature_defect"
       source "$bundle_library"
       wam_bundle_macos "$defect_app" "$source_root/whisper-cli" \
-        "$defect_app/Contents/Resources/models/ggml-base.en.bin"
+        "$defect_app/Contents/Resources/models/ggml-base.bin"
     ) >/dev/null 2>&1; then
     print -u2 "release signature defect was accepted: $signature_defect"
     exit 1
@@ -752,7 +752,7 @@ snapshot_app "$forged_app"
 if env WAM_BUNDLE_MACOS_STAGING_ACTIVE=forged \
     WAM_BUNDLE_MACOS_STAGING_TOKEN="$fixture_root/forged-token" \
     "$bundle_entry" "$forged_app" "$source_root/whisper-cli" \
-    "$forged_app/Contents/Resources/models/ggml-base.en.bin" \
+    "$forged_app/Contents/Resources/models/ggml-base.bin" \
     >/dev/null 2>&1; then
   print -u2 "shipping entry accepted a forged inner mode"
   exit 1

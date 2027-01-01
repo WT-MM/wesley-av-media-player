@@ -565,13 +565,17 @@ ApplicationWindow {
         jobDialogLoader.active = true;
         const dialog = jobDialogLoader.item;
         const what = jobs > 1 ? jobs + " exports or caption jobs are still running."
+                   : root.controller.translatingSubtitles ? "Subtitles are still being translated."
                    : root.controller.captioning ? "Captions are still being generated."
                                                 : "An export is still running.";
         dialog.quitting = quitting;
         dialog.title = jobs > 1 ? "Stop the running jobs?"
+                     : root.controller.translatingSubtitles ? "Stop translating?"
                      : root.controller.captioning ? "Stop generating captions?" : "Stop the export?";
         dialog.text = what + " If you " + (quitting ? "quit WAM" : "close this window") + " now, "
-                    + (jobs > 1 ? "the unfinished files are" : "the unfinished file is") + " not saved.";
+                    + (jobs > 1 ? "the unfinished files are not saved."
+                       : root.controller.translatingSubtitles ? "the translation is lost."
+                                                              : "the unfinished file is not saved.");
         dialog.open();
     }
 

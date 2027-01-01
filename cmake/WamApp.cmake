@@ -11,7 +11,9 @@ find_package(Qt6 6.10 REQUIRED COMPONENTS
   QuickDialogs2
   QuickLayouts
   OpenGL
-  LabsPlatform)
+  LabsPlatform
+  # The optional caption model. QtQml brings it along in any case.
+  Network)
 find_package(PkgConfig REQUIRED)
 if(APPLE)
   # The native-first macOS executable needs libmpv's declarations to compile
@@ -52,6 +54,8 @@ set(WAM_APP_SOURCES
   src/qt/player_controller.hpp
   src/qt/app_settings.cpp
   src/qt/app_settings.hpp
+  src/qt/caption_model_download.cpp
+  src/qt/caption_model_download.hpp
   src/qt/mpv_engine.cpp
   src/qt/mpv_engine.hpp
   src/qt/subtitle_sources.cpp
@@ -81,6 +85,7 @@ set(WAM_APP_SOURCES
   src/qt/media_info.hpp
   src/qt/player_controller_media_info.cpp
   src/qt/player_controller_audio.cpp
+  src/qt/player_controller_translation.cpp
   src/qt/audio_tracks.cpp
   src/qt/audio_tracks.hpp
   src/qt/audio_output.cpp
@@ -103,6 +108,8 @@ qt_add_qml_module(wam
     qml/QuietButton.qml
     qml/ChromeToolTip.qml
     qml/QuickEditSheet.qml
+    qml/LanguagePicker.qml
+    qml/CaptionModelPanel.qml
     qml/CropOverlay.qml
     qml/PreferencesWindow.qml
     qml/Scrubber.qml
@@ -128,6 +135,7 @@ target_link_libraries(wam PRIVATE
   Qt6::QuickLayouts
   Qt6::OpenGL
   Qt6::LabsPlatform
+  Qt6::Network
   wam_mpv_headers
   wam_caption_runtime)
 # QAccessibleQuickItem, so scrolled-away panel content stays in the
@@ -567,6 +575,14 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
       "${CMAKE_SOURCE_DIR}/third_party/wam-wmcodecs/LICENSE"
       "${CMAKE_SOURCE_DIR}/third_party/wam-wmcodecs/NOTICE"
       "$<TARGET_BUNDLE_DIR:wam>/Contents/Resources/wam-wmcodecs/")
+endif()
+
+if(TARGET wam_translation)
+  add_dependencies(wam wam_translation)
+  add_custom_command(TARGET wam POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:wam>/Contents/Frameworks"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WAM_TRANSLATION_LIBRARY}"
+      "$<TARGET_BUNDLE_DIR:wam>/Contents/Frameworks/libwam-translation.dylib")
 endif()
 
 set(CPACK_PACKAGE_NAME "WAM")

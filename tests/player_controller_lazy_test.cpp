@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
     }, Qt::QueuedConnection);
     std::thread producer([&] {
       for (int i=0;i<1000;++i)
-        bridge.publish(std::make_shared<wam::qt::CaptionLiveBridge::Snapshot>());
+        bridge.publish({});
     });
     producer.join();
     expect(notifications==0, "caption worker cannot call UI directly");
@@ -139,11 +139,11 @@ int main(int argc, char **argv) {
     wam::qt::SubtitleSources tracks;
     using Cue = wam::media::subtitles::Cue;
     auto live = std::make_shared<const std::vector<Cue>>(std::vector<Cue>{{0,2000000000,"volatile"}});
-    const auto id = tracks.updateGenerated("captions.srt",live,false);
+    const auto id = tracks.updateGenerated(1,"captions.srt","Captions","en",live);
     tracks.setActiveId(id);
     expect(tracks.textAt(1)=="volatile", "live cue reaches selected track");
     auto final = std::make_shared<const std::vector<Cue>>(std::vector<Cue>{{0,2000000000,"Final."}});
-    expect(tracks.updateGenerated("captions.srt",final,true)==id,
+    expect(tracks.updateGenerated(1,"captions.srt","Captions","en",final)==id,
            "commit replaces source without duplicate or selection change");
     expect(tracks.sources().size()==1 && tracks.textAt(1)=="Final.", "atomic committed cue swap");
     const auto generated = *tracks.find(id);
@@ -415,7 +415,7 @@ int main(int argc, char **argv) {
     REQUIRE(readFlag(handle, "sub-visibility"));
     auto cues = std::make_shared<const std::vector<wam::media::subtitles::Cue>>(
         std::vector<wam::media::subtitles::Cue>{{0, 2000000000, "Generated"}});
-    controller.selectSubtitleTrack(tracks->updateGenerated("captions.srt", cues, true));
+    controller.selectSubtitleTrack(tracks->updateGenerated(1, "captions.srt", "Captions", "en", cues));
     expect(controller.subtitleText() == "Generated" && !readFlag(handle, "sub-visibility"),
            "generated captions take over from the mpv bitmap compositor");
   }

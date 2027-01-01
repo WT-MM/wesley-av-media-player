@@ -32,6 +32,9 @@ endif()
 add_executable(wam_caption_test caption_service_test.cpp)
 target_link_libraries(wam_caption_test PRIVATE wam_app_core_test_seams)
 add_test(NAME caption_service COMMAND wam_caption_test)
+add_executable(wam_cue_translation_test cue_translation_test.cpp)
+target_link_libraries(wam_cue_translation_test PRIVATE wam_app_core)
+add_test(NAME cue_translation COMMAND wam_cue_translation_test)
 add_executable(wam_caption_backend_test caption_backend_test.cpp)
 target_link_libraries(wam_caption_backend_test PRIVATE wam_caption_runtime)
 target_include_directories(wam_caption_backend_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -46,6 +49,16 @@ if(UNIX)
 endif()
 add_executable(wam_caption_proof caption_engine_proof.cpp)
 target_link_libraries(wam_caption_proof PRIVATE wam_app_core)
+if(TARGET wam_translation)
+  add_executable(wam_apple_translation_test apple_translation_test.cpp)
+  target_link_libraries(wam_apple_translation_test PRIVATE wam_app_core)
+  add_dependencies(wam_apple_translation_test wam_translation)
+  add_test(NAME apple_translation COMMAND wam_apple_translation_test "${WAM_TRANSLATION_LIBRARY}")
+  set_tests_properties(apple_translation PROPERTIES TIMEOUT 60)
+endif()
+# By hand: tests/caption_language_proof.py.
+add_executable(wam_caption_language_proof caption_language_proof.cpp)
+target_link_libraries(wam_caption_language_proof PRIVATE wam_app_core wam_native_core)
 
 if(NOT WAM_BUILD_APP)
   return()
@@ -601,6 +614,7 @@ target_link_libraries(wam_app_test_seams PUBLIC
   Qt6::Qml
   Qt6::Quick
   Qt6::OpenGL
+  Qt6::Network
   wam_app_core_test_seams
   wam_mpv_runtime_test_seams
   wam_native_core_test_seams
@@ -632,6 +646,13 @@ if(UNIX)
   set_tests_properties(background_jobs PROPERTIES TIMEOUT 60
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
+
+# Against a server of its own on this computer; nothing leaves it.
+add_executable(wam_caption_model_download_test caption_model_download_test.cpp)
+target_link_libraries(wam_caption_model_download_test PRIVATE
+  wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+add_test(NAME caption_model_download COMMAND wam_caption_model_download_test)
+set_tests_properties(caption_model_download PROPERTIES TIMEOUT 60)
 
 add_executable(wam_bug_properties_controller_test
   bug_properties_controller_test.cpp)
@@ -1476,7 +1497,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop loops atend subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop loops atend subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

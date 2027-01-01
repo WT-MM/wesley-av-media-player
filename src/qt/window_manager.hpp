@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app_settings.hpp"
+#include "caption_model_download.hpp"
 #include "state_store.hpp"
 
 #include <QAccessible>
@@ -325,6 +326,7 @@ private:
   QQmlEngine &engine_;
   ::wam::StateStore &store_;
   AppSettings settings_;
+  CaptionModelDownload caption_model_;
   QQmlComponent *component_ = nullptr;
   QTimer *checkpoint_timer_ = nullptr;
   struct {

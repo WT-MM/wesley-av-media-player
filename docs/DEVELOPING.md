@@ -82,13 +82,13 @@ Qt into a staging app, then add WAM's media dependencies:
 
 ```sh
 scripts/build_whisper.sh build/runtime/whisper-cli
-scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.en.bin
+scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.bin
 cmake --install build --prefix stage
 scripts/fix_qt_qml_deploy_macos.zsh stage/WAM.app qml
 scripts/bundle_macos.zsh \
   stage/WAM.app \
   build/runtime/whisper-cli \
-  build/runtime/models/ggml-base.en.bin
+  build/runtime/models/ggml-base.bin
 ```
 
 The `fix_qt_qml_deploy_macos.zsh` step exists because Qt's CMake deployment
@@ -105,7 +105,7 @@ The two whisper scripts are all `build/WAM.app` needs for captions:
 
 ```sh
 scripts/build_whisper.sh build/runtime/whisper-cli
-scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.en.bin
+scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.bin
 ```
 
 FFmpeg needs no script: the build stages it itself. If CMake finds an `ffmpeg`
@@ -201,7 +201,7 @@ WAM_MACOS_RELEASE_FLOOR=13.3 \
 WAM_FFMPEG_EXECUTABLE="$media/bin/ffmpeg" \
 WAM_MPV_FALLBACK_LIBRARY="$media/lib/libmpv.2.dylib" \
   scripts/bundle_macos.zsh stage/WAM.app \
-    build/runtime/whisper-cli build/runtime/models/ggml-base.en.bin
+    build/runtime/whisper-cli build/runtime/models/ggml-base.bin
 ```
 
 `release.yml` caches this closure by recipe, patch, API requirements, manifest,
