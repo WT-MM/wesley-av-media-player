@@ -81,7 +81,8 @@ Apple silicon only. To build from source, see
 | Close window | ⌘W |
 | Next / previous chapter | ⇧⌘→ / ⇧⌘← (Playback > Chapters) |
 | Go to time | ⌘J (`1:02:03`, `2:03`, `93`) |
-| A–B loop | L (set start, set end, clear) |
+| Loop part of a video | L (set start, set end, clear), Playback > Loop (also the chapter or the subtitle line), or right-click the timeline. Drag either end on the timeline. Remembered per file |
+| When a video ends | Preferences: stop on the last frame (default), play the next in the folder, or loop. Playback > Loop > Loop This Video for one window |
 | Subtitle delay | Z / X (−/+100 ms) |
 | Cycle audio / subtitle tracks | A / S, also in the Audio and Subtitles menus. Subtitles cycle through Off. Track choices and subtitle delay are remembered per file. |
 | Audio delay | J / K (−/+100 ms; compatibility engine only, the Audio menu says when it is not available) |
