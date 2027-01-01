@@ -80,7 +80,7 @@ class ReadWindow {
  private:
   WalkStatus fill(Range from, std::uint64_t count) noexcept;
 
-  static constexpr std::uint64_t kWindow{16384};
+  static constexpr std::uint64_t kWindow{28672};
   static constexpr std::uint64_t kWord{8};
 
   SeekableByteReader& reader_;
