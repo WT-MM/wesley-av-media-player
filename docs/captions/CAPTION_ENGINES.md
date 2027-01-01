@@ -49,9 +49,10 @@ With `CaptionRequest::subtitles` the same job translates subtitles that exist
 already (Subtitles > Translate To). Those of a track only mpv plays are read
 with FFmpeg. Nothing is saved.
 
-Translation brings SwiftUI and several private frameworks with it, and a weak
-link would load them at every launch. So its Swift half is a library of its own,
-`libwam-translation.dylib`, opened when something is first translated.
+Translation brings SwiftUI and several private frameworks with it. macOS 26.3
+loads those into every windowed app anyway, for Writing Tools; macOS 13 to 15
+do not, and could do nothing with them. So its Swift half is a library of its
+own, `libwam-translation.dylib`, opened when something is first translated.
 
 ## The better model
 

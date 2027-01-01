@@ -5,8 +5,8 @@
 extern "C" {
 #endif
 /* libwam-translation: Apple's on-device Translation (macOS 26) behind a C ABI.
-   Translation brings SwiftUI with it, so the app opens this library when
-   something is first translated instead of linking it. Strings are UTF-8 and
+   Translation brings SwiftUI with it and is of no use before macOS 26, so the
+   app opens this library when something is first translated. Strings are UTF-8 and
    borrowed for the call. All but prepare block: call them on a worker. */
 enum { WAM_TRANSLATION_NO_ANSWER = -1, WAM_TRANSLATION_UNSUPPORTED = 0, WAM_TRANSLATION_NEEDS_DOWNLOAD = 1,
        WAM_TRANSLATION_READY = 2 };
