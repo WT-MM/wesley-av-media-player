@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 FUZZ = b"FUZZ"  # fuzz_support.hpp splitInput delimiter
 
@@ -107,6 +108,35 @@ def matroska(tracks, clusters, duration_ms=1000.0, cue_track=None):
     if cue_track is not None:
         body += el(0x1C53BB6B, points)
     return EBML_HEADER + el(0x18538067, body)
+
+
+def indexed_subtitles(codec, blocks, private=b"", extra=b"", named=lambda i: True):
+    """One subtitle track as mkvmerge writes it: every Block in the Cues, with
+    its place in the Cluster, and its count in the track's tags."""
+    date = 820_454_400 * 10**9
+    info = el(0x1549A966, uint(0x2AD7B1, 1_000_000) + text(0x5741, "mkvmerge") + el(0x4461, date.to_bytes(8, "big")))
+    tracks = el(0x1654AE6B, track_entry(1, 0x11, codec, private, extra))
+
+    def seek_head(cues, tags):
+        return el(0x114D9B74, b"".join(el(0x4DBB, el(0x53AB, ebml_id(i)) + el(0x53AC, at.to_bytes(4, "big")))
+                                       for i, at in ((0x1C53BB6B, cues), (0x1254C367, tags))))
+
+    body, points = seek_head(0, 0) + info + tracks, b""
+    for i, payload in enumerate(blocks):
+        head = uint(0xE7, i * 1000)
+        if named(i):
+            points += el(0xBB, uint(0xB3, i * 1000 + 10) +
+                         el(0xB7, uint(0xF7, 1) + uint(0xF1, len(body)) + uint(0xF0, len(head))))
+        body += el(0x1F43B675, head + block_group(1, 10, payload, 500))
+    cues_at = len(body)
+    body += el(0x1C53BB6B, points)
+    tags_at = len(body)
+    body += el(0x1254C367, el(0x7373, el(0x63C0, uint(0x63C5, 1)) + b"".join(
+        el(0x67C8, text(0x45A3, name) + text(0x4487, value)) for name, value in (
+            ("NUMBER_OF_FRAMES", str(len(blocks))),
+            ("_STATISTICS_WRITING_APP", "mkvmerge"), ("_STATISTICS_WRITING_DATE_UTC", "2027-01-01 00:00:00")))))
+    head = seek_head(cues_at, tags_at)
+    return EBML_HEADER + el(0x18538067, head + body[len(head):])
 
 
 def chapter(start_ns, title, hidden=False, enabled=True, nested=b""):
@@ -502,6 +532,17 @@ def main():
                          block_group(3, 20, vobsub_packet(), 500), simple_block(2, 600, pgs_clear()),
                          block_group(3, 700, vobsub_packet(with_stop=False), 0)])]))
 
+    # Subtitle tracks with an index, as mkvmerge writes them: whole, with a third
+    # left out, compressed, and as pictures.
+    lines = [f"line {i}".encode() for i in range(6)]
+    packed = el(0x6D80, el(0x6240, el(0x5034, uint(0x4254, 0))))
+    put("matroska_subtitles", "indexed.mkv", indexed_subtitles("S_TEXT/UTF8", lines))
+    put("matroska_subtitles", "indexed-partly.mkv", indexed_subtitles("S_TEXT/UTF8", lines, named=lambda i: i % 3))
+    put("matroska_subtitles", "indexed-zlib.mkv", indexed_subtitles(
+        "S_TEXT/UTF8", [zlib.compress(line) for line in lines], extra=packed))
+    put("matroska_subtitles", "indexed-pgs-zlib.mkv", indexed_subtitles(
+        "S_HDMV/PGS", [zlib.compress(p) for p in (pgs_show(), pgs_clear()) * 2], extra=packed))
+    put("matroska_subtitles", "indexed-vobsub.mkv", indexed_subtitles("S_VOBSUB", [vobsub_packet()] * 3, IDX))
 
     # Chapter layouts ffmpeg never writes.
     second = 1_000_000_000
