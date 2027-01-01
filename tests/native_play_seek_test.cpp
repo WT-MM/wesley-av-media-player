@@ -56,6 +56,7 @@ public:
     controller.setMediaPhase(PlayerController::MediaOpening{source});
   }
   static void finishOpening(PlayerController &controller) { controller.updateLoading(false); }
+  static void routeOpen(PlayerController &controller, const QUrl &source) { controller.prepareRoutedOpenIntent(source); }
   static const SubtitleSources &subtitles(const PlayerController &controller) { return *controller.subtitles_; }
 };
 
@@ -267,6 +268,46 @@ int checkToggle() {
   return 0;
 }
 
+// Switching the audio track re-opens the file where it was, its edits kept.
+// Opening that file again before the switch lands is a fresh start.
+int checkOpenDuringSwitch() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  const QUrl movie = QUrl::fromLocalFile(QStringLiteral("/movie.mp4"));
+  // The native route lands a switch itself. mpv names the tracks some time
+  // after it has loaded, and the switch waits for that.
+  enum class At { Opening, WaitingForMpv };
+  for (const At at : {At::Opening, At::WaitingForMpv}) {
+    wam::qt::PlayerController controller;
+    auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
+    auto *recording = engine.get();
+    Access::install(controller, std::move(engine));
+    Access::load(controller, movie, {64, 36});
+    Access::observe(controller, false, 5.0, 20.0);
+    controller.setTrimIn(3.0);
+    Access::reopen(controller);
+    CHECK(controller.audioTrackSwitching() && !controller.trackSwitchPicture().isEmpty());
+    Access::routeOpen(controller, movie);
+    CHECK(controller.trimIn() == 3.0 && controller.position() == 5.0);
+    Access::finishOpening(controller);
+    CHECK(!controller.audioTrackSwitching());
+
+    Access::reopen(controller);
+    if (at == At::WaitingForMpv) {
+      recording->ownsTransport = false;
+      Access::finishOpening(controller);
+      CHECK(controller.audioTrackSwitching());
+    }
+    int told = 0;
+    QObject::connect(&controller, &wam::qt::PlayerController::activeAudioTrackChanged, &controller, [&told] { ++told; });
+    CHECK(controller.open(movie));
+    Access::routeOpen(controller, movie);
+    CHECK(controller.trimIn() == 0.0 && controller.position() == 0.0);
+    CHECK(!controller.audioTrackSwitching() && told == 1);
+    CHECK(controller.trackSwitchPicture().isEmpty());
+  }
+  return 0;
+}
+
 // A slow folder must not hold up the GUI thread: discovery returns to the
 // event loop first, and its result is still attached if the route changed
 // while it ran.
@@ -388,6 +429,7 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     result = checkRunState();
     if (result == 0) result = checkToggle();
+    if (result == 0) result = checkOpenDuringSwitch();
     if (result == 0) result = checkSidecarDiscovery();
     if (result == 0) result = checkScreenshot();
     std::cerr << "step: destroy QCoreApplication\n";

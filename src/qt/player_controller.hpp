@@ -371,7 +371,7 @@ public:
   [[nodiscard]] QVariantList audioTracks() const;
   [[nodiscard]] int activeAudioTrack() const { return active_audio_track_; }
   [[nodiscard]] QString trackSwitchPicture() const { return track_switch_picture_; }
-  [[nodiscard]] bool audioTrackSwitching() const { return audio_switch_.has_value(); }
+  [[nodiscard]] bool audioTrackSwitching() const;
   static constexpr double kMaximumAudioDelay = 10.0;
   [[nodiscard]] double audioDelay() const { return audio_delay_; }
   [[nodiscard]] bool audioDelayAvailable() const;
@@ -1078,7 +1078,6 @@ private:
   void clearTrackSwitchPicture();
   QString track_switch_picture_;
   quint64 track_switch_serial_ = 0;
-  std::optional<AudioSwitch> audio_switch_;
   bool initial_audio_choice_ = true;
   double audio_delay_ = 0.0;
   bool audio_delay_available_ = false;
@@ -1161,12 +1160,17 @@ private:
   // What the player holds. Empty <=> source_ is empty. Opening is the
   // native route's open in flight, carrying the URL the user asked for (the
   // compatibility route goes straight from Empty to Loaded when mpv reports
-  // the path).
+  // the path). An audio switch lives in the open that carries it out, so no
+  // other open can inherit it; mpv names its tracks only some time after it has
+  // loaded, and the switch waits in Loaded for that.
   struct MediaEmpty {};
   struct MediaOpening {
     QUrl requested;
+    std::optional<AudioSwitch> audio_switch{};
   };
-  struct MediaLoaded {};
+  struct MediaLoaded {
+    std::optional<AudioSwitch> audio_switch{};
+  };
   using MediaPhase = std::variant<MediaEmpty, MediaOpening, MediaLoaded>;
   MediaPhase media_phase_;
   void setMediaPhase(MediaPhase phase);

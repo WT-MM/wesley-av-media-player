@@ -366,7 +366,12 @@ bool PlayerController::open(const QUrl &source) {
       requested_paused_ = false;
       setLastError({});
       setLastNotice({});
+      const bool switching = audioTrackSwitching();
       setMediaPhase(MediaOpening{source});
+      if (switching) {
+        clearTrackSwitchPicture();
+        emit activeAudioTrackChanged();
+      }
       updateSource(source);
       updateMediaTitle(source.fileName());
     }
@@ -393,7 +398,7 @@ void PlayerController::prepareRoutedOpenIntent(const QUrl &source) {
   beginMediaTransaction(source);
   mpv_.finishScrubGesture(true);
   updateEof(false);
-  if (!audio_switch_ || source != source_)
+  if (!audioTrackSwitching() || source != source_)
     resetTimeline();
   mpv_.startNewLineage();
 }
@@ -442,9 +447,10 @@ bool PlayerController::beginRoutedFallbackOpen(
   // ticks. A new open is still Loading and has no position to carry over.
   if (source == source_ && !loading())
     routed.initial_position = position_;
-  if (audio_switch_ && source == source_) {
-    routed.initial_position = audio_switch_->position;
-    routed.audio_ordinal = audio_switch_->index;
+  const auto *opening = std::get_if<MediaOpening>(&media_phase_);
+  if (opening && opening->audio_switch && source == source_) {
+    routed.initial_position = opening->audio_switch->position;
+    routed.audio_ordinal = opening->audio_switch->index;
   } else if (source == source_ && !initial_audio_choice_) {
     routed.audio_ordinal = active_audio_track_;
   }
@@ -1421,7 +1427,7 @@ void PlayerController::publishNativeFrameGeometry(double start_seconds,
                                                   double duration_seconds) {
   if (!std::isfinite(start_seconds) || !std::isfinite(duration_seconds))
     return;
-  if (duration_seconds > 0.0 && !audio_switch_) clearTrackSwitchPicture();
+  if (duration_seconds > 0.0 && !audioTrackSwitching()) clearTrackSwitchPicture();
   if (duration_seconds > 0.0)
     native_frame_ = NativeFrame{std::max(0.0, start_seconds), duration_seconds};
   else
@@ -2111,7 +2117,7 @@ void PlayerController::checkAbLoop() {
   const double previous = ab_previous_position_;
   ab_previous_position_ = position_;
   // A drag owns the playhead; the loop resumes once it lets go.
-  if (!ab_loop_.active() || nativeIntendedPaused() || audio_switch_ || mpv_.scrubbing() ||
+  if (!ab_loop_.active() || nativeIntendedPaused() || audioTrackSwitching() || mpv_.scrubbing() ||
       std::holds_alternative<NativeScrubbing>(native_gesture_))
     return;
   // About one second of playback per update is the most a position step can
@@ -3245,8 +3251,9 @@ void PlayerController::noteEofEdge(bool was_reached) {
 
 void PlayerController::updateLoading(bool loading) {
   // Only the end of an open is reported; the start is open() itself.
-  if (!loading && this->loading()) {
-    setMediaPhase(MediaLoaded{});
+  const auto *opening = std::get_if<MediaOpening>(&media_phase_);
+  if (!loading && opening) {
+    setMediaPhase(MediaLoaded{opening->audio_switch});
     finishNativeAudioSwitch();
     refreshAudioTracks();
     // A list built while loading (mpv's FILE_LOADED) still waits for its files.
