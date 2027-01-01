@@ -38,6 +38,7 @@ list(FILTER APP_MEDIA EXCLUDE REGEX "libavformat_cursor")
 add_library(app_media STATIC ${APP_MEDIA})
 add_executable(bench bench.cpp ${HARNESS}/harness.cpp)
 target_link_libraries(bench PRIVATE app_media)
+add_executable(judge judge.cpp ${HARNESS}/harness.cpp)
 
 if(FUZZ)
   add_executable(fuzz fuzz.cpp ${HARNESS}/harness.cpp ${PARSER})

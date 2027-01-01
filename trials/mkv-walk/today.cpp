@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <utility>
 
 #if defined(MKW_ORACLE)
 extern "C" int mkw_break;
@@ -263,6 +264,26 @@ class OracleWalk final : private SpoiledReaderMember, public WalkBase {
     return result.sizeWidth <= options_.maximumElementSizeWidth ? MKW_OK : MKW_INVALID;
   }
 
+  // One step with the budget as CONTRACT.md has it, which the app's code does
+  // not: an element is charged once its header is read, and a step that did
+  // not finish is not charged at all.
+  int budgeted(mkw_event& out, std::span<mkw_frame> frames) {
+    const std::uint64_t at = cluster_->nextOffset();
+    const std::uint64_t end = cluster_->clusterData().offset + cluster_->clusterData().size;
+    const std::size_t left = cluster_->remainingElements();
+    if (left == 0 && mkw_break != 12) {
+      const auto read = readElementHeader(reader_, at, end, token_);
+      return read.header ? static_cast<int>(MKW_LIMIT) : statusOf(read.outcome);
+    }
+    const int status = step(out, frames);
+    if (status != MKW_OK) {
+      const std::size_t all = std::exchange(options_.maximumElements, left);
+      openCluster({at, end - at});
+      options_.maximumElements = all;
+    }
+    return status;
+  }
+
   int walk(mkw_event& out, std::span<mkw_frame> frames) {
     for (;;) {
       if (cluster_) {
@@ -278,7 +299,7 @@ class OracleWalk final : private SpoiledReaderMember, public WalkBase {
               return MKW_INVALID;
             }
           }
-          const int status = step(out, frames);
+          const int status = budgeted(out, frames);
           if (status != MKW_OK || out.kind != 0) {
             return status;
           }

@@ -16,10 +16,14 @@ enum class FilmKind {
 
 class Film final : public trial::Source {
  public:
-  explicit Film(FilmKind kind, std::uint32_t seconds = 7200);
+  // `scale` multiplies the video payload; 1 is about 2 Mbit/s. Audio grows with
+  // it to at most 5 times, which is what a 640 kbit/s track has.
+  explicit Film(FilmKind kind, std::uint32_t seconds = 7200, std::uint32_t scale = 1);
 
   [[nodiscard]] std::uint64_t size() const override { return size_; }
   void copy(std::uint64_t offset, std::span<std::byte> destination) override;
+  // Only what is not payload; the rest of `destination` stays as it is.
+  void headers(std::uint64_t offset, std::span<std::byte> destination);
 
   std::vector<wam::media::ByteRange> clusters;  // data ranges
   wam::media::ByteRange segment;
@@ -65,7 +69,7 @@ inline void Film::block(std::uint64_t track, std::int32_t time, std::uint32_t fl
   size_ += payload;
 }
 
-inline Film::Film(FilmKind kind, std::uint32_t seconds) {
+inline Film::Film(FilmKind kind, std::uint32_t seconds, std::uint32_t scale) {
   Random random(7);
   put(ebmlHeader());
   // The header's size is patched once it is known, so it is written eight wide.
@@ -138,12 +142,12 @@ inline Film::Film(FilmKind kind, std::uint32_t seconds) {
       } else if (videoAt < stop && videoAt <= audioAt) {
         const bool key = picked % 120U == 0;
         block(1, static_cast<std::int32_t>(videoAt - start), key ? 0x80U : 0U, {},
-              key ? 90'000 + random.below(60'000) : 3'000 + random.below(14'000));
+              scale * (key ? 90'000 + random.below(60'000) : 3'000 + random.below(14'000)));
         ++picked;
         ++videoBlocks;
       } else {
         std::vector<std::uint64_t> sizes(audioFrames);
-        for (auto& size : sizes) size = 300 + random.below(140);
+        for (auto& size : sizes) size = std::min(scale, 5U) * (300 + random.below(140));
         std::uint64_t payload = 0;
         for (const auto size : sizes) payload += size;
         Bytes lace;
@@ -169,6 +173,10 @@ inline Film::Film(FilmKind kind, std::uint32_t seconds) {
 
 inline void Film::copy(std::uint64_t offset, std::span<std::byte> destination) {
   std::memset(destination.data(), 0, destination.size());
+  headers(offset, destination);
+}
+
+inline void Film::headers(std::uint64_t offset, std::span<std::byte> destination) {
   const std::uint64_t end = offset + destination.size();
   const auto starts = [&](std::size_t i) { return i >= pieces_.size() || pieces_[i].offset + pieces_[i].size > offset; };
   // near_ is the first piece that ends after `offset`, or is found again.

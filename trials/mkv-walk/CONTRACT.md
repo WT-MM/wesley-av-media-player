@@ -14,10 +14,11 @@ noted: playback (`readNextRaw`, matroska_demuxer.cpp:3137), seeks (`scanTrack`,
 - `init` borrows the callbacks and copies limits and tracks. Over 64 tracks: LIMIT.
   The state is zeroed memory, aligned to 16, that is not moved afterwards. Nothing
   has to be released.
-- `enter` starts at `offset` and forgets everything about an earlier range. A range
+- `enter` starts at `offset` and forgets where the walk was. Bytes already read may
+  be kept: they belong to the file, whose identity is the caller's to check. A range
   that is not inside the file: INVALID. It reads nothing.
-- `next` returns OK with one event, END, or a reason. `out` is zeroed by the caller;
-  a field that does not apply stays 0. `frames` holds 256 entries and is written
+- `next` returns OK with one event, END, or a reason. `out` is written whole, and only
+  with OK, so nobody has to zero it; a field that does not apply is 0. `frames` holds 256 entries and is written
   only up to `frame_count`; both belong to the caller.
 - Any result but OK leaves the walk before the child it was reading. Calling again
   tries that child again: CANCELLED and a passing IO then go on without losing or
@@ -42,8 +43,10 @@ First come, first reported; within one element, top to bottom.
 data neither 0 nor all ones, except the byte 0x80 which is a legal ID; size of 1-8 bytes,
 any width, all ones meaning unknown; data ending inside the parent. Else INVALID.
 
-**Cluster child**: over the element budget: LIMIT (checked before reading when nothing
-is left, but after END). Size wider than `max_size_width`, unknown size, or one of
+**Cluster child**: over the element budget: LIMIT. An element, at any depth, is charged once
+its header is read, so damage in a header comes first. A child that is not finished is
+not charged: a repeated call has the same budget. The search for a Timestamp has one of
+its own, as large, since the walk meets the same elements again. Size wider than `max_size_width`, unknown size, or one of
 the ten IDs above: INVALID. In SEGMENT_DATA a second Timestamp: INVALID.
 
 **SimpleBlock (A3)**: whole element over `max_block_bytes`: LIMIT. Then track number
@@ -102,8 +105,8 @@ Needed: everything above. Not needed, and not compared:
 - **Today's code differs** in SEGMENT_DATA: it validates a whole Cluster before reporting
   from it, so a damaged Cluster reports nothing. Its lace reader looks 256 bytes ahead, so a
   bad byte there can fail it. The checker allows both for today's code only.
-- Whether a repeated step is charged to the budget again, and the exact element at which
-  SEGMENT_DATA runs out of it. Today one budget covers the whole file in a subtitle load.
+- The exact element at which SEGMENT_DATA runs out of its budget. Today one budget covers
+  the whole file in a subtitle load.
 - Reader identity, moved-from cursors, size() changing, reference values, CodecState's
   range, the size of the element: no caller uses them.
 

@@ -30,6 +30,7 @@ struct Api {
   decltype(&mkw_enter) enter;
   decltype(&mkw_next) next;
   std::uint64_t* copies;  // only in a build that counts them
+  bool chargesAgain{false};  // today's code, for the element budget of a repeated step
 
  private:
   void* need(const char* name) const {
@@ -137,8 +138,7 @@ inline trial::Stream run(const Api& api, trial::Source& source, const Case& inpu
     }
     stream.status = status;
     reader.settle();
-    // With a small element budget the repeated step may run out of it.
-    const bool repeats = status == MKW_END || input.limits.max_elements == kAppLimits.max_elements;
+    const bool repeats = status == MKW_END || !api.chargesAgain || input.limits.max_elements == kAppLimits.max_elements;
     if (stream.broken.empty() && repeats && walker.next() != status) {
       stream.broken = "the last status was not repeated by another call";
     }
