@@ -13,7 +13,11 @@ Text {
     // the app starts. One that only lends its font to a control is told so.
     readonly property bool showing: visible && opacity > 0 && text.length > 0 && Window.visibility !== Window.Hidden
     property bool shown: false
-    readonly property real thickening: Application.styleHints.colorScheme === Qt.ColorScheme.Dark ? 280 : 115
+    // Qt thickens by the appearance, whatever a text's own colour. Less is taken off
+    // than is put on: the scene graph's stems were sturdier than the font's own, most
+    // of all at 1x.
+    readonly property real thickening: Application.styleHints.colorScheme === Qt.ColorScheme.Dark
+        ? (pixelRatio < 1.5 ? 196 : 224) : (pixelRatio < 1.5 ? 46 : 97)
     readonly property real pixelRatio: Screen.devicePixelRatio
 
     // Not bindings: what they would write is part of what they read.
@@ -26,7 +30,7 @@ Text {
             return;
         // Where the system font puts Regular, Medium and Semibold.
         const asked = font.weight < Font.Medium ? 400 : font.weight < Font.DemiBold ? 510 : 590;
-        const drawn = asked - Math.min(thickening, 5900 / (font.pixelSize * pixelRatio));
+        const drawn = asked - Math.min(thickening, 4800 / (font.pixelSize * pixelRatio));
         // Its letters are spaced more loosely up to size 17, tighter from 28.
         const tight = Math.max(0, Math.min(1, (font.pixelSize - 17) / 11));
         matching = true;
