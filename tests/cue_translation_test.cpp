@@ -120,6 +120,25 @@ void dividing() {
   expect(wam::divideText("one two", {0, 0}).size() == 2, "no widths");
 }
 
+void splitting() {
+  const Cue paragraph{kSecond, 13 * kSecond,
+                      "Good morning. Today we are going to talk about the weather. Tomorrow it will rain in the north of the "
+                      "country. But in the south it will be sunny. If you travel this weekend, take an umbrella."};
+  const auto parts = wam::splitCue(paragraph);
+  same(textsOf(parts), {"Good morning. Today we are going to talk about the weather.",
+                        "Tomorrow it will rain in the north of the country. But in the south",
+                        "it will be sunny. If you travel this weekend, take an umbrella."},
+       "a paragraph is shown in turns of two lines");
+  bool joined = parts.front().startNanoseconds == paragraph.startNanoseconds && parts.back().endNanoseconds == paragraph.endNanoseconds;
+  for (std::size_t i = 0; i < parts.size(); ++i)
+    joined &= parts[i].endNanoseconds - parts[i].startNanoseconds > 2 * kSecond &&
+              (i == 0 || parts[i].startNanoseconds == parts[i - 1].endNanoseconds);
+  expect(joined, "one after the other, over the same time");
+  same(textsOf(wam::splitCue({0, kSecond, "Short."})), {"Short."}, "a short one stays");
+  same(textsOf(wam::splitCue({0, kSecond, std::string(300, 'a')})), {std::string(300, 'a')}, "so does one with no place to cut");
+  same(textsOf(wam::splitCue({0, kSecond, ""})), {""}, "and nothing stays nothing");
+}
+
 void wholeCues() {
   Fake fake;
   fake.answer = [](const std::string &text) {
@@ -182,6 +201,7 @@ void hostile() {
 int main() {
   joining();
   dividing();
+  splitting();
   wholeCues();
   order();
   stopping();

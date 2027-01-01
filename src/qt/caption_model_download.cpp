@@ -47,7 +47,7 @@ qint64 fileSize(const std::filesystem::path &path) {
 std::filesystem::path partOf(std::filesystem::path path) { return path += ".part"; }
 
 QString gigabytes(qint64 bytes) {
-  return QLocale::c().toString(static_cast<double>(bytes) / 1e9, 'f', 2) + QStringLiteral("\u00a0GB");
+  return QLocale::c().toString(static_cast<double>(bytes) / 1e9, 'f', 1) + QStringLiteral("\u00a0GB");
 }
 
 // Fetches what is missing of `part`. Returns why it stopped early; empty when
@@ -203,9 +203,6 @@ double CaptionModelDownload::progress() const {
 }
 
 QString CaptionModelDownload::size() const { return gigabytes(model_.bytes); }
-QString CaptionModelDownload::exactSize() const {
-  return QLocale(QLocale::English).toString(model_.bytes) + QStringLiteral(" bytes");
-}
 
 void CaptionModelDownload::download() {
   if (thread_ || installed_)

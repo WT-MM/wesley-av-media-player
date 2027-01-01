@@ -40,9 +40,8 @@ class CaptionModelDownload final : public QObject {
   Q_PROPERTY(double progress READ progress NOTIFY changed)
   // Why the last download ended early; "" after a cancel.
   Q_PROPERTY(QString error READ error NOTIFY changed)
-  // "1.62 GB", "1,624,555,275 bytes" and "huggingface.co".
+  // "1.6 GB" and "huggingface.co".
   Q_PROPERTY(QString size READ size CONSTANT)
-  Q_PROPERTY(QString exactSize READ exactSize CONSTANT)
   Q_PROPERTY(QString source READ source CONSTANT)
 
 public:
@@ -59,7 +58,6 @@ public:
   [[nodiscard]] double progress() const;
   [[nodiscard]] QString error() const { return error_; }
   [[nodiscard]] QString size() const;
-  [[nodiscard]] QString exactSize() const;
   [[nodiscard]] QString source() const { return model_.url.host(); }
 
   // Starts, or goes on from where it was.

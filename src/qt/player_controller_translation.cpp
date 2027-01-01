@@ -91,11 +91,11 @@ QString PlayerController::captionTranslationNote() const {
     const auto reason = QStringLiteral("on this system");
 #endif
     return (spoken == "en" ? QStringLiteral("English speech cannot be translated %1.")
-                           : QStringLiteral("Speech can only be translated into English %1, and only roughly."))
+                           : QStringLiteral("Only a rough English translation is possible %1."))
         .arg(reason);
   }
   if (!spoken.empty() && !::wam::appleTranslates(spoken))
-    return QStringLiteral("%1 can only be translated into English, and only roughly.").arg(nameOf(spoken));
+    return QStringLiteral("Only a rough English translation is possible for %1.").arg(nameOf(spoken));
   return {};
 }
 
