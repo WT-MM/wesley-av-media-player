@@ -1,6 +1,7 @@
 #include "native_late_display_trace.hpp"
 #include "platform/macos/native_primitives.hpp"
 #include "native_layer_host_view.hpp"
+#include "native_presentation_admission.hpp"
 #include "video_quarter_turn.hpp"
 
 #import <AVFoundation/AVFoundation.h>
@@ -9,7 +10,6 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
-#include <atomic>
 #include <cmath>
 #include <dlfcn.h>
 #include <utility>
@@ -35,8 +35,6 @@ namespace {
 // compositing path, which is exactly the cost the mode is supposed to give
 // back when it is switched off.
 constexpr double kVividBoostOffThreshold = 1.001;
-
-std::atomic<bool> predatesMacOS14ForTesting{false};
 
 // CALayer.preferredDynamicRange and the CADynamicRange* constants are macOS 26
 // SDK declarations; the release builders compile against an older SDK, so both
@@ -346,17 +344,6 @@ AVSampleBufferDisplayLayer* findDisplayLayer(NSView* view) {
 }
 
 }  // namespace
-
-void setNativeLayerPredatesMacOS14ForTesting(bool predates) noexcept {
-  predatesMacOS14ForTesting.store(predates);
-}
-
-bool nativeLayerPredatesMacOS14() noexcept {
-  if (@available(macOS 14.0, *)) {
-    return predatesMacOS14ForTesting.load();
-  }
-  return true;
-}
 
 void setNativeLayerVividBoost(void* nsWindow, double boost) noexcept {
   if (nsWindow == nullptr || ![NSThread isMainThread]) {

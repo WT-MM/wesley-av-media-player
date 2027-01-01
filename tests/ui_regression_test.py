@@ -1857,6 +1857,25 @@ elif case == 'macos13':
     for new, old in zip(grabs['14'], grabs['13']):
         difference = sum(abs(x - y) for x, y in zip(new, old)) / len(new)
         check(sum(new) / len(new) > 40 and difference < 3, f'The same picture either way: {difference}')
+    # HDR there stays with mpv; SDR the layer converts (4:2:2, turned, anamorphic) does not.
+    def clip(name, *options, source=['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30']):
+        path = root / f'{name}.mov'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', *source, '-t', '4', '-an', *options, str(path)],
+                       check=True, timeout=60)
+        return path
+    hdr = lambda transfer: ('-vf', f'setparams=color_primaries=bt2020:color_trc={transfer}:colorspace=bt2020nc',
+                            '-c:v', 'libx264', '-preset', 'ultrafast')
+    turned = ['-display_rotation', '90', '-i', str(media)]
+    for source, native in ((clip('pq', *hdr('smpte2084')), False), (clip('hlg', *hdr('arib-std-b67')), False),
+                           (clip('prores422', '-c:v', 'prores_ks', '-pix_fmt', 'yuv422p10le'), True),
+                           (clip('turned', '-c', 'copy', source=turned), True),
+                           (clip('anamorphic', '-vf', 'setsar=4/3', '-c:v', 'libx264', '-preset', 'ultrafast'), True)):
+        for name in ('14', '13'):
+            log, reports, _ = run(f'{source.stem}-{name}', source, 'await:0:playing@100,report@300,quit@1', ms=60000,
+                                  WAM_TEST_MACOS13=int(name == '13'))
+            expected = native or name == '14'
+            check(windows(reports)[-1]['native'] == expected, f'{source.stem} on macOS {name}: native={expected}')
+            check(('HdrRequiresMacOS14' in log) != expected, f'{source.stem} on macOS {name}: the refusal is named')
 elif case == 'subdropmulti':
     # Several videos dropped with subtitle files: each subtitle attaches to
     # the video it is named for when that video plays (on either route); one

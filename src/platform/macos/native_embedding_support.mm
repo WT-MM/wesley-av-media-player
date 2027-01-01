@@ -4,6 +4,7 @@
 #include "native_retirement.hpp"
 #include "native_video_codec_capability.hpp"
 #include "native_layer_host_view.hpp"
+#include "native_presentation_admission.hpp"
 
 #if defined(WAM_ENABLE_AVCODEC_STAGE)
 #include "media/avcodec/decode_worker.hpp"
@@ -13,7 +14,7 @@ void NativeEmbeddingSupport::drainRetirementsForProcessExit() noexcept {
   NativeRetirement::drainForProcessExit();
 }
 void NativeEmbeddingSupport::setTestNoVideoHardware(bool value) noexcept { setNativeVideoHardwareDisabledForTesting(value); }
-void NativeEmbeddingSupport::setTestPredatesMacOS14(bool value) noexcept { setNativeLayerPredatesMacOS14ForTesting(value); }
+void NativeEmbeddingSupport::setTestPredatesMacOS14(bool value) noexcept { nativeLayerPredatesMacOS14ForTesting.store(value); }
 NativeEmbeddingSupport::SoftwareWorkers NativeEmbeddingSupport::softwareWorkers() noexcept {
 #if defined(WAM_ENABLE_AVCODEC_STAGE)
   using media::avcodec::DecodeWorker;
