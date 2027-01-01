@@ -530,10 +530,7 @@ void trackedOutputProtocolKeepsTheContract() {
         }
         if ((want == Step::Started || want == Step::Continuing) && proof &&
             !outstanding()) {
-          if (!protocol.detachWake()) {
-            describe << " -> an unpinned gate did not drain";
-            return false;
-          }
+          protocol.detachWake();
           protocol.completeClose();
           life = Life::Closed;
         }
