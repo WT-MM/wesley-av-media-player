@@ -1456,24 +1456,36 @@ void CaptionService::run(
       std::lock_guard lock(status_mutex_);
       audio_seconds_ = static_cast<double>(fs::file_size(*wav)) / (16000 * 2);
     }
-    auto whisper_tools = request.tools;
-    auto whisper_options = request.options;
-    if (const auto &better = request.tools.better_model; !better.empty()) {
-      whisper_tools.model = better;
-      // It takes longer to load, and longer over each half minute of sound.
-      whisper_options.gpu_watchdog_ms *= 4;
-    } else if (language == "yue") {
-      whisper_options.language = "zh"; // All the base model knows of Cantonese.
-    }
-    WhisperCaptionBackend whisperBackend(whisper_tools,whisper_options);
-    CaptionBackend& backend = useApple ? *apple_ : static_cast<CaptionBackend&>(whisperBackend);
-    if (!useApple) { auto ready = backend.prepare(false, {}); ready.get(); }
-    auto operation = backend.start(*wav,*staged_srt,events);
-    const auto transcription = awaitBackend(operation,backend);
+    const auto transcribe = [&] {
+      auto whisper_tools = request.tools;
+      auto whisper_options = request.options;
+      if (const auto &better = request.tools.better_model; !better.empty()) {
+        whisper_tools.model = better;
+        // It takes longer to load, and longer over each half minute of sound.
+        whisper_options.gpu_watchdog_ms *= 4;
+      } else if (language == "yue") {
+        whisper_options.language = "zh"; // All the base model knows of Cantonese.
+      }
+      WhisperCaptionBackend whisperBackend(whisper_tools,whisper_options);
+      CaptionBackend& backend = useApple ? *apple_ : static_cast<CaptionBackend&>(whisperBackend);
+      if (!useApple) { auto ready = backend.prepare(false, {}); ready.get(); }
+      auto operation = backend.start(*wav,*staged_srt,events);
+      auto made = awaitBackend(operation,backend);
+      if (cancellation.requested()) { backend.cancel(); backend.finish(); }
+      return made;
+    };
+    auto transcription = transcribe();
     if (cancellation.requested()) {
-      backend.cancel(); backend.finish();
       if (useApple) apple_.reset();
       cancelled(); return;
+    }
+    std::error_code gone;
+    if (!transcription.succeeded && !request.tools.better_model.empty() &&
+        !fs::exists(request.tools.better_model, gone)) {
+      // Deleted in Preferences since the job began: the model that ships does it.
+      request.tools.better_model.clear();
+      if (!requireWhisper()) return;
+      transcription = transcribe();
     }
     if (stopIfRequested())
       return;

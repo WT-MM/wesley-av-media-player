@@ -90,6 +90,12 @@ int runFakeCaptionTool(int argc, char **argv) {
       if (std::string(argv[i]) == "-of")
         output_base = argv[++i];
     }
+    // Like the real one, it cannot do without its model.
+    for (int i = 1; i + 1 < argc; ++i)
+      if (std::string(argv[i]) == "-m" && !fs::exists(argv[i + 1])) {
+        std::cerr << "error: failed to open '" << argv[i + 1] << "'\n";
+        return 3;
+      }
     // What each run was asked: its model, its language, and for what.
     if (const char *log = std::getenv("WAM_CAPTION_TEST_RUN_LOG")) {
       std::ofstream line(log, std::ios::app | std::ios::binary);
@@ -356,6 +362,7 @@ wam::CaptionStatus finish(wam::CaptionRequest request, const std::function<void(
 // for the language and translating.
 void betterModel(const fs::path &directory, const fs::path &ffmpeg, const fs::path &whisper) {
   const auto log = directory / "runs.log";
+  bool keep = true;
 #ifdef _WIN32
   _putenv_s("WAM_CAPTION_TEST_RUN_LOG", log.string().c_str());
 #else
@@ -368,13 +375,18 @@ void betterModel(const fs::path &directory, const fs::path &ffmpeg, const fs::pa
     request.options.prefer_apple = !better.empty(); // It is not asked beside a better model.
     request.translate_to = "en";
     request.tools.better_model = better;
-    if (!better.empty()) writeFile(better, "better");
+    fs::remove(directory / "better.bin");
+    if (!better.empty() && keep) writeFile(better, "better");
     const auto status = finish(std::move(request));
     expect(status.succeeded() && status.engine == wam::CaptionEngine::Whisper && status.language == "yue",
            "captions with a chosen model: " + status.error);
     return readFile(log);
   };
   const auto with = runs(directory / "better.bin"), without = runs({});
+  // Deleted in Preferences after the job began: the captions are made anyway.
+  keep = false;
+  const auto deleted = runs(directory / "better.bin");
+  expect(deleted == without, "without its model the base model does it: " + deleted);
   expect(with == "model auto -dl\nbetter yue\nmodel zh -tr\n", "the better model only transcribes: " + with);
   expect(without == "model auto -dl\nmodel zh\nmodel zh -tr\n", "the base model takes Cantonese as Chinese: " + without);
 #ifdef _WIN32
