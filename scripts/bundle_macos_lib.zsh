@@ -11,7 +11,7 @@ REQUESTED_APP_PATH="${1:-build/WAM.app}"
 FINAL_APP_PATH="${REQUESTED_APP_PATH:A}"
 APP_PATH="$FINAL_APP_PATH"
 WHISPER_SOURCE="${2:-build/runtime/whisper-cli}"
-MODEL_SOURCE="${3:-$APP_PATH/Contents/Resources/models/ggml-base.en.bin}"
+MODEL_SOURCE="${3:-$APP_PATH/Contents/Resources/models/ggml-base.bin}"
 EXECUTABLE="$APP_PATH/Contents/MacOS/WAM"
 FRAMEWORKS="$APP_PATH/Contents/Frameworks"
 PLUGINS="$APP_PATH/Contents/PlugIns"
@@ -911,11 +911,11 @@ else
   print -u2 "Build it with scripts/build_whisper.sh before packaging"
   return 1
 fi
-if [[ -s "$MODEL_SOURCE" && "${MODEL_SOURCE:A}" != "${MODELS:A}/ggml-base.en.bin" ]]; then
-  cp -f "$MODEL_SOURCE" "$MODELS/ggml-base.en.bin" || return 1
+if [[ -s "$MODEL_SOURCE" && "${MODEL_SOURCE:A}" != "${MODELS:A}/ggml-base.bin" ]]; then
+  cp -f "$MODEL_SOURCE" "$MODELS/ggml-base.bin" || return 1
 fi
 if [[ ! -x "$TOOLS/ffmpeg" || ! -x "$TOOLS/whisper-cli" ||
-      ! -s "$MODELS/ggml-base.en.bin" ]]; then
+      ! -s "$MODELS/ggml-base.bin" ]]; then
   print -u2 "Standalone package is missing FFmpeg, whisper-cli, or the caption model"
   return 1
 fi

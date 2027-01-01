@@ -115,11 +115,11 @@ jobs:
         run: |
           chmod +x scripts/*.sh scripts/*.zsh
           scripts/build_whisper.sh build/runtime/whisper-cli
-          scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.en.bin
+          scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.bin
           scripts/bundle_macos.zsh \
             stage/WAM.app \
             build/runtime/whisper-cli \
-            build/runtime/models/ggml-base.en.bin
+            build/runtime/models/ggml-base.bin
       - name: Verify installed macOS payload
         run: |
           test -x stage/WAM.app/Contents/MacOS/WAM
@@ -130,7 +130,7 @@ jobs:
           test -s stage/WAM.app/Contents/Resources/WAM.icns
           test -x stage/WAM.app/Contents/Resources/tools/ffmpeg
           test -x stage/WAM.app/Contents/Resources/tools/whisper-cli
-          test -s stage/WAM.app/Contents/Resources/models/ggml-base.en.bin
+          test -s stage/WAM.app/Contents/Resources/models/ggml-base.bin
           test "$(lipo -archs stage/WAM.app/Contents/MacOS/WAM)" = "${{ env.WAM_ARCHITECTURE }}"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' \
             stage/WAM.app/Contents/Info.plist)" = "WAM.icns"
@@ -210,12 +210,12 @@ jobs:
       - run: cmake --build build --parallel 4
       - run: xvfb-run -a ctest --test-dir build --output-on-failure
       - run: cmake --install build --prefix "${{ github.workspace }}/AppDir/usr"
-      - run: chmod +x scripts/*.sh && scripts/build_whisper.sh build/runtime/whisper-cli && scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.en.bin
+      - run: chmod +x scripts/*.sh && scripts/build_whisper.sh build/runtime/whisper-cli && scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.bin
       - name: Install bundled media and caption tools
         run: |
           install -Dm755 "$(command -v ffmpeg)" AppDir/usr/lib/wam/tools/ffmpeg
           install -Dm755 build/runtime/whisper-cli AppDir/usr/lib/wam/tools/whisper-cli
-          install -Dm644 build/runtime/models/ggml-base.en.bin AppDir/usr/share/wam/models/ggml-base.en.bin
+          install -Dm644 build/runtime/models/ggml-base.bin AppDir/usr/share/wam/models/ggml-base.bin
       - name: Install AppImage deployment tools
         run: |
           curl --fail --location --retry 3 \
@@ -246,7 +246,7 @@ jobs:
           test -x squashfs-root/usr/bin/wam
           test -x squashfs-root/usr/lib/wam/tools/ffmpeg
           test -x squashfs-root/usr/lib/wam/tools/whisper-cli
-          test -s squashfs-root/usr/share/wam/models/ggml-base.en.bin
+          test -s squashfs-root/usr/share/wam/models/ggml-base.bin
           find squashfs-root -name 'libQt6Core.so.6' -print -quit | grep -q .
           find squashfs-root -name 'libQt6Gui.so.6' -print -quit | grep -q .
           find squashfs-root -name 'libQt6Qml.so.6' -print -quit | grep -q .
@@ -329,7 +329,7 @@ jobs:
       - run: |
           export PATH="/ucrt64/bin:$(cygpath -u "$QT_ROOT_DIR")/bin:$PATH"
           ctest --test-dir build --output-on-failure
-      - run: chmod +x scripts/*.sh && scripts/build_whisper.sh build/runtime/whisper-cli.exe && scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.en.bin
+      - run: chmod +x scripts/*.sh && scripts/build_whisper.sh build/runtime/whisper-cli.exe && scripts/fetch_whisper_model.sh build/runtime/models/ggml-base.bin
       - run: |
           export PATH="/ucrt64/bin:$(cygpath -u "$QT_ROOT_DIR")/bin:$PATH"
           scripts/package_windows.sh
@@ -347,7 +347,7 @@ jobs:
           test -d package/qml/QtQuick
           test -x package/tools/ffmpeg.exe
           test -x package/tools/whisper-cli.exe
-          test -s package/models/ggml-base.en.bin
+          test -s package/models/ggml-base.bin
           pacman -Q > package/MSYS2-PACKAGES.txt
       - name: Create Windows ZIP
         shell: pwsh

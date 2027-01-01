@@ -707,11 +707,14 @@ int main(int argc, char** argv) {
     const auto model = wam::captionModelSearch(nullptr);
     expect(!model.candidates.empty(),
            "the caption model has at least one known location");
-    expect(index("ggml-base.en.bin") < 0,
+    expect(index("ggml-base.bin") < 0,
            "the model is not searched for on the executable path");
-    expect(model.candidates.front().string().find("ggml-base.en.bin") !=
-               std::string::npos,
+    expect(model.candidates.front().filename() == "ggml-base.bin",
            "the model search looks for the pinned model file");
+    expect(wam::resolveTool(model, [](const std::filesystem::path& path) {
+             return path.filename() == "ggml-base.en.bin";
+           }).filename() == "ggml-base.en.bin",
+           "an app folder with only the older English model still captions");
   }
 
   std::cout << "jobs tests passed\n";
