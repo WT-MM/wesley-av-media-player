@@ -20,7 +20,7 @@ namespace wam::macos_window_chrome {
 // Test-only window capture (the WAM_TEST_WINDOW_SCRIPT `videograb` verb).
 //
 // Writes a PNG of `window` AS COMPOSITED, which is the only way to see the
-// video on the layer-presentation route: the picture is an
+// native video: the picture is an
 // AVSampleBufferDisplayLayer that WindowServer composites below Qt's view, so
 // QQuickWindow::grabWindow() -- the existing `grab` verb -- returns the QML
 // scene with a hole where the video is. This reads the window back from the
@@ -350,8 +350,7 @@ public:
   // first; with `filled` false, puts it back on that frame to the point. The
   // video letterboxes/pillarboxes itself inside the oversized window -- the
   // layer route's videoGravity is already AVLayerVideoGravityResizeAspect
-  // over a black layer background, and the non-layer route paints the same
-  // black backdrop -- so the bars cost nothing. Returns whether the frame
+  // over a black layer background, and mpv paints its own black bars -- so the bars cost nothing. Returns whether the frame
   // change was issued: false in fullscreen (which owns its frame outright),
   // for an un-fill while not filled, and while another frame change of this
   // window is in flight -- in which case the mode is unchanged.

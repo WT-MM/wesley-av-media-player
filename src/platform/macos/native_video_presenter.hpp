@@ -26,8 +26,7 @@ struct FrameLeaseTestAccess;
 // reader walk back to a random-access point, so the picture covering movie
 // time zero is stated at a negative stamp whenever the trim does not land on a
 // frame boundary, and the consumer submits that frame on purpose because it
-// retires by the presentation floor rather than by sign. Every tracked output
-// asks this one question, so the rule cannot drift between routes.
+// retires by the presentation floor rather than by sign.
 [[nodiscard]] inline bool frameTimingPresentable(
     const FrameTiming &timing) noexcept {
   if (timing.generation == 0 || !CMTIME_IS_NUMERIC(timing.presentationTime) ||

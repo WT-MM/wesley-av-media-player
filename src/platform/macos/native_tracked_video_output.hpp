@@ -98,29 +98,6 @@ enum class NativeTrackedVideoCapacity : std::uint8_t {
   Failed,
 };
 
-// What a tracked output can present. A presenter that samples the surface in
-// process (Qt's GL scene graph) answers false to everything a sampled
-// 4:2:0 NV12/P010 path cannot do; the display-layer route, which hands the
-// surface to CoreAnimation untouched, answers true.
-struct NativePresentationCapabilities {
-  // The decoded surface goes straight to a CoreAnimation display layer and
-  // nothing in this process samples it. Only then may the decoder leave its
-  // output pixel format unpinned and take the AGX lossless-compressed surface
-  // the hardware produces natively, which is worth roughly half of the decoder
-  // service's CPU (a pinned format costs a VTPixelTransferSession per frame).
-  bool presentsDecodedSurfacesDirectly{false};
-  // 4:2:2 and 4:4:4 surfaces, and ProRes 4444's packed opaque RGB.
-  bool samplesBeyondYuv420{false};
-  // PQ/HLG and non-BT.709 transfers and primaries are converted for display.
-  bool convertsTransferAndGamut{false};
-  // Exact rational (anamorphic) display sizes, not only integral ones.
-  bool rationalDisplaySize{false};
-  // Quarter-turn rotation. An output that cannot rotate produces a clean
-  // Unsupported, so the file opens on the compatibility renderer correctly
-  // oriented instead of drawing sideways in a native window.
-  bool quarterTurns{false};
-};
-
 enum class NativeTrackedVideoOutputProgress : std::uint8_t {
   Done,
   Quiescing,
@@ -137,11 +114,10 @@ enum class NativeTrackedVideoEventKind : std::uint8_t {
 // One exact terminal observation. eventSequence is output-owned, nonzero, and
 // strictly increasing without wrap. FrameDrawn means the presenter
 // irrevocably took the matching frame for display in the current generation:
-// on the GL route a render pass drew it and published its covering fence; on
-// the layer route the renderer accepted the enqueue (see
-// native_layer_video_output.hpp, "DRAW PROOF CLASS"). Neither claims photons,
-// and neither is inferred from a stats delta. FrameSuperseded is the only
-// non-failure way an accepted tracked delivery can terminate without a draw.
+// the renderer accepted the enqueue (see native_layer_video_output.hpp, "DRAW
+// PROOF CLASS"). It claims no photons and is not inferred from a stats delta.
+// FrameSuperseded is the only non-failure way an accepted tracked delivery can
+// terminate without a draw.
 //
 // Every event carries a nonzero frameSequence and the exact immutable timing
 // submitted for that identity.
@@ -174,7 +150,7 @@ struct NativeTrackedVideoOutputFacts {
   bool fatal{false};
 };
 
-// The tracked-output protocol state every presenter shares: the capacity-one
+// The tracked-output protocol state: the capacity-one
 // frame mailbox, its event sequence, and the flush/close lifecycle. A
 // presenter holds it under its own lock and supplies only the renderer side
 // (starting a renderer flush and observing that it took effect), so the
@@ -467,15 +443,9 @@ class NativeTrackedVideoOutput {
   [[nodiscard]] virtual NativeTrackedVideoOutputFacts facts()
       const noexcept = 0;
 
-  // What this output can present, answered whole so a wrapper forwards one
-  // value and a new capability cannot be silently answered by a default.
-  // Admission (native_presentation_admission.hpp) reads only this.
-  [[nodiscard]] virtual NativePresentationCapabilities
-  presentationCapabilities() const noexcept = 0;
-
   // Applies an admitted track's presentation geometry: its exact display size
   // and a quarter turn clockwise (0, 90, 180 or 270). Called only after
-  // admission accepted the track against presentationCapabilities(), so a
+  // admission accepted the track (native_presentation_admission.hpp), so a
   // false return is an output failure, not a refusal. Repeating the same
   // geometry is idempotent.
   [[nodiscard]] virtual bool applyPresentationGeometry(

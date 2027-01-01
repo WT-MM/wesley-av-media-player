@@ -867,8 +867,6 @@ static_assert(std::is_trivially_copyable_v<MediaSourceStats>);
     const MediaSourceDescriptor& descriptor, MediaTrackId id) noexcept;
 [[nodiscard]] bool mediaVideoHasFullCodedAperture(
     const MediaVideoFormat& video) noexcept;
-[[nodiscard]] bool mediaVideoHasSquarePixels(
-    const MediaVideoFormat& video) noexcept;
 
 // THE colour-admission rule for the native presentation contract.
 //

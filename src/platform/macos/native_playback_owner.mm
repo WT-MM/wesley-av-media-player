@@ -73,15 +73,11 @@ playback_router::Tick NativePlaybackOwner::nextTick() noexcept {
 // the route with a frozen position, a live window, and complete silence.
 //
 // NativeStopping is bounded for a stronger reason still. Its Stopped proof
-// requires the tracked video output to observe its terminal invalidation, and
-// on the Qt path that observation is published only from a real render pass
-// (QtGlVideoNode acknowledges the invalidated generation while rendering or
-// while being destroyed). A window that has stopped compositing -- fully
-// occluded, on another Space, minimised, or moved offscreen -- therefore never
-// produces it, so a stop or a replacement open issued while parked would wait
-// forever behind the OLD frame with no failure, no timeout and no recovery.
-// The GUI-thread final flush has already invalidated the item by then, so
-// forcing retirement here cannot let a retired generation reach the screen.
+// requires the tracked video output to observe its terminal invalidation (the
+// display layer's flush completing). Without it a stop or a replacement open
+// would wait forever behind the OLD frame with no failure, no timeout and no
+// recovery. The flush has been issued by then, so forcing retirement here
+// cannot let a retired generation reach the screen.
 
 void NativePlaybackOwner::refreshNativePhaseWatchdog() {
   const bool seeking = router_.snapshot().state == playback_router::State::NativeSeeking;

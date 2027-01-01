@@ -61,9 +61,6 @@ public:
 
   // The one statement of "the native engine owns this window's transport".
   [[nodiscard]] virtual bool nativeOwnsTransport() const noexcept = 0;
-  // True while the native engine owns transport AND presents on the layer
-  // route, where the frame never passes through the Qt scene.
-  [[nodiscard]] virtual bool presentsOutsideScene() const noexcept = 0;
   [[nodiscard]] virtual bool needsFallbackRenderContext() const noexcept = 0;
   [[nodiscard]] virtual bool acceptsFallbackPlaybackEvents() const noexcept = 0;
   [[nodiscard]] virtual QString

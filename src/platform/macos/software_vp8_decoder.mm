@@ -30,8 +30,7 @@ namespace {
 // VP8's bitstream states no colour description (RFC 6386 has exactly one
 // colour space and no primaries or transfer syntax), and makeVideoDescriptor
 // refuses any container Colour element that is not BT.709, so an admitted VP8
-// track is either untagged or explicitly BT.709. Tagging with the presenters'
-// own untagged default makes the CALayer and scene-graph routes agree.
+// track is either untagged or explicitly BT.709.
 
 } // namespace
 
@@ -536,7 +535,6 @@ VideoDecoderStats SoftwareVp8Decoder::stats() const noexcept {
   result.outOfOrderDrops = 0;
   result.pendingPresentationFrames = impl.pending ? 1U : 0U;
   result.peakPendingPresentationFrames = impl.pending ? 1U : 0U;
-  result.outputInterop = impl.options.outputInterop;
   result.requestedOutputPixelFormat =
       kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
   result.actualOutputPixelFormat =
