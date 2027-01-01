@@ -9,6 +9,9 @@ for name,options in [('mixed-fragmented.mp4',['-c:v','libx264','-bf','0','-c:a',
   command+=['-af','atrim=end_sample=91136,asetpts=PTS+1024']
   if name.endswith('.mp4'):command+=['-video_track_timescale','48000']
  subprocess.run(command+[str(root/name)],check=True)
+# Video of a real rate beside a small audio track.
+subprocess.run([a.ffmpeg,'-v','error','-y','-f','lavfi','-i','testsrc2=size=640x360:rate=25:duration=6,noise=alls=40:allf=t','-f','lavfi','-i','sine=frequency=513:sample_rate=48000:duration=6',
+ '-c:v','libx264','-bf','0','-preset','ultrafast','-g','25','-b:v','10M','-c:a','aac','-movflags','empty_moov+frag_keyframe',str(root/'dense-fragmented.mp4')],check=True)
 # hev1 (in-band parameter sets; AVFoundation calls the track unplayable) with
 # 10-bit video, 5.1 AAC and MP4 chapters; the same chapters in Matroska.
 chapters=root/'chapters.ffmetadata'

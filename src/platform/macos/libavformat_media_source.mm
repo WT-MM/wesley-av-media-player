@@ -644,6 +644,7 @@ struct LibavformatMediaSource::Impl final
   std::optional<MediaTime> aacProvedEnd;
   std::optional<LibavformatAacEdit> aacEditEnd;
   t.scanStarted = Clock::now();
+  reader->cursor.keepOnly(*video, audio);
   for (std::size_t packets = 0;; ++packets) {
     if (packets == kMaximumAudioIndexScanPackets || bytes > 16ULL * 1024 * 1024 * 1024) {
       error = "LibavformatIndexScanLimit";
@@ -871,7 +872,9 @@ struct LibavformatMediaSource::Impl final
     reader->audioCursor=std::make_unique<LibavformatCursor>();
     if(!reader->audioCursor->open(path,cancellation(),error) ||
        reader->audioCursor->identity()!=context->identity)return nullptr;
+    reader->audioCursor->keepOnly(*audio);
   }
+  reader->cursor.keepOnly(*video);
     return context;
   }
   // Positions the audio lane a bounded preroll before the target rather than
@@ -1187,6 +1190,7 @@ public:
         retireActive();
         return out;
       }
+      reader_->cursor.keepOnly(context_->selectedStream);
       out.actualDecodeStart = preceding(*context_, request.target);
       if (!reader_->cursor.seek(context_->selectedStream, out.actualDecodeStart,
                                 out.error)) {

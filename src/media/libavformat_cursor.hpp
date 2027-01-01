@@ -3,6 +3,7 @@
 #include "media/native_media_source.hpp"
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <span>
 
 namespace wam::media {
@@ -51,6 +52,9 @@ public:
             MediaRefusalClass *refusal = nullptr);
   Read read(Packet &, std::string &error);
   bool seek(unsigned stream, MediaTime target, std::string &error);
+  // Ends the delivery of every other stream. Their packets are then skipped by
+  // size, unread, where the container allows it.
+  void keepOnly(unsigned stream, std::optional<unsigned> other = {}) noexcept;
   unsigned streamCount() const noexcept;
   Stream stream(unsigned) const noexcept;
   const char *codecName(unsigned) const noexcept;

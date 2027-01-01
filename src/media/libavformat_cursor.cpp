@@ -500,6 +500,12 @@ bool LibavformatCursor::seek(unsigned stream, MediaTime target,
   }
   return true;
 }
+void LibavformatCursor::keepOnly(unsigned stream,
+                                 std::optional<unsigned> other) noexcept {
+  for (unsigned i = 0; i < streamCount(); ++i)
+    impl_->format->streams[i]->discard =
+        i == stream || i == other ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+}
 FileIdentity LibavformatCursor::identity() const noexcept {
   return impl_ ? impl_->identity : FileIdentity{};
 }

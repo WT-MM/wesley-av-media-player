@@ -1842,10 +1842,11 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
     --output "${PROJECT_BINARY_DIR}/phase3-flv-proof.json" --asset "${WAM_AVFORMAT_FIXTURES}/h264-aac.flv")
   set_tests_properties(libavformat_flv_audio_exact PROPERTIES FIXTURES_REQUIRED avformat_media TIMEOUT 30)
   add_test(NAME libavformat_mixed_routed COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/mixed-fragmented.mp4")
+  add_test(NAME libavformat_mixed_reads COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/dense-fragmented.mp4" reads)
   add_test(NAME libavformat_opus_mode_refusal COMMAND wam_libavformat_source_test "${WAM_MIXED_FIXTURES}/mixed-hybrid.mkv" "LibavformatOpusModeUnqualified")
   add_test(NAME libavformat_hev1_chapters_routed COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/hev1-chapters.mp4" 75 142)
   add_test(NAME libavformat_matroska_chapters_refusal COMMAND wam_libavformat_source_test "${WAM_MIXED_FIXTURES}/chapters.mkv" "LibavformatPresentationMetadataUnsupported")
-  set_tests_properties(libavformat_mixed_routed libavformat_opus_mode_refusal libavformat_hev1_chapters_routed
+  set_tests_properties(libavformat_mixed_routed libavformat_mixed_reads libavformat_opus_mode_refusal libavformat_hev1_chapters_routed
     libavformat_matroska_chapters_refusal PROPERTIES FIXTURES_REQUIRED mixed_media TIMEOUT 30)
 
   add_executable(wam_libavformat_aac_oracle libavformat_aac_oracle.mm)
