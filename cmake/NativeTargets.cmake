@@ -53,6 +53,8 @@ if(APPLE OR WAM_BUILD_APP)
     src/media/matroska_ebml.cpp
     src/media/matroska_walk.hpp
     src/media/matroska_walk.cpp
+    src/media/matroska_file.hpp
+    src/media/matroska_file.cpp
     src/media/matroska_demuxer.hpp
     src/media/matroska_demuxer.cpp
     src/media/subtitle_text.hpp

@@ -103,6 +103,9 @@ class StableFileReader final : public SeekableByteReader {
                             std::span<std::byte> destination) noexcept override;
   // True while the descriptor keeps the FileIdentity it had at open.
   [[nodiscard]] bool unchanged() const noexcept;
+  // From now on a file that has only grown is unchanged too: one that somebody
+  // is still writing. What is added stays out of reach.
+  void mayGrow() noexcept { mayGrow_ = true; }
 
  private:
   StableFileReader(int descriptor, FileIdentity identity) noexcept
@@ -110,6 +113,7 @@ class StableFileReader final : public SeekableByteReader {
 
   int descriptor_{-1};
   FileIdentity identity_{};
+  bool mayGrow_{false};
 };
 
 // The arm64 macOS VM page. A smaller page elsewhere only means a header walk

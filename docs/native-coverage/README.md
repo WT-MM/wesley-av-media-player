@@ -155,8 +155,12 @@ first half second is a piece of something longer and goes to mpv, which counts
 from where it begins; an MP4 whose edit list says so is played as it says. A
 Matroska or WebM file without a Duration lasts until its last Block ends.
 
-Still refused, and ordinary: a Matroska file that ends within a Block (a recording
-cut off by a crash), Chrome's AV1 recordings (a fixed `av1C` that need not match
+So does one whose end is missing, because its recorder crashed, is still writing,
+or the download stopped (`src/media/matroska_file.hpp`): it plays to its last whole
+Block, without a message. What is added while it plays shows when it is opened
+again. Not noticed is a download into a file that already has its full length.
+
+Still refused, and ordinary: Chrome's AV1 recordings (a fixed `av1C` that need not match
 the stream), H.264 recordings without a CodecPrivate, and DTS and TrueHD that
 start late.
 

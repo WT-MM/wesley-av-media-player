@@ -12,6 +12,7 @@
 #include "media/codec/opus.hpp"
 #include "media/matroska_flac.hpp"
 #include "media/matroska_vorbis.hpp"
+#include "media/matroska_file.hpp"
 #include "media/media_iso_color.hpp"
 #include "media/media_codec_facts.hpp"
 #include "media/video_codec_configuration.hpp"
@@ -4705,16 +4706,16 @@ MatroskaPrepareOutcome prepareMatroskaLocalFile(
     return {MediaSourceOpenStatus::Cancelled, MediaRefusalClass::Cancelled,
             nullptr, {}};
   }
-  std::shared_ptr<StableFileReader> reader = StableFileReader::open(path);
-  if (reader == nullptr) {
+  OpenedFile opened = openFile(path, cancellation);
+  if (opened.file == nullptr) {
     return {MediaSourceOpenStatus::Failed, MediaRefusalClass::Io, nullptr,
             "could not open the local Matroska file"};
   }
   MatroskaPrepareOutcome outcome =
-      prepareMatroska(reader, path, options, cancellation, rejectedAudio);
+      prepareMatroska(std::move(opened.reader), path, options, cancellation, rejectedAudio);
   if (outcome.asset) {
     const_cast<AssetState*>(outcome.asset->impl_->state.get())->localReader =
-        std::move(reader);
+        std::move(opened.file);
   }
   return outcome;
 }

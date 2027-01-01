@@ -1,4 +1,5 @@
 #include "media/matroska_subtitles.hpp"
+#include "media/matroska_file.hpp"
 
 #include "media/subtitle_pgs.hpp"
 #include "media/subtitle_vobsub.hpp"
@@ -56,10 +57,11 @@ blockNanoseconds(__int128 ticks, std::int64_t scale) noexcept {
 
 // A subtitle read opens its own reader, so it shares no descriptor and no
 // state with playback. An empty file has no subtitles to read.
-[[nodiscard]] std::shared_ptr<StableFileReader> openSubtitleFile(
-    const std::filesystem::path& path) noexcept {
-  auto reader = StableFileReader::open(path);
-  return reader && reader->size() > 0 ? reader : nullptr;
+[[nodiscard]] OpenedFile openSubtitleFile(const std::filesystem::path& path,
+                                          CancellationToken cancellation,
+                                          Extent extent = Extent::All) noexcept {
+  auto opened = openFile(path, cancellation, extent);
+  return opened.file && opened.file->size() > 0 ? opened : OpenedFile{};
 }
 
 [[nodiscard]] std::string inlineString(const InlineAscii& value) {
@@ -276,10 +278,10 @@ void inflateWhole([[maybe_unused]] std::vector<std::uint8_t>& bytes,
 
 SubtitleTrackInventory inspectMatroskaSubtitleTracks(
     const std::filesystem::path& path, CancellationToken cancellation) noexcept {
-  auto reader = openSubtitleFile(path);
-  if (!reader)
+  const auto opened = openSubtitleFile(path, cancellation, Extent::Head);
+  if (!opened.file)
     return {};
-  return inspectMatroskaSubtitleTracks(*reader, cancellation);
+  return inspectMatroskaSubtitleTracks(*opened.reader, cancellation);
 }
 
 SubtitleTrackInventory inspectMatroskaSubtitleTracks(
@@ -329,10 +331,10 @@ struct SubtitleTrackReader::State {
 
   void open() {
     if (file == nullptr) {
-      stable = openSubtitleFile(path);
-      if (!stable)
+      opened = openSubtitleFile(path, cancellation);
+      if (!opened.file)
         return fail("the media file could not be opened for subtitles");
-      file = stable.get();
+      file = opened.reader.get();
     }
     window.emplace(*file);
     HeadVisitor head(*window, trackNumber);
@@ -794,7 +796,7 @@ struct SubtitleTrackReader::State {
   }
 
   std::filesystem::path path;
-  std::shared_ptr<StableFileReader> stable;
+  OpenedFile opened;
   SeekableByteReader* file{nullptr};
   std::uint64_t trackNumber{0};
   TextCodec codec{TextCodec::Unknown};
@@ -907,7 +909,7 @@ bool SubtitleTrackReader::readMore(std::chrono::nanoseconds budget) noexcept {
   }
   if (state.cancellation.cancelled())
     state.phase = Phase::Done;
-  else if (state.stable && state.error == nullptr && !state.stable->unchanged())
+  else if (state.opened.file && state.error == nullptr && !state.opened.file->unchanged())
     state.fail("the media file changed while its subtitles were read");
   return state.phase != Phase::Done;
 }
@@ -1085,11 +1087,11 @@ constexpr std::uint64_t kMaximumChapStringReadBytes{
 
 chapters::ChapterLoad loadMatroskaChapters(
     const std::filesystem::path& path, CancellationToken cancellation) noexcept {
-  auto file = openSubtitleFile(path);
-  if (!file)
+  const auto opened = openSubtitleFile(path, cancellation);
+  if (!opened.file)
     return {};
-  chapters::ChapterLoad load = loadMatroskaChapters(*file, cancellation);
-  if (load.ok && !file->unchanged())
+  chapters::ChapterLoad load = loadMatroskaChapters(*opened.reader, cancellation);
+  if (load.ok && !opened.file->unchanged())
     return {};
   return load;
 }
