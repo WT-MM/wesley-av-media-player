@@ -79,7 +79,7 @@ class ReadWindow {
   std::uint64_t file_size_;
   std::uint64_t begin_{0};
   std::uint64_t end_{0};
-  std::uint64_t exact_before_{0};  // no reading ahead before this offset
+  Range failed_{0, 0};  // could not be read in one piece: no reading ahead in it
   // A page, the part of a word before it, and a word of zeros after the end.
   std::array<std::uint8_t, kPage + 2 * kWord> bytes_;
 };

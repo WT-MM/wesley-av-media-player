@@ -122,13 +122,14 @@ WalkStatus readBlockHead(ReadWindow& window, Cursor from, unsigned reserved, Blo
 WalkStatus ReadWindow::fill(Cursor& from, std::uint64_t count) noexcept {
   if (count > from.left()) return kInvalid;
   const auto bytes = std::as_writable_bytes(std::span(bytes_));
+  const bool careful = from.at >= failed_.at && from.at < failed_.end;
   const std::uint64_t page_left = kPage - (from.at + count - 1U) % kPage;
-  std::uint64_t size = count;
-  if (from.at >= exact_before_) size = std::min(count - 1U + page_left, file_size_ - from.at);
+  const std::uint64_t ahead = std::min(count - 1U + page_left, file_size_ - from.at);
+  std::uint64_t size = careful ? count : ahead;
   end_ = 0;
   bool read = reader_.readAt(from.at, bytes.first(size));
   if (!read && size > count && !cancelled()) {
-    exact_before_ = from.at + size;
+    failed_ = {from.at, from.at + size};
     size = count;
     read = reader_.readAt(from.at, bytes.first(size));
   }
