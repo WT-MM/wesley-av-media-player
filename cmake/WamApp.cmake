@@ -231,6 +231,13 @@ else()
 endif()
 
 if(APPLE)
+  # A build with the test seams is a different application to macOS: preferences
+  # are kept by identifier, whatever HOME is, so one that shared the real
+  # identifier would read and write the user's own.
+  set(WAM_BUNDLE_IDENTIFIER "com.wesleymaa.wam")
+  if(WAM_NATIVE_BENCHMARK_TELEMETRY)
+    string(APPEND WAM_BUNDLE_IDENTIFIER ".test")
+  endif()
   set(WAM_MACOS_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/WAM.icns")
   set_source_files_properties("${WAM_MACOS_ICON}" PROPERTIES
     MACOSX_PACKAGE_LOCATION "Resources")
@@ -238,7 +245,7 @@ if(APPLE)
   set_target_properties(wam PROPERTIES
     OUTPUT_NAME "WAM"
     MACOSX_BUNDLE_BUNDLE_NAME "Wesley's Audiovisual Media Player"
-    MACOSX_BUNDLE_GUI_IDENTIFIER "com.wesleymaa.wam"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "${WAM_BUNDLE_IDENTIFIER}"
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
     MACOSX_BUNDLE_ICON_FILE "WAM.icns"
@@ -380,7 +387,7 @@ if(APPLE)
 
   if(WAM_BUILD_QUICKLOOK_APPEX)
     set(WAM_QUICKLOOK_BUNDLE_IDENTIFIER
-      "com.wesleymaa.wam.quicklook.thumbnail")
+      "${WAM_BUNDLE_IDENTIFIER}.quicklook.thumbnail")
     set(WAM_QUICKLOOK_INFO_PLIST
       "${CMAKE_CURRENT_BINARY_DIR}/WAMThumbnail-Info.plist")
     configure_file(packaging/quicklook/Info.plist
