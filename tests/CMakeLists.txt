@@ -767,7 +767,16 @@ if(APPLE)
       -f lavfi -i sine=frequency=330:sample_rate=48000:duration=4
       -c:v libx264 -preset veryfast -g 30 -bf 2 -pix_fmt yuv420p
       -c:a aac -ac 2 "${seek_fixture}")
-    set_tests_properties(seek_reordered_fixture PROPERTIES FIXTURES_SETUP seek_reordered)
+    # Sync samples that are recovery points, not IDR pictures.
+    set(seek_open_gop_fixture "${PROJECT_BINARY_DIR}/seek-open-gop.mp4")
+    add_test(NAME seek_open_gop_fixture COMMAND "${WAM_TEST_FFMPEG}"
+      -v error -y -f lavfi
+      -i testsrc2=size=320x180:rate=30:duration=4,noise=alls=10:allf=t,format=yuv420p
+      -c:v libx264 -preset veryfast
+      -x264-params keyint=30:min-keyint=30:scenecut=0:bframes=3:open-gop=1:ref=4
+      "${seek_open_gop_fixture}")
+    set_tests_properties(seek_reordered_fixture seek_open_gop_fixture
+      PROPERTIES FIXTURES_SETUP seek_reordered)
     add_test(NAME macos_avfoundation_seek
       COMMAND wam_avfoundation_media_source_test --seek "${seek_fixture}")
     add_test(NAME macos_avfoundation_seek_audio_tail
@@ -1272,7 +1281,8 @@ if(APPLE)
     set_tests_properties(macos_video_toolbox_decoder_limits PROPERTIES
       TIMEOUT 10)
     add_test(NAME macos_video_toolbox_decoder_seek
-      COMMAND wam_video_toolbox_decoder_test --seek "${seek_fixture}")
+      COMMAND wam_video_toolbox_decoder_test --seek "${seek_fixture}"
+        "${seek_open_gop_fixture}")
     set_tests_properties(macos_avfoundation_seek macos_video_toolbox_decoder_seek
       PROPERTIES FIXTURES_REQUIRED seek_reordered TIMEOUT 30)
     set(WAM_RESOLVED_NATIVE_VIDEO_TEST_FIXTURE

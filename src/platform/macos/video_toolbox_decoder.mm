@@ -1601,6 +1601,49 @@ bool inspectDirectCompressedSample(
   return true;
 }
 
+// Whether a session that has decoded something else decodes this key picture
+// and its successors as a new one would. H.264 also starts at recovery points,
+// which leave the old references in the lists; only an IDR picture clears them.
+bool clearsReferences(CMSampleBufferRef sample,
+                      const DirectCompressedSampleMetadata &metadata) noexcept {
+  if (metadata.codec != kCMVideoCodecType_H264) {
+    return true;
+  }
+  int lengthBytes = 0;
+  if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+          metadata.formatDescription, 0, nullptr, nullptr, nullptr,
+          &lengthBytes) != noErr || lengthBytes < 1 || lengthBytes > 4) {
+    return false;
+  }
+  const CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample);
+  const auto header = static_cast<std::size_t>(lengthBytes);
+  for (std::size_t at = 0; at + header < metadata.dataLength;) {
+    std::array<std::uint8_t, 5> bytes{};
+    if (CMBlockBufferCopyDataBytes(block, at, header + 1, bytes.data()) != noErr) {
+      return false;
+    }
+    std::size_t length = 0;
+    for (std::size_t i = 0; i < header; ++i) {
+      length = length << 8U | bytes[i];
+    }
+    const unsigned type = bytes[header] & 0x1FU;
+    if (type >= 1 && type <= 5) {  // the first slice
+      return type == 5;
+    }
+    at += header + length;
+  }
+  return false;
+}
+
+// VideoToolbox reports a decoder service that died, or moved to another GPU,
+// only by failing a picture. A session unused for this long, sleep included,
+// is not trusted with the next one.
+constexpr std::uint64_t kIdleSessionNanoseconds = 10'000'000'000;
+
+std::uint64_t continuousNanoseconds() noexcept {
+  return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+}
+
 } // namespace
 
 struct VideoToolboxDecoder::Impl {
@@ -1615,6 +1658,9 @@ struct VideoToolboxDecoder::Impl {
   std::shared_ptr<AsyncDecodeState> async;
   CMVideoFormatDescriptionRef formatDescription{nullptr};
   VTDecompressionSessionRef session{nullptr};
+  // When `session` was last given a picture; zero for a new session.
+  std::uint64_t sessionUsedNanoseconds{0};
+  std::uint64_t sessionsCreated{0};
   bool configured{false};
   // Streaming until beginEndOfStream issues FinishDelayedFrames; then every
   // callback is waited out, and finally the sink hears endOfStream once.
@@ -1869,6 +1915,8 @@ struct VideoToolboxDecoder::Impl {
       assignError(error, statusError("VTDecompressionSessionCreate", status));
       return false;
     }
+    sessionUsedNanoseconds = 0;
+    saturatingIncrement(sessionsCreated);
 
     CFTypeRef hardwareProperty = nullptr;
     const OSStatus propertyStatus = VTSessionCopyProperty(
@@ -2047,22 +2095,42 @@ struct VideoToolboxDecoder::Impl {
                        static_cast<std::uint64_t>(compressedBytes));
     }
     awaitingKeyFrame = false;
+    sessionUsedNanoseconds = continuousNanoseconds();
     return VideoDecodeSubmitResult::Accepted;
   }
 
   void waitAndInvalidateSessionLocked() noexcept {
+    static_cast<void>(waitForCallbacksLocked());
     if (session != nullptr) {
-      VTDecompressionSessionWaitForAsynchronousFrames(session);
       VTDecompressionSessionInvalidate(session);
       CFRelease(session);
       session = nullptr;
       usingHardware = false;
     }
+  }
 
+  OSStatus waitForCallbacksLocked() noexcept {
+    const OSStatus status =
+        session == nullptr
+            ? noErr
+            : VTDecompressionSessionWaitForAsynchronousFrames(session);
     std::unique_lock lock(async->mutex);
     async->completion.wait(lock, [this] {
       return async->inFlight == 0 && async->activeCallbacks == 0;
     });
+    return status;
+  }
+
+  // Waits out the old generation. True when its session may decode the next.
+  [[nodiscard]] bool settleSessionForReuseLocked() noexcept {
+    if (waitForCallbacksLocked() != noErr || session == nullptr ||
+        endOfStreamFailure ||
+        continuousNanoseconds() - sessionUsedNanoseconds > kIdleSessionNanoseconds) {
+      return false;
+    }
+    std::lock_guard stateLock(async->mutex);
+    return !async->lastError.present() &&
+           async->admission != CallbackAdmission::FailedClosed;
   }
 
   [[nodiscard]] std::uint64_t currentGenerationLocked() const {
@@ -2071,26 +2139,44 @@ struct VideoToolboxDecoder::Impl {
   }
 
   // Moves the async state to `generation`, waits out every callback and
-  // invalidates the session, then flushes the sink. The order is load-bearing:
-  // the flush must follow the wait, or a late callback enqueues into a sink
-  // that was already flushed.
-  void invalidateGenerationLocked(std::uint64_t generation,
-                                  bool clearError) noexcept {
+  // invalidates the session unless a sound one may stay, then flushes the sink.
+  // The order is load-bearing: the flush must follow the wait, or a late
+  // callback enqueues into a sink that was already flushed.
+  void invalidateGenerationLocked(std::uint64_t generation, bool clearError,
+                                  bool keepSession = false) noexcept {
     DecodedFrameSink *sink = nullptr;
     {
       std::lock_guard stateLock(async->mutex);
       async->generation = generation;
       stopAcceptingLocked(*async);
-      if (clearError) {
-        async->lastError.reset();
-      }
       sink = async->sink;
     }
-    waitAndInvalidateSessionLocked();
+    if (!keepSession || !settleSessionForReuseLocked()) {
+      waitAndInvalidateSessionLocked();
+    }
+    if (clearError) {
+      std::lock_guard stateLock(async->mutex);
+      async->lastError.reset();
+    }
     resetPresentationState(async);
     if (sink != nullptr) {
       sink->flush(generation);
     }
+  }
+
+  void flushLocked(std::uint64_t nextGeneration, bool keepSession) noexcept {
+    if (retirement.has_value()) {
+      return;
+    }
+    invalidateGenerationLocked(nextGeneration, true, keepSession);
+    {
+      std::lock_guard stateLock(async->mutex);
+      async->admission = configured ? CallbackAdmission::Accepting
+                                    : CallbackAdmission::Discarding;
+    }
+    resetEndOfStreamLocked();
+    awaitingKeyFrame = true;
+    notifyProgress(async);
   }
 
   // After invalidateGenerationLocked: forget the stream and its sink.
@@ -2797,6 +2883,10 @@ VideoDecodeSubmitResult VideoToolboxDecoder::submitCMSampleBuffer(
   if (!impl_->adoptDirectFormatLocked(metadata, error)) {
     return VideoDecodeSubmitResult::Rejected;
   }
+  if (impl_->awaitingKeyFrame && impl_->sessionUsedNanoseconds != 0 &&
+      !clearsReferences(sample, metadata)) {
+    impl_->waitAndInvalidateSessionLocked();
+  }
   if (!impl_->createSessionLocked(error)) {
     return VideoDecodeSubmitResult::Rejected;
   }
@@ -2849,19 +2939,13 @@ VideoDecodeDrainProgress VideoToolboxDecoder::drainEndOfStream(
 
 void VideoToolboxDecoder::flush(std::uint64_t nextGeneration) noexcept {
   std::lock_guard operationLock(impl_->operationMutex);
-  if (impl_->retirement.has_value()) {
-    return;
-  }
-  impl_->invalidateGenerationLocked(nextGeneration, true);
-  {
-    std::lock_guard stateLock(impl_->async->mutex);
-    impl_->async->admission = impl_->configured
-                                  ? CallbackAdmission::Accepting
-                                  : CallbackAdmission::Discarding;
-  }
-  impl_->resetEndOfStreamLocked();
-  impl_->awaitingKeyFrame = true;
-  notifyProgress(impl_->async);
+  impl_->flushLocked(nextGeneration, true);
+}
+
+void VideoToolboxDecoder::suspendForPreview(
+    std::uint64_t nextGeneration) noexcept {
+  std::lock_guard operationLock(impl_->operationMutex);
+  impl_->flushLocked(nextGeneration, false);
 }
 
 VideoDecoderRetireProgress VideoToolboxDecoder::retire(
@@ -2919,6 +3003,7 @@ VideoDecoderStats VideoToolboxDecoder::stats() const noexcept {
   result.awaitingKeyFrame = impl_->awaitingKeyFrame;
   result.maxInFlightFrames = impl_->options.maxInFlightFrames;
   result.outputInterop = impl_->options.outputInterop;
+  result.sessionsCreated = impl_->sessionsCreated;
   {
     std::lock_guard stateLock(impl_->async->mutex);
     result.inFlightFrames = impl_->async->inFlight;
@@ -3427,6 +3512,12 @@ bool VideoToolboxDecoderTestAccess::inspectProgressState(
   } catch (...) {
     return false;
   }
+}
+
+void VideoToolboxDecoderTestAccess::ageSession(
+    VideoToolboxDecoder &decoder, std::uint64_t nanoseconds) noexcept {
+  std::lock_guard operationLock(decoder.impl_->operationMutex);
+  decoder.impl_->sessionUsedNanoseconds -= nanoseconds;
 }
 
 void VideoToolboxDecoderTestAccess::failNextCallbackAllocation(

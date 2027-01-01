@@ -146,7 +146,11 @@ public:
   // is signalled by VideoDecoderProgressHandler.
   [[nodiscard]] VideoDecodeDrainProgress
   drainEndOfStream(std::uint64_t generation, std::string *error);
+  // Retires the generation's pictures. The session stays for the next one
+  // unless it failed, has been idle, or the next key picture leaves references.
   void flush(std::uint64_t nextGeneration) noexcept;
+  // A flush that also gives the session back: the preview decodes meanwhile.
+  void suspendForPreview(std::uint64_t nextGeneration) noexcept;
   // Synchronously retires the exact exposed generation without inventing a
   // successor. The first valid pair is immutable; exact retries are
   // idempotent and a different pair is stale and inert. Done proves every VT
@@ -237,6 +241,9 @@ struct VideoToolboxDecoderTestAccess {
   // the instant the handler ran.
   [[nodiscard]] static bool inspectProgressState(
       VideoToolboxDecoder &decoder, std::size_t *inFlight) noexcept;
+  // Makes the session look unused for `nanoseconds` longer than it was.
+  static void ageSession(VideoToolboxDecoder &decoder,
+                         std::uint64_t nanoseconds) noexcept;
   static void failNextCallbackAllocation(
       VideoToolboxDecoder &decoder,
       VideoToolboxDecoderTestAllocationPoint point) noexcept;

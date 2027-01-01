@@ -698,7 +698,7 @@ DemuxedVideo readCompressedVideo(const char *path,
   REQUIRE([reader startReading]);
 
   for (std::size_t readAttempt = 0;
-       readAttempt < 64 && video.packets.size() < maximumPackets;
+       readAttempt < maximumPackets + 60 && video.packets.size() < maximumPackets;
        ++readAttempt) {
     CMSampleBufferRef sample = [output copyNextSampleBuffer];
     if (sample == nullptr) {
@@ -2948,6 +2948,91 @@ void testNeverShownPicturesDeliverNothing(const DemuxedVideo &video,
   REQUIRE(first && CMTimeCompare(first->timing().presentationTime, firstShown) == 0);
 }
 
+std::uint64_t pixelHash(CVPixelBufferRef pixels) {
+  std::uint64_t hash = 1469598103934665603ULL;
+  CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+  for (std::size_t plane = 0; plane != 2; ++plane) {
+    const auto *row = static_cast<const std::uint8_t *>(
+        CVPixelBufferGetBaseAddressOfPlane(pixels, plane));
+    for (std::size_t y = 0; y != CVPixelBufferGetHeightOfPlane(pixels, plane);
+         ++y, row += CVPixelBufferGetBytesPerRowOfPlane(pixels, plane)) {
+      for (std::size_t x = 0; x != CVPixelBufferGetWidth(pixels); ++x) {
+        hash = (hash ^ row[x]) * 1099511628211ULL;
+      }
+    }
+  }
+  CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+  return hash;
+}
+
+// A seek: flush, then `count` pictures from a sync sample, without those that
+// present before it, as the consumer submits them. Returns their pixels.
+std::vector<std::uint64_t> decodeAfterFlush(
+    wam::macos::VideoToolboxDecoder &decoder, wam::test::BoundedFrameQueue &queue,
+    std::uint64_t generation, const DemuxedVideo &video, std::size_t from,
+    std::size_t count) {
+  decoder.flush(generation);
+  std::string error;
+  for (std::size_t index = from;
+       index < std::min(from + count, video.packets.size()); ++index) {
+    const OwnedPacket &packet = video.packets[index];
+    if (earlier(packet.presentationTime, video.packets[from].presentationTime)) {
+      continue;
+    }
+    while (submitPacket(decoder, packet, generation, &error) !=
+           wam::macos::VideoDecodeSubmitResult::Accepted) {
+      REQUIRE_DETAIL(error.empty(), error);
+      static_cast<void>(decoder.drainPresentation(generation, &error));
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+  }
+  REQUIRE_DETAIL(drainToEndOfStream(decoder, generation, &error) ==
+                     wam::macos::VideoDecodeDrainProgress::Done, error);
+  std::vector<std::uint64_t> pixels;
+  while (auto frame = queue.tryTake()) {
+    pixels.push_back(pixelHash(frame->pixelBuffer()));
+  }
+  return pixels;
+}
+
+// A flush keeps the session, end of stream included, and every picture is the
+// one a new session gives. H.264 recovery points need the new session.
+void testFlushKeepsTheSession(const char *path, bool recoveryPoints) {
+  const DemuxedVideo video = readCompressedVideo(path, kCMVideoCodecType_H264, 100, 120);
+  std::vector<std::size_t> starts;
+  for (std::size_t index = 0; index != video.packets.size(); ++index) {
+    if (video.packets[index].keyFrame) starts.push_back(index);
+  }
+  REQUIRE(starts.size() >= 4);
+  constexpr std::size_t kPictures = 20;
+  wam::test::BoundedFrameQueue queue(kPictures, 1);
+  wam::macos::VideoToolboxDecoder kept;
+  std::string error;
+  REQUIRE_DETAIL(kept.configure(streamConfiguration(video, 1, false), queue, &error), error);
+  std::uint64_t generation = 1;
+  for (const std::size_t before : starts) {
+    for (const std::size_t from : starts) {
+      static_cast<void>(decodeAfterFlush(kept, queue, ++generation, video, before, 11));
+      const auto pixels = decodeAfterFlush(kept, queue, ++generation, video, from, kPictures);
+      wam::test::BoundedFrameQueue freshQueue(kPictures, 1);
+      wam::macos::VideoToolboxDecoder fresh;
+      REQUIRE(fresh.configure(streamConfiguration(video, 1, false), freshQueue, &error));
+      REQUIRE(pixels.size() > kPictures / 2);
+      REQUIRE(pixels == decodeAfterFlush(fresh, freshQueue, 2, video, from, kPictures));
+    }
+  }
+  const std::uint64_t sessions = kept.stats().sessionsCreated;
+  // The first picture's own format description may replace the configured one.
+  REQUIRE(recoveryPoints ? sessions > starts.size() : sessions <= 2);
+  if (recoveryPoints) return;
+  wam::macos::VideoToolboxDecoderTestAccess::ageSession(kept, 11'000'000'000);
+  static_cast<void>(decodeAfterFlush(kept, queue, ++generation, video, starts[1], 4));
+  REQUIRE(kept.stats().sessionsCreated == sessions + 1);
+  kept.suspendForPreview(++generation);
+  static_cast<void>(decodeAfterFlush(kept, queue, ++generation, video, starts[1], 4));
+  REQUIRE(kept.stats().sessionsCreated == sessions + 2);
+}
+
 void testBFramePresentationOrderAndMetalImport(const DemuxedVideo &video,
                                                std::size_t keyIndex,
                                                bool requireHardware) {
@@ -3770,10 +3855,12 @@ int main(int argc, char **argv) {
     std::cout << "VideoToolbox owner-progressive delivery passed\n";
     return EXIT_SUCCESS;
   }
-  if (argc == 3 && std::string_view(argv[1]) == "--seek") {
+  if (argc == 4 && std::string_view(argv[1]) == "--seek") {
     const DemuxedVideo sought =
-        readCompressedVideo(argv[2], kCMVideoCodecType_H264, 3, 4);
+        readCompressedVideo(argv[2], kCMVideoCodecType_H264, 100, 120);
     testNeverShownPicturesDeliverNothing(sought, firstKeyFrame(sought));
+    testFlushKeepsTheSession(argv[2], false);
+    testFlushKeepsTheSession(argv[3], true);
     std::cout << "VideoToolbox decoding up to a seek target passed\n";
     return EXIT_SUCCESS;
   }
