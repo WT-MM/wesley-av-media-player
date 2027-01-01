@@ -6,8 +6,6 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 
-#include <cstdio>
-
 namespace wam::macos {
 namespace {
 void assignError(std::string* error, const char* message) noexcept {
@@ -42,22 +40,15 @@ NativeMediaSessionPresentation createPresentation(
       // whole objective (DESIGN.md section 6). Everything downstream of this
       // pointer -- consumer, arbiter, session, owner, telemetry, commit-seek,
       // preview -- is typed on the interface and is unchanged by the choice.
-      std::string layerError;
-      layerHost = NativeLayerHostView::create(qtViewHandleForItem(videoItem),
-                                              &layerError);
-      if (layerHost != nullptr) {
-        trackedOutput = NativeLayerVideoOutput::createTracked(
-            layerHost->displayLayer(), wake, &layerError);
+      // Without a layer the file goes to the compatibility engine.
+      layerHost = NativeLayerHostView::create(qtViewHandleForItem(videoItem), error);
+      if (layerHost == nullptr) {
+        return {};
       }
+      trackedOutput = NativeLayerVideoOutput::createTracked(
+          layerHost->displayLayer(), wake, error);
       if (trackedOutput == nullptr) {
-        // A layer route that cannot be installed is not a session failure: the
-        // GL path is a full implementation and stays the fallback. It costs
-        // GPU time and stops on occlusion, so the loss is logged.
-        layerHost.reset();
-        std::fprintf(stderr,
-                     "WAM: layer presentation unavailable, using scene graph: "
-                     "%s\n",
-                     layerError.empty() ? "unknown" : layerError.c_str());
+        return {};
       }
     }
     if (trackedOutput == nullptr) {

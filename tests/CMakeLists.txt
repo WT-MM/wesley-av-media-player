@@ -76,6 +76,14 @@ if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO)
   add_executable(wam_native_owner_embedding_test native_owner_embedding_test.mm)
   target_link_libraries(wam_native_owner_embedding_test PRIVATE wam_macos_native_session_system_test_seams)
   add_test(NAME native_owner_embedding COMMAND wam_native_owner_embedding_test)
+  add_executable(wam_qt_native_presentation_test qt_native_presentation_test.mm
+    ${PROJECT_SOURCE_DIR}/src/qt/macos/qt_native_presentation_adapter.mm)
+  target_link_libraries(wam_qt_native_presentation_test PRIVATE
+    wam_macos_native_session_system_test_seams
+    wam_macos_native_qt_tracked_test_seams)
+  add_test(NAME qt_native_presentation COMMAND wam_qt_native_presentation_test)
+  set_tests_properties(qt_native_presentation PROPERTIES TIMEOUT 20
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   add_executable(wam_native_layer_embedding_test native_layer_embedding_test.mm)
   target_compile_options(wam_native_layer_embedding_test PRIVATE -fobjc-arc)
   target_link_libraries(wam_native_layer_embedding_test PRIVATE wam_macos_native_layer)

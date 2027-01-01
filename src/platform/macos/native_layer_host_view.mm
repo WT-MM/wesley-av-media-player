@@ -644,9 +644,9 @@ std::shared_ptr<NativeLayerHostView> NativeLayerHostView::create(
 
     // The whole route depends on this one ordering fact, and AppKit is free to
     // decline a requested position (NSThemeFrame manages its own children), so
-    // it is asserted rather than assumed. Failing here falls back to the GL
-    // route, which is correct-but-slower -- strictly better than shipping a
-    // window whose chrome is invisible.
+    // it is asserted rather than assumed. Failing here sends the file to
+    // the compatibility engine -- strictly better than shipping a window whose
+    // chrome is invisible.
     const NSUInteger hostIndex = [siblingParent.subviews indexOfObject:hostView];
     const NSUInteger qtIndex = [siblingParent.subviews indexOfObject:sibling];
     if (hostIndex == NSNotFound || qtIndex == NSNotFound ||
