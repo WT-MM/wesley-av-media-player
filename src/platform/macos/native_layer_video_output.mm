@@ -190,7 +190,7 @@ struct NativeLayerVideoOutput::State
     framesSinceMetricsLoad = 0;
     const std::weak_ptr<State> weak = weak_from_this();
     if (@available(macOS 14.4, *)) {
-    AVSampleBufferVideoRenderer* videoRenderer = layer.sampleBufferRenderer;
+    AVSampleBufferVideoRenderer* videoRenderer = (id)renderer;
     @try {
       [videoRenderer loadVideoPerformanceMetricsWithCompletionHandler:^(
                          AVVideoPerformanceMetrics* _Nullable metrics) {
@@ -331,7 +331,8 @@ struct NativeLayerVideoOutput::State
         }
       } else if (@available(macOS 14.0, *)) {
         const std::weak_ptr<State> weak = weak_from_this();
-        [layer.sampleBufferRenderer
+        AVSampleBufferVideoRenderer* videoRenderer = (id)renderer;
+        [videoRenderer
             flushWithRemovalOfDisplayedImage:(removeDisplayedImage ? YES : NO)
                            completionHandler:^{
                              if (const std::shared_ptr<State> self = weak.lock()) {
