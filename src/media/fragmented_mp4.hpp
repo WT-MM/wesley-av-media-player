@@ -24,7 +24,7 @@ enum class Status : std::uint8_t {
   Protected,           // encryption
   TooManyTracks,
   MovieHasSamples,     // samples in the moov as well
-  SampleDescription,   // more than one, or not the first
+  SampleDescription,   // more than one, or not the first; another codec
   SyncSampleTable,     // libavformat then looks for key frames in the media
   IncompleteTrack,     // no id, timescale, sample table or mvex/trex
   NoDecodeTime,        // a fragment without tfdt
