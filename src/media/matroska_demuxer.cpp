@@ -3847,20 +3847,12 @@ inline constexpr AudioHeaderVerdictRow kAudioHeaderVerdicts[] = {
 
 // Cheap pre-admission verdict, asked BEFORE the cluster scan.
 //
-// Preparation's authoritative parse sets ParseOptions::scanClusterMetadata so
-// the parser descends into every Block of every Cluster, purely to collect the
-// Preparation's authoritative parse can need the ClusterTimestamp of every
-// Cluster for the cluster index and the cue index -- both built at the very
-// END of preparation. Every header read at that trust boundary is deliberately
-// unbuffered, so a whole-file walk costs millions of reads scattered across a
-// multi-gigabyte file, over a second warm and far worse cold, with the window
-// sitting dead for that entire time.
-//
-// All of that is wasted when the verdict is "this file cannot play natively"
-// and the facts that produce that verdict are stated in the Tracks header at
-// the HEAD of the file. So preparation runs a cheap pass first, with
-// scanClusterMetadata off, which skips each Cluster in O(1) by its declared
-// size, and asks exactly the header-only questions here.
+// Preparation reads something of every Cluster, for the Cluster directory and
+// for audio tracks whose packets have to be counted. All of that is wasted when
+// the verdict is "this file cannot play natively" and the facts that produce
+// that verdict are stated in the Tracks header at the HEAD of the file. So
+// preparation runs a cheap pass first, which stops at the first Cluster, and
+// asks exactly the header-only questions here.
 //
 // This gate can only ever REFUSE. Anything it does not refuse falls through to
 // the authoritative pass completely unchanged, so a file it cannot judge --
@@ -4484,7 +4476,7 @@ MatroskaPrepareOutcome prepareMatroska(
     // the true origin of the video timeline. Requiring literal zero would
     // reject essentially every real remux. planGeneration already clamps any target
     // at or before the first entry to entry zero, so a non-zero first entry
-    // needs no special case, and the strictly-increasing check in the harvest
+    // needs no special case, and the strictly-increasing check in the loop
     // above still holds. The same is true of a scanned index, whose first
     // entry is simply the earliest random access Block the Clusters carry.
 

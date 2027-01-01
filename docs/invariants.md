@@ -454,8 +454,8 @@ entry (`invariants_counterexample_<name>`).
 - Verdict: **UNKNOWN** (suspected; corrupt input only).
 
 ### P29. The Matroska fast cluster harvest and the full scan agree on which files are admitted
-- `matroska_demuxer.cpp:2716-2777`.
-- Verdict: **UNKNOWN**. Only the verdict could differ; no memory effect.
+- `matroska_demuxer.cpp:buildClusterDirectory`.
+- Verdict: **PROVED-BY-ARGUMENT**: the full scan is gone, and one walk reads every Cluster's Timestamp.
 
 ## Pure policy and helpers
 

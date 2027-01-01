@@ -4344,7 +4344,7 @@ void testAdmittedPreparationSkipsBySize() {
   // Cluster directory still states every Timestamp the fixture wrote.
   const auto& clusters = prepared.outcome.asset->clusters();
   expect(clusters.size() == prepared.fixture.clusterTimestamps.size(),
-         "the harvested directory has one entry per Cluster");
+         "the Cluster directory has one entry per Cluster");
   bool timestampsMatch = clusters.size() ==
                          prepared.fixture.clusterTimestamps.size();
   for (std::size_t index = 0;
@@ -4353,7 +4353,7 @@ void testAdmittedPreparationSkipsBySize() {
                       prepared.fixture.clusterTimestamps[index];
   }
   expect(timestampsMatch,
-         "every harvested ClusterTimestamp equals the one the file states");
+         "every Timestamp in it equals the one the file states");
 }
 
 // A subtitle-heavy file has thousands of Cues that no seek will ever use. They
