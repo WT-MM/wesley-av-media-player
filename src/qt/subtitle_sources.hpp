@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <memory>
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace wam::qt {
@@ -194,14 +195,15 @@ public:
   }
 
   // ---------------------------------------------------------------------
-  // Bitmap cue lane (PGS, VobSub). Same shape as the text lane above: loaded
-  // on the same worker, answered from memory, and never touching playback.
+  // Bitmap cue lane (PGS, VobSub). The load finds out where the captions are;
+  // each is read and drawn on a worker shortly before it is due, and the last,
+  // the current and the next two are kept. Never touches playback.
   // ---------------------------------------------------------------------
 
-  // What the overlay should draw at a media time. `image` is the active cues
-  // composited into one picture, and the rectangle is normalised (0..1) against
-  // the subtitle canvas the track declares -- NOT against the video, which the
-  // overlay resolves for itself.
+  // What the overlay should draw at a media time. `image` is everything on the
+  // screen composited into one picture, and the rectangle is normalised (0..1)
+  // against the subtitle canvas the track declares -- NOT against the video,
+  // which the overlay resolves for itself.
   struct BitmapFrame {
     bool visible{false};
     QImage image;
@@ -213,8 +215,8 @@ public:
     quint64 serial{0};
   };
 
-  // Recomputes only when the set of covering cues turns over; steady playback
-  // costs a lookup and a comparison.
+  // Steady playback costs a lookup and a comparison. A caption that is not drawn
+  // yet, after a seek, is announced by cuesChanged() when it is.
   [[nodiscard]] const BitmapFrame &bitmapFrameAt(double seconds);
 
   // findSidecars() on a worker, plus `remembered` (a file from anywhere, or
@@ -247,8 +249,8 @@ public:
                                         const std::filesystem::path &media);
 
 signals:
-  // The cue set changed (a load finished, or was cleared). The controller
-  // re-evaluates the current line on this.
+  // The cue set changed (a load finished, or was cleared), or the picture that
+  // is due was drawn. The controller re-evaluates the current line on this.
   void cuesChanged();
   void loadingChanged();
   void loadFailed(const QString &reason);
@@ -261,7 +263,8 @@ private:
   void applyLoad(media::matroska::SubtitleTrackLoad load);
   void applyBitmapLoad(media::matroska::BitmapSubtitleTrackLoad load);
   void clearBitmapCues();
-  void composeBitmapFrame();
+  void drawBitmaps();
+  void showBitmap(const BitmapFrame &frame);
   void endLoad();
 
   std::vector<Source> sources_;
@@ -279,16 +282,33 @@ private:
   std::ptrdiff_t hint_{-1};
   QString cached_text_;
 
-  media::subtitles::BitmapSubtitleContent bitmap_;
-  // Indices of the cues the composed frame was built from, so an unchanged set
-  // short-circuits recomposition.
-  std::vector<std::size_t> bitmap_active_;
-  std::vector<std::size_t> bitmap_scratch_;
+  // One Block of the track, drawn. Nothing is visible where it clears the
+  // screen.
+  struct DrawnBitmap {
+    std::size_t block{0};
+    std::int64_t start{0};
+    std::int64_t end{0};
+    BitmapFrame frame;
+    bool failed{false};
+  };
+  static DrawnBitmap drawBitmap(media::matroska::BitmapTrack &track, std::size_t block);
+
+  std::shared_ptr<media::matroska::BitmapTrack> bitmap_;
+  // The Blocks around the one that is due, which is the last to begin by the
+  // playhead.
+  std::vector<DrawnBitmap> drawn_;
+  std::optional<std::size_t> due_;
+  bool drawing_{false};
+  bool draw_failed_{false};
+  // What is on the screen, and when it begins and ends.
   BitmapFrame bitmap_frame_;
+  std::int64_t shown_start_{0};
+  std::int64_t shown_end_{0};
   quint64 bitmap_serial_{0};
 
   LatestFileRead discovery_;
   LatestFileRead cue_read_;
+  LatestFileRead picture_read_;
   std::shared_ptr<std::atomic<bool>> cancel_;
 
 };

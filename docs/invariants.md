@@ -421,9 +421,9 @@ entry (`invariants_counterexample_<name>`).
 - `matroska_flac.cpp:77`, `libavformat_cursor.cpp:256`.
 - Verdict: **PROVED-BY-ARGUMENT** (audit).
 
-### P21. The PGS index-byte cap bounds the whole track
-- Stated at `src/media/subtitle_bitmap.hpp:109-111`; `subtitle_pgs.cpp:474` resets the running total at every epoch start while cues are kept.
-- Verdict: **UNKNOWN** (suspected). Demonstrating it needs more than 192 MiB of decoded planes; only the 16 384-cue cap would then bound memory.
+### P21. A bitmap track is never held as pictures
+- `BitmapTrack` (src/media/matroska_subtitles.hpp) keeps the place of each Block, at most 2^20 of them; `pgs::Decoder` keeps one epoch's run-length data, at most 64 objects and 16 MiB and the newest one; the player keeps the pictures of four Blocks.
+- Verdict: **FIXED** (was UNKNOWN: a cap on decoded bytes that started again with every epoch). `subtitle_bitmap`, `matroska_subtitles`, and the `pgs` fuzz harness.
 
 ### P22. MP4 sample-table counts are validated before allocation, and one unreadable sample skips only that sample
 - `mp4_subtitles.cpp:149` reserves from a raw 32-bit count; the loader's `ifstream` is never cleared after a failed read.

@@ -29,6 +29,13 @@ constexpr std::int64_t kNanosecondsPerSecond = 1'000'000'000;
 // disk image) is refused instead of read into memory.
 constexpr qint64 kMaximumSubtitleFileBytes = 16LL * 1024LL * 1024LL;
 
+// Drawn captions held beyond the one that is due and the next: a picture that
+// fills an HD screen.
+constexpr qsizetype kMaximumDrawnBytes = 8 * 1024 * 1024;
+// A caption is drawn within some 20 ms. By then a film at four times its speed
+// has gone on by 80.
+constexpr std::int64_t kMaximumDrawingNanoseconds = 250'000'000;
+
 // Until it goes, this thread's disk reads wait for everyone else's.
 class BackgroundReads {
 public:
@@ -160,7 +167,7 @@ void SubtitleSources::discardLoadedCues() {
   // play the media any more, and gives them new ones if it does.
   for (Source &source : sources_)
     source.mpvSid = 0;
-  if (!cues_.empty() || !bitmap_.cues.empty()) {
+  if (!cues_.empty() || bitmap_) {
     cues_.clear();
     clearBitmapCues();
     resetLookupHint();
@@ -467,7 +474,7 @@ void SubtitleSources::beginNativeLoad(int id, double seconds) {
     // Nothing to load: the cues come from the live feed as the pictures are
     // presented. Any loaded track's cues are dropped so they cannot show
     // through.
-    if (!cues_.empty() || !bitmap_.cues.empty()) {
+    if (!cues_.empty() || bitmap_) {
       cues_.clear();
       clearBitmapCues();
       emit cuesChanged();
@@ -475,7 +482,7 @@ void SubtitleSources::beginNativeLoad(int id, double seconds) {
     resetLookupHint();
     return;
   }
-  if (!cues_.empty() || !bitmap_.cues.empty()) {
+  if (!cues_.empty() || bitmap_) {
     cues_.clear();
     clearBitmapCues();
     resetLookupHint();
@@ -634,13 +641,14 @@ QString SubtitleSources::textAt(double seconds) noexcept {
 }
 
 void SubtitleSources::clearBitmapCues() {
-  bitmap_ = {};
-  bitmap_active_.clear();
-  bitmap_frame_ = BitmapFrame{};
+  picture_read_.cancel();
+  drawing_ = draw_failed_ = false;
+  bitmap_.reset();
+  drawn_.clear();
+  due_.reset();
   // Publishing a null image is the overlay's signal that there is nothing to
   // draw, and it releases the last caption's pixels.
-  SubtitleBitmapStore::instance().publish(
-      static_cast<quint64>(reinterpret_cast<quintptr>(this)), QImage());
+  showBitmap({});
 }
 
 void SubtitleSources::applyBitmapLoad(
@@ -653,113 +661,170 @@ void SubtitleSources::applyBitmapLoad(
                         : QString::fromStdString(load.error));
     return;
   }
-  const bool truncated = load.content.truncated;
   if (!load.unchanged) {
-    bitmap_ = std::move(load.content);
-    bitmap_active_.clear();
-    bitmap_frame_ = BitmapFrame{};
+    // The numbers of the Blocks are others now. What is on the screen stays
+    // until it is drawn anew.
+    picture_read_.cancel();
+    drawing_ = false;
+    bitmap_ = std::move(load.track);
+    drawn_.clear();
+    due_.reset();
     emit cuesChanged();
+    // Before the first caption nothing is due, but something will be.
+    drawBitmaps();
   }
-  if (truncated)
+  if (load.truncated)
     emit loadNotice(tooLargeNotice());
 }
 
-void SubtitleSources::composeBitmapFrame() {
-  bitmap_frame_ = BitmapFrame{};
-  const auto key = static_cast<quint64>(reinterpret_cast<quintptr>(this));
-  if (bitmap_active_.empty() || bitmap_.canvasWidth == 0 ||
-      bitmap_.canvasHeight == 0) {
-    SubtitleBitmapStore::instance().publish(key, QImage());
-    return;
+SubtitleSources::DrawnBitmap SubtitleSources::drawBitmap(media::matroska::BitmapTrack &track,
+                                                         std::size_t block) {
+  DrawnBitmap drawn;
+  drawn.block = block;
+  const auto picture = track.picture(block);
+  if (!picture) {
+    drawn.failed = true;
+    return drawn;
   }
+  drawn.start = picture->startNanoseconds;
+  drawn.end = picture->endNanoseconds;
+  if (picture->parts.empty() || picture->canvasWidth == 0 || picture->canvasHeight == 0)
+    return drawn;
 
-  // The union of the covering cues, so the overlay stays one image and one
-  // rectangle however many composition objects the format put on screen.
+  // The union of the parts, so the overlay stays one image and one rectangle
+  // however many composition objects the format put on screen.
   std::int64_t left = std::numeric_limits<std::int64_t>::max();
   std::int64_t top = std::numeric_limits<std::int64_t>::max();
   std::int64_t right = std::numeric_limits<std::int64_t>::min();
   std::int64_t bottom = std::numeric_limits<std::int64_t>::min();
-  for (const std::size_t index : bitmap_active_) {
-    const auto &cue = bitmap_.cues[index];
-    left = std::min<std::int64_t>(left, cue.x);
-    top = std::min<std::int64_t>(top, cue.y);
-    right = std::max<std::int64_t>(right, cue.x + cue.image.width);
-    bottom = std::max<std::int64_t>(bottom, cue.y + cue.image.height);
+  for (const auto &part : picture->parts) {
+    left = std::min<std::int64_t>(left, part.x);
+    top = std::min<std::int64_t>(top, part.y);
+    right = std::max<std::int64_t>(right, std::int64_t{part.x} + part.image.width);
+    bottom = std::max<std::int64_t>(bottom, std::int64_t{part.y} + part.image.height);
   }
-  // Each cue's size is bounded where it is decoded, but not where it sits: two
+  // Each part's size is bounded where it is decoded, but not where it sits: two
   // specks in opposite corners of a stated 65535x65535 canvas span 17 GB.
-  if (right <= left || bottom <= top ||
-      (right - left) * (bottom - top) >
-          static_cast<std::int64_t>(media::subtitles::kMaximumBitmapPixels)) {
-    SubtitleBitmapStore::instance().publish(key, QImage());
-    return;
-  }
-
-  const int width = static_cast<int>(right - left);
-  const int height = static_cast<int>(bottom - top);
-  QImage canvas(width, height, QImage::Format_ARGB32);
-  if (canvas.isNull()) {
-    SubtitleBitmapStore::instance().publish(key, QImage());
-    return;
-  }
+  if ((right - left) * (bottom - top) >
+      static_cast<std::int64_t>(media::subtitles::kMaximumBitmapPixels))
+    return drawn;
+  QImage canvas(static_cast<int>(right - left), static_cast<int>(bottom - top),
+                QImage::Format_ARGB32);
+  if (canvas.isNull())
+    return drawn;
   canvas.fill(Qt::transparent);
-
-  std::vector<std::uint32_t> pixels;
-  for (const std::size_t index : bitmap_active_) {
-    const auto &cue = bitmap_.cues[index];
-    if (!media::subtitles::expandToBgra(cue.image, &pixels))
-      continue;
-    const int originX = static_cast<int>(cue.x - left);
-    if (originX < 0 || originX + static_cast<int>(cue.image.width) > width)
-      continue;
-    for (std::uint32_t row = 0; row < cue.image.height; ++row) {
-      const int y = static_cast<int>(cue.y - top) + static_cast<int>(row);
-      if (y < 0 || y >= height)
-        continue;
+  for (const auto &part : picture->parts) {
+    const std::uint8_t *index = part.image.indices.data();
+    for (std::uint32_t row = 0; row < part.image.height; ++row) {
       // Straight-alpha 0xAARRGGBB words are exactly QImage::Format_ARGB32, so
       // no per-pixel conversion is needed -- only the transparency test, which
-      // keeps a later cue from erasing an earlier one through its holes.
-      auto *destination =
-          reinterpret_cast<std::uint32_t *>(canvas.scanLine(y)) + originX;
-      const std::uint32_t *source =
-          pixels.data() + static_cast<std::size_t>(row) * cue.image.width;
-      for (std::uint32_t column = 0; column < cue.image.width; ++column) {
-        if ((source[column] >> 24) != 0)
-          destination[column] = source[column];
+      // keeps a later part from erasing an earlier one through its holes.
+      auto *pixel = reinterpret_cast<std::uint32_t *>(
+                        canvas.scanLine(static_cast<int>(part.y - top) + static_cast<int>(row))) +
+                    (part.x - left);
+      for (std::uint32_t column = 0; column < part.image.width; ++column, ++pixel, ++index) {
+        const std::uint32_t colour = part.image.palette[*index];
+        if ((colour >> 24) != 0)
+          *pixel = colour;
       }
     }
   }
+  drawn.frame.visible = true;
+  drawn.frame.x = static_cast<double>(left) / picture->canvasWidth;
+  drawn.frame.y = static_cast<double>(top) / picture->canvasHeight;
+  drawn.frame.width = static_cast<double>(right - left) / picture->canvasWidth;
+  drawn.frame.height = static_cast<double>(bottom - top) / picture->canvasHeight;
+  drawn.frame.image = std::move(canvas);
+  return drawn;
+}
 
-  bitmap_frame_.visible = true;
-  bitmap_frame_.image = canvas;
-  bitmap_frame_.x = static_cast<double>(left) / bitmap_.canvasWidth;
-  bitmap_frame_.y = static_cast<double>(top) / bitmap_.canvasHeight;
-  bitmap_frame_.width = static_cast<double>(width) / bitmap_.canvasWidth;
-  bitmap_frame_.height = static_cast<double>(height) / bitmap_.canvasHeight;
-  bitmap_frame_.serial = ++bitmap_serial_;
-  SubtitleBitmapStore::instance().publish(key, canvas);
+// Draws the Block that is due, or else the next of the two after it. One at a
+// time: each result decides anew what is wanted, so a seek waits for one
+// picture at most, and a dead drive holds one worker.
+void SubtitleSources::drawBitmaps() {
+  if (drawing_ || !bitmap_)
+    return;
+  const std::size_t due = due_.value_or(0);
+  // The one before is kept for a step back, unless it is large.
+  std::erase_if(drawn_, [due](const DrawnBitmap &drawn) {
+    return drawn.block + 1 < due || drawn.block > due + 2 ||
+           (drawn.block < due && drawn.frame.image.sizeInBytes() > kMaximumDrawnBytes);
+  });
+  qsizetype held = 0;
+  for (const DrawnBitmap &drawn : drawn_)
+    held += drawn.frame.image.sizeInBytes();
+  for (std::size_t block = due; block < std::min(due + 3, bitmap_->size()); ++block) {
+    if (std::any_of(drawn_.begin(), drawn_.end(),
+                    [block](const DrawnBitmap &drawn) { return drawn.block == block; }))
+      continue;
+    // Full-screen 4K pictures are 33 MB each, and then the next one will do.
+    if (block == due + 2 && held > kMaximumDrawnBytes)
+      return;
+    drawing_ = true;
+    picture_read_.start(this, [track = bitmap_, block] { return drawBitmap(*track, block); },
+                        [this, track = bitmap_](DrawnBitmap drawn) {
+      drawing_ = false;
+      const bool wanted = drawn.block == due_, failed = drawn.failed;
+      // Before anyone hears of it, and perhaps chooses another track.
+      drawn_.push_back(std::move(drawn));
+      if (failed && !std::exchange(draw_failed_, true))
+        emit loadFailed(QStringLiteral("The subtitle track could not be read."));
+      if (wanted)
+        emit cuesChanged();
+      if (bitmap_ == track)
+        drawBitmaps();
+    });
+    return;
+  }
+}
+
+void SubtitleSources::showBitmap(const BitmapFrame &frame) {
+  if (!frame.visible && !bitmap_frame_.visible)
+    return;
+  // The same picture again is no change: a fade's steps, or a track that was
+  // read on.
+  if (frame.visible == bitmap_frame_.visible && frame.x == bitmap_frame_.x &&
+      frame.y == bitmap_frame_.y && frame.width == bitmap_frame_.width &&
+      frame.height == bitmap_frame_.height && frame.image == bitmap_frame_.image)
+    return;
+  bitmap_frame_ = frame;
+  if (frame.visible)
+    bitmap_frame_.serial = ++bitmap_serial_;
+  SubtitleBitmapStore::instance().publish(
+      static_cast<quint64>(reinterpret_cast<quintptr>(this)), frame.image);
 }
 
 const SubtitleSources::BitmapFrame &SubtitleSources::bitmapFrameAt(
     double seconds) {
-  const bool usable = !bitmap_.cues.empty() && std::isfinite(seconds) &&
-                      seconds >= 0.0 && seconds < 1.0e7;
+  const bool usable =
+      bitmap_ && std::isfinite(seconds) && seconds >= 0.0 && seconds < 1.0e7;
   if (!usable) {
-    if (!bitmap_active_.empty()) {
-      bitmap_active_.clear();
-      composeBitmapFrame();
-    }
+    showBitmap({});
     return bitmap_frame_;
   }
   const auto t = static_cast<std::int64_t>(seconds * kNanosecondsPerSecond);
-  media::subtitles::bitmapCuesAt(bitmap_.cues, t, &bitmap_scratch_);
-  // Recompose only on turnover. This runs on every published position -- about
-  // thirty times a second -- and compositing an unchanged caption on each of
-  // those would be a full-size image allocation per frame.
-  if (bitmap_scratch_ == bitmap_active_)
+  const auto due = bitmap_->at(t);
+  if (due != due_) {
+    due_ = due;
+    std::erase_if(drawn_, [](const DrawnBitmap &one) { return one.failed; });
+    drawBitmaps();
+  }
+  const auto drawn = std::find_if(drawn_.begin(), drawn_.end(),
+                                  [&](const DrawnBitmap &one) { return one.block == due; });
+  if (drawn != drawn_.end()) {
+    shown_start_ = drawn->start;
+    shown_end_ = drawn->end;
+    showBitmap(t >= drawn->start && t < drawn->end ? drawn->frame : BitmapFrame{});
     return bitmap_frame_;
-  bitmap_active_ = bitmap_scratch_;
-  composeBitmapFrame();
+  }
+  // Not drawn yet. This very caption may still stand there, drawn from a track
+  // that has been read on since. And one that was over just now stays for a
+  // moment, or a fade played fast would flicker.
+  const std::int64_t start = due ? bitmap_->startOf(*due) : 0;
+  const bool same = due && shown_start_ == start && t < shown_end_;
+  const bool justOver = due && shown_end_ <= start && t - shown_end_ < kMaximumDrawingNanoseconds;
+  if (!same && !justOver)
+    showBitmap({});
   return bitmap_frame_;
 }
 
