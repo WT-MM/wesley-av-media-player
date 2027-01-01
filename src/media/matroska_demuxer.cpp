@@ -4132,7 +4132,7 @@ MatroskaPrepareOutcome prepareMatroska(
     // file for PCM/ALAC/ADPCM and the software codecs. The parser reads each
     // header field with its own pread (~7 syscalls per Block, ~25 per
     // CuePoint); serve them from the page they already fault in.
-    WindowedReader metadata(*state->reader, kHeaderWalkPageBytes, true);
+    WindowedReader metadata(*state->reader);
 
     CollectedDocument document(state->limits.maximumTracks,
                                kMaximumMatroskaCues);

@@ -334,7 +334,7 @@ struct SubtitleTrackReader::State {
         return fail("the media file could not be opened for subtitles");
       file = stable.get();
     }
-    window.emplace(*file, kHeaderWalkPageBytes, true);
+    window.emplace(*file);
     HeadVisitor head(*window, trackNumber);
     if (!readHead(*window, head, cancellation))
       return fail("the media file's track header could not be read");
@@ -1099,7 +1099,7 @@ chapters::ChapterLoad loadMatroskaChapters(SeekableByteReader& fileReader,
   chapters::ChapterLoad load;
   std::optional<WindowedReader> window;
   try {
-    window.emplace(fileReader, kHeaderWalkPageBytes, true);
+    window.emplace(fileReader);
   } catch (...) {
     return load;
   }
