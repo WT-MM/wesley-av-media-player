@@ -942,7 +942,8 @@ if(APPLE)
     add_executable(wam_native_layer_video_output_test
       native_layer_video_output_test.mm)
     target_link_libraries(wam_native_layer_video_output_test PRIVATE
-      wam_macos_native_layer_test_seams)
+      wam_macos_native_layer_test_seams
+      "${WAM_METAL_FRAMEWORK}")
     add_test(NAME macos_native_layer_video_output
       COMMAND wam_native_layer_video_output_test)
     # Again with the calls macOS 13 has.

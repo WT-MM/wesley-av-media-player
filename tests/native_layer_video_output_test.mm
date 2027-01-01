@@ -12,7 +12,9 @@
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
 #import <QuartzCore/QuartzCore.h>
+#import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
 #include <dlfcn.h>
 
 #include <cmath>
@@ -36,9 +38,8 @@
 // NativeLayerVideoOutput::createTracked(nullptr, ...), which builds its own
 // detached AVSampleBufferDisplayLayer. An ASBDL accepts and acknowledges
 // enqueues without ever joining a view hierarchy, so no window, no NSApp, and
-// no compositing session is required. Nothing in this file grabs pixels or
-// asserts anything about photons, which is exactly what the presenter's own
-// "DRAW PROOF CLASS" comment says FrameDrawn does and does not mean.
+// no compositing session is required. Only verifyDisplayedPicture looks at
+// pixels; FrameDrawn itself claims none (the presenter's "DRAW PROOF CLASS").
 //
 // NO UNBOUNDED WAIT. The renderer's flush completion handler is the layer
 // route's only asynchronous edge, and it is the sole thing any spin here waits
@@ -572,6 +573,69 @@ void verifyFlushProgressRetiresGeneration() {
   closeAndDrop(std::move(output), 3);
 }
 
+// The pixels the layer shows, drawn by CARenderer so no screen is involved:
+// each frame in turn, the last one kept across a seek's flush until the next
+// arrives, and nothing once the output closes.
+void verifyDisplayedPicture() {
+  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+  if (!device.hasUnifiedMemory) {  // The texture is read back without a blit.
+    std::cout << "displayed picture not checked: no unified-memory GPU\n";
+    return;
+  }
+  MTLTextureDescriptor* descriptor =
+      [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                         width:64 height:64 mipmapped:NO];
+  descriptor.usage = MTLTextureUsageRenderTarget;
+  descriptor.storageMode = MTLStorageModeShared;
+  id<MTLTexture> texture = [device newTextureWithDescriptor:descriptor];
+  AVSampleBufferDisplayLayer* layer = [[AVSampleBufferDisplayLayer alloc] init];
+  layer.frame = CGRectMake(0, 0, 64, 64);
+  layer.videoGravity = AVLayerVideoGravityResize;
+  layer.backgroundColor = NSColor.blackColor.CGColor;
+  CARenderer* renderer = [CARenderer rendererWithMTLTexture:texture options:nil];
+  renderer.layer = layer;
+  renderer.bounds = layer.frame;
+  const auto shows = [&](int luma) {
+    [CATransaction flush];
+    [renderer beginFrameAtTime:CACurrentMediaTime() timeStamp:nullptr];
+    [renderer addUpdateRect:renderer.bounds];
+    [renderer render];
+    [renderer endFrame];
+    std::uint8_t pixel[4] = {};
+    [texture getBytes:pixel bytesPerRow:256 fromRegion:MTLRegionMake2D(32, 32, 1, 1) mipmapLevel:0];
+    // Video-range grey, through whatever colour match CoreAnimation applies.
+    const int expected = luma == 0 ? 0 : (luma - 16) * 255 / 219;
+    return std::abs(pixel[1] - expected) < 20;
+  };
+
+  std::atomic<std::uint64_t> wakes{0};
+  std::string error;
+  auto output = NativeLayerVideoOutput::createTracked(
+      (__bridge void*)layer, NativeTrackedVideoOutputWakeSeam{trackedWake, &wakes}, &error);
+  WAM_REQUIRE_DETAIL(output != nullptr, error);
+  armFirstGeneration(*output);
+  std::uint64_t sequence = 0;
+  const auto submit = [&](std::uint64_t generation, int luma) {
+    auto frame = makeFrame(generation, 0, static_cast<std::uint8_t>(luma));
+    EXPECT(output->submit(frame, NativeTrackedFrameSequence{++sequence}, &error) ==
+              NativeTrackedVideoSubmitStatus::Accepted);
+    REQUIRE(output->takeEvent().has_value());
+    EXPECT(spinUntil([&] { return shows(luma); }));
+  };
+  submit(1, 80);
+  submit(1, 200);
+  EXPECT(spinUntil([&] {
+    return output->flushProgress(1, 2) == NativeTrackedVideoOutputProgress::Done;
+  }));
+  for (int pass = 0; pass < 5; ++pass) {  // A removal shows a pass late.
+    pumpFor(30);
+    EXPECT(shows(200));
+  }
+  submit(2, 120);
+  closeAndDrop(std::move(output), 3);
+  EXPECT(spinUntil([&] { return shows(0); }));
+}
+
 // ------------------------------------------------------------------- case 7
 
 // closeProgress(): the least-exercised path on the layer route. Terminal
@@ -1048,6 +1112,7 @@ int main(int argc, char** argv) {
     verifyCapacityOneAdmissionAndExactTimingEcho();
     verifySequenceRegressionIsFatalAndStillCloses();
     verifyFlushProgressRetiresGeneration();
+    verifyDisplayedPicture();
     verifyCloseProgressIsTerminal();
     verifyCloseSupersedesPendingFlush();
     verifyRetainedLeaseCeilingAndRelease();

@@ -1354,8 +1354,7 @@ void testMpegTsRefusalFallback() {
   namespace router = media::playback_router;
   const char* root = std::getenv("WAM_MPEGTS_FIXTURES");
   require(root != nullptr, "MPEG-TS session fixtures are required");
-  for (const char* name : {"dts-only.ts", "rejected-aac.ts", "opus.ts",
-                           "hevc-main10-pq.ts", "hevc-main10-hlg.ts"}) {
+  for (const char* name : {"dts-only.ts", "rejected-aac.ts", "opus.ts"}) {
     auto state = std::make_shared<GraphState>();
     state->transportPath = std::filesystem::path(root) / name;
     expect(std::filesystem::is_regular_file(state->transportPath), "required soundtrack fixture exists");
@@ -1377,14 +1376,14 @@ void testMpegTsRefusalFallback() {
     expect(fallback.action && fallback.action->kind == router::ActionKind::CreateFallback &&
                fallback.action->fallback.sourceKey == protocol::SourceKey{1},
            "unsupported transport releases mpv fallback for the same source");
-    if (std::string(name).starts_with("hevc-")) {
-      auto layerState = std::make_shared<GraphState>();
-      layerState->transportPath = state->transportPath;
-      auto layerSession = sessionFor(&layerState);
-      expect(prepare(*layerSession, prepareCommand()) == NativeMediaSessionCommandStatus::Accepted,
-             "real HDR source accepts layer Prepare");
-      static_cast<void>(waitFact<protocol::Prepared>(*layerSession, "real HDR source remains admitted on layer"));
-    }
+  }
+  for (const char* name : {"hevc-main10-pq.ts", "hevc-main10-hlg.ts"}) {
+    auto state = std::make_shared<GraphState>();
+    state->transportPath = std::filesystem::path(root) / name;
+    auto session = sessionFor(&state);
+    expect(prepare(*session, prepareCommand()) == NativeMediaSessionCommandStatus::Accepted,
+           "real HDR source accepts Prepare");
+    static_cast<void>(waitFact<protocol::Prepared>(*session, "real HDR source is admitted"));
   }
 }
 
