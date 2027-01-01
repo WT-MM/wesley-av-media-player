@@ -5,13 +5,13 @@ include the C stand-in for the file.
 
 | when | Blood | what changed |
 |---|---|---|
-| first check of 380 lines | `unhandled_failure` x3: a last expression that can fail has no `?` | three `?` |
+| first check | `unhandled_failure` x3: a last expression that can fail has no `?` | three `?` |
 | ownership rules | nothing, in any version | nothing |
-| first lint | nothing | nothing |
+| lint, version 1 | nothing | nothing |
 | `--alloc`, every version | 0 allocations, 0 buffer copies | nothing |
 | `--lines`, version 1 | 58% of samples under `vint`, 37% under `need`; 1,828 instructions | the design: pure decoders over a piece, one fetch. 1,350 |
 | `--static` | 13 overflow traps left in `mkw_next`, 400 bytes of frame | nothing: checks are wanted here |
-| `--lines`, version 2 | 33% in the track lookup, a two-entry loop | tried `@inline`, one error type instead of two: no change in the count. The errors come back through memory and are read in parts. Left |
+| `--lines`, version 2 | 33% in the track lookup, a two-entry loop | tried `@inline` and one error type instead of two: no change in the count. Results come back through memory and are read in parts. Left; the one error type stayed because a decoder can then not say Io or Cancelled |
 | lint, version 3 | `unmarked_copy`: `Piece` holds only values that copy | `@derive(Copy)` |
 | `@budget(0, 0)` on `State.next` | never trips in the check or the fuzz run; 55 instructions per event | kept. Proved to trip with a `Vec` added on purpose: 47,139 differences |
 | runtime traps | none, in any run | nothing |

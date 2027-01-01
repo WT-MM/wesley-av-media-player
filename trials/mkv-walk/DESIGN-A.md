@@ -63,8 +63,10 @@ children before a late Timestamp. Both are rare, and remembering would be state.
    the integer decoder, seven window checks for each Block. That split the decoders
    from the reading: two checks for each Block, and 26% fewer instructions in all.
 4. *The second profile* (Blood): allocations and copies 0, so nothing to do there.
-   The two failures of a decoder became one type without Io and Cancelled, next()
-   became three functions, and the zero budgets became part of the walk.
+   What looked slow was the language handing results back through memory. Trying to
+   avoid that gave decoders one error type without Io and Cancelled, which did not
+   help the speed but is right. next() became three functions, and the zero budgets
+   became part of the walk.
 5. *The port* (C++): a decoder returns the number of bytes it takes. More than it has
    means run again, and "refused" is more than any piece has. One number replaces
    the value, the two failures and the width.

@@ -28,6 +28,7 @@ class ClusterWalk {
   ClusterWalk(SeekableByteReader& reader, CancellationToken token,
               const mkw_limits& limits,
               std::span<const mkw_track> tracks) noexcept;
+  ClusterWalk(const ClusterWalk&) = delete;
 
   Status enter(std::uint32_t scope, std::uint64_t offset,
                std::uint64_t size) noexcept;
