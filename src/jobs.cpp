@@ -1219,9 +1219,8 @@ detail::SourceLook detail::lookAtSource(const CancellationFlag& cancellation,
     } else if (std::sscanf(line.c_str(), "#codec_id %d: %31s", &stream, word) == 2) {
       // Silence and black are zeros where nothing is compressed.
       const std::string_view codec = word;
-      if (codec.starts_with("pcm_") || codec.starts_with("adpcm_") ||
-          codec == "rawvideo")
-        tracks[stream].compressed = false;
+      for (const char* plain : {"pcm_", "adpcm_", "rawvideo", "r210", "r10k", "avrp"})
+        if (codec.starts_with(plain)) tracks[stream].compressed = false;
     } else if (std::sscanf(line.c_str(), "%d, %*d, %lld, %lld, %lu, %lx", &stream,
                            &pts, &length, &size, &sum) == 5) {
       const Track& track = tracks[stream];

@@ -318,7 +318,8 @@ void endsEarly() {
   std::ofstream(spoiled, std::ios::binary) << bytes;
   const fs::path quiet = make("quiet.mov", {"-i", clip.string(), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
       "-map", "0:v", "-map", "1", "-c:v", "copy", "-c:a", "pcm_s16le", "-t", "10"});
-  for (const fs::path& whole : {spoiled, quiet})
+  const fs::path black = make("black.mov", {"-f", "lavfi", "-i", "color=black:s=64x48:r=5:d=10", "-c:v", "r210"});
+  for (const fs::path& whole : {spoiled, quiet, black})
     for (const auto format : {ExportFormat::Mp4H264, ExportFormat::MkvCopy}) {
       const Replaced result = replaceWith(whole, 10.0, format);
       expect(result.saved && !result.kept && result.notice.empty() && near(result.length, 10.0, 0.2),
