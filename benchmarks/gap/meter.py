@@ -95,7 +95,7 @@ def run(cmd, env=None, dylib=None, allocs=False, period=0.002, timeout=60, scrat
     path = Path(scratch) / f'probe.{os.getpid()}'
     if dylib:
         path.write_bytes(bytes(8 * len(PROBE)))
-        env.update(DYLD_INSERT_LIBRARIES=str(dylib), GAP_PROBE=str(path))
+        env.update(DYLD_INSERT_LIBRARIES=':'.join([str(dylib), *filter(None, [env.pop('GAP_PRELOAD', '')])]), GAP_PROBE=str(path))
         if allocs:
             env['GAP_PROBE_ALLOC'] = '1'
         handle = path.open('rb')
@@ -105,6 +105,8 @@ def run(cmd, env=None, dylib=None, allocs=False, period=0.002, timeout=60, scrat
     child = subprocess.Popen([str(c) for c in cmd], env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
     r.pid, r.events, r.samples, r.probes, r.lines = child.pid, [], [], [], []
+    if on_event:
+        on_event(r, 'start', {})
     buffered = b''
     deadline = time.monotonic() + timeout
     os.set_blocking(child.stdout.fileno(), False)

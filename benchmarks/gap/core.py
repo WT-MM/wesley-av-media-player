@@ -42,7 +42,7 @@ for clip, track in (('tracks.mkv', 5), ('three-hours.mkv', 3)):
     show('subtitle track of ' + clip, [CORE, 'mkv-sub', media / clip, track])
     show('floor: same blocks of ' + clip, [IO, 'mkv-sub', media / clip])
 if (media / 'pgs-1500.mkv').exists():
-    show('PGS track, 1500 pictures', [CORE, 'mkv-pgs', media / 'pgs-1500.mkv', 3])
+    show('PGS track, 1500 pictures', [CORE, 'mkv-pgs', media / 'pgs-1500.mkv', 2])
     show('floor: same blocks', [IO, 'mkv-sub', media / 'pgs-1500.mkv'])
 for name in ('big.srt', 'big.ass'):
     show('sidecar ' + name, [CORE, 'text', media / name])

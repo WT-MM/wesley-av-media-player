@@ -1,6 +1,7 @@
 // What Qt Quick itself costs for an empty window, apart from WAM's own QML.
 //   ref_qml            Rectangle + Text
 //   ref_qml --controls the imports WAM uses, ten buttons, a slider, a menu bar
+//   --animate               a 0.3 s animation first, then idle
 //   --metal, --software: another renderer than OpenGL, which WAM uses for libmpv
 #include <QGuiApplication>
 #include <QQmlComponent>
@@ -41,12 +42,14 @@ int main(int argc, char **argv) {
     imports += "import QtQuick.Controls\nimport QtQuick.Layouts\nimport QtQuick.Dialogs\nimport Qt.labs.platform as P\n";
     body += "RowLayout { Repeater { model: 10; Button { text: index } } Slider {} } P.MenuBar { P.Menu { title: 'File'; P.MenuItem { text: 'Open' } } }";
   }
+  if (has("--animate"))  // one short animation, then nothing: does the display link stop?
+    body += "Rectangle { width: 20; height: 20; NumberAnimation on x { to: 200; duration: 300 } }";
   component.setData(imports + "Window { visible: true; flags: Qt.Window | Qt.WindowDoesNotAcceptFocus; x: 1490; y: 675; width: 480; height: 270; " + body + "}", QUrl("qrc:/ref.qml"));
   QObject *root = component.create();
   if (!root) { std::fprintf(stderr, "%s\n", qPrintable(component.errorString())); return 1; }
   event("qml_root_loaded");
   auto *window = qobject_cast<QQuickWindow *>(root);
   QObject::connect(window, &QQuickWindow::frameSwapped, &app, [] { static bool once = (event("first_scene_frame"), true); (void)once; });
-  QTimer::singleShot(1500, &app, &QCoreApplication::quit);
+  QTimer::singleShot(qEnvironmentVariableIsSet("GAP_QUIT") ? qEnvironmentVariableIntValue("GAP_QUIT") : 1500, &app, &QCoreApplication::quit);
   return app.exec();
 }

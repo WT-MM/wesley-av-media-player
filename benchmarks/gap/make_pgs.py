@@ -44,6 +44,6 @@ with sup.open('wb') as f:
         segment(t + 2000, 0x16, struct.pack('>HHBHBBBB', 1920, 1080, 0x10, 2 * i + 1, 0, 0, 0, 0))
         segment(t + 2000, 0x17, struct.pack('>BBHHHH', 1, 0, 510, 900, W, H))
         segment(t + 2000, 0x80, b'')
-subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', video, '-f', 'sup', '-i', sup, '-map', '0:v', '-map', '0:a', '-map', '1',
+subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', video, '-f', 'sup', '-i', sup, '-map', '0:v', '-map', '1',
                 '-c', 'copy', '-disposition:s:0', 'default', out], check=True)
 sup.unlink()

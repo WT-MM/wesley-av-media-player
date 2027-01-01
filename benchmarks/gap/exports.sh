@@ -14,6 +14,6 @@ for clip in h264-1080p24 h264-4k60 hevc-4k60; do
   t "same, sound copied, HEVC                 " $ff $hw -c:v hevc_videotoolbox -q:v 65 -tag:v hvc1 -c:a copy $o/d.mp4
   t "WAM copy to MKV" $core export $m/$clip.mp4 $o/e.mkv 3
   t "ffmpeg -c copy " $ff -i $m/$clip.mp4 -c copy $o/f.mkv
-  t "file copy      " /bin/cat $m/$clip.mp4
+  t "file copy      " /bin/cp -f $m/$clip.mp4 $o/copy.mp4
 done
 rm -rf $o

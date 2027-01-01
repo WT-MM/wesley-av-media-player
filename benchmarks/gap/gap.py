@@ -37,6 +37,11 @@ os.environ.setdefault('WAM_TEST_GEOMETRY', '480x270+1490+945')
 homes = gap / 'homes'
 
 
+# GAP_PRELOAD keeps WAM's private FFmpeg loaded, which shows what its dlopen and
+# dlclose at every AAC open and seek cost without changing the product.
+KEEP = ':'.join(str(app.parents[1] / 'Frameworks' / n) for n in ('libavutil-wamnative.61.dylib', 'libavcodec-wamnative.63.dylib'))
+
+
 def record(what, variant, **values):
     row = dict(what=what, variant=variant, load=round(os.getloadavg()[0], 1), **values)
     with rows.open('a') as f:
@@ -76,7 +81,8 @@ def probe_span(r, start, end):
         return before[-1] if before else r.probes[0][1]
     x, y = at(start), at(end)
     return {k: y[k] - x[k] for k in ('reads', 'read_bytes', 'small_reads', 'main_reads', 'main_read_bytes', 'opens', 'stats',
-                                     'decodes', 'sessions', 'readers', 'audio_starts', 'audio_stops') if k in y}
+                                     'decodes', 'sessions', 'readers', 'audio_starts', 'audio_stops') if k in y} | {
+        k[:-3] + '_ms': (y[k] - x[k]) / 1e6 for k in ('session_ns', 'reader_ns', 'audio_start_ns', 'audio_stop_ns') if k in y}
 
 
 # ---- launch -----------------------------------------------------------------
@@ -112,15 +118,14 @@ def one_open(name, clip, cmd, env, settle):
     if asked is None:
         return record('open', name, clip=clip, failed=r.lines[-3:])
     drawn = r.probe['first_enqueue_ns'] or None
-    told = r.first('first_frame_drawn')
-    picture = min(x for x in (drawn, told) if x) if (drawn or told) else r.end
+    told = r.first('first_frame_drawn') or r.first('fallback_playback_restart')
+    # The reference's layer mode enqueues compressed samples: its picture is the layer's readyForDisplay.
+    picture = told if name == 'ref' and told else min(x for x in (drawn, told) if x) if (drawn or told) else r.end
     route = next((rec.get('route') for n, _, rec in r.events if n == 'first_frame_drawn'), None)
     fell = r.first('fallback_selected') is not None
     record('open', name, clip=clip, **span(r, asked, picture), told_ms=(told - asked) / 1e6 if told else None,
            launch_ms=(picture - r.start) / 1e6, launch_minstr=r.at(picture)['instructions'] / 1e6,
            settle_minstr=meter.delta(r.at(asked), r.at(picture + 1_000_000_000))['instructions'] / 1e6,
-           audio_start_ms=r.probe['audio_start_ns'] / 1e6, audio_stop_ms=r.probe['audio_stop_ns'] / 1e6,
-           session_ms=r.probe['session_ns'] / 1e6, reader_ms=r.probe['reader_ns'] / 1e6,
            route='fallback' if fell else route, **probe_span(r, asked, picture), **levels(r))
 
 
@@ -132,9 +137,12 @@ def opens():
             path = media / clip
             one_open('wam', clip, *wam(f'open:{path}@1500', 4500), 1500)
             one_open('wam-argv', clip, *wam(quit_ms=3500, args=[path]), 0)
+            if clip == CLIPS[0]:
+                one_open('wam, FFmpeg kept loaded', clip, *wam(f'open:{path}@1500', 4500, GAP_PRELOAD=KEEP), 1500)
             if clip.endswith('.mp4'):
                 for mode in ([], ['--vt']):
                     one_open('ref' + ''.join(mode), clip, [gap / 'ref_player', path, '--open-after=1500', '--quit-after=4000', *mode], None, 1500)
+                one_open('ref--vt-argv', clip, [gap / 'ref_player', path, '--vt', '--quit-after=2500'], None, 0)
 
 
 # ---- steady play ------------------------------------------------------------
@@ -180,18 +188,21 @@ def steady():
     ref = gap / 'ref_player'
     for rep in range(a.reps):
         if not a.only or a.only in 'idle':
-            window('wam-idle', '-', *wam(quit_ms=11000), 4, 5, 'first_scene_frame')
-            window('ref-idle', '-', [ref, '--quit-after=11000'], None, 4, 5, 'first_scene_frame')
+            window('wam-idle', '-', *wam(quit_ms=11000), 5, 5, 'start')
+            window('wam-idle-software', '-', *wam(quit_ms=11000, QT_QUICK_BACKEND='software'), 5, 5, 'start')
+            window('ref-idle', '-', [ref, '--quit-after=11000'], None, 5, 5, 'start')
         for clip in CLIPS[:6] + ['hevc-4k60.mp4']:
             if a.only and a.only not in clip:
                 continue
             path = media / clip
             slow = clip.endswith('.avi')
-            begin, length = (3, 5) if slow else (4, 6)
-            window('wam', clip, *wam(quit_ms=14000, args=[path]), begin, length, 'main_entered' if slow else 'first_frame_drawn')
+            begin, length = (5, 6) if slow else (4, 6)
+            window('wam', clip, *wam(quit_ms=14000, args=[path]), begin, length, 'start' if slow else 'first_frame_drawn')
             if clip.endswith('.mp4'):
                 window('ref', clip, [ref, path, '--quit-after=12000'], None, begin, length)
                 window('ref--vt', clip, [ref, path, '--quit-after=12000', '--vt'], None, begin, length)
+        if not a.only or a.only in 'software':
+            window('wam-software', CLIPS[0], *wam('controls:0:1@2000', 14000, [media / CLIPS[0]], QT_QUICK_BACKEND='software'), 5, 6)
         for state, script in {'paused': 'pause:0@2500', 'controls': 'controls:0:1@2000', 'nocontrols': 'controls:0:0@2000'}.items():
             if a.only and a.only not in state:
                 continue
@@ -212,8 +223,9 @@ def seek():
             path = media / clip
             targets = near + far
             script = ','.join([f'open:{path}@1200', 'pause:0@1500'] + [f'gototime:0:{t}@1200' for t in targets])
-            r = measure(*wam(script, 1200 + 1500 + 1200 * (len(targets) + 1)), dylib=AV, timeout=60)
-            seeks_of('wam', clip, r, targets)
+            for name, extra in (('wam', {}), ('wam, FFmpeg kept loaded', {'GAP_PRELOAD': KEEP})):
+                r = measure(*wam(script, 1200 + 1500 + 1200 * (len(targets) + 1), **extra), dylib=AV, timeout=60)
+                seeks_of(name, clip, r, targets)
             if clip.endswith('.mp4'):
                 r = measure([gap / 'ref_player', path, '--gap=700', '--quit-after=12000', '--seek=' + ','.join(map(str, targets))], dylib=AV, timeout=60)
                 seeks_of('ref', clip, r, targets)
@@ -229,6 +241,21 @@ def seeks_of(name, clip, r, targets):
             continue
         target = targets[i] if len(asked) == len(targets) else None
         record('seek', name, clip=clip, target=target, **span(r, ns, done), **probe_span(r, ns, done + 5_000_000))
+
+
+# Scrubbing: the app's own test drag (three previews 120 ms apart, then the exact seek).
+def scrub():
+    for rep in range(a.reps):
+        for clip in ('short-gop.mp4', 'long-gop.mp4'):
+            if a.only and a.only not in clip:
+                continue
+            env = dict(WAM_TEST_SEEK_SCRIPT='30.02@1,15.02@32')
+            r = measure(*wam(quit_ms=9000, args=[media / clip], **env), dylib=AV, timeout=60)
+            at = lambda name: [ns for n, ns, _ in r.events if n == name]
+            for ns in at('preview_demanded'):
+                done = next((d for d in at('preview_frame_drawn') if d > ns), None)
+                if done:
+                    record('scrub', 'wam', clip=clip, **span(r, ns, done), **probe_span(r, ns, done + 2_000_000))
 
 
 # ---- subtitles, folders, history --------------------------------------------
@@ -273,7 +300,7 @@ def report():
 
 if __name__ == '__main__':
     homes.mkdir(parents=True, exist_ok=True)
-    steps = dict(launch=launch, open=opens, steady=steady, seek=seek, subs=subs, report=report)
+    steps = dict(launch=launch, open=opens, steady=steady, seek=seek, scrub=scrub, subs=subs, report=report)
     try:
         for name in (['launch', 'open', 'steady', 'seek', 'subs'] if a.what == 'all' else a.what.split(',')):
             steps[name]()

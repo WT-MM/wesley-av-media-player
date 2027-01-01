@@ -53,6 +53,12 @@ INTERPOSE(my_open, open);
 static int my_stat(const char* p, struct stat* s) { ADD(Stats, 1); if (pthread_main_np()) ADD(MainStats, 1); return stat(p, s); }
 INTERPOSE(my_stat, stat);
 
+// GAP_AWAKE=1: a sleeping display is reported as awake, so Qt takes the same
+// path as in front of a person. The display itself is left alone.
+#include <CoreGraphics/CoreGraphics.h>
+static boolean_t my_asleep(CGDirectDisplayID d) { return getenv("GAP_AWAKE") ? 0 : CGDisplayIsAsleep(d); }
+INTERPOSE(my_asleep, CGDisplayIsAsleep);
+
 static void* my_malloc(size_t n) { if (countAllocs) { ADD(Allocs, 1); ADD(AllocBytes, n); } return malloc(n); }
 static void* my_calloc(size_t m, size_t n) { if (countAllocs) { ADD(Allocs, 1); ADD(AllocBytes, m * n); } return calloc(m, n); }
 static void* my_realloc(void* p, size_t n) { if (countAllocs) { ADD(Allocs, 1); ADD(AllocBytes, n); } return realloc(p, n); }

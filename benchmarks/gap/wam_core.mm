@@ -4,11 +4,15 @@
 //   wam_core demux <file>               every sample to the end
 //   wam_core mkv-sub <file> <track>     one embedded text track
 //   wam_core mkv-pgs <file> <track>     one embedded bitmap track
+//   wam_core pgs-one <width> <height>   decode one picture when it is due: a caption and a full screen
 //   wam_core text <file>                a sidecar subtitle file
 //   wam_core siblings <file>            the folder listing behind the play queue
 //   wam_core state <file> <entries>     save and load a history
 //   wam_core export <file> <out> <format 0-4> [ffmpeg]   WAM's whole export, its checks included
 #include "media/matroska_subtitles.hpp"
+#include "media/subtitle_pgs.hpp"
+#include <algorithm>
+#include <vector>
 #include "platform/macos/routed_media_source.hpp"
 #include "jobs.hpp"
 #include "play_queue.hpp"
@@ -90,6 +94,43 @@ int main(int argc, char** argv) {
   } else if (mode == "mkv-pgs") {
     const auto load = matroska::loadMatroskaBitmapSubtitleTrack(path, std::strtoull(argv[3], nullptr, 10), subtitles::BitmapCodec::HdmvPgs);
     lap(load.ok ? "pictures" : load.error.c_str(), (long long)load.content.cues.size());
+  } else if (mode == "pgs-one") {
+    const unsigned screenWidth = unsigned(std::atoi(argv[2])), screenHeight = unsigned(std::atoi(argv[3]));
+    const struct { const char* name; unsigned width, height; } shapes[] = {
+        {"caption", screenWidth * 42 / 100, screenHeight * 83 / 1000}, {"full_screen", screenWidth, screenHeight}};
+    for (const auto& shape : shapes) {
+      std::srand(1);
+      std::vector<std::uint8_t> rle;  // runs like text: gaps of 3 to 40, strokes of 2 to 9
+      for (unsigned y = 0; y < shape.height; ++y) {
+        for (unsigned x = 0; x < shape.width;) {
+          const unsigned gap = std::min(3u + unsigned(std::rand()) % 38u, shape.width - x);
+          rle.insert(rle.end(), {0, std::uint8_t(gap)});
+          x += gap;
+          const unsigned ink = std::min(2u + unsigned(std::rand()) % 8u, shape.width - x);
+          rle.insert(rle.end(), ink, std::uint8_t(1 + std::rand() % 3));
+          x += ink;
+        }
+        rle.insert(rle.end(), {0, 0});
+      }
+      std::vector<double> decode, expand;
+      subtitles::BitmapImage image;
+      for (int i = 0; i < 101; ++i) {
+        auto pixels = std::make_shared<std::vector<std::uint8_t>>();
+        std::string error;
+        const auto a = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+        if (!subtitles::pgs::decodeRunLength(rle, shape.width, shape.height, pixels.get(), &error)) { std::puts(error.c_str()); return 1; }
+        const auto b = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+        image.width = shape.width; image.height = shape.height; image.indices = pixels;
+        std::vector<std::uint32_t> bgra;
+        subtitles::expandToBgra(image, &bgra);
+        decode.push_back(double(b - a) / 1e6);
+        expand.push_back(double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - b) / 1e6);
+      }
+      std::sort(decode.begin(), decode.end());
+      std::sort(expand.begin(), expand.end());
+      std::printf("{\"event\":\"%s\",\"width\":%u,\"height\":%u,\"compressed_kb\":%.1f,\"indices_kb\":%.1f,\"decode_ms_best\":%.3f,\"decode_ms_median\":%.3f,\"to_bgra_ms_median\":%.3f}\n",
+                  shape.name, shape.width, shape.height, double(rle.size()) / 1024, double(shape.width) * shape.height / 1024, decode[0], decode[50], expand[50]);
+    }
   } else if (mode == "text") {
     std::ifstream in(path, std::ios::binary);
     const std::string bytes{std::istreambuf_iterator<char>(in), {}};
