@@ -262,6 +262,8 @@ def generate(root, ffmpeg):
         incomplete[end-4:end] = crc(incomplete[section:end-4])
     (root/'multiprogram-dts-first.ts').write_bytes(incomplete)
     run(ffmpeg, '-i', root/'h264-aac.ts', '-vn', '-c:a', 'copy', '-f', 'mpegts', root/'audio.ts')
+    # Every audio access unit in a PES packet of its own.
+    run(ffmpeg, '-i', root/'h264-aac.ts', '-c', 'copy', '-pes_payload_size', '1', root/'unit-per-pes.ts')
     derive(root)
     resplit(root/'h264-aac.ts', root/'split.ts', skip=100)
     resplit(root/'h264-aac.ts', root/'split-jump.ts', jump=9000)

@@ -20,6 +20,7 @@
 //      decoders swallow frames, because a PES header has no CodecDelay field.
 #include "platform/macos/mpegts_media_source.hpp"
 
+#include "media/codec/aac.hpp"
 #include "media/codec/ac3.hpp"
 #include "media/mpegts_demuxer.hpp"
 #include "media/native_media_source.hpp"
@@ -124,6 +125,7 @@ struct Fixtures {
   std::filesystem::path recutBack;
   // Its first audio PES ends three bytes into an ADTS header.
   std::filesystem::path recutHeader;
+  std::filesystem::path unitPerPes;
 };
 
 // ---------------------------------------------------------------------------
@@ -875,6 +877,54 @@ void testLostSoundPackets(const Fixtures& fixtures) {
   expect(worst >= 1 && worst <= 16, "a lost packet costs a few access units: " + std::to_string(worst));
 }
 
+// SBR that rides implicitly in the access units is known after a few of them.
+// A seek before that must not let such a stream through; a seek after it has
+// nothing left to ask, which loads a decoder each time.
+void testSeekAsksForSbrUntilItIsKnown(const Fixtures& fixtures) {
+  using namespace wam::media::codec;
+  static std::size_t mostUnits;
+  static bool present;
+  const auto play = [&](bool withSbr) {
+    auto source = std::make_unique<MpegTsMediaSource>();
+    mostUnits = 0;
+    present = withSbr;
+    installAacSbrDetector([](std::span<const std::byte>,
+                             std::span<const std::span<const std::byte>> units) {
+      mostUnits = std::max(mostUnits, units.size());
+      return present && units.size() == kAacSbrScanAccessUnits
+                 ? AacSbrDetection::Present
+                 : AacSbrDetection::Absent;
+    });
+    expect(openAt(*source, fixtures.unitPerPes, 1, std::nullopt, videoOptions())
+                   .status == MediaSourceOpenStatus::Ready,
+           "the stream opens");
+    expect(mostUnits > 0 && mostUnits < kAacSbrScanAccessUnits,
+           "the open has read too few access units to know");
+    return source;
+  };
+  const auto seek = [](MpegTsMediaSource& source, MediaGeneration generation) {
+    mostUnits = 0;
+    const auto sought =
+        source.armOperation(generation)
+            ? source.seek({generation, MediaTime{1, 1}, MediaSeekMode::Accurate})
+            : wam::media::MediaSourceSeekOutcome{};
+    return sought.accepted ? drain(source, generation).failure : sought.error;
+  };
+  auto source = play(true);
+  for (const MediaGeneration generation : {2, 3}) {
+    expect(seek(*source, generation).find(kHeAacDecoderDelayRefusal) !=
+               std::string::npos,
+           "implicit SBR is refused after a seek that comes at once, and after "
+           "a refusal");
+  }
+  source = play(false);
+  expect(seek(*source, 2).empty() && mostUnits == kAacSbrScanAccessUnits,
+         "a seek takes up a check that the open did not finish");
+  expect(seek(*source, 3).empty() && mostUnits == 0,
+         "a seek does not ask again what is known");
+  installAacSbrDetector(nullptr);
+}
+
 int main(int argc, char** argv) {
   if (argc != 2) {
     std::cerr << "FAIL: required fixture directory was not supplied\n";
@@ -884,11 +934,11 @@ int main(int argc, char** argv) {
   Fixtures fixtures{root / "av.ts", root / "odd.ts", root / "leadin.ts",
                     root / "dts-only.ts", root / "rejected-aac.ts", root / "audio.ts", root / "opus.ts",
                     root / "h264-aac.ts", root / "split.ts", root / "split-jump.ts", root / "split-back.ts",
-                    root / "split-header.ts"};
+                    root / "split-header.ts", root / "unit-per-pes.ts"};
   for (const auto& path : {fixtures.audioVideo, fixtures.oddRate, fixtures.leadIn,
                            fixtures.unroutableAudio, fixtures.rejectedAudio, fixtures.audioOnly, fixtures.opus,
                            fixtures.recutOriginal, fixtures.recut, fixtures.recutJump, fixtures.recutBack,
-                           fixtures.recutHeader}) {
+                           fixtures.recutHeader, fixtures.unitPerPes}) {
     if (!std::filesystem::is_regular_file(path)) {
       std::cerr << "FAIL: missing required fixture " << path << '\n';
       return 1;
@@ -907,6 +957,7 @@ int main(int argc, char** argv) {
   testCancellation(fixtures);
   testUnitsSplitAcrossPesPlayExactly(fixtures);
   testRecordingPlaysToWhereItWasOpened(fixtures);
+  testSeekAsksForSbrUntilItIsKnown(fixtures);
 
   if (failures == 0) {
     std::cout << "mpeg-ts media source contracts passed\n";
