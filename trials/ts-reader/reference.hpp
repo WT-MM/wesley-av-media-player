@@ -49,8 +49,9 @@ class Reference {
  public:
   explicit Reference(std::span<const std::byte> file, int broken = 0) : file_(file), broken_(broken) {
     if (!ts::detectMpegTsFraming(file.first(std::min<std::size_t>(file.size(), 65'536)), file.size(), framing)) return;
-    for (std::uint64_t at = framing.firstSyncOffset; const auto packet = next(at);) packets.push_back(*packet);
+    readPackets();
   }
+  Reference(std::span<const std::byte> file, ts::MpegTsFraming known) : framing(known), file_(file), broken_(0) { readPackets(); }
 
   ts::MpegTsFraming framing{};
   std::vector<Packet> packets;  // those that parse, of every PID
@@ -67,6 +68,11 @@ class Reference {
     bool good{false};
   };
 
+  [[nodiscard]] std::int64_t firstClock() const {
+    for (const Packet& packet : packets) if (packet.header.hasPcr) return static_cast<std::int64_t>(packet.header.pcrBase);
+    return 0;
+  }
+
   // What is left of one PID, by PES packet.
   [[nodiscard]] std::vector<Pes> pesOf(std::uint16_t pid) const {
     std::vector<Pes> all;
@@ -74,12 +80,8 @@ class Reference {
     // 33 bits say little; the first clock reference says the rest.
     ts::TimestampUnwrapper pts;
     ts::TimestampUnwrapper dts;
-    for (const Packet& packet : packets) {
-      if (!packet.header.hasPcr) continue;
-      pts.seedNear(static_cast<std::int64_t>(packet.header.pcrBase));
-      dts.seedNear(static_cast<std::int64_t>(packet.header.pcrBase));
-      break;
-    }
+    pts.seedNear(firstClock());
+    dts.seedNear(firstClock());
     std::optional<unsigned> counter;
     std::span<const std::byte> payload;  // the last one
     bool restarts = false;
@@ -162,6 +164,10 @@ class Reference {
   }
 
  private:
+  void readPackets() {
+    for (std::uint64_t at = framing.firstSyncOffset; const auto packet = next(at);) packets.push_back(*packet);
+  }
+
   struct Nal {
     std::size_t start;    // the start code, with its zero_byte
     std::size_t payload;

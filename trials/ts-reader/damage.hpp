@@ -109,7 +109,7 @@ inline const std::vector<Damage>& damages() {
          file.resize(file.size() - 1 - random.below(std::min<std::size_t>(file.size() / 3, 60 * std::size_t{stride})));
        }},
       {"starts anywhere", [](Bytes& file, unsigned stride, Random& random) {
-         file.erase(file.begin(), file.begin() + static_cast<std::ptrdiff_t>(random.below(300 * std::uint64_t{stride})));
+         file.erase(file.begin(), file.begin() + static_cast<std::ptrdiff_t>(random.below(std::min<std::uint64_t>(300 * std::uint64_t{stride}, file.size() / 2))));
        }},
   };
   return all;

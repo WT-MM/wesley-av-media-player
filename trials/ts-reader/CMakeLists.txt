@@ -36,3 +36,13 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil)
 add_executable(bench bench.cpp ${HARNESS}/harness.cpp)
 target_link_libraries(bench PRIVATE today_media PkgConfig::FFMPEG)
+add_executable(slow slow.cpp ${HARNESS}/harness.cpp)
+target_link_libraries(slow PRIVATE today_media)
+
+# With Clang, its libFuzzer, and -fsanitize=... in the flags: see run.sh.
+if(FUZZ)
+  add_executable(fuzz fuzz.cpp ${REPO}/src/media/mpegts_units.cpp ${REPO}/src/media/mpegts_packet.cpp
+    ${REPO}/src/media/codec/aac.cpp ${REPO}/src/media/byte_source.cpp)
+  target_include_directories(fuzz PRIVATE ${REPO}/src)
+  target_link_options(fuzz PRIVATE -fsanitize=fuzzer)
+endif()

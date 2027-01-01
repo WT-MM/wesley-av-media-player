@@ -266,7 +266,7 @@ void UnitReader::drop(std::size_t count) noexcept {
 void UnitReader::begin(bool certain) {
   open_ = true;
   doubtful_ = !certain;
-  intra_ = randomAccess_ = false;
+  picture_ = intra_ = randomAccess_ = false;
   parameterSets_ = 0;
   unitPts_.reset();
   nals_.clear();
@@ -393,7 +393,10 @@ bool UnitReader::give(std::size_t end, Unit& unit) {
     unit.nals = nals_;
     return !nals_.empty();
   }
-  if (ended_ && end == held_ && end < pesLength_) return false;
+  // The file ends in the middle of it. If another PES has begun since, this one
+  // only has a hole.
+  const bool last = ended_ && carrying_ == Carrying::Stream && pes_.back().begin <= begin_;
+  if (last && end < pesLength_) return false;
   if (codec_ == MediaCodec::Mpeg2Video) {
     // Everything that says what it is comes first.
     constexpr std::size_t kProbe{16U << 10U};
