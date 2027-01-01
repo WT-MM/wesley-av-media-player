@@ -20,8 +20,8 @@ class DamageCredit {
   static constexpr double kFull{3.0};
   // What plays gives a tenth of its length back. A film that stands still for
   // more than a tenth of the time is worse than one with torn pictures: with a
-  // loss every ten seconds and stills of 0.8 s it stays here, with one every
-  // five seconds it is left after about a minute.
+  // loss every ten seconds and stills of 0.8 s it stays here; with one every
+  // five seconds it is left after about half a minute.
   static constexpr double kReturned{0.1};
 
   void played(double seconds) noexcept {

@@ -291,6 +291,9 @@ if(TARGET wam_native_core)
   add_executable(wam_mpegts_units_test mpegts_units_test.cpp)
   target_link_libraries(wam_mpegts_units_test PRIVATE wam_native_core)
   add_test(NAME mpegts_units COMMAND wam_mpegts_units_test)
+  add_executable(wam_damage_test damage_test.cpp)
+  target_link_libraries(wam_damage_test PRIVATE wam_native_core)
+  add_test(NAME damage COMMAND wam_damage_test)
   # Bug properties: each fixed bug restated as a rule over generated inputs
   # (docs/bug-properties.md). WAM_PROPERTY_SEED=<seed> replays one case.
   add_executable(wam_bug_properties_mpegts_test bug_properties_mpegts_test.cpp)
@@ -481,6 +484,7 @@ if(TARGET wam_native_core)
       wam_matroska_demuxer_test
       wam_mpegts_demuxer_test
       wam_mpegts_units_test
+      wam_damage_test
       wam_video_codec_configuration_test
       wam_native_media_source_test
       wam_native_playback_contract_test
