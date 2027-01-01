@@ -649,9 +649,11 @@ ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
   if (o.in_seconds > 0.001)
     command.arguments.insert(command.arguments.end(),
                              {"-ss", formatNumber(o.in_seconds)});
+  // With nothing to map, FFmpeg would list a song's cover, which has one time.
   command.arguments.insert(command.arguments.end(),
                            {"-t", "0.001", "-i", pathArgument(o.input), "-map",
-                            "0:V:0?", "-c", "copy", "-f", "framecrc", "-"});
+                            "0:V:0?", "-map", "0:a:0?", "-c", "copy", "-f",
+                            "framecrc", "-"});
   return command;
 }
 

@@ -945,6 +945,12 @@ void coverArt() {
     expect(probe(options.output, "stream=codec_name") == codec, what + ": sound alone");
     expect(near(duration(options.output), 3.0, 0.1), what + ": length");
     expect(near(pitch(options.output), 440.0, 15.0), what + ": the song");
+    // In further from the start than the selection is long.
+    options.in_seconds = 4.0;
+    options.out_seconds = 5.5;
+    const auto late = exportClip(options);
+    expect(late.succeeded && late.message.empty() && near(duration(options.output), 1.5, 0.1),
+           what + ": a late part exports: " + late.message);
   }
 }
 
