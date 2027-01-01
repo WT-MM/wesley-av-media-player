@@ -2,30 +2,32 @@
  "launch": {
   "before": {
    "Minstr": 3894.5659,
-   "peak MB": 454.9854,
+   "peak MB": 453.8604,
    "MB": 52.9854,
    "ms": 572.6332
   },
   "floor": {
-   "Minstr": 830.5407,
-   "peak MB": 19.704,
-   "MB": 18.9696,
+   "Minstr": 826.7135,
+   "peak MB": 19.2509,
+   "MB": 18.704,
    "ms": 224.3293
   },
-  "taken": "load 184, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "pgs": {
   "before": {
-   "Minstr": 3195.945,
-   "peak MB": 123.688,
-   "ms": 411.031
+   "Minstr": 3194.294,
+   "peak MB": 123.5005,
+   "ms": 406.429
   },
   "floor": {
-   "Minstr": 12.3448,
+   "Minstr": 12.0543,
    "peak MB": 0.42,
    "ms": 2.864
   },
-  "taken": "load 171, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "mp4-3h": {
   "before": {
@@ -34,32 +36,35 @@
    "ms": 93.837
   },
   "floor": {
-   "Minstr": 11.8117,
+   "Minstr": 11.6999,
    "ms": 1.318
   },
-  "taken": "load 171, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "fragmented-3h": {
   "before": {
    "Minstr": 9209.853,
-   "peak MB": 284.407,
+   "peak MB": 280.8758,
    "ms": 686.664
   },
   "floor": {
-   "Minstr": 10.7472,
+   "Minstr": 10.5365,
    "ms": 1.106
   },
-  "taken": "load 158, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "flv": {
   "before": {
    "refused": 1
   },
   "floor": {
-   "Minstr": 3.5325,
-   "ms": 0.551
+   "Minstr": 3.3909,
+   "ms": 0.462
   },
-  "taken": "load 158, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "matroska-open": {
   "before": {
@@ -71,69 +76,75 @@
    "Minstr": 0.4967,
    "ms": 0.01
   },
-  "taken": "load 158, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "fragments-786": {
   "before": {
    "refused": 1
   },
   "floor": {
-   "Minstr": 9.9507,
-   "ms": 2.936
+   "Minstr": 9.4184,
+   "ms": 2.249
   },
-  "taken": "load 158, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "subtitles": {
   "floor": {
-   "Minstr": 15.8731,
+   "Minstr": 15.7731,
    "reads": 2163,
    "ms": 1.769
   },
   "before": {
-   "Minstr": 43384.579,
+   "Minstr": 43338.152,
    "reads": 9494580,
-   "ms": 8329.661
+   "ms": 3979.554
   },
-  "taken": "load 204, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "matroska-walk": {
   "floor": {
    "Minstr": 115.828,
    "reads": 163,
-   "ms": 9.322
+   "ms": 7.347
   },
   "before": {
-   "Minstr": 86145.933,
+   "Minstr": 86113.869,
    "reads": 13989458,
-   "ms": 14722.644
+   "ms": 8526.574
   },
-  "taken": "load 199, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "idle": {
   "floor": {
    "wakeups/s": 0.4984,
-   "Minstr/s": 0.1153,
+   "Minstr/s": 0.0827,
    "MB": 13.9695
   },
   "before": {
    "wakeups/s": 120.5694,
    "Minstr/s": 2.2263,
-   "MB": 62.501
+   "MB": 61.3917
   },
-  "taken": "load 291, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "playing": {
   "floor": {
-   "wakeups/s": 80.9779,
-   "Minstr/s": 47.3161,
+   "wakeups/s": 78.6056,
+   "Minstr/s": 43.7786,
    "MB": 24.2821
   },
   "before": {
-   "wakeups/s": 312.5671,
-   "Minstr/s": 62.7153,
-   "MB": 73.9542
+   "wakeups/s": 192.1377,
+   "Minstr/s": 62.5433,
+   "MB": 72.9542
   },
-  "taken": "load 269, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "controls": {
   "floor": {
@@ -142,108 +153,114 @@
    "MB": 23.3914
   },
   "before": {
-   "wakeups/s": 314.8669,
-   "Minstr/s": 103.2924,
-   "MB": 485.2042
+   "wakeups/s": 193.0582,
+   "Minstr/s": 100.2929,
+   "MB": 484.298
   },
-  "taken": "load 287, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "paused": {
   "floor": {
    "wakeups/s": 2.2443,
-   "Minstr/s": 1.176,
+   "Minstr/s": 0.9229,
    "MB": 22.7821
   },
   "before": {
-   "wakeups/s": 295.1719,
-   "Minstr/s": 6.3275,
+   "wakeups/s": 176.4681,
+   "Minstr/s": 4.0055,
    "MB": 72.4542
   },
-  "taken": "load 198, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "seek": {
   "floor": {
-   "Minstr": 2.9645,
+   "Minstr": 2.9358,
    "decodes": 5.0,
-   "ms": 1.4867,
-   "median ms": 2.6887
+   "ms": 1.2402,
+   "median ms": 2.0692
   },
   "before": {
    "Minstr": 178.1288,
    "decodes": 13.5,
-   "ms": 28.8773,
-   "median ms": 55.2073
+   "ms": 23.96,
+   "median ms": 45.9902
   },
-  "taken": "load 207, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "seek-long": {
   "floor": {
-   "Minstr": 338.1962,
+   "Minstr": 275.3386,
    "decodes": 888.0,
    "ms": 23.7564,
-   "median ms": 205.0537
+   "median ms": 162.7309
   },
-  "taken": "load 104, display asleep",
   "before": {
-   "Minstr": 1626.4714,
+   "Minstr": 1582.1714,
    "decodes": 895.0,
-   "ms": 142.9295,
-   "median ms": 524.5482
-  }
+   "ms": 55.5959,
+   "median ms": 280.4307
+  },
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "open": {
   "floor": {
    "Minstr": 355.0444,
-   "ms": 281.5902,
+   "ms": 161.9787,
    "then stands ms": 170.675
   },
   "before": {
    "Minstr": 615.7078,
-   "ms": 128.3363,
-   "then stands ms": 94.3426
+   "ms": 105.7916,
+   "then stands ms": 88.2246
   },
-  "taken": "load 182, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "export-1080p": {
   "floor": {
-   "CPU s": 1.14,
-   "peak MB": 110.2031,
+   "CPU s": 0.84,
+   "peak MB": 109.0781,
    "s": 2.74,
    "file MB": 22.7462,
    "SSIM": 0.9825
   },
   "before": {
-   "CPU s": 3.62,
+   "CPU s": 2.91,
    "peak MB": 222,
-   "s": 3.4332,
+   "s": 3.097,
    "file MB": 19.4904,
    "SSIM": 0.9831
   },
-  "taken": "load 122, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "export-4k": {
   "floor": {
-   "CPU s": 1.29,
+   "CPU s": 1.05,
    "peak MB": 478.4062,
    "s": 9.08,
    "file MB": 27.8632,
-   "SSIM": 0.9937
+   "SSIM": 0.9939
   },
   "before": {
-   "CPU s": 13.61,
+   "CPU s": 9.69,
    "peak MB": 912,
-   "s": 9.4575,
+   "s": 8.9691,
    "file MB": 26.9803,
    "SSIM": 0.9937
   },
-  "taken": "load 168, display asleep"
+  "before times": "loaded, display asleep",
+  "floor times": "loaded, display asleep"
  },
  "bundle": {
   "before": {
    "MB": 331.2378,
    "download MB": 203.3246
   },
-  "taken": "load 126, display asleep",
   "floor": {
    "MB": 11.0
   }

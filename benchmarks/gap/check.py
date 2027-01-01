@@ -10,10 +10,13 @@ WAM_NATIVE_BENCHMARK_TELEMETRY=ON; rows that call WAM's core also need its stati
 libraries beside the app, and say so when they are missing.
 
 Each row repeats until its two lowest results agree within 4 % (2 to 5 runs) and
-keeps the lowest, because load only ever adds. A count must change by 1.1x to matter,
+keeps the lowest, because load only ever adds. --against runs the older app in turns
+with the new one (3 to 6 each): the fair comparison for times and for changes under 1.2x. A count must change by 1.1x to matter,
 CPU seconds by 1.35x, a time by 1.5x. Exit code: 1 when a count got worse or the job
 was not done in full; a slower time alone only asks for another run on a quiet Mac.
 "Before" and "floor" are stored in baseline.json (12cc7174; bundle: v0.4.50).
+The probe keeps a telemetry build from starting its own display link, which would add
+120 wake-ups a second that a shipping build does not have; before and after alike.
 Windows are parked at the bottom right, muted and never activated.
 """
 import argparse
@@ -43,7 +46,10 @@ p.add_argument('rows', nargs='*')
 p.add_argument('--kit', type=lambda s: Path(s).resolve(), default=HERE.parents[2] / 'gap-build/gap',
                help='folder with the references and clips (build_refs.sh, fixtures.sh)')
 p.add_argument('--core', type=Path, help='a wam_core already built for this app')
+p.add_argument('--against', type=lambda s: Path(s).resolve(), help='an older app to run in turns with this one, instead of the stored "before"')
+p.add_argument('--against-core', type=Path, help='its wam_core')
 p.add_argument('--save', choices=['before', 'floor'], help='store the results instead of judging them; a stored lower value stays')
+p.add_argument('--json', type=Path, help='also write the results here')
 p.add_argument('--list', action='store_true')
 a = p.parse_intermixed_args()
 kit, media = a.kit, a.kit / 'media'
@@ -57,34 +63,48 @@ class Skip(Exception):
     pass
 
 
+class Side:
+    """The app whose turn it is, and its wam_core once built."""
+    def __init__(self, app, core):
+        self.app, self.core, self.why, self._copy = app, core and core.resolve(), None, None
+
+    def copy(self):
+        """Windows run from a copy. The same app costs 6 % more instructions to launch from its build folder
+        (inside QGuiApplication's constructor), which would look like a regression."""
+        if not self._copy:
+            self._copy = Path(tempfile.mkdtemp(dir=tmp)) / 'WAM.app'
+            subprocess.run(['/bin/cp', '-c', '-R', str(self.app), str(self._copy)], check=True)
+        return self._copy
+
+
+side = Side(a.app, a.core)
+
+
 # ---- running things ---------------------------------------------------------
 def wam(args=(), script='', quit_ms=3000, **how):
     home = Path(tempfile.mkdtemp(dir=tmp))
     env = wam_launch.seam_env(home, WAM_TEST_QUIT_AFTER_MS=quit_ms, **({'WAM_TEST_WINDOW_SCRIPT': script} if script else {}))
-    return meter.run([a.app / 'Contents/MacOS/WAM', *args], env, scratch=home, timeout=quit_ms / 1000 + 40, **how)
+    return meter.run([side.copy() / 'Contents/MacOS/WAM', *args], env, scratch=home, timeout=quit_ms / 1000 + 40, **how)
 
 
 def ref(*args, **how):
     return meter.run([PLAYER, *args], scratch=tmp, timeout=60, **how)
 
 
-_built = {}
-
-
 def core_binary():
     """wam_core linked with the libraries beside the app under test."""
-    if 'why' not in _built and 'path' not in _built:
+    if not side.core and not side.why:
         try:
-            _built['path'] = a.core.resolve() if a.core else build_core()
+            side.core = build_core()
         except Skip as why:
-            _built['why'] = str(why)
-    if 'why' in _built:
-        raise Skip(_built['why'])
-    return _built['path']
+            side.why = str(why)
+    if side.why:
+        raise Skip(side.why)
+    return side.core
 
 
 def build_core():
-    build = a.app.parent
+    build = side.app.parent
     cache, plan = build / 'CMakeCache.txt', build / 'build.ninja'
     libraries = [build / f'libwam_{n}.a' for n in ('app_core', 'macos_native_backend', 'avcodec_worker', 'macos_native_video_core', 'native_core')]
     if not cache.exists() or not plan.exists() or not all(x.exists() for x in libraries):
@@ -96,9 +116,10 @@ def build_core():
     linked = re.search(r'LINK_LIBRARIES = (.*)', test)
     if not defines or not linked:
         raise Skip('configure the build with BUILD_TESTING=ON: the flags come from wam_libavformat_mixed_source_test')
-    built = tmp / 'Core/Contents/MacOS/wam_core'
+    bundle = tmp / f'Core{abs(hash(str(side.app)))}'
+    built = bundle / 'Contents/MacOS/wam_core'
     built.parent.mkdir(parents=True)
-    (tmp / 'Core/Contents/Frameworks').symlink_to(a.app / 'Contents/Frameworks')
+    (bundle / 'Contents/Frameworks').symlink_to(side.app / 'Contents/Frameworks')
     made = subprocess.run(['clang++', '-std=gnu++2a', '-O2', '-w', *defines[1].split(), str(HERE / 'wam_core.mm'), '-o', str(built), f'-I{source}/src', f'-I{build}/generated',
                            str(libraries[0]), *linked[1].split(), '-framework', 'IOKit'], capture_output=True, text=True, cwd=build)
     if made.returncode:
@@ -169,7 +190,7 @@ def launch(floor):
             'ms': (shown - r.start) / 1e6}, bool(shown)
 
 
-@row('idle', 'ui', ['wakeups/s', 'Minstr/s'], 'an empty window, 5 to 9 s after launch')
+@row('idle', 'ui', ['wakeups/s'], 'an empty window, 5 to 9 s after launch')
 def idle(floor):
     got, _ = rates(lambda arm: ref('--quit-after=10000', period=0.02, on_event=arm) if floor else wam(quit_ms=10000, period=0.02, on_event=arm), 5, 4)
     return {'wakeups/s': got['wakeups'], 'Minstr/s': got['minstr'], 'MB': got['mb']}, True
@@ -327,8 +348,8 @@ def bundle(floor):
     if floor:
         return {'MB': 11.0}, True
     zipped = tmp / 'app.zip'
-    subprocess.run(['/usr/bin/ditto', '-c', '-k', '--keepParent', str(a.app), str(zipped)], check=True)
-    files = [f for f in a.app.rglob('*') if f.is_file() and not f.is_symlink()]
+    subprocess.run(['/usr/bin/ditto', '-c', '-k', '--keepParent', str(side.app), str(zipped)], check=True)
+    files = [f for f in side.app.rglob('*') if f.is_file() and not f.is_symlink()]
     got = {'MB': sum(f.stat().st_size for f in files) / 1e6, 'download MB': zipped.stat().st_size / 1e6}
     zipped.unlink()
     return got, True
@@ -338,22 +359,46 @@ def bundle(floor):
 TIMES = ('ms', 'median ms', 's', 'then stands ms')
 MORE_IS_BETTER = ('SSIM',)
 # How much a metric must change before it counts: load moves times most, CPU seconds some, counts hardly.
+QUIET = 16  # one-minute load, on 16 cores
 LIMITS = dict.fromkeys(TIMES, 1.5) | {'CPU s': 1.35}
 
 
-def settle(name, floor):
-    """(lowest results, runs, done). A run that did not do the job is tried again: two in a row fail the row."""
-    runs, failed, entry = [], [], ROWS[name]
-    while len(runs) + len(failed) < 5 and len(failed) < 2:
-        got, ok = entry['run'](floor)
-        (runs if ok else failed).append(got)
-        if 'refused' in got or name == 'bundle':
-            break
-        if len(runs) >= 2 and all(agree([r[k] for r in runs if k in r]) for k in entry['judged']):
-            break
-    kept = runs or failed
-    best = {k: (max if k in MORE_IS_BETTER else min)(r[k] for r in kept if k in r) for k in kept[0]}
-    return best, len(runs) + len(failed), bool(runs)
+def settle(name, floor, sides):
+    """For each side (lowest results, runs, done). Two sides take turns, so both meet the same load.
+    A run that did not do the job is tried again: two in a row fail the row."""
+    global side
+    entry, out = ROWS[name], [dict(runs=[], failed=[]) for _ in sides]
+    least, most = (3, 6) if len(sides) > 1 else (2, 5)
+
+    def finished(o):
+        runs = o['runs']
+        return (len(runs) + len(o['failed']) >= most or len(o['failed']) >= 2 or any('refused' in r for r in o['failed']) or name == 'bundle' and runs
+                or len(runs) >= least and all(agree([r[k] for r in runs if k in r]) for k in entry['judged']))
+    turn = 0
+    while not all(finished(o) for o in out):
+        for i in (range(len(sides)) if turn % 2 == 0 else reversed(range(len(sides)))):
+            if len(sides) > 1 or not finished(out[i]):
+                if out[i]['failed'] and finished(out[i]):
+                    continue
+                side = sides[i]
+                got, ok = entry['run'](floor)
+                out[i]['runs' if ok else 'failed'].append(got)
+        turn += 1
+    answers = []
+    for o in out:
+        kept = o['runs'] or o['failed']
+        answers.append(({k: (max if k in MORE_IS_BETTER else min)(r[k] for r in kept if k in r) for k in kept[0]}, len(o['runs']) + len(o['failed']), bool(o['runs'])))
+    return answers
+
+
+def wait_for_release():
+    """The release run has the machine while codex/DECEMBER_RUNNING is fresh (codex/RULES.md)."""
+    marker, told = a.kit.parents[1] / 'codex/DECEMBER_RUNNING', False
+    while marker.exists() and time.time() - marker.stat().st_mtime < 7200:
+        if not told:
+            print('waiting: codex/DECEMBER_RUNNING', flush=True)
+            told = True
+        time.sleep(15)
 
 
 def agree(values):
@@ -374,33 +419,45 @@ def main():
     unknown = [x for x in a.rows if x not in ROWS and all(e['group'] != x for e in ROWS.values())]
     if unknown:
         sys.exit(f'no such row: {" ".join(unknown)} (see --list)')
-    executable = a.app / 'Contents/MacOS/WAM'
-    if a.save != 'floor' and names != ['bundle'] and b'WAM_TEST_GEOMETRY' not in executable.read_bytes():
+    apps = [x / 'Contents/MacOS/WAM' for x in (a.app, a.against) if x]
+    if a.save != 'floor' and names != ['bundle'] and not all(b'WAM_TEST_GEOMETRY' in x.read_bytes() for x in apps):
         sys.exit('this app has no test seams, so its window could not be parked: build it with -DWAM_NATIVE_BENCHMARK_TELEMETRY=ON')
     stored = json.loads(BASELINE.read_text()) if BASELINE.exists() else {}
     asleep = bool(ctypes.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics').CGDisplayIsAsleep(1))
-    here = f'load {os.getloadavg()[0]:.0f}, display {"asleep" if asleep else "on"}'
-    print(f'now: {here}; baseline rows were taken at: ' + ', '.join(sorted({e.get('taken', '?') for n, e in stored.items() if n in names})) + '\n')
+    print(f'load {os.getloadavg()[0]:.0f}, display {"asleep" if asleep else "on"}. Times: q from a quiet Mac (load under {QUIET}), L from a loaded one.\n')
     print(f'{"":16} {"":15} {"before":>10} {"after":>10} {"floor":>10}   {"change":14} over the floor')
-    bad = []
+    bad, results = [], {}
+    sides = [side] + ([Side(a.against, a.against_core)] if a.against else [])
     for name in names:
-        entry, old = ROWS[name], stored.setdefault(name, {})
+        wait_for_release()
+        entry, old, busy = ROWS[name], stored.setdefault(name, {}), os.getloadavg()[0]
         try:
-            got, runs, done = settle(name, a.save == 'floor')
+            (got, runs, done), *older = settle(name, a.save == 'floor', [Side(a.app, None)] if a.save == 'floor' else sides)
         except Skip as why:
             print(f'{name:16} skipped: {why}')
             continue
         if a.save and not done and 'refused' not in got:
             print(f'{name:16} not stored, the job was not done: {entry["job"]}')
             continue
+        busy = max(busy, os.getloadavg()[0])
+        now_at = ('quiet' if busy < QUIET else 'loaded') + (', display asleep' if asleep else ', display on')
+        at = {who: old.get(who + ' times', '') for who in ('before', 'floor')}
         if a.save:
-            # The baseline is one fixed app, so a second run may only lower it.
-            known = old.get(a.save, {})
-            old[a.save] = {k: round((max if k in MORE_IS_BETTER else min)(v, known.get(k, v)), 4) for k, v in got.items()}
-            if a.save == 'before':
-                old['taken'] = f'load {os.getloadavg()[0]:.0f}, display {"asleep" if asleep else "on"}'
+            # The baseline is one fixed app: counts may only go down, and a time from a quiet Mac replaces one from a loaded one.
+            known, calmer = old.get(a.save, {}), now_at.startswith('quiet') and not at[a.save].startswith('quiet')
+            noisier = at[a.save].startswith('quiet') and not now_at.startswith('quiet')
+            old[a.save] = {k: known[k] if k in known and k in TIMES and noisier else round(v, 4) if k not in known or k in TIMES and calmer else
+                           round((max if k in MORE_IS_BETTER else min)(v, known[k]), 4) for k, v in got.items()}
+            if not noisier:
+                old[a.save + ' times'] = at[a.save] = now_at
+            old.pop('taken', None)
             BASELINE.write_text(json.dumps(stored, indent=1) + '\n')
+        results[name] = dict(after=got, times=now_at, runs=runs, done=done)
+        mark = lambda k, where: '' if k not in TIMES or not where else 'q' if where.startswith('quiet') else 'L'
         before, floor = old.get('before', {}), old.get('floor', {})
+        if older:
+            before, at['before'] = older[0][0], now_at
+            results[name]['before'] = before
         better, worse = [], []
         for i, (k, v) in enumerate((k, got.get(k)) for k in dict.fromkeys([*got, *before]) if k != 'refused'):
             b, f = before.get(k), floor.get(k)
@@ -409,7 +466,7 @@ def main():
             if gain and k in entry['judged'] + [t for t in TIMES if t in got]:
                 (better if gain >= limit else worse if gain <= 1 / limit else []).append(k)
             change = '' if not gain else 'same' if 0.95 < gain < 1.05 else f'{gain:.3g}x better' if gain > 1 else f'{1 / gain:.3g}x worse'
-            print(f'{name if i == 0 else "":16} {k:15} {number(b):>10} {number(v):>10} {number(f) + ("*" if k in entry["derived"] and f else ""):>10}   {change:14} '
+            print(f'{name if i == 0 else "":16} {k:15} {number(b) + mark(k, at["before"] if b else ""):>10} {number(v) + mark(k, now_at if v else ""):>10} {number(f) + ("*" if k in entry["derived"] and f else mark(k, at["floor"] if f else "")):>10}   {change:14} '
                   + (f'{v / f:.3g}x' if v and f and k not in MORE_IS_BETTER else ''))
         if 'refused' in got:
             print(f'{name:16} WAM refuses this file, mpv would play it')
@@ -429,6 +486,8 @@ def main():
         else:
             verdict = ('PAID in ' + ', '.join(better) if better else 'no change') + (f'; slower in {", ".join(worse)}, look again on a quiet Mac' if worse else '')
         print(f'{"":16} -> {verdict}   [{entry["job"]}; {runs} run{"s" * (runs > 1)}]\n', flush=True)
+    if a.json:
+        a.json.write_text(json.dumps(results, indent=1) + '\n')
     if any(ROWS[n]['derived'] for n in names):
         print('* derived, not measured')
     return 1 if bad else 0

@@ -36,7 +36,7 @@ TICKS = ('user', 'system')
 PROBE = ['allocs', 'alloc_bytes', 'reads', 'read_bytes', 'opens', 'stats', 'enqueues', 'first_enqueue_ns',
          'last_enqueue_ns', 'audio_starts', 'audio_start_ns', 'audio_stops', 'audio_stop_ns', 'audio_renders',
          'decodes', 'sessions', 'session_ns', 'readers', 'reader_ns', 'assets', 'first_decode_ns', 'main_reads',
-         'main_read_bytes', 'small_reads', 'main_stats', 'first_audio_start_ns', 'decodes_at_first_enqueue']
+         'main_read_bytes', 'small_reads', 'main_stats', 'first_audio_start_ns', 'decodes_at_first_enqueue', 'links_started', 'links_refused']
 
 
 def now():

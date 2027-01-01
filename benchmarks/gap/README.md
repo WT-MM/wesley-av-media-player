@@ -29,12 +29,20 @@ benchmarks/gap/check.py <build>/WAM.app paused seek seek-long   # only these
 benchmarks/gap/check.py <release>/WAM.app bundle
 ```
 
+For a fair comparison of times, or of changes under 1.2x, let the old app run in turns with the new one:
+
+```sh
+benchmarks/gap/check.py <build>/WAM.app --against <old>/WAM.app --against-core <old wam_core>
+```
+
 Prints before (`baseline.json`: 12cc7174, for the bundle v0.4.50), after and floor, a verdict for
 each row, and exits 1 when a count got worse or the job was not done in full. The job is part of
 every row: all captions found, every seek landed, the export as long and as good as the source. The
 references and clips come from `gap-build/gap` beside the worktrees (`--kit` for another place).
 
 Instructions, reads and allocations repeat within a few percent on a busy Mac; wall time does not:
-compare best-of values from a quiet one. Two traps: `first_frame_drawn` is the second picture when
+compare best-of values from a quiet one. Four traps: a telemetry build runs a display link of its own (native_late_display_trace.hpp), 120
+wake-ups a second that no shipping build has, so the probe refuses to start it; an app launched from its build
+folder costs 6 % more instructions than a copy of it, so `check.py` runs copies; `first_frame_drawn` is the second picture when
 the session starts playing, so `gap.py` uses the first picture handed to the layer; and `ifstream`
 reads do not pass through the probe.

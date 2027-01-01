@@ -24,7 +24,7 @@
 enum { Allocs, AllocBytes, Reads, ReadBytes, Opens, Stats, Enqueues, FirstEnqueueNs, LastEnqueueNs,
        AudioStarts, AudioStartNs, AudioStops, AudioStopNs, AudioRenders, DecodeCalls, SessionCreates,
        SessionCreateNs, ReaderStarts, ReaderStartNs, AssetCreates, FirstDecodeNs, MainReads, MainReadBytes,
-       SmallReads, MainStats, FirstAudioStartNs, DecodesAtFirstEnqueue, Slots };
+       SmallReads, MainStats, FirstAudioStartNs, DecodesAtFirstEnqueue, LinksStarted, LinksRefused, Slots };
 static _Atomic uint64_t local[Slots];
 static _Atomic uint64_t* c = local;
 static int countAllocs;
@@ -58,6 +58,24 @@ INTERPOSE(my_stat, stat);
 #include <CoreGraphics/CoreGraphics.h>
 static boolean_t my_asleep(CGDirectDisplayID d) { return getenv("GAP_AWAKE") ? 0 : CGDisplayIsAsleep(d); }
 INTERPOSE(my_asleep, CGDisplayIsAsleep);
+
+// A telemetry build runs a display link of its own to time late frames
+// (native_late_display_trace.hpp): 120 wake-ups a second that no shipping build
+// has. Starting a link from the app's own code is therefore refused; the links of
+// Qt and CoreMedia, which every build has, start as usual.
+#include <CoreVideo/CVDisplayLink.h>
+#include <dlfcn.h>
+#include <mach-o/loader.h>
+static CVReturn my_linkStart(CVDisplayLinkRef link) {
+  Dl_info from;
+  if (dladdr(__builtin_return_address(0), &from) && ((const struct mach_header_64*)from.dli_fbase)->filetype == MH_EXECUTE) {
+    ADD(LinksRefused, 1);
+    return kCVReturnError;
+  }
+  ADD(LinksStarted, 1);
+  return CVDisplayLinkStart(link);
+}
+INTERPOSE(my_linkStart, CVDisplayLinkStart);
 
 static void* my_malloc(size_t n) { if (countAllocs) { ADD(Allocs, 1); ADD(AllocBytes, n); } return malloc(n); }
 static void* my_calloc(size_t m, size_t n) { if (countAllocs) { ADD(Allocs, 1); ADD(AllocBytes, m * n); } return calloc(m, n); }
