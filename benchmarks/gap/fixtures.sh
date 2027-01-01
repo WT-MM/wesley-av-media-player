@@ -48,4 +48,6 @@ fi
 [[ -s three-hours.mkv ]] || ffmpeg -nostdin -v error -y -i three-hours.mp4 -i big.srt -map 0 -map 1 -t 10800 -c copy -c:s srt three-hours.mkv </dev/null
 [[ -s pgs-1500.mkv ]] || python3 $here/make_pgs.py h264-1080p24.mp4 pgs-1500.mkv
 ff -i h264-1080p24.mp4 -c copy -movflags frag_keyframe+empty_moov frag.mp4
+ff -i three-hours.mp4 -c copy -movflags frag_keyframe+empty_moov three-hours-frag.mp4
+ff -i h264-1080p24.mp4 -c copy clip.flv
 du -sh .; ls -las

@@ -1,0 +1,251 @@
+{
+ "launch": {
+  "before": {
+   "Minstr": 3894.5659,
+   "peak MB": 454.9854,
+   "MB": 52.9854,
+   "ms": 572.6332
+  },
+  "floor": {
+   "Minstr": 830.5407,
+   "peak MB": 19.704,
+   "MB": 18.9696,
+   "ms": 224.3293
+  },
+  "taken": "load 184, display asleep"
+ },
+ "pgs": {
+  "before": {
+   "Minstr": 3195.945,
+   "peak MB": 123.688,
+   "ms": 411.031
+  },
+  "floor": {
+   "Minstr": 12.3448,
+   "peak MB": 0.42,
+   "ms": 2.864
+  },
+  "taken": "load 171, display asleep"
+ },
+ "mp4-3h": {
+  "before": {
+   "Minstr": 1325.466,
+   "peak MB": 64.9381,
+   "ms": 93.837
+  },
+  "floor": {
+   "Minstr": 11.8117,
+   "ms": 1.318
+  },
+  "taken": "load 171, display asleep"
+ },
+ "fragmented-3h": {
+  "before": {
+   "Minstr": 9209.853,
+   "peak MB": 284.407,
+   "ms": 686.664
+  },
+  "floor": {
+   "Minstr": 10.7472,
+   "ms": 1.106
+  },
+  "taken": "load 158, display asleep"
+ },
+ "flv": {
+  "before": {
+   "refused": 1
+  },
+  "floor": {
+   "Minstr": 3.5325,
+   "ms": 0.551
+  },
+  "taken": "load 158, display asleep"
+ },
+ "matroska-open": {
+  "before": {
+   "Minstr": 121.4,
+   "peak MB": 6.3599,
+   "ms": 9.666
+  },
+  "floor": {
+   "Minstr": 0.4967,
+   "ms": 0.01
+  },
+  "taken": "load 158, display asleep"
+ },
+ "fragments-786": {
+  "before": {
+   "refused": 1
+  },
+  "floor": {
+   "Minstr": 9.9507,
+   "ms": 2.936
+  },
+  "taken": "load 158, display asleep"
+ },
+ "subtitles": {
+  "floor": {
+   "Minstr": 15.8731,
+   "reads": 2163,
+   "ms": 1.769
+  },
+  "before": {
+   "Minstr": 43384.579,
+   "reads": 9494580,
+   "ms": 8329.661
+  },
+  "taken": "load 204, display asleep"
+ },
+ "matroska-walk": {
+  "floor": {
+   "Minstr": 115.828,
+   "reads": 163,
+   "ms": 9.322
+  },
+  "before": {
+   "Minstr": 86145.933,
+   "reads": 13989458,
+   "ms": 14722.644
+  },
+  "taken": "load 199, display asleep"
+ },
+ "idle": {
+  "floor": {
+   "wakeups/s": 0.4984,
+   "Minstr/s": 0.1153,
+   "MB": 13.9695
+  },
+  "before": {
+   "wakeups/s": 120.5694,
+   "Minstr/s": 2.2263,
+   "MB": 62.501
+  },
+  "taken": "load 291, display asleep"
+ },
+ "playing": {
+  "floor": {
+   "wakeups/s": 80.9779,
+   "Minstr/s": 47.3161,
+   "MB": 24.2821
+  },
+  "before": {
+   "wakeups/s": 312.5671,
+   "Minstr/s": 62.7153,
+   "MB": 73.9542
+  },
+  "taken": "load 269, display asleep"
+ },
+ "controls": {
+  "floor": {
+   "wakeups/s": 79.6908,
+   "Minstr/s": 44.2425,
+   "MB": 23.3914
+  },
+  "before": {
+   "wakeups/s": 314.8669,
+   "Minstr/s": 103.2924,
+   "MB": 485.2042
+  },
+  "taken": "load 287, display asleep"
+ },
+ "paused": {
+  "floor": {
+   "wakeups/s": 2.2443,
+   "Minstr/s": 1.176,
+   "MB": 22.7821
+  },
+  "before": {
+   "wakeups/s": 295.1719,
+   "Minstr/s": 6.3275,
+   "MB": 72.4542
+  },
+  "taken": "load 198, display asleep"
+ },
+ "seek": {
+  "floor": {
+   "Minstr": 2.9645,
+   "decodes": 5.0,
+   "ms": 1.4867,
+   "median ms": 2.6887
+  },
+  "before": {
+   "Minstr": 178.1288,
+   "decodes": 13.5,
+   "ms": 28.8773,
+   "median ms": 55.2073
+  },
+  "taken": "load 207, display asleep"
+ },
+ "seek-long": {
+  "floor": {
+   "Minstr": 338.1962,
+   "decodes": 888.0,
+   "ms": 23.7564,
+   "median ms": 205.0537
+  },
+  "taken": "load 104, display asleep",
+  "before": {
+   "Minstr": 1626.4714,
+   "decodes": 895.0,
+   "ms": 142.9295,
+   "median ms": 524.5482
+  }
+ },
+ "open": {
+  "floor": {
+   "Minstr": 355.0444,
+   "ms": 281.5902,
+   "then stands ms": 170.675
+  },
+  "before": {
+   "Minstr": 615.7078,
+   "ms": 128.3363,
+   "then stands ms": 94.3426
+  },
+  "taken": "load 182, display asleep"
+ },
+ "export-1080p": {
+  "floor": {
+   "CPU s": 1.14,
+   "peak MB": 110.2031,
+   "s": 2.74,
+   "file MB": 22.7462,
+   "SSIM": 0.9825
+  },
+  "before": {
+   "CPU s": 3.62,
+   "peak MB": 222,
+   "s": 3.4332,
+   "file MB": 19.4904,
+   "SSIM": 0.9831
+  },
+  "taken": "load 122, display asleep"
+ },
+ "export-4k": {
+  "floor": {
+   "CPU s": 1.29,
+   "peak MB": 478.4062,
+   "s": 9.08,
+   "file MB": 27.8632,
+   "SSIM": 0.9937
+  },
+  "before": {
+   "CPU s": 13.61,
+   "peak MB": 912,
+   "s": 9.4575,
+   "file MB": 26.9803,
+   "SSIM": 0.9937
+  },
+  "taken": "load 168, display asleep"
+ },
+ "bundle": {
+  "before": {
+   "MB": 331.2378,
+   "download MB": 203.3246
+  },
+  "taken": "load 126, display asleep",
+  "floor": {
+   "MB": 11.0
+  }
+ }
+}

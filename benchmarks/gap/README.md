@@ -8,7 +8,7 @@ footprint, wake-ups, energy) and by one probe inserted into WAM and the referenc
 
 ```sh
 benchmarks/gap/build_refs.sh <build>      # probe, references, wam_core
-benchmarks/gap/fixtures.sh <build>        # clips, about 220 MB and one 6 GB sparse file
+benchmarks/gap/fixtures.sh <build>        # clips, about 230 MB and one 6 GB sparse file
 benchmarks/gap/core.py <build>            # containers, subtitles, history, folders: no window
 benchmarks/gap/gap.py <build> all         # launch, open, steady play, seeks, scrubbing, subtitles
 benchmarks/gap/gap.py <build> report      # min and median of every row so far
@@ -19,6 +19,20 @@ benchmarks/gap/exports.sh <build>         # exports against FFmpeg with hardware
 benchmarks/gap/bundle.py <WAM.app> <dir>  # the bundle by part and how small it gets
 benchmarks/gap/make_film.py f.mkv 2       # a 2 GB film's Matroska layout (ref_io mkv-sub|mkv-cues)
 ```
+
+## Did a redesign pay?
+
+```sh
+benchmarks/gap/check.py --list                                  # rows and groups
+benchmarks/gap/check.py <build>/WAM.app                         # every row, about 8 minutes
+benchmarks/gap/check.py <build>/WAM.app paused seek seek-long   # only these
+benchmarks/gap/check.py <release>/WAM.app bundle
+```
+
+Prints before (`baseline.json`: 12cc7174, for the bundle v0.4.50), after and floor, a verdict for
+each row, and exits 1 when a count got worse or the job was not done in full. The job is part of
+every row: all captions found, every seek landed, the export as long and as good as the source. The
+references and clips come from `gap-build/gap` beside the worktrees (`--kit` for another place).
 
 Instructions, reads and allocations repeat within a few percent on a busy Mac; wall time does not:
 compare best-of values from a quiet one. Two traps: `first_frame_drawn` is the second picture when

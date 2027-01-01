@@ -146,12 +146,14 @@ int main(int argc, char** argv) {
     BackgroundJob job;
     job.startExport("gap", argc > 5 ? argv[5] : "/opt/homebrew/bin/ffmpeg", edit);
     job.wait();
-    rusage children{};
+    rusage children{}, self{};
     getrusage(RUSAGE_CHILDREN, &children);
+    getrusage(RUSAGE_SELF, &self);
     std::error_code missing;
     lap(job.exitCode() == 0 ? "exported" : job.message().c_str(), (long long)std::filesystem::file_size(argv[3], missing));
-    std::printf("{\"cpu_s\":%.2f,\"peak_mb\":%ld}\n", double(children.ru_utime.tv_sec + children.ru_stime.tv_sec) +
-                double(children.ru_utime.tv_usec + children.ru_stime.tv_usec) / 1e6, children.ru_maxrss >> 20);
+    std::printf("{\"cpu_s\":%.2f,\"peak_mb\":%ld}\n", double(children.ru_utime.tv_sec + children.ru_stime.tv_sec + self.ru_utime.tv_sec + self.ru_stime.tv_sec) +
+                double(children.ru_utime.tv_usec + children.ru_stime.tv_usec + self.ru_utime.tv_usec + self.ru_stime.tv_usec) / 1e6,
+                std::max(children.ru_maxrss, self.ru_maxrss) >> 20);
   } else if (mode == "state") {
     StateStore store{std::filesystem::path(path)};
     const int entries = std::atoi(argv[3]);

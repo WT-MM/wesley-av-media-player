@@ -5,6 +5,8 @@
 //   ref_io mkv-map <file>    the same through mmap: only pages with headers are touched
 //   ref_io mkv-cues <file>   the same through the Cues index: only the captions are read
 //   ref_io mkv-open <file>   EBML head to the first cluster
+//   ref_io frag <file>       every moof once and every sample it states; no media
+//   ref_io flv <file>        every tag header, bodies skipped
 //   ref_io state <file>      read a state.tsv and split it into lines and fields
 // Prints reads, bytes and milliseconds. Buffered (256 KiB) where it scans.
 #include <fcntl.h>
@@ -168,6 +170,52 @@ static uint64_t cues(uint64_t wanted) {
   free(table);
   return found;
 }
+// A fragmented MP4's own index: the moof boxes. Skips each mdat without reading it.
+static uint64_t truns(const uint8_t* p, const uint8_t* end) {
+  uint64_t samples = 0;
+  for (; p + 8 <= end;) {
+    const uint64_t length = be(p, 4);
+    const uint32_t kind = (uint32_t)be(p + 4, 4);
+    if (length < 8 || p + length > end) break;
+    if (kind == 'traf') samples += truns(p + 8, p + length);
+    if (kind == 'trun') {
+      const uint32_t flags = (uint32_t)be(p + 9, 3);
+      const uint64_t n = be(p + 12, 4);
+      const int fields = __builtin_popcount(flags & 0xF00);
+      const uint8_t* e = p + 16 + (flags & 1 ? 4 : 0) + (flags & 4 ? 4 : 0);
+      uint64_t sum = 0;
+      for (uint64_t i = 0; i < n * (uint64_t)fields && e + 4 <= p + length; ++i, e += 4) sum += be(e, 4);
+      __asm__ volatile("" : : "r"(sum));
+      samples += n;
+    }
+    p += length;
+  }
+  return samples;
+}
+static uint64_t frag(void) {
+  uint64_t samples = 0;
+  window = 32 << 10;
+  for (uint64_t o = 0; o < fileSize;) {
+    const uint8_t* p = at(o, 8);
+    if (!p) break;
+    const uint32_t kind = (uint32_t)be(p + 4, 4);
+    const uint64_t length = be(p, 4) == 1 ? be(at(o, 16) + 8, 8) : be(p, 4);
+    if (length < 8) break;
+    if (kind == 'moof' && (p = at(o, length))) samples += truns(p + 8, p + length);
+    o += length;
+  }
+  return samples;
+}
+static uint64_t flv(void) {
+  uint64_t tags = 0;
+  window = 4096;
+  for (uint64_t o = 13; o + 11 <= fileSize; ++tags) {
+    const uint8_t* p = at(o, 11);
+    if (!p) break;
+    o += 11 + be(p + 1, 3) + 4;
+  }
+  return tags;
+}
 static uint64_t state(void) {
   char* text = malloc(fileSize + 1);
   bytes = (uint64_t)read(fd, text, fileSize); ++reads;
@@ -186,7 +234,7 @@ int main(int argc, char** argv) {
     mapped = mmap(NULL, fileSize, PROT_READ, MAP_PRIVATE, fd, 0);
     madvise((void*)mapped, fileSize, MADV_RANDOM);
   }
-  const uint64_t result = !strcmp(argv[1], "mkv-cues") ? cues(3) : !strcmp(argv[1], "mp4") ? mp4() : !strcmp(argv[1], "state") ? state() : mkv(strcmp(argv[1], "mkv-open") != 0);
+  const uint64_t result = !strcmp(argv[1], "mkv-cues") ? cues(3) : !strcmp(argv[1], "mp4") ? mp4() : !strcmp(argv[1], "frag") ? frag() : !strcmp(argv[1], "flv") ? flv() : !strcmp(argv[1], "state") ? state() : mkv(strcmp(argv[1], "mkv-open") != 0);
   printf("{\"result\":%llu,\"reads\":%llu,\"read_bytes\":%llu,\"ms\":%.3f}\n", result, reads, bytes,
          (double)(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t) / 1e6);
 }
