@@ -615,6 +615,19 @@ void activateAccessibility() {
   QAccessible::setActive(true);
 }
 
+// step(0..1) about 120 times a second for the given time, ending with step(1).
+void animate(QObject *owner, int milliseconds, std::function<void(double)> step) {
+  auto *timer = new QTimer(owner);
+  timer->setTimerType(Qt::PreciseTimer);
+  const qint64 start = monotonicMilliseconds();
+  QObject::connect(timer, &QTimer::timeout, owner, [=] {
+    const double done = std::min(1.0, double(monotonicMilliseconds() - start) / std::max(1, milliseconds));
+    if (done >= 1) timer->deleteLater();
+    step(done);
+  });
+  timer->start(8);
+}
+
 struct Verb {
   QLatin1StringView name;
   void (*run)(const VerbContext &);
@@ -986,6 +999,70 @@ constexpr Verb kVerbs[] = {
        QWindowSystemInterface::handleMouseEvent<Synchronous>(quick, at, quick->mapToGlobal(at), Qt::NoButton,
                                                              Qt::LeftButton, QEvent::MouseButtonRelease);
        QWindowSystemInterface::handleLeaveEvent<Synchronous>(quick);
+     }},
+    // drag:<i>:<objectName>:<from>:<to>:<ms>: press a named item at the fraction
+    // <from> of its width, move to <to> in <ms>, release: a pointer's own events.
+    {QLatin1StringView("drag"), [](const VerbContext &c) {
+       const PlayerWindow *window = c.window();
+       QQuickWindow *quick = window != nullptr ? window->window() : nullptr;
+       const auto *item = quick != nullptr ? window->qmlRoot()->findChild<QQuickItem *>(c.fields.value(2)) : nullptr;
+       if (item == nullptr) return;
+       const QRectF box = item->mapRectToScene(item->boundingRect());
+       const auto at = [box](double fraction) { return QPointF(box.x() + box.width() * fraction, box.center().y()); };
+       const auto send = [quick](QPointF point, Qt::MouseButtons buttons, QEvent::Type type) {
+         QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
+             quick, point, quick->mapToGlobal(point), buttons,
+             type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, type);
+       };
+       QWindowSystemInterface::handleEnterEvent<QWindowSystemInterface::SynchronousDelivery>(quick, at(c.number(3)), quick->mapToGlobal(at(c.number(3))));
+       send(at(c.number(3)), Qt::LeftButton, QEvent::MouseButtonPress);
+       animate(quick, c.fields.value(5).toInt(), [=, from = c.number(3), to = c.number(4)](double done) {
+         const QPointF point = at(from + (to - from) * done);
+         send(point, Qt::LeftButton, QEvent::MouseMove);
+         if (done >= 1) send(point, Qt::NoButton, QEvent::MouseButtonRelease);
+       });
+     }},
+    // resize:<i>:<width>:<height>:<ms>: resize the window step by step, the top
+    // left corner staying put.
+    {QLatin1StringView("resize"), [](const VerbContext &c) {
+       const PlayerWindow *window = c.window();
+       QQuickWindow *quick = window != nullptr ? window->window() : nullptr;
+       if (quick == nullptr) return;
+       animate(quick, c.fields.value(4).toInt(), [quick, from = quick->size(), to = QSize(c.fields.value(2).toInt(), c.fields.value(3).toInt())](double done) {
+         quick->resize(from + (to - from) * done);
+       });
+     }},
+    // frames:<i>: start timing the window's redraws; the next frames:<i> reports
+    // test_frames, each one's cost on this thread and the gap before it, in
+    // microseconds, and starts over.
+    {QLatin1StringView("frames"), [](const VerbContext &c) {
+       struct Timing : QObject {
+         using QObject::QObject;
+         qint64 begin = 0, last = 0;
+         QJsonArray cost, gap;
+       };
+       const PlayerWindow *window = c.window();
+       QQuickWindow *quick = window != nullptr ? window->window() : nullptr;
+       if (quick == nullptr) return;
+       const auto now = [] {
+         return std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+       };
+       if (auto *timing = static_cast<Timing *>(quick->findChild<QObject *>(QStringLiteral("testFrameTiming")))) {
+         Report(QLatin1StringView("FRAMES")).add("idx", c.index()).add("count", int(timing->cost.size()))
+             .add("cost", QStringLiteral("-"), timing->cost).add("gap", QStringLiteral("-"), timing->gap);
+         timing->cost = timing->gap = {};
+         return;
+       }
+       auto *timing = new Timing(quick);
+       timing->setObjectName(QStringLiteral("testFrameTiming"));
+       QObject::connect(quick, &QQuickWindow::beforeFrameBegin, timing, [timing, now] {
+         timing->begin = now();
+         timing->gap.append(timing->last == 0 ? 0 : timing->begin - timing->last);
+         timing->last = timing->begin;
+       }, Qt::DirectConnection);
+       QObject::connect(quick, &QQuickWindow::afterFrameEnd, timing,
+                        [timing, now] { timing->cost.append(now() - timing->begin); }, Qt::DirectConnection);
      }},
     // focusreport:<i>: test_focus, the active focus item and its accessible
     // name, plus whether the transport is on screen.
