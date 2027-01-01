@@ -243,6 +243,7 @@ PlayerController::PlayerController(QObject *parent)
   for (const auto signal : {&PlayerController::activeAudioTrackChanged,
                             &PlayerController::activeSubtitleTrackChanged,
                             &PlayerController::subtitleDelayChanged,
+                            &PlayerController::abLoopChanged,
                             &PlayerController::volumeChanged,
                             &PlayerController::rateChanged})
     connect(this, signal, this, [this] { noteFileMemoryChange(); });
@@ -502,10 +503,10 @@ void PlayerController::play() {
       requested_paused_ = false;
       if (disposition == NativeEngine::PauseDisposition::NativeHandled &&
           atEndForReplay(nativeFrameDuration()) && nativeCommit() == nullptr) {
-        // Native Ended retains its graph. Replay is one ordinary exact seek
-        // to zero; CommitReady then restores the retained playing intent.
+        // Native Ended retains its graph. Replay is one ordinary exact seek;
+        // CommitReady then restores the retained playing intent.
         updatePause(false);
-        seekTo(0.0);
+        seekTo(replayPosition());
       }
       return;
     }
@@ -546,6 +547,10 @@ bool PlayerController::atEndForReplay(double frame_duration) const noexcept {
   return eof_reached_ ||
          (duration_ > 0.0 &&
           position_ >= duration_ - std::max(0.05, frame_duration));
+}
+
+double PlayerController::replayPosition() const noexcept {
+  return loopWrapsAtEnd() ? ab_loop_.a : 0.0;
 }
 
 void PlayerController::togglePlayPause() {
@@ -1941,6 +1946,7 @@ void PlayerController::refreshSubtitleSources() {
   // delay; sub-delay is an mpv option and is otherwise whatever it last was.
   applyMpvSubtitleDelay();
   applyMpvVideoTransform();
+  applyMpvRepeat();
   publishRouteState();
   const bool native = nativeRouteActive();
   // A renderer transition can publish an empty track-list before FILE_LOADED.
@@ -2093,16 +2099,51 @@ int PlayerController::cycleAbLoop() {
   if (!hasMedia())
     return 0;
   const transport::AbLoop next = transport::cycleAbLoop(ab_loop_, position_);
-  const int outcome = next.active() ? 2 : next.hasStart() ? (ab_loop_.hasStart() ? 3 : 1) : 0;
-  if (outcome != 3) {
-    ab_loop_ = next;
-    ab_loop_wraps_ = 0;
-    ab_previous_position_ = position_;
-    emit abLoopChanged();
-    if (next.active() && position_ == next.b)
-      seekTo(next.a);
+  if (next.hasStart() && !next.active() && ab_loop_.hasStart())
+    return 3;
+  return adoptLoop(next);
+}
+
+int PlayerController::adoptLoop(transport::AbLoop next) {
+  ab_loop_ = next;
+  ab_previous_position_ = position_;
+  applyMpvRepeat();
+  emit abLoopChanged();
+  // Asked for a loop: it plays now, wherever the playhead was.
+  if (next.active() && (position_ < next.a || position_ >= next.b))
+    seekTo(next.a);
+  return next.active() ? 2 : next.hasStart() ? 1 : 0;
+}
+
+int PlayerController::setLoopPoint(bool end, double seconds) {
+  if (!hasMedia())
+    return 0;
+  if (duration_ > 0.0)
+    seconds = std::min(seconds, duration_);
+  const auto next = transport::setLoopPoint(ab_loop_, end, seconds);
+  return next ? adoptLoop(*next) : 3;
+}
+
+int PlayerController::setLoop(double start, double end) {
+  if (!hasMedia())
+    return 0;
+  const auto next = transport::fitLoop(start, end, duration_);
+  return next ? adoptLoop(*next) : 3;
+}
+
+int PlayerController::loopSubtitleLine() {
+  if (!hasMedia() || !subtitles_)
+    return 4;
+  if (const auto line = subtitles_->rangeAt(position_ - subtitle_delay_))
+    return setLoop(line->first + subtitle_delay_, line->second + subtitle_delay_);
+  if (!nativeRouteActive() && engineReady() && !subtitles_->activeIsGenerated()) {
+    // mpv times its own lines, without its sub-delay.
+    const auto start = mpv_.doubleProperty("sub-start");
+    const auto end = mpv_.doubleProperty("sub-end");
+    if (start && end)
+      return setLoop(*start + subtitle_delay_, *end + subtitle_delay_);
   }
-  return outcome;
+  return 4;
 }
 
 void PlayerController::setSubtitleDelay(double seconds) {
@@ -2127,24 +2168,48 @@ void PlayerController::clearAbLoop() {
   if (!ab_loop_.hasStart())
     return;
   ab_loop_ = {};
-  ab_loop_wraps_ = 0;
+  applyMpvRepeat();
   emit abLoopChanged();
+}
+
+void PlayerController::setRepeatsFile(bool repeats) {
+  repeats_file_ = repeats;
+  applyMpvRepeat();
+}
+
+// mpv starts the file again in half the time a stop at the end, a seek and a
+// start take. Not while an A-B loop is set: the end may be the loop's. (For
+// the loop itself mpv's ab-loop is no faster than checkAbLoop's seek.)
+void PlayerController::applyMpvRepeat() {
+  if (nativeRouteActive() || !engineReady())
+    return;
+  const char *value = repeats_file_ && !ab_loop_.active() ? "inf" : "no";
+  mpv_.setPropertyAsync("loop-file", MPV_FORMAT_STRING, &value);
 }
 
 void PlayerController::checkAbLoop() {
   const double previous = ab_previous_position_;
   ab_previous_position_ = position_;
   // A drag owns the playhead; the loop resumes once it lets go.
-  if (!ab_loop_.active() || nativeIntendedPaused() || audioTrackSwitching() || mpv_.scrubbing() ||
-      std::holds_alternative<NativeScrubbing>(native_gesture_))
+  // While a file opens, the one it replaces can still publish positions.
+  if (!ab_loop_.active() || loading() || nativeIntendedPaused() || audioTrackSwitching() || mpv_.scrubbing() ||
+      std::holds_alternative<NativeScrubbing>(native_gesture_) || loopEndsWithFile())
     return;
   // About one second of playback per update is the most a position step can
   // be and still be playback rather than a seek (updates come per frame).
   const double maximum_step = std::max(1.0, rate_);
   if (!transport::abLoopShouldWrap(ab_loop_, previous, position_, maximum_step))
     return;
-  ++ab_loop_wraps_;
   seekTo(ab_loop_.a);
+}
+
+bool PlayerController::loopEndsWithFile() const noexcept {
+  return ab_loop_.active() && duration_ > 0.0 && ab_loop_.b >= duration_ - 0.05;
+}
+
+bool PlayerController::loopWrapsAtEnd() const noexcept {
+  return ab_loop_.active() && position_ >= ab_loop_.a &&
+         (position_ < ab_loop_.b || loopEndsWithFile());
 }
 
 int PlayerController::nextChapter() {
@@ -3262,7 +3327,11 @@ void PlayerController::noteEofEdge(bool was_reached) {
   play_intent_ = false;
   QMetaObject::invokeMethod(
       this, [this, source = source_, revision = transport_revision_] {
-        if (revision == transport_revision_)
+        if (revision != transport_revision_)
+          return;
+        if (loopWrapsAtEnd())
+          play(); // From the loop's start (replayPosition).
+        else
           emit endReached(source);
       },
       Qt::QueuedConnection);
@@ -3273,6 +3342,8 @@ void PlayerController::updateLoading(bool loading) {
   const auto *opening = std::get_if<MediaOpening>(&media_phase_);
   if (!loading && opening) {
     setMediaPhase(MediaLoaded{opening->audio_switch});
+    if (std::exchange(loop_restored_, false) && ab_loop_.active())
+      emit loopRestored();
     finishNativeAudioSwitch();
     refreshAudioTracks();
     // A list built while loading (mpv's FILE_LOADED) still waits for its files.
@@ -3316,6 +3387,7 @@ void PlayerController::updateSource(const QUrl &source) {
   chapters_->reset(source_.isEmpty() ? std::nullopt : localPath(source_));
   resetAudioTracksForMediaChange();
   clearAbLoop();
+  restoreRememberedLoop();
   setSubtitleDelay(0.0);
   restoreRememberedDelay();
   setAudioDelay(0.0);

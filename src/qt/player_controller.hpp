@@ -224,8 +224,9 @@ class PlayerController final : public QObject,
   // playhead is in (-1 before the first chapter or with none).
   Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
   Q_PROPERTY(int currentChapter READ currentChapter NOTIFY currentChapterChanged)
-  // The A-B loop, in seconds; -1 while unset. Per window, cleared on every
-  // media change. See transport::abLoopShouldWrap for when it wraps.
+  // The A-B loop, in seconds; -1 while unset. Remembered per file, so a media
+  // change puts back the new file's. See transport::abLoopShouldWrap for when
+  // it wraps.
   Q_PROPERTY(double loopStart READ loopStart NOTIFY abLoopChanged)
   Q_PROPERTY(double loopEnd READ loopEnd NOTIFY abLoopChanged)
   // Seconds the subtitles are shifted by (positive: later), clamped to
@@ -367,8 +368,6 @@ public:
   [[nodiscard]] int currentChapter() const { return current_chapter_; }
   [[nodiscard]] double loopStart() const { return ab_loop_.a; }
   [[nodiscard]] double loopEnd() const { return ab_loop_.active() ? ab_loop_.b : -1.0; }
-  // How many times the loop has wrapped since it was set (test seam).
-  [[nodiscard]] int abLoopWraps() const { return ab_loop_wraps_; }
   [[nodiscard]] double subtitleDelay() const { return subtitle_delay_; }
   [[nodiscard]] QVariantList audioTracks() const;
   [[nodiscard]] int activeAudioTrack() const { return active_audio_track_; }
@@ -423,7 +422,17 @@ public:
   // swaps); a loop -> cleared. Returns what it did: 0 cleared, 1 start set,
   // 2 loop set, 3 refused (B within transport::kMinimumLoopSeconds of A).
   Q_INVOKABLE int cycleAbLoop();
+  // The same results, for a named end at a given time
+  // (transport::setLoopPoint), and for both ends at once.
+  Q_INVOKABLE int setLoopPoint(bool end, double seconds);
+  Q_INVOKABLE int setLoop(double start, double end);
+  // Loops the subtitle line on screen. 4: nothing says when it ends (live
+  // closed captions).
+  Q_INVOKABLE int loopSubtitleLine();
   Q_INVOKABLE void clearAbLoop();
+  // The queue's Repeat One. Only mpv acts on it, and then never reports the
+  // end; the native route does (endReached), and is asked to play again.
+  void setRepeatsFile(bool repeats);
   Q_INVOKABLE void setSubtitleDelay(double seconds);
   // Selects audio track `index` of audioTracks. mpv switches `aid`; the
   // native route, which admits one audio track at open, re-opens the file at
@@ -604,6 +613,8 @@ signals:
   void chaptersChanged();
   void currentChapterChanged();
   void abLoopChanged();
+  // The file that just opened got its remembered loop back.
+  void loopRestored();
   void subtitleDelayChanged();
   void audioTracksChanged();
   void activeAudioTrackChanged();
@@ -857,6 +868,7 @@ private:
   // replays from the start. `frame_duration` is the playing engine's own
   // frame duration, 0 when it knows none.
   [[nodiscard]] bool atEndForReplay(double frame_duration) const noexcept override;
+  [[nodiscard]] double replayPosition() const noexcept override;
   [[nodiscard]] bool nativeSeekInFlight() const noexcept override {
     return !std::holds_alternative<NativeGestureIdle>(native_gesture_);
   }
@@ -880,7 +892,14 @@ private:
   void applySubtitleTrack(int id);
   void refreshEngineChapters() override;
   void updateCurrentChapter();
+  int adoptLoop(transport::AbLoop next);
   void checkAbLoop();
+  void applyMpvRepeat();
+  // At the end of the file, or at its last frame: playback goes on from the
+  // loop's start. It ends with the file (checkAbLoop leaves the last frame to
+  // the end-of-file report), or later than the file turned out to.
+  [[nodiscard]] bool loopWrapsAtEnd() const noexcept;
+  [[nodiscard]] bool loopEndsWithFile() const noexcept;
   void buildMpvSubtitleSources();
   // The rest of refreshSubtitleSources, once the engine's own tracks are at
   // hand: `build` puts them in the list. `chosen`: the user selected something
@@ -1118,6 +1137,7 @@ private:
   // preferences are on) and returns the native audio preference.
   std::optional<std::uint64_t> beginMemoryRestore(const QUrl &source);
   void restoreRememberedDelay();
+  void restoreRememberedLoop();
   // The subtitle file waiting to be restored to this source, or empty.
   [[nodiscard]] std::filesystem::path rememberedSubtitleFile() const;
   void restoreRememberedSubtitle();
@@ -1125,7 +1145,8 @@ private:
   int current_chapter_ = -1;
   transport::AbLoop ab_loop_;
   double ab_previous_position_ = 0.0;
-  int ab_loop_wraps_ = 0;
+  bool repeats_file_ = false;
+  bool loop_restored_ = false;  // Not announced yet.
   double subtitle_delay_ = 0.0;
   void applyMpvSubtitleDelay();
   int video_rotation_ = 0;

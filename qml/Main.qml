@@ -663,14 +663,15 @@ ApplicationWindow {
             stage.Accessible.announce(root.transformDescription);
     }
 
-    // The A-B loop's OSD line for what cycleAbLoop() did (0 cleared, 1 start
-    // set, 2 loop set, 3 refused).
+    // The A-B loop's OSD line for what a loop command did (0 cleared, 1 start
+    // set, 2 loop set, 3 too short, 4 a subtitle line whose end is not known).
     function showLoopOsd(outcome) {
         const c = root.controller;
-        const lines = ["A–B loop cleared",
+        const lines = ["Loop cleared",
                        "Loop start " + transport.formatLoopTime(c.loopStart),
                        "Loop " + transport.formatLoopTime(c.loopStart) + " – " + transport.formatLoopTime(c.loopEnd),
-                       "Loop too short"];
+                       "Loop too short",
+                       "This line has no end time to loop to"];
         volumeOsd.show(lines[outcome] || "", "loop");
         root.revealControls();
     }
@@ -2497,6 +2498,11 @@ ApplicationWindow {
         // A boost that vanished because the maximum-volume preference was
         // lowered under it has a visible cause: the new level appears in the
         // OSD, in this window, at the instant it is applied.
+        function onLoopRestored() {
+            const c = root.controller;
+            volumeOsd.show("Loop is on: " + transport.formatLoopTime(c.loopStart) + " – " + transport.formatLoopTime(c.loopEnd),
+                           "keptLoop");
+        }
         function onVolumeClamped() {
             root.showVolumeOsd();
         }

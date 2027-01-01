@@ -168,11 +168,19 @@ Platform.MenuBar {
             shortcut: "Ctrl+J"
         }
         Platform.MenuSeparator {}
-        ActionMenuItem { command: root.commands.setLoopPoint }
-        // Only between A and B: with both set, L's own item says Clear.
-        ActionMenuItem {
-            command: root.commands.clearLoop
-            visible: root.commands.clearLoop.enabled
+        Platform.Menu {
+            title: "Loop"
+            ActionMenuItem { command: root.commands.loopVideo }
+            Platform.MenuSeparator {}
+            ActionMenuItem { command: root.commands.loopStart }
+            ActionMenuItem { command: root.commands.loopEnd }
+            ActionMenuItem { command: root.commands.clearLoop }
+            Platform.MenuSeparator {}
+            ActionMenuItem {
+                command: root.commands.loopChapter
+                visible: root.commands.hasChapters
+            }
+            ActionMenuItem { command: root.commands.loopSubtitle }
         }
 
         // Built like the Subtitles menu below, for the same reasons: a pool
@@ -262,11 +270,7 @@ Platform.MenuBar {
             }
         }
 
-        Platform.MenuSeparator {}
-        ActionMenuItem { command: root.commands.repeatOff }
-        ActionMenuItem { command: root.commands.repeatOne }
         ActionMenuItem { command: root.commands.repeatAll }
-
     }
 
     // The Chapters submenu's labels and radio mark, from the focused

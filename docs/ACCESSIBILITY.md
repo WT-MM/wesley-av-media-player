@@ -124,7 +124,8 @@ the selected output device.
 | Chapters | Playback > Chapters checks the current chapter. Command-Shift-Left/Right moves between chapters and announces the destination. The position slider describes the chapter under the playhead. |
 | Go to Time | Command-J focuses the selected current time in a named text field. Tab moves between the field, Cancel and Go. Return submits. Invalid input keeps focus in the field and announces the accepted formats. |
 | Media Info | Command-I opens the report with reading focus on Media details, a selectable, read-only text field. Its text includes section names, labels and values. Tab reaches Copy and Close. |
-| A–B loop | L sets the start, sets the end, then clears the loop. Each result is announced, including refusal of a short loop. The position slider retains the active endpoints in its description after the readout fades. |
+| Loops | Playback > Loop has every loop command, and L (set start, set end, clear) shows beside the one it does next. Each result is announced, including refusal of a short loop and a remembered loop coming back. The position slider retains the active endpoints in its description after the readout fades. While a loop is set its ends are two more sliders after the position, Loop start and Loop end, with their times as values: Left/Right or Increase/Decrease moves one by a tenth of a second, Shift-Left/Right by a second. The timeline's right-click menu (Loop From Here, Loop To Here) does the same as the menu bar's Set Loop Start and Set Loop End at another time. |
+| When a video ends | Preferences, second section: three radio buttons named in full ("Stop on the last frame"). Playback > Loop > Loop This Video and Playback > Repeat All carry a checkmark for the active window. |
 | Screenshots | File offers Save Screenshot (Command-Option-S) and Copy Screenshot (Command-Option-C). The notice reports the result. Unavailable commands carry their reason in the menu. |
 | Rotate and flip | View offers Rotate Left/Right (Command-L/R) and Flip Horizontal/Vertical (Command-Shift-H/V). Flip items report their checkmarks. Commands announce the resulting orientation, also available in the Video description. |
 
@@ -342,8 +343,9 @@ paused.
 * Kept-in-tree items scrolled out of view report their real (off-panel)
   frame, so VoiceOver's highlight can sit outside the panel until focus
   scrolls it in; static text there is read but not scrolled to.
-* The native open/save panels are AppKit's and carry no accessory views;
-  there are no context menus. Neither needed work.
+* The native open/save panels are AppKit's and carry no accessory views.
+  The one context menu, the timeline's, opens by pointer only; every item in it
+  is also in Playback > Loop.
 
 ## Checking a new window
 

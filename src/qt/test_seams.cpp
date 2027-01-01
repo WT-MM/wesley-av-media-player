@@ -335,7 +335,7 @@ void reportWindows(const WindowManager &windows) {
           .add("repeat", queue->repeatMode())
           .add("explicit", queue->isExplicit())
           .add("scanning", queue->scanning())
-          .add("autoadvance", windows.settings().autoAdvance())
+          .add("atend", windows.settings().atEnd())
           .add("entries", QLatin1Char('[') + names.join(QLatin1Char('|')) + QLatin1Char(']'),
                QJsonArray::fromStringList(names));
     }
@@ -409,7 +409,6 @@ void reportWindows(const WindowManager &windows) {
         .add("idx", index)
         .add("a", player->loopStart(), 3)
         .add("b", player->loopEnd(), 3)
-        .add("wraps", player->abLoopWraps())
         .add("pos", player->position(), 4);
     Report(QLatin1StringView("CHAPTERS"))
         .add("idx", index)
@@ -1138,9 +1137,9 @@ constexpr Verb kVerbs[] = {
     {QLatin1StringView("rememberqueue"), [](const VerbContext &c) {
        c.windows.settings().setRememberQueue(c.fields.value(1).toInt() != 0);
      }},
-    // autoadvance:<0|1>: the "Play next file in folder automatically" preference.
-    {QLatin1StringView("autoadvance"), [](const VerbContext &c) {
-       c.windows.settings().setAutoAdvance(c.fields.value(1).toInt() != 0);
+    // atend:<0|1|2>: the "When a video ends" preference (stop, next, loop).
+    {QLatin1StringView("atend"), [](const VerbContext &c) {
+       c.windows.settings().setAtEnd(c.fields.value(1).toInt());
      }},
     // mediainfo:<i>: the Media Info rows the window would show, and whether
     // its card is open.

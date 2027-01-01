@@ -23,13 +23,14 @@ namespace {
 constexpr std::size_t kMaxLineBytes =
     4U * StateStore::kMaxSourceBytes + 160U;
 constexpr std::size_t kMaxRecords =
-    StateStore::kMaxPositions + StateStore::kMaxFileMemories +
+    StateStore::kMaxPositions + 2U * StateStore::kMaxFileMemories +
     StateStore::kMaxSavedQueue + 32U;
 
 // Two framing lines, up to seventeen settings and the recent-file list
-// must still fit when every variable-length cache is full.
+// must still fit when every variable-length cache is full. A file memory is
+// up to two records.
 static_assert(kMaxRecords >= 19U + StateStore::kMaxRecentFiles + StateStore::kMaxPositions +
-                             StateStore::kMaxFileMemories + StateStore::kMaxSavedQueue);
+                             2U * StateStore::kMaxFileMemories + StateStore::kMaxSavedQueue);
 // Keep the existing full position snapshot writable, even when each source
 // byte needs escaping. save() also checks the actual combined snapshot size.
 static_assert(StateStore::kMaxFileBytes >= (StateStore::kMaxPositions + 19U) *
@@ -208,6 +209,22 @@ bool parseMemory(std::string_view line, PersistentState& state,
   return true;
 }
 
+// The loop of a file whose `memory` record came before it.
+bool parseLoop(std::string_view line, PersistentState& state) {
+  std::string source;
+  double start = 0.0;
+  double end = 0.0;
+  if (!parseQuotedSource(line, source) || !parseNumber(takeToken(line), start) ||
+      !parseNumber(line, end))
+    return false;
+  const auto found = state.file_memories.find(source);
+  if (found == state.file_memories.end()) return true;
+  found->second.loop_start = start;
+  found->second.loop_end = end;
+  found->second = StateStore::clamped(std::move(found->second));
+  return true;
+}
+
 bool parseRecord(std::string_view line, PersistentState& state,
                  std::size_t& position_records, std::size_t& memory_records,
                  std::size_t& memory_bytes) {
@@ -264,7 +281,7 @@ bool parseRecord(std::string_view line, PersistentState& state,
   if (key == "at_end") {
     int value = 0;
     if (!parseNumber(line, value)) return false;
-    state.auto_advance = value == 1;
+    state.at_end = atEnd(value);
     return true;
   }
   if (key == "remember_volume" || key == "remember_speed") {
@@ -275,6 +292,7 @@ bool parseRecord(std::string_view line, PersistentState& state,
   }
   if (key == "memory")
     return parseMemory(line, state, memory_records, memory_bytes);
+  if (key == "loop") return parseLoop(line, state);
   if (key == "output_device") {
     std::string uid;
     std::string name;
@@ -544,7 +562,7 @@ bool StateStore::save() const {
     output << "speak_subtitles " << (snapshot.speak_subtitles ? 1 : 0)
            << '\n';
     output << "max_volume " << snapshot.maximum_volume << '\n';
-    output << "at_end " << (snapshot.auto_advance ? 1 : 0) << '\n';
+    output << "at_end " << static_cast<int>(snapshot.at_end) << '\n';
     output << "remember_volume " << (snapshot.remember_volume ? 1 : 0) << '\n';
     output << "remember_speed " << (snapshot.remember_speed ? 1 : 0) << '\n';
     if (!snapshot.output_device_uid.empty() &&
@@ -572,6 +590,9 @@ bool StateStore::save() const {
              << m.audio_native_id << ' ' << static_cast<int>(m.subtitle) << ' '
              << m.subtitle_index << ' ' << m.subtitle_delay << ' ' << m.volume << ' '
              << m.speed << ' ' << std::quoted(m.subtitle_file) << '\n';
+      if (m.loop_end > 0.0)
+        output << "loop " << std::quoted(entry->first) << ' ' << m.loop_start << ' '
+               << m.loop_end << '\n';
     }
     output << kSnapshotEnd << '\n';
     output.close();
@@ -642,6 +663,9 @@ FileMemory StateStore::clamped(FileMemory m) {
   m.speed = std::isfinite(m.speed) && m.speed > 0.0
                 ? std::clamp(m.speed, kMinimumRememberedSpeed, kMaximumRememberedSpeed)
                 : 0.0;
+  if (!std::isfinite(m.loop_start) || !std::isfinite(m.loop_end) || m.loop_start < 0.0 ||
+      m.loop_end <= m.loop_start)
+    m.loop_start = m.loop_end = -1.0;
   return m;
 }
 

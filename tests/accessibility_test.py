@@ -170,8 +170,8 @@ def tree_case():
                   for m in of(records, 'test_menu') for i in m['items']]
     names = {n['name'] for n in held}
     for c in commands:
-        # Offered only while a loop has a start and no end.
-        if not c['text'] or (c['text'] == 'Clear A–B Loop' and not c['enabled']):
+        # Offered only for a file with chapters.
+        if not c['text'] or (c['text'] == 'Loop This Chapter' and not c['enabled']):
             continue
         check(c['text'] in names or any(t == c['text'] or t.startswith(c['text'] + '  ') for t in menu_texts),
               f'command {c["text"]!r} is reachable neither in the window nor the menu bar')
@@ -374,7 +374,7 @@ def windows_case():
     if prefs:
         groups = [n['name'] for n in prefs['nodes'] if n['role'] == 'Grouping']
         check(len(groups) >= 6 and all(groups), f'Preferences sections are named groups: {groups}')
-        check(groups[0] == 'Appearance', f'Appearance comes first: {groups}')
+        check(groups[:2] == ['Appearance', 'When a video ends'], f'what people look for comes first: {groups}')
         check(sum(1 for n in prefs['nodes'] if n['role'] == 'Heading') >= 6, 'Preferences section headers are headings')
         check(by_name(prefs['nodes'], 'Speak subtitles with VoiceOver') is not None, 'speak-subtitles toggle')
     # Escape closed Preferences: the second dump of it found no window.
@@ -408,6 +408,7 @@ def panels_case():
               'press:0:Backtab@80', 'action:0:goToTime@100', 'focusreport:0@200', 'press:0:Escape@100', 'focusreport:0@200',
               'press:0:Escape@100',
               'focusreport:0@200', 'action:0:nextChapter@100', 'await:0:settled@1', 'action:0:setLoopPoint@500',
+              'action:0:loopChapter@200', 'report@100', 'axaction:0:Decrease:Loop end@100', 'report@100',
               'action:0:rotateRight@200', 'action:0:flipHorizontal@200', 'axtree:0@400', 'menu@100',
               'action:0:copyScreenshot@200', 'action:0:nextAudioTrack@400', 'await:0:activeAudioTrack=1@1',
               'await:0:settled@1', 'menu@500', 'quit@1']
@@ -434,6 +435,14 @@ def panels_case():
     slider = by_name(playback, 'Playback position')
     check(slider and 'Finale' in slider['description'] and 'Loop start' in slider['description'],
           'scrubber describes the current chapter and loop')
+    # Both ends of the loop are sliders that say their time and can be stepped.
+    for problem in window_problems(playback, 'Player with a loop'):
+        check(False, problem)
+    ends = [by_name(playback, name) for name in ('Loop start', 'Loop end')]
+    check(all(e and e['role'] == 'Slider' and re.fullmatch(r'\d+:\d\d\.\d', e.get('valueText', '')) for e in ends),
+          f'loop ends: {ends}')
+    before, after = [r['b'] for r in of(records, 'test_abloop')][:2]
+    check(abs(before - after - 0.1) < 1e-3, f'Decrease moves the loop end back a tenth: {before} -> {after}')
     video = by_name(playback, 'Video')
     check(video and '90°' in video['description'] and 'horizontal' in video['description'],
           'picture describes current rotation and flip')

@@ -256,6 +256,9 @@ FocusScope {
                     chapters: sheet.player.chapters
                     loopStart: sheet.player.loopStart
                     loopEnd: sheet.player.loopEnd
+                    onLoopPointRequested: (end, seconds) => sheet.actions.setLoopEnd(end, seconds)
+                    onLoopRequested: (start, end) => sheet.player.setLoop(start, end)
+                    onLoopClearRequested: sheet.actions.clearLoop.trigger()
                     onPreviewSeekRequested: seconds => sheet.player.previewSeekTo(seconds)
                     onSeekRequested: seconds => sheet.player.endScrub(seconds)
                     onScrubbingChanged: {
