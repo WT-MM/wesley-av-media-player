@@ -17,8 +17,8 @@ namespace wam::macos {
 
 // The AVFoundation bridge is split at the lifetime boundary, rather than at
 // individual Objective-C calls. One session-scoped immutable AssetContext
-// owns the prepared AVURLAsset/tracks; each Generation owns exactly one fresh
-// AVAssetReader. Tests inject deterministic generations while MediaSource
+// owns the prepared AVURLAsset/tracks; each Generation owns its own cursor
+// readers, or one fresh AVAssetReader where those cannot serve. Tests inject deterministic generations while MediaSource
 // continues to exercise cancellation, staging, merge, payload-lease, and EOS.
 enum class AVFoundationGenerationStatus : std::uint8_t {
   Ready,
@@ -42,6 +42,9 @@ struct AVFoundationGenerationRequest {
 struct AVFoundationGenerationStart {
   AVFoundationGenerationStatus status{AVFoundationGenerationStatus::Failed};
   media::MediaTime actualDecodeStart{};
+  // The start of the picture visible at the target, when the sample table
+  // names it.
+  std::optional<media::MediaTime> coveringStart;
   std::shared_ptr<const media::MediaSourceDescriptor> descriptor;
   std::string error;
   std::shared_ptr<const AVFoundationAssetContext> assetContext;

@@ -17,6 +17,9 @@
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #include <dlfcn.h>
+#include <libproc.h>
+#include <sys/resource.h>
+#include <unistd.h>
 
 #include <cmath>
 
@@ -332,6 +335,31 @@ void verifyDetachedConstructionAndActivation() {
 
   // An armed-but-idle output has nothing to invalidate, so its close needs only
   // the renderer's flush acknowledgment.
+  closeAndDrop(std::move(output), 2);
+}
+
+// A picture that stays up, as while paused, costs no periodic work. CoreMedia
+// ran a 56 Hz display link for it.
+void verifyAStillPictureSleeps() {
+  std::atomic<std::uint64_t> wakes{0};
+  auto output = createDetached(&wakes);
+  armFirstGeneration(*output);
+  std::string error;
+  EXPECT(output->submit(makeFrame(1, 0, 160), NativeTrackedFrameSequence{1}, &error) ==
+         NativeTrackedVideoSubmitStatus::Accepted);
+  const auto wakeUps = [] {
+    rusage_info_v6 usage{};
+    REQUIRE(proc_pid_rusage(getpid(), RUSAGE_INFO_V6,
+                            reinterpret_cast<rusage_info_t*>(&usage)) == 0);
+    return usage.ri_pkg_idle_wkups + usage.ri_interrupt_wkups;
+  };
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  const auto before = wakeUps();
+  std::this_thread::sleep_for(std::chrono::seconds(2));
+  const auto spent = wakeUps() - before;
+  std::cout << "wake-ups in two seconds of a still picture: " << spent << '\n';
+  EXPECT(spent < 40);
+  REQUIRE(output->takeEvent().has_value());
   closeAndDrop(std::move(output), 2);
 }
 
@@ -1153,6 +1181,7 @@ int main(int argc, char** argv) {
     verifyConcurrentDisplayMetadata();
     verifyAutomaticDynamicRange();
     verifyDetachedConstructionAndActivation();
+    verifyAStillPictureSleeps();
     verifyCapacityOneAdmissionAndExactTimingEcho();
     verifySequenceRegressionIsFatalAndStillCloses();
     verifyFlushProgressRetiresGeneration();

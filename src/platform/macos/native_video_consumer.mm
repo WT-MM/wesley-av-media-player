@@ -2013,7 +2013,7 @@ media::NativeMediaConsumeResult NativeVideoConsumer::trySample(
   impl.captions.notePicture(sample);
 
   switch (impl.decoder.submitCMSampleBuffer(nativeSample, sample.generation,
-                                             error)) {
+                                             error, sample.neverShown)) {
   case VideoDecodeSubmitResult::Backpressure:
     return media::NativeMediaConsumeResult::Backpressure;
   case VideoDecodeSubmitResult::Rejected:

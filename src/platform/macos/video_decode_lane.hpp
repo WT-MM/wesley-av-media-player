@@ -202,9 +202,16 @@ public:
 
   [[nodiscard]] VideoDecodeSubmitResult
   submitCMSampleBuffer(CMSampleBufferRef sample, std::uint64_t generation,
-                       std::string *error) {
+                       std::string *error, bool neverShown = false) {
     return with([&](auto &decoder) {
-      return decoder.submitCMSampleBuffer(sample, generation, error);
+      // The software decoders output every picture; the consumer retires it.
+      if constexpr (requires {
+                      decoder.submitCMSampleBuffer(sample, generation, error, neverShown);
+                    }) {
+        return decoder.submitCMSampleBuffer(sample, generation, error, neverShown);
+      } else {
+        return decoder.submitCMSampleBuffer(sample, generation, error);
+      }
     });
   }
 
