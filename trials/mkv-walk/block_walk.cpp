@@ -1,6 +1,7 @@
 #include "block_walk.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 
 namespace wam::media::matroska {
@@ -21,23 +22,14 @@ constexpr std::uint32_t kDiscardPadding{0x75A2};
 constexpr std::uint32_t kCodecState{0xA4};
 constexpr std::uint32_t kBlockAdditions{0x75A1};
 
-// An element that only a Segment or a document can hold.
+// What only a Segment or a document can hold. After the named ones: SeekHead,
+// Info, Tracks, Cues, Chapters, Attachments, Tags.
+constexpr std::array<std::uint32_t, 10> kAboveCluster{
+    kEbml,      kSegment,   kCluster,   0x114D9B74, 0x1549A966,
+    0x1654AE6B, 0x1C53BB6B, 0x1043A770, 0x1941A469, 0x1254C367};
+
 bool isAboveCluster(std::uint32_t id) noexcept {
-  switch (id) {
-    case kEbml:
-    case kSegment:
-    case kCluster:
-    case 0x114D9B74:  // SeekHead
-    case 0x1549A966:  // Info
-    case 0x1654AE6B:  // Tracks
-    case 0x1C53BB6B:  // Cues
-    case 0x1043A770:  // Chapters
-    case 0x1941A469:  // Attachments
-    case 0x1254C367:  // Tags
-      return true;
-    default:
-      return false;
-  }
+  return std::find(kAboveCluster.begin(), kAboveCluster.end(), id) != kAboveCluster.end();
 }
 
 // The flag for an element that a BlockGroup may hold once, else 0.
@@ -306,12 +298,11 @@ struct BlockWalk::Step {
     out.frame_count = static_cast<std::uint32_t>(word >> 56U) + 1U;
     if (out.frame_count > std::min<std::size_t>(limits.max_frames, frames.size())) return kLimit;
     const auto stated = frames.first(out.frame_count - 1U);
-    std::uint64_t size = 0;
+    const bool fixed = out.lacing == MKW_LACE_FIXED;
+    if (fixed && rest.left() % out.frame_count != 0) return kInvalid;
+    std::uint64_t size = fixed ? rest.left() / out.frame_count : 0;
     for (mkw_frame& frame : stated) {
-      if (out.lacing == MKW_LACE_FIXED) {
-        if (rest.left() % out.frame_count != 0) return kInvalid;
-        size = rest.left() / out.frame_count;
-      } else if (out.lacing == MKW_LACE_XIPH) {
+      if (out.lacing == MKW_LACE_XIPH) {
         size = 0;
         do {
           if (const auto stop = window.peek(rest, 1, word)) return stop;
@@ -319,7 +310,7 @@ struct BlockWalk::Step {
           size += word >> 56U;
           if (size > largest) return kLimit;
         } while (word >> 56U == 255);
-      } else {
+      } else if (out.lacing == MKW_LACE_EBML) {
         Vint delta;
         if (const auto stop = readVint(window, rest, 8, delta)) return stop;
         // All but the first are differences, with half the range for negative ones.
