@@ -611,25 +611,17 @@ PesStatus decodePesHeader(std::span<const std::byte> bytes,
 // Codec-level scanning
 // ---------------------------------------------------------------------------
 
-namespace {
-
-// Returns the index of the next 00 00 01 prefix at or after `from`, or the
-// span size when none remains.
-[[nodiscard]] std::size_t findStartCode(std::span<const std::byte> unit,
-                                        std::size_t from) noexcept {
-  if (unit.size() < 3) {
-    return unit.size();
+std::size_t findStartCode(std::span<const std::byte> bytes,
+                          std::size_t from) noexcept {
+  // The one is as rare as any byte; the zeros may be padding by the kilobyte.
+  for (std::size_t at = from + 2; at < bytes.size(); ++at) {
+    const void* const one = std::memchr(bytes.data() + at, 1, bytes.size() - at);
+    if (one == nullptr) break;
+    at = static_cast<std::size_t>(static_cast<const std::byte*>(one) - bytes.data());
+    if (bytes[at - 1] == std::byte{0} && bytes[at - 2] == std::byte{0}) return at - 2;
   }
-  for (std::size_t i = from; i + 3 <= unit.size(); ++i) {
-    if (unit[i] == std::byte{0x00} && unit[i + 1] == std::byte{0x00} &&
-        unit[i + 2] == std::byte{0x01}) {
-      return i;
-    }
-  }
-  return unit.size();
+  return bytes.size();
 }
-
-}  // namespace
 
 AccessUnitScan scanMpeg2AccessUnit(std::span<const std::byte> unit) noexcept {
   AccessUnitScan scan{};
@@ -796,82 +788,26 @@ AccessUnitScan scanAnnexBAccessUnit(std::span<const std::byte> unit,
   return scan;
 }
 
-namespace {
-
-// One pass over the Annex-B NAL units, invoking `visit(offset, size)` for each.
-// Returns false if the span holds no complete NAL. Shared by the sizing and
-// writing halves of the repack so the two can never disagree about framing —
-// a disagreement there would produce a buffer overrun or a truncated sample.
-template <typename Visit>
-[[nodiscard]] bool walkAnnexB(std::span<const std::byte> unit, MediaCodec codec,
-                              Visit&& visit) noexcept {
-  AnnexBNal nal{};
-  std::uint32_t cursor = 0;
-  bool any = false;
-  while (nextAnnexBNal(unit, cursor, codec, nal)) {
-    if (nal.size == 0) {
-      break;
-    }
-    visit(nal.offset, nal.size);
-    any = true;
-    const std::uint32_t advance = nal.offset + nal.size;
-    if (advance <= cursor || advance >= unit.size()) {
-      break;
-    }
-    cursor = advance;
-  }
-  return any;
-}
-
-}  // namespace
-
-std::size_t annexBToAvccSize(std::span<const std::byte> unit,
-                             MediaCodec codec) noexcept {
+std::size_t decoderBytes(std::span<const std::byte> bytes,
+                         std::span<const NalRange> nals) noexcept {
+  if (nals.empty()) return bytes.size();
   std::size_t total = 0;
-  bool overflow = false;
-  const bool any = walkAnnexB(unit, codec,
-                              [&](std::uint32_t, std::uint32_t size) noexcept {
-                                if (size > 0xFFFF'FFFFU - 4U) {
-                                  overflow = true;
-                                  return;
-                                }
-                                total += static_cast<std::size_t>(size) + 4U;
-                              });
-  return (any && !overflow) ? total : 0U;
+  for (const NalRange& nal : nals) total += 4U + nal.size;
+  return total;
 }
 
-std::size_t annexBToAvcc(std::span<const std::byte> unit,
-                         std::span<std::byte> destination,
-                         MediaCodec codec) noexcept {
-  const std::size_t required = annexBToAvccSize(unit, codec);
-  if (required == 0 || destination.size() != required) {
-    return 0;
+void copyForDecoder(std::span<const std::byte> bytes, std::span<const NalRange> nals,
+                    std::span<std::byte> into) noexcept {
+  if (nals.empty()) {
+    std::ranges::copy(bytes, into.begin());
+    return;
   }
-  std::size_t written = 0;
-  bool failed = false;
-  const bool any =
-      walkAnnexB(unit, codec,
-                 [&](std::uint32_t offset, std::uint32_t size) noexcept {
-                   if (failed || written + 4U + size > destination.size()) {
-                     failed = true;
-                     return;
-                   }
-                   destination[written] =
-                       static_cast<std::byte>((size >> 24) & 0xFFU);
-                   destination[written + 1] =
-                       static_cast<std::byte>((size >> 16) & 0xFFU);
-                   destination[written + 2] =
-                       static_cast<std::byte>((size >> 8) & 0xFFU);
-                   destination[written + 3] =
-                       static_cast<std::byte>(size & 0xFFU);
-                   std::memcpy(destination.data() + written + 4U,
-                               unit.data() + offset, size);
-                   written += 4U + size;
-                 });
-  if (!any || failed || written != required) {
-    return 0;
+  std::byte* to = into.data();
+  for (const NalRange& nal : nals) {
+    for (unsigned shift = 32; shift > 0;) *to++ = static_cast<std::byte>(nal.size >> (shift -= 8U));
+    std::memcpy(to, bytes.data() + nal.offset, nal.size);
+    to += nal.size;
   }
-  return written;
 }
 
 bool parseHevcSpsFacts(std::span<const std::byte> nal,

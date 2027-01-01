@@ -75,6 +75,9 @@ if(APPLE OR WAM_BUILD_APP)
     src/media/live_caption_feed.cpp
     src/media/mpegts_packet.hpp
     src/media/mpegts_packet.cpp
+    src/media/mpegts_units.hpp
+    src/media/mpegts_units.cpp
+    src/media/read_window.hpp
     src/media/mpegts_demuxer.hpp
     src/media/mpegts_demuxer.cpp
     src/media/video_codec_configuration.hpp

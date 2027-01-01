@@ -19,7 +19,8 @@ decides, stays as it is.
 ## What is given
 4. H.264 and HEVC: one access unit, cut where the standards say, wherever a PES
    ends; length prefixes of four bytes instead of start codes, no zeros after a
-   NAL unit. MPEG-2 and sound: the payload of one PES packet, unchanged.
+   NAL unit. MPEG-2 and sound: the payload of one PES packet, unchanged. What
+   has no byte for a decoder is no unit.
 5. A unit starts with its first start code. A zero in front belongs to it, but
    not across the start of a PES. Every 00 00 01 is a start code, also one right
    behind another.
@@ -42,10 +43,11 @@ decides, stays as it is.
 ## Failure
 12. A call that failed or was cancelled can be made again and goes on as if
     nothing had been. No read starts after cancellation was raised.
-13. A file whose identity changes (size or time of change, so also a recording
-    that is still being written) fails with FileChanged, at the latest at the
-    next unit. No unit is given that was read after the change.
-14. Limits: 8 MiB and 262,144 packets a unit. Memory of a lane: its window and
+13. A recording that is still being written plays up to where it ended at the
+    open. A file that got shorter, or was written to without getting longer,
+    fails with FileChanged, at the latest at the next unit. No unit is given that
+    was read after the change.
+14. Limits: 8 MiB a unit, of 65,536 PES packets at most. Memory of a lane: its window and
     its largest unit. Nothing is allocated for a unit that is no larger than one
     before it.
 

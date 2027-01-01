@@ -254,24 +254,34 @@ void checkFaults(Implementation& who, const Case& test, Result& result) {
   }
 }
 
-// A recording that is still being written, and one that is cut short.
+// A recording that is still being written, one that is cut short, and one that
+// something else writes to.
 void checkFile(Implementation& who, const Case& test, const std::string& scratch, Result& result) {
-  for (const bool grows : {true, false}) {
+  enum { Grows, Shrinks, Changes };
+  for (const int kind : {Grows, Shrinks, Changes}) {
     std::ofstream(scratch, std::ios::binary).write(reinterpret_cast<const char*>(test.file.data()), static_cast<std::streamsize>(test.file.size()));
     MediaRefusalClass error{};
     std::string message;
     auto asset = who.open(scratch, error, message);
-    auto lanes = asset ? asset->seek(MediaTime{0, 1}, MediaSeekMode::Accurate, {}) : nullptr;
-    Unit unit;
-    std::string found = lanes && lanes->next(true, unit, {}) == Got::Unit ? "" : "does not open: " + message;
-    if (grows) {
-      std::ofstream(scratch, std::ios::binary | std::ios::app).write("more", 4);
-    } else if (::truncate(scratch.c_str(), static_cast<off_t>(test.file.size() / 2)) != 0) {
-      found = "truncate";
+    auto lanes = asset ? asset->seek(test.targets[1], MediaSeekMode::Accurate, {}) : nullptr;
+    std::string found = lanes ? "" : "does not open: " + message;
+    ::usleep(2000);
+    if (kind == Grows) {
+      std::ofstream(scratch, std::ios::binary | std::ios::app).write(reinterpret_cast<const char*>(test.file.data()), 50'000);
+    } else if (kind == Shrinks) {
+      if (::truncate(scratch.c_str(), static_cast<off_t>(test.file.size() / 2)) != 0) found = "truncate";
+    } else {
+      std::fstream(scratch, std::ios::binary | std::ios::in | std::ios::out).write("x", 1);
     }
     ++result.runs;
-    if (found.empty() && (lanes->next(true, unit, {}) != Got::Failed || lanes->error != MediaRefusalClass::FileChanged)) found = "not noticed by the next unit";
-    if (!found.empty()) result.differences[grows ? "a file that grows" : "a file that shrinks"] = {1, test.name + ": " + found};
+    Unit unit;
+    if (found.empty() && kind != Grows && (lanes->next(true, unit, {}) != Got::Failed || lanes->error != MediaRefusalClass::FileChanged)) found = "not noticed by the next unit";
+    if (found.empty() && kind == Grows) {
+      const auto opened = openCase(who, test.file);
+      const auto whole = opened.asset->seek(test.targets[1], MediaSeekMode::Accurate, {});
+      found = compare(play(*whole, {}, opened.bytes->reader, SIZE_MAX), play(*lanes, {}, opened.bytes->reader, SIZE_MAX));
+    }
+    if (!found.empty()) result.differences[std::array{"a file that grows", "a file that shrinks", "a file that changes"}[static_cast<std::size_t>(kind)]] = {1, test.name + ": " + found};
   }
   ::unlink(scratch.c_str());
 }

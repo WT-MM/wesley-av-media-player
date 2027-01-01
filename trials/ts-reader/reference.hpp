@@ -81,6 +81,7 @@ class Reference {
     }
     std::optional<unsigned> counter;
     std::span<const std::byte> payload;  // the last one
+    bool restarts = false;
     std::vector<std::vector<std::pair<std::size_t, std::uint64_t>>> shares;
     const auto finish = [&] {
       if (all.empty()) return;
@@ -102,17 +103,17 @@ class Reference {
       if (header.pid != pid || (header.transportError && broken_ != 1)) continue;
       const bool repeats = !header.discontinuity && header.hasPayload && header.continuityCounter == counter;
       if (repeats && (broken_ == 3 || (broken_ != 2 && std::ranges::equal(packet.payload, payload)))) continue;
-      if (header.discontinuity) {
-        // Starts the count anew, which matters to the time stamps that follow.
-        if (header.payloadUnitStart) finish();
-        pts.resynchronize();
-        dts.resynchronize();
-      }
+      restarts |= header.discontinuity;
       counter = header.continuityCounter;
       if (packet.payload.empty()) continue;
       payload = packet.payload;
       if (header.payloadUnitStart) {
-        if (!header.discontinuity) finish();
+        finish();
+        if (restarts) {  // of the clock, for the time stamps from here on
+          pts.resynchronize();
+          dts.resynchronize();
+          restarts = false;
+        }
         all.push_back({packet.at, header.randomAccess, {}, {}, {}, {}, {}, false});
         raw.emplace_back();
         shares.emplace_back();
@@ -131,10 +132,9 @@ class Reference {
     std::vector<RefUnit> units;
     std::int64_t dts = 0;
     for (const Pes& pes : pesOf(pid)) {
-      if (!pes.good) continue;
+      if (!pes.good || pes.stream.empty()) continue;
       if (pes.dts) dts = *pes.dts;
-      if (pes.stream.empty()) continue;
-      const auto scan = ts::scanMpeg2AccessUnit(std::span(pes.stream).first(std::min<std::size_t>(pes.stream.size(), 16'000)));
+      const auto scan = ts::scanMpeg2AccessUnit(std::span(pes.stream).first(std::min<std::size_t>(pes.stream.size(), 16'384)));
       units.push_back({pes.pts, dts, !video || scan.keyFrame || pes.random, !video || scan.decodableFromCold, pes.stream, pes.at, 0});
     }
     if (broken_ == 10 && !units.empty()) units.pop_back();
@@ -145,11 +145,12 @@ class Reference {
   [[nodiscard]] std::vector<RefUnit> pictures(std::uint16_t pid, MediaCodec codec) const {
     std::vector<RefUnit> units;
     const auto all = pesOf(pid);
+    std::int64_t dts = 0;
     for (std::size_t first = 0; first < all.size();) {
       // A run of PES packets that parse; what is between two runs is lost.
       std::size_t last = first;
       while (last < all.size() && all[last].good) ++last;
-      if (last > first) run({all.begin() + static_cast<std::ptrdiff_t>(first), all.begin() + static_cast<std::ptrdiff_t>(last)}, codec, units);
+      if (last > first) run({all.begin() + static_cast<std::ptrdiff_t>(first), all.begin() + static_cast<std::ptrdiff_t>(last)}, codec, dts, units);
       first = last + 1;
     }
     if (broken_ == 10 && !units.empty()) units.pop_back();
@@ -186,7 +187,7 @@ class Reference {
     }
   }
 
-  void run(std::span<const Pes> pes, MediaCodec codec, std::vector<RefUnit>& units) const {
+  void run(std::span<const Pes> pes, MediaCodec codec, std::int64_t& dts, std::vector<RefUnit>& units) const {
     const bool hevc = codec == MediaCodec::Hevc;
     Bytes stream;
     std::vector<std::size_t> pesAt;
@@ -199,11 +200,12 @@ class Reference {
     const auto byte = [&](std::size_t i) { return std::to_integer<unsigned>(stream[i]); };
     const auto startsPes = [&](std::size_t i) { return std::binary_search(pesAt.begin(), pesAt.end(), i); };
     std::vector<Nal> nals;
-    for (std::size_t i = 0; i + 3 < stream.size(); ++i) {
+    for (std::size_t i = 0; i + 2 < stream.size(); ++i) {
       if (byte(i) != 0 || byte(i + 1) != 0 || byte(i + 2) != 1) continue;
       if (broken_ == 4 && std::any_of(edges.begin(), edges.end(), [&](std::size_t edge) { return edge == i + 1 || edge == i + 2; })) continue;
       const bool zero = i > 0 && byte(i - 1) == 0 && (!startsPes(i) || broken_ == 6);
       if (!nals.empty()) nals.back().end = i;
+      if (i + 3 == stream.size()) break;  // the file ends before it says what it is
       nals.push_back({zero ? i - 1 : i, i + 3, stream.size()});
       i += 2;
     }
@@ -236,7 +238,6 @@ class Reference {
       }
     }
     std::vector<bool> claimed(pes.size(), false);
-    std::int64_t dts = 0;
     for (std::size_t n = 0; n < starts.size(); ++n) {
       const auto [from, certain] = starts[n];
       const std::size_t to = n + 1 < starts.size() ? starts[n + 1].first : stream.size();
@@ -269,7 +270,7 @@ class Reference {
       }
       unit.key |= intra;
       unit.cold = intra && ((sets[0] && sets[1] && sets[2]) || broken_ == 9);
-      if (certain) units.push_back(std::move(unit));
+      if (certain && !unit.bytes.empty()) units.push_back(std::move(unit));
     }
   }
 

@@ -80,6 +80,11 @@ struct FileIdentity {
   [[nodiscard]] static std::optional<FileIdentity> of(int descriptor) noexcept;
 
   friend bool operator==(const FileIdentity&, const FileIdentity&) = default;
+
+  // The same file, as a recorder leaves it that has only added to its end.
+  [[nodiscard]] bool grownFrom(const FileIdentity& earlier) const noexcept {
+    return device == earlier.device && inode == earlier.inode && size >= earlier.size;
+  }
 };
 
 // pread-backed reader over one retained descriptor.
@@ -98,6 +103,9 @@ class StableFileReader final : public SeekableByteReader {
                             std::span<std::byte> destination) noexcept override;
   // True while the descriptor keeps the FileIdentity it had at open.
   [[nodiscard]] bool unchanged() const noexcept;
+  // True while all that was in the file at open is still there: unchanged, or
+  // longer. A file that was written to and is as long as before is not.
+  [[nodiscard]] bool intact() const noexcept;
 
  private:
   StableFileReader(int descriptor, FileIdentity identity) noexcept

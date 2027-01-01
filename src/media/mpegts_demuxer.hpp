@@ -19,37 +19,13 @@ namespace wam::media::mpegts {
 struct MpegTsPrepareOutcome;
 
 // ---------------------------------------------------------------------------
-// Caps. Every one of these is derived arithmetically and asserted below.
+// Caps
 // ---------------------------------------------------------------------------
 
-// Sparse random-access index. Transport Stream carries no index of any kind,
-// so this is the Cue-equivalent: it is BUILT, not read. 24 bytes per entry at
-// 65,536 entries is 1.5 MiB worst case, exactly matching the Matroska cluster
-// directory's budget.
-inline constexpr std::size_t kMaximumMpegTsIndexEntries{65'536};
-
-// How many probe points the index is built from. Each probe is one bounded
-// read that finds the next PCR after a byte position. prepare() takes only the
-// first; planning takes the rest, in order, as far as its target needs, so an
-// open costs one probe and a seek at most this many regardless of file size. 512 probes across a
-// two-hour broadcast capture puts index points ~14 s apart, which bounds the
-// post-bisection refine scan below.
-inline constexpr std::size_t kMpegTsIndexProbeCount{512};
-
-// Bytes read at each probe point while looking for the next PCR. A PCR is
-// required at least every 100 ms (13818-1 2.7.2) and a 100 ms window of even a
-// 50 Mb/s stream is 625 KiB, but WAM's admitted envelope is far below that: at
-// a generous 20 Mb/s, 100 ms is 250 KiB. 512 KiB therefore contains a PCR for
-// any stream this player admits, and a probe that finds none is reported, not
-// guessed at.
+// How far to look for a program clock reference. There is one at least every
+// 100 ms (13818-1 2.7.2), which is 1 MB at 80 Mbit/s; preparation looks at four
+// of these from the end of the file, a seek at two from any place.
 inline constexpr std::size_t kMpegTsProbeWindowBytes{512U * 1024U};
-
-// Sequential read-ahead window used by the cursor and every scan: 348 whole
-// 188-byte packets.
-inline constexpr std::size_t kMpegTsReadWindowBytes{kSequentialReadBytes};
-static_assert(kMpegTsReadWindowBytes % kMaximumPacketStrideBytes != 0,
-              "the window is deliberately not a stride multiple; the cursor "
-              "must handle a packet straddling the window edge");
 
 // How far prepare() will scan from the start of the file to find a complete
 // PAT and PMT. ffmpeg emits both within the first few packets and repeats them
@@ -57,30 +33,12 @@ static_assert(kMpegTsReadWindowBytes % kMaximumPacketStrideBytes != 0,
 // rather than an unbounded hunt through a file that is not a transport stream.
 inline constexpr std::size_t kMpegTsProgramScanBytes{4U * 1024U * 1024U};
 
-// Bounded forward scan after a seek bisection lands, looking for a random
-// access point. Bounded by the index spacing above plus one GOP.
+// How much a seek reads at most from one place while it looks for a unit that
+// playback can start at.
 inline constexpr std::size_t kMpegTsSeekScanBytes{32U * 1024U * 1024U};
 
-// Prefix of an assembled access unit that the cursor inspects to decide the
-// keyframe predicate. Transport Stream has no per-sample keyframe flag, so the
-// verdict comes from the bitstream: MPEG-2 sequence/GOP/picture headers and
-// H.264/HEVC parameter sets and IRAP NALs all appear at the START of an access
-// unit. This is the ONLY payload the cursor ever touches; the emitted sample
-// itself remains payload-free.
-//
-// An SDR SPS+PPS+SEI prefix is ~200 bytes, but an x265 HDR keyframe access
-// unit carries a registered user-data SEI plus mastering-display and
-// content-light SEIs AHEAD of the slice; in a measured PQ HEVC stream the IRAP
-// NAL begins at byte 4,977. A probe shorter than that sees VPS/SPS/PPS but no
-// IRAP, reports keyFrame = false for what may be the file's ONLY random access
-// point, and every seek including the open-time one fails as ScanLimit. The
-// same prologue in H.264 behaves the same way.
-//
-// 16 KiB is 3.3x that measured case. It is not a proof of sufficiency -- SEI
-// length is not bounded by anything -- which is why AccessUnitScan reports
-// `sliceInProbe` so a prologue that outgrows even this bound is
-// refused BY NAME instead of being reported as an absent keyframe. Cost is
-// 16 KiB per StreamWalk; the walk already sits beside a 64 KiB ReadWindow.
+// How much of the first units preparation keeps, for their parameter sets. An
+// x265 HDR key frame has 5 KB of SEI in front of its picture.
 inline constexpr std::size_t kMpegTsAccessUnitProbeBytes{16U * 1024U};
 
 // Largest access unit admitted, matching the frozen source limit so a sample
@@ -88,90 +46,26 @@ inline constexpr std::size_t kMpegTsAccessUnitProbeBytes{16U * 1024U};
 inline constexpr std::size_t kMaximumMpegTsAccessUnitBytes{
     MediaSourceLimits::kHardMaximumVideoSampleBytes};
 
-// An access unit is gathered by walking transport packets and taking the
-// payload of the ones matching its PID. At 184 payload bytes per packet the
-// 8 MiB cap needs at least 45,591 packets, and a 1:1 multiplex would put them
-// 188 bytes apart while a heavily multiplexed one spreads them further. The
-// gather therefore refuses to walk more than this many packets for one access
-// unit, which bounds the scan even if the stream lies about its own framing.
-inline constexpr std::uint32_t kMaximumMpegTsAccessUnitPackets{262'144};
-static_assert(kMaximumMpegTsAccessUnitPackets * 184U >
-                  kMaximumMpegTsAccessUnitBytes,
-              "the packet walk must be able to reach the byte cap");
-
-// ---------------------------------------------------------------------------
-// Index
-// ---------------------------------------------------------------------------
-
-// Exactly 24 bytes and therefore at most 1.5 MiB at the hard entry cap.
-// `tick` is the EXTENDED 90 kHz timeline value, already unwrapped past the
-// 33-bit rollover, so a bisection over this array is a plain integer compare
-// even across a wrap boundary.
-struct MpegTsIndexEntry {
-  std::uint64_t packetOffset{0};  // byte offset of the packet's sync byte
-  std::int64_t tick{0};           // extended 90 kHz PCR or PTS
-  std::uint32_t flags{0};
-  std::uint32_t reserved{0};
-
-  static constexpr std::uint32_t kFlagRandomAccess{1U << 0};
-  static constexpr std::uint32_t kFlagFromPcr{1U << 1};
-  static constexpr std::uint32_t kFlagDecodableFromCold{1U << 2};
-
-  [[nodiscard]] constexpr bool randomAccess() const noexcept {
-    return (flags & kFlagRandomAccess) != 0;
-  }
-  [[nodiscard]] constexpr bool decodableFromCold() const noexcept {
-    return (flags & kFlagDecodableFromCold) != 0;
-  }
-
-  friend constexpr bool operator==(MpegTsIndexEntry, MpegTsIndexEntry) =
-      default;
-};
-static_assert(sizeof(MpegTsIndexEntry) == 24);
-static_assert(std::is_trivially_copyable_v<MpegTsIndexEntry>);
-static_assert(sizeof(MpegTsIndexEntry) * kMaximumMpegTsIndexEntries ==
-                  1'572'864,
-              "the built index is capped at exactly 1.5 MiB");
-
 // ---------------------------------------------------------------------------
 // Samples
 // ---------------------------------------------------------------------------
 
-// Payload-free by construction. A transport-stream access unit is scattered
-// across many packets with headers between the fragments, so an inline range
-// array would need 45,591 or more entries; instead the sample names the packet
-// span and the demuxer's gather walks it. Copying an access unit therefore
-// needs the sample and nothing else.
+// An access unit of H.264 or HEVC, or what one PES packet carries.
 struct MpegTsCompressedSample {
-  std::uint64_t firstPacketOffset{0};  // sync byte of the first packet
-  std::uint64_t packetScanEnd{0};      // exclusive bound for the gather walk
+  // Without a PES time of its own, a unit has no presentation time and keeps
+  // the decode time of the one before.
   MediaTime presentationTime{};
   MediaTime decodeTime{};
   MediaTime duration{};
-  // The PES this unit commenced in (whose header carries its timestamp) and
-  // how many of that PES's payload bytes precede the unit. For a unit that is
-  // a whole PES these are firstPacketOffset and zero.
-  std::uint64_t pesPacketOffset{0};
-  std::uint32_t payloadBytes{0};
-  // Bytes of the first packet's payload before the unit: the PES header, and
-  // for an H.264/HEVC unit that begins mid-PES, the previous unit's tail.
-  std::uint32_t headerSkipBytes{0};
-  std::uint32_t pesPayloadSkip{0};
+  // As in the stream, and where the NAL units of H.264 and HEVC are in it.
+  // Good until the cursor is read again or goes away.
+  std::span<const std::byte> bytes;
+  std::span<const NalRange> nals;
   MediaTrackId track{0};
-  std::uint16_t pid{kNullPid};
   MediaSampleKind kind{MediaSampleKind::EncodedVideo};
   bool keyFrame{false};
   bool decodableFromCold{false};
-
-  friend bool operator==(const MpegTsCompressedSample&,
-                         const MpegTsCompressedSample&) = default;
 };
-static_assert(std::is_trivially_copyable_v<MpegTsCompressedSample>);
-// 96 bytes: 48 of exact rational time, 24 of packet-span identity, and 24 of
-// facts and padding. Against Matroska's ~4.2 KiB read result the difference is
-// entirely the 256-entry lace array Matroska must carry and Transport Stream
-// does not.
-static_assert(sizeof(MpegTsCompressedSample) == 96);
 
 // ---------------------------------------------------------------------------
 // Generation planning
@@ -186,8 +80,8 @@ struct MpegTsGenerationPlan {
   // H.264/HEVC: payload bytes of the PES at videoPacketOffset that precede the
   // first access unit (a unit may begin mid-PES).
   std::uint32_t videoUnitSkipBytes{0};
-  // The exact index entry the bisection landed on; cursors seed their
-  // timestamp unwrappers from it (seedWalkEpoch).
+  // The presentation tick of that unit. Cursors unwrap their time stamps to
+  // what is near it.
   std::int64_t landedTick{0};
   MediaSeekMode mode{MediaSeekMode::Accurate};
 };
@@ -246,7 +140,6 @@ class MpegTsPreparedAsset final
   [[nodiscard]] const MediaSourceLimits& limits() const noexcept;
   [[nodiscard]] MpegTsFraming framing() const noexcept;
   [[nodiscard]] std::uint16_t programNumber() const noexcept;
-  [[nodiscard]] std::span<const MpegTsIndexEntry> index() const noexcept;
   // The extended 90 kHz tick that the exported timeline treats as zero. Every
   // MediaTime this demuxer publishes is (extendedTick - originTick) / 90000,
   // which is what makes a file muxed across the 33-bit wrap present a plain
@@ -278,17 +171,6 @@ class MpegTsPreparedAsset final
   makeVideoCursor(const MpegTsGenerationPlan& plan) const noexcept;
   [[nodiscard]] std::unique_ptr<MpegTsCursor>
   makeAudioCursor(const MpegTsGenerationPlan& plan) const noexcept;
-
-  // Gathers one access unit's payload into `destination`, which must be
-  // exactly `sample.payloadBytes` long. Walks transport packets from
-  // `sample.firstPacketOffset`, taking the payload of packets whose PID
-  // matches and dropping the PES header from the first. File identity and
-  // cancellation bracket the whole gather, exactly as Matroska's copyRanges
-  // does and for the same measured reason.
-  [[nodiscard]] bool copyAccessUnit(
-      const MpegTsCompressedSample& sample, std::span<std::byte> destination,
-      CancellationToken cancellation = {},
-      MediaRefusalClass* error = nullptr) const noexcept;
 
  private:
   struct Impl;

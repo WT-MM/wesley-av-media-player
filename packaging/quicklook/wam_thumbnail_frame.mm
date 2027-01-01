@@ -550,14 +550,10 @@ bool CopyMpegTsKeyframe(const std::filesystem::path& path,
     return false;
   }
 
-  std::vector<std::byte> workspace;
   wam::macos::MpegTsSampleBuildInputs inputs{};
-  inputs.asset = &asset;
-  inputs.cancellation = token;
   inputs.format = format;
   inputs.codec = track->codec;
   inputs.video = true;
-  inputs.workspace = &workspace;
 
   wam::macos::ScopedSampleBuffer built;
   const auto build = wam::macos::buildMpegTsCompressedSampleBuffer(
