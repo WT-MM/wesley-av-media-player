@@ -1,5 +1,6 @@
 #include "platform/macos/native_layer_video_output.hpp"
 #include "platform/macos/native_layer_host_view.hpp"
+#include "platform/macos/native_presentation_admission.hpp"
 #include "platform/macos/video_quarter_turn.hpp"
 
 #include "platform/macos/native_surface_budget.hpp"
@@ -1101,7 +1102,7 @@ void verifyConcurrentDisplayMetadata() {
 
 // --macos13 runs the same contract through the layer's own older calls.
 int main(int argc, char** argv) {
-  setNativeLayerPredatesMacOS14ForTesting(
+  nativeLayerPredatesMacOS14ForTesting.store(
       argc > 1 && std::string_view(argv[1]) == "--macos13");
 
   @autoreleasepool {

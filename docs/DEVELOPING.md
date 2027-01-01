@@ -33,7 +33,8 @@ captions. Deeper reading:
 Native video has one output, an `AVSampleBufferDisplayLayer`. macOS 13 has no
 `sampleBufferRenderer`, so there the frames go through the layer's own older
 queue methods; `WAM_TEST_MACOS13=1` runs any UI test through them on a newer
-Mac. A window that can have no layer plays through libmpv.
+Mac. HDR still goes to libmpv on macOS 13, until the layer's has been seen on a
+real one. A window that can have no layer plays through libmpv.
 
 An additional native decode stage sits behind `WAM_ENABLE_AVCODEC_STAGE`
 (default OFF): a pinned, offline-built LGPL-only FFmpeg 9.0.1 (libavcodec and

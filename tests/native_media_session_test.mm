@@ -1395,24 +1395,29 @@ void testPresentationAdmissionAndFallback() {
     int rotation;
     media::MediaCodec codec;
     const char* refusal;
+    const char* macos13Refusal;
   };
+  constexpr const char* rotated = "PresentationRotationUnsupported";
+  constexpr const char* hdr4444 = "ProRes4444OpaqueRgbHdrUnsupported";
   const Case cases[] = {
       {media::MediaTransferFunction::Pq, media::MediaColorPrimaries::Bt2020,
-       0, media::MediaCodec::H264, nullptr},
+       0, media::MediaCodec::H264, nullptr, "HdrRequiresMacOS14"},
       {media::MediaTransferFunction::Hlg, media::MediaColorPrimaries::Bt2020,
-       0, media::MediaCodec::H264, nullptr},
+       0, media::MediaCodec::H264, nullptr, "HdrRequiresMacOS14"},
       {media::MediaTransferFunction::Bt709, media::MediaColorPrimaries::Bt601,
-       0, media::MediaCodec::H264, nullptr},
+       0, media::MediaCodec::H264, nullptr, nullptr},
       {media::MediaTransferFunction::Unknown, media::MediaColorPrimaries::Unknown,
-       0, media::MediaCodec::H264, nullptr},
+       0, media::MediaCodec::H264, nullptr, nullptr},
       {media::MediaTransferFunction::Bt709, media::MediaColorPrimaries::Bt709,
-       90, media::MediaCodec::H264, nullptr},
+       90, media::MediaCodec::H264, nullptr, nullptr},
       {media::MediaTransferFunction::Bt709, media::MediaColorPrimaries::Bt709,
-       45, media::MediaCodec::H264, "PresentationRotationUnsupported"},
+       45, media::MediaCodec::H264, rotated, rotated},
       {media::MediaTransferFunction::Pq, media::MediaColorPrimaries::Bt2020,
-       0, media::MediaCodec::ProRes4444, "ProRes4444OpaqueRgbHdrUnsupported"},
+       0, media::MediaCodec::ProRes4444, hdr4444, hdr4444},
   };
-  for (const auto& entry : cases) {
+  for (const bool macos13 : {false, true}) for (const auto& entry : cases) {
+    nativeLayerPredatesMacOS14ForTesting.store(macos13);
+    const char* const expected = macos13 ? entry.macos13Refusal : entry.refusal;
     auto state = std::make_shared<GraphState>();
     auto source = std::make_shared<media::MediaSourceDescriptor>(*descriptor());
     auto& video = *source->tracks.front().video;
@@ -1423,8 +1428,8 @@ void testPresentationAdmissionAndFallback() {
     video.identityTransform = entry.rotation == 0;
     state->descriptor = source;
     const char* refusal = nativePresentationRefusal(video, entry.codec);
-    require(entry.refusal != nullptr
-                ? refusal && std::string(refusal) == entry.refusal
+    require(expected != nullptr
+                ? refusal && std::string(refusal) == expected
                 : refusal == nullptr,
             "the track gets the exact named presentation verdict");
     auto session = sessionFor(&state);
@@ -1434,7 +1439,7 @@ void testPresentationAdmissionAndFallback() {
     expect(opened.action && prepare(*session, opened.action->prepare) ==
                                   NativeMediaSessionCommandStatus::Accepted,
            "presentation session accepts router Prepare");
-    if (entry.refusal != nullptr) {
+    if (expected != nullptr) {
       const auto failed = waitFact<protocol::Failed>(*session,
                                                    "presentation refusal fails startup");
       expect(failed.reason == protocol::FailureReason::Startup &&
@@ -1455,6 +1460,7 @@ void testPresentationAdmissionAndFallback() {
       expect(state->videoConfigures == 1, "supported presentation reaches video configuration");
     }
   }
+  nativeLayerPredatesMacOS14ForTesting.store(false);
 }
 
 void testUnobservedDirectRetireBarrier() {
