@@ -276,7 +276,7 @@ elif case == 'same_source_subdrop':
     # A track cut short says so once. Opened again, the file keeps its captions
     # on the native route: nothing is read again, and nothing said again.
     from track_fixtures import long_bitmap_track
-    long = long_bitmap_track(a.ffmpeg, root, media, 16384 + 8)
+    long = long_bitmap_track(a.ffmpeg, root, media, 65536 + 8)
     said = 'This subtitle track is too large. Later captions will not appear.'
     _, reports, samples = run(case + '-long', long, f'await:0:lastNotice={said}@100,load:0:{long}@1,await:0:settled@1,'
                               'await:0:subtitleBitmapVisible=true@1,quit@1500', ms=240000)

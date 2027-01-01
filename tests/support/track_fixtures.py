@@ -72,7 +72,7 @@ def long_bitmap_track(ffmpeg, folder, video, cues):
             stream.write(struct.pack('>2sIIBH', b'PG', milliseconds * 90, 0, kind, len(payload)) + payload)
         pixels = (bytes([1]) * 16 + bytes(2)) * 16
         for i in range(cues):
-            segment(i, 0x16, struct.pack('>HHBHBBBBHBBHH', 320, 180, 0x10, i, 0 if i else 0x80, 0, 0, 1, 0, 0, 0, 20, 20))
+            segment(i, 0x16, struct.pack('>HHBHBBBBHBBHH', 320, 180, 0x10, i & 0xffff, 0 if i else 0x80, 0, 0, 1, 0, 0, 0, 20, 20))
             if i == 0:
                 segment(i, 0x17, struct.pack('>BBHHHH', 1, 0, 20, 20, 16, 16))
                 segment(i, 0x14, bytes([0, 0, 1, 235, 128, 128, 255]))

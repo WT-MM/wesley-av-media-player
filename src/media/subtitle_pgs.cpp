@@ -510,7 +510,8 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
 
   for (const CompositionObject& object : composition->objects) {
     if (content_.cues.size() >= kMaximumBitmapCues ||
-        indexBytes_ >= kMaximumBitmapIndexBytes) {
+        indexBytes_ >= kMaximumBitmapIndexBytes ||
+        drawnPixels_ >= kMaximumBitmapDrawnPixels) {
       content_.truncated = true;
       break;
     }
@@ -535,6 +536,7 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
     cue.image.palette = *palette;
     std::vector<std::uint8_t> indices;
     std::string error;
+    drawnPixels_ += std::uint64_t{state.width} * state.height;
     if (!decodeRunLength(state.data, state.width, state.height, &indices,
                          &error)) {
       noteError(error);

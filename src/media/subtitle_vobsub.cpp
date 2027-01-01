@@ -485,12 +485,17 @@ void TrackDecoder::noteError(std::string_view reason) {
 bool TrackDecoder::appendBlock(std::span<const std::uint8_t> payload,
                                std::int64_t timestampNanoseconds,
                                std::int64_t durationNanoseconds) {
+  if (drawnPixels_ >= kMaximumBitmapDrawnPixels) {
+    content_.truncated = true;
+    return true;
+  }
   SubPicture picture;
   std::string error;
   if (!decodeSubPicture(payload, metadata_, &picture, &error)) {
     noteError(error);
     return false;
   }
+  drawnPixels_ += std::uint64_t{picture.image.width} * picture.image.height;
 
   const std::int64_t start =
       timestampNanoseconds + picture.startOffsetNanoseconds;

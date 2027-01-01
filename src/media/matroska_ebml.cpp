@@ -519,7 +519,8 @@ VintOutcome decodeVint(std::span<const std::byte> input,
   return {VintStatus::Ready, result};
 }
 
-static ParseOptions clampParseOptions(const ParseOptions& requested) noexcept {
+static ParseOptions clampParseOptions(const ParseOptions& requested,
+                                      std::uint64_t fileSize) noexcept {
   ParseOptions result = requested;
   result.maximumReadBytes = std::clamp<std::size_t>(
       requested.maximumReadBytes, 1, ParseOptions::kHardMaximumReadBytes);
@@ -554,8 +555,13 @@ static ParseOptions clampParseOptions(const ParseOptions& requested) noexcept {
       std::min(requested.maximumCues, ParseOptions::kHardMaximumCues);
   result.maximumSeekEntries = std::min(requested.maximumSeekEntries,
                                        ParseOptions::kHardMaximumSeekEntries);
-  result.maximumElements = std::clamp<std::size_t>(
-      requested.maximumElements, 1, ParseOptions::kHardMaximumElements);
+  const auto elementBudget = static_cast<std::size_t>(std::clamp<std::uint64_t>(
+      fileSize / 2U, ParseOptions::kMinimumElementBudget,
+      ParseOptions::kHardMaximumElements));
+  result.maximumElements =
+      requested.maximumElements == 0
+          ? elementBudget
+          : std::min(requested.maximumElements, elementBudget);
   result.maximumDocuments = std::clamp<std::uint32_t>(
       requested.maximumDocuments, 1, ParseOptions::kHardMaximumDocuments);
   return result;
@@ -564,7 +570,7 @@ static ParseOptions clampParseOptions(const ParseOptions& requested) noexcept {
 ElementHeaderOutcome readElementHeader(
     SeekableByteReader& reader, std::uint64_t offset,
     std::uint64_t parentEnd, CancellationToken cancellation) noexcept {
-  Access access(reader, clampParseOptions({}), cancellation);
+  Access access(reader, clampParseOptions({}, reader.size()), cancellation);
   ElementHeader header;
   if (!readHeader(access, offset, parentEnd, header)) {
     return {access.takeOutcome(), std::nullopt};
@@ -956,7 +962,8 @@ BlockLayoutOutcome parseBlockLayout(SeekableByteReader& reader,
                                     ByteRange blockData, bool simpleBlock,
                                     const ParseOptions& requested,
                                     CancellationToken cancellation) noexcept {
-  Access access(reader, clampParseOptions(requested), cancellation);
+  Access access(reader, clampParseOptions(requested, reader.size()),
+                cancellation);
   return parseBlockLayoutImpl(access, blockData, simpleBlock);
 }
 
@@ -3912,7 +3919,7 @@ bool Parser::parseSegment(const ElementHeader& header,
       if (!parseCluster(field, segmentEnd, 1, fieldEnd)) {
         return false;
       }
-    } else if (field.id == kCues) {
+    } else if (field.id == kCues && access_.options().visitCues) {
       if (seenCues) {
         return access_.fail(ParseError::DuplicateElement,
                             field.encoded.offset);
@@ -4211,9 +4218,9 @@ ParseOutcome Parser::parseProvenSegmentChild(
   return outcome;
 }
 
-[[nodiscard]] ParseOptions cursorBounds(
-    const ParseOptions& requested) noexcept {
-  auto bounds = clampParseOptions(requested);
+[[nodiscard]] ParseOptions cursorBounds(const ParseOptions& requested,
+                                        std::uint64_t fileSize) noexcept {
+  auto bounds = clampParseOptions(requested, fileSize);
   // A cursor owns only scalar structural bounds. Selection spans remain a
   // phase-local input to parseSegmentChild()/parseClusterChildAt().
   bounds.trackConstraints = {};
@@ -4225,7 +4232,8 @@ ParseOutcome Parser::parseProvenSegmentChild(
 [[nodiscard]] ParseOptions optionsWithinCursorBounds(
     const ParseOptions& requested, const ParseOptions& bounds,
     std::size_t remainingElements) noexcept {
-  auto result = clampParseOptions(requested);
+  // The file's element budget is already in `bounds`.
+  auto result = clampParseOptions(requested, UINT64_MAX);
   result.maximumReadBytes =
       std::min(result.maximumReadBytes, bounds.maximumReadBytes);
   result.maximumElementSizeWidth = std::min(
@@ -4276,7 +4284,7 @@ ParseOutcome parseMasterAt(SeekableByteReader& reader,
                            MasterKind expected, Visitor& visitor,
                            const ParseOptions& options,
                            CancellationToken cancellation) noexcept {
-  auto targetedOptions = clampParseOptions(options);
+  auto targetedOptions = clampParseOptions(options, reader.size());
   if (expected == MasterKind::Cluster) {
     targetedOptions.scanClusterMetadata = true;
   }
@@ -4291,7 +4299,7 @@ ParseOutcome parseSegmentChildAt(SeekableByteReader& reader,
                                  MasterKind expected, Visitor& visitor,
                                  const ParseOptions& options,
                                  CancellationToken cancellation) noexcept {
-  auto targetedOptions = clampParseOptions(options);
+  auto targetedOptions = clampParseOptions(options, reader.size());
   if (expected == MasterKind::Cluster) {
     targetedOptions.scanClusterMetadata = true;
   }
@@ -4307,7 +4315,7 @@ std::optional<SegmentChildCursor> beginSegmentChildCursor(
       segmentEnd > reader.size()) {
     return std::nullopt;
   }
-  auto bounds = cursorBounds(options);
+  auto bounds = cursorBounds(options, reader.size());
   return SegmentChildCursor(reader, segmentData, segmentEnd, bounds,
                             nextCursorCapability());
 }
@@ -4455,7 +4463,7 @@ std::optional<ClusterChildCursor> beginClusterChildCursor(
       clusterEnd > reader.size()) {
     return std::nullopt;
   }
-  auto bounds = cursorBounds(options);
+  auto bounds = cursorBounds(options, reader.size());
   return ClusterChildCursor(reader, clusterData, clusterEnd, bounds);
 }
 
@@ -4506,7 +4514,8 @@ ParseOutcome parseClusterChildAt(SeekableByteReader& reader,
 ParseOutcome parseDocument(SeekableByteReader& reader, Visitor& visitor,
                            const ParseOptions& options,
                            CancellationToken cancellation) noexcept {
-  Parser parser(reader, visitor, clampParseOptions(options), cancellation);
+  Parser parser(reader, visitor, clampParseOptions(options, reader.size()),
+                cancellation);
   return parser.parseDocuments();
 }
 
