@@ -1,11 +1,11 @@
 #include "player_controller.hpp"
 #ifdef Q_OS_MACOS
 #include "caption_download_prompt.hpp"
-#include "caption_languages.hpp"
-#include "caption_model_download.hpp"
 #endif
 
 #include "app_settings.hpp"
+#include "caption_languages.hpp"
+#include "caption_model_download.hpp"
 #include "media_url.hpp"
 #include "mpv_video_item.hpp"
 #include "media/native_playback_contract.hpp"
