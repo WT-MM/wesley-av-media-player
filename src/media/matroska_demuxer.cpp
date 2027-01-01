@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -338,6 +339,9 @@ struct AssetState {
   std::optional<TrackRuntime> audio;
   std::vector<MatroskaClusterIndexEntry> clusters;
   std::vector<MatroskaCueIndexEntry> cues;
+  // Set once a cursor has read enough access units to know that SBR does not
+  // ride in them. It holds for the track, so no later cursor asks again.
+  mutable std::atomic<bool> aacSbrRuledOut{false};
 
   [[nodiscard]] bool sameSize() const noexcept {
     return reader->size() == readerSize;
@@ -3090,8 +3094,9 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
             }
           }
           // A_AAC's CodecPrivate cannot say whether SBR rides implicitly in
-          // the access units; the first ones each cursor emits are scanned.
-          if (state.audio->codec == MediaCodec::Aac) {
+          // the access units; the first ones a cursor emits are scanned.
+          if (state.audio->codec == MediaCodec::Aac &&
+              !state.aacSbrRuledOut.load(std::memory_order_relaxed)) {
             if (!impl_->aacSbrCheckArmed) {
               impl_->aacSbrCheckArmed = true;
               const auto config = codec::aacLcAudioSpecificConfig(
@@ -3118,6 +3123,9 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
               if (const char* refusal = impl_->aacSbrCheck.add(unit)) {
                 return MatroskaCursorFailure{MediaRefusalClass::UnsupportedTrack,
                                              refusal};
+              }
+              if (impl_->aacSbrCheck.ruledOut()) {
+                state.aacSbrRuledOut.store(true, std::memory_order_relaxed);
               }
             }
           }
