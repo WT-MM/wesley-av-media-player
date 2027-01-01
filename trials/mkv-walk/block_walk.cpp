@@ -130,16 +130,17 @@ WalkStatus readBlockHead(ReadWindow& window, Cursor& from, unsigned reserved, Bl
 
 }  // namespace
 
-// Reads on to the end of the page that holds the last byte asked for: the
-// kernel handles that page whole. If that fails, the bytes asked for may still
-// be readable, and only they count.
+// A read costs about as much as copying 15 KB more. If less than that was
+// skipped since the last one, reading on and through the frames is cheaper than
+// skipping them; if more, the next header is as far again, and only the small
+// Blocks around this one are worth having. If the longer read fails, the bytes
+// asked for may still be readable, and only they count.
 WalkStatus ReadWindow::fill(Range from, std::uint64_t count) noexcept {
   if (count > from.left()) return kInvalid;
   const auto bytes = std::as_writable_bytes(std::span(bytes_));
   const bool careful = from.at >= failed_.at && from.at < failed_.end;
-  const std::uint64_t page_left = kPage - (from.at + count - 1U) % kPage;
-  const std::uint64_t ahead = std::min(count - 1U + page_left, file_size_ - from.at);
-  std::uint64_t size = careful ? count : ahead;
+  const std::uint64_t ahead = from.at < end_ + 16384 ? kWindow : 4096;
+  std::uint64_t size = careful ? count : std::min(ahead, file_size_ - from.at);
   end_ = 0;
   bool read = reader_.readAt(from.at, bytes.first(size));
   if (!read && size > count && !cancelled()) {

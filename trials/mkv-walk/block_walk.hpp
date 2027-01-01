@@ -68,7 +68,7 @@ class ReadWindow {
       if (const auto stop = fill(from, count)) return stop;
       from = cursor(from);
     }
-    // One load and one swap to the compiler, so that it puts this in its callers.
+    // Written as one load and one swap, because then it is inlined everywhere.
     static_assert(std::endian::native == std::endian::little);
     std::memcpy(&word, bytes_.data() + (from.at - begin_), sizeof word);
     word = (word & 0x00FF00FF00FF00FFU) << 8U | (word >> 8U & 0x00FF00FF00FF00FFU);
@@ -80,7 +80,7 @@ class ReadWindow {
  private:
   WalkStatus fill(Range from, std::uint64_t count) noexcept;
 
-  static constexpr std::uint64_t kPage{16384};
+  static constexpr std::uint64_t kWindow{16384};
   static constexpr std::uint64_t kWord{8};
 
   SeekableByteReader& reader_;
@@ -89,8 +89,7 @@ class ReadWindow {
   std::uint64_t begin_{0};
   std::uint64_t end_{0};
   Range failed_{0, 0};  // could not be read in one piece: no reading ahead in it
-  // A page, the part of a word before it, and a word of zeros after the end.
-  std::array<std::uint8_t, kPage + 2 * kWord> bytes_;
+  std::array<std::uint8_t, kWindow + kWord> bytes_;  // a word of zeros follows the last byte read
 };
 
 // Borrows the reader for its life. Nothing in it has to be released.
