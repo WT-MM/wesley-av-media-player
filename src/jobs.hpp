@@ -214,6 +214,14 @@ SourceLook lookAtSource(const CancellationFlag& cancellation,
 std::string atempoFilter(double speed);
 std::string varispeedFilter(double speed);
 
+// Where the right of a picture (right_x, right_y) and its bottom point to on
+// screen: one of eight ways, which is every turn by right angles and mirroring.
+struct PictureTurn {
+  int right_x = 1, right_y = 0;
+  int down_x = 0, down_y = 1;
+  friend bool operator==(const PictureTurn&, const PictureTurn&) = default;
+};
+
 // What an export has to know about its source before the command is built.
 struct ExportSource {
   // How long before In the picture showing at In first appeared, in source
@@ -227,11 +235,12 @@ struct ExportSource {
   // encoder and that comes out as it does from FFmpeg's own decoder and
   // filters: 8-bit 4:2:0, limited range and not interlaced.
   bool gpu = false;
-  // Whether the file says to turn or mirror the picture, as phones do. FFmpeg
-  // does that in memory but not on the GPU, and the same goes for a crop.
+  // Whether the file says to turn or mirror the picture, as phones do, and how.
+  // FFmpeg does that in memory but not on the GPU.
   bool turned = false;
-  // The filters that do both there, each ending in ','.
-  std::string stored_shape;
+  PictureTurn turn;
+  // The filter that takes a crop stored in the file there, ending in ','.
+  std::string stored_crop;
   // The shape of its pixels, 64 and 45, or 0 when the source states none.
   int pixel_width = 0;
   int pixel_height = 0;
@@ -247,10 +256,9 @@ struct ExportSource {
 };
 // Reads the text of the command inspectExportProcess builds.
 ExportSource parseExportSource(const std::string& printed);
-// The GPU filter for the turn in `header`, the start of an MP4 with the track,
-// and the one FFmpeg would take in memory. Empty for an upright picture, unset
-// for one turned by anything but right angles.
-std::optional<std::string> storedTurnOnGpu(const std::string& header);
+// The turn in `header`, the start of an MP4 with the track. Empty for one that
+// is not by right angles.
+std::optional<PictureTurn> parseStoredTurn(const std::string& header);
 ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
                                     const EditOptions& options);
 

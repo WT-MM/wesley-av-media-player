@@ -150,7 +150,7 @@ int main(int argc, char** argv) {
   const auto phone = described("h264 (High), yuv420p(progressive), 9x9", turned);
   expect(phone.gpu && phone.turned && !wide.turned, "a turn the file asks for is noticed");
   expect(described("h264 (High), yuv420p(progressive), 9x9",
-                   "    Side data:\n      Frame Cropping: 80/82/40/40\n").stored_shape ==
+                   "    Side data:\n      Frame Cropping: 80/82/40/40\n").stored_crop ==
              "scale_vt=w=floor((iw-162)/2)*2:h=floor((ih-80)/2)*2,",
          "a crop the file asks for is taken there too");
   // The matrix of a track header, and what FFmpeg does for it in memory.
@@ -161,19 +161,16 @@ int main(int argc, char** argv) {
       const auto value = static_cast<std::uint32_t>(entry) * (1U << 16);
       for (const int shift : {24, 16, 8, 0}) header += static_cast<char>(value >> shift);
     }
-    return wam::storedTurnOnGpu(header);
+    return wam::parseStoredTurn(header);
   };
-  using Turn = std::optional<std::string>;
-  expect(stored(1, 0, 0, 1) == Turn("") && stored(-1, 0, 0, 1) == Turn("transpose_vt=hflip,") &&
-             stored(1, 0, 0, -1) == Turn("transpose_vt=vflip,") &&
-             stored(-1, 0, 0, -1) == Turn("transpose_vt=reversal,") &&
-             stored(0, 1, -1, 0) == Turn("transpose_vt=clock,") &&
-             stored(0, -1, 1, 0) == Turn("transpose_vt=cclock,") &&
-             stored(0, 1, 1, 0) == Turn("transpose_vt=cclock_flip,") &&
-             stored(0, -1, -1, 0, 1) == Turn("transpose_vt=clock_flip,"),
-         "the eight ways a picture can be stored");
-  expect(!stored(1, 1, -1, 1) && !stored(2, 0, 0, 1) && !wam::storedTurnOnGpu("tkhd") &&
-             !wam::storedTurnOnGpu(""),
+  for (const wam::PictureTurn turn : {wam::PictureTurn{1, 0, 0, 1}, {-1, 0, 0, 1}, {1, 0, 0, -1},
+                                      {-1, 0, 0, -1}, {0, 1, -1, 0}, {0, -1, 1, 0}, {0, 1, 1, 0},
+                                      {0, -1, -1, 0}})
+    for (const char version : {0, 1})
+      expect(stored(turn.right_x, turn.right_y, turn.down_x, turn.down_y, version) == turn,
+             "each of the eight ways a picture can be stored is read");
+  expect(!stored(1, 1, -1, 1) && !stored(2, 0, 0, 1) && !wam::parseStoredTurn("tkhd") &&
+             !wam::parseStoredTurn(""),
          "any other, and a header cut short, are not for the GPU");
   expect(!described("mjpeg, yuvj420p(pc), 300x300 (attached pic)",
                     "  Stream #0:1: Video: hevc (Main 10), yuv420p10le(tv), 9x9\n").gpu,
@@ -379,22 +376,30 @@ int main(int argc, char** argv) {
                           "videotoolbox_vld -i ") &&
                  has(command, "-pix_fmt videotoolbox_vld") && !has(command, "yuv420p"),
              "the picture is never copied to memory");
-      expect(has(command, ",transpose_vt=cclock,transpose_vt=vflip,crop=w=floor(iw*0.5/2)*2:"
+      expect(has(command, ",transpose_vt=cclock_flip,crop=w=floor(iw*0.5/2)*2:"
                           "h=floor(ih*0.25/2)*2:x=floor(iw*0.25/2)*2:y=floor(ih*0.5/2)*2,"
                           "scale_vt=w=floor(iw*0.5/2)*2:h=floor(ih*0.25/2)*2,"
                           "setsar=45/64:max=100000,setpts="),
              "every edit has its filter there, and the turned pixels their shape: " + command);
     }
-    // A phone's picture, stored on its side: its own turn first, and told once.
+    // A phone's picture, stored on its side: one turn for its own and the one
+    // asked for (here 270 and a flip), and none that is undone again.
     source.turned = true;
-    source.stored_shape = "transpose_vt=clock,";
-    const std::string upright = line(wam::ExportFormat::Mp4H264);
+    source.turn = {0, 1, -1, 0};
+    source.stored_crop = "scale_vt=w=8:h=6,";
+    std::string upright = line(wam::ExportFormat::Mp4H264);
     expect(has(upright, "-display_rotation 0 -i ") &&
-               has(upright, ",transpose_vt=clock,transpose_vt=cclock,transpose_vt=vflip,crop=") &&
+               has(upright, ",scale_vt=w=8:h=6,transpose_vt=vflip,crop=") &&
                has(upright, "setsar=64/45:"),
-           "the file's turn comes before the one asked for: " + upright);
+           "the file's crop, then one turn: " + upright);
+    edit.flip_vertical = false;
+    upright = line(wam::ExportFormat::Mp4H264);
+    expect(!has(upright, "transpose_vt") && has(upright, "setsar=64/45:"),
+           "a turn that undoes the file's leaves nothing to do: " + upright);
+    edit.flip_vertical = true;
     source.turned = false;
-    source.stored_shape.clear();
+    source.turn = {};
+    source.stored_crop.clear();
     // FFmpeg may never end when its video encoder is stopped by an output -t.
     edit.speed = 1.0;
     const std::string cut = line(wam::ExportFormat::Mp4H264);

@@ -696,7 +696,7 @@ ExportSource parseExportSource(const std::string& printed) {
     int left = 0, right = 0, top = 0, bottom = 0;
     if (input && std::sscanf(line.c_str(), " Frame Cropping: %d/%d/%d/%d", &left,
                              &right, &top, &bottom) == 4)
-      source.stored_shape = "scale_vt=w=floor((iw-" + std::to_string(left + right) +
+      source.stored_crop = "scale_vt=w=floor((iw-" + std::to_string(left + right) +
                             ")/2)*2:h=floor((ih-" + std::to_string(top + bottom) +
                             ")/2)*2,";
     std::sscanf(line.c_str(), "#tb 0: %ld/%ld", &tb_num, &tb_den);
@@ -727,7 +727,7 @@ ExportSource parseExportSource(const std::string& printed) {
   return source;
 }
 
-std::optional<std::string> storedTurnOnGpu(const std::string& header) {
+std::optional<PictureTurn> parseStoredTurn(const std::string& header) {
   const auto track = header.find("tkhd");
   if (track == std::string::npos || track + 76 > header.size()) return {};
   const std::size_t matrix = track + (header[track + 4] == 1 ? 56 : 44);
@@ -737,18 +737,12 @@ std::optional<std::string> storedTurnOnGpu(const std::string& header) {
       value = value << 8 | static_cast<unsigned char>(header[matrix + 4 * index + i]);
     return static_cast<std::int32_t>(value);
   };
-  // Where the picture's right (a, b) and down (c, d) go on screen.
   constexpr int kOne = 1 << 16;
   const int a = entry(0), b = entry(1), c = entry(3), d = entry(4);
-  if (b == 0 && c == 0 && std::abs(a) == kOne && std::abs(d) == kOne) {
-    if (a > 0) return d > 0 ? "" : "transpose_vt=vflip,";
-    return d > 0 ? "transpose_vt=hflip," : "transpose_vt=reversal,";
-  }
-  if (a == 0 && d == 0 && std::abs(b) == kOne && std::abs(c) == kOne) {
-    if (b > 0) return c > 0 ? "transpose_vt=cclock_flip," : "transpose_vt=clock,";
-    return c > 0 ? "transpose_vt=cclock," : "transpose_vt=clock_flip,";
-  }
-  return {};
+  const bool upright = b == 0 && c == 0 && std::abs(a) == kOne && std::abs(d) == kOne;
+  const bool on_side = a == 0 && d == 0 && std::abs(b) == kOne && std::abs(c) == kOne;
+  if (!upright && !on_side) return {};
+  return PictureTurn{a / kOne, b / kOne, c / kOne, d / kOne};
 }
 
 namespace {
@@ -783,15 +777,22 @@ std::string pictureShape(const EditOptions& o) {
 
 // The same for a picture that stays on the GPU, what its file says included.
 std::string pictureShapeOnGpu(const EditOptions& o, const ExportSource& source) {
-  std::string chain = source.stored_shape;
-  switch (o.rotation) {
-    case 90: chain += "transpose_vt=clock,"; break;
-    case 180: chain += "transpose_vt=reversal,"; break;
-    case 270: chain += "transpose_vt=cclock,"; break;
-    default: break;
-  }
-  if (o.flip_horizontal) chain += "transpose_vt=hflip,";
-  if (o.flip_vertical) chain += "transpose_vt=vflip,";
+  // One turn for all of them: each quarter turn resamples the colours a little.
+  PictureTurn t = source.turn;
+  for (int angle = 0; angle < o.rotation; angle += 90)
+    t = {-t.right_y, t.right_x, -t.down_y, t.down_x};
+  if (o.flip_horizontal) t = {-t.right_x, t.right_y, -t.down_x, t.down_y};
+  if (o.flip_vertical) t = {t.right_x, -t.right_y, t.down_x, -t.down_y};
+  const bool quarter = t.right_y != 0;
+  std::string chain = source.stored_crop;
+  if (t.right_y > 0)
+    chain += t.down_x > 0 ? "transpose_vt=cclock_flip," : "transpose_vt=clock,";
+  else if (t.right_y < 0)
+    chain += t.down_x > 0 ? "transpose_vt=cclock," : "transpose_vt=clock_flip,";
+  else if (t.right_x < 0)
+    chain += t.down_y > 0 ? "transpose_vt=hflip," : "transpose_vt=reversal,";
+  else if (t.down_y < 0)
+    chain += "transpose_vt=vflip,";
   // There crop only marks the part to keep, and scale_vt takes it: its size is
   // the "w=...:h=..." of the crop.
   const std::string crop = cropFilter(o.crop);
@@ -799,10 +800,9 @@ std::string pictureShapeOnGpu(const EditOptions& o, const ExportSource& source) 
     chain += crop + ",scale_vt=" + crop.substr(5, crop.find(":x=") - 5) + ",";
   // transpose_vt forgets that a quarter turn turns the pixels too, and scale_vt
   // takes a crop for a squeeze.
-  const bool stored_quarter = source.stored_shape.find("clock") != std::string::npos;
   if (!chain.empty() && source.pixel_width > 0 && source.pixel_height > 0) {
     int width = source.pixel_width, height = source.pixel_height;
-    if ((o.rotation % 180 != 0) != stored_quarter) std::swap(width, height);
+    if (quarter) std::swap(width, height);
     chain += "setsar=" + std::to_string(width) + "/" + std::to_string(height) +
              ":max=100000,";
   }
@@ -1688,7 +1688,8 @@ int runExport(const detail::CancellationFlag& cancellation,
     if (source.gpu && source.turned && encodesOnGpu(options)) {
       std::string header;
       runProcessCommand(cancellation, storedTurnProcess(ffmpeg, options), &header);
-      if (const auto turn = storedTurnOnGpu(header)) source.stored_shape += *turn;
+      const auto turn = parseStoredTurn(header);
+      if (turn) source.turn = *turn;
       else source.gpu = false;
     }
     if (encodes_sound) source.chapters = "";
