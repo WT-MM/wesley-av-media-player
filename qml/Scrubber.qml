@@ -523,20 +523,19 @@ Slider {
             preventStealing: true
             cursorShape: Qt.SizeHorCursor
             Accessible.ignored: true
-            // Where on the grip it was taken, so the end does not jump there.
-            property real offset: 0
+            // The end moves as far as the pointer does, so it does not jump
+            // to wherever on the grip it was taken.
+            property real pressX: 0
 
-            function pointed(mouse) {
-                return control.valueForPointer(handle.x + mouse.x);
-            }
             onPressed: mouse => {
-                offset = handle.value - pointed(mouse);
+                pressX = handle.x + mouse.x;
                 handle.dragValue = handle.value;
                 handle.dragging = true;
             }
             onPositionChanged: mouse => {
                 if (handle.dragging)
-                    handle.dragValue = handle.bounded(pointed(mouse) + offset);
+                    handle.dragValue = handle.bounded(handle.loopValue
+                        + (handle.x + mouse.x - pressX) / Math.max(1, control.availableWidth) * (control.to - control.from));
             }
             onReleased: {
                 handle.commit(handle.dragValue);
