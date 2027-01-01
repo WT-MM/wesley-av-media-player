@@ -1290,7 +1290,7 @@ struct NativeMediaSession::Impl final {
         {binding.localPath, reservedGeneration, childLifetime,
          NativeVideoClockSeam{&sampleCachedClock, childLifetime->clock.get(),
                               dependencies.hostClock.ticksPerSecond, true},
-         dependencies});
+         binding.output.pinned ? binding.output.device : 0, dependencies});
     if (graph.source == nullptr || graph.video == nullptr ||
         graph.audio == nullptr || graph.videoPort == nullptr ||
         graph.audioPort == nullptr) {
@@ -3666,6 +3666,10 @@ NativeMediaSession::preflightCommitTarget(media::MediaTime target) noexcept {
     return {};
   return NativeMediaSessionCommitTarget{*seconds, *exact,
       impl_->publicLastOutputEventSequence, impl_->publicActiveGeneration};
+}
+
+protocol::OutputDevice NativeMediaSession::outputDevice() const noexcept {
+  return impl_ != nullptr ? impl_->binding.output : protocol::OutputDevice{};
 }
 
 double NativeMediaSession::seekCeilingSeconds() const noexcept {

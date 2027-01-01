@@ -1,6 +1,7 @@
 #pragma once
 
 #include "caption_service.hpp"
+#include "file_work.hpp"
 #include "media/subtitle_text.hpp"
 #include "media/native_display_geometry.hpp"
 #include "job_records.hpp"
@@ -22,6 +23,7 @@
 #include <QVariantList>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -371,7 +373,7 @@ public:
   [[nodiscard]] QVariantList audioTracks() const;
   [[nodiscard]] int activeAudioTrack() const { return active_audio_track_; }
   [[nodiscard]] QString trackSwitchPicture() const { return track_switch_picture_; }
-  [[nodiscard]] bool audioTrackSwitching() const { return audio_switch_.has_value(); }
+  [[nodiscard]] bool audioTrackSwitching() const;
   static constexpr double kMaximumAudioDelay = 10.0;
   [[nodiscard]] double audioDelay() const { return audio_delay_; }
   [[nodiscard]] bool audioDelayAvailable() const;
@@ -433,6 +435,9 @@ public:
   // the native output's AudioDeviceID. A native session playing on another
   // device is re-opened where it is so the change is heard now.
   void setAudioOutput(const QString &mpvDevice, std::uint32_t nativeDevice);
+  // What the next native session is prepared with. Not pinned, `device` is
+  // the one System Default means now: when that moves, so does the session.
+  [[nodiscard]] NativeEngine::OutputDevice nativeOutput() const { return native_output_; }
   // A notice about the output device (it left, it came back).
   void noteAudioOutput(const QString &notice) { setLastNotice(notice); }
   // A no-op (beyond resetting to 0) while audioDelayAvailable is false.
@@ -877,7 +882,10 @@ private:
   void updateCurrentChapter();
   void checkAbLoop();
   void buildMpvSubtitleSources();
-  void buildNativeSubtitleSources();
+  // The rest of refreshSubtitleSources, once the engine's own tracks are at
+  // hand: `build` puts them in the list. `chosen`: the user selected something
+  // while they were being read, which stands against every default.
+  void listSubtitleSources(bool native, bool chosen, const std::function<void()> &build);
   void applySubtitleDefaultPolicy();
   void publishSubtitleText(const QString &text);
   void recheckPausedSubtitle(quint64 selection, std::chrono::milliseconds delay);
@@ -896,12 +904,15 @@ private:
   // Once per media, on the first subtitle-list build: same-folder sidecars
   // (SubtitleSources::findSidecars) are attached and the exact-stem one is
   // selected.
-  void attachSidecarSubtitles();
+  void attachSidecarSubtitles(bool chosen = false);
   // Attaches the files dropped with the media, selecting the last one.
   bool loadSubtitlePath(const std::filesystem::path &path, bool select);
   void attachDroppedSubtitles(bool select);
   QUrl sidecars_attached_for_;
   bool discovering_sidecars_ = false;
+  // The native list waits for this read of the container's own tracks.
+  LatestFileRead subtitle_read_;
+  bool reading_subtitles_ = false;
   quint64 subtitle_selection_revision_ = 0;
   // The selection a just-attached subtitle file took over from, until the
   // next selection: it comes back if the file cannot be read.
@@ -1079,7 +1090,6 @@ private:
   void clearTrackSwitchPicture();
   QString track_switch_picture_;
   quint64 track_switch_serial_ = 0;
-  std::optional<AudioSwitch> audio_switch_;
   bool initial_audio_choice_ = true;
   double audio_delay_ = 0.0;
   bool audio_delay_available_ = false;
@@ -1091,16 +1101,7 @@ private:
   // preferring audio track `index` (nativeId 0: no preference, no check).
   bool reopenNative(int index, std::uint64_t nativeId);
   QString mpv_audio_device_ = QStringLiteral("auto");
-  // Pinned is part of it: System Default reports the id it plays through now,
-  // but its session follows the system and a chosen device's does not.
-  struct NativeOutput {
-    std::uint32_t device = 0;
-    bool pinned = false;
-    bool operator==(const NativeOutput &) const = default;
-  };
-  NativeOutput native_output_;
-  // The device the current native session was opened with.
-  NativeOutput session_output_;
+  NativeEngine::OutputDevice native_output_;
   // --- per-file memory (player_controller_audio.cpp) ----------------------
   // The memory read at open(), and which parts still wait for the file's
   // lists (the audio tracks, the subtitle sources and their sidecars).
@@ -1162,12 +1163,17 @@ private:
   // What the player holds. Empty <=> source_ is empty. Opening is the
   // native route's open in flight, carrying the URL the user asked for (the
   // compatibility route goes straight from Empty to Loaded when mpv reports
-  // the path).
+  // the path). An audio switch lives in the open that carries it out, so no
+  // other open can inherit it; mpv names its tracks only some time after it has
+  // loaded, and the switch waits in Loaded for that.
   struct MediaEmpty {};
   struct MediaOpening {
     QUrl requested;
+    std::optional<AudioSwitch> audio_switch{};
   };
-  struct MediaLoaded {};
+  struct MediaLoaded {
+    std::optional<AudioSwitch> audio_switch{};
+  };
   using MediaPhase = std::variant<MediaEmpty, MediaOpening, MediaLoaded>;
   MediaPhase media_phase_;
   void setMediaPhase(MediaPhase phase);

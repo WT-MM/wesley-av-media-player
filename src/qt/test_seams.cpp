@@ -86,11 +86,14 @@ public:
   static QString mpvString(const PlayerController &player, const char *name) {
     return player.mpv_.stringProperty(name).value_or(QString());
   }
-  // Nothing is still landing: no open, track switch or seek, and the engine
-  // has shown a frame for where the player says it is.
+  static NativeEngine::OutputDevice sessionOutput(const PlayerController &player) {
+    return player.native_ ? player.native_->sessionOutput() : NativeEngine::OutputDevice{};
+  }
+  // Nothing is still landing: no open, track switch, seek or subtitle list, and
+  // the engine has shown a frame for where the player says it is.
   static bool settled(const PlayerController &player) {
     if (!player.hasMedia() || player.loading() || player.audioTrackSwitching() ||
-        !player.trackSwitchPicture().isEmpty())
+        !player.trackSwitchPicture().isEmpty() || player.reading_subtitles_)
       return false;
     // mpv answers a question at once, but the player hears of a finished seek by
     // a queued event, and mpv of a new one the same way: wait until both agree.
@@ -1069,13 +1072,17 @@ constexpr Verb kVerbs[] = {
        for (const QVariant &device : model->devices())
          names.append(device.toMap().value(QStringLiteral("uid")).toString());
        QJsonArray mpv;
-       for (const PlayerWindow *window : c.windows.windows())
+       qint64 bound = 0; // by the first window that has a native session on a device
+       for (const PlayerWindow *window : c.windows.windows()) {
          mpv.append(PlayerControllerTestAccess::mpvString(*window->controller(), "audio-device"));
+         const NativeEngine::OutputDevice output = PlayerControllerTestAccess::sessionOutput(*window->controller());
+         if (bound == 0 && output.pinned) bound = output.device;
+       }
        Report(QLatin1StringView("AUDIO_OUTPUT"))
            .add("selected", model->selectedUid())
            .add("missing", model->selectedMissing())
            .add("mpvdevice", model->mpvDevice())
-           .add("native", qint64(macos::NativeEmbeddingSupport::audioOutputDevice()))
+           .add("native", bound)
            .add("windows", QString::fromUtf8(QJsonDocument(mpv).toJson(QJsonDocument::Compact)), mpv)
            .add("devices", QLatin1Char('[') + names.join(QLatin1Char('|')) + QLatin1Char(']'),
                 QJsonArray::fromStringList(names));

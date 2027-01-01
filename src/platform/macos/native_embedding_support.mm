@@ -37,10 +37,4 @@ void NativeEmbeddingSupport::setUserVideoTransform(void* window, int degrees, bo
 int NativeEmbeddingSupport::appliedVideoTurn(void* window) noexcept { return nativeLayerAppliedUserRotation(window); }
 double NativeEmbeddingSupport::vividBoost(void* window) noexcept { return nativeLayerVividBoost(window); }
 double NativeEmbeddingSupport::appliedVividBoost(void* window) noexcept { return nativeLayerAppliedVividBoost(window); }
-void NativeEmbeddingSupport::setAudioOutputDevice(std::uint32_t device) noexcept {
-  setNativeAudioOutputDevice(static_cast<AudioDeviceID>(device));
-}
-std::uint32_t NativeEmbeddingSupport::audioOutputDevice() noexcept {
-  return static_cast<std::uint32_t>(nativeAudioOutputDevice());
-}
 }

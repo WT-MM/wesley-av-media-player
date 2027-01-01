@@ -2061,9 +2061,11 @@ void testChosenOutputDeviceBindsHalOutput() {
          "no chosen device: the default output unit, never bound");
   following.cleanup();
 
-  wam::macos::setNativeAudioOutputDevice(77);
   Fixture chosen;
-  expect(chosen.configure() && chosen.fake.subtype == kAudioUnitSubType_HALOutput &&
+  NativeAudioOutputConfiguration onDevice = chosen.configuration();
+  onDevice.outputDevice = 77;
+  expect(chosen.output->configure(onDevice) == NativeAudioOutputProgress::Done &&
+             chosen.fake.subtype == kAudioUnitSubType_HALOutput &&
              chosen.fake.boundDevice == 77 &&
              chosen.output->facts().failure == NativeAudioOutputFailure::None,
          "a chosen device: the HAL output unit bound to it");
@@ -2071,11 +2073,10 @@ void testChosenOutputDeviceBindsHalOutput() {
 
   Fixture refused;
   refused.fake.bindFails = true;
-  expect(refused.output->configure(refused.configuration()) == NativeAudioOutputProgress::Failed &&
+  expect(refused.output->configure(onDevice) == NativeAudioOutputProgress::Failed &&
              refused.output->facts().failure == NativeAudioOutputFailure::InstanceCreationFailed,
          "a device the unit will not bind fails configuration");
   refused.cleanup();
-  wam::macos::setNativeAudioOutputDevice(0);
 }
 
 // The WAM_TEST_MUTED seam, asserted where it must hold: the buffer the

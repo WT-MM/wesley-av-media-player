@@ -18,8 +18,16 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#include <atomic>
+#include <future>
 #include <iostream>
 #include <optional>
+#include <thread>
+#if !defined(Q_OS_WIN)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace wam::qt {
 
@@ -35,16 +43,29 @@ public:
     controller.updatePosition(position);
     controller.updatePause(paused);
   }
+  static void end(PlayerController &controller) {
+    controller.updatePosition(controller.duration());
+    controller.updatePause(true);
+    controller.updateIdle(true);
+    controller.updateEof(true);
+  }
+  static void confirmPaused(PlayerController &controller, bool paused) {
+    controller.updatePause(paused);
+    controller.updateIdle(false);
+    controller.updateEof(false);
+  }
   static void load(PlayerController &controller, const QUrl &source, QSize size) {
     controller.updateSource(source);
     controller.updateVideoFacts({size.width(), 1}, {size.height(), 1}, false);
   }
   static void refreshSubtitles(PlayerController &controller) { controller.refreshSubtitleSources(); }
+  static bool listBuilt(const PlayerController &controller) { return controller.subtitle_list_built_.has_value(); }
   static void listBuiltByMpv(PlayerController &controller) { controller.subtitle_list_built_->native = false; }
   static void setOpening(PlayerController &controller, const QUrl &source) {
     controller.setMediaPhase(PlayerController::MediaOpening{source});
   }
   static void finishOpening(PlayerController &controller) { controller.updateLoading(false); }
+  static void routeOpen(PlayerController &controller, const QUrl &source) { controller.prepareRoutedOpenIntent(source); }
   static const SubtitleSources &subtitles(const PlayerController &controller) { return *controller.subtitles_; }
 };
 
@@ -57,10 +78,13 @@ class RecordingNativeEngine final : public NativeEngine {
 public:
   std::optional<bool> lastRunStatePaused;
   std::optional<bool> lastCommitPaused;
+  int commits = 0;
+  int opens = 0;
 
   std::optional<bool> reopenPaused;
   bool open(const QUrl &, double, bool paused, std::optional<std::uint64_t>) override {
     reopenPaused = paused;
+    ++opens;
     return true;
   }
   VideoFrameTask captureVideoFrame(QString *) override {
@@ -73,16 +97,21 @@ public:
   std::shared_ptr<const media::MediaSourceDescriptor> mediaDescriptor() const override { return {}; }
   QString fallbackReason() const override { return {}; }
   AudioTrackProbe audioTrackProbe() const noexcept override { return nullptr; }
-  void setAudioOutputDevice(std::uint32_t) noexcept override {}
+  OutputDevice sessionOutput() const noexcept override { return bound; }
+  OutputDevice bound;
+  // The session takes its device some time after open(), while the file loads.
+  void prepareSession(const PlayerController &controller) { bound = controller.nativeOutput(); }
   bool stop() override { return true; }
   PauseDisposition setPaused(bool paused) override {
     lastRunStatePaused = paused; // applied later, asynchronously
-    return PauseDisposition::NativeHandled;
+    return pauseDisposition;
   }
+  PauseDisposition pauseDisposition = PauseDisposition::NativeHandled;
   PreviewHandoffDisposition preparePreviewHandoff() override { return PreviewHandoffDisposition::Unsupported; }
   PreviewDisposition previewFrame(double, std::uint64_t, std::uint64_t) override { return PreviewDisposition::Rejected; }
   SeekDisposition commitSeek(double, std::uint64_t, std::uint64_t, bool paused) override {
     lastCommitPaused = paused;
+    ++commits;
     return SeekDisposition::NativeHandled;
   }
   bool setGain(float) override { return true; }
@@ -176,6 +205,153 @@ template <typename Predicate> bool processUntil(Predicate done) {
   return waitUntil([&] { QCoreApplication::processEvents(); return done(); }, std::chrono::seconds(5));
 }
 
+// Space (or a media key) pressed again before the engine reports the first
+// press undoes it: each press turns round what the user last asked for.
+int checkToggle() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  using Pause = wam::qt::NativeEngine::PauseDisposition;
+  const QUrl movie = QUrl::fromLocalFile(QStringLiteral("/movie.mp4"));
+  for (const bool startPaused : {true, false}) {
+    wam::qt::PlayerController controller;
+    auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
+    auto *recording = engine.get();
+    Access::install(controller, std::move(engine));
+    Access::observe(controller, startPaused, 2.0, 20.0);
+    Access::confirmPaused(controller, startPaused);
+
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == !startPaused);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == startPaused);
+    // The engine reports both presses late, one after the other.
+    Access::confirmPaused(controller, !startPaused);
+    Access::confirmPaused(controller, startPaused);
+    CHECK(controller.paused() == startPaused);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == !startPaused);
+    controller.togglePlayPause();
+
+    // During a seek that has not landed, and during a drag: the seek carries
+    // what was asked for last.
+    controller.seekTo(5.0);
+    CHECK(recording->lastCommitPaused == startPaused);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == !startPaused);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == startPaused);
+    controller.beginScrub();
+    controller.togglePlayPause();
+    controller.togglePlayPause();
+    controller.togglePlayPause();
+    controller.endScrub(7.0);
+    CHECK(recording->lastCommitPaused == !startPaused);
+  }
+
+  // At the end Space starts over, also when the play() that got there was
+  // never confirmed; pressed again while that replay seeks, it pauses.
+  for (const bool pending : {false, true}) {
+    wam::qt::PlayerController controller;
+    auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
+    auto *recording = engine.get();
+    Access::install(controller, std::move(engine));
+    Access::observe(controller, false, 19.0, 20.0);
+    if (pending) controller.play();
+    Access::end(controller);
+    controller.togglePlayPause();
+    CHECK(recording->commits == 1 && recording->lastCommitPaused == false);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == true);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == false && recording->commits == 1);
+  }
+
+  // A file still opening is on its way to playing: Space holds it, again lets
+  // it go. So too while the compatibility engine is being started for it.
+  for (const auto disposition : {Pause::NotOwned, Pause::NativeHandled, Pause::FallbackHandled}) {
+    wam::qt::PlayerController controller;
+    auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
+    auto *recording = engine.get();
+    recording->pauseDisposition = disposition;
+    Access::install(controller, std::move(engine));
+    CHECK(controller.open(movie) && controller.loading());
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == true);
+    controller.togglePlayPause();
+    CHECK(recording->lastRunStatePaused == false);
+  }
+  return 0;
+}
+
+// Switching the audio track re-opens the file where it was, its edits kept.
+// Opening that file again before the switch lands is a fresh start.
+int checkOpenDuringSwitch() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  const QUrl movie = QUrl::fromLocalFile(QStringLiteral("/movie.mp4"));
+  // The native route lands a switch itself. mpv names the tracks some time
+  // after it has loaded, and the switch waits for that.
+  enum class At { Opening, WaitingForMpv };
+  for (const At at : {At::Opening, At::WaitingForMpv}) {
+    wam::qt::PlayerController controller;
+    auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
+    auto *recording = engine.get();
+    Access::install(controller, std::move(engine));
+    Access::load(controller, movie, {64, 36});
+    Access::observe(controller, false, 5.0, 20.0);
+    controller.setTrimIn(3.0);
+    Access::reopen(controller);
+    CHECK(controller.audioTrackSwitching() && !controller.trackSwitchPicture().isEmpty());
+    Access::routeOpen(controller, movie);
+    CHECK(controller.trimIn() == 3.0 && controller.position() == 5.0);
+    Access::finishOpening(controller);
+    CHECK(!controller.audioTrackSwitching());
+
+    Access::reopen(controller);
+    if (at == At::WaitingForMpv) {
+      recording->ownsTransport = false;
+      Access::finishOpening(controller);
+      CHECK(controller.audioTrackSwitching());
+    }
+    int told = 0;
+    QObject::connect(&controller, &wam::qt::PlayerController::activeAudioTrackChanged, &controller, [&told] { ++told; });
+    CHECK(controller.open(movie));
+    Access::routeOpen(controller, movie);
+    CHECK(controller.trimIn() == 0.0 && controller.position() == 0.0);
+    CHECK(!controller.audioTrackSwitching() && told == 1);
+    CHECK(controller.trackSwitchPicture().isEmpty());
+  }
+  return 0;
+}
+
+// A session takes its output device while the file loads. Wherever the choice
+// changes around that, the sound ends up on the device the menu ticks.
+int checkOutputDevice() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  const QUrl movie = QUrl::fromLocalFile(QStringLiteral("/movie.mp4"));
+  const auto choose = [](wam::qt::PlayerController &controller, std::uint32_t device) {
+    controller.setAudioOutput(QStringLiteral("coreaudio/%1").arg(device), device);
+  };
+  for (const bool chosenBack : {true, false}) {
+    wam::qt::PlayerController controller;
+    auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
+    auto *recording = engine.get();
+    Access::install(controller, std::move(engine));
+    choose(controller, 5);
+    CHECK(controller.open(movie));
+    choose(controller, 6);
+    recording->prepareSession(controller);
+    if (chosenBack) choose(controller, 5);
+    Access::finishOpening(controller);
+    // Chosen back to 5, the session on 6 is replaced by one on 5. Left at 6,
+    // it already plays where it should.
+    CHECK(recording->opens == (chosenBack ? 2 : 1));
+    if (chosenBack) recording->prepareSession(controller);
+    Access::finishOpening(controller);
+    CHECK(recording->opens == (chosenBack ? 2 : 1));
+    CHECK(recording->bound.device == (chosenBack ? 5 : 6) && recording->bound.pinned);
+  }
+  return 0;
+}
+
 // A slow folder must not hold up the GUI thread: discovery returns to the
 // event loop first, and its result is still attached if the route changed
 // while it ran.
@@ -223,6 +399,7 @@ int checkSidecarDiscovery() {
     const auto &tracks = Access::subtitles(controller);
     Access::load(controller, QUrl::fromLocalFile(dir.filePath("movie.mp4")), {64, 36});
     Access::refreshSubtitles(controller);
+    CHECK(processUntil([&] { return Access::listBuilt(controller); }));
     Access::listBuiltByMpv(controller);
     Access::refreshSubtitles(controller);
     CHECK(processUntil([&] { return tracks.sources().size() == 1; }));
@@ -257,6 +434,99 @@ int checkSidecarDiscovery() {
   }
   return 0;
 }
+
+#if !defined(Q_OS_WIN)
+// A media file on a share that has stopped answering: opening this pipe waits
+// until it has a writer. One comes when answer() is called, or after five
+// seconds, so that a caller that waits for the file fails instead of hanging.
+class StalledFile final {
+public:
+  explicit StalledFile(const QString &path) : path_(path.toUtf8()) {
+    made = ::mkfifo(path_.constData(), 0600) == 0;
+    server_ = std::thread([this, asked = ask_.get_future()] {
+      gave_up = asked.wait_for(std::chrono::seconds(5)) == std::future_status::timeout;
+      writer_ = ::open(path_.constData(), O_RDWR | O_CLOEXEC);
+      answered = true;
+    });
+  }
+  ~StalledFile() {
+    answer();
+    server_.join();
+    ::close(writer_);
+  }
+  void answer() {
+    if (!std::exchange(told_, true)) ask_.set_value();
+  }
+  bool made = false;
+  std::atomic<bool> answered = false;
+  std::atomic<bool> gave_up = false;
+
+private:
+  QByteArray path_;
+  std::promise<void> ask_;
+  bool told_ = false;
+  int writer_ = -1;
+  std::thread server_;
+};
+
+// The container's own subtitle tracks are read off the GUI thread, and what
+// the user does meanwhile stands.
+int checkStalledInventory() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  QTemporaryDir dir(QDir::currentPath() + "/native-stalled-XXXXXX");
+  CHECK(dir.isValid());
+  for (const char *name : {"stalled.srt", "other.srt", "chosen.srt"}) {
+    QFile file(dir.filePath(name));
+    CHECK(file.open(QIODevice::WriteOnly) && file.write("1\n00:00:00,000 --> 00:00:10,000\nLine\n") > 0);
+  }
+  const QUrl stalled = QUrl::fromLocalFile(dir.filePath("stalled.mp4"));
+  enum class Meanwhile { Nothing, SubtitleChosen, OtherFileOpened };
+  for (const Meanwhile meanwhile : {Meanwhile::Nothing, Meanwhile::SubtitleChosen, Meanwhile::OtherFileOpened}) {
+    QFile::remove(stalled.toLocalFile());
+    StalledFile share(stalled.toLocalFile());
+    CHECK(share.made);
+    wam::qt::PlayerController controller;
+    Access::install(controller, std::make_unique<wam::qt::RecordingNativeEngine>());
+    const auto &tracks = Access::subtitles(controller);
+    const auto activeName = [&tracks] {
+      const auto *active = tracks.find(tracks.activeId());
+      return active ? active->filePath.filename().string() : std::string();
+    };
+    Access::load(controller, stalled, {64, 36});
+    int remembered = 0;
+    QObject::connect(&controller, &wam::qt::PlayerController::fileMemoryChanged, &controller,
+                     [&remembered] { ++remembered; });
+    for (int frame = 0; frame < 3; ++frame) Access::refreshSubtitles(controller);
+    CHECK(!share.answered);
+    CHECK(!Access::listBuilt(controller) && tracks.sources().empty());
+    // No subtitles yet is not "subtitles off", and is not remembered as that.
+    controller.setVolume(0.5);
+    CHECK(remembered == 0);
+    if (meanwhile == Meanwhile::SubtitleChosen) {
+      CHECK(controller.loadSubtitleFile(QUrl::fromLocalFile(dir.filePath("chosen.srt"))));
+      CHECK(activeName() == "chosen.srt");
+    } else if (meanwhile == Meanwhile::OtherFileOpened) {
+      Access::load(controller, QUrl::fromLocalFile(dir.filePath("other.mp4")), {64, 36});
+      Access::refreshSubtitles(controller);
+      CHECK(processUntil([&] { return tracks.sources().size() == 1; }));
+      CHECK(activeName() == "other.srt" && !share.answered);
+    }
+    share.answer();
+    if (meanwhile == Meanwhile::OtherFileOpened) {
+      static_cast<void>(waitUntil([] { QCoreApplication::processEvents(); return false; },
+                                  std::chrono::milliseconds(300)));
+      CHECK(tracks.sources().size() == 1 && activeName() == "other.srt");
+      continue;
+    }
+    const bool chosen = meanwhile == Meanwhile::SubtitleChosen;
+    CHECK(processUntil([&] { return tracks.sources().size() == (chosen ? 2u : 1u); }));
+    CHECK(Access::listBuilt(controller) && !share.gave_up);
+    CHECK(activeName() == (chosen ? "chosen.srt" : "stalled.srt"));
+    CHECK(remembered > 0 && controller.fileMemory().subtitle == ::wam::FileMemory::Subtitle::File);
+  }
+  return 0;
+}
+#endif
 
 // Encoding and placing a screenshot happens after the command returns.
 int checkScreenshot() {
@@ -296,7 +566,13 @@ int main(int argc, char **argv) {
   {
     QCoreApplication app(argc, argv);
     result = checkRunState();
+    if (result == 0) result = checkToggle();
+    if (result == 0) result = checkOpenDuringSwitch();
+    if (result == 0) result = checkOutputDevice();
     if (result == 0) result = checkSidecarDiscovery();
+#if !defined(Q_OS_WIN)
+    if (result == 0) result = checkStalledInventory();
+#endif
     if (result == 0) result = checkScreenshot();
     std::cerr << "step: destroy QCoreApplication\n";
   }

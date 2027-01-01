@@ -70,8 +70,13 @@ std::uint64_t PlayerController::audioTrackNativeId(int index) const {
              : 0;
 }
 
+bool PlayerController::audioTrackSwitching() const {
+  const auto *opening = std::get_if<MediaOpening>(&media_phase_);
+  const auto *loaded = std::get_if<MediaLoaded>(&media_phase_);
+  return (opening && opening->audio_switch) || (loaded && loaded->audio_switch);
+}
+
 void PlayerController::resetAudioTracksForMediaChange() {
-  audio_switch_.reset();
   clearTrackSwitchPicture();
   const auto file = localFile(source_);
   // Read for every local file, whichever route ends up playing it: the
@@ -180,9 +185,9 @@ void PlayerController::refreshAudioTracks() {
         next[i].nativeId = file[i].nativeId;
     // The native route refused the switched-to track and handed the file
     // to mpv. Confirm the track requested in the loadfile options.
-    if (audio_switch_ && !next.empty()) {
-      const AudioSwitch wanted = *audio_switch_;
-      audio_switch_.reset();
+    auto *loaded = std::get_if<MediaLoaded>(&media_phase_);
+    if (loaded && loaded->audio_switch && !next.empty()) {
+      const AudioSwitch wanted = *std::exchange(loaded->audio_switch, std::nullopt);
       clearTrackSwitchPicture();
       if (wanted.index < 0) {
         // An output device re-open: mpv keeps its own track choice.
@@ -220,7 +225,7 @@ void PlayerController::refreshAudioTracks() {
 void PlayerController::selectAudioTrack(int index) {
   const auto done = [this] { emit activeAudioTrackChanged(); };
   if (!hasMedia() || index < 0 || index >= static_cast<int>(audio_tracks_.size()) ||
-      index == active_audio_track_ || audio_switch_)
+      index == active_audio_track_ || audioTrackSwitching())
     return done(); // re-syncs a menu item that flipped its own check mark
   initial_audio_choice_ = false;
   const AudioTrackEntry &entry = audio_tracks_[static_cast<std::size_t>(index)];
@@ -255,18 +260,16 @@ bool PlayerController::reopenNative(int index, std::uint64_t nativeId) {
   if (!native_->open(source_, at, wanted.paused,
                      nativeId != 0 ? std::optional(nativeId) : std::nullopt))
     return false;
-  session_output_ = native_output_;
   // The new session starts paused whatever was asked of it: until it reports
   // that state, a seek or another re-open goes by the request, as in open().
   requested_paused_ = wanted.paused;
-  audio_switch_ = wanted;
   if (!picture.isNull()) {
     const auto key = quint64(reinterpret_cast<quintptr>(this));
     SubtitleBitmapStore::instance().publish(key, picture);
     track_switch_picture_ = SubtitleBitmapProvider::urlFor(key, ++track_switch_serial_);
     emit trackSwitchPictureChanged();
   }
-  setMediaPhase(MediaOpening{source_});
+  setMediaPhase(MediaOpening{source_, wanted});
   return true;
 }
 
@@ -280,22 +283,20 @@ void PlayerController::clearTrackSwitchPicture() {
 void PlayerController::setAudioOutput(const QString &mpvDevice, std::uint32_t nativeDevice) {
   mpv_audio_device_ = mpvDevice;
   native_output_ = {nativeDevice, mpvDevice != QLatin1String("auto")};
-  if (native_)
-    native_->setAudioOutputDevice(native_output_.pinned ? nativeDevice : 0);
   if (engineReady())
     static_cast<void>(mpv_.setPlaybackProperty("audio-device", mpvDevice.toUtf8().constData()));
-  if (nativeRouteActive() && hasMedia() && !loading() && !audio_switch_ &&
-      session_output_ != native_output_ &&
+  if (nativeRouteActive() && hasMedia() && !loading() && !audioTrackSwitching() &&
+      native_->sessionOutput() != native_output_ &&
       !reopenNative(active_audio_track_, audioTrackNativeId(active_audio_track_)))
     setLastNotice(QStringLiteral("The new output device applies from the next file."));
 }
 
 // The re-open landed natively: did the session take the track?
 void PlayerController::finishNativeAudioSwitch() {
-  if (!audio_switch_ || !nativeRouteActive())
+  auto *loaded = std::get_if<MediaLoaded>(&media_phase_);
+  if (!loaded || !loaded->audio_switch || !nativeRouteActive())
     return; // not ours, or mpv got the file (refreshAudioTracks finishes it)
-  const AudioSwitch wanted = *audio_switch_;
-  audio_switch_.reset();
+  const AudioSwitch wanted = *std::exchange(loaded->audio_switch, std::nullopt);
   const auto descriptor = native_->mediaDescriptor();
   const bool taken = wanted.nativeId == 0 || (descriptor && descriptor->selectedAudio &&
                                               *descriptor->selectedAudio == wanted.nativeId);
@@ -437,7 +438,8 @@ void PlayerController::noteFileMemoryChange() {
   // default it would otherwise record is exactly what restoring replaces.
   // A pending memory for a DIFFERENT file is the next open restoring its
   // volume/speed while source_ still names this one: never file it here.
-  if (!hasMedia() || loading() || audio_switch_ || !source_.isLocalFile() ||
+  if (!hasMedia() || loading() || audioTrackSwitching() || reading_subtitles_ ||
+      !source_.isLocalFile() ||
       (pending_memory_ && (pending_memory_->key != memoryKey(source_) ||
                            pending_memory_->audio || pending_memory_->subtitle)))
     return;

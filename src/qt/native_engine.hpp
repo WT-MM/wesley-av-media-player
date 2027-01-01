@@ -85,10 +85,10 @@ public:
   // The native route's audio track inventory reader (a stateless function,
   // safe on any thread); null when this build cannot list tracks.
   [[nodiscard]] virtual AudioTrackProbe audioTrackProbe() const noexcept = 0;
-  // The CoreAudio device every native session opened from now on binds its
-  // output to (0: the system default output). Process-wide; a session
-  // already running keeps its device.
-  virtual void setAudioOutputDevice(std::uint32_t device) noexcept = 0;
+  // The output device the current native session took when it was prepared
+  // (PlayerController::nativeOutput() at that moment) and keeps.
+  using OutputDevice = ::wam::media::native_playback::OutputDevice;
+  [[nodiscard]] virtual OutputDevice sessionOutput() const noexcept = 0;
   virtual void attachSurface(MpvVideoItem *item) noexcept = 0;
   virtual void detachSurface(MpvVideoItem *item) noexcept = 0;
 

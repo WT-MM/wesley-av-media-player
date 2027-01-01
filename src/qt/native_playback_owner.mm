@@ -435,15 +435,12 @@ NativePlaybackOwner::preparationFor(native_protocol::SourceKey sourceKey) {
   return Preparation{record->localPath, *record->initialPosition,
       macos::NativeMediaSessionPresentationFactory{this, &NativePlaybackOwner::createPresentation},
       controller_.captionFeed(), static_cast<float>(controller_.volume()), controller_.muted(),
-      record->sourceClass == PlaybackSourceClass::BufferedLocal, record->preferredAudio};
+      record->sourceClass == PlaybackSourceClass::BufferedLocal, record->preferredAudio,
+      controller_.nativeOutput()};
 }
 
 AudioTrackProbe NativePlaybackOwner::audioTrackProbe() const noexcept {
   return &probeNativeAudioTracks;
-}
-
-void NativePlaybackOwner::setAudioOutputDevice(std::uint32_t device) noexcept {
-  macos::NativeEmbeddingSupport::setAudioOutputDevice(device);
 }
 
 std::optional<playback_router::Transition>
