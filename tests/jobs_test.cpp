@@ -140,6 +140,9 @@ int main(int argc, char** argv) {
              // The release's FFmpeg has no other decoder for it.
              described("av1 (Main) (av01 / 0x1), yuv420p(tv, progressive), 9x9").gpu,
          "so do HEVC, VP9 and AV1");
+  expect(described("av1 (Main), yuv420p, 9x9").gpu_only &&
+             !described("av1 (libdav1d) (Main), yuv420p, 9x9").gpu_only && !wide.gpu_only,
+         "AV1 has to, where FFmpeg has no decoder of its own for it");
   for (const char* other :
        {"hevc (Main 10) (hvc1 / 0x1), yuv420p10le(tv, bt2020nc/bt2020/smpte2084, progressive), 9x9",
         "h264 (High 4:2:2), yuv422p(tv, progressive), 9x9", "h264 (High), yuvj420p(pc, progressive), 9x9",
@@ -243,7 +246,9 @@ int main(int argc, char** argv) {
         "-t", "3", "-map_chapters", "-1",
 #ifdef __APPLE__
         "-c:v", "h264_videotoolbox", "-allow_sw", "1",
-        "-q:v", "65", "-g", "48", "-pix_fmt", "yuv420p",
+        "-q:v", "65", "-g", "100000", "-force_key_frames",
+        "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+1)*gte(n,prev_forced_n+12))",
+        "-pix_fmt", "yuv420p",
 #else
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
         "-pix_fmt", "yuv420p",
@@ -303,7 +308,7 @@ int main(int argc, char** argv) {
     mkv.format = ExportFormat::MkvCopy;
     for (const auto& command : {process, hevc_command, wam::buildExportProcess("ffmpeg", mkv)})
       expect(!contains(command, "-realtime"), "no export is held to real time");
-    expect(contains(hevc_command, "48"), "HEVC keyframes are two seconds of film apart");
+    expect(contains(hevc_command, "-force_key_frames"), "HEVC has a keyframe a second too");
 
     // VP9 needs -b:v 0 or the CRF is ignored and libvpx uses a very low
     // default bitrate instead.

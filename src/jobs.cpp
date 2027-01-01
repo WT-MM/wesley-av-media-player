@@ -721,6 +721,7 @@ ExportSource parseExportSource(const std::string& printed) {
                (says(", yuv420p(") || says(", yuv420p,")) &&
                !says("yuv420p(pc") && !says("top first") &&
                !says("bottom first") && !says("coded first");
+  source.gpu_only = codec == "av1" && !says("av1 (lib");
   if (const auto at = video.rfind("SAR "); at != std::string::npos)
     std::sscanf(video.c_str() + at, "SAR %d:%d", &source.pixel_width,
                 &source.pixel_height);
@@ -898,9 +899,11 @@ std::string pictureRetime(double lead, double speed) {
 constexpr char kNeverQuiteSilent[] = ",dcshift=shift=0.00001";
 
 // VideoToolbox takes -realtime 1 as leave to run at a third of its speed. Without
-// it files are 4 to 17% larger. FFmpeg's own interval is 12 pictures; a longer one
-// wins that back and more, and for film keyframes are still two seconds apart.
-constexpr char kKeyframeInterval[] = "48";
+// it files are 4 to 17% larger. FFmpeg asks for a keyframe every 12 pictures; one a
+// second wins that back and more. A copy to MKV can only start at a keyframe, so
+// they stay that close, but no closer than 12 pictures in a slow slide show.
+constexpr char kKeyframes[] =
+    "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+1)*gte(n,prev_forced_n+12))";
 
 // The Opus encoder takes these layouts and refuses others with as many
 // channels, such as the 5.1(side) every AC-3 film has.
@@ -1108,7 +1111,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   switch (o.format) {
     case ExportFormat::Mp4Hevc:
       args.insert(args.end(), {"-c:v", "hevc_videotoolbox", "-allow_sw", "1",
-                               "-q:v", "65", "-g", kKeyframeInterval,
+                               "-q:v", "65", "-g", "100000",
+                               "-force_key_frames", kKeyframes,
                                "-pix_fmt", pixels,
                                // Apple's players refuse the `hev1` sample
                                // entry FFmpeg writes by default; `hvc1` is the
@@ -1130,7 +1134,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
       // an MKV RE-ENCODE. Same video settings as the default preset; Matroska
       // takes AAC happily and has no faststart concept.
       args.insert(args.end(), {"-c:v", "h264_videotoolbox", "-allow_sw", "1",
-                               "-q:v", "65", "-g", kKeyframeInterval,
+                               "-q:v", "65", "-g", "100000",
+                               "-force_key_frames", kKeyframes,
                                "-pix_fmt", pixels});
       args.insert(args.end(), {"-c:a", "aac", "-b:a", "192k"});
       break;
@@ -1141,7 +1146,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
       // VideoToolbox permits software encoding too, keeping both preferences
       // available with the LGPL macOS media closure.
       args.insert(args.end(), {"-c:v", "h264_videotoolbox", "-allow_sw", "1",
-                               "-q:v", "65", "-g", kKeyframeInterval,
+                               "-q:v", "65", "-g", "100000",
+                               "-force_key_frames", kKeyframes,
                                "-pix_fmt", pixels});
 #else
       args.insert(args.end(), {"-c:v", "libx264", "-preset", "veryfast",
@@ -1685,6 +1691,10 @@ int runExport(const detail::CancellationFlag& cancellation,
     runProcessCommand(cancellation, inspectExportProcess(ffmpeg, options),
                       &printed);
     source = parseExportSource(printed);
+    // VideoToolbox decodes one picture at a time: on an M3 Max 190 a second at
+    // 4K, 360 at 1080p. At speed most of them are dropped, and FFmpeg's decoder
+    // on all cores gets through them sooner.
+    if (options.speed > 2.0 && !source.gpu_only) source.gpu = false;
     if (source.gpu && source.turned && encodesOnGpu(options)) {
       std::string header;
       runProcessCommand(cancellation, storedTurnProcess(ffmpeg, options), &header);

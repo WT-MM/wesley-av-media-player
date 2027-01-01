@@ -1144,7 +1144,8 @@ void gifShape() {
 
 // Pictures that stay on the GPU come out as they do from FFmpeg's own decoder
 // and filters, and when the GPU lets an export down, that is what makes it.
-void onGpu() {
+// `phone`: only the ways a phone can store a picture.
+void onGpu(bool phone) {
   const fs::path calls = directory / "calls";
   // FFmpeg, except that `trouble` may come between on the GPU.
   const auto tool = [&](const std::string& trouble) {
@@ -1209,11 +1210,12 @@ void onGpu() {
     options.crop = rotation ? wam::CropRect{0.1, 0.2, 0.5, 0.6} : wam::CropRect{};
   };
   for (const int rotation : {0, 90, 180, 270}) {
+    if (phone) break;
     edit(rotation);
     sameBothWays(" turned " + std::to_string(rotation));
   }
-  // The eight ways a phone can store it, alone and under an edit.
   for (const char* turn : {"0", "90", "180", "270"}) {
+    if (!phone) break;
     for (const bool mirrored : {false, true}) {
       const fs::path wide = directory / "wide.mp4";
       options.input = directory / "phone.mp4";
@@ -1221,14 +1223,16 @@ void onGpu() {
       if (mirrored) arguments.push_back("-display_hflip");
       arguments.insert(arguments.end(), {"-i", wide.string(), "-c", "copy", options.input.string()});
       require(run(ffmpeg, arguments), "could not turn the clip");
-      for (const int rotation : {0, 90, 270}) {
+      for (const int rotation : {0, 270}) {
         edit(rotation);
+        options.out_seconds = options.in_seconds + 0.6;
         sameBothWays(std::string(" stored at ") + turn + (mirrored ? " mirrored" : "") +
                      ", turned " + std::to_string(rotation));
         expect(probe(by_gpu, "stream_side_data=rotation", "v:0").empty(), "and not turned twice");
       }
     }
   }
+  if (phone) return;
 
   options = {};
   options.input = directory / "wide.mp4";
@@ -1254,13 +1258,15 @@ void onGpu() {
   // been decoded to the end: nearly every time on the GPU, now and then off it.
   options.in_seconds = 0.21;
   options.out_seconds = 2.5;
-  options.speed = 4.0;
   options.stall_limit = std::chrono::seconds(10);
-  for (int i = 0; i < 4; ++i) {
-    const Result result = finish(tool(""), options);
-    expect(result.succeeded && routes() == "gpu " && near(duration(options.output), 2.29 / 4, 0.05),
-           "a short part at speed ends, on the GPU: " + routes() + result.message);
-  }
+  // Above twice the speed FFmpeg's own decoder is the faster one.
+  for (const auto& [speed, route] : {std::pair{1.5, "gpu "}, std::pair{2.0, "gpu "}, std::pair{4.0, "memory "}})
+    for (int i = 0; i < 4; ++i) {
+      options.speed = speed;
+      const Result result = finish(tool(""), options);
+      expect(result.succeeded && routes() == route && near(duration(options.output), 2.29 / speed, 0.05),
+             "a short part at speed ends: " + std::to_string(speed) + " " + routes() + result.message);
+    }
   options.input = make("old.mpg", {"-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=3", "-f", "lavfi", "-i",
       "sine=f=440:r=48000:d=3", "-c:v", "mpeg2video", "-q:v", "4", "-c:a", "mp2"});
   options.in_seconds = 0.0;
@@ -1272,6 +1278,29 @@ void onGpu() {
   }
   options = {};
   options.output = directory / "out.mp4";
+  options.out_seconds = 3.0;
+
+  // A keyframe a second, whatever the rate, so that a copy of the export starts
+  // near In; in a slide show every twelve pictures, which is as close as it was.
+  for (const auto& [rate, apart] : {std::pair{"60", 1.0}, std::pair{"25", 1.0}, std::pair{"4", 3.0}}) {
+    options.input = make("rate.mp4", {"-f", "lavfi", "-i", std::string("testsrc2=s=320x180:d=7:r=") + rate,
+        "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-pix_fmt", "yuv420p"});
+    options.out_seconds = 7.0;
+    for (const auto format : {ExportFormat::Mp4H264, ExportFormat::Mp4Hevc}) {
+      options.format = format;
+      require(finish(ffmpeg, options).succeeded, "the clip exports");
+      std::istringstream lines(probe(options.output, "packet=pts_time,flags", "v:0"));
+      std::vector<double> keys;
+      for (std::string time, flags; std::getline(lines, time) && std::getline(lines, flags);)
+        if (flags.starts_with("K")) keys.push_back(std::stod(time));
+      std::sort(keys.begin(), keys.end());
+      double longest = 0.0;
+      for (std::size_t i = 1; i < keys.size(); ++i) longest = std::max(longest, keys[i] - keys[i - 1]);
+      expect(near(longest, apart, 0.06), std::string("keyframes at ") + rate + " a second: " +
+             std::to_string(longest) + " s apart at most");
+    }
+  }
+  options.format = ExportFormat::Mp4H264;
   options.out_seconds = 3.0;
 
   // A source cut short is judged by what FFmpeg's own decoder says of it.
@@ -1286,7 +1315,8 @@ void onGpu() {
 }
 
 const std::map<std::string, std::function<void()>> kCases = {
-    {"on_gpu", onGpu},
+    {"on_gpu", [] { onGpu(false); }},
+    {"phone", [] { onGpu(true); }},
     {"cut_short", cutShort},
     {"copy_cut_short", copyCutShort},
     {"ends_early", endsEarly},

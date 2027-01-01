@@ -235,6 +235,8 @@ struct ExportSource {
   // encoder and that comes out as it does from FFmpeg's own decoder and
   // filters: 8-bit 4:2:0, limited range and not interlaced.
   bool gpu = false;
+  // No other decoder in this FFmpeg: the release has none for AV1.
+  bool gpu_only = false;
   // Whether the file says to turn or mirror the picture, as phones do, and how.
   // FFmpeg does that in memory but not on the GPU.
   bool turned = false;
