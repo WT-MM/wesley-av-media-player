@@ -78,6 +78,11 @@ struct FileIdentity {
   [[nodiscard]] static std::optional<FileIdentity> of(int descriptor) noexcept;
 
   friend bool operator==(const FileIdentity&, const FileIdentity&) = default;
+
+  // The same file, as a recorder leaves it that has only added to its end.
+  [[nodiscard]] bool grownFrom(const FileIdentity& earlier) const noexcept {
+    return device == earlier.device && inode == earlier.inode && size >= earlier.size;
+  }
 };
 
 // pread-backed reader over one retained descriptor.

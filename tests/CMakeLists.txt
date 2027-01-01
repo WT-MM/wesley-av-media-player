@@ -153,6 +153,10 @@ if(TARGET wam_native_core)
   target_link_libraries(wam_matroska_ebml_test PRIVATE wam_native_core)
   add_test(NAME matroska_ebml COMMAND wam_matroska_ebml_test)
 
+  add_executable(wam_fragmented_mp4_test fragmented_mp4_test.cpp)
+  target_link_libraries(wam_fragmented_mp4_test PRIVATE wam_native_core)
+  add_test(NAME fragmented_mp4 COMMAND wam_fragmented_mp4_test)
+
   add_executable(wam_subtitle_text_test
     subtitle_text_test.cpp)
   target_link_libraries(wam_subtitle_text_test PRIVATE wam_native_core)
@@ -423,6 +427,7 @@ if(TARGET wam_native_core)
   foreach(WAM_NATIVE_CORE_TEST_TARGET IN ITEMS
       wam_matroska_aac_test
       wam_matroska_ebml_test
+      wam_fragmented_mp4_test
       wam_subtitle_text_test
       wam_embedded_captions_test
       wam_subtitle_bitmap_test
@@ -457,6 +462,7 @@ if(TARGET wam_native_core)
   set_tests_properties(
     matroska_aac
     matroska_ebml
+    fragmented_mp4
     subtitle_text
     embedded_captions
     subtitle_bitmap
@@ -1848,6 +1854,33 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
   add_test(NAME libavformat_matroska_chapters_refusal COMMAND wam_libavformat_source_test "${WAM_MIXED_FIXTURES}/chapters.mkv" "LibavformatPresentationMetadataUnsupported")
   set_tests_properties(libavformat_mixed_routed libavformat_mixed_reads libavformat_opus_mode_refusal libavformat_hev1_chapters_routed
     libavformat_matroska_chapters_refusal PROPERTIES FIXTURES_REQUIRED mixed_media TIMEOUT 30)
+
+  # The reader of fragment tables against libavformat, packet by packet.
+  add_executable(wam_fragmented_mp4_differential_test fragmented_mp4_differential_test.cpp)
+  target_link_libraries(wam_fragmented_mp4_differential_test PRIVATE wam_avcodec_worker)
+  set(WAM_FRAGMENTED_FIXTURES "${PROJECT_BINARY_DIR}/test-media/fragmented-mp4")
+  add_test(NAME fragmented_mp4_fixtures COMMAND "${Python3_EXECUTABLE}"
+    "${PROJECT_SOURCE_DIR}/tests/fragmented_mp4_fixtures.py" --root "${WAM_FRAGMENTED_FIXTURES}"
+    --ffmpeg "${WAM_TEST_FFMPEG}")
+  set_tests_properties(fragmented_mp4_fixtures PROPERTIES FIXTURES_SETUP fragmented_mp4 TIMEOUT 120)
+  foreach(specimen plain.mp4 moof-base.mp4 moof-base-one-track-a-moof.mp4 b-frames.mp4 negative-offsets.mp4
+      cmaf.mp4 dash.mp4 faststart.mp4 half-second.mp4 tenth-second.mp4 one-moof.mp4 open-gop.mp4 late-moov.mp4
+      late-audio.mp4 cd-rate.mp4 surround.mp4 hevc.mp4 mpeg4.mp4 sound-only.m4a picture-only.mp4
+      cut-in-moof.mp4 cut-in-mdat.mp4 whole-moov-first.mp4 whole-implicit-offset.mp4
+      whole-encrypted.mp4 whole-no-durations.mp4 whole-opus.mp4 whole-no-tfdt.mp4)
+    set(expected tables)
+    if(specimen MATCHES "^whole-")
+      set(expected whole)
+    endif()
+    add_test(NAME fragmented_mp4_${specimen} COMMAND wam_fragmented_mp4_differential_test
+      "${WAM_FRAGMENTED_FIXTURES}/${specimen}" ${expected})
+    set_tests_properties(fragmented_mp4_${specimen} PROPERTIES FIXTURES_REQUIRED fragmented_mp4 TIMEOUT 30)
+  endforeach()
+  foreach(specimen plain.mp4 negative-offsets.mp4 half-second.mp4)
+    add_test(NAME fragmented_mp4_damaged_${specimen} COMMAND wam_fragmented_mp4_differential_test
+      "${WAM_FRAGMENTED_FIXTURES}/${specimen}" damaged 60)
+    set_tests_properties(fragmented_mp4_damaged_${specimen} PROPERTIES FIXTURES_REQUIRED fragmented_mp4 TIMEOUT 60)
+  endforeach()
 
   add_executable(wam_libavformat_aac_oracle libavformat_aac_oracle.mm)
   target_compile_options(wam_libavformat_aac_oracle PRIVATE -fobjc-arc)

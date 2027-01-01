@@ -394,6 +394,8 @@ def main():
                 put("track_inventory", name, data)
             elif group == "chapters":
                 put("chapters", name, data)
+            if "frag" in name:
+                put("fragmented_mp4", name, data)
             if group in ("ts", "tracks"):
                 put("track_inventory", name, data)
 

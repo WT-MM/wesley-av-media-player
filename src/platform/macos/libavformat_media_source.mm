@@ -65,6 +65,21 @@ public:
   // ASF states presentation times only; see NextPacketDuration.
   bool videoDurationFromNextPacket{};
   MediaTime videoEnd{};
+  // A fragmented MP4 whose tables the scan could read.
+  std::unique_ptr<const LibavformatCursor::Fragments> fragments;
+  // Whether this file is still the one that was scanned.
+  bool describes(const FileIdentity &now) const noexcept {
+    return now == identity || (fragments && now.grownFrom(identity));
+  }
+  // Opens `cursor` for one of this file's streams.
+  bool openCursor(LibavformatCursor &cursor, unsigned stream, CancellationToken cancellation,
+                  std::string &error) const {
+    if (fragments ? !cursor.open(localPath(), cancellation, *fragments, stream, error)
+                  : !cursor.open(localPath(), cancellation, error))
+      return false;
+    cursor.keepOnly(stream);
+    return true;
+  }
 };
 // ASF stamps each packet with its presentation time and states no duration
 // (the one libavformat reports is its own frame-rate estimate, absent on the
@@ -521,8 +536,8 @@ struct LibavformatMediaSource::Impl final
   std::shared_ptr<Context> scan(const std::filesystem::path &path,
                                 const MediaSourceOpenOptions &options,
                                 std::string &error, MediaRefusalClass &refusal,
-                                OpenTelemetry &t) {
-  if (!reader->cursor.open(path, cancellation(), error, &refusal))
+                                OpenTelemetry &t, bool tables) {
+  if (!reader->cursor.open(path, cancellation(), error, &refusal, tables))
     return nullptr;
   t.cursorOpened = Clock::now();
   auto descriptor = std::make_shared<MediaSourceDescriptor>();
@@ -646,7 +661,7 @@ struct LibavformatMediaSource::Impl final
   std::optional<MediaTime> aacProvedEnd;
   std::optional<LibavformatAacEdit> aacEditEnd;
   t.scanStarted = Clock::now();
-  reader->cursor.keepOnly(*video, audio);
+  reader->cursor.beginScan(*video, audio);
   for (std::size_t packets = 0;; ++packets) {
     if (packets == kMaximumAudioIndexScanPackets || bytes > 16ULL * 1024 * 1024 * 1024) {
       error = "LibavformatIndexScanLimit";
@@ -679,14 +694,15 @@ struct LibavformatMediaSource::Impl final
       lastVideo = packet.pts;
       packet.duration = {0, packet.pts.timescale};
     }
-    if (packet.bytes.size() > (isAudio
+    if (packet.size > (isAudio
                                    ? options.limits.maximumAudioSampleBytes
                                    : options.limits.maximumVideoSampleBytes)) {
       error = "LibavformatSampleLimit";
       return nullptr;
     }
     if(isAudio) {
-      if (audioTrack.codec == MediaCodec::Aac) {
+      if (audioTrack.codec == MediaCodec::Aac && (!audioPackets || aacSbrCheck.pending())) {
+        if (!reader->cursor.load(packet, error)) return nullptr;
         if (const char* refusal = aacSbrCheck.add(packet.bytes)) {
           error = refusal; return nullptr;
         }
@@ -870,13 +886,16 @@ struct LibavformatMediaSource::Impl final
   if(audio) { audioTrack.duration=audioEnd;descriptor->tracks.push_back(std::move(audioTrack)); }
   if(!validateMediaSourceDescriptor(*descriptor,options.limits,&error))return nullptr;
   for(const auto& selected:descriptor->tracks)if(!reader->initialize(selected,error))return nullptr;
+  context->fragments = reader->cursor.takeFragments();
+  // Done with libavformat, if the tables were enough.
+  if(!context->fragments)reader->cursor.keepOnly(*video);
+  else if(!context->openCursor(reader->cursor,*video,cancellation(),error) ||
+          !context->describes(reader->cursor.identity()))return nullptr;
   if(audio && !audioOnly) {
     reader->audioCursor=std::make_unique<LibavformatCursor>();
-    if(!reader->audioCursor->open(path,cancellation(),error) ||
-       reader->audioCursor->identity()!=context->identity)return nullptr;
-    reader->audioCursor->keepOnly(*audio);
+    if(!context->openCursor(*reader->audioCursor,*audio,cancellation(),error) ||
+       !context->describes(reader->audioCursor->identity()))return nullptr;
   }
-  reader->cursor.keepOnly(*video);
     return context;
   }
   // Positions the audio lane a bounded preroll before the target rather than
@@ -1078,9 +1097,14 @@ struct LibavformatMediaSource::Impl final
     };
     std::shared_ptr<const Context> context = existingContext;
     if (context == nullptr) {
-      reader = std::make_unique<PacketReader>();
-      context = scan(requestedPath, requestedOptions, started.error,
-                     started.refusal, t);
+      for (const bool tables : {true, false}) {
+        reader = std::make_unique<PacketReader>();
+        context = scan(requestedPath, requestedOptions, started.error,
+                       started.refusal, t, tables);
+        if (context != nullptr || !reader->cursor.needsLibavformat()) break;
+        started.error.clear();
+        t.bytes = 0;
+      }
       if (context == nullptr) return fail();
     } else if (reader == nullptr) {
       started.error = "LibavformatReaderUnavailable";
@@ -1172,8 +1196,8 @@ public:
     try {
       reader_ = std::make_unique<PacketReader>();
       ++facts_.backend.readersCreated;
-      if (!reader_->cursor.open(
-              context_->localPath(),
+      if (!context_->openCursor(
+              reader_->cursor, context_->selectedStream,
               CancellationToken{
                   this,
                   [](const void *value) noexcept {
@@ -1186,13 +1210,12 @@ public:
         retireActive();
         return out;
       }
-      if (reader_->cursor.identity() != context_->identity) {
+      if (!context_->describes(reader_->cursor.identity())) {
         out.status = NativePreviewStatus::Failed;
         out.error = "LibavformatFileChanged";
         retireActive();
         return out;
       }
-      reader_->cursor.keepOnly(context_->selectedStream);
       out.actualDecodeStart = preceding(*context_, request.target);
       if (!reader_->cursor.seek(context_->selectedStream, out.actualDecodeStart,
                                 out.error)) {
