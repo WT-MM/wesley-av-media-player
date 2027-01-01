@@ -96,6 +96,10 @@ class StableFileReader final : public SeekableByteReader {
   StableFileReader(const StableFileReader&) = delete;
   StableFileReader& operator=(const StableFileReader&) = delete;
 
+  // From now on a file that has only grown is unchanged too: one that somebody
+  // is still writing. What is added stays out of reach.
+  void mayGrow() noexcept { mayGrow_ = true; }
+
   [[nodiscard]] std::uint64_t size() const noexcept override {
     return identity_.size;
   }
@@ -103,9 +107,6 @@ class StableFileReader final : public SeekableByteReader {
                             std::span<std::byte> destination) noexcept override;
   // True while the descriptor keeps the FileIdentity it had at open.
   [[nodiscard]] bool unchanged() const noexcept;
-  // From now on a file that has only grown is unchanged too: one that somebody
-  // is still writing. What is added stays out of reach.
-  void mayGrow() noexcept { mayGrow_ = true; }
 
  private:
   StableFileReader(int descriptor, FileIdentity identity) noexcept
