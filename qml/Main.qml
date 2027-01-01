@@ -314,6 +314,14 @@ ApplicationWindow {
     title: controller.hasMedia && controller.mediaTitle.length > 0 ? controller.mediaTitle + " — WAM" : "WAM"
     color: "transparent"
 
+    // Inherited by Qt's own controls: the small menus and the dialogs.
+    font: controlText.font
+    AppText {
+        id: controlText
+        visible: false
+        shown: true
+    }
+
     // Native titlebar and window controls remain native. Content paints beneath them.
     // Qt ignores these hints on platforms that do not implement an expanded client area.
     flags: Qt.Window | Qt.WindowTitleHint | Qt.WindowSystemMenuHint | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
@@ -1315,6 +1323,8 @@ ApplicationWindow {
             header: Label {
                 text: errorDialog.title
                 font.bold: true
+                // Bold's own axes, or it takes the window font's (see AppText).
+                font.variableAxes: ({ "wght": 700, "wdth": 100 })
                 padding: 12
                 bottomPadding: 0
                 wrapMode: Text.Wrap

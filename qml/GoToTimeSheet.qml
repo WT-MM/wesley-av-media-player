@@ -116,6 +116,7 @@ FocusScope {
         AppText {
             id: fieldText
             visible: false
+            shown: sheet.shown
             font.pixelSize: 14
         }
 
