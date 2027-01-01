@@ -460,7 +460,8 @@ struct MpegTsMediaSource::Impl final
     resetAudioFacts();
     audioChannels = 0;
     audioNextFrame.reset();
-    aacSbrCheckArmed = false;
+    aacSbrCheckArmed = this->warm;
+    aacSbrCheck = {};
     audioCarry.clear();
     audioCodec = MediaCodec::Unknown;
     latmConfig = nullptr;

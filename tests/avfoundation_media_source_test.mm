@@ -1,6 +1,7 @@
 #include "platform/macos/avfoundation_media_source.hpp"
 #include "platform/macos/avfoundation_media_support.hpp"
 
+#include "media/codec/aac.hpp"
 #include "platform/macos/core_media_codec_facts.hpp"
 
 #import <AudioToolbox/AudioToolbox.h>
@@ -3403,6 +3404,31 @@ void testSeekKeepsOffsetAudioTail(const char* path) {
   EXPECT(seekPackets == coldPackets);
 }
 
+// The implicit-SBR question loads and unloads the private FFmpeg, 50 to 60
+// million instructions. It is asked at open, and a seek does not ask again.
+void testSeekDoesNotAskForSbrAgain(const char* path) {
+  static unsigned asked;
+  asked = 0;
+  AVFoundationMediaSource source;
+  codec::installAacSbrDetector(
+      [](std::span<const std::byte>, std::span<const std::span<const std::byte>>) {
+        ++asked;
+        return codec::AacSbrDetection::Absent;
+      });
+  REQUIRE(source.armOperation(1));
+  const auto opened = source.openLocalFile(path, options(), 1);
+  REQUIRE_DETAIL(opened.status == MediaSourceOpenStatus::Ready, opened.error);
+  EXPECT(asked != 0);
+  asked = 0;
+  for (MediaGeneration generation = 2; generation != 5; ++generation) {
+    REQUIRE(source.armOperation(generation));
+    const auto sought = source.seek(
+        {generation, {static_cast<std::int64_t>(generation), 4}, MediaSeekMode::Accurate});
+    REQUIRE_DETAIL(sought.accepted, sought.error);
+  }
+  EXPECT(asked == 0);
+}
+
 void testRealDeferredFirstReadTiming(const std::filesystem::path& path) {
   AVFoundationMediaSource source;
   expect(source.armOperation(89), "real timing fixture should arm");
@@ -4162,6 +4188,7 @@ int main(int argc, char** argv) {
   @autoreleasepool {
     if (argc == 3 && std::string(argv[1]) == "--seek-audio-tail") {
       testSeekKeepsOffsetAudioTail(argv[2]);
+      testSeekDoesNotAskForSbrAgain(argv[2]);
       return failures ? 1 : 0;
     }
     if (argc == 3 && std::string(argv[1]) == "--cancel-only") {

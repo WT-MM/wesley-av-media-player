@@ -566,8 +566,8 @@ constexpr double kMaximumStagedAudioSeconds = 0.256;
 }
 
 // CoreMedia cannot see IMPLICIT SBR (an AAC-LC configuration at the core
-// rate): it reports and decodes the LC core. The admission head's first access
-// units are checked instead (AacImplicitSbrCheck).
+// rate): it reports and decodes the LC core. The first access units of the open
+// are checked instead (AacImplicitSbrCheck); SBR is in every unit or in none.
 [[nodiscard]] const char* implicitSbrRefusal(CMSampleBufferRef sample,
                                              std::uint32_t coreRate,
                                              std::uint32_t channels) {
@@ -3320,7 +3320,7 @@ struct AVFoundationMediaSource::Impl final
         }
         continue;
       }
-      if (admission && !video) {
+      if (admission && !video && !warm) {
         const auto* track = media::findMediaTrack(*descriptor, *selected);
         if (track && track->codec == MediaCodec::Aac && track->audio) {
           if (const char* refusal = implicitSbrRefusal(

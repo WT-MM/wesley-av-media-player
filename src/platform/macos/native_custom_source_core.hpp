@@ -144,6 +144,9 @@ class NativeSourceCore {
   media::MediaSeekMode seekMode{media::MediaSeekMode::Accurate};
   std::variant<Closed, Open, OpenFailed> phase;
   media::MediaGeneration generation{0};
+  // This generation is a seek in a file already open. What its open proved of
+  // the selected tracks' coding (implicit SBR) is not asked again.
+  bool warm{false};
   // An armed operation not yet consumed by open or seek.
   std::optional<media::MediaGeneration> armedGeneration;
   // Audio tracks the session refused during this cold open; cleared by arm().
@@ -465,6 +468,7 @@ class NativeSourceCore {
         target = requestedOptions.initialPosition->target;
         mode = requestedOptions.initialPosition->mode;
       }
+      warm = false;
       GenerationStart started =
           derived().begin(requestedPath, requestedOptions, requestedGeneration,
                           target, mode, nullptr);
@@ -521,6 +525,7 @@ class NativeSourceCore {
       }
       const auto priorDescriptor = descriptor;
       const auto priorContext = assetContext;
+      warm = true;
       GenerationStart started = derived().begin(
           path, options, request.generation,
           std::optional<media::MediaTime>{request.target}, request.mode,
