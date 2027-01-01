@@ -243,19 +243,6 @@ int verifyRuntime() {
   return 0;
 }
 
-#if defined(Q_OS_MACOS)
-// The controls are small and mostly still, so the CPU draws them: one GPU pass
-// of any kind, even clearing a tiny Metal layer, makes the driver hold 170 to
-// 400 MB for this process until about a second after the last one. Video does
-// not pass through Qt Quick on macOS at all.
-void drawInterfaceWithoutGpu() {
-  QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
-  // Large glyphs too come from the glyph cache. Filled as outlines, a two-line
-  // subtitle on a 4K window took 80 ms to draw instead of 3.
-  qputenv("QT_MAX_CACHED_GLYPH_SIZE", "1000");
-}
-#endif
-
 } // namespace
 
 static int runApplication(int argc, char *argv[]) {
@@ -263,11 +250,18 @@ static int runApplication(int argc, char *argv[]) {
   (void)wam::qt::NativeBenchmarkTelemetry::instance();
 #endif
   WAM_STARTUP_STAMP(MainEntered);
+
+  QSurfaceFormat format;
 #if defined(Q_OS_MACOS)
-  if (!qEnvironmentVariableIsSet("UI_RENDERER_OPENGL"))
-    drawInterfaceWithoutGpu();
-  else
-#endif
+  // The controls are small and mostly still, so the CPU draws them: one GPU pass
+  // of any kind makes the driver hold 170 to 400 MB for this process until about
+  // a second after the last one (docs/NATIVE_MACOS_VIDEO.md).
+  QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+  // Large glyphs too come from the glyph cache. Filled as outlines, a two-line
+  // subtitle on a 4K window took 80 ms to draw instead of 3.
+  qputenv("QT_MAX_CACHED_GLYPH_SIZE", "1000");
+  wam::macos::FramePacer::adopt(format);
+#else
   // libmpv's public high-performance render API is OpenGL. Keep Qt Quick on
   // the same device so video can render directly into the scene graph target,
   // without a full-frame intermediate texture or CPU readback.
@@ -302,18 +296,15 @@ static int runApplication(int argc, char *argv[]) {
   // were painted under their own buttons.
   qputenv("QSG_NO_DEPTH_BUFFER", "1");
 
-  QSurfaceFormat format;
   format.setRenderableType(QSurfaceFormat::OpenGL);
   format.setProfile(QSurfaceFormat::CoreProfile);
   format.setVersion(3, 2);
   format.setDepthBufferSize(0);
   format.setStencilBufferSize(0);
-  format.setAlphaBufferSize(8);
   format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
   format.setSwapInterval(1);
-#if defined(Q_OS_MACOS)
-  wam::macos::FramePacer::adopt(format);
 #endif
+  format.setAlphaBufferSize(8);
   QSurfaceFormat::setDefaultFormat(format);
 
   if (!wam::qt::loadTestSeams())
