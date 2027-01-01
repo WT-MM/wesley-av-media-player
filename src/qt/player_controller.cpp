@@ -2113,6 +2113,7 @@ int PlayerController::cycleAbLoop() {
 
 int PlayerController::adoptLoop(transport::AbLoop next) {
   ab_loop_ = next;
+  loop_restored_ = false;
   ab_previous_position_ = position_;
   applyMpvRepeat();
   emit abLoopChanged();
@@ -2175,8 +2176,16 @@ void PlayerController::clearAbLoop() {
   if (!ab_loop_.hasStart())
     return;
   ab_loop_ = {};
+  loop_restored_ = false;
   applyMpvRepeat();
   emit abLoopChanged();
+}
+
+void PlayerController::announceRestoredLoop() {
+  if (!loop_restored_ || position_ >= ab_loop_.b)
+    return;
+  loop_restored_ = false;
+  emit loopRestored();
 }
 
 void PlayerController::setRepeatsFile(bool repeats) {
@@ -3389,8 +3398,6 @@ void PlayerController::updateLoading(bool loading) {
   const auto *opening = std::get_if<MediaOpening>(&media_phase_);
   if (!loading && opening) {
     setMediaPhase(MediaLoaded{opening->audio_switch});
-    if (std::exchange(loop_restored_, false) && ab_loop_.active())
-      emit loopRestored();
     finishNativeAudioSwitch();
     refreshAudioTracks();
     // A list built while loading (mpv's FILE_LOADED) still waits for its files.

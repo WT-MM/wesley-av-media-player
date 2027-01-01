@@ -354,12 +354,7 @@ void PlayerController::restoreRememberedLoop() {
     ab_loop_ = *loop;
     applyMpvRepeat();
     emit abLoopChanged();
-    // Without the native engine nothing reports an open as loading: the
-    // source changes once the file is there.
-    if (loading())
-      loop_restored_ = true;
-    else
-      emit loopRestored();
+    loop_restored_ = true;
   }
 }
 
