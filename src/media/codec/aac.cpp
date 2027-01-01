@@ -55,9 +55,11 @@ private:
 
 namespace {
 std::atomic<AacSbrDetector> installedDetector{nullptr};
+std::atomic<AacSbrRuntime> installedRuntime{nullptr};
 } // namespace
 
-void installAacSbrDetector(AacSbrDetector detector) noexcept {
+void installAacSbrDetector(AacSbrDetector detector, AacSbrRuntime runtime) noexcept {
+  installedRuntime.store(runtime, std::memory_order_release);
   installedDetector.store(detector, std::memory_order_release);
 }
 
@@ -83,6 +85,7 @@ void AacImplicitSbrCheck::reset(std::span<const std::byte> audioSpecificConfig,
   coreSampleRate_ = coreSampleRate;
   units_.clear();
   unitEnds_.clear();
+  runtime_.reset();
   decided_ = false;
 }
 
@@ -101,12 +104,19 @@ const char* AacImplicitSbrCheck::add(std::span<const std::byte> accessUnit) {
   }
   const AacSbrDetector detector =
       installedDetector.load(std::memory_order_acquire);
+  if (const AacSbrRuntime runtime = installedRuntime.load(std::memory_order_acquire);
+      runtime != nullptr && runtime_ == nullptr) {
+    runtime_ = runtime();
+  }
   const AacSbrDetection verdict =
       detector ? detector(config_, units) : AacSbrDetection::Unavailable;
+  decided_ = decided_ || verdict != AacSbrDetection::Absent;
+  if (decided_) {
+    runtime_.reset();
+  }
   if (verdict == AacSbrDetection::Absent) {
     return nullptr;
   }
-  decided_ = true;
   return verdict == AacSbrDetection::Present ||
                  coreSampleRate_ <= kAacImplicitSbrMaximumCoreRate
              ? kHeAacDecoderDelayRefusal

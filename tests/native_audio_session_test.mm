@@ -158,6 +158,8 @@ struct FakePlatform final {
   int unitToken{0};
   bool initialized{false};
   bool started{false};
+  int starts{0};
+  int stops{0};
   bool callbackAttached{false};
   bool listenerAttached{false};
   // Fires the StreamFormat listener from inside AudioOutputUnitStart, the
@@ -316,6 +318,7 @@ struct FakePlatform final {
   static OSStatus start(void* context, AudioUnit unit) {
     FakePlatform& fake = self(context);
     fake.started = true;
+    ++fake.starts;
     if (std::exchange(fake.notifyFormatOnStart, false)) {
       fake.listener(fake.listenerContext, unit,
                     kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output,
@@ -325,6 +328,7 @@ struct FakePlatform final {
   }
   static OSStatus stop(void* context, AudioUnit) {
     self(context).started = false;
+    ++self(context).stops;
     return noErr;
   }
   static OSStatus addListener(
@@ -1268,6 +1272,51 @@ void testBackpressurePreservesDispatcherDelivery() {
          "backpressure fixture closes");
 }
 
+// Starting the device takes about 28 ms and stopping it up to 80. A seek while
+// paused needs neither; play starts it once.
+void testPausedSeeksLeaveTheDeviceStopped() {
+  auto platform = std::make_shared<FakePlatform>();
+  auto backendState = std::make_shared<BackendState>();
+  backendState->add({0, 0, false, false, true, false});
+  auto session = NativeAudioSession::create(
+      1, dependencies(platform, std::make_unique<FakeBackend>(backendState)));
+  expect(session->configure(audioTrack(), 1, timeline(1, 0), nullptr) ==
+                 NativeMediaConsumeResult::Accepted &&
+             session->start() == NativeAudioSessionProgress::Done &&
+             session->suspendOutputForPause() == NativeAudioSessionProgress::Done &&
+             platform->starts == 1 && platform->stops == 1,
+         "an opened session is paused with its device stopped");
+  MediaGeneration generation = 1;
+  for (; generation != 6; ++generation) {
+    const auto frame = static_cast<std::int64_t>(generation) * 4096;
+    expect(session->flush(generation, generation + 1, timeline(generation + 1, frame)) ==
+                   NativeMediaConsumerProgress::Done &&
+               session->start() == NativeAudioSessionProgress::Done &&
+               session->setPaused(true) == NativeAudioSessionProgress::Done,
+           "a paused seek commits");
+    const NativeMediaClockSnapshot clock = session->visibleClock();
+    expect(clock.valid && clock.publicationCurrent && !clock.running &&
+               clock.generation == generation + 1 &&
+               clock.mediaSeconds == static_cast<double>(frame) / kRate,
+           "the stopped device's clock proves the target");
+  }
+  expect(platform->starts == 1 && platform->stops == 1,
+         "paused seeks neither start nor stop the device");
+  expect(session->setPaused(false) == NativeAudioSessionProgress::WaitingForData,
+         "play waits for prebuffered PCM");
+  static_cast<void>(session->endOfStream({generation, kTrack}, nullptr));
+  expect(session->setPaused(false) == NativeAudioSessionProgress::Done &&
+             platform->starts == 2 && platform->started,
+         "play starts the device once");
+  expect(session->flush(generation, generation + 1, timeline(generation + 1, 0)) ==
+                 NativeMediaConsumerProgress::Done &&
+             session->start() == NativeAudioSessionProgress::Done &&
+             platform->starts == 2 && platform->stops == 1,
+         "a playing seek keeps the running device");
+  expect(session->close() == NativeMediaConsumerProgress::Done,
+         "paused-seek session closes");
+}
+
 void testFirstAudioSampleBindsSourceDecodeStart() {
   const auto runMismatch = [](
       std::int64_t targetFrame, std::int64_t declaredDecodeFrame,
@@ -1902,6 +1951,7 @@ int main(int argc, char** argv) {
   testPreflightAndPostResourceFailure();
   testAccurateTrimClockPauseAndEof();
   testSeekStopCancelAndFailure();
+  testPausedSeeksLeaveTheDeviceStopped();
   testFirstAudioSampleBindsSourceDecodeStart();
   testBackpressurePreservesDispatcherDelivery();
   testCloseSupersedesStagedFlush();

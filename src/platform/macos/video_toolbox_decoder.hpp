@@ -120,10 +120,11 @@ public:
   // direct formats reuse the configured VideoToolbox session and are not
   // retained as a second decoder-owned format description. The caller keeps
   // the +1 sample reference alive until this method returns and may release it
-  // immediately afterward, including after Backpressure.
+  // immediately afterward, including after Backpressure. A neverShown sample is
+  // decoded for the pictures that refer to it and delivers no frame.
   [[nodiscard]] VideoDecodeSubmitResult
   submitCMSampleBuffer(CMSampleBufferRef sample, std::uint64_t generation,
-                       std::string *error);
+                       std::string *error, bool neverShown = false);
 
   // Starts the exact generation's EOS lifecycle and asks VideoToolbox to emit
   // delayed output. This never drains a presentation frame. Once begun, new
@@ -145,7 +146,11 @@ public:
   // is signalled by VideoDecoderProgressHandler.
   [[nodiscard]] VideoDecodeDrainProgress
   drainEndOfStream(std::uint64_t generation, std::string *error);
+  // Retires the generation's pictures. The session stays for the next one
+  // unless it failed, has been idle, or the next key picture leaves references.
   void flush(std::uint64_t nextGeneration) noexcept;
+  // A flush that also gives the session back: the preview decodes meanwhile.
+  void suspendForPreview(std::uint64_t nextGeneration) noexcept;
   // Synchronously retires the exact exposed generation without inventing a
   // successor. The first valid pair is immutable; exact retries are
   // idempotent and a different pair is stale and inert. Done proves every VT
@@ -236,6 +241,9 @@ struct VideoToolboxDecoderTestAccess {
   // the instant the handler ran.
   [[nodiscard]] static bool inspectProgressState(
       VideoToolboxDecoder &decoder, std::size_t *inFlight) noexcept;
+  // Makes the session look unused for `nanoseconds` longer than it was.
+  static void ageSession(VideoToolboxDecoder &decoder,
+                         std::uint64_t nanoseconds) noexcept;
   static void failNextCallbackAllocation(
       VideoToolboxDecoder &decoder,
       VideoToolboxDecoderTestAllocationPoint point) noexcept;

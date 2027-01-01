@@ -3,6 +3,7 @@
 #include "runtime.hpp"
 #include "media/codec/aac.hpp"
 #include <cstring>
+#include <memory>
 
 namespace wam::media::avcodec {
 namespace {
@@ -75,6 +76,11 @@ AacSbrDetection detect(std::span<const std::byte> config,
 
 } // namespace
 
-void installAacSbrDetector() noexcept { codec::installAacSbrDetector(&detect); }
+void installAacSbrDetector() noexcept {
+  codec::installAacSbrDetector(&detect, []() -> std::shared_ptr<void> {
+    auto lease = std::make_shared<RuntimeLease>();
+    return lease->acquire() == nullptr ? lease : nullptr;
+  });
+}
 
 } // namespace wam::media::avcodec

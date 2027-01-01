@@ -1049,6 +1049,32 @@ void heAacIsRefusedWhereverItIsSignalled() {
   });
 }
 
+// The detector's libraries cost 50 million instructions to load. One check
+// loads them once, and lets go of them with its verdict.
+int gSbrLoads = 0, gSbrHeld = 0;
+void sbrCheckLoadsItsRuntimeOnce() {
+  forAll("C-15b one SBR check loads its runtime once and then lets go", 0xB3021, 200,
+         [](Random& random, std::ostream& describe) {
+    const auto units = random.range(1, 6);
+    const auto verdict = random.chance(1, 3) ? codec::AacSbrDetection::Present
+                                             : codec::AacSbrDetection::Absent;
+    gSbrScript.fill(verdict);
+    gSbrCalls = gSbrLoads = gSbrHeld = 0;
+    codec::installAacSbrDetector(&scriptedSbrDetector, []() -> std::shared_ptr<void> {
+      ++gSbrLoads;
+      ++gSbrHeld;
+      return {&gSbrHeld, [](void*) { --gSbrHeld; }};
+    });
+    codec::AacImplicitSbrCheck check;
+    check.reset({}, 48'000);
+    const Bytes unit{std::byte{0x21}, std::byte{0x10}};
+    for (std::int64_t i = 0; i < units; ++i) static_cast<void>(check.add(unit));
+    codec::installAacSbrDetector(nullptr);
+    describe << units << " units, " << gSbrLoads << " loads, held " << gSbrHeld;
+    return gSbrLoads == 1 && gSbrHeld == (check.pending() ? 1 : 0);
+  });
+}
+
 // C-16 (B231 VobSub half, 92d35b7): the SPU's own stop command outranked
 // Matroska BlockDuration, though both formats spell "unknown" as a maximal
 // delay. Rule: for any run of sub-pictures, a cue ends at its BlockDuration
@@ -1482,6 +1508,7 @@ int main() {
   codecFactsAreStatedOncePerCodec();
   liveCaptionsMatchALinearScan();
   heAacIsRefusedWhereverItIsSignalled();
+  sbrCheckLoadsItsRuntimeOnce();
   vobsubCueEndsFollowTheContainerFirst();
   widerLayoutsStateNoTag();
   packetProjectionHoldsAtEveryAdmittedRate();
