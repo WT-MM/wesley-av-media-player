@@ -1475,6 +1475,49 @@ void testRefillEdgeTracksSlabRetirement() {
          "spurious producer edge for the flushed slabs");
 }
 
+// A full ring is topped up several slabs at a time, and never runs dry for it:
+// 480,000 media frames in slabs of 1,024, refilled only on a wake. At 4x a
+// device callback of 512 or 1,024 frames takes 2,048 or 4,096 media frames;
+// there the producer comes a whole callback late.
+void testFullRingIsRefilledInBatches() {
+  constexpr std::uint32_t kSlabFrames = 1024;
+  for (const auto [frames, late] : {std::pair{512U, false}, {2048U, true}, {4096U, true}}) {
+    Fixture fixture;
+    const auto fill = [&] {
+      while (fixture.ring.queuedSlabs() < NativePcmRing::kSlabCount) {
+        expect(publishConstant(fixture.ring, kSlabFrames), "the ring takes another slab");
+      }
+    };
+    expect(fixture.start(), "the batch fixture starts");
+    fill();
+    fixture.wake.clear();
+    std::array<float, NativePcmRing::kSamplesPerSlab> samples{};
+    std::size_t lowest = NativePcmRing::kSlabCount;
+    std::uint64_t hostTicks = 0;
+    const std::uint32_t callbacks = 480'000U / frames;
+    for (std::uint32_t callback = 0; callback != callbacks; ++callback) {
+      const bool waiting = fixture.wake.pending.load(std::memory_order_acquire);
+      fixture.host.ticks.store(hostTicks, std::memory_order_relaxed);
+      expect(fixture.fake.invoke(hostTimestamp(hostTicks), frames, samples.data(),
+                                 frames * NativePcmRing::kChannels * sizeof(float)) == noErr,
+             "a batch callback renders");
+      hostTicks += frames;
+      lowest = std::min(lowest, fixture.ring.queuedSlabs());
+      if (late ? waiting : fixture.wake.pending.load(std::memory_order_acquire)) {
+        fixture.wake.clear();
+        fill();
+      }
+    }
+    const auto facts = fixture.output->facts();
+    std::cout << frames << " media frames a callback: " << facts.callbackWakeSignals
+              << " worker wakes, " << facts.underrunWakeRequests << " underruns, never under "
+              << lowest << " slabs\n";
+    expect(facts.underrunWakeRequests == 0, "a ring refilled in batches never underruns");
+    expect(facts.callbackWakeSignals <= 480'000U / (4U * kSlabFrames) + 1U,
+           "one worker wake refills at least four slabs");
+  }
+}
+
 void testWakeAndListenerPinsDrainBeforeClose() {
   Fixture callbackWake;
   // A short playable prefix keeps this callback's wake reason independent of
@@ -2217,6 +2260,7 @@ int main() {
     testPauseSuspendKeepsStreamPositionAcrossRestart();
     testWakeGatesResetAcrossGenerationActivation();
     testRefillEdgeTracksSlabRetirement();
+  testFullRingIsRefilledInBatches();
     testWakeAndListenerPinsDrainBeforeClose();
     testClosedFactsIgnoreReusedProcessBridge();
     testReentryAndWakeSemantics();

@@ -366,6 +366,13 @@ class NativeAudioOutput final
   static_assert(kDeviceBufferFrames * kMaximumRateNumerator *
                     kRingDevicePeriodsOfHeadroom <=
                 kGuaranteedRingFrames);
+  // Free slabs it takes to wake the producer, so that one wake refills several:
+  // 12 wakes a second for 48 kHz AAC in place of 47. At the fastest rate one
+  // device period already frees this many, so there the producer is rearmed as
+  // early as it ever was.
+  static constexpr std::uint32_t kRefillBatchSlabs = 4;
+  static_assert(kRefillBatchSlabs * media::NativePcmRing::kMinimumFramesPerPublishedSlab <=
+                kDeviceBufferFrames * kMaximumRateNumerator);
   // The guaranteed occupancy can never exceed the storage that backs it.
   static_assert(kGuaranteedRingFrames <=
                 static_cast<std::uint32_t>(media::NativePcmRing::kSlabCount) *
