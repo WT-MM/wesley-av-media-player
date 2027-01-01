@@ -70,6 +70,28 @@ AbLoop cycleAbLoop(AbLoop loop, double position) noexcept {
   return AbLoop{a, b};
 }
 
+std::optional<AbLoop> fitLoop(double a, double b, double duration) noexcept {
+  if (!std::isfinite(a) || !std::isfinite(b)) return std::nullopt;
+  a = std::max(0.0, a);
+  if (duration > 0.0) b = std::min(b, duration);
+  // A hair of tolerance, so that exactly the minimum passes whatever a is.
+  if (b - a < kMinimumLoopSeconds - 1e-9) return std::nullopt;
+  return AbLoop{a, b};
+}
+
+std::optional<AbLoop> setLoopPoint(AbLoop loop, bool end, double position) noexcept {
+  if (!std::isfinite(position) || position < 0.0) return std::nullopt;
+  if (!end) {
+    if (loop.active() && position < loop.b) return fitLoop(position, loop.b, 0.0);
+    return AbLoop{position, -1.0};
+  }
+  if (loop.hasStart() && !loop.active()) {
+    const AbLoop set = cycleAbLoop(loop, position);
+    return set.active() ? std::optional(set) : std::nullopt;
+  }
+  return fitLoop(loop.active() && position > loop.a ? loop.a : 0.0, position, 0.0);
+}
+
 bool abLoopShouldWrap(AbLoop loop, double previous, double position,
                       double maximumStep) noexcept {
   if (!loop.active() || !std::isfinite(previous) || !std::isfinite(position))

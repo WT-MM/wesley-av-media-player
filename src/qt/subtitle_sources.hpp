@@ -16,6 +16,8 @@
 #include <filesystem>
 #include <memory>
 #include <functional>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace wam::qt {
@@ -177,6 +179,10 @@ public:
   // Text for a media time in seconds, or an empty string. Cheap: the previous
   // index is used as a hint, so steady playback costs two comparisons.
   [[nodiscard]] QString textAt(double seconds) noexcept;
+  // When the line (or picture) on screen at `seconds` starts and ends.
+  // std::nullopt with none there, and for the live caption feed, whose line
+  // has no end until the next one comes.
+  [[nodiscard]] std::optional<std::pair<double, double>> rangeAt(double seconds) const;
   // Drops the cue lookup hint, so the next lookup is a fresh search. Called on
   // a seek; not required for correctness (a wrong hint is always safe) but it
   // keeps the backwards case off the slow path.

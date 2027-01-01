@@ -38,6 +38,18 @@ struct AbLoop {
 // (still A only), and the caller says so.
 [[nodiscard]] AbLoop cycleAbLoop(AbLoop loop, double position) noexcept;
 
+// The loop [a, b], cut to a file of `duration` seconds (0: not known yet).
+// std::nullopt when less than kMinimumLoopSeconds of it is left.
+[[nodiscard]] std::optional<AbLoop> fitLoop(double a, double b, double duration) noexcept;
+
+// "Loop From Here" (the start) and "Loop To Here" (the end): the named point
+// is always `position`. The other one stays while it is on its own side of
+// it; otherwise a start falls back to the beginning of the file, and an end
+// is unset. With only a start set, an end is cycleAbLoop's second press, so
+// one before the start swaps the two. std::nullopt (change nothing) when the
+// loop would be shorter than kMinimumLoopSeconds.
+[[nodiscard]] std::optional<AbLoop> setLoopPoint(AbLoop loop, bool end, double position) noexcept;
+
 // Whether the playhead moving from `previous` to `position` reached B by
 // playing and must wrap to A. True only for an active loop, `previous` inside
 // [a, b), `position` at or past b, and a forward step no longer than

@@ -343,6 +343,20 @@ void PlayerController::restoreRememberedDelay() {
     setSubtitleDelay(pending_memory_->memory.subtitle_delay);
 }
 
+void PlayerController::restoreRememberedLoop() {
+  loop_restored_ = false;
+  if (!pending_memory_ || source_.isEmpty() || pending_memory_->key != memoryKey(source_))
+    return;
+  const ::wam::FileMemory &memory = pending_memory_->memory;
+  // Uncut: the length is not known yet, and a loop that ends past it wraps at
+  // the end of the file (loopWrapsAtEnd).
+  if (const auto loop = transport::fitLoop(memory.loop_start, memory.loop_end, 0.0)) {
+    ab_loop_ = *loop;
+    loop_restored_ = true;
+    emit abLoopChanged();
+  }
+}
+
 std::filesystem::path PlayerController::rememberedSubtitleFile() const {
   if (!pending_memory_ || !pending_memory_->subtitle ||
       pending_memory_->memory.subtitle != ::wam::FileMemory::Subtitle::File ||
@@ -426,6 +440,10 @@ void PlayerController::restoreRememberedSubtitle() {
     }
   }
   memory.subtitle_delay = subtitle_delay_;
+  if (ab_loop_.active()) {
+    memory.loop_start = ab_loop_.a;
+    memory.loop_end = ab_loop_.b;
+  }
   memory.volume = static_cast<int>(std::lround(volume_ * 100.0));
   memory.speed = rate_;
   return ::wam::StateStore::clamped(memory);

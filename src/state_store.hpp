@@ -74,6 +74,11 @@ struct FileMemory {
   int volume = -1;
   // Playback rate, 0 unset.
   double speed = 0.0;
+  // The A-B loop in seconds, both -1 unset. Saved as a record of its own
+  // (`loop`): an older WAM skips a record it does not know, and refuses a
+  // `memory` record with more fields than it knows.
+  double loop_start = -1.0;
+  double loop_end = -1.0;
   std::uint64_t used = 0;
 
   bool operator==(const FileMemory&) const = default;

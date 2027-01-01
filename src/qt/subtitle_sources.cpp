@@ -575,6 +575,24 @@ QString SubtitleSources::textAt(double seconds) noexcept {
   return cached_text_;
 }
 
+std::optional<std::pair<double, double>> SubtitleSources::rangeAt(double seconds) const {
+  if (!std::isfinite(seconds) || seconds < 0.0 || seconds > 1.0e7)
+    return std::nullopt;
+  const auto t = static_cast<std::int64_t>(seconds * kNanosecondsPerSecond);
+  const auto range = [t](const auto &cues) -> std::optional<std::pair<double, double>> {
+    for (const auto &cue : cues)
+      if (cue.covers(t))
+        return std::pair(static_cast<double>(cue.startNanoseconds) / kNanosecondsPerSecond,
+                         static_cast<double>(cue.endNanoseconds) / kNanosecondsPerSecond);
+    return std::nullopt;
+  };
+  if (activeIsGenerated())
+    return range(*find(active_id_)->generatedCues);
+  if (activeIsClosedCaptions() || active_id_ == kOffId)
+    return std::nullopt;
+  return cues_.empty() ? range(bitmap_.cues) : range(cues_);
+}
+
 void SubtitleSources::clearBitmapCues() {
   bitmap_ = {};
   bitmap_active_.clear();
