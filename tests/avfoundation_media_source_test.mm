@@ -3429,6 +3429,47 @@ void testSeekDoesNotAskForSbrAgain(const char* path) {
   EXPECT(asked == 0);
 }
 
+// Of the pictures decoded before a target only the one visible at the target
+// can be shown, and the sample table names it before any is decoded.
+void testOnlyTheCoveringPictureOwesOutput(const char* path) {
+  AVFoundationMediaSource source;
+  REQUIRE(source.armOperation(1));
+  const auto opened = source.openLocalFile(path, options(), 1);
+  REQUIRE_DETAIL(opened.status == MediaSourceOpenStatus::Ready, opened.error);
+  std::size_t spared = 0;
+  const auto less = [](MediaTime a, MediaTime b) {
+    return compareMediaTime(a, b) == MediaTimeOrder::Less;
+  };
+  for (MediaGeneration generation = 2; generation != 30; ++generation) {
+    const MediaTime target{static_cast<std::int64_t>(generation) * 997, 15000};
+    REQUIRE(source.armOperation(generation));
+    const auto sought = source.seek({generation, target, MediaSeekMode::Accurate});
+    REQUIRE_DETAIL(sought.accepted, sought.error);
+    std::vector<MediaSample> pictures;
+    while (pictures.size() < 45) {
+      auto read = source.readNext(generation);
+      if (std::holds_alternative<MediaSourceExhausted>(read)) break;
+      auto* sample = std::get_if<MediaSample>(&read);
+      if (sample && sample->kind == MediaSampleKind::EncodedVideo) {
+        pictures.push_back(std::move(*sample));
+      }
+    }
+    std::optional<MediaTime> covering;
+    for (const auto& picture : pictures) {
+      if (!less(target, picture.presentationTime) &&
+          (!covering || less(*covering, picture.presentationTime))) {
+        covering = picture.presentationTime;
+      }
+    }
+    REQUIRE(covering);
+    for (const auto& picture : pictures) {
+      EXPECT(picture.neverShown == less(picture.presentationTime, *covering));
+      spared += picture.neverShown;
+    }
+  }
+  EXPECT(spared > 100);
+}
+
 void testRealDeferredFirstReadTiming(const std::filesystem::path& path) {
   AVFoundationMediaSource source;
   expect(source.armOperation(89), "real timing fixture should arm");
@@ -4189,6 +4230,10 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--seek-audio-tail") {
       testSeekKeepsOffsetAudioTail(argv[2]);
       testSeekDoesNotAskForSbrAgain(argv[2]);
+      return failures ? 1 : 0;
+    }
+    if (argc == 3 && std::string(argv[1]) == "--seek") {
+      testOnlyTheCoveringPictureOwesOutput(argv[2]);
       return failures ? 1 : 0;
     }
     if (argc == 3 && std::string(argv[1]) == "--cancel-only") {

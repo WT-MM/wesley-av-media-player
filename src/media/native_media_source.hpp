@@ -470,6 +470,9 @@ struct MediaSample {
   MediaTime duration{};
   bool keyFrame{false};
   bool decodeOnly{false};
+  // decodeOnly video that a later picture replaces at or before the target.
+  // Nothing can ever show it, so its decoder owes no output for it.
+  bool neverShown{false};
   bool discontinuity{false};
   // Compressed video is exactly one access unit. A retained CoreMedia audio
   // sample buffer may contain multiple compressed packets; their packet

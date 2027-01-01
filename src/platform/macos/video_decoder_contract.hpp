@@ -224,6 +224,8 @@ struct VideoDecoderStats {
   std::uint64_t directSampleBufferBytes{0};
   std::uint64_t deliveredFrames{0};
   std::uint64_t droppedFrames{0};
+  // Submitted as never shown: decoded, and no surface was asked for or kept.
+  std::uint64_t neverShownFrames{0};
   std::uint64_t backpressuredSubmissions{0};
   std::uint64_t sinkBackpressureRetries{0};
   // Valid decoded IOSurfaces rejected by WAM's process-wide decoded-surface

@@ -42,6 +42,9 @@ struct AVFoundationGenerationRequest {
 struct AVFoundationGenerationStart {
   AVFoundationGenerationStatus status{AVFoundationGenerationStatus::Failed};
   media::MediaTime actualDecodeStart{};
+  // The start of the picture visible at the target, when the sample table
+  // names it.
+  std::optional<media::MediaTime> coveringStart;
   std::shared_ptr<const media::MediaSourceDescriptor> descriptor;
   std::string error;
   std::shared_ptr<const AVFoundationAssetContext> assetContext;

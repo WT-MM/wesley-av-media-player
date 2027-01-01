@@ -142,6 +142,9 @@ class NativeSourceCore {
   Lane audioLane;
   std::optional<media::MediaTime> requestedTarget;
   media::MediaSeekMode seekMode{media::MediaSeekMode::Accurate};
+  // The start of the picture visible at requestedTarget, as far as known: the
+  // latest one seen at or before it, or the backend's own answer beforehand.
+  std::optional<media::MediaTime> coveringStart;
   std::variant<Closed, Open, OpenFailed> phase;
   media::MediaGeneration generation{0};
   // This generation is a seek in a file already open. What its open proved of
@@ -181,10 +184,10 @@ class NativeSourceCore {
     }
   }
 
-  // The accurate-seek decodeOnly verdict and the neutral validation, applied to
-  // a sample whose timing fields are final.
+  // The accurate-seek decodeOnly and neverShown verdicts and the neutral
+  // validation, applied to a sample whose timing fields are final.
   [[nodiscard]] bool sealSample(media::MediaSample& sample, bool video,
-                                std::string* error) const {
+                                std::string* error) {
     if (video && requestedTarget &&
         seekMode == media::MediaSeekMode::Accurate) {
       const auto decodeOnly = accurateVideoDecodeOnly(
@@ -193,6 +196,15 @@ class NativeSourceCore {
         return false;
       }
       sample.decodeOnly = *decodeOnly;
+      const auto before = [](media::MediaTime a, media::MediaTime b) {
+        return media::compareMediaTime(a, b) == media::MediaTimeOrder::Less;
+      };
+      if (!before(*requestedTarget, sample.presentationTime) &&
+          (!coveringStart || before(*coveringStart, sample.presentationTime))) {
+        coveringStart = sample.presentationTime;
+      }
+      sample.neverShown = *decodeOnly && coveringStart &&
+                          before(sample.presentationTime, *coveringStart);
     }
     return media::validateMediaSample(sample, *descriptor, limits, error);
   }
@@ -400,6 +412,7 @@ class NativeSourceCore {
     generation = requestedGeneration;
     limits = media::clampMediaSourceLimits(requestedOptions.limits);
     requestedTarget = target;
+    coveringStart.reset();
     seekMode = mode;
 
     // armOperation() already published this exact cancellation slot before an

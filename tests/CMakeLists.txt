@@ -760,6 +760,16 @@ if(APPLE)
       -c:v libx264 -bf 0 -c:a aac "${offset_audio_fixture}")
     set_tests_properties(avfoundation_offset_audio_fixture PROPERTIES
       FIXTURES_SETUP avfoundation_offset_audio)
+    # Reordered pictures, a sync sample every second and edited AAC.
+    set(seek_fixture "${PROJECT_BINARY_DIR}/seek-reordered.mp4")
+    add_test(NAME seek_reordered_fixture COMMAND "${WAM_TEST_FFMPEG}"
+      -v error -y -f lavfi -i testsrc2=size=320x180:rate=30:duration=4
+      -f lavfi -i sine=frequency=330:sample_rate=48000:duration=4
+      -c:v libx264 -preset veryfast -g 30 -bf 2 -pix_fmt yuv420p
+      -c:a aac -ac 2 "${seek_fixture}")
+    set_tests_properties(seek_reordered_fixture PROPERTIES FIXTURES_SETUP seek_reordered)
+    add_test(NAME macos_avfoundation_seek
+      COMMAND wam_avfoundation_media_source_test --seek "${seek_fixture}")
     add_test(NAME macos_avfoundation_seek_audio_tail
       COMMAND wam_avfoundation_media_source_test --seek-audio-tail "${offset_audio_fixture}")
     set_tests_properties(macos_avfoundation_seek_audio_tail PROPERTIES
@@ -1261,6 +1271,10 @@ if(APPLE)
       COMMAND wam_video_toolbox_decoder_test --limits-only)
     set_tests_properties(macos_video_toolbox_decoder_limits PROPERTIES
       TIMEOUT 10)
+    add_test(NAME macos_video_toolbox_decoder_seek
+      COMMAND wam_video_toolbox_decoder_test --seek "${seek_fixture}")
+    set_tests_properties(macos_avfoundation_seek macos_video_toolbox_decoder_seek
+      PROPERTIES FIXTURES_REQUIRED seek_reordered TIMEOUT 30)
     set(WAM_RESOLVED_NATIVE_VIDEO_TEST_FIXTURE
       "${WAM_NATIVE_VIDEO_TEST_FIXTURE}")
     set(WAM_RESOLVED_NATIVE_VIDEO_10BIT_TEST_FIXTURE

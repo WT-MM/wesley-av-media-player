@@ -2123,6 +2123,16 @@ class ProductionGeneration final : public AVFoundationGeneration {
           return result;
         }
         video_movie_shift_ = edits->shift;
+        if (request_.target) {
+          const CMTime target = CMTimeMake(request_.target->value, request_.target->timescale);
+          const AVSampleCursor* covering = [videoTrack makeSampleCursorWithPresentationTimeStamp:
+              CMTimeSubtract(target, video_movie_shift_)];
+          const auto start = covering ? restatedOnMovieTimeline(
+              covering.presentationTimeStamp, video_movie_shift_) : std::nullopt;
+          if (start && CMTimeCompare(*start, target) <= 0) {
+            result.coveringStart = exactMediaTime(*start);
+          }
+        }
       }
       audio_movie_shift_ = kCMTimeZero;
       audio_media_start_ = kCMTimeZero;
@@ -3617,6 +3627,7 @@ struct AVFoundationMediaSource::Impl final
       return generationStart(std::move(started));
     }
     installGeneration(started.descriptor, started.assetContext);
+    coveringStart = started.coveringStart;
     if (!stageAdmissionHeads(&started.error)) {
       started.status = isCancelled()
                            ? AVFoundationGenerationStatus::Cancelled

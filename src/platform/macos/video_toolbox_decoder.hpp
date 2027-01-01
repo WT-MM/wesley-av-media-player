@@ -120,10 +120,11 @@ public:
   // direct formats reuse the configured VideoToolbox session and are not
   // retained as a second decoder-owned format description. The caller keeps
   // the +1 sample reference alive until this method returns and may release it
-  // immediately afterward, including after Backpressure.
+  // immediately afterward, including after Backpressure. A neverShown sample is
+  // decoded for the pictures that refer to it and delivers no frame.
   [[nodiscard]] VideoDecodeSubmitResult
   submitCMSampleBuffer(CMSampleBufferRef sample, std::uint64_t generation,
-                       std::string *error);
+                       std::string *error, bool neverShown = false);
 
   // Starts the exact generation's EOS lifecycle and asks VideoToolbox to emit
   // delayed output. This never drains a presentation frame. Once begun, new

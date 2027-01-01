@@ -163,6 +163,7 @@ struct AsyncDecodeState {
     std::uint64_t submissionSequence{0};
     FrameTiming timing{};
     std::uint64_t compressedBytes{0};
+    bool neverShown{false};
   };
 
   explicit AsyncDecodeState(
@@ -208,6 +209,7 @@ struct AsyncDecodeState {
   std::uint64_t peakCompressedBytes{0};
   std::uint64_t delivered{0};
   std::uint64_t dropped{0};
+  std::uint64_t neverShown{0};
   std::uint64_t backpressuredSubmissions{0};
   std::uint64_t sinkBackpressureRetries{0};
   std::uint64_t surfaceBudgetRejections{0};
@@ -894,6 +896,10 @@ void deliverDecodedFrameImpl(const std::shared_ptr<AsyncDecodeState> &state,
         assignAsyncErrorLocked(
             *state, "VideoToolbox output callback reported failure");
         saturatingIncrement(state->dropped);
+      } else if (slot != nullptr && slot->neverShown) {
+        // DoNotOutputFrame is a hint: a decoder that outputs all the same has
+        // its picture released here.
+        saturatingIncrement(state->neverShown);
       } else if ((infoFlags & kVTDecodeInfo_FrameDropped) != 0 ||
                  (imageBuffer == nullptr
 #if defined(WAM_NATIVE_TEST_SEAMS)
@@ -1979,7 +1985,7 @@ struct VideoToolboxDecoder::Impl {
   bool armFrameRefConSlotLocked(
       AsyncDecodeState::FrameRefConSlot *slot, FrameTiming timing,
       std::size_t compressedBytes, std::uint64_t *submissionSequence,
-      std::string *error) {
+      std::string *error, bool neverShown = false) {
     if (slot == nullptr || submissionSequence == nullptr) {
       assignError(error, "VideoToolbox submission has no frame-refcon slot");
       return false;
@@ -1992,6 +1998,7 @@ struct VideoToolboxDecoder::Impl {
     *submissionSequence = async->nextSubmissionSequence++;
     slot->submissionSequence = *submissionSequence;
     slot->timing = timing;
+    slot->neverShown = neverShown;
     slot->compressedBytes = static_cast<std::uint64_t>(compressedBytes);
     async->currentCompressedBytes = saturatingSum(
         async->currentCompressedBytes, slot->compressedBytes);
@@ -2002,10 +2009,11 @@ struct VideoToolboxDecoder::Impl {
 
   VideoDecodeSubmitResult submitPreparedSampleLocked(
       CMSampleBufferRef sample, AsyncDecodeState::FrameRefConSlot *slot,
-      FrameTiming timing, std::size_t compressedBytes, std::string *error) {
+      FrameTiming timing, std::size_t compressedBytes, std::string *error,
+      bool neverShown) {
     std::uint64_t submissionSequence = 0;
     if (!armFrameRefConSlotLocked(slot, timing, compressedBytes,
-                                  &submissionSequence, error)) {
+                                  &submissionSequence, error, neverShown)) {
       return VideoDecodeSubmitResult::Rejected;
     }
     VTDecodeInfoFlags infoFlags = 0;
@@ -2016,7 +2024,9 @@ struct VideoToolboxDecoder::Impl {
     constexpr VTDecodeFrameFlags decodeFlags = kProductionDecodeFrameFlags;
 #endif
     const OSStatus decodeStatus = VTDecompressionSessionDecodeFrame(
-        session, sample, decodeFlags, slot, &infoFlags);
+        session, sample,
+        neverShown ? decodeFlags | kVTDecodeFrame_DoNotOutputFrame : decodeFlags,
+        slot, &infoFlags);
     if (decodeStatus != noErr) {
       // Retire the assigned sequence through the same ordering gate. Otherwise
       // a recoverable caller could leave every later callback waiting behind
@@ -2614,6 +2624,7 @@ bool VideoToolboxDecoder::configure(
     impl_->async->peakCompressedBytes = 0;
     impl_->async->delivered = 0;
     impl_->async->dropped = 0;
+    impl_->async->neverShown = 0;
     impl_->async->backpressuredSubmissions = 0;
     impl_->async->sinkBackpressureRetries = 0;
     impl_->async->surfaceBudgetRejections = 0;
@@ -2657,7 +2668,8 @@ bool VideoToolboxDecoder::configure(
 }
 
 VideoDecodeSubmitResult VideoToolboxDecoder::submitCMSampleBuffer(
-    CMSampleBufferRef sample, std::uint64_t generation, std::string *error) {
+    CMSampleBufferRef sample, std::uint64_t generation, std::string *error,
+    bool neverShown) {
   if (error != nullptr) {
     error->clear();
   }
@@ -2804,7 +2816,8 @@ VideoDecodeSubmitResult VideoToolboxDecoder::submitCMSampleBuffer(
   const FrameTiming timing{metadata.presentationTime, metadata.duration,
                            generation, metadata.keyFrame};
   return impl_->submitPreparedSampleLocked(sample, slot, timing,
-                                          metadata.dataLength, error);
+                                          metadata.dataLength, error,
+                                          neverShown);
 }
 
 VideoDecodeDrainProgress VideoToolboxDecoder::beginEndOfStream(
@@ -2923,6 +2936,7 @@ VideoDecoderStats VideoToolboxDecoder::stats() const noexcept {
     result.directSampleBufferBytes = impl_->async->submittedCompressedBytes;
     result.deliveredFrames = impl_->async->delivered;
     result.droppedFrames = impl_->async->dropped;
+    result.neverShownFrames = impl_->async->neverShown;
     result.backpressuredSubmissions = impl_->async->backpressuredSubmissions;
     result.sinkBackpressureRetries = impl_->async->sinkBackpressureRetries;
     result.surfaceBudgetRejections =

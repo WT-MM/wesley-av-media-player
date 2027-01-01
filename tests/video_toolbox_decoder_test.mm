@@ -2906,6 +2906,48 @@ void testDefaultBoundMakesProgressBeforeEndOfStream(
   decoder.close();
 }
 
+// A picture that is only a reference costs a decode and nothing else: no
+// surface, no delivery, and no error for the output that did not come.
+void testNeverShownPicturesDeliverNothing(const DemuxedVideo &video,
+                                          std::size_t keyIndex) {
+  constexpr std::uint64_t generation = 3;
+  const std::size_t packetCount = video.packets.size() - keyIndex;
+  const auto start = [&](std::size_t index) {
+    return CMSampleBufferGetPresentationTimeStamp(video.packets[index].sample.get());
+  };
+  const CMTime firstShown = start(keyIndex + packetCount / 2);
+  wam::test::BoundedFrameQueue queue(packetCount + 1, generation);
+  wam::macos::VideoToolboxDecoder decoder;
+  std::string error;
+  REQUIRE_DETAIL(decoder.configure(streamConfiguration(video, generation, false),
+                                   queue, &error), error);
+  std::size_t skipped = 0;
+  for (std::size_t index = keyIndex; index < video.packets.size(); ++index) {
+    const bool neverShown = CMTimeCompare(start(index), firstShown) < 0;
+    skipped += neverShown;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    wam::macos::VideoDecodeSubmitResult result;
+    while ((result = decoder.submitCMSampleBuffer(video.packets[index].sample.get(),
+                                                  generation, &error, neverShown)) ==
+           wam::macos::VideoDecodeSubmitResult::Backpressure) {
+      REQUIRE(std::chrono::steady_clock::now() < deadline);
+      REQUIRE_DETAIL(decoder.drainPresentation(generation, &error) !=
+                         wam::macos::VideoDecodeDrainProgress::Failed, error);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE_DETAIL(result == wam::macos::VideoDecodeSubmitResult::Accepted, error);
+  }
+  REQUIRE_DETAIL(drainToEndOfStream(decoder, generation, &error) ==
+                     wam::macos::VideoDecodeDrainProgress::Done, error);
+  const auto stats = decoder.stats();
+  REQUIRE(skipped != 0);
+  REQUIRE(stats.neverShownFrames == skipped);
+  REQUIRE(stats.deliveredFrames == packetCount - skipped);
+  REQUIRE(stats.droppedFrames == 0);
+  const auto first = queue.tryTake();
+  REQUIRE(first && CMTimeCompare(first->timing().presentationTime, firstShown) == 0);
+}
+
 void testBFramePresentationOrderAndMetalImport(const DemuxedVideo &video,
                                                std::size_t keyIndex,
                                                bool requireHardware) {
@@ -3726,6 +3768,13 @@ int main(int argc, char **argv) {
     testOwnerProgressiveTailFlushInvalidatesRetainedFrame();
     testOwnerProgressiveZeroFrameEndOfStream();
     std::cout << "VideoToolbox owner-progressive delivery passed\n";
+    return EXIT_SUCCESS;
+  }
+  if (argc == 3 && std::string_view(argv[1]) == "--seek") {
+    const DemuxedVideo sought =
+        readCompressedVideo(argv[2], kCMVideoCodecType_H264, 3, 4);
+    testNeverShownPicturesDeliverNothing(sought, firstKeyFrame(sought));
+    std::cout << "VideoToolbox decoding up to a seek target passed\n";
     return EXIT_SUCCESS;
   }
   const TestInputs inputs = parseTestInputs(argc, argv);
