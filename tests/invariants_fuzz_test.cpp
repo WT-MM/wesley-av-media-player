@@ -275,8 +275,7 @@ void sweepMatroska(Random& random) {
   using namespace matroska;
   const auto bytes = input(random, 400);
   const auto span = asBytes(bytes);
-  for (const auto kind : {VintKind::ElementId, VintKind::ElementSize,
-                          VintKind::UnsignedValue, VintKind::SignedLacingValue}) {
+  for (const auto kind : {VintKind::ElementId, VintKind::ElementSize}) {
     static_cast<void>(decodeVint(span, kind));
   }
   // 33..254-byte Vorbis blobs are counterexample P1; everything else is swept.

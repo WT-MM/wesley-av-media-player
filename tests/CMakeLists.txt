@@ -153,6 +153,11 @@ if(TARGET wam_native_core)
   target_link_libraries(wam_matroska_ebml_test PRIVATE wam_native_core)
   add_test(NAME matroska_ebml COMMAND wam_matroska_ebml_test)
 
+  add_executable(wam_matroska_walk_test
+    matroska_walk_test.cpp)
+  target_link_libraries(wam_matroska_walk_test PRIVATE wam_native_core)
+  add_test(NAME matroska_walk COMMAND wam_matroska_walk_test)
+
   add_executable(wam_subtitle_text_test
     subtitle_text_test.cpp)
   target_link_libraries(wam_subtitle_text_test PRIVATE wam_native_core)
@@ -423,6 +428,7 @@ if(TARGET wam_native_core)
   foreach(WAM_NATIVE_CORE_TEST_TARGET IN ITEMS
       wam_matroska_aac_test
       wam_matroska_ebml_test
+      wam_matroska_walk_test
       wam_subtitle_text_test
       wam_embedded_captions_test
       wam_subtitle_bitmap_test
@@ -457,6 +463,7 @@ if(TARGET wam_native_core)
   set_tests_properties(
     matroska_aac
     matroska_ebml
+    matroska_walk
     subtitle_text
     embedded_captions
     subtitle_bitmap

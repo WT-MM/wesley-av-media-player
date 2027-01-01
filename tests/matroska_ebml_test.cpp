@@ -43,9 +43,6 @@ static_assert(std::is_copy_constructible_v<SegmentChild>);
 static_assert(!std::is_copy_assignable_v<SegmentChild>);
 static_assert(!std::is_copy_constructible_v<SegmentChildCursor>);
 static_assert(std::is_nothrow_move_constructible_v<SegmentChildCursor>);
-static_assert(!std::is_copy_constructible_v<ClusterChildCursor>);
-static_assert(std::is_nothrow_move_constructible_v<ClusterChildCursor>);
-
 
 Bytes unknownElement(std::uint32_t id, const Bytes& payload) {
   Bytes result;
@@ -249,19 +246,6 @@ class RecordingVisitor final : public Visitor {
     cluster = value;
     return nextAction;
   }
-  VisitorAction onBlock(
-      const BlockHeader& header, std::span<const FrameRange> frames,
-      const BlockGroupFields& fields,
-      std::span<const std::int64_t> references) noexcept override {
-    ++blocks;
-    blockHeaders.push_back(header);
-    std::vector<std::uint64_t> sizes;
-    for (const auto frame : frames) sizes.push_back(frame.bytes.size);
-    frameSizes.push_back(std::move(sizes));
-    groupFields.push_back(fields);
-    referenceValues.emplace_back(references.begin(), references.end());
-    return nextAction;
-  }
   VisitorAction
   onCueTrackPosition(const CueTrackPosition& value) noexcept override {
     cuePositions.push_back(value);
@@ -284,7 +268,6 @@ class RecordingVisitor final : public Visitor {
   int infos{0};
   int tracks{0};
   int clusters{0};
-  int blocks{0};
   EbmlHeader ebml;
   SegmentInfo segment;
   Info parsedInfo;
@@ -294,10 +277,6 @@ class RecordingVisitor final : public Visitor {
   DocumentSummary summary;
   std::vector<SeekEntry> seeks;
   std::vector<SegmentInfo> segmentValues;
-  std::vector<BlockHeader> blockHeaders;
-  std::vector<std::vector<std::uint64_t>> frameSizes;
-  std::vector<BlockGroupFields> groupFields;
-  std::vector<std::vector<std::int64_t>> referenceValues;
   std::vector<CueTrackPosition> cuePositions;
 };
 
@@ -312,23 +291,6 @@ class CancelOnHeaderVisitor final : public Visitor {
 
  private:
   std::atomic<bool>& cancelled_;
-};
-
-class GrowFileVisitor final : public Visitor {
- public:
-  explicit GrowFileVisitor(const char* path) noexcept : path_(path) {}
-  VisitorAction onInfo(const Info&) noexcept override {
-    const int descriptor = ::open(path_, O_WRONLY | O_APPEND);
-    if (descriptor >= 0) {
-      const std::byte byte{0};
-      static_cast<void>(::write(descriptor, &byte, 1));
-      static_cast<void>(::close(descriptor));
-    }
-    return VisitorAction::Continue;
-  }
-
- private:
-  const char* path_{nullptr};
 };
 
 void testVints() {
@@ -358,151 +320,6 @@ void testVints() {
   expect(decodeVint(overlongId, VintKind::ElementId).status ==
              VintStatus::Invalid,
          "non-shortest element ID is rejected");
-  const std::array signedZero{std::byte{0xBF}};
-  const auto zero = decodeVint(signedZero, VintKind::SignedLacingValue);
-  expect(zero.status == VintStatus::Ready && zero.vint.signedValue == 0,
-         "signed EBML lace bias decodes zero exactly");
-}
-
-void expectLayout(const Bytes& payload, bool simple, Lacing lacing,
-                  std::initializer_list<std::uint64_t> sizes,
-                  const char* message) {
-  MemoryReader reader(payload);
-  const auto result =
-      parseBlockLayout(reader, {0, payload.size()}, simple);
-  bool matches = result.outcome.status == ParseStatus::Complete &&
-                 result.layout && result.layout->header.lacing == lacing &&
-                 result.layout->frameCount == sizes.size();
-  if (matches) {
-    std::size_t index = 0;
-    for (const auto expected : sizes) {
-      matches &= result.layout->frames[index++].bytes.size == expected;
-    }
-  }
-  expect(matches, message);
-}
-
-void testLacing() {
-  expectLayout(blockPayload(0, Bytes(9, std::byte{1})), false, Lacing::None,
-               {9}, "no-lacing exposes one exact frame range");
-
-  Bytes xiph{std::byte{0x02}, std::byte{0xFF}, std::byte{0xFF},
-             std::byte{0xFF}, std::byte{0x23}, std::byte{0xFF},
-             std::byte{0xF5}};
-  append(xiph, Bytes(2'300, std::byte{1}));
-  expectLayout(blockPayload(0x02, xiph), true, Lacing::Xiph,
-               {800, 500, 1'000}, "Xiph lacing decodes exact example sizes");
-
-  Bytes ebml{std::byte{0x02}, std::byte{0x43}, std::byte{0x20},
-             std::byte{0x5E}, std::byte{0xD3}};
-  append(ebml, Bytes(2'300, std::byte{2}));
-  expectLayout(blockPayload(0x06, ebml), false, Lacing::Ebml,
-               {800, 500, 1'000}, "EBML lacing decodes signed deltas exactly");
-
-  Bytes overCapEbml{std::byte{0x01}, std::byte{0x8A}};
-  append(overCapEbml, Bytes(11, std::byte{2}));
-  const auto overCapEbmlBlock = blockPayload(0x06, overCapEbml);
-  MemoryReader overCapEbmlReader(overCapEbmlBlock);
-  ParseOptions overCapEbmlOptions;
-  overCapEbmlOptions.maximumBlockBytes = 9;
-  expect(parseBlockLayout(overCapEbmlReader,
-                          {0, overCapEbmlReader.size()}, false,
-                          overCapEbmlOptions)
-             .outcome.error == ParseError::BlockLimit,
-         "oversized first EBML-laced frame reports the payload limit");
-
-  Bytes fixed{std::byte{0x02}};
-  append(fixed, Bytes(12, std::byte{3}));
-  expectLayout(blockPayload(0x04, fixed), false, Lacing::Fixed, {4, 4, 4},
-               "fixed lacing divides the remaining bytes exactly");
-
-  MemoryReader badFixed(blockPayload(
-      0x04, Bytes{std::byte{0x02}, std::byte{1}, std::byte{2}, std::byte{3},
-                  std::byte{4}}));
-  expect(parseBlockLayout(badFixed, {0, badFixed.size()}, false)
-             .outcome.status == ParseStatus::Invalid,
-         "fixed lacing rejects a non-divisible payload");
-
-  MemoryReader oneFrame(
-      blockPayload(0x02, Bytes{std::byte{0x00}, std::byte{1}}));
-  expect(parseBlockLayout(oneFrame, {0, oneFrame.size()}, false)
-             .outcome.status == ParseStatus::LimitExceeded,
-         "lacing cannot encode a single frame");
-
-  const auto missingLaceCount = blockPayload(0x02, {});
-  Bytes adjacentBytes = missingLaceCount;
-  adjacentBytes.push_back(std::byte{0x01});
-  MemoryReader adjacentReader(std::move(adjacentBytes));
-  const auto adjacentResult = parseBlockLayout(
-      adjacentReader, {0, missingLaceCount.size()}, false);
-  expect(adjacentResult.outcome.error == ParseError::Truncated,
-         "lace count cannot be borrowed from the next element");
-
-  MemoryReader xiphOverflow(blockPayload(
-      0x02, Bytes{std::byte{0x01}, std::byte{0xFF}, std::byte{0xFF}}));
-  expect(parseBlockLayout(xiphOverflow, {0, xiphOverflow.size()}, false)
-             .outcome.status == ParseStatus::Invalid,
-         "truncated Xiph size cannot consume frame data");
-
-  MemoryReader ebmlUnderflow(blockPayload(
-      0x06, Bytes{std::byte{0x02}, std::byte{0x81}, std::byte{0x80},
-                  std::byte{1}, std::byte{2}}));
-  expect(parseBlockLayout(ebmlUnderflow, {0, ebmlUnderflow.size()}, false)
-             .outcome.status == ParseStatus::Invalid,
-         "negative EBML lace delta cannot make a zero frame");
-
-  Bytes maximumFixed{std::byte{0xFF}};
-  append(maximumFixed, Bytes(256, std::byte{7}));
-  const auto maximumBlock = blockPayload(0x04, maximumFixed);
-  MemoryReader maximumReader(maximumBlock);
-  const auto maximumResult = parseBlockLayout(
-      maximumReader, {0, maximumReader.size()}, false);
-  expect(maximumResult.outcome.status == ParseStatus::Complete &&
-             maximumResult.layout && maximumResult.layout->frameCount == 256 &&
-             maximumResult.layout->frames[255].bytes.size == 1,
-         "one-byte lace count reaches the exact 256-frame ceiling");
-  MemoryReader tightenedReader(maximumBlock);
-  ParseOptions tightened;
-  tightened.maximumLaceFrames = 255;
-  expect(parseBlockLayout(tightenedReader, {0, tightenedReader.size()}, false,
-                          tightened)
-             .outcome.status == ParseStatus::LimitExceeded,
-         "tightened lace-frame ceiling rejects 256 before frame retention");
-
-  Bytes boundedFixed{std::byte{0x01}};
-  append(boundedFixed, Bytes(16, std::byte{0x22}));
-  const auto boundedFixedBlock = blockPayload(0x04, boundedFixed);
-  ParseOptions perFrame;
-  perFrame.maximumBlockBytes = 8;
-  perFrame.maximumEncodedBlockBytes = boundedFixedBlock.size();
-  MemoryReader boundedFixedReader(boundedFixedBlock);
-  const auto perFrameAccepted = parseBlockLayout(
-      boundedFixedReader, {0, boundedFixedReader.size()}, false, perFrame);
-  expect(perFrameAccepted.outcome.status == ParseStatus::Complete &&
-             perFrameAccepted.layout &&
-             perFrameAccepted.layout->frameCount == 2 &&
-             perFrameAccepted.layout->frames[0].bytes.size == 8 &&
-             perFrameAccepted.layout->frames[1].bytes.size == 8,
-         "aggregate laced Block may exceed a cap when each frame is exact-cap");
-
-  Bytes overPerFrameFixed{std::byte{0x01}};
-  append(overPerFrameFixed, Bytes(18, std::byte{0x23}));
-  const auto overPerFrameBlock = blockPayload(0x04, overPerFrameFixed);
-  perFrame.maximumEncodedBlockBytes = overPerFrameBlock.size();
-  MemoryReader overPerFrameReader(overPerFrameBlock);
-  expect(parseBlockLayout(overPerFrameReader,
-                          {0, overPerFrameReader.size()}, false, perFrame)
-             .outcome.error == ParseError::BlockLimit,
-         "one oversized laced frame fails the per-frame cap");
-
-  ParseOptions structural = perFrame;
-  structural.maximumBlockBytes = 64;
-  structural.maximumEncodedBlockBytes = overPerFrameBlock.size() - 1U;
-  MemoryReader structuralReader(overPerFrameBlock);
-  expect(parseBlockLayout(structuralReader,
-                          {0, structuralReader.size()}, false, structural)
-             .outcome.error == ParseError::BlockLimit,
-         "aggregate encoded Block obeys the distinct structural cap");
 }
 
 Bytes completeDocument(bool unknownCluster = false) {
@@ -536,35 +353,26 @@ Bytes completeDocument(bool unknownCluster = false) {
 void testFullStructure() {
   MemoryReader reader(completeDocument());
   RecordingVisitor visitor;
-  ParseOptions options;
-  options.visitClusterBlocks = true;
-  const auto result = parseDocument(reader, visitor, options);
+  const auto result = parseDocument(reader, visitor);
   expect(result.status == ParseStatus::Complete && result.documents == 1 &&
              result.segments == 1,
          "complete structural Matroska document parses");
   expect(visitor.headers == 1 && visitor.segments == 1 && visitor.infos == 1 &&
-             visitor.tracks == 1 && visitor.clusters == 1 &&
-             visitor.blocks == 2,
-         "visitor receives header, metadata, cluster, and both block forms");
+             visitor.tracks == 1 && visitor.clusters == 1,
+         "visitor receives header, metadata and cluster");
   expect(visitor.track.number == 1 && visitor.track.video &&
              visitor.track.codecPrivate &&
              std::string(visitor.track.codecId.view().begin(),
                          visitor.track.codecId.view().end()) ==
                  "V_MPEGH/ISO/HEVC",
          "track callback preserves HEVC identity and bounded private range");
-  expect(visitor.cluster.timestamp == 7 && visitor.frameSizes.size() == 2 &&
-             visitor.frameSizes[0] == std::vector<std::uint64_t>{3} &&
-             visitor.frameSizes[1] == std::vector<std::uint64_t>{2},
-         "cluster timing and frame byte ranges remain exact");
-  expect(visitor.groupFields[1].duration == 10 &&
-             visitor.groupFields[1].codecState &&
-             visitor.groupFields[1].blockAdditionsPresent &&
-             visitor.referenceValues[1] == std::vector<std::int64_t>{-1},
-         "BlockGroup order-independent metadata is emitted with its block");
-  expect(visitor.cuePositions.size() == 1 &&
-             visitor.cuePositions[0].absoluteBlockOffset &&
-             *visitor.cuePositions[0].absoluteBlockOffset ==
-                 visitor.blockHeaders[0].elementData.offset - 2,
+  BlockWalk walk(reader, {}, std::array{TrackConstraint{1}});
+  WalkEvent block;
+  std::array<FrameRange, kMaximumLaceFrames> frames;
+  expect(walk.enterCluster(visitor.cluster.data) == WalkOk &&
+             walk.next(block, frames) == WalkOk &&
+             visitor.cuePositions.size() == 1 &&
+             visitor.cuePositions[0].absoluteBlockOffset == block.offset,
          "cue relative position is resolved only when explicitly present");
   expect(visitor.summary.documentCount == 1 &&
              !visitor.summary.trailingDocumentsPresent,
@@ -574,44 +382,40 @@ void testFullStructure() {
 
   MemoryReader byteReader(completeDocument());
   RecordingVisitor byteVisitor;
-  ParseOptions byteOptions = options;
+  ParseOptions byteOptions;
   byteOptions.maximumReadBytes = 1;
+  byteOptions.visitCues = false;  // Proving one is for the walk.
   expect(parseDocument(byteReader, byteVisitor, byteOptions).status ==
                  ParseStatus::Complete &&
-             byteReader.maximumRead == 1 && byteVisitor.blocks == 2,
+             byteReader.maximumRead == 1 && byteVisitor.clusters == 1,
          "exact structural reads honor a caller one-byte read ceiling");
 }
 
-void testTargetedSeekHead() {
+void testSeekHead() {
   Bytes seekPayload;
   append(seekPayload, element(0x53AB,
                               Bytes{std::byte{0x15}, std::byte{0x49},
                                     std::byte{0xA9}, std::byte{0x66}}));
   append(seekPayload, uintElement(0x53AC, 80));
-  const auto seekHead = element(0x114D9B74, element(0x4DBB, seekPayload));
-  Bytes bytes = seekHead;
-  bytes.resize(80, std::byte{0});
+  Bytes segment = element(0x114D9B74, element(0x4DBB, seekPayload));
+  append(segment, element(0xEC, Bytes(80 - segment.size() - 2)));
   const auto target = info();
-  append(bytes, target);
-  MemoryReader reader(bytes);
+  append(segment, target);
+  MemoryReader reader(document(segment));
   RecordingVisitor visitor;
-  const auto result = parseMasterAt(reader, 0, bytes.size(), 0,
-                                    MasterKind::SeekHead, visitor);
+  const auto result = parseDocument(reader, visitor);
+  const auto at = visitor.segment.data.offset + 80;
   expect(result.status == ParseStatus::Complete && visitor.seeks.size() == 1 &&
              visitor.seeks[0].targetId == 0x1549A966 &&
-             visitor.seeks[0].absoluteTargetOffset == 80 &&
-             visitor.seeks[0].targetEncoded ==
-                 ByteRange{80, target.size()},
-         "targeted SeekHead parsing exposes a checked cold-open jump");
+             visitor.seeks[0].absoluteTargetOffset == at &&
+             visitor.seeks[0].targetEncoded == ByteRange{at, target.size()},
+         "SeekHead parsing exposes a checked cold-open jump");
 }
 
 void testUnknownSizesAndDocuments() {
   MemoryReader clusterReader(completeDocument(true));
   RecordingVisitor clusterVisitor;
-  ParseOptions options;
-  options.visitClusterBlocks = true;
-  const auto clusterResult =
-      parseDocument(clusterReader, clusterVisitor, options);
+  const auto clusterResult = parseDocument(clusterReader, clusterVisitor);
   expect(clusterResult.status == ParseStatus::Complete &&
              clusterVisitor.cluster.unknownSize &&
              clusterVisitor.cuePositions.size() == 1,
@@ -645,64 +449,6 @@ void testUnknownSizesAndDocuments() {
 }
 
 void testTrackAndTargetProofs() {
-  {
-    Bytes segment = info();
-    append(segment, tracks(false, 4, false));
-    Bytes clusterPayload = uintElement(0xE7, 0);
-    append(clusterPayload,
-           simpleBlock(0x84,
-                       Bytes{std::byte{0x01}, std::byte{1}, std::byte{2}}));
-    append(segment, element(0x1F43B675, clusterPayload));
-    MemoryReader reader(document(segment));
-    RecordingVisitor visitor;
-    ParseOptions options;
-    options.visitClusterBlocks = true;
-    expect(parseDocument(reader, visitor, options).error ==
-               ParseError::InvalidValue,
-           "FlagLacing zero rejects a laced block of that track");
-  }
-  {
-    Bytes segment = info();
-    append(segment, tracks());
-    Bytes clusterPayload = uintElement(0xE7, 0);
-    append(clusterPayload,
-           element(0xA3, blockPayload(0x80, Bytes{std::byte{1}}, 0, 2)));
-    append(segment, element(0x1F43B675, clusterPayload));
-    MemoryReader reader(document(segment));
-    RecordingVisitor visitor;
-    ParseOptions options;
-    options.visitClusterBlocks = true;
-    expect(parseDocument(reader, visitor, options).error ==
-               ParseError::InvalidValue,
-           "every block TrackNumber must name a Segment TrackEntry");
-  }
-  {
-    Bytes segment = info();
-    Bytes clusterPayload = uintElement(0xE7, 0);
-    append(clusterPayload,
-           simpleBlock(0x80, Bytes{std::byte{1}}, 0));
-    append(segment, element(0x1F43B675, clusterPayload));
-    append(segment, tracks());  // Legal when discoverable through file order.
-    MemoryReader reader(document(segment));
-    RecordingVisitor visitor;
-    ParseOptions options;
-    options.visitClusterBlocks = true;
-    const auto result = parseDocument(reader, visitor, options);
-    expect(result.status == ParseStatus::Complete && visitor.blocks == 1,
-           "block constraints are pre-discovered when Tracks follows Cluster");
-  }
-  {
-    const auto nestedInfo = info();
-    const auto attachment = element(0x1941A469, nestedInfo);
-    const auto nestedOffset = attachment.size() - nestedInfo.size();
-    MemoryReader reader(attachment);
-    RecordingVisitor visitor;
-    const auto result = parseSegmentChildAt(
-        reader, {0, attachment.size()}, nestedOffset, MasterKind::Info,
-        visitor);
-    expect(result.error == ParseError::ParentBoundary,
-           "targeted Segment parsing rejects a nested forged master");
-  }
   {
     const auto nestedInfo = info();
     const auto attachment = element(0x1941A469, nestedInfo);
@@ -754,164 +500,6 @@ void testTrackAndTargetProofs() {
   }
 }
 
-void testCueCodecStateProof() {
-  const auto timestamp = uintElement(0xE7, 0);
-  const auto codecState = element(0xA4, Bytes{std::byte{0x11}});
-  Bytes groupPayload = codecState;
-  append(groupPayload,
-         element(0xA1, blockPayload(0, Bytes{std::byte{1}}, 0)));
-  const auto group = element(0xA0, groupPayload);
-  Bytes clusterPayload = timestamp;
-  append(clusterPayload, group);
-  const auto cluster = element(0x1F43B675, clusterPayload);
-
-  Bytes segment = info();
-  append(segment, tracks());
-  const auto clusterPosition = segment.size();
-  const auto clusterHeaderBytes = cluster.size() - clusterPayload.size();
-  const auto groupHeaderBytes = group.size() - groupPayload.size();
-  const auto codecStatePosition = clusterPosition + clusterHeaderBytes +
-                                  timestamp.size() + groupHeaderBytes;
-  append(segment, cluster);
-  append(segment,
-         cues(clusterPosition, timestamp.size(), codecStatePosition));
-  MemoryReader reader(document(segment));
-  RecordingVisitor visitor;
-  const auto result = parseDocument(reader, visitor);
-  expect(result.status == ParseStatus::Complete &&
-             visitor.cuePositions.size() == 1 &&
-             visitor.cuePositions[0].absoluteCodecStateOffset ==
-                 visitor.segment.data.offset + codecStatePosition,
-         "CueCodecState is published only after direct BlockGroup ancestry");
-
-  for (const std::uint32_t forbidden : {0x1A45DFA3U, 0x18538067U}) {
-    Bytes guardedSegment = info();
-    append(guardedSegment, tracks());
-    const auto guardedClusterPosition = guardedSegment.size();
-    Bytes guardedClusterPayload = timestamp;
-    append(guardedClusterPayload, element(forbidden, {}));
-    const auto guardedGroupOffset = guardedClusterPayload.size();
-    append(guardedClusterPayload, group);
-    const auto guardedCluster =
-        element(0x1F43B675, guardedClusterPayload);
-    const auto guardedClusterHeaderBytes =
-        guardedCluster.size() - guardedClusterPayload.size();
-    const auto guardedCodecStatePosition =
-        guardedClusterPosition + guardedClusterHeaderBytes +
-        guardedGroupOffset + groupHeaderBytes;
-    append(guardedSegment, guardedCluster);
-    Bytes guardedCuePosition;
-    append(guardedCuePosition, uintElement(0xF7, 1));
-    append(guardedCuePosition,
-           uintElement(0xF1, guardedClusterPosition));
-    append(guardedCuePosition,
-           uintElement(0xEA, guardedCodecStatePosition));
-    Bytes guardedPoint = uintElement(0xB3, 0);
-    append(guardedPoint, element(0xB7, guardedCuePosition));
-    append(guardedSegment,
-           element(0x1C53BB6B, element(0xBB, guardedPoint)));
-    MemoryReader guardedReader(document(guardedSegment));
-    RecordingVisitor guardedVisitor;
-    expect(parseDocument(guardedReader, guardedVisitor).error ==
-               ParseError::UnexpectedElement &&
-               guardedVisitor.cuePositions.empty(),
-           "CodecState-only Cue rejects nested top-level Cluster children");
-  }
-
-  MemoryReader cappedReader(document(segment));
-  RecordingVisitor cappedVisitor;
-  ParseOptions cappedOptions;
-  cappedOptions.maximumCodecPrivateBytes = 0;
-  expect(parseDocument(cappedReader, cappedVisitor, cappedOptions).error ==
-             ParseError::BlockLimit,
-         "CueCodecState obeys the codec-state byte cap");
-
-  Bytes forgedSegment = info();
-  append(forgedSegment, tracks());
-  const auto forgedClusterPosition = forgedSegment.size();
-  Bytes blockOnlyGroupPayload;
-  append(blockOnlyGroupPayload,
-         element(0xA1, blockPayload(0, Bytes{std::byte{1}}, 0)));
-  const auto blockOnlyGroup = element(0xA0, blockOnlyGroupPayload);
-  Bytes forgedClusterPayload = timestamp;
-  append(forgedClusterPayload, blockOnlyGroup);
-  append(forgedSegment, element(0x1F43B675, forgedClusterPayload));
-  const auto tagsPosition = forgedSegment.size();
-  const auto tags = element(0x1254C367, codecState);
-  const auto tagsHeaderBytes = tags.size() - codecState.size();
-  const auto forgedCodecStatePosition = tagsPosition + tagsHeaderBytes;
-  append(forgedSegment, tags);
-  append(forgedSegment,
-         cues(forgedClusterPosition, timestamp.size(),
-              forgedCodecStatePosition));
-  MemoryReader forgedReader(document(forgedSegment));
-  RecordingVisitor forgedVisitor;
-  expect(parseDocument(forgedReader, forgedVisitor).error ==
-             ParseError::ParentBoundary,
-         "header-shaped CodecState outside a direct BlockGroup is untrusted");
-
-  constexpr std::size_t alternatingCodecCount = 300;
-  Bytes codecSegment = info();
-  append(codecSegment, tracks());
-  const auto codecClusterPosition = codecSegment.size();
-  const auto codecTimestamp = uintElement(0xE7, 0);
-  Bytes codecClusterPayload = codecTimestamp;
-  std::vector<std::uint64_t> codecStatePositions;
-  codecStatePositions.reserve(alternatingCodecCount);
-  for (std::size_t index = 0; index < alternatingCodecCount; ++index) {
-    const auto state = element(0xA4, Bytes{static_cast<std::byte>(index)});
-    Bytes payload = state;
-    append(payload,
-           element(0xA1, blockPayload(0, Bytes{std::byte{1}}, 0)));
-    const auto blockGroup = element(0xA0, payload);
-    const auto groupHeaderWidth = blockGroup.size() - payload.size();
-    codecStatePositions.push_back(codecClusterPayload.size() +
-                                  groupHeaderWidth);
-    append(codecClusterPayload, blockGroup);
-  }
-  const auto codecCluster = element(0x1F43B675, codecClusterPayload);
-  // Correct the cluster-header width generically before publishing offsets.
-  const auto codecClusterHeaderWidth =
-      codecCluster.size() - codecClusterPayload.size();
-  for (auto& position : codecStatePositions) {
-    position += codecClusterPosition + codecClusterHeaderWidth;
-  }
-  append(codecSegment, codecCluster);
-  Bytes codecCuesPayload;
-  for (std::size_t index = 0; index < alternatingCodecCount; ++index) {
-    const auto selected = index % 2 == 0
-                              ? index / 2
-                              : alternatingCodecCount - 1 - index / 2;
-    Bytes trackPosition;
-    append(trackPosition, uintElement(0xF7, 1));
-    append(trackPosition, uintElement(0xF1, codecClusterPosition));
-    append(trackPosition,
-           uintElement(0xEA, codecStatePositions[selected]));
-    Bytes point = uintElement(0xB3, index);
-    append(point, element(0xB7, trackPosition));
-    append(codecCuesPayload, element(0xBB, point));
-  }
-  append(codecSegment, element(0x1C53BB6B, codecCuesPayload));
-  MemoryReader codecReader(document(codecSegment));
-  RecordingVisitor codecVisitor;
-  ParseOptions codecOptions;
-  codecOptions.maximumElements = 12'000;
-  const auto codecReads = codecReader.totalRead;
-  const auto codecOutcome =
-      parseDocument(codecReader, codecVisitor, codecOptions);
-  bool codecFileOrder =
-      codecVisitor.cuePositions.size() == alternatingCodecCount;
-  for (std::size_t index = 0;
-       codecFileOrder && index < codecVisitor.cuePositions.size(); ++index) {
-    codecFileOrder = codecVisitor.cuePositions[index].cueTime == index;
-  }
-  expect(codecOutcome.status == ParseStatus::Complete &&
-             codecFileOrder &&
-             codecReader.totalRead - codecReads <
-                 alternatingCodecCount * 1024U,
-         "alternating backward CueCodecState offsets validate in sorted order");
-}
-
 void testSegmentChildCursor() {
   const auto infoBytes = info();
   const auto trackBytes = tracks();
@@ -941,7 +529,8 @@ void testSegmentChildCursor() {
     auto next = readNextSegmentChild(reader, *cursor, options);
     expect(next.outcome.status == ParseStatus::Complete && next.child &&
                next.child->encoded().offset == expectedOffset &&
-               next.outcome.nextOffset == cursor->nextOffset(),
+               next.child->encoded().offset + next.child->encoded().size ==
+                   cursor->nextOffset(),
            "Segment directory returns exactly one direct child");
     expect(reader.readOffsets.size() > readsBefore &&
                reader.readOffsets[readsBefore] == expectedOffset,
@@ -990,13 +579,16 @@ void testSegmentChildCursor() {
              tracksVisitor.tracks == 1,
          "proven Segment child parses directly without ancestry replay");
   RecordingVisitor clusterVisitor;
-  const auto parsedCluster = parseSegmentChild(
-      reader, movedCursor, children[2], MasterKind::Cluster, clusterVisitor,
-      options);
-  expect(parsedCluster.status == ParseStatus::Complete &&
-             parsedCluster.parsedRange == children[2].encoded() &&
-             clusterVisitor.cluster.timestamp == 5,
-         "targeted unknown Cluster retains effective range and timestamp");
+  expect(parseSegmentChild(reader, movedCursor, children[2],
+                           MasterKind::Cluster, clusterVisitor, options)
+             .error == ParseError::UnexpectedElement,
+         "a Cluster is for the walk and not for the parser");
+  BlockWalk walk(reader, {}, std::array{TrackConstraint{1}});
+  WalkEvent event;
+  expect(walk.enterSegment(children[2].encoded()) == WalkOk &&
+             walk.next(event, {}) == WalkOk && event.timestamp == 5 &&
+             event.unknownSize,
+         "the walk takes an unknown Cluster by the range the directory gives");
 
   ParseOptions limitedOptions;
   limitedOptions.maximumElements = 2;
@@ -1074,7 +666,6 @@ void testTwoPhaseCuesBeforeTracks() {
   expect(cueBlockHeader.header.has_value(),
          "two-phase Cue Block header parses");
   if (!cueBlockHeader.header) return;
-  const auto cueFrameStart = cueBlockHeader.header->data.offset + 4U;
   const auto cueFrameEnd = cueBlockHeader.header->data.offset +
                            cueBlockHeader.header->data.size;
 
@@ -1103,35 +694,28 @@ void testTwoPhaseCuesBeforeTracks() {
                  .status == ParseStatus::Complete,
          "two-phase admission parses Tracks after directory discovery");
 
-  const std::array unselected{
-      TrackConstraint{1, true, false, 64}};
+  const std::array unselected{TrackConstraint{1, true, false}};
   ParseOptions unselectedOptions;
   unselectedOptions.maximumBlockBytes = 64;
   unselectedOptions.maximumEncodedBlockBytes = 8U * 1024U;
   unselectedOptions.trackConstraints = unselected;
   RecordingVisitor unselectedVisitor;
-  const auto bytesBeforeUnselected = reader.totalRead;
   const auto readsBeforeUnselected = reader.readOffsets.size();
   const auto unselectedCue = parseSegmentChild(
       reader, *directory, *cuesChild, MasterKind::Cues, unselectedVisitor,
       unselectedOptions);
   expect(unselectedCue.status == ParseStatus::Complete &&
              unselectedVisitor.cuePositions.size() == 1 &&
-             reader.totalRead - bytesBeforeUnselected <= 4U * 1024U &&
-             reader.maximumRead <= 256U,
-         "unselected oversized Cue target uses prefix-only validation");
-  bool cuePayloadUntouched = true;
+             !unselectedVisitor.cuePositions[0].absoluteBlockOffset,
+         "a Cue of a track nobody selected is passed on without its proof");
+  bool clusterUntouched = true;
   for (auto index = readsBeforeUnselected;
        index < reader.readOffsets.size(); ++index) {
-    const auto offset = reader.readOffsets[index];
-    if (offset < cueFrameEnd &&
-        offset + reader.readSizes[index] > cueFrameStart) {
-      cuePayloadUntouched = false;
-      break;
-    }
+    clusterUntouched &=
+        reader.readOffsets[index] + reader.readSizes[index] <= cueBlockOffset ||
+        reader.readOffsets[index] >= cueFrameEnd;
   }
-  expect(cuePayloadUntouched,
-         "unselected Cue validation never reads a frame payload byte");
+  expect(clusterUntouched, "and its Cluster is not looked into");
 
   const std::array selected{
       TrackConstraint{1, true, true, 64}};
@@ -1201,8 +785,7 @@ void testTwoPhaseCuesBeforeTracks() {
         fixedVisitor, fixedOptions);
     expect(outcome.status == ParseStatus::Complete &&
                fixedVisitor.cuePositions.size() == 1 &&
-               fixedReader.maximumRead <= 256U &&
-               fixedReader.totalRead - before <= 4U * 1024U,
+               fixedReader.totalRead - before <= 64U * 1024U,
            message);
   };
   expectExactLacedCueCap(
@@ -1238,8 +821,9 @@ void testTwoPhaseCuesBeforeTracks() {
   append(manySegment, element(0x1254C367,
                               Bytes(128U * 1024U, std::byte{0x19})));
   MemoryReader manyReader(manySegment);
-  ParseOptions manyOptions = unselectedOptions;
-  manyOptions.maximumEncodedBlockBytes = 256U * 1024U;
+  const std::array proven{TrackConstraint{1}};
+  ParseOptions manyOptions;
+  manyOptions.trackConstraints = proven;
   auto manyDirectory = beginSegmentChildCursor(
       manyReader, {0, manySegment.size()}, manyOptions);
   expect(manyDirectory.has_value(), "many-Cue directory initializes");
@@ -1255,45 +839,16 @@ void testTwoPhaseCuesBeforeTracks() {
   }
   expect(manyCuesChild.has_value(), "many-Cue directory locates Cues");
   if (!manyCuesChild) return;
-  const auto manyClusterHeader = readElementHeader(
-      manyReader, manyInfo.size(), manySegment.size());
-  if (!manyClusterHeader.header) {
-    expect(false, "many-Cue Cluster header parses");
-    return;
-  }
-  const auto manyBlockOffset =
-      manyClusterHeader.header->data.offset + manyTimestamp.size();
-  const auto manyBlockHeader = readElementHeader(
-      manyReader, manyBlockOffset, manySegment.size());
-  if (!manyBlockHeader.header) {
-    expect(false, "many-Cue Block header parses");
-    return;
-  }
-  const auto manyFrameStart = manyBlockHeader.header->data.offset + 4U;
-  const auto manyFrameEnd = manyBlockHeader.header->data.offset +
-                            manyBlockHeader.header->data.size;
-  const auto manyReadStart = manyReader.readOffsets.size();
   const auto manyBytesStart = manyReader.totalRead;
   RecordingVisitor manyVisitor;
   const auto manyOutcome = parseSegmentChild(
       manyReader, *manyDirectory, *manyCuesChild, MasterKind::Cues,
       manyVisitor, manyOptions);
-  bool manyPayloadUntouched = true;
-  for (auto index = manyReadStart;
-       index < manyReader.readOffsets.size(); ++index) {
-    const auto offset = manyReader.readOffsets[index];
-    if (offset < manyFrameEnd &&
-        offset + manyReader.readSizes[index] > manyFrameStart) {
-      manyPayloadUntouched = false;
-      break;
-    }
-  }
   expect(manyOutcome.status == ParseStatus::Complete &&
              manyVisitor.cuePositions.size() == manyCueCount &&
-             manyReader.maximumRead <= 256U && manyPayloadUntouched &&
              manyReader.totalRead - manyBytesStart <=
-                 manyCueCount * 512U + 4U * 1024U,
-         "many unselected Cues stay linear without cache amplification");
+                 manyCueCount * 512U + 32U * 1024U,
+         "many Cues of one Block walk its Cluster once");
 
   constexpr std::size_t alternatingClusterCount = 300;
   Bytes alternatingSegment = info();
@@ -1336,7 +891,7 @@ void testTwoPhaseCuesBeforeTracks() {
   ParseOptions alternatingOptions;
   alternatingOptions.maximumElements = 8'000;
   alternatingOptions.maximumEncodedBlockBytes = 1024;
-  alternatingOptions.trackConstraints = unselected;
+  alternatingOptions.trackConstraints = proven;
   auto alternatingDirectory = beginSegmentChildCursor(
       alternatingReader, {0, alternatingSegment.size()}, alternatingOptions);
   expect(alternatingDirectory.has_value(),
@@ -1397,7 +952,7 @@ void testTwoPhaseCuesBeforeTracks() {
   RecordingVisitor relativeVisitor;
   ParseOptions relativeOptions;
   relativeOptions.maximumElements = 10'000;
-  relativeOptions.trackConstraints = unselected;
+  relativeOptions.trackConstraints = proven;
   const auto relativeReadStart = relativeReader.totalRead;
   const auto relativeOutcome =
       parseDocument(relativeReader, relativeVisitor, relativeOptions);
@@ -1414,299 +969,6 @@ void testTwoPhaseCuesBeforeTracks() {
              relativeReader.totalRead - relativeReadStart <
                  alternatingClusterCount * 1024U,
          "alternating backward CueRelativePosition validates linearly and callbacks retain file order");
-}
-
-void testTargetedClusterCursor() {
-  const auto timestamp = uintElement(0xE7, 9);
-  const auto simple = simpleBlock(0x80, Bytes{std::byte{1}, std::byte{2}});
-  Bytes payload = timestamp;
-  append(payload, simple);
-  const auto cluster = element(0x1F43B675, payload);
-  MemoryReader reader(cluster);
-  RecordingVisitor metadata;
-  const auto metadataResult = parseMasterAt(
-      reader, 0, cluster.size(), 0, MasterKind::Cluster, metadata);
-  expect(metadataResult.status == ParseStatus::Complete &&
-             metadataResult.parsedRange == ByteRange{0, cluster.size()} &&
-             metadata.cluster.timestamp == 9 && metadata.blocks == 0,
-         "targeted Cluster metadata exposes timestamp/range without blocks");
-
-  const auto header = readElementHeader(reader, 0, cluster.size());
-  expect(header.header.has_value(), "targeted Cluster fixture header parses");
-  if (!header.header) return;
-  const std::array constraints{
-      TrackConstraint{1, true, true, 1024}};
-  ParseOptions options;
-  options.trackConstraints = constraints;
-  RecordingVisitor blockVisitor;
-  const auto metadataOffset = header.header->data.offset;
-  auto cursor = beginClusterChildCursor(reader, header.header->data, options);
-  expect(cursor.has_value(), "targeted Cluster cursor initializes");
-  if (!cursor) return;
-  MemoryReader otherReader(cluster);
-  const auto originalOffset = cursor->nextOffset();
-  const auto originalBudget = cursor->remainingElements();
-  RecordingVisitor otherVisitor;
-  const auto wrongReader = parseClusterChildAt(
-      otherReader, *cursor, otherVisitor, options);
-  expect(wrongReader.error == ParseError::FileChanged &&
-             cursor->nextOffset() == originalOffset &&
-             cursor->remainingElements() == originalBudget,
-         "Cluster cursor is reader-bound and rejects without advancing");
-  auto movedClusterCursor = std::move(*cursor);
-  const auto movedFromCluster = parseClusterChildAt(
-      reader, *cursor, blockVisitor, options);
-  expect(movedFromCluster.error == ParseError::FileChanged,
-         "moved-from Cluster cursor loses its reader capability");
-  const auto metadataChild = parseClusterChildAt(
-      reader, movedClusterCursor, blockVisitor, options);
-  const auto childOffset = metadataOffset + timestamp.size();
-  expect(metadataChild.status == ParseStatus::Complete &&
-             metadataChild.parsedRange ==
-                 ByteRange{metadataOffset, timestamp.size()} &&
-             metadataChild.nextOffset == childOffset &&
-             blockVisitor.blocks == 0,
-         "Cluster cursor skips one metadata child and returns continuation");
-  const auto childResult = parseClusterChildAt(
-      reader, movedClusterCursor, blockVisitor, options);
-  expect(childResult.status == ParseStatus::Complete &&
-             childResult.parsedRange ==
-                 ByteRange{childOffset, simple.size()} &&
-             childResult.nextOffset == childOffset + simple.size() &&
-             blockVisitor.blocks == 1 &&
-             blockVisitor.blockHeaders[0].containerEncoded ==
-                 ByteRange{childOffset, simple.size()} &&
-             blockVisitor.blockHeaders[0].blockEncoded ==
-                 ByteRange{childOffset, simple.size()},
-         "capacity-one Cluster child seam returns exact consumed ranges");
-
-  const auto atEnd = parseClusterChildAt(
-      reader, movedClusterCursor, blockVisitor, options);
-  expect(atEnd.status == ParseStatus::Complete && !atEnd.parsedRange &&
-             atEnd.nextOffset == childOffset + simple.size() &&
-             blockVisitor.blocks == 1,
-         "Cluster continuation recognizes the exact end without I/O");
-}
-
-void testLinearClusterCursorAndSelectedCaps() {
-  Bytes payload = uintElement(0xE7, 3);
-  constexpr std::size_t metadataChildren = 64;
-  for (std::size_t index = 0; index < metadataChildren; ++index) {
-    append(payload, element(0xEC, Bytes{static_cast<std::byte>(index)}));
-  }
-  append(payload, simpleBlock(0x80, Bytes{std::byte{9}}));
-  const auto cluster = element(0x1F43B675, payload);
-  MemoryReader reader(cluster);
-  const auto clusterHeader = readElementHeader(reader, 0, cluster.size());
-  expect(clusterHeader.header.has_value(),
-         "linear Cluster cursor fixture header parses");
-  if (!clusterHeader.header) return;
-
-  const std::array constraints{
-      TrackConstraint{1, true, true, 1024}};
-  ParseOptions options;
-  options.trackConstraints = constraints;
-  RecordingVisitor visitor;
-  auto cursor =
-      beginClusterChildCursor(reader, clusterHeader.header->data, options);
-  expect(cursor.has_value(), "linear Cluster cursor initializes");
-  if (!cursor) return;
-  auto childOffset = cursor->nextOffset();
-  const auto clusterEnd =
-      childOffset + clusterHeader.header->data.size;
-  std::size_t visited = 0;
-  const auto bytesBeforeWalk = reader.totalRead;
-  while (!cursor->done()) {
-    const auto readsBefore = reader.readOffsets.size();
-    const auto bytesBeforeStep = reader.totalRead;
-    const auto result = parseClusterChildAt(
-        reader, *cursor, visitor, options);
-    expect(result.status == ParseStatus::Complete && result.parsedRange &&
-               result.parsedRange->offset == childOffset &&
-               result.nextOffset && *result.nextOffset > childOffset,
-           "each Cluster cursor step consumes exactly one child");
-    expect(reader.readOffsets.size() > readsBefore &&
-               reader.readOffsets[readsBefore] == childOffset,
-           "continuation starts at its proven child instead of rescanning");
-    expect(reader.totalRead - bytesBeforeStep <= 256U,
-           "one tiny Cluster child performs one bounded probe read");
-    if (!result.nextOffset || *result.nextOffset <= childOffset) break;
-    childOffset = *result.nextOffset;
-    ++visited;
-  }
-  expect(cursor->done() && cursor->nextOffset() == clusterEnd &&
-             visited == metadataChildren + 2U &&
-             visitor.blocks == 1 && reader.maximumRead <= 256U &&
-             reader.totalRead - bytesBeforeWalk <=
-                 (metadataChildren + 2U) * 256U,
-         "capacity-one Cluster pull is linear through metadata and one block");
-
-  ParseOptions limitedOptions = options;
-  limitedOptions.maximumElements = 3;
-  auto limitedCursor =
-      beginClusterChildCursor(reader, clusterHeader.header->data,
-                              limitedOptions);
-  expect(limitedCursor.has_value(), "budgeted Cluster cursor initializes");
-  if (!limitedCursor) return;
-  RecordingVisitor limitedVisitor;
-  for (int index = 0; index < 3; ++index) {
-    expect(parseClusterChildAt(reader, *limitedCursor, limitedVisitor,
-                               limitedOptions)
-                   .status == ParseStatus::Complete,
-           "Cluster cursor consumes work within its cumulative budget");
-  }
-  const auto readsAtLimit = reader.reads;
-  const auto exhausted = parseClusterChildAt(
-      reader, *limitedCursor, limitedVisitor, limitedOptions);
-  expect(exhausted.error == ParseError::ElementLimit &&
-             limitedCursor->remainingElements() == 0 &&
-             reader.reads == readsAtLimit,
-         "Cluster cursor retains one cumulative element budget across calls");
-
-  const auto timestamp = uintElement(0xE7, 0);
-  const auto oversized = simpleBlock(
-      0x80, Bytes(128U * 1024U, std::byte{0x55}));
-  Bytes oversizedPayload = timestamp;
-  append(oversizedPayload, oversized);
-  const auto oversizedCluster = element(0x1F43B675, oversizedPayload);
-  MemoryReader oversizedReader(oversizedCluster);
-  const auto oversizedHeader =
-      readElementHeader(oversizedReader, 0, oversizedCluster.size());
-  expect(oversizedHeader.header.has_value(),
-         "oversized unselected Block fixture header parses");
-  if (!oversizedHeader.header) return;
-  const auto blockOffset =
-      oversizedHeader.header->data.offset + timestamp.size();
-  const auto oversizedBlockHeader = readElementHeader(
-      oversizedReader, blockOffset, oversizedCluster.size());
-  expect(oversizedBlockHeader.header.has_value(),
-         "oversized unselected Block header parses");
-  if (!oversizedBlockHeader.header) return;
-  const auto oversizedFrameStart =
-      oversizedBlockHeader.header->data.offset + 4U;
-  const auto oversizedFrameEnd = oversizedBlockHeader.header->data.offset +
-                                 oversizedBlockHeader.header->data.size;
-
-  const std::array unselectedConstraints{
-      TrackConstraint{1, true, false, 64}};
-  ParseOptions unselectedOptions;
-  unselectedOptions.maximumBlockBytes = 64;
-  unselectedOptions.maximumEncodedBlockBytes = 256U * 1024U;
-  unselectedOptions.trackConstraints = unselectedConstraints;
-  auto parseOversizedBlock = [&](const ParseOptions& parseOptions,
-                                 RecordingVisitor& target,
-                                 std::size_t* blockReadBytes = nullptr,
-                                 std::size_t* firstBlockRead = nullptr) {
-    auto token = beginClusterChildCursor(
-        oversizedReader, oversizedHeader.header->data, parseOptions);
-    if (!token) return ParseOutcome{};
-    const auto metadata = parseClusterChildAt(
-        oversizedReader, *token, target, parseOptions);
-    if (metadata.status != ParseStatus::Complete) return metadata;
-    const auto before = oversizedReader.totalRead;
-    if (firstBlockRead != nullptr) {
-      *firstBlockRead = oversizedReader.readOffsets.size();
-    }
-    auto result = parseClusterChildAt(
-        oversizedReader, *token, target, parseOptions);
-    if (blockReadBytes != nullptr) {
-      *blockReadBytes = oversizedReader.totalRead - before;
-    }
-    return result;
-  };
-  RecordingVisitor unselectedVisitor;
-  std::size_t unselectedBlockReadBytes = 0;
-  std::size_t firstUnselectedBlockRead = 0;
-  const auto unselected = parseOversizedBlock(
-      unselectedOptions, unselectedVisitor, &unselectedBlockReadBytes,
-      &firstUnselectedBlockRead);
-  expect(unselected.status == ParseStatus::Complete &&
-             unselected.nextOffset == blockOffset + oversized.size() &&
-             unselectedVisitor.blocks == 0 &&
-             unselectedBlockReadBytes <= 512U &&
-             oversizedReader.maximumRead <= 256U,
-         "unselected Block skips after a bounded prefix despite payload cap");
-  bool unselectedPayloadUntouched = true;
-  for (auto index = firstUnselectedBlockRead;
-       index < oversizedReader.readOffsets.size(); ++index) {
-    const auto offset = oversizedReader.readOffsets[index];
-    if (offset < oversizedFrameEnd &&
-        offset + oversizedReader.readSizes[index] > oversizedFrameStart) {
-      unselectedPayloadUntouched = false;
-      break;
-    }
-  }
-  expect(unselectedPayloadUntouched,
-         "unselected Cluster Block never reads a frame payload byte");
-
-  const std::array selectedConstraints{
-      TrackConstraint{1, true, true, 64}};
-  ParseOptions selectedOptions = unselectedOptions;
-  selectedOptions.trackConstraints = selectedConstraints;
-  RecordingVisitor selectedVisitor;
-  const auto selected =
-      parseOversizedBlock(selectedOptions, selectedVisitor);
-  expect(selected.error == ParseError::BlockLimit &&
-             selectedVisitor.blocks == 0,
-         "selected Block obeys its per-track payload cap");
-
-  ParseOptions structuralOptions = unselectedOptions;
-  structuralOptions.maximumEncodedBlockBytes = oversized.size() - 1U;
-  RecordingVisitor structuralVisitor;
-  const auto structural =
-      parseOversizedBlock(structuralOptions, structuralVisitor);
-  expect(structural.error == ParseError::BlockLimit &&
-             structuralVisitor.blocks == 0,
-         "unselected Block still obeys the separate structural encoded cap");
-
-  const std::array wrongTrack{
-      TrackConstraint{2, true, false, 64}};
-  ParseOptions wrongTrackOptions = unselectedOptions;
-  wrongTrackOptions.trackConstraints = wrongTrack;
-  RecordingVisitor wrongTrackVisitor;
-  const auto unknownTrack =
-      parseOversizedBlock(wrongTrackOptions, wrongTrackVisitor);
-  expect(unknownTrack.error == ParseError::InvalidValue,
-         "unselected Block must still name a declared track");
-
-  Bytes groupPayload = uintElement(0x9B, 0);
-  append(groupPayload,
-         element(0xA1,
-                 blockPayload(0, Bytes(4U * 1024U, std::byte{0x33}))));
-  const auto group = element(0xA0, groupPayload);
-  Bytes groupClusterPayload = timestamp;
-  append(groupClusterPayload, group);
-  const auto groupCluster = element(0x1F43B675, groupClusterPayload);
-  MemoryReader groupReader(groupCluster);
-  const auto groupHeader =
-      readElementHeader(groupReader, 0, groupCluster.size());
-  expect(groupHeader.header.has_value(),
-         "unselected BlockGroup fixture header parses");
-  if (!groupHeader.header) return;
-  const auto groupOffset = groupHeader.header->data.offset + timestamp.size();
-  auto parseGroup = [&](const ParseOptions& parseOptions,
-                        RecordingVisitor& target) {
-    auto token = beginClusterChildCursor(
-        groupReader, groupHeader.header->data, parseOptions);
-    if (!token) return ParseOutcome{};
-    const auto metadata =
-        parseClusterChildAt(groupReader, *token, target, parseOptions);
-    if (metadata.status != ParseStatus::Complete) return metadata;
-    return parseClusterChildAt(groupReader, *token, target, parseOptions);
-  };
-  RecordingVisitor unselectedGroupVisitor;
-  const auto unselectedGroup =
-      parseGroup(unselectedOptions, unselectedGroupVisitor);
-  expect(unselectedGroup.status == ParseStatus::Complete &&
-             unselectedGroupVisitor.blocks == 0 &&
-             unselectedGroup.nextOffset == groupOffset + group.size(),
-         "unselected BlockGroup walks metadata but skips frame layout");
-  RecordingVisitor selectedGroupVisitor;
-  const auto selectedGroup =
-      parseGroup(selectedOptions, selectedGroupVisitor);
-  expect(selectedGroup.error == ParseError::BlockLimit &&
-             selectedGroupVisitor.blocks == 0,
-         "selected BlockGroup obeys the same per-track payload cap");
 }
 
 void testEmptyScalarsAndTrackOffset() {
@@ -1756,9 +1018,7 @@ void testEmptyScalarsAndTrackOffset() {
   append(bytes, element(0x18538067, segment));
   MemoryReader reader(std::move(bytes));
   RecordingVisitor visitor;
-  ParseOptions options;
-  options.visitClusterBlocks = true;
-  const auto result = parseDocument(reader, visitor, options);
+  const auto result = parseDocument(reader, visitor);
   expect(result.status == ParseStatus::Complete &&
              visitor.ebml.maximumIdLength == 4 &&
              visitor.ebml.maximumSizeLength == 8 &&
@@ -1775,8 +1035,7 @@ void testEmptyScalarsAndTrackOffset() {
              visitor.track.video->colour.transferCharacteristics == 2 &&
              visitor.track.video->colour.primaries == 2 &&
              visitor.track.timestampOffsetPresent &&
-             visitor.track.timestampOffsetNanoseconds == -3 &&
-             visitor.cluster.timestamp == 0,
+             visitor.track.timestampOffsetNanoseconds == -3,
          "empty scalar defaults and zero-valued scalars follow EBML schema");
 
   Bytes audioPayload;
@@ -1806,20 +1065,6 @@ void testEmptyScalarsAndTrackOffset() {
 }
 
 void testMalformedAndLimits() {
-  for (const std::uint32_t forbidden : {0x1A45DFA3U, 0x18538067U}) {
-    Bytes clusterPayload = uintElement(0xE7, 0);
-    append(clusterPayload, element(forbidden, {}));
-    Bytes segment = info();
-    append(segment, tracks());
-    append(segment, element(0x1F43B675, clusterPayload));
-    MemoryReader reader(document(segment));
-    RecordingVisitor visitor;
-    ParseOptions options;
-    options.scanClusterMetadata = true;
-    expect(parseDocument(reader, visitor, options).error ==
-               ParseError::UnexpectedElement,
-           "known-size Cluster rejects nested EBML/Segment documents");
-  }
   {
     Bytes bytes = ebmlHeader(1, 2);
     append(bytes, element(0x18538067, info()));
@@ -1961,26 +1206,6 @@ void testMalformedAndLimits() {
            "checked offset arithmetic rejects a size VINT that overflows");
   }
   {
-    Bytes group;
-    for (int index = 0; index < 17; ++index) {
-      append(group, signedElement(0xFB, -1));
-    }
-    append(group,
-           element(0xA1, blockPayload(0, Bytes{std::byte{1}}, 0)));
-    Bytes clusterPayload = uintElement(0xE7, 0);
-    append(clusterPayload, element(0xA0, group));
-    const auto cluster = element(0x1F43B675, clusterPayload);
-    MemoryReader reader(cluster);
-    RecordingVisitor visitor;
-    ParseOptions options;
-    options.visitClusterBlocks = true;
-    const auto result = parseMasterAt(reader, 0, cluster.size(), 0,
-                                      MasterKind::Cluster, visitor, options);
-    expect(result.status == ParseStatus::LimitExceeded &&
-               result.error == ParseError::BlockLimit,
-           "BlockGroup rejects a seventeenth ReferenceBlock");
-  }
-  {
     MemoryReader reader(completeDocument());
     RecordingVisitor visitor;
     ParseOptions options;
@@ -2036,13 +1261,6 @@ void testDeterministicNoise() {
     expect(documentReader.maximumRead <=
                ParseOptions::kHardMaximumReadBytes,
            "noise document read stays bounded");
-    if (bytes.size() >= 4) {
-      MemoryReader blockReader(bytes);
-      static_cast<void>(parseBlockLayout(
-          blockReader, {0, blockReader.size()}, (iteration & 1) != 0));
-      expect(blockReader.maximumRead <= ParseOptions::kHardMaximumReadBytes,
-             "noise Block read stays bounded");
-    }
   }
 }
 
@@ -2109,55 +1327,6 @@ void testChapterAdmissionFacts() {
              visitor.chapters.orderedEditionPresent &&
              visitor.chapters.linkedSegmentPresent,
          "ordered and linked chapter timelines are surfaced for rejection");
-}
-
-void testParseFile() {
-  auto bytes = completeDocument();
-  const std::string pattern = (std::filesystem::temp_directory_path() /
-      "wam-matroska-ebml-XXXXXX").string();
-  std::vector<char> path(pattern.begin(), pattern.end());
-  path.push_back('\0');
-#if defined(_WIN32)
-    const int descriptor = ::_mktemp_s(path.data(), path.size()) == 0
-        ? ::_open(path.data(), _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY,
-                  _S_IREAD | _S_IWRITE) : -1;
-#else
-    const int descriptor = ::mkstemp(path.data());
-#endif
-  expect(descriptor >= 0, "temporary Matroska fixture opens");
-  if (descriptor < 0) return;
-  std::size_t written = 0;
-  while (written < bytes.size()) {
-    const auto count = ::write(
-        descriptor, bytes.data() + static_cast<std::ptrdiff_t>(written),
-        bytes.size() - written);
-    if (count < 0 && errno == EINTR) continue;
-    if (count <= 0) break;
-    written += static_cast<std::size_t>(count);
-  }
-  static_cast<void>(::close(descriptor));
-  RecordingVisitor visitor;
-  const auto result = parseFile(std::filesystem::path(path.data()), visitor);
-  expect(written == bytes.size() && result.status == ParseStatus::Complete,
-         "single-descriptor file adapter parses a stable local file");
-
-  GrowFileVisitor grow(path.data());
-  const auto changed = parseFile(std::filesystem::path(path.data()), grow);
-  expect(changed.status == ParseStatus::IoError &&
-             changed.error == ParseError::FileChanged,
-         "single-descriptor adapter detects file growth during callbacks");
-
-  const std::filesystem::path file(path.data());
-  const auto reader = wam::media::StableFileReader::open(file);
-  expect(reader && reader->unchanged(), "an untouched file keeps its identity");
-  std::error_code ignored;
-  std::filesystem::last_write_time(
-      file, std::filesystem::last_write_time(file, ignored) +
-                std::chrono::seconds(1),
-      ignored);
-  expect(reader && !reader->unchanged(),
-         "a size-preserving content write (mtime only) is a file change");
-  static_cast<void>(::unlink(path.data()));
 }
 
 
@@ -2309,16 +1478,12 @@ void testAsciiNulPadding() {
 
 int main() {
   testVints();
-  testLacing();
   testFullStructure();
-  testTargetedSeekHead();
+  testSeekHead();
   testUnknownSizesAndDocuments();
   testTrackAndTargetProofs();
-  testCueCodecStateProof();
   testSegmentChildCursor();
   testTwoPhaseCuesBeforeTracks();
-  testTargetedClusterCursor();
-  testLinearClusterCursorAndSelectedCaps();
   testEmptyScalarsAndTrackOffset();
   testMalformedAndLimits();
   testDeterministicNoise();
@@ -2326,7 +1491,6 @@ int main() {
   testChapterAdmissionFacts();
   testDocumentTypeAdmission();
   testAsciiNulPadding();
-  testParseFile();
   if (failures != 0) {
     std::cerr << failures << " Matroska EBML test(s) failed\n";
     return EXIT_FAILURE;

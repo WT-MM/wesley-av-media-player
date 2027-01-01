@@ -136,8 +136,6 @@ std::vector<AudioTrackInfo> matroskaTracks(const std::filesystem::path &path,
     return {};
   AudioTrackVisitor visitor(*reader);
   media::matroska::ParseOptions options;
-  options.visitClusterBlocks = false;
-  options.scanClusterMetadata = false;
   if (!media::matroska::parseDocument(*reader, visitor, options, token).ok())
     return {};
   return std::move(visitor.tracks);
