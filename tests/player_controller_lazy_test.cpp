@@ -2739,6 +2739,25 @@ int main(int argc, char **argv) {
     expect(Access::exactNativeSeekTarget(controller, 10.75) == 10.015625,
            "clearing the ceiling restores the duration bound (fallback route)");
   }
+  {
+    // A seek to the end of an ordinary MP4 stops at the end of the picture,
+    // with a few dozen milliseconds of sound left. Play starts over there; it
+    // used to sound the rest and stop.
+    using Access = wam::qt::PlayerControllerTestAccess;
+    const auto startsOver = [](double duration, double ceiling, double position, bool paused) {
+      wam::qt::PlayerController controller;
+      Access::setDuration(controller, duration);
+      Access::setNativeSeekCeiling(controller, ceiling);
+      Access::setCachedTransportState(controller, position, paused, false, false);
+      return Access::playStartsOver(controller);
+    };
+    expect(startsOver(6.057, 6.0, 5.984, true), "a seek to the end is at the end");
+    expect(startsOver(6.0, 5.92, 5.906, true), "also where the sound is what ends first");
+    expect(!startsOver(7.0, 6.0, 5.984, true), "a second of sound after the picture is worth playing");
+    expect(!startsOver(6.057, 6.0, 5.9, true), "before the last pictures Play goes on");
+    expect(!startsOver(6.057, 6.0, 5.984, false), "a Play while the rest is playing does not start over");
+    expect(startsOver(6.0, 0.0, 5.96, true) && !startsOver(6.0, 0.0, 5.9, true), "without a limit, as before");
+  }
 
   // Any wakeup posted during initialization is context-bound to the destroyed
   // controller and must be discarded safely.
