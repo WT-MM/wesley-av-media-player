@@ -10,11 +10,12 @@
 
 // Counts what the source reads: this definition is the one its static library
 // is linked to.
-static std::uint64_t bytesRead;
+static std::uint64_t bytesRead,reads;
 extern "C" ssize_t pread(int fd,void* data,size_t size,off_t offset) {
   static const auto real=reinterpret_cast<ssize_t(*)(int,void*,size_t,off_t)>(dlsym(RTLD_NEXT,"pread"));
   const auto got=real(fd,data,size,offset);
   if(got>0)bytesRead+=static_cast<std::uint64_t>(got);
+  ++reads;
   return got;
 }
 
@@ -37,8 +38,21 @@ static int playbackReadsEachStreamOnce(const char* path) {
   return failures==0?0:1;
 }
 
+// Opening looks at every box of the file, but does not ask for each.
+static int openReadsManyBoxesAtOnce(const char* path,std::uint64_t fragments) {
+  using namespace wam::media;
+  auto source=wam::macos::createRoutedMediaSource();
+  REQUIRE(source->armOperation(1));
+  reads=0;
+  REQUIRE(source->openLocalFile(path,{},1).status==MediaSourceOpenStatus::Ready);
+  std::printf("%llu reads to open %llu fragments\n",reads,fragments);
+  EXPECT(reads<2*fragments);
+  return failures==0?0:1;
+}
+
 int main(int argc,char** argv) {
   using namespace wam::media;
+  if(argc==4 && std::string(argv[2])=="open-reads")return openReadsManyBoxesAtOnce(argv[1],std::stoull(argv[3]));
   if(argc==3 && std::string(argv[2])=="reads")return playbackReadsEachStreamOnce(argv[1]);
   REQUIRE(argc==2 || argc==4);
   const unsigned wantVideo=argc==4?std::stoul(argv[2]):48,wantAudio=argc==4?std::stoul(argv[3]):90;

@@ -330,6 +330,10 @@ struct LibavformatCursor::Impl {
       return true;
     bool init = false;
     std::int64_t offset = 0, fragment = -1;
+    // A page at a time, which a read of one header brings in anyway: it often
+    // holds the next header, and several small fragments.
+    std::array<unsigned char, 16384> page;
+    std::int64_t start = 0, held = 0;
     for (unsigned count = 0; offset < extent; ++count) {
       if (cancelled()) {
         error = "LibavformatCancelled";
@@ -339,7 +343,13 @@ struct LibavformatCursor::Impl {
         error = "LibavformatBoxIndexLimit";
         return false;
       }
-      const auto got = ::pread(fd, box.data(), box.size(), offset);
+      if (offset + std::int64_t(box.size()) > start + held) {
+        held = ::pread(fd, page.data(), page.size(), offset);
+        start = offset;
+      }
+      const auto got = std::min<std::int64_t>(box.size(), start + held - offset);
+      if (got > 0)
+        std::memcpy(box.data(), page.data() + (offset - start), std::size_t(got));
       if (got < 8) {
         extent = fragment >= 0 ? fragment : offset;
         break;

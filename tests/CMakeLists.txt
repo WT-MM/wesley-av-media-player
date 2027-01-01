@@ -1876,6 +1876,9 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
       "${WAM_FRAGMENTED_FIXTURES}/${specimen}" ${expected})
     set_tests_properties(fragmented_mp4_${specimen} PROPERTIES FIXTURES_REQUIRED fragmented_mp4 TIMEOUT 30)
   endforeach()
+  add_test(NAME fragmented_mp4_open_reads COMMAND wam_libavformat_mixed_source_test
+    "${WAM_FRAGMENTED_FIXTURES}/tenth-second.mp4" open-reads 38)
+  set_tests_properties(fragmented_mp4_open_reads PROPERTIES FIXTURES_REQUIRED fragmented_mp4 TIMEOUT 30)
   foreach(specimen plain.mp4 negative-offsets.mp4 half-second.mp4)
     add_test(NAME fragmented_mp4_damaged_${specimen} COMMAND wam_fragmented_mp4_differential_test
       "${WAM_FRAGMENTED_FIXTURES}/${specimen}" damaged 60)
