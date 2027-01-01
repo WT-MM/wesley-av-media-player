@@ -3464,13 +3464,22 @@ struct Delivered {
   std::string failure;
 };
 
-// Seeks, then reads until both tracks are half a second past the target, or to
-// the end.
+// Seeks, or opens `path` there, then reads until both tracks are half a second
+// past the target, or to the end.
 Delivered seekAndRead(AVFoundationMediaSource& source, MediaGeneration generation,
-                      MediaTime target, bool toTheEnd) {
+                      MediaTime target, bool toTheEnd, const char* path = nullptr) {
   Delivered out;
   REQUIRE(source.armOperation(generation));
-  out.sought = source.seek({generation, target, MediaSeekMode::Accurate});
+  if (path != nullptr) {
+    auto at = anyTracks();
+    at.initialPosition = MediaSourceInitialPosition{target, MediaSeekMode::Accurate};
+    auto opened = source.openLocalFile(path, at, generation);
+    out.sought.accepted = opened.status == MediaSourceOpenStatus::Ready;
+    out.sought.error = opened.error;
+    out.sought.audioWindow = opened.audioWindow;
+  } else {
+    out.sought = source.seek({generation, target, MediaSeekMode::Accurate});
+  }
   const double enough = mediaTimeSeconds(target).value_or(0) + 0.5;
   bool picturesDone = false, packetsDone = !out.sought.audioWindow.decodeStart.valid();
   while (out.sought.accepted && (toTheEnd || !picturesDone || !packetsDone)) {
@@ -3565,14 +3574,17 @@ void expectSameUnits(std::vector<Unit> reader, std::vector<Unit> cursor,
   }
 }
 
-// A seek reads by cursor what an asset reader would have handed out, and
-// starts no reader. Returns the seeks that cursors served.
+// Seeks and opens read by cursor what an asset reader would have handed out,
+// and start no reader for it. Returns how many cursors served.
 unsigned testCursorsReadWhatTheReaderReads(const char* path, unsigned targets) {
   Method start = class_getInstanceMethod([AVAssetReader class], @selector(startReading));
   const IMP startReader = method_getImplementation(start);
   __block unsigned started = 0;
   IMP countStart = imp_implementationWithBlock(^BOOL(AVAssetReader* reader) {
-    ++started;
+    // An open may still read one packet, to prove the priming.
+    for (AVAssetReaderOutput* output in reader.outputs) {
+      started += [output.mediaType isEqualToString:AVMediaTypeVideo];
+    }
     return reinterpret_cast<BOOL (*)(id, SEL)>(startReader)(reader, @selector(startReading));
   });
   method_setImplementation(start, countStart);
@@ -3581,6 +3593,7 @@ unsigned testCursorsReadWhatTheReaderReads(const char* path, unsigned targets) {
   const auto opened = byReader.openLocalFile(path, anyTracks(), 1);
   const auto other = byCursor.openLocalFile(path, anyTracks(), 1);
   EXPECT(opened.status == other.status);
+  if (opened.status != MediaSourceOpenStatus::Ready) std::cout << "not opened: " << opened.error << '\n';
   unsigned served = 0;
   const auto seconds = opened.descriptor ? mediaTimeSeconds(opened.descriptor->duration) : std::nullopt;
   for (unsigned i = 0; seconds && i <= targets; ++i) {
@@ -3589,18 +3602,21 @@ unsigned testCursorsReadWhatTheReaderReads(const char* path, unsigned targets) {
         ? MediaTime{0, 1}
         : MediaTime{static_cast<std::int64_t>(*seconds * 997 * i / targets), 997};
     const bool toTheEnd = i + 1 >= targets;
+    const bool opens = i % 4 == 0;
+    AVFoundationMediaSource readerOpen, cursorOpen;
     const Delivered expected = [&] {
       const SeeksByReader reader;
-      return seekAndRead(byReader, i + 2, target, toTheEnd);
+      return opens ? seekAndRead(readerOpen, 1, target, toTheEnd, path)
+                   : seekAndRead(byReader, i + 2, target, toTheEnd);
     }();
     started = 0;
-    const Delivered got = seekAndRead(byCursor, i + 2, target, toTheEnd);
-    const std::string what = std::string(path) + " at " + std::to_string(target.value) + "/997";
+    const Delivered got = opens ? seekAndRead(cursorOpen, 1, target, toTheEnd, path)
+                                : seekAndRead(byCursor, i + 2, target, toTheEnd);
+    const std::string what = std::string(path) + (opens ? " opened at " : " at ") + std::to_string(target.value) + "/997";
     expect(expected.sought.accepted == got.sought.accepted,
                   what + ": " + expected.sought.error + " | " + got.sought.error);
     expect(expected.failure == got.failure, what + ": " + expected.failure + " | " + got.failure);
     if (!expected.sought.accepted || !got.sought.accepted) break;
-    served += started == 0;
     const auto &a = expected.sought.audioWindow, &b = got.sought.audioWindow;
     // Cursors may start the sound later, but never without its priming.
     const auto primed = addMediaTime(target, {-2 * 1024, 48000});
@@ -3608,6 +3624,7 @@ unsigned testCursorsReadWhatTheReaderReads(const char* path, unsigned targets) {
                (primed && compareMediaTime(b.decodeStart, *primed) != MediaTimeOrder::Greater),
            what + ": audio starts at " + std::to_string(b.decodeStart.value) + "/" +
                std::to_string(b.decodeStart.timescale) + ", reader at " + std::to_string(a.decodeStart.value));
+    served += started == 0;
     expect(a.presentationStart == b.presentationStart && a.mediaStart == b.mediaStart &&
                       a.presentationEnd == b.presentationEnd && a.audioEnd == b.audioEnd,
                   what + ": audio window");
@@ -4463,7 +4480,14 @@ void testOriginOpenStartsOneReader(const char* path) {
   EXPECT(open({0, 1}).status == MediaSourceOpenStatus::Ready);
   EXPECT(starts == 1);
   EXPECT(open({1, 1}).status == MediaSourceOpenStatus::Ready);
-  EXPECT(starts == 3);
+  EXPECT(starts == 2);
+  {
+    const SeeksByReader reader;
+    EXPECT(open({0, 1}).status == MediaSourceOpenStatus::Ready);
+    EXPECT(starts == 3);
+    EXPECT(open({1, 1}).status == MediaSourceOpenStatus::Ready);
+    EXPECT(starts == 5);
+  }
   omit = 2;  // the priming packet, and the first one that is heard
   const auto refused = open({0, 1});
   EXPECT(refused.status == MediaSourceOpenStatus::Unsupported);

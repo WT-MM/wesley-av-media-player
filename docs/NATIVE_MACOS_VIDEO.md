@@ -16,8 +16,9 @@ and is unavailable elsewhere.
   `matroska_media_source.mm`, `mpegts_media_source.mm` — the three container
   backends, each producing CoreMedia sample buffers on the movie timeline.
 - `src/platform/macos/avfoundation_cursor_reader.mm` — reads the
-  pictures and AAC packets of an MP4 or MOV by sample cursor, so a seek makes
-  no `AVAssetReader`. The asset reader serves everything else: other audio
+  pictures and AAC packets of an MP4 or MOV by sample cursor. An open still
+  starts one `AVAssetReader` for a single packet, to see whether the reader
+  keeps the AAC priming (admission depends on it); a seek starts none. The asset reader serves everything else: other audio
   codecs, audio-only files, media in another file, files cut short, and tracks
   with pictures past their edit's end. Both hand their samples to the same
   restatement code; `macos_avfoundation_seek` compares them.
