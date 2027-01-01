@@ -7,8 +7,10 @@
 //   wam_core text <file>                a sidecar subtitle file
 //   wam_core siblings <file>            the folder listing behind the play queue
 //   wam_core state <file> <entries>     save and load a history
+//   wam_core export <file> <out> <format 0-4> [ffmpeg]   WAM's whole export, its checks included
 #include "media/matroska_subtitles.hpp"
 #include "platform/macos/routed_media_source.hpp"
+#include "jobs.hpp"
 #include "play_queue.hpp"
 #include "state_store.hpp"
 #include <sys/resource.h>
@@ -94,6 +96,20 @@ int main(int argc, char** argv) {
     lap("cues", (long long)subtitles::parseSubtitleFile(bytes, std::filesystem::path(path).extension().string()).cues.size());
   } else if (mode == "siblings") {
     lap("siblings", (long long)siblingMediaFiles(path).size());
+  } else if (mode == "export") {
+    EditOptions edit;
+    edit.input = path;
+    edit.output = argv[3];
+    edit.format = ExportFormat(std::atoi(argv[4]));
+    BackgroundJob job;
+    job.startExport("gap", argc > 5 ? argv[5] : "/opt/homebrew/bin/ffmpeg", edit);
+    job.wait();
+    rusage children{};
+    getrusage(RUSAGE_CHILDREN, &children);
+    std::error_code missing;
+    lap(job.exitCode() == 0 ? "exported" : job.message().c_str(), (long long)std::filesystem::file_size(argv[3], missing));
+    std::printf("{\"cpu_s\":%.2f,\"peak_mb\":%ld}\n", double(children.ru_utime.tv_sec + children.ru_stime.tv_sec) +
+                double(children.ru_utime.tv_usec + children.ru_stime.tv_usec) / 1e6, children.ru_maxrss >> 20);
   } else if (mode == "state") {
     StateStore store{std::filesystem::path(path)};
     const int entries = std::atoi(argv[3]);

@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Makes the clips gap.py uses, about 200 MB, in <build>/gap/media.
 set -e
-m=${1:?build directory}/gap/media; mkdir -p $m; cd $m
+here=${0:a:h}; m=${1:?build directory}/gap/media; mkdir -p $m; cd $m
 ff() { [[ -s $@[-1] ]] || nice -n 20 ffmpeg -nostdin -v error -y -threads 2 "$@" </dev/null }
 tone=(-f lavfi -i "sine=frequency=330:sample_rate=48000,pan=stereo|c0=c0|c1=c0")
 pic() { print -- "testsrc2=size=${1}:rate=${2},noise=alls=12:allf=t,format=yuv420p" }
@@ -46,6 +46,6 @@ PY
   ffmpeg -nostdin -v error -y -i h264-1080p24.mp4 -i sub.srt -i sub.ass -map 0:v -map 0:a -map 0:a -map 0:a -map 1 -map 2 -t 10 -c copy -c:s:0 srt -c:s:1 ass tracks.mkv </dev/null
 fi
 [[ -s three-hours.mkv ]] || ffmpeg -nostdin -v error -y -i three-hours.mp4 -i big.srt -map 0 -map 1 -t 10800 -c copy -c:s srt three-hours.mkv </dev/null
-[[ -s pgs-1500.mkv ]] || python3 ${0:a:h}/make_pgs.py h264-1080p24.mp4 pgs-1500.mkv
+[[ -s pgs-1500.mkv ]] || python3 $here/make_pgs.py h264-1080p24.mp4 pgs-1500.mkv
 ff -i h264-1080p24.mp4 -c copy -movflags frag_keyframe+empty_moov frag.mp4
 du -sh .; ls -las
