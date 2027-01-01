@@ -111,11 +111,11 @@ static_assert(kMaximumMatroskaClusterBytes <= 0xFFFF'FFFFULL);
 struct MatroskaCompressedSample {
   MediaTrackId track{0};
   MediaSampleKind kind{MediaSampleKind::EncodedVideo};
-  std::array<FrameRange, ParseOptions::kHardMaximumLaceFrames> frames{};
+  std::array<FrameRange, kMaximumLaceFrames> frames{};
   std::uint16_t frameCount{0};
   // Audio packets that differ in length state each one's frame count; zero
   // when every packet is the track's framesPerPacket.
-  std::array<std::uint16_t, ParseOptions::kHardMaximumLaceFrames>
+  std::array<std::uint16_t, kMaximumLaceFrames>
       audioPacketFrames{};
   std::size_t aggregateBytes{0};
   MediaTime presentationTime{};
@@ -205,8 +205,9 @@ class MatroskaPreparedAsset final
   [[nodiscard]] std::unique_ptr<MatroskaCursor>
   makeAudioCursor(const MatroskaGenerationPlan& plan) const noexcept;
 
-  // Copies the exact concatenation of ranges. Reads are split into at most
-  // 64 KiB and cancellation/file-identity checks bracket every read.
+  // Copies the exact concatenation of ranges, in reads of at most 64 KiB with a
+  // look at the cancellation between them. True only if the file is still the
+  // one that was opened, which also vouches for the sample that named the ranges.
   [[nodiscard]] bool copyRanges(
       std::span<const FrameRange> ranges, std::span<std::byte> destination,
       CancellationToken cancellation = {},

@@ -19,8 +19,7 @@ using media::MediaTrackKind;
 using media::matroska::MatroskaCompressedSample;
 using media::MediaRefusalClass;
 
-constexpr std::size_t kMaximumLaceFrames{
-    media::matroska::ParseOptions::kHardMaximumLaceFrames};
+using media::matroska::kMaximumLaceFrames;
 
 }  // namespace
 

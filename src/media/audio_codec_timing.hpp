@@ -92,6 +92,21 @@ static_assert(kAacPacketGridResidualFrames > 0 &&
   return MediaTime{static_cast<std::int64_t>(expected), static_cast<std::int32_t>(rate)};
 }
 
+// Whether a file's clock starts with the file. A picture or a sound that comes
+// a little after the other is a silent or empty start, and plays as one. But if
+// both are late, the file is a piece of something longer, such as a stream that
+// was already running, and its first seconds are not missing: mpv counts from
+// where such a file begins, WAM's own readers do not.
+[[nodiscard]] inline bool startsNearZero(std::optional<MediaTime> picture,
+                                         std::optional<MediaTime> sound) noexcept {
+  constexpr MediaTime kLatest{1, 2};
+  const auto early = [&](const std::optional<MediaTime>& start) {
+    return start && compareMediaTime(*start, kLatest).value_or(MediaTimeOrder::Greater) !=
+                        MediaTimeOrder::Greater;
+  };
+  return early(picture) || early(sound);
+}
+
 // True for audio codecs whose first access unit legitimately presents BEFORE
 // media time zero.
 //

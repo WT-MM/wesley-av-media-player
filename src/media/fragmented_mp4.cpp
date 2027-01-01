@@ -158,6 +158,52 @@ struct TrackSound {
   });
 }
 
+struct TrackDurations {
+  std::uint32_t id{};
+  bool sized{}, reordered{};
+  SampleDurations durations{};
+};
+[[nodiscard]] Status readTrackDurations(Window& window, const Box& box, std::uint64_t until,
+                                        TrackDurations& track) noexcept {
+  return eachChild(window, box, until, [&](const Box& child) noexcept {
+    const std::byte* at = nullptr;
+    switch (child.type) {
+      case tag("mdia"):
+      case tag("minf"):
+      case tag("stbl"):
+        return readTrackDurations(window, child, until, track);
+      case tag("tkhd"):
+      case tag("mdhd"):
+        at = content(window, child, 24, until);
+        if (at == nullptr) return window.fault();
+        if (at[0] > std::byte{1}) return Status::BadBox;
+        (child.type == tag("tkhd") ? track.id : track.durations.timescale) =
+            be32(at + (at[0] == std::byte{1} ? 20 : 12));
+        return Status::Ok;
+      case tag("ctts"):
+        track.reordered = true;
+        return Status::Ok;
+      case tag("stsz"):
+      case tag("stz2"):
+        at = content(window, child, 12, until);
+        if (at == nullptr) return window.fault();
+        track.durations.samples = be32(at + 8);
+        track.sized = true;
+        return Status::Ok;
+      case tag("stts"):
+        at = content(window, child, 8, until);
+        if (at == nullptr) return window.fault();
+        if (track.durations.end != 0 || be32(at + 4) > (child.end - child.content - 8) / 8) return Status::BadBox;
+        track.durations.runs = be32(at + 4);
+        track.durations.at = child.content + 8;
+        track.durations.end = child.end;
+        return Status::Ok;
+      default:
+        return Status::Ok;
+    }
+  });
+}
+
 }  // namespace
 
 const std::byte* Window::read(std::uint64_t offset, std::size_t count,
@@ -259,6 +305,41 @@ std::optional<bool> hasSound(Window& window, std::uint64_t fileBytes) noexcept {
   if (status != Status::End || !tracks) return std::nullopt;
   // Its samples are in the fragments.
   return empty && fragmented;
+}
+
+Status SampleDurations::next(Window& window, std::uint32_t& count, std::uint32_t& duration) noexcept {
+  if (runs == 0) return Status::End;
+  const std::byte* const run = window.at(at, 8, end);
+  if (run == nullptr) return window.fault();
+  count = be32(run);
+  duration = be32(run + 4);
+  at += 8;
+  --runs;
+  return Status::Ok;
+}
+
+Status findSampleDurations(Window& window, std::uint64_t fileBytes, std::uint32_t id,
+                           SampleDurations& durations) noexcept {
+  durations = {};
+  bool fragmented = false, found = false;
+  const Status status = eachChild(window, Box{0, 0, fileBytes}, 0, [&](const Box& top) noexcept {
+    if (top.type != tag("moov")) return Status::Ok;
+    const Status read = eachChild(window, top, top.end, [&](const Box& box) noexcept {
+      fragmented = fragmented || box.type == tag("mvex");
+      if (box.type != tag("trak") || found) return Status::Ok;
+      TrackDurations track;
+      const Status status = readTrackDurations(window, box, top.end, track);
+      if (status != Status::Ok || track.id != id) return status;
+      found = true;
+      durations = track.durations;
+      if (track.reordered) return Status::DecodeOrder;
+      return track.sized && durations.end != 0 && durations.timescale != 0 ? Status::Ok
+                                                                           : Status::IncompleteTrack;
+    });
+    return read == Status::Ok ? Status::End : read;  // what follows does not matter
+  });
+  if (status != Status::End) return status == Status::Ok ? Status::IncompleteTrack : status;
+  return fragmented ? Status::UnknownBox : found ? Status::Ok : Status::UnknownTrack;
 }
 
 Walk::Walk(Window& window, std::uint64_t begin, std::uint64_t end,

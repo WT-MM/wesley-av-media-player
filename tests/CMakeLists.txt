@@ -170,6 +170,11 @@ if(TARGET wam_native_core)
   add_test(NAME media_container_routing
     COMMAND wam_media_container_routing_test)
 
+  add_executable(wam_matroska_walk_test
+    matroska_walk_test.cpp)
+  target_link_libraries(wam_matroska_walk_test PRIVATE wam_native_core)
+  add_test(NAME matroska_walk COMMAND wam_matroska_walk_test)
+
   add_executable(wam_matroska_ebml_test
     matroska_ebml_test.cpp)
   target_link_libraries(wam_matroska_ebml_test PRIVATE wam_native_core)
@@ -178,6 +183,10 @@ if(TARGET wam_native_core)
   add_executable(wam_fragmented_mp4_test fragmented_mp4_test.cpp)
   target_link_libraries(wam_fragmented_mp4_test PRIVATE wam_native_core)
   add_test(NAME fragmented_mp4 COMMAND wam_fragmented_mp4_test)
+
+  add_executable(wam_flv_tags_test flv_tags_test.cpp)
+  target_link_libraries(wam_flv_tags_test PRIVATE wam_native_core)
+  add_test(NAME flv_tags COMMAND wam_flv_tags_test)
 
   add_executable(wam_subtitle_text_test
     subtitle_text_test.cpp)
@@ -279,6 +288,9 @@ if(TARGET wam_native_core)
     mpegts_demuxer_test.cpp)
   target_link_libraries(wam_mpegts_demuxer_test PRIVATE wam_native_core)
   add_test(NAME mpegts_demuxer COMMAND wam_mpegts_demuxer_test)
+  add_executable(wam_mpegts_units_test mpegts_units_test.cpp)
+  target_link_libraries(wam_mpegts_units_test PRIVATE wam_native_core)
+  add_test(NAME mpegts_units COMMAND wam_mpegts_units_test)
   # Bug properties: each fixed bug restated as a rule over generated inputs
   # (docs/bug-properties.md). WAM_PROPERTY_SEED=<seed> replays one case.
   add_executable(wam_bug_properties_mpegts_test bug_properties_mpegts_test.cpp)
@@ -416,7 +428,6 @@ if(TARGET wam_native_core)
       tx3g-style-cap-is-per-box
       running-clock-rate-fails-its-own-proof
       annexb-keeps-trailing-zeros
-      annexb-zero-length-nal-drops-slice
       pes-header-length-above-246-refused
       router-drops-ended-after-rate-change
       router-swallows-open-after-failed-stop)
@@ -447,9 +458,11 @@ if(TARGET wam_native_core)
   add_test(NAME bug_properties_render COMMAND wam_bug_properties_render_test)
 
   foreach(WAM_NATIVE_CORE_TEST_TARGET IN ITEMS
+      wam_matroska_walk_test
       wam_matroska_aac_test
       wam_matroska_ebml_test
       wam_fragmented_mp4_test
+      wam_flv_tags_test
       wam_subtitle_text_test
       wam_embedded_captions_test
       wam_subtitle_bitmap_test
@@ -467,6 +480,7 @@ if(TARGET wam_native_core)
       wam_matroska_mpeg_audio_test
       wam_matroska_demuxer_test
       wam_mpegts_demuxer_test
+      wam_mpegts_units_test
       wam_video_codec_configuration_test
       wam_native_media_source_test
       wam_native_playback_contract_test
@@ -482,9 +496,11 @@ if(TARGET wam_native_core)
       -Wall -Wextra -Wpedantic)
   endforeach()
   set_tests_properties(
+    matroska_walk
     matroska_aac
     matroska_ebml
     fragmented_mp4
+    flv_tags
     subtitle_text
     embedded_captions
     subtitle_bitmap
@@ -500,6 +516,7 @@ if(TARGET wam_native_core)
     matroska_mpeg_audio
     matroska_demuxer
     mpegts_demuxer
+    mpegts_units
     video_codec_configuration
     native_media_source
     native_playback_contract
@@ -812,10 +829,51 @@ if(APPLE)
       -c:v libx264 -bf 0 -c:a aac "${offset_audio_fixture}")
     set_tests_properties(avfoundation_offset_audio_fixture PROPERTIES
       FIXTURES_SETUP avfoundation_offset_audio)
+    # Every picture of clips whose sync samples do not all clear the decoder.
+    set(seek_pixels "${PROJECT_BINARY_DIR}/seek-pixels")
+    add_executable(wam_seek_pixels_test seek_pixels_test.mm)
+    target_link_libraries(wam_seek_pixels_test PRIVATE wam_macos_native_backend_test_seams)
+    add_test(NAME seek_pixels_fixtures COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/seek_pixels_fixtures.py" "${WAM_TEST_FFMPEG}" "${seek_pixels}")
+    set_tests_properties(seek_pixels_fixtures PROPERTIES FIXTURES_SETUP seek_pixels TIMEOUT 120)
+    add_test(NAME macos_seek_pixels COMMAND wam_seek_pixels_test
+      "${seek_pixels}/h264-closed.mp4" "${seek_pixels}/h264-open.mp4"
+      "${seek_pixels}/h264-no-idr.mp4" "${seek_pixels}/hevc-cra.mp4"
+      "${seek_pixels}/hevc-bla.mp4" "${seek_pixels}/hevc-idr10.mp4")
+    set_tests_properties(macos_seek_pixels PROPERTIES FIXTURES_REQUIRED seek_pixels TIMEOUT 180)
+    # Reordered pictures, a sync sample every second and edited AAC.
+    set(seek_fixture "${PROJECT_BINARY_DIR}/seek-reordered.mp4")
+    add_test(NAME seek_reordered_fixture COMMAND "${WAM_TEST_FFMPEG}"
+      -v error -y -f lavfi -i testsrc2=size=320x180:rate=30:duration=4
+      -f lavfi -i sine=frequency=330:sample_rate=48000:duration=4
+      -c:v libx264 -preset veryfast -g 30 -bf 2 -pix_fmt yuv420p
+      -c:a aac -ac 2 "${seek_fixture}")
+    set_tests_properties(seek_reordered_fixture PROPERTIES FIXTURES_SETUP seek_reordered)
+    # The same media behind an edit that begins inside a picture.
+    set(seek_trimmed_fixture "${PROJECT_BINARY_DIR}/seek-trimmed.mp4")
+    add_test(NAME seek_trimmed_fixture COMMAND "${WAM_TEST_FFMPEG}"
+      -v error -y -ss 1.517 -i "${seek_fixture}" -c copy "${seek_trimmed_fixture}")
+    set_tests_properties(seek_trimmed_fixture PROPERTIES DEPENDS seek_reordered_fixture
+      FIXTURES_SETUP seek_reordered)
+    add_test(NAME macos_avfoundation_seek
+      COMMAND wam_avfoundation_media_source_test --seek "${seek_fixture}"
+        "${seek_pixels}/h264-open.mp4" "${seek_trimmed_fixture}" "${offset_audio_fixture}")
     add_test(NAME macos_avfoundation_seek_audio_tail
       COMMAND wam_avfoundation_media_source_test --seek-audio-tail "${offset_audio_fixture}")
     set_tests_properties(macos_avfoundation_seek_audio_tail PROPERTIES
       FIXTURES_REQUIRED avfoundation_offset_audio TIMEOUT 15)
+    add_executable(wam_aac_table_differential_test aac_table_differential_test.mm)
+    target_link_libraries(wam_aac_table_differential_test PRIVATE wam_macos_native_backend)
+    set(aac_gap_fixture "${PROJECT_BINARY_DIR}/aac-gap.mp4")
+    set(aac_apple_fixture "${PROJECT_BINARY_DIR}/aac-apple.m4a")
+    add_test(NAME aac_table_fixtures COMMAND "${WAM_TEST_FFMPEG}" -v error -y
+      -f lavfi -i sine=sample_rate=48000:duration=6 -filter_complex "[0]asplit[a][b];[a]aselect=not(between(t\\,2\\,2.5))[gap]"
+      -map "[gap]" -c:a aac "${aac_gap_fixture}" -map "[b]" -c:a aac_at "${aac_apple_fixture}")
+    set_tests_properties(aac_table_fixtures PROPERTIES FIXTURES_SETUP aac_tables)
+    add_test(NAME aac_table_differential COMMAND wam_aac_table_differential_test
+      "${aac_gap_fixture}" "${aac_apple_fixture}" "${WAMKIT_TEST_FIXTURE_DIR}/av.mp4")
+    set_tests_properties(aac_table_differential PROPERTIES
+      FIXTURES_REQUIRED "aac_tables;wamkit_media" TIMEOUT 30)
     set(hidden_sound_fixture "${PROJECT_BINARY_DIR}/hidden-sound.mp4")
     set(hidden_then_aac_fixture "${PROJECT_BINARY_DIR}/hidden-then-aac.mp4")
     add_test(NAME avfoundation_hidden_sound_fixture COMMAND "${WAM_TEST_FFMPEG}"
@@ -1289,6 +1347,11 @@ if(APPLE)
       COMMAND wam_video_toolbox_decoder_test --limits-only)
     set_tests_properties(macos_video_toolbox_decoder_limits PROPERTIES
       TIMEOUT 10)
+    add_test(NAME macos_video_toolbox_decoder_seek
+      COMMAND wam_video_toolbox_decoder_test --seek "${seek_fixture}"
+        "${seek_pixels}/h264-open.mp4")
+    set_tests_properties(macos_avfoundation_seek macos_video_toolbox_decoder_seek
+      PROPERTIES FIXTURES_REQUIRED "seek_reordered;seek_pixels;avfoundation_offset_audio" TIMEOUT 60)
     set(WAM_RESOLVED_NATIVE_VIDEO_TEST_FIXTURE
       "${WAM_NATIVE_VIDEO_TEST_FIXTURE}")
     set(WAM_RESOLVED_NATIVE_VIDEO_10BIT_TEST_FIXTURE
@@ -1531,7 +1594,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome interfacecost idle playlisttitle chapters gototime abloop loops atend subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate panelsubtitles)
+  foreach(ui_case refusal midfail pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome interfacecost idle playlisttitle chapters gototime abloop loops atend atendlengths subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate panelsubtitles)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
@@ -1794,14 +1857,17 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
 
   add_test(NAME libavformat_avi_missing_pts COMMAND wam_libavformat_source_test
     "${WAM_AVFORMAT_FIXTURES}/reordered-asp.avi" "LibavformatExactVideoTimelineUnavailable")
-  add_test(NAME libavformat_flv_audio_refusal COMMAND wam_libavformat_source_test
-    "${WAM_MIXED_FIXTURES}/positive-aac.flv" "LibavformatAudioTimingUnproven: aac")
+  add_test(NAME libavformat_late_timeline_refusal COMMAND wam_libavformat_source_test
+    "${WAM_MIXED_FIXTURES}/already-running.flv"
+    "LibavformatTimelineStartsLate: neither picture nor sound in the first half second")
+  add_test(NAME libavformat_late_picture_only COMMAND wam_libavformat_source_test
+    "${WAM_MIXED_FIXTURES}/late-picture-only.flv" ready routed)
   # Its WMA v2 audio is admitted; its WMV2 video is not.
   add_test(NAME libavformat_asf_wmv2_refusal COMMAND wam_libavformat_source_test
     "${WAM_AVFORMAT_FIXTURES}/legacy.asf" "LibavformatVideoCodecNotAdmitted")
   add_test(NAME libavformat_routed_avi COMMAND wam_libavformat_source_test
     "${WAM_AVFORMAT_FIXTURES}/asp.avi" ready routed)
-  set_tests_properties(libavformat_avi_missing_pts libavformat_flv_audio_refusal
+  set_tests_properties(libavformat_avi_missing_pts
     libavformat_asf_wmv2_refusal libavformat_routed_avi PROPERTIES FIXTURES_REQUIRED avformat_media TIMEOUT 30)
 
   add_test(NAME libavformat_opus_audio_exact COMMAND "${Python3_EXECUTABLE}"
@@ -1888,7 +1954,21 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
     --asset "${WAM_MIXED_FIXTURES}/mixed-fragmented.mp4" --asset "${WAM_MIXED_FIXTURES}/mixed.flv"
     --asset "${WAM_MIXED_FIXTURES}/mixed-opus.mkv" --asset "${WAM_MIXED_FIXTURES}/hev1-chapters.mp4")
   set_tests_properties(libavformat_mixed_exact PROPERTIES FIXTURES_REQUIRED mixed_media TIMEOUT 120)
-  set_tests_properties(libavformat_flv_audio_refusal PROPERTIES FIXTURES_REQUIRED mixed_media)
+  set_tests_properties(libavformat_late_timeline_refusal libavformat_late_picture_only PROPERTIES
+    FIXTURES_REQUIRED mixed_media TIMEOUT 30)
+  add_test(NAME late_start_exact COMMAND "${Python3_EXECUTABLE}"
+    "${PROJECT_SOURCE_DIR}/tests/late_start_proof.py" --root "${PROJECT_BINARY_DIR}/late-start"
+    --probe "$<TARGET_FILE:wam_native_coverage_audio_probe>"
+    --ffmpeg "${WAM_TEST_FFMPEG}" --ffprobe "${WAM_TEST_FFPROBE}")
+  set_tests_properties(late_start_exact PROPERTIES TIMEOUT 180)
+  add_test(NAME libavformat_late_flv_exact COMMAND "${Python3_EXECUTABLE}"
+    "${PROJECT_SOURCE_DIR}/tests/libavformat_mixed_proof.py"
+    --video-probe "$<TARGET_FILE:wam_libavformat_mixed_decode_test>"
+    --audio-probe "$<TARGET_FILE:wam_libavformat_mixed_audio_probe>"
+    --ffmpeg "${WAM_TEST_FFMPEG}" --ffprobe "${WAM_TEST_FFPROBE}"
+    --output "${PROJECT_BINARY_DIR}/late-flv-proof.json"
+    --asset "${WAM_MIXED_FIXTURES}/late.flv" --asset "${WAM_MIXED_FIXTURES}/positive-aac.flv")
+  set_tests_properties(libavformat_late_flv_exact PROPERTIES FIXTURES_REQUIRED mixed_media TIMEOUT 120)
   add_test(NAME libavformat_flv_audio_exact COMMAND "${Python3_EXECUTABLE}"
     "${PROJECT_SOURCE_DIR}/tests/libavformat_mixed_proof.py"
     --video-probe "$<TARGET_FILE:wam_libavformat_mixed_decode_test>"
@@ -1898,10 +1978,11 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
   set_tests_properties(libavformat_flv_audio_exact PROPERTIES FIXTURES_REQUIRED avformat_media TIMEOUT 30)
   add_test(NAME libavformat_mixed_routed COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/mixed-fragmented.mp4")
   add_test(NAME libavformat_mixed_reads COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/dense-fragmented.mp4" reads)
+  add_test(NAME libavformat_flv_open COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/dense.flv" flv-open)
   add_test(NAME libavformat_opus_mode_refusal COMMAND wam_libavformat_source_test "${WAM_MIXED_FIXTURES}/mixed-hybrid.mkv" "LibavformatOpusModeUnqualified")
   add_test(NAME libavformat_hev1_chapters_routed COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/hev1-chapters.mp4" 75 142)
   add_test(NAME libavformat_matroska_chapters_refusal COMMAND wam_libavformat_source_test "${WAM_MIXED_FIXTURES}/chapters.mkv" "LibavformatPresentationMetadataUnsupported")
-  set_tests_properties(libavformat_mixed_routed libavformat_mixed_reads libavformat_opus_mode_refusal libavformat_hev1_chapters_routed
+  set_tests_properties(libavformat_mixed_routed libavformat_flv_open libavformat_mixed_reads libavformat_opus_mode_refusal libavformat_hev1_chapters_routed
     libavformat_matroska_chapters_refusal PROPERTIES FIXTURES_REQUIRED mixed_media TIMEOUT 30)
 
   # The reader of fragment tables against libavformat, packet by packet.
@@ -1925,6 +2006,25 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
       "${WAM_FRAGMENTED_FIXTURES}/${specimen}" ${expected})
     set_tests_properties(fragmented_mp4_${specimen} PROPERTIES FIXTURES_REQUIRED fragmented_mp4 TIMEOUT 30)
   endforeach()
+  set(WAM_FLV_FIXTURES "${PROJECT_BINARY_DIR}/test-media/flv")
+  add_test(NAME flv_fixtures COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/flv_fixtures.py"
+    --root "${WAM_FLV_FIXTURES}" --ffmpeg "${WAM_TEST_FFMPEG}")
+  set_tests_properties(flv_fixtures PROPERTIES FIXTURES_SETUP flv TIMEOUT 120)
+  foreach(specimen plain b-frames cd-rate ntsc picture-only sound-only keyframe-index no-duration open-gop
+      whole-hevc whole-h263 whole-mp3 whole-cut)
+    set(expected tables)
+    if(specimen MATCHES "^whole-")
+      set(expected whole)
+    endif()
+    add_test(NAME flv_${specimen} COMMAND wam_fragmented_mp4_differential_test
+      "${WAM_FLV_FIXTURES}/${specimen}.flv" ${expected})
+    set_tests_properties(flv_${specimen} PROPERTIES FIXTURES_REQUIRED flv TIMEOUT 30)
+  endforeach()
+  add_test(NAME flv_damaged COMMAND wam_fragmented_mp4_differential_test "${WAM_FLV_FIXTURES}/b-frames.flv" damaged 200)
+  set_tests_properties(flv_damaged PROPERTIES FIXTURES_REQUIRED flv TIMEOUT 60)
+  add_test(NAME fragmented_mp4_open_reads COMMAND wam_libavformat_mixed_source_test
+    "${WAM_FRAGMENTED_FIXTURES}/tenth-second.mp4" open-reads 38)
+  set_tests_properties(fragmented_mp4_open_reads PROPERTIES FIXTURES_REQUIRED fragmented_mp4 TIMEOUT 30)
   foreach(specimen plain.mp4 negative-offsets.mp4 half-second.mp4)
     add_test(NAME fragmented_mp4_damaged_${specimen} COMMAND wam_fragmented_mp4_differential_test
       "${WAM_FRAGMENTED_FIXTURES}/${specimen}" damaged 60)

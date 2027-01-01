@@ -501,7 +501,7 @@ void PlayerController::play() {
         disposition == NativeEngine::PauseDisposition::NotOwned) {
       requested_paused_ = false;
       if (disposition == NativeEngine::PauseDisposition::NativeHandled &&
-          atEndForReplay(nativeFrameDuration()) && nativeCommit() == nullptr) {
+          atEndForReplay(nativePictureLeft()) && nativeCommit() == nullptr) {
         // Native Ended retains its graph. Replay is one ordinary exact seek;
         // CommitReady then restores the retained playing intent.
         updatePause(false);
@@ -543,9 +543,13 @@ void PlayerController::pause() {
 }
 
 bool PlayerController::atEndForReplay(double frame_duration) const noexcept {
+  // A native seek to the end stops where the picture or the sound does,
+  // whichever is first. Paused there, a short rest of the other one is not
+  // something left to play: ordinary files have up to about 0.1 s of it.
+  const double limit = nativeSeekLimit();
+  const double end = paused_ && duration_ - limit <= 0.25 ? limit : duration_;
   return eof_reached_ ||
-         (duration_ > 0.0 &&
-          position_ >= duration_ - std::max(0.05, frame_duration));
+         (duration_ > 0.0 && position_ >= end - std::max(0.05, frame_duration));
 }
 
 double PlayerController::replayPosition() const noexcept {
@@ -1421,9 +1425,9 @@ void PlayerController::stepNativeFrame(bool forward, void *context,
     static_cast<void>(dispatchNativeSeekIntent(*intent, context, submitter));
 }
 
-double PlayerController::nativeFrameDuration() const noexcept {
+double PlayerController::nativePictureLeft() const noexcept {
   const auto *frame = std::get_if<NativeFrame>(&native_frame_);
-  return frame != nullptr ? frame->duration : 0.0;
+  return frame != nullptr ? frame->start + frame->duration - position_ : 0.0;
 }
 
 void PlayerController::publishNativeFrameGeometry(double start_seconds,

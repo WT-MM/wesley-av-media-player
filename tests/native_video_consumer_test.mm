@@ -479,6 +479,41 @@ void testPausedTargetBeforeFirstPicture() {
          "the first picture is drawn from the target to its own end");
 }
 
+// A paused target after the last picture: sound that outlives it in a file
+// that states one length for both (Matroska). The picture ends before the
+// target and has no successor to cover it, so it used to be dropped as
+// preroll, and the seek waited for a picture for good.
+void testPausedTargetAfterLastPicture() {
+  Fixture fixture;
+  fixture.clock.snapshot.mediaSeconds = 1.1;
+  fixture.clock.snapshot.exactPausedTarget = {11, 10};
+  expect(fixture.consumer->armFirstGeneration(7) == NativeVideoConsumerArmProgress::Done,
+         "paused tail scheduler arms");
+  expect(NativeVideoConsumerTestAccess::installSchedulerGeneration(*fixture.consumer, timeline(7, {11, 10})),
+         "paused tail scheduler installs");
+  std::vector<std::byte> earlier;
+  std::vector<std::byte> last;
+  expect(NativeVideoConsumerTestAccess::injectDecodedFrame(*fixture.consumer, frame(7, 920, 40, &earlier)),
+         "the picture before the last queues");
+  static_cast<void>(NativeVideoConsumerTestAccess::pumpScheduler(*fixture.consumer));
+  expect(NativeVideoConsumerTestAccess::injectDecodedFrame(*fixture.consumer, frame(7, 960, 40, &last)),
+         "the last picture queues");
+  for (int pass = 0; pass < 3; ++pass)
+    static_cast<void>(NativeVideoConsumerTestAccess::pumpScheduler(*fixture.consumer));
+  expect(fixture.consumer->facts().submittedFrames == 0 && fixture.consumer->facts().discardedPrerollFrames == 1,
+         "the last picture is neither shown nor dropped while another may follow");
+  NativeVideoConsumerTestAccess::finishDecoding(*fixture.consumer);
+  static_cast<void>(NativeVideoConsumerTestAccess::pumpScheduler(*fixture.consumer));
+  expect(fixture.consumer->facts().submittedFrames == 1 && fixture.consumer->facts().discardedPrerollFrames == 1,
+         "the last picture is shown for a target after it");
+  fixture.output->draw();
+  const auto event = fixture.consumer->takeOutputEvent();
+  expect(event && event->kind == NativeTrackedVideoEventKind::FrameDrawn &&
+             CMTimeCompare(event->timing.presentationTime, CMTimeMake(960, 1000)) == 0 &&
+             CMTimeCompare(event->timing.duration, CMTimeMake(180, 1000)) == 0,
+         "from its own time to one picture past the target");
+}
+
 void testDrawAckGatesNextFrame() {
   Fixture fixture;
   expect(fixture.consumer->armFirstGeneration(7) ==
@@ -1037,6 +1072,7 @@ void testDoneOutputMayNotStillClaimAnAdmittedFrame() {
 int main() {
   testRationalPausedBoundary();
   testPausedTargetBeforeFirstPicture();
+  testPausedTargetAfterLastPicture();
   testPresentationBackstop();
   testArmContract();
   testCloseRetiresQuiescingArm();

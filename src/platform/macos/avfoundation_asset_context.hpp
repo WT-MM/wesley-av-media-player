@@ -2,6 +2,7 @@
 
 #include "media/native_media_source.hpp"
 #include "media/aac_packet_timeline.hpp"
+#include "media/byte_source.hpp"
 #include "media/codec/mpeg_audio.hpp"
 
 #include <cstdint>
@@ -45,6 +46,8 @@ struct AVFoundationAssetContextNativeHandles {
   // The bare MP3 stream's LAME delay/padding, read from the file once at
   // admission.
   std::optional<media::codec::Mp3LameGapless> mp3Gapless;
+  // The media file, opened with the asset and kept for every seek in it.
+  std::shared_ptr<media::StableFileReader> file;
 
   // Native v1 admits audio-less assets (a GIF-to-MP4 conversion carries one
   // H.264 track and no audio) AND video-less ones (a standalone music file),

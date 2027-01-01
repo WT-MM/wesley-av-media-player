@@ -289,10 +289,9 @@ struct NativeLayerVideoOutput::State
           error, "layer video output could not stage the decoded frame");
       return nullptr;
     }
-    // Manual-enqueue mode: no controlTimebase and no render synchronizer is
-    // attached anywhere in this file, so DisplayImmediately is both permitted
-    // and required. Without it the renderer's own timebase sits at rate 0 and
-    // at most one frame ever reaches the screen (DESIGN.md section 3.1b).
+    // Manual-enqueue mode: the layer's timebase never runs (createTracked), so
+    // DisplayImmediately is required. Without it at most one frame ever
+    // reaches the screen (DESIGN.md section 3.1b).
     CFArrayRef attachments =
         CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, true);
     if (attachments != nullptr && CFArrayGetCount(attachments) > 0) {
@@ -369,10 +368,7 @@ NativeLayerVideoOutput::~NativeLayerVideoOutput() {
   }
   // A flush completion may already hold a pin. Let it leave before the
   // caller can retire its wake context. The callback never waits on us.
-  state->tracked.wakeGate.close();
-  while (!state->tracked.wakeGate.drained()) {
-    std::this_thread::yield();
-  }
+  state->tracked.wakeGate.closeAndDrain();
   std::lock_guard lock(state->mutex);
   state->releaseAllLeasesLocked();
   state->tracked.wake = {};
@@ -413,6 +409,15 @@ std::shared_ptr<NativeLayerVideoOutput> NativeLayerVideoOutput::createTracked(
       if (renderer == nil) {
         assignError(error, "layer video output has no renderer");
         return {};
+      }
+      // Without a timebase the layer times pictures by the host clock, and
+      // CoreMedia runs a display link for that, 56 wake-ups a second even while
+      // paused. Nothing here waits for a time, so the clock stands still.
+      CMTimebaseRef still = nullptr;
+      if (CMTimebaseCreateWithSourceClock(kCFAllocatorDefault, CMClockGetHostTimeClock(),
+                                          &still) == noErr) {
+        layer.controlTimebase = still;
+        CFRelease(still);
       }
       state->layer = layer;
       state->renderer = renderer;
@@ -683,11 +688,6 @@ NativeTrackedVideoOutputProgress NativeLayerVideoOutput::closeProgress(
     std::lock_guard lock(state->mutex);
     const auto step =
         state->tracked.beginClose(finalGeneration, state->acceptedGeneration);
-    if (step == NativeTrackedOutputProtocol::Step::Done) {
-      return state->tracked.detachWake()
-                 ? NativeTrackedVideoOutputProgress::Done
-                 : NativeTrackedVideoOutputProgress::Quiescing;
-    }
     if (const auto settled = NativeTrackedOutputProtocol::settled(step)) {
       return *settled;
     }
@@ -712,9 +712,7 @@ NativeTrackedVideoOutputProgress NativeLayerVideoOutput::closeProgress(
         !state->invalidationObservedLocked(finalGeneration)) {
       return NativeTrackedVideoOutputProgress::Quiescing;
     }
-    if (!state->tracked.detachWake()) {
-      return NativeTrackedVideoOutputProgress::Quiescing;
-    }
+    state->tracked.detachWake();
     state->releaseAllLeasesLocked();
     state->tracked.completeClose();
   }

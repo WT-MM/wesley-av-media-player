@@ -349,7 +349,14 @@ std::optional<ScopedSampleBuffer> copyNextTrackSample(
 // walking, and map the located full-sync sample back out of it. Both maps
 // are exact or the caller fails closed on a non-numeric decode start.
 CMTime fullSyncStart(AVAssetTrack* track, CMTime target,
-                   const std::atomic<bool>* cancelled) noexcept {
+                     const std::atomic<bool>* cancelled,
+                     AVSampleCursor* __strong* found) noexcept {
+  const auto at = [found](AVSampleCursor* cursor, CMTime offset) {
+    if (found != nullptr) {
+      *found = cursor;
+    }
+    return CMTimeSubtract(cursor.presentationTimeStamp, offset);
+  };
   // A leading EMPTY EDIT declares a span of movie time before any of this
   // track's media exists, and AVFoundation answers
   // samplePresentationTimeForTrackTime: with kCMTimeInvalid inside it --
@@ -404,7 +411,7 @@ CMTime fullSyncStart(AVAssetTrack* track, CMTime target,
     const bool presentsByTarget =
         CMTimeCompare(cursor.presentationTimeStamp, mediaTarget) <= 0;
     if (cursor.currentSampleSyncInfo.sampleIsFullSync && presentsByTarget) {
-      return CMTimeSubtract(cursor.presentationTimeStamp, mediaOffset);
+      return at(cursor, mediaOffset);
     }
     everySampleLater = everySampleLater && !presentsByTarget;
     if ([cursor stepInDecodeOrderByCount:-1] == 0) {
@@ -419,7 +426,7 @@ CMTime fullSyncStart(AVAssetTrack* track, CMTime target,
           break;
         }
         if (cursor.currentSampleSyncInfo.sampleIsFullSync) {
-          return CMTimeSubtract(cursor.presentationTimeStamp, mediaOffset);
+          return at(cursor, mediaOffset);
         }
         if ([cursor stepInDecodeOrderByCount:1] == 0) {
           break;

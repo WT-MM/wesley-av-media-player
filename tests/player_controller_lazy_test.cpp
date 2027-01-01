@@ -218,13 +218,16 @@ int main(int argc, char **argv) {
       tracks.setEmbeddedTracks({source});
       tracks.beginNativeLoad(tracks.sources().front().id);
       expect(processEventsUntil([&tracks] { return !tracks.loading(); }), "the PGS track loads");
+      (void)processEventsUntil([&tracks] { return tracks.bitmapFrameAt(0.1).visible; }, std::chrono::milliseconds(500));
       return tracks.bitmapFrameAt(0.1).image.size();
     };
     expect(compose("near.mkv", drawable) == QSize(102, 52), "two PGS objects compose into one picture");
     expect(compose("far.mkv", oversized).isEmpty(), "a composition past the picture bound is not drawn");
 
-    // A PGS track with one caption more than a track may hold: the caption
-    // once, then compositions a millisecond apart that show it again.
+    // A minute of fading in one epoch: the caption once, then compositions a
+    // millisecond apart that show it again. There are more of them than a text
+    // track may have captions.
+    constexpr std::size_t kSteps = wam::media::subtitles::kMaximumCues + 1;
     const auto element = [](const char *id, const QByteArray &body) {
       QByteArray size(8, '\0');
       qToBigEndian<quint64>(quint64{1} << 56 | quint64(body.size()), size.data());
@@ -239,11 +242,11 @@ int main(int argc, char **argv) {
         QByteArray::fromHex("14000c" "0000" "01eb8080ff" "0252f05aff"
                             "150013" "0000" "00" "c0" "00000c" "00020002" "0101000001010000") + end;
     QByteArray clusters;
-    for (std::size_t i = 0; i <= wam::media::subtitles::kMaximumBitmapCues;) {
+    for (std::size_t i = 0; i < kSteps;) {
       QByteArray start(4, '\0');
       qToBigEndian<quint32>(quint32(i), start.data());
       QByteArray cluster = QByteArray::fromHex("e784") + start;
-      for (qint16 into = 0; into < 30'000 && i <= wam::media::subtitles::kMaximumBitmapCues; ++into, ++i) {
+      for (qint16 into = 0; into < 30'000 && i < kSteps; ++into, ++i) {
         QByteArray time(2, '\0');
         qToBigEndian<qint16>(into, time.data());
         cluster += element("a3", QByteArray::fromHex("82") + time + QByteArray::fromHex("80") +
@@ -258,18 +261,37 @@ int main(int argc, char **argv) {
     const QByteArray file = drawable.first(40) +
         element("18538067", drawable.sliced(46, 66) + clusters);
     std::ofstream(source.filePath, std::ios::binary).write(file.constData(), file.size());
-    wam::qt::PlayerController controller;
-    auto &tracks = wam::qt::PlayerControllerTestAccess::subtitles(controller);
+    wam::qt::SubtitleSources tracks;
+    bool cut = false;
+    QObject::connect(&tracks, &wam::qt::SubtitleSources::loadNotice, [&cut] { cut = true; });
     tracks.setEmbeddedTracks({source});
     tracks.beginNativeLoad(tracks.sources().front().id);
     expect(processEventsUntil([&tracks] { return !tracks.loading(); }), "the long PGS track loads");
-    expect(controller.lastNotice().startsWith(QStringLiteral("This subtitle track is too large")),
-           "a track cut short says so");
-    expect(tracks.bitmapFrameAt(65.0).visible, "the captions before the cut are shown");
-    EXPECT(!tracks.rangeAt(65.0));
+    expect(!cut, "and is not cut short");
+    // Four times the speed, thirty pictures a second: most steps are passed
+    // over, and none of those it comes to is drawn in time.
+    expect(processEventsUntil([&tracks] { return tracks.bitmapFrameAt(1.0).visible; }), "the caption is drawn");
+    bool flickered = false, drew = true;
+    int drawn = 0;
+    double at = 1.1;
+    // As the player does: a picture that was drawn is asked for.
+    const auto count = QObject::connect(&tracks, &wam::qt::SubtitleSources::cuesChanged, [&] {
+      ++drawn;
+      (void)tracks.bitmapFrameAt(at);
+    });
+    for (; at < 10.0; at += 4.0 / 30.0) {
+      const int before = drawn;
+      flickered = flickered || !tracks.bitmapFrameAt(at).visible;
+      drew = drew && processEventsUntil([&] { return drawn > before; });
+    }
+    QObject::disconnect(count);
+    expect(drew && !flickered, "a fade played fast does not flicker");
+    expect(processEventsUntil([&tracks] { return tracks.bitmapFrameAt(65.5).visible; }),
+           "a seek to the end of the epoch finds its beginning");
+    EXPECT(!tracks.rangeAt(65.5));
     tracks.setActiveId(tracks.sources().front().id);
-    const auto shown = tracks.rangeAt(65.0);
-    expect(shown && shown->first <= 65.0 && shown->second > 65.0, "a picture caption can be looped");
+    const auto shown = tracks.rangeAt(65.5);
+    expect(shown && shown->first <= 65.5 && shown->second > 65.5, "a picture caption can be looped");
   }
   {
     using namespace wam::media;
@@ -2738,6 +2760,25 @@ int main(int argc, char **argv) {
     Access::setNativeSeekCeiling(controller, 0.0);
     expect(Access::exactNativeSeekTarget(controller, 10.75) == 10.015625,
            "clearing the ceiling restores the duration bound (fallback route)");
+  }
+  {
+    // A seek to the end of an ordinary MP4 stops at the end of the picture,
+    // with a few dozen milliseconds of sound left. Play starts over there; it
+    // used to sound the rest and stop.
+    using Access = wam::qt::PlayerControllerTestAccess;
+    const auto startsOver = [](double duration, double ceiling, double position, bool paused) {
+      wam::qt::PlayerController controller;
+      Access::setDuration(controller, duration);
+      Access::setNativeSeekCeiling(controller, ceiling);
+      Access::setCachedTransportState(controller, position, paused, false, false);
+      return Access::playStartsOver(controller);
+    };
+    expect(startsOver(6.057, 6.0, 5.984, true), "a seek to the end is at the end");
+    expect(startsOver(6.0, 5.92, 5.906, true), "also where the sound is what ends first");
+    expect(!startsOver(7.0, 6.0, 5.984, true), "a second of sound after the picture is worth playing");
+    expect(!startsOver(6.057, 6.0, 5.9, true), "before the last pictures Play goes on");
+    expect(!startsOver(6.057, 6.0, 5.984, false), "a Play while the rest is playing does not start over");
+    expect(startsOver(6.0, 0.0, 5.96, true) && !startsOver(6.0, 0.0, 5.9, true), "without a limit, as before");
   }
 
   // Any wakeup posted during initialization is context-bound to the destroyed

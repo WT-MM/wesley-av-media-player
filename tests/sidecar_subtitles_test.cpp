@@ -9,6 +9,7 @@
 #include <fstream>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef _WIN32
@@ -88,6 +89,7 @@ void embeddedTrack(const fs::path &folder) {
   auto lines = write("lines.mkv", {.named = named, .count = {}});
   lines.codec = wam::media::subtitles::TextCodec::SubRip;
   auto pictures = write("pictures.mkv", {.named = named, .count = {}, .codec = "S_HDMV/PGS",
+                                         .captionTimes = {1'000, 2'000, 3'000},
                                          .payload = [](std::size_t caption) {
                                            return caption % 3 == 2 ? pgsPicture() : pgsClear();
                                          }});
@@ -112,10 +114,75 @@ void embeddedTrack(const fs::path &folder) {
   expect(shown, "a caption on screen stays through the change");
   QObject::disconnect(watch);
 
-  sources.beginNativeLoad(picturesId);
-  finish();
-  expect(sources.bitmapFrameAt(8.2).visible && !sources.bitmapFrameAt(11.2).visible,
-         "a bitmap track is read the same way");
+  // Each step of the load brings another track object. A picture that stands
+  // stays, and is not drawn again.
+  bool stood = false, gone = false;
+  quint64 pictures_drawn = 0;
+  const auto look = [&] {
+    const auto &frame = sources.bitmapFrameAt(8.2);
+    gone = gone || (stood && !frame.visible);
+    stood = stood || frame.visible;
+    pictures_drawn = frame.serial;
+  };
+  const auto watchPictures = QObject::connect(&sources, &SubtitleSources::cuesChanged, look);
+  for (int i = 0; i < 10; ++i) {
+    stood = false;
+    sources.beginNativeLoad(picturesId, 8.2);
+    expect(waitUntil([&] { QCoreApplication::processEvents(); look(); return stood && !sources.loading(); },
+                     std::chrono::seconds(10)), "the picture comes and the track is read to its end");
+  }
+  expect(!gone && pictures_drawn == 10, "a picture on screen stays through the load, drawn once");
+  QObject::disconnect(watchPictures);
+  const auto comes = [](SubtitleSources &from, double at) {
+    return waitUntil([&] { QCoreApplication::processEvents(); return from.bitmapFrameAt(at).visible; },
+                     std::chrono::seconds(5));
+  };
+  const auto idle = [] {  // long enough to draw whatever is wanted
+    for (int i = 0; i < 20; ++i) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  };
+  // Pictures from the third second of each Cluster to the first of the next.
+  expect(!sources.bitmapFrameAt(23.2).visible, "a seek does not wait for the picture");
+  expect(comes(sources, 23.2), "which comes when it is drawn");
+  idle();
+  expect(!sources.bitmapFrameAt(26.1).visible, "it goes when it is taken away");
+  expect(sources.bitmapFrameAt(25.9).visible && !sources.bitmapFrameAt(26.1).visible,
+         "and is still there for a step back");
+  idle();
+  expect(sources.bitmapFrameAt(28.1).visible, "the next is there the moment it is due");
+  const quint64 serial = sources.bitmapFrameAt(28.1).serial;
+  expect(sources.bitmapFrameAt(30.0).serial == serial, "and is not drawn again");
+  expect(!sources.bitmapFrameAt(26.2).visible && sources.bitmapFrameAt(28.1).visible,
+         "a step back and forth waits for nothing");
+  expect(!sources.bitmapFrameAt(3.2).visible, "the old picture does not stay after a seek");
+
+  // Another window has its own track, file and pictures.
+  {
+    auto shifted = write("other.mkv", {.count = {}, .codec = "S_HDMV/PGS",
+                                       .payload = [](std::size_t caption) {
+                                         return caption % 3 == 2 ? pgsClear() : pgsPicture();
+                                       }});
+    shifted.bitmapCodec = wam::media::subtitles::BitmapCodec::HdmvPgs;
+    SubtitleSources other;
+    other.setEmbeddedTracks({shifted});
+    other.beginNativeLoad(other.sources()[0].id);
+    expect(comes(other, 6.2) && comes(sources, 8.2), "two windows show their own pictures");
+    idle();
+    expect(!other.bitmapFrameAt(8.2).visible && !sources.bitmapFrameAt(6.2).visible, "each at its own time");
+
+    // The file is not what it was: no picture from it, and one word about it.
+    int complaints = 0;
+    QObject::connect(&other, &SubtitleSources::loadFailed, [&] { ++complaints; });
+    std::ofstream(shifted.filePath, std::ios::binary | std::ios::app) << "more";
+    for (const double at : {41.2, 46.2, 51.2}) {
+      (void)other.bitmapFrameAt(at);
+      idle();
+      expect(!other.bitmapFrameAt(at).visible, "a picture that cannot be read is not shown");
+    }
+    expect(complaints == 1, "and that is said once");
+  }
 
   // Another choice, made while a track is still being read, wins.
   const int plainId = sources.addFileSource(folder / "plain.srt", SubtitleSources::Origin::External, {}, 0);

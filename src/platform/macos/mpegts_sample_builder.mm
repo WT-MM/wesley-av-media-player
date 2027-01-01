@@ -23,7 +23,6 @@ using media::MediaTrackDescriptor;
 using media::MediaTrackKind;
 using media::mpegts::AdtsHeader;
 using media::mpegts::MpegTsCompressedSample;
-using media::MediaRefusalClass;
 
 }  // namespace
 
@@ -231,13 +230,8 @@ std::optional<std::size_t> findAdtsAccessUnitStart(
 MpegTsSampleBuildStatus buildMpegTsCompressedSampleBuffer(
     const MpegTsSampleBuildInputs& inputs, const MpegTsCompressedSample& sample,
     ScopedSampleBuffer* out, std::string* error) {
-  if (out == nullptr || inputs.asset == nullptr || inputs.format == nullptr) {
+  if (out == nullptr || inputs.format == nullptr) {
     assignError(error, "mpeg-ts sample factory has no admitted format");
-    return MpegTsSampleBuildStatus::Failed;
-  }
-  const std::size_t payloadBytes = sample.payloadBytes;
-  if (payloadBytes == 0) {
-    assignError(error, "mpeg-ts access unit is empty");
     return MpegTsSampleBuildStatus::Failed;
   }
 
@@ -248,76 +242,17 @@ MpegTsSampleBuildStatus buildMpegTsCompressedSampleBuffer(
   std::array<std::size_t, 1> videoSizes{};
   const std::size_t* sizePointer = nullptr;
 
-  if (inputs.video && (inputs.codec == MediaCodec::H264 ||
-                       inputs.codec == MediaCodec::Hevc)) {
-    // The one seam that costs an extra copy. Annex-B to AVCC cannot know its
-    // output size until the input is assembled -- a three-byte start code
-    // grows by one byte and a four-byte one does not -- so the gather lands in
-    // a reusable workspace and the repack writes straight into the CoreMedia
-    // block. That is two payload copies per video sample against Matroska's
-    // one. The available optimization (when every start code is four bytes the
-    // sizes are equal and the gather could go straight into the block) is
-    // deliberately NOT taken because it is unmeasured: page residency, not
-    // staging shape, dominates this cost.
-    if (inputs.workspace == nullptr) {
-      assignError(error, "mpeg-ts video repack has no workspace");
+  if (inputs.video) {
+    videoSizes[0] = media::mpegts::decoderBytes(sample.bytes, sample.nals);
+    if (videoSizes[0] == 0) {
+      assignError(error, "mpeg-ts access unit is empty");
       return MpegTsSampleBuildStatus::Failed;
     }
-    std::vector<std::byte>& workspace = *inputs.workspace;
-    if (workspace.size() < payloadBytes) {
-      workspace.resize(payloadBytes);
-    }
-    const std::span<std::byte> gathered(workspace.data(), payloadBytes);
-    MediaRefusalClass copyError = MediaRefusalClass::None;
-    if (!inputs.asset->copyAccessUnit(sample, gathered, inputs.cancellation,
-                                      &copyError)) {
-      if (copyError == MediaRefusalClass::Cancelled) {
-        return MpegTsSampleBuildStatus::Cancelled;
-      }
-      if (error != nullptr) {
-        *error = media::refusalMessage("mpeg-ts payload gather failed",
-                                         copyError);
-      }
+    if (!allocateSampleBlock(videoSizes[0], "mpeg-ts", &block, &destination,
+                             error)) {
       return MpegTsSampleBuildStatus::Failed;
     }
-    const std::size_t repacked =
-        media::mpegts::annexBToAvccSize(gathered, inputs.codec);
-    if (repacked == 0) {
-      assignError(error, "mpeg-ts access unit holds no complete NAL unit");
-      return MpegTsSampleBuildStatus::Failed;
-    }
-    if (!allocateSampleBlock(repacked, "mpeg-ts", &block, &destination, error)) {
-      return MpegTsSampleBuildStatus::Failed;
-    }
-    if (media::mpegts::annexBToAvcc(gathered, destination, inputs.codec) !=
-        repacked) {
-      CFRelease(block);
-      assignError(error, "mpeg-ts Annex-B to AVCC repack refused the unit");
-      return MpegTsSampleBuildStatus::Failed;
-    }
-    videoSizes[0] = repacked;
-    sizePointer = videoSizes.data();
-  } else if (inputs.video) {
-    // MPEG-2 needs no repack at all: the elementary stream bytes ARE what the
-    // decoder wants, start codes included, so the gather goes straight into the
-    // block and this path costs exactly one copy.
-    if (!allocateSampleBlock(payloadBytes, "mpeg-ts", &block, &destination, error)) {
-      return MpegTsSampleBuildStatus::Failed;
-    }
-    MediaRefusalClass copyError = MediaRefusalClass::None;
-    if (!inputs.asset->copyAccessUnit(sample, destination, inputs.cancellation,
-                                      &copyError)) {
-      CFRelease(block);
-      if (copyError == MediaRefusalClass::Cancelled) {
-        return MpegTsSampleBuildStatus::Cancelled;
-      }
-      if (error != nullptr) {
-        *error = media::refusalMessage("mpeg-ts payload gather failed",
-                                         copyError);
-      }
-      return MpegTsSampleBuildStatus::Failed;
-    }
-    videoSizes[0] = payloadBytes;
+    media::mpegts::copyForDecoder(sample.bytes, sample.nals, destination);
     sizePointer = videoSizes.data();
   } else {
     if (inputs.audioLayout == nullptr || inputs.audioPayload.empty()) {

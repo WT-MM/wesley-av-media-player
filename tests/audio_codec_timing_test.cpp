@@ -124,6 +124,32 @@ int main() {
       expect(spanning.append({pts,48000},{duration,48000}), "overlap spanning projected packet tails");
     expect(spanning.packet(0).duration == 911 && spanning.packet(1).duration == 1 &&
            spanning.packet(2).start == 912, "single shift trims exactly 1136 frames across two AUs");
+    // A table's runs in one step each, against the same packets one by one. The
+    // stamps of the last two scales are as coarse as FLV's, or finer than a frame.
+    for (const std::int32_t scale : {48000, 1000, 90000}) {
+      wam::media::AacPacketTimeline inRuns(48000), oneByOne(48000);
+      std::int64_t at = 0;
+      bool same = true;
+      const std::int64_t unit = 1024LL*scale/48000;  // exact only at 48000
+      for (const auto [count,duration] : {std::pair{3LL,unit},{1LL,unit+3*scale/100},{200LL,unit},{1LL,unit/2},{1LL,unit},
+                                          {40LL,unit+1},{7LL,unit-1},{300LL,unit}}) {
+        const bool taken = inRuns.append({at,scale},{static_cast<std::int64_t>(duration),scale},static_cast<std::size_t>(count));
+        bool each = true;
+        for (std::int64_t i=0;i<count;++i) each = each && oneByOne.append({at+i*duration,scale},{static_cast<std::int64_t>(duration),scale});
+        same = same && taken == each;
+        if (!taken) break;
+        at += count*duration;
+      }
+      same = same && inRuns.size() == oneByOne.size() && inRuns.runCount() == oneByOne.runCount() &&
+             inRuns.finish() == oneByOne.finish();
+      for (std::size_t i=0; same && i<inRuns.size(); ++i)
+        same = inRuns.packet(i).start == oneByOne.packet(i).start && inRuns.packet(i).duration == oneByOne.packet(i).duration;
+      expect(same, "a run of packets in one step is the same packets");
+      if (scale == 48000) expect(inRuns.size() == 553 && inRuns.runCount() == 3, "and it was not refused");
+    }
+    wam::media::AacPacketTimeline full(48000);
+    expect(full.append({0,48000},{1024,48000},2'000'000) && !full.append({1024LL*2'000'000,48000},{1024,48000},1) &&
+           !wam::media::AacPacketTimeline(48000).append({0,48000},{1024,48000},2'000'001), "the packet limit holds for runs");
     wam::media::AacPacketTimeline fractional(48000);
     expect(fractional.append({0,48000},{1,48000}), "short first packet");
     expect(!fractional.append({1,96000},{1024,48000}), "fractional-frame segment anchor refuses");

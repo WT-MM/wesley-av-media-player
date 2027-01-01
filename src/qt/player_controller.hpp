@@ -911,7 +911,9 @@ private:
   submitNativeCommit(void *context, const NativeSeekIntent &intent) noexcept;
   void stepNativeFrame(bool forward, void *context,
                        NativeSeekSubmitter submitter);
-  [[nodiscard]] double nativeFrameDuration() const noexcept;
+  // How long the picture on screen goes on after the playhead. Its length says
+  // nothing about the end: the last one lasts through all sound after it.
+  [[nodiscard]] double nativePictureLeft() const noexcept;
   // A native scrub or seek owns the logical pause intent until it commits.
   // Play at the end, or within one frame of it (never less than 50 ms),
   // replays from the start. `frame_duration` is the playing engine's own

@@ -36,7 +36,7 @@ subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-an',
 (root / 'truncated.mp4').write_bytes(media.read_bytes()[:10000])
 (root / 'cue.srt').write_text('1\n00:00:00,000 --> 00:00:19,900\nA subtitle near the bottom\n')
 
-def run(name, source, script, ms=6500, expect=0, home=None, **extra):
+def run(name, source, script, ms=6500, expect=0, home=None, interval=100, **extra):
     out = root / name
     out.mkdir(exist_ok=True)
     home = home or out / ('home-' + uuid.uuid4().hex)
@@ -46,7 +46,7 @@ def run(name, source, script, ms=6500, expect=0, home=None, **extra):
     # Cocoa is required for native menus; no window is activated.
     env = wam_launch.seam_env(home, WAM_TEST_QUIT_AFTER_MS=ms, WAM_TEST_WINDOW_SCRIPT=script,
                               WAM_TEST_NOTICE_TRACE=1, WAM_PLAYBACK_METRICS_PATH=out/'samples.jsonl',
-                              WAM_PLAYBACK_METRICS_INTERVAL_MS=100, QT_QPA_PLATFORM='cocoa', **extra)
+                              WAM_PLAYBACK_METRICS_INTERVAL_MS=interval, QT_QPA_PLATFORM='cocoa', **extra)
     sources = source if isinstance(source, list) else [source]
     rc, log = wam_launch.run(a.app.resolve(), sources, env, out/'stderr.log', ms/1000 + 20)
     (out/'receipt.json').write_text(json.dumps(dict(returncode=rc, script=script, source=str(source)), indent=2))
@@ -146,6 +146,61 @@ if case == 'refusal':
     check(any(s['backend']=='mpv' for s in samples), 'Injected refusal must really recover through mpv')
     check(not any(n['error'] or n['notice'] for n in notices(reports)), 'Recovered refusal must be quiet')
     check(windows(reports)[-1]['playing']==1, 'Recovery continues playing')
+elif case == 'midfail':
+    # The native route is lost while a file with sound plays: what the viewer
+    # sees and hears of the change to mpv, for each kind of file. An FLV opens
+    # before all of it is read, so that damage further on is met while it plays.
+    import threading, time
+    def recording(name, *options):
+        path = root / name
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
+                        '-c:v', 'copy', '-c:a', 'aac', '-shortest', *options, str(path)], check=True, timeout=60)
+        return path
+    movie, stream = recording('sound.mp4'), recording('sound.flv')
+    data = bytearray(stream.read_bytes())
+    number = lambda at: int.from_bytes(data[at:at + 3], 'big')
+    at = 13
+    while number(at + 4) < 4000:
+        at += number(at + 1) + 15
+    data[at + 11 + number(at + 1)] ^= 1  # the first byte of the size after a tag
+    damaged = root / 'damaged.flv'
+    damaged.write_bytes(data)
+    for name, source in [('mp4', movie), ('flv', stream), ('flv-damaged', damaged)]:
+        _, reports, samples = run(f'{case}-{name}', source, 'report@3500' + ('' if source == damaged else ',nativefail:0@50') + ',report@4000',
+                                  ms=12000, interval=10)
+        native = [s for s in samples if s['backend'] == 'native' and s['session_epoch']]
+        compatible = [s for s in samples if s['backend'] == 'mpv' and s['session_epoch']]
+        check(native and compatible, f'{name}: plays natively, then through mpv')
+        def last_change(rows, key):
+            return next(later for earlier, later in reversed(list(zip(rows, rows[1:]))) if later[key] != earlier[key])
+        picture, sound = last_change(native, 'drawn_frames'), last_change(native, 'audio_rendered_frames')
+        seen = next(s for s in compatible if s['drawn_frames'])
+        start = next(s['media_seconds'] for s in compatible if s['media_seconds'] is not None)
+        # mpv counts no sound, but its clock waits for the sound to start.
+        heard = next(s for s in compatible if (s['media_seconds'] or 0) > start)
+        gap = lambda after, before: (after['t_mono_ns'] - before['t_mono_ns']) / 1e9
+        print(f"{name}: picture gone {gap(seen, picture):.2f} s, sound {gap(heard, sound):.2f} s; "
+              f"left at {picture['media_seconds']:.2f}, back at {start:.2f}", flush=True)
+        check(max(gap(seen, picture), gap(heard, sound)) < REOPEN_SECONDS, f'{name}: the change takes too long')
+        check(abs(start - picture['media_seconds']) < 0.5, f'{name}: mpv goes on where the native route stopped')
+        check(windows(reports)[-1]['playing'] == 1, f'{name}: it plays on without the user')
+    # A recording that is still being written plays on as it grows.
+    for written in (stream, recording('sound.ts')):
+        name = f'{written.suffix[1:]}-grows'
+        growing = root / f'growing{written.suffix}'
+        growing.write_bytes(written.read_bytes())
+        def grow():
+            samples = root / f'{case}-{name}' / 'samples.jsonl'
+            while not (samples.exists() and any(r.get('media_seconds') and r['media_seconds'] > 3
+                                                for r in wam_launch.records(samples.read_text()))):
+                time.sleep(0.05)
+            with growing.open('ab') as f:
+                f.write(b'x')
+        threading.Thread(target=grow, daemon=True).start()
+        _, _, samples = run(f'{case}-{name}', growing, 'report@5500', ms=12000, interval=10)
+        check(growing.stat().st_size > written.stat().st_size, f'{name}: it grew while it played')
+        check(max(s['media_seconds'] or 0 for s in samples) > 4 and not any(s['backend'] == 'mpv' for s in samples),
+              f'{name}: it plays on natively')
 elif case == 'pending':
     _, reports, _ = run(case, media, f'report@100,layout:0@1,open:{media}@50,report@1,report@3000', WAM_TEST_OPEN_DELAY_MS='1500')
     rows = windows(reports)
@@ -276,15 +331,14 @@ elif case == 'same_source_subdrop':
             f'await:0:playing@100,{early},nativefail:0@1,await:0:nativeRoute=false@1,await:0:settled@1,{early},'
             f'load:0:{taken}@1,await:0:nativeRoute=true@1,await:0:settled@1,gototime:0:12@1,'
             'await:0:subtitleText=Late@1,quit@1', ms=300000)
-    # A track cut short says so once. Opened again, the file keeps its captions
-    # on the native route: nothing is read again, and nothing said again.
+    # A track with more captions than an index used to hold plays on the native
+    # route, to its end, and again when the file is opened again.
     from track_fixtures import long_bitmap_track
     long = long_bitmap_track(a.ffmpeg, root, media, 65536 + 8)
-    said = 'This subtitle track is too large. Later captions will not appear.'
-    _, reports, samples = run(case + '-long', long, f'await:0:lastNotice={said}@100,load:0:{long}@1,await:0:settled@1,'
-                              'await:0:subtitleBitmapVisible=true@1,quit@1500', ms=240000)
+    shown = 'await:0:settled@1,await:0:subtitleBitmapVisible=true@1'
+    _, reports, samples = run(case + '-long', long, f'await:0:settled@100,{shown},load:0:{long}@1,{shown},quit@1500', ms=240000)
     check(all(s['backend'] in ('native', None) for s in samples), 'the long track plays on the native route')
-    check([n['notice'] for n in notices(reports)].count(said) == 1, f'A cut track is named once: {notices(reports)}')
+    check(not any('too large' in n['notice'] for n in notices(reports)), f'No caption is left out: {notices(reports)}')
 elif case == 'external_subtitle_memory':
     home = root / 'external-sub-home'
     shutil.rmtree(home, ignore_errors=True)
@@ -863,6 +917,47 @@ elif case == 'atend':
               f"{route}: and it goes round: {[r['pos'] for r in rows]}")
         check(rows[-1]['playing'] == 0 and queues[-1]['repeat'] == 0, f'{route}: Stop then ends it')
         check({r['source'] for r in rows} == {'picture-longer' + suffix}, f'{route}: on the file it was')
+elif case == 'atendlengths':
+    # Every reader, with sound shorter and longer than the picture. Played to
+    # the end a file ends, with its last picture on screen. After a skip to the
+    # end, paused, Space plays from the start, except with a second left to play.
+    # Lengths and containers matter here: each reader states them its own way.
+    clips = root / 'lengths'
+    shutil.rmtree(clips, ignore_errors=True)
+    clips.mkdir()
+    muxers = {'mp4': ['-f', 'mp4'], 'fragmented.mp4': ['-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof'],
+              'mkv': ['-f', 'matroska'], 'ts': ['-f', 'mpegts']}
+    def position(row):
+        return round(row['pos'], 2), row['playing'], row['source']
+    for kind, muxer in muxers.items():
+        names, script = [], ''
+        for ms in (-1000, -130, -30, 30, 130, 1000):
+            clip = clips / f'{ms:+d}.{kind}'
+            # Green, then half a second of red.
+            subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=green:size=320x180:rate=30:duration=3.5',
+                            '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30:duration=0.5',
+                            '-f', 'lavfi', '-i', f'anullsrc=r=48000:cl=stereo:d={4 + ms / 1000}', '-filter_complex', '[0][1]concat=n=2[v]',
+                            '-map', '[v]', '-map', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+                            *muxer, str(clip)], check=True, timeout=60)
+            script += (f'load:0:{clip}@1,' if names else '') + ('await:0:settled@1,gototime:0:2.8@200,report@3000,action:0:saveScreenshot@1,'
+                       'gototime:0:1@800,play:0@1,await:0:settled@300,pause:0@300,skip:0:999@300,report@900,windowkey:0:Space@1,report@700,pause:0@1,')
+            names.append((ms, clip))
+        shots = clips / ('shots-' + kind)
+        shots.mkdir()
+        _, reports, samples = run(f'{case}-{kind}', names[0][1], script + 'quit@1', ms=120000, WAM_TEST_SCREENSHOT_DIR=shots)
+        check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), f'{kind}: plays on the native route')
+        rows = windows(reports)
+        check(len(rows) == 3 * len(names), f'{kind}: {len(rows)} reports for {len(names)} clips')
+        for n, (ms, clip) in enumerate(names):
+            ended, rest, again = rows[3 * n:3 * n + 3]
+            check(ended['playing'] == 0 and ended['pos'] > ended['dur'] - 0.2, f'{kind} {ms:+d} ms: plays to its end: {position(ended)} of {ended["dur"]:.2f}')
+            shot = next(shots.glob(f'{clip.stem} *.png'))
+            colour = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(shot), '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                                    check=True, capture_output=True, timeout=60).stdout
+            check(colour[0] > 200 and colour[1] < 60, f'{kind} {ms:+d} ms: the last picture is on screen: {list(colour)}')
+            check(rest['playing'] == 0 and rest['pos'] > 2.9, f'{kind} {ms:+d} ms: rests near the end: {position(rest)}')
+            check(again['playing'] == 1 and (again['pos'] < 2 or abs(ms) == 1000),
+                  f'{kind} {ms:+d} ms: Space plays: {position(rest)} -> {position(again)}')
 elif case == 'subdelay':
     # A cue at 2-3 s: X x10 shows it at 3-4 s, Z x20 at 1-2 s, on both routes.
     (root / 'delay.srt').write_text('1\n00:00:02,000 --> 00:00:03,000\nShifted cue\n')
