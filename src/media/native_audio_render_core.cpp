@@ -654,9 +654,16 @@ NativeAudioRenderCore::PrefixSplit NativeAudioRenderCore::computePrefixSplit(
   // the earlier and the stronger fact: end-of-stream is signalled when READS
   // reach the end of the FILE, which on a two-hour movie is most of a second
   // after the audio track's last sample.
+  //
+  // A decoder can give back less than the stated sound (AC-3 keeps its last 32
+  // samples), and the cursor then never gets to the stated audio end. Beside a
+  // stated end the terminal admits the tail too: it was read before the ring
+  // in this callback and is published after the last PCM, so readableFrames
+  // holds all there is, and that is rendered before any silence.
   const std::uint64_t tailCeiling =
       (declared_end_frame_ != 0 &&
-       input.streamFrameStart + leadInAndRing >= declared_pcm_end_frame_)
+       (terminalCurrent ||
+        input.streamFrameStart + leadInAndRing >= declared_pcm_end_frame_))
           ? declared_end_frame_
           : 0;
   const std::uint64_t tailSilence =

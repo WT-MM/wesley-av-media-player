@@ -1191,6 +1191,34 @@ class LateSoundFile final : public SeekableByteReader {
   std::uint64_t held_{UINT64_MAX};
 };
 
+// Sound and picture each state where they end, however far back in the file the
+// last of the sound is. When it is too far to look, the sound is as long as the
+// file.
+void testSoundThatEndsFirstSaysSo() {
+  const auto lengths = [](std::shared_ptr<LateSoundFile> file) {
+    const auto film = prepareMpegTs(std::move(file), "short.ts", MediaSourceOpenOptions{});
+    if (!film.asset) {
+      std::cerr << "  " << film.message << '\n';
+      return std::pair(MediaTime{}, MediaTime{});
+    }
+    const auto& descriptor = *film.asset->descriptor();
+    return std::pair(descriptor.duration, findMediaTrack(descriptor, *descriptor.selectedAudio)->duration);
+  };
+  // Three audio PES packets behind the third picture, 0.08 s apart, the last
+  // with 3 x 1024 frames at 44.1 kHz.
+  const MediaTime soundEnd{26'670, 90'000};
+  for (const std::size_t pictureBytes : {2'000U, 330'000U}) {  // 0.1 and 11 MB from the end
+    const auto [film, sound] = lengths(std::make_shared<LateSoundFile>(40, pictureBytes, 3'000, 2, 3));
+    expect(compareMediaTime(film, {4, 3}) == MediaTimeOrder::Equal &&
+               compareMediaTime(sound, soundEnd) == MediaTimeOrder::Equal,
+           "sound that ends before the picture says where");
+  }
+  const auto far = std::make_shared<LateSoundFile>(160, 330'000, 3'000, 2, 3);
+  const auto [film, sound] = lengths(far);
+  expect(film.valid() && sound == film && far->read < 24U << 20U,
+         "the end of the sound is not looked for through a whole film");
+}
+
 void testLateSoundIsFoundByTime() {
   // 80 Mbit/s: the sound after 0.8 s is 8 MB into the file.
   const auto prepare = [](std::shared_ptr<LateSoundFile> file) {
@@ -2895,6 +2923,7 @@ int main(int argc, char** argv) {
     testFramingDetection();
     testPreparationRequestValidation();
     testLateSoundIsFoundByTime();
+    testSoundThatEndsFirstSaysSo();
   testAudioSelectionRefusals();
     testSeekLandsOnFinalAccessUnit();
     testPesHeaderLongerThanAPacket();

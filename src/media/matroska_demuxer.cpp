@@ -387,11 +387,18 @@ class TrackWalk {
 
   // Calls `visit(cluster, block)` for the Blocks in the Clusters from `first`
   // and before `last`, until it says false. Ok: it did, or there are no more.
+  // `skip` bytes of the first Cluster are passed over, up to one of its Blocks.
   template <typename Visit>
-  WalkStatus visit(std::size_t first, std::size_t last, Visit&& visit) {
+  WalkStatus visit(std::size_t first, std::size_t last, Visit&& visit,
+                   std::uint64_t skip = 0) {
     last = std::min(last, clusters_.size());
     for (std::size_t index = first; index < last; ++index) {
-      if (const auto stop = walk_.enterCluster(clusters_[index].dataRange())) {
+      ByteRange data = clusters_[index].dataRange();
+      if (index == first && skip < data.size) {
+        data.offset += skip;
+        data.size -= skip;
+      }
+      if (const auto stop = walk_.enterCluster(data)) {
         return stop;
       }
       for (;;) {
@@ -1298,28 +1305,22 @@ struct OpusPacketGridProbe {
 // When the last of a track's Blocks ends, or begins if nothing says how long it
 // lasts: of a picture that is as long as the one before it was, which is also
 // how the cursor ends it.
-[[nodiscard]] std::optional<MediaTime> lastBlockEnd(
-    TrackWalk& walk, std::span<const MatroskaClusterIndexEntry> clusters,
-    const TrackEntry& entry, std::uint64_t timestampScaleNanoseconds) {
-  for (std::size_t index = clusters.size(); index-- > 0;) {
-    std::optional<std::int64_t> last, before;
-    std::optional<std::uint64_t> stated;
-    const auto status = walk.visit(
-        index, index + 1, [&](std::size_t, const CapturedBlock& block) {
-          const auto tick = signedBlockTick(clusters[index].timestampTick,
-                                            block.relativeTimestamp);
-          if (!tick) return true;
-          if (!last || *tick > *last) {
-            before = last;
-            last = tick;
-            stated = block.duration;
-          } else if (!before || *tick > *before) {
-            before = tick;
-          }
-          return true;
-        });
-    if (status != WalkOk) return std::nullopt;
-    if (!last) continue;
+struct LastBlock {
+  std::optional<std::int64_t> last, before;
+  std::optional<std::uint64_t> stated;
+
+  void add(std::int64_t tick, const CapturedBlock& block) {
+    if (!last || tick > *last) {
+      before = last;
+      last = tick;
+      stated = block.duration;
+    } else if (!before || tick > *before) {
+      before = tick;
+    }
+  }
+  [[nodiscard]] std::optional<MediaTime> end(const TrackEntry& entry,
+                                             std::uint64_t timestampScaleNanoseconds) const {
+    if (!last) return std::nullopt;
     const auto begins = timeFromSignedTick(*last, timestampScaleNanoseconds);
     const auto lasts =
         stated ? timeFromSignedTick(static_cast<std::int64_t>(*stated), timestampScaleNanoseconds)
@@ -1329,7 +1330,46 @@ struct OpusPacketGridProbe {
                  : std::nullopt;
     return begins && lasts ? addMediaTime(*begins, *lasts) : begins;
   }
+};
+
+[[nodiscard]] std::optional<MediaTime> lastBlockEnd(
+    TrackWalk& walk, std::span<const MatroskaClusterIndexEntry> clusters,
+    const TrackEntry& entry, std::uint64_t timestampScaleNanoseconds) {
+  for (std::size_t index = clusters.size(); index-- > 0;) {
+    LastBlock found;
+    const auto status = walk.visit(
+        index, index + 1, [&](std::size_t, const CapturedBlock& block) {
+          const auto tick = signedBlockTick(clusters[index].timestampTick,
+                                            block.relativeTimestamp);
+          if (tick) found.add(*tick, block);
+          return true;
+        });
+    if (status != WalkOk) return std::nullopt;
+    if (found.last) return found.end(entry, timestampScaleNanoseconds);
+  }
   return std::nullopt;
+}
+
+// When the picture ends. `cue` is the last key frame in the index: nothing
+// before it is shown after it. Says nothing if the file goes on for long after
+// it, as one picture to an hour of sound does.
+[[nodiscard]] std::optional<MediaTime> pictureEnd(
+    TrackWalk& walk, std::span<const MatroskaClusterIndexEntry> clusters,
+    MatroskaCueIndexEntry cue, const TrackEntry& entry,
+    std::uint64_t timestampScaleNanoseconds) {
+  constexpr std::size_t kClusters{16};
+  if (clusters.size() - cue.clusterIndex > kClusters) return std::nullopt;
+  LastBlock found;
+  const auto status = walk.visit(
+      cue.clusterIndex, clusters.size(),
+      [&](std::size_t index, const CapturedBlock& block) {
+        const auto tick = signedBlockTick(clusters[index].timestampTick,
+                                          block.relativeTimestamp);
+        if (tick) found.add(*tick, block);
+        return true;
+      },
+      cue.relativeBlockOffset);
+  return status == WalkOk ? found.end(entry, timestampScaleNanoseconds) : std::nullopt;
 }
 
 // Where a sound track begins: the silence before its first Block, which the
@@ -4694,6 +4734,23 @@ MatroskaPrepareOutcome prepareMatroska(
           return result;
         }
 
+      }
+      // A file is as long as its longest track, which may be one that does not
+      // play. After a sound that ends first, silence goes on to the end of the
+      // picture, so then that has to be known.
+      const auto track = [&](const TrackRuntime& selected) {
+        return std::ranges::find(descriptor->tracks, selected.id, &MediaTrackDescriptor::id);
+      };
+      if (state->audio && compareMediaTime(track(*state->audio)->duration, descriptor->duration) ==
+                              MediaTimeOrder::Less) {
+        TrackWalk walk(metadata, state->limits, state->constraints,
+                       state->video->entry.number, state->clusters, cancellation);
+        const auto end = pictureEnd(walk, state->clusters, state->cues.back(), state->video->entry,
+                                    state->timestampScaleNanoseconds);
+        if (end && end->value > 0 &&
+            compareMediaTime(*end, descriptor->duration) == MediaTimeOrder::Less) {
+          track(*state->video)->duration = *end;
+        }
       }
     }
 
