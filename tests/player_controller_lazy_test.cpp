@@ -65,6 +65,40 @@ bool readFlag(mpv_handle *handle, const char *name) {
   return value != 0;
 }
 
+// mpv, paused on a slow file. Selecting a subtitle track waits 50 ms for its
+// line, which can be read some time after that; nothing reports that it can.
+// Or mpv misses the track: it answers at once, and never has the line.
+struct SlowSubtitleMpv {
+  static inline std::chrono::steady_clock::time_point selected;
+  static inline int selections = 0;
+  static inline int asked = 0;
+  static inline bool line = true;
+  static inline int misses = 0;
+
+  static int setProperty(mpv_handle *handle, const char *name, mpv_format format, void *data) {
+    if (std::string_view(name) == "sid") {
+      selected = std::chrono::steady_clock::now();
+      if (++selections > misses)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return mpv_set_property(handle, name, format, data);
+  }
+  static char *getPropertyString(mpv_handle *handle, const char *name) {
+    if (std::string_view(name) != "sub-text")
+      return mpv_get_property_string(handle, name);
+    ++asked;
+    const bool read = selections > misses &&
+                      std::chrono::steady_clock::now() - selected >= std::chrono::milliseconds(450);
+    // Through an unused option of this mpv, so that mpv_free can free it.
+    mpv_set_property_string(handle, "term-title", line && read ? "Slow line" : "");
+    return mpv_get_property_string(handle, "term-title");
+  }
+  static std::shared_ptr<const wam::playback::mpv::MpvRuntime> runtime() {
+    return wam::playback::mpv::makeInjectedLinkedMpvRuntime(
+        &setProperty, &getPropertyString);
+  }
+};
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -425,6 +459,72 @@ int main(int argc, char **argv) {
     controller.selectSubtitleTrack(tracks->updateGenerated(1, "captions.srt", "Captions", "en", cues));
     expect(controller.subtitleText() == "Generated" && !readFlag(handle, "sub-visibility"),
            "generated captions take over from the mpv bitmap compositor");
+  }
+
+  {
+    using Access = wam::qt::PlayerControllerTestAccess;
+    using Mpv = SlowSubtitleMpv;
+    wam::qt::PlayerController controller;
+    REQUIRE(Access::provisionRuntime(controller, Mpv::runtime()) && Access::initializeEngine(controller));
+    Access::setSource(controller, QUrl(QStringLiteral("wam-test://subtitles/slow")));
+    auto &tracks = Access::subtitles(controller);
+    wam::qt::SubtitleSources::Source text;
+    text.mpvSid = 1;
+    tracks.setEmbeddedTracks({text});
+    const int track = tracks.sources().front().id;
+    const auto select = [&] {
+      Access::setCachedPlaybackState(controller, 4.0, true);
+      Mpv::asked = Mpv::selections = 0;
+      controller.selectSubtitleTrack(track);
+    };
+    const auto asksNoMore = [&] {
+      // What is already on its way may still come.
+      processEventsUntil([] { return false; }, std::chrono::milliseconds(150));
+      const int asked = Mpv::asked;
+      processEventsUntil([] { return false; }, std::chrono::milliseconds(400));
+      return Mpv::asked == asked;
+    };
+
+    select();
+    processEventsUntil([&] { return !controller.subtitleText().isEmpty(); }, std::chrono::seconds(4));
+    expect(Mpv::selections == 1, "a track mpv is reading is not selected again, which starts that read anew");
+    expect(controller.subtitleText() == "Slow line", "the line is shown once mpv has read it");
+    expect(asksNoMore(), "with the line there, mpv is asked no more");
+
+    Mpv::misses = 2;
+    select();
+    expect(processEventsUntil([&] { return Mpv::selections == 3 && controller.subtitleText().isEmpty(); },
+                              std::chrono::seconds(4)),
+           "a track mpv missed is selected again until mpv reads it");
+    expect(processEventsUntil([&] { return !controller.subtitleText().isEmpty(); }, std::chrono::seconds(4)) &&
+               Mpv::selections == 3,
+           "and is then left alone until its line is there");
+    Mpv::misses = 0;
+
+    Mpv::line = false;
+    select();
+    expect(processEventsUntil([] { return Mpv::asked > 1; }), "while there is no line, mpv is asked for it");
+    expect(controller.subtitleText().isEmpty(), "the line of the track before is gone");
+    controller.selectSubtitleTrack(wam::qt::SubtitleSources::kOffId);
+    expect(asksNoMore(), "with subtitles off, mpv is asked no more");
+    select();
+    REQUIRE(processEventsUntil([] { return Mpv::asked > 0; }));
+    Access::setCachedPlaybackState(controller, 4.0, false);
+    expect(asksNoMore(), "once it plays, mpv is asked no more");
+    select();
+    REQUIRE(processEventsUntil([] { return Mpv::asked > 0; }));
+    Access::setSource(controller, QUrl(QStringLiteral("wam-test://subtitles/other")));
+    expect(asksNoMore(), "with another file open, mpv is asked no more");
+
+    Access::setSource(controller, QUrl(QStringLiteral("wam-test://subtitles/between")));
+    tracks.setEmbeddedTracks({text});
+    controller.selectSubtitleTrack(tracks.sources().front().id);
+    Access::setCachedPlaybackState(controller, 4.0, true);
+    Mpv::asked = 0;
+    controller.selectSubtitleTrack(tracks.sources().front().id);
+    REQUIRE(processEventsUntil([] { return Mpv::asked > 0; }));
+    expect(processEventsUntil(asksNoMore, std::chrono::seconds(20)) && Mpv::asked < 100,
+           "paused between two lines, mpv is asked no more after some seconds");
   }
 
   {

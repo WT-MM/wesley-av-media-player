@@ -231,6 +231,39 @@ void armFirstGeneration(NativeLayerVideoOutput& output) {
   }));
 }
 
+// The renderer's callback wakes the worker before it leaves the gate. A worker
+// that closes in between has spent its only wake, so a close that then answers
+// Quiescing is never asked again and the next file waits for the watchdog.
+void verifyCloseOutlastsEnteredWake() {
+  std::atomic<std::uint64_t> wakes{};
+  auto output = createDetached(&wakes);
+  armFirstGeneration(*output);
+  auto gate = output->wakeGateForTesting();
+  REQUIRE(gate->tryPin());
+  std::atomic<bool> closed{false};
+  // As the session worker does: act, then sleep until a wake.
+  std::thread worker([&] {
+    for (;;) {
+      const std::uint64_t seen = wakes.load();
+      if (output->closeProgress(2) == NativeTrackedVideoOutputProgress::Done) {
+        closed.store(true);
+        return;
+      }
+      if (!waitUntil([&] { return wakes.load() != seen; }, std::chrono::seconds(2))) return;
+    }
+  });
+  const bool gateClosed = spinUntil([&] {
+    if (!gate->tryPin()) return true;
+    gate->unpin();
+    return false;
+  });
+  EXPECT(!spinUntil([&] { return closed.load(); }, 50));
+  gate->unpin();
+  worker.join();
+  EXPECT(gateClosed);
+  EXPECT(closed.load());
+}
+
 // Terminal teardown shared by every case, so no test can leave the surface
 // budget dirty for the next one. finalGeneration must be strictly newer than the accepted generation.
 void closeAndDrop(std::shared_ptr<NativeLayerVideoOutput> output,
@@ -1144,6 +1177,7 @@ int main(int argc, char** argv) {
       return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
     verifyDestructionDrainsEnteredWake();
+    verifyCloseOutlastsEnteredWake();
     verifyConcurrentDisplayMetadata();
     verifyAutomaticDynamicRange();
     verifyDetachedConstructionAndActivation();
