@@ -123,10 +123,10 @@ WalkStatus readBlockHead(ReadWindow& window, Cursor& from, unsigned reserved, Bl
 }  // namespace
 
 // A read costs about as much as copying 15 KB more. If less than that was
-// skipped since the last one, reading on and through the frames is cheaper than
-// skipping them; if more, the next header is as far again, and only the small
-// Blocks around this one are worth having. If the longer read fails, the bytes
-// asked for may still be readable, and only they count.
+// skipped since the last one, reading on through the frames is cheaper than
+// skipping them. If more, the next gap is probably as long, and only the small
+// Blocks around this header are worth having. When the longer read fails, the
+// bytes asked for may still be readable, and only they count.
 WalkStatus ReadWindow::fill(Range from, std::uint64_t count) noexcept {
   if (count > from.left()) return kInvalid;
   const auto bytes = std::as_writable_bytes(std::span(bytes_));
@@ -164,6 +164,8 @@ WalkStatus BlockWalk::enter(std::uint32_t scope, std::uint64_t offset, std::uint
   return kOk;
 }
 
+// What it takes to report one event. Each function checks in the order of
+// CONTRACT.md, and fills in `out` as it goes.
 struct BlockWalk::Step {
   BlockWalk& walk;
   mkw_event& out;

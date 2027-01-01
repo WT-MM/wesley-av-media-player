@@ -33,7 +33,7 @@ arithmetic on `at_`. If less than 16 KiB was skipped since the last read, a whol
 frames and all; after a longer gap 4 KiB, enough for the small Blocks around a header.
 `peek` asks for exactly what the format needs next (one byte, then the width it states), so a
 read-ahead that fails is repeated with exactly those bytes, and until the walk leaves the range that
-failed nothing is read ahead in it: a bad sector costs one failed read and about 16 short ones.
+failed nothing is read ahead in it: a bad sector costs one failed read and about 30 short ones.
 
 ## How errors travel
 `WalkStatus` is the return value of all that can fail. 0 is good, so every caller passes a fault
@@ -65,7 +65,8 @@ every check that has to wait for the last size.
    `next` became an object, `Step`, and a cursor's address is never given away. 290. This also took
    the private functions out of the header.
 4. The premise "read to the end of the page, the kernel handles it whole" was wrong. A read costs
-   4,800 instructions and 2,300 cycles, a KiB 310 and 250. Whole windows: 25% fewer reads. But on a
+   4,800 instructions and 2,300 cycles, a KiB 310 and 250 (fitted, reader of the harness included).
+   Whole windows: 25% fewer reads. But on a
    film of ten times the bitrate they cost 80% more cycles than they should, which the trial's film
    does not show; hence the 4 KiB after a long gap. 28 KiB instead of 16: 12% fewer instructions.
 Tried and dropped: separate loops for Segment and Cluster children (more code, 6% slower); bytes
