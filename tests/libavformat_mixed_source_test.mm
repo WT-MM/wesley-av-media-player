@@ -177,6 +177,13 @@ int flvOpensBeforeItIsRead(const std::filesystem::path& path) {
   std::filesystem::remove(broken);
   // The file's own list of key pictures spares a preview the wait, if it is right.
   const auto listed=path.parent_path()/"dense-listed.flv";
+  {
+    // The sound ends where its last packet does, not where a stamp in
+    // milliseconds says.
+    auto source=openedFlv(listed,opened);
+    for(const auto& track:opened.descriptor->tracks)
+      if(track.audio)EXPECT(track.duration.timescale==48000 && track.duration.value%1024==0);
+  }
   const MediaTime later{17,2};  // past what libavformat reads at the open
   const auto [stated,scanned]=previewStart(listed,later);
   EXPECT(stated && *stated==scanned && scanned>7.4 && scanned<=8.5);

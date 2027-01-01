@@ -982,6 +982,12 @@ struct LibavformatMediaSource::Impl final
     const auto frame=exactAudioFrameIndex(audioEnd,rate);
     if (!frame) {error="LibavformatAudioEndUnrepresentable";return nullptr;}
     audioEnd={*frame,static_cast<std::int32_t>(rate)};
+    if (!toEnd) {
+      // Without a gap in the sound it ends a whole number of packets on.
+      const auto whole=(*frame+audioFrames/2)/audioFrames*audioFrames;
+      if (std::abs(whole-*frame)<=rate/1000+1) audioEnd.value=whole;
+      if (compareMediaTime(audioEnd,end)==MediaTimeOrder::Greater) end=audioEnd;
+    }
   }
   if (wma) {
     if (!index.packetTimeline) {error="LibavformatAudioTimingUnproven: wmav2 payload";return nullptr;}
