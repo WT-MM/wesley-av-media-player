@@ -1175,6 +1175,10 @@ void removeExportStagingFile(const std::filesystem::path& staging) noexcept {
 }
 
 #ifndef _WIN32
+// Reading every frame of a film of keyframes takes as long as the copy did,
+// and a drive that hangs never answers: what is seen by then has to do.
+constexpr std::chrono::seconds kLookLimit{30};
+
 detail::SourceLook detail::lookAtSource(const CancellationFlag& cancellation,
                                         const std::filesystem::path& ffmpeg,
                                         const std::filesystem::path& source,
@@ -1244,15 +1248,13 @@ detail::SourceLook detail::lookAtSource(const CancellationFlag& cancellation,
       corrupt |= says("Packet corrupt");
     }
   };
-  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  const auto until = std::chrono::steady_clock::now() + kLookLimit;
   const auto look = [&] {
     const auto whole = printed.rfind('\n') + 1;
     std::istringstream lines(printed.substr(0, whole));
     printed.erase(0, whole);
     for (std::string line; std::getline(lines, line);) read(line);
-    // Every frame of some films is a keyframe, and reading them all takes as
-    // long as the copy did: then only the first half minute's worth is seen.
-    return past || (keyframes && std::chrono::steady_clock::now() > until);
+    return past || std::chrono::steady_clock::now() > until;
   };
   runProcessCommand(cancellation, list, &printed, look);
   look();
@@ -1448,7 +1450,9 @@ int runExport(const detail::CancellationFlag& cancellation,
   const double out = options.in_seconds + expected * speed;
   const double nearly = out - tolerance * speed;
   detail::SourceLook found;
+  const auto until = std::chrono::steady_clock::now() + kLookLimit;
   const auto look = [&](double from, bool keyframes) {
+    if (std::chrono::steady_clock::now() > until) return;
     const auto more = detail::lookAtSource(cancellation, ffmpeg, options.input,
                                            from, nearly, keyframes);
     found.unreadable |= shorter && more.unreadable;

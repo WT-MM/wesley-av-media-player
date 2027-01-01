@@ -1025,6 +1025,24 @@ void stalled() {
   const Result slow = finish(tool("slow", "while [ $((n+=1)) -lt 40 ]; do printf 'frame=%s\\n' $n; "
                                           "sleep 0.2; done"));
   expect(slow.succeeded, "a slow export is left to finish: " + slow.message);
+
+  // The drive hangs once the copy is made, when the source is looked at again.
+  const fs::path hanging = directory / "hanging";
+  std::ofstream(hanging) << "#!/bin/sh\ncase \"$*\" in *-copyts*) exec sleep 120 ;; esac\nexec '"
+                         << ffmpeg.string() << "' \"$@\"\n";
+  fs::permissions(hanging, fs::perms::owner_all);
+  EditOptions options;
+  options.input = make("clip.mp4", {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=2", "-c:v", "mpeg4"});
+  options.output = directory / "finished.mkv";
+  options.format = ExportFormat::MkvCopy;
+  options.out_seconds = 2.0;
+  wam::BackgroundJob job;
+  require(job.startExport("export", hanging, options), "export did not start");
+  const bool ended = waitUntil([&] { return job.finished(); }, std::chrono::seconds(50));
+  if (!ended) job.cancel();
+  job.wait();
+  expect(ended && job.succeeded() && !job.incomplete() && near(duration(options.output), 2.0, 0.1),
+         "a finished copy is kept when the source cannot be looked at: " + job.message());
 }
 
 // 9. A name that belongs to another preset.
