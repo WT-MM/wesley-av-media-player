@@ -1,0 +1,40 @@
+# What of today's parser implements CONTRACT.md, for count_lines.py. Most of
+# the header and scalar readers also serve Tracks, Cues and Chapters, so this
+# is the size of the job, not what an arm would let us delete.
+../../src/media/matroska_ebml.hpp@struct TrackConstraint
+../../src/media/matroska_ebml.hpp@struct ElementHeader
+../../src/media/matroska_ebml.hpp@struct BlockHeader
+../../src/media/matroska_ebml.hpp@struct BlockLayout
+../../src/media/matroska_ebml.hpp@struct BlockLayoutOutcome
+../../src/media/matroska_ebml.hpp@struct Cluster
+../../src/media/matroska_ebml.hpp@struct BlockGroupFields
+../../src/media/matroska_ebml.hpp@class ClusterChildCursor final
+../../src/media/matroska_ebml.cpp@checkedAdd
+../../src/media/matroska_ebml.cpp@ParseStatus statusFor
+../../src/media/matroska_ebml.cpp@bool isGlobal
+../../src/media/matroska_ebml.cpp@bool isTopLevel
+../../src/media/matroska_ebml.cpp@class Access final
+../../src/media/matroska_ebml.cpp@bool readHeader
+../../src/media/matroska_ebml.cpp@VintOutcome decodeVint
+../../src/media/matroska_ebml.cpp@bool readVintAt(
+../../src/media/matroska_ebml.cpp@bool readVintAtProbe(
+../../src/media/matroska_ebml.cpp@bool appendFrame
+../../src/media/matroska_ebml.cpp@bool parseBlockPrefixImpl
+../../src/media/matroska_ebml.cpp@BlockLayoutOutcome parseBlockLayoutImpl
+../../src/media/matroska_ebml.cpp@bool account(
+../../src/media/matroska_ebml.cpp@bool knownSize(
+../../src/media/matroska_ebml.cpp@bool Parser::readUnsigned
+../../src/media/matroska_ebml.cpp@bool Parser::readSigned
+../../src/media/matroska_ebml.cpp@bool Parser::findUnknownClusterEnd
+../../src/media/matroska_ebml.cpp@Parser::blockConstraint
+../../src/media/matroska_ebml.cpp@bool Parser::emitSimpleBlock
+../../src/media/matroska_ebml.cpp@ParseOutcome Parser::parseOneClusterChild
+../../src/media/matroska_ebml.cpp@bool Parser::parseBlockGroup
+../../src/media/matroska_ebml.cpp@bool Parser::parseCluster
+../../src/media/matroska_ebml.cpp@SegmentChildScanOutcome Parser::scanNextSegmentChild
+../../src/media/matroska_ebml.cpp@ParseOptions cursorBounds
+../../src/media/matroska_ebml.cpp@ParseOptions optionsWithinCursorBounds
+../../src/media/matroska_ebml.cpp@SegmentChildOutcome readNextSegmentChild
+../../src/media/matroska_ebml.cpp@ParseOutcome parseSegmentChild(
+../../src/media/matroska_ebml.cpp@beginClusterChildCursor
+../../src/media/matroska_ebml.cpp@ParseOutcome parseClusterChildAt
