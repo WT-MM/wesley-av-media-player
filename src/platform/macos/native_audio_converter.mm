@@ -600,13 +600,27 @@ struct NativeAudioConverter::Impl {
     return failPump(error, "audio decoder could not start behind the damage");
   }
 
-  // A decoder may swallow a broken packet without a word; AAC and MP3 do. This is
-  // asked when it has released its input, and so given all that it can for it.
+  // Goes on behind packets that gave nothing of use, and behind those whose time
+  // has been filled already.
+  [[nodiscard]] NativeAudioPumpResult abandon(std::size_t taken,
+                                              std::string *error) noexcept {
+    feed(std::min(taken, packet_count - next_packet));
+    while (next_packet < packet_count && feed_frame < decoded_cursor_frame) {
+      feed(1);
+    }
+    if (!restartBehindDamage(error)) return NativeAudioPumpResult::Failed;
+    if (next_packet == packet_count) releaseSample();
+    return NativeAudioPumpResult::Progress;
+  }
+
+  // A decoder may swallow a broken packet without a word, as with AAC and MP3, or
+  // a part of it, as with Opus. This is asked when it has released its input, and
+  // so given all that it can for it. In a good file it is never behind.
   [[nodiscard]] bool swallowedPacket() const noexcept {
     return proven && !silence_due && silence_frames == 0 &&
            !capabilities.idleConvertRetries && audio.bytesPerPacket == 0 &&
            feed_frame - decoded_cursor_frame >=
-               static_cast<std::int64_t>(audio.framesPerPacket) +
+               static_cast<std::int64_t>(audio.framesPerPacket) / 4 +
                    tail_shortfall_bound_frames;
   }
 
@@ -1819,14 +1833,8 @@ NativeAudioPumpResult NativeAudioConverter::pump(std::string *error) {
       converted.consumedPackets <= packetSpan.size()) {
     // It does not say which of the packets was broken, so all that it took are
     // missing; it takes as many as fill one slab.
-    state.feed(std::max<std::size_t>(converted.consumedPackets, 1));
-    if (!state.restartBehindDamage(error)) {
-      return NativeAudioPumpResult::Failed;
-    }
-    if (state.next_packet == state.packet_count) {
-      state.releaseSample();
-    }
-    return NativeAudioPumpResult::Progress;
+    return state.abandon(std::max<std::size_t>(converted.consumedPackets, 1),
+                         error);
   }
   if (!state.resultWithinContract(converted, packetSpan.size(), sendingEof)) {
     state.failPump(error, state.backend->failureReason() ? state.backend->failureReason() :
@@ -1837,6 +1845,11 @@ NativeAudioPumpResult NativeAudioConverter::pump(std::string *error) {
   std::int64_t cursorAfter = 0;
   if (!state.projectDecodedBlock(converted.producedFrames, &decodedAfter,
                                  &cursorAfter)) {
+    if (state.proven && !silent && !state.capabilities.idleConvertRetries &&
+        state.lease) {
+      // A broken packet of Opus can claim to be longer than it is.
+      return state.abandon(converted.consumedPackets, error);
+    }
     state.failPump(error,
                    "decoded audio exceeds its exact accepted timeline budget");
     return NativeAudioPumpResult::Failed;

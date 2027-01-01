@@ -2932,6 +2932,7 @@ struct MatroskaCursor::Impl {
   // Whether `walk` is in the Cluster at `clusterIndex`, or still has to enter.
   bool inCluster{false};
   bool damaged{false};  // and no sample given since
+  std::uint32_t unreadable{0};  // Blocks of sound in a row
   BlockWalk walk;
   // THE ONE-BLOCK LOOKAHEAD.
   //
@@ -3232,7 +3233,15 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
                     "audio frame header does not match the admitted stream"};
               }
             }
-            if (broken) continue;  // the next Block says what is missing
+            // The next Block says what is missing. A hundred of them are about
+            // three seconds, and more than DamageCredit allows.
+            constexpr std::uint32_t kMaximumUnreadable{100};
+            if (broken && ++impl_->unreadable < kMaximumUnreadable) continue;
+            if (broken) {
+              return MatroskaCursorFailure{MediaRefusalClass::InvalidContainer,
+                                           "no audio frame header can be read"};
+            }
+            impl_->unreadable = 0;
           }
           if (softwareAudio) {
             for (unsigned index = 0; index < block.frameCount; ++index) {
