@@ -9,14 +9,17 @@ import QtQuick
 // line breaks stay those of the weight given here. The numbers are fitted to
 // sizes 9 to 55 at 1x and 2x (tests/app_text_test.cpp).
 Text {
-    id: text
-
     // Of their own, so that the font these are for does not depend on itself.
     readonly property int weight: font.weight
     readonly property int size: font.pixelSize
+    // Loading such a font takes a few milliseconds, and most labels are hidden when
+    // the app starts.
+    readonly property bool showing: visible && opacity > 0 && text.length > 0 && Window.visibility !== Window.Hidden
+    onShowingChanged: if (showing) shown = true
+    property bool shown: false
     // Not Bold: with so light a letter Qt emboldens it itself. Nor another family
     // (a caption style may name one), which need not be variable.
-    readonly property bool thickened: Qt.platform.os === "osx" && font.family.startsWith(".AppleSystemUIFont") && weight < Font.Bold
+    readonly property bool thickened: shown && Qt.platform.os === "osx" && font.family.startsWith(".AppleSystemUIFont") && weight < Font.Bold
     readonly property real excess: thickened
         ? Math.min(Application.styleHints.colorScheme === Qt.ColorScheme.Dark ? 280 : 115, 5900 / (size * Screen.devicePixelRatio))
         : 0
