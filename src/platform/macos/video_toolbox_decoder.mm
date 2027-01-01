@@ -463,25 +463,6 @@ bool reserveCallbackStorage(
   return true;
 }
 
-struct BiPlanarSurfaceLayout {
-  std::size_t lumaBytesPerElement{0};
-  std::size_t chromaBytesPerElement{0};
-};
-
-std::optional<BiPlanarSurfaceLayout>
-biPlanarSurfaceLayout(OSType pixelFormat) noexcept {
-  switch (pixelFormat) {
-  case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
-  case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
-    return BiPlanarSurfaceLayout{1, 2};
-  case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
-  case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
-    return BiPlanarSurfaceLayout{2, 4};
-  default:
-    return std::nullopt;
-  }
-}
-
 // Display-layer counterparts must preserve depth, chroma and range.
 bool admitsOutputPixelFormat(OSType pixelFormat, OSType expectedPixelFormat,
                              VideoDecoderOutputInterop outputInterop) noexcept {
@@ -539,88 +520,6 @@ bool validateOutputSurfaceContract(CVPixelBufferRef pixelBuffer,
   if (surface == nullptr) {
     assignError(error, "VideoToolbox produced a frame without an IOSurface");
     return false;
-  }
-  if (outputInterop == VideoDecoderOutputInterop::Metal ||
-      outputInterop == VideoDecoderOutputInterop::DisplayLayer) {
-    // A display layer consumes whatever biplanar surface the decoder produced,
-    // including the lossless one, so there is no plane layout to verify beyond
-    // the IOSurface backing already proven above.
-    return true;
-  }
-  if (outputInterop != VideoDecoderOutputInterop::OpenGL) {
-    assignError(error, "unsupported VideoToolbox output interop contract");
-    return false;
-  }
-
-  const auto layout = biPlanarSurfaceLayout(pixelFormat);
-  if (!layout) {
-    assignError(error,
-                "OpenGL IOSurface import requires NV12 or P010 output");
-    return false;
-  }
-  if (!CVPixelBufferIsPlanar(pixelBuffer) ||
-      CVPixelBufferGetPlaneCount(pixelBuffer) != 2 ||
-      IOSurfaceGetPlaneCount(surface) != 2) {
-    assignError(error,
-                "OpenGL IOSurface output must expose exactly two planes");
-    return false;
-  }
-  const OSType surfacePixelFormat = IOSurfaceGetPixelFormat(surface);
-  // CoreVideo-owned decoder surfaces normally carry the CV fourcc. A zero
-  // IOSurface fourcc is explicitly unspecified and does not prevent CGL plane
-  // binding; a contradictory nonzero value is unsafe and must fail closed.
-  if (surfacePixelFormat != 0 && surfacePixelFormat != pixelFormat) {
-    assignError(error,
-                "IOSurface pixel format does not match its CVPixelBuffer");
-    return false;
-  }
-
-  const std::size_t width = CVPixelBufferGetWidth(pixelBuffer);
-  const std::size_t height = CVPixelBufferGetHeight(pixelBuffer);
-  if (width == 0 || height == 0) {
-    assignError(error, "decoded IOSurface has empty dimensions");
-    return false;
-  }
-  const std::array<std::size_t, 2> expectedWidths{
-      width, width / 2U + width % 2U};
-  const std::array<std::size_t, 2> expectedHeights{height,
-                                                   height / 2U + height % 2U};
-  const std::array<std::size_t, 2> expectedBytesPerElement{
-      layout->lumaBytesPerElement, layout->chromaBytesPerElement};
-  for (std::size_t plane = 0; plane < 2; ++plane) {
-    const std::size_t cvWidth =
-        CVPixelBufferGetWidthOfPlane(pixelBuffer, plane);
-    const std::size_t cvHeight =
-        CVPixelBufferGetHeightOfPlane(pixelBuffer, plane);
-    const std::size_t cvBytesPerRow =
-        CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, plane);
-    const std::size_t surfaceWidth = IOSurfaceGetWidthOfPlane(surface, plane);
-    const std::size_t surfaceHeight =
-        IOSurfaceGetHeightOfPlane(surface, plane);
-    const std::size_t surfaceBytesPerElement =
-        IOSurfaceGetBytesPerElementOfPlane(surface, plane);
-    const std::size_t surfaceBytesPerRow =
-        IOSurfaceGetBytesPerRowOfPlane(surface, plane);
-    if (cvWidth != expectedWidths[plane] ||
-        cvHeight != expectedHeights[plane] || surfaceWidth != cvWidth ||
-        surfaceHeight != cvHeight ||
-        surfaceBytesPerElement != expectedBytesPerElement[plane] ||
-        surfaceBytesPerRow != cvBytesPerRow ||
-        cvWidth > std::numeric_limits<std::size_t>::max() /
-                      expectedBytesPerElement[plane] ||
-        cvBytesPerRow < cvWidth * expectedBytesPerElement[plane]) {
-      assignError(error,
-                  "decoded IOSurface plane " + std::to_string(plane) +
-                      " does not match the exact " +
-                      (pixelFormat ==
-                               kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
-                           pixelFormat ==
-                               kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-                       ? "NV12"
-                       : "P010") +
-                      " OpenGL texture layout");
-      return false;
-    }
   }
   return true;
 }
@@ -684,16 +583,12 @@ bool rejectPresentAttachment(CVBufferRef buffer, CFStringRef key,
 
 // VideoToolbox forwards matrix_coefficients 5 to the decoded surface in the
 // unmapped spelling "YCbCrMatrix#5" rather than resolving it. That tag reaches
-// the display layer through CMVideoFormatDescriptionCreateForImageBuffer and
-// reaches the scenegraph shaders through ycbcrMatrixForPixelBuffer(), and
-// neither can act on a string it does not know. H.273 defines 5 and 6 as one
+// the display layer through CMVideoFormatDescriptionCreateForImageBuffer,
+// which cannot act on a string it does not know. H.273 defines 5 and 6 as one
 // matrix, so restating it in the 601 spelling is exact -- and it must happen
 // BEFORE the SDR validator below, which would otherwise refuse the frame and
 // turn a clean fallback into a mid-playback decode failure.
 //
-// Restating is the narrowest available fix: the alternative is teaching the
-// spelling to every presenter and validator separately, which is the drift
-// native_video_color.hpp exists to prevent.
 void normalizeDecodedColorAttachments(CVPixelBufferRef pixelBuffer) {
   if (pixelBuffer == nullptr) {
     return;
@@ -724,10 +619,8 @@ bool validateDecodedSdrColorAttachments(CVPixelBufferRef pixelBuffer,
   // with the conventional SD/HD inference and attaches a concrete value, so
   // every untagged standard-definition frame arrives tagged SMPTE_C (525) or
   // EBU_3213 (625) with the matching BT.601 matrix. Those are the SD SDR
-  // primaries for exactly the inference the presentation path already
-  // implements -- see the BT.601 conversion in qt_gl_video_item.mm -- so
-  // rejecting them here would fail every untagged SD clip while accepting the
-  // identical untagged HD one. An explicitly tagged BT.601 stream never gets
+  // primaries, which the display layer converts, so rejecting them here would
+  // fail every untagged SD clip while accepting the identical untagged HD one. An explicitly tagged BT.601 stream never gets
   // this far: the media source marks that unsupported at admission.
   // BT.2020 primaries and the PQ/HLG transfers are admitted, and the two HDR
   // volume/light attachments are not refused -- they are the payload the
@@ -934,8 +827,7 @@ void deliverDecodedFrameImpl(const std::shared_ptr<AsyncDecodeState> &state,
           saturatingIncrement(state->dropped);
         } else {
           // Runs before both contract checks: the surface's own tag is what
-          // the layer and the shaders read, so it is restated at the port
-          // rather than reinterpreted at each reader.
+          // the layer reads.
           normalizeDecodedColorAttachments(pixelBuffer);
           bool outputSurfaceValid = false;
 #if defined(WAM_NATIVE_TEST_SEAMS)
@@ -1829,21 +1721,12 @@ struct VideoToolboxDecoder::Impl {
                          emptyIOSurfaceProperties);
     CFDictionarySetValue(imageAttributes, kCVPixelBufferMetalCompatibilityKey,
                          kCFBooleanTrue);
-    if (options.outputInterop == VideoDecoderOutputInterop::OpenGL) {
-      CFDictionarySetValue(
-          imageAttributes,
-          kCVPixelBufferIOSurfaceOpenGLTextureCompatibilityKey,
-          kCFBooleanTrue);
-    }
     // Pinning the output format is what forces the per-frame
     // VTPixelTransferSession: the decoder's native surface is AGX
     // lossless-compressed, and asking for the uncompressed fourcc makes
     // VideoToolbox decompress every frame through IOSurfaceAccelerator inside
     // VTDecoderXPCService. A display-layer presenter never samples the surface,
     // so it leaves the format unpinned and takes whatever the decoder produced.
-    // The pinned contracts keep the pin: measured on this box, an unpinned
-    // session that also carries OpenGL texture compatibility returns BGRA,
-    // which would be a far worse conversion than the one being removed.
     //
     // Apple's legacy software decoders must pin REGARDLESS of the interop,
     // because their native output is packed 4:2:2 and nothing downstream
@@ -2542,7 +2425,6 @@ VideoToolboxDecoder::VideoToolboxDecoder(VideoDecoderOptions options)
         "VideoToolbox presentation reorder bound must be greater than zero");
   }
   if (options.outputInterop != VideoDecoderOutputInterop::Metal &&
-      options.outputInterop != VideoDecoderOutputInterop::OpenGL &&
       options.outputInterop != VideoDecoderOutputInterop::DisplayLayer) {
     throw std::invalid_argument(
         "unsupported VideoToolbox output interop contract");
@@ -3002,7 +2884,6 @@ VideoDecoderStats VideoToolboxDecoder::stats() const noexcept {
   result.usingHardwareAcceleratedDecoder = impl_->usingHardware;
   result.awaitingKeyFrame = impl_->awaitingKeyFrame;
   result.maxInFlightFrames = impl_->options.maxInFlightFrames;
-  result.outputInterop = impl_->options.outputInterop;
   result.sessionsCreated = impl_->sessionsCreated;
   {
     std::lock_guard stateLock(impl_->async->mutex);

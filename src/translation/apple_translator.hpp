@@ -6,12 +6,19 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <string>
 
 namespace wam {
 
-// Whether this system can have Apple's on-device Translation (macOS 26) and
-// this build has the library for it. Opens nothing.
+// Whether this system can have Apple's on-device Translation: macOS 26.
+[[nodiscard]] bool systemHasAppleTranslation();
+
+// Whether it can and this copy of WAM has the library for it. Opens nothing.
 [[nodiscard]] bool appleTranslationExists(const std::filesystem::path &library);
+
+// For --verify-runtime: what is wrong with the library; empty when nothing is.
+// It is opened only where the app would open it.
+[[nodiscard]] std::string appleTranslationProblem(const std::filesystem::path &library);
 
 // Apple Translation through libwam-translation, which is opened when the
 // translator is first asked something and then stays. Every language reads as

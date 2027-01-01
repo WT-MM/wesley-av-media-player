@@ -6,7 +6,7 @@
 #include "native_layer_video_output.hpp"
 
 #include "native_layer_host_view.hpp"
-#include "native_layer_presentation_state.hpp"
+#include "native_presentation_admission.hpp"
 #include "native_video_consumer.hpp"
 
 #import <AVFoundation/AVFoundation.h>
@@ -20,6 +20,15 @@
 #include <string>
 #include <thread>
 #include <utility>
+
+// What this file calls on the surface it enqueues through. The layer's
+// sampleBufferRenderer (macOS 14) and, before it, the layer itself answer the
+// same selectors; only their flushes differ.
+@protocol WAMLayerEnqueueSurface <AVQueuedSampleBufferRendering>
+@property(readonly) AVQueuedSampleBufferRenderingStatus status;
+@property(readonly) NSError* error;
+@property(readonly) BOOL requiresFlushToResumeDecoding;
+@end
 
 namespace wam::macos {
 
@@ -46,16 +55,12 @@ struct NativeLayerVideoOutput::State
   mutable std::mutex mutex;
 
   // Presentation objects. The layer may be owned here (detached, test/contract
-  // use) or borrowed from the host view; either way the renderer is the only
-  // surface this class enqueues through, because AVSampleBufferDisplayLayer's
-  // own AVQueuedSampleBufferRendering methods are deprecated as of macOS 15 and
-  // the header forbids mixing the two (AVSampleBufferDisplayLayer.h:301).
+  // use) or borrowed from the host view; either way `renderer` is the only
+  // surface this class enqueues through, chosen once: the layer's
+  // sampleBufferRenderer, or the layer itself on macOS 13, which has none. The
+  // header forbids mixing the two (AVSampleBufferDisplayLayer.h:301).
   AVSampleBufferDisplayLayer* layer{nil};
-  // Held untyped because AVSampleBufferVideoRenderer is macOS 14+ while WAM's
-  // deployment target is 13.3; every use site re-types it inside an @available
-  // check, and createTracked refuses outright below 14 so the factory keeps the
-  // GL path on older systems.
-  id renderer{nil};
+  id<WAMLayerEnqueueSurface> renderer{nil};
   CMVideoFormatDescriptionRef formatDescription{nullptr};
 
   // Generation lifecycle.
@@ -88,19 +93,6 @@ struct NativeLayerVideoOutput::State
   std::uint64_t framesSinceMetricsLoad{0};
 
   NativeLayerVideoOutputHealth healthCounters{};
-
-  // Once-only latch for this output's share of the process-wide presentation
-  // gate. closeProgress() and ~NativeLayerVideoOutput both end presentation and
-  // either may run first (or both, in that order), so the release has to be
-  // idempotent per output or a normal close-then-destroy would double-release a
-  // counter that other outputs share.
-  std::atomic<bool> presentationRetained{false};
-
-  void releasePresentationOnceNoexcept() noexcept {
-    if (presentationRetained.exchange(false, std::memory_order_acq_rel)) {
-      releaseNativeLayerPresentation();
-    }
-  }
 
   ~State() {
     if (formatDescription != nullptr) {
@@ -186,8 +178,8 @@ struct NativeLayerVideoOutput::State
 
   void maybeLoadMetricsLocked() noexcept {
 #if !defined(WAM_PUBLIC_PRESENTATION_API)
-    if (renderer == nil) {
-      return;
+    if (renderer == (id)layer) {
+      return;  // The metrics are the macOS 14.4 renderer's.
     }
     ++framesSinceMetricsLoad;
     if (framesSinceMetricsLoad < kMetricsLoadFrameInterval) {
@@ -199,7 +191,7 @@ struct NativeLayerVideoOutput::State
     framesSinceMetricsLoad = 0;
     const std::weak_ptr<State> weak = weak_from_this();
     if (@available(macOS 14.4, *)) {
-    AVSampleBufferVideoRenderer* videoRenderer = renderer;
+    AVSampleBufferVideoRenderer* videoRenderer = (id)renderer;
     @try {
       [videoRenderer loadVideoPerformanceMetricsWithCompletionHandler:^(
                          AVVideoPerformanceMetrics* _Nullable metrics) {
@@ -315,48 +307,45 @@ struct NativeLayerVideoOutput::State
 
   // ------------------------------------------------------------------- flush
 
+  void observeInvalidationNoexcept(std::uint64_t generation) noexcept {
+    std::uint64_t observed =
+        observedInvalidationGeneration.load(std::memory_order_acquire);
+    while (observed < generation &&
+           !observedInvalidationGeneration.compare_exchange_weak(
+               observed, generation, std::memory_order_acq_rel,
+               std::memory_order_acquire)) {
+    }
+    signalWakeNoexcept();
+  }
+
   void beginRendererFlushNoexcept(bool removeDisplayedImage,
                                   std::uint64_t generation) noexcept {
-    if (@available(macOS 14.0, *)) {
-    AVSampleBufferVideoRenderer* videoRenderer = renderer;
-    if (videoRenderer == nil) {
-      observedInvalidationGeneration.store(generation,
-                                           std::memory_order_release);
-      return;
-    }
-    const std::weak_ptr<State> weak = weak_from_this();
     @try {
-      [videoRenderer
-          flushWithRemovalOfDisplayedImage:(removeDisplayedImage ? YES : NO)
-                         completionHandler:^{
-                           const std::shared_ptr<State> self = weak.lock();
-                           if (self == nullptr) {
-                             return;
-                           }
-                           std::uint64_t observed =
-                               self->observedInvalidationGeneration.load(
-                                   std::memory_order_acquire);
-                           while (observed < generation &&
-                                  !self->observedInvalidationGeneration
-                                       .compare_exchange_weak(
-                                           observed, generation,
-                                           std::memory_order_acq_rel,
-                                           std::memory_order_acquire)) {
-                           }
-                           self->signalWakeNoexcept();
-                         }];
+      if (renderer == (id)layer) {
+        // No completion handler: the queue is discarded when these return, and
+        // later frames follow on the same layer.
+        if (removeDisplayedImage) {
+          [layer flushAndRemoveImage];
+        } else {
+          [layer flush];
+        }
+      } else if (@available(macOS 14.0, *)) {
+        const std::weak_ptr<State> weak = weak_from_this();
+        AVSampleBufferVideoRenderer* videoRenderer = (id)renderer;
+        [videoRenderer
+            flushWithRemovalOfDisplayedImage:(removeDisplayedImage ? YES : NO)
+                           completionHandler:^{
+                             if (const std::shared_ptr<State> self = weak.lock()) {
+                               self->observeInvalidationNoexcept(generation);
+                             }
+                           }];
+        return;
+      }
     } @catch (NSException*) {
       // A flush that could not even be issued must not strand the lifecycle.
       // Treat it as observed and let the status check surface any real failure.
-      observedInvalidationGeneration.store(generation,
-                                           std::memory_order_release);
-      signalWakeNoexcept();
     }
-    } else {
-      observedInvalidationGeneration.store(generation,
-                                           std::memory_order_release);
-      signalWakeNoexcept();
-    }
+    observeInvalidationNoexcept(generation);
   }
 
   [[nodiscard]] bool invalidationObservedLocked(
@@ -383,7 +372,6 @@ NativeLayerVideoOutput::~NativeLayerVideoOutput() {
   while (!state->tracked.wakeGate.drained()) {
     std::this_thread::yield();
   }
-  state->releasePresentationOnceNoexcept();
   std::lock_guard lock(state->mutex);
   state->releaseAllLeasesLocked();
   state->tracked.wake = {};
@@ -397,16 +385,6 @@ std::shared_ptr<NativeLayerVideoOutput> NativeLayerVideoOutput::createTracked(
   }
   try {
     auto state = std::make_shared<State>();
-    if (@available(macOS 14.0, *)) {
-    } else {
-      // Below macOS 14 there is no sampleBufferRenderer, and the deprecated
-      // queue-management category is the only alternative. Refusing here keeps
-      // the single construction site on the GL path rather than taking on
-      // deprecated-API debt at birth (DESIGN.md section 8, risk 7).
-      assignError(
-          error, "layer presentation requires macOS 14 or newer");
-      return {};
-    }
     @autoreleasepool {
       AVSampleBufferDisplayLayer* layer = nil;
       if (displayLayer != nullptr) {
@@ -425,13 +403,14 @@ std::shared_ptr<NativeLayerVideoOutput> NativeLayerVideoOutput::createTracked(
                             "layer video output could not obtain a display layer");
         return {};
       }
-      id renderer = nil;
+      id renderer = layer;
       if (@available(macOS 14.0, *)) {
-        renderer = layer.sampleBufferRenderer;
+        if (!nativeLayerPredatesMacOS14()) {
+          renderer = layer.sampleBufferRenderer;
+        }
       }
       if (renderer == nil) {
-        assignError(
-            error, "layer video output requires macOS 14 sampleBufferRenderer");
+        assignError(error, "layer video output has no renderer");
         return {};
       }
       // Without a timebase the layer times pictures by the host clock, and
@@ -447,32 +426,12 @@ std::shared_ptr<NativeLayerVideoOutput> NativeLayerVideoOutput::createTracked(
       state->renderer = renderer;
     }
     state->tracked.wake = wake;
-    auto output = std::shared_ptr<NativeLayerVideoOutput>(
+    return std::shared_ptr<NativeLayerVideoOutput>(
         new NativeLayerVideoOutput(state));
-    // Retained only once the output exists, so a throwing construction cannot
-    // leak a share of the gate; released exactly once by closeProgress() or the
-    // destructor. Nothing can submit a frame before this returns.
-    state->presentationRetained.store(true, std::memory_order_release);
-    retainNativeLayerPresentation();
-    return output;
   } catch (...) {
     assignError(error, "layer video output construction threw");
     return {};
   }
-}
-
-NativePresentationCapabilities
-NativeLayerVideoOutput::presentationCapabilities() const noexcept {
-  bool hasLayer = false;
-  {
-    std::lock_guard lock(state_->mutex);
-    hasLayer = state_->layer != nil;
-  }
-  return {.presentsDecodedSurfacesDirectly = true,
-          .samplesBeyondYuv420 = true,
-          .convertsTransferAndGamut = true,
-          .rationalDisplaySize = true,
-          .quarterTurns = hasLayer};
 }
 
 bool NativeLayerVideoOutput::applyPresentationGeometry(
@@ -573,14 +532,8 @@ NativeTrackedVideoSubmitStatus NativeLayerVideoOutput::submit(
       return NativeTrackedVideoSubmitStatus::Failed;
     }
 
-    if (@available(macOS 14.0, *)) {
     @autoreleasepool {
-      AVSampleBufferVideoRenderer* renderer = state->renderer;
-      if (renderer == nil) {
-        state->latchFailureLocked("layer video output has no renderer");
-        assignError(error, state->failureMessage);
-        return NativeTrackedVideoSubmitStatus::Failed;
-      }
+      const id<WAMLayerEnqueueSurface> renderer = state->renderer;
       if (renderer.requiresFlushToResumeDecoding) {
         state->latchFailureLocked(
             "layer video renderer requires a flush to resume decoding");
@@ -627,11 +580,6 @@ NativeTrackedVideoSubmitStatus NativeLayerVideoOutput::submit(
         assignError(error, state->failureMessage);
         return NativeTrackedVideoSubmitStatus::Failed;
       }
-    }
-    } else {
-      state->latchFailureLocked("layer presentation requires macOS 14 or newer");
-      assignError(error, state->failureMessage);
-      return NativeTrackedVideoSubmitStatus::Failed;
     }
 
     // Admitted. Retire the predecessor's lease only now, one enqueue after it
@@ -778,9 +726,6 @@ NativeTrackedVideoOutputProgress NativeLayerVideoOutput::closeProgress(
     state->releaseAllLeasesLocked();
     state->tracked.completeClose();
   }
-  // This output is no longer presenting. Once the last one has released, the
-  // Qt video item resumes per-frame updates so a libmpv fallback still paints.
-  state->releasePresentationOnceNoexcept();
   return NativeTrackedVideoOutputProgress::Done;
 }
 

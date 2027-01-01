@@ -62,7 +62,7 @@ system frameworks plus `libc++`/`libSystem`/`libobjc`, and `LC_RPATH` is
 
 It links:
 
-* `wam_native_core` — Qt-free, and declares no link dependencies of its own.
+* `wam_native_core` — Qt-free, and links nothing but the system's zlib.
 * `matroska_sample_builder.mm`, `mpegts_sample_builder.mm`,
   `native_video_codec_capability.mm` — compiled directly in, exactly as
   `wam_matroska_preview_source_test` does.

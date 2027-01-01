@@ -705,21 +705,6 @@ class NativeVideoConsumer::Sink final : public DecodedFrameSink {
   bool ended_{false};
 };
 
-// The decoded-surface contract this consumer must request, decided by the
-// presenter that will consume the surfaces. A display-layer presenter never
-// samples them, so the decoder leaves its output format unpinned and takes the
-// hardware's native lossless surface; every other presenter samples in process
-// and needs the pinned uncompressed one. Both the construction and the
-// post-configure proof read this same function, so they cannot disagree.
-[[nodiscard]] VideoDecoderOutputInterop decodedSurfaceInteropFor(
-    const NativeTrackedVideoOutput* output) noexcept {
-  return output != nullptr &&
-                 output->presentationCapabilities()
-                     .presentsDecodedSurfacesDirectly
-             ? VideoDecoderOutputInterop::DisplayLayer
-             : VideoDecoderOutputInterop::OpenGL;
-}
-
 struct NativeVideoConsumer::Impl {
   Impl(std::shared_ptr<void> lifetime,
        NativeVideoClockSeam mediaClock,
@@ -729,13 +714,10 @@ struct NativeVideoConsumer::Impl {
         clock(mediaClock),
         output(std::move(trackedOutput)),
         wake(wakeSeam),
-        // `output` is declared before `decoder`, so it is already the live
-        // presenter here and the interop is decided once, from the presenter
-        // itself, rather than from an environment read in the decode path.
         decoder(VideoDecoderOptions{
             NativeVideoConsumer::kMaximumDecoderInFlightFrames,
             kMaximumPresentationReorderFrames,
-            decodedSurfaceInteropFor(output.get()),
+            VideoDecoderOutputInterop::DisplayLayer,
             VideoDecoderProgressHandler{wake.signal, wake.context}}) {}
 
   // Every latch names the exact gate it tripped. The message is retained in
@@ -1720,9 +1702,7 @@ media::NativeMediaConsumeResult NativeVideoConsumer::configure(
     assignError(error, "video track is outside native video admission");
     return media::NativeMediaConsumeResult::Unsupported;
   }
-  if (const char* refusal = nativePresentationRefusal(
-          *track.video, impl.output->presentationCapabilities(),
-          track.codec)) {
+  if (const char* refusal = nativePresentationRefusal(*track.video, track.codec)) {
     assignError(error, refusal);
     return media::NativeMediaConsumeResult::Unsupported;
   }
@@ -1759,9 +1739,7 @@ media::NativeMediaConsumeResult NativeVideoConsumer::configure(
   }
   const VideoDecoderStats decoderFacts = impl.decoder.stats();
   if (!decoderFacts.configured || decoderFacts.generation != generation ||
-      decoderFacts.maxInFlightFrames != kMaximumDecoderInFlightFrames ||
-      decoderFacts.outputInterop !=
-          decodedSurfaceInteropFor(impl.output.get())) {
+      decoderFacts.maxInFlightFrames != kMaximumDecoderInFlightFrames) {
     impl.latch(NativeVideoConsumerFailure::DecoderConfiguration,
                "native video decoder configuration proof failed", error);
     return media::NativeMediaConsumeResult::Failed;

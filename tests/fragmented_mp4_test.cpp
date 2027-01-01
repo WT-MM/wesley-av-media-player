@@ -473,9 +473,49 @@ void damage() {
   EXPECT(walk.next(sample, {&stop, [](const void* flag) noexcept { return *static_cast<const bool*>(flag); }}) ==
          fmp4::Status::Cancelled);
 }
+// The sound track that another reader of the file did not mention.
+void soundIsFound() {
+  const auto tkhd = [](bool enabled) { return box("tkhd", number(enabled ? 3 : 2) + zeros(80)); };
+  const auto hdlr = [](std::string_view type, std::string_view kind) {
+    return box("hdlr", zeros(4) + text(type) + text(kind) + zeros(13));
+  };
+  const auto trak = [&](std::string_view kind, bool enabled, std::uint32_t samples, const char* sizes = "stsz") {
+    return box("trak", tkhd(enabled) + box("edts", zeros(8)) +
+                           box("mdia", hdlr("mhlr", kind) +
+                                           box("minf", hdlr("dhlr", "alis") +
+                                                           box("stbl", box("stsd", zeros(40)) + box(sizes, zeros(8) + number(samples))))));
+  };
+  const auto ask = [](const Bytes& bytes, std::size_t memoryBytes = 4096) {
+    Reader reader(bytes);
+    Bytes memory(memoryBytes);
+    fmp4::Window window(reader, memory);
+    return fmp4::hasSound(window, bytes.size());
+  };
+  const Bytes start = box("ftyp", text("isom") + zeros(4)), media = box("mdat", zeros(5000));
+  const Bytes picture = trak("vide", true, 9);
+  const auto movie = [&](const Bytes& more) { return start + media + box("moov", box("mvhd", zeros(100)) + picture + more); };
+  EXPECT(ask(movie({})) == false);
+  EXPECT(ask(movie(trak("soun", true, 9))) == true);
+  EXPECT(ask(movie(trak("soun", true, 9, "stz2"))) == true);
+  EXPECT(ask(movie(trak("soun", true, 9)), 16) == true);
+  EXPECT(ask(movie(trak("soun", false, 9))) == false);
+  EXPECT(ask(movie(trak("soun", true, 0))) == false);
+  EXPECT(ask(movie(trak("soun", true, 0) + box("mvex", zeros(8)))) == true);
+  EXPECT(ask(movie(trak("soun", false, 0) + box("mvex", zeros(8)))) == false);
+  EXPECT(ask(movie(trak("sbtl", true, 9))) == false);
+  EXPECT(ask(movie(trak("soun", false, 9) + trak("soun", true, 9))) == true);
+  EXPECT(ask(movie({}) + zeros(3)) == false);
+  // What cannot be told is not taken for silence.
+  EXPECT(ask(start + media) == std::nullopt);
+  EXPECT(ask(start + box("moov", box("cmov", zeros(20)))) == std::nullopt);
+  const Bytes whole = movie({});
+  EXPECT(ask(Bytes(whole.begin(), whole.end() - 3)) == std::nullopt);
+}
+
 }  // namespace
 
 int main() {
+  soundIsFound();
   everySampleAndEverySeek();
   costs();
   contiguousBytes();

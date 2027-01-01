@@ -109,24 +109,20 @@ public:
 // - retire() is idempotent for its first valid (retired, invalidation) pair;
 //   a different pair is StaleGeneration. Once retired, flush() and close()
 //   are inert.
-// Selects the zero-copy GPU import contract requested from CoreVideo. OpenGL
-// adds CGL IOSurface texture compatibility while retaining Metal compatibility,
-// so the Qt GL presenter and the preview lane share the decoded-frame
-// ownership contract.
+// Selects the decoded-surface contract requested from CoreVideo.
 //
-// DisplayLayer is for presenters that hand the decoded surface straight to a
-// CoreAnimation display layer and never sample it from this process. That
-// contract is what lets the decoder stop pinning its output pixel format.
+// DisplayLayer (playback) hands the decoded surface straight to a CoreAnimation
+// display layer and never samples it from this process. That contract is what
+// lets the decoder stop pinning its output pixel format.
 // Measured on an M3 Max (macOS 26.3.1): the AVD block natively produces
 // AGX lossless-compressed biplanar surfaces ('&8v0'), and pinning the
 // uncompressed '420v' fourcc makes VideoToolbox run a VTPixelTransferSession
 // through IOSurfaceAcceleratorTransformSurface over *every decoded frame* --
 // which cost WAM's VTDecoderXPCService 5.60 % of one core against QuickTime's
-// 2.77 % for the same clip. Metal and OpenGL keep the pin because an
+// 2.77 % for the same clip. Metal (the preview lane) keeps the pin: an
 // in-process sampler cannot read a lossless surface; a display layer can.
 enum class VideoDecoderOutputInterop : std::uint8_t {
   Metal,
-  OpenGL,
   DisplayLayer,
 };
 
@@ -198,10 +194,6 @@ struct VideoDecoderOptions {
   // to fall back without silently corrupting presentation order; an INFERRED
   // depth above it is clamped to it instead. See CodecReorderDepthOrigin.
   std::size_t maxPendingPresentationFrames{8};
-  // Metal is only the default; production constructs OpenGL (the GL presenter
-  // and the preview lane) or DisplayLayer (the layer presenter). OpenGL
-  // additionally guarantees CGLTexImageIOSurface2D-compatible IOSurfaces and
-  // validates the exact two-plane NV12/P010 layout before delivery.
   VideoDecoderOutputInterop outputInterop{VideoDecoderOutputInterop::Metal};
   VideoDecoderProgressHandler progressHandler{};
 };
@@ -237,7 +229,6 @@ struct VideoDecoderStats {
   std::uint64_t outOfOrderDrops{0};
   std::size_t pendingPresentationFrames{0};
   std::size_t peakPendingPresentationFrames{0};
-  VideoDecoderOutputInterop outputInterop{VideoDecoderOutputInterop::Metal};
   OSType requestedOutputPixelFormat{0};
   OSType actualOutputPixelFormat{0};
 };

@@ -6,9 +6,6 @@
 #include "platform/macos/native_video_limits.hpp"
 
 #import <AVFoundation/AVFoundation.h>
-#import <OpenGL/CGLIOSurface.h>
-#import <OpenGL/OpenGL.h>
-#import <OpenGL/gl3.h>
 #import <VideoToolbox/VideoToolbox.h>
 
 #include <mach/mach.h>
@@ -861,11 +858,7 @@ bool earlier(CMTime left, CMTime right) {
 
 CVPixelBufferRef createIOSurfacePixelBuffer(OSType format,
                                              std::size_t width,
-                                             std::size_t height,
-                                             wam::macos::VideoDecoderOutputInterop
-                                                 outputInterop = wam::macos::
-                                                     VideoDecoderOutputInterop::
-                                                         Metal) {
+                                             std::size_t height) {
   CFMutableDictionaryRef attributes = CFDictionaryCreateMutable(
       kCFAllocatorDefault, 3, &kCFTypeDictionaryKeyCallBacks,
       &kCFTypeDictionaryValueCallBacks);
@@ -875,11 +868,6 @@ CVPixelBufferRef createIOSurfacePixelBuffer(OSType format,
   CFDictionarySetValue(attributes, kCVPixelBufferIOSurfacePropertiesKey, empty);
   CFDictionarySetValue(attributes, kCVPixelBufferMetalCompatibilityKey,
                        kCFBooleanTrue);
-  if (outputInterop == wam::macos::VideoDecoderOutputInterop::OpenGL) {
-    CFDictionarySetValue(
-        attributes, kCVPixelBufferIOSurfaceOpenGLTextureCompatibilityKey,
-        kCFBooleanTrue);
-  }
   CVPixelBufferRef result = nullptr;
   const CVReturn status = CVPixelBufferCreate(
       kCFAllocatorDefault, width, height, format, attributes, &result);
@@ -890,156 +878,8 @@ CVPixelBufferRef createIOSurfacePixelBuffer(OSType format,
   return result;
 }
 
-class CGLInteropContext final {
-public:
-  explicit CGLInteropContext(bool forceCoreProfileFallback = false) {
-    const CGLPixelFormatAttribute acceleratedAttributes[] = {
-        kCGLPFAAccelerated,
-        kCGLPFAOpenGLProfile,
-        static_cast<CGLPixelFormatAttribute>(kCGLOGLPVersion_3_2_Core),
-        static_cast<CGLPixelFormatAttribute>(0)};
-    const CGLPixelFormatAttribute coreProfileAttributes[] = {
-        kCGLPFAOpenGLProfile,
-        static_cast<CGLPixelFormatAttribute>(kCGLOGLPVersion_3_2_Core),
-        static_cast<CGLPixelFormatAttribute>(0)};
-
-    if (!forceCoreProfileFallback &&
-        choosePixelFormat(acceleratedAttributes, &pixelFormat_)) {
-      usedCoreProfileFallback_ = false;
-    } else {
-      usedCoreProfileFallback_ = true;
-      REQUIRE_DETAIL(choosePixelFormat(coreProfileAttributes, &pixelFormat_),
-                       "no OpenGL 3.2 core CGL pixel format is available");
-    }
-
-    GLint profile = 0;
-    const CGLError profileStatus = CGLDescribePixelFormat(
-        pixelFormat_, 0, kCGLPFAOpenGLProfile, &profile);
-    REQUIRE_DETAIL(profileStatus == kCGLNoError,
-                     CGLErrorString(profileStatus));
-    REQUIRE_DETAIL(
-        profile == static_cast<GLint>(kCGLOGLPVersion_3_2_Core),
-        "CGL selected a pixel format outside the OpenGL 3.2 core contract");
-    GLint accelerated = 0;
-    const CGLError describeStatus = CGLDescribePixelFormat(
-        pixelFormat_, 0, kCGLPFAAccelerated, &accelerated);
-    REQUIRE_DETAIL(describeStatus == kCGLNoError,
-                     CGLErrorString(describeStatus));
-    accelerated_ = accelerated != 0;
-    REQUIRE_DETAIL(usedCoreProfileFallback_ || accelerated_,
-                     "the acceleration-constrained CGL selection was not "
-                     "accelerated");
-    const CGLError createStatus =
-        CGLCreateContext(pixelFormat_, nullptr, &context_);
-    REQUIRE_DETAIL(createStatus == kCGLNoError,
-                     CGLErrorString(createStatus));
-    REQUIRE(context_ != nullptr);
-  }
-
-  CGLInteropContext(const CGLInteropContext &) = delete;
-  CGLInteropContext &operator=(const CGLInteropContext &) = delete;
-
-  ~CGLInteropContext() {
-    if (CGLGetCurrentContext() == context_) {
-      CGLSetCurrentContext(nullptr);
-    }
-    if (context_ != nullptr) {
-      CGLDestroyContext(context_);
-    }
-    if (pixelFormat_ != nullptr) {
-      CGLDestroyPixelFormat(pixelFormat_);
-    }
-  }
-
-  [[nodiscard]] CGLContextObj get() const noexcept { return context_; }
-  [[nodiscard]] bool accelerated() const noexcept { return accelerated_; }
-  [[nodiscard]] bool usedCoreProfileFallback() const noexcept {
-    return usedCoreProfileFallback_;
-  }
-
-private:
-  static bool choosePixelFormat(const CGLPixelFormatAttribute *attributes,
-                                CGLPixelFormatObj *pixelFormat) {
-    CGLPixelFormatObj candidate = nullptr;
-    GLint count = 0;
-    const CGLError status =
-        CGLChoosePixelFormat(attributes, &candidate, &count);
-    if (status != kCGLNoError || candidate == nullptr || count <= 0) {
-      if (candidate != nullptr) {
-        CGLDestroyPixelFormat(candidate);
-      }
-      return false;
-    }
-    *pixelFormat = candidate;
-    return true;
-  }
-
-  CGLPixelFormatObj pixelFormat_{nullptr};
-  CGLContextObj context_{nullptr};
-  bool accelerated_{false};
-  bool usedCoreProfileFallback_{false};
-};
-
-void bindIOSurfacePlanesWithCGL(CGLContextObj context,
-                                CVPixelBufferRef pixelBuffer) {
-  REQUIRE(context != nullptr);
-  REQUIRE(pixelBuffer != nullptr);
-  IOSurfaceRef surface = CVPixelBufferGetIOSurface(pixelBuffer);
-  REQUIRE(surface != nullptr);
-  REQUIRE(CGLSetCurrentContext(context) == kCGLNoError);
-
-  const OSType format = CVPixelBufferGetPixelFormatType(pixelBuffer);
-  const bool tenBit =
-      format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
-      format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
-  REQUIRE(tenBit ||
-            format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
-            format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
-  const std::array<GLenum, 2> internalFormats{
-      static_cast<GLenum>(tenBit ? GL_R16 : GL_R8),
-      static_cast<GLenum>(tenBit ? GL_RG16 : GL_RG8)};
-  const std::array<GLenum, 2> externalFormats{GL_RED, GL_RG};
-  const GLenum type = tenBit ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
-
-  std::array<GLuint, 2> textures{};
-  glGenTextures(static_cast<GLsizei>(textures.size()), textures.data());
-  REQUIRE(textures[0] != 0);
-  REQUIRE(textures[1] != 0);
-  for (std::size_t plane = 0; plane < textures.size(); ++plane) {
-    glBindTexture(GL_TEXTURE_RECTANGLE, textures[plane]);
-    const CGLError importStatus = CGLTexImageIOSurface2D(
-        context, GL_TEXTURE_RECTANGLE, internalFormats[plane],
-        static_cast<GLsizei>(CVPixelBufferGetWidthOfPlane(pixelBuffer, plane)),
-        static_cast<GLsizei>(
-            CVPixelBufferGetHeightOfPlane(pixelBuffer, plane)),
-        externalFormats[plane], type, surface, static_cast<GLuint>(plane));
-    REQUIRE_DETAIL(importStatus == kCGLNoError,
-                     CGLErrorString(importStatus));
-    REQUIRE(glGetError() == GL_NO_ERROR);
-  }
-  glBindTexture(GL_TEXTURE_RECTANGLE, 0);
-  glDeleteTextures(static_cast<GLsizei>(textures.size()), textures.data());
-  REQUIRE(glGetError() == GL_NO_ERROR);
-}
-
-void testForcedCGLCoreProfileFallback() {
-  CGLInteropContext fallbackContext(true);
-  REQUIRE(fallbackContext.usedCoreProfileFallback());
-  CVPixelBufferRef nv12 = createIOSurfacePixelBuffer(
-      kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, 128, 64,
-      wam::macos::VideoDecoderOutputInterop::OpenGL);
-  bindIOSurfacePlanesWithCGL(fallbackContext.get(), nv12);
-  CVPixelBufferRelease(nv12);
-  std::cout << "Forced CGL 3.2-core fallback import passed ("
-            << (fallbackContext.accelerated() ? "accelerated"
-                                              : "non-accelerated")
-            << " renderer)\n";
-}
-
 void testFiniteAdmissionNeverEnablesTemporalProcessing() {
   wam::macos::VideoToolboxDecoder asynchronous;
-  REQUIRE(asynchronous.stats().outputInterop ==
-            wam::macos::VideoDecoderOutputInterop::Metal);
   const std::uint32_t asynchronousFlags =
       wam::macos::VideoToolboxDecoderTestAccess::decodeFlags(asynchronous);
   REQUIRE((asynchronousFlags &
@@ -1054,13 +894,6 @@ void testFiniteAdmissionNeverEnablesTemporalProcessing() {
   REQUIRE((synchronousFlags &
              kVTDecodeFrame_EnableAsynchronousDecompression) == 0);
   REQUIRE((synchronousFlags & kVTDecodeFrame_EnableTemporalProcessing) == 0);
-
-  wam::macos::VideoDecoderOptions openGLOptions;
-  openGLOptions.outputInterop =
-      wam::macos::VideoDecoderOutputInterop::OpenGL;
-  wam::macos::VideoToolboxDecoder openGL(openGLOptions);
-  REQUIRE(openGL.stats().outputInterop ==
-            wam::macos::VideoDecoderOutputInterop::OpenGL);
 }
 
 void testPersistentFrameRefConSlotLifecycle() {
@@ -3117,75 +2950,14 @@ void testBFramePresentationOrderAndMetalImport(const DemuxedVideo &video,
   decoder.close();
 }
 
-void testDecodedNV12OpenGLInterop(const DemuxedVideo &video,
-                                  std::size_t keyIndex,
-                                  bool requireHardware,
-                                  CGLContextObj cglContext) {
-  constexpr std::uint64_t generation = 45;
-  const std::size_t packetCount = video.packets.size() - keyIndex;
-  wam::test::BoundedFrameQueue queue(packetCount + 1, generation);
-  wam::macos::VideoDecoderOptions options;
-  options.maxInFlightFrames = packetCount + 1;
-  options.outputInterop = wam::macos::VideoDecoderOutputInterop::OpenGL;
-  wam::macos::VideoToolboxDecoder decoder(options);
-  std::string error;
-  REQUIRE_DETAIL(
-      decoder.configure(streamConfiguration(video, generation, requireHardware),
-                        queue, &error),
-      error);
-  for (std::size_t index = keyIndex; index < video.packets.size(); ++index) {
-    REQUIRE_DETAIL(
-        submitPacket(decoder, video.packets[index], generation, &error) ==
-            wam::macos::VideoDecodeSubmitResult::Accepted,
-        error);
-  }
-  REQUIRE_DETAIL(drainToEndOfStream(decoder, generation, &error) ==
-                       wam::macos::VideoDecodeDrainProgress::Done,
-                   error);
-
-  const auto stats = decoder.stats();
-  REQUIRE(stats.outputInterop ==
-            wam::macos::VideoDecoderOutputInterop::OpenGL);
-  REQUIRE(stats.requestedOutputPixelFormat ==
-            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
-  REQUIRE(stats.actualOutputPixelFormat ==
-            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
-  REQUIRE(stats.deliveredFrames == packetCount);
-  REQUIRE(stats.droppedFrames == 0);
-  if (requireHardware) {
-    REQUIRE(stats.usingHardwareAcceleratedDecoder);
-  }
-
-  std::size_t importedFrames = 0;
-  while (auto frame = queue.tryTake()) {
-    REQUIRE_DETAIL(
-        wam::macos::VideoToolboxDecoderTestAccess::validateOutputSurface(
-            frame->pixelBuffer(), stats.requestedOutputPixelFormat,
-            wam::macos::VideoDecoderOutputInterop::OpenGL, &error),
-        error);
-    bindIOSurfacePlanesWithCGL(cglContext, frame->pixelBuffer());
-    ++importedFrames;
-  }
-  REQUIRE(importedFrames == packetCount);
-  REQUIRE(queue.reachedEndOfStream());
-  REQUIRE(!decoder.takeLastError().has_value());
-  std::cout << "NV12 VT-to-CGL decode passed ("
-            << (stats.usingHardwareAcceleratedDecoder ? "hardware" : "software")
-            << " VideoToolbox)\n";
-  decoder.close();
-}
-
-void testDecodedP010OpenGLInterop(const DemuxedVideo &video,
-                                  std::size_t keyIndex,
-                                  bool requireHardware,
-                                  CGLContextObj cglContext) {
+void testDecodedP010(const DemuxedVideo &video, std::size_t keyIndex,
+                     bool requireHardware) {
   constexpr std::uint64_t generation = 46;
   const std::size_t packetCount = video.packets.size() - keyIndex;
   REQUIRE(packetCount > 0);
   wam::test::BoundedFrameQueue queue(packetCount + 1, generation);
   wam::macos::VideoDecoderOptions options;
   options.maxInFlightFrames = packetCount + 1;
-  options.outputInterop = wam::macos::VideoDecoderOutputInterop::OpenGL;
   wam::macos::VideoToolboxDecoder decoder(options);
   std::string error;
   REQUIRE_DETAIL(
@@ -3203,8 +2975,6 @@ void testDecodedP010OpenGLInterop(const DemuxedVideo &video,
                    error);
 
   const auto stats = decoder.stats();
-  REQUIRE(stats.outputInterop ==
-            wam::macos::VideoDecoderOutputInterop::OpenGL);
   REQUIRE(stats.requestedOutputPixelFormat ==
             kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange);
   REQUIRE(stats.actualOutputPixelFormat ==
@@ -3215,40 +2985,37 @@ void testDecodedP010OpenGLInterop(const DemuxedVideo &video,
     REQUIRE(stats.usingHardwareAcceleratedDecoder);
   }
 
-  std::size_t importedFrames = 0;
+  std::size_t validatedFrames = 0;
   while (auto frame = queue.tryTake()) {
     REQUIRE_DETAIL(
         wam::macos::VideoToolboxDecoderTestAccess::validateOutputSurface(
             frame->pixelBuffer(), stats.requestedOutputPixelFormat,
-            wam::macos::VideoDecoderOutputInterop::OpenGL, &error),
+            wam::macos::VideoDecoderOutputInterop::Metal, &error),
         error);
-    bindIOSurfacePlanesWithCGL(cglContext, frame->pixelBuffer());
-    ++importedFrames;
+    ++validatedFrames;
   }
-  REQUIRE(importedFrames == packetCount);
+  REQUIRE(validatedFrames == packetCount);
   REQUIRE(queue.reachedEndOfStream());
   REQUIRE(!decoder.takeLastError().has_value());
-  std::cout << "P010 VT-to-CGL decode passed ("
+  std::cout << "P010 decode passed ("
             << (stats.usingHardwareAcceleratedDecoder ? "hardware" : "software")
             << " VideoToolbox)\n";
   decoder.close();
 }
 
-void testSyntheticP010LayoutRejection(CGLContextObj cglContext) {
+void testSyntheticP010FormatRejection() {
   CVPixelBufferRef p010 = createIOSurfacePixelBuffer(
-      kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, 128, 64,
-      wam::macos::VideoDecoderOutputInterop::OpenGL);
+      kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, 128, 64);
   std::string error;
   REQUIRE_DETAIL(
       wam::macos::VideoToolboxDecoderTestAccess::validateOutputSurface(
           p010, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
-          wam::macos::VideoDecoderOutputInterop::OpenGL, &error),
+          wam::macos::VideoDecoderOutputInterop::Metal, &error),
       error);
-  bindIOSurfacePlanesWithCGL(cglContext, p010);
 
   REQUIRE(!wam::macos::VideoToolboxDecoderTestAccess::validateOutputSurface(
       p010, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-      wam::macos::VideoDecoderOutputInterop::OpenGL, &error));
+      wam::macos::VideoDecoderOutputInterop::Metal, &error));
   REQUIRE(error.find("pixel format") != std::string::npos);
   CVPixelBufferRelease(p010);
 }
@@ -3756,7 +3523,6 @@ void testUnpinnedDisplayLayerAdmitsFullRangeDecodedSurfaces() {
                              kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
                              kCVPixelFormatType_30RGBLEPackedWideGamut}) {
     REQUIRE(admits(format, format, VideoDecoderOutputInterop::DisplayLayer));
-    REQUIRE(!admits(format, format, VideoDecoderOutputInterop::OpenGL));
     REQUIRE(!admits(format, format, VideoDecoderOutputInterop::Metal));
   }
   REQUIRE(!admits(0x70343232U, kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
@@ -3809,11 +3575,11 @@ void testUnpinnedDisplayLayerAdmitsFullRangeDecodedSurfaces() {
   // that is not the requested one is a genuine contract violation and stays
   // refused -- including the range sibling.
   REQUIRE(admits(videoRange8, videoRange8,
-                   VideoDecoderOutputInterop::OpenGL));
+                   VideoDecoderOutputInterop::Metal));
   REQUIRE(!admits(fullRange8, videoRange8,
-                    VideoDecoderOutputInterop::OpenGL));
+                    VideoDecoderOutputInterop::Metal));
   REQUIRE(!admits(losslessFullRange8, videoRange8,
-                    VideoDecoderOutputInterop::OpenGL));
+                    VideoDecoderOutputInterop::Metal));
   REQUIRE(!admits(losslessVideoRange8, videoRange8,
                     VideoDecoderOutputInterop::Metal));
 }
@@ -3896,15 +3662,6 @@ int main(int argc, char **argv) {
     std::cout << "VideoToolbox direct CMSampleBuffer submission passed\n";
     return EXIT_SUCCESS;
   }
-  CGLInteropContext cglContext;
-  std::cout << "Decoded-frame CGL import context: OpenGL 3.2 core, "
-            << (cglContext.accelerated() ? "accelerated" : "non-accelerated")
-            << ", "
-            << (cglContext.usedCoreProfileFallback()
-                    ? "available-core fallback"
-                    : "accelerated preference")
-            << '\n';
-  testForcedCGLCoreProfileFallback();
   testFiniteAdmissionNeverEnablesTemporalProcessing();
   testDecodedSurfaceBudgetTombstoneAndGenerationFlush();
   testOwnerProgressiveDeliveryRetainsBackpressureIdentity();
@@ -3927,21 +3684,18 @@ int main(int argc, char **argv) {
   testCallbackAllocationFailureFailsClosedAndRetiresInOrder();
   testBFramePresentationOrderAndMetalImport(video, keyIndex,
                                             inputs.requireHardware);
-  testDecodedNV12OpenGLInterop(video, keyIndex, inputs.requireHardware,
-                               cglContext.get());
   if (hasMain10Fixture) {
-    testDecodedP010OpenGLInterop(main10Video, main10KeyIndex,
-                                 inputs.requireHardware, cglContext.get());
+    testDecodedP010(main10Video, main10KeyIndex, inputs.requireHardware);
   } else {
     std::cout << "Real P010 VideoToolbox decode was not exercised: no Main 10 "
                  "HEVC fixture was supplied\n";
   }
-  testSyntheticP010LayoutRejection(cglContext.get());
+  testSyntheticP010FormatRejection();
   testSinkBackpressureIsRecoverable(video, keyIndex, inputs.requireHardware);
   testHevcConfiguration(inputs.requireHardware);
 
-  std::cout << "VideoToolbox H.264 B-frame ordering, zero-copy Metal/CGL "
-               "NV12 and P010 import, HEVC configuration, bounded "
+  std::cout << "VideoToolbox H.264 B-frame ordering, zero-copy Metal "
+               "import, P010 decode, HEVC configuration, bounded "
                "backpressure, flush, and shutdown passed\n";
   return EXIT_SUCCESS;
 }

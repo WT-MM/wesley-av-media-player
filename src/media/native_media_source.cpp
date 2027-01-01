@@ -688,10 +688,6 @@ bool mediaVideoHasFullCodedAperture(
          video.cleanAperture->verticalOffset == MediaRational{};
 }
 
-bool mediaVideoHasSquarePixels(const MediaVideoFormat& video) noexcept {
-  return video.pixelAspectNumerator == video.pixelAspectDenominator;
-}
-
 bool mediaVideoColorAdmitted(const MediaVideoFormat& video) noexcept {
   // BT.601 primaries are admitted alongside the BT.601 matrix. Refusing them
   // would refuse SD material solely for declaring the primaries that go with

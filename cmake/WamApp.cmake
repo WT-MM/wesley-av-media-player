@@ -252,44 +252,7 @@ if(APPLE)
     BUILD_RPATH "/opt/homebrew/lib;/opt/homebrew/opt/qt/lib"
     INSTALL_RPATH "@executable_path/../Frameworks")
 
-  # The macOS stage always owns one tracked native surface, even before a
-  # native media epoch is selected. Keep its implementation and the neutral
-  # FrameLease/video primitives in one Apple-only production closure. Metal
-  # texture mapping lives in its opt-in archive below so the OpenGL route does
-  # not acquire Metal merely by retaining decoded-frame leases.
-
-  add_library(wam_macos_native_qt_tracked STATIC
-    src/qt/macos/native_qt_gl_output.hpp
-    src/qt/macos/native_qt_gl_output.mm
-    src/qt/macos/qt_gl_video_item.hpp
-    src/qt/macos/qt_gl_video_item.mm)
-  target_include_directories(wam_macos_native_qt_tracked PUBLIC src)
-  target_compile_features(wam_macos_native_qt_tracked PUBLIC cxx_std_20)
-  target_compile_definitions(wam_macos_native_qt_tracked PRIVATE
-    GL_SILENCE_DEPRECATION=1)
-  target_compile_options(wam_macos_native_qt_tracked PRIVATE
-    "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
-    -Wall -Wextra -Wpedantic)
-  target_link_libraries(wam_macos_native_qt_tracked
-    PUBLIC
-      wam_macos_native_video_core
-      wam_macos_native_layer
-      Qt6::Core
-      Qt6::Gui
-      Qt6::Quick
-    PRIVATE
-      "${WAM_OPENGL_FRAMEWORK}"
-      "-framework AVFoundation"
-      "-framework QuartzCore"
-      # CIFilter, for the Vivid boost's exposure filter on the display layer
-      # (src/platform/macos/native_layer_host_view.mm). CoreAnimation applies
-      # it during compositing, so this buys the EDR brightness change without
-      # a per-frame pass in this process.
-      "-framework CoreImage")
-  set_target_properties(wam_macos_native_qt_tracked PROPERTIES
-    AUTOMOC ON
-    LINKER_LANGUAGE OBJCXX)
-  target_link_libraries(wam PRIVATE wam_macos_native_qt_tracked)
+  target_link_libraries(wam PRIVATE wam_macos_native_layer)
 
   # QuickTime-style window chrome (transparent full-size-content titlebar,
   # aspect-ratio-locked interactive resizing, double-click Actual Size) is a
@@ -395,8 +358,8 @@ if(APPLE)
   # binaries, so an appex it had to rewrite would hard-fail the release. This
   # target therefore links NOTHING but static archives and system frameworks:
   #
-  #   * wam_native_core          -- Qt-free, and declares no link dependencies
-  #                                 of its own, so it contributes no dylib edge.
+  #   * wam_native_core          -- Qt-free, and links nothing but the system's
+  #                                 zlib, so it contributes no dylib edge to repair.
   #   * the two sample builders  -- compiled directly, exactly as
   #     + the codec capability      wam_matroska_preview_source_test does.
   #
@@ -579,6 +542,8 @@ endif()
 
 if(TARGET wam_translation)
   add_dependencies(wam wam_translation)
+  # What a build has, its bundle must have: --verify-runtime.
+  target_compile_definitions(wam PRIVATE WAM_HAS_TRANSLATION)
   add_custom_command(TARGET wam POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_DIR:wam>/Contents/Frameworks"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WAM_TRANSLATION_LIBRARY}"

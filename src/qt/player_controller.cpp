@@ -1,11 +1,11 @@
 #include "player_controller.hpp"
 #ifdef Q_OS_MACOS
 #include "caption_download_prompt.hpp"
-#include "caption_languages.hpp"
-#include "caption_model_download.hpp"
 #endif
 
 #include "app_settings.hpp"
+#include "caption_languages.hpp"
+#include "caption_model_download.hpp"
 #include "media_url.hpp"
 #include "mpv_video_item.hpp"
 #include "media/native_playback_contract.hpp"
@@ -1988,22 +1988,46 @@ void PlayerController::listSubtitleSources(bool native, bool chosen,
   const SubtitleSources::Source previous_source =
       had_selection ? *previous : SubtitleSources::Source{};
 
-  int previousEmbedded = -1;
-  if (same_media && !rebuild_only) {
-    int ordinal = 0;
+  // Another route knows the file's own tracks by other numbers. What points at
+  // one is found again by its place among them; a file, by its path.
+  const auto placeOf = [this](const SubtitleSources::Source &wanted) {
+    int place = 0;
     for (const auto &track : subtitles_->sources()) {
-      if (track.origin != SubtitleSources::Origin::Embedded) {
-        if (!native && !track.generatedCues && QFileInfo(displayPath(track.filePath)).isFile())
-          mpv_.attachSubtitleFile(track.filePath, false);
-        continue;
-      }
-      if (track.id == subtitles_->activeId()) previousEmbedded = ordinal;
-      ++ordinal;
+      if (track.origin != SubtitleSources::Origin::Embedded) continue;
+      if (track.matches(wanted)) return place;
+      ++place;
     }
+    return -1;
+  };
+  const auto trackAt = [this](const SubtitleSources::Source &wanted, int place) -> const SubtitleSources::Source * {
+    for (const auto &track : subtitles_->sources())
+      if (track.origin == wanted.origin &&
+          (track.origin == SubtitleSources::Origin::Embedded
+               ? place-- == 0
+               : track.filePath == wanted.filePath && track.generatedKey == wanted.generatedKey))
+        return &track;
+    return nullptr;
+  };
+  // The selection, and what translations were made from.
+  int previous_place = -1;
+  std::vector<std::pair<SubtitleSources::Source *, int>> originals;
+  if (same_media && !rebuild_only) {
+    previous_place = placeOf(previous_source);
+    for (Translation &made : translations_)
+      originals.emplace_back(&made.from, placeOf(made.from));
+    if (caption_job_ && caption_job_->source == source_ && caption_job_->translates)
+      originals.emplace_back(&*caption_job_->translates, placeOf(*caption_job_->translates));
+    for (const auto &track : subtitles_->sources())
+      if (track.origin != SubtitleSources::Origin::Embedded && !native && !track.generatedCues &&
+          QFileInfo(displayPath(track.filePath)).isFile())
+        mpv_.attachSubtitleFile(track.filePath, false);
     subtitles_->discardLoadedCues();
     publishSubtitleText({});
   }
   build();
+  for (const auto &[original, place] : originals)
+    if (const auto *track = trackAt(*original, place))
+      *original = *track;
 
   subtitle_list_built_ = SubtitleListStamp{source_, native};
   emit subtitleTracksChanged();
@@ -2024,20 +2048,9 @@ void PlayerController::listSubtitleSources(bool native, bool chosen,
   }
   if (same_media && !had_selection) {
     applySubtitleTrack(SubtitleSources::kOffId);
-  } else if (same_media && previous_source.origin != SubtitleSources::Origin::Embedded) {
-    int id = SubtitleSources::kOffId;
-    for (const auto &track : subtitles_->sources())
-      if (track.origin == previous_source.origin && track.filePath == previous_source.filePath &&
-          track.generatedKey == previous_source.generatedKey)
-        id = track.id;
-    applySubtitleTrack(id);
-  } else if (previousEmbedded >= 0) {
-    int ordinal = 0;
-    int id = SubtitleSources::kOffId;
-    for (const auto &track : subtitles_->sources())
-      if (track.origin == SubtitleSources::Origin::Embedded && ordinal++ == previousEmbedded)
-        id = track.id;
-    applySubtitleTrack(id);
+  } else if (same_media) {
+    const auto *track = trackAt(previous_source, previous_place);
+    applySubtitleTrack(track ? track->id : SubtitleSources::kOffId);
   } else {
     applySubtitleDefaultPolicy();
   }
@@ -2113,6 +2126,7 @@ int PlayerController::cycleAbLoop() {
 
 int PlayerController::adoptLoop(transport::AbLoop next) {
   ab_loop_ = next;
+  loop_restored_ = false;
   ab_previous_position_ = position_;
   applyMpvRepeat();
   emit abLoopChanged();
@@ -2175,8 +2189,16 @@ void PlayerController::clearAbLoop() {
   if (!ab_loop_.hasStart())
     return;
   ab_loop_ = {};
+  loop_restored_ = false;
   applyMpvRepeat();
   emit abLoopChanged();
+}
+
+void PlayerController::announceRestoredLoop() {
+  if (!loop_restored_ || position_ >= ab_loop_.b)
+    return;
+  loop_restored_ = false;
+  emit loopRestored();
 }
 
 void PlayerController::setRepeatsFile(bool repeats) {
@@ -2292,7 +2314,7 @@ void PlayerController::applySubtitleTrack(int id) {
   } else {
     // Native route: this process reads the cues, off the playback graph.
     publishSubtitleText({});
-    subtitles_->beginNativeLoad(id);
+    subtitles_->beginNativeLoad(id, position_ - subtitle_delay_);
   }
 
   if (id == SubtitleSources::kOffId && engineReady()) {
@@ -3160,9 +3182,12 @@ void PlayerController::pollBackgroundWork() {
       else
         translation_bridge_.reset();
       if (translated) {
-        setCaptionStatus(status.succeeded() ? QStringLiteral("Subtitles translated.")
+        setCaptionStatus(!status.warning.empty() ? fromUtf8(status.warning)
+                         : status.succeeded() ? QStringLiteral("Subtitles translated.")
                          : status.cancelled() ? QStringLiteral("Translation cancelled.")
                                               : QStringLiteral("Translation failed."));
+        if (current && !status.warning.empty())
+          setLastNotice(fromUtf8(status.warning));
         if (current && !status.succeeded() && !status.cancelled())
           showError(fromUtf8(status.error));
       } else if (status.succeeded()) {
@@ -3201,21 +3226,12 @@ void PlayerController::pollBackgroundWork() {
 }
 
 void PlayerController::requestVideoUpdate() {
-  // On the CALayer presentation route the frame is already on screen: the
-  // AVSampleBufferDisplayLayer sitting below Qt's view was handed the decoded
-  // IOSurface and WindowServer composites it directly. The Qt video item has
-  // nothing to paint, so dirtying the scene here would buy a full scene-graph
-  // render+swap per frame for no pixels -- measured at ~30 render passes per
-  // second, against zero when the item stops updating and the chrome is hidden.
-  //
-  // The route flag is process-wide, but the suppression is NOT: it is only
-  // correct for a window whose own playback the native route owns. WAM is a
-  // multi-window player, so one window can be playing natively on the layer
-  // route while another has fallen back to the compatibility engine and is
-  // painting through the scene graph -- and suppressing that window's updates
-  // because some OTHER window is on the layer route would freeze its video on
-  // its first frame. Both halves of the test are therefore required.
-  if (native_ && native_->presentsOutsideScene())
+  // While this window plays natively its video is an AVSampleBufferDisplayLayer
+  // below Qt's view and the Qt item has nothing to paint, so dirtying the scene
+  // would buy a full render+swap per frame for no pixels (~30 passes a second,
+  // against zero with the chrome hidden). Another window's route says nothing
+  // about this one: it may be painting mpv through the scene.
+  if (native_ && native_->nativeOwnsTransport())
     return;
   if (video_item_)
     video_item_->update();
@@ -3398,8 +3414,6 @@ void PlayerController::updateLoading(bool loading) {
   const auto *opening = std::get_if<MediaOpening>(&media_phase_);
   if (!loading && opening) {
     setMediaPhase(MediaLoaded{opening->audio_switch});
-    if (std::exchange(loop_restored_, false) && ab_loop_.active())
-      emit loopRestored();
     finishNativeAudioSwitch();
     refreshAudioTracks();
     // A list built while loading (mpv's FILE_LOADED) still waits for its files.

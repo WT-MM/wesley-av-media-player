@@ -33,24 +33,22 @@ struct NativeLayerVideoOutputHealth {
 };
 
 // NativeTrackedVideoOutput implemented over AVSampleBufferDisplayLayer's
-// sampleBufferRenderer (AVSampleBufferVideoRenderer). Decoded, IOSurface-backed
-// CVPixelBuffers are wrapped in CMSampleBuffers carrying the exact submitted
-// FrameTiming and enqueued directly; the process issues no render pass, which
+// sampleBufferRenderer (AVSampleBufferVideoRenderer), or the layer's own older
+// queue methods on macOS 13. Decoded, IOSurface-backed CVPixelBuffers are
+// wrapped in CMSampleBuffers carrying the exact submitted FrameTiming and enqueued directly; the process issues no render pass, which
 // is the point of the layer route (DESIGN.md section 6).
 //
-// CLOCK AUTHORITY. The layer is driven in manual-enqueue mode: no
-// controlTimebase and no AVSampleBufferRenderSynchronizer is ever attached, and
-// every enqueued sample carries kCMSampleAttachmentKey_DisplayImmediately. WAM's
-// scheduler already releases each frame at its exact due host time against the
-// audio-authoritative media clock, so "we enqueue when due, the layer shows it
-// now" keeps a single clock in the system. Handing the layer a timebase would
-// install a second one. The header's warning against combining
-// DisplayImmediately with a control timebase or a render synchronizer
-// (AVSampleBufferDisplayLayer.h:137) is respected precisely because neither
-// exists here.
+// CLOCK AUTHORITY. The layer is driven in manual-enqueue mode: every enqueued
+// sample carries kCMSampleAttachmentKey_DisplayImmediately, and the layer's
+// control timebase stands still. WAM's scheduler already releases each frame
+// at its exact due host time against the audio-authoritative media clock, so
+// "we enqueue when due, the layer shows it now" keeps a single clock in the
+// system. Without a timebase CoreMedia would time pictures by the host clock
+// and run a display link for it. Apple does not recommend DisplayImmediately
+// with a timebase (AVSampleBufferDisplayLayer.h:137); read back through
+// CARenderer, every picture appeared in order and as soon as without one.
 //
-// DRAW PROOF CLASS. FrameDrawn is an acceptance-class fact, exactly as the GL
-// path's fence-created proof is (QtGlDrawEvent, qt_gl_video_item.hpp): it means the
+// DRAW PROOF CLASS. FrameDrawn is an acceptance-class fact: it means the
 // renderer irrevocably took this exact frame for display and cannot now un-take
 // it. It does not claim photons. It is published after enqueueSampleBuffer:
 // with the renderer still reporting Rendering and the generation still
@@ -103,15 +101,8 @@ class NativeLayerVideoOutput final : public NativeTrackedVideoOutput {
       std::uint64_t finalGeneration) noexcept override;
   [[nodiscard]] NativeTrackedVideoOutputFacts facts() const noexcept override;
 
-  // AVSampleBufferDisplayLayer composites the decoded IOSurface out of process;
-  // this output enqueues it and never reads a pixel, so the decoder is free to
-  // deliver its native lossless surface and the system converts every format,
-  // transfer and gamut. Rotation is a CoreAnimation transform on a layer
-  // WindowServer already composites, so a portrait file costs what a landscape
-  // one costs; a detached, layer-less output (the contract tests) can honour
-  // only the identity.
-  [[nodiscard]] NativePresentationCapabilities presentationCapabilities()
-      const noexcept override;
+  // Rotation is a CoreAnimation transform on a layer WindowServer already
+  // composites, so a portrait file costs what a landscape one costs.
   [[nodiscard]] bool applyPresentationGeometry(
       media::MediaDisplaySize displaySize,
       int quarterTurnDegrees) noexcept override;

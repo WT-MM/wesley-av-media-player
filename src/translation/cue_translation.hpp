@@ -38,10 +38,21 @@ joinCues(const std::vector<media::subtitles::Cue> &cues);
 [[nodiscard]] std::vector<std::string>
 divideText(std::string_view text, const std::vector<std::size_t> &shares);
 
+// A cue too long for two lines as several, each shown for its share of the
+// time. Whisper puts whole paragraphs into one cue when it translates.
+[[nodiscard]] std::vector<media::subtitles::Cue> splitCue(const media::subtitles::Cue &cue);
+
+struct CueTranslation {
+  // What went wrong; empty after success or cancel.
+  std::string error;
+  // Lines the translator gave nothing for. They keep their own text.
+  std::size_t left = 0;
+};
+
 // Translates `cues` in place, nearest the playhead first. `publish` is given
 // the cues and how much is done (0 to 1) after every batch; those still to come
-// keep their own text. Returns what went wrong; empty after success or cancel.
-[[nodiscard]] std::string translateCues(
+// keep their own text.
+[[nodiscard]] CueTranslation translateCues(
     std::vector<media::subtitles::Cue> &cues, const std::string &from,
     const std::string &to, Translator &translator,
     const detail::CancellationFlag &cancellation,

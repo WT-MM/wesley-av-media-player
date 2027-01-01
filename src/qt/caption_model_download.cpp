@@ -1,21 +1,28 @@
 #include "caption_model_download.hpp"
 
+#include "file_work.hpp"
 #include "keep_awake.hpp"
 #include "state_store.hpp"
 
 #include <QCryptographicHash>
 #include <QEventLoop>
 #include <QFile>
+#include <QHostAddress>
+#include <QHostInfo>
 #include <QLocale>
 #include <QLockFile>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QTimer>
 
+#include <chrono>
 #include <functional>
+#include <future>
+#include <optional>
 #include <utility>
 
 #ifndef _WIN32
@@ -47,7 +54,31 @@ qint64 fileSize(const std::filesystem::path &path) {
 std::filesystem::path partOf(std::filesystem::path path) { return path += ".part"; }
 
 QString gigabytes(qint64 bytes) {
-  return QLocale::c().toString(static_cast<double>(bytes) / 1e9, 'f', 2) + QStringLiteral("\u00a0GB");
+  return QLocale::c().toString(static_cast<double>(bytes) / 1e9, 'f', 1) + QStringLiteral("\u00a0GB");
+}
+
+// The host Qt will look up to reach `url`: behind a proxy, the proxy.
+QString hostToReach(const QUrl &url) {
+  const auto proxies = QNetworkProxyFactory::proxyForQuery(QNetworkProxyQuery(url));
+  return proxies.isEmpty() || proxies.first().hostName().isEmpty() ? url.host() : proxies.first().hostName();
+}
+
+// Whether `host` has an address; nothing after a cancel. Asked on the pool that
+// exit does not wait for, because a dead name server answers nobody for a long
+// time and exit would wait for a lookup of Qt's own. Qt keeps this answer for a
+// minute, so connecting asks nothing more.
+std::optional<bool> findHost(const QString &host, const std::atomic<bool> &cancelled) {
+  if (!QHostAddress(host).isNull())
+    return true;
+  const auto found = std::make_shared<std::promise<bool>>();
+  auto answer = found->get_future();
+  fileWorkPool().start([found, host] {
+    found->set_value(QHostInfo::fromName(host).error() == QHostInfo::NoError);
+  });
+  while (answer.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout)
+    if (cancelled)
+      return std::nullopt;
+  return answer.get();
 }
 
 // Fetches what is missing of `part`. Returns why it stopped early; empty when
@@ -55,6 +86,9 @@ QString gigabytes(qint64 bytes) {
 QString fetch(const CaptionModel &model, const std::filesystem::path &part, const std::atomic<bool> &cancelled,
               const std::function<void(qint64)> &received) {
   const QString broken = QStringLiteral("The download stopped: %1. What has arrived is kept.");
+  const auto unknown = [&](const QString &host) {
+    return broken.arg(QStringLiteral("%1 was not found. Is this computer online?").arg(host));
+  };
   QFile file(pathText(part));
   if (!file.open(QIODevice::ReadWrite) || !file.seek(file.size()))
     return QStringLiteral("The download could not be saved: %1.").arg(file.errorString());
@@ -66,11 +100,15 @@ QString fetch(const CaptionModel &model, const std::filesystem::path &part, cons
     return QStringLiteral("There is not enough room: %1 are needed and %2 are free.")
         .arg(gigabytes(missing + kSpareBytes), gigabytes(disk.bytesAvailable()));
 
+  const QString host = hostToReach(model.url);
+  if (const auto found = findHost(host, cancelled); !found.value_or(false))
+    return found ? unknown(host) : QString();
   QNetworkAccessManager network;
   QNetworkRequest request(model.url);
-  // The host answers from another one. Never from https to http.
-  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::UserVerifiedRedirectPolicy);
+  // Qt would name itself and the user's language.
   request.setRawHeader("User-Agent", "WAM");
+  request.setRawHeader("Accept-Language", "*");
   request.setRawHeader("Accept-Encoding", "identity");
   request.setTransferTimeout(kStallMilliseconds);
   const qint64 start = file.size();
@@ -102,6 +140,15 @@ QString fetch(const CaptionModel &model, const std::filesystem::path &part, cons
     received(file.pos());
   };
   QEventLoop loop;
+  // The host answers from another one. Never from https to http.
+  QObject::connect(reply.get(), &QNetworkReply::redirected, &loop, [&](const QUrl &url) {
+    if (url.scheme() != model.url.scheme() && url.scheme() != QLatin1StringView("https"))
+      return stop(broken.arg(QStringLiteral("%1 sent it to an address that is not secure").arg(model.url.host())));
+    const QString next = hostToReach(url);
+    if (const auto found = findHost(next, cancelled); !found.value_or(false))
+      return stop(found ? unknown(next) : QString());
+    emit reply->redirectAllowed();
+  });
   QObject::connect(reply.get(), &QNetworkReply::readyRead, &loop, take);
   QObject::connect(reply.get(), &QNetworkReply::finished, &loop, &QEventLoop::quit);
   QTimer poll;
@@ -122,8 +169,6 @@ QString fetch(const CaptionModel &model, const std::filesystem::path &part, cons
   if (reply->error() != QNetworkReply::NoError)
     return broken.arg(reply->error() == QNetworkReply::OperationCanceledError
                           ? QStringLiteral("nothing arrived for %1 seconds").arg(kStallMilliseconds / 1000)
-                      : reply->error() == QNetworkReply::HostNotFoundError
-                          ? QStringLiteral("%1 was not found. Is this computer online?").arg(model.url.host())
                           : reply->errorString());
   return file.size() == model.bytes ? QString()
                                     : broken.arg(QStringLiteral("the connection was closed early"));
@@ -203,9 +248,6 @@ double CaptionModelDownload::progress() const {
 }
 
 QString CaptionModelDownload::size() const { return gigabytes(model_.bytes); }
-QString CaptionModelDownload::exactSize() const {
-  return QLocale(QLocale::English).toString(model_.bytes) + QStringLiteral(" bytes");
-}
 
 void CaptionModelDownload::download() {
   if (thread_ || installed_)

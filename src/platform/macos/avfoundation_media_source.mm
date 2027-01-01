@@ -19,6 +19,8 @@
 #include "media/matroska_apple_audio.hpp"
 #include "media/audio_codec_timing.hpp"
 #include "media/codec/aac.hpp"
+#include "media/byte_source.hpp"
+#include "media/fragmented_mp4.hpp"
 #include "media/codec/mpeg_audio.hpp"
 #include "media/media_codec_facts.hpp"
 #include "media/video_codec_configuration.hpp"
@@ -1324,6 +1326,17 @@ void incrementInventory(media::MediaTrackInventory* inventory,
          (hasVideoSelection || hasAudioSelection);
 }
 
+// AVFoundation leaves a sound track out of an asset's tracks when it does not
+// know the format, as with MP3 or DTS in an `mp4a` entry. The file is then not
+// a silent video, nor is a disabled track it does list the one to play.
+[[nodiscard]] bool hidesSound(const std::filesystem::path& path) {
+  const auto file = media::StableFileReader::open(path);
+  std::array<std::byte, 16384> memory;
+  if (!file) return true;
+  media::fmp4::Window window(*file, memory);
+  return media::fmp4::hasSound(window, file->size()).value_or(true);
+}
+
 [[nodiscard]] bool preservesLegacyNativeAdmission(
     const MediaSourceDescriptor& descriptor, std::string* error) {
   const auto& inventory = descriptor.inventory;
@@ -1807,6 +1820,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
         AVAssetTrack* firstAudioTrack = nil;
         AVAssetTrack* preferredVideoTrack = nil;
         AVAssetTrack* preferredAudioTrack = nil;
+        bool enabledAudio = false;
         for (AVAssetTrack* track in allTracks) {
           const MediaTrackKind kind = trackKind(track);
           incrementInventory(&inventory, kind);
@@ -1822,6 +1836,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
             if (firstAudioTrack == nil) {
               firstAudioTrack = track;
             }
+            enabledAudio = enabledAudio || track.enabled;
             if (request_.options.selection.preferredAudio == id) {
               preferredAudioTrack = track;
             }
@@ -1838,6 +1853,12 @@ class ProductionGeneration final : public AVFoundationGeneration {
           result.status = AVFoundationGenerationStatus::Unsupported;
           result.error =
               "asset track inventory is outside the native video v1 contract";
+          return result;
+        }
+        if (videoTrack != nil && !enabledAudio && preferredAudioTrack == nil &&
+            !request_.options.selection.ignoreAudio && hidesSound(request_.path)) {
+          result.status = AVFoundationGenerationStatus::Unsupported;
+          result.error = "AVFoundation does not offer the file's sound track";
           return result;
         }
 
@@ -2556,8 +2577,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
       // mediaVideoDisplaySize() is the one place the quarter turn is applied
       // to the rectangle, and it transposes these itself; transposing them
       // here as well would turn the portrait window back into a landscape
-      // one, and would break mediaVideoHasSquarePixels/HasFullCodedAperture,
-      // which compare the display rectangle against the coded one.
+      // one, and would break mediaVideoHasFullCodedAperture, which compares the display rectangle against the coded one.
     }
     if (result && !copyBoundedString(language, limits.maximumTrackTextBytes,
                                      &result->language)) {

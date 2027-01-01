@@ -3,8 +3,8 @@
 #include "native_audio_test_mute.hpp"
 #include "native_retirement.hpp"
 #include "native_video_codec_capability.hpp"
-#include "native_layer_presentation_state.hpp"
 #include "native_layer_host_view.hpp"
+#include "native_presentation_admission.hpp"
 
 #if defined(WAM_ENABLE_AVCODEC_STAGE)
 #include "media/avcodec/decode_worker.hpp"
@@ -14,6 +14,7 @@ void NativeEmbeddingSupport::drainRetirementsForProcessExit() noexcept {
   NativeRetirement::drainForProcessExit();
 }
 void NativeEmbeddingSupport::setTestNoVideoHardware(bool value) noexcept { setNativeVideoHardwareDisabledForTesting(value); }
+void NativeEmbeddingSupport::setTestPredatesMacOS14(bool value) noexcept { nativeLayerPredatesMacOS14ForTesting.store(value); }
 NativeEmbeddingSupport::SoftwareWorkers NativeEmbeddingSupport::softwareWorkers() noexcept {
 #if defined(WAM_ENABLE_AVCODEC_STAGE)
   using media::avcodec::DecodeWorker;
@@ -28,8 +29,6 @@ void NativeEmbeddingSupport::setTestMuted(bool value) noexcept { setNativeAudioO
 bool NativeEmbeddingSupport::testMuted() noexcept { return nativeAudioOutputTestMuted(); }
 bool NativeEmbeddingSupport::supportsAv1() noexcept { return nativeVideoToolboxSupportsAv1(); }
 bool NativeEmbeddingSupport::supportsVp9() noexcept { return nativeVideoToolboxSupportsVp9(); }
-bool NativeEmbeddingSupport::layerRouteSelected() noexcept { return layerPresentationRouteSelected(); }
-bool NativeEmbeddingSupport::layerActive() noexcept { return nativeLayerPresentationActive(); }
 void NativeEmbeddingSupport::setVividBoost(void* window, double value) noexcept { setNativeLayerVividBoost(window, value); }
 void NativeEmbeddingSupport::setUserVideoTransform(void* window, int degrees, bool h, bool v) noexcept {
   setNativeLayerUserTransform(window, degrees, h, v);
