@@ -544,6 +544,17 @@ def main():
         "S_TEXT/UTF8", [zlib.compress(line) for line in lines], extra=packed))
     put("matroska_subtitles", "indexed-pgs-zlib.mkv", indexed_subtitles(
         "S_HDMV/PGS", [zlib.compress(p) for p in (pgs_show(), pgs_clear()) * 2], extra=packed))
+    # What a small zlib Block can ask for: 20,000 objects that nothing shows, and
+    # 255 pictures of 4096x2160.
+    ods = lambda number, width, height: segment(0x15, struct.pack(">HBB", number, 0, 0xC0) +
+                                                    b"\0\0\5" + struct.pack(">HH", width, height) + b"\1")
+    pcs = lambda count: segment(0x16, struct.pack(">HHBHBBBB", 1920, 1080, 16, 0, 0, 0, 0, count) + bytes(8 * count))
+    many = pcs(0) + b"".join(ods(number, 1, 1) for number in range(20_000))
+    large = pcs(255) + segment(0x14, bytes([0, 0, 1, 235, 128, 128, 255])) + ods(0, 4096, 2160)
+    put("matroska_subtitles", "pgs-epoch-objects.mkv", indexed_subtitles(
+        "S_HDMV/PGS", [zlib.compress(many, 9)], extra=packed))
+    put("matroska_subtitles", "pgs-composition-pixels.mkv", indexed_subtitles(
+        "S_HDMV/PGS", [zlib.compress(large, 9)] * 16, extra=packed))
     put("matroska_subtitles", "indexed-vobsub.mkv", indexed_subtitles("S_VOBSUB", [vobsub_packet()] * 3, IDX))
 
     # Chapter layouts ffmpeg never writes.

@@ -1988,22 +1988,46 @@ void PlayerController::listSubtitleSources(bool native, bool chosen,
   const SubtitleSources::Source previous_source =
       had_selection ? *previous : SubtitleSources::Source{};
 
-  int previousEmbedded = -1;
-  if (same_media && !rebuild_only) {
-    int ordinal = 0;
+  // Another route knows the file's own tracks by other numbers. What points at
+  // one is found again by its place among them; a file, by its path.
+  const auto placeOf = [this](const SubtitleSources::Source &wanted) {
+    int place = 0;
     for (const auto &track : subtitles_->sources()) {
-      if (track.origin != SubtitleSources::Origin::Embedded) {
-        if (!native && !track.generatedCues && QFileInfo(displayPath(track.filePath)).isFile())
-          mpv_.attachSubtitleFile(track.filePath, false);
-        continue;
-      }
-      if (track.id == subtitles_->activeId()) previousEmbedded = ordinal;
-      ++ordinal;
+      if (track.origin != SubtitleSources::Origin::Embedded) continue;
+      if (track.matches(wanted)) return place;
+      ++place;
     }
+    return -1;
+  };
+  const auto trackAt = [this](const SubtitleSources::Source &wanted, int place) -> const SubtitleSources::Source * {
+    for (const auto &track : subtitles_->sources())
+      if (track.origin == wanted.origin &&
+          (track.origin == SubtitleSources::Origin::Embedded
+               ? place-- == 0
+               : track.filePath == wanted.filePath && track.generatedKey == wanted.generatedKey))
+        return &track;
+    return nullptr;
+  };
+  // The selection, and what translations were made from.
+  int previous_place = -1;
+  std::vector<std::pair<SubtitleSources::Source *, int>> originals;
+  if (same_media && !rebuild_only) {
+    previous_place = placeOf(previous_source);
+    for (Translation &made : translations_)
+      originals.emplace_back(&made.from, placeOf(made.from));
+    if (caption_job_ && caption_job_->source == source_ && caption_job_->translates)
+      originals.emplace_back(&*caption_job_->translates, placeOf(*caption_job_->translates));
+    for (const auto &track : subtitles_->sources())
+      if (track.origin != SubtitleSources::Origin::Embedded && !native && !track.generatedCues &&
+          QFileInfo(displayPath(track.filePath)).isFile())
+        mpv_.attachSubtitleFile(track.filePath, false);
     subtitles_->discardLoadedCues();
     publishSubtitleText({});
   }
   build();
+  for (const auto &[original, place] : originals)
+    if (const auto *track = trackAt(*original, place))
+      *original = *track;
 
   subtitle_list_built_ = SubtitleListStamp{source_, native};
   emit subtitleTracksChanged();
@@ -2024,20 +2048,9 @@ void PlayerController::listSubtitleSources(bool native, bool chosen,
   }
   if (same_media && !had_selection) {
     applySubtitleTrack(SubtitleSources::kOffId);
-  } else if (same_media && previous_source.origin != SubtitleSources::Origin::Embedded) {
-    int id = SubtitleSources::kOffId;
-    for (const auto &track : subtitles_->sources())
-      if (track.origin == previous_source.origin && track.filePath == previous_source.filePath &&
-          track.generatedKey == previous_source.generatedKey)
-        id = track.id;
-    applySubtitleTrack(id);
-  } else if (previousEmbedded >= 0) {
-    int ordinal = 0;
-    int id = SubtitleSources::kOffId;
-    for (const auto &track : subtitles_->sources())
-      if (track.origin == SubtitleSources::Origin::Embedded && ordinal++ == previousEmbedded)
-        id = track.id;
-    applySubtitleTrack(id);
+  } else if (same_media) {
+    const auto *track = trackAt(previous_source, previous_place);
+    applySubtitleTrack(track ? track->id : SubtitleSources::kOffId);
   } else {
     applySubtitleDefaultPolicy();
   }
@@ -2113,6 +2126,7 @@ int PlayerController::cycleAbLoop() {
 
 int PlayerController::adoptLoop(transport::AbLoop next) {
   ab_loop_ = next;
+  loop_restored_ = false;
   ab_previous_position_ = position_;
   applyMpvRepeat();
   emit abLoopChanged();
@@ -2175,8 +2189,16 @@ void PlayerController::clearAbLoop() {
   if (!ab_loop_.hasStart())
     return;
   ab_loop_ = {};
+  loop_restored_ = false;
   applyMpvRepeat();
   emit abLoopChanged();
+}
+
+void PlayerController::announceRestoredLoop() {
+  if (!loop_restored_ || position_ >= ab_loop_.b)
+    return;
+  loop_restored_ = false;
+  emit loopRestored();
 }
 
 void PlayerController::setRepeatsFile(bool repeats) {
@@ -2229,26 +2251,26 @@ int PlayerController::previousChapter() {
       media::chapters::previousChapterIndex(chapters_->starts(), position_));
 }
 
-// A paused mpv looks for a newly selected track's line once, and stays blank
-// until playback resumes if its demuxer had not read that far yet. Selecting
-// the track again makes it look again (a seek would too, but can land on the
-// next key frame). Each look can lose the same race, more so on a busy Mac, so
-// wait twice as long each time; between two cues there is no line to find, so
-// stop after about 13 seconds.
-void PlayerController::recheckPausedSubtitle(quint64 selection, std::chrono::milliseconds delay) {
-  QTimer::singleShot(delay, this, [this, selection, delay] {
+// Paused, mpv reads a new track's line by itself but may not report it: ask.
+// It can also miss it for good (1 in 5 with a single subtitle track), when it
+// judges the track by its old read-ahead. Only then is it selected again, as
+// that restarts a read. Between two lines there is none: stop after 7 seconds.
+void PlayerController::awaitPausedSubtitle(quint64 selection, bool reading, int look) {
+  QTimer::singleShot(100, this, [this, selection, reading, look]() mutable {
     if (selection != subtitle_selection_revision_ || !paused_ || loading() || nativeRouteActive() ||
         !subtitles_)
       return;
     const auto *source = subtitles_->find(subtitles_->activeId());
     if (!source || source->mpvSid <= 0)
       return;
-    if (mpv_subtitle_text_.isEmpty()) {
+    applyObservedSubtitleText(mpv_.stringProperty("sub-text").value_or(QString()));
+    if (!mpv_subtitle_text_.isEmpty() || look == 70)
+      return;
+    if (!reading && (look & (look + 1)) == 0) { // after 0.1, 0.3, 0.7, 1.5, 3.1 and 6.3 s
       mpv_.selectSubtitleTrack(0);
-      mpv_.selectSubtitleTrack(source->mpvSid);
+      reading = mpv_.selectSubtitleTrack(source->mpvSid);
     }
-    if (delay < std::chrono::seconds(6))
-      recheckPausedSubtitle(selection, delay * 2);
+    awaitPausedSubtitle(selection, reading, look + 1);
   });
 }
 
@@ -2285,10 +2307,10 @@ void PlayerController::applySubtitleTrack(int id) {
     // by the sub-text observation. That reports changes only, so the line it
     // last gave stands until it says otherwise: after a quick Off and back it
     // has nothing new to say.
-    mpv_.selectSubtitleTrack(source->mpvSid, source->isBitmap());
+    const bool reading = mpv_.selectSubtitleTrack(source->mpvSid, source->isBitmap());
     publishSubtitleText(source->isBitmap() ? QString() : mpv_subtitle_text_);
     if (paused_ && source->origin == SubtitleSources::Origin::Embedded && !source->isBitmap())
-      recheckPausedSubtitle(subtitle_selection_revision_, std::chrono::milliseconds(100));
+      awaitPausedSubtitle(subtitle_selection_revision_, reading);
   } else {
     // Native route: this process reads the cues, off the playback graph.
     publishSubtitleText({});
@@ -3160,9 +3182,12 @@ void PlayerController::pollBackgroundWork() {
       else
         translation_bridge_.reset();
       if (translated) {
-        setCaptionStatus(status.succeeded() ? QStringLiteral("Subtitles translated.")
+        setCaptionStatus(!status.warning.empty() ? fromUtf8(status.warning)
+                         : status.succeeded() ? QStringLiteral("Subtitles translated.")
                          : status.cancelled() ? QStringLiteral("Translation cancelled.")
                                               : QStringLiteral("Translation failed."));
+        if (current && !status.warning.empty())
+          setLastNotice(fromUtf8(status.warning));
         if (current && !status.succeeded() && !status.cancelled())
           showError(fromUtf8(status.error));
       } else if (status.succeeded()) {
@@ -3389,8 +3414,6 @@ void PlayerController::updateLoading(bool loading) {
   const auto *opening = std::get_if<MediaOpening>(&media_phase_);
   if (!loading && opening) {
     setMediaPhase(MediaLoaded{opening->audio_switch});
-    if (std::exchange(loop_restored_, false) && ab_loop_.active())
-      emit loopRestored();
     finishNativeAudioSwitch();
     refreshAudioTracks();
     // A list built while loading (mpv's FILE_LOADED) still waits for its files.

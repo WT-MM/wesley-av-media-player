@@ -13,7 +13,9 @@ enum { WAM_TRANSLATION_NO_ANSWER = -1, WAM_TRANSLATION_UNSUPPORTED = 0, WAM_TRAN
 typedef int32_t (*wam_translation_cancelled_v1)(void *context);
 typedef void (*wam_translation_text_v1)(void *context, int32_t index, const char *utf8);
 
-int32_t wam_translation_readiness_v1(const char *from, const char *to);
+/* NO_ANSWER at once after `cancelled` has said so. */
+int32_t wam_translation_readiness_v1(const char *from, const char *to,
+    void *context, wam_translation_cancelled_v1 cancelled);
 /* Gives the language of `text` as index 0, or nothing. */
 void wam_translation_identify_v1(const char *text, void *context, wam_translation_text_v1);
 /* Gives one text per index, or the reason for the failure as index -1. After

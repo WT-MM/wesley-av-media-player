@@ -96,8 +96,8 @@ exponent flag). No private media is used. `tests/fuzz/dict/` holds the
 Matroska element IDs and CodecIDs, TS/PES/start-code tokens, ISO BMFF box names
 and subtitle syntax.
 
-`tests/fuzz/corpus/` holds only the three minimised inputs that found F1, F2
-and F4. `run.sh <harness> 0` replays them, and says so when a harness has none.
+`tests/fuzz/corpus/` holds only the minimised inputs of F1, F2, F4
+and F7. `run.sh <harness> 0` replays them, and says so when a harness has none.
 
 The campaign's corpus is kept on the `test/fuzzing` branch, at f4421e81
 (3.4 MB, 7,866 inputs). To use it, put it in the working tree without
@@ -160,10 +160,10 @@ what is exercised, not targets.
 ## Findings
 
 None is reachable from QuickLook. MP4 text tracks are never auto-selected, so
-F1-F3 need the user to pick the subtitle track: open + one click. F5 and F6
-also apply to a default or forced PGS track, which loads by itself. F3, F5 and
-F6 were found by reading the code while writing a harness and confirmed by
-measurement, the others by fuzzing.
+F1-F3 need the user to pick the subtitle track: open + one click. F5, F6
+and F7 also apply to a default or forced PGS track, which loads by itself. F3,
+F5 and F6 were found by reading the code while writing a harness and confirmed
+by measurement, F7 in review, the others by fuzzing.
 
 | # | Input | Effect | Root cause | Regression test (normal suite) |
 |---|---:|---|---|---|
@@ -173,6 +173,7 @@ measurement, the others by fuzzing.
 | F4 | 18 B (a WAVEFORMATEX) | undefined float-to-int conversion; no live misbehaviour observed | `wma_decoder.cpp`: `nAvgBytesPerSec` up to 2^32-1 makes bytes per frame exceed `int` | `wma_decoder_limits` |
 | F5 | 230 B | a 512 MB picture composed on the GUI thread (17 GB in the far corner of the canvas) | `subtitle_sources.cpp`: each PGS object's size is bounded, the rectangle around two objects placed anywhere on a 65535x65535 canvas was not | `player_controller_lazy` |
 | F6 | 13 KB per 8.8 MB kept | decoded PGS cues held without a byte limit | `subtitle_pgs.cpp`: the running total was reset at every epoch start while the cues were kept | `subtitle_bitmap` |
+| F7 | 1.9 KB (zlib) | 13 s of drawing, with no cancel within a Block; 335 KB of another kind held 290 MB | `subtitle_pgs.cpp`: a composition could show a full-screen object 255 times, and an epoch's objects were kept without a limit | `subtitle_bitmap` |
 
 ## What is not covered
 

@@ -1012,10 +1012,13 @@ std::string CaptionService::prepareTranslator(const CaptionRequest &request, con
                                               const detail::CancellationFlag &cancellation) {
   const auto source = captionLanguageName(from), target = captionLanguageName(request.translate_to);
   // Speech can always go into English, through Whisper; text cannot.
-  const auto never = source + " cannot be translated into " + target +
-                     (request.subtitles || baseLanguage(request.translate_to) == "en" ? "." : ", only into English.");
+  // Nor does Apple turn one script into another.
+  const auto never = from == baseLanguage(request.translate_to)
+                         ? "Apple Translation does not turn " + source + " into " + target + "."
+                         : source + " cannot be translated into " + target +
+                               (request.subtitles || baseLanguage(request.translate_to) == "en" ? "." : ", only into English.");
   if (!request.translator || !appleTranslates(from)) return never;
-  auto readiness = request.translator->readiness(from, request.translate_to);
+  auto readiness = request.translator->readiness(from, request.translate_to, cancellation);
   if (readiness == Translator::Readiness::NeedsDownload && !cancellation.requested()) {
     // Whisper can translate into English instead, so that is asked only once.
     const bool optional = !request.subtitles && baseLanguage(request.translate_to) == "en";
@@ -1029,7 +1032,7 @@ std::string CaptionService::prepareTranslator(const CaptionRequest &request, con
               "Translating " + source + " into " + target + " needs a one-time download from Apple.",
               cancellation)) {
         pack_asked_ |= optional;
-        readiness = request.translator->readiness(from, request.translate_to);
+        readiness = request.translator->readiness(from, request.translate_to, cancellation);
       }
     }
   }
@@ -1050,12 +1053,16 @@ std::string CaptionService::translateText(const CaptionRequest &request, const s
                                           const detail::CancellationFlag &cancellation) {
   const auto message = "Translating into " + captionLanguageName(request.translate_to) + "…";
   update(CaptionStage::Translating, 0.93f, message);
-  return translateCues(cues, from, request.translate_to, *request.translator, cancellation, request.playhead,
-                       [&](const std::vector<media::subtitles::Cue> &translated, double done) {
+  const auto [error, left] = translateCues(cues, from, request.translate_to, *request.translator, cancellation,
+                                           request.playhead, [&](const std::vector<media::subtitles::Cue> &translated, double done) {
     update(CaptionStage::Translating, 0.93f + 0.06f * static_cast<float>(done),
            message + " (" + std::to_string(static_cast<int>(done * 100)) + "%)");
     if (request.translated) request.translated(translated, {from, request.translate_to, false, {}});
   });
+  if (error.empty() && left > 0 && !cancellation.requested())
+    warn(std::to_string(left) + (left == 1 ? " line could not be translated and is" : " lines could not be translated and are") +
+         " still in " + captionLanguageName(from) + ".");
+  return error;
 }
 
 void CaptionService::translateSubtitles(const CaptionRequest &request,
@@ -1077,7 +1084,7 @@ void CaptionService::translateSubtitles(const CaptionRequest &request,
     std::lock_guard lock(status_mutex_);
     status_.language = from;
   }
-  if (from == request.translate_to || from == baseLanguage(request.translate_to))
+  if (from == request.translate_to)
     return fail("These subtitles are already in " + captionLanguageName(from) + ".");
   if (const auto problem = prepareTranslator(request, from, cancellation); !problem.empty())
     return cancellation.requested() ? cancelled() : fail(problem);
@@ -1324,7 +1331,9 @@ void CaptionService::run(
     std::string untranslated;
     const auto planTranslation = [&] {
       const auto &to = request.translate_to;
-      if (to.empty() || language == to || language == baseLanguage(to)) return;
+      // English is English, whichever spelling was asked for. Chinese in the
+      // other script is not the same to read.
+      if (to.empty() || language == to || (language == "en" && baseLanguage(to) == "en")) return;
       untranslated = prepareTranslator(request, language, cancellation);
       if (untranslated.empty()) {
         translation = Translation::Text;
@@ -1447,24 +1456,36 @@ void CaptionService::run(
       std::lock_guard lock(status_mutex_);
       audio_seconds_ = static_cast<double>(fs::file_size(*wav)) / (16000 * 2);
     }
-    auto whisper_tools = request.tools;
-    auto whisper_options = request.options;
-    if (const auto &better = request.tools.better_model; !better.empty()) {
-      whisper_tools.model = better;
-      // It takes longer to load, and longer over each half minute of sound.
-      whisper_options.gpu_watchdog_ms *= 4;
-    } else if (language == "yue") {
-      whisper_options.language = "zh"; // All the base model knows of Cantonese.
-    }
-    WhisperCaptionBackend whisperBackend(whisper_tools,whisper_options);
-    CaptionBackend& backend = useApple ? *apple_ : static_cast<CaptionBackend&>(whisperBackend);
-    if (!useApple) { auto ready = backend.prepare(false, {}); ready.get(); }
-    auto operation = backend.start(*wav,*staged_srt,events);
-    const auto transcription = awaitBackend(operation,backend);
+    const auto transcribe = [&] {
+      auto whisper_tools = request.tools;
+      auto whisper_options = request.options;
+      if (const auto &better = request.tools.better_model; !better.empty()) {
+        whisper_tools.model = better;
+        // It takes longer to load, and longer over each half minute of sound.
+        whisper_options.gpu_watchdog_ms *= 4;
+      } else if (language == "yue") {
+        whisper_options.language = "zh"; // All the base model knows of Cantonese.
+      }
+      WhisperCaptionBackend whisperBackend(whisper_tools,whisper_options);
+      CaptionBackend& backend = useApple ? *apple_ : static_cast<CaptionBackend&>(whisperBackend);
+      if (!useApple) { auto ready = backend.prepare(false, {}); ready.get(); }
+      auto operation = backend.start(*wav,*staged_srt,events);
+      auto made = awaitBackend(operation,backend);
+      if (cancellation.requested()) { backend.cancel(); backend.finish(); }
+      return made;
+    };
+    auto transcription = transcribe();
     if (cancellation.requested()) {
-      backend.cancel(); backend.finish();
       if (useApple) apple_.reset();
       cancelled(); return;
+    }
+    std::error_code gone;
+    if (!transcription.succeeded && !request.tools.better_model.empty() &&
+        !fs::exists(request.tools.better_model, gone)) {
+      // Deleted in Preferences since the job began: the model that ships does it.
+      request.tools.better_model.clear();
+      if (!requireWhisper()) return;
+      transcription = transcribe();
     }
     if (stopIfRequested())
       return;

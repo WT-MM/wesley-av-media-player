@@ -35,6 +35,10 @@ class PlayerControllerTestAccess final {
   }
   static void resetTimeline(PlayerController& controller) { controller.resetTimeline(); }
   static SubtitleSources &subtitles(PlayerController &controller) { return *controller.subtitles_; }
+  // As when the route that plays the file has listed its tracks.
+  static void listSubtitles(PlayerController &controller, bool native, std::vector<SubtitleSources::Source> tracks) {
+    controller.listSubtitleSources(native, false, [&] { controller.subtitles_->setEmbeddedTracks(std::move(tracks)); });
+  }
   static void setSource(PlayerController &controller, const QUrl &source) {
     controller.updateSource(source);
   }
@@ -56,9 +60,10 @@ class PlayerControllerTestAccess final {
     return injected;
   }
 
-  static bool provisionRuntime(PlayerController &controller) {
+  static bool provisionRuntime(PlayerController &controller,
+                               std::shared_ptr<const ::wam::playback::mpv::MpvRuntime> with = runtime()) {
     return controller.engineReady() || controller.mpv_.provisioned() ||
-           controller.mpv_.provision(runtime());
+           controller.mpv_.provision(std::move(with));
   }
 
   static std::shared_ptr<PlayerCore> core(const PlayerController &controller) {

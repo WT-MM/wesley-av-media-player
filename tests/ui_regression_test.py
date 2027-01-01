@@ -819,9 +819,11 @@ elif case == 'loops':
         check(filed() == [f"0 {again['b']}"] or abs(float(filed()[0].split()[1]) - again['b']) < 1e-3, f'{route}: saved: {filed()}')
         # Opened past its end, a remembered loop holds nobody.
         remembered(3, 5, 9)
-        _, reports, _ = run(f'{case}-{route}-past', clip, 'await:0:playing@1,report@2500,quit@1', ms=60000, home=home)
-        check(loops(reports)[-1]['b'] == 5 and windows(reports)[-1]['pos'] > 10,
-              f'{route}: a position past the loop plays on: {windows(reports)[-1]["pos"]}')
+        _, reports, _ = run(f'{case}-{route}-past', clip, 'await:0:playing@1,report@2500,gototime:0:1@1,report@1500,quit@1', ms=60000, home=home)
+        past, back = windows(reports)
+        check(loops(reports)[0]['b'] == 5 and past['pos'] > 10, f"{route}: a position past the loop plays on: {past['pos']}")
+        check('Loop' not in past['osdText'] and back['osdText'] == 'Loop is on: 0:03.0 – 0:05.0',
+              f"{route}: and the loop is said to be on only once it can catch: {past['osdText']!r} {back['osdText']!r}")
         # The subtitle line on screen, 0.5 s later than its file says.
         _, reports, _ = run(f'{case}-{route}-line', clip, f'pause:0@1800,subsload:0:{lines}@1,gototime:0:4.5@300,' + 'key:0:X@40,' * 5 +
                             'menu@700,action:0:loopSubtitle@1,report@100,gototime:0:12@1,action:0:loopSubtitle@700,menu@1,report@1', ms=7000)
