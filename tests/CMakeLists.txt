@@ -648,6 +648,18 @@ target_link_libraries(wam_queue_controller_test PRIVATE
 add_test(NAME queue_controller COMMAND wam_queue_controller_test)
 set_tests_properties(queue_controller PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
 
+if(APPLE)
+  add_executable(wam_frame_pacer_test frame_pacer_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/qt/macos/frame_pacer.mm)
+  target_include_directories(wam_frame_pacer_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_compile_options(wam_frame_pacer_test PRIVATE
+    "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+  target_link_libraries(wam_frame_pacer_test PRIVATE Qt6::Gui "${WAM_APPKIT_FRAMEWORK}"
+    "-framework CoreVideo")
+  add_test(NAME frame_pacer COMMAND wam_frame_pacer_test)
+  set_tests_properties(frame_pacer PROPERTIES TIMEOUT 20
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
 add_executable(wam_player_controller_lazy_test player_controller_lazy_test.cpp)
 target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
@@ -1470,7 +1482,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome interfacecost playlisttitle chapters gototime abloop loops atend subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate)
+  foreach(ui_case refusal pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome interfacecost idle playlisttitle chapters gototime abloop loops atend subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

@@ -274,14 +274,17 @@ if(APPLE)
   target_sources(wam PRIVATE
     src/qt/macos_window_chrome.hpp
     src/qt/macos_window_chrome.mm
-    src/qt/macos_video_service_cleanup.mm)
+    src/qt/macos_video_service_cleanup.mm
+    src/qt/macos/frame_pacer.hpp
+    src/qt/macos/frame_pacer.mm)
   # ARC only for the window-chrome helper: the playback .mm sources are
   # ARC-agnostic by design and pay per-frame retain/release costs under ARC.
   set_source_files_properties(src/qt/macos_window_chrome.mm PROPERTIES
     COMPILE_OPTIONS "-fobjc-arc")
-  set_source_files_properties(src/qt/macos/mpv_surface.mm PROPERTIES
+  set_source_files_properties(src/qt/macos/mpv_surface.mm src/qt/macos/frame_pacer.mm PROPERTIES
     COMPILE_OPTIONS "-fobjc-arc")
-  target_link_libraries(wam PRIVATE "${WAM_OPENGL_FRAMEWORK}" "${WAM_IOSURFACE_FRAMEWORK}")
+  target_link_libraries(wam PRIVATE "${WAM_OPENGL_FRAMEWORK}" "${WAM_IOSURFACE_FRAMEWORK}"
+    "-framework CoreVideo")
   # Now Playing and media keys (src/qt/now_playing.hpp).
   find_library(WAM_MEDIAPLAYER_FRAMEWORK MediaPlayer REQUIRED)
   target_sources(wam PRIVATE src/qt/macos/now_playing_center.mm)

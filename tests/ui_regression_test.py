@@ -446,6 +446,14 @@ elif case == 'interfacecost':
     edges.sort()
     print(f'{len(edges)} edges, median {edges[len(edges) // 2] if edges else 0} px at {scale}x', flush=True)
     check(len(edges) > 200 and edges[len(edges) // 2] >= scale, f'The subtitle has a dark edge a point wide: {edges[:5]}')
+elif case == 'idle':
+    # Qt's own display link would wake the process at every refresh.
+    ledger = lambda reports: of(reports, 'test_ledger')
+    _, reports, _ = run(case, [], 'ledger@2500,ledger@3000', ms=6500)
+    one, two = ledger(reports)
+    rate = (two['wakeups'] - one['wakeups']) / ((two['ms'] - one['ms']) / 1000)
+    print(f'{rate:.1f} wake-ups a second', flush=True)
+    check(rate < 30, f'An empty window where nothing moves sleeps: {rate:.0f} wake-ups a second')
 elif case == 'menu':
     _, reports, _ = run(case, media, 'seekstep:1@1600,menu@50,seekstep:5@50,menu@50')
     items = menu_items(reports)

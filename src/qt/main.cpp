@@ -21,6 +21,7 @@
 #include "macos_window_chrome.hpp"
 #include "termination_signal.hpp"
 #include "macos_video_service_cleanup.hpp"
+#include "macos/frame_pacer.hpp"
 #endif
 #include "playback/mpv/mpv_runtime.hpp"
 #include "play_queue_controller.hpp"
@@ -289,6 +290,9 @@ static int runApplication(int argc, char *argv[]) {
   format.setAlphaBufferSize(8);
   format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
   format.setSwapInterval(1);
+#if defined(Q_OS_MACOS)
+  wam::macos::FramePacer::adopt(format);
+#endif
   QSurfaceFormat::setDefaultFormat(format);
 
   if (!wam::qt::loadTestSeams())
@@ -299,6 +303,8 @@ static int runApplication(int argc, char *argv[]) {
   WAM_STARTUP_STAMP(GuiApplicationConstructed);
 #if defined(Q_OS_MACOS)
   wam::qt::TerminationSignal terminationSignal;
+  wam::macos::FramePacer framePacer;
+  app.installEventFilter(&framePacer);
 #endif
 
   wam::qt::armTestSeamsAfterApplication();
