@@ -89,11 +89,11 @@ public:
   static NativeEngine::OutputDevice sessionOutput(const PlayerController &player) {
     return player.native_ ? player.native_->sessionOutput() : NativeEngine::OutputDevice{};
   }
-  // Nothing is still landing: no open, track switch or seek, and the engine
-  // has shown a frame for where the player says it is.
+  // Nothing is still landing: no open, track switch, seek or subtitle list, and
+  // the engine has shown a frame for where the player says it is.
   static bool settled(const PlayerController &player) {
     if (!player.hasMedia() || player.loading() || player.audioTrackSwitching() ||
-        !player.trackSwitchPicture().isEmpty())
+        !player.trackSwitchPicture().isEmpty() || player.reading_subtitles_)
       return false;
     // mpv answers a question at once, but the player hears of a finished seek by
     // a queued event, and mpv of a new one the same way: wait until both agree.

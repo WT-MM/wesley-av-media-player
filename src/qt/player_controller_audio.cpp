@@ -438,7 +438,8 @@ void PlayerController::noteFileMemoryChange() {
   // default it would otherwise record is exactly what restoring replaces.
   // A pending memory for a DIFFERENT file is the next open restoring its
   // volume/speed while source_ still names this one: never file it here.
-  if (!hasMedia() || loading() || audioTrackSwitching() || !source_.isLocalFile() ||
+  if (!hasMedia() || loading() || audioTrackSwitching() || reading_subtitles_ ||
+      !source_.isLocalFile() ||
       (pending_memory_ && (pending_memory_->key != memoryKey(source_) ||
                            pending_memory_->audio || pending_memory_->subtitle)))
     return;

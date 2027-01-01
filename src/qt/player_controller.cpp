@@ -1151,9 +1151,9 @@ void PlayerController::publishNativeMainPosition(double position) {
   // up owning this file, which is exactly when the Subtitles menu can be built
   // from the container instead of from mpv. Guarded so this is one boolean
   // test per drawn frame after the first.
-  if (subtitles_ && !(subtitle_list_built_ &&
-                       subtitle_list_built_->source == source_ &&
-                       subtitle_list_built_->native)) {
+  if (subtitles_ && !reading_subtitles_ &&
+      !(subtitle_list_built_ && subtitle_list_built_->source == source_ &&
+        subtitle_list_built_->native)) {
     refreshSubtitleSources();
   }
   // During a pointer gesture the optimistic target and its exact preview
@@ -1734,8 +1734,9 @@ void PlayerController::updateSubtitleForPosition() {
   updateSubtitleBitmapForPosition();
   // Closed captions are read live out of the stream, so the source that
   // lists them can only appear once a caption byte has gone by. It is added
-  // here, on the position tick, the first time the feed reports one.
-  if (caption_feed_ && nativeRouteActive() &&
+  // here, on the position tick, the first time the feed reports one: after the
+  // file's own tracks, whose listing would drop it again.
+  if (caption_feed_ && nativeRouteActive() && !reading_subtitles_ &&
       caption_feed_->sawCaptions() && !subtitles_->hasClosedCaptionsSource()) {
     subtitles_->addClosedCaptionsSource();
     emit subtitleTracksChanged();
@@ -1767,6 +1768,8 @@ void PlayerController::resetSubtitlesForMediaChange() {
     caption_feed_->clear();
   subtitles_->clear();
   subtitle_list_built_.reset();
+  subtitle_read_.cancel();
+  reading_subtitles_ = false;
   sidecars_attached_for_.clear();
   discovering_sidecars_ = false; // clear() cancelled it.
   publishSubtitleText({});
@@ -1848,9 +1851,10 @@ void PlayerController::buildMpvSubtitleSources() {
   subtitles_->setEmbeddedTracks(std::move(tracks));
 }
 
-void PlayerController::buildNativeSubtitleSources() {
+// Reads the file, so never on the GUI thread: a slow share can take seconds.
+static std::vector<SubtitleSources::Source>
+nativeSubtitleTracks(const std::optional<std::filesystem::path> &local) {
   std::vector<SubtitleSources::Source> tracks;
-  const auto local = localPath(source_);
   if (local) {
     // Header-only: EBML header, Info and Tracks, stopping at the first
     // Cluster. This runs on every native open and must never become the
@@ -1915,7 +1919,7 @@ void PlayerController::buildNativeSubtitleSources() {
       tracks.push_back(std::move(source));
     }
   }
-  subtitles_->setEmbeddedTracks(std::move(tracks));
+  return tracks;
 }
 
 void PlayerController::applySubtitleDefaultPolicy() {
@@ -1942,9 +1946,27 @@ void PlayerController::refreshSubtitleSources() {
   // A renderer transition can publish an empty track-list before FILE_LOADED.
   // Leave the previous selection intact until its replacement has an inventory.
   if (!native && mpv_.intProperty("track-list/count").value_or(0) == 0) return;
+  if (!native)
+    return listSubtitleSources(false, false, [this] { buildMpvSubtitleSources(); });
+  if (reading_subtitles_)
+    return;
+  reading_subtitles_ = true;
+  subtitle_read_.start(this, [media = localPath(source_)] { return nativeSubtitleTracks(media); },
+                       [this, selection = subtitle_selection_revision_](auto tracks) {
+    reading_subtitles_ = false;
+    if (!nativeRouteActive())
+      return; // mpv has the file now, and lists its tracks itself
+    listSubtitleSources(true, selection != subtitle_selection_revision_,
+                        [&] { subtitles_->setEmbeddedTracks(std::move(tracks)); });
+    noteFileMemoryChange(); // what changed meanwhile was not recorded
+  });
+}
+
+void PlayerController::listSubtitleSources(bool native, bool chosen,
+                                           const std::function<void()> &build) {
   const bool same_media =
       subtitle_list_built_ && subtitle_list_built_->source == source_;
-  const bool rebuild_only = same_media && subtitle_list_built_->native == native;
+  const bool rebuild_only = same_media ? subtitle_list_built_->native == native : chosen;
 
   // Capture the SELECTION by identity, not by id: a rebuild renumbers the
   // list, so an id held across it names a different track or none at all.
@@ -1969,10 +1991,7 @@ void PlayerController::refreshSubtitleSources() {
     subtitles_->discardLoadedCues();
     publishSubtitleText({});
   }
-  if (native)
-    buildNativeSubtitleSources();
-  else
-    buildMpvSubtitleSources();
+  build();
 
   subtitle_list_built_ = SubtitleListStamp{source_, native};
   emit subtitleTracksChanged();
@@ -1988,7 +2007,7 @@ void PlayerController::refreshSubtitleSources() {
       subtitles_->noteSelected(remapped);
       emit activeSubtitleTrackChanged();
     }
-    attachSidecarSubtitles();
+    attachSidecarSubtitles(chosen);
     return;
   }
   if (same_media && !had_selection) {
@@ -2010,7 +2029,7 @@ void PlayerController::refreshSubtitleSources() {
     applySubtitleDefaultPolicy();
   }
   emit activeSubtitleTrackChanged();
-  attachSidecarSubtitles();
+  attachSidecarSubtitles(chosen);
 }
 
 void PlayerController::refreshEngineChapters() {
@@ -2268,7 +2287,7 @@ bool PlayerController::openDropped(const QList<QUrl> &files) {
   return attached;
 }
 
-void PlayerController::attachSidecarSubtitles() {
+void PlayerController::attachSidecarSubtitles(bool chosen) {
   // A discovery under way attaches what was dropped meanwhile, too.
   if (discovering_sidecars_)
     return;
@@ -2288,7 +2307,7 @@ void PlayerController::attachSidecarSubtitles() {
     return attachDroppedSubtitles(true);
   discovering_sidecars_ = true;
   subtitles_->discoverSidecars(*media, rememberedSubtitleFile(),
-                               [this, media = *media, native = nativeRouteActive(),
+                               [this, chosen, media = *media, native = nativeRouteActive(),
                                 selection = subtitle_selection_revision_](auto sidecars) {
     if (loading() || native != nativeRouteActive()) {
       // Re-opened, or the route changed underneath: look again once the list
@@ -2299,7 +2318,7 @@ void PlayerController::attachSidecarSubtitles() {
         refreshSubtitleSources();
       return;
     }
-    const bool selectDefault = selection == subtitle_selection_revision_;
+    const bool selectDefault = !chosen && selection == subtitle_selection_revision_;
     // findSidecars lists the exact-stem files first; only the first of those
     // is selected, the rest are listed.
     bool selected = false;

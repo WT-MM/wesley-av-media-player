@@ -1,6 +1,7 @@
 #pragma once
 
 #include "caption_service.hpp"
+#include "file_work.hpp"
 #include "media/subtitle_text.hpp"
 #include "media/native_display_geometry.hpp"
 #include "job_records.hpp"
@@ -22,6 +23,7 @@
 #include <QVariantList>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -880,7 +882,10 @@ private:
   void updateCurrentChapter();
   void checkAbLoop();
   void buildMpvSubtitleSources();
-  void buildNativeSubtitleSources();
+  // The rest of refreshSubtitleSources, once the engine's own tracks are at
+  // hand: `build` puts them in the list. `chosen`: the user selected something
+  // while they were being read, which stands against every default.
+  void listSubtitleSources(bool native, bool chosen, const std::function<void()> &build);
   void applySubtitleDefaultPolicy();
   void publishSubtitleText(const QString &text);
   void recheckPausedSubtitle(quint64 selection, std::chrono::milliseconds delay);
@@ -899,12 +904,15 @@ private:
   // Once per media, on the first subtitle-list build: same-folder sidecars
   // (SubtitleSources::findSidecars) are attached and the exact-stem one is
   // selected.
-  void attachSidecarSubtitles();
+  void attachSidecarSubtitles(bool chosen = false);
   // Attaches the files dropped with the media, selecting the last one.
   bool loadSubtitlePath(const std::filesystem::path &path, bool select);
   void attachDroppedSubtitles(bool select);
   QUrl sidecars_attached_for_;
   bool discovering_sidecars_ = false;
+  // The native list waits for this read of the container's own tracks.
+  LatestFileRead subtitle_read_;
+  bool reading_subtitles_ = false;
   quint64 subtitle_selection_revision_ = 0;
   // The selection a just-attached subtitle file took over from, until the
   // next selection: it comes back if the file cannot be read.

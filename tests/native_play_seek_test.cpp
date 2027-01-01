@@ -18,8 +18,16 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#include <atomic>
+#include <future>
 #include <iostream>
 #include <optional>
+#include <thread>
+#if !defined(Q_OS_WIN)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace wam::qt {
 
@@ -51,6 +59,7 @@ public:
     controller.updateVideoFacts({size.width(), 1}, {size.height(), 1}, false);
   }
   static void refreshSubtitles(PlayerController &controller) { controller.refreshSubtitleSources(); }
+  static bool listBuilt(const PlayerController &controller) { return controller.subtitle_list_built_.has_value(); }
   static void listBuiltByMpv(PlayerController &controller) { controller.subtitle_list_built_->native = false; }
   static void setOpening(PlayerController &controller, const QUrl &source) {
     controller.setMediaPhase(PlayerController::MediaOpening{source});
@@ -390,6 +399,7 @@ int checkSidecarDiscovery() {
     const auto &tracks = Access::subtitles(controller);
     Access::load(controller, QUrl::fromLocalFile(dir.filePath("movie.mp4")), {64, 36});
     Access::refreshSubtitles(controller);
+    CHECK(processUntil([&] { return Access::listBuilt(controller); }));
     Access::listBuiltByMpv(controller);
     Access::refreshSubtitles(controller);
     CHECK(processUntil([&] { return tracks.sources().size() == 1; }));
@@ -424,6 +434,99 @@ int checkSidecarDiscovery() {
   }
   return 0;
 }
+
+#if !defined(Q_OS_WIN)
+// A media file on a share that has stopped answering: opening this pipe waits
+// until it has a writer. One comes when answer() is called, or after five
+// seconds, so that a caller that waits for the file fails instead of hanging.
+class StalledFile final {
+public:
+  explicit StalledFile(const QString &path) : path_(path.toUtf8()) {
+    made = ::mkfifo(path_.constData(), 0600) == 0;
+    server_ = std::thread([this, asked = ask_.get_future()] {
+      gave_up = asked.wait_for(std::chrono::seconds(5)) == std::future_status::timeout;
+      writer_ = ::open(path_.constData(), O_RDWR | O_CLOEXEC);
+      answered = true;
+    });
+  }
+  ~StalledFile() {
+    answer();
+    server_.join();
+    ::close(writer_);
+  }
+  void answer() {
+    if (!std::exchange(told_, true)) ask_.set_value();
+  }
+  bool made = false;
+  std::atomic<bool> answered = false;
+  std::atomic<bool> gave_up = false;
+
+private:
+  QByteArray path_;
+  std::promise<void> ask_;
+  bool told_ = false;
+  int writer_ = -1;
+  std::thread server_;
+};
+
+// The container's own subtitle tracks are read off the GUI thread, and what
+// the user does meanwhile stands.
+int checkStalledInventory() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  QTemporaryDir dir(QDir::currentPath() + "/native-stalled-XXXXXX");
+  CHECK(dir.isValid());
+  for (const char *name : {"stalled.srt", "other.srt", "chosen.srt"}) {
+    QFile file(dir.filePath(name));
+    CHECK(file.open(QIODevice::WriteOnly) && file.write("1\n00:00:00,000 --> 00:00:10,000\nLine\n") > 0);
+  }
+  const QUrl stalled = QUrl::fromLocalFile(dir.filePath("stalled.mp4"));
+  enum class Meanwhile { Nothing, SubtitleChosen, OtherFileOpened };
+  for (const Meanwhile meanwhile : {Meanwhile::Nothing, Meanwhile::SubtitleChosen, Meanwhile::OtherFileOpened}) {
+    QFile::remove(stalled.toLocalFile());
+    StalledFile share(stalled.toLocalFile());
+    CHECK(share.made);
+    wam::qt::PlayerController controller;
+    Access::install(controller, std::make_unique<wam::qt::RecordingNativeEngine>());
+    const auto &tracks = Access::subtitles(controller);
+    const auto activeName = [&tracks] {
+      const auto *active = tracks.find(tracks.activeId());
+      return active ? active->filePath.filename().string() : std::string();
+    };
+    Access::load(controller, stalled, {64, 36});
+    int remembered = 0;
+    QObject::connect(&controller, &wam::qt::PlayerController::fileMemoryChanged, &controller,
+                     [&remembered] { ++remembered; });
+    for (int frame = 0; frame < 3; ++frame) Access::refreshSubtitles(controller);
+    CHECK(!share.answered);
+    CHECK(!Access::listBuilt(controller) && tracks.sources().empty());
+    // No subtitles yet is not "subtitles off", and is not remembered as that.
+    controller.setVolume(0.5);
+    CHECK(remembered == 0);
+    if (meanwhile == Meanwhile::SubtitleChosen) {
+      CHECK(controller.loadSubtitleFile(QUrl::fromLocalFile(dir.filePath("chosen.srt"))));
+      CHECK(activeName() == "chosen.srt");
+    } else if (meanwhile == Meanwhile::OtherFileOpened) {
+      Access::load(controller, QUrl::fromLocalFile(dir.filePath("other.mp4")), {64, 36});
+      Access::refreshSubtitles(controller);
+      CHECK(processUntil([&] { return tracks.sources().size() == 1; }));
+      CHECK(activeName() == "other.srt" && !share.answered);
+    }
+    share.answer();
+    if (meanwhile == Meanwhile::OtherFileOpened) {
+      static_cast<void>(waitUntil([] { QCoreApplication::processEvents(); return false; },
+                                  std::chrono::milliseconds(300)));
+      CHECK(tracks.sources().size() == 1 && activeName() == "other.srt");
+      continue;
+    }
+    const bool chosen = meanwhile == Meanwhile::SubtitleChosen;
+    CHECK(processUntil([&] { return tracks.sources().size() == (chosen ? 2u : 1u); }));
+    CHECK(Access::listBuilt(controller) && !share.gave_up);
+    CHECK(activeName() == (chosen ? "chosen.srt" : "stalled.srt"));
+    CHECK(remembered > 0 && controller.fileMemory().subtitle == ::wam::FileMemory::Subtitle::File);
+  }
+  return 0;
+}
+#endif
 
 // Encoding and placing a screenshot happens after the command returns.
 int checkScreenshot() {
@@ -467,6 +570,9 @@ int main(int argc, char **argv) {
     if (result == 0) result = checkOpenDuringSwitch();
     if (result == 0) result = checkOutputDevice();
     if (result == 0) result = checkSidecarDiscovery();
+#if !defined(Q_OS_WIN)
+    if (result == 0) result = checkStalledInventory();
+#endif
     if (result == 0) result = checkScreenshot();
     std::cerr << "step: destroy QCoreApplication\n";
   }
