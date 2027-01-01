@@ -140,33 +140,6 @@ bool isOutsideCluster(std::uint32_t id) noexcept {
   }
 }
 
-// A read costs about as much as copying 15 KB more. If less than that was
-// skipped since the last one, reading on through the frames is cheaper than
-// skipping them. If more, the next gap is probably as long, and only the small
-// Blocks around this header are worth having. When the longer read fails, the
-// bytes asked for may still be readable, and only they count.
-WalkStatus ReadWindow::fill(std::uint64_t at, std::uint64_t count) noexcept {
-  constexpr std::uint64_t kWorthSkipping{16U << 10U};
-  constexpr std::uint64_t kGlance{4U << 10U};
-  const bool careful = at >= failed_.offset && at - failed_.offset < failed_.size;
-  const std::uint64_t ahead = at < begin_ + held_ + kWorthSkipping ? kBytes : kGlance;
-  std::uint64_t size = careful ? count : std::min(ahead, fileSize_ - at);
-  begin_ = at;
-  held_ = 0;
-  const auto bytes = std::span(bytes_);
-  bool read = reader_.readAt(at, bytes.first(size));
-  if (!read && size > count && !cancelled()) {
-    failed_ = {at, size};
-    size = count;
-    read = reader_.readAt(at, bytes.first(size));
-  }
-  if (cancelled()) return WalkCancelled;
-  if (!read) return WalkReadFailed;
-  std::ranges::fill(bytes.subspan(size, kWord), std::byte{0});
-  held_ = size;
-  return WalkOk;
-}
-
 BlockWalk::BlockWalk(SeekableByteReader& reader, const WalkLimits& limits,
                      std::span<const TrackConstraint> tracks) noexcept
     : limits_(limits), trackCount_(tracks.size()), window_(reader) {

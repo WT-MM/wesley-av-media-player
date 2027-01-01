@@ -199,7 +199,8 @@ class NativeAudioSession final : public media::NativeAudioConsumer {
 
   // start() opens output admission only after at least one exact PCM frame is
   // prebuffered, or after an empty generation has published its terminal. A
-  // paused start may open immediately because it cannot consume the ring.
+  // paused start may open immediately because it cannot consume the ring. While
+  // a pause has suspended the output it does nothing: setPaused(false) opens it.
   [[nodiscard]] NativeAudioSessionProgress start() noexcept;
   [[nodiscard]] NativeAudioSessionProgress
   setPaused(bool paused) noexcept;
@@ -240,7 +241,7 @@ class NativeAudioSession final : public media::NativeAudioConsumer {
   //
   // Done leaves the session in Ready with the output stopped and still
   // activated at the same generation and stream cursor, so setPaused(false)
-  // — or an explicit start() — resumes on exactly the retained PCM. Quiescing
+  // resumes on exactly the retained PCM. A flush keeps it stopped. Quiescing
   // means a callback was still in flight; the output has already re-armed the
   // wake seam and the owner must retry. The suspend owns the output from its
   // first stop attempt until that Done proof: start(), setPaused() and stop()

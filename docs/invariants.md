@@ -92,10 +92,8 @@ entry (`invariants_counterexample_<name>`).
 - Reachability: legal Annex B that some broadcast encoders emit; not produced by x264 or ffmpeg. A wrong refusal, not a wrong acceptance.
 
 ### P9. Key-frame verdict and converted sample agree on the NALs present
-- Relied on between `scanAccessUnit` and `annexBToAvcc`.
-- Verdict: **FIXED** (was COUNTEREXAMPLE `annexb-zero-length-nal-drops-slice`; fixed by "Skip empty Annex B NALs in the shared walker": `nextAnnexBNal` now skips a start code followed directly by another, so it never returns an empty NAL; the scanner no longer reads the next start code's byte as a NAL type (in HEVC that was type 0, a slice) and the AVCC repack and avcC/hvcC builders, which stopped at an empty NAL, now see the rest of the unit).
-- An empty NAL stops the converter (`mpegts_packet.cpp:799-801`) but not the scanner. `00 00 01 09 F0 | 00 00 01 | 00 00 01 65 88 80` scans as a key frame and converts to a sample holding only the AUD.
-- Reachability: crafted input only.
+- Verdict: **FIXED** (was COUNTEREXAMPLE `annexb-zero-length-nal-drops-slice`). An empty NAL stopped the AVCC repack but not the scanner, so `00 00 01 09 F0 | 00 00 01 | 00 00 01 65 88 80` was a key frame that converted to a sample holding only the AUD.
+- Now `UnitReader` (`mpegts_units.cpp`) finds the NAL units once, and verdict and sample come from that one list. Pinned by `mpegts_units` ("an empty NAL unit is none, and what is behind it stays").
 
 ### P10. Every legal PES header is decoded
 - Verdict: **FIXED** (was COUNTEREXAMPLE `pes-header-length-above-246-refused`; fixed by "Hold the PES header size in 16 bits": `PesHeader::headerBytes` is now `uint16_t` (largest legal total is 9 + 255 = 264) and the 255-byte refusal is gone; every reader already stores it in 32 bits. Not changed: the per-packet feed and sample-builder paths in mpegts_demuxer.cpp decode the header from one TS packet's payload, so any header longer than that payload (PES_header_data_length of about 176 or more, not only 247..255) is still Incomplete there; that is a separate, wider limit).
@@ -421,29 +419,26 @@ entry (`invariants_counterexample_<name>`).
 - `matroska_flac.cpp:77`, `libavformat_cursor.cpp:256`.
 - Verdict: **PROVED-BY-ARGUMENT** (audit).
 
-### P21. The PGS index-byte cap bounds the whole track
-- Stated at `src/media/subtitle_bitmap.hpp:109-111`; `subtitle_pgs.cpp:474` resets the running total at every epoch start while cues are kept.
-- Verdict: **UNKNOWN** (suspected). Demonstrating it needs more than 192 MiB of decoded planes; only the 16 384-cue cap would then bound memory.
+### P21. A bitmap track is never held as pictures
+- `BitmapTrack` (src/media/matroska_subtitles.hpp) keeps the place of each Block, at most 2^20 of them; `pgs::Decoder` keeps one epoch's run-length data, at most 64 objects and 16 MiB and the newest one; the player keeps the pictures of four Blocks.
+- Verdict: **FIXED** (was UNKNOWN: a cap on decoded bytes that started again with every epoch). `subtitle_bitmap`, `matroska_subtitles`, and the `pgs` fuzz harness.
 
 ### P22. MP4 sample-table counts are validated before allocation, and one unreadable sample skips only that sample
 - `mp4_subtitles.cpp:149` reserves from a raw 32-bit count; the loader's `ifstream` is never cleared after a failed read.
 - Verdict: **UNKNOWN** (suspected; neither reproduced).
 
 ### P23. Transport-stream packet offsets stay on the grid after a resync
-- `mpegts_demuxer.cpp:682-691`.
-- Verdict: **UNKNOWN** (suspected). A stream with a byte deleted before the seek target would have its first post-seek access unit skipped.
+- Verdict: **FIXED**; they do not, and nothing assumes it any more. A seek behind missing or extra bytes was snapped to the old grid and began on the wrong unit, which the source refused. A walk now starts at the packet itself. Pinned by `mpegts_units` ("a seek behind missing or extra bytes starts on its key frame").
 
-### P24. A sample's bytes are the same packets in `readNext` and `copyAccessUnit`
-- `readNext` drops transport-error and duplicate packets (`mpegts_demuxer.cpp:1306`); `copyAccessUnit` does not.
-- Verdict: **UNKNOWN** (suspected; off-air captures).
+### P24. A sample's bytes are the packets that its reader counted
+- Verdict: **FIXED**. `readNext` dropped transport-error and repeated packets, and the gather that read the sample again did not, so such a unit had wrong bytes or none. There is no gather now: a unit comes with its bytes. Pinned by `mpegts_units` ("a packet that was sent twice counts once", "a packet that is marked as damaged is left out").
 
-### P25. `WalkStatus::End` means end of file
-- `mpegts_demuxer.cpp:1289`; the resync scan gives up after a fixed span (`:643-644`).
-- Verdict: **UNKNOWN** (suspected). A hole of more than 4 MiB mid-file would read as a clean end.
+### P25. The end of a transport-stream walk means end of file
+- By contract it does not: a hole without packets of more than 4 MiB ends the walk too (`PacketWalker::resynchronize`), and the film ends there without an error.
+- Verdict: **UNKNOWN** whether any file needs more.
 
-### P26. At most one access unit completes per transport packet
-- `mpegts_demuxer.cpp:1144-1149`.
-- Verdict: **UNKNOWN** (suspected; multi-unit PES or crafted).
+### P26. Any number of access units may complete in one transport packet
+- Verdict: **FIXED**; two was the most, and a third failed the read. `UnitReader` gives one per call and goes on in the bytes it holds.
 
 ### P27. A failed Matroska subtitle parse is reported
 - An oversized Block of the selected track aborts the parse; the loader reports `ok` with the cues collected so far and `truncated == false`.

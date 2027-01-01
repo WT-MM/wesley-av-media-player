@@ -88,10 +88,12 @@ audioMovieTimelineFactsFor(NSArray* segments) noexcept;
 // The latest full-sync sample at or before `target`, on the MOVIE timeline,
 // or kCMTimeInvalid. A target inside a leading empty edit searches from the
 // track's first media time; one before the track's first picture gets its
-// first sync sample. `cancelled`, when given, stops the walk.
+// first sync sample. `cancelled`, when given, stops the walk; `found`, when
+// given, receives the cursor at that sample.
 [[nodiscard]] CMTime fullSyncStart(
     AVAssetTrack* track, CMTime target,
-    const std::atomic<bool>* cancelled = nullptr) noexcept;
+    const std::atomic<bool>* cancelled = nullptr,
+    AVSampleCursor* __strong* found = nullptr) noexcept;
 
 // Places a located sync start in the neutral timeline window
 // (timelineWindowDecodeStart). A container edit list can legitimately put it

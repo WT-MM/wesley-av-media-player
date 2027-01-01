@@ -185,20 +185,22 @@ elif case == 'midfail':
         check(abs(start - picture['media_seconds']) < 0.5, f'{name}: mpv goes on where the native route stopped')
         check(windows(reports)[-1]['playing'] == 1, f'{name}: it plays on without the user')
     # A recording that is still being written plays on as it grows.
-    growing = root / 'growing.flv'
-    growing.write_bytes(stream.read_bytes())
-    def grow():
-        samples = root / f'{case}-flv-grows' / 'samples.jsonl'
-        while not (samples.exists() and any(r.get('media_seconds') and r['media_seconds'] > 3
-                                            for r in wam_launch.records(samples.read_text()))):
-            time.sleep(0.05)
-        with growing.open('ab') as f:
-            f.write(b'x')
-    threading.Thread(target=grow, daemon=True).start()
-    _, _, samples = run(f'{case}-flv-grows', growing, 'report@5500', ms=12000, interval=10)
-    check(growing.stat().st_size > stream.stat().st_size, 'flv-grows: it grew while it played')
-    check(max(s['media_seconds'] or 0 for s in samples) > 4 and not any(s['backend'] == 'mpv' for s in samples),
-          'flv-grows: it plays on natively')
+    for written in (stream, recording('sound.ts')):
+        name = f'{written.suffix[1:]}-grows'
+        growing = root / f'growing{written.suffix}'
+        growing.write_bytes(written.read_bytes())
+        def grow():
+            samples = root / f'{case}-{name}' / 'samples.jsonl'
+            while not (samples.exists() and any(r.get('media_seconds') and r['media_seconds'] > 3
+                                                for r in wam_launch.records(samples.read_text()))):
+                time.sleep(0.05)
+            with growing.open('ab') as f:
+                f.write(b'x')
+        threading.Thread(target=grow, daemon=True).start()
+        _, _, samples = run(f'{case}-{name}', growing, 'report@5500', ms=12000, interval=10)
+        check(growing.stat().st_size > written.stat().st_size, f'{name}: it grew while it played')
+        check(max(s['media_seconds'] or 0 for s in samples) > 4 and not any(s['backend'] == 'mpv' for s in samples),
+              f'{name}: it plays on natively')
 elif case == 'pending':
     _, reports, _ = run(case, media, f'report@100,layout:0@1,open:{media}@50,report@1,report@3000', WAM_TEST_OPEN_DELAY_MS='1500')
     rows = windows(reports)
@@ -329,15 +331,14 @@ elif case == 'same_source_subdrop':
             f'await:0:playing@100,{early},nativefail:0@1,await:0:nativeRoute=false@1,await:0:settled@1,{early},'
             f'load:0:{taken}@1,await:0:nativeRoute=true@1,await:0:settled@1,gototime:0:12@1,'
             'await:0:subtitleText=Late@1,quit@1', ms=300000)
-    # A track cut short says so once. Opened again, the file keeps its captions
-    # on the native route: nothing is read again, and nothing said again.
+    # A track with more captions than an index used to hold plays on the native
+    # route, to its end, and again when the file is opened again.
     from track_fixtures import long_bitmap_track
     long = long_bitmap_track(a.ffmpeg, root, media, 65536 + 8)
-    said = 'This subtitle track is too large. Later captions will not appear.'
-    _, reports, samples = run(case + '-long', long, f'await:0:lastNotice={said}@100,load:0:{long}@1,await:0:settled@1,'
-                              'await:0:subtitleBitmapVisible=true@1,quit@1500', ms=240000)
+    shown = 'await:0:settled@1,await:0:subtitleBitmapVisible=true@1'
+    _, reports, samples = run(case + '-long', long, f'await:0:settled@100,{shown},load:0:{long}@1,{shown},quit@1500', ms=240000)
     check(all(s['backend'] in ('native', None) for s in samples), 'the long track plays on the native route')
-    check([n['notice'] for n in notices(reports)].count(said) == 1, f'A cut track is named once: {notices(reports)}')
+    check(not any('too large' in n['notice'] for n in notices(reports)), f'No caption is left out: {notices(reports)}')
 elif case == 'external_subtitle_memory':
     home = root / 'external-sub-home'
     shutil.rmtree(home, ignore_errors=True)
@@ -885,9 +886,6 @@ elif case == 'atendlengths':
     clips = root / 'lengths'
     shutil.rmtree(clips, ignore_errors=True)
     clips.mkdir()
-    # Next release: this reader gives sound and picture one common length, so
-    # nothing knows that the sound ends first.
-    later = {('ts', -130), ('ts', -1000)}
     muxers = {'mp4': ['-f', 'mp4'], 'fragmented.mp4': ['-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof'],
               'mkv': ['-f', 'matroska'], 'ts': ['-f', 'mpegts']}
     def position(row):
@@ -895,9 +893,6 @@ elif case == 'atendlengths':
     for kind, muxer in muxers.items():
         names, script = [], ''
         for ms in (-1000, -130, -30, 30, 130, 1000):
-            if (kind, ms) in later:
-                print(f'{kind} {ms:+d} ms: left for the next release', flush=True)
-                continue
             clip = clips / f'{ms:+d}.{kind}'
             # Green, then half a second of red.
             subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=green:size=320x180:rate=30:duration=3.5',

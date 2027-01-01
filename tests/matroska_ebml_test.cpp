@@ -37,6 +37,7 @@ using namespace wam::media::matroska;
 using wam::media::ByteRange;
 using wam::media::FrameRange;
 using wam::media::SeekableByteReader;
+using wam::media::WalkOk;
 
 static_assert(!std::is_default_constructible_v<SegmentChild>);
 static_assert(std::is_copy_constructible_v<SegmentChild>);

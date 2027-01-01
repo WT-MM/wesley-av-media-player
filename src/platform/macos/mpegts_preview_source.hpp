@@ -12,8 +12,8 @@ namespace wam::macos {
 // What differs from Matroska is only the accuracy of the landing, and it
 // differs because the containers differ: a Matroska plan lands on a Cue, an
 // exact index entry, while a transport stream has no index at all and the plan
-// bisects a PCR table built at open and then scans forward for the nearest
-// random access point at or before the target. The scrub therefore lands
+// looks for the place by its clock and then reads to the target for the last
+// random access point before it. The scrub therefore lands
 // within one GOP of the requested position rather than on it. A PES header
 // carries an explicit DTS, so the preview decode follows the stream's own
 // decode order.

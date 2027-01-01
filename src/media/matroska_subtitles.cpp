@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdio>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -33,10 +34,12 @@ constexpr std::size_t kMaximumSubtitleBlockBytes{64U * 1024U};
 // own u16 size field, so 1 MiB is generous for both while still bounding what a
 // malformed file can make us allocate per Block.
 constexpr std::size_t kMaximumBitmapBlockBytes{1024U * 1024U};
-// Blocks kept of one track. A fading caption is a Block per step, as it is a
-// cue per step.
-constexpr std::size_t kMaximumBlocks{subtitles::kMaximumCues};
-static_assert(kMaximumBlocks == subtitles::kMaximumBitmapCues);
+// Blocks kept of a bitmap track, of which only the places are held. A fading
+// caption is a Block per step; a film of them has some 50,000.
+constexpr std::size_t kMaximumBitmapBlocks{1U << 20U};
+// Payloads held while going back to where an epoch began. A disc fades a
+// caption in some twenty steps, and all but the first are a palette.
+constexpr std::size_t kMaximumStepBytes{16U * 1024U * 1024U};
 
 // Latest block time admitted, ~73 years. Deliberately far below INT64_MAX so
 // that start + duration, and the decoders' later small offsets, cannot
@@ -269,6 +272,30 @@ void inflateWhole([[maybe_unused]] std::vector<std::uint8_t>& bytes,
 #endif
 }
 
+// How the frames of a track are packed: zlib streams, or without their first
+// bytes, or not at all.
+struct Packing {
+  bool packed{false};
+  bool deflated{false};
+  std::vector<std::uint8_t> stripped;
+};
+
+// `read` fills a span from an offset in the file, or returns false. False when
+// the file could not be read. What cannot be unpacked is empty.
+template <typename Read>
+[[nodiscard]] bool readPayload(Read&& read, ByteRange payload,
+                               const Packing& packing, std::size_t maximum,
+                               std::vector<std::uint8_t>& raw) {
+  raw.resize(static_cast<std::size_t>(payload.size));
+  if (!read(payload.offset, std::as_writable_bytes(std::span(raw))))
+    return false;
+  if (packing.packed && packing.deflated)
+    inflateWhole(raw, maximum);
+  else if (packing.packed)
+    raw.insert(raw.begin(), packing.stripped.begin(), packing.stripped.end());
+  return true;
+}
+
 [[nodiscard]] std::string_view characters(Octets data) noexcept {
   const std::string_view text(reinterpret_cast<const char*>(data.data()), data.size());
   return text.substr(0, text.find('\0'));
@@ -388,8 +415,9 @@ struct SubtitleTrackReader::State {
             if (part == kContentCompAlgo)
               algorithm = number(value);
             else if (part == kContentCompSettings)
-              stripped.assign(reinterpret_cast<const std::uint8_t*>(value.data()),
-                              reinterpret_cast<const std::uint8_t*>(value.data()) + value.size());
+              packing.stripped.assign(
+                  reinterpret_cast<const std::uint8_t*>(value.data()),
+                  reinterpret_cast<const std::uint8_t*>(value.data()) + value.size());
           });
       });
     };
@@ -399,19 +427,24 @@ struct SubtitleTrackReader::State {
           forEachChild(data, readEncoding);
       });
     });
-    deflated = algorithm == 0;
-    framesPacked = (scope & 1U) != 0;
+    packing.deflated = algorithm == 0;
+    packing.packed = (scope & 1U) != 0;
 #ifndef __APPLE__
-    if (deflated)
+    if (packing.deflated)
       return false;
 #endif
-    return encodings == 1 && type == 0 && (deflated || algorithm == 3) &&
-           stripped.size() <= kMaximumStrippedBytes;
+    return encodings == 1 && type == 0 && (packing.deflated || algorithm == 3) &&
+           packing.stripped.size() <= kMaximumStrippedBytes;
   }
 
   [[nodiscard]] std::size_t maximumBlockBytes() const noexcept {
     return subtitles::isTextCodec(codec) ? kMaximumSubtitleBlockBytes
                                          : kMaximumBitmapBlockBytes;
+  }
+
+  [[nodiscard]] std::size_t maximumBlocks() const noexcept {
+    return subtitles::isTextCodec(codec) ? subtitles::kMaximumCues
+                                         : kMaximumBitmapBlocks;
   }
 
   [[nodiscard]] std::uint64_t segmentEnd() const noexcept {
@@ -493,7 +526,7 @@ struct SubtitleTrackReader::State {
             relative = number(value);
         });
         if (track == trackNumber && relative &&
-            index.size() <= kMaximumBlocks)
+            index.size() <= maximumBlocks())
           index.push_back({cluster, *relative, 0});
       });
       for (std::size_t i = first; i < index.size(); ++i)
@@ -747,7 +780,7 @@ struct SubtitleTrackReader::State {
       block.payload = frames.front().bytes;
       if (block.payload.size == 0 || block.payload.size > maximumBlockBytes())
         return;
-      if (blocks.size() >= kMaximumBlocks ||
+      if (blocks.size() >= maximumBlocks() ||
           textBytes >= subtitles::kMaximumTotalTextBytes) {
         truncated = true;
         phase = Phase::Done;
@@ -755,7 +788,11 @@ struct SubtitleTrackReader::State {
       }
       if (isText) {
         std::vector<std::uint8_t> raw;
-        if (!readPayload(block, raw)) {
+        // The walk has most payloads in its window already.
+        const auto fromWalk = [&](std::uint64_t at, std::span<std::byte> into) {
+          return walkThrough->copy(at, into);
+        };
+        if (!readPayload(fromWalk, block.payload, packing, maximumBlockBytes(), raw)) {
           return failToRead();
         }
         block.text = subtitles::renderBlockPayload(
@@ -771,20 +808,7 @@ struct SubtitleTrackReader::State {
     }
   }
 
-  [[nodiscard]] bool readPayload(const Block& block, std::vector<std::uint8_t>& raw) {
-    raw.resize(static_cast<std::size_t>(block.payload.size));
-    if (!walkThrough->copy(block.payload.offset,
-                           std::as_writable_bytes(std::span(raw))))
-      return false;
-    if (framesPacked && deflated)
-      inflateWhole(raw, maximumBlockBytes());
-    else if (framesPacked)
-      raw.insert(raw.begin(), stripped.begin(), stripped.end());
-    return true;
-  }
-
-  // The Blocks so far in file order, which decides between equal times and is
-  // the order a PGS decoder needs.
+  // The Blocks so far in file order, which decides between equal times.
   [[nodiscard]] std::vector<const Block*> inFileOrder() const {
     std::vector<const Block*> order;
     order.reserve(blocks.size());
@@ -823,10 +847,7 @@ struct SubtitleTrackReader::State {
   std::uint64_t trackUid{0};
   std::int64_t defaultDurationNanoseconds{0};
   std::string codecPrivate;
-  // Frames are zlib streams, or else lack these first bytes.
-  bool framesPacked{false};
-  bool deflated{false};
-  std::vector<std::uint8_t> stripped;
+  Packing packing;
 
   std::vector<Block> blocks;
   std::size_t textBytes{0};
@@ -946,6 +967,124 @@ SubtitleTrackLoad SubtitleTrackReader::text() noexcept {
   return load;
 }
 
+// ---------------------------------------------------------------------------
+
+struct BitmapTrack::State {
+  struct Place {
+    ByteRange payload;
+    std::int64_t startNanoseconds{0};
+    std::int64_t durationNanoseconds{0};
+  };
+
+  // Applies Block `block` to the decoder, and first whatever it builds on: the
+  // Blocks back to the one that began its epoch, or to the one applied last.
+  [[nodiscard]] bool follow(std::size_t block, std::vector<std::uint8_t> payload) {
+    std::vector<std::vector<std::uint8_t>> steps;
+    std::size_t held = 0;
+    std::size_t at = block;
+    for (;;) {
+      const auto composition = subtitles::pgs::compositionOf(payload);
+      held += payload.size() + sizeof payload;
+      steps.push_back(std::move(payload));
+      if (at == 0 || held > kMaximumStepBytes ||
+          (composition && composition->state != subtitles::pgs::CompositionState::Normal)) {
+        decoder = {};
+        break;
+      }
+      --at;
+      if (at == applied)
+        break;
+      if (!read(at, payload))
+        return false;
+    }
+    applied.reset();
+    for (; !steps.empty(); steps.pop_back())
+      (void)decoder.apply(steps.back());
+    applied = block;
+    return true;
+  }
+
+  [[nodiscard]] bool read(std::size_t block, std::vector<std::uint8_t>& payload) {
+    const auto fromFile = [&](std::uint64_t at, std::span<std::byte> into) {
+      return window->readAt(at, into);
+    };
+    return readPayload(fromFile, places[block].payload, packing,
+                       kMaximumBitmapBlockBytes, payload);
+  }
+
+  // Null for a file that the caller keeps.
+  OpenedFile opened;
+  std::optional<WindowedReader> window;
+  Packing packing;
+  // Set for VobSub, where every Block stands alone.
+  std::optional<subtitles::vobsub::IdxMetadata> idx;
+  // By time.
+  std::vector<Place> places;
+
+  std::mutex mutex;
+  subtitles::pgs::Decoder decoder;
+  // The Block whose state the decoder is in.
+  std::optional<std::size_t> applied;
+};
+
+BitmapTrack::BitmapTrack(std::unique_ptr<State> state) : state_(std::move(state)) {}
+BitmapTrack::~BitmapTrack() = default;
+
+std::size_t BitmapTrack::size() const noexcept { return state_->places.size(); }
+
+std::int64_t BitmapTrack::startOf(std::size_t block) const noexcept {
+  return state_->places[block].startNanoseconds;
+}
+
+std::optional<std::size_t> BitmapTrack::at(std::int64_t nanoseconds) const noexcept {
+  const auto& places = state_->places;
+  const auto after = std::upper_bound(
+      places.begin(), places.end(), nanoseconds,
+      [](std::int64_t time, const State::Place& place) {
+        return time < place.startNanoseconds;
+      });
+  if (after == places.begin())
+    return std::nullopt;
+  return static_cast<std::size_t>(after - places.begin()) - 1;
+}
+
+std::optional<subtitles::BitmapPicture> BitmapTrack::picture(std::size_t block) noexcept {
+  State& state = *state_;
+  const State::Place& place = state.places[block];
+  subtitles::BitmapPicture picture;
+  try {
+    const std::lock_guard lock(state.mutex);
+    std::vector<std::uint8_t> payload;
+    if ((state.opened.file && !state.opened.file->unchanged()) || !state.read(block, payload))
+      return std::nullopt;
+    if (state.idx) {
+      picture = subtitles::vobsub::decodePicture(payload, *state.idx, place.startNanoseconds,
+                                                 place.durationNanoseconds);
+    } else {
+      // Most Blocks either begin an epoch or take the caption away.
+      const auto composition = subtitles::pgs::compositionOf(payload);
+      if (!composition || !composition->objects.empty()) {
+        if (state.applied != block && !state.follow(block, std::move(payload)))
+          return std::nullopt;
+        picture = state.decoder.picture();
+      }
+      picture.startNanoseconds = place.startNanoseconds;
+    }
+  } catch (...) {
+    // Too little memory for it: a caption is lost, not the track.
+    picture = {};
+    picture.startNanoseconds = place.startNanoseconds;
+  }
+  // A final caption that nothing takes away still has an honest lifetime.
+  const std::int64_t end =
+      block + 1 < state.places.size()
+          ? state.places[block + 1].startNanoseconds
+          : place.startNanoseconds + place.durationNanoseconds +
+                subtitles::kMaximumBitmapCueDurationNanoseconds;
+  picture.endNanoseconds = std::min(picture.endNanoseconds, end);
+  return picture;
+}
+
 BitmapSubtitleTrackLoad SubtitleTrackReader::bitmaps(
     subtitles::BitmapCodec codec) noexcept {
   State& state = *state_;
@@ -954,47 +1093,29 @@ BitmapSubtitleTrackLoad SubtitleTrackReader::bitmaps(
   load.ok = !load.cancelled && state.error == nullptr;
   if (state.error != nullptr)
     load.error = state.error;
+  load.truncated = state.truncated;
   load.unchanged = !std::exchange(state.changed, false);
-  if (!load.ok || load.unchanged) {
-    load.content.truncated = state.truncated;
+  if (!load.ok || load.unchanged)
     return load;
-  }
-  const auto refuse = [&load](const char* reason) {
-    load = {};
-    load.error = reason;
-    return load;
-  };
   try {
-    subtitles::pgs::TrackDecoder pgs;
-    subtitles::vobsub::TrackDecoder vobsub(state.codecPrivate);
-    const bool isPgs = codec == subtitles::BitmapCodec::HdmvPgs;
-    std::int64_t lastEnd = 0;
-    std::vector<std::uint8_t> raw;
-    for (const State::Block* block : state.inFileOrder()) {
-      if (!state.readPayload(*block, raw))
-        return refuse("the subtitle track could not be read");
-      lastEnd = block->startNanoseconds + block->durationNanoseconds;
-      // A malformed display set is skipped, not fatal: losing one caption
-      // beats losing the track. VobSub receives the duration as a hint; PGS
-      // has no use for it.
-      if (isPgs)
-        (void)pgs.appendBlock(raw, block->startNanoseconds, state.cancellation);
-      else
-        (void)vobsub.appendBlock(raw, block->startNanoseconds, block->durationNanoseconds);
-      if (state.cancellation.cancelled()) {
-        load = {};
-        load.cancelled = true;
-        return load;
-      }
-    }
-    // Close anything still open a beat after the last Block that was read, so a
-    // final caption with no clear still has an honest lifetime.
-    const std::int64_t end =
-        lastEnd > 0 ? lastEnd + subtitles::kMaximumBitmapCueDurationNanoseconds : 0;
-    load.content = isPgs ? pgs.finish(end) : vobsub.finish(end);
-    load.content.truncated |= state.truncated;
+    auto track = std::make_unique<BitmapTrack::State>();
+    track->opened = state.opened;
+    track->window.emplace(*state.file);
+    track->packing = state.packing;
+    if (codec == subtitles::BitmapCodec::VobSub)
+      (void)subtitles::vobsub::parseIdxMetadata(state.codecPrivate, &track->idx.emplace(), nullptr);
+    track->places.reserve(state.blocks.size());
+    for (const State::Block* block : state.inFileOrder())
+      track->places.push_back(
+          {block->payload, block->startNanoseconds, block->durationNanoseconds});
+    std::stable_sort(track->places.begin(), track->places.end(),
+                     [](const auto& a, const auto& b) {
+                       return a.startNanoseconds < b.startNanoseconds;
+                     });
+    load.track.reset(new BitmapTrack(std::move(track)));
   } catch (...) {
-    return refuse("out of memory while decoding the subtitle track");
+    load = {};
+    load.error = "out of memory while reading the subtitle track";
   }
   return load;
 }
@@ -1016,21 +1137,6 @@ template <class File>
   return reader.text();
 }
 
-template <class File>
-[[nodiscard]] BitmapSubtitleTrackLoad loadBitmaps(
-    File& file, std::uint64_t trackNumber, subtitles::BitmapCodec codec,
-    CancellationToken cancellation) {
-  if (trackNumber == 0 || !subtitles::isBitmapCodec(codec)) {
-    BitmapSubtitleTrackLoad load;
-    load.error = "no readable subtitle track was requested";
-    return load;
-  }
-  SubtitleTrackReader reader(file, trackNumber, TextCodec::Unknown, 0, cancellation);
-  while (reader.readMore(std::chrono::nanoseconds::max())) {
-  }
-  return reader.bitmaps(codec);
-}
-
 }  // namespace
 
 SubtitleTrackLoad loadMatroskaSubtitleTrack(const std::filesystem::path& path,
@@ -1045,18 +1151,6 @@ SubtitleTrackLoad loadMatroskaSubtitleTrack(SeekableByteReader& file,
                                             subtitles::TextCodec codec,
                                             CancellationToken cancellation) noexcept {
   return loadText(file, trackNumber, codec, cancellation);
-}
-
-BitmapSubtitleTrackLoad loadMatroskaBitmapSubtitleTrack(
-    const std::filesystem::path& path, std::uint64_t trackNumber,
-    subtitles::BitmapCodec codec, CancellationToken cancellation) noexcept {
-  return loadBitmaps(path, trackNumber, codec, cancellation);
-}
-
-BitmapSubtitleTrackLoad loadMatroskaBitmapSubtitleTrack(
-    SeekableByteReader& file, std::uint64_t trackNumber,
-    subtitles::BitmapCodec codec, CancellationToken cancellation) noexcept {
-  return loadBitmaps(file, trackNumber, codec, cancellation);
 }
 
 namespace {

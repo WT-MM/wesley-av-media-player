@@ -136,4 +136,10 @@ bool StableFileReader::unchanged() const noexcept {
   return now && (*now == identity_ || (mayGrow_ && now->grownFrom(identity_)));
 }
 
+bool StableFileReader::intact() const noexcept {
+  const std::optional<FileIdentity> now = FileIdentity::of(descriptor_);
+  return now && (*now == identity_ ||
+                 (now->size > identity_.size && now->grownFrom(identity_)));
+}
+
 }  // namespace wam::media

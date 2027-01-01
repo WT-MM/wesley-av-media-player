@@ -114,7 +114,6 @@ struct MpegTsMediaSource::Impl final
 
   // Reset-not-freed workspaces. `readNext` allocates only when a payload is
   // larger than everything before it in this generation.
-  std::vector<std::byte> payloadWorkspace;
   std::vector<std::byte> audioWorkspace;
   MpegTsAudioFrameLayout audioLayout;
   media::codec::AacImplicitSbrCheck aacSbrCheck;
@@ -144,26 +143,14 @@ struct MpegTsMediaSource::Impl final
     MpegTsCompressedSample raw = first;
     while (true) {
       std::size_t carried = audioCarry.size();
-      if (raw.payloadBytes == 0 ||
-          raw.payloadBytes > limits.maximumAudioSampleBytes) {
+      if (raw.bytes.empty() ||
+          raw.bytes.size() > limits.maximumAudioSampleBytes) {
         assignError(error, "mpeg-ts sample exceeds native memory bounds");
         return false;
       }
-      audioWorkspace.resize(carried + raw.payloadBytes);
-      std::copy(audioCarry.begin(), audioCarry.end(), audioWorkspace.begin());
-      media::MediaRefusalClass copyError = media::MediaRefusalClass::None;
-      if (!assetContext->asset()->copyAccessUnit(
-              raw, std::span(audioWorkspace).subspan(carried), cancellation(),
-              &copyError)) {
-        if (copyError == media::MediaRefusalClass::Cancelled) {
-          publishCancellation(generation);
-          assignError(error, "mpeg-ts payload copy was cancelled");
-        } else if (error != nullptr) {
-          *error = media::refusalMessage("mpeg-ts payload gather failed",
-                                         copyError);
-        }
-        return false;
-      }
+      audioWorkspace.assign(audioCarry.begin(), audioCarry.end());
+      audioWorkspace.insert(audioWorkspace.end(), raw.bytes.begin(),
+                            raw.bytes.end());
       std::span<const std::byte> joined(audioWorkspace);
       bool unanchored = false;
       if (adts && !audioNextFrame) {
@@ -319,8 +306,8 @@ struct MpegTsMediaSource::Impl final
         assignError(error, "mpeg-ts sample has no exact nonnegative timing");
         return std::nullopt;
       }
-      if (raw.payloadBytes == 0 ||
-          raw.payloadBytes > limits.maximumVideoSampleBytes) {
+      if (raw.bytes.empty() ||
+          raw.bytes.size() > limits.maximumVideoSampleBytes) {
         assignError(error, "mpeg-ts sample exceeds native memory bounds");
         return std::nullopt;
       }
@@ -329,13 +316,10 @@ struct MpegTsMediaSource::Impl final
     }
 
     MpegTsSampleBuildInputs inputs;
-    inputs.asset = assetContext->asset().get();
-    inputs.cancellation = cancellation();
     inputs.format = video ? static_cast<CMFormatDescriptionRef>(videoFormat)
                           : static_cast<CMFormatDescriptionRef>(audioFormat);
     inputs.codec = video ? videoCodec : audioCodec;
     inputs.video = video;
-    inputs.workspace = &payloadWorkspace;
     inputs.audioLayout = video ? nullptr : &audioLayout;
     inputs.audioPayload = audioUnits;
     inputs.audioSampleRate = static_cast<std::uint32_t>(audioSampleRate);
@@ -361,10 +345,6 @@ struct MpegTsMediaSource::Impl final
     const MpegTsSampleBuildStatus built =
         buildMpegTsCompressedSampleBuffer(inputs, raw, &owned, error);
     if (built != MpegTsSampleBuildStatus::Built) {
-      if (built == MpegTsSampleBuildStatus::Cancelled) {
-        publishCancellation(generation);
-        assignError(error, "mpeg-ts payload copy was cancelled");
-      }
       return std::nullopt;
     }
 
@@ -438,7 +418,9 @@ struct MpegTsMediaSource::Impl final
     resetAudioFacts();
     audioChannels = 0;
     audioNextFrame.reset();
-    aacSbrCheckArmed = false;
+    if (!this->warm || !aacSbrCheck.ruledOut()) {
+      aacSbrCheckArmed = false;
+    }
     audioCarry.clear();
     audioCodec = MediaCodec::Unknown;
     latmConfig = nullptr;

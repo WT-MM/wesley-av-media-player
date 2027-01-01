@@ -184,13 +184,6 @@ void sweepMpegTs(Random& random) {
     const auto scan = scanAccessUnit(span, codec);
     CHECK(static_cast<std::size_t>(scan.parameterSetOffset) + scan.parameterSetSize <=
           bytes.size());
-    const std::size_t size = annexBToAvccSize(span, codec);
-    std::vector<std::byte> converted(size + 8, std::byte{0xCD});
-    const std::size_t written =
-        annexBToAvcc(span, std::span<std::byte>(converted.data(), size), codec);
-    CHECK(written == 0 || written == size);
-    // Never past the stated size.
-    CHECK(converted[size] == std::byte{0xCD});
   }
   static_cast<void>(scanAccessUnit(span, MediaCodec::Mpeg2Video));
   HevcSpsFacts facts;
@@ -351,20 +344,10 @@ void sweepTextSubtitles(Random& random) {
   }
 }
 
-// F7: bitmap subtitles. Every decoded plane is exactly width * height and
-// every finished cue is consistent, positive and sorted.
-void checkBitmapContent(const subtitles::BitmapSubtitleContent& content) {
-  CHECK(content.cues.size() <= subtitles::kMaximumBitmapCues);
-  std::int64_t previous = INT64_MIN;
-  for (const auto& cue : content.cues) {
-    CHECK(cue.image.consistent() && !cue.image.empty());
-    CHECK(cue.endNanoseconds > cue.startNanoseconds);
-    CHECK(cue.startNanoseconds >= previous);
-    previous = cue.startNanoseconds;
-    std::vector<std::uint32_t> pixels;
-    if (subtitles::expandToBgra(cue.image, &pixels)) {
-      CHECK(pixels.size() == cue.image.indices->size());
-    }
+// F7: bitmap subtitles. Every decoded plane is exactly width * height.
+void checkPicture(const subtitles::BitmapPicture& picture) {
+  for (const auto& part : picture.parts) {
+    CHECK(part.image.consistent() && !part.image.indices.empty());
   }
 }
 
@@ -390,14 +373,13 @@ void sweepBitmapSubtitles(Random& random) {
     if (decodeRunLength(span, width, height, &indices, &error)) {
       CHECK(indices.size() == static_cast<std::size_t>(width) * height);
     }
-    TrackDecoder decoder;
-    std::int64_t time = 0;
+    Decoder decoder;
     for (std::size_t at = 0; at < bytes.size();) {
       const std::size_t count = std::min<std::size_t>(1 + random.below(120), bytes.size() - at);
-      static_cast<void>(decoder.appendBlock(span.subspan(at, count), time += 1'000'000'000));
+      static_cast<void>(decoder.apply(span.subspan(at, count)));
+      checkPicture(decoder.picture());
       at += count;
     }
-    checkBitmapContent(decoder.finish(time + 1'000'000'000));
   }
   {
     using namespace subtitles::vobsub;
@@ -413,16 +395,14 @@ void sweepBitmapSubtitles(Random& random) {
                         &error)) {
       CHECK(indices.size() == static_cast<std::size_t>(width) * height);
     }
-    TrackDecoder decoder(asText(bytes).substr(0, random.below(bytes.size() + 1)));
-    std::int64_t time = 0;
+    static_cast<void>(parseIdxMetadata(asText(bytes).substr(0, random.below(bytes.size() + 1)),
+                                       &metadata, &error));
     for (std::size_t at = 0; at < bytes.size();) {
       const std::size_t count = std::min<std::size_t>(4 + random.below(200), bytes.size() - at);
-      static_cast<void>(decoder.appendBlock(span.subspan(at, count),
-                                            time += 1'000'000'000,
-                                            random.below(2) == 0 ? 0 : 500'000'000));
+      checkPicture(decodePicture(span.subspan(at, count), metadata, 1'000'000'000,
+                                 random.below(2) == 0 ? 0 : 500'000'000));
       at += count;
     }
-    checkBitmapContent(decoder.finish(time + 1'000'000'000));
   }
   // F8: the palette conversion is total over its whole domain (sampled) and
   // opaque black/white land where BT.601 says.

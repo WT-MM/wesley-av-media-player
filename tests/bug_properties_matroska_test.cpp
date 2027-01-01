@@ -1528,6 +1528,59 @@ void aFileWithoutALengthLastsUntilItsLastBlock() {
   });
 }
 
+// After a sound that ends first, silence goes on to the end of the picture. A
+// file with a longer track that does not play ended in silence on a still
+// picture. An end that is stated too early would cut off the last pictures.
+void thePictureAfterAShortSoundEndsWithItsLastOne() {
+  struct Picture { std::int64_t tick; bool key; };
+  // Pictures of 40 ms in a file of 30 seconds, with sound for 21 ms. Each
+  // Cluster begins with its first picture.
+  const auto pictureEnd = [](const std::vector<std::vector<Picture>>& clusters,
+                             std::size_t soundIn = 0) -> std::int64_t {
+    FixtureSpec spec;
+    Bytes info = uintElement(kTimestampScaleId, kTimestampScaleNanoseconds);
+    append(info, doubleElement(kDurationId, 30'000.0));
+    Bytes segment = element(kInfoId, info);
+    append(segment, element(kTracksId, [&] {
+      Bytes tracks = videoTrackEntry(spec);
+      append(tracks, audioTrackEntry(spec));
+      return tracks;
+    }()));
+    std::uint8_t fill = 1;
+    std::int64_t begins = 0;
+    const std::array<std::size_t, 1> size{6};
+    for (const auto& pictures : clusters) {
+      if (!pictures.empty()) begins = pictures.front().tick;
+      Bytes cluster = uintElement(kClusterTimestampId, static_cast<std::uint64_t>(begins));
+      const auto block = [&](std::uint64_t track, std::int64_t tick, bool key) {
+        append(cluster, buildSimpleBlock(track, tick, static_cast<std::int16_t>(tick - begins), key,
+                                         false, false, Lacing::None, size, fill).bytes);
+      };
+      if (&pictures == &clusters[soundIn]) block(spec.audioTrackNumber, begins, true);
+      for (const Picture& picture : pictures) block(spec.videoTrackNumber, picture.tick, picture.key);
+      append(segment, element(kClusterId, cluster));
+    }
+    Bytes file = ebmlHeader();
+    append(file, element(kSegmentId, segment));
+    const PreparedFixture prepared = prepareBytes(std::move(file));
+    if (refused(prepared)) {
+      std::cerr << "  refused: " << prepared.outcome.message << '\n';
+      return -1;
+    }
+    const auto& descriptor = *prepared.asset().descriptor();
+    const MediaTime end = wam::media::findMediaTrack(descriptor, *descriptor.selectedVideo)->duration;
+    return end.value * 1000 / end.timescale;
+  };
+  std::vector<std::vector<Picture>> clusters{{{0, true}, {120, false}}, {{40, false}, {80, false}}};
+  expect(pictureEnd(clusters) == 160, "the last picture shown may be in an earlier Cluster than the last one");
+  clusters.resize(7);
+  expect(pictureEnd(clusters) == 160, "a track that goes on alone does not make the picture longer");
+  expect(pictureEnd({{{0, true}, {40, false}}, {{80, true}, {160, false}, {120, false}}}) == 200,
+         "the picture ends after its last key frame");
+  clusters.resize(200);
+  expect(pictureEnd(clusters, 199) == 30'000, "a picture that ended long ago is not looked for through the whole file");
+}
+
 // M-24 (2c2854c, B017): an AC-3/E-AC-3 track that states no CodecDelay
 // (mkvmerge) was refused because CodecDelay had to equal the decoder's
 // 256-frame delay. Rule: any CodecDelay of d <= 256 frames, or none, is
@@ -1880,6 +1933,7 @@ int main(int argc, char** argv) {
   aFileWithoutALengthLastsUntilItsLastBlock();
   aCutFileIsTheSameUpToItsLastWholeBlock();
   aGrowingFilePlaysToTheEndItHad();
+  thePictureAfterAShortSoundEndsWithItsLastOne();
   segmentDirectoryMatchesTheWholeDocumentParse();
   openCostDoesNotGrowWithBlocks();
   fixtureSizesRoundTripAtTheirShortestWidth();

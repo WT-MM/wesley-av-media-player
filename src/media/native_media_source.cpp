@@ -975,7 +975,8 @@ bool validateMediaSample(const MediaSample& sample,
   case MediaSampleKind::EncodedVideo:
     if (track->kind != MediaTrackKind::Video || sample.sampleCount != 1 ||
         !sample.payload || sample.payload.byteSize() == 0 ||
-        sample.payload.byteSize() > effective.maximumVideoSampleBytes) {
+        sample.payload.byteSize() > effective.maximumVideoSampleBytes ||
+        (sample.neverShown && !sample.decodeOnly)) {
       assignError(error, "encoded video sample exceeds its stream contract");
       return false;
     }

@@ -11,6 +11,7 @@
 #include "media/audio_track_admission.hpp"
 #include "native_audio_admission.hpp"
 #include "media/mjpeg_admission.hpp"
+#include "avfoundation_cursor_reader.hpp"
 #include "avfoundation_media_source.hpp"
 #include "avfoundation_media_support.hpp"
 
@@ -568,8 +569,8 @@ constexpr double kMaximumStagedAudioSeconds = 0.256;
 }
 
 // CoreMedia cannot see IMPLICIT SBR (an AAC-LC configuration at the core
-// rate): it reports and decodes the LC core. The admission head's first access
-// units are checked instead (AacImplicitSbrCheck).
+// rate): it reports and decodes the LC core. The first access units of the open
+// are checked instead (AacImplicitSbrCheck); SBR is in every unit or in none.
 [[nodiscard]] const char* implicitSbrRefusal(CMSampleBufferRef sample,
                                              std::uint32_t coreRate,
                                              std::uint32_t channels) {
@@ -1698,6 +1699,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
       AVAssetTrack* videoTrack = nil;
       AVAssetTrack* audioTrack = nil;
       CMTime assetDuration = kCMTimeInvalid;
+      std::shared_ptr<media::StableFileReader> file;
 
       if (assetContext != nullptr) {
         descriptor = assetContext->descriptor();
@@ -1717,6 +1719,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
         }
         aac_timeline_ = handles.aacTimeline;
         mp3_gapless_ = handles.mp3Gapless;
+        file = handles.file;
         asset = (__bridge AVURLAsset*)(
             const_cast<void*>(handles.asset));
         videoTrack = (__bridge AVAssetTrack*)(
@@ -2003,13 +2006,14 @@ class ProductionGeneration final : public AVFoundationGeneration {
           return result;
         }
         descriptor = std::move(mutableDescriptor);
+        file = media::StableFileReader::open(request_.path);
         assetContext = adoptPreparedAVFoundationAssetContext(
             request_.path, request_.options, descriptor,
             AVFoundationAssetContextNativeHandles{
                 (__bridge const void*)asset,
                 (__bridge const void*)videoTrack,
                 (__bridge const void*)audioTrack, aac_timeline_,
-                mp3_gapless_},
+                mp3_gapless_, file},
             metadataLoads);
         if (assetContext == nullptr) {
           result.error =
@@ -2057,6 +2061,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
         // earlier decode start D makes [D, A) the discarded priming window.
         // KeyFrame keeps its strict A = D = RAP rule and is left untouched.
         CMTime searchStart = *target;
+        std::optional<std::size_t> firstPacket;
         if (request_.seekMode == media::MediaSeekMode::Accurate &&
             descriptor->selectedAudio) {
           const std::optional<AudioPrimingPlan> priming =
@@ -2087,14 +2092,35 @@ class ProductionGeneration final : public AVFoundationGeneration {
             const auto shiftFrame = media::exactAudioFrameIndex({shift->value,shift->timescale},aac_timeline_->rate());
             if (!shiftFrame) { result.error="AacSeekEditUnrepresentable"; return result; }
             const auto index = aac_timeline_->indexAtFrame(*targetFrame-*shiftFrame);
-            const auto packet = aac_timeline_->packet(index > media::kAacSeekBackoffPackets ? index-media::kAacSeekBackoffPackets : 0);
+            const auto primed = index > media::kAacSeekBackoffPackets ? index-media::kAacSeekBackoffPackets : 0;
+            const auto packet = aac_timeline_->packet(primed);
             const auto packetFloor = CMTimeMake(std::max<std::int64_t>(0,packet.start+*shiftFrame),aac_timeline_->rate());
             if (CMTimeCompare(packetFloor,searchStart)<0) searchStart=packetFloor;
+            // By packet, not by time: movie time stops at zero, and the packets
+            // that prime the movie's first sound lie before it.
+            const auto floorFrame = media::exactAudioFrameIndex(priming->searchFloor,aac_timeline_->rate());
+            if (floorFrame) firstPacket = std::min(primed, aac_timeline_->indexAtFrame(*floorFrame-*shiftFrame));
           }
           audio_playout_proof_ceiling_ = priming->proofCeiling;
         }
+        // An asset reader has one range for both tracks, so its pictures start
+        // from the audio's priming. Cursors start each track where it must.
         decodeStart = videoTrack == nil ? searchStart
-                                        : fullSyncStart(videoTrack, searchStart);
+                      : startCursors(videoTrack, audioTrack, *target, firstPacket, file)
+                          ? *cursor_start_
+                          : fullSyncStart(videoTrack, searchStart);
+        if (cursor_start_ && request_.assetContext == nullptr && audioTrack != nil &&
+            startsAtOrigin() && descriptor->inventory.audio == 1) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+          const auto edits = audioMovieTimelineFactsFor(audioTrack.segments);
+#pragma clang diagnostic pop
+          if (!edits || !readerKeepsPriming(audioTrack, *edits)) {
+            result.status = AVFoundationGenerationStatus::Unsupported;
+            result.error = kPrimingOmitted;
+            return result;
+          }
+        }
         if (!CMTIME_IS_NUMERIC(decodeStart)) {
           result.status = AVFoundationGenerationStatus::Unsupported;
           result.error = "AVFoundation could not locate a bounded sync start";
@@ -2103,7 +2129,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
         const CMTime located = decodeStart;
         decodeStart = syncStartWithinTimelineWindow(decodeStart,
                                                     *request_.target);
-        if (CMTimeCompare(located, decodeStart) > 0) {
+        if (!cursor_start_ && CMTimeCompare(located, decodeStart) > 0) {
           video_origin_ = located;
         }
 
@@ -2144,6 +2170,16 @@ class ProductionGeneration final : public AVFoundationGeneration {
           return result;
         }
         video_movie_shift_ = edits->shift;
+        if (request_.target) {
+          const CMTime target = CMTimeMake(request_.target->value, request_.target->timescale);
+          const AVSampleCursor* covering = [videoTrack makeSampleCursorWithPresentationTimeStamp:
+              CMTimeSubtract(target, video_movie_shift_)];
+          const auto start = covering ? restatedOnMovieTimeline(
+              covering.presentationTimeStamp, video_movie_shift_) : std::nullopt;
+          if (start && CMTimeCompare(*start, target) <= 0) {
+            result.coveringStart = exactMediaTime(*start);
+          }
+        }
       }
       audio_movie_shift_ = kCMTimeZero;
       audio_media_start_ = kCMTimeZero;
@@ -2308,84 +2344,28 @@ class ProductionGeneration final : public AVFoundationGeneration {
               static_cast<std::size_t>(currentAudioFormats.count), *descriptor,
               limits,
               [&] {
-                noteAVFoundationAssetContextReaderCreationAttempt(
-                    *assetContext);
+                if (!cursor_start_) {
+                  noteAVFoundationAssetContextReaderCreationAttempt(*assetContext);
+                }
               },
               &result.error)) {
         result.status = AVFoundationGenerationStatus::Unsupported;
         return result;
       }
 
-      NSError* readerError = nil;
-      AVAssetReader* reader =
-          [[AVAssetReader alloc] initWithAsset:asset error:&readerError];
-      if (reader == nil) {
-        result.error = describeNSError(readerError,
-                                       "AVAssetReader creation failed");
+      if (!cursor_start_ && !startReader(asset, videoTrack, audioTrack, assetDuration,
+                                         decodeStart, &result)) {
         return result;
-      }
-      AVAssetReaderTrackOutput* videoOutput = nil;
-      AVAssetReaderTrackOutput* audioOutput = nil;
-      if (videoTrack != nil &&
-          !addOutput(reader, videoTrack, &videoOutput, &result.error)) {
-        result.status = AVFoundationGenerationStatus::Unsupported;
-        return result;
-      }
-      if (audioTrack != nil &&
-          !addOutput(reader, audioTrack, &audioOutput, &result.error)) {
-        result.status = AVFoundationGenerationStatus::Unsupported;
-        return result;
-      }
-      if (request_.target) {
-        CMTime readerEnd = assetDuration;
-        // Compressed audio timestamps retain the priming edit. Its reader
-        // extent must reach the media tail; publication remains movie-trimmed.
-        if (audioTrack != nil &&
-            CMTimeCompare(audio_movie_shift_, kCMTimeZero) < 0) {
-          readerEnd = CMTimeSubtract(readerEnd, audio_movie_shift_);
-        }
-        if (aac_timeline_) {
-          const auto last = aac_timeline_->lastStamp();
-          const CMTime mediaEnd = CMTimeAdd(
-              CMTimeMake(last.value, last.timescale),
-              CMTimeMake(media::codec::kAacLcSamplesPerAccessUnit, aac_timeline_->rate()));
-          // Cover the full packet on both timelines: a leading empty edit
-          // delays it in the movie, and a priming trim leaves its media end later.
-          const CMTime movieEnd = CMTimeAdd(mediaEnd, audio_movie_shift_);
-          readerEnd = CMTimeMaximum(readerEnd, CMTimeMaximum(mediaEnd, movieEnd));
-        }
-        const auto range = exactReaderTimeRangeFacts(readerEnd, decodeStart);
-        if (!range) {
-          result.status = AVFoundationGenerationStatus::Unsupported;
-          result.error = "native reader range is not exactly representable";
-          return result;
-        }
-        reader.timeRange = *range;
       }
       if (cancelled_.load(std::memory_order_acquire)) {
-        result.status = AVFoundationGenerationStatus::Cancelled;
-        return result;
-      }
-      // cancelReading can take a fresh reader out of the Unknown state,
-      // after which startReading throws. Publish only a started reader.
-      if (![reader startReading]) {
-        result.error = describeNSError(reader.error,
-                                       "AVAssetReader could not start");
-        return result;
-      }
-      {
-        std::lock_guard lock(objects_mutex_);
-        reader_ = reader;
-        video_output_ = videoOutput;
-        audio_output_ = audioOutput;
-      }
-      if (cancelled_.load(std::memory_order_acquire)) {
-        // The cancellation worker may have already looked for the reader.
+        // The cancellation worker may have already looked for the readers.
         cancel();
         result.status = AVFoundationGenerationStatus::Cancelled;
         return result;
       }
-      noteAVFoundationAssetContextReaderStarted(*assetContext);
+      if (!cursor_start_) {
+        noteAVFoundationAssetContextReaderStarted(*assetContext);
+      }
       result.status = AVFoundationGenerationStatus::Ready;
       result.actualDecodeStart = *exactStart;
       result.descriptor = std::move(descriptor);
@@ -2400,7 +2380,8 @@ class ProductionGeneration final : public AVFoundationGeneration {
 
   [[nodiscard]] AVFoundationCopiedSample
   copyNextVideoSample() override {
-    AVFoundationCopiedSample copied = copyNext(video_output_);
+    AVFoundationCopiedSample copied =
+        video_cursor_ ? video_cursor_->next() : copyNext(video_output_);
     bool keyFrame = true;
     // A start clamped up to the video origin reads from the target, so the
     // reader also returns any non-sync access unit decoded before the first
@@ -2463,7 +2444,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
       CFRelease(copied.sample);
       copied.sample = nullptr;
       copied.status = AVFoundationSampleReadStatus::Failed;
-      copied.error = "AacEditedReaderOriginUnproven: reader omitted required priming packets";
+      copied.error = kPrimingOmitted;
       return copied;
     }
     provedImmediatePlayoutOnFirstUnit(copied.sample);
@@ -2489,6 +2470,11 @@ class ProductionGeneration final : public AVFoundationGeneration {
           if (!reader_cancellation_issued_ && reader_ != nil) {
             reader = reader_;
             reader_cancellation_issued_ = true;
+          }
+          for (auto* cursor : {video_cursor_.get(), audio_cursor_.get()}) {
+            if (cursor != nullptr) {
+              cursor->cancel();
+            }
           }
         }
         [loadingAsset cancelLoading];
@@ -2603,6 +2589,30 @@ class ProductionGeneration final : public AVFoundationGeneration {
                : nullptr;
   }
 
+  static constexpr const char* kPrimingOmitted =
+      "AacEditedReaderOriginUnproven: reader omitted required priming packets";
+
+  [[nodiscard]] static bool readerKeepsPriming(AVAssetTrack* track,
+                                               const AudioMovieTimelineFacts& edits) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    AVAssetReader* reader = [AVAssetReader assetReaderWithAsset:track.asset error:nil];
+#pragma clang diagnostic pop
+    AVAssetReaderTrackOutput* output =
+        [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:track outputSettings:nil];
+    if (reader == nil || ![reader canAddOutput:output]) {
+      return false;
+    }
+    [reader addOutput:output];
+    const ScopedSampleBuffer first(
+        [reader startReading] ? [output copyNextSampleBuffer] : nullptr);
+    const bool kept = first.get() != nullptr &&
+        CMTimeCompare(CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(first.get()), edits.shift),
+                      edits.mediaStart) <= 0;
+    [reader cancelReading];
+    return kept;
+  }
+
   [[nodiscard]] std::optional<MediaTrackDescriptor> describeAudio(
       AVAssetTrack* track, MediaTrackId id, const MediaSourceLimits& limits,
       bool onlyAudioTrack, std::string* error) {
@@ -2686,32 +2696,13 @@ class ProductionGeneration final : public AVFoundationGeneration {
       }
       // Some edits make AVAssetReader silently omit priming units; such an
       // asset must choose the exact demux route at OPEN. An open at the origin
-      // proves this on its own first sample (copyNextAudioSample). Another
-      // target needs a reader of its own for it, and so does a file with
-      // several audio tracks, where the next one is tried on a refusal.
-      if (!startsAtOrigin() || !onlyAudioTrack) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        NSError* originError = nil;
-        AVAssetReader* originReader = [AVAssetReader assetReaderWithAsset:track.asset error:&originError];
-#pragma clang diagnostic pop
-        AVAssetReaderTrackOutput* originOutput = [AVAssetReaderTrackOutput
-            assetReaderTrackOutputWithTrack:track outputSettings:nil];
-        if (!originReader || ![originReader canAddOutput:originOutput]) {
-          assignError(error, "AacEditedReaderOriginUnproven");
-          return std::nullopt;
-        }
-        [originReader addOutput:originOutput];
-        const bool reading = [originReader startReading];
-        CMSampleBufferRef first = reading ? [originOutput copyNextSampleBuffer] : nullptr;
-        const bool originProved = first &&
-            CMTimeCompare(CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(first),edits->shift),edits->mediaStart) <= 0;
-        if (first) CFRelease(first);
-        [originReader cancelReading];
-        if (!originProved) {
-          assignError(error, "AacEditedReaderOriginUnproven: reader omitted required priming packets");
-          return std::nullopt;
-        }
+      // proves this on its own first sample (copyNextAudioSample), or beside
+      // its cursors (start). Another target needs a reader of its own for it,
+      // and so does a file with several audio tracks, where the next one is
+      // tried on a refusal.
+      if ((!startsAtOrigin() || !onlyAudioTrack) && !readerKeepsPriming(track, *edits)) {
+        assignError(error, kPrimingOmitted);
+        return std::nullopt;
       }
       const auto shift = audioFrameAlignedEditTime(edits->shift,rate);
       const auto shiftFrames = shift ? media::exactAudioFrameIndex({shift->value,shift->timescale},rate) : std::nullopt;
@@ -2736,6 +2727,131 @@ class ProductionGeneration final : public AVFoundationGeneration {
       return std::nullopt;
     }
     return result;
+  }
+
+  // Publishes a started reader for the selected tracks, or the refusal.
+  [[nodiscard]] bool startReader(AVURLAsset* asset, AVAssetTrack* videoTrack,
+                                 AVAssetTrack* audioTrack, CMTime assetDuration,
+                                 CMTime decodeStart, AVFoundationGenerationStart* result) {
+    NSError* readerError = nil;
+    AVAssetReader* reader =
+        [[AVAssetReader alloc] initWithAsset:asset error:&readerError];
+    if (reader == nil) {
+      result->error = describeNSError(readerError,
+                                     "AVAssetReader creation failed");
+      return false;
+    }
+    AVAssetReaderTrackOutput* videoOutput = nil;
+    AVAssetReaderTrackOutput* audioOutput = nil;
+    if (videoTrack != nil &&
+        !addOutput(reader, videoTrack, &videoOutput, &result->error)) {
+      result->status = AVFoundationGenerationStatus::Unsupported;
+      return false;
+    }
+    if (audioTrack != nil &&
+        !addOutput(reader, audioTrack, &audioOutput, &result->error)) {
+      result->status = AVFoundationGenerationStatus::Unsupported;
+      return false;
+    }
+    if (request_.target) {
+      CMTime readerEnd = assetDuration;
+      // Compressed audio timestamps retain the priming edit. Its reader
+      // extent must reach the media tail; publication remains movie-trimmed.
+      if (audioTrack != nil &&
+          CMTimeCompare(audio_movie_shift_, kCMTimeZero) < 0) {
+        readerEnd = CMTimeSubtract(readerEnd, audio_movie_shift_);
+      }
+      if (aac_timeline_) {
+        const auto last = aac_timeline_->lastStamp();
+        const CMTime mediaEnd = CMTimeAdd(
+            CMTimeMake(last.value, last.timescale),
+            CMTimeMake(media::codec::kAacLcSamplesPerAccessUnit, aac_timeline_->rate()));
+        // Cover the full packet on both timelines: a leading empty edit
+        // delays it in the movie, and a priming trim leaves its media end later.
+        const CMTime movieEnd = CMTimeAdd(mediaEnd, audio_movie_shift_);
+        readerEnd = CMTimeMaximum(readerEnd, CMTimeMaximum(mediaEnd, movieEnd));
+      }
+      const auto range = exactReaderTimeRangeFacts(readerEnd, decodeStart);
+      if (!range) {
+        result->status = AVFoundationGenerationStatus::Unsupported;
+        result->error = "native reader range is not exactly representable";
+        return false;
+      }
+      reader.timeRange = *range;
+    }
+    if (cancelled_.load(std::memory_order_acquire)) {
+      result->status = AVFoundationGenerationStatus::Cancelled;
+      return false;
+    }
+    // cancelReading can take a fresh reader out of the Unknown state,
+    // after which startReading throws. Publish only a started reader.
+    if (![reader startReading]) {
+      result->error = describeNSError(reader.error,
+                                     "AVAssetReader could not start");
+      return false;
+    }
+    {
+      std::lock_guard lock(objects_mutex_);
+      reader_ = reader;
+      video_output_ = videoOutput;
+      audio_output_ = audioOutput;
+    }
+    return true;
+  }
+
+  // Publishes a cursor reader for each selected track and the time its first
+  // picture is due. False leaves the generation to an asset reader: always for
+  // audio other than AAC, whose batches, packet durations and priming are
+  // proved on what that reader hands out.
+  [[nodiscard]] bool startCursors(AVAssetTrack* videoTrack, AVAssetTrack* audioTrack,
+                                  CMTime target, std::optional<std::size_t> firstPacket,
+                                  const std::shared_ptr<media::StableFileReader>& file) {
+    if (file == nullptr || !file->unchanged() ||
+        request_.seekMode != media::MediaSeekMode::Accurate ||
+        (audioTrack != nil && !firstPacket)) {
+      return false;
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    const auto edit = singleMediaEditMapping(videoTrack.segments);
+    const auto movie = audioMovieTimelineFactsFor(videoTrack.segments);
+    const auto format = [](AVAssetTrack* track) {
+      return (__bridge CMFormatDescriptionRef)track.formatDescriptions.firstObject;
+    };
+#pragma clang diagnostic pop
+    AVSampleCursor* picture = nil;
+    static_cast<void>(fullSyncStart(videoTrack, target, &cancelled_, &picture));
+    // An asset reader leaves out pictures past the edit's end that nothing
+    // needs; where there are any, it decides which.
+    AVSampleCursor* latest =
+        [videoTrack makeSampleCursorWithPresentationTimeStamp:kCMTimePositiveInfinity];
+    if (picture == nil || latest == nil || !edit || !movie ||
+        CMTimeCompare(latest.presentationTimeStamp, CMTimeRangeGetEnd(edit->source)) >= 0) {
+      return false;
+    }
+    auto pictures = AVFoundationCursorReader::create(
+        {picture, format(videoTrack), true, edit->source.start}, file, request_.path);
+    std::unique_ptr<AVFoundationCursorReader> packets;
+    if (audioTrack != nil) {
+      const MediaTime stamp = aac_timeline_->seekStamp(*firstPacket);
+      packets = AVFoundationCursorReader::create(
+          {[audioTrack makeSampleCursorWithPresentationTimeStamp:CMTimeMake(
+                           stamp.value, stamp.timescale)],
+           format(audioTrack)},
+          file, request_.path);
+    }
+    if (pictures == nullptr || (audioTrack != nil && packets == nullptr)) {
+      return false;
+    }
+    const auto start = restatedOnMovieTimeline(picture.presentationTimeStamp, movie->shift);
+    if (!start) {
+      return false;
+    }
+    std::lock_guard lock(objects_mutex_);
+    video_cursor_ = std::move(pictures);
+    audio_cursor_ = std::move(packets);
+    cursor_start_ = start;
+    return true;
   }
 
   [[nodiscard]] bool addOutput(AVAssetReader* reader, AVAssetTrack* track,
@@ -2898,7 +3014,8 @@ class ProductionGeneration final : public AVFoundationGeneration {
     if (audio_recut_) {
       return takeAudioBatchChunk();
     }
-    AVFoundationCopiedSample copied = copyNext(audio_output_);
+    AVFoundationCopiedSample copied =
+        audio_cursor_ ? audio_cursor_->next() : copyNext(audio_output_);
     if (copied.status != AVFoundationSampleReadStatus::Sample ||
         copied.sample == nullptr) {
       return copied;
@@ -3048,6 +3165,10 @@ class ProductionGeneration final : public AVFoundationGeneration {
   // Non-null only during the cold metadata prepare. Once the immutable
   // context is published, cancellation touches readers but never the asset.
   __strong AVURLAsset* loading_asset_{nil};
+  // In place of the reader and its outputs, when they can serve the seek.
+  std::unique_ptr<AVFoundationCursorReader> video_cursor_;
+  std::unique_ptr<AVFoundationCursorReader> audio_cursor_;
+  std::optional<CMTime> cursor_start_;
   __strong AVAssetReader* reader_{nil};
   __strong AVAssetReaderTrackOutput* video_output_{nil};
   __strong AVAssetReaderTrackOutput* audio_output_{nil};
@@ -3369,7 +3490,7 @@ struct AVFoundationMediaSource::Impl final
         }
         continue;
       }
-      if (admission && !video) {
+      if (admission && !video && !warm) {
         const auto* track = media::findMediaTrack(*descriptor, *selected);
         if (track && track->codec == MediaCodec::Aac && track->audio) {
           if (const char* refusal = implicitSbrRefusal(
@@ -3666,6 +3787,7 @@ struct AVFoundationMediaSource::Impl final
       return generationStart(std::move(started));
     }
     installGeneration(started.descriptor, started.assetContext);
+    coveringStart = started.coveringStart;
     if (!stageAdmissionHeads(&started.error)) {
       started.status = isCancelled()
                            ? AVFoundationGenerationStatus::Cancelled
