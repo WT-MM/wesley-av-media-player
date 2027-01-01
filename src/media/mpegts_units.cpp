@@ -381,6 +381,14 @@ void UnitReader::endNal(std::size_t end) noexcept {
   if (nal.size == 0) nals_.pop_back();
 }
 
+bool UnitReader::recovers() const noexcept {
+  constexpr unsigned kSei{6};
+  return codec_ == MediaCodec::H264 && std::ranges::any_of(nals_, [this](const NalRange& nal) {
+           return (std::to_integer<unsigned>(buffer_[nal.offset]) & 0x1FU) == kSei &&
+                  isRecoveryPoint(held().subspan(nal.offset, nal.size));
+         });
+}
+
 // Hands out the first `end` bytes. False if they are not a unit to hand out.
 bool UnitReader::give(std::size_t end, Unit& unit) {
   given_ = end;
@@ -391,8 +399,10 @@ bool UnitReader::give(std::size_t end, Unit& unit) {
   unit = {unitPts_, unitDts_, pesOffset_, pesSkip_, randomAccess_, false, bytes, {}};
   if (cutsPictures()) {
     const unsigned needed = codec_ == MediaCodec::Hevc ? 0b111U : 0b11U;
+    const bool sets = parameterSets_ == needed;
+    intra_ = intra_ || (sets && recovers());
     unit.keyFrame |= intra_;
-    unit.cold = intra_ && parameterSets_ == needed;
+    unit.cold = intra_ && sets;
     unit.nals = nals_;
     return !nals_.empty();
   }

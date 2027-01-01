@@ -27,6 +27,7 @@ inline constexpr const char* kBreaks[]{
     "after lost sync the next 0x47 is believed",
     "the decode time is the presentation time",
     "a length prefix is one too big",
+    "only IDR pictures of H.264 are cold",
 };
 
 struct Packet {
@@ -261,12 +262,20 @@ class Reference {
       claimed[home] = true;
       bool sets[3]{};
       bool intra = false;
+      bool recovery = false;
       for (const Nal& nal : nals) {
         if (nal.start < from || nal.start >= to) continue;
         const unsigned type = hevc ? byte(nal.payload) >> 1U & 0x3FU : byte(nal.payload) & 0x1FU;
         if (hevc ? type >= 32 && type <= 34 : type == 7 || type == 8) sets[hevc ? type - 32 : type - 7] = true;
         if (!hevc) sets[2] = true;
         intra |= hevc ? type >= 16 && type <= 23 : type == 5;
+        // A message of type 6 whose first bit is a one. No message here has an
+        // escaped byte, and none is longer than 254 bytes.
+        if (!hevc && type == 6) {
+          for (std::size_t at = nal.payload + 1; at + 2 < std::min(nal.end, to); at += 2 + byte(at + 1)) {
+            if (byte(at) == 6) recovery = byte(at + 2) >= 0x80;
+          }
+        }
         std::size_t end = std::min(nal.end, to);
         while (end > nal.payload && byte(end - 1) == 0 && broken_ != 11) --end;
         if (end == nal.payload) continue;
@@ -275,6 +284,7 @@ class Reference {
         unit.bytes.insert(unit.bytes.end(), stream.begin() + static_cast<std::ptrdiff_t>(nal.payload),
                           stream.begin() + static_cast<std::ptrdiff_t>(end));
       }
+      intra |= recovery && sets[0] && sets[1] && broken_ != 15;
       unit.key |= intra;
       unit.cold = intra && ((sets[0] && sets[1] && sets[2]) || broken_ == 9);
       if (certain && !unit.bytes.empty()) units.push_back(std::move(unit));

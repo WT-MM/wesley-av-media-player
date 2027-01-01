@@ -1,10 +1,11 @@
 // Every picture of a file, reached by a seek, has the pixels it has when the
 // file is decoded from its start without a break. One source and one decoder
 // serve all seeks, in an order that jumps about the file, so nothing an
-// earlier seek left behind may show. Takes any number of MP4 or MOV files.
+// earlier seek left behind may show. Takes any number of files, and reads each
+// with the source that the app reads it with.
 #include "bounded_frame_queue.hpp"
-#include "platform/macos/avfoundation_media_source.hpp"
 #include "platform/macos/core_media_time.hpp"
+#include "platform/macos/routed_media_source.hpp"
 #include "platform/macos/video_decode_lane.hpp"
 #include "support/expect.hpp"
 
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -57,8 +59,8 @@ class Player {
   explicit Player(const char* path) {
     MediaSourceOpenOptions options;
     options.selection.requireVideo = true;
-    REQUIRE(source.armOperation(1));
-    auto opened = source.openLocalFile(path, options, 1);
+    REQUIRE(source->armOperation(1));
+    auto opened = source->openLocalFile(path, options, 1);
     REQUIRE_DETAIL(opened.status == MediaSourceOpenStatus::Ready, opened.error);
     descriptor = opened.descriptor;
     std::string error;
@@ -68,8 +70,8 @@ class Player {
   }
 
   void seek(MediaTime target) {
-    REQUIRE(source.armOperation(++generation));
-    const auto sought = source.seek({generation, target, MediaSeekMode::Accurate});
+    REQUIRE(source->armOperation(++generation));
+    const auto sought = source->seek({generation, target, MediaSeekMode::Accurate});
     REQUIRE_DETAIL(sought.accepted, sought.error);
     decoder.flush(generation);
   }
@@ -101,7 +103,7 @@ class Player {
       }
     };
     for (;;) {
-      auto read = source.readNext(generation);
+      auto read = source->readNext(generation);
       if (const auto* failed = std::get_if<MediaSourceFailure>(&read)) REQUIRE_DETAIL(false, failed->error);
       if (std::holds_alternative<MediaSourceExhausted>(read)) break;
       const auto* sample = std::get_if<MediaSample>(&read);
@@ -124,7 +126,7 @@ class Player {
     static_cast<void>(drain(true));
   }
 
-  AVFoundationMediaSource source;
+  std::unique_ptr<MediaSource> source{createRoutedMediaSource()};
   std::shared_ptr<const MediaSourceDescriptor> descriptor;
   wam::test::BoundedFrameQueue queue{2, 1};
   VideoDecodeLane decoder;

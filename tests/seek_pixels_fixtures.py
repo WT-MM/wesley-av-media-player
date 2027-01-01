@@ -25,6 +25,13 @@ make('h264-no-idr.mp4', '-ss', '1.5', '-i', str(root / 'h264-open.mp4'), '-c', '
 make('hevc-cra.mp4', *SOURCE, *X265, f'{GOP}:bframes=3:open-gop=1:log-level=none')
 make('hevc-idr10.mp4', *SOURCE, '-pix_fmt', 'yuv420p10le', *X265, f'{GOP}:bframes=3:open-gop=0:log-level=none')
 
+# A transport stream has no table of key frames: the pictures themselves must say
+# where a seek can start. All but the first here start at no IDR picture.
+make('h264-open.ts', *SOURCE, *X264, f'{GOP}:bframes=3:ref=4:open-gop=1')
+make('h264-no-idr.ts', '-ss', '0.5', '-i', str(root / 'h264-open.ts'), '-c', 'copy')
+make('hevc-cra.ts', *SOURCE, '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', f'{GOP}:bframes=3:open-gop=1:log-level=none')
+make('h264-open.mkv', '-i', str(root / 'h264-open.mp4'), '-c', 'copy')
+
 # No encoder writes BLA pictures. They are what a splice makes of CRA pictures,
 # with the same slice header, so only the unit type changes. Without B pictures
 # there are no leading ones, which a splice leaves without their references.

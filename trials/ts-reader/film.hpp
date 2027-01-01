@@ -46,6 +46,7 @@ struct Recipe {
   unsigned programs{1};
   unsigned slices{4};
   unsigned gop{49};  // one more than a multiple of three
+  bool openGops{false};  // H.264: only the first key frame is an IDR picture
   bool audio{true};
   double audioLate{0};           // seconds without sound at the start
   double audioBehind{0.5};       // seconds from a picture's bytes to those of its sound
@@ -254,13 +255,20 @@ inline void Film::videoUnit(Lane& lane, std::uint64_t number, Bytes& out) {
               0x00, 0x00, 0x03, 0x00, 0xC0, 0x3C, 0x60, 0xC6, 0x58});
     code();
     put(out, {0x68, 0xEB, 0xE3, 0xCB, 0x22, 0xC0});
+    if (recipe_.openGops) {
+      // Something else first; then a recovery point, and every third time one
+      // that is five pictures ahead, which is none to start at.
+      const bool late = number / recipe_.gop % 3 == 2;
+      code();
+      late ? put(out, {0x06, 0x05, 0x02, 0xAA, 0xBB, 0x06, 0x02, 0x34, 0x40, 0x80}) : put(out, {0x06, 0x05, 0x02, 0xAA, 0xBB, 0x06, 0x01, 0xC4, 0x80});
+    }
   }
   for (unsigned i = 0; i < recipe_.slices; ++i) {
     put(out, {0, 0, 1});
     if (hevc) {
       put(out, {key ? 0x28U : 0x02U, 0x01, (i == 0 ? 0x80U : 0U) | 0x21U});
     } else {
-      put(out, {key ? 0x65U : 0x41U, i == 0 ? 0x88U : 0x42U});
+      put(out, {key && (number == 0 || !recipe_.openGops) ? 0x65U : 0x41U, i == 0 ? 0x88U : 0x42U});
     }
     noise(out, slice, lane.random);
   }

@@ -67,8 +67,9 @@ struct Unit {
   std::uint64_t pesOffset{0};
   std::uint32_t pesSkip{0};
   bool keyFrame{false};
-  // Decodable without anything before it: the picture is intra coded and its
-  // parameter sets are in the unit.
+  // Decodable without anything before it: the unit has parameter sets, and an
+  // IDR, CRA or BLA picture or a recovery point. Pictures that come after it
+  // but are shown before it may still need what was before.
   bool cold{false};
   // As in the stream. Like `nals`, good until the reader is used again.
   std::span<const std::byte> bytes;
@@ -140,6 +141,7 @@ class UnitReader {
   [[nodiscard]] std::optional<std::size_t> findEnd();
   [[nodiscard]] std::optional<std::size_t> findNextPicture();
   void endNal(std::size_t end) noexcept;
+  [[nodiscard]] bool recovers() const noexcept;
   [[nodiscard]] bool give(std::size_t end, Unit& unit);
 
   ReadWindow window_;

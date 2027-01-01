@@ -294,16 +294,16 @@ struct MpegTsMediaSource::Impl final
       assignError(error, "mpeg-ts sample refers to an unknown track");
       return std::nullopt;
     }
-    // The CONTAINER timestamp is always nonnegative -- the exported timeline is
-    // rebased on the earliest first PTS across selected streams. The DERIVED
-    // audio timeline is not: a lead-in codec's access unit 0 legitimately
-    // presents before media time zero, exactly as an Opus track's does in
-    // Matroska, and the window proof is what bounds it.
+    // Either may come before zero. A recording that begins in the middle of a
+    // broadcast begins with a picture that others, shown before it, follow; they
+    // need what was never recorded, and the consumer leaves them out. And the
+    // first access unit of a codec with a lead-in presents before zero, as in
+    // Matroska; the window proof is what bounds it.
     MediaTime audioPresentation{};
     std::span<const std::byte> audioUnits;
     if (video) {
-      if (!raw.presentationTime.valid() || raw.presentationTime.value < 0) {
-        assignError(error, "mpeg-ts sample has no exact nonnegative timing");
+      if (!raw.presentationTime.valid()) {
+        assignError(error, "mpeg-ts picture has no time");
         return std::nullopt;
       }
       if (raw.bytes.empty() ||

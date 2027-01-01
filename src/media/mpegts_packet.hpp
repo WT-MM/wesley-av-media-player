@@ -564,6 +564,13 @@ struct AnnexBNal {
                                  std::uint32_t from, MediaCodec codec,
                                  AnnexBNal& nal) noexcept;
 
+// Whether an SEI NAL unit of H.264 says that decoding can start at its picture,
+// as an IDR picture does: a recovery point with no pictures to wait for. That is
+// how broadcasts mark key frames that are no IDR pictures (13818-1 2.14). One
+// that is some pictures ahead belongs to a stream that refreshes its picture
+// piece by piece, and nothing can be shown at it.
+[[nodiscard]] bool isRecoveryPoint(std::span<const std::byte> sei) noexcept;
+
 // --- For the decoder ---------------------------------------------------------
 //
 // A transport stream separates NAL units by start codes. A VideoToolbox session

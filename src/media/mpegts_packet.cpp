@@ -743,6 +743,28 @@ AccessUnitScan scanAnnexBAccessUnit(std::span<const std::byte> unit,
   return scan;
 }
 
+bool isRecoveryPoint(std::span<const std::byte> sei) noexcept {
+  constexpr std::uint32_t kRecoveryPoint{6};
+  if (sei.empty()) return false;
+  RbspBitReader bits(std::span(reinterpret_cast<const std::uint8_t*>(sei.data()), sei.size()).subspan(1));
+  const auto number = [&bits] {  // a type or a size: 255 and more are added up
+    std::uint32_t sum = 0;
+    std::uint32_t byte = 0;
+    do {
+      byte = bits.readBits(8);
+      sum += byte;
+    } while (byte == 0xFF);
+    return sum;
+  };
+  while (bits.ok()) {
+    const std::uint32_t type = number();
+    const std::uint32_t size = number();
+    if (type == kRecoveryPoint) return bits.readUnsignedExpGolomb() == 0 && bits.ok();
+    bits.skipBits(std::size_t{size} * 8);
+  }
+  return false;
+}
+
 std::size_t decoderBytes(std::span<const std::byte> bytes,
                          std::span<const NalRange> nals) noexcept {
   if (nals.empty()) return bytes.size();
