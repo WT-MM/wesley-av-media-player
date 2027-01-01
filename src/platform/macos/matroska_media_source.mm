@@ -176,6 +176,7 @@ struct MatroskaMediaSource::Impl final
     sample.decodeTime = MediaTime{};
     sample.duration = raw.duration;
     sample.keyFrame = raw.keyFrame;
+    sample.discontinuity = raw.afterDamage;
     sample.sampleCount = static_cast<std::uint32_t>(sampleCount);
     sample.payload = media::MediaPayloadLease(std::move(storage));
     if (!sealSample(sample, video, error)) {

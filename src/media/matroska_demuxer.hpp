@@ -124,6 +124,8 @@ struct MatroskaCompressedSample {
   bool keyFrame{false};
   bool invisible{false};
   bool discardable{false};
+  // Something of this track is missing in the file before this.
+  bool afterDamage{false};
 };
 
 struct MatroskaGenerationPlan {
