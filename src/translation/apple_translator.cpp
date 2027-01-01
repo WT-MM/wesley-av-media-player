@@ -44,9 +44,15 @@ class AppleTranslator final : public Translator {
 public:
   explicit AppleTranslator(std::filesystem::path path) : path_(std::move(path)) {}
 
-  Readiness readiness(const std::string &from, const std::string &to) override {
+  Readiness readiness(const std::string &from, const std::string &to,
+                      const detail::CancellationFlag &cancellation) override {
     const auto *library = openLibrary(path_);
-    switch (library ? library->readiness(from.c_str(), to.c_str()) : WAM_TRANSLATION_UNSUPPORTED) {
+    const auto cancelled = [](void *context) -> std::int32_t {
+      return static_cast<const detail::CancellationFlag *>(context)->requested();
+    };
+    switch (library ? library->readiness(from.c_str(), to.c_str(),
+                                         const_cast<detail::CancellationFlag *>(&cancellation), cancelled)
+                    : WAM_TRANSLATION_UNSUPPORTED) {
     case WAM_TRANSLATION_READY: return Readiness::Ready;
     case WAM_TRANSLATION_NEEDS_DOWNLOAD: return Readiness::NeedsDownload;
     case WAM_TRANSLATION_NO_ANSWER: return Readiness::NoAnswer;

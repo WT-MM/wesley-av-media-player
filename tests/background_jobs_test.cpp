@@ -260,7 +260,8 @@ void spokenLanguage() {
 struct FakeTranslator final : wam::Translator {
   // Holds a batch back until a test lets it go.
   std::atomic<bool> held{false};
-  Readiness readiness(const std::string &, const std::string &) override { return Readiness::Ready; }
+  Readiness readiness(const std::string &, const std::string &,
+                      const wam::detail::CancellationFlag &) override { return Readiness::Ready; }
   std::string identify(const std::string &) override { return "es"; }
   Result translate(const std::vector<std::string> &texts, const std::string &from, const std::string &to,
                    const wam::detail::CancellationFlag &cancellation) override {

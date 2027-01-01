@@ -54,7 +54,8 @@ struct Fake final : wam::Translator {
   std::function<std::string(const std::string &)> answer = [](const std::string &text) { return text; };
   std::vector<std::vector<std::string>> asked;
   std::string failure;
-  Readiness readiness(const std::string &, const std::string &) override { return Readiness::Ready; }
+  Readiness readiness(const std::string &, const std::string &,
+                      const wam::detail::CancellationFlag &) override { return Readiness::Ready; }
   std::string identify(const std::string &) override { return "es"; }
   Result translate(const std::vector<std::string> &texts, const std::string &, const std::string &,
                    const wam::detail::CancellationFlag &) override {

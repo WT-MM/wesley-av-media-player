@@ -309,7 +309,18 @@ struct FakeTranslator final : wam::Translator {
   std::atomic<int> batches{0};
   std::function<void()> during = [] {};
   std::string failure;
-  Readiness readiness(const std::string &, const std::string &) override { return ready; }
+  // Asked this many times, the system stops answering, for as long as Apple's
+  // was seen not to.
+  std::atomic<int> silent_after{1000};
+  std::atomic<bool> waiting{false};
+  Readiness readiness(const std::string &, const std::string &,
+                      const wam::detail::CancellationFlag &cancellation) override {
+    if (silent_after-- > 0) return ready;
+    waiting = true;
+    waitUntil([&] { return cancellation.requested(); }, 9s);
+    waiting = false;
+    return Readiness::NoAnswer;
+  }
   std::string identify(const std::string &text) override {
     return text.find("Hola") != std::string::npos ? "es" : "";
   }
@@ -472,6 +483,27 @@ void translation(const fs::path &directory, const fs::path &ffmpeg, const fs::pa
            "and so does a cancel");
   }
   expect(captionTemporaryCount(directory) == 0, "no staging file is left");
+
+  // Closing the window or quitting waits for the worker, so a system that does
+  // not answer must not hold it: not at the first question, nor after a pack.
+  for (const int answered : {0, 1}) {
+    translator->ready = Readiness::NeedsDownload;
+    translator->silent_after = answered;
+    auto stuck = request("de", translator);
+    wam::CaptionService service;
+    expect(service.start(std::move(stuck)), "stuck request refused");
+    expect(waitUntil([&] {
+      if (service.status().needsLanguagePack()) service.respondToDownload(true);
+      return translator->waiting.load();
+    }, 20s), "the system was not asked");
+    const auto closed = std::chrono::steady_clock::now();
+    service.cancel();
+    service.wait();
+    expect(std::chrono::steady_clock::now() - closed < 2s && service.status().cancelled(),
+           "a cancel ends the wait for Apple's answer");
+  }
+  translator->silent_after = 1000;
+  translator->ready = Readiness::Ready;
 
   // Subtitles that exist already: nothing is saved.
   const auto existing = [&](Cues cues, const std::string &language) {

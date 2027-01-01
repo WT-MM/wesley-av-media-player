@@ -25,14 +25,15 @@ private func wait<Value>(_ cancelled: () -> Bool, _ body: @escaping @Sendable ()
 private func language(_ code: UnsafePointer<CChar>) -> Locale.Language { .init(identifier: String(cString: code)) }
 
 @_cdecl("wam_translation_readiness_v1")
-public func readiness(_ from: UnsafePointer<CChar>, _ to: UnsafePointer<CChar>) -> Int32 {
+public func readiness(_ from: UnsafePointer<CChar>, _ to: UnsafePointer<CChar>,
+                      _ context: UnsafeMutableRawPointer?, _ cancelled: Cancelled) -> Int32 {
     guard #available(macOS 26, *) else { return 0 }
     let source = language(from), target = language(to)
     // A lookup of milliseconds. Now and then the system service does not answer
     // at all, and does when it is asked again.
-    for _ in 0..<3 {
+    for _ in 0..<3 where cancelled(context) == 0 {
         let deadline = Date(timeIntervalSinceNow: 3)
-        switch wait({ Date() > deadline }, { await LanguageAvailability().status(from: source, to: target) }) {
+        switch wait({ cancelled(context) != 0 || Date() > deadline }, { await LanguageAvailability().status(from: source, to: target) }) {
         case .installed: return 2
         case .supported: return 1
         case nil: continue

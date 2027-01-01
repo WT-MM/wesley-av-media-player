@@ -1015,7 +1015,7 @@ std::string CaptionService::prepareTranslator(const CaptionRequest &request, con
   const auto never = source + " cannot be translated into " + target +
                      (request.subtitles || baseLanguage(request.translate_to) == "en" ? "." : ", only into English.");
   if (!request.translator || !appleTranslates(from)) return never;
-  auto readiness = request.translator->readiness(from, request.translate_to);
+  auto readiness = request.translator->readiness(from, request.translate_to, cancellation);
   if (readiness == Translator::Readiness::NeedsDownload && !cancellation.requested()) {
     // Whisper can translate into English instead, so that is asked only once.
     const bool optional = !request.subtitles && baseLanguage(request.translate_to) == "en";
@@ -1029,7 +1029,7 @@ std::string CaptionService::prepareTranslator(const CaptionRequest &request, con
               "Translating " + source + " into " + target + " needs a one-time download from Apple.",
               cancellation)) {
         pack_asked_ |= optional;
-        readiness = request.translator->readiness(from, request.translate_to);
+        readiness = request.translator->readiness(from, request.translate_to, cancellation);
       }
     }
   }
