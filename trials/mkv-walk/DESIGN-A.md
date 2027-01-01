@@ -73,6 +73,6 @@ children before a late Timestamp. Both are rare, and remembering would be state.
 6. *The benchmark* (harness): reading ahead to a 16 KiB page costs 1,044-1,074 Mcycles
    for two hours of playback with the kernel, to 28 KiB 953-996; 8 KiB 1,115; windows
    that do not end on a page cost more although they read less often. 28 KiB is what
-   the state budget leaves. The walk's own work is then 4% of the cycles and 18% of
+   the state budget leaves. The walk's own work is then 3% of the cycles and 18% of
    the instructions. Stopped there: inlining the decoders by hand would take some of
    it, at the price of the two layers.
