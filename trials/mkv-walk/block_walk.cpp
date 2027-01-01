@@ -54,22 +54,22 @@ std::uint32_t onceFlag(std::uint32_t id) noexcept {
 }
 
 struct Vint {
+  unsigned width;
   std::uint64_t value;
-  std::uint64_t ones;  // the largest value of its width
+  std::uint64_t ones;  // the largest value of this width
 };
 
 // Every read* takes what it reads off the front of `from`.
 WalkStatus readVint(ReadWindow& window, Range& from, unsigned widest, Vint& out) noexcept {
-  const std::uint8_t* bytes = nullptr;
-  if (const auto status = window.peek(from, 1, bytes); status != kOk) return status;
-  const auto width = static_cast<unsigned>(std::countl_zero(*bytes)) + 1U;
-  if (width > widest) return kInvalid;
-  if (const auto status = window.peek(from, width, bytes); status != kOk) return status;
-  from.at += width;
-  out.ones = (std::uint64_t{1} << (7U * width)) - 1U;
-  out.value = 0;
-  for (unsigned i = 0; i < width; ++i) out.value = (out.value << 8U) | bytes[i];
-  out.value &= out.ones;
+  std::uint64_t word = 0;
+  if (const auto status = window.peek(from, 1, word); status != kOk) return status;
+  out.width = static_cast<unsigned>(std::countl_zero(word)) + 1U;
+  if (out.width > widest) return kInvalid;
+  if (const auto status = window.peek(from, out.width, word); status != kOk) return status;
+  from.at += out.width;
+  const unsigned unused = 64U - 7U * out.width;
+  out.value = word << out.width >> unused;
+  out.ones = ~std::uint64_t{0} >> unused;
   return kOk;
 }
 
@@ -77,13 +77,13 @@ WalkStatus readElement(ReadWindow& window, Range& from, Element& out) noexcept {
   out.at = from.at;
   Vint id;
   if (const auto status = readVint(window, from, 4, id); status != kOk) return status;
-  // A shorter ID could say less than `ones >> 7`. That is 0 for one byte, which
-  // is why 0x80 is an ID.
+  // A shorter ID can say all that is less than `ones >> 7`. For one byte that is
+  // 0, which is why 0x80 is an ID.
   if (id.value == id.ones || id.value < id.ones >> 7U) return kInvalid;
   Vint size;
   if (const auto status = readVint(window, from, 8, size); status != kOk) return status;
   out.id = static_cast<std::uint32_t>(id.value | (id.ones + 1U));
-  out.size_width = static_cast<std::uint32_t>(std::popcount(size.ones)) / 7U;
+  out.size_width = size.width;
   out.unknown_size = size.value == size.ones;
   if (out.unknown_size) size.value = from.left();
   if (size.value > from.left()) return kInvalid;
@@ -93,14 +93,12 @@ WalkStatus readElement(ReadWindow& window, Range& from, Element& out) noexcept {
 }
 
 WalkStatus readNumber(ReadWindow& window, Range from, bool is_signed, std::uint64_t& out) noexcept {
-  if (from.left() > 8) return kInvalid;
   out = 0;
   if (from.left() == 0) return kOk;
-  const std::uint8_t* bytes = nullptr;
-  const auto width = static_cast<std::size_t>(from.left());
-  if (const auto status = window.peek(from, width, bytes); status != kOk) return status;
-  if (is_signed && *bytes >= 0x80) out = ~std::uint64_t{0};
-  for (std::size_t i = 0; i < width; ++i) out = (out << 8U) | bytes[i];
+  if (from.left() > 8) return kInvalid;
+  if (const auto status = window.peek(from, from.left(), out); status != kOk) return status;
+  const std::uint64_t unused = 64U - 8U * from.left();
+  out = is_signed ? static_cast<std::uint64_t>(static_cast<std::int64_t>(out) >> unused) : out >> unused;
   return kOk;
 }
 
@@ -108,12 +106,11 @@ WalkStatus readBlockHead(ReadWindow& window, Range from, unsigned reserved, Bloc
   Vint track;
   if (const auto status = readVint(window, from, 8, track); status != kOk) return status;
   if (track.value == 0) return kInvalid;
-  const std::uint8_t* bytes = nullptr;
-  if (const auto status = window.peek(from, 3, bytes); status != kOk) return status;
+  std::uint64_t word = 0;
+  if (const auto status = window.peek(from, 3, word); status != kOk) return status;
   from.at += 3;
-  if ((bytes[2] & reserved) != 0 || from.left() == 0) return kInvalid;
-  out = {track.value, static_cast<std::int16_t>((bytes[0] << 8U) | bytes[1]), bytes[2], from};
-  return kOk;
+  out = {track.value, static_cast<std::int16_t>(word >> 48U), static_cast<std::uint8_t>(word >> 40U), from};
+  return (out.flags & reserved) != 0 || from.left() == 0 ? kInvalid : kOk;
 }
 
 }  // namespace
@@ -121,11 +118,11 @@ WalkStatus readBlockHead(ReadWindow& window, Range from, unsigned reserved, Bloc
 // Reads on to the end of the page that holds the last byte asked for: the
 // kernel handles that page whole. If that fails, the bytes asked for may still
 // be readable, and only they count.
-WalkStatus ReadWindow::load(std::uint64_t at, std::size_t count) noexcept {
+WalkStatus ReadWindow::load(std::uint64_t at, std::uint64_t count) noexcept {
+  const auto bytes = std::as_writable_bytes(std::span(bytes_));
   const std::uint64_t page_left = kPage - (at + count - 1U) % kPage;
-  const auto ahead = static_cast<std::size_t>(std::min(count - 1U + page_left, file_size_ - at));
-  const std::span<std::byte> bytes = std::as_writable_bytes(std::span(bytes_));
-  std::size_t size = at < exact_before_ ? count : ahead;
+  std::uint64_t size = count;
+  if (at >= exact_before_) size = std::min(count - 1U + page_left, file_size_ - at);
   end_ = 0;
   bool read = reader_.readAt(at, bytes.first(size));
   if (!read && size > count && !cancelled()) {
@@ -135,6 +132,7 @@ WalkStatus ReadWindow::load(std::uint64_t at, std::size_t count) noexcept {
   }
   if (cancelled()) return kCancelled;
   if (!read) return kReadFailed;
+  std::fill_n(bytes_.begin() + static_cast<std::ptrdiff_t>(size), kWord, std::uint8_t{0});
   begin_ = at;
   end_ = at + size;
   return kOk;
@@ -166,39 +164,35 @@ WalkStatus BlockWalk::next(mkw_event& out, std::span<mkw_frame> frames) noexcept
     Element child;
     if (const auto status = readElement(window_, from, child); status != kOk) return status;
     if (cluster_ && cluster_->unknown_size && isAboveCluster(child.id)) cluster_.reset();
-    if (cluster_) {
-      if (const auto status = clusterChild(child, out, frames); status != kOk) return status;
-    } else if (const bool short_id = child.id < 0x10000000 && child.id != kVoid && child.id != kCrc32;
-               short_id || child.id == kEbml || child.id == kSegment ||
-               child.size_width > limits_.max_size_width ||
-               (child.unknown_size && child.id != kCluster)) {
-      return kInvalid;
-    } else if (child.id == kCluster) {
-      if (const auto status = openCluster(child, out); status != kOk) return status;
-      from.at = child.data.at;
-    }
-    at_ = from.at;
+    const auto status = cluster_ ? clusterChild(child, out, frames) : segmentChild(child, out);
+    if (status != kOk) return status;
+    at_ = out.kind == MKW_CLUSTER ? child.data.at : child.data.end;
     if (out.kind != 0) return kOk;
   }
   return kEnd;
 }
 
-// Finds the Timestamp, which is nearly always the first child.
-WalkStatus BlockWalk::openCluster(const Element& element, mkw_event& out) noexcept {
-  std::uint32_t elements_left = limits_.max_elements;
-  Range from = element.data;
-  Element child{};
-  while (child.id != kTimestamp) {
-    if (from.left() == 0) return kInvalid;
-    if (const auto status = readElement(window_, from, child); status != kOk) return status;
-    if (const auto status = admit(child, elements_left); status != kOk) return status;
-    if (isAboveCluster(child.id)) return kInvalid;
+WalkStatus BlockWalk::segmentChild(const Element& child, mkw_event& out) noexcept {
+  const bool short_id = child.id < 0x10000000 && child.id != kVoid && child.id != kCrc32;
+  if (short_id || child.id == kEbml || child.id == kSegment ||
+      child.size_width > limits_.max_size_width || (child.unknown_size && child.id != kCluster)) {
+    return kInvalid;
   }
-  if (const auto status = readNumber(window_, child.data, false, out.timestamp); status != kOk) return status;
-  cluster_ = {element.data.end, element.unknown_size, limits_.max_elements, child.at};
+  if (child.id != kCluster) return kOk;
+  // The Timestamp is nearly always the first field.
+  std::uint32_t elements_left = limits_.max_elements;
+  Range from = child.data;
+  Element field{};
+  while (field.id != kTimestamp) {
+    if (const auto status = readElement(window_, from, field); status != kOk) return status;
+    if (const auto status = admit(field, elements_left); status != kOk) return status;
+    if (isAboveCluster(field.id)) return kInvalid;
+  }
+  if (const auto status = readNumber(window_, field.data, false, out.timestamp); status != kOk) return status;
+  cluster_ = {child.data.end, child.unknown_size, limits_.max_elements, field.at};
   out.kind = MKW_CLUSTER;
-  out.flags = element.unknown_size ? MKW_UNKNOWN_SIZE : 0U;
-  out.offset = element.at;
+  out.flags = child.unknown_size ? MKW_UNKNOWN_SIZE : 0U;
+  out.offset = child.at;
   return kOk;
 }
 
@@ -301,14 +295,13 @@ WalkStatus BlockWalk::report(const Element& element, const BlockHead& block, mkw
 // because where the frames start is known only after them.
 WalkStatus BlockWalk::placeFrames(Range rest, std::uint64_t largest, mkw_event& out,
                                   std::span<mkw_frame> frames) noexcept {
-  const std::uint8_t* byte = nullptr;
-  out.frame_count = 1;
+  std::uint64_t word = 0;
   if (out.lacing != MKW_LACE_NONE) {
-    if (const auto status = window_.peek(rest, 1, byte); status != kOk) return status;
+    if (const auto status = window_.peek(rest, 1, word); status != kOk) return status;
     ++rest.at;
-    if (*byte == 0) return kLimit;
-    out.frame_count = *byte + 1U;
+    if (word >> 56U == 0) return kLimit;
   }
+  out.frame_count = static_cast<std::uint32_t>(word >> 56U) + 1U;
   if (out.frame_count > std::min<std::size_t>(limits_.max_frames, frames.size())) return kLimit;
   const auto stated = frames.first(out.frame_count - 1U);
   std::uint64_t size = 0;
@@ -319,11 +312,11 @@ WalkStatus BlockWalk::placeFrames(Range rest, std::uint64_t largest, mkw_event& 
     } else if (out.lacing == MKW_LACE_XIPH) {
       size = 0;
       do {
-        if (const auto status = window_.peek(rest, 1, byte); status != kOk) return status;
+        if (const auto status = window_.peek(rest, 1, word); status != kOk) return status;
         ++rest.at;
-        size += *byte;
+        size += word >> 56U;
         if (size > largest) return kLimit;
-      } while (*byte == 255);
+      } while (word >> 56U == 255);
     } else {
       Vint delta;
       if (const auto status = readVint(window_, rest, 8, delta); status != kOk) return status;

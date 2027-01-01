@@ -33,6 +33,7 @@ struct Range {
 };
 
 // The bytes of the last read. They belong to the file, not to a walk over it.
+// They are handed out as numbers only, so that nothing can outlive a refill.
 class ReadWindow {
  public:
   ReadWindow(SeekableByteReader& reader, CancellationToken token) noexcept
@@ -40,21 +41,26 @@ class ReadWindow {
 
   [[nodiscard]] std::uint64_t fileSize() const noexcept { return file_size_; }
   [[nodiscard]] bool cancelled() const noexcept { return token_.cancelled(); }
-  // Points `bytes` at the next `count` bytes of `from`, at most 8, until the
-  // next call. Ask only for what is needed: a byte more could be unreadable.
-  WalkStatus peek(Range from, std::size_t count, const std::uint8_t*& bytes) noexcept {
+
+  // The next 8 bytes of `from`, the first one on top. Only `count` of them, 1 to
+  // 8, are sure to be there. Ask for what is needed and no more: the byte after
+  // it may be unreadable, or not in the parent.
+  WalkStatus peek(Range from, std::uint64_t count, std::uint64_t& word) noexcept {
     if (count > from.left()) return kInvalid;
     if (from.at < begin_ || from.at + count > end_) {
       if (const auto status = load(from.at, count); status != kOk) return status;
     }
-    bytes = bytes_.data() + (from.at - begin_);
+    const std::uint8_t* const b = bytes_.data() + (from.at - begin_);
+    const auto at = [b](unsigned i) { return std::uint64_t{b[i]} << (56U - 8U * i); };
+    word = at(0) | at(1) | at(2) | at(3) | at(4) | at(5) | at(6) | at(7);
     return kOk;
   }
 
  private:
-  WalkStatus load(std::uint64_t at, std::size_t count) noexcept;
+  WalkStatus load(std::uint64_t at, std::uint64_t count) noexcept;
 
-  static constexpr std::size_t kPage{16384};
+  static constexpr std::uint64_t kPage{16384};
+  static constexpr std::uint64_t kWord{8};
 
   SeekableByteReader& reader_;
   CancellationToken token_;
@@ -62,12 +68,13 @@ class ReadWindow {
   std::uint64_t begin_{0};
   std::uint64_t end_{0};
   std::uint64_t exact_before_{0};  // no reading ahead before this offset
-  std::array<std::uint8_t, kPage + 7> bytes_;
+  // A page, the part of a word before it, and a word of zeros after the end.
+  std::array<std::uint8_t, kPage + 2 * kWord> bytes_;
 };
 
 struct Element {
   std::uint32_t id;
-  std::uint32_t size_width;
+  unsigned size_width;
   bool unknown_size;
   std::uint64_t at;
   Range data;
@@ -99,7 +106,7 @@ class BlockWalk {
     std::optional<std::uint64_t> timestamp_at;  // empty when the Cluster was all that was asked for
   };
 
-  WalkStatus openCluster(const Element& element, mkw_event& out) noexcept;
+  WalkStatus segmentChild(const Element& child, mkw_event& out) noexcept;
   WalkStatus clusterChild(const Element& child, mkw_event& out,
                           std::span<mkw_frame> frames) noexcept;
   WalkStatus blockGroup(const Element& group, mkw_event& out,
