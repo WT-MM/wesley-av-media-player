@@ -684,7 +684,7 @@ elif case == 'loops':
                                       ms=8500, home=home)
             check(any(s['backend'] == route for s in samples), f'{route}: plays on the {route} route')
             last, rows = loops(reports)[-1], windows(reports)
-            check(rows[0]['osdText'] == 'Loop kept: 0:18.0 – 0:20.0', f"{route}: says the loop is back: {rows[0]['osdText']}")
+            check(rows[0]['osdText'] == 'Loop is on: 0:18.0 – 0:20.0', f"{route}: says the loop is back: {rows[0]['osdText']}")
             check(last['a'] == 18 and last['b'] == 20, f'{route}: {last}')
             rounds = sum(later['pos'] < earlier['pos'] - 1 for earlier, later in zip(rows[1:], rows[2:]))
             check(rounds >= 2, f"{route}: a loop to the end wraps there: {[r['pos'] for r in rows]}")

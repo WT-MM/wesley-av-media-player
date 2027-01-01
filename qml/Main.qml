@@ -2500,7 +2500,7 @@ ApplicationWindow {
         // OSD, in this window, at the instant it is applied.
         function onLoopRestored() {
             const c = root.controller;
-            volumeOsd.show("Loop kept: " + transport.formatLoopTime(c.loopStart) + " – " + transport.formatLoopTime(c.loopEnd),
+            volumeOsd.show("Loop is on: " + transport.formatLoopTime(c.loopStart) + " – " + transport.formatLoopTime(c.loopEnd),
                            "keptLoop");
         }
         function onVolumeClamped() {
