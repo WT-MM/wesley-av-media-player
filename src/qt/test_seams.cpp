@@ -697,11 +697,13 @@ constexpr Verb kVerbs[] = {
        if (!window || key.size() != 1) return;
        auto *actions = window->qmlRoot()->property("actions").value<QObject *>();
        const double before = window->controller()->position();
+       const int held = childFlag(window, "trackSwitchPicture", "visible");
        QVariant taken;
        if (actions && QMetaObject::invokeMethod(actions, "triggerStageKey", Q_RETURN_ARG(QVariant, taken),
                                                  Q_ARG(QVariant, int(key[0].unicode()))))
          Report(QLatin1StringView("STAGEKEY")).add("key", key).add("taken", taken.toBool())
-             .add("before", before, 4).add("after", window->controller()->position(), 4);
+             .add("before", before, 4).add("after", window->controller()->position(), 4)
+             .add("heldBefore", held).add("held", childFlag(window, "trackSwitchPicture", "visible"));
      }},
     // edit:<i>: the Quick Edit command, without activating the window.
     {QLatin1StringView("edit"), [](const VerbContext &c) { triggerAction(c, QStringLiteral("quickEdit")); }},

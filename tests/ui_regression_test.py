@@ -1193,15 +1193,22 @@ elif case == 'trackmatrix':
             check(all(abs(r['after'] - r['before']) <= 1.1 / 30 for r in presses),
                   'Handling each accepted shortcut preserves the playhead')
             if route == 'native':
-                switches = [r['before'] for r in presses if r['key'] == 'A']
+                switches = [r for r in presses if r['key'] == 'A']
+                targets, drawn = [{r['generation']: r['target_seconds'] for r in of(reports, 'event', event=event)}
+                                  for event in ('native_selected', 'first_frame_drawn')]
+                sessions = list(targets)[1:]
                 # Seek targets sit on a 1/64 s grid at or below the playhead,
                 # and the frame drawn is the one on screen at the target.
-                targets, first_frames = [[r['target_seconds'] for r in of(reports, 'event', event=event)][1:]
-                                         for event in ('native_selected', 'first_frame_drawn')]
-                check(len(switches) == len(targets) == len(first_frames) and
-                      all(-1e-3 <= old - target <= 1 / 64 + 1e-3 and -1e-3 <= target - new <= 1.1 / 30
-                          for old, target, new in zip(switches, targets, first_frames)),
-                      f'Every reopened native session draws its requested frame: {switches} {targets} {first_frames}')
+                check(len(switches) == len(sessions) and
+                      all(-1e-3 <= press['before'] - targets[s] <= 1 / 64 + 1e-3 and
+                          (s not in drawn or -1e-3 <= targets[s] - drawn[s] <= 1.1 / 30)
+                          for press, s in zip(switches, sessions)),
+                      f'Every reopened native session draws its requested frame: {switches} {targets} {drawn}')
+                # A switch can land and be replaced by the next before it has
+                # drawn. The picture from before both must cover that too.
+                check(all(press['held'] for press in switches) and sessions[-1] in drawn and
+                      all(s in drawn or following['heldBefore'] for s, following in zip(sessions, switches[1:])),
+                      f'No switch leaves the window without a picture: {switches} {sessions} {drawn}')
                 check(layout(reports, 'trackSwitchPicture')[0]['visible'] and not rows[1]['holdingPicture'],
                       'The outgoing picture covers native teardown and retires after the replacement draws')
                 check(not layout(reports, 'loadingLabel')[0]['visible'], 'No loading overlay during a track change')
