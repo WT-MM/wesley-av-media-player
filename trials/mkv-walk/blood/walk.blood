@@ -19,6 +19,9 @@ const CODEC_STATE: u32 = 64
 const ADDITIONS: u32 = 128
 const UNKNOWN_SIZE: u32 = 256
 
+const XIPH: u32 = 1
+const FIXED: u32 = 2
+
 const PAGE: u64 = 16384
 
 extern service Host {
@@ -231,53 +234,47 @@ fn admit(tracks: [Track], h: Head) -> Option<u64> fails { Fault } {
     fail .Invalid
 }
 
-/// Writes the frames of a Block and returns how many there are.
+/// Writes the frames of a Block and returns how many there are. A stated size is checked
+/// against the cap as it is read, and against the payload once all of them are known.
 fn File.lace(mut f: File, h: Head, cap: u64, max_frames: u32, mut frames: [Frame]) -> u64 needs { Host } fails { Fault } {
     let at = h.at
-    let last: u64 = 0
-    if h.flags & 6 != 0 {
+    let lacing = (h.flags >> 1) & 3
+    let last: u64 = 0    // the frame whose size is not stated
+    if lacing != 0 {
         last = f.take<Byte>(at, h.end)?.value
         at += 1
         if last == 0 || last >= max_frames || last >= frames.len() { fail .Limit }
-        match h.flags & 6 {
-            2 => {
-                for i in 0..last {
-                    let size: u64 = 0
-                    let part: u64 = 255
-                    while part == 255 {
-                        part = f.take<Byte>(at, h.end)?.value
-                        at += 1
-                        size += part
-                        if size > cap { fail .Limit }
-                    }
-                    frames[i].size = size
-                }
+    }
+    let payload = h.end - at
+    if lacing == FIXED && (payload == 0 || payload % (last + 1) != 0) { fail .Invalid }
+    let size: u64 = 0
+    for i in 0..last {
+        if lacing == FIXED {
+            size = payload / (last + 1)
+        } else if lacing == XIPH {
+            size = 0
+            let part: u64 = 255
+            while part == 255 && size <= cap {
+                part = f.take<Byte>(at, h.end)?.value
+                at += 1
+                size += part
             }
-            4 => {
-                let payload = h.end - at
-                if payload == 0 || payload % (last + 1) != 0 { fail .Invalid }
-                for i in 0..last { frames[i].size = payload / (last + 1) }
-            }
-            _ => {
-                let size: u64 = 0
-                for i in 0..last {
-                    let v = f.take<Vint>(at, h.end)?
-                    at += v.width
-                    // From the second on it is a difference, biased to be positive.
-                    let less = if i == 0 { 0 } else { v.ones >> 1 }
-                    if size + v.value <= less { fail .Invalid }
-                    size = size + v.value - less
-                    if size > cap { fail .Limit }
-                    frames[i].size = size
-                }
-            }
+        } else {
+            let v = f.take<Vint>(at, h.end)?
+            at += v.width
+            // All but the first are differences, with a bias that makes them positive.
+            let bias = if i == 0 { 0 } else { v.ones >> 1 }
+            if size + v.value <= bias { fail .Invalid }
+            size = size + v.value - bias
         }
+        if size > cap { fail .Limit }
+        frames[i].size = size
     }
     for i in 0..last {
-        let size = frames[i].size
-        if size == 0 || size >= h.end - at { fail .Invalid }
+        let stated = frames[i].size
+        if stated == 0 || stated >= h.end - at { fail .Invalid }
         frames[i].offset = at
-        at += size
+        at += stated
     }
     if h.end - at > cap { fail .Limit }
     frames[last] = Frame { offset: at, size: h.end - at }

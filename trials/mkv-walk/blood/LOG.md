@@ -1,0 +1,25 @@
+# What Blood 0.0.30 said about the walk, and what was done
+
+Numbers are from `blood profile` on a loop of 1 event, 3 Blocks and 0.74 reads; they
+include the C stand-in for the file.
+
+| when | Blood | what changed |
+|---|---|---|
+| first check of 380 lines | `unhandled_failure` x3: a last expression that can fail has no `?` | three `?` |
+| ownership rules | nothing, in any version | nothing |
+| first lint | nothing | nothing |
+| `--alloc`, every version | 0 allocations, 0 buffer copies | nothing |
+| `--lines`, version 1 | 58% of samples under `vint`, 37% under `need`; 1,828 instructions | the design: pure decoders over a piece, one fetch. 1,350 |
+| `--static` | 13 overflow traps left in `mkw_next`, 400 bytes of frame | nothing: checks are wanted here |
+| `--lines`, version 2 | 33% in the track lookup, a two-entry loop | tried `@inline`, one error type instead of two: no change in the count. The errors come back through memory and are read in parts. Left |
+| lint, version 3 | `unmarked_copy`: `Piece` holds only values that copy | `@derive(Copy)` |
+| `@budget(0, 0)` on `State.next` | never trips in the check or the fuzz run; 55 instructions per event | kept. Proved to trip with a `Vec` added on purpose: 47,139 differences |
+| runtime traps | none, in any run | nothing |
+
+Refused outside the walk, in the driver for the profiler:
+- A `@c_fn` function cannot be used as a value, so Blood could not hand its own
+  callbacks to the exports. The driver is C.
+- `std.mem.zeroed` does not exist; a catch arm cannot name variants and raise them again.
+
+Found by the harness and not by Blood: a skipped BlockGroup left its reference count
+in the next event (version 1), and the status was not repeated after a cancelled read.

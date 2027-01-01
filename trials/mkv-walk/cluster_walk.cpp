@@ -14,13 +14,14 @@ constexpr std::uint32_t kCluster{0x1F43B675};
 constexpr std::uint32_t kSegment{0x18538067};
 constexpr std::uint32_t kEbmlHeader{0x1A45DFA3};
 
-// The IDs that end a Cluster of unknown size. Besides the named ones: SeekHead,
-// Info, Tracks, Cues, Chapters, Attachments, Tags.
+// What ends a Cluster of unknown size. Besides the named ones: SeekHead, Info,
+// Tracks, Cues, Chapters, Attachments, Tags. All are four bytes long.
+constexpr std::array<std::uint32_t, 10> kOutsideCluster{
+    kCluster,   kSegment,   kEbmlHeader, 0x114D9B74, 0x1549A966,
+    0x1654AE6B, 0x1C53BB6B, 0x1043A770,  0x1941A469, 0x1254C367};
 [[nodiscard]] bool outsideCluster(std::uint32_t id) noexcept {
-  constexpr std::array<std::uint32_t, 10> kIds{
-      kCluster,   kSegment,   kEbmlHeader, 0x114D9B74, 0x1549A966,
-      0x1654AE6B, 0x1C53BB6B, 0x1043A770,  0x1941A469, 0x1254C367};
-  return id >> 28U != 0 && std::ranges::find(kIds, id) != kIds.end();
+  return id >> 28U != 0 &&
+         std::ranges::find(kOutsideCluster, id) != kOutsideCluster.end();
 }
 
 struct Range {
@@ -41,12 +42,12 @@ struct Piece {
 // more than any piece has.
 constexpr std::uint64_t kRefused{std::numeric_limits<std::uint64_t>::max()};
 
+// Eight bytes, big-endian. Written so that compilers see one load.
 [[nodiscard]] std::uint64_t load(const std::byte* bytes) noexcept {
-  std::uint64_t word = 0;
-  for (int i = 0; i < 8; ++i) {
-    word = word << 8U | std::to_integer<std::uint64_t>(bytes[i]);
-  }
-  return word;
+  static_assert(std::endian::native == std::endian::little);
+  std::array<std::byte, 8> reversed;
+  std::reverse_copy(bytes, bytes + 8, reversed.begin());
+  return std::bit_cast<std::uint64_t>(reversed);
 }
 
 [[nodiscard]] std::uint64_t decode(const Piece& piece,
@@ -120,15 +121,15 @@ struct Element {
   return used;
 }
 
-// The start of a Block, and where its lace or only frame is.
-struct Head {
-  std::uint64_t track;
-  std::int16_t time;
-  std::uint8_t flags;
-  Range payload;
+// What is known of a Block before its track is looked up.
+struct Block {
+  mkw_event event{};
+  std::uint8_t flags{0};
+  Range payload{0, 0};  // its lace and its frames
 };
 
-[[nodiscard]] std::uint64_t decode(const Piece& piece, Head& head) noexcept {
+// The head of the Block alone: track, time and flags.
+[[nodiscard]] std::uint64_t decode(const Piece& piece, Block& block) noexcept {
   Vint track;
   std::uint64_t used = decode(piece, track);
   if (used > piece.have) return used;
@@ -136,18 +137,17 @@ struct Head {
   const std::uint64_t word = load(piece.bytes + used);
   used += 3;
   if (used > piece.have) return used;
-  head = {track.value,
-          static_cast<std::int16_t>(word >> 48U),
-          static_cast<std::uint8_t>(word >> 40U),
-          {piece.range.at + used, piece.range.end}};
-  return head.payload.at == head.payload.end ? kRefused : used;
+  block.event.track = track.value;
+  block.event.relative_time = static_cast<std::int16_t>(word >> 48U);
+  block.flags = static_cast<std::uint8_t>(word >> 40U);
+  block.event.lacing = block.flags >> 1U & 3U;
+  // The first and the last of these are reserved in a BlockGroup.
+  if ((block.flags & 0x80U) != 0) block.event.flags |= MKW_KEY;
+  if ((block.flags & 0x08U) != 0) block.event.flags |= MKW_INVISIBLE;
+  if ((block.flags & 0x01U) != 0) block.event.flags |= MKW_DISCARDABLE;
+  block.payload = {piece.range.at + used, piece.range.end};
+  return block.payload.at == piece.range.end ? kRefused : used;
 }
-
-// What is known of a Block before its track is looked up.
-struct Block {
-  mkw_event event{};
-  Range payload{0, 0};
-};
 
 // Marks a field that may come once. False if it is the second.
 [[nodiscard]] bool first(mkw_event& event, std::uint32_t flag) noexcept {
@@ -281,10 +281,14 @@ struct ClusterWalk::Step {
       Block block;
       block.event.kind = MKW_BLOCK;
       block.event.offset = walk.at_;
-      if (child.id == kSimpleBlock) block.event.flags = MKW_SIMPLE;
-      Status status = child.id == kSimpleBlock
-                          ? head(child.data, 0x70, block)
-                          : blockGroup(child.data, left, block);
+      Status status = Ok;
+      if (child.id == kSimpleBlock) {
+        block.event.flags = MKW_SIMPLE;
+        status = take(child.data, block);
+        if ((block.flags & 0x70U) != 0) return Invalid;
+      } else {
+        status = blockGroup(child.data, left, block);
+      }
       if (status != Ok) return status;
       const auto tracks = std::span(walk.tracks_).first(walk.trackCount_);
       const auto track =
@@ -301,22 +305,6 @@ struct ClusterWalk::Step {
     }
     walk.left_ = left;
     walk.at_ = child.data.end;
-    return Ok;
-  }
-
-  // Of a SimpleBlock, or of the Block in a BlockGroup.
-  Status head(Range data, std::uint32_t reservedFlags, Block& block) noexcept {
-    Head head;
-    if (Status status = take(data, head); status != Ok) return status;
-    if ((head.flags & reservedFlags) != 0) return Invalid;
-    block.event.track = head.track;
-    block.event.relative_time = head.time;
-    block.event.lacing = head.flags >> 1U & 3U;
-    // The first and the last of these are reserved in a BlockGroup.
-    if ((head.flags & 0x80U) != 0) block.event.flags |= MKW_KEY;
-    if ((head.flags & 0x08U) != 0) block.event.flags |= MKW_INVISIBLE;
-    if ((head.flags & 0x01U) != 0) block.event.flags |= MKW_DISCARDABLE;
-    block.payload = head.payload;
     return Ok;
   }
 
@@ -341,7 +329,8 @@ struct ClusterWalk::Step {
           if (child.data.end - group.at > walk.limits_.max_block_bytes) {
             return Limit;
           }
-          status = head(child.data, 0xF1, block);
+          status = take(child.data, block);
+          if ((block.flags & 0xF1U) != 0) return Invalid;
           break;
         case 0x9B:  // BlockDuration
           if (!first(event, MKW_HAS_DURATION)) return Invalid;

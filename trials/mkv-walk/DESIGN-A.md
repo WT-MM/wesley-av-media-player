@@ -1,62 +1,70 @@
-# Design A: a walk over one window (version 1, before any code)
+# Design A: a walk over one window (version 3)
 
 ## What the walk needs from the file
-Per Cluster child at most 25 bytes: an element header (12) and a Block head (11),
-plus a lace header when its track is selected. Everything else is skipped by size.
-So the unit of reading is a window, and the unit of decoding is a number at an
-offset: a track number, an ID, a size, a lace size are all the same variable-length
-integer, and it is decoded in one function.
+At most 23 bytes of a Block: an element header (12) and a Block head (11). A lace
+only when its track is selected. Everything else is skipped by its stated size.
+
+## Two layers
+**Decoders** are pure. Each gets a *piece*: a range of the file, and as many of its
+first bytes as are present. It answers with a value, with "refused", or with "I would
+need n bytes". It cannot read, be cancelled or fail to read, and its type says so.
+**take(range)** runs a decoder on the window. If the answer is n bytes: more than the
+range has is INVALID, otherwise it fetches that many and runs the decoder again.
+This is the only place that knows "cut short" from "not read yet", so no decoder
+checks a parent's end twice, and a byte is only insisted on when a decoder that saw
+everything before it has asked for it. Running again costs nothing: it happens once
+per page.
 
 ## Data
-    Walk (caller's memory, one object)
-      file        read callback, cancel callback, context        set by init
-      limits      as given                                       set by init
-      tracks[64]  as given, and how many                         set by init
-      place       at, end, outer, level, stamp, left             the walk itself
-      window      base, length, bytes[16 KiB + 16]               what was read last
-Hot state is `place` (48 bytes). `next` works on a copy of `at` and `left` and
-stores them only when a child is finished: that is the whole of "any result but OK
-leaves the walk before the child".
-
-`level` says what `at` points into, so that no impossible mix can be written:
-    Segment       between Clusters; end == outer
-    LoneCluster   CLUSTER_DATA; end == outer
-    Cluster       a Cluster of a Segment; end <= outer
-    OpenCluster   the same, of unknown size; end == outer
-`stamp` is where the Timestamp of this Cluster was found; any other one is the
-second. `left` is the element budget of this Cluster.
-
-END needs no state: it is at == end == outer, and stays so.
+    Walk (the caller's memory, one object, 18 KB)
+      reader, cancellation, limits, tracks[64]      set once, borrowed or copied
+      at, end, stop, timestamp, left, level         the walk itself, 40 bytes
+      base, present, window[12 + 16384 + 8]         what was read last
+`level` says what `at` points into: Segment, LoneCluster (the range is one Cluster),
+Cluster, OpenCluster (unknown size). "Unknown size" outside a Segment cannot be
+written down. END needs no state: it is at == end == stop, and stays so.
 
 ## Who owns what
-The window belongs to the Walk and is lent to nobody outside. `need(at, n)` makes
-n bytes at `at` present; what is taken from them are numbers, never a view that
-outlives the next `need`. Frames and the event belong to the caller and are written
-in place: lace sizes go straight into frames[i].size, and a second pass turns them
-into ranges. No array on the stack.
+The window belongs to the walk. A piece borrows it for one decoder call; what comes
+out is numbers, so nothing can outlive the next fetch. Event and frames belong to
+the caller. Stated lace sizes go straight into frames[i].size, and a second pass
+turns them into ranges, so there is no table on the stack. An event is built aside
+and handed over whole when nothing can fail any more.
 
 ## When a read happens
-Only in `need`, and only when the bytes are not in the window. It keeps the tail
-that it already has (under 12 bytes), and reads ahead to the end of the 16 KiB page
-of the file, never past `outer`. Checks cancellation before every callback. A read
-that fails is repeated once with exactly the bytes that are missing, and only that
-one can fail the walk. A short read just leaves the loop one turn longer.
+Only in fetch(), only for bytes that are not in the window. It keeps the few bytes
+it has of the value (under 12), and reads ahead to the end of the 16 KiB page of the
+file, never past the range. If that fails it asks once more for exactly the missing
+bytes, and only that can fail the walk. Cancellation is looked at when next() starts
+and after each read, so no read starts once it was seen, and the bytes are kept.
 
 ## Errors
-One enum: Cancelled, Io, Invalid, Limit, returned by every function that reads or
-judges. Nothing is caught on the way except the failed read-ahead. `next` turns it
-into the status.
+One status: Cancelled, Io, Invalid, Limit. Returned where it is found, passed on by
+every caller, never stored. `at` and `left` change only when a child is finished,
+which is all of "any other result leaves the walk before the child".
 
-## Order
-next:    cancelled? -> at == end -> budget -> header -> by level
-child:   A3 -> size, head, track, lace       A0 -> fields, then the same judge
-         anything else -> skipped
-cluster: header -> search the Timestamp (normally the first child) -> event
-Block and SimpleBlock share head (with the mask of reserved bits as the only
-difference), track and lace.
+## State between calls, and why it is the minimum
+at, end, stop: a position and two ends, since a walk of a Segment returns from inside
+a Cluster. level, timestamp: two rules of the contract depend on them. left: the
+budget is per Cluster. The window could be dropped without changing an event; it
+stays because one page holds the next few children.
 
-## Minimum state, and why
-at/end/outer: a position and two ends are needed by any walk that reports a Cluster
-and returns. level and stamp: two rules of the contract depend on them. left: the
-budget is per Cluster, not per call. The window could be dropped between calls
-without changing one event; it stays because a page holds the next few children.
+## Known price
+The lace of a BlockGroup is read after its other children, as the contract orders
+it. If the Block is larger than a page its first bytes are read twice. Likewise the
+children before a late Timestamp. Both are rare, and remembering would be state.
+
+## How it changed
+1. *Before any run*: `need(at, n)` before every number, decoders that read.
+2. *The first check* (harness): the event was filled in step by step, and a skipped
+   BlockGroup left its reference count in the next CLUSTER event. Events are now
+   built aside. Cancellation moved from before a read to after it.
+3. *The first profile* (Blood): 37% of the samples were under need() and 58% under
+   the integer decoder, seven window checks for each Block. That split the decoders
+   from the reading: two checks for each Block, and 26% fewer instructions in all.
+4. *The second profile* (Blood): allocations and copies 0, so nothing to do there.
+   The two failures of a decoder became one type without Io and Cancelled, next()
+   became three functions, and the zero budgets became part of the walk.
+5. *The port* (C++): a decoder returns the number of bytes it takes. More than it has
+   means run again, and "refused" is more than any piece has. One number replaces
+   the value, the two failures and the width.

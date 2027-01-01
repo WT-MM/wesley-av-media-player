@@ -1,0 +1,8 @@
+/// Drives the walk for `blood profile`. C gives it its callbacks, as a player would.
+namespace mkw
+
+extern service Film { fn play(passes: u64) -> u64 = "mkw_film_play" }
+
+pub fn main() -> u8 {
+    provide { Film } { if Film.play(200000) == 20000000 { 0 } else { 1 } }
+}

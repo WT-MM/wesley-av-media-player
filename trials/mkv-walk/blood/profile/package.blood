@@ -1,0 +1,6 @@
+Package {
+    name: "mkw"
+    version: "0.1.0"
+    entry: "mkw.main"
+    ffi: Ffi { symbols: ["@indirect", "mkw_*"], common: Link { c_sources: ["drive.c"], include_dirs: ["."] } }
+}
