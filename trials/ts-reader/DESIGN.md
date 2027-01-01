@@ -37,20 +37,21 @@ reads from the page cache. Not worth it, and not close: no second design.
 
 ## Seeks
 No index. The clock is a function of the place in the file, so the place is found
-by interpolation between two known clocks, with a bisection step every other time
-for streams that are not even. The target of that search is a window of one second
-that ends one second before the picture that is wanted. From there the reader runs
+by interpolation between two known clocks; every third guess is the middle, for
+streams that are not even. Any place will do that is due one to two seconds before
+the picture that is wanted. From there the reader runs
 to the target and remembers the last cold unit. If there is none it goes back two,
 four, eight seconds and reads only what it has not seen. Nothing is kept between
 seeks, so there is nothing to lock.
-It stops at the first unit that is decoded after the target: no later one can be
-shown before it.
+It stops when units are decoded after the target: no later one can be shown before
+it. One alone does not count; its time stamp may be damaged.
 
 ## A recording that is still being written
 The file is the one of the size it had at the open. It may grow; then the bytes
 in front are still the same. It fails when it got shorter, or was written to
-without growing. The last unit may be cut off: sound that misses its end is left
-out, as in any file that ends in the middle.
+without growing. The last unit may be cut off: a PES packet that states its length
+and misses its end is left out, as in any file that ends in the middle. Video does
+not state it, so the last picture may be half there.
 
 ## Shared with Matroska
 Once, in `read_window.hpp`: the window over a `SeekableByteReader` (exact retry,
@@ -63,3 +64,22 @@ a base for both would have a hook for every line that differs.
 ## Left alone
 The open's own scans, because perf/native-reach is changing them. They use the
 same window and the same packet walk.
+
+## What came out
+A second of film, in millions of instructions with the kernel's (`bench.cpp`):
+
+| Film | before | now | FFmpeg | floor |
+|---|---|---|---|---|
+| H.264, 2 Mbit/s | 9.9 | 1.2 | 2.1 | 0.6 |
+| H.264, 8 Mbit/s | 32.7 | 4.0 | 4.9 | 2.1 |
+| MPEG-2, 15 Mbit/s | 12.6 | 5.7 | 11.4 | 2.8 |
+| H.264, 40 Mbit/s, M2TS | 149 | 19.4 | 22.6 | 10.6 |
+| HEVC, 80 Mbit/s | 301 | 39.8 | 153 | 21.3 |
+| 3 programs of 8 Mbit/s | 38.5 | 5.9 | 14.7 | 2.9 |
+
+The budget of twice the floor is kept in three of the six and missed by up to 5 %
+in the others. Bytes read: twice the file, as planned.
+
+The first seek in two hours of 8 Mbit/s: 306 reads and 20 ms before, 48 reads and
+3 ms now, on a cold SSD. On media that answer late (`slow.cpp`, a model and not a
+measurement): 1 to 5 s before, 0.02 to 0.4 s now.
