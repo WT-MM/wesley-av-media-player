@@ -496,11 +496,20 @@ Slider {
                 control.loopRequested(end ? control.loopStart : seconds, end ? seconds : control.loopEnd);
         }
 
-        visible: control.loopEnd >= 0
+        readonly property bool exists: control.loopEnd >= 0
+        // The loop went while the keyboard was on its end: the timeline takes
+        // over, next to it in the Tab order and with the arrows that skip. As
+        // if clicked, so that the focus does not hold the controls up.
+        onExistsChanged: {
+            if (!exists && activeFocus)
+                control.forceActiveFocus(Qt.MouseFocusReason);
+        }
+
+        visible: exists
         width: 12
         height: control.height
         x: Math.round(control.xForValue(value)) - (end ? 1 : width - 1)
-        activeFocusOnTab: visible
+        activeFocusOnTab: true
         Accessible.role: Accessible.Slider
         Accessible.name: end ? "Loop end" : "Loop start"
         Accessible.description: "Left and Right Arrow move it by a tenth of a second, with Shift by a second."
@@ -546,19 +555,30 @@ Slider {
             // The end moves as far as the pointer does, so it does not jump
             // to wherever on the grip it was taken.
             property real pressX: 0
+            // Until the pointer has moved a little it is a click, which seeks
+            // as anywhere else on the timeline.
+            property bool moved: false
 
             onPressed: mouse => {
                 pressX = handle.x + mouse.x;
+                moved = false;
                 handle.dragValue = handle.value;
                 handle.dragging = true;
             }
             onPositionChanged: mouse => {
-                if (handle.dragging)
+                const travel = handle.x + mouse.x - pressX;
+                moved = moved || Math.abs(travel) > 2;
+                if (handle.dragging && moved)
                     handle.dragValue = handle.bounded(handle.loopValue
-                        + (handle.x + mouse.x - pressX) / Math.max(1, control.availableWidth) * (control.to - control.from));
+                        + travel / Math.max(1, control.availableWidth) * (control.to - control.from));
             }
-            onReleased: {
-                handle.commit(handle.dragValue);
+            onReleased: mouse => {
+                if (moved) {
+                    handle.commit(handle.dragValue);
+                } else {
+                    control.forceActiveFocus(Qt.MouseFocusReason);
+                    control.commitSeek(control.valueForPointer(handle.x + mouse.x));
+                }
                 handle.dragging = false;
             }
             onCanceled: handle.dragging = false
