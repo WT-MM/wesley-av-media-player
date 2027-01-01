@@ -145,8 +145,8 @@ if case == 'refusal':
     check(windows(reports)[-1]['playing']==1, 'Recovery continues playing')
 elif case == 'midfail':
     # The native route is lost while a file with sound plays: what the viewer
-    # sees and hears of the change to mpv, for each kind of file. A recording
-    # that is still being written fails by itself when it grows.
+    # sees and hears of the change to mpv, for each kind of file. An FLV opens
+    # before all of it is read, so that damage further on is met while it plays.
     import threading, time
     def recording(name, *options):
         path = root / name
@@ -154,20 +154,16 @@ elif case == 'midfail':
                         '-c:v', 'copy', '-c:a', 'aac', '-shortest', *options, str(path)], check=True, timeout=60)
         return path
     movie, stream = recording('sound.mp4'), recording('sound.flv')
-    for name, source, grows in [('mp4', movie, False), ('flv', stream, False), ('flv-grows', stream, True)]:
-        if grows:
-            source = root / 'growing.flv'
-            source.write_bytes(stream.read_bytes())
-        def grow():
-            samples = root / f'{case}-{name}' / 'samples.jsonl'
-            while not (samples.exists() and any(r.get('media_seconds') and r['media_seconds'] > 3
-                                                for r in wam_launch.records(samples.read_text()))):
-                time.sleep(0.05)
-            with source.open('ab') as f:
-                f.write(b'x')
-        if grows:
-            threading.Thread(target=grow, daemon=True).start()
-        _, reports, samples = run(f'{case}-{name}', source, 'report@3500' + ('' if grows else ',nativefail:0@50') + ',report@4000',
+    data = bytearray(stream.read_bytes())
+    number = lambda at: int.from_bytes(data[at:at + 3], 'big')
+    at = 13
+    while number(at + 4) < 4000:
+        at += number(at + 1) + 15
+    data[at + 11 + number(at + 1)] ^= 1  # the first byte of the size after a tag
+    damaged = root / 'damaged.flv'
+    damaged.write_bytes(data)
+    for name, source in [('mp4', movie), ('flv', stream), ('flv-damaged', damaged)]:
+        _, reports, samples = run(f'{case}-{name}', source, 'report@3500' + ('' if source == damaged else ',nativefail:0@50') + ',report@4000',
                                   ms=12000, interval=10)
         native = [s for s in samples if s['backend'] == 'native' and s['session_epoch']]
         compatible = [s for s in samples if s['backend'] == 'mpv' and s['session_epoch']]
@@ -185,6 +181,21 @@ elif case == 'midfail':
         check(max(gap(seen, picture), gap(heard, sound)) < REOPEN_SECONDS, f'{name}: the change takes too long')
         check(abs(start - picture['media_seconds']) < 0.5, f'{name}: mpv goes on where the native route stopped')
         check(windows(reports)[-1]['playing'] == 1, f'{name}: it plays on without the user')
+    # A recording that is still being written plays on as it grows.
+    growing = root / 'growing.flv'
+    growing.write_bytes(stream.read_bytes())
+    def grow():
+        samples = root / f'{case}-flv-grows' / 'samples.jsonl'
+        while not (samples.exists() and any(r.get('media_seconds') and r['media_seconds'] > 3
+                                            for r in wam_launch.records(samples.read_text()))):
+            time.sleep(0.05)
+        with growing.open('ab') as f:
+            f.write(b'x')
+    threading.Thread(target=grow, daemon=True).start()
+    _, _, samples = run(f'{case}-flv-grows', growing, 'report@5500', ms=12000, interval=10)
+    check(growing.stat().st_size > stream.stat().st_size, 'flv-grows: it grew while it played')
+    check(max(s['media_seconds'] or 0 for s in samples) > 4 and not any(s['backend'] == 'mpv' for s in samples),
+          'flv-grows: it plays on natively')
 elif case == 'pending':
     _, reports, _ = run(case, media, f'report@100,layout:0@1,open:{media}@50,report@1,report@3000', WAM_TEST_OPEN_DELAY_MS='1500')
     rows = windows(reports)

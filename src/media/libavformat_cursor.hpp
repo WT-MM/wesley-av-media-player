@@ -104,6 +104,9 @@ public:
   // What the scan has found so far, and later what it has found since.
   std::unique_ptr<Fragments> fragmentsSoFar() const;
   void addFragments(Fragments &known) const;
+  // Where the file's own list, if it has one, says that its key pictures are.
+  // Editing leaves such lists out of date, so it may be wrong; null if none.
+  std::unique_ptr<const Fragments> statedKeyPictures() const;
   // Lets go of libavformat and of the cancellation that the open was under.
   void continueAlone(CancellationToken cancellation);
   unsigned streamCount() const noexcept;

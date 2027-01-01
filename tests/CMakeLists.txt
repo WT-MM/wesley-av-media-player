@@ -157,6 +157,10 @@ if(TARGET wam_native_core)
   target_link_libraries(wam_fragmented_mp4_test PRIVATE wam_native_core)
   add_test(NAME fragmented_mp4 COMMAND wam_fragmented_mp4_test)
 
+  add_executable(wam_flv_tags_test flv_tags_test.cpp)
+  target_link_libraries(wam_flv_tags_test PRIVATE wam_native_core)
+  add_test(NAME flv_tags COMMAND wam_flv_tags_test)
+
   add_executable(wam_subtitle_text_test
     subtitle_text_test.cpp)
   target_link_libraries(wam_subtitle_text_test PRIVATE wam_native_core)
@@ -428,6 +432,7 @@ if(TARGET wam_native_core)
       wam_matroska_aac_test
       wam_matroska_ebml_test
       wam_fragmented_mp4_test
+      wam_flv_tags_test
       wam_subtitle_text_test
       wam_embedded_captions_test
       wam_subtitle_bitmap_test
@@ -463,6 +468,7 @@ if(TARGET wam_native_core)
     matroska_aac
     matroska_ebml
     fragmented_mp4
+    flv_tags
     subtitle_text
     embedded_captions
     subtitle_bitmap
@@ -1849,10 +1855,11 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
   set_tests_properties(libavformat_flv_audio_exact PROPERTIES FIXTURES_REQUIRED avformat_media TIMEOUT 30)
   add_test(NAME libavformat_mixed_routed COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/mixed-fragmented.mp4")
   add_test(NAME libavformat_mixed_reads COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/dense-fragmented.mp4" reads)
+  add_test(NAME libavformat_flv_open COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/dense.flv" flv-open)
   add_test(NAME libavformat_opus_mode_refusal COMMAND wam_libavformat_source_test "${WAM_MIXED_FIXTURES}/mixed-hybrid.mkv" "LibavformatOpusModeUnqualified")
   add_test(NAME libavformat_hev1_chapters_routed COMMAND wam_libavformat_mixed_source_test "${WAM_MIXED_FIXTURES}/hev1-chapters.mp4" 75 142)
   add_test(NAME libavformat_matroska_chapters_refusal COMMAND wam_libavformat_source_test "${WAM_MIXED_FIXTURES}/chapters.mkv" "LibavformatPresentationMetadataUnsupported")
-  set_tests_properties(libavformat_mixed_routed libavformat_mixed_reads libavformat_opus_mode_refusal libavformat_hev1_chapters_routed
+  set_tests_properties(libavformat_mixed_routed libavformat_flv_open libavformat_mixed_reads libavformat_opus_mode_refusal libavformat_hev1_chapters_routed
     libavformat_matroska_chapters_refusal PROPERTIES FIXTURES_REQUIRED mixed_media TIMEOUT 30)
 
   # The reader of fragment tables against libavformat, packet by packet.
@@ -1876,6 +1883,22 @@ if(WAM_ENABLE_AVFORMAT_STAGE)
       "${WAM_FRAGMENTED_FIXTURES}/${specimen}" ${expected})
     set_tests_properties(fragmented_mp4_${specimen} PROPERTIES FIXTURES_REQUIRED fragmented_mp4 TIMEOUT 30)
   endforeach()
+  set(WAM_FLV_FIXTURES "${PROJECT_BINARY_DIR}/test-media/flv")
+  add_test(NAME flv_fixtures COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/flv_fixtures.py"
+    --root "${WAM_FLV_FIXTURES}" --ffmpeg "${WAM_TEST_FFMPEG}")
+  set_tests_properties(flv_fixtures PROPERTIES FIXTURES_SETUP flv TIMEOUT 120)
+  foreach(specimen plain b-frames cd-rate ntsc picture-only sound-only keyframe-index no-duration open-gop
+      whole-hevc whole-h263 whole-mp3 whole-cut)
+    set(expected tables)
+    if(specimen MATCHES "^whole-")
+      set(expected whole)
+    endif()
+    add_test(NAME flv_${specimen} COMMAND wam_fragmented_mp4_differential_test
+      "${WAM_FLV_FIXTURES}/${specimen}.flv" ${expected})
+    set_tests_properties(flv_${specimen} PROPERTIES FIXTURES_REQUIRED flv TIMEOUT 30)
+  endforeach()
+  add_test(NAME flv_damaged COMMAND wam_fragmented_mp4_differential_test "${WAM_FLV_FIXTURES}/b-frames.flv" damaged 200)
+  set_tests_properties(flv_damaged PROPERTIES FIXTURES_REQUIRED flv TIMEOUT 60)
   add_test(NAME fragmented_mp4_open_reads COMMAND wam_libavformat_mixed_source_test
     "${WAM_FRAGMENTED_FIXTURES}/tenth-second.mp4" open-reads 38)
   set_tests_properties(fragmented_mp4_open_reads PROPERTIES FIXTURES_REQUIRED fragmented_mp4 TIMEOUT 30)

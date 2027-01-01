@@ -47,6 +47,7 @@ struct Tag {
   if (tag.size == 0) return Status::Ok;
   const std::byte* data = at + kHeaderBytes;
   count = std::min<std::uint64_t>(count - kHeaderBytes, tag.size);
+  if (count == 0) return Status::BadBox;
   const std::uint32_t flags = byte(data, 0);
   if (type == 8) {
     tag.kind = Kind::Aac;
@@ -208,8 +209,8 @@ Status readEnds(Window& window, std::uint64_t begin, std::uint64_t end, std::spa
     if (tag.content == Content::Sample && tag.kind == Kind::Avc && pictures > 0) {
       ends.picture = std::max(ends.picture, tag.time + tag.compositionOffset);
       --pictures;
-    } else if (tag.content == Content::Sample && tag.kind == Kind::Aac) {
-      ends.sound = std::max(ends.sound, tag.time);
+    } else if (tag.content == Content::Sample && tag.kind == Kind::Aac && sound) {
+      ends.sound = tag.time;
       sound = false;
     }
     end = at;

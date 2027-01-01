@@ -35,7 +35,8 @@ struct FormatApi {
       X(av_read_frame) X(av_seek_frame) X(avio_alloc_context)                  \
           X(avio_context_free) X(av_demuxer_iterate) X(avio_enum_protocols)    \
               X(avformat_version) X(avformat_configuration)                    \
-                  X(avformat_license) X(av_find_input_format) X(av_dict_get)
+                  X(avformat_license) X(av_find_input_format) X(av_dict_get)   \
+                      X(avformat_index_get_entries_count) X(avformat_index_get_entry)
 #define DECLARE(name) decltype(&::name) name{};
   WAM_AVFORMAT_API(DECLARE)
 #undef DECLARE
@@ -124,12 +125,13 @@ struct LibavformatCursor::Impl {
           window(file, tableMemory.span()), media(file, mediaMemory.span()),
           walk(std::in_place_type<fmp4::Walk>, window, begin, file.size(), tracks, movie) {}
     // A playing cursor reads headers and media through one window, since they
-    // lie next to each other. A scan keeps its own for the headers.
+    // lie next to each other. A scan keeps its own for the headers. Only the
+    // pictures are worth reading on for: sound is little beside them.
     Tables(Impl &impl, std::uint64_t begin, std::span<const flv::Kind> lanes, bool plays)
         : file(impl), tableMemory(plays ? 1 : kIoBytes), mediaMemory(kPacketBytes + kIoBytes),
           window(file, tableMemory.span()), media(file, mediaMemory.span()),
           walk(std::in_place_type<flv::Walk>, plays ? media : window, begin, file.size(), lanes,
-               plays ? kIoBytes : 0) {}
+               plays && lanes[0] == flv::Kind::Avc ? kIoBytes : 0) {}
     fmp4::Status next(CancellationToken cancellation) noexcept {
       return std::visit([&](auto &w) { return w.next(sample, cancellation); }, walk);
     }
@@ -856,6 +858,26 @@ bool LibavformatCursor::readEnds(MediaTime &pictureEnd, MediaTime &lastSound) {
     (lane.audio ? lastSound : pictureEnd) = *time;
   }
   return true;
+}
+std::unique_ptr<const LibavformatCursor::Fragments> LibavformatCursor::statedKeyPictures() const {
+  const auto &s = *impl_;
+  const auto &lanes = s.tables->found.lanes;
+  const auto pictures = std::find_if(lanes.begin(), lanes.end(), [](const auto &l) { return !l.audio; });
+  if (!s.flv || pictures == lanes.end() || pictures->starts.empty())
+    return nullptr;
+  auto stated = std::make_unique<Fragments>(Fragments{std::uint64_t(s.extent), true, {*pictures}});
+  auto &starts = stated->lanes.front().starts;
+  starts.resize(1);
+  auto *stream = s.format->streams[pictures->stream];
+  const int count = s.api.avformat_index_get_entries_count(stream);
+  for (int i = 0; i < count; ++i) {
+    const auto *entry = s.api.avformat_index_get_entry(stream, i);
+    // It names the tag, a walk begins at the size before it.
+    if (entry && (entry->flags & AVINDEX_KEYFRAME) && entry->timestamp > starts.back().decodeTime &&
+        entry->pos > std::int64_t(starts.back().offset) + 4)
+      starts.push_back({std::uint64_t(entry->pos) - 4, entry->timestamp, 0});
+  }
+  return starts.size() > 1 ? std::move(stated) : nullptr;
 }
 void LibavformatCursor::continueAlone(CancellationToken cancellation) {
   impl_->cancellation = cancellation;
