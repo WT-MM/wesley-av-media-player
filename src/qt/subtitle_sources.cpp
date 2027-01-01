@@ -190,6 +190,7 @@ bool SubtitleSources::Source::matches(const Source &other) const noexcept {
   return origin == other.origin && matroskaTrack == other.matroskaTrack &&
          mp4Track == other.mp4Track && mpvSid == other.mpvSid &&
          closedCaptions == other.closedCaptions &&
+         generatedKey == other.generatedKey &&
          filePath == other.filePath && label == other.label;
 }
 
@@ -253,13 +254,28 @@ int SubtitleSources::addFileSource(const std::filesystem::path &path,
   return assigned;
 }
 
-int SubtitleSources::updateGenerated(const std::filesystem::path& path,
-    std::shared_ptr<const std::vector<media::subtitles::Cue>> cues, bool committed) {
-  const int id = addFileSource(path, Origin::Generated, {}, 0);
-  for (auto& source : sources_) if (source.id == id) {
-    source.generatedCues = std::move(cues);
-    source.label = committed ? QStringLiteral("Generated Captions")
-                             : QStringLiteral("Live Captions");
+int SubtitleSources::updateGenerated(quint64 key, const std::filesystem::path &path,
+                                     const QString &label, const QString &language,
+                                     std::shared_ptr<const std::vector<media::subtitles::Cue>> cues) {
+  auto source = std::find_if(sources_.begin(), sources_.end(),
+                             [&](const Source &each) { return each.generatedKey == key; });
+  if (source == sources_.end() && !path.empty())
+    source = std::find_if(sources_.begin(), sources_.end(),
+                          [&](const Source &each) { return each.filePath == path; });
+  const bool added = source == sources_.end();
+  if (added) {
+    source = sources_.insert(sources_.end(), Source{});
+    source->id = next_id_++;
+  }
+  source->origin = Origin::Generated;
+  source->generatedKey = key;
+  source->generatedCues = std::move(cues);
+  source->language = language;
+  source->filePath = path;
+  const int id = source->id;
+  if (added || !source->label.startsWith(label)) {
+    source->label = label;
+    disambiguateSourceLabels(sources_);
   }
   return id;
 }

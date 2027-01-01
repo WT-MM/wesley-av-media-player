@@ -68,6 +68,7 @@ struct Fixture {
     request.output_srt = root / output;
     request.tools = {ffmpeg, root / "fake-whisper", root / "model.bin"};
     request.options.prefer_apple = false;
+    request.options.language = "en";
     return request;
   }
 

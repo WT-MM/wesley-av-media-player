@@ -109,8 +109,15 @@ int fakeTool(int argc, char **argv) {
           writeFile(std::getenv(kRelease) + std::string(name), argv[i + 1]);
     return 0;
   }
+  if (std::string(argv[argc - 1]) == "-dl") {
+    std::cerr << "whisper_full_with_state: auto-detected language: ru (p = 0.981536)\n";
+    return 0;
+  }
   if (!waitForFile(std::getenv(kRelease), 30s))
     return 1;
+  for (int i = 1; i + 1 < argc; ++i)
+    if (std::string(argv[i]) == "-l")
+      writeFile(std::getenv(kRelease) + std::string(".language"), argv[i + 1]);
   for (int i = 1; i + 1 < argc; ++i)
     if (std::string(argv[i]) == "-of")
       writeFile(std::string(argv[i + 1]) + ".srt",
@@ -182,13 +189,13 @@ void mediaChange() {
 // The queue goes on to the next file while the save dialog is open.
 void mediaChangeBeforeSaving() {
   Scene scene;
-  Access::setActiveAudioTrack(scene.controller, 2, "Spanish");
+  Access::setActiveAudioTrack(scene.controller, 2, "es");
   scene.controller.generateCaptions();
   Access::setSource(scene.controller, url(scene.second));
-  Access::setActiveAudioTrack(scene.controller, 0, "English");
+  Access::setActiveAudioTrack(scene.controller, 0, "en");
   scene.startCaptions(scene.root / "first.srt");
-  expect(scene.controller.lastNotice().contains("Spanish"), "the warning is about that file's speech");
   scene.finishCaptions();
+  expect(readFile(scene.release.string() + ".language") == "es", "captions are in that file's language");
   expect(readFile(scene.release.string() + ".input") == scene.first.string() &&
              readFile(scene.release.string() + ".map") == "0:a:2",
          "captions are made of the file and track the dialog asked about");
@@ -206,20 +213,32 @@ void audioTrack() {
          "captions are made from the audio track that is playing");
 }
 
-// Both engines here only know English.
-void otherLanguages() {
-  const auto notice = [](const char *tag) {
+// The audio track's own tag is the language the captioner is told; the fake
+// hears Russian in a track that has none.
+void spokenLanguage() {
+  struct Case { const char *tag, *chosen, *asked, *label; };
+  for (const auto &[tag, chosen, asked, label] :
+       {Case{"spa", nullptr, "es", "Spanish captions"}, {"nob", nullptr, "no", "Norwegian captions"},
+        {"und", nullptr, "ru", "Russian captions"}, {"", nullptr, "ru", "Russian captions"},
+        {"eng", "de", "de", "German captions"}, {"eng", "", "ru", "Russian captions"}}) {
     Scene scene;
-    Access::setActiveAudioTrack(scene.controller, 0, wam::qt::languageFromTag(QString::fromLatin1(tag)));
+    auto &controller = scene.controller;
+    Access::setActiveAudioTrack(controller, 0, wam::qt::captionLanguageFromTag(QString::fromLatin1(tag)));
+    if (chosen)
+      controller.setCaptionLanguage(QString::fromLatin1(chosen));
     scene.startCaptions(scene.root / "first.srt");
-    const QString shown = scene.controller.lastNotice();
     scene.finishCaptions();
-    return shown;
-  };
-  for (const char *tag : {"spa", "es-MX", "es"})
-    expect(notice(tag).contains("Spanish"), "speech marked as another language gets a warning");
-  for (const char *tag : {"eng", "en-US", "und", "mul", ""})
-    expect(notice(tag).isEmpty(), "English or unmarked speech gets none");
+    expect(readFile(scene.release.string() + ".language") == asked, "the captioner is told the language");
+    expect(pump([&] { return controller.captionTrackCommitted(); }), "captions were not attached");
+    expect(controller.subtitleTracks().value(0).toMap()["label"] == label &&
+               controller.subtitleTracks().value(0).toMap()["language"] == asked,
+           "the track names its language");
+    expect(controller.detectedCaptionLanguage() == (std::string(asked) == "ru" ? "ru" : ""),
+           "a language that was listened for is shown");
+    Access::setActiveAudioTrack(controller, 1, "fr");
+    expect(controller.captionLanguage() == "fr" && controller.detectedCaptionLanguage().isEmpty(),
+           "another audio track starts from its own tag");
+  }
 }
 
 // The percentage is of the file being made: 6 seconds of the source at 2x are
@@ -309,14 +328,14 @@ int main(int argc, char **argv) {
   fs::create_directories(runtime / "models");
   for (const char *name : {"ffmpeg", "whisper-cli"})
     fs::copy_file(self, runtime / name, fs::copy_options::overwrite_existing);
-  writeFile(runtime / "models/ggml-base.en.bin", "model");
+  writeFile(runtime / "models/ggml-base.bin", "model");
 
   QGuiApplication app(argc, argv);
   std::setlocale(LC_NUMERIC, "C");
   mediaChange();
   mediaChangeBeforeSaving();
   audioTrack();
-  otherLanguages();
+  spokenLanguage();
   destinationTakenMeanwhile();
   exportProgress();
 #ifdef __APPLE__

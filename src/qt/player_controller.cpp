@@ -1,6 +1,7 @@
 #include "player_controller.hpp"
 #ifdef Q_OS_MACOS
 #include "caption_download_prompt.hpp"
+#include "caption_languages.hpp"
 #endif
 
 #include "app_settings.hpp"
@@ -133,6 +134,11 @@ bool pathsReferToSameFile(const std::filesystem::path &left,
 #endif
 }
 
+// "Spanish captions", for what the captioner wrote.
+QString captionTrackLabel(const std::string &language) {
+  return QString::fromStdString(::wam::captionLanguageName(language) + " captions");
+}
+
 // The name one entry of the Subtitles menu carries. VLC-shaped: what the
 // container says the track IS, not what index it happens to occupy.
 QString subtitleLanguageName(const QString &code) {
@@ -246,6 +252,11 @@ PlayerController::PlayerController(QObject *parent)
                             &PlayerController::volumeChanged,
                             &PlayerController::rateChanged})
     connect(this, signal, this, [this] { noteFileMemoryChange(); });
+  // Another track may speak another language, and a late list may know which.
+  connect(this, &PlayerController::activeAudioTrackChanged, this,
+          &PlayerController::captionLanguageChanged);
+  connect(this, &PlayerController::audioTracksChanged, this,
+          &PlayerController::captionLanguageChanged);
   for (const auto signal : {&PlayerController::exportFormatChanged,
                             &PlayerController::exportStreamCopiesChanged,
                             &PlayerController::cropChanged,
@@ -2736,11 +2747,67 @@ void PlayerController::generateCaptions() {
 }
 
 PlayerController::CaptionSubject PlayerController::captionSubject() const {
+  return {source_, std::max(active_audio_track_, 0), captionLanguage()};
+}
+
+QString PlayerController::captionLanguage() const {
+  if (chosen_caption_language_ && chosen_caption_language_->first == active_audio_track_)
+    return chosen_caption_language_->second;
   const auto track = static_cast<std::size_t>(std::max(active_audio_track_, 0));
-  return {source_, static_cast<int>(track),
-          active_audio_track_ >= 0 && track < audio_tracks_.size()
-              ? audio_tracks_[track].language
-              : QString()};
+  return active_audio_track_ >= 0 && track < audio_tracks_.size() ? audio_tracks_[track].language
+                                                                  : QString();
+}
+
+void PlayerController::setCaptionLanguage(const QString &code) {
+  if (captionLanguage() == code)
+    return;
+  chosen_caption_language_ = {active_audio_track_, code};
+  emit captionLanguageChanged();
+}
+
+QVariantList PlayerController::captionLanguages() {
+  QVariantList list{QVariantMap{{QStringLiteral("code"), QString()},
+                                {QStringLiteral("name"), QStringLiteral("Detect Automatically")}}};
+  for (const auto &language : ::wam::kCaptionLanguages)
+    list.append(QVariantMap{{QStringLiteral("code"), QLatin1StringView(language.code)},
+                            {QStringLiteral("name"), QLatin1StringView(language.name)}});
+  return list;
+}
+
+std::shared_ptr<CaptionLiveBridge> PlayerController::addLiveTrack(const QUrl &media) {
+  auto bridge = std::shared_ptr<CaptionLiveBridge>(new CaptionLiveBridge,
+      [](CaptionLiveBridge* p) { p->deleteLater(); });
+  bridge->key = ++generated_tracks_;
+  connect(bridge.get(), &CaptionLiveBridge::available, this,
+      [this, weak=std::weak_ptr<CaptionLiveBridge>(bridge), media] {
+    const auto bridge = weak.lock();
+    if (!bridge) return;
+    if (caption_live_bridge_ != bridge) return;
+    if (source_ != media) {
+      bridge->queued.store(false);
+      return;
+    }
+    // Never wait on a backend mutex from the UI. Retry on a queued turn if
+    // publication owns it; queued remains set so producers stay coalesced.
+    std::unique_lock lock(bridge->mutex, std::try_to_lock);
+    if (!lock.owns_lock()) { QMetaObject::invokeMethod(bridge.get(), "available", Qt::QueuedConnection); return; }
+    auto snapshot = bridge->latest;
+    bridge->queued.store(false);
+    lock.unlock();
+    if (!snapshot || !subtitles_) return;
+    const int id = subtitles_->updateGenerated(bridge->key, snapshot->path, snapshot->label,
+                                               snapshot->language, snapshot->cues);
+    if (!bridge->selected) {
+      bridge->selected = true;
+      selectSubtitleTrack(id);
+    }
+    bridge->committed = snapshot->committed;
+    emit subtitleTracksChanged();
+    updateSubtitleForPosition();
+    if (snapshot->committed && testSeams() != nullptr && testSeams()->captionMetrics)
+      qInfo() << "caption-track: committed";
+  }, Qt::QueuedConnection);
+  return bridge;
 }
 
 void PlayerController::generateCaptionsTo(const QUrl &destination) {
@@ -2786,45 +2853,17 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   const TestSeams *const seams = testSeams();
   if (seams != nullptr && seams->captionMetrics && seams->captionEngineWhisper)
     request.options.prefer_apple = false;
-  auto bridge = std::shared_ptr<CaptionLiveBridge>(new CaptionLiveBridge,
-      [](CaptionLiveBridge* p) { p->deleteLater(); });
-  caption_live_bridge_ = bridge;
-  connect(bridge.get(), &CaptionLiveBridge::available, this,
-      [this, weak=std::weak_ptr<CaptionLiveBridge>(bridge), media=media, path=*output] {
-    const auto bridge = weak.lock();
-    if (!bridge) return;
-    if (caption_live_bridge_ != bridge) return;
-    if (source_ != media) {
-      bridge->queued.store(false);
-      return;
-    }
-    // Never wait on a backend mutex from the UI. Retry on a queued turn if
-    // publication owns it; queued remains set so producers stay coalesced.
-    std::unique_lock lock(bridge->mutex, std::try_to_lock);
-    if (!lock.owns_lock()) { QMetaObject::invokeMethod(bridge.get(), "available", Qt::QueuedConnection); return; }
-    auto snapshot = bridge->latest;
-    bridge->queued.store(false);
-    lock.unlock();
-    if (!snapshot || !subtitles_) return;
-    const int id = subtitles_->updateGenerated(path, snapshot->cues, snapshot->committed);
-    if (!bridge->selected) {
-      bridge->selected = true;
-      selectSubtitleTrack(id);
-    }
-    bridge->committed = snapshot->committed;
-    emit subtitleTracksChanged();
-    updateSubtitleForPosition();
-    if (snapshot->committed && testSeams() != nullptr && testSeams()->captionMetrics)
-      qInfo() << "caption-track: committed";
-  }, Qt::QueuedConnection);
-  request.live_segments = [bridge](std::vector<::wam::CaptionSegment> segments) {
+  request.options.language = (language.isEmpty() ? QStringLiteral("auto") : language).toStdString();
+  const auto bridge = caption_live_bridge_ = addLiveTrack(media);
+  request.live_segments = [bridge, path = *output](std::vector<::wam::CaptionSegment> segments,
+                                                   const std::string &spoken) {
     auto cues = std::make_shared<std::vector<media::subtitles::Cue>>();
     for (const auto& segment : segments)
       cues->push_back({static_cast<std::int64_t>(segment.start*1e9),
                       static_cast<std::int64_t>(segment.end*1e9), segment.text});
-    bridge->publish(std::make_shared<CaptionLiveBridge::Snapshot>(CaptionLiveBridge::Snapshot{cues,false}));
+    bridge->publish({cues, false, captionTrackLabel(spoken), QString::fromStdString(spoken), path});
   };
-  request.committed = [bridge](const std::filesystem::path& path) {
+  request.committed = [bridge](const std::filesystem::path& path, const std::string &spoken) {
     QFile file(QString::fromStdString(path.string()));
     if (!file.open(QIODevice::ReadOnly) || file.size() > 16*1024*1024)
       throw std::runtime_error("Could not read committed captions");
@@ -2832,8 +2871,8 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
     auto parsed = media::subtitles::parseSubRip(std::string_view(bytes.constData(),bytes.size()));
     if (parsed.cues.empty()) throw std::runtime_error("Committed captions contain no cues");
     media::subtitles::finalizeCues(&parsed.cues, false);
-    auto cues = std::make_shared<const std::vector<media::subtitles::Cue>>(std::move(parsed.cues));
-    bridge->publish(std::make_shared<CaptionLiveBridge::Snapshot>(CaptionLiveBridge::Snapshot{cues,true}));
+    bridge->publish({std::make_shared<const std::vector<media::subtitles::Cue>>(std::move(parsed.cues)),
+                     true, captionTrackLabel(spoken), QString::fromStdString(spoken), path});
   };
 
   if (!caption_service_->start(std::move(request))) {
@@ -2847,13 +2886,8 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   }
 
   showError({});
-  // Neither engine here knows another language; both write nonsense for one.
-  // QuickEditSheet.qml says so beside the button.
-  if (!language.isEmpty() && language != QLatin1String("English"))
-    setLastNotice(QStringLiteral("This audio is marked as %1. Captions only work for English speech, "
-                                 "so these will probably be wrong.").arg(language));
   setCaptionStatus(QStringLiteral("Preparing on-device captions…"));
-  beginCaptionJob(*input, media);
+  beginCaptionJob(*input, media, audio_track);
   startWorkPolling();
 }
 
@@ -2881,8 +2915,8 @@ void PlayerController::endExportJob() noexcept {
   emit exportingChanged();
 }
 
-void PlayerController::beginCaptionJob(std::filesystem::path input, const QUrl &source) {
-  caption_job_ = CaptionJob{std::move(input), source};
+void PlayerController::beginCaptionJob(std::filesystem::path input, const QUrl &source, int audio_track) {
+  caption_job_ = CaptionJob{std::move(input), source, audio_track};
   emit captioningChanged();
 }
 
@@ -3002,6 +3036,11 @@ void PlayerController::pollBackgroundWork() {
       caption_job_->current = path && pathsReferToSameFile(caption_job_->input, *path);
     }
     const bool current = caption_job_->current;
+    if (const std::pair heard{caption_job_->audio_track, QString::fromStdString(status.language)};
+        current && status.language_detected && detected_caption_language_ != heard) {
+      detected_caption_language_ = heard;
+      emit captionLanguageChanged();
+    }
     const QString name =
         QFileInfo(displayPath(caption_job_->input)).fileName();
     const QString message = fromUtf8(status.message);
@@ -3281,6 +3320,9 @@ void PlayerController::updateSource(const QUrl &source) {
   // own list arrives separately (refreshEngineChapters).
   chapters_->reset(source_.isEmpty() ? std::nullopt : localPath(source_));
   resetAudioTracksForMediaChange();
+  chosen_caption_language_.reset();
+  detected_caption_language_ = {};
+  emit captionLanguageChanged();
   clearAbLoop();
   setSubtitleDelay(0.0);
   restoreRememberedDelay();

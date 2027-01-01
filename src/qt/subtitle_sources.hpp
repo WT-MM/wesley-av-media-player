@@ -77,7 +77,10 @@ public:
     // A/53 SEI). Not a track and not a file: the cues come from the live
     // caption feed as the pictures are presented.
     bool closedCaptions{false};
+    // A track this player made (captions, a translation): its complete cues so
+    // far, and the number updateGenerated knows it by.
     std::shared_ptr<const std::vector<media::subtitles::Cue>> generatedCues;
+    quint64 generatedKey{0};
     std::filesystem::path filePath;
 
     [[nodiscard]] bool isBitmap() const noexcept {
@@ -104,8 +107,11 @@ public:
   int addFileSource(const std::filesystem::path &path, Origin origin,
                     const QString &label, std::int64_t mpvSid);
 
-  int updateGenerated(const std::filesystem::path& path,
-      std::shared_ptr<const std::vector<media::subtitles::Cue>> cues, bool committed);
+  // Adds the generated track `key`, or replaces its cues. `path` is the file it
+  // was saved to, which then lists once; empty while there is none.
+  int updateGenerated(quint64 key, const std::filesystem::path &path,
+                      const QString &label, const QString &language,
+                      std::shared_ptr<const std::vector<media::subtitles::Cue>> cues);
   bool activeIsGenerated() const noexcept {
     const auto* source = find(active_id_);
     return source && bool(source->generatedCues);

@@ -67,6 +67,10 @@ Item {
         property var chapters: []
         property var audioTracks: []
         property int activeAudioTrack: 0
+        property var captionLanguages: [{ code: "", name: "Detect Automatically" }, { code: "de", name: "German" },
+            { code: "el", name: "Greek" }, { code: "es", name: "Spanish" }]
+        property string captionLanguage: ""
+        property string detectedCaptionLanguage: ""
         function setExportPreservePitch(preserve) {
             exportPreservePitch = preserve;
         }
@@ -150,6 +154,28 @@ Item {
             keyClick(Qt.Key_Space);
             compare(root.windowKeys, []);
             verify(!sheet.player.exportPreservePitch);
+        }
+
+        // The spoken language: opened and searched from the keyboard, without
+        // the window taking a key, and following the player either way.
+        function test_spokenLanguagePicker() {
+            const sheet = createTemporaryObject(sheetComponent, root);
+            const picker = find(sheet, item => item.Accessible.name === "Spoken language");
+            compare(picker.displayText, "Detect Automatically");
+            sheet.player.detectedCaptionLanguage = "es";
+            compare(picker.displayText, "Spanish (detected)");
+            picker.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => picker.popup.opened);
+            keyClick(Qt.Key_G);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !picker.popup.visible);
+            compare(sheet.player.captionLanguage, "de");
+            compare(picker.displayText, "German");
+            compare(root.windowKeys, []);
+            sheet.player.captionLanguage = "el";
+            compare(picker.displayText, "Greek");
+            compare(picker.currentIndex, 2);
         }
 
         function luminance(colour) {

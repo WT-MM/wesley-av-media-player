@@ -210,7 +210,72 @@ wam::CaptionRequest requestFor(const fs::path &directory,
   writeFile(request.tools.model, "non-empty-model");
   request.options.threads = 2;
   request.options.prefer_apple = false;
+  request.options.language = "en";
   return request;
+}
+
+// A model file as far as captionModelIsEnglishOnly reads it.
+std::string modelHeader(int vocabulary) {
+  std::string header;
+  for (const std::uint32_t word : {0x67676d6cU, static_cast<std::uint32_t>(vocabulary)})
+    for (int shift = 0; shift < 32; shift += 8)
+      header += static_cast<char>(word >> shift);
+  return header;
+}
+
+// The stretches come from all over the file, so music at the start does not
+// decide the language.
+void languageSample(const fs::path &directory) {
+  constexpr std::uint32_t kSecond = 32000;
+  const auto wav = directory / "long.wav", sample = directory / "sample.wav";
+  const auto write = [&](std::uint32_t seconds) {
+    const std::uint32_t length = seconds * kSecond;
+    const auto number = [](std::uint32_t value) {
+      std::string bytes;
+      for (int shift = 0; shift < 32; shift += 8)
+        bytes += static_cast<char>(value >> shift);
+      return bytes;
+    };
+    std::string audio;
+    for (std::uint32_t second = 0; second < seconds; ++second)
+      audio.append(kSecond, static_cast<char>(second));
+    // FFmpeg puts a LIST chunk before the audio.
+    writeFile(wav, "RIFF" + number(length + 46) + "WAVEfmt " + number(16) + std::string(16, '\1') +
+                       "LIST" + number(2) + "xx" + "data" + number(length) + audio);
+  };
+  write(100);
+  expect(wam::captionLanguageSample(wav, sample), "a long file is sampled");
+  const auto contents = readFile(sample);
+  expect(contents.size() == 44 + 30 * kSecond, "the sample is the 30 seconds Whisper listens to");
+  std::string heard;
+  for (std::size_t i = 44; i < contents.size(); i += 3 * kSecond)
+    heard += std::to_string(static_cast<int>(contents[i + kSecond])) + " ";
+  expect(heard == "4 14 24 34 44 54 64 74 84 94 ", "it is taken from all over the file: " + heard);
+  write(30);
+  expect(!wam::captionLanguageSample(wav, sample), "a short file is heard whole");
+  writeFile(wav, "not audio");
+  expect(!wam::captionLanguageSample(wav, sample), "anything else is left to Whisper");
+}
+
+// The older English model goes on captioning English, and says so for the rest.
+void englishOnlyModel(const fs::path &directory, const fs::path &ffmpeg, const fs::path &whisper) {
+  const auto run = [&](int vocabulary, const std::string &language) {
+    auto request = requestFor(directory, ffmpeg, whisper, "language.srt");
+    writeFile(request.tools.model, modelHeader(vocabulary));
+    request.options.language = language;
+    wam::CaptionService service;
+    expect(service.start(request), "language request refused");
+    service.wait();
+    return service.status();
+  };
+  auto status = run(51864, "auto");
+  expect(status.succeeded() && status.language == "en" && !status.language_detected,
+         "the English model captions English without listening for another language");
+  status = run(51864, "es");
+  expect(!status.succeeded() && status.error.find("Spanish") != std::string::npos,
+         "the English model refuses Spanish by name");
+  status = run(51865, "es");
+  expect(status.succeeded() && status.language == "es", "the multilingual model does not");
 }
 
 void waitForStage(wam::CaptionService &service, wam::CaptionStage stage) {
@@ -255,6 +320,9 @@ int main(int argc, char **argv) {
     const auto descendant_whisper = copyAsTool(
         this_executable, temporary.path, "fake-whisper-descendant");
 #endif
+
+    languageSample(temporary.path);
+    englishOnlyModel(temporary.path, fake_ffmpeg, fake_whisper);
 
     const fs::path awkward = temporary.path / "media ' ; & $ file.mov";
     const fs::path awkward_wav = temporary.path / "audio ' ; & $ file.wav";
@@ -340,7 +408,7 @@ int main(int argc, char **argv) {
       const auto caller = std::this_thread::get_id();
       bool offMain = true, beforeCommit = false;
       wam::CaptionService service;
-      request.live_segments = [&](auto segments) {
+      request.live_segments = [&](auto segments, const std::string&) {
         offMain &= std::this_thread::get_id() != caller;
         expect(service.status().stage == wam::CaptionStage::Transcribing,"segment must arrive during backend transcription");
         beforeCommit |= !fs::exists(request.output_srt);

@@ -75,6 +75,40 @@ FocusScope {
         return hours > 0 ? hours + ":" + String(minutes).padStart(2, "0") + ":" + String(secs).padStart(2, "0") : minutes + ":" + String(secs).padStart(2, "0");
     }
 
+    // A label and the LanguagePicker it names.
+    component LanguageRow: RowLayout {
+        property string label
+        property alias languages: picker.model
+        property alias code: picker.code
+        property alias shownText: picker.displayText
+        signal chosen(string code)
+        function nameOf(code) {
+            return picker.nameOf(code);
+        }
+
+        width: parent.width
+        spacing: 10
+
+        Text {
+            text: parent.label
+            color: sheet.foreground
+            font.pixelSize: 15
+            Layout.fillWidth: true
+        }
+
+        LanguagePicker {
+            id: picker
+            Accessible.name: parent.label
+            dark: sheet.dark
+            foreground: sheet.foreground
+            surface: sheet.quietSurface
+            enabled: !sheet.player.captioning
+            opacity: enabled || !sheet.shown ? 1 : 0.4
+            Layout.preferredWidth: 168
+            onChosen: code => parent.chosen(code)
+        }
+    }
+
     readonly property color foreground: dark ? "#f4f4f5" : "#17181b"
     readonly property color secondary: dark ? "#aeb0b7" : "#686a70"
     readonly property color separator: dark ? "#1effffff" : "#12000000"
@@ -782,7 +816,7 @@ FocusScope {
 
             Text {
                 width: parent.width
-                text: sheet.player.captionStatus.length > 0 ? sheet.player.captionStatus : "Create private, on-device subtitles. English speech only."
+                text: sheet.player.captionStatus.length > 0 ? sheet.player.captionStatus : "Create private, on-device subtitles."
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
                 color: sheet.secondary
@@ -790,16 +824,19 @@ FocusScope {
                 wrapMode: Text.WordWrap
             }
 
-            Text {
-                readonly property var track: sheet.player.audioTracks[sheet.player.activeAudioTrack]
-                readonly property string language: track ? track.language : ""
-                visible: language !== "" && language !== "English"
-                width: parent.width
-                topPadding: 6
-                text: "This audio is marked as " + language + ", so its captions will probably be wrong."
-                color: sheet.foreground
-                font.pixelSize: 13
-                wrapMode: Text.WordWrap
+            Item {
+                width: 1
+                height: 8
+            }
+
+            LanguageRow {
+                label: "Spoken language"
+                languages: sheet.player.captionLanguages
+                code: sheet.player.captionLanguage
+                // What listening found, until another language is chosen.
+                shownText: code === "" && sheet.player.detectedCaptionLanguage !== ""
+                    ? nameOf(sheet.player.detectedCaptionLanguage) + " (detected)" : nameOf(code)
+                onChosen: code => sheet.player.captionLanguage = code
             }
 
             Item {

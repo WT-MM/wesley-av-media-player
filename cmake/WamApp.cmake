@@ -103,6 +103,7 @@ qt_add_qml_module(wam
     qml/QuietButton.qml
     qml/ChromeToolTip.qml
     qml/QuickEditSheet.qml
+    qml/LanguagePicker.qml
     qml/CropOverlay.qml
     qml/PreferencesWindow.qml
     qml/Scrubber.qml

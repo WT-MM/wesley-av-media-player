@@ -59,8 +59,8 @@ struct CaptionOptions {
   // Testable no-caption-progress deadline; applies whenever use_gpu is set.
   unsigned gpu_watchdog_ms = 30000;
   bool overwrite = true;
-  // "auto" uses whisper.cpp language detection. A BCP-47/whisper language
-  // code such as "en", "es", or "ja" can be supplied instead.
+  // The language being spoken, as a kCaptionLanguages code. "auto" listens to
+  // the audio first; CaptionStatus::language then says what it heard.
   std::string language = "auto";
 };
 
@@ -71,9 +71,10 @@ struct CaptionRequest {
   int audio_track = 0;
   CaptionTools tools;
   CaptionOptions options;
-  // Worker-only callbacks. Consumers must queue/coalesce delivery to the UI.
-  std::function<void(std::vector<CaptionSegment>)> live_segments;
-  std::function<void(const std::filesystem::path&)> committed;
+  // Worker-only callbacks, given the language the captions are in. Consumers
+  // must queue/coalesce delivery to the UI.
+  std::function<void(std::vector<CaptionSegment>, const std::string &language)> live_segments;
+  std::function<void(const std::filesystem::path &, const std::string &language)> committed;
 };
 
 constexpr bool captionStageIsTerminal(CaptionStage stage) noexcept {
@@ -108,6 +109,9 @@ struct CaptionStatus {
   CaptionEngine engine = CaptionEngine::Whisper;
   unsigned engine_preparations = 0;
   std::string download_locale;
+  // The language the captions are in, once it is known.
+  std::string language;
+  bool language_detected = false;
   std::vector<CaptionSegment> segments;
   std::filesystem::path output_srt;
 
@@ -130,6 +134,20 @@ captionWhisperArguments(const std::filesystem::path &model,
                         const std::filesystem::path &wav,
                         const std::filesystem::path &output_base,
                         const CaptionOptions &options = {});
+
+// Whisper's own "say which language this is and stop".
+std::vector<std::string>
+captionDetectionArguments(const std::filesystem::path &model,
+                          const std::filesystem::path &wav,
+                          const CaptionOptions &options = {});
+// Writes a 30 second WAV of short stretches from all over `wav`, which is all
+// Whisper listens to when it names a language: the first 30 seconds of a film
+// are often music. False when `wav` is no longer than that, or not one of ours.
+bool captionLanguageSample(const std::filesystem::path &wav,
+                           const std::filesystem::path &sample);
+// Whether the model knows nothing but English, from its header. WAM shipped
+// such a model before, and WAM_WHISPER_MODEL can name one.
+bool captionModelIsEnglishOnly(const std::filesystem::path &model);
 
 class AppleCaptionBackend;
 

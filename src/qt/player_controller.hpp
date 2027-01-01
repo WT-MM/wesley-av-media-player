@@ -66,16 +66,22 @@ public:
   struct Snapshot {
     std::shared_ptr<const std::vector<media::subtitles::Cue>> cues;
     bool committed = false;
+    // What the track is called, the language it is in and where it is saved.
+    QString label;
+    QString language;
+    std::filesystem::path path;
   };
   std::mutex mutex;
   std::shared_ptr<const Snapshot> latest;
   std::atomic<bool> queued{false};
-  // GUI thread only: the generated track was auto-selected once, and the
-  // committed SRT replaced the live cues.
+  // GUI thread only: the generated track (by this key) was auto-selected once,
+  // and the committed SRT replaced the live cues.
+  quint64 key = 0;
   bool selected = false;
   bool committed = false;
-  void publish(std::shared_ptr<const Snapshot> value) {
-    { std::lock_guard lock(mutex); latest = std::move(value); }
+  void publish(Snapshot value) {
+    auto next = std::make_shared<const Snapshot>(std::move(value));
+    { std::lock_guard lock(mutex); latest = std::move(next); }
     if (!queued.exchange(true)) emit available();
   }
 signals:
@@ -204,6 +210,14 @@ class PlayerController final : public QObject,
   Q_PROPERTY(bool captioning READ captioning NOTIFY captioningChanged)
   Q_PROPERTY(
       QString captionStatus READ captionStatus NOTIFY captionStatusChanged)
+  // The language spoken in the audio track that plays, as a code from
+  // captionLanguages: the one chosen for it, else the track's own tag. Empty:
+  // the captioner listens, and detectedCaptionLanguage is what it heard.
+  Q_PROPERTY(QString captionLanguage READ captionLanguage WRITE setCaptionLanguage
+                 NOTIFY captionLanguageChanged)
+  Q_PROPERTY(QString detectedCaptionLanguage READ detectedCaptionLanguage
+                 NOTIFY captionLanguageChanged)
+  Q_PROPERTY(QVariantList captionLanguages READ captionLanguages CONSTANT)
   Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
   // The name of the file lastError kept from opening; empty for any other
   // error. The player no longer holds that file by the time it is shown.
@@ -357,6 +371,13 @@ public:
   }
   [[nodiscard]] bool captioning() const { return caption_job_.has_value(); }
   [[nodiscard]] QString captionStatus() const { return caption_status_; }
+  [[nodiscard]] QString captionLanguage() const;
+  void setCaptionLanguage(const QString &code);
+  [[nodiscard]] QString detectedCaptionLanguage() const {
+    return detected_caption_language_.first == active_audio_track_ ? detected_caption_language_.second
+                                                                   : QString();
+  }
+  [[nodiscard]] static QVariantList captionLanguages();
   [[nodiscard]] QString lastError() const { return last_error_; }
   [[nodiscard]] QString lastErrorFile() const { return last_error_file_; }
   [[nodiscard]] QString lastNotice() const { return last_notice_; }
@@ -594,6 +615,7 @@ signals:
   void exportStatusChanged();
   void captioningChanged();
   void captionStatusChanged();
+  void captionLanguageChanged();
   void lastErrorChanged();
   void lastNoticeChanged();
   void chaptersChanged();
@@ -1017,7 +1039,9 @@ private:
                       std::optional<std::filesystem::file_time_type> replaces);
   // Ends the export job, removing its staging file unless it was committed.
   void endExportJob() noexcept;
-  void beginCaptionJob(std::filesystem::path input, const QUrl &source);
+  // A live generated track of `media`, fed by the bridge from any thread.
+  std::shared_ptr<CaptionLiveBridge> addLiveTrack(const QUrl &media);
+  void beginCaptionJob(std::filesystem::path input, const QUrl &source, int audio_track);
   void endCaptionJob();
   void startWorkPolling();
   void pollBackgroundWork();
@@ -1061,7 +1085,7 @@ private:
     QString label;
     std::int64_t mpvAid = 0;
     std::uint64_t nativeId = 0;
-    QString language;  // languageFromTag
+    QString language;  // captionLanguageFromTag
     bool operator==(const AudioTrackEntry &) const = default;
   };
   std::unique_ptr<AudioTrackList> audio_list_;
@@ -1181,6 +1205,11 @@ private:
   QString last_notice_action_;
   QString export_status_;
   QString caption_status_;
+  // What the user chose and what listening found, each about one audio track of
+  // the current file.
+  std::optional<std::pair<int, QString>> chosen_caption_language_;
+  std::pair<int, QString> detected_caption_language_;
+  quint64 generated_tracks_ = 0;
 
   bool paused_ = true;
   // The run state last requested of the native engine and not yet reported
@@ -1234,6 +1263,7 @@ private:
     // Whether `source` is that input: compared once per source, not on every
     // poll, because the files may be on a slow drive.
     QUrl source;
+    int audio_track = 0;
     bool current = true;
     bool download_prompted = false;
   };
