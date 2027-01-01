@@ -155,10 +155,10 @@ void MpvVideoItem::draw() {
     static_cast<void>(core->ensureRenderContext());
     return;
   }
-  // mpv publishes the start of playback only once its first picture is taken,
-  // so a file opened in a window nobody can see still starts. After that such a
+  // mpv publishes the start of playback only once its first picture is taken, so
+  // a file being opened is drawn even where nobody can see it. After that such a
   // window costs nothing.
-  if (!window()->isExposed() && surface_->showing()) return;
+  if (!window()->isExposed() && surface_->showing() && !controller_->loading()) return;
   surface_->draw();
 }
 
