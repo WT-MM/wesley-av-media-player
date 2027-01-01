@@ -180,6 +180,11 @@ captionDetectionArguments(const std::filesystem::path &model,
 // are often music. False when `wav` is no longer than that, or not one of ours.
 bool captionLanguageSample(const std::filesystem::path &wav,
                            const std::filesystem::path &sample);
+// Text subtitle stream `index`, counted among the file's subtitle streams, as
+// SubRip. Blocks on FFmpeg. Throws the reason when it cannot be read.
+std::string readSubtitleStream(const std::filesystem::path &input, int index,
+                               const detail::CancellationFlag &cancellation);
+
 // "movie.en.srt" beside "movie.srt", which is how players find a sidecar; the
 // captions' own language is replaced when their name ends in it ("movie.es.srt").
 std::filesystem::path translatedCaptionPath(const std::filesystem::path &captions,

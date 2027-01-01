@@ -260,6 +260,18 @@ void AppSettings::setSubtitleRaise(int percent) {
   emit edited();
 }
 
+QString AppSettings::captionTranslation() const {
+  return QString::fromStdString(store_.state().caption_translation);
+}
+
+void AppSettings::setCaptionTranslation(const QString &code) {
+  if (captionTranslation() == code)
+    return;
+  store_.state().caption_translation = code.toStdString();
+  emit captionTranslationChanged();
+  emit edited();
+}
+
 bool AppSettings::rememberQueue() const { return store_.state().remember_queue; }
 
 void AppSettings::setRememberQueue(bool enabled) {

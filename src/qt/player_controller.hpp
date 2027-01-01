@@ -17,6 +17,8 @@
 #include <QPointer>
 #include <QSize>
 #include <QSizeF>
+#include "subtitle_sources.hpp"
+
 #include <QString>
 #include <QUrl>
 #include <QVariantList>
@@ -40,7 +42,6 @@ class PlayerCore;
 class PlayerControllerTestAccess;
 class PlayerCoreTestAccess;
 #endif
-class SubtitleSources;
 class ChapterList;
 class AudioTrackList;
 
@@ -218,6 +219,16 @@ class PlayerController final : public QObject,
   Q_PROPERTY(QString detectedCaptionLanguage READ detectedCaptionLanguage
                  NOTIFY captionLanguageChanged)
   Q_PROPERTY(QVariantList captionLanguages READ captionLanguages CONSTANT)
+  // What captions of that speech can be translated into ("" first: not at all),
+  // the remembered choice where it is one of them, and why there are so few.
+  Q_PROPERTY(QVariantList captionTranslations READ captionTranslations NOTIFY captionLanguageChanged)
+  Q_PROPERTY(QString captionTranslation READ captionTranslation NOTIFY captionLanguageChanged)
+  Q_PROPERTY(QString captionTranslationNote READ captionTranslationNote NOTIFY captionLanguageChanged)
+  // Subtitles > Translate To: the languages, and why the track that is shown
+  // cannot be translated ("" when it can).
+  Q_PROPERTY(QVariantList translationLanguages READ translationLanguages CONSTANT)
+  Q_PROPERTY(QString translationObstacle READ translationObstacle NOTIFY translationObstacleChanged)
+  Q_PROPERTY(bool translatingSubtitles READ translatingSubtitles NOTIFY captioningChanged)
   Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
   // The name of the file lastError kept from opening; empty for any other
   // error. The player no longer holds that file by the time it is shown.
@@ -378,6 +389,12 @@ public:
                                                                    : QString();
   }
   [[nodiscard]] static QVariantList captionLanguages();
+  [[nodiscard]] QVariantList captionTranslations() const;
+  [[nodiscard]] QString captionTranslation() const;
+  [[nodiscard]] QString captionTranslationNote() const;
+  [[nodiscard]] static QVariantList translationLanguages();
+  [[nodiscard]] QString translationObstacle() const;
+  [[nodiscard]] bool translatingSubtitles() const { return caption_job_ && caption_job_->translates; }
   [[nodiscard]] QString lastError() const { return last_error_; }
   [[nodiscard]] QString lastErrorFile() const { return last_error_file_; }
   [[nodiscard]] QString lastNotice() const { return last_notice_; }
@@ -559,6 +576,9 @@ public:
   Q_INVOKABLE void generateCaptions();
   Q_INVOKABLE void generateCaptionsTo(const QUrl &destination);
   Q_INVOKABLE void cancelCaptioning();
+  // Adds the selected subtitles in another language as a track, for as long as
+  // the file is open.
+  Q_INVOKABLE void translateSubtitles(const QString &to);
 
   // Announces that this controller's window is being torn down, so nothing
   // that happens from here on is worth telling a user about.
@@ -616,6 +636,7 @@ signals:
   void captioningChanged();
   void captionStatusChanged();
   void captionLanguageChanged();
+  void translationObstacleChanged();
   void lastErrorChanged();
   void lastNoticeChanged();
   void chaptersChanged();
@@ -1078,6 +1099,23 @@ private:
   // The live generated track of the latest caption request. It outlives the
   // job on success, so the committed cues keep arriving after it ends.
   std::shared_ptr<CaptionLiveBridge> caption_live_bridge_;
+  // --- translation (player_controller_translation.cpp) ---------------------
+  // Null where the system has none.
+  [[nodiscard]] static std::shared_ptr<::wam::Translator> systemTranslator();
+  std::shared_ptr<::wam::Translator> translator_ = systemTranslator();
+  std::shared_ptr<CaptionLiveBridge> translation_bridge_;
+  // The position, for a worker that translates what is on screen first.
+  std::shared_ptr<std::atomic<double>> playhead_ = std::make_shared<std::atomic<double>>(0.0);
+  // The translations made for this file, so each is made once.
+  struct Translation {
+    SubtitleSources::Source from;
+    QString to;
+    quint64 key = 0;
+  };
+  std::vector<Translation> translations_;
+  void bindTranslation(::wam::CaptionRequest &request, const QUrl &media);
+  void settleTranslation(const std::optional<SubtitleSources::Source> &from);
+  void askForLanguagePack(const std::string &from, const std::string &to);
   std::unique_ptr<SubtitleSources> subtitles_;
   std::unique_ptr<ChapterList> chapters_;
   // --- audio tracks (player_controller_audio.cpp) -------------------------
@@ -1266,6 +1304,9 @@ private:
     int audio_track = 0;
     bool current = true;
     bool download_prompted = false;
+    bool pack_prompted = false;
+    // Set when the job translates these subtitles and captions nothing.
+    std::optional<SubtitleSources::Source> translates = {};
   };
   std::optional<CaptionJob> caption_job_;
   // A compatibility-route screenshot mpv is writing to `staging`.

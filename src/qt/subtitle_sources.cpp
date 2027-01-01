@@ -280,6 +280,20 @@ int SubtitleSources::updateGenerated(quint64 key, const std::filesystem::path &p
   return id;
 }
 
+int SubtitleSources::idForGenerated(quint64 key) const noexcept {
+  const auto found = std::find_if(sources_.begin(), sources_.end(),
+                                  [&](const Source &each) { return each.generatedKey == key; });
+  return key == 0 || found == sources_.end() ? kOffId : found->id;
+}
+
+void SubtitleSources::removeSource(int id) {
+  std::erase_if(sources_, [&](const Source &each) { return each.id == id; });
+  if (active_id_ == id)
+    active_id_ = kOffId;
+  if (last_selected_id_ == id)
+    last_selected_id_ = kOffId;
+}
+
 QVariantList SubtitleSources::toVariantList() const {
   QVariantList list;
   list.reserve(static_cast<qsizetype>(sources_.size()));
@@ -419,6 +433,25 @@ static media::matroska::SubtitleTrackLoad readSidecar(const std::filesystem::pat
   return load;
 }
 
+media::matroska::SubtitleTrackLoad SubtitleSources::readCues(const Source &source,
+                                                            media::CancellationToken token) {
+  if (source.mp4Track) {
+    auto mp4 = media::mp4::loadMp4SubtitleTrack(source.filePath, source.mp4Track, token);
+    media::matroska::SubtitleTrackLoad load;
+    load.cues = std::move(mp4.cues);
+    load.ok = mp4.ok;
+    load.cancelled = mp4.cancelled;
+    load.truncated = mp4.truncated;
+    load.skippedWithoutDuration = mp4.skipped;
+    load.error = std::move(mp4.error);
+    return load;
+  }
+  if (source.matroskaTrack)
+    return media::matroska::loadMatroskaSubtitleTrack(source.filePath, source.matroskaTrack,
+                                                     source.codec, token);
+  return readSidecar(source.filePath);
+}
+
 void SubtitleSources::beginNativeLoad(int id) {
   cancelNativeLoad();
   const Source *source = find(id);
@@ -448,30 +481,14 @@ void SubtitleSources::beginNativeLoad(int id) {
   const media::CancellationToken token{cancel_.get(), [](const void *flag) noexcept {
     return static_cast<const std::atomic<bool> *>(flag)->load(std::memory_order_relaxed);
   }};
-  auto read = [source = *source, token, keep = cancel_] {
-    if (source.mp4Track) {
-      auto mp4 = media::mp4::loadMp4SubtitleTrack(source.filePath, source.mp4Track, token);
-      media::matroska::SubtitleTrackLoad load;
-      load.cues = std::move(mp4.cues);
-      load.ok = mp4.ok;
-      load.cancelled = mp4.cancelled;
-      load.truncated = mp4.truncated;
-      load.skippedWithoutDuration = mp4.skipped;
-      load.error = std::move(mp4.error);
-      return load;
-    }
-    if (source.matroskaTrack)
-      return media::matroska::loadMatroskaSubtitleTrack(source.filePath, source.matroskaTrack,
-                                                       source.codec, token);
-    return readSidecar(source.filePath);
-  };
   if (source->isBitmap()) {
     cue_read_.start(this, [source = *source, token, keep = cancel_] {
       return media::matroska::loadMatroskaBitmapSubtitleTrack(source.filePath, source.matroskaTrack,
                                                                source.bitmapCodec, token);
     }, [this](auto load) { applyBitmapLoad(std::move(load)); });
   } else {
-    cue_read_.start(this, std::move(read), [this](auto load) { applyLoad(std::move(load)); });
+    cue_read_.start(this, [source = *source, token, keep = cancel_] { return readCues(source, token); },
+                    [this](auto load) { applyLoad(std::move(load)); });
   }
   emit loadingChanged();
 }

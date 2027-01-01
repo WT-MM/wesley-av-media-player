@@ -412,8 +412,7 @@ void PlayerController::restoreRememberedSubtitle() {
         } else if (isEmbedded) {
           memory.subtitle = ::wam::FileMemory::Subtitle::Embedded;
           memory.subtitle_index = embedded;
-        } else if (candidate.origin == SubtitleSources::Origin::External &&
-                   !candidate.filePath.empty()) {
+        } else if (!candidate.filePath.empty()) {  // A sidecar next time.
           memory.subtitle = ::wam::FileMemory::Subtitle::File;
           const auto folder = std::filesystem::path(memoryKey(source_)).parent_path();
           memory.subtitle_file = (candidate.filePath.parent_path() == folder

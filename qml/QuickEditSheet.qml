@@ -841,6 +841,30 @@ FocusScope {
 
             Item {
                 width: 1
+                height: 6
+            }
+
+            LanguageRow {
+                label: "Translate to"
+                languages: sheet.player.captionTranslations
+                code: sheet.player.captionTranslation
+                onChosen: code => appSettings.captionTranslation = code
+            }
+
+            Text {
+                width: parent.width
+                text: sheet.player.captionTranslationNote
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+                visible: text.length > 0
+                topPadding: 6
+                color: sheet.secondary
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            Item {
+                width: 1
                 height: 10
             }
 

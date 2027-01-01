@@ -35,6 +35,12 @@ static_assert(kMaxRecords >= 19U + StateStore::kMaxRecentFiles + StateStore::kMa
 static_assert(StateStore::kMaxFileBytes >= (StateStore::kMaxPositions + 19U) *
                                            (2U * StateStore::kMaxSourceBytes + 128U));
 
+bool isLanguageCode(std::string_view code) {
+  return !code.empty() && code.size() <= 8 && std::all_of(code.begin(), code.end(), [](char c) {
+    return c == '-' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+  });
+}
+
 // What one memory costs against kMaxFileMemoryBytes: its key, its subtitle
 // file name and a fixed allowance for the numbers.
 std::size_t memoryBytes(const std::string& source, const FileMemory& memory) {
@@ -329,6 +335,10 @@ bool parseRecord(std::string_view line, PersistentState& state,
     state.subtitle_scale = std::clamp(value, kMinimumSubtitleScalePercent, kMaximumSubtitleScalePercent);
     return true;
   }
+  if (key == "caption_translation") {
+    state.caption_translation = takeToken(line);
+    return isLanguageCode(state.caption_translation);
+  }
   if (key == "subtitle_raise") {
     int value = 0;
     if (!parseNumber(line, value)) return false;
@@ -555,6 +565,8 @@ bool StateStore::save() const {
       output << "recent " << std::quoted(source) << '\n';
     output << "subtitle_scale " << snapshot.subtitle_scale << '\n';
     output << "subtitle_raise " << snapshot.subtitle_raise << '\n';
+    if (isLanguageCode(snapshot.caption_translation))
+      output << "caption_translation " << snapshot.caption_translation << '\n';
     if (snapshot.remember_queue) output << "remember_queue 1\n";
     if (!snapshot.saved_queue.empty())
       output << "queue_current " << snapshot.saved_queue_current << '\n';

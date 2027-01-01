@@ -17,6 +17,7 @@ Item {
     }
     readonly property var appSettings: QtObject {
         property int seekStepSeconds: 5
+        property string captionTranslation: ""
     }
     readonly property var playbackRates: ({ minimum: 0.25, maximum: 4, grid: 64 })
     readonly property string mediaFileNameFilter: "Media files (*.mp4)"
@@ -71,6 +72,9 @@ Item {
             { code: "el", name: "Greek" }, { code: "es", name: "Spanish" }]
         property string captionLanguage: ""
         property string detectedCaptionLanguage: ""
+        property var captionTranslations: [{ code: "", name: "Off" }, { code: "en", name: "English" }, { code: "de", name: "German" }]
+        property string captionTranslation: root.appSettings.captionTranslation
+        property string captionTranslationNote: ""
         function setExportPreservePitch(preserve) {
             exportPreservePitch = preserve;
         }
@@ -176,6 +180,22 @@ Item {
             sheet.player.captionLanguage = "el";
             compare(picker.displayText, "Greek");
             compare(picker.currentIndex, 2);
+        }
+
+        function test_translateToPicker() {
+            const sheet = createTemporaryObject(sheetComponent, root);
+            const picker = find(sheet, item => item.Accessible.name === "Translate to");
+            compare(picker.displayText, "Off");
+            picker.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            compare(root.appSettings.captionTranslation, "en");
+            compare(picker.displayText, "English");
+            // A file that cannot go there shows what will really happen.
+            sheet.player.captionTranslations = [{ code: "", name: "Off" }];
+            sheet.player.captionTranslation = "";
+            compare(picker.displayText, "Off");
+            sheet.player.captioning = true;
+            verify(!picker.enabled, "a running job keeps its languages");
         }
 
         function luminance(colour) {

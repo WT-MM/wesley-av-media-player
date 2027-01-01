@@ -78,27 +78,8 @@ constexpr double kMinimumMaximumVolume = ScrollGestureModel::kDetentValue;
 // a deliberate flick commits before the user reaches for anything else.
 constexpr int kScrollSettleMs = 200;
 
-
-std::filesystem::path filesystemPath(const QString &path) {
-#ifdef _WIN32
-  return std::filesystem::path(path.toStdWString());
-#else
-  const QByteArray encoded = QFile::encodeName(path);
-  return std::filesystem::path(encoded.constData());
-#endif
-}
-
 QString fromUtf8(const std::string &text) {
   return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
-}
-
-std::optional<std::filesystem::path> localPath(const QUrl &url) {
-  if (!url.isLocalFile())
-    return std::nullopt;
-  const QString path = url.toLocalFile();
-  if (path.isEmpty())
-    return std::nullopt;
-  return filesystemPath(path);
 }
 
 bool pathsReferToSameFile(const std::filesystem::path &left,
@@ -232,8 +213,10 @@ PlayerController::PlayerController(QObject *parent)
   // positionChanged, so this cannot be forgotten by a later change. It costs
   // two comparisons per position update and emits only when the line changes,
   // so it never dirties the scene graph between cue boundaries.
-  connect(this, &PlayerController::positionChanged, this,
-          [this] { updateSubtitleForPosition(); });
+  connect(this, &PlayerController::positionChanged, this, [this] {
+    playhead_->store(position_ - subtitle_delay_, std::memory_order_relaxed);
+    updateSubtitleForPosition();
+  });
   chapters_ = std::make_unique<ChapterList>(this);
   connect(chapters_.get(), &ChapterList::changed, this, [this] {
     emit chaptersChanged();
@@ -257,6 +240,10 @@ PlayerController::PlayerController(QObject *parent)
           &PlayerController::captionLanguageChanged);
   connect(this, &PlayerController::audioTracksChanged, this,
           &PlayerController::captionLanguageChanged);
+  for (const auto signal : {&PlayerController::activeSubtitleTrackChanged,
+                            &PlayerController::subtitleTracksChanged,
+                            &PlayerController::captioningChanged})
+    connect(this, signal, this, &PlayerController::translationObstacleChanged);
   for (const auto signal : {&PlayerController::exportFormatChanged,
                             &PlayerController::exportStreamCopiesChanged,
                             &PlayerController::cropChanged,
@@ -1496,6 +1483,8 @@ void PlayerController::bindSettings(const AppSettings &settings) {
   setMaximumVolume(settings.maximumVolume());
   connect(&settings, &AppSettings::preservePitchChanged, this,
           [this] { setPreservePitch(settings_->preservePitch()); });
+  connect(&settings, &AppSettings::captionTranslationChanged, this,
+          &PlayerController::captionLanguageChanged);
   connect(&settings, &AppSettings::maximumVolumeChanged, this,
           [this] { setMaximumVolume(settings_->maximumVolume()); });
   connect(&settings, &AppSettings::scrollGesturesEnabledChanged, this, [this] {
@@ -1755,10 +1744,15 @@ void PlayerController::updateSubtitleForPosition() {
 void PlayerController::resetSubtitlesForMediaChange() {
   // A running caption job goes on for the file it was started on; if the
   // player returns to that file, its cues show again.
-  if (caption_job_ && caption_live_bridge_)
-    caption_live_bridge_->selected = false;
-  else
-    caption_live_bridge_.reset();
+  if (translatingSubtitles())
+    caption_service_->cancel(); // Its result would belong to nothing.
+  for (auto *bridge : {&caption_live_bridge_, &translation_bridge_}) {
+    if (caption_job_ && !translatingSubtitles() && *bridge)
+      (*bridge)->selected = false;
+    else
+      bridge->reset();
+  }
+  translations_.clear();
   if (!subtitles_)
     return;
   if (caption_feed_)
@@ -2782,7 +2776,7 @@ std::shared_ptr<CaptionLiveBridge> PlayerController::addLiveTrack(const QUrl &me
       [this, weak=std::weak_ptr<CaptionLiveBridge>(bridge), media] {
     const auto bridge = weak.lock();
     if (!bridge) return;
-    if (caption_live_bridge_ != bridge) return;
+    if (caption_live_bridge_ != bridge && translation_bridge_ != bridge) return;
     if (source_ != media) {
       bridge->queued.store(false);
       return;
@@ -2797,11 +2791,13 @@ std::shared_ptr<CaptionLiveBridge> PlayerController::addLiveTrack(const QUrl &me
     if (!snapshot || !subtitles_) return;
     const int id = subtitles_->updateGenerated(bridge->key, snapshot->path, snapshot->label,
                                                snapshot->language, snapshot->cues);
-    if (!bridge->selected) {
+    // A translation follows subtitles that are on; it does not turn them on.
+    if (!bridge->selected && (bridge == caption_live_bridge_ || captions_visible_)) {
       bridge->selected = true;
       selectSubtitleTrack(id);
     }
-    bridge->committed = snapshot->committed;
+    if (!std::exchange(bridge->committed, snapshot->committed) && snapshot->committed)
+      noteFileMemoryChange(); // It has a file to remember now.
     emit subtitleTracksChanged();
     updateSubtitleForPosition();
     if (snapshot->committed && testSeams() != nullptr && testSeams()->captionMetrics)
@@ -2863,6 +2859,10 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
                       static_cast<std::int64_t>(segment.end*1e9), segment.text});
     bridge->publish({cues, false, captionTrackLabel(spoken), QString::fromStdString(spoken), path});
   };
+  if (const QString to = captionTranslation(); !to.isEmpty()) {
+    request.translate_to = to.toStdString();
+    bindTranslation(request, media);
+  }
   request.committed = [bridge](const std::filesystem::path& path, const std::string &spoken) {
     QFile file(QString::fromStdString(path.string()));
     if (!file.open(QIODevice::ReadOnly) || file.size() > 16*1024*1024)
@@ -3030,6 +3030,8 @@ void PlayerController::pollBackgroundWork() {
       caption_service_->respondToDownload(false);
 #endif
     }
+    if (status.needsLanguagePack() && !caption_job_->pack_prompted)
+      askForLanguagePack(status.pack_from, status.pack_to);
     // The player may have moved on to another file since.
     if (caption_job_->source != source_) {
       const auto path = localPath(source_);
@@ -3050,8 +3052,19 @@ void PlayerController::pollBackgroundWork() {
                                : QStringLiteral("%1: %2").arg(name, message));
 
     if (status.finished()) {
+      const auto translated = std::move(caption_job_->translates);
       endCaptionJob();
-      if (status.succeeded()) {
+      if (current)
+        settleTranslation(translated);
+      else
+        translation_bridge_.reset();
+      if (translated) {
+        setCaptionStatus(status.succeeded() ? QStringLiteral("Subtitles translated.")
+                         : status.cancelled() ? QStringLiteral("Translation cancelled.")
+                                              : QStringLiteral("Translation failed."));
+        if (current && !status.succeeded() && !status.cancelled())
+          showError(fromUtf8(status.error));
+      } else if (status.succeeded()) {
         if (!current) {
           setCaptionStatus(QStringLiteral(
               "Captions saved, but not attached because the media changed."));
@@ -3074,9 +3087,9 @@ void PlayerController::pollBackgroundWork() {
         showError(current ? reason
                           : QStringLiteral("Captions for %1: %2").arg(name, reason));
       }
-      if (!current || !status.succeeded())
+      if (!translated && (!current || !status.succeeded()))
         caption_live_bridge_.reset();
-      if (current && !status.succeeded() && subtitles_ && subtitles_->activeIsGenerated())
+      if (!translated && current && !status.succeeded() && subtitles_ && subtitles_->activeIsGenerated())
         selectSubtitleTrack(SubtitleSources::kOffId);
     }
   }

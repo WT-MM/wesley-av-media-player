@@ -81,6 +81,7 @@ set(WAM_APP_SOURCES
   src/qt/media_info.hpp
   src/qt/player_controller_media_info.cpp
   src/qt/player_controller_audio.cpp
+  src/qt/player_controller_translation.cpp
   src/qt/audio_tracks.cpp
   src/qt/audio_tracks.hpp
   src/qt/audio_output.cpp

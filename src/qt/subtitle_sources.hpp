@@ -112,6 +112,11 @@ public:
   int updateGenerated(quint64 key, const std::filesystem::path &path,
                       const QString &label, const QString &language,
                       std::shared_ptr<const std::vector<media::subtitles::Cue>> cues);
+  [[nodiscard]] int idForGenerated(quint64 key) const noexcept;
+  void removeSource(int id);
+  // A source's own cues, read where it is called: a worker.
+  [[nodiscard]] static media::matroska::SubtitleTrackLoad readCues(const Source &source,
+                                                                  media::CancellationToken token);
   bool activeIsGenerated() const noexcept {
     const auto* source = find(active_id_);
     return source && bool(source->generatedCues);
