@@ -871,6 +871,36 @@ elif case == 'atendlengths':
             check(rest['playing'] == 0 and rest['pos'] > 2.9, f'{kind} {ms:+d} ms: rests near the end: {position(rest)}')
             check(again['playing'] == 1 and (again['pos'] < 2 or abs(ms) == 1000),
                   f'{kind} {ms:+d} ms: Space plays: {position(rest)} -> {position(again)}')
+    # A track that does not play and goes on for longer is not waited for, and
+    # neither is sound a decoder keeps back: AC-3 its last 32 samples, which
+    # show when it is copied in without an edit list. (Matroska has no timecode
+    # track, and ffmpeg copies none into MP4.)
+    def ffmpeg(*arguments):
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', *map(str, arguments)], check=True, timeout=60)
+    picture = clips / 'picture.mp4'
+    ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=4', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', picture)
+    (clips / 'long.srt').write_text('1\n00:00:01,000 --> 00:00:02,000\nx\n\n2\n00:00:29,000 --> 00:00:30,000\ny\n')
+    ffmpeg('-f', 'lavfi', '-i', 'color=black:size=64x64:rate=30:duration=30', '-c:v', 'libx264', '-timecode', '00:00:00:00', clips / 'timecode.mov')
+    ffmpeg('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=30', '-c:a', 'aac', clips / 'long.m4a')
+    made = []
+    for seconds in ('4.05', '3.87'):
+        sound = clips / f'{seconds}.m4a'
+        ffmpeg('-f', 'lavfi', '-i', f'anullsrc=r=48000:cl=stereo:d={seconds}', '-c:a', 'aac', sound)
+        for name, extra, options in (('subtitle.mp4', 'long.srt', ['-map', '2', '-c:s', 'mov_text']), ('sound.mp4', 'long.m4a', ['-map', '2']),
+                                     ('timecode.mov', 'timecode.mov', ['-map', '2:d']), ('subtitle.mkv', 'long.srt', ['-map', '2', '-c:s', 'srt']),
+                                     ('sound.mkv', 'long.m4a', ['-map', '2'])):
+            made.append(clips / f'{seconds}-longer-{name}')
+            ffmpeg('-i', picture, '-i', sound, '-i', clips / extra, '-map', '0', '-map', '1', '-c', 'copy', *options, made[-1])
+    for codec in ('ac3', 'eac3'):
+        ffmpeg('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=3.87', '-c:a', codec, '-f', codec, clips / f'raw.{codec}')
+        made.append(clips / f'copied-{codec}.mp4')
+        ffmpeg('-i', picture, '-i', clips / f'raw.{codec}', '-map', '0', '-map', '1', '-c', 'copy', made[-1])
+    script = ''.join((f'load:0:{clip}@1,' if n else '') + 'await:0:settled@1,gototime:0:2.8@200,report@2400,' for n, clip in enumerate(made))
+    _, reports, _ = run(f'{case}-longer', made[0], script + 'quit@1', ms=120000)
+    rows = windows(reports)
+    check([r['source'] for r in rows] == [clip.name for clip in made], f'every file played: {[r["source"] for r in rows]}')
+    for row in rows:
+        check(row['playing'] == 0 and 3.8 < row['pos'] < 4.2, f"{row['source']}: ends with its picture: {position(row)}")
 elif case == 'subdelay':
     # A cue at 2-3 s: X x10 shows it at 3-4 s, Z x20 at 1-2 s, on both routes.
     (root / 'delay.srt').write_text('1\n00:00:02,000 --> 00:00:03,000\nShifted cue\n')
