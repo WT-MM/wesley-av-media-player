@@ -1486,6 +1486,41 @@ void testReadAheadDeclaredSilence() {
          "head and tail follow the input cursor while output ends exactly");
 }
 
+// A file can state more sound than its decoder gives back: AC-3 keeps its last
+// 32 samples. Once the decoder is done the rest is silence to the stated end.
+// Before that an empty ring is late sound, and no silence takes its place.
+void testSoundShorterThanDeclared() {
+  for (const std::uint64_t missing : {0U, 1U, 32U, 1024U}) {
+    Fixture fixture;
+    const std::uint64_t delivered = 3000 - missing;
+    fixture.core.setAccepting(false);
+    expect(fixture.core.activate(1, 0, {0, 1}, {0, 1}, kSampleRate, {0, 3000, 4000}) &&
+               publishConstant(fixture.ring, 1, delivered - 100, 1.0F),
+           "short sound fixture configures");
+    fixture.core.setAccepting(true);
+    std::uint64_t pcm = 0, silence = 0, ticks = 0;
+    bool ended = false;
+    const auto play = [&](std::uint64_t frames) {
+      for (std::uint64_t at = 0; at < frames; at += 512, ticks += 512) {
+        std::vector<float> output(512 * 2);
+        fixture.host.ticks.store(ticks);
+        const auto result = fixture.core.render(hostInput(pcm + silence, 512, ticks), output);
+        pcm += result.pcmFrames;
+        silence += result.advancedSilentFrames;
+        ended = ended || result.endOfStream;
+      }
+    };
+    play(delivered - 100); // The last callback finds the ring short.
+    expect(pcm == delivered - 100 && silence == 0 && !ended, "late sound is not taken for the end");
+    expect(publishConstant(fixture.ring, 1, 100, 1.0F) && fixture.core.publishTerminalFrame(1, 4000),
+           "the last sound arrives and the decoder is done");
+    play(4096);
+    expect(pcm == delivered, "every sample that arrived is heard, " + std::to_string(missing) + " missing");
+    expect(silence == 4000 - delivered && ended,
+           "and the stated end is reached, " + std::to_string(missing) + " missing");
+  }
+}
+
 void testBacklogAcrossRateAndGeneration() {
   Fixture fixture;
   FakeStretchStage stage;
@@ -2187,6 +2222,7 @@ int main() {
   testIndependentOutputCursor();
   testBacklogAcrossRateAndGeneration();
   testReadAheadDeclaredSilence();
+  testSoundShorterThanDeclared();
   testTerminalWaitsForHeardOutput();
   testExactRationalRateAdvance();
   testFractionalCallbackSizes();

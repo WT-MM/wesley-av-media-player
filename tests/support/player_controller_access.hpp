@@ -1254,6 +1254,9 @@ class PlayerControllerTestAccess final {
     controller.mpv_.handleEndFile(end);
   }
 
+  static bool playStartsOver(const PlayerController &controller) {
+    return controller.atEndForReplay(1.0 / 30);
+  }
   static void setNativeSeekCeiling(PlayerController &controller,
                                    double seconds) {
     controller.updateNativeSeekCeiling(seconds);
