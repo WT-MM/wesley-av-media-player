@@ -197,6 +197,16 @@ void mediaChangeBeforeSaving() {
          "and are not attached to the one now playing");
 }
 
+// The fake FFmpeg finds next to no sound, and nothing at 20 s.
+void sourceEndsEarly() {
+  Scene scene;
+  Access::setDuration(scene.controller, 20.0);
+  scene.startCaptions(scene.root / "first.srt");
+  scene.finishCaptions();
+  expect(scene.controller.lastNotice().contains("cut short"),
+         "captions that stop before the player's end say so");
+}
+
 void audioTrack() {
   Scene scene;
   Access::setActiveAudioTrack(scene.controller, 2);
@@ -315,6 +325,7 @@ int main(int argc, char **argv) {
   std::setlocale(LC_NUMERIC, "C");
   mediaChange();
   mediaChangeBeforeSaving();
+  sourceEndsEarly();
   audioTrack();
   otherLanguages();
   destinationTakenMeanwhile();
