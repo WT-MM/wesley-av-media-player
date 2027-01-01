@@ -93,17 +93,19 @@ class PatchedReader final : public SeekableByteReader {
 // Goes from element to element without reading what is in them.
 class Elements {
  public:
-  explicit Elements(SeekableByteReader& file) noexcept : file_(file) {}
+  explicit Elements(SeekableByteReader& file) noexcept : window_(file) {}
   // Nothing where no element begins, or its header is not all there.
   [[nodiscard]] std::optional<Element> at(std::uint64_t offset) noexcept {
     std::array<std::byte, 24> bytes{};
-    const std::uint64_t size = file_.size();
+    const std::uint64_t size = window_.fileSize();
     const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(12, size - std::min(offset, size)));
     if (count == 0) return std::nullopt;
-    if (!file_.readAt(offset, std::span(bytes).first(count))) {
+    std::span<const std::byte> seen;
+    if (window_.view(offset, count, seen)) {
       failed_ = true;
       return std::nullopt;
     }
+    std::ranges::copy(seen, bytes.begin());
     const auto word = [&](std::size_t from) {
       std::uint64_t value = 0;
       for (std::size_t i = 0; i < 8; ++i) value = value << 8U | std::to_integer<std::uint64_t>(bytes[from + i]);
@@ -123,7 +125,7 @@ class Elements {
   [[nodiscard]] bool sawZero() const noexcept { return sawZero_; }
 
  private:
-  SeekableByteReader& file_;
+  ReadWindow window_;
   bool failed_{false};
   bool sawZero_{false};
 };

@@ -1459,10 +1459,13 @@ void aCutFileIsTheSameUpToItsLastWholeBlock() {
   const auto noise = std::make_shared<ProbeReader>(Bytes(5000, std::byte{0x42}));
   EXPECT(wholePart(noise, {}).reader == noise);
   // A read that fails is not an end.
-  const auto failing = std::make_shared<ProbeReader>(
-      withUnknownSegmentSize(whole.fixture.bytes, headerBytes({})));
-  failing->failAtRead = 5;
-  EXPECT(!wholePart(failing, {}).unfinished);
+  FixtureSpec large;
+  large.largeVideoFrameBytes = 50'000;
+  const Bytes unsized = withUnknownSegmentSize(prepareFixture(large).fixture.bytes, headerBytes(large));
+  const auto failing = std::make_shared<ProbeReader>(unsized);
+  failing->failAtRead = 2;
+  EXPECT(!wholePart(failing, {}).unfinished && failing->reads >= 2);
+  EXPECT(wholePart(std::make_shared<ProbeReader>(unsized), {}).unfinished);
 }
 
 // A recorder adds to the file while it plays. Rule: a file that was unfinished
