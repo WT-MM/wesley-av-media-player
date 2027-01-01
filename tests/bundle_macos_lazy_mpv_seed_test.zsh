@@ -511,7 +511,11 @@ expect_no_stage "$wrong_plugin_root" "wrong-architecture plugin rejection"
 
 # The audit refuses an app that lacks what Qt loads by name, and one that
 # carries code nothing loads.
-for defect in module declared-module plugin stray-code; do
+for defect reason in \
+    module 'QML module is missing from the app: Qt.labs.folderlistmodel' \
+    declared-module 'QML module is missing from the app: QtQml' \
+    plugin 'Qt plugin is missing from the app: tls/' \
+    stray-code 'Packaged code that nothing loads: '; do
   defect_root="$fixture_root/qt-$defect"
   defect_app="$defect_root/WAM.app"
   mkdir -p "$defect_root"
@@ -530,10 +534,11 @@ for defect in module declared-module plugin stray-code; do
       source "$bundle_library"
       wam_bundle_macos "$defect_app" "$source_root/whisper-cli" \
         "$defect_app/Contents/Resources/models/ggml-base.en.bin"
-    ) >/dev/null 2>&1; then
+    ) >/dev/null 2>"$defect_root/stderr"; then
     print -u2 "Qt deployment defect was accepted: $defect"
     exit 1
   fi
+  grep -qF "$reason" "$defect_root/stderr"
   expect_unchanged "$defect_app"
   expect_no_stage "$defect_root" "Qt deployment $defect rejection"
 done
