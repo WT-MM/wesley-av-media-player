@@ -1396,7 +1396,7 @@ elif case == 'filememory':
                                   'volume:0:0.45@3000,rate:0:1.5@100,gototime:0:4@100,key:0:L@600,'
                                   'gototime:0:6@100,key:0:L@600,report@400', ms=9000, home=home)
         check(any(s['backend'] == route for s in samples), f'{route}: plays on the {route} route')
-        first = subs(reports)[-1]
+        first, chosen = subs(reports)[-1], of(reports, 'test_abloop')[-1]
         check(audio(reports)[-1]['active'] == 1 and active_label(first) == label and
               abs(first['delay'] - delay) < 1e-6, f'{route}: the choices were made: {audio(reports)[-1]} {first}')
         saved = (state_dir / 'state.tsv').read_text()
@@ -1409,7 +1409,8 @@ elif case == 'filememory':
         check(abs(row['volume'] - 0.45) < 0.01, f'{route}: the volume comes back with its preference on: {row}')
         check(abs(row['rate'] - 1) < 1e-6, f'{route}: the speed does not without its preference: {row}')
         loop = of(reports, 'test_abloop')[-1]
-        check(abs(loop['a'] - 4) < 0.05 and abs(loop['b'] - 6) < 0.05, f'{route}: the A-B loop comes back: {loop}')
+        check(chosen['b'] > chosen['a'] > 0 and abs(loop['a'] - chosen['a']) < 2e-3 and abs(loop['b'] - chosen['b']) < 2e-3,
+              f'{route}: the A-B loop comes back: {chosen} {loop}')
         # Opened again before its choice is back, and again once it is: the
         # choice stands both times, and a later one is still remembered.
         shown = 'await:0:settled@1,await:0:subtitleText=' + ('German line' if route == 'native' else 'French sidecar') + '@1,'
