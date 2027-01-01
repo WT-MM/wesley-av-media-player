@@ -258,6 +258,9 @@ if(TARGET wam_native_core)
     mpegts_demuxer_test.cpp)
   target_link_libraries(wam_mpegts_demuxer_test PRIVATE wam_native_core)
   add_test(NAME mpegts_demuxer COMMAND wam_mpegts_demuxer_test)
+  add_executable(wam_mpegts_units_test mpegts_units_test.cpp)
+  target_link_libraries(wam_mpegts_units_test PRIVATE wam_native_core)
+  add_test(NAME mpegts_units COMMAND wam_mpegts_units_test)
   # Bug properties: each fixed bug restated as a rule over generated inputs
   # (docs/bug-properties.md). WAM_PROPERTY_SEED=<seed> replays one case.
   add_executable(wam_bug_properties_mpegts_test bug_properties_mpegts_test.cpp)
@@ -446,6 +449,7 @@ if(TARGET wam_native_core)
       wam_matroska_mpeg_audio_test
       wam_matroska_demuxer_test
       wam_mpegts_demuxer_test
+      wam_mpegts_units_test
       wam_video_codec_configuration_test
       wam_native_media_source_test
       wam_native_playback_contract_test
@@ -479,6 +483,7 @@ if(TARGET wam_native_core)
     matroska_mpeg_audio
     matroska_demuxer
     mpegts_demuxer
+    mpegts_units
     video_codec_configuration
     native_media_source
     native_playback_contract

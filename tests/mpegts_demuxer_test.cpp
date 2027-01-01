@@ -70,10 +70,8 @@ static_assert(std::is_nothrow_move_constructible_v<MpegTsCursor>);
 static_assert(std::is_nothrow_move_assignable_v<MpegTsCursor>);
 static_assert(!std::is_copy_constructible_v<MpegTsPreparedAsset>);
 static_assert(!std::is_default_constructible_v<MpegTsPreparedAsset>);
-// The emitted sample owns no bytes: it is a packet span plus exact times.
+// The emitted sample owns no bytes: it is a view of them plus exact times.
 static_assert(std::is_trivially_copyable_v<MpegTsCompressedSample>);
-static_assert(sizeof(MpegTsCompressedSample) == 96);
-static_assert(sizeof(MpegTsIndexEntry) == 24);
 static_assert(std::is_trivially_copyable_v<TsPacketHeader>);
 
 void missingFixture(const char* message) {
@@ -897,66 +895,6 @@ void testHevcParameterSetFacts() {
          "the forbidden_zero_bit is checked");
 }
 
-void testAnnexBToAvccRepack() {
-  // Two NALs, one behind a four-byte start code and one behind a three-byte
-  // one, so both start-code widths are exercised in the same access unit.
-  Bytes unit;
-  append(unit, {0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x0D});  // SPS, 4 B
-  append(unit, {0x00, 0x00, 0x01, 0x68, 0xCE, 0x0F, 0xC8});        // PPS, 3 B
-  append(unit, {0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x80, 0x10, 0x22});  // IDR
-
-  const std::size_t required = annexBToAvccSize(unit, MediaCodec::H264);
-  // 4 + 4 (SPS) + 4 + 4 (PPS) + 4 + 5 (IDR) = 25.
-  expect(required == 25,
-         "the AVCC size is the exact sum of four-byte prefixes and payloads");
-
-  Bytes destination(required, std::byte{0});
-  expect(annexBToAvcc(unit, destination, MediaCodec::H264) == required,
-         "the repack writes exactly the size it promised");
-
-  // Each record must be a big-endian length followed by its NAL, in order.
-  expect(destination[0] == std::byte{0x00} &&
-             destination[1] == std::byte{0x00} &&
-             destination[2] == std::byte{0x00} &&
-             destination[3] == std::byte{0x04},
-         "the first length prefix is a four-byte big-endian 4");
-  expect(destination[4] == std::byte{0x67}, "the SPS follows its length");
-  expect(destination[8] == std::byte{0x00} &&
-             destination[11] == std::byte{0x04},
-         "the second length prefix is 4");
-  expect(destination[12] == std::byte{0x68}, "the PPS follows its length");
-  expect(destination[16] == std::byte{0x00} &&
-             destination[19] == std::byte{0x05},
-         "the third length prefix is 5");
-  expect(destination[20] == std::byte{0x65}, "the IDR follows its length");
-
-  // A destination that is not exactly the required size must be refused: a
-  // short write into a CoreMedia block would be a decodable-looking sample
-  // with a truncated final NAL.
-  Bytes tooSmall(required - 1, std::byte{0});
-  expect(annexBToAvcc(unit, tooSmall, MediaCodec::H264) == 0,
-         "an undersized destination is refused, never partially written");
-  Bytes tooLarge(required + 1, std::byte{0});
-  expect(annexBToAvcc(unit, tooLarge, MediaCodec::H264) == 0,
-         "an oversized destination is refused too, so the sample size cannot "
-         "disagree with the bytes written");
-
-  Bytes empty;
-  expect(annexBToAvccSize(empty, MediaCodec::H264) == 0,
-         "an empty access unit has no AVCC form");
-  Bytes noStartCode;
-  append(noStartCode, {0x67, 0x42, 0xC0, 0x0D});
-  expect(annexBToAvccSize(noStartCode, MediaCodec::H264) == 0,
-         "bytes with no start code are refused rather than framed");
-
-  // HEVC uses the same framing; only the NAL type decode differs.
-  Bytes hevc;
-  append(hevc, {0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0C});
-  append(hevc, {0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xAF});
-  expect(annexBToAvccSize(hevc, MediaCodec::Hevc) == 14,
-         "HEVC repacks with the same four-byte prefixes");
-}
-
 void testElementaryAudioFraming() {
   // AAC-LC, 44.1 kHz, stereo, 7-byte header, 512-byte frame.
   Bytes adts;
@@ -1265,11 +1203,9 @@ struct WalkSummary {
   std::string failure;
 };
 
-[[nodiscard]] WalkSummary walkCursor(const MpegTsPreparedAsset& asset,
-                                     MpegTsCursor& cursor,
+[[nodiscard]] WalkSummary walkCursor(MpegTsCursor& cursor,
                                      std::uint64_t maximumSamples) {
   WalkSummary summary{};
-  std::vector<std::byte> scratch;
   bool first = true;
   while (summary.samples < maximumSamples) {
     MpegTsCursorReadResult result = cursor.readNext();
@@ -1287,7 +1223,7 @@ struct WalkSummary {
     const MpegTsCompressedSample& sample =
         std::get<MpegTsCompressedSample>(result);
     ++summary.samples;
-    summary.payloadBytes += sample.payloadBytes;
+    summary.payloadBytes += sample.bytes.size();
     summary.keyFrames += sample.keyFrame ? 1 : 0;
     summary.coldDecodable += sample.decodableFromCold ? 1 : 0;
     if (!sample.presentationTime.valid()) {
@@ -1305,19 +1241,6 @@ struct WalkSummary {
     }
     summary.lastDecode = sample.decodeTime;
     first = false;
-
-    // Gather the payload for a sampled subset, proving the packet walk
-    // reconstructs exactly the byte count the sample promised.
-    if (summary.samples % 16 == 1) {
-      scratch.assign(sample.payloadBytes, std::byte{0});
-      MediaRefusalClass error = MediaRefusalClass::None;
-      if (!asset.copyAccessUnit(sample, scratch, {}, &error)) {
-        summary.failed = true;
-        summary.failure = std::string("copyAccessUnit failed: ") +
-                          mediaRefusalClassName(error);
-        break;
-      }
-    }
   }
   summary.continuityGaps = cursor.continuityGaps();
   summary.resynchronizations = cursor.resynchronizations();
@@ -1365,17 +1288,6 @@ void testRealMuxes() {
            "a real mux yields a valid duration");
     expect(asset.descriptor()->selectedVideo.has_value(),
            "a real mux selects a video track");
-    expect(!asset.index().empty(), "the built index is non-empty");
-
-    // The index must be strictly increasing in both byte offset and tick.
-    bool monotone = true;
-    for (std::size_t i = 1; i < asset.index().size(); ++i) {
-      if (asset.index()[i].packetOffset <= asset.index()[i - 1].packetOffset ||
-          asset.index()[i].tick <= asset.index()[i - 1].tick) {
-        monotone = false;
-      }
-    }
-    expect(monotone, "the built index is strictly increasing in offset and tick");
 
     const MpegTsPlanOutcome plan =
         asset.planGeneration(MediaTime{0, 1}, MediaSeekMode::Accurate);
@@ -1390,7 +1302,7 @@ void testRealMuxes() {
     std::unique_ptr<MpegTsCursor> video = asset.makeVideoCursor(*plan.plan);
     expect(video != nullptr, "a video cursor is created");
     if (video != nullptr) {
-      const WalkSummary summary = walkCursor(asset, *video, 500);
+      const WalkSummary summary = walkCursor(*video, 500);
       expect(!summary.failed,
              summary.failed ? summary.failure.c_str()
                             : "the video walk completed without failure");
@@ -1424,7 +1336,7 @@ void testRealMuxes() {
              "an AAC-bearing mux selects an audio track");
       std::unique_ptr<MpegTsCursor> audio = asset.makeAudioCursor(*plan.plan);
       if (audio != nullptr) {
-        const WalkSummary summary = walkCursor(asset, *audio, 500);
+        const WalkSummary summary = walkCursor(*audio, 500);
         expect(!summary.failed, "the audio walk completed without failure");
         expect(summary.samples > 10, "audio access units are emitted");
       }
@@ -1491,7 +1403,7 @@ void testGroundTruthAgainstFfmpeg() {
       continue;
     }
     const WalkSummary summary =
-        walkCursor(asset, *video, std::numeric_limits<std::uint64_t>::max());
+        walkCursor(*video, std::numeric_limits<std::uint64_t>::max());
     expect(!summary.failed, "the exhaustive video walk completes");
     expect(summary.samples == truth.videoUnits,
            "the access-unit count equals ffprobe's frame count exactly");
@@ -1515,8 +1427,7 @@ void testGroundTruthAgainstFfmpeg() {
       std::unique_ptr<MpegTsCursor> audio = asset.makeAudioCursor(*plan.plan);
       expect(audio != nullptr, "an audio-bearing fixture yields an audio cursor");
       if (audio != nullptr) {
-        const WalkSummary audioSummary = walkCursor(
-            asset, *audio, std::numeric_limits<std::uint64_t>::max());
+        const WalkSummary audioSummary = walkCursor(*audio, std::numeric_limits<std::uint64_t>::max());
         expect(!audioSummary.failed, "the exhaustive audio walk completes");
         expect(audioSummary.samples == truth.audioUnits,
                "the audio PES count matches ffmpeg's");
@@ -2098,7 +2009,7 @@ void testRolloverFixture() {
   if (cursor == nullptr) {
     return;
   }
-  const WalkSummary summary = walkCursor(asset, *cursor, 200);
+  const WalkSummary summary = walkCursor(*cursor, 200);
   expect(!summary.failed, "the rollover walk completes");
   expect(summary.samples > 30, "the whole rollover clip is walked");
   expect(summary.everyPresentationValid,
@@ -2148,7 +2059,7 @@ void testCorruptionResync() {
       summary.failed = true;
       return summary;
     }
-    return walkCursor(asset, *cursor, 1'000);
+    return walkCursor(*cursor, 1'000);
   };
 
   const WalkSummary control = walk(*cleanOutcome.asset);
@@ -2175,11 +2086,9 @@ std::optional<std::int64_t> mediaTimeToTicks(MediaTime time) {
   return static_cast<std::int64_t>(scaled / time.timescale);
 }
 
-// The index is built lazily: prepare takes its first probe, each plan only
-// as many more as its target needs. Planning must be indistinguishable from
-// planning against the complete index, in any target order and with two
-// threads planning one asset at once.
-void testLazyIndexPlansMatchEager() {
+// A plan does not depend on those made before it, or at the same time by
+// another thread: the main source and the scrub preview share one asset.
+void testPlansAreIndependent() {
   auto same = [](const MpegTsPlanOutcome& a, const MpegTsPlanOutcome& b) {
     if (a.status != b.status || a.error != b.error || a.plan.has_value() != b.plan.has_value()) return false;
     if (!a.plan) return true;
@@ -2191,33 +2100,29 @@ void testLazyIndexPlansMatchEager() {
            x.actualDecodeStart == y.actualDecodeStart && x.audioWindow == y.audioWindow;
   };
   for (const char* file : {"long.ts", "seek.ts", "hevc-aac.ts", "hevc-ac3.m2ts"}) {
-    const auto eager = prepareMpegTsLocalFile(fixtureRoot() / file, {});
-    const auto lazy = prepareMpegTsLocalFile(fixtureRoot() / file, {});
-    expect(eager.asset && lazy.asset, "lazy-index fixture prepares");
-    if (!eager.asset || !lazy.asset) continue;
-    const std::size_t entries = eager.asset->index().size();  // completes it
-    if (std::string_view(file) == "long.ts")
-      expect(entries > 8, "long.ts spans many index probes (else laziness is untested)");
+    const auto fresh = prepareMpegTsLocalFile(fixtureRoot() / file, {});
+    const auto shared = prepareMpegTsLocalFile(fixtureRoot() / file, {});
+    expect(fresh.asset && shared.asset, "the planning fixture prepares");
+    if (!fresh.asset || !shared.asset) continue;
     std::vector<MediaTime> targets;
     for (std::int64_t tenths : {165, 15, 350, 138, 0, 255, 92, 57, 390, 111, 33, 74, 1000000})
       targets.push_back({tenths, 10});
     for (const MediaSeekMode mode : {MediaSeekMode::KeyFrame, MediaSeekMode::Accurate}) {
-      std::vector<MpegTsPlanOutcome> lazyPlans(targets.size());
-      // Two planners on the one lazily indexed asset, in opposite orders.
+      std::vector<MpegTsPlanOutcome> otherPlans(targets.size());
+      // Two planners on the one asset, in opposite orders.
       std::thread other([&] {
-        for (std::size_t i = targets.size(); i-- > 0;) lazyPlans[i] = lazy.asset->planGeneration(targets[i], mode);
+        for (std::size_t i = targets.size(); i-- > 0;) otherPlans[i] = shared.asset->planGeneration(targets[i], mode);
       });
       for (std::size_t i = 0; i < targets.size(); ++i) {
-        const auto mine = lazy.asset->planGeneration(targets[i], mode);
-        expect(same(mine, eager.asset->planGeneration(targets[i], mode)),
-               "a lazily indexed plan equals the complete-index plan");
+        const auto mine = shared.asset->planGeneration(targets[i], mode);
+        expect(same(mine, fresh.asset->planGeneration(targets[i], mode)),
+               "a plan is the same whoever plans beside it");
       }
       other.join();
       for (std::size_t i = 0; i < targets.size(); ++i)
-        expect(same(lazyPlans[i], eager.asset->planGeneration(targets[i], mode)),
-               "a concurrently planned lazy plan equals the complete-index plan");
+        expect(same(otherPlans[i], fresh.asset->planGeneration(targets[i], mode)),
+               "a plan is the same in another thread");
     }
-    expect(lazy.asset->index().size() == entries, "the completed lazy index has every entry");
   }
 }
 
@@ -2338,10 +2243,9 @@ void testPesHeaderLongerThanAPacket() {
         MpegTsCursorReadResult result = cursor->readNext();
         const auto* sample = std::get_if<MpegTsCompressedSample>(&result);
         if (sample == nullptr) break;
-        Bytes payload(sample->payloadBytes);
+        Bytes payload(sample->bytes.begin(), sample->bytes.end());
         const auto ticks = mediaTimeToTicks(sample->presentationTime);
-        if (!asset.copyAccessUnit(*sample, payload) || !ticks ||
-            !sample->decodableFromCold) {
+        if (!ticks || !sample->decodableFromCold) {
           payload.clear();
         }
         units.emplace_back(ticks.value_or(-1), std::move(payload));
@@ -2463,16 +2367,32 @@ void testFileIdentityAndCancellation() {
       MediaTime{0, 1}, MediaSeekMode::Accurate);
   expect(plan.status == MediaSourceOpenStatus::Ready, "the initial plan succeeds");
 
-  // Append one byte: size and mtime both move, so identity must fail.
+  // A recording that is still being written: what was there at the open plays
+  // to its end, and nothing of what came later.
+  const auto units = [&] {
+    std::size_t count = 0;
+    const auto cursor = outcome.asset->makeVideoCursor(*plan.plan);
+    MpegTsCursorReadResult read = cursor->readNext();
+    for (; std::holds_alternative<MpegTsCompressedSample>(read); read = cursor->readNext()) ++count;
+    return std::holds_alternative<MpegTsCursorEnd>(read) ? count : 0;
+  };
+  const std::size_t before = units();
+  const std::uintmax_t size = std::filesystem::file_size(temporary);
   {
+    std::ifstream more(source, std::ios::binary);
     std::ofstream append(temporary, std::ios::binary | std::ios::app);
-    append.put('\0');
+    append << more.rdbuf();
   }
+  expect(before > 0 && units() == before,
+         "a file that has grown plays as far as it went at the open");
+  expect(outcome.asset->planGeneration(MediaTime{1, 1}, MediaSeekMode::Accurate).plan.has_value(),
+         "and seeks");
+  std::filesystem::resize_file(temporary, size / 2);
   const MpegTsPlanOutcome afterChange = outcome.asset->planGeneration(
       MediaTime{0, 1}, MediaSeekMode::Accurate);
   expect(afterChange.error == MediaRefusalClass::FileChanged,
-         "a file mutated under a prepared asset is refused as FileChanged, "
-         "not read as if the index still described it");
+         "a file that got shorter under a prepared asset is refused as "
+         "FileChanged");
 
   // The prepared asset retains an open reader. Windows forbids deleting its
   // file until that owner is destroyed, even after identity validation fails.
@@ -2799,11 +2719,7 @@ void testAccessUnitsSplitAcrossPes() {
       if (sample == nullptr) {
         break;
       }
-      Unit unit{*sample, std::vector<std::byte>(sample->payloadBytes)};
-      if (!asset.copyAccessUnit(*sample, unit.bytes)) {
-        unit.bytes.clear();
-      }
-      units.push_back(std::move(unit));
+      units.push_back({*sample, {sample->bytes.begin(), sample->bytes.end()}});
     }
     return units;
   };
@@ -2884,7 +2800,6 @@ int main(int argc, char** argv) {
     testPesHeaderDecoding();
     testAccessUnitScanning();
     testHevcParameterSetFacts();
-    testAnnexBToAvccRepack();
     testElementaryAudioFraming();
     testLatmFraming();
     testEac3Framing();
@@ -2901,7 +2816,7 @@ int main(int argc, char** argv) {
     testMultiProgramSelection();
     testRolloverFixture();
     testCorruptionResync();
-    testLazyIndexPlansMatchEager();
+    testPlansAreIndependent();
     testSeekAccuracy();
     testFileIdentityAndCancellation();
     testUnsupportedStreamTypeVerdicts();

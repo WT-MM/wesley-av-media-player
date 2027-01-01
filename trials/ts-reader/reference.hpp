@@ -63,6 +63,7 @@ class Reference {
     Bytes stream;                     // without the header
     std::vector<std::size_t> starts;  // where each packet's share of it begins
     std::vector<std::uint64_t> from;  // and where that packet is
+    std::size_t length{0};            // as its header states it, or 0
     bool good{false};
   };
 
@@ -89,6 +90,7 @@ class Reference {
       ts::PesHeader header{};
       if (ts::decodePesHeader(raw.back(), header) != ts::PesStatus::Ok) return;
       pes.good = true;
+      if (header.packetLength != 0 && header.packetLength + 6U > header.headerBytes) pes.length = header.packetLength + 6U - header.headerBytes;
       const std::size_t skip = broken_ == 7 ? header.headerBytes - 1U : header.headerBytes;
       pes.stream.assign(raw.back().begin() + static_cast<std::ptrdiff_t>(skip), raw.back().end());
       for (const auto& [start, at] : shares.back()) {
@@ -114,7 +116,7 @@ class Reference {
           dts.resynchronize();
           restarts = false;
         }
-        all.push_back({packet.at, header.randomAccess, {}, {}, {}, {}, {}, false});
+        all.push_back({packet.at, header.randomAccess, {}, {}, {}, {}, {}, 0, false});
         raw.emplace_back();
         shares.emplace_back();
       } else if (all.empty()) {
@@ -131,9 +133,11 @@ class Reference {
   [[nodiscard]] std::vector<RefUnit> pesUnits(std::uint16_t pid, bool video) const {
     std::vector<RefUnit> units;
     std::int64_t dts = 0;
-    for (const Pes& pes : pesOf(pid)) {
+    const auto all = pesOf(pid);
+    for (const Pes& pes : all) {
       if (!pes.good || pes.stream.empty()) continue;
       if (pes.dts) dts = *pes.dts;
+      if (&pes == &all.back() && pes.stream.size() < pes.length) continue;
       const auto scan = ts::scanMpeg2AccessUnit(std::span(pes.stream).first(std::min<std::size_t>(pes.stream.size(), 16'384)));
       units.push_back({pes.pts, dts, !video || scan.keyFrame || pes.random, !video || scan.decodableFromCold, pes.stream, pes.at, 0});
     }

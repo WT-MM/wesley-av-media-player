@@ -375,19 +375,6 @@ void annexBKeepsTrailingZeros() {
   CHECK(nal.size == 2);  // 67 AA
 }
 
-// P9. The key-frame verdict and the converted sample agree on which NALs an
-// access unit holds. An empty NAL (`00 00 01` directly followed by another
-// start code) stops the converter but not the scanner, so a unit reported as
-// a key frame converts to a sample without its IDR slice.
-void annexBZeroLengthNalDropsSlice() {
-  const auto unit = bytesOf({0x00, 0x00, 0x01, 0x09, 0xF0, 0x00, 0x00, 0x01,
-                             0x00, 0x00, 0x01, 0x65, 0x88, 0x80});
-  const auto scan = scanAccessUnit(unit, MediaCodec::H264);
-  const auto converted = annexBToAvccSize(unit, MediaCodec::H264);
-  // AUD (4 + 2) plus IDR slice (4 + 3) when the slice is kept.
-  CHECK(!scan.keyFrame || converted >= 13);
-}
-
 // P10. Every legal PES header is decoded. PES_header_data_length is an
 // eight-bit field (0..255); values above 246 are refused as Malformed
 // because the total header size is stored in a uint8.
@@ -417,7 +404,6 @@ constexpr Case kCases[] = {
     {"router-swallows-open-after-failed-stop", routerSwallowsOpenAfterFailedStop},
     {"running-clock-rate-fails-its-own-proof", runningClockRateFailsItsOwnProof},
     {"annexb-keeps-trailing-zeros", annexBKeepsTrailingZeros},
-    {"annexb-zero-length-nal-drops-slice", annexBZeroLengthNalDropsSlice},
     {"pes-header-length-above-246-refused", pesHeaderLengthAbove246Refused},
 };
 

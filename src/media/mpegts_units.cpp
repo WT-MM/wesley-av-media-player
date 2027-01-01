@@ -217,6 +217,10 @@ bool UnitReader::openPes(std::span<const std::byte>& payload) {
   payload = payload.subspan(header.headerBytes - headerHeld_);
   carrying_ = Carrying::Stream;
   opening_.begin = begin_ + held_;
+  const unsigned whole = header.packetLength + unsigned{kMinimumPesHeaderBytes};
+  if (header.packetLength > 0 && whole > header.headerBytes) {
+    opening_.length = whole - header.headerBytes;
+  }
   if (header.hasPts) {
     opening_.pts = pts_.extend(header.pts);
     opening_.dts = dts_.extend(header.hasDts ? header.dts : header.pts);
@@ -272,6 +276,7 @@ void UnitReader::begin(bool certain) {
   pesOffset_ = home.offset;
   pesSkip_ = static_cast<std::uint32_t>(
       std::min<std::uint64_t>(begin_ - home.begin, std::numeric_limits<std::uint32_t>::max()));
+  pesLength_ = home.length;
   if (std::exchange(home.claimed, true)) return;
   unitPts_ = home.pts;
   if (home.dts) unitDts_ = *home.dts;
@@ -388,6 +393,7 @@ bool UnitReader::give(std::size_t end, Unit& unit) {
     unit.nals = nals_;
     return !nals_.empty();
   }
+  if (ended_ && end == held_ && end < pesLength_) return false;
   if (codec_ == MediaCodec::Mpeg2Video) {
     // Everything that says what it is comes first.
     constexpr std::size_t kProbe{16U << 10U};

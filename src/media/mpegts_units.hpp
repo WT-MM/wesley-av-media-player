@@ -54,7 +54,8 @@ class PacketWalker {
   std::uint32_t resynchronizations_{0};
 };
 
-// An access unit of H.264 or HEVC; for all else what one PES packet carries.
+// An access unit of H.264 or HEVC; for all else what one PES packet carries,
+// unless the packet says that the file ends in the middle of it.
 struct Unit {
   // Ticks of 90 kHz, without the wraps of the 33 bits in the file. The time
   // of a PES is that of the first unit that begins in it (13818-1 2.4.3.7).
@@ -113,6 +114,7 @@ class UnitReader {
     std::uint64_t offset{0};  // of its first packet
     std::optional<std::int64_t> pts;
     std::optional<std::int64_t> dts;
+    std::uint32_t length{0};  // of what it carries; 0 if it does not say
     bool randomAccess{false};
     bool claimed{false};
   };
@@ -191,6 +193,7 @@ class UnitReader {
   bool randomAccess_{false};
   std::uint64_t pesOffset_{0};
   std::uint32_t pesSkip_{0};
+  std::uint32_t pesLength_{0};
   std::vector<NalRange> nals_;
 };
 

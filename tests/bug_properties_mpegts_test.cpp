@@ -213,11 +213,7 @@ Walk walk(Bytes file, std::optional<MediaTime> target, std::size_t limit) {
     }
     unit.key = sample->keyFrame;
     unit.cold = sample->decodableFromCold;
-    unit.bytes.resize(sample->payloadBytes);
-    if (!prepared.asset->copyAccessUnit(*sample, unit.bytes)) {
-      result.failure = "copyAccessUnit failed";
-      break;
-    }
+    unit.bytes.assign(sample->bytes.begin(), sample->bytes.end());
     result.units.push_back(std::move(unit));
   }
   return result;
@@ -836,7 +832,6 @@ void seekBackoffIsMeasuredInTime() {
       const auto ticks = mediaTimeToTicks(plan.plan->actualDecodeStart,
                                           kTimestampHz, 1, TickRounding::Exact);
       starts[i] = ticks ? *ticks : -1;
-      if (i == 0) describe << "; " << prepared.asset->index().size() << " index entries";
     }
     describe << "; decode starts at " << starts[0] << " (lowest bitrate " << starts[1]
              << "), keyframe at " << key * kFrameTicks;

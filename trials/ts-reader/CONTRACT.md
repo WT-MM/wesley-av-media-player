@@ -20,7 +20,8 @@ decides, stays as it is.
 4. H.264 and HEVC: one access unit, cut where the standards say, wherever a PES
    ends; length prefixes of four bytes instead of start codes, no zeros after a
    NAL unit. MPEG-2 and sound: the payload of one PES packet, unchanged. What
-   has no byte for a decoder is no unit.
+   has no byte for a decoder is no unit, and neither is the last PES packet of
+   MPEG-2 or sound if the file ends before the length that it states.
 5. A unit starts with its first start code. A zero in front belongs to it, but
    not across the start of a PES. Every 00 00 01 is a start code, also one right
    behind another.
