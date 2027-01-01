@@ -1098,7 +1098,7 @@ BitmapSubtitleTrackLoad SubtitleTrackReader::bitmaps(
   try {
     auto track = std::make_unique<BitmapTrack::State>();
     track->stable = state.stable;
-    track->window.emplace(*state.file, kHeaderWalkPageBytes, true);
+    track->window.emplace(*state.file);
     track->packing = state.packing;
     if (codec == subtitles::BitmapCodec::VobSub)
       (void)subtitles::vobsub::parseIdxMetadata(state.codecPrivate, &track->idx.emplace(), nullptr);
