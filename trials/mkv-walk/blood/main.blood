@@ -1,0 +1,400 @@
+/// The Matroska walk of CONTRACT.md. DESIGN-A.md says why it has this shape.
+namespace mkw
+
+const OK: i32 = 1
+const END: i32 = 2
+const LIMIT: i32 = 6
+const INVALID: i32 = 5
+
+const BLOCK: u32 = 1
+const CLUSTER: u32 = 2
+
+const KEY: u32 = 1
+const SIMPLE: u32 = 2
+const INVISIBLE: u32 = 4
+const DISCARDABLE: u32 = 8
+const HAS_DURATION: u32 = 16
+const HAS_PADDING: u32 = 32
+const CODEC_STATE: u32 = 64
+const ADDITIONS: u32 = 128
+const UNKNOWN_SIZE: u32 = 256
+
+const PAGE: u64 = 16384
+
+extern service Host {
+    @indirect fn read(fp: u64, context: u64, offset: u64, mut into: [u8]) -> i64
+    @indirect fn cancelled(fp: u64, context: u64) -> i32
+}
+
+@derive(Copy, Eq)
+pub enum Fault { Cancelled, Io, Invalid, Limit }
+
+@repr(C) @derive(Copy)
+pub struct Track { number: u64, max_frame_bytes: u64, selected: u32, lacing_allowed: u32 }
+
+@repr(C) @derive(Copy)
+pub struct Limits {
+    max_block_bytes: u64, max_codec_state_bytes: u64
+    max_elements: u32, max_frames: u32, max_references: u32, max_size_width: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct Frame { offset: u64, size: u64 }
+
+@repr(C) @derive(Copy)
+pub struct Event {
+    kind: u32, flags: u32, offset: u64, track: u64 = 0, duration: u64 = 0, discard_padding: i64 = 0
+    timestamp: u64 = 0, relative_time: i32 = 0, lacing: u32 = 0, references: u32 = 0, frame_count: u32 = 0
+}
+
+/// What `at` points into. Zeroed memory is a Segment.
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Level { Segment, LoneCluster, Cluster, OpenCluster }
+
+/// The file, and the part of it that was read last.
+@repr(C)
+pub struct File {
+    read: u64, cancelled: u64, context: u64, size: u64
+    stop: u64      // nothing is read past it
+    base: u64      // file offset of window[0]
+    length: u64
+    window: [u8; 16408]    // a page, a split number before it, and 8 bytes to load past the end
+}
+
+@repr(C)
+pub struct State {
+    at: u64, end: u64
+    stamp: u64     // where the Timestamp of this Cluster is
+    left: u32      // elements this Cluster may still have
+    level: Level
+    limits: Limits
+    track_count: u64
+    tracks: [Track; 64]
+    file: File
+}
+
+@derive(Copy)
+struct Vint { value: u64, ones: u64, width: u64 }
+
+@derive(Copy)
+struct Element { id: u64, width: u64, open: bool, data: u64, end: u64 }
+
+@derive(Copy)
+struct Head { track: u64, time: i32, flags: u32, at: u64, end: u64 }
+
+/// A SimpleBlock or a BlockGroup, before its track is looked up.
+@derive(Copy)
+struct Block { head: Head, flags: u32, duration: u64 = 0, padding: i64 = 0, references: u32 = 0 }
+
+fn File.poll(f: File) needs { Host } fails { Fault } {
+    if Host.cancelled(f.cancelled, f.context) != 0 { fail .Cancelled }
+}
+
+/// Makes the `count` bytes at `at` present. They are inside `stop`.
+@inline
+fn File.need(mut f: File, at: u64, count: u64) needs { Host } fails { Fault } {
+    if at < f.base || at + count > f.base + f.length { File.fetch(mut f, at, count)? }
+}
+
+@cold
+fn File.fetch(mut f: File, at: u64, count: u64) needs { Host } fails { Fault } {
+    let kept: u64 = if at >= f.base && at < f.base + f.length { f.base + f.length - at } else { 0 }
+    for i in 0..kept { f.window[i] = f.window[at - f.base + i] }
+    f.base = at
+    f.length = kept
+    let past = (at + count) % PAGE
+    let ahead = std.num.min(if past == 0 { 0 } else { PAGE - past }, f.stop - at - count)
+    while f.length < count {
+        let want = count + ahead
+        let from = f.length
+        let got = Host.read(f.read, f.context, at + from, mut f.window[from..want])
+        if got > 0 {
+            f.length += got.to_u64()
+        } else if ahead > 0 {
+            ahead = 0
+        } else {
+            fail .Io
+        }
+        f.poll()?
+    }
+}
+
+/// A variable-length integer without its marker bit.
+fn File.vint(mut f: File, mut at: u64, end: u64, widest: u64) -> Vint needs { Host } fails { Fault } {
+    if at == end { fail .Invalid }
+    f.need(at, 1)?
+    let width = f.window[at - f.base].leading_zeros().to_u64() + 1
+    if width > widest || width > end - at { fail .Invalid }
+    f.need(at, width)?
+    let ones = (1u64 << (7 * width)) - 1
+    let value = std.bytes.load_u64_be(f.window, at - f.base) >> (64 - 8 * width) & ones
+    at += width
+    Vint { value, ones, width }
+}
+
+fn File.element(mut f: File, start: u64, end: u64) -> Element needs { Host } fails { Fault } {
+    let at = start
+    let id = f.vint(mut at, end, 4)?
+    // The shortest form, and not all ones. This lets 0x80 pass, which is legal.
+    if id.value == id.ones || id.value < (id.ones >> 7) { fail .Invalid }
+    let size = f.vint(mut at, end, 8)?
+    let open = size.value == size.ones
+    if !open && size.value > end - at { fail .Invalid }
+    Element {
+        id: id.value | (id.ones + 1), width: size.width, open, data: at
+        end: if open { end } else { at + size.value }
+    }
+}
+
+fn File.unsigned(mut f: File, e: Element) -> u64 needs { Host } fails { Fault } {
+    let count = e.end - e.data
+    if count > 8 { fail .Invalid }
+    if count == 0 { return 0 }
+    f.need(e.data, count)?
+    std.bytes.load_u64_be(f.window, e.data - f.base) >> (64 - 8 * count)
+}
+
+fn File.head(mut f: File, e: Element, reserved: u32) -> Head needs { Host } fails { Fault } {
+    let at = e.data
+    let track = f.vint(mut at, e.end, 8)?
+    if track.value == 0 || e.end - at < 3 { fail .Invalid }
+    f.need(at, 3)?
+    let time = std.bytes.load_i16_be(f.window, at - f.base)
+    let flags = f.window[at - f.base + 2].to_u32()
+    if flags & reserved != 0 || e.end - at == 3 { fail .Invalid }
+    Head { track: track.value, time: time.to_i32(), flags, at: at + 3, end: e.end }
+}
+
+/// The IDs that belong to a Segment or a document, and end a Cluster of unknown size.
+fn outside_cluster(id: u64) -> bool {
+    match id {
+        0x114D9B74 | 0x1549A966 | 0x1654AE6B | 0x1F43B675 | 0x1C53BB6B => true
+        0x1043A770 | 0x1941A469 | 0x1254C367 | 0x1A45DFA3 | 0x18538067 => true
+        _ => false
+    }
+}
+
+/// The frame cap of a selected track, None for one that is not selected.
+fn admit(tracks: [Track], h: Head) -> Option<u64> fails { Fault } {
+    for t in tracks {
+        if t.number == h.track {
+            if h.flags & 6 != 0 && t.lacing_allowed == 0 { fail .Invalid }
+            return if t.selected != 0 { .Some(t.max_frame_bytes) } else { .None }
+        }
+    }
+    fail .Invalid
+}
+
+/// Writes the frames of a Block and returns how many there are.
+fn File.lace(mut f: File, h: Head, cap: u64, most: u64, mut frames: [Frame]) -> u64 needs { Host } fails { Fault } {
+    let at = h.at
+    let last: u64 = 0
+    if h.flags & 6 != 0 {
+        f.need(at, 1)?
+        last = f.window[at - f.base].to_u64()
+        at += 1
+        if last == 0 || last >= most { fail .Limit }
+        match h.flags & 6 {
+            2 => {
+                for i in 0..last {
+                    let size: u64 = 0
+                    let part: u64 = 255
+                    while part == 255 {
+                        if at == h.end { fail .Invalid }
+                        f.need(at, 1)?
+                        part = f.window[at - f.base].to_u64()
+                        at += 1
+                        size += part
+                        if size > cap { fail .Limit }
+                    }
+                    frames[i].size = size
+                }
+            }
+            4 => {
+                let payload = h.end - at
+                if payload == 0 || payload % (last + 1) != 0 { fail .Invalid }
+                for i in 0..last { frames[i].size = payload / (last + 1) }
+            }
+            _ => {
+                let size: u64 = 0
+                for i in 0..last {
+                    let v = f.vint(mut at, h.end, 8)?
+                    // From the second on it is a difference, biased to be positive.
+                    let less = if i == 0 { 0 } else { v.ones >> 1 }
+                    if size + v.value <= less { fail .Invalid }
+                    size = size + v.value - less
+                    if size > cap { fail .Limit }
+                    frames[i].size = size
+                }
+            }
+        }
+    }
+    for i in 0..last {
+        let size = frames[i].size
+        if size == 0 || size >= h.end - at { fail .Invalid }
+        frames[i].offset = at
+        at += size
+    }
+    if h.end - at > cap { fail .Limit }
+    frames[last] = Frame { offset: at, size: h.end - at }
+    last + 1
+}
+
+fn State.simple(mut s: State, e: Element) -> Block needs { Host } fails { Fault } {
+    let head = s.file.head(e, 0x70)?
+    Block { head, flags: SIMPLE | head.flags >> 7 | (head.flags & 1) << 3 }
+}
+
+fn State.group(mut s: State, g: Element, mut left: u32) -> Block needs { Host } fails { Fault } {
+    let block: Option<Block> = .None
+    let flags: u32 = 0
+    let duration: u64 = 0
+    let padding: i64 = 0
+    let references: u32 = 0
+    let zero = false
+    let at = g.data
+    while at < g.end {
+        let e = s.file.element(at, g.end)?
+        if left == 0 { fail .Limit }
+        left -= 1
+        if e.width > s.limits.max_size_width || e.open { fail .Invalid }
+        let once: u32 = match e.id { 0x9B => HAS_DURATION, 0x75A2 => HAS_PADDING, 0xA4 => CODEC_STATE, 0x75A1 => ADDITIONS, _ => 0 }
+        if flags & once != 0 { fail .Invalid }
+        flags |= once
+        match e.id {
+            0xA1 => {
+                if block.is_some() { fail .Invalid }
+                if e.end - at > s.limits.max_block_bytes { fail .Limit }
+                block = .Some(Block { head: s.file.head(e, 0xF1)?, flags: 0 })
+            }
+            0x9B => { duration = s.file.unsigned(e)? }
+            0x75A2 => {
+                let bits = s.file.unsigned(e)?
+                if bits != 0 {
+                    let unused = 64 - 8 * (e.end - e.data)
+                    padding = (bits << unused).to_i64() >> unused.to_i64()
+                }
+            }
+            0xFB => {
+                if references >= s.limits.max_references { fail .Limit }
+                references += 1
+                zero = s.file.unsigned(e)? == 0 || zero
+            }
+            0xA4 => { if e.end - e.data > s.limits.max_codec_state_bytes { fail .Limit } }
+            _ => {}
+        }
+        at = e.end
+    }
+    let .Some(b) = block else { fail .Invalid }
+    if references > 1 && zero { fail .Invalid }
+    if references == 0 { flags |= KEY }
+    Block { flags, duration, padding, references, ..b }
+}
+
+/// Finds the Timestamp of a Cluster, remembers where it is, and returns it.
+fn State.timestamp(mut s: State, cluster: Element) -> u64 needs { Host } fails { Fault } {
+    let at = cluster.data
+    for _ in 0..s.limits.max_elements {
+        if at == cluster.end { fail .Invalid }
+        let e = s.file.element(at, cluster.end)?
+        if e.width > s.limits.max_size_width || e.open || outside_cluster(e.id) { fail .Invalid }
+        if e.id == 0xE7 {
+            s.stamp = at
+            return s.file.unsigned(e)?
+        }
+        at = e.end
+    }
+    fail .Limit
+}
+
+/// One event, or false at the end.
+fn State.next(mut s: State, mut out: Event, mut frames: [Frame]) -> bool needs { Host } fails { Fault } {
+    s.file.poll()?
+    loop {
+        if s.at == s.end {
+            if s.end == s.file.stop { return false }
+            s.end = s.file.stop
+            s.level = .Segment
+        }
+        if s.level != .Segment && s.left == 0 { fail .Limit }
+        let e = s.file.element(s.at, s.end)?
+        if e.width > s.limits.max_size_width { fail .Invalid }
+        if s.level == .OpenCluster && outside_cluster(e.id) { s.level = .Segment }
+        if s.level == .Segment {
+            if e.id == 0x1F43B675 {
+                let timestamp = s.timestamp(e)?
+                out = Event { kind: CLUSTER, flags: if e.open { UNKNOWN_SIZE } else { 0 }, offset: s.at, timestamp }
+                s.at = e.data
+                s.end = e.end
+                s.left = s.limits.max_elements
+                s.level = if e.open { .OpenCluster } else { .Cluster }
+                return true
+            }
+            let short = e.id < 0x10000000 && e.id != 0xEC && e.id != 0xBF
+            if short || e.open || e.id == 0x1A45DFA3 || e.id == 0x18538067 { fail .Invalid }
+            s.at = e.end
+            continue
+        }
+        let second = e.id == 0xE7 && s.level != .LoneCluster && s.at != s.stamp
+        if second || e.open || outside_cluster(e.id) { fail .Invalid }
+        let left = s.left - 1
+        let cap: Option<u64> = .None
+        if e.id == 0xA3 || e.id == 0xA0 {
+            if e.end - s.at > s.limits.max_block_bytes { fail .Limit }
+            let b = if e.id == 0xA3 { s.simple(e)? } else { s.group(e, mut left)? }
+            let h = b.head
+            cap = admit(s.tracks[0..s.track_count], h)?
+            if cap is .Some(most) {
+                let count = s.file.lace(h, most, std.num.min(s.limits.max_frames.to_u64(), frames.len()), mut frames)?
+                out = Event {
+                    kind: BLOCK, flags: b.flags | (h.flags >> 1) & INVISIBLE, offset: s.at, track: h.track
+                    duration: b.duration, discard_padding: b.padding, relative_time: h.time
+                    lacing: (h.flags >> 1) & 3, references: b.references, frame_count: count.to_u32()
+                }
+            }
+        }
+        s.left = left
+        s.at = e.end
+        if cap.is_some() { return true }
+    }
+}
+
+@export("mkw_state_size")
+pub fn mkw_state_size() -> u64 { std.mem.size_of<State>() }
+
+@export("mkw_init")
+pub fn mkw_init(mut s: State, limits: Limits, tracks: [Track], read: u64, cancelled: u64, context: u64, size: u64) -> i32 {
+    if tracks.len() > 64 { return LIMIT }
+    s.limits = limits
+    for i in 0..tracks.len() { s.tracks[i] = tracks[i] }
+    s.track_count = tracks.len()
+    s.file.read = read
+    s.file.cancelled = cancelled
+    s.file.context = context
+    s.file.size = size
+    OK
+}
+
+@export("mkw_enter")
+pub fn mkw_enter(mut s: State, scope: u32, offset: u64, size: u64) -> i32 {
+    if offset > s.file.size || size > s.file.size - offset { return INVALID }
+    s.at = offset
+    s.end = offset + size
+    s.file.stop = s.end
+    s.file.length = 0
+    s.level = if scope == 0 { .LoneCluster } else { .Segment }
+    s.left = s.limits.max_elements
+    OK
+}
+
+@export("mkw_next")
+pub fn mkw_next(mut s: State, mut out: Event, mut frames: [Frame]) -> i32 {
+    provide { std.Unsafe, Host } {
+        match try s.next(mut out, mut frames) {
+            .Ok(more) => if more { OK } else { END }
+            .Err(why) => match why { .Cancelled => 3, .Io => 4, .Invalid => INVALID, .Limit => LIMIT }
+        }
+    }
+}
+
+pub fn main() {}
