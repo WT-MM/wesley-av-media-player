@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'support'))
@@ -453,6 +454,34 @@ elif case == 'truncated':
     check(any('incomplete' in n['error'] and n['file'] == 'truncated.mp4' for n in notices(reports)),
           'Specific file damage must survive fallback failure')
     check(windows(reports)[-1]['media']==0, 'Damaged file must empty the player')
+    # A Matroska file without its end, as a crash leaves a recording, plays to its
+    # last whole Block without a word; also while its recorder is still at it.
+    whole = root / 'whole.mkv'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=20',
+                    '-map', '0', '-map', '1', '-c:v', 'copy', '-c:a', 'aac', '-f', 'matroska', str(whole)], check=True, timeout=60)
+    recorded = whole.read_bytes()
+    for name, grows in (('crashed', False), ('recording', True)):
+        source, at, stop = root / f'{name}.mkv', len(recorded) // 2, threading.Event()
+        source.write_bytes(recorded[:at])
+        def record():
+            with source.open('ab', buffering=0) as out:
+                for chunk in range(at, len(recorded), 20_000):
+                    out.write(recorded[chunk:chunk + 20_000])
+                    if stop.wait(0.05):
+                        return
+        writer = threading.Thread(target=record)
+        if grows:
+            writer.start()
+        _, reports, samples = run(name, source, 'report@2400,skip:0:3@1,report@900,skip:0:999@1,report@1500')
+        stop.set()
+        if grows:
+            writer.join()
+        rows = windows(reports)
+        check({r['backend'] for r in samples if r['backend']} == {'native'}, f'{name}: must play natively')
+        check(not any(n['error'] or n['notice'] for n in notices(reports)), f'{name}: must not complain')
+        check(rows[0]['playing'] == 1 and rows[1]['pos'] > rows[0]['pos'] + 3, f'{name}: must play and seek')
+        check(5 < rows[-1]['dur'] < 19 and not rows[-1]['playing'] and rows[-1]['dur'] - rows[-1]['pos'] < 0.1,
+              f'{name}: must end where the file did')
 elif case == 'fill':
     # A second Fill Screen toggle during the first one's zoom animation is
     # refused; the window must then still un-fill on the next toggle.
