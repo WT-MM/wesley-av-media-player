@@ -386,9 +386,13 @@ int main(int argc, char **argv) {
     for (const double position : {3.9, 4.1})
       Access::publishNativeMainPosition(controller, position);
     expect(seeks == 0, "the file being replaced does not run into the new one's loop");
-    EXPECT(restored == 0);
     Access::finishLoading(controller);
-    expect(restored == 1, "the loop is announced once the file is open");
+    controller.announceRestoredLoop();
+    expect(restored == 0, "a loop the playhead is past is not said to be on");
+    Access::publishNativeMainPosition(controller, 1.0);
+    controller.announceRestoredLoop();
+    controller.announceRestoredLoop();
+    expect(restored == 1, "it is once playback can run into it, and only once");
     EXPECT(controller.setLoop(3.0, 5.0) == 2);
     expect(filed && filed->loop_start == 3.0 && filed->loop_end == 5.0, "a changed loop is filed");
     controller.clearAbLoop();
@@ -398,7 +402,10 @@ int main(int argc, char **argv) {
     expect(controller.loopStart() == -1.0, "another file has no loop");
     REQUIRE(controller.open(looped));
     Access::setSource(controller, looped);
-    expect(controller.loopStart() == 2.0 && restored == 2, "and says so where no open is reported as loading");
+    EXPECT(controller.loopStart() == 2.0);
+    EXPECT(controller.setLoop(0.5, 3.0) == 2);
+    controller.announceRestoredLoop();
+    expect(restored == 1, "a loop just set needs no such line");
   }
   {
     using Access = wam::qt::PlayerControllerTestAccess;
