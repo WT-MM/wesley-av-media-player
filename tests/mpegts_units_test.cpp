@@ -61,10 +61,10 @@ struct Film {
   Bytes file;
   Film() { mux.tables(kPid, {{0x1B, kPid}}); }
 
-  void show(std::size_t count) {
+  void show(std::size_t count, std::size_t size = 900) {
     for (std::size_t i = 0; i < count; ++i) {
       const std::size_t number = pictures.size();
-      pictures.push_back(picture(number, number % 10 == 0));
+      pictures.push_back(picture(number, number % 10 == 0, size));
       const std::uint64_t pts = kFirst + number * kPicture;
       starts.push_back(file.size() + tables_);
       const Bytes pes = ts::pes(0xE0, pts, std::nullopt, pictures.back());
@@ -154,6 +154,116 @@ void packetsThatDoNotCountAreInNoUnit() {
   for (std::size_t i = 4; i < wrong.size(); ++i) wrong[i] = std::byte{0xEE};
   marked.insert(marked.begin() + static_cast<std::ptrdiff_t>(second), wrong.begin(), wrong.end());
   expect(allPictures(film, play(marked)), "a packet that is marked as damaged is left out");
+}
+
+// Two recordings that were joined: the second starts its counters where it
+// wants, and if that is where the first one ended, its first packet is new.
+void aCounterAloneIsNoRepeat() {
+  ts::Mux mux;
+  Bytes sound(184 * 3 - 14, std::byte{0x42});  // with its header, three whole packets
+  Bytes other(sound.size(), std::byte{0x43});
+  mux.write(kPid, ts::pes(0xC0, kFirst, std::nullopt, sound));
+  mux.restartCounter(kPid, static_cast<std::uint8_t>(mux.nextCounter(kPid) + 15));
+  mux.write(kPid, ts::pes(0xC0, kFirst + 1920, std::nullopt, other));
+  ts::MemoryReader file(mux.take());
+  UnitReader units(file, {0, 188, 0, false}, kPid, MediaCodec::Unknown);
+  units.start(0, std::nullopt, 0);
+  Unit unit;
+  expect(units.next(unit) == WalkOk && std::ranges::equal(unit.bytes, sound) && units.next(unit) == WalkOk &&
+             std::ranges::equal(unit.bytes, other) && units.gaps() == 1,
+         "a counter that repeats with other bytes is new data");
+}
+
+// What a unit says of itself.
+void unitsKnowTheirTimeAndKind() {
+  const auto next = [](UnitReader& units) {
+    Unit unit;
+    expect(units.next(unit) == WalkOk, "there is a unit");
+    return unit;
+  };
+  ts::Mux mux;
+  Bytes two = picture(0, true);
+  add(two, picture(1, false));
+  mux.write(kPid, ts::pes(0xE0, kFirst + 2 * kPicture, kFirst, two));
+  // A key frame for a decoder that has the parameter sets already.
+  mux.write(kPid, ts::pes(0xE0, kFirst + 3 * kPicture, kFirst + kPicture, bytesOf({0, 0, 1, 0x09, 0xF0, 0, 0, 1, 0x65, 0x88, 0x80})));
+  // A picture in two PES: the second one's time is for what begins in it.
+  const Bytes cut = picture(3, false);
+  mux.write(kPid, ts::pes(0xE0, kFirst + 5 * kPicture, kFirst + 2 * kPicture, std::span(cut).first(400)));
+  Bytes rest(cut.begin() + 400, cut.end());
+  add(rest, picture(4, true));
+  mux.write(kPid, ts::pes(0xE0, kFirst + 4 * kPicture, kFirst + 3 * kPicture, rest));
+  const Bytes bytes = mux.take();
+  ts::MemoryReader file(bytes);
+  UnitReader units(file, {0, 188, 0, false}, kPid, MediaCodec::H264);
+  units.start(0, std::nullopt, 0);
+  Unit unit = next(units);
+  expect(unit.pts == kFirst + 2 * kPicture && unit.dts == kFirst && unit.cold && unit.keyFrame, "the first unit has the time of its PES");
+  unit = next(units);
+  expect(!unit.pts && unit.dts == kFirst && !unit.keyFrame && unit.pesSkip > 0, "the second one in a PES has no time of its own");
+  unit = next(units);
+  expect(unit.keyFrame && !unit.cold, "a key frame without parameter sets is not cold");
+  unit = next(units);
+  expect(unit.pts == kFirst + 5 * kPicture && std::ranges::equal(unit.bytes, cut), "a picture goes on in the next PES");
+  unit = next(units);
+  expect(unit.pts == kFirst + 4 * kPicture && unit.dts == kFirst + 3 * kPicture && unit.cold, "and the one behind it has that time");
+  // Where that one begins, a walk can start: a seek lands there.
+  const std::uint64_t at = unit.pesOffset;
+  const std::uint32_t skip = unit.pesSkip;
+  units.start(at, skip, 0);
+  unit = next(units);
+  expect(unit.cold && unit.pts == kFirst + 4 * kPicture, "a walk starts at a unit inside a PES");
+}
+
+// In the middle of a file nobody knows how the first picture began, so it is not
+// given, and the one behind it is whole.
+void aWalkThatStartsAnywhereGivesWholePictures() {
+  ts::Mux mux;
+  std::vector<Bytes> pictures;
+  Bytes stream;
+  for (std::size_t i = 0; i < 12; ++i) {
+    Bytes one = bytesOf({0, 0, 1, 0x06, 0x05, 0x01, 0xAA, 0x80, 0, 0, 1, 0x41, 0x88});  // SEI, slice
+    one.resize(600 + i * 37, static_cast<std::byte>(0x20 + i));
+    pictures.push_back(one);
+    add(stream, one);
+  }
+  // PES packets of one size, as some segmenters cut them.
+  for (std::size_t at = 0; at < stream.size(); at += 500) {
+    mux.write(kPid, ts::pes(0xE0, kFirst + at, std::nullopt, std::span(stream).subspan(at, std::min<std::size_t>(500, stream.size() - at))));
+  }
+  ts::MemoryReader file(mux.take());
+  UnitReader units(file, {0, 188, 0, false}, kPid, MediaCodec::H264);
+  for (std::uint64_t at = 188; at < file.size() / 2; at += 188) {
+    units.start(at, std::nullopt, 0);
+    Unit unit;
+    bool right = units.next(unit) == WalkOk;
+    const auto first = std::ranges::find_if(pictures, [&](const Bytes& one) { return std::ranges::equal(one, unit.bytes); });
+    right = right && first != pictures.end();
+    std::size_t count = 1;
+    while (units.next(unit) == WalkOk) ++count;
+    expect(right && count == static_cast<std::size_t>(pictures.end() - first), "a walk from anywhere starts with a whole picture");
+  }
+  // Up to a place, and the unit that is open there ends there.
+  units.start(0, std::nullopt, 0, 188 * 20);
+  Unit unit;
+  std::size_t count = 0;
+  while (units.next(unit) == WalkOk) ++count;
+  expect(count > 2 && count < 12, "a walk ends where it is told to");
+}
+
+void aUnitHasALimit() {
+  for (const MediaCodec codec : {MediaCodec::Unknown, MediaCodec::H264}) {
+    ts::Mux mux;
+    mux.write(kPid, ts::pes(0xE0, kFirst, std::nullopt, Bytes(9U << 20U, std::byte{0x42})));
+    ts::MemoryReader file(mux.take());
+    UnitReader units(file, {0, 188, 0, false}, kPid, codec);
+    units.start(0, std::nullopt, 0);
+    Unit unit;
+    const WalkStatus first = units.next(unit);
+    // What has no start code is no picture, and is not kept.
+    expect(codec == MediaCodec::H264 ? first == WalkEnd : first == WalkLimit && units.next(unit) == WalkLimit,
+           "a unit is not put together without end");
+  }
 }
 
 // In a recording with a few bytes missing, the first jump to a place behind
@@ -302,9 +412,15 @@ class Faulty final : public SeekableByteReader {
 void aCallCanBeMadeAgain() {
   Film film;
   film.show(200);  // four windows
+  // With every packet sent twice, one of them is now and then in another window.
+  Bytes twice;
+  for (std::size_t at = 0; at < film.file.size(); at += 188) {
+    for (int i = 0; i < 2; ++i) twice.insert(twice.end(), film.file.begin() + static_cast<std::ptrdiff_t>(at), film.file.begin() + static_cast<std::ptrdiff_t>(at + 188));
+  }
   for (const bool stop : {false, true}) {
-    for (int at = 0; at < 4; ++at) {
-      Faulty file(film.file);
+    for (int run = 0; run < 16; ++run) {
+      const int at = run / 2;
+      Faulty file(run % 2 == 0 ? film.file : twice);
       (stop ? file.stopIn : file.failIn) = at;
       const CancellationToken token{&file.stopped, [](const void* flag) noexcept { return *static_cast<const bool*>(flag); }};
       UnitReader units(file, {0, 188, 0, false}, kPid, MediaCodec::H264);
@@ -327,8 +443,30 @@ void aCallCanBeMadeAgain() {
         ++count;
       }
       // A failed read is tried once more with less, so that one may not show.
-      expect(right && count == 200 && !file.readAfterStop && (again == 1 || !stop), "a call goes on where it failed or was stopped");
+      expect(right && count == 200 && !file.readAfterStop && (again == 1 || !stop || at >= file.reads), "a call goes on where it failed or was stopped");
     }
+  }
+  // Nobody reads for somebody who has left: not at the open, not in a seek.
+  for (int at = 0, last = 1; at < last; ++at) {
+    const auto file = std::make_shared<Faulty>(film.file);
+    file->stopIn = at;
+    const CancellationToken token{&file->stopped, [](const void* flag) noexcept { return *static_cast<const bool*>(flag); }};
+    const auto opened = prepareMpegTs(file, "units.ts", {}, token);
+    MediaSourceOpenStatus status = opened.status;
+    if (opened.asset) status = opened.asset->planGeneration({150 * static_cast<std::int64_t>(kPicture), kTimestampHz}, MediaSeekMode::Accurate, token).status;
+    last = file->stopped ? at + 2 : 0;
+    expect(!file->readAfterStop && (!file->stopped || status == MediaSourceOpenStatus::Cancelled), "a caller who stops gets no more reads");
+  }
+  {
+    Faulty file(film.file);
+    bool stopped = false;
+    const CancellationToken token{&stopped, [](const void* flag) noexcept { return *static_cast<const bool*>(flag); }};
+    UnitReader units(file, {0, 188, 0, false}, kPid, MediaCodec::H264);
+    units.start(0, std::nullopt, 0);
+    Unit unit;
+    const bool first = units.next(unit, token) == WalkOk;
+    stopped = true;
+    expect(first && units.next(unit, token) == WalkCancelled, "a stop counts although the next unit is in memory");
   }
   // What lies before a place that cannot be read is still given.
   Faulty file(film.file);
@@ -343,9 +481,12 @@ void aCallCanBeMadeAgain() {
 }
 
 void seeksReadLittle() {
-  // 100 seconds, of which a seek may not read more than a few.
+  // 100 seconds, of which a seek may not read more than a few. The bitrate is
+  // anything but even.
   Film film;
-  film.show(2500);
+  film.show(1000, 300);
+  film.show(900, 6000);
+  film.show(600, 900);
   auto file = std::make_shared<Faulty>(film.file);
   const auto opened = prepareMpegTs(file, "units.ts", {});
   expect(opened.asset != nullptr, "a long film opens");
@@ -358,7 +499,8 @@ void seeksReadLittle() {
     const auto start = plan.plan ? mediaTimeToTicks(plan.plan->actualDecodeStart, kTimestampHz, 1, TickRounding::Exact) : std::nullopt;
     expect(start == at / 10 * 10 * static_cast<std::int64_t>(kPicture), "a seek lands on the last key frame before it");
   }
-  expect(most <= 10, "a seek finds its place by the clock in a few reads");
+  std::printf("at most %d reads for a seek in %zu KB\n", most, film.file.size() / 1024);
+  expect(most <= 16, "a seek finds its place by the clock in a few reads");
 }
 
 // Sound that the end of the file cuts off is not handed out.
@@ -386,6 +528,10 @@ void soundThatIsCutOffIsLeftOut() {
 int main() {
   packetsThatDoNotCountAreInNoUnit();
   seeksStartAtThePacketAndNotOnAGrid();
+  aCounterAloneIsNoRepeat();
+  unitsKnowTheirTimeAndKind();
+  aWalkThatStartsAnywhereGivesWholePictures();
+  aUnitHasALimit();
   aPesHeaderMayRunOverPackets();
   aDamagedPesHeaderCostsItsOwnPicture();
   everyStartCodeCounts();

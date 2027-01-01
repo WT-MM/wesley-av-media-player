@@ -1656,8 +1656,12 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
       const std::size_t probeBytes = static_cast<std::size_t>(
           std::min<std::uint64_t>(kSequentialReadBytes, state->readerSize));
       std::span<const std::byte> probe;
-      if (window.view(0, probeBytes, probe)) {
-        result.error = MediaRefusalClass::Io;
+      if (const WalkStatus stop = window.view(0, probeBytes, probe)) {
+        result.error = refusalOf(stop);
+        if (stop == WalkCancelled) {
+          result.status = MediaSourceOpenStatus::Cancelled;
+          return result;
+        }
         result.message = "could not read the mpeg-ts probe window";
         return result;
       }
