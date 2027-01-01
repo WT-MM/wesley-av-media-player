@@ -30,11 +30,11 @@ run.
 | Class | Count |
 |---|---|
 | PROVED-EXHAUSTIVE | 11 |
-| PROVED-BY-ARGUMENT | 41 |
+| PROVED-BY-ARGUMENT | 42 |
 | TESTED | 14 |
 | COUNTEREXAMPLE | 0 |
 | FIXED | 15 |
-| UNKNOWN | 26 |
+| UNKNOWN | 25 |
 
 ## Counterexamples
 
