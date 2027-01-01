@@ -2700,7 +2700,7 @@ struct ScannedCueIndexOutcome {
 // pass reads a few KiB around each header and not the frames.
 //
 // Bounded three ways, all derived in matroska_demuxer.hpp: entries are capped
-// at kMaximumMatroskaCues (the same 1 MiB budget a file-supplied index gets),
+// at kMaximumMatroskaCues, 1 MiB,
 // decimated to one per kMatroskaScannedCueSpacingNanoseconds so that cap spans
 // 18.2 hours, and each entry's Block offset is relative to a Cluster already
 // capped inside 32 bits.
@@ -3951,8 +3951,8 @@ inline constexpr AudioHeaderVerdictRow kAudioHeaderVerdicts[] = {
 //     through parseSegmentChild(), so each keeps the validation parseDocument
 //     gave it, charged against one cumulative element budget;
 //   * the Cues parse is the only one that changes: it is handed the track
-//     table, so a cue of a track that is not selected costs its bounds check
-//     and its Cluster lookup and nothing else.
+//     table, so a cue of a track that is not selected is read over, however
+//     many captions there are.
 //
 // THE ANTI-POLYGLOT PROOF IS NOT RE-DERIVED -- IT IS GATED ON.
 //
@@ -4143,7 +4143,6 @@ MatroskaPrepareOutcome prepareMatroska(
     options.maximumBlockBytes = state->limits.maximumVideoSampleBytes;
     options.maximumEncodedBlockBytes = kMaximumMatroskaEncodedBlockBytes;
     options.maximumTrackTextBytes = state->limits.maximumTrackTextBytes;
-    options.maximumCues = kMaximumMatroskaCues;
 
     // Cheap pre-admission pass -- see matroskaHeaderRefusal. Refusing here
     // turns a multi-second dead window on a large unplayable file into a
@@ -4505,9 +4504,6 @@ MatroskaPrepareOutcome prepareMatroska(
     if (state->video) {
       if (degenerate == nullptr && state->cues.empty()) {
         degenerate = "the file carries no Cues for the selected video track";
-      }
-      if (degenerate == nullptr && state->cues.size() > kMaximumMatroskaCues) {
-        degenerate = "the selected video Cue index is over its bound";
       }
       if (degenerate != nullptr) {
         const ScannedCueIndexOutcome scanned = buildScannedVideoCueIndex(

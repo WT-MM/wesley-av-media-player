@@ -20,6 +20,8 @@ namespace wam::media::matroska {
 struct MatroskaPrepareOutcome;
 
 inline constexpr std::size_t kMaximumMatroskaClusters{65'536};
+// For the index this demuxer makes itself. The file's own Cues are bounded by
+// ParseOptions::kHardMaximumCues.
 inline constexpr std::size_t kMaximumMatroskaCues{65'536};
 inline constexpr std::size_t kMaximumMatroskaClusterBytes{64U * 1024U * 1024U};
 inline constexpr std::size_t kMaximumMatroskaEncodedBlockBytes{
@@ -51,7 +53,7 @@ struct MatroskaClusterIndexEntry {
 };
 static_assert(sizeof(MatroskaClusterIndexEntry) == 24);
 
-// Selected-video-only cue index: at most 1 MiB at the hard cue cap.
+// Selected-video-only cue index: at most 16 MiB at the hard cue cap.
 struct MatroskaCueIndexEntry {
   std::uint64_t timestampTick{0};
   std::uint32_t clusterIndex{0};
@@ -76,9 +78,8 @@ static_assert(sizeof(MatroskaCueIndexEntry) == 16);
 // Block payload -- so its cost is one forward pass over the container's
 // skeleton (measured: 34 ms for a 380 MB / 14,451-Block WebM).
 //
-// The scanned index reuses MatroskaCueIndexEntry and the SAME 65,536-entry cap
-// as a file-supplied index, so the 1 MiB index budget is unchanged. What keeps
-// it inside that cap for arbitrarily long media is decimation: an entry is
+// The scanned index reuses MatroskaCueIndexEntry. What keeps it inside its
+// 65,536-entry cap for arbitrarily long media is decimation: an entry is
 // recorded only when it is at least this far past the previous one.
 inline constexpr std::uint64_t kMatroskaScannedCueSpacingNanoseconds{
     1'000'000'000};
@@ -94,7 +95,7 @@ static_assert(kMatroskaScannedCueSpacingNanoseconds <=
 // Bound 2 -- memory. One entry per spacing interval over the entry cap is the
 // longest medium the scanned index can describe without decimating further;
 // 65,536 s is 18.2 hours, past any real single-file recording, and the index
-// itself is exactly 1 MiB at that cap whether it came from Cues or the scan.
+// itself is exactly 1 MiB at that cap.
 inline constexpr std::uint64_t kMatroskaScannedCueSpanNanoseconds{
     static_cast<std::uint64_t>(kMaximumMatroskaCues) *
     kMatroskaScannedCueSpacingNanoseconds};

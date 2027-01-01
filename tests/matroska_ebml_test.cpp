@@ -705,9 +705,8 @@ void testTwoPhaseCuesBeforeTracks() {
       reader, *directory, *cuesChild, MasterKind::Cues, unselectedVisitor,
       unselectedOptions);
   expect(unselectedCue.status == ParseStatus::Complete &&
-             unselectedVisitor.cuePositions.size() == 1 &&
-             !unselectedVisitor.cuePositions[0].absoluteBlockOffset,
-         "a Cue of a track nobody selected is passed on without its proof");
+             unselectedVisitor.cuePositions.empty(),
+         "a Cue of a track nobody selected is read over");
   bool clusterUntouched = true;
   for (auto index = readsBeforeUnselected;
        index < reader.readOffsets.size(); ++index) {

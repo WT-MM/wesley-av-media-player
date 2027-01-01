@@ -104,7 +104,12 @@ struct ParseOptions {
   static constexpr std::size_t kHardMaximumReadBytes{64U * 1024U};
   static constexpr std::uint8_t kHardMaximumDepth{8};
   static constexpr std::size_t kHardMaximumCueTrackPositionsPerPoint{64};
-  static constexpr std::size_t kHardMaximumCues{65'536};
+  // A cue position takes some 400 bytes while the Cues are read. A parse keeps
+  // at most one for every 256 bytes of the file, less than any key frame takes,
+  // so a hostile file costs little more memory than its own size, and never
+  // more than the ceiling: five hours of nothing but key frames.
+  static constexpr std::size_t kMinimumCueBudget{65'536};
+  static constexpr std::size_t kHardMaximumCues{1'048'576};
   static constexpr std::size_t kHardMaximumSeekEntries{4'096};
   // One parse may visit an element for every two bytes of the file, which is
   // the least an element takes. An intact file never needs that many, however
@@ -146,12 +151,10 @@ struct ParseOptions {
   // A CueTrackPositions entry names a random access point for exactly ONE
   // track. Proving one costs a walk from its Cluster's data start to the
   // CueRelativePosition it names, which for a subtitle cue is typically deep
-  // in the Block chain. On a subtitle-heavy file those proofs would dominate
-  // preparation's reads, for an index the demuxer never builds. So a cue of a
-  // track that is not selected here gets every cheap check (its track must be
-  // declared, its CueClusterPosition must name a real Cluster, its bounds must
-  // hold) and no walk. It has no absoluteBlockOffset, which already means "not
-  // checked".
+  // in the Block chain. Muxers index every caption, so on a subtitle-heavy file
+  // those cues outnumber the others, for an index the demuxer never builds. So
+  // a cue of a track that is not selected here is passed over: it is neither
+  // kept, proven nor emitted, and does not count against maximumCues.
   std::span<const TrackConstraint> trackConstraints{};
   // False skips the Cues element like any other the caller has no use for, so
   // that neither its faults nor its size end the walk.
