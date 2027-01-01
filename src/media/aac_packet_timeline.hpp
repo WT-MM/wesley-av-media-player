@@ -1,7 +1,9 @@
 #pragma once
 #include "media/audio_codec_timing.hpp"
+#include "media/fragmented_mp4.hpp"
 #include <algorithm>
 #include <cassert>
+#include <memory>
 #include <vector>
 
 namespace wam::media {
@@ -43,6 +45,28 @@ public:
     last_ = pts;
     previousDuration_ = duration;
     ++size_;
+    return true;
+  }
+  // `count` packets that follow each other by `duration`. Those of one access
+  // unit each stay as far from their grid as the first, so that they are one
+  // step; any others are appended one by one.
+  bool append(MediaTime pts, MediaTime duration, std::size_t count) {
+    if (!count || !pts.valid() || !duration.valid() || pts.timescale != duration.timescale ||
+        count > kMaximumAudioIndexScanPackets-size_ ||
+        __int128(pts.value)+__int128(count)*duration.value > INT64_MAX) return false;
+    const auto stamp = [&](std::size_t i) {
+      return MediaTime{pts.value+static_cast<std::int64_t>(i)*duration.value,pts.timescale};
+    };
+    const bool whole = __int128(duration.value)*rate_ == __int128(kAacFrames)*duration.timescale;
+    for (std::size_t i = 0; i < (whole ? 1 : count); ++i)
+      if (!append(stamp(i),duration)) return false;
+    if (whole && count > 1) {
+      const __int128 end = __int128(runs_.back().end)+__int128(count-1)*kAacFrames;
+      if (end > INT64_MAX) return false;
+      runs_.back().end = static_cast<std::int64_t>(end);
+      size_ += count-1;
+      last_ = stamp(count-1);
+    }
     return true;
   }
   // A packet whose exact extent another codec proved (WMA v2's superframe
@@ -113,6 +137,7 @@ public:
         : MediaTime{run->origin+static_cast<std::int64_t>(index-run->ordinal)*kAacFrames,static_cast<std::int32_t>(rate_)};
   }
   MediaTime lastStamp() const { return last_; }
+  MediaTime lastDuration() const { return previousDuration_; }
   std::uint32_t rate() const { return rate_; }
 private:
   // Packet i of a run starts at origin + 1024 i and lasts until the next one.
@@ -124,7 +149,7 @@ private:
   };
   using Runs = std::vector<Run>;
   bool follows(MediaTime pts) const {
-    return size_ != 2'000'000 && pts.valid() &&
+    return size_ != kMaximumAudioIndexScanPackets && pts.valid() &&
            (!size_ || compareMediaTime(pts,last_) == MediaTimeOrder::Greater);
   }
   std::size_t next(Runs::const_iterator run) const {
@@ -144,4 +169,25 @@ private:
   MediaTime last_{}, previousDuration_{};
   Runs runs_;
 };
+
+// The timeline of an ordinary MP4's track, from the runs of its own table. Null
+// if the table, or AacPacketTimeline, does not take it.
+inline std::shared_ptr<AacPacketTimeline> tabledAacTimeline(
+    fmp4::Window& window, std::uint64_t fileBytes, std::uint32_t track, std::uint32_t rate,
+    CancellationToken cancellation) {
+  fmp4::SampleDurations table;
+  if (fmp4::findSampleDurations(window, fileBytes, track, table) != fmp4::Status::Ok ||
+      table.timescale > std::uint32_t{INT32_MAX}) return nullptr;
+  const auto scale = static_cast<std::int32_t>(table.timescale);
+  auto timeline = std::make_shared<AacPacketTimeline>(rate);
+  std::int64_t time = 0;
+  for (std::uint32_t count = 0, duration = 0;;) {
+    const auto status = table.next(window, count, duration);
+    if (status == fmp4::Status::End) break;
+    if (status != fmp4::Status::Ok || cancellation.cancelled() ||
+        !timeline->append({time,scale},{duration,scale},count)) return nullptr;
+    time += std::int64_t{count}*duration;
+  }
+  return timeline->size() && timeline->size() == table.samples ? timeline : nullptr;
+}
 }

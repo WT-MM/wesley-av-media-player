@@ -786,6 +786,18 @@ if(APPLE)
       COMMAND wam_avfoundation_media_source_test --seek-audio-tail "${offset_audio_fixture}")
     set_tests_properties(macos_avfoundation_seek_audio_tail PROPERTIES
       FIXTURES_REQUIRED avfoundation_offset_audio TIMEOUT 15)
+    add_executable(wam_aac_table_differential_test aac_table_differential_test.mm)
+    target_link_libraries(wam_aac_table_differential_test PRIVATE wam_macos_native_backend)
+    set(aac_gap_fixture "${PROJECT_BINARY_DIR}/aac-gap.mp4")
+    set(aac_apple_fixture "${PROJECT_BINARY_DIR}/aac-apple.m4a")
+    add_test(NAME aac_table_fixtures COMMAND "${WAM_TEST_FFMPEG}" -v error -y
+      -f lavfi -i sine=sample_rate=48000:duration=6 -filter_complex "[0]asplit[a][b];[a]aselect=not(between(t\\,2\\,2.5))[gap]"
+      -map "[gap]" -c:a aac "${aac_gap_fixture}" -map "[b]" -c:a aac_at "${aac_apple_fixture}")
+    set_tests_properties(aac_table_fixtures PROPERTIES FIXTURES_SETUP aac_tables)
+    add_test(NAME aac_table_differential COMMAND wam_aac_table_differential_test
+      "${aac_gap_fixture}" "${aac_apple_fixture}" "${WAMKIT_TEST_FIXTURE_DIR}/av.mp4")
+    set_tests_properties(aac_table_differential PROPERTIES
+      FIXTURES_REQUIRED "aac_tables;wamkit_media" TIMEOUT 30)
     set(hidden_sound_fixture "${PROJECT_BINARY_DIR}/hidden-sound.mp4")
     set(hidden_then_aac_fixture "${PROJECT_BINARY_DIR}/hidden-then-aac.mp4")
     add_test(NAME avfoundation_hidden_sound_fixture COMMAND "${WAM_TEST_FFMPEG}"
