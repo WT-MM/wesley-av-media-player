@@ -154,7 +154,7 @@ void PlayerController::translateSubtitles(const QString &to) {
   ::wam::CaptionRequest request;
   request.options.language = subtitleLanguage(source);
   request.translate_to = to.toStdString();
-  if (request.options.language == ::wam::baseLanguage(request.translate_to)) {
+  if (request.options.language == request.translate_to) {
     setLastNotice(QStringLiteral("These subtitles are already in %1.").arg(nameOf(request.options.language)));
     return;
   }

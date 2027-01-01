@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #ifndef _WIN32
@@ -440,6 +441,19 @@ void translation(const fs::path &directory, const fs::path &ffmpeg, const fs::pa
   status = finish(request("es", translator));
   expect(status.succeeded() && status.warning.empty() && !last.complete, "Spanish is not translated into Spanish");
 
+  // Chinese was heard, the other script is wanted, and Apple has no such pair.
+  // English in another spelling is nothing to speak of.
+  translator->ready = Readiness::Unsupported;
+  for (const auto &[spoken, wanted, said] : {std::tuple{"zh", "zh-TW", "Chinese (Traditional)"}, std::tuple{"en", "en-GB", ""}}) {
+    auto variant = request(wanted, translator);
+    variant.options.language = spoken;
+    status = finish(std::move(variant));
+    expect(status.succeeded() && !last.complete && !fs::exists(film(std::string(".") + wanted + ".srt")) &&
+               status.warning.empty() == std::string(said).empty() && status.warning.find(said) != std::string::npos,
+           std::string("why ") + wanted + " is missing is said where it matters: " + status.warning);
+  }
+  translator->ready = Readiness::Ready;
+
   // A language the system has to download first.
   translator->ready = Readiness::NeedsDownload;
   int questions = 0;
@@ -525,6 +539,16 @@ void translation(const fs::path &directory, const fs::path &ffmpeg, const fs::pa
   const auto swahili_text = existing(spanish, "sw").error;
   expect(swahili_text.find("Swahili") != std::string::npos && swahili_text.find("English") == std::string::npos,
          "text has no way into English: " + swahili_text);
+  const auto script = [&] {
+    auto made = request("zh-TW", translator);
+    made.options.language = "zh";
+    made.subtitles = [](const wam::detail::CancellationFlag &) { return Cues{{5, 9, "你好。"}}; };
+    return finish(std::move(made)).error;
+  };
+  translator->ready = Readiness::Unsupported;
+  expect(script().find("does not turn Chinese into") != std::string::npos, "subtitles in the other script are not the same: " + script());
+  translator->ready = Readiness::Ready;
+  expect(script().empty(), "and are translated once Apple can");
   expect(existing({}, "es").error.find("could not be read") != std::string::npos, "the reason is passed on");
   translator->ready = Readiness::NeedsDownload;
   expect(existing(spanish, "es").error.find("Translation Languages") != std::string::npos, "a missing language is an error");

@@ -1012,8 +1012,11 @@ std::string CaptionService::prepareTranslator(const CaptionRequest &request, con
                                               const detail::CancellationFlag &cancellation) {
   const auto source = captionLanguageName(from), target = captionLanguageName(request.translate_to);
   // Speech can always go into English, through Whisper; text cannot.
-  const auto never = source + " cannot be translated into " + target +
-                     (request.subtitles || baseLanguage(request.translate_to) == "en" ? "." : ", only into English.");
+  // Nor does Apple turn one script into another.
+  const auto never = from == baseLanguage(request.translate_to)
+                         ? "Apple Translation does not turn " + source + " into " + target + "."
+                         : source + " cannot be translated into " + target +
+                               (request.subtitles || baseLanguage(request.translate_to) == "en" ? "." : ", only into English.");
   if (!request.translator || !appleTranslates(from)) return never;
   auto readiness = request.translator->readiness(from, request.translate_to, cancellation);
   if (readiness == Translator::Readiness::NeedsDownload && !cancellation.requested()) {
@@ -1077,7 +1080,7 @@ void CaptionService::translateSubtitles(const CaptionRequest &request,
     std::lock_guard lock(status_mutex_);
     status_.language = from;
   }
-  if (from == request.translate_to || from == baseLanguage(request.translate_to))
+  if (from == request.translate_to)
     return fail("These subtitles are already in " + captionLanguageName(from) + ".");
   if (const auto problem = prepareTranslator(request, from, cancellation); !problem.empty())
     return cancellation.requested() ? cancelled() : fail(problem);
@@ -1324,7 +1327,9 @@ void CaptionService::run(
     std::string untranslated;
     const auto planTranslation = [&] {
       const auto &to = request.translate_to;
-      if (to.empty() || language == to || language == baseLanguage(to)) return;
+      // English is English, whichever spelling was asked for. Chinese in the
+      // other script is not the same to read.
+      if (to.empty() || language == to || (language == "en" && baseLanguage(to) == "en")) return;
       untranslated = prepareTranslator(request, language, cancellation);
       if (untranslated.empty()) {
         translation = Translation::Text;
