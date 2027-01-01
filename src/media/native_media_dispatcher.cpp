@@ -1336,7 +1336,7 @@ NativeMediaDispatcherStep NativeMediaDispatcher::routePending() noexcept {
   }
 
   if (auto* sample = std::get_if<MediaSample>(&*pending_)) {
-    if (sample->generation != stats_.generation || sample->discontinuity ||
+    if (sample->generation != stats_.generation ||
         !validateMediaSample(*sample, *descriptor_, limits_, nullptr)) {
       return failStep(NativeMediaDispatcherFailure::InvalidSample);
     }

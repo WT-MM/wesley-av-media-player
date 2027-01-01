@@ -813,6 +813,21 @@ if(APPLE)
       "${seek_pixels}/vp8.webm" "${seek_pixels}/mpeg4.avi")
     set_tests_properties(macos_seek_pixels macos_damaged_pixels PROPERTIES
       FIXTURES_REQUIRED seek_pixels TIMEOUT 180)
+
+    set(damaged_sound "${PROJECT_BINARY_DIR}/damaged-sound")
+    add_executable(wam_damaged_sound_test damaged_sound_test.mm)
+    target_link_libraries(wam_damaged_sound_test PRIVATE wam_macos_native_backend_test_seams)
+    add_test(NAME damaged_sound_fixtures COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/damaged_sound_fixtures.py" "${WAM_TEST_FFMPEG}" "${damaged_sound}")
+    set_tests_properties(damaged_sound_fixtures PROPERTIES FIXTURES_SETUP damaged_sound TIMEOUT 120)
+    add_test(NAME macos_damaged_sound COMMAND wam_damaged_sound_test
+      "${damaged_sound}/aac.m4a" "${damaged_sound}/aac.mkv"
+      "${damaged_sound}/mp3.mkv" "${damaged_sound}/ac3.mkv"
+      "${damaged_sound}/eac3.mp4" "${damaged_sound}/opus.mkv"
+      "${damaged_sound}/flac.mkv" "${damaged_sound}/pcm.mkv"
+      "${damaged_sound}/dts.mkv" "${damaged_sound}/truehd.mkv")
+    set_tests_properties(macos_damaged_sound PROPERTIES
+      FIXTURES_REQUIRED damaged_sound TIMEOUT 180)
     # Reordered pictures, a sync sample every second and edited AAC.
     set(seek_fixture "${PROJECT_BINARY_DIR}/seek-reordered.mp4")
     add_test(NAME seek_reordered_fixture COMMAND "${WAM_TEST_FFMPEG}"
@@ -1566,7 +1581,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal midfail pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop loops atend subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate panelsubtitles)
+  foreach(ui_case refusal midfail damaged pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop loops atend subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate panelsubtitles)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
