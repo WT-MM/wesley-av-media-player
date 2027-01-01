@@ -33,6 +33,11 @@ class SessionClockAuthority {
   [[nodiscard]] virtual NativeAudioSessionProgress setRate(
       media::NativePlaybackRate rate, bool preservePitch) noexcept = 0;
   [[nodiscard]] virtual NativeAudioSessionProgress stop() noexcept = 0;
+  // stop(), except that an output device goes on in silence, for a start that
+  // may follow at once. A stop() after it stops the device.
+  [[nodiscard]] virtual NativeAudioSessionProgress stopKeepingDevice() noexcept {
+    return stop();
+  }
   [[nodiscard]] virtual media::NativeMediaClockSnapshot visibleClock()
       const noexcept = 0;
   [[nodiscard]] virtual media::MediaGeneration highestExposedGeneration()

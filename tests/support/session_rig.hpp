@@ -90,6 +90,7 @@ struct GraphState {
   std::atomic<std::uint64_t> gainCalls{0};
   std::atomic<std::uint64_t> muteCalls{0};
   std::atomic<std::uint64_t> audioStopCalls{0};
+  std::atomic<std::uint64_t> audioStopsKeepingDevice{0};
   std::atomic<bool> audioPhysicallyStarted{false};
   std::atomic<media::MediaGeneration> audioStartedGeneration{0};
   std::atomic<std::uint64_t> videoFlushes{0};
@@ -971,6 +972,10 @@ class FakeClockAuthority final : public SessionClockAuthority {
     return NativeAudioSessionProgress::Done;
   }
   NativeAudioSessionProgress stop() noexcept override {
+    return audioStop(state_);
+  }
+  NativeAudioSessionProgress stopKeepingDevice() noexcept override {
+    state_->audioStopsKeepingDevice.fetch_add(1, std::memory_order_relaxed);
     return audioStop(state_);
   }
   media::NativeMediaClockSnapshot visibleClock() const noexcept override {
