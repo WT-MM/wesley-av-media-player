@@ -886,9 +886,6 @@ elif case == 'atendlengths':
     clips = root / 'lengths'
     shutil.rmtree(clips, ignore_errors=True)
     clips.mkdir()
-    # Next release: this reader gives sound and picture one common length, so
-    # nothing knows that the sound ends first.
-    later = {('ts', -130), ('ts', -1000)}
     muxers = {'mp4': ['-f', 'mp4'], 'fragmented.mp4': ['-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof'],
               'mkv': ['-f', 'matroska'], 'ts': ['-f', 'mpegts']}
     def position(row):
@@ -896,9 +893,6 @@ elif case == 'atendlengths':
     for kind, muxer in muxers.items():
         names, script = [], ''
         for ms in (-1000, -130, -30, 30, 130, 1000):
-            if (kind, ms) in later:
-                print(f'{kind} {ms:+d} ms: left for the next release', flush=True)
-                continue
             clip = clips / f'{ms:+d}.{kind}'
             # Green, then half a second of red.
             subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=green:size=320x180:rate=30:duration=3.5',

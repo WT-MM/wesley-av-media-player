@@ -1570,20 +1570,29 @@ struct LastSound {
                                              std::uint16_t videoPid,
                                              std::uint16_t audioPid,
                                              std::int64_t anchor,
+                                             bool hasSound,
                                              std::int64_t& lastTick,
                                              LastSound& lastSound) noexcept {
   const std::uint64_t size = window.fileSize();
   bool found = false;
   // The same four-window (2 MiB) tail budget probeLastPcr uses, and for the
   // same reason: it is a bounded refusal boundary rather than an unbounded
-  // hunt backwards through a file.
-  for (int attempt = 1; attempt <= 4 && !found; ++attempt) {
+  // hunt backwards through a file. Sound may end long before the picture. It
+  // is looked for through 16 MiB, which is the five seconds that native
+  // playback admits at 25 Mbit/s.
+  constexpr int kWindows = 4, kSoundWindows = 32;
+  std::uint64_t end = size;
+  for (int attempt = 1;
+       end > 0 && ((attempt <= kWindows && !found) ||
+                   (attempt <= kSoundWindows && hasSound && !lastSound.found));
+       ++attempt) {
     const std::uint64_t span =
         static_cast<std::uint64_t>(attempt) * kMpegTsProbeWindowBytes;
     const std::uint64_t from = size > span ? size - span : 0;
     PacketWalker walker(window, framing);
     std::uint64_t position = alignPacketOffset(framing, from);
-    while (position < size) {
+    LastSound sound;
+    while (position < end) {
       std::span<const std::byte> packet;
       const WalkStatus status = walker.next(position, packet);
       if (status) {
@@ -1607,16 +1616,17 @@ struct LastSound {
       }
       const std::int64_t tick = liftNearAnchor(pes.pts, anchor);
       if (header.pid == audioPid) {
-        lastSound = {tick, walker.startOf(position), true};
+        sound = {tick, walker.startOf(position), true};
       }
       if (!found || tick > lastTick) {
         lastTick = tick;
         found = true;
       }
     }
-    if (from == 0) {
-      break;
+    if (!lastSound.found) {
+      lastSound = sound;
     }
+    end = from;
   }
   return found;
 }
@@ -1877,6 +1887,7 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
     ClockPoint firstPcr;
     std::uint64_t lastPcrBase = 0;
     MediaTime duration{};
+    std::optional<MediaTime> soundEnd;
     if (state->pcrPid != kNullPid &&
         findClock(window, state->framing, state->pcrPid,
                   state->framing.firstSyncOffset, state->readerSize,
@@ -1908,18 +1919,21 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
       if (probeLastPresentationTick(
               window, state->framing, state->video.pid,
               state->hasAudio ? state->audio.pid : kNullPid, last,
-              lastPresentation, lastSound)) {
+              facts.hasAudioPts, lastPresentation, lastSound)) {
         std::int64_t presentationEnd =
             lastPresentation +
             static_cast<std::int64_t>(state->videoFrameDurationTicks);
         if (lastSound.found) {
-          presentationEnd = std::max(
-              presentationEnd,
-              lastSound.tick +
-                  lastSoundTicks(*state->reader, state->framing,
-                                 state->audio.pid, state->audio.codec,
-                                 facts.hasLatmConfig ? &facts.latmConfig : nullptr,
-                                 lastSound));
+          const std::int64_t ticks =
+              lastSoundTicks(*state->reader, state->framing, state->audio.pid,
+                             state->audio.codec,
+                             facts.hasLatmConfig ? &facts.latmConfig : nullptr,
+                             lastSound);
+          presentationEnd = std::max(presentationEnd, lastSound.tick + ticks);
+          if (ticks > 0) {
+            soundEnd = mediaTimeFromTicks(
+                lastSound.tick + ticks - state->originTick, kTimestampHz);
+          }
         }
         if (presentationEnd > endTick) {
           endTick = presentationEnd;
@@ -2096,7 +2110,8 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
       track.id = state->audio.id;
       track.kind = MediaTrackKind::Audio;
       track.codec = state->audio.codec;
-      track.duration = duration;
+      // As long as the file, if the last of the sound was not found.
+      track.duration = soundEnd && soundEnd->value > 0 ? *soundEnd : duration;
       MediaAudioFormat format{};
       bool admitted = false;
 
