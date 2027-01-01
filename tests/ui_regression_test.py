@@ -185,20 +185,22 @@ elif case == 'midfail':
         check(abs(start - picture['media_seconds']) < 0.5, f'{name}: mpv goes on where the native route stopped')
         check(windows(reports)[-1]['playing'] == 1, f'{name}: it plays on without the user')
     # A recording that is still being written plays on as it grows.
-    growing = root / 'growing.flv'
-    growing.write_bytes(stream.read_bytes())
-    def grow():
-        samples = root / f'{case}-flv-grows' / 'samples.jsonl'
-        while not (samples.exists() and any(r.get('media_seconds') and r['media_seconds'] > 3
-                                            for r in wam_launch.records(samples.read_text()))):
-            time.sleep(0.05)
-        with growing.open('ab') as f:
-            f.write(b'x')
-    threading.Thread(target=grow, daemon=True).start()
-    _, _, samples = run(f'{case}-flv-grows', growing, 'report@5500', ms=12000, interval=10)
-    check(growing.stat().st_size > stream.stat().st_size, 'flv-grows: it grew while it played')
-    check(max(s['media_seconds'] or 0 for s in samples) > 4 and not any(s['backend'] == 'mpv' for s in samples),
-          'flv-grows: it plays on natively')
+    for written in (stream, recording('sound.ts')):
+        name = f'{written.suffix[1:]}-grows'
+        growing = root / f'growing{written.suffix}'
+        growing.write_bytes(written.read_bytes())
+        def grow():
+            samples = root / f'{case}-{name}' / 'samples.jsonl'
+            while not (samples.exists() and any(r.get('media_seconds') and r['media_seconds'] > 3
+                                                for r in wam_launch.records(samples.read_text()))):
+                time.sleep(0.05)
+            with growing.open('ab') as f:
+                f.write(b'x')
+        threading.Thread(target=grow, daemon=True).start()
+        _, _, samples = run(f'{case}-{name}', growing, 'report@5500', ms=12000, interval=10)
+        check(growing.stat().st_size > written.stat().st_size, f'{name}: it grew while it played')
+        check(max(s['media_seconds'] or 0 for s in samples) > 4 and not any(s['backend'] == 'mpv' for s in samples),
+              f'{name}: it plays on natively')
 elif case == 'pending':
     _, reports, _ = run(case, media, f'report@100,layout:0@1,open:{media}@50,report@1,report@3000', WAM_TEST_OPEN_DELAY_MS='1500')
     rows = windows(reports)
