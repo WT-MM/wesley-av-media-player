@@ -1988,22 +1988,46 @@ void PlayerController::listSubtitleSources(bool native, bool chosen,
   const SubtitleSources::Source previous_source =
       had_selection ? *previous : SubtitleSources::Source{};
 
-  int previousEmbedded = -1;
-  if (same_media && !rebuild_only) {
-    int ordinal = 0;
+  // Another route knows the file's own tracks by other numbers. What points at
+  // one is found again by its place among them; a file, by its path.
+  const auto placeOf = [this](const SubtitleSources::Source &wanted) {
+    int place = 0;
     for (const auto &track : subtitles_->sources()) {
-      if (track.origin != SubtitleSources::Origin::Embedded) {
-        if (!native && !track.generatedCues && QFileInfo(displayPath(track.filePath)).isFile())
-          mpv_.attachSubtitleFile(track.filePath, false);
-        continue;
-      }
-      if (track.id == subtitles_->activeId()) previousEmbedded = ordinal;
-      ++ordinal;
+      if (track.origin != SubtitleSources::Origin::Embedded) continue;
+      if (track.matches(wanted)) return place;
+      ++place;
     }
+    return -1;
+  };
+  const auto trackAt = [this](const SubtitleSources::Source &wanted, int place) -> const SubtitleSources::Source * {
+    for (const auto &track : subtitles_->sources())
+      if (track.origin == wanted.origin &&
+          (track.origin == SubtitleSources::Origin::Embedded
+               ? place-- == 0
+               : track.filePath == wanted.filePath && track.generatedKey == wanted.generatedKey))
+        return &track;
+    return nullptr;
+  };
+  // The selection, and what translations were made from.
+  int previous_place = -1;
+  std::vector<std::pair<SubtitleSources::Source *, int>> originals;
+  if (same_media && !rebuild_only) {
+    previous_place = placeOf(previous_source);
+    for (Translation &made : translations_)
+      originals.emplace_back(&made.from, placeOf(made.from));
+    if (caption_job_ && caption_job_->source == source_ && caption_job_->translates)
+      originals.emplace_back(&*caption_job_->translates, placeOf(*caption_job_->translates));
+    for (const auto &track : subtitles_->sources())
+      if (track.origin != SubtitleSources::Origin::Embedded && !native && !track.generatedCues &&
+          QFileInfo(displayPath(track.filePath)).isFile())
+        mpv_.attachSubtitleFile(track.filePath, false);
     subtitles_->discardLoadedCues();
     publishSubtitleText({});
   }
   build();
+  for (const auto &[original, place] : originals)
+    if (const auto *track = trackAt(*original, place))
+      *original = *track;
 
   subtitle_list_built_ = SubtitleListStamp{source_, native};
   emit subtitleTracksChanged();
@@ -2024,20 +2048,9 @@ void PlayerController::listSubtitleSources(bool native, bool chosen,
   }
   if (same_media && !had_selection) {
     applySubtitleTrack(SubtitleSources::kOffId);
-  } else if (same_media && previous_source.origin != SubtitleSources::Origin::Embedded) {
-    int id = SubtitleSources::kOffId;
-    for (const auto &track : subtitles_->sources())
-      if (track.origin == previous_source.origin && track.filePath == previous_source.filePath &&
-          track.generatedKey == previous_source.generatedKey)
-        id = track.id;
-    applySubtitleTrack(id);
-  } else if (previousEmbedded >= 0) {
-    int ordinal = 0;
-    int id = SubtitleSources::kOffId;
-    for (const auto &track : subtitles_->sources())
-      if (track.origin == SubtitleSources::Origin::Embedded && ordinal++ == previousEmbedded)
-        id = track.id;
-    applySubtitleTrack(id);
+  } else if (same_media) {
+    const auto *track = trackAt(previous_source, previous_place);
+    applySubtitleTrack(track ? track->id : SubtitleSources::kOffId);
   } else {
     applySubtitleDefaultPolicy();
   }

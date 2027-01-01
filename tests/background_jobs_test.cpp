@@ -259,14 +259,16 @@ void spokenLanguage() {
 }
 
 struct FakeTranslator final : wam::Translator {
-  // Holds a batch back until a test lets it go.
+  // Holds every batch back until a test lets it go, but for so many.
   std::atomic<bool> held{false};
+  std::atomic<int> through{0};
   Readiness readiness(const std::string &, const std::string &,
                       const wam::detail::CancellationFlag &) override { return Readiness::Ready; }
   std::string identify(const std::string &) override { return "es"; }
   Result translate(const std::vector<std::string> &texts, const std::string &from, const std::string &to,
                    const wam::detail::CancellationFlag &cancellation) override {
-    while (held && !cancellation.requested())
+    const bool waits = through-- <= 0;
+    while (waits && held && !cancellation.requested())
       std::this_thread::sleep_for(2ms);
     Result result;
     for (const auto &text : texts)
@@ -415,12 +417,8 @@ void translatedSubtitles() {
   expect(!controller.captioning() && controller.lastNotice().startsWith(closed), "and nothing is started");
 }
 
-// A film's own track shows its first captions before the rest is read. Asked
-// for then, a translation is still of the whole track.
-void translatedWhileReading() {
-  Scene scene;
-  auto &controller = scene.controller;
-  Access::setTranslator(controller, std::make_shared<FakeTranslator>());
+// A Matroska file with one subtitle track, number 2, in Spanish.
+void writeSpanishFilm(const fs::path &path) {
   const auto film = indexedFilm({.named = [](std::size_t caption) { return caption % 3 != 1; },
                                  .count = {},
                                  .payload = [](std::size_t caption) {
@@ -428,7 +426,74 @@ void translatedWhileReading() {
                                    const auto bytes = std::as_bytes(std::span(text));
                                    return Bytes(bytes.begin(), bytes.end());
                                  }});
-  writeFile(scene.first, std::string(reinterpret_cast<const char *>(film.data()), film.size()));
+  writeFile(path, std::string(reinterpret_cast<const char *>(film.data()), film.size()));
+}
+
+// Native playback gives up and mpv takes over, which knows the same tracks by
+// other numbers. A translation still belongs to the track it was made from.
+void translatedAcrossRoutes() {
+  using Kind = wam::FileMemory::Subtitle;
+  Scene scene;
+  auto &controller = scene.controller;
+  const auto fake = std::make_shared<FakeTranslator>();
+  Access::setTranslator(controller, fake);
+  writeSpanishFilm(scene.first);
+  std::vector<wam::qt::SubtitleSources::Source> native(2), mpv(2);
+  for (int i = 0; i < 2; ++i) {
+    native[i].matroskaTrack = i == 0 ? 7 : 2;
+    native[i].codec = wam::media::subtitles::TextCodec::SubRip;
+    native[i].filePath = scene.first;
+    mpv[i].mpvSid = i + 1;
+    native[i].language = mpv[i].language = i == 0 ? "eng" : "spa";
+  }
+  const auto remembersOriginal = [&] {
+    const auto memory = controller.fileMemory();
+    return memory.subtitle == Kind::Embedded && memory.subtitle_index == 1;
+  };
+  Access::listSubtitles(controller, true, native);
+  controller.selectSubtitleTrack(2);
+  controller.translateSubtitles("de");
+  expect(pump([&] { return !controller.captioning(); }), "the translation did not end");
+  expect(label(controller, 2).startsWith("German") && controller.activeSubtitleTrack() == trackId(controller, 2) &&
+             remembersOriginal(), "a translation is shown, and its original remembered");
+
+  Access::listSubtitles(controller, false, mpv);
+  expect(controller.activeSubtitleTrack() == trackId(controller, 2) && remembersOriginal(),
+         "and they are after the route changed: " + std::to_string(int(controller.fileMemory().subtitle)));
+  controller.selectSubtitleTrack(2);
+  controller.translateSubtitles("de");
+  expect(!controller.captioning() && controller.activeSubtitleTrack() == trackId(controller, 2),
+         "it is not made a second time");
+
+  // The route changes while one is being made, which is then cancelled.
+  Access::listSubtitles(controller, true, native);
+  controller.selectSubtitleTrack(2);
+  fake->held = true;
+  fake->through = 1;
+  controller.translateSubtitles("fr");
+  expect(pump([&] { return controller.subtitleTracks().size() == 4; }) && controller.captioning() &&
+             controller.activeSubtitleTrack() == trackId(controller, 3), "the unfinished translation is not shown");
+  Access::listSubtitles(controller, false, mpv);
+  controller.cancelCaptioning();
+  expect(pump([&] { return !controller.captioning(); }), "a cancelled translation did not end");
+  expect(controller.subtitleTracks().size() == 3 && controller.activeSubtitleTrack() == 2,
+         "a cancel goes back to the original, not to none: " + std::to_string(controller.activeSubtitleTrack()));
+
+  // Without the original there is nothing to remember, least of all "off".
+  controller.selectSubtitleTrack(trackId(controller, 2));
+  Access::listSubtitles(controller, true, {});
+  expect(controller.fileMemory().subtitle == Kind::Unset, "subtitles nobody turned off are not remembered as off");
+  controller.selectSubtitleTrack(wam::qt::SubtitleSources::kOffId);
+  expect(controller.fileMemory().subtitle == Kind::Off, "those somebody did are");
+}
+
+// A film's own track shows its first captions before the rest is read. Asked
+// for then, a translation is still of the whole track.
+void translatedWhileReading() {
+  Scene scene;
+  auto &controller = scene.controller;
+  Access::setTranslator(controller, std::make_shared<FakeTranslator>());
+  writeSpanishFilm(scene.first);
   wam::qt::SubtitleSources::Source source;
   source.matroskaTrack = 2;
   source.codec = wam::media::subtitles::TextCodec::SubRip;
@@ -549,6 +614,7 @@ int main(int argc, char **argv) {
   spokenLanguage();
   translatedCaptions();
   translatedSubtitles();
+  translatedAcrossRoutes();
   translatedWhileReading();
   destinationTakenMeanwhile();
   exportProgress();

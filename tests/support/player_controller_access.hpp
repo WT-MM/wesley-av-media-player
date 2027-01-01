@@ -35,6 +35,10 @@ class PlayerControllerTestAccess final {
   }
   static void resetTimeline(PlayerController& controller) { controller.resetTimeline(); }
   static SubtitleSources &subtitles(PlayerController &controller) { return *controller.subtitles_; }
+  // As when the route that plays the file has listed its tracks.
+  static void listSubtitles(PlayerController &controller, bool native, std::vector<SubtitleSources::Source> tracks) {
+    controller.listSubtitleSources(native, false, [&] { controller.subtitles_->setEmbeddedTracks(std::move(tracks)); });
+  }
   static void setSource(PlayerController &controller, const QUrl &source) {
     controller.updateSource(source);
   }

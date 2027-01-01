@@ -421,13 +421,17 @@ void PlayerController::restoreRememberedSubtitle() {
   int active = activeSubtitleTrack();
   // A translation that was only shown is gone next time; what it was made from
   // is not.
+  bool translated = false;
   for (const Translation &made : translations_)
-    if (active != SubtitleSources::kOffId && subtitles_->idForGenerated(made.key) == active)
+    if (active != SubtitleSources::kOffId && subtitles_->idForGenerated(made.key) == active) {
       active = subtitles_->remap(made.from);
+      translated = true;
+    }
   if (pending_memory_ && pending_memory_->closed_captions) {
     memory.subtitle = ::wam::FileMemory::Subtitle::ClosedCaptions;
   } else if (active == SubtitleSources::kOffId) {
-    memory.subtitle = ::wam::FileMemory::Subtitle::Off;
+    // Nobody turned the subtitles off when a translation's original is gone.
+    memory.subtitle = translated ? ::wam::FileMemory::Subtitle::Unset : ::wam::FileMemory::Subtitle::Off;
   } else if (subtitles_) {
     int embedded = 0;
     for (const SubtitleSources::Source &candidate : subtitles_->sources()) {
