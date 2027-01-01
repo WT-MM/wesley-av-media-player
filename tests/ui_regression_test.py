@@ -728,7 +728,7 @@ elif case in ('queue', 'repeat', 'queuenav'):
     order = ['ep1.mp4', 'ep2.wmv', 'ep10.mp4']
     if case == 'queue':
         # Auto-advance native -> fallback -> native, then Repeat Off stops.
-        _, reports, samples = run(case, clips / 'ep1.mp4', 'report@1500' + ',report@700' * 22, ms=19000)
+        _, reports, samples = run(case, clips / 'ep1.mp4', 'autoadvance:1@100,report@1400' + ',report@700' * 22, ms=19000)
         check(queues(reports)[-1]['entries'] == order, 'The folder is queued in natural order, media only')
         sources = [s for i, s in enumerate(seen(reports)) if i == 0 or seen(reports)[i - 1] != s]
         check(sources == order, 'Every sibling plays in order: ' + str(sources))
@@ -737,8 +737,8 @@ elif case in ('queue', 'repeat', 'queuenav'):
         check(last['source'] == 'ep10.mp4' and last['playing'] == 0 and last['media'] == 1,
               'Repeat Off stops at the end of the last entry and keeps it open')
         check(queues(reports)[-1]['current'] == 2, 'The queue follows the playing entry')
-        # The preference off: the end of a folder file stops there.
-        _, reports, _ = run('queue-off', clips / 'ep1.mp4', 'autoadvance:0@100,report@1400' + ',report@700' * 6,
+        # Unless asked for: the end of a folder file stops there.
+        _, reports, _ = run('queue-off', clips / 'ep1.mp4', 'report@1500' + ',report@700' * 6,
                             ms=8000)
         check(set(seen(reports)) == {'ep1.mp4'} and windows(reports)[-1]['playing'] == 0,
               'Play next file in folder off stops at the end')
@@ -859,7 +859,7 @@ elif case == 'queuefinder':
     support = home / 'Library/Application Support/WAM'
     support.mkdir(parents=True, exist_ok=True)
     (support / 'state.tsv').write_text(
-        f'remember_queue 1\nauto_advance 0\nqueue "{opened}"\nqueue "{fallback.resolve()}"\n')
+        f'remember_queue 1\nqueue "{opened}"\nqueue "{fallback.resolve()}"\n')
     _, reports, _ = run(case, [], f'queuepanel:0@300,open:{opened}@1,report@1800,queuepanel:0@1',
                         ms=2700, home=home)
     panels = of(reports, 'test_queuepanel')
