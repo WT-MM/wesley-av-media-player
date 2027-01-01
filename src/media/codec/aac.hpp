@@ -123,7 +123,7 @@ void installAacSbrDetector(AacSbrDetector detector, AacSbrRuntime runtime = null
 [[nodiscard]] std::optional<std::array<std::byte, 2>>
 aacLcAudioSpecificConfig(std::uint32_t sampleRate, std::uint32_t channels) noexcept;
 
-// Access units each route checks from the start of every generation.
+// Access units each route checks before it may trust a track.
 // Encoders that use SBR carry its payload in every access unit.
 inline constexpr std::size_t kAacSbrScanAccessUnits{4};
 // Implicit SBR doubles a core of at most 24 kHz to at most 48 kHz output;
@@ -146,6 +146,10 @@ public:
   [[nodiscard]] const char* add(std::span<const std::byte> accessUnit);
   // True until the verdict is final; callers skip reading units after that.
   [[nodiscard]] bool pending() const noexcept { return !decided_; }
+  // True once enough units were read and none was refused. That holds for the
+  // whole track, so a seek need not ask again. A check that a seek cut short,
+  // or that refused, has settled nothing.
+  [[nodiscard]] bool ruledOut() const noexcept { return decided_ && !refused_; }
 
 private:
   std::vector<std::byte> config_;
@@ -154,6 +158,7 @@ private:
   std::shared_ptr<void> runtime_;
   std::uint32_t coreSampleRate_{0};
   bool decided_{true};
+  bool refused_{false};
 };
 
 [[nodiscard]] constexpr bool aacSbrSignaled(std::span<const std::byte> asc) noexcept {

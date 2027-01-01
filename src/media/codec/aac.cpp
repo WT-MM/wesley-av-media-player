@@ -87,6 +87,7 @@ void AacImplicitSbrCheck::reset(std::span<const std::byte> audioSpecificConfig,
   unitEnds_.clear();
   runtime_.reset();
   decided_ = false;
+  refused_ = false;
 }
 
 const char* AacImplicitSbrCheck::add(std::span<const std::byte> accessUnit) {
@@ -117,10 +118,9 @@ const char* AacImplicitSbrCheck::add(std::span<const std::byte> accessUnit) {
   if (verdict == AacSbrDetection::Absent) {
     return nullptr;
   }
-  return verdict == AacSbrDetection::Present ||
-                 coreSampleRate_ <= kAacImplicitSbrMaximumCoreRate
-             ? kHeAacDecoderDelayRefusal
-             : nullptr;
+  refused_ = verdict == AacSbrDetection::Present ||
+             coreSampleRate_ <= kAacImplicitSbrMaximumCoreRate;
+  return refused_ ? kHeAacDecoderDelayRefusal : nullptr;
 }
 
 AacLcAdmission
