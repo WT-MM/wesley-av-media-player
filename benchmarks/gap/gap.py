@@ -90,9 +90,10 @@ def launch():
             if a.only and a.only not in name:
                 continue
             cmd, env = make()
-            r = measure(cmd, env)
+            r = measure(cmd, env, period=0.0005)
             shown = r.first('first_scene_frame')
-            record('launch', name, **span(r, r.start, shown), idle_minstr=r.samples[-1][1]['instructions'] / 1e6, **levels(r))
+            record('launch', name, **span(r, r.start, shown), idle_minstr=r.samples[-1][1]['instructions'] / 1e6, **levels(r),
+                   phases=[(n, round((ns - r.start) / 1e6, 1), round(r.at(ns)['instructions'] / 1e6)) for n, ns, _ in r.events if ns <= shown])
     for name, make in variants.items():
         cmd, env = make()
         r = measure(cmd, env, dylib=IO, allocs=True)

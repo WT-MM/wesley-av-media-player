@@ -52,6 +52,7 @@ static long long firstPicture(MediaSource& source, MediaGeneration generation) {
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
   const std::string mode = argv[1], path = argv[2];
+  if (std::getenv("GAP_WAIT")) sleep(1);  // time to attach `sample`
   lap(nullptr);
   if (mode == "open" || mode == "demux") {
     auto source = macos::createRoutedMediaSource();
