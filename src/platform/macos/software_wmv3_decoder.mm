@@ -365,7 +365,11 @@ SoftwareWmv3Decoder::submitCMSampleBuffer(CMSampleBufferRef sample,
   CVBufferSetAttachments(destination, impl.colorAttachments,
                          kCVAttachmentMode_ShouldPropagate);
   const ShownSpan span = ShownSpan::of(timing);
-  impl.damage.show(span.begin, span.end, keyFrame);
+  if (!impl.damage.show(span.begin, span.end, keyFrame)) {
+    CVPixelBufferRelease(destination);
+    impl.latch(kTooMuchDamage, error);
+    return VideoDecodeSubmitResult::Rejected;
+  }
   FrameLease lease(destination, timing);
   CVPixelBufferRelease(destination);
   if (!lease) {

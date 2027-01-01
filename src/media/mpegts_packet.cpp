@@ -765,6 +765,25 @@ bool isRecoveryPoint(std::span<const std::byte> sei) noexcept {
   return false;
 }
 
+PictureRole pictureRole(std::span<const std::byte> bytes, std::span<const NalRange> nals,
+                        bool hevc, unsigned numberBits) noexcept {
+  PictureRole role;
+  for (const NalRange& nal : nals) {
+    const auto header = std::to_integer<unsigned>(bytes[nal.offset]);
+    const unsigned type = hevc ? header >> 1U & 0x3FU : header & 0x1FU;
+    if (hevc ? type >= 32 : type < 1 || type > 5) continue;
+    // Even types of HEVC below 16 are those that nothing in their layer needs.
+    role.referred = role.referred || (hevc ? type >= 16 || type % 2 == 1 : (header & 0x60U) != 0);
+    if (hevc || numberBits == 0 || role.number) continue;
+    const auto payload = bytes.subspan(nal.offset + 1, nal.size - 1);
+    RbspBitReader bits(std::span(reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size()));
+    bits.skipExpGolomb(3);  // the first macroblock, the slice type, the PPS
+    const std::uint32_t number = bits.readBits(numberBits);
+    if (bits.ok()) role.number = number;
+  }
+  return role;
+}
+
 std::size_t decoderBytes(std::span<const std::byte> bytes,
                          std::span<const NalRange> nals) noexcept {
   if (nals.empty()) return bytes.size();

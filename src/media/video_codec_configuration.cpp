@@ -392,6 +392,7 @@ struct ParsedSpsFacts {
   std::uint8_t reorderFrames{0};
   bool reorderFramesInferred{false};
   bool temporalIdNested{false};
+  std::uint8_t frameNumberBits{0};
   VideoCodecColorFacts color{};
 };
 
@@ -428,10 +429,11 @@ struct ParsedSpsFacts {
   return Error::None;
 }
 
-// log2_max_frame_num_minus4 through the pic_order_cnt_type dependants; none of
-// it is a fact this admission reports.
-void skipH264SpsPictureOrderCount(RbspBitReader &bits) noexcept {
-  bits.readUnsignedExpGolombAtMost(12U);
+// log2_max_frame_num_minus4 through the pic_order_cnt_type dependants.
+void parseH264SpsPictureOrderCount(RbspBitReader &bits,
+                                   ParsedSpsFacts &facts) noexcept {
+  facts.frameNumberBits =
+      static_cast<std::uint8_t>(bits.readUnsignedExpGolombAtMost(12U) + 4U);
   const std::uint32_t picOrderCountType = bits.readUnsignedExpGolombAtMost(2U);
   if (picOrderCountType == 0U) {
     bits.readUnsignedExpGolombAtMost(12U);
@@ -456,7 +458,9 @@ parseH264SpsGeometry(RbspBitReader &bits,
                      const VideoCodecConfigurationLimits &limits,
                      H264SpsGeometry &geometry, ParsedSpsFacts &facts) noexcept {
   geometry.maxReferenceFrames = bits.readUnsignedExpGolomb();
-  bits.skipBits(1U);
+  if (bits.readBit()) {  // gaps_in_frame_num_value_allowed_flag
+    facts.frameNumberBits = 0U;
+  }
   geometry.widthMbs = std::uint64_t{bits.readUnsignedExpGolomb()} + 1U;
   geometry.heightMapUnits = std::uint64_t{bits.readUnsignedExpGolomb()} + 1U;
   const bool frameMbsOnly = bits.readBit();
@@ -628,7 +632,7 @@ parseH264SpsGeometry(RbspBitReader &bits,
       return error;
     }
   }
-  skipH264SpsPictureOrderCount(bits);
+  parseH264SpsPictureOrderCount(bits, facts);
   H264SpsGeometry geometry;
   const Error geometryError =
       parseH264SpsGeometry(bits, limits, geometry, facts);
@@ -1300,6 +1304,10 @@ inspectAvcC(std::span<const std::uint8_t> bytes,
     }
     result.maximumReorderFrames =
         std::max(result.maximumReorderFrames, parsed.reorderFrames);
+    result.frameNumberBits =
+        index == 0U || result.frameNumberBits == parsed.frameNumberBits
+            ? parsed.frameNumberBits
+            : std::uint8_t{0};
     // Every admitted SPS states the same depth; the inference is only as weak
     // as its weakest statement, so one stated depth makes the record stated.
     result.maximumReorderFramesInferred =

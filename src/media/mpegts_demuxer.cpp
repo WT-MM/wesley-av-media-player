@@ -154,6 +154,7 @@ struct AssetState {
   std::uint16_t pcrPid{kNullPid};
   TrackFacts video{};
   TrackFacts audio{};
+  std::uint8_t frameNumberBits{0};  // of H.264; see VideoCodecConfigurationFacts
   // Exact nominal video frame extent in 90 kHz ticks.
   //
   // Transport Stream states NO per-sample duration: a PES header carries a
@@ -544,6 +545,39 @@ MediaTime MpegTsPreparedAsset::audioOriginTime() const noexcept {
 // Cursor
 // ---------------------------------------------------------------------------
 
+namespace {
+
+// What lost packets did to the pictures. Only asked about after a loss, since
+// there are encoders that number their pictures wrongly.
+class LossWatch {
+ public:
+  // False if the picture is better left out.
+  [[nodiscard]] bool admits(const Unit& unit, const AssetState& state, bool& referenceMissing) noexcept {
+    const MediaCodec codec = state.video.codec;
+    referenceMissing = false;
+    pending_ |= unit.afterLoss || unit.holed;
+    // It was whole but nobody knows when to show it: its PES header was lost.
+    if (pending_ && !unit.pts) return false;
+    if (codec != MediaCodec::H264 && codec != MediaCodec::Hevc) return true;
+    const PictureRole role = pictureRole(unit.bytes, unit.nals, codec == MediaCodec::Hevc, state.frameNumberBits);
+    // A decoder would refuse it, and all up to the next key frame with it.
+    if (unit.holed && !role.referred && !unit.keyFrame) return false;
+    if (!role.number) return true;
+    const std::uint32_t mask = (1U << state.frameNumberBits) - 1U;
+    referenceMissing = pending_ && last_ && *role.number != *last_ && *role.number != ((*last_ + 1U) & mask) &&
+                       !(unit.keyFrame && *role.number == 0);
+    pending_ = unit.holed;
+    if (role.referred) last_ = role.number;
+    return true;
+  }
+
+ private:
+  bool pending_{false};
+  std::optional<std::uint32_t> last_;  // the number of the last one that others may need
+};
+
+}  // namespace
+
 struct MpegTsCursor::Impl {
   Impl(std::shared_ptr<const AssetState> asset, const TrackFacts& lane)
       : state(std::move(asset)), track(lane.id), kind(lane.kind),
@@ -555,6 +589,7 @@ struct MpegTsCursor::Impl {
   MediaTrackId track;
   MediaTrackKind kind;
   UnitReader reader;
+  LossWatch losses;
 };
 
 MpegTsCursor::MpegTsCursor(std::unique_ptr<Impl> impl) noexcept
@@ -579,7 +614,12 @@ MpegTsCursor::readNext(CancellationToken cancellation) noexcept {
   const AssetState& state = *impl_->state;
   try {
     Unit unit;
-    const WalkStatus status = impl_->reader.next(unit, cancellation);
+    MpegTsCompressedSample sample{};
+    const bool video = impl_->kind == MediaTrackKind::Video;
+    WalkStatus status = impl_->reader.next(unit, cancellation);
+    while (!status && video && !impl_->losses.admits(unit, state, sample.referenceMissing)) {
+      status = impl_->reader.next(unit, cancellation);
+    }
     if (status == WalkCancelled) {
       return MpegTsCursorCancelled{};
     }
@@ -595,7 +635,6 @@ MpegTsCursor::readNext(CancellationToken cancellation) noexcept {
     if (status) {
       return MpegTsCursorFailure{refusalOf(status), refusalText(status)};
     }
-    MpegTsCompressedSample sample{};
     sample.bytes = unit.bytes;
     sample.nals = unit.nals;
     sample.track = impl_->track;
@@ -2061,6 +2100,7 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
         return result;
       }
       const VideoCodecConfigurationFacts& codec = *inspection.facts;
+      state->frameNumberBits = codec.frameNumberBits;
 
       MediaTrackDescriptor track{};
       track.id = state->video.id;

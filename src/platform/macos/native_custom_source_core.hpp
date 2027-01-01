@@ -841,6 +841,10 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
 
   // ---- staging helpers shared by every makeHead ---------------------------
 
+  // Set by a makeHead that gives nothing because its track is cut off there,
+  // which is an end and no failure.
+  bool cutShort{false};
+
   void resetAudioFacts() noexcept {
     audioProofStated = false;
     audioProofCeiling.reset();
@@ -908,7 +912,9 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
     std::optional<StagedSample> head =
         derived().makeHead(std::get<CompressedSample>(result), video, error);
     if (!head) {
-      return false;
+      if (!std::exchange(cutShort, false) || admission) return false;
+      lane(video).end();
+      return true;
     }
     const media::MediaSample& sample = std::get<media::MediaSample>(head->value);
     head->orderTime = Traits::mergeOrderKey(sample);

@@ -18,6 +18,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -134,7 +136,7 @@ class Player {
       const ScopedSampleBuffer other = hurt(*sample, buffer);
       if (other.get() != nullptr) buffer = other.get();
       VideoDecodeSubmitResult result;
-      while ((result = decoder.submitCMSampleBuffer(buffer, generation, &error, sample->neverShown)) ==
+      while ((result = decoder.submitCMSampleBuffer(buffer, generation, &error, sample->neverShown, sample->discontinuity)) ==
              VideoDecodeSubmitResult::Backpressure) {
         if (!drain(false)) return failed ? error : std::string();
         std::this_thread::sleep_for(std::chrono::microseconds(100));
@@ -223,6 +225,44 @@ ScopedSampleBuffer broken(CMSampleBufferRef sample, Harm harm) {
   return result;
 }
 
+// Packets of the picture that never came, in a transport stream. Its source must
+// notice what a decoder cannot: H.264 shows the pictures after one that is
+// missing altogether, with wrong pixels.
+void checkLostPackets(const std::string& path, const std::string& name, const Pictures& truth) {
+  constexpr std::size_t kPacket{188};
+  std::ifstream file(path, std::ios::binary);
+  const std::string bytes((std::istreambuf_iterator<char>(file)), {});
+  const auto pid = [&](std::size_t at) { return (bytes[at + 1] & 0x1F) << 8 | static_cast<std::uint8_t>(bytes[at + 2]); };
+  std::map<int, std::vector<std::size_t>> packets;
+  for (std::size_t at = 0; at + kPacket <= bytes.size(); at += kPacket) packets[pid(at)].push_back(at);
+  const auto& picture = std::ranges::max_element(packets, {}, [](const auto& entry) { return entry.second.size(); })->second;
+  const std::string lossy = path + ".lossy.ts";
+  unsigned wrongPixels = 0, missing = 0, single = 0, runs = 0, gaveUp = 0;
+  for (const std::size_t lost : {1U, 6U, 25U}) {
+    for (std::size_t from = picture.size() / 5; from + lost < picture.size() * 9 / 10; from += picture.size() / 17) {
+      std::string rest = bytes;
+      for (std::size_t i = from + lost; i-- > from;) rest.erase(picture[i], kPacket);
+      std::ofstream(lossy, std::ios::binary) << rest;
+      Player player(lossy.c_str());
+      Pictures shown;
+      const std::string error = player.tryToPlay([&](MediaTime start, MediaTime, std::uint64_t hash) { shown[start] = hash; return true; },
+                                                 [](const MediaSample&) {}, [](const MediaSample&, CMSampleBufferRef) { return ScopedSampleBuffer(); });
+      ++runs;
+      gaveUp += !error.empty();
+      for (const auto& [time, hash] : shown) {
+        const auto found = truth.find(time);
+        wrongPixels += found == truth.end() || found->second != hash;
+      }
+      missing += truth.size() - shown.size();
+      single += truth.size() - shown.size() <= 1;
+    }
+  }
+  std::remove(lossy.c_str());
+  std::cout << name << ": lost packets, " << runs << " times: " << missing / runs << " pictures missing on average, " << single
+            << " times one at most, " << wrongPixels << " with other pixels, " << gaveUp << " times given up\n";
+  expect(runs > 20 && wrongPixels == 0 && gaveUp == 0 && missing / runs < 30 && single > 2, name + ": lost packets");
+}
+
 void checkDamage(const char* path) {
   const std::string name = std::string(path).substr(std::string(path).rfind('/') + 1);
   Pictures truth;
@@ -265,6 +305,8 @@ void checkDamage(const char* path) {
   std::cout << name << ": one broken picture, " << runs << " times: " << unnoticed << " not noticed, " << missing / (runs - unnoticed) << " pictures missing on average, " << tooMuchMissing
             << " that should be there, " << wrongPixels << " with other pixels, " << gaveUp << " times given up\n";
   expect(runs - unnoticed > 4 && wrongPixels == 0 && tooMuchMissing == 0 && gaveUp == 0, name);
+
+  if (name.ends_with(".ts")) checkLostPackets(path, name, truth);
 
   // Every key frame but the first is broken: a still that does not end.
   Player player(path);

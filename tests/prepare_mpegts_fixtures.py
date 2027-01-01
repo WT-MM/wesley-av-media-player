@@ -106,8 +106,8 @@ def resplit(source, target, skip=0, jump=0, header_cut=None):
     after dropping `skip` bytes, so the first PES opens mid-frame. Each PES
     carries the timestamps of the first unit commencing in it (13818-1
     2.4.3.7), and none when no unit commences in it; `jump` ticks are added
-    to the audio timestamps of the later PES packets, a discontinuity the
-    source must refuse. `header_cut` ends the first audio PES that many bytes
+    to the audio timestamps of the later PES packets: sound that is missing, or
+    a clock that was set back. `header_cut` ends the first audio PES that many bytes
     into the header of the first frame commencing in it."""
     data = source.read_bytes()
     video, audio = pes_list(data, 256), pes_list(data, 257)
@@ -265,6 +265,7 @@ def generate(root, ffmpeg):
     derive(root)
     resplit(root/'h264-aac.ts', root/'split.ts', skip=100)
     resplit(root/'h264-aac.ts', root/'split-jump.ts', jump=9000)
+    resplit(root/'h264-aac.ts', root/'split-back.ts', jump=-9000)
     resplit(root/'h264-aac.ts', root/'split-header.ts', skip=100, header_cut=3)
     resplit(root/'hevc-aac.ts', root/'split-hevc.ts')
     resplit(root/'hevc-still.ts', root/'split-hevc-still.ts')

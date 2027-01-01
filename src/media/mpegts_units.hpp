@@ -71,6 +71,10 @@ struct Unit {
   // IDR, CRA or BLA picture or a recovery point. Pictures that come after it
   // but are shown before it may still need what was before.
   bool cold{false};
+  // Packets were lost inside it or right behind it; or since the unit before it
+  // began.
+  bool holed{false};
+  bool afterLoss{false};
   // As in the stream. Like `nals`, good until the reader is used again.
   std::span<const std::byte> bytes;
   // H.264 and HEVC only: where the NAL units are in `bytes`.
@@ -156,6 +160,8 @@ class UnitReader {
   std::optional<std::uint8_t> counter_;
   ByteRange payload_;  // the last one, to tell a packet sent twice from a gap
   std::uint32_t gaps_{0};
+  // Where in the stream something is missing, from the unit before on.
+  std::vector<std::uint64_t> losses_;
 
   // --- PES packets
   Carrying carrying_{Carrying::Nothing};

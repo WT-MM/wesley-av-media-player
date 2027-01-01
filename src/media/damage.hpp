@@ -63,6 +63,9 @@ class PictureDamage {
   // waiting for the answer: a decoder may keep one picture until it has more.
   void tries(double begin) noexcept { triedAt_ = begin; }
 
+  // A picture is missing that those up to the next key frame may need.
+  void lose() noexcept { waiting_ = proven_; }
+
   // A picture that was refused or left out. False if the film should be left:
   // the credit is used up, or this decoder never showed a picture of it and may
   // just be the wrong one.
@@ -82,8 +85,9 @@ class PictureDamage {
     return !key && (waiting_ || begin < startedAt_);
   }
 
-  // A picture that was decoded and is not `unusable`.
-  void show(double begin, double end, bool key) noexcept {
+  // A picture that was decoded and is not `unusable`. False as above: a source
+  // may leave out what it cannot read, and then a still is known by its end.
+  [[nodiscard]] bool show(double begin, double end, bool key) noexcept {
     proven_ = true;
     if (waiting_ && key) {
       const double still = std::max(0.0, begin - shownUntil_);
@@ -97,6 +101,7 @@ class PictureDamage {
       triedAt_.reset();
     }
     shownUntil_ = std::max(shownUntil_, end);
+    return credit_.allows(0);
   }
 
   struct Totals {

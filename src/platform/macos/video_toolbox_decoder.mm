@@ -341,7 +341,9 @@ void collectCompletedDecodesLocked(AsyncDecodeState &state) {
       const ShownSpan span = ShownSpan::of(timing);
       if (completed.verdict == AsyncDecodeState::CompletedDecode::Verdict::Good &&
           !state.damage.unusable(span.begin, timing.keyFrame)) {
-        state.damage.show(span.begin, span.end, timing.keyFrame);
+        if (!state.damage.show(span.begin, span.end, timing.keyFrame)) {
+          assignAsyncErrorLocked(state, kTooMuchDamage);
+        }
       } else {
         completed.frame.reset();
         if (!state.damage.drop(span.begin, span.end, timing.keyFrame)) {
@@ -2711,7 +2713,7 @@ bool VideoToolboxDecoder::configure(
 
 VideoDecodeSubmitResult VideoToolboxDecoder::submitCMSampleBuffer(
     CMSampleBufferRef sample, std::uint64_t generation, std::string *error,
-    bool neverShown) {
+    bool neverShown, bool referenceMissing) {
   if (error != nullptr) {
     error->clear();
   }
@@ -2763,6 +2765,13 @@ VideoDecodeSubmitResult VideoToolboxDecoder::submitCMSampleBuffer(
   }
   const FrameTiming timing{metadata.presentationTime, metadata.duration,
                            generation, metadata.keyFrame};
+  if (referenceMissing) {
+    // VideoToolbox would show this one and all up to the next key frame with
+    // wrong pixels. What came before it is still good.
+    static_cast<void>(impl_->waitForCallbacksLocked());
+    std::lock_guard stateLock(impl_->async->mutex);
+    impl_->async->damage.lose();
+  }
   switch (impl_->leaveOutDamagedLocked(timing)) {
   case Impl::Damage::None:
     break;

@@ -201,6 +201,36 @@ elif case == 'midfail':
         check(growing.stat().st_size > written.stat().st_size, f'{name}: it grew while it played')
         check(max(s['media_seconds'] or 0 for s in samples) > 4 and not any(s['backend'] == 'mpv' for s in samples),
               f'{name}: it plays on natively')
+elif case == 'damaged':
+    # A recording that lost some packets plays on natively, without a word. One
+    # that is damaged throughout goes to mpv, once, wherever it is seeked.
+    path = root / 'whole.ts'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30,noise=alls=10:allf=t',
+                    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '20', '-pix_fmt', 'yuv420p', '-c:v', 'libx264',
+                    '-preset', 'ultrafast', '-bf', '2', '-g', '30', '-c:a', 'aac', str(path)], check=True, timeout=60)
+    data = path.read_bytes()
+    packets = [data[i:i + 188] for i in range(0, len(data), 188)]
+    pid = lambda packet: (packet[1] & 31) << 8 | packet[2]
+    def without(name, lost):
+        """A copy without the packets for which lost(place in the film, number, pid) is true."""
+        copy = root / name
+        copy.write_bytes(b''.join(p for i, p in enumerate(packets) if not lost(i / len(packets), i, pid(p))))
+        return copy
+    places = {len(packets) * k // 20 for k in (3, 6, 9)}  # a packet in the third, sixth and ninth second
+    little = without('little.ts', lambda place, i, kind: any(0 <= i - p < 4 for p in places))
+    much = without('much.ts', lambda place, i, kind: place > 0.2 and i % 40 == 0)
+    log, reports, samples = run(f'{case}-little', little, 'report@12000', ms=13000)
+    check(not any(s['backend'] == 'mpv' for s in samples), 'A few lost packets do not end the native player')
+    check(windows(reports)[-1]['pos'] > 10 and windows(reports)[-1]['playing'] == 1, 'It plays on through them')
+    check(not any(n['error'] or n['notice'] for n in notices(reports)), 'Nothing is said about damage that stays native')
+    check('WAM: damaged pictures=' in log or 'WAM: damaged sound_ms=' in log, 'The log says what was missing')
+    seeks = ','.join(f'gototime:0:{5 + k % 3}@400' for k in range(10))
+    for name, script in [('much', 'report@12000'), ('much-seeks', f'report@800,{seeks},report@3000')]:
+        _, reports, samples = run(f'{case}-{name}', much, script, ms=13000)
+        backends = [s['backend'] for s in samples if s['session_epoch']]
+        changes = sum(a != b for a, b in zip(backends, backends[1:]))
+        check(backends[-1] == 'mpv' and changes == 1, f'{name}: one change to mpv, and it stays there: {changes}')
+        check(windows(reports)[-1]['playing'] == 1, f'{name}: it plays on')
 elif case == 'pending':
     _, reports, _ = run(case, media, f'report@100,layout:0@1,open:{media}@50,report@1,report@3000', WAM_TEST_OPEN_DELAY_MS='1500')
     rows = windows(reports)

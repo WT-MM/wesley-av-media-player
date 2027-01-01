@@ -27,6 +27,8 @@
 
 #import <CoreMedia/CoreMedia.h>
 
+#include <iterator>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -119,6 +121,7 @@ struct Fixtures {
   std::filesystem::path recutOriginal;
   std::filesystem::path recut;
   std::filesystem::path recutJump;
+  std::filesystem::path recutBack;
   // Its first audio PES ends three bytes into an ADTS header.
   std::filesystem::path recutHeader;
 };
@@ -135,6 +138,7 @@ struct Drained {
     MediaTime duration{};
     bool keyFrame{false};
     bool decodeOnly{false};
+    bool discontinuity{false};
     std::uint32_t sampleCount{0};
     bool payloadPresent{false};
   };
@@ -156,6 +160,7 @@ Drained drain(MpegTsMediaSource& source, MediaGeneration generation) {
       unit.duration = sample->duration;
       unit.keyFrame = sample->keyFrame;
       unit.decodeOnly = sample->decodeOnly;
+      unit.discontinuity = sample->discontinuity;
       unit.sampleCount = sample->sampleCount;
       unit.payloadPresent = static_cast<bool>(sample->payload);
       result.units.push_back(unit);
@@ -712,23 +717,24 @@ void testRecordingPlaysToWhereItWasOpened(const Fixtures& fixtures) {
 
 }  // namespace
 
+bool play(const std::filesystem::path& path, Drained& drained) {
+  MpegTsMediaSource source;
+  const MediaSourceOpenOutcome opened =
+      openAt(source, path, 1, std::nullopt, videoOptions());
+  if (opened.status != MediaSourceOpenStatus::Ready) {
+    drained.failure = opened.error;
+    return false;
+  }
+  drained = drain(source, 1);
+  return true;
+}
+
 // A mux whose ADTS frames and video access units straddle PES packets, and
 // whose first audio PES opens mid-frame, plays exactly as the
 // one-unit-per-PES mux it was cut from: same pictures at the same times, and
 // an audio timeline that is that mux's minus the one frame whose head was cut
-// off. A timestamp that then jumps by more than a frame is still refused.
+// off.
 void testUnitsSplitAcrossPesPlayExactly(const Fixtures& fixtures) {
-  const auto play = [](const std::filesystem::path& path, Drained& drained) {
-    MpegTsMediaSource source;
-    const MediaSourceOpenOutcome opened =
-        openAt(source, path, 1, std::nullopt, videoOptions());
-    if (opened.status != MediaSourceOpenStatus::Ready) {
-      drained.failure = opened.error;
-      return false;
-    }
-    drained = drain(source, 1);
-    return true;
-  };
   Drained original;
   expect(play(fixtures.recutOriginal, original) && original.failure.empty(),
          "the one-unit-per-PES mux plays to its end");
@@ -797,10 +803,76 @@ void testUnitsSplitAcrossPesPlayExactly(const Fixtures& fixtures) {
     }
   }
 
+  // A tenth of a second of sound is missing. Only the unit behind it says so,
+  // and the distance is whole access units.
   Drained jumped;
-  expect(play(fixtures.recutJump, jumped) &&
-             jumped.failure.find("not contiguous") != std::string::npos,
-         "a PES timestamp that jumps off the frame grid is refused");
+  const bool jumpedOn = play(fixtures.recutJump, jumped);
+  unsigned gaps = 0, unstated = 0;
+  double missing = 0;
+  const Drained::Unit* before = nullptr;
+  for (const auto& unit : jumped.units) {
+    if (unit.video) continue;
+    if (before != nullptr) {
+      const auto seconds = [](MediaTime time) { return static_cast<double>(time.value) / time.timescale; };
+      const double distance = seconds(unit.presentation) - seconds(before->presentation) - seconds(before->duration);
+      gaps += unit.discontinuity;
+      missing += unit.discontinuity ? distance * kFullRateAudio / 1024 : 0;
+      unstated += !unit.discontinuity && std::abs(distance) > 1e-9;
+    }
+    before = &unit;
+  }
+  expect(jumpedOn && jumped.failure.empty() && jumped.exhausted && gaps == 1 && unstated == 0 &&
+             missing > 4.5 && missing < 6.5 && std::abs(missing - std::round(missing)) < 1e-6,
+         "missing sound is stated once, in whole access units: " + jumped.failure + " " + std::to_string(missing));
+  Drained back;
+  expect(play(fixtures.recutBack, back) &&
+             back.failure.find("not contiguous") != std::string::npos,
+         "a clock that was set back is refused");
+}
+
+// One packet of sound that was lost, wherever it was, ended the native player.
+// All that it can cost now is the access units of the two PES packets that it
+// touched, and what is left keeps its time.
+void testLostSoundPackets(const Fixtures& fixtures) {
+  constexpr std::size_t kPacket = 188;
+  std::ifstream file(fixtures.recutOriginal, std::ios::binary);
+  const std::string whole((std::istreambuf_iterator<char>(file)), {});
+  std::vector<std::size_t> sound;
+  for (std::size_t at = 0; at + kPacket <= whole.size(); at += kPacket) {
+    if (((whole[at + 1] & 0x1F) << 8 | static_cast<std::uint8_t>(whole[at + 2])) == 257) sound.push_back(at);
+  }
+  const auto frame = [](MediaTime time) { return std::llround(static_cast<double>(time.value) * kFullRateAudio / time.timescale); };
+  const auto frames = [&](const Drained& drained, bool& sane) {
+    std::int64_t total = 0, next = -1;
+    for (const auto& unit : drained.units) {
+      if (unit.video) continue;
+      const std::int64_t start = frame(unit.presentation);
+      if (next >= 0 && (start - next) % 1024 != 0) sane = false;
+      if (next >= 0 && (start > next) != unit.discontinuity) sane = false;
+      if (next > start) sane = false;
+      total += unit.sampleCount;
+      next = start + frame(unit.duration);
+    }
+    return total;
+  };
+  Drained complete;
+  bool sane = play(fixtures.recutOriginal, complete);
+  const std::int64_t all = frames(complete, sane);
+  expect(sane && all > 100 && sound.size() > 200, "the whole file has no gap");
+  const std::filesystem::path lossy = fixtures.recutOriginal.parent_path() / "lossy.ts";
+  std::int64_t worst = 0;
+  for (std::size_t i = sound.size() / 4; i < sound.size(); i += 7) {
+    std::string rest = whole;
+    rest.erase(sound[i], kPacket);
+    std::ofstream(lossy, std::ios::binary) << rest;
+    Drained drained;
+    sane = play(lossy, drained) && drained.failure.empty() && drained.exhausted;
+    worst = std::max(worst, all - frames(drained, sane));
+    if (!sane) std::cerr << "  packet " << i << " of " << sound.size() << ": " << drained.failure << '\n';
+    expect(sane, "sound goes on behind a lost packet, at its own time");
+  }
+  std::filesystem::remove(lossy);
+  expect(worst >= 1 && worst <= 16, "a lost packet costs a few access units: " + std::to_string(worst));
 }
 
 int main(int argc, char** argv) {
@@ -811,11 +883,11 @@ int main(int argc, char** argv) {
   const std::filesystem::path root(argv[1]);
   Fixtures fixtures{root / "av.ts", root / "odd.ts", root / "leadin.ts",
                     root / "dts-only.ts", root / "rejected-aac.ts", root / "audio.ts", root / "opus.ts",
-                    root / "h264-aac.ts", root / "split.ts", root / "split-jump.ts",
+                    root / "h264-aac.ts", root / "split.ts", root / "split-jump.ts", root / "split-back.ts",
                     root / "split-header.ts"};
   for (const auto& path : {fixtures.audioVideo, fixtures.oddRate, fixtures.leadIn,
                            fixtures.unroutableAudio, fixtures.rejectedAudio, fixtures.audioOnly, fixtures.opus,
-                           fixtures.recutOriginal, fixtures.recut, fixtures.recutJump,
+                           fixtures.recutOriginal, fixtures.recut, fixtures.recutJump, fixtures.recutBack,
                            fixtures.recutHeader}) {
     if (!std::filesystem::is_regular_file(path)) {
       std::cerr << "FAIL: missing required fixture " << path << '\n';
@@ -827,6 +899,7 @@ int main(int argc, char** argv) {
   testEntryRefusalsAndPublication(fixtures);
   testMergeKeysOnRealDecodeTimestamps(fixtures);
   testAudioTimelineIsAnExactFrameOrdinal(fixtures);
+  testLostSoundPackets(fixtures);
   testPresentedLeadInIsDeclaredSilence(fixtures);
   testUnroutableAudioRefuses(fixtures);
   testAudioOnlyStreamIsRefused(fixtures);

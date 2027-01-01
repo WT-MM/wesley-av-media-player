@@ -95,6 +95,7 @@ void UnitReader::start(std::uint64_t offset, std::optional<std::uint32_t> skip,
   dts_.seedNear(expected);
   given_ = 0;
   unitDts_ = 0;
+  losses_.clear();
   skip_ = skip;
   forgetRun();
   begin_ = 0;
@@ -153,6 +154,7 @@ WalkStatus UnitReader::feed() {
     if (counter_ && !header.discontinuity &&
         header.continuityCounter != ((*counter_ + (header.hasPayload ? 1U : 0U)) & 0xFU)) {
       ++gaps_;
+      losses_.push_back(begin_ + held_);
     }
     counter_ = header.continuityCounter;
     clockRestarts_ |= header.discontinuity;
@@ -396,7 +398,13 @@ bool UnitReader::give(std::size_t end, Unit& unit) {
   open_ = false;
   if (doubtful_) return false;
   const auto bytes = held().first(end);
-  unit = {unitPts_, unitDts_, pesOffset_, pesSkip_, randomAccess_, false, bytes, {}};
+  unit = {unitPts_, unitDts_, pesOffset_, pesSkip_, randomAccess_, false, false, false, bytes, {}};
+  for (const std::uint64_t at : losses_) {
+    unit.afterLoss |= at <= begin_;
+    unit.holed |= at > begin_ && at <= begin_ + end;
+  }
+  // One inside it, or right at its end, matters to the next one as well.
+  std::erase_if(losses_, [this](std::uint64_t at) { return at <= begin_; });
   if (cutsPictures()) {
     const unsigned needed = codec_ == MediaCodec::Hevc ? 0b111U : 0b11U;
     const bool sets = parameterSets_ == needed;

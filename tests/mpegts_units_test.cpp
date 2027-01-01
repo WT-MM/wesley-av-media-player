@@ -589,6 +589,77 @@ void seeksStartAtRecoveryPoints() {
   }
 }
 
+// One lost packet ended the native player. What it costs depends on what it hit:
+// a picture that nothing refers to is left out, and when one that others need is
+// missing altogether, the next one says so, since no decoder of H.264 does.
+void lostPacketsSayWhatTheyCost() {
+  constexpr std::size_t kPictures{20};
+  const auto referred = [](std::size_t i) { return i % 2 == 0; };
+  // The packets of each picture, with `frame_num` as in a real stream.
+  std::vector<Bytes> packets[kPictures];
+  ts::Mux mux;
+  mux.tables(kPid, {{0x1B, kPid}});
+  const Bytes tables = mux.take();
+  for (std::size_t i = 0; i < kPictures; ++i) {
+    Bytes unit = picture(i, i == 0);
+    if (i > 0) {
+      const std::size_t slice = unit.size() - 902;
+      unit[slice] = static_cast<std::byte>(referred(i) ? 0x41 : 0x01);
+      unit[slice + 1] = static_cast<std::byte>(0xE1 | ((i + 1) / 2 & 0xFU) << 1U);
+    }
+    const std::uint64_t pts = kFirst + i * kPicture;
+    mux.write(kPid, ts::pes(0xE0, pts, std::nullopt, unit), pts - 63'000, i == 0);
+    const Bytes all = mux.take();
+    for (std::size_t at = 0; at < all.size(); at += 188) packets[i].emplace_back(all.begin() + static_cast<std::ptrdiff_t>(at), all.begin() + static_cast<std::ptrdiff_t>(at + 188));
+  }
+  struct Seen {
+    std::size_t pictures{0};
+    std::vector<std::size_t> afterMissing;  // pictures that say that one is missing
+  };
+  // `numbered` corrects the counters, as if the film had been made like that.
+  const auto watch = [&](const std::function<bool(std::size_t, std::size_t)>& lost, bool numbered = false) {
+    Bytes file = tables;
+    std::optional<unsigned> counter;
+    for (std::size_t i = 0; i < kPictures; ++i) {
+      for (std::size_t n = 0; n < packets[i].size(); ++n) {
+        if (lost(i, n)) continue;
+        Bytes packet = packets[i][n];
+        if (numbered) {
+          counter = counter ? (*counter + 1) & 0xFU : std::to_integer<unsigned>(packet[3]) & 0xFU;
+          packet[3] = packet[3] & std::byte{0xF0} | static_cast<std::byte>(*counter);
+        }
+        add(file, packet);
+      }
+    }
+    Seen seen;
+    const auto opened = prepareMpegTs(std::make_shared<ts::MemoryReader>(std::move(file)), "units.ts", {});
+    const auto plan = opened.asset ? opened.asset->planGeneration({0, kTimestampHz}, MediaSeekMode::Accurate) : MpegTsPlanOutcome{};
+    const auto cursor = plan.plan ? opened.asset->makeVideoCursor(*plan.plan) : nullptr;
+    while (cursor) {
+      const auto read = cursor->readNext();
+      const auto* sample = std::get_if<MpegTsCompressedSample>(&read);
+      if (!sample) break;
+      ++seen.pictures;
+      if (sample->referenceMissing) {
+        seen.afterMissing.push_back(static_cast<std::size_t>(mediaTimeToTicks(sample->presentationTime, kTimestampHz, 1, TickRounding::Exact).value_or(0)) / kPicture);
+      }
+    }
+    return seen;
+  };
+  const auto is = [](const Seen& seen, std::size_t pictures, const std::vector<std::size_t>& afterMissing) {
+    return seen.pictures == pictures && seen.afterMissing == afterMissing;
+  };
+  expect(packets[6].size() > 4, "a picture is several packets");
+  expect(is(watch([](std::size_t, std::size_t) { return false; }), 20, {}), "nothing is missing in a whole film");
+  expect(is(watch([](std::size_t i, std::size_t n) { return i == 7 && n == 2; }), 19, {}), "a broken picture that nothing refers to is left out");
+  expect(is(watch([&](std::size_t i, std::size_t n) { return i == 7 && n + 1 == packets[7].size(); }), 19, {}), "also if its end is missing");
+  expect(is(watch([](std::size_t i, std::size_t n) { return i == 8 && n == 2; }), 20, {}), "a broken one that others need is for the decoder to judge");
+  expect(is(watch([](std::size_t i, std::size_t) { return i == 7; }), 19, {}), "one that nothing refers to may be missing");
+  expect(is(watch([](std::size_t i, std::size_t) { return i == 8; }), 18, {9}), "the picture after a missing one says so, and the one before may have lost its end");
+  expect(is(watch([](std::size_t i, std::size_t) { return i >= 7 && i <= 11; }), 15, {12}), "also after several");
+  expect(is(watch([](std::size_t i, std::size_t) { return i == 8; }, true), 19, {}), "odd numbers alone say nothing: some encoders write them");
+}
+
 // A time stamp that is damaged does not end the search for the key frame.
 void oneWrongTimeEndsNoSearch() {
   Film film(30);
@@ -640,6 +711,7 @@ int main() {
   seeksReadLittle();
   oneWrongTimeEndsNoSearch();
   seeksStartAtRecoveryPoints();
+  lostPacketsSayWhatTheyCost();
   soundThatIsCutOffIsLeftOut();
   if (failures == 0) std::puts("transport stream units: all good");
   return failures == 0 ? 0 : 1;
