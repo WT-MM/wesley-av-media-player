@@ -79,7 +79,8 @@ struct Unit {
 // The units of one elementary stream.
 //
 // A call that failed or was cancelled can be made again and goes on as if
-// nothing had been: a packet is taken whole or not at all.
+// nothing had been: a packet is taken whole or not at all. Only after
+// std::bad_alloc it has to be started over.
 class UnitReader {
  public:
   // `codec` decides how units are cut and what makes a key frame; Unknown is

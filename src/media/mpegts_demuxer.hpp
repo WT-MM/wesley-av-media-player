@@ -48,11 +48,6 @@ inline constexpr std::size_t kMpegTsSeekScanBytes{32U * 1024U * 1024U};
 // x265 HDR key frame has 5 KB of SEI in front of its picture.
 inline constexpr std::size_t kMpegTsAccessUnitProbeBytes{16U * 1024U};
 
-// Largest access unit admitted, matching the frozen source limit so a sample
-// that would be rejected downstream is refused by verdict here instead.
-inline constexpr std::size_t kMaximumMpegTsAccessUnitBytes{
-    MediaSourceLimits::kHardMaximumVideoSampleBytes};
-
 // ---------------------------------------------------------------------------
 // Samples
 // ---------------------------------------------------------------------------
@@ -210,8 +205,8 @@ struct MpegTsPrepareOutcome {
     const MediaSourceOpenOptions& options,
     CancellationToken cancellation = {}) noexcept;
 
-// Opens once with O_RDONLY|O_CLOEXEC and retains that descriptor. No cursor or
-// payload gather reopens the path.
+// Opens once with O_RDONLY|O_CLOEXEC and retains that descriptor. No cursor
+// reopens the path.
 [[nodiscard]] MpegTsPrepareOutcome prepareMpegTsLocalFile(
     const std::filesystem::path& path, const MediaSourceOpenOptions& options,
     CancellationToken cancellation = {}) noexcept;

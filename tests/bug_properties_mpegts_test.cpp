@@ -79,7 +79,7 @@ AccessUnit makeAccessUnit(Random& random, bool key, bool first) {
     // carries ahead of its first slice (TS-02).
     putBody(random, unit.bytes,
             static_cast<std::size_t>(random.chance(1, 3)
-                                         ? random.range(3000, 11'000)
+                                         ? random.range(3000, 40'000)
                                          : random.range(4, 60)));
     ts::put(unit.bytes, {0x80});
   }

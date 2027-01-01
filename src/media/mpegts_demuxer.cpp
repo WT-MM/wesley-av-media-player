@@ -467,7 +467,7 @@ struct AssetState {
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// Packet walking shared by every scan, the cursor and the gather
+// Packet walking
 // ---------------------------------------------------------------------------
 
 namespace {

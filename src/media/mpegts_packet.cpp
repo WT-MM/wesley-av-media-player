@@ -156,41 +156,6 @@ TsPacketStatus decodeTsPacket(std::span<const std::byte> packet,
   return TsPacketStatus::Ok;
 }
 
-ContinuityVerdict
-ContinuityTracker::observe(const TsPacketHeader& header) noexcept {
-  if (header.discontinuity) {
-    primed_ = true;
-    last_ = header.continuityCounter;
-    return ContinuityVerdict::Discontinuous;
-  }
-  if (!primed_) {
-    primed_ = true;
-    last_ = header.continuityCounter;
-    return ContinuityVerdict::FirstPacket;
-  }
-  if (!header.hasPayload) {
-    // 13818-1 2.4.3.3: the counter does not increment on a packet with no
-    // payload. A change here is a real gap, not stuffing.
-    if (header.continuityCounter == last_) {
-      return ContinuityVerdict::AdaptationOnly;
-    }
-    ++gaps_;
-    last_ = header.continuityCounter;
-    return ContinuityVerdict::Gap;
-  }
-  const std::uint8_t expected = static_cast<std::uint8_t>((last_ + 1U) & 0x0FU);
-  if (header.continuityCounter == expected) {
-    last_ = header.continuityCounter;
-    return ContinuityVerdict::Continuous;
-  }
-  if (header.continuityCounter == last_) {
-    return ContinuityVerdict::Duplicate;
-  }
-  ++gaps_;
-  last_ = header.continuityCounter;
-  return ContinuityVerdict::Gap;
-}
-
 // ---------------------------------------------------------------------------
 // PSI sections
 // ---------------------------------------------------------------------------
@@ -643,7 +608,6 @@ AccessUnitScan scanMpeg2AccessUnit(std::span<const std::byte> unit) noexcept {
       // picture_header: picture_coding_type is bits 3..5 of the second byte
       // after the start code (10-bit temporal_reference precedes it).
       if (i + 6 <= unit.size()) {
-        scan.sliceInProbe = true;
         const std::uint8_t codingType =
             static_cast<std::uint8_t>((byteAt(unit, i + 5) >> 3) & 0x07U);
         if (codingType == 1) {
@@ -711,7 +675,6 @@ AccessUnitScan scanAnnexBAccessUnit(std::span<const std::byte> unit,
                                     MediaCodec codec) noexcept {
   AccessUnitScan scan{};
   bool sawIrap = false;
-  bool sawSlice = false;
   bool sawSequenceParameterSet = false;
   bool sawPictureParameterSet = false;
   bool sawVideoParameterSet = false;
@@ -727,9 +690,6 @@ AccessUnitScan scanAnnexBAccessUnit(std::span<const std::byte> unit,
       // ISO/IEC 23008-2 puts every video coding layer NAL below 32; 16..23 is
       // the IRAP range (BLA_W_LP through the reserved IRAP types), which is
       // exactly the random-access set.
-      if (nal.type < 32) {
-        sawSlice = true;
-      }
       if (nal.type >= 16 && nal.type <= 23) {
         sawIrap = true;  // BLA/IDR/CRA
       } else if (nal.type == 32) {
@@ -745,10 +705,6 @@ AccessUnitScan scanAnnexBAccessUnit(std::span<const std::byte> unit,
             parameterSetEnd, static_cast<std::size_t>(nal.offset) + nal.size);
       }
     } else {
-      // ISO/IEC 14496-10 nal_unit_type 1..5 are the coded slice types.
-      if (nal.type >= 1 && nal.type <= 5) {
-        sawSlice = true;
-      }
       if (nal.type == 5) {
         sawIrap = true;  // IDR
       } else if (nal.type == 7) {
@@ -773,7 +729,6 @@ AccessUnitScan scanAnnexBAccessUnit(std::span<const std::byte> unit,
   }
 
   scan.keyFrame = sawIrap;
-  scan.sliceInProbe = sawSlice;
   scan.hasParameterSets =
       codec == MediaCodec::Hevc
           ? (sawVideoParameterSet && sawSequenceParameterSet &&

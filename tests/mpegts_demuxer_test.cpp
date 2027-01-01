@@ -453,46 +453,6 @@ void testPacketDecoding() {
          "an adaptation field longer than the packet is malformed");
 }
 
-void testContinuityTracking() {
-  ContinuityTracker tracker;
-  TsPacketHeader header{};
-  header.hasPayload = true;
-  header.continuityCounter = 3;
-  expect(tracker.observe(header) == ContinuityVerdict::FirstPacket,
-         "the first packet has no predecessor to compare");
-  header.continuityCounter = 4;
-  expect(tracker.observe(header) == ContinuityVerdict::Continuous,
-         "an incremented counter is continuous");
-  expect(tracker.observe(header) == ContinuityVerdict::Duplicate,
-         "a repeated counter on a payload packet is a legal duplicate");
-  header.continuityCounter = 7;
-  expect(tracker.observe(header) == ContinuityVerdict::Gap,
-         "a skipped counter is a gap");
-  expect(tracker.gaps() == 1, "the gap is counted, not swallowed");
-  // Wrap 15 -> 0 is continuous, not a gap. A fresh tracker, because the
-  // sequence above deliberately ends mid-gap.
-  ContinuityTracker wrapping;
-  TsPacketHeader wrapHeader{};
-  wrapHeader.hasPayload = true;
-  wrapHeader.continuityCounter = 15;
-  static_cast<void>(wrapping.observe(wrapHeader));
-  wrapHeader.continuityCounter = 0;
-  expect(wrapping.observe(wrapHeader) == ContinuityVerdict::Continuous,
-         "the counter wraps modulo 16 without a false gap");
-  expect(wrapping.gaps() == 0, "a modulo wrap is not a loss");
-  // An adaptation-only packet must not advance the counter.
-  wrapHeader.hasPayload = false;
-  expect(wrapping.observe(wrapHeader) == ContinuityVerdict::AdaptationOnly,
-         "a payload-free packet repeats the counter legally");
-  wrapHeader.hasPayload = true;
-  wrapHeader.discontinuity = true;
-  wrapHeader.continuityCounter = 9;
-  expect(wrapping.observe(wrapHeader) == ContinuityVerdict::Discontinuous,
-         "a signalled discontinuity is reported as such, not as a gap");
-  expect(wrapping.gaps() == 0,
-         "a signalled discontinuity does not inflate the gap count");
-}
-
 void testSectionAssemblyAndCrc() {
   // CRC-32/MPEG-2 check value (poly 0x04C11DB7, init ~0, no reflection or
   // final xor).
@@ -718,25 +678,17 @@ void testAccessUnitScanning() {
   expect(scan.keyFrame, "an HEVC IRAP NAL is a keyframe");
   expect(scan.hasParameterSets, "VPS, SPS and PPS are all required for HEVC");
   expect(scan.decodableFromCold, "a full HEVC parameter set makes it cold-safe");
-  expect(scan.sliceInProbe, "the IRAP slice itself was inside the scanned span");
 
-  // ABSENCE OF EVIDENCE, NOT EVIDENCE OF ABSENCE. The cursor scans only a
-  // bounded prefix of each access unit, and an HDR HEVC keyframe carries
-  // kilobytes of SEI ahead of its slice. When the prefix ends before the
-  // slice, keyFrame is false but says nothing about the picture -- this is
-  // exactly the shape that made every seek in a real PQ fixture refuse with
-  // ScanLimit until kMpegTsAccessUnitProbeBytes was raised.
+  // Parameter sets and SEI without a picture, as at the front of an HDR key
+  // frame: what was scanned holds the sets and no key frame.
   Bytes prologueOnly;
   append(prologueOnly, {0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0C});  // VPS
   append(prologueOnly, {0x00, 0x00, 0x00, 0x01, 0x42, 0x01, 0x01});  // SPS
   append(prologueOnly, {0x00, 0x00, 0x00, 0x01, 0x44, 0x01, 0xC0});  // PPS
   append(prologueOnly, {0x00, 0x00, 0x00, 0x01, 0x4E, 0x01, 0xAF});  // SEI (39)
   scan = scanAnnexBAccessUnit(prologueOnly, MediaCodec::Hevc);
-  expect(!scan.sliceInProbe,
-         "a span that ends inside the prologue reports that it never reached "
-         "a slice");
   expect(!scan.keyFrame && scan.hasParameterSets,
-         "and its keyFrame verdict is therefore not a verdict at all");
+         "parameter sets alone are no key frame");
 
   // --- MPEG-2 ------------------------------------------------------------
   Bytes mpeg2;
@@ -2923,7 +2875,6 @@ int main(int argc, char** argv) {
     testTimestampRollover();
     testExactTicks();
     testPacketDecoding();
-    testContinuityTracking();
     testSectionAssemblyAndCrc();
     testProgramMapParsing();
     testPesHeaderDecoding();

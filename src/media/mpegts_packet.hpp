@@ -246,7 +246,7 @@ struct TsPacketHeader {
 // 16 bytes of scalars plus nine one-byte facts, padded to the 8-byte alignment
 // the 64-bit PCR base demands. At the 188-byte packet size this is 17% of a
 // packet's worth of metadata per packet and is produced on the stack, never
-// stored: the demuxer's index keeps 24-byte entries, not headers.
+// stored.
 static_assert(sizeof(TsPacketHeader) == 32);
 static_assert(alignof(TsPacketHeader) == 8);
 static_assert(std::is_trivially_copyable_v<TsPacketHeader>);
@@ -254,30 +254,6 @@ static_assert(std::is_trivially_copyable_v<TsPacketHeader>);
 [[nodiscard]] TsPacketStatus
 decodeTsPacket(std::span<const std::byte> packet,
                TsPacketHeader& header) noexcept;
-
-// Continuity-counter verdict for one packet of one PID. The counter increments
-// modulo 16 on every packet CARRYING PAYLOAD and repeats on an adaptation-only
-// packet; a duplicate of the previous packet is legal exactly once.
-enum class ContinuityVerdict : std::uint8_t {
-  FirstPacket,
-  Continuous,
-  Duplicate,       // legal single repeat
-  AdaptationOnly,  // no payload, counter must not advance
-  Discontinuous,   // signalled by the adaptation field
-  Gap,             // unsignalled loss: packets were dropped
-};
-
-class ContinuityTracker {
- public:
-  [[nodiscard]] ContinuityVerdict observe(const TsPacketHeader& header) noexcept;
-  constexpr void reset() noexcept { primed_ = false; }
-  [[nodiscard]] constexpr std::uint32_t gaps() const noexcept { return gaps_; }
-
- private:
-  std::uint32_t gaps_{0};
-  std::uint8_t last_{0};
-  bool primed_{false};
-};
 
 // ---------------------------------------------------------------------------
 // Program-specific information (PSI) sections
@@ -534,17 +510,6 @@ struct AccessUnitScan {
   bool decodableFromCold{false};
   bool hasSequenceHeader{false};
   bool hasParameterSets{false};
-  // True when the scanned span actually contained the picture the access unit
-  // codes -- a VCL NAL for H.264/HEVC, a picture_header for MPEG-2.
-  //
-  // This exists to separate ABSENCE OF EVIDENCE from EVIDENCE OF ABSENCE. The
-  // cursor scans only a bounded prefix of each access unit, so a keyFrame of
-  // false can mean either "this picture is not a random access point" or "the
-  // prefix ended before the picture started". Those are opposite facts, and
-  // conflating them turns a long HDR SEI prologue into "this file has no
-  // random access point" -- see kMpegTsAccessUnitProbeBytes.
-  // A caller that sees `!sliceInProbe` must not treat `keyFrame` as a verdict.
-  bool sliceInProbe{false};
 
   friend constexpr bool operator==(const AccessUnitScan&,
                                    const AccessUnitScan&) = default;
