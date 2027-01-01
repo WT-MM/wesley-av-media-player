@@ -1936,8 +1936,9 @@ class ProductionGeneration final : public AVFoundationGeneration {
                     audioId == *mutableDescriptor->selectedVideo) {
                   audioId = *mutableDescriptor->selectedVideo == 1 ? 2 : 1;
                 }
-                auto proposed = describeAudio(candidate, audioId, limits,
-                                               &result.error);
+                auto proposed = describeAudio(
+                    candidate, audioId, limits,
+                    mutableDescriptor->inventory.audio == 1, &result.error);
                 if (!proposed || !admitAudioTrack(*proposed)) {
                   return false;
                 }
@@ -2436,7 +2437,7 @@ class ProductionGeneration final : public AVFoundationGeneration {
     const auto format = CMSampleBufferGetFormatDescription(copied.sample);
     const auto* asbd = format ? CMAudioFormatDescriptionGetStreamBasicDescription(format) : nullptr;
     if (asbd && asbd->mFormatID == kAudioFormatMPEG4AAC && !audio_first_unit_restated_ &&
-        (!request_.target || request_.target->value == 0) &&
+        startsAtOrigin() &&
         CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(copied.sample), audio_media_start_) > 0) {
       CFRelease(copied.sample);
       copied.sample = nullptr;
@@ -2556,9 +2557,13 @@ class ProductionGeneration final : public AVFoundationGeneration {
     return result;
   }
 
+  [[nodiscard]] bool startsAtOrigin() const noexcept {
+    return !request_.target || request_.target->value == 0;
+  }
+
   [[nodiscard]] std::optional<MediaTrackDescriptor> describeAudio(
       AVAssetTrack* track, MediaTrackId id, const MediaSourceLimits& limits,
-      std::string* error) {
+      bool onlyAudioTrack, std::string* error) {
     aac_timeline_.reset();
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -2630,30 +2635,34 @@ class ProductionGeneration final : public AVFoundationGeneration {
         assignError(error, "AacPacketTailTrimUnproven");
         return std::nullopt;
       }
-      // Validate the reader's stream-origin witness even for an initial
-      // nonzero target. Some edits make AVAssetReader silently omit priming
-      // units; such an asset must choose the exact demux route at OPEN.
+      // Some edits make AVAssetReader silently omit priming units; such an
+      // asset must choose the exact demux route at OPEN. An open at the origin
+      // proves this on its own first sample (copyNextAudioSample). Another
+      // target needs a reader of its own for it, and so does a file with
+      // several audio tracks, where the next one is tried on a refusal.
+      if (!startsAtOrigin() || !onlyAudioTrack) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-      NSError* originError = nil;
-      AVAssetReader* originReader = [AVAssetReader assetReaderWithAsset:track.asset error:&originError];
+        NSError* originError = nil;
+        AVAssetReader* originReader = [AVAssetReader assetReaderWithAsset:track.asset error:&originError];
 #pragma clang diagnostic pop
-      AVAssetReaderTrackOutput* originOutput = [AVAssetReaderTrackOutput
-          assetReaderTrackOutputWithTrack:track outputSettings:nil];
-      if (!originReader || ![originReader canAddOutput:originOutput]) {
-        assignError(error, "AacEditedReaderOriginUnproven");
-        return std::nullopt;
-      }
-      [originReader addOutput:originOutput];
-      const bool reading = [originReader startReading];
-      CMSampleBufferRef first = reading ? [originOutput copyNextSampleBuffer] : nullptr;
-      const bool originProved = first &&
-          CMTimeCompare(CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(first),edits->shift),edits->mediaStart) <= 0;
-      if (first) CFRelease(first);
-      [originReader cancelReading];
-      if (!originProved) {
-        assignError(error, "AacEditedReaderOriginUnproven: reader omitted required priming packets");
-        return std::nullopt;
+        AVAssetReaderTrackOutput* originOutput = [AVAssetReaderTrackOutput
+            assetReaderTrackOutputWithTrack:track outputSettings:nil];
+        if (!originReader || ![originReader canAddOutput:originOutput]) {
+          assignError(error, "AacEditedReaderOriginUnproven");
+          return std::nullopt;
+        }
+        [originReader addOutput:originOutput];
+        const bool reading = [originReader startReading];
+        CMSampleBufferRef first = reading ? [originOutput copyNextSampleBuffer] : nullptr;
+        const bool originProved = first &&
+            CMTimeCompare(CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(first),edits->shift),edits->mediaStart) <= 0;
+        if (first) CFRelease(first);
+        [originReader cancelReading];
+        if (!originProved) {
+          assignError(error, "AacEditedReaderOriginUnproven: reader omitted required priming packets");
+          return std::nullopt;
+        }
       }
       const auto shift = audioFrameAlignedEditTime(edits->shift,rate);
       const auto shiftFrames = shift ? media::exactAudioFrameIndex({shift->value,shift->timescale},rate) : std::nullopt;
