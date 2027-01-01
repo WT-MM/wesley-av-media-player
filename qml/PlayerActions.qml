@@ -315,27 +315,60 @@ QtObject {
         enabled: actions.mediaLoaded
         onActivated: actions.window.showGoToTime()
     }
-    // A-B loop. "L" (free here; mpv's is lower-case l) cycles A -> B ->
-    // cleared. Playback wraps to A at B on both routes (the controller
-    // seeks); a manual seek outside the loop keeps it, as mpv does.
+    // Playback > Loop. "L" (free here; mpv's is lower-case l) cycles A -> B
+    // -> cleared; the menu shows it beside the item it would do next.
+    // Playback wraps to A at B on both routes (the controller seeks); a
+    // manual seek outside the loop keeps it, as mpv does.
     readonly property bool loopHasStart: actions.hasWindow && actions.controller.loopStart >= 0
     readonly property bool loopActive: actions.hasWindow && actions.controller.loopEnd >= 0
     readonly property Command setLoopPoint: Command {
-        text: actions.loopActive ? "Clear A–B Loop" : actions.loopHasStart ? "Set Loop End" : "Set Loop Start"
         key: "L"
         keyCode: Qt.Key_L
-        keyInMenu: true
         scope: "stage"
         enabled: actions.mediaLoaded
         onActivated: actions.window.showLoopOsd(actions.controller.cycleAbLoop())
     }
+    readonly property Command loopStart: Command {
+        text: "Set Loop Start"
+        key: "L"
+        keyInMenu: !actions.loopHasStart
+        enabled: actions.mediaLoaded
+        onActivated: actions.setLoopEnd(false, actions.controller.position)
+    }
+    readonly property Command loopEnd: Command {
+        text: "Set Loop End"
+        key: "L"
+        keyInMenu: actions.loopHasStart && !actions.loopActive
+        enabled: actions.mediaLoaded
+        onActivated: actions.setLoopEnd(true, actions.controller.position)
+    }
     readonly property Command clearLoop: Command {
-        text: "Clear A–B Loop"
-        enabled: actions.mediaLoaded && actions.loopHasStart && !actions.loopActive
+        text: "Clear Loop"
+        key: "L"
+        keyInMenu: actions.loopActive
+        enabled: actions.loopHasStart
         onActivated: {
             actions.controller.clearAbLoop();
             actions.window.showLoopOsd(0);
         }
+    }
+    // Also the timeline's right-click menu, at the time clicked.
+    function setLoopEnd(end, seconds) {
+        window.showLoopOsd(controller.setLoopPoint(end, seconds));
+    }
+    readonly property Command loopChapter: Command {
+        text: "Loop This Chapter"
+        enabled: actions.hasChapters && actions.controller.currentChapter >= 0
+        onActivated: {
+            const c = actions.controller;
+            const next = c.chapters[c.currentChapter + 1];
+            actions.window.showLoopOsd(c.setLoop(c.chapters[c.currentChapter].start, next ? next.start : c.duration));
+        }
+    }
+    readonly property Command loopSubtitle: Command {
+        text: "Loop Current Subtitle Line"
+        enabled: actions.mediaLoaded && (actions.controller.subtitleText.length > 0 || actions.controller.subtitleBitmapVisible)
+        onActivated: actions.window.showLoopOsd(actions.controller.loopSubtitleLine())
     }
     // Subtitle delay, 100 ms a press within +-60 s. VLC's G/H would collide
     // with Hide and Pause All (H), so these are mpv's: Z earlier, X later.
@@ -473,27 +506,22 @@ QtObject {
             actions.window.revealControls();
         }
     }
-    // Per window, radio items in the Playback menu.
-    readonly property Command repeatOff: Command {
-        text: "Repeat Off"
-        enabled: actions.hasWindow
-        checkable: true
-        checked: actions.hasWindow && actions.queue.repeatMode === 0
-        onActivated: actions.queue.repeatMode = 0
-    }
-    readonly property Command repeatOne: Command {
-        text: "Repeat One"
+    // This window's repeat mode, one or neither checked. It starts from
+    // Preferences > "When a video ends", and choosing there again resets it
+    // (PlayQueueController), so a mark here is what this window will do.
+    readonly property Command loopVideo: Command {
+        text: "Loop This Video"
         enabled: actions.hasWindow
         checkable: true
         checked: actions.hasWindow && actions.queue.repeatMode === 1
-        onActivated: actions.queue.repeatMode = 1
+        onActivated: actions.queue.repeatMode = checked ? 0 : 1
     }
     readonly property Command repeatAll: Command {
         text: "Repeat All"
         enabled: actions.hasWindow
         checkable: true
         checked: actions.hasWindow && actions.queue.repeatMode === 2
-        onActivated: actions.queue.repeatMode = 2
+        onActivated: actions.queue.repeatMode = checked ? 0 : 2
     }
 
     readonly property Command floatOnTop: Command {
@@ -508,20 +536,14 @@ QtObject {
     // equivalents (AppMenuBar.qml): Cmd-Option-S, VLC's, and Cmd-Option-C.
     readonly property bool hasVideo: actions.mediaLoaded && !actions.controller.loading
         && actions.controller.videoDisplaySize.width > 0
-    // The native scene-graph presentation (WAM_PRESENTATION=scenegraph) keeps
-    // no frame to read back, so there the commands are disabled and say why.
-    readonly property bool screenshotUnavailable: actions.mediaLoaded && actions.controller.nativeRoute
-        && !layerPresentation
     readonly property Command saveScreenshot: Command {
-        text: actions.screenshotUnavailable ? "Save Screenshot (unavailable with scene-graph presentation)"
-                                            : "Save Screenshot"
-        enabled: actions.hasVideo && !actions.screenshotUnavailable
+        text: "Save Screenshot"
+        enabled: actions.hasVideo
         onActivated: actions.controller.saveScreenshot()
     }
     readonly property Command copyScreenshot: Command {
-        text: actions.screenshotUnavailable ? "Copy Screenshot (unavailable with scene-graph presentation)"
-                                            : "Copy Screenshot"
-        enabled: actions.hasVideo && !actions.screenshotUnavailable
+        text: "Copy Screenshot"
+        enabled: actions.hasVideo
         onActivated: actions.controller.copyScreenshot()
     }
 
@@ -626,32 +648,25 @@ QtObject {
 
     // View > Rotate / Flip (QuickTime's keys, Cmd-L/Cmd-R and Cmd-Shift-H/V,
     // set in AppMenuBar.qml). Per window, reset when another file opens.
-    // The native scene-graph presentation (WAM_PRESENTATION=scenegraph)
-    // cannot turn its picture, so the commands say so there.
-    readonly property bool transformUnavailable: actions.screenshotUnavailable
-    function transformText(label) {
-        return actions.transformUnavailable ? label + " (unavailable with scene-graph presentation)" : label;
-    }
-    readonly property bool canTransform: actions.hasVideo && !actions.transformUnavailable
     readonly property Command rotateLeft: Command {
-        text: actions.transformText("Rotate Left")
-        enabled: actions.canTransform
+        text: "Rotate Left"
+        enabled: actions.hasVideo
         onActivated: {
             actions.controller.rotateVideo(-1);
             actions.window.announceVideoTransform();
         }
     }
     readonly property Command rotateRight: Command {
-        text: actions.transformText("Rotate Right")
-        enabled: actions.canTransform
+        text: "Rotate Right"
+        enabled: actions.hasVideo
         onActivated: {
             actions.controller.rotateVideo(1);
             actions.window.announceVideoTransform();
         }
     }
     readonly property Command flipHorizontal: Command {
-        text: actions.transformText("Flip Horizontal")
-        enabled: actions.canTransform
+        text: "Flip Horizontal"
+        enabled: actions.hasVideo
         checkable: true
         checked: actions.hasWindow && actions.controller.videoFlipHorizontal
         onActivated: {
@@ -660,8 +675,8 @@ QtObject {
         }
     }
     readonly property Command flipVertical: Command {
-        text: actions.transformText("Flip Vertical")
-        enabled: actions.canTransform
+        text: "Flip Vertical"
+        enabled: actions.hasVideo
         checkable: true
         checked: actions.hasWindow && actions.controller.videoFlipVertical
         onActivated: {
@@ -695,9 +710,10 @@ QtObject {
         seekToStart, mute, captions, loadSubtitles, quickEdit, dismissEdit, fullScreenToggle,
         leaveFullScreen, actualSize, fitToScreen, fillScreenPadded, windowHugsVideo, vivid,
         theater, hideAndPauseAll, showInFinder, closeWindow,
-        nextChapter, previousChapter, goToTime, setLoopPoint, clearLoop,
+        nextChapter, previousChapter, goToTime,
+        loopVideo, setLoopPoint, loopStart, loopEnd, clearLoop, loopChapter, loopSubtitle,
         subtitleDelayLater, subtitleDelayEarlier, subtitleDelayReset,
-        nextFile, previousFile, repeatOff, repeatOne, repeatAll,
+        nextFile, previousFile, repeatAll,
         floatOnTop,
         saveScreenshot, copyScreenshot, mediaInfo, closeMediaInfo,
         nextAudioTrack, nextSubtitleTrack, audioDelayLater, audioDelayEarlier, audioDelayReset,

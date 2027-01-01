@@ -3,7 +3,7 @@ set -eu
 
 APP_EXECUTABLE="${1:-build/wam.exe}"
 WHISPER_EXECUTABLE="${2:-build/runtime/whisper-cli.exe}"
-MODEL="${3:-build/runtime/models/ggml-base.en.bin}"
+MODEL="${3:-build/runtime/models/ggml-base.bin}"
 PACKAGE_DIR="${4:-package}"
 FFMPEG_EXECUTABLE="$(command -v ffmpeg)"
 QML_SOURCE_DIR="${WAM_QML_SOURCE_DIR:-qml}"
@@ -104,7 +104,7 @@ done
 
 cp -f "$FFMPEG_EXECUTABLE" "$PACKAGE_DIR/tools/ffmpeg.exe"
 cp -f "$WHISPER_EXECUTABLE" "$PACKAGE_DIR/tools/whisper-cli.exe"
-cp -f "$MODEL" "$PACKAGE_DIR/models/ggml-base.en.bin"
+cp -f "$MODEL" "$PACKAGE_DIR/models/ggml-base.bin"
 cp -f README.md THIRD_PARTY_NOTICES.md "$PACKAGE_DIR/"
 cp -f packaging/windows/qt.conf "$PACKAGE_DIR/qt.conf"
 

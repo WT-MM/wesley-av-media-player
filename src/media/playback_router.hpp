@@ -95,12 +95,9 @@ struct TimeoutPolicy {
   // forever with a frozen position and no published failure.
   std::uint64_t seekTicks{0};
   // NativeStopping completes only when the session publishes Stopped, and that
-  // proof depends on the video output observing its terminal invalidation. On
-  // the Qt path that observation is produced by the render thread, so a window
-  // that has stopped compositing (occluded, offscreen, another Space) parks the
-  // replacement transaction forever while still showing the retired frame.
-  // Bounding it is what turns that silent park into a visible, recoverable
-  // failure. Expiry is consumed only through
+  // proof depends on the video output observing its terminal invalidation.
+  // Bounding it is what turns a silent park behind the retired frame into a
+  // visible, recoverable failure. Expiry is consumed only through
   // retireStoppingAfterSynchronousTeardown, never through advance(), because
   // releasing this state requires the caller to have destroyed the native graph
   // first.

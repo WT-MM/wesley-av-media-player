@@ -43,8 +43,11 @@ PlayQueueController::PlayQueueController(PlayerController &player,
                                          const AppSettings &settings,
                                          QObject *parent)
     : QObject(parent), player_(player), settings_(settings) {
-  // First connection, so QML reading `revision` on `changed` sees the new one.
-  connect(this, &PlayQueueController::changed, this, [this] { ++revision_; });
+  connect(&settings_, &AppSettings::atEndChosen, this, [this] {
+    chosen_repeat_.reset();
+    publish();
+  });
+  publish();
   connect(&player_, &PlayerController::sourceChanged, this,
           &PlayQueueController::followSource);
   connect(&player_, &PlayerController::endReached, this,
@@ -69,7 +72,16 @@ void PlayQueueController::setRepeatMode(int mode) {
   if (mode < 0 || mode > 2 || mode == repeatMode())
     return;
   provisional_ = false;
-  queue_.setRepeat(static_cast<::wam::RepeatMode>(mode));
+  chosen_repeat_ = static_cast<::wam::RepeatMode>(mode);
+  publish();
+}
+
+void PlayQueueController::publish() {
+  const bool loop = ::wam::atEnd(settings_.atEnd()) == ::wam::AtEnd::Loop &&
+                    !(explicit_ && queue_.size() > 1);
+  queue_.setRepeat(chosen_repeat_.value_or(loop ? ::wam::RepeatMode::One : ::wam::RepeatMode::Off));
+  player_.setRepeatsFile(queue_.repeat() == ::wam::RepeatMode::One);
+  ++revision_;
   emit changed();
 }
 
@@ -96,7 +108,7 @@ void PlayQueueController::followSource() {
     return;
   if (const int index = queue_.indexOf(entry); index >= 0) {
     queue_.jumpTo(index);
-    emit changed();
+    publish();
     return;
   }
   // A file from outside the queue becomes the queue; its folder follows.
@@ -105,7 +117,7 @@ void PlayQueueController::followSource() {
   dropped_subtitles_.clear();
   ++scan_generation_;
   queue_.replace({entry}, 0);
-  emit changed();
+  publish();
   if (source.isLocalFile() &&
       ::wam::isQueueableMediaName(QFileInfo(source.toLocalFile()).fileName().toStdString()))
     startScan(entry);
@@ -157,7 +169,7 @@ void PlayQueueController::adoptScan(quint64 generation, const std::string &path,
       index = static_cast<int>(i);
   const auto pending = std::exchange(eof_transport_revision_, {});
   queue_.replace(std::move(entries), index);
-  emit changed();
+  publish();
   if (pending == player_.transportRevision() && generation == scan_generation_ &&
       !player_.source().isEmpty() && entryFor(player_.source()) == path && canNext())
     finishEntry(player_.source());
@@ -168,7 +180,7 @@ void PlayQueueController::finishEntry(const QUrl &source) {
     return;
   const int target = queue_.endOfEntryIndex();
   if (target < 0) {
-    if (!explicit_ && scanning() && settings_.autoAdvance())
+    if (!explicit_ && scanning() && ::wam::atEnd(settings_.atEnd()) == ::wam::AtEnd::Next)
       eof_transport_revision_ = player_.transportRevision();
     return;
   }
@@ -178,7 +190,7 @@ void PlayQueueController::finishEntry(const QUrl &source) {
     return;
   }
   if (!explicit_ && queue_.repeat() == ::wam::RepeatMode::Off &&
-      !settings_.autoAdvance())
+      ::wam::atEnd(settings_.atEnd()) != ::wam::AtEnd::Next)
     return;
   playIndex(target);
 }
@@ -186,7 +198,7 @@ void PlayQueueController::finishEntry(const QUrl &source) {
 bool PlayQueueController::playIndex(int index) {
   if (!queue_.jumpTo(index))
     return false;
-  emit changed();
+  publish();
   // The current index moves first, so a file that fails to open is still
   // the one Next File moves on from.
   return openCurrent();
@@ -297,7 +309,7 @@ void PlayQueueController::edited() {
   provisional_ = false;
   explicit_ = true;
   ++scan_generation_;
-  emit changed();
+  publish();
 }
 
 bool PlayQueueController::move(int from, int to) {
@@ -378,7 +390,7 @@ void PlayQueueController::addFolder(const QUrl &folder) {
   folders_.push_back(QFileInfo(folder.toLocalFile()).filesystemAbsoluteFilePath());
   if (folders_.size() == 1)
     listNextFolder();
-  emit changed();
+  publish();
 }
 
 void PlayQueueController::cancelFolderAdds() {
@@ -403,7 +415,7 @@ void PlayQueueController::listNextFolder() {
         if (!folders_.empty())
           listNextFolder();
         appendEntries(std::move(entries));
-        emit changed();
+        publish();
       });
 }
 
@@ -414,7 +426,7 @@ void PlayQueueController::restore(std::vector<std::string> entries, int current)
   queue_.replace(std::move(entries), current);
   explicit_ = true;
   ++scan_generation_;
-  emit changed();
+  publish();
   emit restored();
 }
 

@@ -36,3 +36,18 @@ else()
   add_library(wam_caption_runtime STATIC "${PROJECT_SOURCE_DIR}/src/wamkit/caption_stub.cpp")
 endif()
 message(STATUS "Apple SpeechAnalyzer caption backend: ${WAM_HAS_SPEECH_ANALYZER}")
+
+# Apple Translation is in the same SDK. A library of its own, opened when
+# something is first translated (src/translation/wam_translation.h); the app
+# ships it in Contents/Frameworks (cmake/WamApp.cmake).
+if(WAM_HAS_SPEECH_ANALYZER)
+  set(WAM_TRANSLATION_LIBRARY "${CMAKE_BINARY_DIR}/libwam-translation.dylib")
+  add_custom_command(OUTPUT "${WAM_TRANSLATION_LIBRARY}"
+    COMMAND "${WAM_CAPTION_SWIFTC}" -parse-as-library -O -emit-library
+      -module-name WAMTranslation -target "${CMAKE_SYSTEM_PROCESSOR}-apple-macos${CMAKE_OSX_DEPLOYMENT_TARGET}"
+      -sdk "${WAM_CAPTION_SDK}" -module-cache-path "${CMAKE_BINARY_DIR}/caption-swift-cache"
+      -Xlinker -install_name -Xlinker "@rpath/libwam-translation.dylib"
+      "${PROJECT_SOURCE_DIR}/src/translation/apple_translation.swift" -o "${WAM_TRANSLATION_LIBRARY}"
+    DEPENDS "${PROJECT_SOURCE_DIR}/src/translation/apple_translation.swift")
+  add_custom_target(wam_translation DEPENDS "${WAM_TRANSLATION_LIBRARY}")
+endif()

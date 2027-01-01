@@ -1,6 +1,7 @@
 #include "native_late_display_trace.hpp"
 #include "platform/macos/native_primitives.hpp"
 #include "native_layer_host_view.hpp"
+#include "native_presentation_admission.hpp"
 #include "video_quarter_turn.hpp"
 
 #import <AVFoundation/AVFoundation.h>
@@ -99,7 +100,10 @@ void applyVividBoostToLayer(CALayer* layer, double boost) noexcept {
   // dictionary only silences bounds/position/contents/sublayers.
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  if (!(std::isfinite(boost)) || boost < kVividBoostOffThreshold) {
+  // Before macOS 14 there is no extended-range opt-in, so a boost would only
+  // clip to white.
+  if (!(std::isfinite(boost)) || boost < kVividBoostOffThreshold ||
+      nativeLayerPredatesMacOS14()) {
     layer.filters = nil;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -627,9 +631,9 @@ std::shared_ptr<NativeLayerHostView> NativeLayerHostView::create(
 
     // The whole route depends on this one ordering fact, and AppKit is free to
     // decline a requested position (NSThemeFrame manages its own children), so
-    // it is asserted rather than assumed. Failing here falls back to the GL
-    // route, which is correct-but-slower -- strictly better than shipping a
-    // window whose chrome is invisible.
+    // it is asserted rather than assumed. Failing here sends the file to
+    // the compatibility engine -- strictly better than shipping a window whose
+    // chrome is invisible.
     const NSUInteger hostIndex = [siblingParent.subviews indexOfObject:hostView];
     const NSUInteger qtIndex = [siblingParent.subviews indexOfObject:sibling];
     if (hostIndex == NSNotFound || qtIndex == NSNotFound ||

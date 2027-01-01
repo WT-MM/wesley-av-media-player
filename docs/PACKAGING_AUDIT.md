@@ -198,16 +198,17 @@ find "$APP/Contents/Resources" -mindepth 1 -maxdepth 2 -print0 |
    current model. It would save 84.2 MiB and project the bundle near 265.4 MiB.
    Switch only after measuring caption word error rate and latency on WAM's
    speech corpus.
-2. **Remove duplicate QML plugin copies.** The 31 byte-identical root copies
-   cost 12.85 MiB. Prove that `Resources/qml` remains the only loaded module
-   path with launch, dialog, caption, editor, and clean-machine tests before
-   pruning.
-3. **Deploy one intentional Qt Quick Controls style.** WAM customizes its
-   controls but currently ships Basic, Fusion, Imagine, Material, Universal,
-   Fluent, macOS, and iOS style payloads. Excluding unused styles and unused
-   QtPdf/image, VirtualKeyboard, FolderListModel, Effects, and Shapes modules
-   has a gross opportunity of roughly 35 MiB including duplicates. Re-run QML
-   import, accessibility, native-dialog, and packaging tests after each cut.
+2. **Done: ship only the Qt WAM loads, for one processor.** The bundler keeps
+   the QML modules `qml/` imports, the few Qt imports without declaring
+   them, two plugins, and what that code links, then thins every image to the
+   executable's architectures. With the pinned Qt this took 93 MB off the
+   app (72 MB of it x86_64) and 33 MB off the ZIP. Driving every window, menu
+   item, sheet, theme and error path of the full app loaded nothing that is
+   now missing except the image-format plugins, which Qt loads only to list
+   them; all its own images are PNG, which QtGui reads itself.
+3. **QtWidgets (6 MB) ships only because Qt.labs.platform links it.** Qt Quick
+   Controls has native menus since Qt 6.8; moving the menu bar there would
+   drop it.
 4. **Build a purpose-specific FFmpeg/libmpv closure.** The current development
    FFmpeg enables GPL, SVT-AV1 encoding, x264, x265, VMAF, vpx, and broad device
    support. Keep the measured software decode fallbacks needed for format

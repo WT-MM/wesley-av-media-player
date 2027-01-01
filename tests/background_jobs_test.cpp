@@ -2,11 +2,14 @@
 // into its own runtime/ directory as the fake FFmpeg and whisper-cli, and the
 // Apple Speech C API faked below so no real speech engine is ever asked.
 #include "fakes/mpv_runtime/injected_mpv_runtime.hpp"
+#include "qt/app_settings.hpp"
 #include "qt/audio_tracks.hpp"
 #include "qt/caption_download_prompt.hpp"
 #include "qt/mpv_video_item.hpp"
 #include "qt/player_controller.hpp"
+#include "qt/subtitle_sources.hpp"
 #include "support/expect.hpp"
+#include "support/indexed_film.hpp"
 #include "support/player_controller_access.hpp"
 #include "support/process_wait.hpp"
 #include "wamkit/include/WAMKit/WAMCaption.h"
@@ -18,6 +21,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <clocale>
 #include <cstdlib>
@@ -25,7 +29,9 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -109,8 +115,15 @@ int fakeTool(int argc, char **argv) {
           writeFile(std::getenv(kRelease) + std::string(name), argv[i + 1]);
     return 0;
   }
+  if (std::string(argv[argc - 1]) == "-dl") {
+    std::cerr << "whisper_full_with_state: auto-detected language: ru (p = 0.981536)\n";
+    return 0;
+  }
   if (!waitForFile(std::getenv(kRelease), 30s))
     return 1;
+  for (int i = 1; i + 1 < argc; ++i)
+    if (std::string(argv[i]) == "-l")
+      writeFile(std::getenv(kRelease) + std::string(".language"), argv[i + 1]);
   for (int i = 1; i + 1 < argc; ++i)
     if (std::string(argv[i]) == "-of")
       writeFile(std::string(argv[i + 1]) + ".srt",
@@ -182,13 +195,13 @@ void mediaChange() {
 // The queue goes on to the next file while the save dialog is open.
 void mediaChangeBeforeSaving() {
   Scene scene;
-  Access::setActiveAudioTrack(scene.controller, 2, "Spanish");
+  Access::setActiveAudioTrack(scene.controller, 2, "es");
   scene.controller.generateCaptions();
   Access::setSource(scene.controller, url(scene.second));
-  Access::setActiveAudioTrack(scene.controller, 0, "English");
+  Access::setActiveAudioTrack(scene.controller, 0, "en");
   scene.startCaptions(scene.root / "first.srt");
-  expect(scene.controller.lastNotice().contains("Spanish"), "the warning is about that file's speech");
   scene.finishCaptions();
+  expect(readFile(scene.release.string() + ".language") == "es", "captions are in that file's language");
   expect(readFile(scene.release.string() + ".input") == scene.first.string() &&
              readFile(scene.release.string() + ".map") == "0:a:2",
          "captions are made of the file and track the dialog asked about");
@@ -216,20 +229,208 @@ void audioTrack() {
          "captions are made from the audio track that is playing");
 }
 
-// Both engines here only know English.
-void otherLanguages() {
-  const auto notice = [](const char *tag) {
+// The audio track's own tag is the language the captioner is told; the fake
+// hears Russian in a track that has none.
+void spokenLanguage() {
+  struct Case { const char *tag, *chosen, *asked, *label; };
+  for (const auto &[tag, chosen, asked, label] :
+       {Case{"spa", nullptr, "es", "Spanish captions"}, Case{"nob", nullptr, "no", "Norwegian captions"},
+        Case{"und", nullptr, "ru", "Russian captions"}, Case{"", nullptr, "ru", "Russian captions"},
+        Case{"eng", "de", "de", "German captions"}, Case{"eng", "", "ru", "Russian captions"}}) {
     Scene scene;
-    Access::setActiveAudioTrack(scene.controller, 0, wam::qt::languageFromTag(QString::fromLatin1(tag)));
+    auto &controller = scene.controller;
+    Access::setActiveAudioTrack(controller, 0, wam::qt::captionLanguageFromTag(QString::fromLatin1(tag)));
+    if (chosen)
+      controller.setCaptionLanguage(QString::fromLatin1(chosen));
     scene.startCaptions(scene.root / "first.srt");
-    const QString shown = scene.controller.lastNotice();
     scene.finishCaptions();
-    return shown;
+    expect(readFile(scene.release.string() + ".language") == asked, "the captioner is told the language");
+    expect(pump([&] { return controller.captionTrackCommitted(); }), "captions were not attached");
+    expect(controller.subtitleTracks().value(0).toMap()["label"] == label &&
+               controller.subtitleTracks().value(0).toMap()["language"] == asked,
+           "the track names its language");
+    expect(controller.detectedCaptionLanguage() == (std::string(asked) == "ru" ? "ru" : ""),
+           "a language that was listened for is shown");
+    Access::setActiveAudioTrack(controller, 1, "fr");
+    expect(controller.captionLanguage() == "fr" && controller.detectedCaptionLanguage().isEmpty(),
+           "another audio track starts from its own tag");
+  }
+}
+
+struct FakeTranslator final : wam::Translator {
+  // Holds a batch back until a test lets it go.
+  std::atomic<bool> held{false};
+  Readiness readiness(const std::string &, const std::string &) override { return Readiness::Ready; }
+  std::string identify(const std::string &) override { return "es"; }
+  Result translate(const std::vector<std::string> &texts, const std::string &from, const std::string &to,
+                   const wam::detail::CancellationFlag &cancellation) override {
+    while (held && !cancellation.requested())
+      std::this_thread::sleep_for(2ms);
+    Result result;
+    for (const auto &text : texts)
+      result.texts.push_back(from + ">" + to + " " + text);
+    return result;
+  }
+};
+
+QString label(const wam::qt::PlayerController &controller, int index) {
+  return controller.subtitleTracks().value(index).toMap()["label"].toString();
+}
+int trackId(const wam::qt::PlayerController &controller, int index) {
+  return controller.subtitleTracks().value(index).toMap()["id"].toInt();
+}
+
+// Captions and their translation become two tracks and two files, and the next
+// open finds both.
+void translatedCaptions() {
+  Scene scene;
+  auto &controller = scene.controller;
+  wam::StateStore store(scene.root / "state.tsv");
+  wam::qt::AppSettings settings(store);
+  controller.bindSettings(settings);
+  Access::setTranslator(controller, std::make_shared<FakeTranslator>());
+  Access::setActiveAudioTrack(controller, 0, "es");
+  expect(controller.captionTranslation().isEmpty(), "nothing is translated unasked");
+  settings.setCaptionTranslation("de");
+  expect(controller.captionTranslation() == "de" && controller.captionTranslationNote().isEmpty(), "the choice is kept");
+  scene.startCaptions(scene.root / "first.srt");
+  scene.finishCaptions();
+  expect(pump([&] { return controller.subtitleTracks().size() == 2; }), "captions and translation are tracks");
+  expect(label(controller, 0) == "Spanish captions" && label(controller, 1) == "German, translated from Spanish",
+         "named for what they are");
+  expect(controller.activeSubtitleTrack() == trackId(controller, 1), "and the translation shows");
+  expect(readFile(scene.root / "first.de.srt").find("es>de Hello from WAM") != std::string::npos, "it is saved");
+  const auto sidecars = wam::qt::SubtitleSources::findSidecars(scene.first);
+  expect(sidecars.size() == 2 && sidecars[0].filename() == "first.srt" && sidecars[1].filename() == "first.de.srt",
+         "the next open finds both");
+  expect(controller.fileMemory().subtitle_file == "first.de.srt", "and shows the translation again");
+
+  // The save dialog was about this file, whatever plays by the time it closes.
+  controller.generateCaptions();
+  Access::setSource(controller, url(scene.second));
+  Access::setActiveAudioTrack(controller, 0, "de");
+  controller.generateCaptionsTo(url(scene.root / "later.srt"));
+  expect(pump([&] { return !controller.captioning(); }) && fs::exists(scene.root / "later.de.srt"),
+         "the translation is of the file the dialog asked about");
+
+  // What is offered follows the speech and the system.
+  Access::setActiveAudioTrack(controller, 1, "sw");
+  const auto offered = [&] {
+    QStringList codes;
+    for (const auto &each : controller.captionTranslations())
+      codes << each.toMap()["code"].toString();
+    return codes;
   };
-  for (const char *tag : {"spa", "es-MX", "es"})
-    expect(notice(tag).contains("Spanish"), "speech marked as another language gets a warning");
-  for (const char *tag : {"eng", "en-US", "und", "mul", ""})
-    expect(notice(tag).isEmpty(), "English or unmarked speech gets none");
+  expect(offered() == QStringList({"", "en"}) && controller.captionTranslationNote().contains("Swahili") &&
+             controller.captionTranslation().isEmpty(), "Swahili only goes into English, and that is said");
+  Access::setActiveAudioTrack(controller, 1, "de");
+  expect(!offered().contains("de") && offered().size() > 10, "German is not offered for German");
+  Access::setTranslator(controller, nullptr);
+  expect(offered() == QStringList({"", "en"}) && !controller.captionTranslationNote().isEmpty(),
+         "without Apple Translation there is English");
+  Access::setActiveAudioTrack(controller, 1, "en");
+  expect(offered() == QStringList({""}) && !controller.captionTranslationNote().isEmpty(), "and nothing for English speech");
+}
+
+// Subtitles that exist become a track in another language, and nothing else.
+void translatedSubtitles() {
+  using Cues = std::vector<wam::media::subtitles::Cue>;
+  Scene scene;
+  auto &controller = scene.controller;
+  const auto fake = std::make_shared<FakeTranslator>();
+  expect(!controller.translationObstacle().isEmpty(), "a system without Translation says so");
+  Access::setTranslator(controller, fake);
+  auto &tracks = Access::subtitles(controller);
+  const auto none = controller.translationObstacle();
+  expect(!none.isEmpty(), "there is nothing to translate yet");
+  const int original = tracks.updateGenerated(900, scene.root / "first.es.srt", "Dialogue", "spa",
+      std::make_shared<const Cues>(Cues{{0, 2'000'000'000, "Hola."}}));
+  controller.selectSubtitleTrack(original);
+  expect(controller.translationObstacle().isEmpty(), "text can be translated");
+  const auto files = [&] { return std::distance(fs::directory_iterator(scene.root), fs::directory_iterator{}); };
+  const auto before = files();
+  const auto translate = [&] {
+    controller.translateSubtitles("de");
+    expect(pump([&] { return !controller.captioning(); }), "the translation did not end");
+  };
+  translate();
+  expect(controller.subtitleTracks().size() == 2 && label(controller, 1) == "German, translated from Spanish" &&
+             controller.activeSubtitleTrack() == trackId(controller, 1) && controller.subtitleText() == "es>de Hola.",
+         "the translation is a track, and shows");
+  expect(files() == before, "no file is written");
+  expect(controller.fileMemory().subtitle_file == "first.es.srt", "the next open shows what it was made from");
+  controller.selectSubtitleTrack(original);
+  translate();
+  expect(controller.subtitleTracks().size() == 2 && controller.activeSubtitleTrack() == trackId(controller, 1),
+         "asked again, the same translation shows");
+
+  // A cancel takes the unfinished track away and puts the original back.
+  controller.selectSubtitleTrack(original);
+  fake->held = true;
+  controller.translateSubtitles("fr");
+  expect(controller.captioning() && controller.translatingSubtitles() && !controller.translationObstacle().isEmpty(),
+         "a translation is a job like captioning");
+  controller.cancelCaptioning();
+  expect(pump([&] { return !controller.captioning(); }), "a cancelled translation did not end");
+  expect(controller.subtitleTracks().size() == 2 && controller.activeSubtitleTrack() == original &&
+             controller.lastError().isEmpty(), "a cancel leaves things as they were");
+
+  // Another file ends it: its result would belong to nothing.
+  controller.translateSubtitles("fr");
+  Access::setSource(controller, url(scene.second));
+  expect(pump([&] { return !controller.captioning(); }), "a translation outlived its file");
+  expect(controller.subtitleTracks().isEmpty(), "and left a track on the next one");
+  fake->held = false;
+
+  // Pictures and live captions have no text to give.
+  wam::qt::SubtitleSources::Source bitmap;
+  bitmap.bitmapCodec = wam::media::subtitles::BitmapCodec::HdmvPgs;
+  tracks.setEmbeddedTracks({bitmap});
+  tracks.setActiveId(1);
+  const auto pictures = controller.translationObstacle();
+  wam::qt::SubtitleSources::Source live;
+  live.closedCaptions = true;
+  tracks.setEmbeddedTracks({live});
+  const auto closed = controller.translationObstacle();
+  expect(pictures.contains("pictures") && closed.contains("Closed captions"), "why not is said");
+  controller.translateSubtitles("de");
+  expect(!controller.captioning() && controller.lastNotice().startsWith(closed), "and nothing is started");
+}
+
+// A film's own track shows its first captions before the rest is read. Asked
+// for then, a translation is still of the whole track.
+void translatedWhileReading() {
+  Scene scene;
+  auto &controller = scene.controller;
+  Access::setTranslator(controller, std::make_shared<FakeTranslator>());
+  const auto film = indexedFilm({.named = [](std::size_t caption) { return caption % 3 != 1; },
+                                 .count = {},
+                                 .payload = [](std::size_t caption) {
+                                   const auto text = "Hola " + std::to_string(caption) + "."; // a sentence each
+                                   const auto bytes = std::as_bytes(std::span(text));
+                                   return Bytes(bytes.begin(), bytes.end());
+                                 }});
+  writeFile(scene.first, std::string(reinterpret_cast<const char *>(film.data()), film.size()));
+  wam::qt::SubtitleSources::Source source;
+  source.matroskaTrack = 2;
+  source.codec = wam::media::subtitles::TextCodec::SubRip;
+  source.filePath = scene.first;
+  source.language = "spa";
+  auto &tracks = Access::subtitles(controller);
+  tracks.setEmbeddedTracks({source});
+  bool asked = false, reading = false;
+  QObject::connect(&tracks, &wam::qt::SubtitleSources::cuesChanged, [&] {
+    if (!tracks.hasCues() || std::exchange(asked, true))
+      return;
+    reading = tracks.loading() && tracks.textAt(6.2) == "Hola 3."; // 4 is not in the index
+    controller.translateSubtitles("de");
+  });
+  controller.selectSubtitleTrack(tracks.sources().front().id);
+  expect(pump([&] { return asked && !tracks.loading() && !controller.captioning(); }), "the translation did not end");
+  const auto *made = tracks.find(controller.activeSubtitleTrack());
+  expect(reading && made && made->generatedCues && made->generatedCues->size() == kFilmCaptions &&
+             made->generatedCues->at(4).text == "es>de Hola 4.",
+         "a track still being read is translated in full");
 }
 
 // The percentage is of the file being made: 6 seconds of the source at 2x are
@@ -319,7 +520,7 @@ int main(int argc, char **argv) {
   fs::create_directories(runtime / "models");
   for (const char *name : {"ffmpeg", "whisper-cli"})
     fs::copy_file(self, runtime / name, fs::copy_options::overwrite_existing);
-  writeFile(runtime / "models/ggml-base.en.bin", "model");
+  writeFile(runtime / "models/ggml-base.bin", "model");
 
   QGuiApplication app(argc, argv);
   std::setlocale(LC_NUMERIC, "C");
@@ -327,7 +528,10 @@ int main(int argc, char **argv) {
   mediaChangeBeforeSaving();
   sourceEndsEarly();
   audioTrack();
-  otherLanguages();
+  spokenLanguage();
+  translatedCaptions();
+  translatedSubtitles();
+  translatedWhileReading();
   destinationTakenMeanwhile();
   exportProgress();
 #ifdef __APPLE__

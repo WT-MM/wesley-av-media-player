@@ -2,6 +2,7 @@
 #include "media/subtitle_pgs.hpp"
 #include "media/subtitle_vobsub.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -510,21 +511,43 @@ void testPgsEpochs() {
   }
 }
 
-void testPgsEpochIsBounded() {
-  // An epoch of a thousand objects: the newest are there, and not all of them.
-  pgs::Decoder decoder;
-  expect(decoder.apply(pgsShowBlock()), "the first object");
-  const auto show = [](std::uint16_t object, bool define) {
-    std::vector<std::uint8_t> block;
-    appendSegment(block, 0x16, pcsPayload(100, 50, 0, 0x00, 0, true, object, false, 5, 7));
-    if (define) appendSegment(block, 0x15, odsPayload(object, 2, 2, rle2x2Colour1()));
-    return block;
-  };
-  for (std::uint16_t object = 1; object <= 1000; ++object) {
-    expect(decoder.apply(show(object, true)) && !decoder.picture().parts.empty(), "every new object is shown");
+// A composition of one object of the running epoch, and the object if `rle` is
+// given, in as many segments as it takes.
+std::vector<std::uint8_t> pgsObject(std::uint16_t id, const std::vector<std::uint8_t>& rle) {
+  constexpr std::size_t kPart = 60'000;
+  std::vector<std::uint8_t> block;
+  appendSegment(block, 0x16, pcsPayload(100, 50, 0, 0x00, 0, true, id, false, 5, 7));
+  for (std::size_t at = 0; at < rle.size(); at += kPart) {
+    const auto begin = rle.begin() + static_cast<std::ptrdiff_t>(at);
+    const std::size_t size = std::min(kPart, rle.size() - at);
+    auto payload = odsPayload(id, 2, 2, {begin, begin + static_cast<std::ptrdiff_t>(size)},
+                              static_cast<std::uint8_t>((at == 0 ? 0x80 : 0) | (at + size == rle.size() ? 0x40 : 0)));
+    if (at == 0) {
+      const std::size_t whole = rle.size() + 4;
+      for (int i = 0; i < 3; ++i) payload[4 + i] = static_cast<std::uint8_t>(whole >> (16 - 8 * i));
+    }
+    appendSegment(block, 0x15, payload);
   }
-  expect(decoder.apply(show(990, false)) && !decoder.picture().parts.empty(), "a recent object is still there");
-  expect(decoder.apply(show(1, false)) && decoder.picture().parts.empty(), "an old one is forgotten");
+  return block;
+}
+
+void testPgsEpochIsBounded() {
+  // Objects that are never replaced were kept until the next epoch, which a
+  // hostile track never begins: 335 KB of it took 290 MB. The newest are kept,
+  // so that a muxer that never begins one either has all its captions.
+  for (const std::size_t bytes : {std::size_t{8}, std::size_t{1'000'000}}) {
+    std::vector<std::uint8_t> rle = rle2x2Colour1();
+    rle.resize(bytes);
+    const int count = bytes == 8 ? 1'000 : 30;
+    pgs::Decoder decoder;
+    expect(decoder.apply(pgsShowBlock()), "the first object");
+    for (int i = 1; i <= count; ++i)
+      expect(decoder.apply(pgsObject(static_cast<std::uint16_t>(i), rle)) && !decoder.picture().parts.empty(),
+             "every new object of an endless epoch is shown");
+    expect(decoder.apply(pgsObject(static_cast<std::uint16_t>(count - 5), {})) && !decoder.picture().parts.empty(),
+           "a recent object is still there");
+    expect(decoder.apply(pgsObject(1, {})) && decoder.picture().parts.empty(), "an object from long ago is forgotten");
+  }
 
   // A set that names 255 objects of 4096x2160 would take seconds to draw.
   std::vector<std::uint8_t> composition = pcsPayload(4096, 2160, 0, 0x80, 0, true, 0, false, 0, 0);
@@ -536,6 +559,7 @@ void testPgsEpochIsBounded() {
   appendSegment(block, 0x16, composition);
   appendSegment(block, 0x14, pdsPayload(0));
   appendSegment(block, 0x15, odsPayload(0, 4096, 2160, rle));
+  pgs::Decoder decoder;
   expect(decoder.apply(block), "the hostile set parses");
   expectEqual<std::size_t>(decoder.picture().parts.size(), 2, "two full screens are drawn and no more");
 }

@@ -94,26 +94,36 @@ int main() {
     wam::media::AacPacketTimeline piecewise(48000);
     for (const auto [pts,duration] : {std::pair{0,1024}, {1024,1}, {1025,307}, {1332,2764}, {4096,1024}})
       expect(piecewise.append({pts,48000},{duration,48000}), "declared overlaps and gap re-anchor exactly");
-    expect(piecewise.finish() && piecewise.packets()[1].duration == 1 &&
-        piecewise.packets()[2].duration == 307 && piecewise.packets()[3].duration == 2764,
+    expect(piecewise.finish() && piecewise.packet(1).duration == 1 &&
+        piecewise.packet(2).duration == 307 && piecewise.packet(3).duration == 2764,
         "piecewise proof retains trim and silence extents");
     wam::media::AacPacketTimeline drift(48000);
     for (int i=0;i<=256;++i)
       expect(drift.append({i*1025,48000},{1025,48000}), "one-tick jitter remains within segment bound");
     expect(drift.append({257*1025,48000},{1025,48000}), "cumulative drift re-anchors beyond bound");
-    expect(drift.packets()[255].duration == 1024 && drift.packets()[256].duration == 1281,
+    expect(drift.packet(255).duration == 1024 && drift.packet(256).duration == 1281,
            "one edit accounts for the entire cumulative drift");
     wam::media::AacPacketTimeline jitter(44100);
     for (int i=0;i<1000;++i)
       expect(jitter.append({i*1024+(i%2 ? -10 : 0),44100},{i%2 ? 1034 : 1014,44100}),
              "alternating jitter is admitted");
-    for (const auto& packet : jitter.packets())
-      expect(packet.duration == 1024, "jitter never trims or inserts silence");
+    for (std::size_t i=0;i<jitter.size();++i)
+      expect(jitter.packet(i).duration == 1024, "jitter never trims or inserts silence");
+    // Three hours of 48 kHz AAC, stamped in milliseconds as FLV does.
+    wam::media::AacPacketTimeline film(48000);
+    for (std::int64_t i=0;i<506250;++i)
+      film.append({i*1024*1000/48000,1000},{1024,48000});
+    expect(film.finish() && film.size()==506250 && film.runCount()==1,
+           "a long track without edits is one run, whatever its timescale");
+    expect(film.packet(506249).start==506249LL*1024 && film.find({506249LL*1024*1000/48000,1000})==506249,
+           "and its last packet is where the container stamps it");
+    expect(!film.find({506249LL*1024*1000/48000+8,1000}) && !film.find({506250LL*1024*1000/48000,1000}),
+           "a stamp between packets or past the end names none");
     wam::media::AacPacketTimeline spanning(48000);
     for (const auto [pts,duration] : {std::pair{0,911}, {911,1}, {912,1024}})
       expect(spanning.append({pts,48000},{duration,48000}), "overlap spanning projected packet tails");
-    expect(spanning.packets()[0].duration == 911 && spanning.packets()[1].duration == 1 &&
-           spanning.packets()[2].start == 912, "single shift trims exactly 1136 frames across two AUs");
+    expect(spanning.packet(0).duration == 911 && spanning.packet(1).duration == 1 &&
+           spanning.packet(2).start == 912, "single shift trims exactly 1136 frames across two AUs");
     wam::media::AacPacketTimeline fractional(48000);
     expect(fractional.append({0,48000},{1,48000}), "short first packet");
     expect(!fractional.append({1,96000},{1024,48000}), "fractional-frame segment anchor refuses");

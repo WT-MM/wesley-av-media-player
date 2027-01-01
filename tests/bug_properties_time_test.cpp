@@ -218,7 +218,7 @@ void boundedAacJitterIsOneContiguousTimeline() {
       return false;
     }
     for (int i = 0; i < count; ++i) {
-      const auto& packet = timeline.packets()[static_cast<std::size_t>(i)];
+      const auto packet = timeline.packet(static_cast<std::size_t>(i));
       if (packet.start != origin + 1024 * i || packet.duration != 1024) {
         describe << "; packet " << i << " at " << packet.start << "+"
                  << packet.duration;
@@ -267,7 +267,8 @@ void acceptedAacTimelinesTile() {
     if (!timeline.finish(false)) {
       return true;
     }
-    const auto& packets = timeline.packets();
+    std::vector<AacPacketTimeline::Packet> packets;
+    for (std::size_t i = 0; i < timeline.size(); ++i) packets.push_back(timeline.packet(i));
     for (std::size_t i = 0; i < packets.size(); ++i) {
       if (packets[i].duration <= 0 ||
           (i + 1 < packets.size() &&

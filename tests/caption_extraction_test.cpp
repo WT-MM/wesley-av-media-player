@@ -68,6 +68,7 @@ struct Fixture {
     request.output_srt = root / output;
     request.tools = {ffmpeg, root / "fake-whisper", root / "model.bin"};
     request.options.prefer_apple = false;
+    request.options.language = "en";
     return request;
   }
 
@@ -245,6 +246,29 @@ void longJob(const Fixture &fixture) {
 
 } // namespace
 
+// The text of a subtitle track only mpv plays, counted as mpv lists them.
+void subtitleStreams(const Fixture &fixture) {
+  writeFile(fixture.root / "one.srt", "1\n00:00:00,000 --> 00:00:01,000\nUno\n\n");
+  writeFile(fixture.root / "two.srt", "1\n00:00:00,500 --> 00:00:01,000\nDos\n\n");
+  fixture.generate({"-f", "lavfi", "-i", "anullsrc=d=1", "-i", (fixture.root / "one.srt").string(), "-i",
+                    (fixture.root / "two.srt").string(), "-map", "0", "-map", "1", "-map", "2", "-c:s", "ass"},
+                   "two.mkv");
+  const wam::detail::CancellationFlag running;
+  const auto text = wam::readSubtitleStream(fixture.root / "two.mkv", 1, running);
+  expect(text.find("00:00:00,500 --> 00:00:01,000") != std::string::npos && text.find("Dos") != std::string::npos &&
+             text.find("Uno") == std::string::npos, "the second track's text, with its times: " + text);
+  std::string error;
+  try {
+    static_cast<void>(wam::readSubtitleStream(fixture.root / "two.mkv", 2, running));
+  } catch (const std::exception &exception) {
+    error = exception.what();
+  }
+  expect(!error.empty(), "a track that is not there is an error");
+  wam::detail::CancellationFlag stopped;
+  stopped.request();
+  expect(wam::readSubtitleStream(fixture.root / "two.mkv", 1, stopped).empty(), "a cancel ends it");
+}
+
 int main(int argc, char **argv) {
   if (fs::path(argv[0]).filename() == "fake-whisper")
     return fakeWhisper(argc, argv);
@@ -264,6 +288,7 @@ int main(int argc, char **argv) {
   audioTimeline(fixture);
   chosenAudioTrack(fixture);
   noAudioTrack(fixture);
+  subtitleStreams(fixture);
   longJob(fixture);
 
   fs::remove_all(fixture.root);

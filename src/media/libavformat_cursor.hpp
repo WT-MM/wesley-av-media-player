@@ -1,9 +1,12 @@
 #pragma once
 #include "media/byte_source.hpp"
+#include "media/fragmented_mp4.hpp"
 #include "media/native_media_source.hpp"
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <span>
+#include <vector>
 
 namespace wam::media {
 // One owner worker calls every method except cancellation. The packet view
@@ -18,10 +21,28 @@ public:
     unsigned stream{};
     MediaTime pts{}, dts{}, duration{};
     std::span<const std::byte> bytes{};
+    // Of the whole packet: a scan of fragment tables delivers no bytes.
+    std::size_t size{};
     bool key{}, corrupt{};
     std::uint32_t skipStart{}, skipEnd{};
   };
   FileIdentity identity() const noexcept;
+  // What a scan of a fragmented MP4's tables leaves for later cursors, which
+  // then need neither libavformat nor an index of every sample.
+  struct Fragments {
+    struct Lane {
+      unsigned stream{};
+      fmp4::Track track{};
+      // From the container's times to libavformat's, which apply the edit list.
+      std::int64_t decodeShift{}, presentationShift{};
+      std::uint32_t skipStart{};
+      bool audio{};
+      std::uint32_t largestSample{};
+      std::vector<fmp4::FragmentStart> starts;
+    };
+    std::uint64_t extent{};
+    std::vector<Lane> lanes;
+  };
   struct Stream {
     int codecId{};
     int containerTrackId{};
@@ -44,13 +65,30 @@ public:
   LibavformatCursor &operator=(const LibavformatCursor &) = delete;
   static bool requiresExactDemuxTimeline(const std::filesystem::path &, CancellationToken);
   // refusal, when given, receives the typed class of a refusal that has one.
+  // With `tables`, a fragmented MP4 that fmp4::Walk can read is scanned by it.
   bool open(const std::filesystem::path &, CancellationToken, std::string &error,
-            MediaRefusalClass *refusal = nullptr);
+            MediaRefusalClass *refusal = nullptr, bool tables = false);
+  // Plays one stream of a scanned file. `fragments` must outlive the cursor, and
+  // say nothing of a file whose identity() is another.
+  bool open(const std::filesystem::path &, CancellationToken, const Fragments &fragments,
+            unsigned stream, std::string &error);
   bool open(const std::filesystem::path &,
             const std::atomic<bool> &cancellation, std::string &error,
             MediaRefusalClass *refusal = nullptr);
   Read read(Packet &, std::string &error);
   bool seek(unsigned stream, MediaTime target, std::string &error);
+  // Ends the delivery of every other stream. Their packets are then skipped by
+  // size, unread, where the container allows it.
+  void keepOnly(unsigned stream, std::optional<unsigned> other = {}) noexcept;
+  // keepOnly for reading the file once from its start to its end.
+  void beginScan(unsigned stream, std::optional<unsigned> other);
+  // The bytes of the packet just read, if the scan has not delivered them.
+  bool load(Packet &, std::string &error);
+  // A scan met something in the tables that only libavformat can judge: open
+  // again without `tables`.
+  bool needsLibavformat() const noexcept;
+  // After a scan of the tables to the end; null after any other.
+  std::unique_ptr<const Fragments> takeFragments();
   unsigned streamCount() const noexcept;
   Stream stream(unsigned) const noexcept;
   const char *codecName(unsigned) const noexcept;
@@ -59,6 +97,7 @@ public:
   const char *formatName() const noexcept;
 
 private:
+  Read readTables(Packet &, std::string &error);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

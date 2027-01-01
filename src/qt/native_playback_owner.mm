@@ -2,7 +2,6 @@
 #include "native_playback_owner.hpp"
 
 #include "mpv_video_item.hpp"
-#include "macos/qt_gl_video_item.hpp"
 #include "native_benchmark_telemetry.hpp"
 #include "native_playback_metrics.hpp"
 #include "native_media_session_adapter.hpp"
@@ -138,11 +137,6 @@ NativePlaybackOwner::commitSeek(double targetSeconds, std::uint64_t gesture,
       ::wam::media::exactNonnegativeMediaTime(targetSeconds)
           .value_or(::wam::media::MediaTime{}),
       gesture, request, paused);
-}
-
-bool NativePlaybackOwner::presentsOutsideScene() const noexcept {
-  return ::wam::macos::NativeEmbeddingSupport::layerActive() &&
-         nativeOwnsTransport();
 }
 
 void NativePlaybackOwner::noteFallbackSeek(bool submitted) noexcept {
@@ -435,15 +429,12 @@ NativePlaybackOwner::preparationFor(native_protocol::SourceKey sourceKey) {
   return Preparation{record->localPath, *record->initialPosition,
       macos::NativeMediaSessionPresentationFactory{this, &NativePlaybackOwner::createPresentation},
       controller_.captionFeed(), static_cast<float>(controller_.volume()), controller_.muted(),
-      record->sourceClass == PlaybackSourceClass::BufferedLocal, record->preferredAudio};
+      record->sourceClass == PlaybackSourceClass::BufferedLocal, record->preferredAudio,
+      controller_.nativeOutput()};
 }
 
 AudioTrackProbe NativePlaybackOwner::audioTrackProbe() const noexcept {
   return &probeNativeAudioTracks;
-}
-
-void NativePlaybackOwner::setAudioOutputDevice(std::uint32_t device) noexcept {
-  macos::NativeEmbeddingSupport::setAudioOutputDevice(device);
 }
 
 std::optional<playback_router::Transition>
@@ -869,7 +860,7 @@ namespace wam::qt {
   auto *self = static_cast<NativePlaybackOwner *>(context);
   if (self == nullptr || self->surface_ == nullptr)
     return {};
-  const auto factory = macos::qtNativePresentationFactory(&self->surface_->nativeVideoItem());
+  const auto factory = macos::qtNativePresentationFactory(self->surface_);
   auto presentation = factory.create(factory.context, wake, error);
   self->presentedOutput_ = presentation.output;
   return presentation;
@@ -906,9 +897,7 @@ NativeEngine::VideoFrameTask NativePlaybackOwner::captureVideoFrame(QString *why
   const std::shared_ptr<macos::NativeTrackedVideoOutput> output = presentedOutput_.lock();
   if (!nativeOwnsTransport() || output == nullptr)
     return fail(QStringLiteral("native playback has no picture yet"));
-  auto frame = !presentsOutsideScene() && surface_
-                   ? surface_->nativeVideoItem().retainNewestFrame()
-                   : output->retainNewestFrame();
+  auto frame = output->retainNewestFrame();
   if (!frame || frame->pixelBuffer() == nullptr)
     return fail(QStringLiteral("no frame is on screen yet"));
 

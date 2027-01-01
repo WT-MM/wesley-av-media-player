@@ -1,5 +1,6 @@
 #include "qt/audio_tracks.hpp"
 
+#include "caption_languages.hpp"
 #include "media/chapters.hpp"
 #include "qt/media_info.hpp"
 
@@ -70,12 +71,21 @@ int trackLanguageRank(const QString &language, const QStringList &uiLanguages) {
   return static_cast<int>(uiLanguages.size());
 }
 
-QString languageFromTag(const QString &tag) {
+QString captionLanguageFromTag(const QString &tag) {
   const auto language =
       QLocale::codeToLanguage(tag.section(QLatin1Char('-'), 0, 0).toLower());
-  return language == QLocale::AnyLanguage || language == QLocale::C
-             ? QString()
-             : QLocale::languageToString(language);
+  if (language == QLocale::AnyLanguage || language == QLocale::C)
+    return {};
+  const QString code = QLocale::languageToCode(language);
+  // The four Whisper names its own way.
+  for (const auto &[qt, whisper] : {std::pair{"nb", "no"}, std::pair{"jv", "jw"}, std::pair{"fil", "tl"},
+                                    std::pair{"iw", "he"}})
+    if (code == QLatin1StringView(qt))
+      return QLatin1StringView(whisper);
+  return ::wam::findLanguage(std::begin(::wam::kCaptionLanguages), std::end(::wam::kCaptionLanguages),
+                             code.toStdString())
+             ? code
+             : QString();
 }
 
 QString audioTrackLabel(int ordinal, const QString &language,

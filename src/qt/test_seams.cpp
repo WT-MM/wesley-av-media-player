@@ -48,6 +48,7 @@
 #include <csignal>
 #include <memory>
 #include <vector>
+#include <thread>
 #include <utility>
 
 namespace wam::qt {
@@ -86,11 +87,14 @@ public:
   static QString mpvString(const PlayerController &player, const char *name) {
     return player.mpv_.stringProperty(name).value_or(QString());
   }
-  // Nothing is still landing: no open, track switch or seek, and the engine
-  // has shown a frame for where the player says it is.
+  static NativeEngine::OutputDevice sessionOutput(const PlayerController &player) {
+    return player.native_ ? player.native_->sessionOutput() : NativeEngine::OutputDevice{};
+  }
+  // Nothing is still landing: no open, track switch, seek or subtitle list, and
+  // the engine has shown a frame for where the player says it is.
   static bool settled(const PlayerController &player) {
     if (!player.hasMedia() || player.loading() || player.audioTrackSwitching() ||
-        !player.trackSwitchPicture().isEmpty())
+        !player.trackSwitchPicture().isEmpty() || player.reading_subtitles_)
       return false;
     // mpv answers a question at once, but the player hears of a finished seek by
     // a queued event, and mpv of a new one the same way: wait until both agree.
@@ -332,7 +336,7 @@ void reportWindows(const WindowManager &windows) {
           .add("repeat", queue->repeatMode())
           .add("explicit", queue->isExplicit())
           .add("scanning", queue->scanning())
-          .add("autoadvance", windows.settings().autoAdvance())
+          .add("atend", windows.settings().atEnd())
           .add("entries", QLatin1Char('[') + names.join(QLatin1Char('|')) + QLatin1Char(']'),
                QJsonArray::fromStringList(names));
     }
@@ -406,7 +410,6 @@ void reportWindows(const WindowManager &windows) {
         .add("idx", index)
         .add("a", player->loopStart(), 3)
         .add("b", player->loopEnd(), 3)
-        .add("wraps", player->abLoopWraps())
         .add("pos", player->position(), 4);
     Report(QLatin1StringView("CHAPTERS"))
         .add("idx", index)
@@ -695,11 +698,13 @@ constexpr Verb kVerbs[] = {
        if (!window || key.size() != 1) return;
        auto *actions = window->qmlRoot()->property("actions").value<QObject *>();
        const double before = window->controller()->position();
+       const int held = childFlag(window, "trackSwitchPicture", "visible");
        QVariant taken;
        if (actions && QMetaObject::invokeMethod(actions, "triggerStageKey", Q_RETURN_ARG(QVariant, taken),
                                                  Q_ARG(QVariant, int(key[0].unicode()))))
          Report(QLatin1StringView("STAGEKEY")).add("key", key).add("taken", taken.toBool())
-             .add("before", before, 4).add("after", window->controller()->position(), 4);
+             .add("before", before, 4).add("after", window->controller()->position(), 4)
+             .add("heldBefore", held).add("held", childFlag(window, "trackSwitchPicture", "visible"));
      }},
     // edit:<i>: the Quick Edit command, without activating the window.
     {QLatin1StringView("edit"), [](const VerbContext &c) { triggerAction(c, QStringLiteral("quickEdit")); }},
@@ -748,7 +753,7 @@ constexpr Verb kVerbs[] = {
        if (window == nullptr) return;
        for (const char *name : {"subtitleLayer", "transport", "playCluster", "utilityCluster", "volumeOsd", "loadingLabel",
                                 "elapsedLabel", "durationLabel", "titleLabel", "timeline", "goToTimeSheet",
-                                "trackSwitchPicture"}) {
+                                "trackSwitchPicture", "quickEditSheet", "queuePanel", "mediaInfoPanel"}) {
          if (auto *item = window->qmlRoot()->findChild<QQuickItem *>(QString::fromLatin1(name))) {
            const QPointF origin = item->mapToScene(QPointF());
            Report(QLatin1StringView("LAYOUT"))
@@ -1069,13 +1074,17 @@ constexpr Verb kVerbs[] = {
        for (const QVariant &device : model->devices())
          names.append(device.toMap().value(QStringLiteral("uid")).toString());
        QJsonArray mpv;
-       for (const PlayerWindow *window : c.windows.windows())
+       qint64 bound = 0; // by the first window that has a native session on a device
+       for (const PlayerWindow *window : c.windows.windows()) {
          mpv.append(PlayerControllerTestAccess::mpvString(*window->controller(), "audio-device"));
+         const NativeEngine::OutputDevice output = PlayerControllerTestAccess::sessionOutput(*window->controller());
+         if (bound == 0 && output.pinned) bound = output.device;
+       }
        Report(QLatin1StringView("AUDIO_OUTPUT"))
            .add("selected", model->selectedUid())
            .add("missing", model->selectedMissing())
            .add("mpvdevice", model->mpvDevice())
-           .add("native", qint64(macos::NativeEmbeddingSupport::audioOutputDevice()))
+           .add("native", bound)
            .add("windows", QString::fromUtf8(QJsonDocument(mpv).toJson(QJsonDocument::Compact)), mpv)
            .add("devices", QLatin1Char('[') + names.join(QLatin1Char('|')) + QLatin1Char(']'),
                 QJsonArray::fromStringList(names));
@@ -1131,9 +1140,9 @@ constexpr Verb kVerbs[] = {
     {QLatin1StringView("rememberqueue"), [](const VerbContext &c) {
        c.windows.settings().setRememberQueue(c.fields.value(1).toInt() != 0);
      }},
-    // autoadvance:<0|1>: the "Play next file in folder automatically" preference.
-    {QLatin1StringView("autoadvance"), [](const VerbContext &c) {
-       c.windows.settings().setAutoAdvance(c.fields.value(1).toInt() != 0);
+    // atend:<0|1|2>: the "When a video ends" preference (stop, next, loop).
+    {QLatin1StringView("atend"), [](const VerbContext &c) {
+       c.windows.settings().setAtEnd(c.fields.value(1).toInt());
      }},
     // mediainfo:<i>: the Media Info rows the window would show, and whether
     // its card is open.
@@ -1646,6 +1655,20 @@ void startCaptionHeartbeat(QGuiApplication &app, PlayerController *player) {
   timer->start();
 }
 
+// WAM_TEST_TRANSLATOR=fake.
+struct FakeTranslator final : ::wam::Translator {
+  Readiness readiness(const std::string &, const std::string &) override { return Readiness::Ready; }
+  std::string identify(const std::string &) override { return "es"; }
+  Result translate(const std::vector<std::string> &texts, const std::string &, const std::string &to,
+                   const ::wam::detail::CancellationFlag &) override {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    Result result;
+    for (const auto &text : texts)
+      result.texts.push_back("(" + to + ") " + text);
+    return result;
+  }
+};
+
 } // namespace
 
 bool loadTestSeams() {
@@ -1655,12 +1678,15 @@ bool loadTestSeams() {
   seams.background = wamEnvironmentTruth("WAM_TEST_BACKGROUND");
   seams.muted = wamEnvironmentTruth("WAM_TEST_MUTED");
   seams.noVideoHardware = wamEnvironmentTruth("WAM_TEST_NO_VIDEO_HARDWARE");
+  seams.macos13 = wamEnvironmentTruth("WAM_TEST_MACOS13");
   seams.geometry = parseGeometry(qgetenv("WAM_TEST_GEOMETRY"));
   seams.allWindowGeometry = wamEnvironmentTruth("WAM_TEST_ALL_WINDOW_GEOMETRY");
   seams.noticeTrace = qEnvironmentVariableIsSet("WAM_TEST_NOTICE_TRACE");
   seams.captionMetrics = qEnvironmentVariableIsSet("WAM_TEST_CAPTION_METRICS");
   seams.captionEngineWhisper = qgetenv("WAM_TEST_CAPTION_ENGINE") == "whisper";
   seams.captionOutput = qEnvironmentVariable("WAM_TEST_CAPTION_OUTPUT");
+  if (qgetenv("WAM_TEST_TRANSLATOR") == "fake")
+    seams.translator = std::make_shared<FakeTranslator>();
   seams.screenshotDirectory = qEnvironmentVariable("WAM_TEST_SCREENSHOT_DIR");
   seams.capturePhysical = qEnvironmentVariableIntValue("WAM_TEST_CAPTURE_PHYSICAL") == 1;
   seams.openDelayMilliseconds = std::min(qEnvironmentVariableIntValue("WAM_TEST_OPEN_DELAY_MS"), 15000);
@@ -1721,6 +1747,8 @@ void armTestSeamsBeforeApplication() {
     qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
   if (seams->muted)
     macos::NativeEmbeddingSupport::setTestMuted(true);
+  if (seams->macos13)
+    macos::NativeEmbeddingSupport::setTestPredatesMacOS14(true);
 }
 
 void armTestSeamsAfterApplication() {

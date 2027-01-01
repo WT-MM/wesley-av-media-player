@@ -62,6 +62,15 @@ ApplicationWindow {
     // Too narrow for the transport beside Quick Edit: the sheet carries one.
     readonly property bool quickEditCarriesTransport: quickEditOpen && width < 760
     readonly property real quickEditRightMargin: Math.max(16, SafeArea.margins.right + 16)
+    // What open panels cover at each side, where enough of the picture is left
+    // between them: subtitles and readouts are centred in that. Otherwise 0, and
+    // the panels cover them.
+    readonly property real leftPanelWidth: mediaInfoPanel.shown ? mediaInfoPanel.width + mediaInfoPanel.anchors.leftMargin : 0
+    readonly property real rightPanelWidth: quickEditOpen ? quickEditWidth + quickEditRightMargin
+        : queuePanel.shown ? queuePanel.width + queuePanel.anchors.rightMargin : 0
+    readonly property bool roomBetweenPanels: width - leftPanelWidth - rightPanelWidth >= 280
+    readonly property real coveredLeft: roomBetweenPanels ? leftPanelWidth : 0
+    readonly property real coveredRight: roomBetweenPanels ? rightPanelWidth : 0
     // The chrome (titlebar band, floating transport, traffic lights) is in
     // exactly one of these states, and only setChromeState changes it:
     //   "empty"     no media: always shown, never fades
@@ -91,8 +100,7 @@ ApplicationWindow {
     // The bars themselves are free: on the layer-presentation route the
     // AVSampleBufferDisplayLayer is already AVLayerVideoGravityResizeAspect
     // over a black layer background (see
-    // src/platform/macos/native_layer_host_view.mm), and on the other route
-    // videoBackdrop below is already "#000000" whenever media is open. So
+    // src/platform/macos/native_layer_host_view.mm), and mpv paints its own. So
     // nothing is drawn for this mode that was not already being drawn, and a
     // padded window with its chrome hidden costs exactly what an unpadded one
     // does. The mode itself lives on the chrome bridge, which changes it only
@@ -565,13 +573,17 @@ ApplicationWindow {
         jobDialogLoader.active = true;
         const dialog = jobDialogLoader.item;
         const what = jobs > 1 ? jobs + " exports or caption jobs are still running."
+                   : root.controller.translatingSubtitles ? "Subtitles are still being translated."
                    : root.controller.captioning ? "Captions are still being generated."
                                                 : "An export is still running.";
         dialog.quitting = quitting;
         dialog.title = jobs > 1 ? "Stop the running jobs?"
+                     : root.controller.translatingSubtitles ? "Stop translating?"
                      : root.controller.captioning ? "Stop generating captions?" : "Stop the export?";
         dialog.text = what + " If you " + (quitting ? "quit WAM" : "close this window") + " now, "
-                    + (jobs > 1 ? "the unfinished files are" : "the unfinished file is") + " not saved.";
+                    + (jobs > 1 ? "the unfinished files are not saved."
+                       : root.controller.translatingSubtitles ? "the translation is lost."
+                                                              : "the unfinished file is not saved.");
         dialog.open();
     }
 
@@ -663,14 +675,15 @@ ApplicationWindow {
             stage.Accessible.announce(root.transformDescription);
     }
 
-    // The A-B loop's OSD line for what cycleAbLoop() did (0 cleared, 1 start
-    // set, 2 loop set, 3 refused).
+    // The A-B loop's OSD line for what a loop command did (0 cleared, 1 start
+    // set, 2 loop set, 3 too short, 4 a subtitle line whose end is not known).
     function showLoopOsd(outcome) {
         const c = root.controller;
-        const lines = ["A–B loop cleared",
+        const lines = ["Loop cleared",
                        "Loop start " + transport.formatLoopTime(c.loopStart),
                        "Loop " + transport.formatLoopTime(c.loopStart) + " – " + transport.formatLoopTime(c.loopEnd),
-                       "Loop too short"];
+                       "Loop too short",
+                       "This line has no end time to loop to"];
         volumeOsd.show(lines[outcome] || "", "loop");
         root.revealControls();
     }
@@ -2113,8 +2126,8 @@ ApplicationWindow {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.leftMargin: 24 + SafeArea.margins.left
-            anchors.rightMargin: 24 + SafeArea.margins.right
+            anchors.leftMargin: 24 + Math.max(SafeArea.margins.left, root.coveredLeft)
+            anchors.rightMargin: 24 + Math.max(SafeArea.margins.right, root.coveredRight)
             anchors.bottomMargin: Math.round(Math.min(Math.max(12, parent.height * 0.045,
                 SafeArea.margins.bottom + 10,
                 transport.visible && transport.opacity > 0.01 && !transport.suppressed
@@ -2271,7 +2284,7 @@ ApplicationWindow {
             // Upper-right, VLC's spot, clear of the traffic lights on the
             // left and below the titlebar band's interaction zone.
             anchors.right: stage.right
-            anchors.rightMargin: 24
+            anchors.rightMargin: 24 + root.coveredRight
             anchors.top: stage.top
             anchors.topMargin: Math.round(Math.max(20, root.titlebarInteractionHeight + 16))
             referenceWidth: stage.width
@@ -2311,10 +2324,9 @@ ApplicationWindow {
         // anchors.fill of the same window, so the alignment is identical and
         // the events arrive.
         //
-        // z: 1 puts it over the picture and under the transport (z: 1 sibling
-        // declared later), the OSD (z: 2) and the Quick Edit sheet, so the
-        // chrome a user needs in order to LEAVE crop mode is never underneath
-        // the thing they are dragging.
+        // z: 1 puts it over the picture and under the OSD (z: 2) and the Quick
+        // Edit sheet (z: 1, declared later), so the chrome a user needs in order
+        // to LEAVE crop mode is never underneath the thing they are dragging.
         //
         // Loaded only once crop mode has been entered, and unloaded with it:
         // a window that never crops pays nothing for this.
@@ -2364,6 +2376,10 @@ ApplicationWindow {
 
         Loader {
             id: editorLoader
+            objectName: "quickEditSheet"
+            // Over the subtitles and the crop rectangle, which share this z and
+            // are declared earlier.
+            z: 1
             anchors.top: parent.top
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -2497,6 +2513,11 @@ ApplicationWindow {
         // A boost that vanished because the maximum-volume preference was
         // lowered under it has a visible cause: the new level appears in the
         // OSD, in this window, at the instant it is applied.
+        function onLoopRestored() {
+            const c = root.controller;
+            volumeOsd.show("Loop is on: " + transport.formatLoopTime(c.loopStart) + " – " + transport.formatLoopTime(c.loopEnd),
+                           "keptLoop");
+        }
         function onVolumeClamped() {
             root.showVolumeOsd();
         }

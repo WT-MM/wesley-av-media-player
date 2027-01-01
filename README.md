@@ -58,8 +58,9 @@ Apple silicon only. To build from source, see
   Vivid mode (EDR luminance boost on capable displays), Theater mode
   (dims everything but the player), multiple windows, and playback
   continues when a window is unfocused or covered.
-- Trim and retimed MP4 export, plus on-device subtitle generation via
-  whisper.cpp.
+- Trim and retimed MP4 export, plus on-device captions in about 99 languages
+  (Apple Speech or whisper.cpp) and their translation: into English everywhere,
+  into 21 languages on macOS 26, which can also translate existing subtitles.
 
 ## Keys
 
@@ -81,7 +82,8 @@ Apple silicon only. To build from source, see
 | Close window | ⌘W |
 | Next / previous chapter | ⇧⌘→ / ⇧⌘← (Playback > Chapters) |
 | Go to time | ⌘J (`1:02:03`, `2:03`, `93`) |
-| A–B loop | L (set start, set end, clear) |
+| Loop part of a video | L (set start, set end, clear), Playback > Loop (also the chapter or the subtitle line), or right-click the timeline. Drag either end on the timeline. Remembered per file |
+| When a video ends | Preferences: stop on the last frame (default), play the next in the folder, or loop. Playback > Loop > Loop This Video for one window |
 | Subtitle delay | Z / X (−/+100 ms) |
 | Cycle audio / subtitle tracks | A / S, also in the Audio and Subtitles menus. Subtitles cycle through Off. Track choices and subtitle delay are remembered per file. |
 | Audio delay | J / K (−/+100 ms; compatibility engine only, the Audio menu says when it is not available) |

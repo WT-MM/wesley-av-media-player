@@ -550,38 +550,38 @@ struct TimelineStats {
   std::uint64_t accepted{0}, refused{0}, reanchored{0}, shortened{0};
 };
 
-void checkTimeline(const AacPacketTimeline& timeline, bool finished) {
-  const auto& packets = timeline.packets();
-  for (std::size_t i = 0; i < packets.size(); ++i) {
-    const auto& packet = packets[i];
+// `stamps` are the ones the accepted packets were appended with.
+void checkTimeline(const AacPacketTimeline& timeline,
+                   const std::vector<MediaTime>& stamps, bool finished) {
+  const std::size_t count = timeline.size();
+  REQUIRE(stamps.size() == count);
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto packet = timeline.packet(i);
     if (packet.duration <= 0) {
       CHECK(packet.duration > 0);
       return;
     }
-    if (i + 1 < packets.size()) {
-      if (packet.start + packet.duration != packets[i + 1].start ||
-          compareMediaTime(packet.observed, packets[i + 1].observed) !=
-              MediaTimeOrder::Less) {
-        CHECK(packet.start + packet.duration == packets[i + 1].start);
-        CHECK(compareMediaTime(packet.observed, packets[i + 1].observed) ==
-               MediaTimeOrder::Less);
+    if (i + 1 < count) {
+      if (packet.start + packet.duration != timeline.packet(i + 1).start) {
+        CHECK(packet.start + packet.duration == timeline.packet(i + 1).start);
         return;
       }
     } else if (finished) {
       CHECK(packet.duration <= 1024);
     }
-    if (timeline.find(packet.observed) != &packet ||
+    if (timeline.find(stamps[i]) != i ||
         timeline.indexAtFrame(packet.start) != i ||
         timeline.indexAtFrame(packet.start + packet.duration - 1) != i) {
-      CHECK(timeline.find(packet.observed) == &packet);
+      CHECK(timeline.find(stamps[i]) == i);
       CHECK(timeline.indexAtFrame(packet.start) == i);
       CHECK(timeline.indexAtFrame(packet.start + packet.duration - 1) == i);
       return;
     }
   }
-  if (!packets.empty()) {
-    CHECK(timeline.indexAtFrame(packets.front().start - 1) == 0);
-    CHECK(timeline.indexAtFrame(kMax) == packets.size() - 1);
+  if (count != 0) {
+    CHECK(timeline.indexAtFrame(timeline.packet(0).start - 1) == 0);
+    CHECK(timeline.indexAtFrame(kMax) == count - 1);
+    CHECK(timeline.lastStamp() == stamps.back());
   }
 }
 
@@ -595,6 +595,7 @@ void testAacTimeline() {
     const std::int32_t multiplier = (random.next() % 4U) == 0U ? 3 : 1;
     const std::int32_t scale = static_cast<std::int32_t>(rate) * multiplier;
     AacPacketTimeline timeline(rate);
+    std::vector<MediaTime> stamps;
     std::int64_t expected = random.in(-4096, 1 << 20);  // next on-grid frame
     bool alive = true;
     const int length = static_cast<int>(random.in(1, 60));
@@ -621,9 +622,8 @@ void testAacTimeline() {
       default:
         break;
       }
-      const auto before = timeline.packets().size();
-      const std::int64_t origin =
-          before == 0 ? 0 : timeline.packets().back().start;
+      const auto before = timeline.size();
+      const std::int64_t origin = before == 0 ? 0 : timeline.back().start;
       const bool accepted = timeline.append(
           {stamp, scale}, {random.in(1, 1024), static_cast<std::int32_t>(rate)});
       if (!accepted) {
@@ -632,18 +632,19 @@ void testAacTimeline() {
         break;
       }
       ++stats.accepted;
-      const auto& packets = timeline.packets();
-      REQUIRE(packets.size() == before + 1);
+      stamps.push_back({stamp, scale});
+      REQUIRE(timeline.size() == before + 1);
       if (before != 0) {
-        if (packets.back().start - packets[before - 1].start != 1024) {
+        const auto previous = timeline.packet(before - 1);
+        if (timeline.back().start - previous.start != 1024) {
           ++stats.reanchored;
         }
-        if (packets[before - 1].start != origin) ++stats.shortened;
+        if (previous.start != origin) ++stats.shortened;
       }
-      expected = packets.back().start + 1024;
-      checkTimeline(timeline, false);
+      expected = timeline.back().start + 1024;
+      checkTimeline(timeline, stamps, false);
     }
-    if (alive && timeline.finish()) checkTimeline(timeline, true);
+    if (alive && timeline.finish()) checkTimeline(timeline, stamps, true);
   }
   // The generator must actually reach the interesting branches.
   CHECK(stats.accepted > 100'000 && stats.refused > 1'000);
@@ -669,7 +670,7 @@ void testAacTimeline() {
   CHECK(projectAacPacketGrid({kMin, kMaxScale}, kMin, 0, 0x7fffffffU) ==
         MediaTime{kMin, kMaxScale});
   AacPacketTimeline empty(48000);
-  CHECK(!empty.finish() && empty.find({0, 48000}) == nullptr &&
+  CHECK(!empty.finish() && !empty.find({0, 48000}) &&
          empty.indexAtFrame(0) == 0);
   // appendExtent keeps the same shape or refuses.
   AacPacketTimeline extents(44100);
@@ -679,7 +680,7 @@ void testAacTimeline() {
   CHECK(!extents.appendExtent({1, 1000}, 2048, 0));    // empty extent
   CHECK(extents.appendExtent({1, 1000}, 2048, kMax - 2048));
   CHECK(!extents.appendExtent({2, 1000}, kMax, 1));    // end would wrap
-  checkTimeline(extents, false);
+  checkTimeline(extents, {{0, 1000}, {1, 1000}}, false);
 }
 
 // T13: FFmpeg stamps. AV_NOPTS_VALUE stays unknown and every other stamp is

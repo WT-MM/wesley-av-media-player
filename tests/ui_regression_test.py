@@ -102,13 +102,16 @@ def menu_items(reports):
     return [item for menu in of(reports, 'test_menu') for item in menu['items']]
 
 def job_tools(name):
-    """A fake whisper that logs its PID and runs until it is killed. FFmpeg is
-    the build's own, which the tool search ranks above the environment."""
+    """A fake whisper that names the language at once, and for captions logs its
+    PID and runs until it is killed. FFmpeg is the build's own, which the tool
+    search ranks above the environment."""
     tools = root / name / 'tools'
     tools.mkdir(parents=True, exist_ok=True)
     pid = tools / 'whisper.pid'
     pid.unlink(missing_ok=True)
-    (tools / 'whisper-cli').write_text(f'#!/bin/sh\necho $$ > "{pid}"; exec sleep 120\n')
+    (tools / 'whisper-cli').write_text(
+        '#!/bin/sh\ncase "$*" in *-dl*) echo "auto-detected language: en" >&2; exit;; esac\n'
+        f'echo $$ > "{pid}"; exec sleep 120\n')
     (tools / 'whisper-cli').chmod(0o755)
     (tools / 'model.bin').write_text('model')
     return pid, dict(WAM_FFMPEG=a.ffmpeg, WAM_WHISPER_CLI=tools/'whisper-cli',
@@ -481,6 +484,64 @@ elif case == 'jobcrash':
     run('jobcrash-next', source, 'report@100', ms=3000, home=home)
     check(job_stopped(pid) and not leftovers(), 'The next launch cleans up after the crash')
     check(not list(records.iterdir()), 'and keeps no records')
+elif case == 'panelsubtitles':
+    # An open panel covers the subtitles, never the other way round; with enough
+    # picture left beside it, they are centred there and not covered at all.
+    shown = 'A subtitle near the bottom'
+    for panel, opens in (('quickEditSheet', 'quickedit:0:openQuickEdit'), ('queuePanel', 'action:0:queuePanel'),
+                         ('mediaInfoPanel', 'action:0:mediaInfo')):
+        for width, height in ((1100, 619), (640, 360), (560, 315)):
+            name = f'{panel}-{width}'
+            grabs = [root / f'{name}-{state}.png' for state in ('on', 'off')]
+            _, reports, _ = run(name, media, f'pause:0@1800,subsload:0:{root}/cue.srt@1,await:0:subtitleText={shown}@1,'
+                                f'{opens}@1,layout:0@900,grab:0:{grabs[0]}@1,menuclick:Off@1,await:0:subtitleText=@1,'
+                                f'grab:0:{grabs[1]}@300,quit@1', ms=60000, WAM_TEST_GEOMETRY=f'{width}x{height}+2400+1000')
+            box, line, osd = (layout(reports, n)[-1] for n in (panel, 'subtitleLayer', 'volumeOsd'))
+            pixels = [int(n) for n in of(reports, 'test_grab')[0]['size'].split('x')]
+            scale = pixels[0] / width
+            check(box['visible'] and box['w'] > 200, f'{name}: the panel is open: {box}')
+            # Between its rounded corners.
+            inside = [round(v * scale) for v in (box['w'] - 32, box['h'] - 4, box['x'] + 16, box['y'] + 2)]
+            crops = [subprocess.run([a.ffmpeg, '-v', 'error', '-nostdin', '-i', str(grab), '-vf',
+                                     'crop=' + ':'.join(map(str, inside)), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                                    check=True, capture_output=True, timeout=60).stdout for grab in grabs]
+            check(crops[0] and crops[0] == crops[1], f'{name}: nothing of the subtitle is drawn on the panel')
+            left, right = (box['x'] + box['w'], width) if panel == 'mediaInfoPanel' else (0, box['x'])
+            if right - left >= 280:
+                check(left <= line['x'] and line['x'] + line['w'] <= right and
+                      abs(line['x'] + line['w'] / 2 - (left + right) / 2) < 20,
+                      f'{name}: the subtitle is centred beside the panel: {line} in {left}..{right}')
+                check(osd['x'] >= left and osd['x'] + osd['w'] <= right, f'{name}: and the readout is beside it: {osd}')
+            else:
+                check(abs(line['x'] + line['w'] / 2 - width / 2) < 1, f'{name}: without room it stays in the middle')
+elif case == 'translate':
+    # Subtitles > Translate To, with a translator that only marks the text:
+    # an embedded track on both routes becomes a second track, which shows.
+    talk = root / 'talk.srt'
+    talk.write_text('1\n00:00:00,000 --> 00:00:10,000\nCuando llegué a la estación\n\n'
+                    '2\n00:00:10,000 --> 00:00:19,900\nno había nadie.\n', 'utf-8')
+    for route, video in (('native', media), ('fallback', fallback)):
+        clip = root / f'translate-{route}.mkv'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(video), '-i', str(talk), '-c', 'copy', '-c:s', 'srt',
+                        '-metadata:s:s:0', 'language=spa', '-disposition:s:0', '0', str(clip)], check=True, timeout=60)
+        files = sorted(p.name for p in root.iterdir())
+        original, translated = 'Cuando llegué a la estación', '(de) Cuando llegué a la estación'
+        _, reports, _ = run(f'{case}-{route}', clip,
+                            'await:0:settled@1,pause:0@1,menu@300,menuclick:Spanish@1,'
+                            f'await:0:subtitleText={original}@1,menu@300,menuclick:Translate To>German@1,'
+                            f'await:0:subtitleText={translated}@1,await:0:captioning=false@1,report@1,'
+                            f'menuclick:Spanish@1,await:0:subtitleText={original}@1,menuclick:Translate To>German@1,'
+                            f'await:0:subtitleText={translated}@1,report@1,quit@1', ms=60000, WAM_TEST_TRANSLATOR='fake')
+        offered = [m['items'] for m in of(reports, 'test_menu', title='Subtitles > Translate To')]
+        check(len(offered[0]) == 1 and '(disabled)' in offered[0][0], f'{route}: with no track on, it says what to do: {offered[0]}')
+        check('German' in offered[1] and 'Chinese (Traditional)' in offered[1], f'{route}: then it lists the languages: {offered[1]}')
+        first, again = of(reports, 'test_subtitles')
+        labels = [track['label'] for track in first['tracks']]
+        check(labels == ['Spanish', 'German, translated from Spanish'], f'{route}: one more track: {labels}')
+        check(again['tracks'] == first['tracks'], f'{route}: asked again, nothing is made twice')
+        check(windows(reports)[0]['native'] == (route == 'native'), f'{route}: the intended route plays')
+        check(sorted(p.name for p in root.iterdir() if p.name != f'{case}-{route}') == [f for f in files if f != f'{case}-{route}'],
+              f'{route}: no file is written')
 elif case == 'badscript':
     log, _, _ = run(case, media, 'report@100,repport@100', expect=2)
     check("WAM_TEST_WINDOW_SCRIPT: unknown verb in entry 'repport'" in log, 'A bad script entry must fail the launch by name')
@@ -631,8 +692,8 @@ elif case == 'abloop':
         check(not samples or any(s['backend'] == ('mpv' if name == 'fallback' else 'native') for s in samples),
               f'{name} route')
         check(abs(loops[0]['a'] - 3) < 0.05 and abs(loops[0]['b'] - 5) < 0.05, f'{name}: L then Set Loop End set A and B')
-        check(loops[1]['wraps'] >= 1 and 3 - 0.1 <= loops[1]['pos'] <= 5.1, f'{name}: playback wrapped from B to A')
-        check(loops[3]['b'] > 0 and loops[3]['pos'] > loops[2]['pos'] > 12 and loops[3]['wraps'] == loops[2]['wraps'],
+        check(3 - 0.1 <= loops[1]['pos'] <= 5.1, f'{name}: 3.5 s after 3.5 s playback is still between A and B')
+        check(loops[3]['b'] > 0 and loops[3]['pos'] > loops[2]['pos'] > 12,
               f'{name}: a seek outside keeps the loop, plays on and does not wrap')
         check(loops[4]['a'] < 0 and loops[4]['b'] < 0, f'{name}: the third press clears the loop')
     for theme in ('light', 'dark'):
@@ -642,9 +703,124 @@ elif case == 'abloop':
         _, reports, _ = run('abloop-shot-' + theme, media, f'pause:0@1800,menu@1,gototime:0:4@100,key:0:L@600,menu@50,'
             f'gototime:0:11@100,key:0:L@600,controls:0:1@100,grab:0:{root}/abloop-{theme}.png@400,menu@1', ms=4500, home=home,
             WAM_TEST_GEOMETRY='800x450+2400+1000')
-        loops = [[i for i in m['items'] if 'Loop' in i] for m in of(reports, 'test_menu') if m['title'] == 'Playback']
-        check(loops == [['Set Loop Start  L'], ['Set Loop End  L', 'Clear A–B Loop'], ['Clear A–B Loop  L']],
-              f'one way to clear the loop at a time: {loops}')
+        loops = [m['items'][2:5] for m in of(reports, 'test_menu') if m['title'] == 'Playback > Loop']
+        check(loops == [['Set Loop Start  L', 'Set Loop End', 'Clear Loop (disabled)'],
+                        ['Set Loop Start', 'Set Loop End  L', 'Clear Loop'],
+                        ['Set Loop Start', 'Set Loop End', 'Clear Loop  L']],
+              f'the menu says what L does next: {loops}')
+elif case == 'loops':
+    # Loops on both routes: kept with the file, at its very start and end,
+    # over Loop This Video, and from a subtitle line and a chapter.
+    folder = root / 'loops'
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    (folder / 'chapters.txt').write_text(';FFMETADATA1\n' + ''.join(
+        f'[CHAPTER]\nTIMEBASE=1/1\nSTART={s}\nEND={e}\ntitle={t}\n' for s, e, t in ((0, 6, 'One'), (6, 8, 'Two'), (8, 20, 'Three'))))
+    chaptered = folder / 'chaptered.mp4'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-i', str(folder / 'chapters.txt'), '-map_metadata', '1',
+                    '-c', 'copy', str(chaptered)], check=True, timeout=60)
+    (folder / 'next.mp4').write_bytes(media.read_bytes())
+    lines = root / 'lines.srt'
+    lines.write_text('1\n00:00:02,000 --> 00:00:03,500\nFirst\n\n2\n00:00:03,500 --> 00:00:05,000\nSecond\n')
+    loops = lambda reports: of(reports, 'test_abloop')
+    for route, source in [('native', media), ('mpv', fallback)]:
+        clip = folder / ('clip' + source.suffix)
+        shutil.copyfile(source, clip)
+        home = root / f'loops-home-{route}'
+        shutil.rmtree(home, ignore_errors=True)
+        state = home / 'Library/Application Support/WAM/state.tsv'
+        state.parent.mkdir(parents=True)
+        def remembered(start, end, position, at_end=1):
+            state.write_text(f'at_end {at_end}\nposition "{clip}" {position}\n'
+                             f'memory "{clip}" -1 0 0 0 0 -1 0 ""\nloop "{clip}" {start} {end}\n')
+        def filed():
+            return [l.split('" ')[1] for l in state.read_text().splitlines() if l.startswith(f'loop "{clip}" ')]
+
+        # The end of the file: it goes round there, before the next file in the
+        # folder and before Loop This Video, which both wait for that end.
+        for at_end in (1, 2):
+            remembered(18, 20, 0, at_end)
+            _, reports, samples = run(f'{case}-{route}-end-{at_end}', clip, 'report@1500,gototime:0:18.5@1' + ',report@250' * 24,
+                                      ms=8500, home=home)
+            check(any(s['backend'] == route for s in samples), f'{route}: plays on the {route} route')
+            last, rows = loops(reports)[-1], windows(reports)
+            check(rows[0]['osdText'] == 'Loop is on: 0:18.0 – 0:20.0', f"{route}: says the loop is back: {rows[0]['osdText']}")
+            check(last['a'] == 18 and last['b'] == 20, f'{route}: {last}')
+            rounds = sum(later['pos'] < earlier['pos'] - 1 for earlier, later in zip(rows[1:], rows[2:]))
+            check(rounds >= 2, f"{route}: a loop to the end wraps there: {[r['pos'] for r in rows]}")
+            check({r['source'] for r in rows} == {clip.name} and all(r['pos'] > 17.9 for r in rows[3:]) and
+                  sum(r['playing'] for r in rows[3:]) > len(rows[3:]) * 2 / 3,
+                  f"{route}: and nothing else happens at the end: {[r['pos'] for r in rows]}")
+        # The start of the file, L still clearing it, and a file change in it.
+        remembered(0, 1.2, 0)
+        _, reports, _ = run(f'{case}-{route}-start', clip, 'report@3500,key:0:L@1,report@100,'
+                            f'action:0:seekToStart@1,gototime:0:1@200,action:0:loopEnd@700,report@1,load:0:{folder}/next.mp4@300,'
+                            f'await:0:playing@1,report@1500,load:0:{clip}@1,await:0:settled@1,report@3500,quit@1', ms=60000, home=home)
+        start, cleared, again, other, back = loops(reports)
+        check(start['a'] == 0 and start['pos'] < 1.3, f'{route}: a loop from the start of the file wraps: {start}')
+        check(cleared['a'] < 0, f'{route}: L clears it')
+        check(again['a'] == 0 and 0.9 < again['b'] < 2.5, f'{route}: an end alone loops from the beginning: {again}')
+        check(other['a'] < 0 and windows(reports)[3]['pos'] > 1.2, f'{route}: another file has no loop and plays on: {other}')
+        check(back['a'] == 0 and back['b'] == again['b'] and back['pos'] < 2.6, f'{route}: its loop comes back with the file: {back}')
+        check(filed() == [f"0 {again['b']}"] or abs(float(filed()[0].split()[1]) - again['b']) < 1e-3, f'{route}: saved: {filed()}')
+        # Opened past its end, a remembered loop holds nobody.
+        remembered(3, 5, 9)
+        _, reports, _ = run(f'{case}-{route}-past', clip, 'await:0:playing@1,report@2500,quit@1', ms=60000, home=home)
+        check(loops(reports)[-1]['b'] == 5 and windows(reports)[-1]['pos'] > 10,
+              f'{route}: a position past the loop plays on: {windows(reports)[-1]["pos"]}')
+        # The subtitle line on screen, 0.5 s later than its file says.
+        _, reports, _ = run(f'{case}-{route}-line', clip, f'pause:0@1800,subsload:0:{lines}@1,gototime:0:4.5@300,' + 'key:0:X@40,' * 5 +
+                            'menu@700,action:0:loopSubtitle@1,report@100,gototime:0:12@1,action:0:loopSubtitle@700,menu@1,report@1', ms=7000)
+        line, kept = loops(reports)
+        check(abs(line['a'] - 4) < 0.01 and abs(line['b'] - 5.5) < 0.01, f'{route}: loops the line with its delay: {line}')
+        check((kept['a'], kept['b']) == (line['a'], line['b']), f'{route}: nothing to loop between lines')
+        items = [m['items'] for m in of(reports, 'test_menu') if m['title'] == 'Playback > Loop']
+        check(items[0][-1] == 'Loop Current Subtitle Line' and items[1][-1] == 'Loop Current Subtitle Line (disabled)' and
+              not any('Chapter' in i for i in items[0]), f'{route}: offered only with a line on screen: {items}')
+    _, reports, _ = run(f'{case}-chapter', chaptered, 'pause:0@1800,gototime:0:7@300,menu@700,action:0:loopChapter@1,report@1,'
+                        'gototime:0:15@300,action:0:loopChapter@700,report@1', ms=5500)
+    check([(round(l['a'], 2), round(l['b'], 2)) for l in loops(reports)] == [(6, 8), (8, 20)], f'the chapter loops: {loops(reports)}')
+    check(any('Loop This Chapter' in m['items'] for m in of(reports, 'test_menu')), 'and is offered')
+elif case == 'atend':
+    # Stop keeps the last picture on screen, whichever of picture and sound is
+    # longer, and Space plays from the start. Chosen while a file plays, Loop
+    # and Stop apply to it.
+    clips = root / 'atend'
+    shutil.rmtree(clips, ignore_errors=True)
+    clips.mkdir()
+    for suffix, video, audio in (('.mp4', ['libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p'], 'aac'), ('.wmv', ['wmv2'], 'wmav2')):
+        for name, seconds, sound in (('sound-longer', 3, 4.5), ('picture-longer', 4, 2.5)):
+            # Green, then half a second of red.
+            subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', f'color=green:size=320x180:rate=30:duration={seconds - 0.5}',
+                            '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30:duration=0.5',
+                            '-f', 'lavfi', '-i', f'anullsrc=r=48000:cl=stereo:d={sound}', '-filter_complex', '[0][1]concat=n=2[v]',
+                            '-map', '[v]', '-map', '2', '-c:v', *video, '-c:a', audio,
+                            str(clips / (name + suffix))], check=True, timeout=60)
+    for route, suffix in (('native', '.mp4'), ('mpv', '.wmv')):
+        for name in ('sound-longer', 'picture-longer'):
+            shots = clips / f'{name}-{route}'
+            shots.mkdir()
+            _, reports, samples = run(f'{case}-{name}-{route}', clips / (name + suffix),
+                                      'report@6500,action:0:saveScreenshot@1,windowkey:0:Space@1000,report@1000', ms=9500,
+                                      WAM_TEST_SCREENSHOT_DIR=shots)
+            stopped, again = windows(reports)
+            check(any(s['backend'] == route for s in samples), f'{name}: plays on the {route} route')
+            check(stopped['playing'] == 0 and stopped['media'] == 1 and stopped['source'] == name + suffix,
+                  f'{route} {name}: stops, and the next file in the folder does not open: {stopped}')
+            shot = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(next(shots.glob('*.png'))), '-vf', 'scale=1:1', '-f', 'rawvideo',
+                                   '-pix_fmt', 'rgb24', '-'], check=True, capture_output=True, timeout=60).stdout
+            check(shot[0] > 200 and shot[1] < 60, f'{route} {name}: the last picture is on screen: {list(shot)}')
+            check(again['playing'] == 1 and 0.2 < again['pos'] < 2, f"{route} {name}: Space plays from the start: {again['pos']}")
+    for route, suffix in (('native', '.mp4'), ('mpv', '.wmv')):
+        _, reports, _ = run(f'{case}-change-{route}', clips / ('picture-longer' + suffix), 'report@1000,atend:2@1,report@1,menu@1' +
+                            ',report@500' * 11 + ',atend:0@1,report@5500', ms=14500)
+        rows, queues = windows(reports), of(reports, 'test_queue')
+        check([q['repeat'] for q in queues[:2]] == [0, 1] and '[x] Loop This Video' in menu_items(reports),
+              f'{route}: Loop applies to the file that plays')
+        check(any(later['pos'] < earlier['pos'] for earlier, later in zip(rows, rows[1:-1])) and rows[-2]['playing'] == 1,
+              f"{route}: and it goes round: {[r['pos'] for r in rows]}")
+        check(rows[-1]['playing'] == 0 and queues[-1]['repeat'] == 0, f'{route}: Stop then ends it')
+        check({r['source'] for r in rows} == {'picture-longer' + suffix}, f'{route}: on the file it was')
 elif case == 'subdelay':
     # A cue at 2-3 s: X x10 shows it at 3-4 s, Z x20 at 1-2 s, on both routes.
     (root / 'delay.srt').write_text('1\n00:00:02,000 --> 00:00:03,000\nShifted cue\n')
@@ -727,7 +903,7 @@ elif case in ('queue', 'repeat', 'queuenav'):
     order = ['ep1.mp4', 'ep2.wmv', 'ep10.mp4']
     if case == 'queue':
         # Auto-advance native -> fallback -> native, then Repeat Off stops.
-        _, reports, samples = run(case, clips / 'ep1.mp4', 'autoadvance:1@100,report@1400' + ',report@700' * 22, ms=19000)
+        _, reports, samples = run(case, clips / 'ep1.mp4', 'atend:1@100,report@1400' + ',report@700' * 22, ms=19000)
         check(queues(reports)[-1]['entries'] == order, 'The folder is queued in natural order, media only')
         sources = [s for i, s in enumerate(seen(reports)) if i == 0 or seen(reports)[i - 1] != s]
         check(sources == order, 'Every sibling plays in order: ' + str(sources))
@@ -744,13 +920,11 @@ elif case in ('queue', 'repeat', 'queuenav'):
         check(queues(reports)[-1]['count'] == 3, 'The folder is still queued for Next File')
     elif case == 'repeat':
         # Repeat One replays the last entry; Repeat All then wraps to the first.
-        _, reports, _ = run(case, clips / 'ep10.mp4', 'action:0:repeatOne@1400,menu@1,report@1,'
+        _, reports, _ = run(case, clips / 'ep10.mp4', 'action:0:loopVideo@1400,menu@1,report@1,'
                             + 'report@700,' * 7 + 'action:0:repeatAll@1,menu@1' + ',report@700' * 7, ms=14000)
-        playback = [m for m in of(reports, 'test_menu') if m['title'] == 'Playback']
-        check('[x] Repeat One' in playback[0]['items'] and '[ ] Repeat Off' in playback[0]['items'],
-              'Repeat One is the checked radio item')
-        check('[x] Repeat All' in playback[1]['items'] and '[ ] Repeat One' in playback[1]['items'],
-              'Repeat All replaces it')
+        marks = [i for i in menu_items(reports) if 'Loop This Video' in i or 'Repeat All' in i]
+        check(marks == ['[ ] Repeat All', '[x] Loop This Video', '[x] Repeat All', '[ ] Loop This Video'],
+              f'Repeat All replaces Loop This Video: {marks}')
         rows = windows(reports)
         one = rows[:8]
         check(all(r['source'] == 'ep10.mp4' for r in one), 'Repeat One stays on its file')
@@ -1079,15 +1253,22 @@ elif case == 'trackmatrix':
             check(all(abs(r['after'] - r['before']) <= 1.1 / 30 for r in presses),
                   'Handling each accepted shortcut preserves the playhead')
             if route == 'native':
-                switches = [r['before'] for r in presses if r['key'] == 'A']
+                switches = [r for r in presses if r['key'] == 'A']
+                targets, drawn = [{r['generation']: r['target_seconds'] for r in of(reports, 'event', event=event)}
+                                  for event in ('native_selected', 'first_frame_drawn')]
+                sessions = list(targets)[1:]
                 # Seek targets sit on a 1/64 s grid at or below the playhead,
                 # and the frame drawn is the one on screen at the target.
-                targets, first_frames = [[r['target_seconds'] for r in of(reports, 'event', event=event)][1:]
-                                         for event in ('native_selected', 'first_frame_drawn')]
-                check(len(switches) == len(targets) == len(first_frames) and
-                      all(-1e-3 <= old - target <= 1 / 64 + 1e-3 and -1e-3 <= target - new <= 1.1 / 30
-                          for old, target, new in zip(switches, targets, first_frames)),
-                      f'Every reopened native session draws its requested frame: {switches} {targets} {first_frames}')
+                check(len(switches) == len(sessions) and
+                      all(-1e-3 <= press['before'] - targets[s] <= 1 / 64 + 1e-3 and
+                          (s not in drawn or -1e-3 <= targets[s] - drawn[s] <= 1.1 / 30)
+                          for press, s in zip(switches, sessions)),
+                      f'Every reopened native session draws its requested frame: {switches} {targets} {drawn}')
+                # A switch can land and be replaced by the next before it has
+                # drawn. The picture from before both must cover that too.
+                check(all(press['held'] for press in switches) and sessions[-1] in drawn and
+                      all(s in drawn or following['heldBefore'] for s, following in zip(sessions, switches[1:])),
+                      f'No switch leaves the window without a picture: {switches} {sessions} {drawn}')
                 check(layout(reports, 'trackSwitchPicture')[0]['visible'] and not rows[1]['holdingPicture'],
                       'The outgoing picture covers native teardown and retires after the replacement draws')
                 check(not layout(reports, 'loadingLabel')[0]['visible'], 'No loading overlay during a track change')
@@ -1131,23 +1312,6 @@ elif case == 'trackmatrix':
     check(pending and not any(text.startswith('Audio:') for text in pending),
           f'No track name while the switch is pending: {pending}')
     check('Audio: ' + audio[-1]['labels'][1] in landed, f'The name follows the switch: {landed}')
-    # The native GL scene can retire its node several frames into teardown.
-    # Inspect a video-only region throughout the transition, including the
-    # interval after the original node is gone and before the next one draws.
-    prefix = root / 'scene-switch'
-    steps = ['await:0:playing@100', 'pause:0@1', 'await:0:paused=true@1', 'gototime:0:6@1',
-             'await:0:audioTracks=3@1', 'await:0:settled@1', 'controls:0:0@1', 'stagekey:0:A@50',
-             'layout:0@1'] + [f'grab:0:{prefix}-{i:02}.png@16' for i in range(24)] + \
-            ['await:0:settled@1', 'report@1', 'quit@1']
-    _, reports, _ = run(f'{case}-scenegraph', fixtures[0], ','.join(steps), ms=240000,
-                        WAM_PRESENTATION='scenegraph')
-    check(layout(reports, 'trackSwitchPicture')[0]['visible'] and windows(reports)[-1]['native'] and
-          not windows(reports)[-1]['holdingPicture'] and of(reports, 'test_audio')[-1]['active'] == 1,
-          'Scene-graph switch retains and then releases the outgoing picture')
-    pixels = subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(prefix) + '-%02d.png',
-                                      '-vf', 'scale=160:90,crop=130:32:10:21,scale=1:1:flags=area',
-                                      '-frames:v', '24', '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1'], timeout=10)
-    check(len(pixels) == 24 and min(pixels) > 60, 'Scene-graph switch keeps video visible in every sampled frame')
     for route in ('native', 'mpv'):
         language = audio[0]['systemLanguage']
         check(bool(language), 'System UI has a language for disposition ties')
@@ -1242,8 +1406,8 @@ elif case == 'audiotracks':
 elif case == 'filememory':
     # Per-file memory: a file opened again gets its audio track, subtitle
     # choice and subtitle delay back on both routes (embedded and sidecar
-    # subtitles); volume and speed only with their preferences on. The A-B
-    # loop is not remembered.
+    # subtitles) and its A-B loop; volume and speed only with their preferences
+    # on.
     folder = root / 'memory'
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir()
@@ -1282,7 +1446,7 @@ elif case == 'filememory':
                                   'volume:0:0.45@3000,rate:0:1.5@100,gototime:0:4@100,key:0:L@600,'
                                   'gototime:0:6@100,key:0:L@600,report@400', ms=9000, home=home)
         check(any(s['backend'] == route for s in samples), f'{route}: plays on the {route} route')
-        first = subs(reports)[-1]
+        first, chosen = subs(reports)[-1], of(reports, 'test_abloop')[-1]
         check(audio(reports)[-1]['active'] == 1 and active_label(first) == label and
               abs(first['delay'] - delay) < 1e-6, f'{route}: the choices were made: {audio(reports)[-1]} {first}')
         saved = (state_dir / 'state.tsv').read_text()
@@ -1294,7 +1458,9 @@ elif case == 'filememory':
               f'{route}: the subtitle choice and delay come back: {again}')
         check(abs(row['volume'] - 0.45) < 0.01, f'{route}: the volume comes back with its preference on: {row}')
         check(abs(row['rate'] - 1) < 1e-6, f'{route}: the speed does not without its preference: {row}')
-        check(of(reports, 'test_abloop')[-1]['a'] < 0, f'{route}: the A-B loop is not remembered')
+        loop = of(reports, 'test_abloop')[-1]
+        check(chosen['b'] > chosen['a'] > 0 and abs(loop['a'] - chosen['a']) < 2e-3 and abs(loop['b'] - chosen['b']) < 2e-3,
+              f'{route}: the A-B loop comes back: {chosen} {loop}')
         # Opened again before its choice is back, and again once it is: the
         # choice stands both times, and a later one is still remembered.
         shown = 'await:0:settled@1,await:0:subtitleText=' + ('German line' if route == 'native' else 'French sidecar') + '@1,'
@@ -1431,14 +1597,17 @@ elif case == 'outputdevice':
           f'the session re-opened on the device and plays on from where it was: {rows[:2]}')
     check(rows[2]['playing'] == 1 and rows[2]['pos'] > rows[1]['pos'], 'and again back on the default')
     check(not any(n['error'] for n in notices(reports)), 'no errors')
-    # A second change while the re-open for the first is under way: another
-    # re-open follows it, and the file still plays.
+    # More changes while the re-open for the first is under way: it takes them
+    # up, or another re-open follows it. The file still plays, on the device
+    # chosen last.
     log, reports, _ = run(case + '-twice', native_clip,
                           f'await:0:playing@100,audiodevices:{real}=Real Default;x=Fake@1,'
-                          'menuclick:Output Device>Fake@1,audiooutput@1,await:0:playing@1000,report@1,quit@1', ms=240000)
+                          'menuclick:Output Device>Real Default@1,menuclick:Output Device>Fake@1,'
+                          'menuclick:Output Device>Real Default@1,await:0:playing@1000,audiooutput@1,report@1,quit@1',
+                          ms=240000)
     opens = log.count('"event":"open_requested"')
-    check(opens == 3 and windows(reports)[-1]['playing'] == 1,
-          f'one open and two re-opens, still playing, not {opens}: {windows(reports)[-1]}')
+    check(opens in (2, 3) and windows(reports)[-1]['playing'] == 1 and outputs(reports)[-1]['native'] != 0,
+          f'one or two re-opens, still playing, on the device: {opens} {windows(reports)[-1]} {outputs(reports)[-1]}')
     # Nothing loaded, so nothing has listed the devices: opening the menu does.
     _, reports, _ = run(case + '-first-open', [], 'audiodevices:spk=Studio Speakers;hp=Headphones@1500,menu@1,'
                         'menuclick:Output Device>Headphones@1,menu@1,quit@1', ms=60000)
@@ -1853,18 +2022,45 @@ elif case == 'shotformats':
         w, h = (int(x) for x in vnat.split('x'))
         check(info and (info['width'], info['height']) == (w, h) and abs(w / h - 16 / 9) < 0.01,
               f'{route}: SAR 32:27 is shown and saved at {vnat}: {info}')
-elif case == 'scenegraph':
-    # The native scene-graph presentation keeps no frame to read back and
-    # cannot turn its picture: those commands are disabled and say why.
-    _, reports, samples = run(case, media, 'report@2200,menu@1', ms=3500, WAM_PRESENTATION='scenegraph')
-    menus = {m['title']: m['items'] for m in of(reports, 'test_menu')}
-    print(menus.get('File'), menus.get('View'), flush=True)
-    check(windows(reports)[-1]['media'] == 1, 'The file plays on the scene-graph route')
-    check('Save Screenshot (unavailable with scene-graph presentation) (disabled)' in menus.get('File', []) and
-          'Copy Screenshot (unavailable with scene-graph presentation) (disabled)' in menus.get('File', []),
-          'Screenshots are disabled with the reason: ' + str(menus.get('File')))
-    check('Rotate Right (unavailable with scene-graph presentation) (disabled)' in menus.get('View', []),
-          'Rotate is disabled with the reason: ' + str(menus.get('View')))
+elif case == 'macos13':
+    # The layer output through the calls macOS 13 has composites the same
+    # picture after a seek and after another file as the macOS 14 renderer.
+    grabs = {}
+    for name in ('14', '13'):
+        pictures = [root / f'macos{name}-{step}.png' for step in ('seek', 'reopen')]
+        script = ''.join(f'await:0:playing@100,pause:0@1,await:0:paused=true@1,gototime:0:{seconds}@1,'
+                         f'await:0:settled@1,controls:0:0@1,report@1,videograb:0:{picture}@600,{then}'
+                         for seconds, picture, then in ((9, pictures[0], f'load:0:{root}/last.mp4@1,'),
+                                                        (4, pictures[1], 'quit@1')))
+        _, reports, _ = run(f'macos{name}', media, script, ms=60000, WAM_TEST_MACOS13=int(name == '13'),
+                            WAM_TEST_GEOMETRY='640x360+2400+1000')
+        check(all(row['native'] for row in windows(reports)), f'macOS {name}: both files play natively')
+        grabs[name] = [subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(picture), '-vf', 'scale=160:90',
+                                                '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], timeout=30)
+                       for picture, saved in zip(pictures, of(reports, 'test_videograb')) if saved['saved']]
+    print('compared', [len(g) for g in grabs.values()], flush=True)  # None with the screen locked.
+    for new, old in zip(grabs['14'], grabs['13']):
+        difference = sum(abs(x - y) for x, y in zip(new, old)) / len(new)
+        check(sum(new) / len(new) > 40 and difference < 3, f'The same picture either way: {difference}')
+    # HDR there stays with mpv; SDR the layer converts (4:2:2, turned, anamorphic) does not.
+    def clip(name, *options, source=('-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30')):
+        path = root / f'{name}.mov'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', *source, '-t', '4', '-an', *options, str(path)],
+                       check=True, timeout=60)
+        return path
+    hdr = lambda transfer: ('-vf', f'setparams=color_primaries=bt2020:color_trc={transfer}:colorspace=bt2020nc',
+                            '-c:v', 'libx264', '-preset', 'ultrafast')
+    turned = ['-display_rotation', '90', '-i', str(media)]
+    for source, native in ((clip('pq', *hdr('smpte2084')), False), (clip('hlg', *hdr('arib-std-b67')), False),
+                           (clip('prores422', '-c:v', 'prores_ks', '-pix_fmt', 'yuv422p10le'), True),
+                           (clip('turned', '-c', 'copy', source=turned), True),
+                           (clip('anamorphic', '-vf', 'setsar=4/3', '-c:v', 'libx264', '-preset', 'ultrafast'), True)):
+        for name in ('14', '13'):
+            log, reports, _ = run(f'{source.stem}-{name}', source, 'await:0:playing@100,report@300,quit@1', ms=60000,
+                                  WAM_TEST_MACOS13=int(name == '13'))
+            expected = native or name == '14'
+            check(windows(reports)[-1]['native'] == expected, f'{source.stem} on macOS {name}: native={expected}')
+            check(('HdrRequiresMacOS14' in log) != expected, f'{source.stem} on macOS {name}: the refusal is named')
 elif case == 'subdropmulti':
     # Several videos dropped with subtitle files: each subtitle attaches to
     # the video it is named for when that video plays (on either route); one

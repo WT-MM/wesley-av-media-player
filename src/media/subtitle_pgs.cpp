@@ -8,11 +8,13 @@ namespace wam::media::subtitles::pgs {
 namespace {
 
 constexpr std::size_t kSegmentHeaderBytes = 3;   // type + u16 size
-// The format allows 64 objects in an epoch, whose pictures fill 4 MB. An epoch
-// with more, or with larger ones, forgets the oldest: it may go on for the whole
-// film.
+// The format allows 64 objects in an epoch and two in a composition, as FFmpeg's
+// decoder has it, and a disc player holds 4 MB of them decoded. So no disc comes
+// near these. A stream that does is not refused: the oldest objects are
+// forgotten, and a muxer that never starts an epoch keeps its captions.
 constexpr std::size_t kMaximumEpochObjects = 64;
 constexpr std::size_t kMaximumEpochBytes = 16U * 1024U * 1024U;
+constexpr std::size_t kMaximumCompositionPixels = 2 * kMaximumBitmapPixels;
 
 [[nodiscard]] std::uint16_t readU16(const std::uint8_t* p) noexcept {
   return static_cast<std::uint16_t>((static_cast<std::uint16_t>(p[0]) << 8) |
@@ -492,8 +494,8 @@ BitmapPicture Decoder::picture() const {
   if (palette == palettes_.end()) {
     return picture;
   }
-  // A set shows two objects at most. A hostile one names 255 of the largest.
-  std::size_t pixelsLeft = 2 * kMaximumBitmapPixels;
+  // A hostile set names 255 objects of the largest size.
+  std::size_t pixelsLeft = kMaximumCompositionPixels;
   for (const CompositionObject& object : composition_->objects) {
     const auto it = std::find_if(
         objects_.begin(), objects_.end(),

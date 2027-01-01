@@ -1006,11 +1006,12 @@ void testBitmapTracks() {
   const auto noEnds = [](std::size_t caption) { return caption % 3 != 2; };
   for (const auto& shape : {IndexedFilm{.codec = "S_HDMV/PGS", .payload = payload},
                             IndexedFilm{.named = noPictures, .codec = "S_HDMV/PGS", .payload = payload},
-                            IndexedFilm{.named = noEnds, .codec = "S_HDMV/PGS", .payload = payload},
-                            // As mkvmerge writes them.
+#ifdef __APPLE__  // As mkvmerge writes them. Only the macOS build has zlib.
                             IndexedFilm{.codec = "S_HDMV/PGS",
                                         .payload = [&](std::size_t caption) { return zlibStream(payload(caption)); },
-                                        .trackExtras = contentEncodings(0)}}) {
+                                        .trackExtras = contentEncodings(0)},
+#endif
+                            IndexedFilm{.named = noEnds, .codec = "S_HDMV/PGS", .payload = payload}}) {
     const Bytes film = indexedFilm(shape);
     CountingReader file(octets(film));
     SubtitleTrackReader reader(file, 2, subtitles::TextCodec::Unknown, 41 * kSecond);
@@ -1128,6 +1129,7 @@ void testPicturesAreReadWhenAskedFor() {
 
 void testCompressedTracks() {
   const auto number = [](std::size_t caption) { return characterBytes(std::to_string(caption)); };
+#ifdef __APPLE__  // Only the macOS build has zlib; elsewhere mpv plays these tracks.
   for (const bool counted : {false, true}) {
     IndexedFilm shape{.payload = [&](std::size_t caption) { return zlibStream(number(caption)); },
                       .trackExtras = contentEncodings(0)};
@@ -1135,10 +1137,6 @@ void testCompressedTracks() {
       shape.count.reset();
     expect(isWholeFilm(loadFilm(indexedFilm(shape)).load), "a zlib track is unpacked");
   }
-  const SubtitleTrackLoad stripped =
-      loadFilm(indexedFilm({.payload = number, .trackExtras = contentEncodings(3, characterBytes("No. "))})).load;
-  expect(stripped.cues.size() == kFilmCaptions && stripped.cues.front().text == "No. 0",
-         "what was taken off the front of every frame is put back");
   const SubtitleTrackLoad damaged =
       loadFilm(indexedFilm({.payload = [&](std::size_t caption) {
                               Bytes stream = zlibStream(number(caption));
@@ -1148,6 +1146,14 @@ void testCompressedTracks() {
                             },
                             .trackExtras = contentEncodings(0)})).load;
   expect(damaged.ok && damaged.cues.size() == kFilmCaptions - 1, "a damaged stream costs its own caption");
+#else
+  const SubtitleTrackLoad packed = loadFilm(indexedFilm({.trackExtras = contentEncodings(0)})).load;
+  expect(!packed.ok && !packed.error.empty() && packed.cues.empty(), "a zlib track is refused, not shown as text");
+#endif
+  const SubtitleTrackLoad stripped =
+      loadFilm(indexedFilm({.payload = number, .trackExtras = contentEncodings(3, characterBytes("No. "))})).load;
+  expect(stripped.cues.size() == kFilmCaptions && stripped.cues.front().text == "No. 0",
+         "what was taken off the front of every frame is put back");
   for (const Bytes& encodings : {contentEncodings(1), contentEncodings(2)}) {
     const SubtitleTrackLoad unknown = loadFilm(indexedFilm({.trackExtras = encodings})).load;
     expect(!unknown.ok && !unknown.error.empty() && unknown.cues.empty(),
