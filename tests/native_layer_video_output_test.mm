@@ -1103,11 +1103,18 @@ void verifyConcurrentDisplayMetadata() {
 }
 
 // --macos13 runs the same contract through the layer's own older calls.
+// --picture checks only what the layer shows, which needs a real GPU.
 int main(int argc, char** argv) {
-  nativeLayerPredatesMacOS14ForTesting.store(
-      argc > 1 && std::string_view(argv[1]) == "--macos13");
+  const auto given = [&](std::string_view argument) {
+    return std::find(argv + 1, argv + argc, argument) != argv + argc;
+  };
+  nativeLayerPredatesMacOS14ForTesting.store(given("--macos13"));
 
   @autoreleasepool {
+    if (given("--picture")) {
+      verifyDisplayedPicture();
+      return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     verifyDestructionDrainsEnteredWake();
     verifyConcurrentDisplayMetadata();
     verifyAutomaticDynamicRange();
@@ -1115,7 +1122,6 @@ int main(int argc, char** argv) {
     verifyCapacityOneAdmissionAndExactTimingEcho();
     verifySequenceRegressionIsFatalAndStillCloses();
     verifyFlushProgressRetiresGeneration();
-    verifyDisplayedPicture();
     verifyCloseProgressIsTerminal();
     verifyCloseSupersedesPendingFlush();
     verifyRetainedLeaseCeilingAndRelease();

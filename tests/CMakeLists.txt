@@ -976,8 +976,14 @@ if(APPLE)
     # Again with the calls macOS 13 has.
     add_test(NAME macos_native_layer_video_output_macos13
       COMMAND wam_native_layer_video_output_test --macos13)
+    # The pixels the layer shows, on both call paths (label gpu).
+    add_test(NAME macos_native_layer_picture
+      COMMAND wam_native_layer_video_output_test --picture)
+    add_test(NAME macos_native_layer_picture_macos13
+      COMMAND wam_native_layer_video_output_test --picture --macos13)
     set_tests_properties(macos_native_layer_video_output
-      macos_native_layer_video_output_macos13 PROPERTIES TIMEOUT 30)
+      macos_native_layer_video_output_macos13 macos_native_layer_picture
+      macos_native_layer_picture_macos13 PROPERTIES TIMEOUT 30)
 
     # The arbiter has no test-only class layout. Exercise the single
     # production implementation through the backend archive instead of
@@ -1881,13 +1887,13 @@ endif()
 # Labels name what a test needs from its environment, so each runner can
 # exclude what it cannot provide (for example `ctest -LE 'gui|gpu'`):
 #   gui            launches WAM.app with windows (also the ui_* cases)
-#   gpu            needs an accelerated OpenGL display (skips on hosted VMs)
+#   gpu            needs a real GPU, which hosted VMs do not have
 #   hardware       needs hardware video decoding
 #   fixtures-local needs media supplied at configure time
 #   avcodec        exercises the default-off libavcodec stage (labelled above)
 foreach(label_and_tests IN ITEMS
     "gui;native_coverage_wiring;macos_video_service_lifetime"
-    "gpu;player_core_render_context_permission"
+    "gpu;player_core_render_context_permission;macos_native_layer_picture;macos_native_layer_picture_macos13"
     "hardware;macos_video_toolbox_decoder;macos_native_headless_performance;macos_native_phase0b_integration"
     "fixtures-local;macos_video_toolbox_decoder;macos_native_headless_performance")
   list(POP_FRONT label_and_tests label)
