@@ -1,6 +1,7 @@
 #pragma once
 
 #include "media/byte_source.hpp"
+#include "media/matroska_walk.hpp"
 #include "media/native_media_source.hpp"
 
 #include <array>
@@ -105,16 +106,6 @@ struct ParseOutcome {
   }
 };
 
-struct TrackConstraint {
-  std::uint64_t number{0};
-  bool lacingAllowed{true};
-  // Unselected Blocks are structurally identified from a bounded prefix and
-  // skipped without lacing/frame parsing or a callback.
-  bool selected{true};
-  // Selected-track per-frame cap. Zero inherits ParseOptions' cap.
-  std::size_t maximumBlockBytes{0};
-};
-
 struct ParseOptions {
   static constexpr std::size_t kHardMaximumReadBytes{64U * 1024U};
   static constexpr std::uint8_t kHardMaximumDepth{8};
@@ -214,13 +205,6 @@ struct ElementHeaderOutcome {
 [[nodiscard]] ElementHeaderOutcome readElementHeader(
     SeekableByteReader& reader, std::uint64_t offset,
     std::uint64_t parentEnd, CancellationToken cancellation = {}) noexcept;
-
-enum class Lacing : std::uint8_t {
-  None,
-  Xiph,
-  Fixed,
-  Ebml,
-};
 
 struct BlockHeader {
   // containerEncoded is the direct Cluster child: SimpleBlock or BlockGroup.
