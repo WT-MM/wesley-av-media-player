@@ -12,6 +12,7 @@
 #include <optional>
 #include <variant>
 #include <string>
+#include <thread>
 
 namespace wam::macos {
 
@@ -73,6 +74,15 @@ public:
   }
   void close() noexcept {
     state_.fetch_or(kClosedBit, std::memory_order_acq_rel);
+  }
+  // Closes the gate and lets a signal already inside leave. The owner must wait
+  // here and not ask again later: a signal wakes it before it unpins, so that
+  // wake may be spent already and no other follows. Signals never block.
+  void closeAndDrain() noexcept {
+    close();
+    while (!drained()) {
+      std::this_thread::yield();
+    }
   }
   [[nodiscard]] bool drained() const noexcept {
     return (state_.load(std::memory_order_acquire) & kEntryMask) == 0;
@@ -374,15 +384,11 @@ struct NativeTrackedOutputProtocol {
     return std::nullopt;
   }
 
-  // Closes the wake gate; true once no signal is in flight and the seam is
-  // detached. closeProgress() reports Done only after this succeeds.
-  [[nodiscard]] bool detachWake() noexcept {
-    wakeGate.close();
-    if (!wakeGate.drained()) {
-      return false;
-    }
+  // No signal is in flight and none follows. closeProgress() reports Done only
+  // after this.
+  void detachWake() noexcept {
+    wakeGate.closeAndDrain();
     wake = {};
-    return true;
   }
 
   [[nodiscard]] NativeTrackedVideoOutputFacts facts(
