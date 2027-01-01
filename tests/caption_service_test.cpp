@@ -502,12 +502,15 @@ void translation(const fs::path &directory, const fs::path &ffmpeg, const fs::pa
              wam::translatedCaptionPath("/a/mr.bo.srt", "es", "en") == fs::path("/a/mr.bo.en.srt"),
          "the translation is named for the film and its language");
 }
+// Only bounds a failure: macOS checks each tool copied here before its first
+// run, which took 3.5 s on a Mac that was otherwise idle.
+constexpr auto kSlowStart = 20s;
 
 void waitForStage(wam::CaptionService &service, wam::CaptionStage stage) {
   if (!waitUntil([&] {
         const auto status = service.status();
         return status.stage == stage || status.finished();
-      }, 3s))
+      }, kSlowStart))
     throw std::runtime_error("caption service did not reach expected stage");
 }
 
@@ -596,7 +599,7 @@ int main(int argc, char **argv) {
       request.options.use_gpu=true; request.options.gpu_watchdog_ms=kWindowMs;
       wam::CaptionService service;
       expect(service.start(request),"watchdog request refused");
-      const bool descendant_started = waitForFile(log,10s);
+      const bool descendant_started = waitForFile(log, kSlowStart);
       expect(descendant_started,"GPU descendant not started");
       const auto expired=std::chrono::steady_clock::now();
       wam::detail::captionWatchdogClockSkewMs += kWindowMs;
@@ -657,7 +660,7 @@ int main(int argc, char **argv) {
       expect(service.start(request), "valid caption request should start");
       expect(!service.start(request),
             "a second concurrent request must be refused");
-      expect(waitUntil([&] { return service.finished(); }, 3s),
+      expect(waitUntil([&] { return service.finished(); }, kSlowStart),
              "caption worker did not publish completion");
       expect(captionTemporaryCount(temporary.path) == 0,
             "terminal status was published before staging cleanup");
@@ -851,7 +854,7 @@ int main(int argc, char **argv) {
       wam::CaptionService service;
       expect(service.start(request), "descendant caption request should start");
       waitForStage(service, wam::CaptionStage::Transcribing);
-      expect(waitForFile(descendant_log, 20s),
+      expect(waitForFile(descendant_log, kSlowStart),
             "caption descendant should report its PID");
       const pid_t descendant =
           static_cast<pid_t>(std::stol(readFile(descendant_log)));

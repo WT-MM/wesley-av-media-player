@@ -265,10 +265,12 @@ bool parseRecord(std::string_view line, PersistentState& state,
     state.preserve_pitch = value != 0;
     return true;
   }
-  if (key == "auto_advance") {
+  // Not the older `auto_advance`: it was on by default and always written, so
+  // it says nothing about what the user chose.
+  if (key == "at_end") {
     int value = 0;
     if (!parseNumber(line, value)) return false;
-    state.auto_advance = value != 0;
+    state.auto_advance = value == 1;
     return true;
   }
   if (key == "remember_volume" || key == "remember_speed") {
@@ -552,7 +554,7 @@ bool StateStore::save() const {
     output << "speak_subtitles " << (snapshot.speak_subtitles ? 1 : 0)
            << '\n';
     output << "max_volume " << snapshot.maximum_volume << '\n';
-    output << "auto_advance " << (snapshot.auto_advance ? 1 : 0) << '\n';
+    output << "at_end " << (snapshot.auto_advance ? 1 : 0) << '\n';
     output << "remember_volume " << (snapshot.remember_volume ? 1 : 0) << '\n';
     output << "remember_speed " << (snapshot.remember_speed ? 1 : 0) << '\n';
     if (!snapshot.output_device_uid.empty() &&

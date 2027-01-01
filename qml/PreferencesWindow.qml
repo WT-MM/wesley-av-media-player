@@ -552,7 +552,7 @@ Window {
 
                 Text {
                     width: parent.width
-                    text: "When a file you opened on its own ends, play the next one in its folder, in name order (Episode 2 before Episode 10). Off stops at the end; Next File and Previous File still step through the folder."
+                    text: "When a file you opened on its own ends, play the next one in its folder, in name order (Episode 2 before Episode 10). Off, the default, stops at the end; Next File and Previous File still step through the folder."
                     color: prefs.secondary
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap

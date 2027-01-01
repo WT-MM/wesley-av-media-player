@@ -141,7 +141,7 @@ void cutShort() {
            std::string("a cut-short source is not saved: ") + name);
     expect(contents(destination) == "earlier export",
            std::string("the earlier export survives: ") + name);
-    expect(controller.lastError().contains(QStringLiteral("could not be read past 0:0")),
+    expect(controller.lastError().contains(QStringLiteral("picture or sound could not be read past 0:0")),
            std::string("the error says how far the source reads: ") + name + ": " +
                controller.lastError().toStdString());
     controller.setTrimOut(5.0);
@@ -230,11 +230,13 @@ void endsEarly() {
   }
   const fs::path outlasted = make("outlasted.mp4", {"-i", clip.string(), "-f", "lavfi", "-i",
       "sine=f=440:r=48000:d=14", "-map", "0:v", "-map", "1", "-c:v", "copy", "-c:a", "aac"});
+  const fs::path later = make("later.mp4", {"-i", clip.string(), "-c", "copy", "-output_ts_offset", "5"});
   using Whole = std::tuple<fs::path, double, ExportFormat, double>;
   for (const auto& [source, stated, format, wanted] :
        {Whole{captioned, 20.0, ExportFormat::Mp4H264, 10.0},
         Whole{captioned, 20.0, ExportFormat::MkvCopy, 20.0},
         Whole{dubbed, 20.0, ExportFormat::Mp4H264, 10.0},
+        Whole{later, 15.0, ExportFormat::Mp4H264, 10.0},
         Whole{joined, 90.0, ExportFormat::Mp4H264, 20.0},
         Whole{joined, 90.0, ExportFormat::MkvCopy, 20.0},
         Whole{outlasted, 14.0, ExportFormat::Gif, 10.0}}) {
@@ -268,6 +270,63 @@ void endsEarly() {
     expect(part.saved && !part.kept && part.status == "Saved earlier.mp4" && near(part.length, 4.0, 0.15),
            "a selection before that end is an ordinary export: " + what);
   }
+
+  // A download that reserved its full size first and stopped, or left out a
+  // part: zeros, which the index of an MP4 still lists as picture and sound.
+  const auto zeroed = [](const fs::path& whole, double from, double to) {
+    std::string bytes = contents(whole);
+    const auto index = bytes.rfind("moov");
+    const bool last = index != std::string::npos && index > bytes.size() / 2;
+    const double size = static_cast<double>(last ? index - 4 : bytes.size());
+    const auto first = static_cast<std::size_t>(size * from);
+    const auto count = static_cast<std::size_t>(size * to) - first;
+    bytes.replace(first, count, count, '\0');
+    const fs::path file = directory / ("zeroed-" + whole.filename().string());
+    std::ofstream(file, std::ios::binary) << bytes;
+    return file;
+  };
+  const fs::path front = make("front.mp4", {"-i", clip.string(), "-c", "copy", "-movflags", "+faststart"});
+  const fs::path mkv = make("plain.mkv", {"-i", clip.string(), "-c", "copy"});
+  for (const fs::path& whole : {clip, front, mkv})
+    for (const auto& [from, to] : {std::pair{0.6, 1.0}, std::pair{0.4, 0.7}})
+      for (const auto format : {ExportFormat::Mp4H264, ExportFormat::MkvCopy}) {
+        const Replaced result = replaceWith(zeroed(whole, from, to), 10.0, format);
+        const std::string what = whole.filename().string() + (to < 1.0 ? " with a hole" : " with an empty end") +
+                                 " as " + wam::exportFormatExtension(format) + ": " + result.status + result.error;
+        expect(result.saved && result.kept, "zeros do not replace the earlier export: " + what);
+        expect(result.notice == result.status && result.status.find("The source may be") != std::string::npos,
+               "and the sheet and a notice say so: " + what);
+      }
+  // What is selected may be there all the same.
+  const fs::path ts = make("plain.ts", {"-i", clip.string(), "-c:v", "mpeg2video", "-c:a", "ac3"});
+  const fs::path seldom = directory / "seldom.srt";
+  std::ofstream(seldom) << "1\n00:00:01,000 --> 00:00:02,000\none\n\n2\n00:00:09,000 --> 00:00:10,000\ntwo\n";
+  const fs::path subtitled = make("subtitled.mkv", {"-i", clip.string(), "-i", seldom.string(), "-map",
+      "0", "-map", "1", "-c", "copy", "-c:s", "srt"});
+  for (const fs::path& whole : {clip, front, mkv, ts, subtitled})
+    for (const auto format : {ExportFormat::Mp4H264, ExportFormat::MkvCopy}) {
+      const Replaced result = replaceWith(zeroed(whole, 0.6, 1.0), 10.0, format, 5.0);
+      expect(result.saved && !result.kept && result.notice.empty() && near(result.length, 5.0, 0.2),
+             "a selection before the zeros is an ordinary export: " + whole.filename().string() + ": " +
+                 result.status + result.error);
+    }
+  const Replaced hole = replaceWith(zeroed(ts, 0.4, 0.7), 10.0, ExportFormat::MkvCopy);
+  expect(hole.saved && hole.kept && !hole.notice.empty(), "zeros inside a transport stream are noticed");
+
+  // One spoiled packet is a blemish. Silence stored as it is is only zeros.
+  std::string bytes = contents(front);
+  bytes.replace(bytes.size() / 2, 200, 200, '\x5a');
+  const fs::path spoiled = directory / "spoiled.mp4";
+  std::ofstream(spoiled, std::ios::binary) << bytes;
+  const fs::path quiet = make("quiet.mov", {"-i", clip.string(), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+      "-map", "0:v", "-map", "1", "-c:v", "copy", "-c:a", "pcm_s16le", "-t", "10"});
+  const fs::path black = make("black.mov", {"-f", "lavfi", "-i", "color=black:s=64x48:r=5:d=10", "-c:v", "r210"});
+  for (const fs::path& whole : {spoiled, quiet, black})
+    for (const auto format : {ExportFormat::Mp4H264, ExportFormat::MkvCopy}) {
+      const Replaced result = replaceWith(whole, 10.0, format);
+      expect(result.saved && !result.kept && result.notice.empty() && near(result.length, 10.0, 0.2),
+             "an ordinary export: " + whole.filename().string() + ": " + result.status + result.error);
+    }
 }
 
 // A copy starts at the keyframe before In, up to 10 s early here. That extra
@@ -668,6 +727,14 @@ void tracks() {
              "0:s", "-c", "copy", "-c:a:1", "pcm_f32be", "-c:a:2", "adpcm_ima_qt", "-c:a:3", "pcm_f32be"}),
          "mpeg4\naac\nsubrip\nsubrip\n",
          "Saved out.mkv. 3 audio tracks could not be kept in an MKV file.");
+  // A copy with no sound left is not worth an earlier export.
+  const fs::path deaf = make("deaf.mov", {"-i", mp4.string(), "-map", "0:v", "-map", "0:a", "-c", "copy",
+      "-c:a:0", "pcm_f32be", "-c:a:1", "adpcm_ima_qt"});
+  const Replaced silent = replaceWith(deaf, 20.0, ExportFormat::MkvCopy);
+  expect(!silent.saved && silent.kept && silent.error.find("Choose MP4") != std::string::npos,
+         "an MKV copy that would lose all sound is refused: " + silent.status + silent.error);
+  const Replaced sounding = replaceWith(deaf, 20.0, ExportFormat::Mp4H264);
+  expect(sounding.saved && !sounding.kept, "and MP4 takes it: " + sounding.error);
 
   for (const auto format : {ExportFormat::Mp4H264, ExportFormat::Mp4Hevc, ExportFormat::WebmVp9,
                             ExportFormat::MkvCopy}) {
@@ -897,6 +964,12 @@ void coverArt() {
     expect(probe(options.output, "stream=codec_name") == codec, what + ": sound alone");
     expect(near(duration(options.output), 3.0, 0.1), what + ": length");
     expect(near(pitch(options.output), 440.0, 15.0), what + ": the song");
+    // In further from the start than the selection is long.
+    options.in_seconds = 4.0;
+    options.out_seconds = 5.5;
+    const auto late = exportClip(options);
+    expect(late.succeeded && late.message.empty() && near(duration(options.output), 1.5, 0.1),
+           what + ": a late part exports: " + late.message);
   }
 }
 
@@ -955,6 +1028,24 @@ void stalled() {
   const Result slow = finish(tool("slow", "while [ $((n+=1)) -lt 40 ]; do printf 'frame=%s\\n' $n; "
                                           "sleep 0.2; done"));
   expect(slow.succeeded, "a slow export is left to finish: " + slow.message);
+
+  // The drive hangs once the copy is made, when the source is looked at again.
+  const fs::path hanging = directory / "hanging";
+  std::ofstream(hanging) << "#!/bin/sh\ncase \"$*\" in *-copyts*) exec sleep 120 ;; esac\nexec '"
+                         << ffmpeg.string() << "' \"$@\"\n";
+  fs::permissions(hanging, fs::perms::owner_all);
+  EditOptions options;
+  options.input = make("clip.mp4", {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=2", "-c:v", "mpeg4"});
+  options.output = directory / "finished.mkv";
+  options.format = ExportFormat::MkvCopy;
+  options.out_seconds = 2.0;
+  wam::BackgroundJob job;
+  require(job.startExport("export", hanging, options), "export did not start");
+  const bool ended = waitUntil([&] { return job.finished(); }, std::chrono::seconds(50));
+  if (!ended) job.cancel();
+  job.wait();
+  expect(ended && job.succeeded() && !job.incomplete() && near(duration(options.output), 2.0, 0.1),
+         "a finished copy is kept when the source cannot be looked at: " + job.message());
 }
 
 // 9. A name that belongs to another preset.

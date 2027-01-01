@@ -89,6 +89,8 @@ struct CaptionRequest {
   std::filesystem::path output_srt;
   // Which of the input's audio tracks to caption, counted from zero.
   int audio_track = 0;
+  // How long the player says the input is, in seconds; 0 when it cannot.
+  double duration = 0.0;
   CaptionTools tools;
   CaptionOptions options;
   // Also translate the captions into this kTranslationLanguages code, and save
