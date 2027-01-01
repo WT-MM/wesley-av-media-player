@@ -84,6 +84,10 @@ class OwnerHost final : public wam::macos::NativePlaybackOwner {
  public:
   using Owner = wam::macos::NativePlaybackOwner;
   std::vector<char> events;
+  // When set, an open creates a real session on this presentation.
+  std::optional<wam::macos::NativeMediaSessionPresentationFactory> presentation;
+  std::optional<wam::macos::NativeOwnerError> lastError;
+  unsigned fallbacks{0};
   // When set, the host reenters on Started the way a controller handler does
   // when it seeks as the open lands.
   bool seekOnStarted{false};
@@ -143,10 +147,14 @@ class OwnerHost final : public wam::macos::NativePlaybackOwner {
  private:
   std::optional<Preparation> preparationFor(
       wam::media::native_playback::SourceKey) override {
-    return {};
+    if (!presentation) return {};
+    return Preparation{"/nonexistent.mp4",
+                       *wam::macos::NativeMediaSession::preflightInitialPosition({0, 1}),
+                       *presentation};
   }
   std::optional<wam::media::playback_router::Transition> beginFallbackCreate(
       const wam::media::playback_router::Action&) override {
+    ++fallbacks;
     return {};
   }
   bool beginFallbackOpen(const wam::media::playback_router::Action&) override {
@@ -162,7 +170,8 @@ class OwnerHost final : public wam::macos::NativePlaybackOwner {
   void pruneSourceRecords() override {}
   void maybeCompleteFallbackStop() override {}
   void sessionCleared() noexcept override {}
-  void surfaceNativeError(wam::macos::NativeOwnerError, const char*) override {
+  void surfaceNativeError(wam::macos::NativeOwnerError error, const char*) override {
+    lastError = error;
     events.push_back('!');
   }
   void ownerError(const char*) override { events.push_back('!'); }

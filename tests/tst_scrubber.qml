@@ -303,6 +303,24 @@ Item {
             compare(commits.length, 8);
         }
 
+        // On a long film one grip covers minutes, so a click there still means
+        // the time under the pointer. The end is moved only by a drag.
+        function test_aClickOnALoopEndSeeks_data() {
+            return [{ tag: "end", at: 60, offset: 5, jitter: 0 }, { tag: "start", at: 20, offset: -5, jitter: 0 },
+                    { tag: "unsteady hand", at: 60, offset: 5, jitter: 2 }];
+        }
+        function test_aClickOnALoopEndSeeks(data) {
+            withLoop(20, 60);
+            const x = pointerAt(data.at / 100) + data.offset, y = scrubber.height / 2;
+            mousePress(scrubber, x, y);
+            mouseMove(scrubber, x + data.jitter, y);
+            mouseRelease(scrubber, x + data.jitter, y);
+            compare(loops.length, 0, "a click moves no end");
+            compare(commits.length, 1);
+            fuzzyCompare(commits[0], scrubber.valueForPointer(x + data.jitter), 0.4, "and seeks to the pointer");
+            verify(!scrubber.loopBusy);
+        }
+
         function test_loopTimesAreWrittenToTheTenth() {
             compare(scrubber.formatLoopTime(2.9), "0:02.9");
             compare(scrubber.formatLoopTime(59.96), "1:00.0");

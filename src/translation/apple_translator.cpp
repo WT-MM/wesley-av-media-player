@@ -19,34 +19,45 @@ struct Library {
   decltype(&wam_translation_identify_v1) identify = nullptr;
   decltype(&wam_translation_translate_v1) translate = nullptr;
   decltype(&wam_translation_prepare_v1) prepare = nullptr;
+
+  explicit operator bool() const { return readiness && identify && translate && prepare; }
 };
 
-// Opened once for the process and never closed: Swift code cannot be unloaded.
-const Library *openLibrary(const std::filesystem::path &path) {
-  static const Library opened = [&] {
-    Library library;
-    void *const handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!handle)
-      return library;
-    const auto bind = [&](auto &function, const char *name) {
-      function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(dlsym(handle, name));
-    };
-    bind(library.readiness, "wam_translation_readiness_v1");
-    bind(library.identify, "wam_translation_identify_v1");
-    bind(library.translate, "wam_translation_translate_v1");
-    bind(library.prepare, "wam_translation_prepare_v1");
+// Never closed: Swift code cannot be unloaded.
+Library load(const std::filesystem::path &path) {
+  Library library;
+  void *const handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (!handle)
     return library;
-  }();
-  return opened.readiness && opened.identify && opened.translate && opened.prepare ? &opened : nullptr;
+  const auto bind = [&](auto &function, const char *name) {
+    function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(dlsym(handle, name));
+  };
+  bind(library.readiness, "wam_translation_readiness_v1");
+  bind(library.identify, "wam_translation_identify_v1");
+  bind(library.translate, "wam_translation_translate_v1");
+  bind(library.prepare, "wam_translation_prepare_v1");
+  return library;
+}
+
+// Opened once for the process.
+const Library *openLibrary(const std::filesystem::path &path) {
+  static const Library opened = load(path);
+  return opened ? &opened : nullptr;
 }
 
 class AppleTranslator final : public Translator {
 public:
   explicit AppleTranslator(std::filesystem::path path) : path_(std::move(path)) {}
 
-  Readiness readiness(const std::string &from, const std::string &to) override {
+  Readiness readiness(const std::string &from, const std::string &to,
+                      const detail::CancellationFlag &cancellation) override {
     const auto *library = openLibrary(path_);
-    switch (library ? library->readiness(from.c_str(), to.c_str()) : WAM_TRANSLATION_UNSUPPORTED) {
+    const auto cancelled = [](void *context) -> std::int32_t {
+      return static_cast<const detail::CancellationFlag *>(context)->requested();
+    };
+    switch (library ? library->readiness(from.c_str(), to.c_str(),
+                                         const_cast<detail::CancellationFlag *>(&cancellation), cancelled)
+                    : WAM_TRANSLATION_UNSUPPORTED) {
     case WAM_TRANSLATION_READY: return Readiness::Ready;
     case WAM_TRANSLATION_NEEDS_DOWNLOAD: return Readiness::NeedsDownload;
     case WAM_TRANSLATION_NO_ANSWER: return Readiness::NoAnswer;
@@ -95,11 +106,25 @@ private:
 
 } // namespace
 
+bool systemHasAppleTranslation() {
+  if (__builtin_available(macOS 26, *))
+    return true;
+  return false;
+}
+
 bool appleTranslationExists(const std::filesystem::path &library) {
   std::error_code error;
-  if (__builtin_available(macOS 26, *))
-    return std::filesystem::is_regular_file(library, error);
-  return false;
+  return systemHasAppleTranslation() && std::filesystem::is_regular_file(library, error);
+}
+
+std::string appleTranslationProblem(const std::filesystem::path &library) {
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(library, error))
+    return library.filename().string() + " is missing";
+  if (!systemHasAppleTranslation() || load(library))
+    return {};
+  const char *const reason = dlerror();
+  return library.filename().string() + " could not be opened: " + (reason ? reason : "it lacks a function");
 }
 
 std::shared_ptr<Translator> appleTranslator(const std::filesystem::path &library) {
@@ -118,7 +143,9 @@ void showTranslationDownload(const std::filesystem::path &path, std::uintptr_t v
                    });
 }
 #else
+bool systemHasAppleTranslation() { return false; }
 bool appleTranslationExists(const std::filesystem::path &) { return false; }
+std::string appleTranslationProblem(const std::filesystem::path &) { return {}; }
 std::shared_ptr<Translator> appleTranslator(const std::filesystem::path &) { return nullptr; }
 void showTranslationDownload(const std::filesystem::path &, std::uintptr_t, const std::string &,
                              const std::string &, std::function<void()> done) { done(); }

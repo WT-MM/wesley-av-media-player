@@ -339,6 +339,8 @@ void PlayerWindow::wireResumeTracking() {
     if (position > 0.0) {
       announceResume(position);
       applyPendingResume();
+      if (!pending_resume_ && !resuming_to_)
+        controller_->announceRestoredLoop();
       resume_tracker_.observePosition(position);
       if (!resume_tracker_.snapshot().local_source.isEmpty())
         manager_.requestCheckpoint();

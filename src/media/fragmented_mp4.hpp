@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 // The sample tables of a fragmented MP4, read from its headers alone: the
@@ -86,6 +87,10 @@ struct Movie {
 };
 // `moov` is the whole box.
 [[nodiscard]] Status readMovie(Window& window, ByteRange moov, Movie& movie) noexcept;
+
+// Whether an MP4 or MOV of any kind, fragmented or not, has a sound track that
+// is enabled and not empty. Nothing if its boxes cannot be read that far.
+[[nodiscard]] std::optional<bool> hasSound(Window& window, std::uint64_t fileBytes) noexcept;
 
 // Times are the container's own, in the track's timescale: no edit list yet.
 struct Sample {

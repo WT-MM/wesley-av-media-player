@@ -397,6 +397,8 @@ public:
   [[nodiscard]] QString captionTranslationNote() const;
   [[nodiscard]] static QVariantList translationLanguages();
   [[nodiscard]] QString translationObstacle() const;
+  // Where the app's bundle has libwam-translation.
+  [[nodiscard]] static std::filesystem::path translationLibrary();
   [[nodiscard]] bool translatingSubtitles() const { return caption_job_ && caption_job_->translates; }
   [[nodiscard]] QString lastError() const { return last_error_; }
   [[nodiscard]] QString lastErrorFile() const { return last_error_file_; }
@@ -471,6 +473,10 @@ public:
   // The queue's Repeat One. Only mpv acts on it, and then never reports the
   // end; the native route does (endReached), and is asked to play again.
   void setRepeatsFile(bool repeats);
+  // Says once that the file's remembered loop is on, when playback is where
+  // it can run into it: not while the playhead is past its end. The window
+  // asks as playback goes on, once a resume has put the playhead in place.
+  void announceRestoredLoop();
   Q_INVOKABLE void setSubtitleDelay(double seconds);
   // Selects audio track `index` of audioTracks. mpv switches `aid`; the
   // native route, which admits one audio track at open, re-opens the file at
@@ -656,7 +662,7 @@ signals:
   void chaptersChanged();
   void currentChapterChanged();
   void abLoopChanged();
-  // The file that just opened got its remembered loop back.
+  // A loop remembered with the file is on (announceRestoredLoop).
   void loopRestored();
   void subtitleDelayChanged();
   void audioTracksChanged();
@@ -905,7 +911,9 @@ private:
   submitNativeCommit(void *context, const NativeSeekIntent &intent) noexcept;
   void stepNativeFrame(bool forward, void *context,
                        NativeSeekSubmitter submitter);
-  [[nodiscard]] double nativeFrameDuration() const noexcept;
+  // How long the picture on screen goes on after the playhead. Its length says
+  // nothing about the end: the last one lasts through all sound after it.
+  [[nodiscard]] double nativePictureLeft() const noexcept;
   // A native scrub or seek owns the logical pause intent until it commits.
   // Play at the end, or within one frame of it (never less than 50 ms),
   // replays from the start. `frame_duration` is the playing engine's own
@@ -950,7 +958,7 @@ private:
   void listSubtitleSources(bool native, bool chosen, const std::function<void()> &build);
   void applySubtitleDefaultPolicy();
   void publishSubtitleText(const QString &text);
-  void recheckPausedSubtitle(quint64 selection, std::chrono::milliseconds delay);
+  void awaitPausedSubtitle(quint64 selection, bool reading, int look = 1);
   // Re-evaluates the on-screen line for the current position. Only the native
   // route needs this; on the compatibility route mpv pushes the text instead.
   void updateSubtitleForPosition();

@@ -295,7 +295,8 @@ FocusScope {
             readonly property bool loaded: panel.player.hasMedia && panel.queue.currentIndex === index
             readonly property bool selected: ListView.isCurrentItem
             readonly property bool thumbnailReady: thumb.status === Image.Ready && thumb.implicitWidth > 0
-            width: ListView.view.width
+            // Clear of the scroll bar, when there is one.
+            width: ListView.view.width - (listView.contentHeight > listView.height ? 12 : 0)
             height: panel.rowHeight
             opacity: listView.dragFrom === index ? 0.45 : 1
 

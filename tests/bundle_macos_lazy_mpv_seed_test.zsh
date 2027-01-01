@@ -48,14 +48,29 @@ esac' > "$fake_bin/file"
 
 print -r -- '#!/bin/zsh
 set -euo pipefail
-[[ "$1" == -archs && $# == 2 ]] || exit 64
+image="$1"
+[[ "$image" != -archs ]] || image="$2"
+arches="${WAM_FIXTURE_ARCHES:-arm64}"
 while IFS= read -r line; do
-  if [[ "$line" == ARCH=* ]]; then
-    print -r -- "${line#ARCH=}"
-    exit 0
-  fi
-done < "$2"
-print -r -- arm64' > "$fake_bin/lipo"
+  [[ "$line" != ARCH=* ]] || arches="${line#ARCH=}"
+done < "$image"
+if [[ "$1" == -archs && $# == 2 ]]; then
+  print -r -- "$arches"
+  exit 0
+fi
+arches=(${=arches})
+shift
+while (( $# )); do
+  case "$1" in
+    -thin) (( ${arches[(I)$2]} )) || exit 1; arches=("$2") ;;
+    -remove) (( ${arches[(I)$2]} )) || exit 1; arches=("${(@)arches:#$2}") ;;
+    -output) [[ "$2" == "$image" ]] || exit 64 ;;
+    *) exit 64 ;;
+  esac
+  shift 2
+done
+/usr/bin/sed -i "" "/^ARCH=/d" "$image"
+print -r -- "ARCH=$arches" >> "$image"' > "$fake_bin/lipo"
 
 print -r -- '#!/bin/zsh
 set -euo pipefail
@@ -259,8 +274,14 @@ export WAM_FIXTURE_SIGNATURE_STATE="$fixture_root/signatures"
 export WAM_FFMPEG_EXECUTABLE="$source_root/ffmpeg"
 export WAM_MPV_FALLBACK_LIBRARY="$source_root/libmpv.2.dylib"
 
+# What qml/ imports, what those modules declare, and what only the packaging
+# script knows of; then a style that is merely on offer.
+fixture_modules=(${(fu)"$(sed -nE 's/^[[:space:]]*import ([A-Z][A-Za-z.]*).*/\1/p' \
+  "$repo_root"/qml/*.qml)"} QtQml QtQuick.Controls.Basic QtQuick.Controls.impl
+  QtQuick.Controls.Basic.impl Qt.labs.folderlistmodel QtQuick.Controls.Material)
+
 create_app() {
-  local app="$1"
+  local app="$1" module
   mkdir -p "$app/Contents/MacOS" \
     "$app/Contents/Frameworks/QtCore.framework" \
     "$app/Contents/Frameworks/QtQuick.framework" \
@@ -279,6 +300,22 @@ create_app() {
     'ID=@rpath/libqcocoa.dylib' \
     'LOAD=/usr/lib/libSystem.B.dylib' 'MINOS=13.0'
   chmod +x "$app/Contents/MacOS/WAM"
+  write_image "$app/Contents/PlugIns/tls/libqsecuretransportbackend.dylib" \
+    'LOAD=/usr/lib/libSystem.B.dylib' 'MINOS=13.0'
+  for module in "${fixture_modules[@]}"; do
+    mkdir -p "$app/Contents/Resources/qml/${module//.//}"
+    print -r -- "module $module" > \
+      "$app/Contents/Resources/qml/${module//.//}/qmldir"
+  done
+  print -r -- 'import QtQml auto' >> "$app/Contents/Resources/qml/QtQuick/qmldir"
+  print -rl -- 'optional import QtQuick.Controls.Material auto' \
+    'default import QtQuick.Controls.Basic auto' >> \
+    "$app/Contents/Resources/qml/QtQuick/Controls/qmldir"
+  # Qt's plugins are links from the module into PlugIns.
+  write_image "$app/Contents/PlugIns/libcontrolsplugin.dylib" \
+    'LOAD=/usr/lib/libSystem.B.dylib' 'MINOS=13.0'
+  ln -s ../../../../PlugIns/libcontrolsplugin.dylib \
+    "$app/Contents/Resources/qml/QtQuick/Controls/libcontrolsplugin.dylib"
   print -r -- old-media.dylib > \
     "$app/Contents/Resources/wam-media-libraries.manifest"
   write_image "$app/Contents/Frameworks/old-media.dylib" \
@@ -472,6 +509,40 @@ fi
 expect_unchanged "$wrong_plugin_app"
 expect_no_stage "$wrong_plugin_root" "wrong-architecture plugin rejection"
 
+# The audit refuses an app that lacks what Qt loads by name, and one that
+# carries code nothing loads.
+for defect reason in \
+    module 'QML module is missing from the app: Qt.labs.folderlistmodel' \
+    declared-module 'QML module is missing from the app: QtQml' \
+    plugin 'Qt plugin is missing from the app: tls/' \
+    stray-code 'Packaged code that nothing loads: '; do
+  defect_root="$fixture_root/qt-$defect"
+  defect_app="$defect_root/WAM.app"
+  mkdir -p "$defect_root"
+  create_app "$defect_app"
+  case "$defect" in
+    module) /bin/rm -r "$defect_app/Contents/Resources/qml/Qt/labs/folderlistmodel" ;;
+    declared-module) /bin/rm -r "$defect_app/Contents/Resources/qml/QtQml" ;;
+    plugin) /bin/rm -r "$defect_app/Contents/PlugIns/tls" ;;
+    stray-code)
+      write_image "$defect_app/Contents/Resources/libstray.dylib" \
+        'LOAD=/usr/lib/libSystem.B.dylib' 'MINOS=13.0'
+      ;;
+  esac
+  snapshot_app "$defect_app"
+  if (
+      source "$bundle_library"
+      wam_bundle_macos "$defect_app" "$source_root/whisper-cli" \
+        "$defect_app/Contents/Resources/models/ggml-base.bin"
+    ) >/dev/null 2>"$defect_root/stderr"; then
+    print -u2 "Qt deployment defect was accepted: $defect"
+    exit 1
+  fi
+  grep -qF "$reason" "$defect_root/stderr"
+  expect_unchanged "$defect_app"
+  expect_no_stage "$defect_root" "Qt deployment $defect rejection"
+done
+
 escape_root="$fixture_root/symlink-escape"
 escape_app="$escape_root/WAM.app"
 mkdir -p "$escape_root"
@@ -533,6 +604,19 @@ success_root="$fixture_root/success"
 success_app="$success_root/WAM.app"
 mkdir -p "$success_root"
 create_app "$success_app"
+write_image "$success_app/Contents/PlugIns/libmaterialplugin.dylib" \
+  'LOAD=@rpath/QtMaterial.framework/Versions/A/QtMaterial' 'MINOS=13.0'
+ln -s ../../../../../PlugIns/libmaterialplugin.dylib \
+  "$success_app/Contents/Resources/qml/QtQuick/Controls/Material/libmaterialplugin.dylib"
+write_image "$success_app/Contents/PlugIns/imageformats/libqsvg.dylib" \
+  'LOAD=/usr/lib/libSystem.B.dylib' 'MINOS=13.0'
+write_image \
+  "$success_app/Contents/Frameworks/QtMaterial.framework/Versions/A/QtMaterial" \
+  'LOAD=/usr/lib/libSystem.B.dylib' 'MINOS=13.0'
+write_image "$success_app/Contents/Frameworks/libwam-opened.dylib" \
+  'LOAD=@rpath/libwanted.dylib' 'MINOS=13.0' 'RPATH=@loader_path'
+write_image "$success_app/Contents/Frameworks/libwanted.dylib" \
+  'LOAD=/usr/lib/libSystem.B.dylib' 'MINOS=13.0'
 old_success_id="$(stat -f '%d:%i' "$success_app")"
 "$bundle_entry" "$success_app" "$source_root/whisper-cli" \
   "$success_app/Contents/Resources/models/ggml-base.bin"
@@ -546,6 +630,24 @@ grep -q '^LOAD=@executable_path/../Frameworks/libfixture.1.dylib$' \
   "$success_app/Contents/Frameworks/$WAM_MPV_FALLBACK_DYLIB"
 grep -q '^LOAD=@executable_path/../Frameworks/QtFixture.framework/Versions/A/QtFixture$' \
   "$success_app/Contents/Frameworks/$WAM_MPV_FALLBACK_DYLIB"
+# A style on offer, its library and an undeclared plugin stay out. What the
+# imports, the link closure and WAM's own library names reach stays in.
+for unused in Resources/qml/QtQuick/Controls/Material PlugIns/libmaterialplugin.dylib \
+    PlugIns/imageformats Frameworks/QtMaterial.framework; do
+  if [[ -e "$success_app/Contents/$unused" ]]; then
+    print -u2 "unused Qt part was packaged: $unused"
+    exit 1
+  fi
+done
+for needed in Resources/qml/QtQuick/Controls/libcontrolsplugin.dylib \
+    Resources/qml/Qt/labs/folderlistmodel/qmldir PlugIns/platforms/libqcocoa.dylib \
+    Frameworks/QtFixture.framework/Versions/A/QtFixture \
+    Frameworks/libwam-opened.dylib Frameworks/libwanted.dylib; do
+  if [[ ! -f "$success_app/Contents/$needed" ]]; then
+    print -u2 "needed Qt part was left out: $needed"
+    exit 1
+  fi
+done
 if find "$success_root" -maxdepth 1 -name '.wam-bundle-stage.*' | grep -q .; then
   print -u2 "successful transaction retained the old app stage"
   exit 1
@@ -565,6 +667,21 @@ print -r -- 'RPATH=@loader_path/../../../lib' >> "$fat_plugin"
   "$fat_app/Contents/Resources/models/ggml-base.bin"
 if grep -q '^RPATH=@loader_path/../../../lib$' "$fat_plugin"; then
   print -u2 "universal plugin kept its external rpath"
+  exit 1
+fi
+
+# A universal WAM keeps both of its processors and loses only a third.
+both_root="$fixture_root/universal-app"
+both_app="$both_root/WAM.app"
+both_plugin="$both_app/Contents/PlugIns/platforms/libqcocoa.dylib"
+mkdir -p "$both_root"
+create_app "$both_app"
+print -r -- 'ARCH=arm64 x86_64 i386' >> "$both_plugin"
+WAM_FIXTURE_ARCHES='arm64 x86_64' "$bundle_entry" "$both_app" \
+  "$source_root/whisper-cli" \
+  "$both_app/Contents/Resources/models/ggml-base.bin"
+if [[ "$(grep '^ARCH=' "$both_plugin")" != 'ARCH=arm64 x86_64' ]]; then
+  print -u2 "universal app's plugin does not match its processors"
   exit 1
 fi
 
@@ -589,9 +706,7 @@ run_release_floor_failure() {
   case "$defect" in
     over)
       /usr/bin/sed -i '' '/^MINOS=/d' "$plugin"
-      print -r -- 'ARCH=arm64 x86_64' >> "$plugin"
-      print -r -- 'MINOS_arm64=13.0' >> "$plugin"
-      print -r -- 'MINOS_x86_64=14.0' >> "$plugin"
+      print -r -- 'MINOS_arm64=14.0' >> "$plugin"
       ;;
     missing)
       /usr/bin/sed -i '' '/^MINOS=/d' "$plugin"
@@ -689,7 +804,7 @@ release_plugin="$release_app/Contents/PlugIns/platforms/libqcocoa.dylib"
 /usr/bin/sed -i '' '/^MINOS=/d' "$release_plugin"
 print -r -- 'ARCH=arm64 x86_64' >> "$release_plugin"
 print -r -- 'MINOS_arm64=13.0' >> "$release_plugin"
-print -r -- 'MINOS_x86_64=13.3' >> "$release_plugin"
+print -r -- 'MINOS_x86_64=14.0' >> "$release_plugin"
 : > "$WAM_FIXTURE_CODESIGN_LOG"
 if ! (
     export WAM_MACOS_RELEASE_FLOOR=13.3
@@ -706,6 +821,12 @@ if ! (
 fi
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' \
   "$release_app/Contents/Info.plist")" == 13.3 ]]
+# The pinned Qt is universal and WAM is not: only its own processor ships, so
+# the other slice's minimum macOS does not count.
+if [[ "$(grep '^ARCH=' "$release_plugin")" != 'ARCH=arm64' ]]; then
+  print -u2 "release plugin kept a processor WAM does not run on"
+  exit 1
+fi
 if grep '^sign|' "$WAM_FIXTURE_CODESIGN_LOG" | \
     grep -v '^sign|0123456789ABCDEF0123456789ABCDEF01234567|true|true|false|' >/dev/null; then
   print -u2 "release signing used unexpected identity, options, or --deep"

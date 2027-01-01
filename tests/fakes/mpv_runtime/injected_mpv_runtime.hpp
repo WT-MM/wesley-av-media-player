@@ -15,7 +15,9 @@ namespace wam::playback::mpv {
 // load and therefore test PlayerCore's ownership/dispatch boundary separately
 // from MpvRuntime's dedicated fake-dylib loader tests.
 [[nodiscard]] inline std::shared_ptr<const MpvRuntime>
-makeInjectedLinkedMpvRuntime() {
+makeInjectedLinkedMpvRuntime(
+    decltype(&::mpv_set_property) setProperty = &::mpv_set_property,
+    decltype(&::mpv_get_property_string) getPropertyString = &::mpv_get_property_string) {
   return MpvRuntimeTestAccess::create(MpvApi{
       &::mpv_abort_async_command,
       &::mpv_client_api_version,
@@ -25,7 +27,7 @@ makeInjectedLinkedMpvRuntime() {
       &::mpv_error_string,
       &::mpv_free,
       &::mpv_get_property,
-      &::mpv_get_property_string,
+      getPropertyString,
       &::mpv_initialize,
       &::mpv_observe_property,
       &::mpv_render_context_create,
@@ -36,7 +38,7 @@ makeInjectedLinkedMpvRuntime() {
       &::mpv_render_context_update,
       &::mpv_request_log_messages,
       &::mpv_set_option_string,
-      &::mpv_set_property,
+      setProperty,
       &::mpv_set_property_async,
       &::mpv_set_property_string,
       &::mpv_set_wakeup_callback,

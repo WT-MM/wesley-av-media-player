@@ -20,6 +20,8 @@ constexpr std::size_t kMaximumBytes = 1000;
 constexpr std::int64_t kMaximumPause = 3'000'000'000;
 // Columns a line of subtitles may have before a wrapped cue is wrapped again.
 constexpr std::size_t kLineColumns = 42;
+// What fits two such lines, not counting the spaces.
+constexpr std::size_t kCueColumns = 70;
 
 struct Character {
   char32_t code = 0;
@@ -309,12 +311,31 @@ std::vector<std::string> divideText(std::string_view text, const std::vector<std
   return pieces;
 }
 
-std::string translateCues(std::vector<Cue> &cues, const std::string &from, const std::string &to,
+std::vector<Cue> splitCue(const Cue &cue) {
+  const std::size_t width = columns(cue.text);
+  const auto pieces = divideText(cue.text, std::vector<std::size_t>((width + kCueColumns - 1) / kCueColumns, 1));
+  if (pieces.size() < 2 || pieces[0] == pieces[1])
+    return {cue};
+  std::vector<Cue> parts;
+  const auto length = static_cast<double>(cue.endNanoseconds - cue.startNanoseconds);
+  std::size_t shown = 0;
+  for (const auto &piece : pieces) {
+    const auto start = parts.empty() ? cue.startNanoseconds : parts.back().endNanoseconds;
+    shown += columns(piece);
+    parts.push_back({start, cue.startNanoseconds + static_cast<std::int64_t>(
+                                length * static_cast<double>(shown) / static_cast<double>(width)), piece});
+  }
+  parts.back().endNanoseconds = cue.endNanoseconds;
+  return parts;
+}
+
+CueTranslation translateCues(std::vector<Cue> &cues, const std::string &from, const std::string &to,
                           Translator &translator, const detail::CancellationFlag &cancellation,
                           const std::function<double()> &playhead,
                           const std::function<void(const std::vector<Cue> &, double)> &publish) {
   auto waiting = joinCues(cues);
   const std::size_t all = waiting.size();
+  std::size_t left = 0, made = 0;
   // Each cue's lines as they stand: a cue of several speakers is put together
   // again from them.
   std::vector<std::vector<Line>> written;
@@ -345,11 +366,14 @@ std::string translateCues(std::vector<Cue> &cues, const std::string &from, const
     if (cancellation.requested())
       return {};
     if (!result.error.empty() || result.texts.size() != count)
-      return result.error.empty() ? "The translation was incomplete." : result.error;
+      return {result.error.empty() ? "The translation was incomplete." : result.error};
     for (std::size_t i = 0; i < count; ++i) {
       const auto &parts = waiting[i].parts;
-      if (columns(result.texts[i]) == 0)
-        continue; // Its own text is better than none.
+      if (columns(result.texts[i]) == 0) {
+        left += parts.size(); // Its own text is better than none.
+        continue;
+      }
+      made += parts.size();
       std::vector<std::size_t> shares;
       for (const auto &part : parts)
         shares.push_back(part.width);
@@ -373,7 +397,9 @@ std::string translateCues(std::vector<Cue> &cues, const std::string &from, const
     batch = std::max<std::size_t>(16, all / 100);
     publish(cues, 1.0 - static_cast<double>(waiting.size()) / static_cast<double>(all));
   }
-  return {};
+  if (left > 0 && made == 0)
+    return {"Nothing came back for any line."};
+  return {{}, left};
 }
 
 } // namespace wam

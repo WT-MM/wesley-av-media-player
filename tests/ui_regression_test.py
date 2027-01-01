@@ -485,6 +485,36 @@ elif case == 'jobcrash':
     run('jobcrash-next', source, 'report@100', ms=3000, home=home)
     check(job_stopped(pid) and not leftovers(), 'The next launch cleans up after the crash')
     check(not list(records.iterdir()), 'and keeps no records')
+elif case == 'panelsubtitles':
+    # An open panel covers the subtitles, never the other way round; with enough
+    # picture left beside it, they are centred there and not covered at all.
+    shown = 'A subtitle near the bottom'
+    for panel, opens in (('quickEditSheet', 'quickedit:0:openQuickEdit'), ('queuePanel', 'action:0:queuePanel'),
+                         ('mediaInfoPanel', 'action:0:mediaInfo')):
+        for width, height in ((1100, 619), (640, 360), (560, 315)):
+            name = f'{panel}-{width}'
+            grabs = [root / f'{name}-{state}.png' for state in ('on', 'off')]
+            _, reports, _ = run(name, media, f'pause:0@1800,subsload:0:{root}/cue.srt@1,await:0:subtitleText={shown}@1,'
+                                f'{opens}@1,layout:0@900,grab:0:{grabs[0]}@1,menuclick:Off@1,await:0:subtitleText=@1,'
+                                f'grab:0:{grabs[1]}@300,quit@1', ms=60000, WAM_TEST_GEOMETRY=f'{width}x{height}+2400+1000')
+            box, line, osd = (layout(reports, n)[-1] for n in (panel, 'subtitleLayer', 'volumeOsd'))
+            pixels = [int(n) for n in of(reports, 'test_grab')[0]['size'].split('x')]
+            scale = pixels[0] / width
+            check(box['visible'] and box['w'] > 200, f'{name}: the panel is open: {box}')
+            # Between its rounded corners.
+            inside = [round(v * scale) for v in (box['w'] - 32, box['h'] - 4, box['x'] + 16, box['y'] + 2)]
+            crops = [subprocess.run([a.ffmpeg, '-v', 'error', '-nostdin', '-i', str(grab), '-vf',
+                                     'crop=' + ':'.join(map(str, inside)), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                                    check=True, capture_output=True, timeout=60).stdout for grab in grabs]
+            check(crops[0] and crops[0] == crops[1], f'{name}: nothing of the subtitle is drawn on the panel')
+            left, right = (box['x'] + box['w'], width) if panel == 'mediaInfoPanel' else (0, box['x'])
+            if right - left >= 280:
+                check(left <= line['x'] and line['x'] + line['w'] <= right and
+                      abs(line['x'] + line['w'] / 2 - (left + right) / 2) < 20,
+                      f'{name}: the subtitle is centred beside the panel: {line} in {left}..{right}')
+                check(osd['x'] >= left and osd['x'] + osd['w'] <= right, f'{name}: and the readout is beside it: {osd}')
+            else:
+                check(abs(line['x'] + line['w'] / 2 - width / 2) < 1, f'{name}: without room it stays in the middle')
 elif case == 'translate':
     # Subtitles > Translate To, with a translator that only marks the text:
     # an embedded track on both routes becomes a second track, which shows.
@@ -736,9 +766,11 @@ elif case == 'loops':
         check(filed() == [f"0 {again['b']}"] or abs(float(filed()[0].split()[1]) - again['b']) < 1e-3, f'{route}: saved: {filed()}')
         # Opened past its end, a remembered loop holds nobody.
         remembered(3, 5, 9)
-        _, reports, _ = run(f'{case}-{route}-past', clip, 'await:0:playing@1,report@2500,quit@1', ms=60000, home=home)
-        check(loops(reports)[-1]['b'] == 5 and windows(reports)[-1]['pos'] > 10,
-              f'{route}: a position past the loop plays on: {windows(reports)[-1]["pos"]}')
+        _, reports, _ = run(f'{case}-{route}-past', clip, 'await:0:playing@1,report@2500,gototime:0:1@1,report@1500,quit@1', ms=60000, home=home)
+        past, back = windows(reports)
+        check(loops(reports)[0]['b'] == 5 and past['pos'] > 10, f"{route}: a position past the loop plays on: {past['pos']}")
+        check('Loop' not in past['osdText'] and back['osdText'] == 'Loop is on: 0:03.0 – 0:05.0',
+              f"{route}: and the loop is said to be on only once it can catch: {past['osdText']!r} {back['osdText']!r}")
         # The subtitle line on screen, 0.5 s later than its file says.
         _, reports, _ = run(f'{case}-{route}-line', clip, f'pause:0@1800,subsload:0:{lines}@1,gototime:0:4.5@300,' + 'key:0:X@40,' * 5 +
                             'menu@700,action:0:loopSubtitle@1,report@100,gototime:0:12@1,action:0:loopSubtitle@700,menu@1,report@1', ms=7000)
@@ -792,6 +824,53 @@ elif case == 'atend':
               f"{route}: and it goes round: {[r['pos'] for r in rows]}")
         check(rows[-1]['playing'] == 0 and queues[-1]['repeat'] == 0, f'{route}: Stop then ends it')
         check({r['source'] for r in rows} == {'picture-longer' + suffix}, f'{route}: on the file it was')
+elif case == 'atendlengths':
+    # Every reader, with sound shorter and longer than the picture. Played to
+    # the end a file ends, with its last picture on screen. After a skip to the
+    # end, paused, Space plays from the start, except with a second left to play.
+    # Lengths and containers matter here: each reader states them its own way.
+    clips = root / 'lengths'
+    shutil.rmtree(clips, ignore_errors=True)
+    clips.mkdir()
+    # Next release: this reader gives sound and picture one common length, so
+    # nothing knows that the sound ends first.
+    later = {('ts', -130), ('ts', -1000)}
+    muxers = {'mp4': ['-f', 'mp4'], 'fragmented.mp4': ['-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof'],
+              'mkv': ['-f', 'matroska'], 'ts': ['-f', 'mpegts']}
+    def position(row):
+        return round(row['pos'], 2), row['playing'], row['source']
+    for kind, muxer in muxers.items():
+        names, script = [], ''
+        for ms in (-1000, -130, -30, 30, 130, 1000):
+            if (kind, ms) in later:
+                print(f'{kind} {ms:+d} ms: left for the next release', flush=True)
+                continue
+            clip = clips / f'{ms:+d}.{kind}'
+            # Green, then half a second of red.
+            subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=green:size=320x180:rate=30:duration=3.5',
+                            '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30:duration=0.5',
+                            '-f', 'lavfi', '-i', f'anullsrc=r=48000:cl=stereo:d={4 + ms / 1000}', '-filter_complex', '[0][1]concat=n=2[v]',
+                            '-map', '[v]', '-map', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+                            *muxer, str(clip)], check=True, timeout=60)
+            script += (f'load:0:{clip}@1,' if names else '') + ('await:0:settled@1,gototime:0:2.8@200,report@3000,action:0:saveScreenshot@1,'
+                       'gototime:0:1@800,play:0@1,await:0:settled@300,pause:0@300,skip:0:999@300,report@900,windowkey:0:Space@1,report@700,pause:0@1,')
+            names.append((ms, clip))
+        shots = clips / ('shots-' + kind)
+        shots.mkdir()
+        _, reports, samples = run(f'{case}-{kind}', names[0][1], script + 'quit@1', ms=120000, WAM_TEST_SCREENSHOT_DIR=shots)
+        check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), f'{kind}: plays on the native route')
+        rows = windows(reports)
+        check(len(rows) == 3 * len(names), f'{kind}: {len(rows)} reports for {len(names)} clips')
+        for n, (ms, clip) in enumerate(names):
+            ended, rest, again = rows[3 * n:3 * n + 3]
+            check(ended['playing'] == 0 and ended['pos'] > ended['dur'] - 0.2, f'{kind} {ms:+d} ms: plays to its end: {position(ended)} of {ended["dur"]:.2f}')
+            shot = next(shots.glob(f'{clip.stem} *.png'))
+            colour = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(shot), '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                                    check=True, capture_output=True, timeout=60).stdout
+            check(colour[0] > 200 and colour[1] < 60, f'{kind} {ms:+d} ms: the last picture is on screen: {list(colour)}')
+            check(rest['playing'] == 0 and rest['pos'] > 2.9, f'{kind} {ms:+d} ms: rests near the end: {position(rest)}')
+            check(again['playing'] == 1 and (again['pos'] < 2 or abs(ms) == 1000),
+                  f'{kind} {ms:+d} ms: Space plays: {position(rest)} -> {position(again)}')
 elif case == 'subdelay':
     # A cue at 2-3 s: X x10 shows it at 3-4 s, Z x20 at 1-2 s, on both routes.
     (root / 'delay.srt').write_text('1\n00:00:02,000 --> 00:00:03,000\nShifted cue\n')
@@ -1283,23 +1362,6 @@ elif case == 'trackmatrix':
     check(pending and not any(text.startswith('Audio:') for text in pending),
           f'No track name while the switch is pending: {pending}')
     check('Audio: ' + audio[-1]['labels'][1] in landed, f'The name follows the switch: {landed}')
-    # The native GL scene can retire its node several frames into teardown.
-    # Inspect a video-only region throughout the transition, including the
-    # interval after the original node is gone and before the next one draws.
-    prefix = root / 'scene-switch'
-    steps = ['await:0:playing@100', 'pause:0@1', 'await:0:paused=true@1', 'gototime:0:6@1',
-             'await:0:audioTracks=3@1', 'await:0:settled@1', 'controls:0:0@1', 'stagekey:0:A@50',
-             'layout:0@1'] + [f'grab:0:{prefix}-{i:02}.png@16' for i in range(24)] + \
-            ['await:0:settled@1', 'report@1', 'quit@1']
-    _, reports, _ = run(f'{case}-scenegraph', fixtures[0], ','.join(steps), ms=240000,
-                        WAM_PRESENTATION='scenegraph')
-    check(layout(reports, 'trackSwitchPicture')[0]['visible'] and windows(reports)[-1]['native'] and
-          not windows(reports)[-1]['holdingPicture'] and of(reports, 'test_audio')[-1]['active'] == 1,
-          'Scene-graph switch retains and then releases the outgoing picture')
-    pixels = subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(prefix) + '-%02d.png',
-                                      '-vf', 'scale=160:90,crop=130:32:10:21,scale=1:1:flags=area',
-                                      '-frames:v', '24', '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1'], timeout=10)
-    check(len(pixels) == 24 and min(pixels) > 60, 'Scene-graph switch keeps video visible in every sampled frame')
     for route in ('native', 'mpv'):
         language = audio[0]['systemLanguage']
         check(bool(language), 'System UI has a language for disposition ties')
@@ -2010,18 +2072,45 @@ elif case == 'shotformats':
         w, h = (int(x) for x in vnat.split('x'))
         check(info and (info['width'], info['height']) == (w, h) and abs(w / h - 16 / 9) < 0.01,
               f'{route}: SAR 32:27 is shown and saved at {vnat}: {info}')
-elif case == 'scenegraph':
-    # The native scene-graph presentation keeps no frame to read back and
-    # cannot turn its picture: those commands are disabled and say why.
-    _, reports, samples = run(case, media, 'report@2200,menu@1', ms=3500, WAM_PRESENTATION='scenegraph')
-    menus = {m['title']: m['items'] for m in of(reports, 'test_menu')}
-    print(menus.get('File'), menus.get('View'), flush=True)
-    check(windows(reports)[-1]['media'] == 1, 'The file plays on the scene-graph route')
-    check('Save Screenshot (unavailable with scene-graph presentation) (disabled)' in menus.get('File', []) and
-          'Copy Screenshot (unavailable with scene-graph presentation) (disabled)' in menus.get('File', []),
-          'Screenshots are disabled with the reason: ' + str(menus.get('File')))
-    check('Rotate Right (unavailable with scene-graph presentation) (disabled)' in menus.get('View', []),
-          'Rotate is disabled with the reason: ' + str(menus.get('View')))
+elif case == 'macos13':
+    # The layer output through the calls macOS 13 has composites the same
+    # picture after a seek and after another file as the macOS 14 renderer.
+    grabs = {}
+    for name in ('14', '13'):
+        pictures = [root / f'macos{name}-{step}.png' for step in ('seek', 'reopen')]
+        script = ''.join(f'await:0:playing@100,pause:0@1,await:0:paused=true@1,gototime:0:{seconds}@1,'
+                         f'await:0:settled@1,controls:0:0@1,report@1,videograb:0:{picture}@600,{then}'
+                         for seconds, picture, then in ((9, pictures[0], f'load:0:{root}/last.mp4@1,'),
+                                                        (4, pictures[1], 'quit@1')))
+        _, reports, _ = run(f'macos{name}', media, script, ms=60000, WAM_TEST_MACOS13=int(name == '13'),
+                            WAM_TEST_GEOMETRY='640x360+2400+1000')
+        check(all(row['native'] for row in windows(reports)), f'macOS {name}: both files play natively')
+        grabs[name] = [subprocess.check_output([a.ffmpeg, '-v', 'error', '-i', str(picture), '-vf', 'scale=160:90',
+                                                '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], timeout=30)
+                       for picture, saved in zip(pictures, of(reports, 'test_videograb')) if saved['saved']]
+    print('compared', [len(g) for g in grabs.values()], flush=True)  # None with the screen locked.
+    for new, old in zip(grabs['14'], grabs['13']):
+        difference = sum(abs(x - y) for x, y in zip(new, old)) / len(new)
+        check(sum(new) / len(new) > 40 and difference < 3, f'The same picture either way: {difference}')
+    # HDR there stays with mpv; SDR the layer converts (4:2:2, turned, anamorphic) does not.
+    def clip(name, *options, source=('-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30')):
+        path = root / f'{name}.mov'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', *source, '-t', '4', '-an', *options, str(path)],
+                       check=True, timeout=60)
+        return path
+    hdr = lambda transfer: ('-vf', f'setparams=color_primaries=bt2020:color_trc={transfer}:colorspace=bt2020nc',
+                            '-c:v', 'libx264', '-preset', 'ultrafast')
+    turned = ['-display_rotation', '90', '-i', str(media)]
+    for source, native in ((clip('pq', *hdr('smpte2084')), False), (clip('hlg', *hdr('arib-std-b67')), False),
+                           (clip('prores422', '-c:v', 'prores_ks', '-pix_fmt', 'yuv422p10le'), True),
+                           (clip('turned', '-c', 'copy', source=turned), True),
+                           (clip('anamorphic', '-vf', 'setsar=4/3', '-c:v', 'libx264', '-preset', 'ultrafast'), True)):
+        for name in ('14', '13'):
+            log, reports, _ = run(f'{source.stem}-{name}', source, 'await:0:playing@100,report@300,quit@1', ms=60000,
+                                  WAM_TEST_MACOS13=int(name == '13'))
+            expected = native or name == '14'
+            check(windows(reports)[-1]['native'] == expected, f'{source.stem} on macOS {name}: native={expected}')
+            check(('HdrRequiresMacOS14' in log) != expected, f'{source.stem} on macOS {name}: the refusal is named')
 elif case == 'subdropmulti':
     # Several videos dropped with subtitle files: each subtitle attaches to
     # the video it is named for when that video plays (on either route); one

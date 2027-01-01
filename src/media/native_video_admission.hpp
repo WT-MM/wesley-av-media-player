@@ -46,8 +46,7 @@ enum class NativeVideoRefusal : std::uint8_t {
 // mid-startup Failed: the source would admit a descriptor the consumer then
 // refuses. Returns the first refused term so the source can name it.
 //
-// Quarter turns are admitted; the presentation route is asked separately
-// whether it can apply one. A codec without a configuration record
+// Quarter turns are admitted. A codec without a configuration record
 // (statesCodedSampleFormat false) is exempt from the coded-sample-format term:
 // its sampleFormat is Unknown by construction, and it pins its decompression
 // output format instead, which validateOutputSurfaceContract re-checks on every

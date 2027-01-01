@@ -240,8 +240,10 @@ the transport is always dark glass):
 
 Quick Edit's two language choices (`LanguagePicker.qml`) are the only
 ComboBoxes: named by their label, with the choice as their value. Space or
-Return opens the list, a letter goes to the next name that starts with it, and
-the closed box takes Up and Down. Their text has the sheet's own contrast.
+Return opens the list, and the closed box takes Up and Down. The open list has
+every key but Tab: a letter goes to the next name that starts with it and never
+reaches the window's commands. Closed, letters are commands as everywhere. A
+ring in the text's colour marks the row the keys are on.
 
 ## Captions
 

@@ -43,6 +43,9 @@ public:
     controller.updatePosition(position);
     controller.updatePause(paused);
   }
+  static void show(PlayerController &controller, double start, double duration) {
+    controller.publishNativeFrameGeometry(start, duration);
+  }
   static void end(PlayerController &controller) {
     controller.updatePosition(controller.duration());
     controller.updatePause(true);
@@ -120,7 +123,6 @@ public:
   bool setPreservePitch(bool) override { return true; }
   bool ownsTransport = true;
   bool nativeOwnsTransport() const noexcept override { return ownsTransport; }
-  bool presentsOutsideScene() const noexcept override { return true; }
   bool needsFallbackRenderContext() const noexcept override { return false; }
   bool acceptsFallbackPlaybackEvents() const noexcept override { return false; }
   QString playbackFailureText(const QString &fallback) const override { return fallback; }
@@ -560,12 +562,34 @@ int checkScreenshot() {
   return 0;
 }
 
+// The last picture stands in for all of the sound after it: picture to 60 s,
+// sound to 90 s. Play starts over only from the end of that sound.
+int checkPlayAfterTheLastPicture() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  for (const double position : {70.0, 80.0, 89.97}) {
+    wam::qt::PlayerController controller;
+    auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
+    const auto *recording = engine.get();
+    Access::install(controller, std::move(engine));
+    Access::observe(controller, true, position, 90.0);
+    Access::show(controller, 59.967, position + 1.0 / 30 - 59.967);
+    controller.play();
+    const bool over = recording->commits == 1;
+    if (recording->lastRunStatePaused != false || over != (position > 89)) {
+      std::cerr << "FAIL: Play at " << position << " s of 90 " << (over ? "starts over" : "goes on") << '\n';
+      return 1;
+    }
+  }
+  return 0;
+}
+
 int main(int argc, char **argv) {
   int result;
   std::cerr << "step: construct QCoreApplication\n";
   {
     QCoreApplication app(argc, argv);
     result = checkRunState();
+    if (result == 0) result = checkPlayAfterTheLastPicture();
     if (result == 0) result = checkToggle();
     if (result == 0) result = checkOpenDuringSwitch();
     if (result == 0) result = checkOutputDevice();

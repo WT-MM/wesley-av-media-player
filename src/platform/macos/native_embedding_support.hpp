@@ -10,6 +10,7 @@ struct NativeEmbeddingSupport {
   static constexpr auto maximumWindows = kMaximumConcurrentPlayerWindows;
   static void setTestMuted(bool) noexcept;
   static void setTestNoVideoHardware(bool) noexcept;
+  static void setTestPredatesMacOS14(bool) noexcept;
   struct SoftwareWorkers { unsigned active{}, pending{}, peak{}; std::uint64_t bytes{}; };
   static SoftwareWorkers softwareWorkers() noexcept;
   // Terminal host barrier, after every playback/window owner is destroyed.
@@ -18,8 +19,6 @@ struct NativeEmbeddingSupport {
   static bool testMuted() noexcept;
   static bool supportsAv1() noexcept;
   static bool supportsVp9() noexcept;
-  static bool layerRouteSelected() noexcept;
-  static bool layerActive() noexcept;
   static void setVividBoost(void* window, double) noexcept;
   static void setUserVideoTransform(void* window, int degrees, bool flipHorizontal, bool flipVertical) noexcept;
   static int appliedVideoTurn(void* window) noexcept;
