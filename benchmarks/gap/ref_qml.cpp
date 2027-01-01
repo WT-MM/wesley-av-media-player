@@ -1,6 +1,7 @@
 // What Qt Quick itself costs for an empty window, apart from WAM's own QML.
 //   ref_qml            Rectangle + Text
 //   ref_qml --controls the imports WAM uses, ten buttons, a slider, a menu bar
+//   --metal, --software: another renderer than OpenGL, which WAM uses for libmpv
 #include <QGuiApplication>
 #include <QQmlComponent>
 #include <QQmlEngine>
@@ -21,7 +22,8 @@ int main(int argc, char **argv) {
   qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
   qputenv("QSG_ATLAS_WIDTH", "512");
   qputenv("QSG_ATLAS_HEIGHT", "512");
-  QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+  const auto has = [&](QByteArrayView flag) { for (int i = 1; i < argc; ++i) if (flag == argv[i]) return true; return false; };
+  QQuickWindow::setGraphicsApi(has("--metal") ? QSGRendererInterface::Metal : has("--software") ? QSGRendererInterface::Software : QSGRendererInterface::OpenGL);
   QSurfaceFormat format;
   format.setProfile(QSurfaceFormat::CoreProfile);
   format.setVersion(3, 2);
@@ -29,7 +31,7 @@ int main(int argc, char **argv) {
   QSurfaceFormat::setDefaultFormat(format);
   QGuiApplication app(argc, argv);
   event("gui_application_constructed");
-  const bool controls = argc > 1 && QByteArrayView(argv[1]) == "--controls";
+  const bool controls = has("--controls");
   QQuickStyle::setStyle("Basic");
   QQmlEngine engine;
   QQmlComponent component(&engine);

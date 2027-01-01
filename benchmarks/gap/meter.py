@@ -56,7 +56,7 @@ def usage(pid):
     task = (C.c_byte * 96)()
     if proc.proc_pidinfo(pid, 4, 0, C.byref(task), 96) == 96:  # PROC_PIDTASKINFO
         ints = struct.unpack_from('<12i', bytes(task), 48)
-        out.update(faults=ints[1], unix_calls=ints[6], mach_calls=ints[5], switches=ints[7], threads=ints[8])
+        out.update(faults=ints[1], mach_calls=ints[6], unix_calls=ints[7], switches=ints[8], threads=ints[9])
     return out
 
 

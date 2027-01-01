@@ -84,7 +84,8 @@ def launch():
     player, qml = gap / 'ref_player', gap / 'ref_qml'
     variants = {'appkit': lambda: ([player], None), 'appkit+controls': lambda: ([player, '--controls'], None),
                 'qml': lambda: ([qml], None), 'qml+controls': lambda: ([qml, '--controls'], None),
-                'wam': lambda: wam(home='launch')}
+                'qml+controls metal': lambda: ([qml, '--controls', '--metal'], None), 'qml+controls software': lambda: ([qml, '--controls', '--software'], None),
+                'wam': lambda: wam(home='launch'), 'wam software': lambda: wam(home='launch', QT_QUICK_BACKEND='software')}
     for rep in range(a.reps):
         for name, make in variants.items():
             if a.only and a.only not in name:
