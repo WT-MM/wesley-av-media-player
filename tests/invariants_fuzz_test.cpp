@@ -184,13 +184,6 @@ void sweepMpegTs(Random& random) {
     const auto scan = scanAccessUnit(span, codec);
     CHECK(static_cast<std::size_t>(scan.parameterSetOffset) + scan.parameterSetSize <=
           bytes.size());
-    const std::size_t size = annexBToAvccSize(span, codec);
-    std::vector<std::byte> converted(size + 8, std::byte{0xCD});
-    const std::size_t written =
-        annexBToAvcc(span, std::span<std::byte>(converted.data(), size), codec);
-    CHECK(written == 0 || written == size);
-    // Never past the stated size.
-    CHECK(converted[size] == std::byte{0xCD});
   }
   static_cast<void>(scanAccessUnit(span, MediaCodec::Mpeg2Video));
   HevcSpsFacts facts;
@@ -275,8 +268,7 @@ void sweepMatroska(Random& random) {
   using namespace matroska;
   const auto bytes = input(random, 400);
   const auto span = asBytes(bytes);
-  for (const auto kind : {VintKind::ElementId, VintKind::ElementSize,
-                          VintKind::UnsignedValue, VintKind::SignedLacingValue}) {
+  for (const auto kind : {VintKind::ElementId, VintKind::ElementSize}) {
     static_cast<void>(decodeVint(span, kind));
   }
   // 33..254-byte Vorbis blobs are counterexample P1; everything else is swept.

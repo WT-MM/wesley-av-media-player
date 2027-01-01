@@ -1,5 +1,5 @@
-// Every packet of a fragmented MP4 as its tables give it, against libavformat's
-// own reading of the whole file: times, sizes, flags, priming and bytes, from
+// Every packet of a fragmented MP4 as its tables give it, or of an FLV as its
+// tags do, against libavformat's own reading of the whole file: times, sizes, flags, priming and bytes, from
 // the start and after seeks.
 //   <file> tables|whole     whether the tables may be enough for this file
 //   <file> damaged <count>  the same for copies with changed headers
@@ -156,14 +156,22 @@ int damaged(const std::filesystem::path& path, int count) {
   std::ifstream file(path, std::ios::binary);
   const std::vector<char> good{std::istreambuf_iterator<char>(file), {}};
   std::vector<std::size_t> places;
-  for (std::size_t at = 0; at + 8 <= good.size();) {
-    std::size_t size = 0;
-    for (std::size_t i = 0; i < 4; ++i) size = size << 8U | static_cast<unsigned char>(good[at + i]);
+  const auto number = [&](std::size_t at, int bytes) {
+    std::size_t value = 0;
+    for (; bytes > 0; --bytes) value = value << 8U | static_cast<unsigned char>(good[at++]);
+    return value;
+  };
+  const bool flv = std::memcmp(good.data(), "FLV", 3) == 0;
+  // An FLV's tags: the header, what says which packet it is, and the size after.
+  for (std::size_t at = 13; flv && at + 15 <= good.size(); at += number(at + 1, 3) + 15)
+    for (std::size_t i = at - 4; i < std::min(at + 16, good.size()); ++i) places.push_back(i);
+  for (std::size_t at = 0; !flv && at + 8 <= good.size();) {
+    const std::size_t size = number(at, 4);
     const bool media = std::memcmp(good.data() + at + 4, "mdat", 4) == 0;
     for (std::size_t i = at; i < at + (media ? 8 : size); ++i) places.push_back(i);
     at += size;
   }
-  const auto copy = path.parent_path() / ("damaged-" + std::to_string(getpid()) + ".mp4");
+  const auto copy = path.parent_path() / ("damaged-" + std::to_string(getpid()) + path.extension().string());
   int seen[4]{};
   for (int n = 0; n < count; ++n) {
     Random random(static_cast<std::uint64_t>(n));

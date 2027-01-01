@@ -59,9 +59,8 @@ struct MpegTsSourceTraits {
 //
 // The split mirrors the AVFoundation bridge and the Matroska bridge at the same
 // lifetime boundary: one session-scoped immutable MpegTsAssetContext owns the
-// prepared asset and its built index, and each generation owns exactly one pair
-// of payload-free cursors plus the two CoreMedia format descriptions built from
-// the admitted descriptor.
+// prepared asset, and each generation owns exactly one pair of cursors plus the
+// two CoreMedia format descriptions built from the admitted descriptor.
 //
 // Two things make this source structurally different from its Matroska sibling,
 // and both are consequences of the same container fact:

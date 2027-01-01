@@ -2581,6 +2581,28 @@ class ProductionGeneration final : public AVFoundationGeneration {
     return !request_.target || request_.target->value == 0;
   }
 
+  // The packet times of an AAC track from the file's own table, which keeps them
+  // as runs; AVFoundation would be asked for 506,000 packets in three hours. Its
+  // last one has to agree. Null if the table is not that plain.
+  [[nodiscard]] std::shared_ptr<media::AacPacketTimeline> tabledAacTimeline(
+      AVAssetTrack* track, std::uint32_t rate, AVSampleCursor* last) const {
+    const auto file = media::StableFileReader::open(request_.path);
+    std::array<std::byte, 16384> memory;
+    if (!file || !last || track.trackID <= 0) return nullptr;
+    media::fmp4::Window window(*file, memory);
+    auto timeline = media::tabledAacTimeline(window, file->size(),
+        static_cast<std::uint32_t>(track.trackID), rate, {&cancelled_, [](const void* flag) noexcept {
+          return static_cast<const std::atomic<bool>*>(flag)->load(std::memory_order_acquire);
+        }});
+    const auto same = [](MediaTime ours, CMTime theirs) {
+      return CMTimeCompare(CMTimeMake(ours.value, ours.timescale), theirs) == 0;
+    };
+    return timeline && same(timeline->lastStamp(), last.presentationTimeStamp) &&
+                   same(timeline->lastDuration(), last.currentSampleDuration)
+               ? timeline
+               : nullptr;
+  }
+
   [[nodiscard]] std::optional<MediaTrackDescriptor> describeAudio(
       AVAssetTrack* track, MediaTrackId id, const MediaSourceLimits& limits,
       bool onlyAudioTrack, std::string* error) {
@@ -2615,29 +2637,36 @@ class ProductionGeneration final : public AVFoundationGeneration {
       const auto exactRate = media::exactAudioSampleRate(result->audio->sampleRate);
       const std::uint32_t rate = exactRate.value_or(0U);
       std::uint64_t ordinal = 0;
-      auto timeline = std::make_shared<media::AacPacketTimeline>(rate);
       if (!cursor || !exactRate) {
         assignError(error, "AacPacketTimelineProofUnavailable");
         return std::nullopt;
       }
-      do {
-        const auto pts = cursor.presentationTimeStamp;
-        if (cancelled_.load(std::memory_order_acquire) || ordinal >= media::kMaximumAudioIndexScanPackets) {
-          assignError(error, "AacPacketTimelineScanLimitOrCancelled");
-          return std::nullopt;
-        }
-        if (ordinal == 0 && !exactZero(pts)) {
-          assignError(error, "AacPacketMediaOriginUnproven");
-          return std::nullopt;
-        }
-        if (!CMTIME_IS_NUMERIC(pts) ||
-            !timeline->append({pts.value,pts.timescale},
-                {cursor.currentSampleDuration.value,cursor.currentSampleDuration.timescale})) {
-          assignError(error, "AacPacketTimelineDiscontinuity: unrepresentable piecewise grid");
-          return std::nullopt;
-        }
-        ++ordinal;
-      } while ([cursor stepInDecodeOrderByCount:1] == 1);
+      AVSampleCursor* const end = [track makeSampleCursorAtLastSampleInDecodeOrder];
+      auto timeline = exactZero(cursor.presentationTimeStamp) ? tabledAacTimeline(track, rate, end) : nullptr;
+      if (timeline) {
+        cursor = end;
+        ordinal = timeline->size();
+      } else {
+        timeline = std::make_shared<media::AacPacketTimeline>(rate);
+        do {
+          const auto pts = cursor.presentationTimeStamp;
+          if (cancelled_.load(std::memory_order_acquire) || ordinal >= media::kMaximumAudioIndexScanPackets) {
+            assignError(error, "AacPacketTimelineScanLimitOrCancelled");
+            return std::nullopt;
+          }
+          if (ordinal == 0 && !exactZero(pts)) {
+            assignError(error, "AacPacketMediaOriginUnproven");
+            return std::nullopt;
+          }
+          if (!CMTIME_IS_NUMERIC(pts) ||
+              !timeline->append({pts.value,pts.timescale},
+                  {cursor.currentSampleDuration.value,cursor.currentSampleDuration.timescale})) {
+            assignError(error, "AacPacketTimelineDiscontinuity: unrepresentable piecewise grid");
+            return std::nullopt;
+          }
+          ++ordinal;
+        } while ([cursor stepInDecodeOrderByCount:1] == 1);
+      }
       if (media::late_trace::enabled) std::fprintf(stderr,
           "WAM: AAC packet table packets=%llu runs=%zu scan_ms=%.3f\n",ordinal,timeline->runCount(),
           std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-aacProofStart).count());

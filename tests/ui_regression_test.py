@@ -36,7 +36,7 @@ subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-an',
 (root / 'truncated.mp4').write_bytes(media.read_bytes()[:10000])
 (root / 'cue.srt').write_text('1\n00:00:00,000 --> 00:00:19,900\nA subtitle near the bottom\n')
 
-def run(name, source, script, ms=6500, expect=0, home=None, **extra):
+def run(name, source, script, ms=6500, expect=0, home=None, interval=100, **extra):
     out = root / name
     out.mkdir(exist_ok=True)
     home = home or out / ('home-' + uuid.uuid4().hex)
@@ -46,7 +46,7 @@ def run(name, source, script, ms=6500, expect=0, home=None, **extra):
     # Cocoa is required for native menus; no window is activated.
     env = wam_launch.seam_env(home, WAM_TEST_QUIT_AFTER_MS=ms, WAM_TEST_WINDOW_SCRIPT=script,
                               WAM_TEST_NOTICE_TRACE=1, WAM_PLAYBACK_METRICS_PATH=out/'samples.jsonl',
-                              WAM_PLAYBACK_METRICS_INTERVAL_MS=100, QT_QPA_PLATFORM='cocoa', **extra)
+                              WAM_PLAYBACK_METRICS_INTERVAL_MS=interval, QT_QPA_PLATFORM='cocoa', **extra)
     sources = source if isinstance(source, list) else [source]
     rc, log = wam_launch.run(a.app.resolve(), sources, env, out/'stderr.log', ms/1000 + 20)
     (out/'receipt.json').write_text(json.dumps(dict(returncode=rc, script=script, source=str(source)), indent=2))
@@ -146,6 +146,61 @@ if case == 'refusal':
     check(any(s['backend']=='mpv' for s in samples), 'Injected refusal must really recover through mpv')
     check(not any(n['error'] or n['notice'] for n in notices(reports)), 'Recovered refusal must be quiet')
     check(windows(reports)[-1]['playing']==1, 'Recovery continues playing')
+elif case == 'midfail':
+    # The native route is lost while a file with sound plays: what the viewer
+    # sees and hears of the change to mpv, for each kind of file. An FLV opens
+    # before all of it is read, so that damage further on is met while it plays.
+    import threading, time
+    def recording(name, *options):
+        path = root / name
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-i', str(media), '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
+                        '-c:v', 'copy', '-c:a', 'aac', '-shortest', *options, str(path)], check=True, timeout=60)
+        return path
+    movie, stream = recording('sound.mp4'), recording('sound.flv')
+    data = bytearray(stream.read_bytes())
+    number = lambda at: int.from_bytes(data[at:at + 3], 'big')
+    at = 13
+    while number(at + 4) < 4000:
+        at += number(at + 1) + 15
+    data[at + 11 + number(at + 1)] ^= 1  # the first byte of the size after a tag
+    damaged = root / 'damaged.flv'
+    damaged.write_bytes(data)
+    for name, source in [('mp4', movie), ('flv', stream), ('flv-damaged', damaged)]:
+        _, reports, samples = run(f'{case}-{name}', source, 'report@3500' + ('' if source == damaged else ',nativefail:0@50') + ',report@4000',
+                                  ms=12000, interval=10)
+        native = [s for s in samples if s['backend'] == 'native' and s['session_epoch']]
+        compatible = [s for s in samples if s['backend'] == 'mpv' and s['session_epoch']]
+        check(native and compatible, f'{name}: plays natively, then through mpv')
+        def last_change(rows, key):
+            return next(later for earlier, later in reversed(list(zip(rows, rows[1:]))) if later[key] != earlier[key])
+        picture, sound = last_change(native, 'drawn_frames'), last_change(native, 'audio_rendered_frames')
+        seen = next(s for s in compatible if s['drawn_frames'])
+        start = next(s['media_seconds'] for s in compatible if s['media_seconds'] is not None)
+        # mpv counts no sound, but its clock waits for the sound to start.
+        heard = next(s for s in compatible if (s['media_seconds'] or 0) > start)
+        gap = lambda after, before: (after['t_mono_ns'] - before['t_mono_ns']) / 1e9
+        print(f"{name}: picture gone {gap(seen, picture):.2f} s, sound {gap(heard, sound):.2f} s; "
+              f"left at {picture['media_seconds']:.2f}, back at {start:.2f}", flush=True)
+        check(max(gap(seen, picture), gap(heard, sound)) < REOPEN_SECONDS, f'{name}: the change takes too long')
+        check(abs(start - picture['media_seconds']) < 0.5, f'{name}: mpv goes on where the native route stopped')
+        check(windows(reports)[-1]['playing'] == 1, f'{name}: it plays on without the user')
+    # A recording that is still being written plays on as it grows.
+    for written in (stream, recording('sound.ts')):
+        name = f'{written.suffix[1:]}-grows'
+        growing = root / f'growing{written.suffix}'
+        growing.write_bytes(written.read_bytes())
+        def grow():
+            samples = root / f'{case}-{name}' / 'samples.jsonl'
+            while not (samples.exists() and any(r.get('media_seconds') and r['media_seconds'] > 3
+                                                for r in wam_launch.records(samples.read_text()))):
+                time.sleep(0.05)
+            with growing.open('ab') as f:
+                f.write(b'x')
+        threading.Thread(target=grow, daemon=True).start()
+        _, _, samples = run(f'{case}-{name}', growing, 'report@5500', ms=12000, interval=10)
+        check(growing.stat().st_size > written.stat().st_size, f'{name}: it grew while it played')
+        check(max(s['media_seconds'] or 0 for s in samples) > 4 and not any(s['backend'] == 'mpv' for s in samples),
+              f'{name}: it plays on natively')
 elif case == 'pending':
     _, reports, _ = run(case, media, f'report@100,layout:0@1,open:{media}@50,report@1,report@3000', WAM_TEST_OPEN_DELAY_MS='1500')
     rows = windows(reports)

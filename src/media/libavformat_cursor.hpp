@@ -1,5 +1,6 @@
 #pragma once
 #include "media/byte_source.hpp"
+#include "media/flv_tags.hpp"
 #include "media/fragmented_mp4.hpp"
 #include "media/native_media_source.hpp"
 #include <atomic>
@@ -27,8 +28,9 @@ public:
     std::uint32_t skipStart{}, skipEnd{};
   };
   FileIdentity identity() const noexcept;
-  // What a scan of a fragmented MP4's tables leaves for later cursors, which
-  // then need neither libavformat nor an index of every sample.
+  // What a scan of a fragmented MP4's tables, or of an FLV's tags, leaves for
+  // later cursors, which then need neither libavformat nor an index of every
+  // sample.
   struct Fragments {
     struct Lane {
       unsigned stream{};
@@ -37,10 +39,13 @@ public:
       std::int64_t decodeShift{}, presentationShift{};
       std::uint32_t skipStart{};
       bool audio{};
+      // Of every picture of an FLV, which does not state it.
+      std::uint32_t duration{};
       std::uint32_t largestSample{};
       std::vector<fmp4::FragmentStart> starts;
     };
     std::uint64_t extent{};
+    bool flv{};
     std::vector<Lane> lanes;
   };
   struct Stream {
@@ -61,11 +66,13 @@ public:
   static std::string runtimeDescription();
   LibavformatCursor();
   ~LibavformatCursor();
+  LibavformatCursor(LibavformatCursor &&) noexcept;
   LibavformatCursor(const LibavformatCursor &) = delete;
   LibavformatCursor &operator=(const LibavformatCursor &) = delete;
   static bool requiresExactDemuxTimeline(const std::filesystem::path &, CancellationToken);
   // refusal, when given, receives the typed class of a refusal that has one.
-  // With `tables`, a fragmented MP4 that fmp4::Walk can read is scanned by it.
+  // With `tables`, a fragmented MP4 or an FLV is scanned by fmp4::Walk or
+  // flv::Walk if they can read it.
   bool open(const std::filesystem::path &, CancellationToken, std::string &error,
             MediaRefusalClass *refusal = nullptr, bool tables = false);
   // Plays one stream of a scanned file. `fragments` must outlive the cursor, and
@@ -88,7 +95,20 @@ public:
   // again without `tables`.
   bool needsLibavformat() const noexcept;
   // After a scan of the tables to the end; null after any other.
-  std::unique_ptr<const Fragments> takeFragments();
+  std::unique_ptr<Fragments> takeFragments();
+
+  // An FLV's scan may go on after the file has opened, in a cursor and a thread
+  // of its own. When the last picture ends and the last sound begins, from the
+  // end of the file; false if it does not say, or for any other scan.
+  bool readEnds(MediaTime &pictureEnd, MediaTime &lastSound);
+  // What the scan has found so far, and later what it has found since.
+  std::unique_ptr<Fragments> fragmentsSoFar() const;
+  void addFragments(Fragments &known) const;
+  // Where the file's own list, if it has one, says that its key pictures are.
+  // Editing leaves such lists out of date, so it may be wrong; null if none.
+  std::unique_ptr<const Fragments> statedKeyPictures() const;
+  // Lets go of libavformat and of the cancellation that the open was under.
+  void continueAlone(CancellationToken cancellation);
   unsigned streamCount() const noexcept;
   Stream stream(unsigned) const noexcept;
   const char *codecName(unsigned) const noexcept;

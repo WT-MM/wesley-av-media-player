@@ -489,7 +489,7 @@ constexpr RefusedAudio kRefusedAudio[] = {
     {"front-wide 7.1 AAC", "selected AAC-LC or Opus track was not admitted",
      false, true},
     {"Opus whose CodecDelay is not its pre-skip",
-     "AudioCodecConfigurationRefused", false, false},
+     "AudioPacketTimelineUnqualified", false, false},
 };
 
 void shapeRefusedAudio(FixtureSpec& spec, std::size_t kind) {
@@ -823,8 +823,8 @@ void dolbyVisionMappingAdmitsOnlyAStandaloneBaseLayer() {
 // M-19 (c20d26d, B137; B138 in part): an AAC track whose first Block is not
 // access unit zero planned its seeks from ordinal 0, which the file does not
 // contain, so the scan for it walked toward the file's end (the 10 s startup
-// stall). Rule: for any first present access unit k and any target, the
-// plan's audio starts at an ordinal >= k, its decode start is no earlier than
+// stall). Ordinals now count from the first present access unit k. Rule: for
+// any k and any target, the plan's decode start is no earlier than
 // unit k and no later than the target (or unit k, for a target before it),
 // and planning issues a bounded number of reads however many Clusters
 // follow.
@@ -887,8 +887,7 @@ void aacSeeksPlanFromTheFirstPresentUnit() {
       const MediaTime ceiling =
           compareMediaTime(target, first) == wam::media::MediaTimeOrder::Less
               ? first : target;
-      if (planned.plan->audioAccessUnitOrdinal < spec.audioFirstOrdinal ||
-          compareMediaTime(start, first) == wam::media::MediaTimeOrder::Less ||
+      if (compareMediaTime(start, first) == wam::media::MediaTimeOrder::Less ||
           compareMediaTime(start, ceiling) == wam::media::MediaTimeOrder::Greater ||
           reads > 400) {
         describe << "; target " << target.value << " ms: ordinal "
@@ -1141,6 +1140,161 @@ std::vector<MatroskaCompressedSample> audioFromOrigin(
   return samples;
 }
 
+// Sound that begins after the picture was refused unless its first Block fell
+// on the grid that begins at zero, and a seek to the first packets of any AAC
+// or Vorbis track stated a window that the dispatcher refuses, which sent the
+// film to mpv. Rule: for any first stamp, CodecDelay and target, packets follow
+// each other from that stamp less the delay, what comes before the stamp is
+// declared silence, and a window is the track's origin exactly if it does not
+// begin after its sound does.
+void soundBeginsWhereItsFirstBlockSays() {
+  forAll("sound begins where its first Block says", 0xB3000, 300,
+         [](Random& random, std::ostream& describe) {
+    const bool opus = random.chance(1, 2);
+    const std::int64_t frames = opus ? 960 : 1024;
+    constexpr std::int64_t kDelays[] = {0, 1024, 2112};
+    // FFmpeg states its encoder's 312 frames, and Chrome none.
+    const std::int64_t delay = opus ? (random.chance(1, 2) ? 312 : 0) : kDelays[random.range(0, 2)];
+    const std::int64_t tick = random.chance(1, 3) ? random.range(0, 3) : random.range(0, 900);
+    const int packets = static_cast<int>(random.range(4, 60));
+    // A muxer's rounding of an Opus track's start is not a late start.
+    const std::int64_t heard = opus && tick <= 2 ? 0 : tick * 48;
+    describe << (opus ? "Opus" : "AAC") << " from tick " << tick << ", delay " << delay << ", "
+             << packets << " packets";
+    FixtureSpec spec;
+    spec.includeSubtitleTrack = false;
+    spec.durationTicks = 3000;
+    if (opus) {
+      spec.audioCodecId = "A_OPUS";
+      spec.audioCodecPrivate = fromOctets(kOpusHeadStereo312);
+      spec.audioCodecPrivate[10] = static_cast<std::byte>(delay & 0xFF);
+      spec.audioCodecPrivate[11] = static_cast<std::byte>(delay >> 8);
+    }
+    if (delay != 0) spec.audioCodecDelayNanoseconds = (delay * 1'000'000'000 + 24'000) / 48'000;
+    for (int k = 0; k < packets; ++k) {
+      spec.audioBlocks.emplace_back(tick + (k * frames + 24) / 48,
+                                    fromOctets(std::array<std::uint8_t, 4>{0xFC, 0xFF, 0xFE, 0x00}));
+    }
+    const PreparedFixture prepared = prepareFixture(spec);
+    if (refused(prepared)) {
+      describe << "; refused: " << prepared.outcome.message;
+      return false;
+    }
+    const std::int64_t first = heard - delay, end = first + packets * frames;
+    // Apple's Opus decoder keeps its first 120 frames to itself.
+    const std::int64_t sounds = std::max(heard, opus ? first + 120 : first);
+    const auto at = [](MediaTime time, std::int64_t frame) {
+      return compareMediaTime(time, MediaTime{frame, 48'000}) == wam::media::MediaTimeOrder::Equal;
+    };
+    const auto samples = audioFromOrigin(prepared);
+    bool follow = samples.size() == static_cast<std::size_t>(packets) &&
+                  at(prepared.asset().descriptor()->tracks.back().duration, end);
+    for (std::size_t k = 0; follow && k < samples.size(); ++k) {
+      follow = at(samples[k].presentationTime, first + static_cast<std::int64_t>(k) * frames);
+    }
+    if (!follow) {
+      describe << "; the packets do not follow";
+      return false;
+    }
+    for (int i = 0; i < 8; ++i) {
+      // Mostly near the start, in milliseconds.
+      const std::int64_t last = (end - 1) / 48;
+      const MediaTime target{random.range(0, random.chance(2, 3) ? std::min<std::int64_t>(last, tick + 120) : last), 1000};
+      const auto planned = prepared.asset().planGeneration(target, MediaSeekMode::Accurate);
+      if (!planned.plan) {
+        describe << "; " << target.value << " ms refused: " << planned.message;
+        return false;
+      }
+      const auto& window = planned.plan->audioWindow;
+      const auto decode = wam::media::exactAudioFrameIndex(window.decodeStart, 48'000);
+      const std::int64_t wanted = std::max(target.value * 48, sounds);
+      const bool primed = decode && wanted - *decode >= wam::media::audioPrimingFrames(
+          opus ? MediaCodec::Opus : MediaCodec::Aac, frames);
+      if (!decode || (*decode - first) % frames != 0 || !at(window.mediaStart, sounds) ||
+          !at(window.presentationStart, wanted) ||
+          window.startsAtStreamOrigin != (*decode <= sounds) ||
+          window.startsAtStreamOrigin != (*decode == first) ||
+          !(primed || window.startsAtStreamOrigin)) {
+        describe << "; " << target.value << " ms: decodes from " << decode.value_or(-1)
+                 << ", heard from " << window.presentationStart.value << '/'
+                 << window.presentationStart.timescale << ", sound from "
+                 << window.mediaStart.value << '/' << window.mediaStart.timescale
+                 << (window.startsAtStreamOrigin ? ", origin" : ", not origin");
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+// A recording that is written as it is made, such as a browser's, states no
+// length and was refused. Rule: whatever its tracks and the spacing of its
+// pictures, it lasts exactly until the last sample that its cursors give ends,
+// and it plays and seeks as the same file with a length does.
+void aFileWithoutALengthLastsUntilItsLastBlock() {
+  forAll("a file without a length lasts until its last Block", 0xB3100, 200,
+         [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    spec.includeSubtitleTrack = random.chance(1, 2);
+    spec.includeAudioTrack = random.chance(3, 4);
+    spec.videoDefaultDuration = random.chance(1, 2);
+    spec.videoVariableFrameRate = !spec.videoDefaultDuration;
+    spec.clusterTimestamps.clear();
+    std::uint64_t at = 0;
+    for (auto count = random.range(1, 12); count > 0; --count) {
+      spec.clusterTimestamps.push_back(at);
+      at += static_cast<std::uint64_t>(random.range(500, 900));
+    }
+    spec.durationTicks = static_cast<double>(at + 5000);
+    const PreparedFixture stated = prepareFixture(spec);
+    spec.includeDuration = false;
+    const PreparedFixture none = prepareFixture(spec);
+    describe << spec.clusterTimestamps.size() << " Clusters, " << (spec.includeAudioTrack ? "with" : "no")
+             << " sound" << (spec.videoDefaultDuration ? "" : ", uneven pictures");
+    if (refused(stated)) return true;  // not for its length
+    if (refused(none)) {
+      describe << "; refused: " << none.outcome.message;
+      return false;
+    }
+    const auto origin = none.asset().planGeneration(MediaTime{0, 1}, MediaSeekMode::Accurate);
+    if (!origin.plan) return false;
+    MediaTime end{0, 1};
+    const auto follow = [&](auto cursor) {
+      while (cursor != nullptr) {
+        const MatroskaCursorReadResult read = cursor->readNext();
+        const MatroskaCompressedSample* sample = sampleOf(read);
+        if (sample == nullptr) return;
+        const auto ends = sample->duration.valid()
+            ? wam::media::addMediaTime(sample->presentationTime, sample->duration)
+            : std::optional(sample->presentationTime);
+        if (ends && compareMediaTime(*ends, end) == wam::media::MediaTimeOrder::Greater) end = *ends;
+      }
+    };
+    follow(none.asset().makeVideoCursor(*origin.plan));
+    if (spec.includeAudioTrack) follow(none.asset().makeAudioCursor(*origin.plan));
+    const MediaTime duration = none.asset().descriptor()->duration;
+    if (compareMediaTime(duration, end) != wam::media::MediaTimeOrder::Equal) {
+      describe << "; lasts " << duration.value << '/' << duration.timescale << ", its samples "
+               << end.value << '/' << end.timescale;
+      return false;
+    }
+    for (int i = 0; i < 6; ++i) {
+      const MediaTime target{random.range(0, 
+          std::min(static_cast<std::int64_t>(mediaTimeSeconds(end).value_or(0) * 1000),
+                   static_cast<std::int64_t>(spec.durationTicks)) - 1), 1000};
+      const auto a = stated.asset().planGeneration(target, MediaSeekMode::Accurate);
+      const auto b = none.asset().planGeneration(target, MediaSeekMode::Accurate);
+      if (a.plan.has_value() != b.plan.has_value() ||
+          (a.plan && !(a.plan->audioWindow == b.plan->audioWindow &&
+                       a.plan->actualDecodeStart == b.plan->actualDecodeStart))) {
+        describe << "; a seek to " << target.value << " ms differs: " << b.message;
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
 // M-24 (2c2854c, B017): an AC-3/E-AC-3 track that states no CodecDelay
 // (mkvmerge) was refused because CodecDelay had to equal the decoder's
 // 256-frame delay. Rule: any CodecDelay of d <= 256 frames, or none, is
@@ -1271,7 +1425,8 @@ Bytes twoModeVorbisPrivate(unsigned shortLog, unsigned longLog) {
 // blocksize/2 frames before zero, packet i > 0 lasts (prev + cur) / 4 frames,
 // every packet the cursor emits starts at the running sum of those, and the
 // track lasts exactly the sum; a seek starts at the packet holding the frame
-// the priming span ahead of its target.
+// the priming span ahead of its target, or at packet 0 if that one is the first
+// to be heard: a window that begins where the sound does is the track's origin.
 void variableVorbisPacketsFollowTheOverlapRule() {
   forAll("M-26 variable Vorbis packets follow (prev + cur) / 4", 0xB2600, 200,
          [](Random& random, std::ostream& describe) {
@@ -1356,6 +1511,7 @@ void variableVorbisPacketsFollowTheOverlapRule() {
       for (std::size_t j = 0; j + 1 < starts.size(); ++j) {
         if (starts[j] <= target - priming) want = j;
       }
+      if (starts[want] <= std::max<std::int64_t>(starts[1], 0)) want = 0;
       const auto plan = prepared.asset().planGeneration(
           MediaTime{target, 48'000}, MediaSeekMode::Accurate);
       if (!plan.plan || plan.plan->audioAccessUnitOrdinal != want ||
@@ -1487,6 +1643,8 @@ int main(int argc, char** argv) {
   sdrColourIsAdmitted();
   dolbyVisionMappingAdmitsOnlyAStandaloneBaseLayer();
   aacSeeksPlanFromTheFirstPresentUnit();
+  soundBeginsWhereItsFirstBlockSays();
+  aFileWithoutALengthLastsUntilItsLastBlock();
   segmentDirectoryMatchesTheWholeDocumentParse();
   openCostDoesNotGrowWithBlocks();
   fixtureSizesRoundTripAtTheirShortestWidth();

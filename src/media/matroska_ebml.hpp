@@ -1,12 +1,12 @@
 #pragma once
 
 #include "media/byte_source.hpp"
+#include "media/matroska_walk.hpp"
 #include "media/native_media_source.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <span>
 #include <vector>
@@ -23,8 +23,6 @@ inline constexpr std::uint32_t kEbmlHeaderId{0x1A45DFA3};
 enum class VintKind : std::uint8_t {
   ElementId,
   ElementSize,
-  UnsignedValue,
-  SignedLacingValue,
 };
 
 enum class VintStatus : std::uint8_t {
@@ -35,7 +33,6 @@ enum class VintStatus : std::uint8_t {
 
 struct VintValue {
   std::uint64_t value{0};
-  std::int64_t signedValue{0};
   std::uint8_t width{0};
   bool unknown{false};
 };
@@ -93,33 +90,18 @@ struct ParseOutcome {
   std::uint32_t documents{0};
   std::uint32_t segments{0};
   // Exact effective range of a successfully targeted master. This differs
-  // from its provisional encoded range when a Segment or Cluster uses an
-  // unknown size and terminates at a schema-valid sibling.
+  // from its provisional encoded range when a Cluster uses an unknown size and
+  // terminates at a schema-valid sibling.
   std::optional<ByteRange> parsedRange;
-  // For parseClusterChildAt(), the exclusive end of parsedRange and therefore
-  // the only continuation offset a caller should pass to its next step.
-  std::optional<std::uint64_t> nextOffset;
 
   [[nodiscard]] constexpr bool ok() const noexcept {
     return status == ParseStatus::Complete || status == ParseStatus::Stopped;
   }
 };
 
-struct TrackConstraint {
-  std::uint64_t number{0};
-  bool lacingAllowed{true};
-  // Unselected Blocks are structurally identified from a bounded prefix and
-  // skipped without lacing/frame parsing or a callback.
-  bool selected{true};
-  // Selected-track per-frame cap. Zero inherits ParseOptions' cap.
-  std::size_t maximumBlockBytes{0};
-};
-
 struct ParseOptions {
   static constexpr std::size_t kHardMaximumReadBytes{64U * 1024U};
   static constexpr std::uint8_t kHardMaximumDepth{8};
-  static constexpr std::size_t kHardMaximumLaceFrames{256};
-  static constexpr std::size_t kHardMaximumReferenceBlocks{16};
   static constexpr std::size_t kHardMaximumCueTrackPositionsPerPoint{64};
   // A cue position takes some 400 bytes while the Cues are read. A parse keeps
   // at most one for every 256 bytes of the file, less than any key frame takes,
@@ -141,24 +123,20 @@ struct ParseOptions {
   static constexpr std::uint32_t kHardMaximumDocuments{4};
 
   std::size_t maximumReadBytes{kHardMaximumReadBytes};
-  // Targeted parseMasterAt callers set this from the already parsed EBML
+  // Callers of parseSegmentChild() set this from the already parsed EBML
   // Header. Full-document parsing updates it at each document boundary.
   std::uint8_t maximumElementSizeWidth{8};
   std::uint8_t maximumDepth{kHardMaximumDepth};
   std::size_t maximumTracks{MediaSourceLimits::kHardMaximumTracks};
   std::size_t maximumCodecPrivateBytes{
       MediaSourceLimits::kHardMaximumCodecConfigurationBytes};
-  // Maximum bytes in each emitted FrameRange. Encoded aggregate Block size is
+  // Largest frame of a Block that a Cue names. Encoded aggregate Block size is
   // governed separately by maximumEncodedBlockBytes.
   std::size_t maximumBlockBytes{
       MediaSourceLimits::kHardMaximumVideoSampleBytes};
-  // Applies to the encoded SimpleBlock/BlockGroup container for every track,
-  // including unselected tracks; it is distinct from selected payload caps.
   std::uint64_t maximumEncodedBlockBytes{kHardMaximumEncodedBlockBytes};
   std::size_t maximumTrackTextBytes{
       MediaSourceLimits::kHardMaximumTrackTextBytes};
-  std::size_t maximumLaceFrames{kHardMaximumLaceFrames};
-  std::size_t maximumReferenceBlocks{kHardMaximumReferenceBlocks};
   std::size_t maximumCueTrackPositionsPerPoint{
       kHardMaximumCueTrackPositionsPerPoint};
   std::size_t maximumCues{kHardMaximumCues};
@@ -166,25 +144,17 @@ struct ParseOptions {
   // Zero asks for the whole budget of the file.
   std::size_t maximumElements{0};
   std::uint32_t maximumDocuments{kHardMaximumDocuments};
-  // Targeted Cluster callers supply the constraints collected from Tracks.
-  // Full-document parsing populates the same fixed table internally.
-  std::span<const TrackConstraint> trackConstraints{};
-  // Metadata discovery leaves known-sized Cluster payloads untouched. A
-  // demuxer opts in when parsing one selected Cluster via parseMasterAt().
-  bool visitClusterBlocks{false};
-  // Internal/public targeted behavior: inspect mandatory Cluster metadata and
-  // direct-child boundaries while skipping every block payload/layout.
-  bool scanClusterMetadata{false};
+  // The tracks that Cues may name. Full-document parsing collects them itself
+  // when there are none here.
+  //
   // A CueTrackPositions entry names a random access point for exactly ONE
   // track. Proving one costs a walk from its Cluster's data start to the
   // CueRelativePosition it names, which for a subtitle cue is typically deep
   // in the Block chain. Muxers index every caption, so on a subtitle-heavy file
-  // those cues outnumber the others, for an index the demuxer never builds.
-  //
-  // Setting this false, WITH trackConstraints supplied, passes over a cue whose
-  // TrackConstraint says selected == false: it is neither kept, proven nor
-  // emitted, and does not count against maximumCues.
-  bool visitUnselectedTrackCues{true};
+  // those cues outnumber the others, for an index the demuxer never builds. So
+  // a cue of a track that is not selected here is passed over: it is neither
+  // kept, proven nor emitted, and does not count against maximumCues.
+  std::span<const TrackConstraint> trackConstraints{};
   // False skips the Cues element like any other the caller has no use for, so
   // that neither its faults nor its size end the walk.
   bool visitCues{true};
@@ -213,46 +183,6 @@ struct ElementHeaderOutcome {
 [[nodiscard]] ElementHeaderOutcome readElementHeader(
     SeekableByteReader& reader, std::uint64_t offset,
     std::uint64_t parentEnd, CancellationToken cancellation = {}) noexcept;
-
-enum class Lacing : std::uint8_t {
-  None,
-  Xiph,
-  Fixed,
-  Ebml,
-};
-
-struct BlockHeader {
-  // containerEncoded is the direct Cluster child: SimpleBlock or BlockGroup.
-  // blockEncoded is the SimpleBlock itself or the nested Block element.
-  ByteRange containerEncoded;
-  ByteRange blockEncoded;
-  ByteRange elementData;
-  std::uint64_t trackNumber{0};
-  std::int16_t relativeTimestamp{0};
-  Lacing lacing{Lacing::None};
-  bool simpleBlock{false};
-  bool keyFrame{false};
-  bool invisible{false};
-  bool discardable{false};
-};
-
-struct BlockLayout {
-  BlockHeader header;
-  std::array<FrameRange, ParseOptions::kHardMaximumLaceFrames> frames{};
-  std::uint16_t frameCount{0};
-};
-
-struct BlockLayoutOutcome {
-  ParseOutcome outcome;
-  std::optional<BlockLayout> layout;
-};
-
-// Parses only a Block/SimpleBlock payload. Frame ranges point back into the
-// supplied reader; frame bytes are never copied or retained.
-[[nodiscard]] BlockLayoutOutcome parseBlockLayout(
-    SeekableByteReader& reader, ByteRange blockData, bool simpleBlock,
-    const ParseOptions& options = {},
-    CancellationToken cancellation = {}) noexcept;
 
 enum class VisitorAction : std::uint8_t {
   Continue,
@@ -404,18 +334,12 @@ struct TrackEntry {
   std::optional<BlockAdditionMapping> blockAdditionMapping;
 };
 
+// Where a Cluster is. What is in it, its Timestamp included, is for a
+// BlockWalk to say: a Cluster of known size is not looked into here.
 struct Cluster {
   ByteRange encoded;
   ByteRange data;
-  std::optional<std::uint64_t> timestamp;
   bool unknownSize{false};
-};
-
-struct BlockGroupFields {
-  std::optional<std::uint64_t> duration;
-  std::optional<ByteRange> codecState;
-  std::optional<std::int64_t> discardPaddingNanoseconds;
-  bool blockAdditionsPresent{false};
 };
 
 struct CueTrackPosition {
@@ -427,8 +351,8 @@ struct CueTrackPosition {
   // Present only when CueRelativePosition was present and checked.
   std::optional<std::uint64_t> absoluteBlockOffset;
   std::optional<std::uint64_t> blockNumber;
+  // As the file states it; nothing follows it.
   std::uint64_t codecStatePosition{0};
-  std::optional<std::uint64_t> absoluteCodecStateOffset;
   bool cueReferencePresent{false};
 };
 
@@ -486,14 +410,6 @@ class Visitor {
     return VisitorAction::Continue;
   }
   virtual VisitorAction onCluster(const Cluster&) noexcept {
-    return VisitorAction::Continue;
-  }
-  // Both spans additionally use fixed parser scratch and may be overwritten
-  // immediately after return. Payload bytes remain in SeekableByteReader.
-  virtual VisitorAction onBlock(
-      const BlockHeader&, std::span<const FrameRange>,
-      const BlockGroupFields&,
-      std::span<const std::int64_t>) noexcept {
     return VisitorAction::Continue;
   }
   virtual VisitorAction
@@ -651,7 +567,8 @@ class SegmentChildCursor final {
     const ParseOptions& options = {},
     CancellationToken cancellation = {}) noexcept;
 
-// Parses a master already proven by the Segment directory without replaying
+// Parses a master other than a Cluster, which is for a BlockWalk, already
+// proven by the Segment directory without replaying
 // the Segment prefix. The originating cursor binds the reader/range proof and
 // charges the parse against the same cumulative maximumElements budget.
 [[nodiscard]] ParseOutcome parseSegmentChild(
@@ -661,113 +578,8 @@ class SegmentChildCursor final {
     const ParseOptions& options = {},
     CancellationToken cancellation = {}) noexcept;
 
-// Stateful capacity-one pull token for a schema-proven Cluster data range.
-// Its constructor is intentionally private: callers begin once, then pass the
-// same token back so the parser can enforce one cumulative element budget and
-// advance only along parser-produced direct-child boundaries. The cursor
-// borrows the reader identity supplied at construction.
-class ClusterChildCursor final {
- public:
-  ClusterChildCursor(const ClusterChildCursor&) = delete;
-  ClusterChildCursor& operator=(const ClusterChildCursor&) = delete;
-  ClusterChildCursor(ClusterChildCursor&& other) noexcept
-      : reader_identity_(other.reader_identity_),
-        reader_size_(other.reader_size_), cluster_data_(other.cluster_data_),
-        next_offset_(other.next_offset_), cluster_end_(other.cluster_end_),
-        remaining_elements_(other.remaining_elements_), bounds_(other.bounds_) {
-    other.reader_identity_ = nullptr;
-    other.reader_size_ = 0;
-    other.next_offset_ = other.cluster_end_;
-    other.remaining_elements_ = 0;
-  }
-  ~ClusterChildCursor() = default;
-  ClusterChildCursor& operator=(ClusterChildCursor&&) = delete;
-
-  [[nodiscard]] constexpr ByteRange clusterData() const noexcept {
-    return cluster_data_;
-  }
-  [[nodiscard]] constexpr std::uint64_t nextOffset() const noexcept {
-    return next_offset_;
-  }
-  [[nodiscard]] constexpr bool done() const noexcept {
-    return next_offset_ == cluster_end_;
-  }
-  [[nodiscard]] constexpr std::size_t remainingElements() const noexcept {
-    return remaining_elements_;
-  }
-
- private:
-  ClusterChildCursor(SeekableByteReader& reader, ByteRange clusterData,
-                     std::uint64_t clusterEnd, ParseOptions bounds) noexcept
-      : reader_identity_(&reader), reader_size_(reader.size()),
-        cluster_data_(clusterData), next_offset_(clusterData.offset),
-        cluster_end_(clusterEnd), remaining_elements_(bounds.maximumElements),
-        bounds_(bounds) {}
-
-  const SeekableByteReader* reader_identity_{nullptr};
-  std::uint64_t reader_size_{0};
-  ByteRange cluster_data_;
-  std::uint64_t next_offset_{0};
-  std::uint64_t cluster_end_{0};
-  std::size_t remaining_elements_{0};
-  ParseOptions bounds_;
-
-  friend std::optional<ClusterChildCursor> beginClusterChildCursor(
-      SeekableByteReader&, ByteRange, const ParseOptions&) noexcept;
-  friend ParseOutcome parseClusterChildAt(
-      SeekableByteReader&, ClusterChildCursor&, Visitor&,
-      const ParseOptions&, CancellationToken) noexcept;
-};
-
-// Returns no cursor when the supplied range itself overflows. Production
-// callers pass Cluster::data from a successful targeted Cluster parse.
-[[nodiscard]] std::optional<ClusterChildCursor> beginClusterChildCursor(
-    SeekableByteReader& reader, ByteRange clusterData,
-    const ParseOptions& options = {}) noexcept;
-
-// Parses one known master at an absolute offset. parentEnd is the exclusive
-// file/Segment boundary. When absoluteOffset differs from segmentDataOffset,
-// the parser proves it is a direct Segment child before trusting it. Passing
-// equal offsets is reserved for standalone test/fixture masters that begin at
-// byte zero. Production walks the Segment through the cursor API instead;
-// this, parseSegmentChildAt() and parseFile() serve fixture tests.
-[[nodiscard]] ParseOutcome parseMasterAt(
-    SeekableByteReader& reader, std::uint64_t absoluteOffset,
-    std::uint64_t parentEnd, std::uint64_t segmentDataOffset,
-    MasterKind expected, Visitor& visitor,
-    const ParseOptions& options = {},
-    CancellationToken cancellation = {}) noexcept;
-
-// Same targeted parse with an explicit, already proven Segment data range.
-// This overload first walks direct Segment children (skipping known payloads
-// and schema-terminating unknown Clusters) so absoluteOffset cannot point to a
-// forged header nested inside another element.
-[[nodiscard]] ParseOutcome parseSegmentChildAt(
-    SeekableByteReader& reader, ByteRange segmentData,
-    std::uint64_t absoluteOffset, MasterKind expected, Visitor& visitor,
-    const ParseOptions& options = {},
-    CancellationToken cancellation = {}) noexcept;
-
-// Parses exactly one direct Cluster child in O(1) cursor work. The cursor is
-// created from the schema-derived Cluster::data range and advances only after
-// a successful step while retaining the cumulative maximumElements budget.
-// Unknown/global metadata children are skipped with parsedRange/nextOffset,
-// selected SimpleBlock/BlockGroup children emit at most one callback, and an
-// unselected block consumes only its bounded prefix before its payload skip.
-[[nodiscard]] ParseOutcome parseClusterChildAt(
-    SeekableByteReader& reader, ClusterChildCursor& cursor, Visitor& visitor,
-    const ParseOptions& options,
-    CancellationToken cancellation = {}) noexcept;
-
 [[nodiscard]] ParseOutcome parseDocument(
     SeekableByteReader& reader, Visitor& visitor,
-    const ParseOptions& options = {},
-    CancellationToken cancellation = {}) noexcept;
-
-// Opens the path exactly once, snapshots descriptor identity/size, uses pread,
-// and verifies the same descriptor again before returning.
-[[nodiscard]] ParseOutcome parseFile(
-    const std::filesystem::path& path, Visitor& visitor,
     const ParseOptions& options = {},
     CancellationToken cancellation = {}) noexcept;
 

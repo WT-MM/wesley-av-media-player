@@ -25,7 +25,7 @@ enum class Status : std::uint8_t {
   Protected,           // encryption
   TooManyTracks,
   MovieHasSamples,     // samples in the moov as well
-  SampleDescription,   // more than one, or not the first
+  SampleDescription,   // more than one, or not the first; another codec
   SyncSampleTable,     // libavformat then looks for key frames in the media
   IncompleteTrack,     // no id, timescale, sample table or mvex/trex
   NoDecodeTime,        // a fragment without tfdt
@@ -91,6 +91,21 @@ struct Movie {
 // Whether an MP4 or MOV of any kind, fragmented or not, has a sound track that
 // is enabled and not empty. Nothing if its boxes cannot be read that far.
 [[nodiscard]] std::optional<bool> hasSound(Window& window, std::uint64_t fileBytes) noexcept;
+
+// How long each sample of a track in an ordinary MP4 or MOV lasts, as the file
+// keeps it: runs of samples that last equally long.
+struct SampleDurations {
+  std::uint32_t timescale{};
+  std::uint32_t samples{};       // in all
+  std::uint32_t runs{};          // not yet read
+  std::uint64_t at{}, end{};     // the next run, and the end of the table
+  // End after the last run.
+  [[nodiscard]] Status next(Window& window, std::uint32_t& count, std::uint32_t& duration) noexcept;
+};
+// Fails for a track whose samples are in fragments or are shown in another
+// order than they are decoded.
+[[nodiscard]] Status findSampleDurations(Window& window, std::uint64_t fileBytes, std::uint32_t track,
+                                         SampleDurations& durations) noexcept;
 
 // Times are the container's own, in the track's timescale: no edit list yet.
 struct Sample {

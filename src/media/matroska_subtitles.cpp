@@ -189,7 +189,7 @@ class HeadVisitor final : public Visitor {
 
 // The masters below are read whole and then looked through in memory.
 using Octets = std::span<const std::byte>;
-constexpr std::uint32_t kCluster{0x1F43B675}, kClusterTimestamp{0xE7};
+constexpr std::uint32_t kCluster{0x1F43B675};
 constexpr std::uint32_t kSeek{0x4DBB}, kSeekId{0x53AB}, kSeekPosition{0x53AC};
 constexpr std::uint32_t kCues{0x1C53BB6B}, kCuePoint{0xBB}, kCueTime{0xB3},
     kCueTrackPositions{0xB7}, kCueTrack{0xF7}, kCueClusterPosition{0xF1},
@@ -209,7 +209,7 @@ constexpr std::size_t kMaximumStrippedBytes{256};
 constexpr std::uint64_t kMaximumMasterBytes{16U * 1024U * 1024U};
 // A BlockGroup has a handful of children. The index may name any number of
 // Blocks, so what one of them may cost is bounded.
-constexpr std::size_t kMaximumIndexedBlockElements{256};
+constexpr std::uint32_t kMaximumIndexedBlockElements{256};
 // How long before the playhead a caption on screen may have begun. Only the
 // order of reading depends on it.
 constexpr std::int64_t kEarlierCaptionNanoseconds{10'000'000'000};
@@ -292,7 +292,7 @@ SubtitleTrackInventory inspectMatroskaSubtitleTracks(
 
 // ---------------------------------------------------------------------------
 
-struct SubtitleTrackReader::State final : public Visitor {
+struct SubtitleTrackReader::State {
   enum class Phase : std::uint8_t { Open, Index, Walk, Done };
 
   struct Block {
@@ -334,7 +334,7 @@ struct SubtitleTrackReader::State final : public Visitor {
         return fail("the media file could not be opened for subtitles");
       file = stable.get();
     }
-    window.emplace(*file, kHeaderWalkPageBytes, true);
+    window.emplace(*file);
     HeadVisitor head(*window, trackNumber);
     if (!readHead(*window, head, cancellation))
       return fail("the media file's track header could not be read");
@@ -357,9 +357,11 @@ struct SubtitleTrackReader::State final : public Visitor {
     if (!subtitles::isTextCodec(codec) && track.codecPrivate)
       codecPrivate = head.readText(*track.codecPrivate);
     options.maximumElementSizeWidth = head.sizeWidth;
-    options.trackConstraints = constraints;
-    options.maximumBlockBytes = maximumBlockBytes();
-    options.visitClusterBlocks = true;
+    limits.maximumElementSizeWidth = head.sizeWidth;
+    limits.maximumFrameBytes = maximumBlockBytes();
+    WalkLimits indexed = limits;
+    indexed.maximumElements = kMaximumIndexedBlockElements;
+    walkThrough.emplace(*window, indexed, constraints);
     phase = Phase::Index;
     readIndex(head.seekHead);
   }
@@ -414,28 +416,35 @@ struct SubtitleTrackReader::State final : public Visitor {
     return segment.offset + segment.size;
   }
 
-  // The data of the element at `position` of the Segment, if it is an `id`.
-  [[nodiscard]] std::optional<ByteRange> elementAt(std::uint64_t position,
-                                                   std::uint32_t id) noexcept {
-    if (position >= segment.size)
-      return std::nullopt;
-    const auto found = readElementHeader(*window, segment.offset + position,
-                                         segmentEnd(), cancellation);
+  [[nodiscard]] std::optional<ElementHeader> headerAt(std::uint64_t at,
+                                                      std::uint64_t end) noexcept {
+    const auto found = readElementHeader(*window, at, end, cancellation);
     if (found.outcome.status == ParseStatus::IoError)
       failToRead();
-    if (!found.header || found.header->id != id)
+    return found.header;
+  }
+
+  // The element at `position` of the Segment, if it is an `id`.
+  [[nodiscard]] std::optional<ElementHeader> elementAt(std::uint64_t position,
+                                                       std::uint32_t id) noexcept {
+    if (position >= segment.size)
       return std::nullopt;
-    return found.header->data;
+    const auto found = headerAt(segment.offset + position, segmentEnd());
+    return found && found->id == id ? found : std::nullopt;
   }
 
   // Nothing when it is larger than any real one: the walk does without.
-  [[nodiscard]] std::vector<std::byte> readWhole(std::optional<ByteRange> range) {
-    if (!range || range->size > kMaximumMasterBytes)
+  [[nodiscard]] std::vector<std::byte> readWhole(ByteRange range) {
+    if (range.size > kMaximumMasterBytes)
       return {};
-    std::vector<std::byte> bytes(static_cast<std::size_t>(range->size));
-    if (!window->readAt(range->offset, bytes))
+    std::vector<std::byte> bytes(static_cast<std::size_t>(range.size));
+    if (!window->readAt(range.offset, bytes))
       failToRead();
     return bytes;
+  }
+  [[nodiscard]] std::vector<std::byte> readWhole(
+      const std::optional<ElementHeader>& master) {
+    return readWhole(master ? master->data : ByteRange{});
   }
 
   void readIndex(ByteRange seekHead) {
@@ -504,39 +513,42 @@ struct SubtitleTrackReader::State final : public Visitor {
     return start && *start < fromNanoseconds - kEarlierCaptionNanoseconds;
   }
 
-  // The Timestamp comes first in a Cluster, or after a checksum.
-  [[nodiscard]] std::optional<std::uint64_t> timestampOf(ByteRange data) noexcept {
-    std::array<std::byte, 64> start;
-    const auto head = std::span(start).first(
-        static_cast<std::size_t>(std::min<std::uint64_t>(start.size(), data.size)));
-    std::optional<std::uint64_t> tick;
-    if (!window->readAt(data.offset, head)) {
+  // Takes the walk to the next Cluster, or to the next Block of the track.
+  [[nodiscard]] WalkStatus next() noexcept {
+    const auto status = walkThrough->next(event, frames, cancellation);
+    if (status == WalkReadFailed)
       failToRead();
-      return tick;
-    }
-    forEachChild(head, [&](std::uint32_t id, Octets value) {
-      if (id == kClusterTimestamp)
-        tick = number(value);
-    });
-    return tick;
+    return status;
+  }
+
+  // Leaves the walk before the first child of the Cluster.
+  [[nodiscard]] WalkStatus enterCluster(ByteRange encoded) noexcept {
+    clusterTick.reset();
+    if (const auto stop = walkThrough->enterSegment(encoded))
+      return stop;
+    if (const auto stop = next())
+      return stop;
+    clusterTick = event.timestamp;
+    return WalkOk;
   }
 
   void readIndexed(const IndexEntry& entry) {
     if (!cluster || entry.cluster != clusterPosition) {
       clusterPosition = entry.cluster;
-      cluster = elementAt(entry.cluster, kCluster).value_or(ByteRange{});
-      clusterTick = timestampOf(*cluster);
+      cluster = ByteRange{};
+      const auto found = elementAt(entry.cluster, kCluster);
+      if (found && enterCluster(found->encoded) == WalkOk)
+        cluster = found->data;
     }
     if (entry.relative >= cluster->size)
       return;
-    ParseOptions one = options;
-    one.maximumElements = kMaximumIndexedBlockElements;
-    auto child = beginClusterChildCursor(
-        *window, {cluster->offset + entry.relative, cluster->size - entry.relative}, one);
-    if (child &&
-        parseClusterChildAt(*window, *child, *this, one, cancellation).status ==
-            ParseStatus::IoError)
-      failToRead();
+    // Walks over this one element. An entry may name anything, and the next
+    // Block of the track may be a long way behind it.
+    const auto child = headerAt(cluster->offset + entry.relative,
+                                cluster->offset + cluster->size);
+    if (child && walkThrough->enterCluster(child->encoded) == WalkOk &&
+        next() == WalkOk)
+      addBlock();
   }
 
   // How many Blocks the track has, by the writer's own count. mkvmerge keeps
@@ -614,6 +626,9 @@ struct SubtitleTrackReader::State final : public Visitor {
     skippedWithoutDuration = 0;
     walkFrom = segment.offset;
     phase = Phase::Walk;
+    // The walk reads as much as suits it. `window` is for a header here and
+    // there, and would read four times as much for it.
+    walkThrough.emplace(*file, limits, constraints);
   }
 
   // Visits one child of the Segment. Three times over: past the Clusters before
@@ -631,12 +646,13 @@ struct SubtitleTrackReader::State final : public Visitor {
       cursor.emplace(std::move(*begun));
     }
     const auto step = readNextSegmentChild(*window, *cursor, options, cancellation);
-    ParseOutcome outcome = step.outcome;
+    const ParseOutcome& outcome = step.outcome;
     const bool isCluster = step.child && step.child->kind() == MasterKind::Cluster;
     if (pass == Pass::Find) {
-      const auto tick = isCluster ? timestampOf(step.child->data()) : std::nullopt;
-      if (step.child && (!tick || isEarlier(*tick))) {
-        if (tick)
+      const bool read =
+          isCluster && enterCluster(step.child->encoded()) == WalkOk;
+      if (step.child && (!read || isEarlier(*clusterTick))) {
+        if (read)
           walkFrom = step.child->encoded().offset;
         return;
       }
@@ -644,13 +660,8 @@ struct SubtitleTrackReader::State final : public Visitor {
       cursor.reset();
       return;
     }
-    if (isCluster) {
-      outcome = parseSegmentChild(*window, *cursor, *step.child, MasterKind::Cluster,
-                                  *this, options, cancellation);
-      // A Cluster that cannot be read costs its own captions, not those after it.
-      truncated |= outcome.status == ParseStatus::LimitExceeded;
-      damaged |= outcome.status == ParseStatus::Invalid;
-    }
+    if (isCluster)
+      readCluster(step.child->encoded());
     if (outcome.status == ParseStatus::IoError)
       return failToRead();
     if (step.child)
@@ -673,23 +684,27 @@ struct SubtitleTrackReader::State final : public Visitor {
     phase = Phase::Done;
   }
 
-  VisitorAction onCluster(const Cluster& value) noexcept override {
-    clusterTick = value.timestamp;
-    return VisitorAction::Continue;
+  // Damage in a Cluster costs its own captions, from there on, and not those of
+  // the Clusters after it.
+  void readCluster(ByteRange encoded) noexcept {
+    auto status = enterCluster(encoded);
+    while (status == WalkOk && phase == Phase::Walk) {
+      status = next();
+      if (status == WalkOk)
+        addBlock();
+    }
+    truncated |= status == WalkLimit;
+    damaged |= status == WalkInvalid;
   }
 
-  VisitorAction onBlock(const BlockHeader& header,
-                        std::span<const FrameRange> frames,
-                        const BlockGroupFields& group,
-                        std::span<const std::int64_t>) noexcept override {
-    if (header.trackNumber != trackNumber || frames.empty() || !clusterTick)
-      return VisitorAction::Continue;
+  // Keeps the Block that the walk has come to.
+  void addBlock() noexcept {
     // Ticks are signed on the relative side; a Block may legally precede its
     // Cluster's own timestamp.
     const auto start = blockNanoseconds(
-        static_cast<__int128>(*clusterTick) + header.relativeTimestamp, scale);
+        static_cast<__int128>(*clusterTick) + event.relativeTimestamp, scale);
     Block block;
-    block.offset = header.containerEncoded.offset;
+    block.offset = event.offset;
     block.startNanoseconds = start.value_or(0);
     try {
       if (phase == Phase::Index) {
@@ -704,16 +719,16 @@ struct SubtitleTrackReader::State final : public Visitor {
         if (known != end && known->offset == block.offset &&
             known->startNanoseconds == block.startNanoseconds) {
           known->walked = true;
-          return VisitorAction::Continue;
+          return;
         }
         block.walked = true;
       }
       if (!start)
-        return VisitorAction::Continue;
+        return;
       // BlockDuration first (which is why text tracks are muxed as
       // BlockGroups), then the track's DefaultDuration.
       block.durationNanoseconds =
-          group.duration ? blockNanoseconds(*group.duration, scale).value_or(0)
+          event.duration ? blockNanoseconds(*event.duration, scale).value_or(0)
                          : defaultDurationNanoseconds;
       const bool isText = subtitles::isTextCodec(codec);
       // Refuse to show rather than fail: a text Block with no stateable
@@ -723,44 +738,41 @@ struct SubtitleTrackReader::State final : public Visitor {
       // VobSub as a stop command -- and the decoder resolves it.
       if (isText && block.durationNanoseconds <= 0) {
         ++skippedWithoutDuration;
-        return VisitorAction::Continue;
+        return;
       }
       // A laced subtitle Block is not a thing any muxer writes; take the first
-      // frame and no more, which also bounds this callback's work.
+      // frame and no more, which also bounds the work for one Block.
       block.payload = frames.front().bytes;
       if (block.payload.size == 0 || block.payload.size > maximumBlockBytes())
-        return VisitorAction::Continue;
+        return;
       if (blocks.size() >= kMaximumBlocks ||
           textBytes >= subtitles::kMaximumTotalTextBytes) {
         truncated = true;
         phase = Phase::Done;
-        return VisitorAction::Stop;
+        return;
       }
       if (isText) {
         std::vector<std::uint8_t> raw;
         if (!readPayload(block, raw)) {
-          failToRead();
-          return VisitorAction::Stop;
+          return failToRead();
         }
         block.text = subtitles::renderBlockPayload(
             codec, {reinterpret_cast<const char*>(raw.data()), raw.size()});
         if (block.text.empty())
-          return VisitorAction::Continue;
+          return;
         textBytes += block.text.size();
       }
       blocks.push_back(std::move(block));
       changed = true;
     } catch (...) {
       fail("out of memory while reading the subtitle track");
-      return VisitorAction::Stop;
     }
-    return VisitorAction::Continue;
   }
 
   [[nodiscard]] bool readPayload(const Block& block, std::vector<std::uint8_t>& raw) {
     raw.resize(static_cast<std::size_t>(block.payload.size));
-    if (!window->readAt(block.payload.offset,
-                        std::as_writable_bytes(std::span(raw))))
+    if (!walkThrough->copy(block.payload.offset,
+                           std::as_writable_bytes(std::span(raw))))
       return false;
     if (framesPacked && deflated)
       inflateWhole(raw, maximumBlockBytes());
@@ -800,6 +812,12 @@ struct SubtitleTrackReader::State final : public Visitor {
   std::int64_t scale{1'000'000};
   std::vector<TrackConstraint> constraints;
   ParseOptions options;
+  WalkLimits limits;
+  // Goes over Clusters and single Blocks; `event` and `frames` are what it came
+  // to last.
+  std::optional<BlockWalk> walkThrough;
+  WalkEvent event;
+  std::array<FrameRange, kMaximumLaceFrames> frames;
   std::uint64_t trackUid{0};
   std::int64_t defaultDurationNanoseconds{0};
   std::string codecPrivate;
@@ -1081,14 +1099,12 @@ chapters::ChapterLoad loadMatroskaChapters(SeekableByteReader& fileReader,
   chapters::ChapterLoad load;
   std::optional<WindowedReader> window;
   try {
-    window.emplace(fileReader, kHeaderWalkPageBytes, true);
+    window.emplace(fileReader);
   } catch (...) {
     return load;
   }
   SeekableByteReader& reader = *window;
   ParseOptions options;
-  options.visitClusterBlocks = false;
-  options.scanClusterMetadata = false;
   options.visitCues = false;
   options.collectChapterAtoms = true;
   ChapterVisitor visitor;

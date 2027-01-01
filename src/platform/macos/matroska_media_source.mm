@@ -32,8 +32,7 @@ using media::MediaTrackId;
 using media::matroska::MatroskaCompressedSample;
 using media::matroska::MatroskaGenerationPlan;
 
-constexpr std::size_t kMaximumLaceFrames{
-    media::matroska::ParseOptions::kHardMaximumLaceFrames};
+using media::matroska::kMaximumLaceFrames;
 
 // Exact: the lead converted into the presentation timestamp's own timescale,
 // rounded UP so the key never lands short of the reorder window, computed in

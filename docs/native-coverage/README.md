@@ -120,6 +120,46 @@ and Matroska explicit/implicit SBR signaling produce the named refusal.
 Offset evidence and overlap/head/tail measurements; four container/profile refusal
 regressions are part of the integration suite. HE-AAC admission remains deferred.
 
+What would admit it: for LC and for explicit and implicit SBR, at 44.1 and
+48 kHz and from ffmpeg's and Apple's encoders, that the converter's output is
+the reference shifted by one constant, with a source for its first 962 frames;
+that the constant is the same after a reset and after a seek with a stated number
+of packets before it; and that the end is right once the delay is counted there
+instead of in the edit list or CodecDelay. Until the missing head can be obtained,
+declaring it as silence, as Matroska's AC-3 without a CodecDelay does, would make
+the alignment exact at the price of 20 ms at the start of a file. That is a
+decision, not a proof, and has not been made.
+
+## Opus in MP4
+
+Refused (January 2027), plain and fragmented. AVFoundation lists the track with
+its 19-byte OpusHead and reads the packets. The pre-skip is what has to be
+counted once: an ordinary ffmpeg MP4 states its 312 frames in `dOps`, as the edit's
+media start, and as `TrimDurationAtStart` on the first sample buffer; a fragmented
+one without an edit list states it in `dOps` only. What would admit it: that the
+three agree where they are present and that `dOps` alone is right where they are
+not, against ffmpeg's samples; that each packet's length is taken from its TOC
+byte, since the track states none; that a seek begins 80 ms ahead of its target;
+and that the end is the edit's. The Matroska route has all of this but the source
+of the numbers (`makeOpusAudioDescriptor`).
+
+## Late starts and files without a length
+
+Since January 2027 a sound or picture that begins later than the other plays
+natively in every container: the time before it is declared silence, or shows
+nothing. Sound begins at the frame its first packet's stamp names, the nearest one
+where the stamp is in milliseconds, as in ffmpeg. `tests/late_start_proof.py`
+compares the decoded sound with ffmpeg's for every codec that Matroska, FLV,
+transport streams and fragmented MP4 carry natively. A file with neither in its
+first half second is a piece of something longer and goes to mpv, which counts
+from where it begins; an MP4 whose edit list says so is played as it says. A
+Matroska or WebM file without a Duration lasts until its last Block ends.
+
+Still refused, and ordinary: a Matroska file that ends within a Block (a recording
+cut off by a crash), Chrome's AV1 recordings (a fixed `av1C` that need not match
+the stream), H.264 recordings without a CodecPrivate, and DTS and TrueHD that
+start late.
+
 ## Bounded, cancelable slow seeks
 
 The existing 12-second values are fast-seek thresholds, not admission ceilings.

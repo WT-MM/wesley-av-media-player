@@ -4,34 +4,28 @@
 #include "platform/macos/mpegts_sample_builder.hpp"
 #include "platform/macos/native_preview_source_core.hpp"
 
-#include <vector>
-
 namespace wam::macos {
 namespace {
 
 struct MpegTsPreviewTraits : MpegTsSourceTraits {
-  // Reset-not-freed Annex-B gather workspace, one per preview source.
-  using PreviewWorkspace = std::vector<std::byte>;
+  struct PreviewWorkspace {};  // the cursor's bytes go straight to the block
 
   [[nodiscard]] static bool previewSampleBounded(
       const CompressedSample& raw,
       const media::MediaSourceLimits& limits) noexcept {
-    return raw.payloadBytes != 0 &&
-           raw.payloadBytes <= limits.maximumVideoSampleBytes;
+    return !raw.bytes.empty() &&
+           raw.bytes.size() <= limits.maximumVideoSampleBytes;
   }
 
   [[nodiscard]] static CompressedSampleBuildStatus buildPreviewSample(
-      const PreparedAsset& asset, media::CancellationToken cancellation,
+      const PreparedAsset&, media::CancellationToken,
       CMFormatDescriptionRef format, const media::MediaTrackDescriptor& track,
-      const CompressedSample& raw, PreviewWorkspace& workspace,
+      const CompressedSample& raw, PreviewWorkspace&,
       ScopedSampleBuffer* out, std::string* error) {
     MpegTsSampleBuildInputs inputs;
-    inputs.asset = &asset;
-    inputs.cancellation = cancellation;
     inputs.format = format;
     inputs.codec = track.codec;
     inputs.video = true;
-    inputs.workspace = &workspace;
     return buildMpegTsCompressedSampleBuffer(inputs, raw, out, error);
   }
 };
