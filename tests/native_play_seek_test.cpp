@@ -70,10 +70,12 @@ public:
   std::optional<bool> lastRunStatePaused;
   std::optional<bool> lastCommitPaused;
   int commits = 0;
+  int opens = 0;
 
   std::optional<bool> reopenPaused;
   bool open(const QUrl &, double, bool paused, std::optional<std::uint64_t>) override {
     reopenPaused = paused;
+    ++opens;
     return true;
   }
   VideoFrameTask captureVideoFrame(QString *) override {
@@ -86,7 +88,10 @@ public:
   std::shared_ptr<const media::MediaSourceDescriptor> mediaDescriptor() const override { return {}; }
   QString fallbackReason() const override { return {}; }
   AudioTrackProbe audioTrackProbe() const noexcept override { return nullptr; }
-  void setAudioOutputDevice(std::uint32_t) noexcept override {}
+  OutputDevice sessionOutput() const noexcept override { return bound; }
+  OutputDevice bound;
+  // The session takes its device some time after open(), while the file loads.
+  void prepareSession(const PlayerController &controller) { bound = controller.nativeOutput(); }
   bool stop() override { return true; }
   PauseDisposition setPaused(bool paused) override {
     lastRunStatePaused = paused; // applied later, asynchronously
@@ -308,6 +313,36 @@ int checkOpenDuringSwitch() {
   return 0;
 }
 
+// A session takes its output device while the file loads. Wherever the choice
+// changes around that, the sound ends up on the device the menu ticks.
+int checkOutputDevice() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  const QUrl movie = QUrl::fromLocalFile(QStringLiteral("/movie.mp4"));
+  const auto choose = [](wam::qt::PlayerController &controller, std::uint32_t device) {
+    controller.setAudioOutput(QStringLiteral("coreaudio/%1").arg(device), device);
+  };
+  for (const bool chosenBack : {true, false}) {
+    wam::qt::PlayerController controller;
+    auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
+    auto *recording = engine.get();
+    Access::install(controller, std::move(engine));
+    choose(controller, 5);
+    CHECK(controller.open(movie));
+    choose(controller, 6);
+    recording->prepareSession(controller);
+    if (chosenBack) choose(controller, 5);
+    Access::finishOpening(controller);
+    // Chosen back to 5, the session on 6 is replaced by one on 5. Left at 6,
+    // it already plays where it should.
+    CHECK(recording->opens == (chosenBack ? 2 : 1));
+    if (chosenBack) recording->prepareSession(controller);
+    Access::finishOpening(controller);
+    CHECK(recording->opens == (chosenBack ? 2 : 1));
+    CHECK(recording->bound.device == (chosenBack ? 5 : 6) && recording->bound.pinned);
+  }
+  return 0;
+}
+
 // A slow folder must not hold up the GUI thread: discovery returns to the
 // event loop first, and its result is still attached if the route changed
 // while it ran.
@@ -430,6 +465,7 @@ int main(int argc, char **argv) {
     result = checkRunState();
     if (result == 0) result = checkToggle();
     if (result == 0) result = checkOpenDuringSwitch();
+    if (result == 0) result = checkOutputDevice();
     if (result == 0) result = checkSidecarDiscovery();
     if (result == 0) result = checkScreenshot();
     std::cerr << "step: destroy QCoreApplication\n";

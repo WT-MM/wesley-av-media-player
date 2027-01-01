@@ -457,11 +457,13 @@ struct NativeAudioSessionControl final {
       media::NativeMediaHostClock hostClock,
       NativeAudioUnitCallTable outputCalls,
       NativeAudioOutputWakeSeam outputWake,
-      std::unique_ptr<NativeAudioConverterBackend> backend)
+      std::unique_ptr<NativeAudioConverterBackend> backend,
+      AudioDeviceID outputDevice)
       : externalLifetime(std::move(external)),
         hostClock(hostClock),
         outputCalls(outputCalls),
         outputWake(outputWake),
+        outputDevice(outputDevice),
         ring(initialGeneration),
         clock(this->hostClock),
         renderCore(ring, clock, this->hostClock.ticksPerSecond),
@@ -491,6 +493,7 @@ struct NativeAudioSessionControl final {
   const media::NativeMediaHostClock hostClock;
   const NativeAudioUnitCallTable outputCalls;
   const NativeAudioOutputWakeSeam outputWake;
+  const AudioDeviceID outputDevice;
   media::NativePcmRing ring;
   media::NativeMediaClock clock;
   media::NativeAudioRenderCore renderCore;
@@ -1437,7 +1440,8 @@ std::unique_ptr<NativeAudioSession> NativeAudioSession::create(
     auto control = std::make_shared<NativeAudioSessionControl>(
         initialGeneration, std::move(dependencies.externalLifetime),
         dependencies.hostClock, dependencies.outputCalls,
-        dependencies.outputWake, std::move(dependencies.converterBackend));
+        dependencies.outputWake, std::move(dependencies.converterBackend),
+        dependencies.outputDevice);
     return std::unique_ptr<NativeAudioSession>(
         new NativeAudioSession(std::move(control)));
   } catch (...) {
@@ -1515,6 +1519,7 @@ bool NativeAudioSession::resetRejectedConfiguration(
   dependencies.hostClock = control_->hostClock;
   dependencies.outputCalls = control_->outputCalls;
   dependencies.outputWake = control_->outputWake;
+  dependencies.outputDevice = control_->outputDevice;
   const auto gain = control_->requestedGain;
   const auto muted = control_->requestedMuted;
   const auto rate = control_->requestedRate;
@@ -1596,7 +1601,8 @@ media::NativeMediaConsumeResult NativeAudioSession::configure(
                                  control.hostClock.ticksPerSecond,
                                  plan->sampleRate,
                                  plan->clockPosition,
-                                 plan->declaredSilence});
+                                 plan->declaredSilence,
+                                 control.outputDevice});
   // The stream rate is known only from here on, so a cached non-unit rate can
   // only now be turned into a real stretch stage. A refusal drops back to the
   // unit rate rather than failing the whole configure: playing at 1x is a

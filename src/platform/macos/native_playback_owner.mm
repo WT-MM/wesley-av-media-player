@@ -39,6 +39,9 @@ std::shared_ptr<const media::MediaSourceDescriptor> NativePlaybackOwner::nativeD
 double NativePlaybackOwner::nativeSeekCeilingSeconds() const noexcept {
   return nativeSession_ ? nativeSession_->seekCeilingSeconds() : 0.0;
 }
+native_protocol::OutputDevice NativePlaybackOwner::nativeOutputDevice() const noexcept {
+  return nativeSession_ ? nativeSession_->outputDevice() : native_protocol::OutputDevice{};
+}
 void NativePlaybackOwner::drainCurrentObservations() {
   if (nativeSession_) drainObservations(observationBridge_ ? observationBridge_->epoch : 0);
 }
@@ -984,7 +987,8 @@ NativePlaybackOwner::beginNativePrepare(const playback_router::Action& action) {
   std::unique_ptr<macos::NativeMediaSession> session =
       createNativeMediaSessionSystem(
           {action.prepare.sourceKey, configuration->path,
-           configuration->bufferedStorage, configuration->preferredAudio},
+           configuration->bufferedStorage, configuration->preferredAudio,
+           configuration->output},
           bridge, configuration->presentation, &error,
           configuration->captionFeed, &presentationUnavailable);
   WAM_STARTUP_STAMP(NativeSessionCreateEnd);

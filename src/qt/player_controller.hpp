@@ -433,6 +433,9 @@ public:
   // the native output's AudioDeviceID. A native session playing on another
   // device is re-opened where it is so the change is heard now.
   void setAudioOutput(const QString &mpvDevice, std::uint32_t nativeDevice);
+  // What the next native session is prepared with. Not pinned, `device` is
+  // the one System Default means now: when that moves, so does the session.
+  [[nodiscard]] NativeEngine::OutputDevice nativeOutput() const { return native_output_; }
   // A notice about the output device (it left, it came back).
   void noteAudioOutput(const QString &notice) { setLastNotice(notice); }
   // A no-op (beyond resetting to 0) while audioDelayAvailable is false.
@@ -1089,16 +1092,7 @@ private:
   // preferring audio track `index` (nativeId 0: no preference, no check).
   bool reopenNative(int index, std::uint64_t nativeId);
   QString mpv_audio_device_ = QStringLiteral("auto");
-  // Pinned is part of it: System Default reports the id it plays through now,
-  // but its session follows the system and a chosen device's does not.
-  struct NativeOutput {
-    std::uint32_t device = 0;
-    bool pinned = false;
-    bool operator==(const NativeOutput &) const = default;
-  };
-  NativeOutput native_output_;
-  // The device the current native session was opened with.
-  NativeOutput session_output_;
+  NativeEngine::OutputDevice native_output_;
   // --- per-file memory (player_controller_audio.cpp) ----------------------
   // The memory read at open(), and which parts still wait for the file's
   // lists (the audio tracks, the subtitle sources and their sidecars).

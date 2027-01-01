@@ -22,6 +22,8 @@ struct NativeAudioSessionDependencies {
   NativeAudioUnitCallTable outputCalls{};
   NativeAudioOutputWakeSeam outputWake{};
   std::unique_ptr<NativeAudioConverterBackend> converterBackend;
+  // NativeAudioOutputConfiguration::outputDevice
+  AudioDeviceID outputDevice{0};
 };
 
 enum class NativeAudioSessionProgress : std::uint8_t {
