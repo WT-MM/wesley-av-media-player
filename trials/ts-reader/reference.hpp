@@ -225,6 +225,7 @@ class Reference {
     bool picture = !clean;
     for (std::size_t n = 0; n < nals.size(); ++n) {
       const Nal& nal = nals[n];
+      if (n == 0 && clean) starts.emplace_back(nal.start, true);
       const unsigned type = hevc ? byte(nal.payload) >> 1U & 0x3FU : byte(nal.payload) & 0x1FU;
       const std::size_t flags = nal.payload + (hevc ? 2 : 1);
       const bool slice = hevc ? type < 32 : type >= 1 && type <= 5;
@@ -241,11 +242,7 @@ class Reference {
         begins = picture || delimiter;
         picture = false;
       }
-      if (n == 0 && clean) {
-        starts.emplace_back(nal.start, true);
-      } else if (begins) {
-        starts.emplace_back(nal.start, !starts.empty() || delimiter);
-      }
+      if (begins && !(n == 0 && clean)) starts.emplace_back(nal.start, !starts.empty() || delimiter);
     }
     std::vector<bool> claimed(pes.size(), false);
     for (std::size_t n = 0; n < starts.size(); ++n) {
