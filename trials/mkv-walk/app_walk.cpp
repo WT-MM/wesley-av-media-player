@@ -26,23 +26,25 @@ struct Tracks {
 
 struct AppWalk {
   BlockWalk walk;
+  wam::media::CancellationToken cancellation;
   AppWalk(wam::media::SeekableByteReader& reader, wam::media::CancellationToken token, const mkw_limits& limits,
           std::span<const mkw_track> tracks)
-      : walk(reader, token,
+      : walk(reader,
              WalkLimits{.maximumEncodedBlockBytes = limits.max_block_bytes,
                         .maximumCodecStateBytes = limits.max_codec_state_bytes,
                         .maximumElements = limits.max_elements,
                         .maximumLaceFrames = limits.max_frames,
                         .maximumReferences = limits.max_references,
                         .maximumElementSizeWidth = limits.max_size_width},
-             std::span<const TrackConstraint>(Tracks(tracks).all.data(), tracks.size())) {}
+             std::span<const TrackConstraint>(Tracks(tracks).all.data(), tracks.size())),
+        cancellation(token) {}
 
   int enter(std::uint32_t scope, std::uint64_t offset, std::uint64_t size) {
     return verdict(scope == MKW_CLUSTER_DATA ? walk.enterCluster({offset, size}) : walk.enterSegment({offset, size}));
   }
   int next(mkw_event& out, std::span<mkw_frame> frames) {
     WalkEvent event;
-    const auto status = walk.next(event, {reinterpret_cast<wam::media::FrameRange*>(frames.data()), frames.size()});
+    const auto status = walk.next(event, {reinterpret_cast<wam::media::FrameRange*>(frames.data()), frames.size()}, cancellation);
     if (status != WalkOk) return verdict(status);
     const bool block = event.kind == WalkEvent::Kind::Block;
     out.kind = block ? MKW_BLOCK : MKW_CLUSTER;

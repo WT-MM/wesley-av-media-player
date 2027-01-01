@@ -73,9 +73,7 @@ WalkStatus readElement(ReadWindow& window, Range parent, Element& out) noexcept 
   Range from = parent;
   Vint id{};
   if (const auto stop = readVint(window, from, 4, id)) return stop;
-  // All that is less than `ones >> 7` fits a shorter ID. For one byte that is
-  // 0, which makes 0x80 an ID, as Matroska wants it.
-  if (id.value == id.ones || id.value < id.ones >> 7U) return WalkInvalid;
+  if (!id.isElementId()) return WalkInvalid;
   Vint size{};
   if (const auto stop = readVint(window, from, 8, size)) return stop;
   const bool unknown = size.value == size.ones;
@@ -169,10 +167,9 @@ WalkStatus ReadWindow::fill(std::uint64_t at, std::uint64_t count) noexcept {
   return WalkOk;
 }
 
-BlockWalk::BlockWalk(SeekableByteReader& reader, CancellationToken token,
-                     const WalkLimits& limits,
+BlockWalk::BlockWalk(SeekableByteReader& reader, const WalkLimits& limits,
                      std::span<const TrackConstraint> tracks) noexcept
-    : limits_(limits), trackCount_(tracks.size()), window_(reader, token) {
+    : limits_(limits), trackCount_(tracks.size()), window_(reader) {
   std::ranges::copy(tracks.first(std::min(tracks.size(), tracks_.size())), tracks_.begin());
 }
 
@@ -378,8 +375,10 @@ struct BlockWalk::Step {
   }
 };
 
-WalkStatus BlockWalk::next(WalkEvent& event, std::span<FrameRange> frames) noexcept {
+WalkStatus BlockWalk::next(WalkEvent& event, std::span<FrameRange> frames,
+                           CancellationToken cancellation) noexcept {
   if (at_ == end_) return WalkEnd;
+  window_.watch(cancellation);
   if (window_.cancelled()) return WalkCancelled;
   while (at_ != end_) {
     if (cluster_ && at_ == cluster_->end) cluster_.reset();

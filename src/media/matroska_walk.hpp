@@ -15,6 +15,9 @@
 // admission and subtitle loads all go through here.
 namespace wam::media::matroska {
 
+// One byte of a lace counts its frames.
+inline constexpr std::size_t kMaximumLaceFrames{256};
+
 enum class Lacing : std::uint8_t {
   None,
   Xiph,
@@ -41,7 +44,7 @@ struct WalkLimits {
   // Elements of one Cluster, at any depth. An intact one never has as many;
   // this bounds the time for one of nothing but empty elements.
   std::uint32_t maximumElements{1'000'000};
-  std::uint32_t maximumLaceFrames{256};
+  std::uint32_t maximumLaceFrames{kMaximumLaceFrames};
   std::uint32_t maximumReferences{16};
   // The document's EBMLMaxSizeLength.
   std::uint32_t maximumElementSizeWidth{8};
@@ -103,6 +106,12 @@ struct Vint {
     const unsigned unused = 64U - 7U * width;
     return {width, word << width >> unused, ~std::uint64_t{0} >> unused};
   }
+  // In its shortest form, and not all ones. All that is less than `ones >> 7`
+  // fits a shorter one. For one byte that is 0, which makes 0x80 an ID, as
+  // Matroska wants it.
+  [[nodiscard]] constexpr bool isElementId() const noexcept {
+    return width <= 4 && value != ones && value >= ones >> 7U;
+  }
 };
 
 // The bytes of the last read. They belong to the file and not to a walk over
@@ -110,12 +119,14 @@ struct Vint {
 // and never as pointers: nothing can be left over from before a read.
 class ReadWindow {
  public:
-  ReadWindow(SeekableByteReader& reader, CancellationToken token) noexcept
-      : reader_(reader), token_(token), fileSize_(reader.size()) {}
+  explicit ReadWindow(SeekableByteReader& reader) noexcept
+      : reader_(reader), fileSize_(reader.size()) {}
   ReadWindow(const ReadWindow&) = delete;
 
   [[nodiscard]] std::uint64_t fileSize() const noexcept { return fileSize_; }
-  [[nodiscard]] bool cancelled() const noexcept { return token_.cancelled(); }
+  // Asked after every read from now on.
+  void watch(CancellationToken cancellation) noexcept { cancellation_ = cancellation; }
+  [[nodiscard]] bool cancelled() const noexcept { return cancellation_.cancelled(); }
 
   // The 8 bytes at `at`, the first one on top. Only `count` of them, 1 to 8,
   // are sure to be there, and they must lie before `end`. Ask for what is
@@ -137,6 +148,15 @@ class ReadWindow {
     return WalkOk;
   }
 
+  // Any bytes of the file: from the window if it holds all of them, else
+  // straight from the reader, which leaves the window as it is.
+  [[nodiscard]] bool copy(std::uint64_t at, std::span<std::byte> into) noexcept {
+    const std::uint64_t from = at - begin_;
+    if (from > held_ || into.size() > held_ - from) return reader_.readAt(at, into);
+    std::memcpy(into.data(), bytes_.data() + from, into.size());
+    return true;
+  }
+
  private:
   WalkStatus fill(std::uint64_t at, std::uint64_t count) noexcept;
 
@@ -144,7 +164,7 @@ class ReadWindow {
   static constexpr std::uint64_t kWord{sizeof(std::uint64_t)};
 
   SeekableByteReader& reader_;
-  CancellationToken token_;
+  CancellationToken cancellation_;
   std::uint64_t fileSize_;
   std::uint64_t begin_{0};
   std::uint64_t held_{0};
@@ -159,8 +179,8 @@ class ReadWindow {
 // 31 KB, most of it the window.
 class BlockWalk {
  public:
-  BlockWalk(SeekableByteReader& reader, CancellationToken token,
-            const WalkLimits& limits, std::span<const TrackConstraint> tracks) noexcept;
+  BlockWalk(SeekableByteReader& reader, const WalkLimits& limits,
+            std::span<const TrackConstraint> tracks) noexcept;
 
   // Starts at the first child of a Cluster, or of a run of Segment children,
   // and forgets where it was. Invalid: the range is not in the file. Limit:
@@ -173,7 +193,14 @@ class BlockWalk {
   // Anything else leaves `event` as it was and the walk before the child it was
   // reading, so the same call can be made again: a read may work the next time,
   // and a cancelled walk goes on where it stopped.
-  WalkStatus next(WalkEvent& event, std::span<FrameRange> frames) noexcept;
+  WalkStatus next(WalkEvent& event, std::span<FrameRange> frames,
+                  CancellationToken cancellation = {}) noexcept;
+
+  // Bytes of a frame. The start of one is next to its header, and small frames
+  // are there whole, so this seldom has to read.
+  [[nodiscard]] bool copy(std::uint64_t at, std::span<std::byte> into) noexcept {
+    return window_.copy(at, into);
+  }
 
  private:
   struct Step;  // one child
