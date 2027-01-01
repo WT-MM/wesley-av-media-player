@@ -9,6 +9,7 @@
 #include "qt/player_controller.hpp"
 #include "qt/subtitle_sources.hpp"
 #include "support/expect.hpp"
+#include "support/indexed_film.hpp"
 #include "support/player_controller_access.hpp"
 #include "support/process_wait.hpp"
 #include "wamkit/include/WAMKit/WAMCaption.h"
@@ -28,6 +29,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -395,6 +397,42 @@ void translatedSubtitles() {
   expect(!controller.captioning() && controller.lastNotice().startsWith(closed), "and nothing is started");
 }
 
+// A film's own track shows its first captions before the rest is read. Asked
+// for then, a translation is still of the whole track.
+void translatedWhileReading() {
+  Scene scene;
+  auto &controller = scene.controller;
+  Access::setTranslator(controller, std::make_shared<FakeTranslator>());
+  const auto film = indexedFilm({.named = [](std::size_t caption) { return caption % 3 != 1; },
+                                 .count = {},
+                                 .payload = [](std::size_t caption) {
+                                   const auto text = "Hola " + std::to_string(caption) + "."; // a sentence each
+                                   const auto bytes = std::as_bytes(std::span(text));
+                                   return Bytes(bytes.begin(), bytes.end());
+                                 }});
+  writeFile(scene.first, std::string(reinterpret_cast<const char *>(film.data()), film.size()));
+  wam::qt::SubtitleSources::Source source;
+  source.matroskaTrack = 2;
+  source.codec = wam::media::subtitles::TextCodec::SubRip;
+  source.filePath = scene.first;
+  source.language = "spa";
+  auto &tracks = Access::subtitles(controller);
+  tracks.setEmbeddedTracks({source});
+  bool asked = false, reading = false;
+  QObject::connect(&tracks, &wam::qt::SubtitleSources::cuesChanged, [&] {
+    if (!tracks.hasCues() || std::exchange(asked, true))
+      return;
+    reading = tracks.loading() && tracks.textAt(6.2) == "Hola 3."; // 4 is not in the index
+    controller.translateSubtitles("de");
+  });
+  controller.selectSubtitleTrack(tracks.sources().front().id);
+  expect(pump([&] { return asked && !tracks.loading() && !controller.captioning(); }), "the translation did not end");
+  const auto *made = tracks.find(controller.activeSubtitleTrack());
+  expect(reading && made && made->generatedCues && made->generatedCues->size() == kFilmCaptions &&
+             made->generatedCues->at(4).text == "es>de Hola 4.",
+         "a track still being read is translated in full");
+}
+
 // The percentage is of the file being made: 6 seconds of the source at 2x are
 // 3 seconds of output. A source of unknown length has none.
 void exportProgress() {
@@ -493,6 +531,7 @@ int main(int argc, char **argv) {
   spokenLanguage();
   translatedCaptions();
   translatedSubtitles();
+  translatedWhileReading();
   destinationTakenMeanwhile();
   exportProgress();
 #ifdef __APPLE__

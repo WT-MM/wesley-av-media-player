@@ -16,6 +16,10 @@
 #include <limits>
 #include <utility>
 
+#ifdef __APPLE__
+#include <sys/resource.h>
+#endif
+
 namespace wam::qt {
 namespace {
 
@@ -24,6 +28,21 @@ constexpr std::int64_t kNanosecondsPerSecond = 1'000'000'000;
 // A subtitle file the user points at. Bounded so a mistaken pick (a video, a
 // disk image) is refused instead of read into memory.
 constexpr qint64 kMaximumSubtitleFileBytes = 16LL * 1024LL * 1024LL;
+
+// Until it goes, this thread's disk reads wait for everyone else's.
+class BackgroundReads {
+public:
+#ifdef __APPLE__
+  explicit BackgroundReads(bool on) {
+    setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, on ? IOPOL_UTILITY : IOPOL_DEFAULT);
+  }
+  ~BackgroundReads() { setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_DEFAULT); }
+#else
+  explicit BackgroundReads(bool) {}
+#endif
+  BackgroundReads(const BackgroundReads &) = delete;
+  BackgroundReads &operator=(const BackgroundReads &) = delete;
+};
 
 QString tooLargeNotice() {
   return QStringLiteral("This subtitle track is too large. Later captions will not appear.");
@@ -457,7 +476,37 @@ media::matroska::SubtitleTrackLoad SubtitleSources::readCues(const Source &sourc
   return readSidecar(source.filePath);
 }
 
-void SubtitleSources::beginNativeLoad(int id) {
+// A Matroska track is shown as it is read. Each step is twice as long as the
+// one before, so a whole film is a dozen of them, and decoding what is there
+// after each costs no more than twice decoding it once.
+void SubtitleSources::readMatroska(std::shared_ptr<media::matroska::SubtitleTrackReader> track,
+                                   media::subtitles::BitmapCodec bitmapCodec,
+                                   std::chrono::milliseconds budget) {
+  const auto step = [this, track, bitmapCodec, budget, cancel = cancel_](auto captions, auto apply) {
+    cue_read_.start(this, [track, budget, captions, cancel] {
+      const BackgroundReads background(track->onlyChecking());
+      const bool more = track->readMore(budget);
+      return std::pair{captions(*track), more};
+    }, [this, track, bitmapCodec, budget, apply, cancel](auto result) {
+      auto &[load, more] = result;
+      const bool goOn = more && load.ok;
+      if (!goOn)
+        endLoad();
+      apply(std::move(load));
+      // Whoever heard of these captions may have chosen another track.
+      if (goOn && cancel_ == cancel)
+        readMatroska(track, bitmapCodec, budget * 2);
+    });
+  };
+  if (media::subtitles::isBitmapCodec(bitmapCodec))
+    step([bitmapCodec](auto &reader) { return reader.bitmaps(bitmapCodec); },
+         [this](auto load) { applyBitmapLoad(std::move(load)); });
+  else
+    step([](auto &reader) { return reader.text(); },
+         [this](auto load) { applyLoad(std::move(load)); });
+}
+
+void SubtitleSources::beginNativeLoad(int id, double seconds) {
   cancelNativeLoad();
   const Source *source = find(id);
   if (source == nullptr)
@@ -486,20 +535,24 @@ void SubtitleSources::beginNativeLoad(int id) {
   const media::CancellationToken token{cancel_.get(), [](const void *flag) noexcept {
     return static_cast<const std::atomic<bool> *>(flag)->load(std::memory_order_relaxed);
   }};
-  if (source->isBitmap()) {
-    cue_read_.start(this, [source = *source, token, keep = cancel_] {
-      return media::matroska::loadMatroskaBitmapSubtitleTrack(source.filePath, source.matroskaTrack,
-                                                               source.bitmapCodec, token);
-    }, [this](auto load) { applyBitmapLoad(std::move(load)); });
-  } else {
-    cue_read_.start(this, [source = *source, token, keep = cancel_] { return readCues(source, token); },
-                    [this](auto load) { applyLoad(std::move(load)); });
+  if (source->matroskaTrack) {
+    const double from = std::isfinite(seconds) ? std::clamp(seconds, 0.0, 1.0e7) : 0.0;
+    readMatroska(std::make_shared<media::matroska::SubtitleTrackReader>(
+                     source->filePath, source->matroskaTrack, source->codec,
+                     static_cast<std::int64_t>(from * kNanosecondsPerSecond), token),
+                 source->bitmapCodec, std::chrono::milliseconds(50));
+    emit loadingChanged();
+    return;
   }
+  cue_read_.start(this, [source = *source, token, keep = cancel_] { return readCues(source, token); },
+                  [this](auto load) {
+    endLoad();
+    applyLoad(std::move(load));
+  });
   emit loadingChanged();
 }
 
 void SubtitleSources::applyLoad(media::matroska::SubtitleTrackLoad load) {
-  endLoad();
   if (load.cancelled)
     return;
   if (!load.ok) {
@@ -508,9 +561,11 @@ void SubtitleSources::applyLoad(media::matroska::SubtitleTrackLoad load) {
                         : QString::fromStdString(load.error));
     return;
   }
-  cues_ = std::move(load.cues);
-  resetLookupHint();
-  emit cuesChanged();
+  if (!load.unchanged) {
+    cues_ = std::move(load.cues);
+    resetLookupHint();
+    emit cuesChanged();
+  }
   if (load.truncated)
     emit loadNotice(tooLargeNotice());
 }
@@ -645,7 +700,6 @@ void SubtitleSources::clearBitmapCues() {
 
 void SubtitleSources::applyBitmapLoad(
     media::matroska::BitmapSubtitleTrackLoad load) {
-  endLoad();
   if (load.cancelled)
     return;
   if (!load.ok) {
@@ -654,11 +708,14 @@ void SubtitleSources::applyBitmapLoad(
                         : QString::fromStdString(load.error));
     return;
   }
-  bitmap_ = std::move(load.content);
-  bitmap_active_.clear();
-  bitmap_frame_ = BitmapFrame{};
-  emit cuesChanged();
-  if (bitmap_.truncated)
+  const bool truncated = load.content.truncated;
+  if (!load.unchanged) {
+    bitmap_ = std::move(load.content);
+    bitmap_active_.clear();
+    bitmap_frame_ = BitmapFrame{};
+    emit cuesChanged();
+  }
+  if (truncated)
     emit loadNotice(tooLargeNotice());
 }
 

@@ -395,8 +395,8 @@ if(APPLE)
   # binaries, so an appex it had to rewrite would hard-fail the release. This
   # target therefore links NOTHING but static archives and system frameworks:
   #
-  #   * wam_native_core          -- Qt-free, and declares no link dependencies
-  #                                 of its own, so it contributes no dylib edge.
+  #   * wam_native_core          -- Qt-free, and links nothing but the system's
+  #                                 zlib, so it contributes no dylib edge to repair.
   #   * the two sample builders  -- compiled directly, exactly as
   #     + the codec capability      wam_matroska_preview_source_test does.
   #

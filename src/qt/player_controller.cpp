@@ -2292,7 +2292,7 @@ void PlayerController::applySubtitleTrack(int id) {
   } else {
     // Native route: this process reads the cues, off the playback graph.
     publishSubtitleText({});
-    subtitles_->beginNativeLoad(id);
+    subtitles_->beginNativeLoad(id, position_ - subtitle_delay_);
   }
 
   if (id == SubtitleSources::kOffId && engineReady()) {
