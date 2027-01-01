@@ -91,7 +91,7 @@ int runFakeCaptionTool(int argc, char **argv) {
     }
     // What each run was asked: its model, its language, and for what.
     if (const char *log = std::getenv("WAM_CAPTION_TEST_RUN_LOG")) {
-      std::ofstream line(log, std::ios::app);
+      std::ofstream line(log, std::ios::app | std::ios::binary);
       for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
         if (argument == "-m") line << fs::path(argv[i + 1]).stem().string();
