@@ -221,6 +221,19 @@ int verifyRuntime() {
   return 0;
 }
 
+#if defined(Q_OS_MACOS)
+// The controls are small and mostly still, so the CPU draws them: one GPU pass
+// of any kind, even clearing a tiny Metal layer, makes the driver hold 170 to
+// 400 MB for this process until about a second after the last one. Video does
+// not pass through Qt Quick on macOS at all.
+void drawInterfaceWithoutGpu() {
+  QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+  // Large glyphs too come from the glyph cache. Filled as outlines, a two-line
+  // subtitle on a 4K window took 80 ms to draw instead of 3.
+  qputenv("QT_MAX_CACHED_GLYPH_SIZE", "1000");
+}
+#endif
+
 } // namespace
 
 static int runApplication(int argc, char *argv[]) {
@@ -228,6 +241,11 @@ static int runApplication(int argc, char *argv[]) {
   (void)wam::qt::NativeBenchmarkTelemetry::instance();
 #endif
   WAM_STARTUP_STAMP(MainEntered);
+#if defined(Q_OS_MACOS)
+  if (!qEnvironmentVariableIsSet("UI_RENDERER_OPENGL"))
+    drawInterfaceWithoutGpu();
+  else
+#endif
   // libmpv's public high-performance render API is OpenGL. Keep Qt Quick on
   // the same device so video can render directly into the scene graph target,
   // without a full-frame intermediate texture or CPU readback.
