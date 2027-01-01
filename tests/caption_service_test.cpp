@@ -448,6 +448,11 @@ void translation(const fs::path &directory, const fs::path &ffmpeg, const fs::pa
   status = finish(request("en", translator), decline);
   expect(readFile(film(".en.srt")).find("Said in English") != std::string::npos && status.warning.empty(),
          "but English does not need it");
+  translator->ready = Readiness::NoAnswer;
+  status = finish(request("de", translator));
+  expect(status.succeeded() && status.warning.find("not answering") != std::string::npos &&
+             status.warning.find("cannot be translated") == std::string::npos,
+         "a system that is busy has not said no: " + status.warning);
   translator->ready = Readiness::Ready;
 
   // Whatever goes wrong with a translation, the captions are kept.

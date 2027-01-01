@@ -1038,6 +1038,8 @@ std::string CaptionService::prepareTranslator(const CaptionRequest &request, con
     case Translator::Readiness::NeedsDownload:
       return "Translating " + source + " into " + target + " needs both languages on this Mac. Add them in "
              "System Settings > General > Language & Region > Translation Languages.";
+    case Translator::Readiness::NoAnswer:
+      return "Apple Translation is not answering. Please try again in a moment.";
     case Translator::Readiness::Unsupported: break;
   }
   return never;

@@ -49,6 +49,7 @@ public:
     switch (library ? library->readiness(from.c_str(), to.c_str()) : WAM_TRANSLATION_UNSUPPORTED) {
     case WAM_TRANSLATION_READY: return Readiness::Ready;
     case WAM_TRANSLATION_NEEDS_DOWNLOAD: return Readiness::NeedsDownload;
+    case WAM_TRANSLATION_NO_ANSWER: return Readiness::NoAnswer;
     default: return Readiness::Unsupported;
     }
   }

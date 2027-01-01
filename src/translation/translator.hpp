@@ -10,7 +10,8 @@ namespace wam {
 // Translates text on this computer. Calls block, so they belong on a worker.
 class Translator {
 public:
-  enum class Readiness { Unsupported, NeedsDownload, Ready };
+  // NoAnswer: the system did not say in time.
+  enum class Readiness { Unsupported, NeedsDownload, Ready, NoAnswer };
   struct Result {
     // One per text, in order; empty for a text that could not be translated.
     std::vector<std::string> texts;

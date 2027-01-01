@@ -8,7 +8,7 @@ extern "C" {
    Translation brings SwiftUI with it, so the app opens this library when
    something is first translated instead of linking it. Strings are UTF-8 and
    borrowed for the call. All but prepare block: call them on a worker. */
-enum { WAM_TRANSLATION_UNSUPPORTED = 0, WAM_TRANSLATION_NEEDS_DOWNLOAD = 1,
+enum { WAM_TRANSLATION_NO_ANSWER = -1, WAM_TRANSLATION_UNSUPPORTED = 0, WAM_TRANSLATION_NEEDS_DOWNLOAD = 1,
        WAM_TRANSLATION_READY = 2 };
 typedef int32_t (*wam_translation_cancelled_v1)(void *context);
 typedef void (*wam_translation_text_v1)(void *context, int32_t index, const char *utf8);

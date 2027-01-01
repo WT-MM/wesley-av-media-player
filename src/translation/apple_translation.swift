@@ -28,13 +28,18 @@ private func language(_ code: UnsafePointer<CChar>) -> Locale.Language { .init(i
 public func readiness(_ from: UnsafePointer<CChar>, _ to: UnsafePointer<CChar>) -> Int32 {
     guard #available(macOS 26, *) else { return 0 }
     let source = language(from), target = language(to)
-    // A lookup; a system service that hangs must not hang the caller.
-    let deadline = Date(timeIntervalSinceNow: 10)
-    switch wait({ Date() > deadline }, { await LanguageAvailability().status(from: source, to: target) }) {
-    case .installed: return 2
-    case .supported: return 1
-    default: return 0
+    // A lookup of milliseconds. Now and then the system service does not answer
+    // at all, and does when it is asked again.
+    for _ in 0..<3 {
+        let deadline = Date(timeIntervalSinceNow: 3)
+        switch wait({ Date() > deadline }, { await LanguageAvailability().status(from: source, to: target) }) {
+        case .installed: return 2
+        case .supported: return 1
+        case nil: continue
+        default: return 0
+        }
     }
+    return -1
 }
 
 @_cdecl("wam_translation_identify_v1")
