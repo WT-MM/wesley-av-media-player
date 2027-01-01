@@ -2032,16 +2032,19 @@ OSStatus NativeAudioOutput::render(
   // express "the producer may publish again" — any slab-derived threshold sits
   // above the occupancy the producer can reach, so its one-shot edge re-arms
   // once, fires once, and then latches off for the rest of playback. Wake on
-  // the exact slab-retirement edge instead: it is codec-independent, it is the
-  // precise moment the blocked producer regains admission, and a full ring
-  // still produces no wake at all.
+  // the exact slab-retirement edge instead: it is codec-independent, and a full
+  // ring still produces no wake at all. Retirements that leave fewer than
+  // kRefillBatchSlabs free wait for the next one; past that every retirement
+  // wakes, so a late producer is called again and nothing can latch.
   {
     const auto queuedSlabs =
         static_cast<std::uint32_t>(render_core_.queuedRingSlabs());
     const std::uint32_t previousSlabs = observed_queued_slabs_.exchange(
         queuedSlabs, std::memory_order_acq_rel);
     if (previousSlabs != kUnobservedQueuedSlabs &&
-        queuedSlabs < previousSlabs && wakeReasons != nullptr) {
+        queuedSlabs < previousSlabs &&
+        queuedSlabs + kRefillBatchSlabs <= media::NativePcmRing::kSlabCount &&
+        wakeReasons != nullptr) {
       *wakeReasons |= kWakeRefill;
     }
   }

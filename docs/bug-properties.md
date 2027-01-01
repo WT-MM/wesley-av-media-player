@@ -410,6 +410,7 @@ this way and the worktree restored.
 | SS-06 | Every terminal failure leaves exactly one native-failure stderr line naming stage and reason. | `tests/bug_properties_session_test.mm` | Log removed: 16/16 fail. |
 | SS-07 | The preview quiesce that completes runs only after the scrub's pause reached the audio port. | `tests/bug_properties_session_test.mm` | Pending-run check narrowed: 11/16 fail. |
 | SS-08 | Between CommitReady and the run command the primed output is never suspended. | `tests/bug_properties_session_test.mm` | Early return removed: 11/12 fail. |
+| SS-08b | The same between Started and the first run command of an open. | `tests/bug_properties_session_test.mm` | Without the run state check: 12/12 fail. |
 | SS-09 | On a source with no video every preview handoff is Unsupported and transport stays admitted. | `tests/bug_properties_session_test.mm` | Unsupported check removed: 12/12 fail. |
 | SS-10 | In Draining, no step reports BlockedAudio over an unpumped video drain. | `tests/bug_properties_dispatcher_test.cpp` | BlockedAudio before maintainVideo: 300/300 fail. |
 | AO-01 | Once close is detaching under a pinned listener wake, nothing answers Done before release. | `tests/bug_properties_session_audio_test.mm` | Detaching dropped from the guard: 32/40 fail. |

@@ -995,6 +995,44 @@ void primedOutputIsNotSuspendedBeforeItsRunCommand() {
          });
 }
 
+// The same for an open: Start lands paused too, and the router answers Started
+// with the run state the user wants. 229 of 308 logged opens stopped the
+// output in between, and a playing one then started it again. Rule: nothing
+// suspends before that first run command; playing then never suspends, and
+// paused suspends as it always did.
+void openedOutputIsNotSuspendedBeforeItsRunCommand() {
+  forAll("SS-08b an open's primed output is not suspended before its run state",
+         0xB5E80, 12, [](Random& random, std::ostream& describe) {
+           auto state = std::make_shared<GraphState>();
+           state->descriptor = descriptor();
+           state->blockCapacity.store(true);
+           state->observePauseSuspend = true;
+           std::shared_ptr<NativeMediaSessionWake> wake;
+           auto session = sessionFor(&state, &wake);
+           const auto passes = [&](std::int64_t count) {
+             for (; count != 0; --count) {
+               wake->video().signal(wake->video().context);
+               wake->audio().signal(wake->audio().context);
+               std::this_thread::sleep_for(std::chrono::milliseconds(1));
+             }
+           };
+           const bool paused = random.chance(1, 2);
+           startPaused(*session);
+           passes(random.range(1, 20));
+           const auto beforeRun = state->audioSuspendCalls.load();
+           const auto run = session->setRunState({{{1}, {3}}, {7}, paused, 1.0});
+           const bool suspended =
+               paused && within([&] { return state->audioSuspendCalls.load() > beforeRun; });
+           passes(5);
+           describe << (paused ? "paused" : "playing") << " suspends before the run state "
+                    << beforeRun << ", in all " << state->audioSuspendCalls.load();
+           return run == NativeMediaSessionCommandStatus::Accepted &&
+                  beforeRun == 0 && suspended == paused &&
+                  (paused || state->audioSuspendCalls.load() == 0) &&
+                  stopRetires(*session, 4);
+         });
+}
+
 std::shared_ptr<const media::MediaSourceDescriptor> audioOnlyDescriptor() {
   auto value = std::make_shared<media::MediaSourceDescriptor>();
   value->duration = {10, 1};
@@ -1078,6 +1116,7 @@ int main(int argc, char** argv) {
   everyTerminalFailureLogsOneLine();
   pendingRunPrecedesAnyPreviewQuiesce();
   primedOutputIsNotSuspendedBeforeItsRunCommand();
+  openedOutputIsNotSuspendedBeforeItsRunCommand();
   audioOnlyPreviewIsRefusedAtBind();
   wam::test::audioOutputBugProperties();
   if (failures != 0) {

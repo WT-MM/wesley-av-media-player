@@ -4108,6 +4108,54 @@ void testReaderCancellationWaitsForSampleCopy(const char* path) {
   EXPECT(cancelledAfterCopy);
 }
 
+
+// An open at the origin needs no second reader to prove that AAC priming
+// arrives: its own first sample proves it or ends the open. Any other target
+// starts past that sample, so there the witness reader stays.
+void testOriginOpenStartsOneReader(const char* path) {
+  Method start = class_getInstanceMethod([AVAssetReader class], @selector(startReading));
+  Method copy = class_getInstanceMethod([AVAssetReaderTrackOutput class], @selector(copyNextSampleBuffer));
+  auto startReader = reinterpret_cast<BOOL (*)(id, SEL)>(method_getImplementation(start));
+  auto copySample = reinterpret_cast<CMSampleBufferRef (*)(id, SEL)>(method_getImplementation(copy));
+  __block unsigned starts = 0;
+  __block unsigned omit = 0;
+  IMP countStart = imp_implementationWithBlock(^BOOL(AVAssetReader* reader) {
+    ++starts;
+    return startReader(reader, @selector(startReading));
+  });
+  IMP omitFirst = imp_implementationWithBlock(^CMSampleBufferRef(AVAssetReaderTrackOutput* output) {
+    CMSampleBufferRef sample = copySample(output, @selector(copyNextSampleBuffer));
+    for (; omit != 0 && sample && [output.mediaType isEqualToString:AVMediaTypeAudio]; --omit) {
+      CFRelease(sample);
+      sample = copySample(output, @selector(copyNextSampleBuffer));
+    }
+    return sample;
+  });
+  method_setImplementation(start, countStart);
+  method_setImplementation(copy, omitFirst);
+  const auto open = [path](MediaTime position) {
+    AVFoundationMediaSource source;
+    auto request = options();
+    request.initialPosition = MediaSourceInitialPosition{position, MediaSeekMode::Accurate};
+    REQUIRE(source.armOperation(1));
+    auto outcome = source.openLocalFile(path, request, 1);
+    source.close();
+    return outcome;
+  };
+  EXPECT(open({0, 1}).status == MediaSourceOpenStatus::Ready);
+  EXPECT(starts == 1);
+  EXPECT(open({1, 1}).status == MediaSourceOpenStatus::Ready);
+  EXPECT(starts == 3);
+  omit = 2;  // the priming packet, and the first one that is heard
+  const auto refused = open({0, 1});
+  EXPECT(refused.status == MediaSourceOpenStatus::Unsupported);
+  EXPECT(refused.error.starts_with("AacEditedReaderOriginUnproven"));
+  method_setImplementation(start, reinterpret_cast<IMP>(startReader));
+  method_setImplementation(copy, reinterpret_cast<IMP>(copySample));
+  imp_removeBlock(countStart);
+  imp_removeBlock(omitFirst);
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -4121,6 +4169,7 @@ int main(int argc, char** argv) {
       testRealConcurrentReaderCancellation(argv[2]);
       testSeekReaderStartsBeforeCancellation(argv[2]);
       testReaderCancellationWaitsForSampleCopy(argv[2]);
+      testOriginOpenStartsOneReader(argv[2]);
       return failures ? 1 : 0;
     }
     const bool timingOnly =

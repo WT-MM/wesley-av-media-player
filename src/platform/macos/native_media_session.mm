@@ -2319,10 +2319,14 @@ if (result != NativeAudioSessionProgress::Done) {
   // Quiescing and Invalid are both benign: the output re-arms the wake seam
   // before returning Quiescing, so the exiting callback brings the worker
   // straight back here, and Invalid only means the precondition moved.
+  //
+  // Start, like CommitReady below, is a paused landing and not a user pause:
+  // the host answers Started with the run state it wants, and to stop the
+  // output before that would cost a playing open a stop and a second start.
   void progressAudioSuspend() noexcept {
     if (authority == nullptr || !authority->suspendsForPause() ||
         startPhase != StartPhase::Started || !transportLive() ||
-        commitInFlight() ||
+        !protocol::validLive(appliedRunStamp) || commitInFlight() ||
         previewRequestPending() || previewLane != PreviewLane::Idle ||
         runPending || !appliedPaused ||
         audioProofPending.has_value()) {
