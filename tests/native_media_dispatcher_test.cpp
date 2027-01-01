@@ -444,10 +444,11 @@ void checkArmFailureNeverEntersAndHighWaterNeverReuses() {
 // timeline says it: silence to the end, on open and after a seek alike.
 void checkSoundThatEndsFirst() {
   const auto opened = [](MediaTime soundEnd, MediaTime fileEnd, bool picture,
-                         std::optional<MediaAudioGenerationWindow> stated = std::nullopt) {
+                         std::optional<MediaAudioGenerationWindow> stated = std::nullopt,
+                         std::optional<MediaTime> pictureEnd = std::nullopt) {
     auto value = std::make_shared<MediaSourceDescriptor>(*descriptor());
     value->duration = fileEnd;
-    value->tracks[0].duration = fileEnd;
+    value->tracks[0].duration = pictureEnd.value_or(fileEnd);
     value->tracks[1].duration = soundEnd;
     MediaSourceOpenOptions options = requiredAvOptions();
     if (!picture) {
@@ -481,6 +482,12 @@ void checkSoundThatEndsFirst() {
   }
   expect(!opened({10, 1}, {10, 1}, true).second.presentationEnd.valid(),
          "sound as long as the file needs no silence");
+  // A subtitle, second sound or timecode track makes the file longer than
+  // what plays. The end is the picture's, never that track's.
+  expect(!opened({505, 100}, {30, 1}, true, std::nullopt, MediaTime{5, 1}).second.presentationEnd.valid(),
+         "a longer track that does not play adds no silence");
+  expect(opened({487, 100}, {30, 1}, true, std::nullopt, MediaTime{5, 1}).second.presentationEnd == MediaTime{5, 1},
+         "and silence after a short sound ends with the picture");
   expect(!opened({987, 100}, {10, 1}, false).second.presentationEnd.valid(),
          "sound alone ends where it ends");
   const MediaAudioGenerationWindow own{{0, 1}, {0, 1}, true, {0, 1}, {99, 10}, {98, 10}};
