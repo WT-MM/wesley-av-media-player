@@ -33,6 +33,25 @@ void setError(std::string* error, std::string_view reason) {
   }
 }
 
+// Selects the sub-rectangle of the object that the composition shows. Rare, but
+// legal, and silently ignoring it would show the wrong pixels.
+void crop(BitmapImage* image, const CompositionObject& object) {
+  const std::size_t x = std::min<std::uint32_t>(object.cropX, image->width);
+  const std::size_t y = std::min<std::uint32_t>(object.cropY, image->height);
+  const std::size_t width = std::min<std::size_t>(object.cropWidth, image->width - x);
+  const std::size_t height = std::min<std::size_t>(object.cropHeight, image->height - y);
+  if (width == 0 || height == 0) {
+    return;
+  }
+  for (std::size_t row = 0; row < height; ++row) {
+    std::memmove(image->indices.data() + row * width,
+                 image->indices.data() + (row + y) * image->width + x, width);
+  }
+  image->width = static_cast<std::uint32_t>(width);
+  image->height = static_cast<std::uint32_t>(height);
+  image->indices.resize(width * height);
+}
+
 }  // namespace
 
 bool isKnownSegmentType(std::uint8_t value) noexcept {
@@ -348,79 +367,46 @@ bool decodeRunLength(std::span<const std::uint8_t> rle, std::uint32_t width,
 
 // ---------------------------------------------------------------------------
 
-TrackDecoder::TrackDecoder() = default;
-
-void TrackDecoder::noteError(std::string_view reason) {
-  if (!errorSet_) {
-    error_.assign(reason);
-    errorSet_ = true;
-  }
-}
-
-void TrackDecoder::closeOpenCues(std::int64_t endNanoseconds) {
-  for (const std::size_t index : openCues_) {
-    if (index < content_.cues.size()) {
-      content_.cues[index].endNanoseconds = endNanoseconds;
+std::optional<PresentationComposition> compositionOf(
+    std::span<const std::uint8_t> payload) {
+  std::vector<Segment> segments;
+  PresentationComposition composition;
+  if (parseSegments(payload, &segments, nullptr)) {
+    for (const Segment& segment : segments) {
+      if (segment.type == SegmentType::PresentationComposition) {
+        return parsePresentationComposition(segment.payload, &composition, nullptr)
+                   ? std::optional(std::move(composition))
+                   : std::nullopt;
+      }
     }
   }
-  openCues_.clear();
+  return std::nullopt;
 }
 
-bool TrackDecoder::appendBlock(std::span<const std::uint8_t> payload,
-                               std::int64_t timestampNanoseconds,
-                               CancellationToken cancellation) {
+bool Decoder::apply(std::span<const std::uint8_t> payload) {
   std::vector<Segment> segments;
-  std::string error;
-  if (!parseSegments(payload, &segments, &error)) {
-    noteError(error);
+  if (!parseSegments(payload, &segments, nullptr)) {
     return false;
   }
-  return applyDisplaySet(segments, timestampNanoseconds, cancellation);
-}
-
-bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
-                                   std::int64_t timestampNanoseconds,
-                                   CancellationToken cancellation) {
-  std::optional<PresentationComposition> composition;
-
   for (const Segment& segment : segments) {
-    if (cancellation.cancelled()) {
-      return false;
-    }
-    std::string error;
     switch (segment.type) {
       case SegmentType::PresentationComposition: {
         PresentationComposition parsed;
-        if (!parsePresentationComposition(segment.payload, &parsed, &error)) {
-          noteError(error);
+        if (!parsePresentationComposition(segment.payload, &parsed, nullptr)) {
           return false;
         }
-        if (parsed.state == CompositionState::EpochStart) {
-          // A new epoch invalidates every retained object and palette.
+        if (parsed.state != CompositionState::Normal) {
+          // Every retained object and palette is sent again, or is over.
           objects_.clear();
-          objectBytes_ = 0;
           palettes_.clear();
+          objectBytes_ = 0;
         }
-        if (parsed.width != 0 && parsed.height != 0) {
-          content_.canvasWidth = parsed.width;
-          content_.canvasHeight = parsed.height;
-        }
-        composition = std::move(parsed);
-        break;
-      }
-      case SegmentType::WindowDefinition: {
-        std::vector<WindowRect> rects;
-        if (!parseWindowDefinition(segment.payload, &rects, &error)) {
-          noteError(error);
-          break;  // windows are advisory; a bad WDS must not lose the caption
-        }
-        windows_ = std::move(rects);
+        composition_ = std::move(parsed);
         break;
       }
       case SegmentType::PaletteDefinition: {
         PaletteDefinition palette;
-        if (!parsePaletteDefinition(segment.payload, &palette, &error)) {
-          noteError(error);
+        if (!parsePaletteDefinition(segment.payload, &palette, nullptr)) {
           break;
         }
         auto it = std::find_if(palettes_.begin(), palettes_.end(),
@@ -441,8 +427,7 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
       }
       case SegmentType::ObjectDefinition: {
         ObjectDefinition object;
-        if (!parseObjectDefinition(segment.payload, &object, &error)) {
-          noteError(error);
+        if (!parseObjectDefinition(segment.payload, &object, nullptr)) {
           break;
         }
         const auto forget = [this](auto entry) {
@@ -465,14 +450,12 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
           it->second.height = object.height;
           it->second.declaredDataLength = object.declaredDataLength;
         } else if (it == objects_.end()) {
-          noteError("PGS object continuation without a first segment");
-          break;
+          break;  // a continuation without a first segment
         }
         ObjectState& state = it->second;
         const std::size_t pixels = static_cast<std::size_t>(state.width) *
                                    static_cast<std::size_t>(state.height);
         if (pixels == 0 || pixels > kMaximumBitmapPixels) {
-          noteError("PGS object exceeds the pixel bound");
           state.complete = false;
           break;
         }
@@ -482,143 +465,68 @@ bool TrackDecoder::applyDisplaySet(const std::vector<Segment>& segments,
             state.declaredDataLength >= 4
                 ? static_cast<std::size_t>(state.declaredDataLength) - 4
                 : 0;
-        const std::size_t room =
-            declaredRle - std::min(declaredRle, state.data.size());
-        if (object.data.size() > room) {
-          noteError("PGS object data exceeds its declared length");
-        }
-        const std::size_t added = std::min(room, object.data.size());
-        state.data.insert(
-            state.data.end(), object.data.begin(),
-            object.data.begin() + static_cast<std::ptrdiff_t>(added));
+        const std::size_t added = std::min(
+            object.data.size(), declaredRle - std::min(declaredRle, state.data.size()));
+        state.data.insert(state.data.end(), object.data.begin(),
+                          object.data.begin() + static_cast<std::ptrdiff_t>(added));
         objectBytes_ += added;
         state.complete = object.last;
         break;
       }
+      case SegmentType::WindowDefinition:  // advisory
       case SegmentType::End:
         break;
     }
   }
+  return true;
+}
 
-  if (!composition.has_value()) {
-    // A display set with no PCS changes nothing on screen; palettes and objects
-    // it carried are already retained above.
-    return true;
+BitmapPicture Decoder::picture() const {
+  BitmapPicture picture;
+  if (!composition_) {
+    return picture;
   }
-
-  // Any composition supersedes what is on screen.
-  closeOpenCues(timestampNanoseconds);
-  openSince_ = timestampNanoseconds;
-  if (composition->objects.empty()) {
-    return true;  // a clear
+  picture.canvasWidth = composition_->width;
+  picture.canvasHeight = composition_->height;
+  const auto palette = std::find_if(
+      palettes_.begin(), palettes_.end(),
+      [this](const auto& entry) { return entry.first == composition_->paletteId; });
+  if (palette == palettes_.end()) {
+    return picture;
   }
-
-  const BitmapPalette* palette = nullptr;
-  for (const auto& entry : palettes_) {
-    if (entry.first == composition->paletteId) {
-      palette = &entry.second;
-      break;
-    }
-  }
-  if (palette == nullptr) {
-    noteError("PGS composition references an undefined palette");
-    return true;
-  }
-
+  // A hostile set names 255 objects of the largest size.
   std::size_t pixelsLeft = kMaximumCompositionPixels;
-  for (const CompositionObject& object : composition->objects) {
-    if (cancellation.cancelled()) {
-      return false;
-    }
-    if (content_.cues.size() >= kMaximumBitmapCues ||
-        indexBytes_ >= kMaximumBitmapIndexBytes ||
-        drawnPixels_ >= kMaximumBitmapDrawnPixels) {
-      content_.truncated = true;
-      break;
-    }
-    auto it = std::find_if(
+  for (const CompositionObject& object : composition_->objects) {
+    const auto it = std::find_if(
         objects_.begin(), objects_.end(),
         [&](const auto& entry) { return entry.first == object.objectId; });
     if (it == objects_.end() || !it->second.complete) {
-      noteError("PGS composition references an undefined object");
       continue;
     }
     const ObjectState& state = it->second;
     const std::size_t pixels = static_cast<std::size_t>(state.width) * state.height;
     if (pixels > pixelsLeft) {
-      noteError("PGS composition exceeds the pixel bound");
       break;
     }
     pixelsLeft -= pixels;
-
-    BitmapCue cue;
-    cue.startNanoseconds = timestampNanoseconds;
-    // Left open; closed by the next composition or by finish().
-    cue.endNanoseconds = timestampNanoseconds;
-    cue.x = object.x;
-    cue.y = object.y;
-    cue.forced = object.forced;
-    cue.image.width = state.width;
-    cue.image.height = state.height;
-    cue.image.palette = *palette;
-    std::vector<std::uint8_t> indices;
-    std::string error;
-    drawnPixels_ += pixels;
-    if (!decodeRunLength(state.data, state.width, state.height, &indices,
-                         &error)) {
-      noteError(error);
+    PlacedBitmap part;
+    part.x = object.x;
+    part.y = object.y;
+    part.image.width = state.width;
+    part.image.height = state.height;
+    part.image.palette = palette->second;
+    if (!decodeRunLength(state.data, state.width, state.height, &part.image.indices,
+                         nullptr)) {
       continue;
     }
-    if (object.cropped && object.cropWidth != 0 && object.cropHeight != 0) {
-      // Cropping selects a sub-rectangle of the object for display. Rare, but
-      // legal, and silently ignoring it would show the wrong pixels.
-      const std::uint32_t cx = std::min<std::uint32_t>(object.cropX, state.width);
-      const std::uint32_t cy =
-          std::min<std::uint32_t>(object.cropY, state.height);
-      const std::uint32_t cw =
-          std::min<std::uint32_t>(object.cropWidth, state.width - cx);
-      const std::uint32_t ch =
-          std::min<std::uint32_t>(object.cropHeight, state.height - cy);
-      if (cw != 0 && ch != 0) {
-        std::vector<std::uint8_t> cropped(static_cast<std::size_t>(cw) * ch, 0);
-        for (std::uint32_t row = 0; row < ch; ++row) {
-          std::memcpy(cropped.data() + static_cast<std::size_t>(row) * cw,
-                      indices.data() +
-                          static_cast<std::size_t>(row + cy) * state.width + cx,
-                      cw);
-        }
-        indices = std::move(cropped);
-        cue.image.width = cw;
-        cue.image.height = ch;
-      }
+    if (object.cropped) {
+      crop(&part.image, object);
     }
-    cue.image.indices =
-        std::make_shared<const std::vector<std::uint8_t>>(std::move(indices));
-    if (isFullyTransparent(cue.image)) {
-      continue;  // an invisible composition is not a caption
-    }
-    cropToOpaqueBounds(&cue);
-    indexBytes_ += appendBitmapCue(&content_.cues, std::move(cue));
-    openCues_.push_back(content_.cues.size() - 1);
-  }
-  return true;
-}
-
-BitmapSubtitleContent TrackDecoder::finish(std::int64_t endNanoseconds) {
-  if (!openCues_.empty()) {
-    if (endNanoseconds > openSince_) {
-      closeOpenCues(endNanoseconds);
-    } else {
-      // Nothing ever closed these and the caller gave no usable end. Report
-      // rather than inventing a duration.
-      content_.skippedWithoutDuration +=
-          static_cast<std::uint32_t>(openCues_.size());
-      openCues_.clear();
+    if (cropToVisible(&part)) {
+      picture.parts.push_back(std::move(part));
     }
   }
-  finalizeBitmapCues(&content_.cues);
-  content_.error = error_;
-  return std::move(content_);
+  return picture;
 }
 
 }  // namespace wam::media::subtitles::pgs

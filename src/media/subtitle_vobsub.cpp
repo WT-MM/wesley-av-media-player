@@ -452,119 +452,36 @@ bool decodeSubPicture(std::span<const std::uint8_t> packet,
     out->image.palette[i] = (alpha << 24) | rgb;
   }
 
-  const std::span<const std::uint8_t> body = packet.subspan(0, usable);
-  std::vector<std::uint8_t> indices;
-  if (!decodeRunLength(body, topOffset, bottomOffset, width, height, &indices,
-                       error)) {
-    return false;
-  }
-  out->image.indices =
-      std::make_shared<const std::vector<std::uint8_t>>(std::move(indices));
-  return true;
+  return decodeRunLength(packet.first(usable), topOffset, bottomOffset, width,
+                         height, &out->image.indices, error);
 }
 
-// ---------------------------------------------------------------------------
-
-TrackDecoder::TrackDecoder(std::string_view codecPrivate) {
-  std::string error;
-  if (!parseIdxMetadata(codecPrivate, &metadata_, &error)) {
-    // Not fatal: the defaults parseIdxMetadata already installed are usable.
-    noteError(error);
-  }
-  content_.canvasWidth = metadata_.width;
-  content_.canvasHeight = metadata_.height;
-}
-
-void TrackDecoder::noteError(std::string_view reason) {
-  if (!errorSet_ && !reason.empty()) {
-    error_.assign(reason);
-    errorSet_ = true;
-  }
-}
-
-bool TrackDecoder::appendBlock(std::span<const std::uint8_t> payload,
-                               std::int64_t timestampNanoseconds,
-                               std::int64_t durationNanoseconds) {
-  if (drawnPixels_ >= kMaximumBitmapDrawnPixels) {
-    content_.truncated = true;
-    return true;
-  }
+BitmapPicture decodePicture(std::span<const std::uint8_t> packet,
+                            const IdxMetadata& metadata,
+                            std::int64_t timestampNanoseconds,
+                            std::int64_t durationNanoseconds) {
+  BitmapPicture shown;
+  shown.canvasWidth = metadata.width;
+  shown.canvasHeight = metadata.height;
+  shown.startNanoseconds = timestampNanoseconds;
   SubPicture picture;
-  std::string error;
-  if (!decodeSubPicture(payload, metadata_, &picture, &error)) {
-    noteError(error);
-    return false;
+  if (!decodeSubPicture(packet, metadata, &picture, nullptr)) {
+    return shown;
   }
-  drawnPixels_ += std::uint64_t{picture.image.width} * picture.image.height;
-
-  const std::int64_t start =
-      timestampNanoseconds + picture.startOffsetNanoseconds;
-
-  // An SPU with no stop command runs until the next one says otherwise.
-  if (openCue_ < content_.cues.size()) {
-    BitmapCue& previous = content_.cues[openCue_];
-    if (previous.endNanoseconds <= previous.startNanoseconds) {
-      previous.endNanoseconds = std::max(start, previous.startNanoseconds + 1);
-    }
-    openCue_ = static_cast<std::size_t>(-1);
-  }
-
-  if (isFullyTransparent(picture.image)) {
-    return true;  // an SPU that paints nothing is a clear, not a caption
-  }
-  if (content_.cues.size() >= kMaximumBitmapCues ||
-      indexBytes_ >= kMaximumBitmapIndexBytes) {
-    content_.truncated = true;
-    return true;
-  }
-
-  // End time, in the order the container's own rules put them: BlockDuration
-  // first, then the SPU's stop command (clamped, because "unknown" is encoded
-  // as a maximal delay), then left open for the next SPU to close.
-  std::int64_t end = start;
+  shown.startNanoseconds += picture.startOffsetNanoseconds;
   if (durationNanoseconds > 0) {
-    end = timestampNanoseconds + durationNanoseconds;
-  } else if (picture.hasStop) {
-    const std::int64_t stop =
-        timestampNanoseconds + picture.endOffsetNanoseconds;
-    if (stop > start) {
-      end = std::min(stop, start + kMaximumBitmapCueDurationNanoseconds);
-    }
+    shown.endNanoseconds = timestampNanoseconds + durationNanoseconds;
+  } else if (picture.hasStop &&
+             picture.endOffsetNanoseconds > picture.startOffsetNanoseconds) {
+    shown.endNanoseconds =
+        std::min(timestampNanoseconds + picture.endOffsetNanoseconds,
+                 shown.startNanoseconds + kMaximumBitmapCueDurationNanoseconds);
   }
-
-  BitmapCue cue;
-  cue.startNanoseconds = start;
-  cue.endNanoseconds = end;
-  cue.x = picture.x;
-  cue.y = picture.y;
-  cue.forced = picture.forced;
-  cue.image = std::move(picture.image);
-  cropToOpaqueBounds(&cue);
-  const bool open = cue.endNanoseconds <= cue.startNanoseconds;
-  indexBytes_ += appendBitmapCue(&content_.cues, std::move(cue));
-  if (open) {
-    openCue_ = content_.cues.size() - 1;
+  PlacedBitmap part{picture.x, picture.y, std::move(picture.image)};
+  if (cropToVisible(&part)) {
+    shown.parts.push_back(std::move(part));
   }
-  return true;
-}
-
-BitmapSubtitleContent TrackDecoder::finish(std::int64_t endNanoseconds) {
-  if (openCue_ < content_.cues.size()) {
-    BitmapCue& cue = content_.cues[openCue_];
-    if (cue.endNanoseconds <= cue.startNanoseconds) {
-      if (endNanoseconds > cue.startNanoseconds) {
-        cue.endNanoseconds = endNanoseconds;
-      } else {
-        ++content_.skippedWithoutDuration;
-      }
-    }
-    openCue_ = static_cast<std::size_t>(-1);
-  }
-  finalizeBitmapCues(&content_.cues);
-  content_.canvasWidth = metadata_.width;
-  content_.canvasHeight = metadata_.height;
-  content_.error = error_;
-  return std::move(content_);
+  return shown;
 }
 
 }  // namespace wam::media::subtitles::vobsub

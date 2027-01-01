@@ -1,8 +1,8 @@
 #include "media/subtitle_bitmap.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
-#include <iterator>
 
 namespace wam::media::subtitles {
 namespace {
@@ -52,173 +52,53 @@ std::uint32_t ycrcbToArgb(std::uint8_t y, std::uint8_t cr, std::uint8_t cb,
          static_cast<std::uint32_t>(clampToByte(b));
 }
 
-bool expandToBgra(const BitmapImage& image,
-                  std::vector<std::uint32_t>* out) noexcept {
-  if (out == nullptr || !image.consistent() || image.empty()) {
+bool cropToVisible(PlacedBitmap* bitmap) noexcept {
+  BitmapImage& image = bitmap->image;
+  if (!image.consistent()) {
     return false;
   }
-  const std::size_t count = image.indices->size();
-  // On a little-endian host a 0xAARRGGBB word already reads as B,G,R,A in
-  // memory order, which is what QImage::Format_ARGB32 and CoreGraphics'
-  // little-endian 32-bit layout both consume. No per-pixel swizzle is needed;
-  // the palette is stored in exactly that word form.
-  try {
-    out->resize(count);
-  } catch (...) {
-    return false;
-  }
-  const std::uint8_t* src = image.indices->data();
-  std::uint32_t* dst = out->data();
-  for (std::size_t i = 0; i < count; ++i) {
-    dst[i] = image.palette[src[i]];
-  }
-  return true;
-}
-
-bool isFullyTransparent(const BitmapImage& image) noexcept {
-  if (!image.consistent() || image.empty()) {
-    return true;
-  }
-  // Check which palette entries are opaque once, then scan indices: a 256-entry
-  // table beats an alpha shift per pixel.
+  // Which palette entries are visible, once: a table beats a shift per pixel.
   std::array<bool, 256> visible{};
-  bool anyVisible = false;
   for (std::size_t i = 0; i < visible.size(); ++i) {
     visible[i] = (image.palette[i] >> 24) != 0;
-    anyVisible = anyVisible || visible[i];
   }
-  if (!anyVisible) {
-    return true;
-  }
-  for (const std::uint8_t index : *image.indices) {
-    if (visible[index]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool cropToOpaqueBounds(BitmapCue* cue) noexcept {
-  if (cue == nullptr || !cue->image.consistent() || cue->image.empty()) {
+  const auto isVisible = [&visible](std::uint8_t index) { return visible[index]; };
+  const std::size_t width = image.width;
+  const auto first =
+      std::find_if(image.indices.begin(), image.indices.end(), isVisible);
+  if (first == image.indices.end()) {
     return false;
   }
-  BitmapImage& image = cue->image;
-  const std::uint8_t corner = image.indices->front();
-  const bool cornerIsBackground = (image.palette[corner] >> 24) == 0;
-  std::array<bool, 256> kept{};
-  for (std::size_t i = 0; i < kept.size(); ++i) {
-    kept[i] = cornerIsBackground ? i != corner : (image.palette[i] >> 24) != 0;
-  }
-
-  const std::uint32_t width = image.width;
-  const std::uint32_t height = image.height;
-  std::uint32_t minX = width;
-  std::uint32_t minY = height;
-  std::uint32_t maxX = 0;
-  std::uint32_t maxY = 0;
-  bool any = false;
-  for (std::uint32_t row = 0; row < height; ++row) {
-    const std::uint8_t* line = image.indices->data() +
-                               static_cast<std::size_t>(row) * width;
-    for (std::uint32_t col = 0; col < width; ++col) {
-      if (!kept[line[col]]) {
-        continue;
+  const auto last =
+      std::find_if(image.indices.rbegin(), image.indices.rend(), isVisible);
+  const std::size_t top =
+      static_cast<std::size_t>(first - image.indices.begin()) / width;
+  const std::size_t bottom =
+      static_cast<std::size_t>(image.indices.rend() - last - 1) / width;
+  // Only what may still widen the box is looked at.
+  std::size_t left = width;
+  std::size_t right = 0;
+  for (std::size_t row = top; row <= bottom; ++row) {
+    const std::uint8_t* const line = image.indices.data() + row * width;
+    left = static_cast<std::size_t>(std::find_if(line, line + left, isVisible) - line);
+    for (std::size_t col = width; col-- > right;) {
+      if (isVisible(line[col])) {
+        right = col;
+        break;
       }
-      any = true;
-      minX = std::min(minX, col);
-      maxX = std::max(maxX, col);
-      minY = std::min(minY, row);
-      maxY = std::max(maxY, row);
     }
   }
-  if (!any) {
-    return false;  // fully transparent; callers drop it instead.
+  const std::size_t newWidth = right - left + 1;
+  for (std::size_t row = top; row <= bottom; ++row) {
+    std::memmove(image.indices.data() + (row - top) * newWidth,
+                 image.indices.data() + row * width + left, newWidth);
   }
-  if (minX == 0 && minY == 0 && maxX == width - 1 && maxY == height - 1) {
-    return false;  // already tight
-  }
-
-  const std::uint32_t newWidth = maxX - minX + 1;
-  const std::uint32_t newHeight = maxY - minY + 1;
-  std::shared_ptr<std::vector<std::uint8_t>> cropped;
-  try {
-    cropped = std::make_shared<std::vector<std::uint8_t>>(
-        static_cast<std::size_t>(newWidth) * newHeight);
-  } catch (...) {
-    return false;
-  }
-  for (std::uint32_t row = 0; row < newHeight; ++row) {
-    const std::uint8_t* src = image.indices->data() +
-                              static_cast<std::size_t>(row + minY) * width + minX;
-    std::memcpy(cropped->data() + static_cast<std::size_t>(row) * newWidth, src,
-                newWidth);
-  }
-  image.indices = std::move(cropped);
-  image.width = newWidth;
-  image.height = newHeight;
-  cue->x += static_cast<std::int32_t>(minX);
-  cue->y += static_cast<std::int32_t>(minY);
+  image.width = static_cast<std::uint32_t>(newWidth);
+  image.height = static_cast<std::uint32_t>(bottom - top + 1);
+  image.indices.resize(newWidth * image.height);
+  bitmap->x += static_cast<std::int32_t>(left);
+  bitmap->y += static_cast<std::int32_t>(top);
   return true;
-}
-
-std::size_t appendBitmapCue(std::vector<BitmapCue>* cues, BitmapCue cue) {
-  // Far enough back for the two objects a display set may show together.
-  constexpr std::ptrdiff_t kRecentCues{4};
-  const auto last = cues->rbegin();
-  const auto end = last + std::min(kRecentCues, cues->rend() - last);
-  const auto same = std::find_if(last, end, [&](const BitmapCue& recent) {
-    return recent.image.width == cue.image.width &&
-           recent.image.height == cue.image.height &&
-           *recent.image.indices == *cue.image.indices;
-  });
-  const std::size_t added = same == end ? cue.image.indices->size() : 0;
-  if (same != end) {
-    cue.image.indices = same->image.indices;
-  }
-  cues->push_back(std::move(cue));
-  return added;
-}
-
-void finalizeBitmapCues(std::vector<BitmapCue>* cues) {
-  if (cues == nullptr) {
-    return;
-  }
-  std::erase_if(*cues, [](const BitmapCue& cue) {
-    return cue.endNanoseconds <= cue.startNanoseconds || cue.image.empty() ||
-           !cue.image.consistent();
-  });
-  std::stable_sort(cues->begin(), cues->end(),
-                   [](const BitmapCue& a, const BitmapCue& b) {
-                     return a.startNanoseconds < b.startNanoseconds;
-                   });
-  std::int64_t latest = 0;
-  for (BitmapCue& cue : *cues) {
-    cue.latestEndNanoseconds = latest = std::max(latest, cue.endNanoseconds);
-  }
-}
-
-void bitmapCuesAt(const std::vector<BitmapCue>& cues, std::int64_t t,
-                  std::vector<std::size_t>* out) {
-  if (out == nullptr) {
-    return;
-  }
-  out->clear();
-  // Cues are sorted by start, so every candidate lies before the first cue
-  // whose start exceeds t, and after the last one by which all had ended.
-  const auto upper = std::upper_bound(
-      cues.begin(), cues.end(), t,
-      [](std::int64_t value, const BitmapCue& cue) {
-        return value < cue.startNanoseconds;
-      });
-  auto first = upper;
-  while (first != cues.begin() && std::prev(first)->latestEndNanoseconds > t) {
-    --first;
-  }
-  for (auto it = first; it != upper; ++it) {
-    if (it->covers(t)) {
-      out->push_back(static_cast<std::size_t>(it - cues.begin()));
-    }
-  }
 }
 
 }  // namespace wam::media::subtitles
