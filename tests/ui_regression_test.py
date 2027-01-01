@@ -907,6 +907,31 @@ elif case == 'atend':
               f"{route}: and it goes round: {[r['pos'] for r in rows]}")
         check(rows[-1]['playing'] == 0 and queues[-1]['repeat'] == 0, f'{route}: Stop then ends it')
         check({r['source'] for r in rows} == {'picture-longer' + suffix}, f'{route}: on the file it was')
+elif case == 'cutfilm':
+    # A film cut without encoding at a key picture of an open GOP begins with
+    # pictures that belong before the cut. Each container says so in its own way.
+    # They are never shown, and the start can be gone back to, as Loop does.
+    film = root / 'film.ts'
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30:duration=4',
+                    '-f', 'lavfi', '-i', 'color=lime:size=320x180:rate=30:duration=2', '-f', 'lavfi', '-i', 'color=blue:size=320x180:rate=30:duration=6',
+                    '-filter_complex', '[0][1][2]concat=n=3[v]', '-map', '[v]', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-g', '60', '-bf', '3',
+                    '-x264-params', 'open-gop=1:scenecut=0:b-adapt=0:b-pyramid=none:repeat-headers=1', str(film)], check=True, timeout=60)
+    for kind, muxer in {'mkv': ['-f', 'matroska'], 'ts': ['-f', 'mpegts'], 'mp4': ['-f', 'mp4'],
+                        'fragmented.mp4': ['-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof']}.items():
+        cut, shots = root / f'cut.{kind}', root / f'cut-shots-{kind}'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-ss', '4', '-i', str(film), '-c', 'copy', *muxer, str(cut)], check=True, timeout=60)
+        shutil.rmtree(shots, ignore_errors=True)
+        shots.mkdir()
+        _, reports, samples = run(f'{case}-{kind}', cut, 'await:0:settled@1,pause:0@1,action:0:saveScreenshot@700,gototime:0:3@700,action:0:saveScreenshot@900,'
+                                  'gototime:0:0@700,action:0:saveScreenshot@900,play:0@700,report@1500', ms=12000, WAM_TEST_SCREENSHOT_DIR=shots)
+        check({s['backend'] for s in samples if s['backend']} == {'native'}, f'{kind}: stays on the native route')
+        seen = []
+        for shot in sorted(shots.glob('*.png'), key=lambda f: f.stat().st_mtime_ns):
+            colour = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(shot), '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                                    check=True, capture_output=True, timeout=60).stdout
+            seen.append('red green blue'.split()[colour.index(max(colour))])
+        check(seen == ['green', 'blue', 'green'], f'{kind}: shows the film from the cut on: {seen}')
+        check(windows(reports)[-1]['playing'] == 1 and windows(reports)[-1]['pos'] > 0.5, f'{kind}: plays on from there')
 elif case == 'atendlengths':
     # Every reader, with sound shorter and longer than the picture. Played to
     # the end a file ends, with its last picture on screen. After a skip to the

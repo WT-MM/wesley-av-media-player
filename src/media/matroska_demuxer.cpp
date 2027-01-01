@@ -3047,7 +3047,8 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
               static_cast<std::size_t>(block.frames[0].bytes.size);
           const auto presentation =
               timeFromSignedTick(*tick, state.timestampScaleNanoseconds);
-          if (!presentation || presentation->value < 0) {
+          // Below zero too: what a cut left of an open GOP. It is not shown.
+          if (!presentation) {
             return MatroskaCursorFailure{MediaRefusalClass::InvalidTimeline,
                                          "invalid video presentation time"};
           }
@@ -4711,6 +4712,24 @@ MatroskaPrepareOutcome prepareMatroska(
           return result;
         }
 
+      }
+      // A key picture before time zero has no Cue, for those have no sign. The
+      // last one is where the film starts from, if none is at zero itself.
+      if (state->cues.front().timestampTick > 0) {
+        TrackWalk walk(metadata, state->limits, state->constraints,
+                       state->video->entry.number, state->clusters, cancellation);
+        std::optional<MatroskaCueIndexEntry> early;
+        static_cast<void>(walk.visit(
+            0, state->clusters.size(), [&](std::size_t index, const CapturedBlock& block) {
+              if (!block.keyFrame) return true;
+              const auto& cluster = state->clusters[index];
+              const auto tick = signedBlockTick(cluster.timestampTick, block.relativeTimestamp);
+              if (!tick || *tick >= 0) return false;
+              early = {0, static_cast<std::uint32_t>(index),
+                       static_cast<std::uint32_t>(block.offset - cluster.dataRange().offset)};
+              return true;
+            }));
+        if (early) state->cues.insert(state->cues.begin(), *early);
       }
       // A file is as long as its longest track, which may be one that does not
       // play. After a sound that ends first, silence goes on to the end of the

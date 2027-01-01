@@ -160,6 +160,11 @@ or the download stopped (`src/media/matroska_file.hpp`): it plays to its last wh
 Block, without a message. What is added while it plays shows when it is opened
 again. Not noticed is a download into a file that already has its full length.
 
+A film cut without encoding (`ffmpeg -ss … -c copy`) may begin with pictures that
+belong before the cut: in Matroska and transport streams they lie before time zero,
+in MP4 before its edit. They are decoded if a later one needs them and never shown.
+An H.264 transport stream may begin at a recovery point, not only at an IDR.
+
 Still refused, and ordinary: Chrome's AV1 recordings (a fixed `av1C` that need not match
 the stream), H.264 recordings without a CodecPrivate, and DTS and TrueHD that
 start late.

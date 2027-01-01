@@ -1233,6 +1233,57 @@ void soundBeginsWhereItsFirstBlockSays() {
   });
 }
 
+// A film that is cut without encoding keeps pictures from before its time zero:
+// the first B pictures of an open GOP, or all from a key picture on that a later
+// one needs. It was refused at the first of them. Rule: they are read, at their
+// times; playback from any time up to the next key picture begins with the last
+// key picture before zero, unless one lies at zero.
+void picturesBeforeZeroAreRead() {
+  const auto times = [](const PreparedFixture& prepared, MediaTime target) {
+    std::vector<double> seconds;
+    const auto plan = prepared.asset().planGeneration(target, MediaSeekMode::Accurate);
+    EXPECT(plan.plan && plan.plan->actualDecodeStart.value >= 0);
+    const auto cursor = plan.plan ? prepared.asset().makeVideoCursor(*plan.plan) : nullptr;
+    while (cursor != nullptr && seconds.size() < 4) {
+      const MatroskaCursorReadResult read = cursor->readNext();
+      const MatroskaCompressedSample* sample = sampleOf(read);
+      if (sample == nullptr) break;
+      EXPECT(!seconds.empty() || sample->keyFrame);
+      seconds.push_back(wam::media::mediaTimeSeconds(sample->presentationTime).value_or(99));
+    }
+    return seconds;
+  };
+  const auto begins = [&](const PreparedFixture& prepared, MediaTime target, std::vector<double> want) {
+    const auto got = times(prepared, target);
+    if (got.size() < want.size() || !std::equal(want.begin(), want.end(), got.begin())) {
+      std::cerr << "  got";
+      for (const double time : got) std::cerr << ' ' << time;
+      std::cerr << '\n';
+      return false;
+    }
+    return true;
+  };
+  for (const CueVariant cues : {CueVariant::Canonical, CueVariant::Absent}) {
+    FixtureSpec leading;
+    leading.cues = cues;
+    leading.earlyPictures = {{-67, false}, {-33, false}};
+    const PreparedFixture openGop = prepareFixture(leading);
+    EXPECT(!refused(openGop));
+    if (!refused(openGop)) EXPECT(begins(openGop, {0, 1}, {0.0, -0.067, -0.033}));
+
+    FixtureSpec kept;
+    kept.cues = cues;
+    kept.clusterTimestamps = {400, 900};
+    kept.earlyPictures = {{-1000, true}, {-900, false}, {-300, true}, {-200, false}, {100, false}};
+    const PreparedFixture whole = prepareFixture(kept);
+    EXPECT(!refused(whole));
+    if (refused(whole)) continue;
+    EXPECT(begins(whole, {0, 1}, {-0.3, -0.2, 0.1}));
+    EXPECT(begins(whole, {300, 1000}, {-0.3, -0.2, 0.1}));
+    EXPECT(begins(whole, {400, 1000}, {0.4}));
+  }
+}
+
 // A file whose end is missing, because its recorder crashed, is still at it, or
 // the download stopped, was refused for its last element. Rule: cut anywhere
 // behind its first key picture it opens, gives exactly the samples whose Blocks
@@ -1931,6 +1982,7 @@ int main(int argc, char** argv) {
   aacSeeksPlanFromTheFirstPresentUnit();
   soundBeginsWhereItsFirstBlockSays();
   aFileWithoutALengthLastsUntilItsLastBlock();
+  picturesBeforeZeroAreRead();
   aCutFileIsTheSameUpToItsLastWholeBlock();
   aGrowingFilePlaysToTheEndItHad();
   thePictureAfterAShortSoundEndsWithItsLastOne();
