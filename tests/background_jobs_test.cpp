@@ -269,7 +269,7 @@ struct FakeTranslator final : wam::Translator {
       std::this_thread::sleep_for(2ms);
     Result result;
     for (const auto &text : texts)
-      result.texts.push_back(from + ">" + to + " " + text);
+      result.texts.push_back(text == "Adiós." ? "" : from + ">" + to + " " + text);
     return result;
   }
 };
@@ -364,6 +364,16 @@ void translatedSubtitles() {
   translate();
   expect(controller.subtitleTracks().size() == 2 && controller.activeSubtitleTrack() == trackId(controller, 1),
          "asked again, the same translation shows");
+
+  // A line it had nothing for is mentioned where the user will see it.
+  const int partly = tracks.updateGenerated(901, scene.root / "other.es.srt", "Other", "spa",
+      std::make_shared<const Cues>(Cues{{0, 2'000'000'000, "Hola."}, {2'000'000'000, 3'000'000'000, "Adiós."}}));
+  controller.selectSubtitleTrack(partly);
+  translate();
+  expect(controller.lastNotice().contains("1 line") && controller.captionStatus().contains("still in Spanish"),
+         "lines left over are mentioned: " + controller.captionStatus().toStdString());
+  tracks.removeSource(trackId(controller, 3));
+  tracks.removeSource(partly);
 
   // A cancel takes the unfinished track away and puts the original back.
   controller.selectSubtitleTrack(original);

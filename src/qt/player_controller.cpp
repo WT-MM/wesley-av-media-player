@@ -3160,9 +3160,12 @@ void PlayerController::pollBackgroundWork() {
       else
         translation_bridge_.reset();
       if (translated) {
-        setCaptionStatus(status.succeeded() ? QStringLiteral("Subtitles translated.")
+        setCaptionStatus(!status.warning.empty() ? fromUtf8(status.warning)
+                         : status.succeeded() ? QStringLiteral("Subtitles translated.")
                          : status.cancelled() ? QStringLiteral("Translation cancelled.")
                                               : QStringLiteral("Translation failed."));
+        if (current && !status.warning.empty())
+          setLastNotice(fromUtf8(status.warning));
         if (current && !status.succeeded() && !status.cancelled())
           showError(fromUtf8(status.error));
       } else if (status.succeeded()) {

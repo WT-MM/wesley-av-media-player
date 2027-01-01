@@ -310,6 +310,7 @@ struct FakeTranslator final : wam::Translator {
   std::atomic<int> batches{0};
   std::function<void()> during = [] {};
   std::string failure;
+  std::string unknown = "-";  // A sentence it has nothing for.
   // Asked this many times, the system stops answering, for as long as Apple's
   // was seen not to.
   std::atomic<int> silent_after{1000};
@@ -331,7 +332,8 @@ struct FakeTranslator final : wam::Translator {
     during();
     if (!failure.empty()) return {{}, failure};
     Result result;
-    for (const auto &text : texts) result.texts.push_back(from + ">" + to + " " + text);
+    for (const auto &text : texts)
+      result.texts.push_back(text == unknown ? "" : from + ">" + to + " " + text);
     return result;
   }
 };
@@ -534,6 +536,16 @@ void translation(const fs::path &directory, const fs::path &ffmpeg, const fs::pa
   expect(status.succeeded() && status.language == "es" && last.complete && last.saved.empty() &&
              shown.size() == 1 && shown[0].text == "es>de Hola." && shown[0].endNanoseconds == 9 && !fs::exists(film(".srt")),
          "subtitles are translated without a file");
+  translator->unknown = "Adiós.";
+  status = existing({{5, 9, "Hola."}, {9, 12, "Adiós."}}, "es");
+  expect(status.succeeded() && shown.size() == 2 && shown[1].text == "Adiós." &&
+             status.warning == "1 line could not be translated and is still in Spanish.",
+         "a line left in the old language is not passed over in silence: " + status.warning);
+  translator->unknown = "Hola a todos.";
+  status = finish(request("de", translator));
+  expect(status.succeeded() && !fs::exists(film(".de.srt")) && status.warning.find("without a translation") != std::string::npos,
+         "a translation of nothing is none: " + status.warning);
+  translator->unknown = "-";
   expect(existing({{5, 9, "?"}}, "auto").error.find("language") != std::string::npos, "an unknown language is an error");
   expect(existing(spanish, "de").error.find("already in German") != std::string::npos, "German is not translated into German");
   const auto swahili_text = existing(spanish, "sw").error;

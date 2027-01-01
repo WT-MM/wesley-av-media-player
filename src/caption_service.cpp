@@ -1053,12 +1053,16 @@ std::string CaptionService::translateText(const CaptionRequest &request, const s
                                           const detail::CancellationFlag &cancellation) {
   const auto message = "Translating into " + captionLanguageName(request.translate_to) + "…";
   update(CaptionStage::Translating, 0.93f, message);
-  return translateCues(cues, from, request.translate_to, *request.translator, cancellation, request.playhead,
-                       [&](const std::vector<media::subtitles::Cue> &translated, double done) {
+  const auto [error, left] = translateCues(cues, from, request.translate_to, *request.translator, cancellation,
+                                           request.playhead, [&](const std::vector<media::subtitles::Cue> &translated, double done) {
     update(CaptionStage::Translating, 0.93f + 0.06f * static_cast<float>(done),
            message + " (" + std::to_string(static_cast<int>(done * 100)) + "%)");
     if (request.translated) request.translated(translated, {from, request.translate_to, false, {}});
   });
+  if (error.empty() && left > 0 && !cancellation.requested())
+    warn(std::to_string(left) + (left == 1 ? " line could not be translated and is" : " lines could not be translated and are") +
+         " still in " + captionLanguageName(from) + ".");
+  return error;
 }
 
 void CaptionService::translateSubtitles(const CaptionRequest &request,
