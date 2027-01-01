@@ -226,11 +226,12 @@ elif case == 'damaged':
     check('WAM: damaged pictures=' in log or 'WAM: damaged sound_ms=' in log, 'The log says what was missing')
     seeks = ','.join(f'gototime:0:{5 + k % 3}@400' for k in range(10))
     for name, script in [('much', 'report@12000'), ('much-seeks', f'report@800,{seeks},report@3000')]:
-        _, reports, samples = run(f'{case}-{name}', much, script, ms=13000)
+        log, reports, samples = run(f'{case}-{name}', much, script, ms=13000)
         backends = [s['backend'] for s in samples if s['session_epoch']]
         changes = sum(a != b for a, b in zip(backends, backends[1:]))
         check(backends[-1] == 'mpv' and changes == 1, f'{name}: one change to mpv, and it stays there: {changes}')
         check(windows(reports)[-1]['playing'] == 1, f'{name}: it plays on')
+        check('is damaged for this player' in log, f'{name}: the log says why')
 elif case == 'pending':
     _, reports, _ = run(case, media, f'report@100,layout:0@1,open:{media}@50,report@1,report@3000', WAM_TEST_OPEN_DELAY_MS='1500')
     rows = windows(reports)

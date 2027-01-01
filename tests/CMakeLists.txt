@@ -824,13 +824,12 @@ if(APPLE)
     add_test(NAME damaged_sound_fixtures COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/damaged_sound_fixtures.py" "${WAM_TEST_FFMPEG}" "${damaged_sound}")
     set_tests_properties(damaged_sound_fixtures PROPERTIES FIXTURES_SETUP damaged_sound TIMEOUT 120)
-    add_test(NAME macos_damaged_sound COMMAND wam_damaged_sound_test
-      "${damaged_sound}/aac.m4a" "${damaged_sound}/aac.mkv"
-      "${damaged_sound}/mp3.mkv" "${damaged_sound}/ac3.mkv"
-      "${damaged_sound}/eac3.mp4" "${damaged_sound}/opus.mkv"
-      "${damaged_sound}/flac.mkv" "${damaged_sound}/pcm.mkv"
-      $<$<BOOL:${WAM_ENABLE_AVCODEC_STAGE}>:${damaged_sound}/dts.mkv>
-      $<$<BOOL:${WAM_ENABLE_AVCODEC_STAGE}>:${damaged_sound}/truehd.mkv>)
+    set(damaged_sounds aac.m4a aac.mkv mp3.mkv ac3.mkv eac3.mp4 opus.mkv flac.mkv pcm.mkv)
+    if(WAM_ENABLE_AVCODEC_STAGE)
+      list(APPEND damaged_sounds dts.mkv truehd.mkv)
+    endif()
+    list(TRANSFORM damaged_sounds PREPEND "${damaged_sound}/")
+    add_test(NAME macos_damaged_sound COMMAND wam_damaged_sound_test ${damaged_sounds})
     set_tests_properties(macos_damaged_sound PROPERTIES
       FIXTURES_REQUIRED damaged_sound TIMEOUT 180)
     # Reordered pictures, a sync sample every second and edited AAC.
