@@ -2743,7 +2743,7 @@ void PlayerController::generateCaptions() {
 }
 
 PlayerController::CaptionSubject PlayerController::captionSubject() const {
-  return {source_, std::max(active_audio_track_, 0), captionLanguage()};
+  return {source_, std::max(active_audio_track_, 0), captionLanguage(), captionTranslation()};
 }
 
 QString PlayerController::captionLanguage() const {
@@ -2827,7 +2827,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
     return;
   }
 
-  const auto [media, audio_track, language] = requested.value_or(captionSubject());
+  const auto [media, audio_track, language, translation] = requested.value_or(captionSubject());
   const auto input = localPath(media);
   const auto output = localPath(destination);
   if (!input) {
@@ -2862,8 +2862,8 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
                       static_cast<std::int64_t>(segment.end*1e9), segment.text});
     bridge->publish({cues, false, captionTrackLabel(spoken), QString::fromStdString(spoken), path});
   };
-  if (const QString to = captionTranslation(); !to.isEmpty()) {
-    request.translate_to = to.toStdString();
+  if (!translation.isEmpty()) {
+    request.translate_to = translation.toStdString();
     bindTranslation(request, media);
   }
   request.committed = [bridge](const std::filesystem::path& path, const std::string &spoken) {

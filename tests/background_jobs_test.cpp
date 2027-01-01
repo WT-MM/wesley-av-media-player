@@ -293,6 +293,14 @@ void translatedCaptions() {
          "the next open finds both");
   expect(controller.fileMemory().subtitle_file == "first.de.srt", "and shows the translation again");
 
+  // The save dialog was about this file, whatever plays by the time it closes.
+  controller.generateCaptions();
+  Access::setSource(controller, url(scene.second));
+  Access::setActiveAudioTrack(controller, 0, "de");
+  controller.generateCaptionsTo(url(scene.root / "later.srt"));
+  expect(pump([&] { return !controller.captioning(); }) && fs::exists(scene.root / "later.de.srt"),
+         "the translation is of the file the dialog asked about");
+
   // What is offered follows the speech and the system.
   Access::setActiveAudioTrack(controller, 1, "sw");
   const auto offered = [&] {

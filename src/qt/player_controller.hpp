@@ -1052,6 +1052,7 @@ private:
     QUrl source;
     int audio_track = 0;
     QString language;
+    QString translation;
   };
   std::optional<CaptionSubject> requested_captions_;
   [[nodiscard]] CaptionSubject captionSubject() const;
