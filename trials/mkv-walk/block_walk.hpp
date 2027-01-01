@@ -7,9 +7,11 @@
 
 #include "media/byte_source.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <span>
 
@@ -32,6 +34,12 @@ struct Range {
   [[nodiscard]] std::uint64_t left() const noexcept { return end - at; }
 };
 
+// A Range that is being read. The window has its bytes up to `held`, until
+// something else is read.
+struct Cursor : Range {
+  std::uint64_t held;
+};
+
 // The bytes of the last read. They belong to the file, not to a walk over it.
 // They are handed out as numbers only, so that nothing can outlive a refill.
 class ReadWindow {
@@ -42,22 +50,26 @@ class ReadWindow {
   [[nodiscard]] std::uint64_t fileSize() const noexcept { return file_size_; }
   [[nodiscard]] bool cancelled() const noexcept { return token_.cancelled(); }
 
-  // The next 8 bytes of `from`, the first one on top. Only `count` of them, 1 to
-  // 8, are sure to be there. Ask for what is needed and no more: the byte after
-  // it may be unreadable, or not in the parent.
-  WalkStatus peek(Range from, std::uint64_t count, std::uint64_t& word) noexcept {
-    if (count > from.left()) return kInvalid;
-    if (from.at < begin_ || from.at + count > end_) {
-      if (const auto status = load(from.at, count); status != kOk) return status;
+  [[nodiscard]] Cursor cursor(Range range) const noexcept {
+    const bool inside = range.at >= begin_ && range.at < end_;
+    return {range, inside ? std::min(end_, range.end) : range.at};
+  }
+  // The next 8 bytes, the first one on top. Only `count` of them, 1 to 8, are
+  // sure to be there. Ask for what is needed and no more: the byte after it may
+  // be unreadable, or not in the parent.
+  WalkStatus peek(Cursor& from, std::uint64_t count, std::uint64_t& word) noexcept {
+    if (count > from.held - from.at) [[unlikely]] {
+      if (const auto status = fill(from, count); status != kOk) return status;
     }
-    const std::uint8_t* const b = bytes_.data() + (from.at - begin_);
-    const auto at = [b](unsigned i) { return std::uint64_t{b[i]} << (56U - 8U * i); };
-    word = at(0) | at(1) | at(2) | at(3) | at(4) | at(5) | at(6) | at(7);
+    std::memcpy(&word, bytes_.data() + (from.at - begin_), sizeof word);
+    word = (word & 0x00FF00FF00FF00FFU) << 8U | (word >> 8U & 0x00FF00FF00FF00FFU);
+    word = (word & 0x0000FFFF0000FFFFU) << 16U | (word >> 16U & 0x0000FFFF0000FFFFU);
+    word = word << 32U | word >> 32U;
     return kOk;
   }
 
  private:
-  WalkStatus load(std::uint64_t at, std::uint64_t count) noexcept;
+  WalkStatus fill(Cursor& from, std::uint64_t count) noexcept;
 
   static constexpr std::uint64_t kPage{16384};
   static constexpr std::uint64_t kWord{8};
@@ -77,7 +89,7 @@ struct Element {
   unsigned size_width;
   bool unknown_size;
   std::uint64_t at;
-  Range data;
+  Cursor data;
 
   [[nodiscard]] std::uint64_t size() const noexcept { return data.end - at; }
 };
@@ -114,7 +126,7 @@ class BlockWalk {
   WalkStatus admit(const Element& child, std::uint32_t& elements_left) const noexcept;
   WalkStatus report(const Element& element, const BlockHead& block, mkw_event& out,
                     std::span<mkw_frame> frames) noexcept;
-  WalkStatus placeFrames(Range rest, std::uint64_t largest, mkw_event& out,
+  WalkStatus placeFrames(Cursor rest, std::uint64_t largest, mkw_event& out,
                          std::span<mkw_frame> frames) noexcept;
 
   std::uint64_t at_{0};
