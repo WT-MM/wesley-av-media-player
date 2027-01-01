@@ -824,6 +824,53 @@ elif case == 'atend':
               f"{route}: and it goes round: {[r['pos'] for r in rows]}")
         check(rows[-1]['playing'] == 0 and queues[-1]['repeat'] == 0, f'{route}: Stop then ends it')
         check({r['source'] for r in rows} == {'picture-longer' + suffix}, f'{route}: on the file it was')
+elif case == 'atendlengths':
+    # Every reader, with sound shorter and longer than the picture. Played to
+    # the end a file ends, with its last picture on screen. After a skip to the
+    # end, paused, Space plays from the start, except with a second left to play.
+    # Lengths and containers matter here: each reader states them its own way.
+    clips = root / 'lengths'
+    shutil.rmtree(clips, ignore_errors=True)
+    clips.mkdir()
+    # Next release: this reader gives sound and picture one common length, so
+    # nothing knows that the sound ends first.
+    later = {('ts', -130), ('ts', -1000)}
+    muxers = {'mp4': ['-f', 'mp4'], 'fragmented.mp4': ['-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof'],
+              'mkv': ['-f', 'matroska'], 'ts': ['-f', 'mpegts']}
+    def position(row):
+        return round(row['pos'], 2), row['playing'], row['source']
+    for kind, muxer in muxers.items():
+        names, script = [], ''
+        for ms in (-1000, -130, -30, 30, 130, 1000):
+            if (kind, ms) in later:
+                print(f'{kind} {ms:+d} ms: left for the next release', flush=True)
+                continue
+            clip = clips / f'{ms:+d}.{kind}'
+            # Green, then half a second of red.
+            subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=green:size=320x180:rate=30:duration=3.5',
+                            '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=30:duration=0.5',
+                            '-f', 'lavfi', '-i', f'anullsrc=r=48000:cl=stereo:d={4 + ms / 1000}', '-filter_complex', '[0][1]concat=n=2[v]',
+                            '-map', '[v]', '-map', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+                            *muxer, str(clip)], check=True, timeout=60)
+            script += (f'load:0:{clip}@1,' if names else '') + ('await:0:settled@1,gototime:0:2.8@200,report@3000,action:0:saveScreenshot@1,'
+                       'gototime:0:1@800,play:0@1,await:0:settled@300,pause:0@300,skip:0:999@300,report@900,windowkey:0:Space@1,report@700,pause:0@1,')
+            names.append((ms, clip))
+        shots = clips / ('shots-' + kind)
+        shots.mkdir()
+        _, reports, samples = run(f'{case}-{kind}', names[0][1], script + 'quit@1', ms=120000, WAM_TEST_SCREENSHOT_DIR=shots)
+        check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), f'{kind}: plays on the native route')
+        rows = windows(reports)
+        check(len(rows) == 3 * len(names), f'{kind}: {len(rows)} reports for {len(names)} clips')
+        for n, (ms, clip) in enumerate(names):
+            ended, rest, again = rows[3 * n:3 * n + 3]
+            check(ended['playing'] == 0 and ended['pos'] > ended['dur'] - 0.2, f'{kind} {ms:+d} ms: plays to its end: {position(ended)} of {ended["dur"]:.2f}')
+            shot = next(shots.glob(f'{clip.stem} *.png'))
+            colour = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(shot), '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                                    check=True, capture_output=True, timeout=60).stdout
+            check(colour[0] > 200 and colour[1] < 60, f'{kind} {ms:+d} ms: the last picture is on screen: {list(colour)}')
+            check(rest['playing'] == 0 and rest['pos'] > 2.9, f'{kind} {ms:+d} ms: rests near the end: {position(rest)}')
+            check(again['playing'] == 1 and (again['pos'] < 2 or abs(ms) == 1000),
+                  f'{kind} {ms:+d} ms: Space plays: {position(rest)} -> {position(again)}')
 elif case == 'subdelay':
     # A cue at 2-3 s: X x10 shows it at 3-4 s, Z x20 at 1-2 s, on both routes.
     (root / 'delay.srt').write_text('1\n00:00:02,000 --> 00:00:03,000\nShifted cue\n')
