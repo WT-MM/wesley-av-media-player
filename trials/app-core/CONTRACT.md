@@ -353,11 +353,11 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 64. `JobEnded` that is not Done takes away the job's tracks that are not complete. If one was shown,
     a translation goes back to what it was made from, captions to off. It is told, with `here` if
     its file is open.
-65. `Open` of another file, a new entry, `Close` and `Failed` end a translation (`CancelJob`), and no other job. Captions
+65. `Open` of another file, a new entry, `Close` and `Failed` end a translation (`CancelJob`, once), and no other job. Captions
     of a file that was left go on, and are listed again if it comes back, also those that
     appeared meanwhile. [33c60f34 780200ef]
 66. `caption_language` is what was chosen for the track that plays, else that track's language.
-    `heard_language` is what `JobHeard` said about it, if anything.
+    `heard_language` is what `JobHeard` said about it, if anything. Each track keeps its own.
 67. `JobAsks` is passed on as `Ask`, each question once per job. Messages about a job that is not
     the running one are dropped.
 
