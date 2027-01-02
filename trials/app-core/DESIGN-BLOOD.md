@@ -19,7 +19,7 @@ A fact lives in the struct that dies when the fact does. To drop or replace the 
 | `Window` | the window | numbers, levels, device, format, prefs, `Queue`, the panel's `Asked`, `Session` |
 | `File` (linear) | `Open`, `Close`, `Failed`, all through `leave`; a new entry of a playlist keeps five named fields, all else is fresh | source, delays, picture, facts, `Motion`, loop, `Edit`, `Choices`, `Kept` |
 | `Kept` | the name: the same file opened again gets it | what was read, added and made, languages heard |
-| `Session` | the next `OpenSession`, `Close`, `Failed` | its number, the settings it was told, the wish it started with, `Live` |
+| `Session` | the next `OpenSession`, `Close`, `Failed` | its number, where it was told to start, the settings it was told, `Live` |
 | `Live` | another engine taking over (E8) | which move and drag it was given, the preview it owes, the audio wish it answered |
 | `Job` (linear) | `JobEnded` | number, source, tracks it promised, tracks of a file that was left, questions asked |
 
@@ -32,7 +32,8 @@ type  Place   = f64 where self >= 0 && finite           a number of an event get
 enum  Play    { On, Off, Over { for_list } }            never playing and ended; the wait of rule 46 dies with the end
 struct Go     { to: Place, step: Option<i32>, wish }    the newest move, until it is answered
 struct Drag   { to: Place, wish }
-struct Motion { play, go: Option<Go>, drag: Option<Drag>, heard: Place, left }
+enum  Stand   { No, Due { last }, Counted }             the engine ran to its end and has not moved since; the end counts once
+struct Motion { play, go: Option<Go>, drag: Option<Drag>, heard: Place, left, stand }
 enum  Looping { None, From { a }, Between { a, b, untold } }   untold: remembered, and `Kept` has to be told
 picks: Vec<Pick { key: Option<TrackKey>, place }>       as they were chosen; the last counts, no key = none, no pick = automatic
 enum  Auto    { Untried, Asked { id }, Refused }        rule 40's "once per file"
@@ -64,15 +65,19 @@ enum  Asked   { Export { order }, Captions { order } }  the order is made when i
 
 1. **The contract was corrected** (whose list counts; a track that is not listed is not refused). A refusal now depends on
    two things that come in any order. It left the report's handler and became `weigh_audio`, which looks after every event.
-2. **The model found a hole**: a re-opening under a finger lost the place beneath it. The start of a session and the move
-   that waits were one wish; they are two when a finger is between them.
+2. **The model found a hole**: a re-opening under a finger lost the place beneath it. I made two wishes of the start and the
+   move that waits. The contract's author then saw the plainer rule, a session starts beneath the finger, and one was enough.
 3. **The largest function, read aloud.** Four of its arms took the session out of the window and put it back. Reports got a
    function with the session in hand (`hears`), rule 2 one line. `Pick` was an enum of five with three functions to turn it
    into a key and back; it is a key now. The fresh start of an entry named what goes; now it names what stays.
+4. **Recordings of the app**: an end may come while a seek waits, and count when that fails. Like the refusal it left the
+   report's handler: `Stand` is what the engine did, and `count_end` asks after every event whether it counts now.
+
+Twice the same lesson: what depends on two reports does not belong to either. It belongs to `conclude`.
 
 ## What a reader has to hold in mind
 
-1,352 lines without comments, seam and schema; 27 types, 175 functions, most of them one line. Largest: `File.on`, 89
+1,369 lines without comments, seam and schema; 28 types, 176 functions, most of them one line. Largest: `File.on`, 89
 lines, a table with one row for each of 37 commands about a file. Then `Window.on` (20 rows), `hears` (9 reports), `on`
 (9: what fills or empties the window, and jobs). A row that needs a third line of thought has a function beside its type.
 
