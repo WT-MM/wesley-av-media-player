@@ -14,9 +14,7 @@
 #include <QVariantMap>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <limits>
 
 namespace wam::qt {
 namespace {
@@ -72,7 +70,22 @@ std::uint64_t PlayerController::audioTrackNativeId(int index) const {
 
 std::string PlayerController::activeAudioStream() const {
   const auto at = static_cast<std::size_t>(active_audio_track_);
-  return at < audio_tracks_.size() ? audio_tracks_[at].stream : ::wam::EditOptions{}.audio_stream;
+  if (at < audio_tracks_.size())
+    return audio_tracks_[at].stream;
+  const int program = playingProgram();
+  return (program > 0 ? "p:" + std::to_string(program) + ":" : std::string()) + ::wam::EditOptions{}.audio_stream;
+}
+
+int PlayerController::playingProgram() const {
+  if (nativeRouteActive()) {
+    const auto descriptor = native_->mediaDescriptor();
+    return descriptor ? descriptor->program : 0;
+  }
+  if (!engineReady())
+    return 0;
+  const auto of = [this](const char *track) { return static_cast<int>(mpv_.intProperty(track).value_or(0)); };
+  const int program = of("current-tracks/video/program-id");
+  return program > 0 ? program : of("current-tracks/audio/program-id");
 }
 
 bool PlayerController::audioTrackSwitching() const {
@@ -88,6 +101,49 @@ void PlayerController::resetAudioTracksForMediaChange() {
   // native ids are also what the per-file memory keeps.
   audio_list_->reset(file, native_ ? native_->audioTrackProbe() : nullptr);
   refreshAudioTracks();
+}
+
+QString PlayerController::mpvTrackField(std::int64_t row, const char *name) const {
+  const QByteArray property = QByteArrayLiteral("track-list/") + QByteArray::number(row) + '/' + name;
+  return mpv_.stringProperty(property.constData()).value_or(QString());
+}
+
+std::vector<PlayerController::MpvAudioTrack> PlayerController::mpvAudioTracks() const {
+  std::vector<MpvAudioTrack> tracks;
+  for (std::int64_t row = 0;; ++row) {
+    const QString type = mpvTrackField(row, "type");
+    if (type.isEmpty())
+      return tracks;
+    if (type != QLatin1String("audio"))
+      continue;
+    const std::int64_t aid = mpvTrackField(row, "id").toLongLong();
+    if (aid <= 0)
+      continue;
+    const std::string place = "a:" + std::to_string(tracks.size());
+    const std::string index = mpvTrackField(row, "ff-index").toStdString();
+    tracks.push_back({row, aid, {index.empty() ? place : index,
+                                 "i:" + mpvTrackField(row, "src-id").toStdString(), place}});
+  }
+}
+
+int PlayerController::placeOf(const std::string &stream, const std::vector<MpvAudioTrack> &tracks) {
+  const auto at = std::find_if(tracks.begin(), tracks.end(), [&](const MpvAudioTrack &track) {
+    return std::find(track.names.begin(), track.names.end(), stream) != track.names.end();
+  });
+  return at == tracks.end() ? -1 : static_cast<int>(at - tracks.begin());
+}
+
+void PlayerController::selectHandedOverAudio() {
+  if (!handed_over_audio_)
+    return;
+  const std::vector<MpvAudioTrack> tracks = mpvAudioTracks();
+  if (tracks.empty())
+    return;
+  int at = placeOf(handed_over_audio_->stream, tracks);
+  if (at < 0)
+    at = std::min(handed_over_audio_->index, static_cast<int>(tracks.size()) - 1);
+  if (const std::int64_t aid = tracks[static_cast<std::size_t>(at)].aid; aid != mpv_.currentTrackId("aid"))
+    static_cast<void>(mpv_.setTrackSelection("aid", aid));
 }
 
 void PlayerController::refreshAudioTracks() {
@@ -159,72 +215,44 @@ void PlayerController::refreshAudioTracks() {
     }
   } else if (engineReady() && !loading() && !mpv_.opening()) {
     // While loading, mpv may still hold the file being replaced.
-    const std::int64_t count = std::min<std::int64_t>(
-        mpv_.intProperty("track-list/count").value_or(0), std::numeric_limits<int>::max());
-    const auto field = [this](std::int64_t index, const char *name) {
-      const QByteArray property = QByteArrayLiteral("track-list/") +
-                                  QByteArray::number(index) + '/' + name;
-      return mpv_.stringProperty(property.constData()).value_or(QString());
-    };
+    const std::vector<MpvAudioTrack> tracks = mpvAudioTracks();
+    if (!tracks.empty()) {
+      selectHandedOverAudio(); // It may have come too early the first time.
+      handed_over_audio_.reset();
+    }
     const std::int64_t playing = mpv_.currentTrackId("aid");
-    // What FFmpeg calls each: its index, its number in the file, its place.
-    std::vector<std::array<std::string, 3>> names;
-    const auto find = [&names](const std::string &stream) {
-      const auto at = std::find_if(names.begin(), names.end(), [&](const auto &each) {
-        return std::find(each.begin(), each.end(), stream) != each.end();
-      });
-      return at == names.end() ? -1 : static_cast<int>(at - names.begin());
-    };
-    for (std::int64_t index = 0; index < count; ++index) {
-      if (field(index, "type") != QLatin1String("audio"))
-        continue;
-      bool ok = false;
-      const std::int64_t aid = field(index, "id").toLongLong(&ok);
-      if (!ok || aid <= 0)
-        continue;
+    for (const auto &[row, aid, names] : tracks) {
       const int ordinal = static_cast<int>(next.size());
-      const std::string place = "a:" + std::to_string(ordinal);
-      const std::string row = field(index, "ff-index").toStdString();
-      names.push_back({row.empty() ? place : row, "i:" + field(index, "src-id").toStdString(), place});
-      consider(ordinal, field(index, "default") == QLatin1String("yes"), field(index, "lang"));
-      next.push_back({audioTrackLabel(ordinal, field(index, "lang"), field(index, "title"),
-                                      field(index, "codec"),
-                                      field(index, "demux-channel-count").toUInt()),
-                      aid, 0, names.back().front(), 0, captionLanguageFromTag(field(index, "lang"))});
+      const auto field = [&](const char *name) { return mpvTrackField(row, name); };
+      consider(ordinal, field("default") == QLatin1String("yes"), field("lang"));
+      next.push_back({audioTrackLabel(ordinal, field("lang"), field("title"), field("codec"),
+                                      field("demux-channel-count").toUInt()),
+                      aid, 0, names.front(), 0, captionLanguageFromTag(field("lang"))});
       if (aid == playing)
         active = ordinal;
     }
     // The file reader's native ids ride along: its list can be shorter.
     for (const AudioTrackInfo &track : file)
-      if (const int at = find(track.stream); at >= 0)
+      if (const int at = placeOf(track.stream, tracks); at >= 0)
         next[static_cast<std::size_t>(at)].nativeId = track.nativeId;
-    const auto play = [&](int index) {
-      if (index < 0 || index >= static_cast<int>(next.size()) ||
-          (index != active && !mpv_.setTrackSelection("aid", next[static_cast<std::size_t>(index)].mpvAid)))
-        return false;
-      active = index;
-      return true;
-    };
     // The remembered track, once mpv has listed the file's tracks.
-    if (pending_memory_ && pending_memory_->audio && count > 0) {
+    if (pending_memory_ && pending_memory_->audio && !tracks.empty()) {
       pending_memory_->audio = false;
       initial_audio_choice_ = false;
-      static_cast<void>(play(remembered()));
+      const int wanted = remembered();
+      if (wanted >= 0 && wanted < static_cast<int>(next.size()) && wanted != active &&
+          mpv_.setTrackSelection("aid", next[static_cast<std::size_t>(wanted)].mpvAid))
+        active = wanted;
     }
-    if (!next.empty()) {
-      const int before = find(std::exchange(handed_over_audio_, {}));
-      static_cast<void>(play(before));
-      // The native route refused the switched-to track and handed the file
-      // to mpv. Without an index it was an output device's re-open: mpv keeps
-      // its own choice.
-      auto *loaded = std::get_if<MediaLoaded>(&media_phase_);
-      if (loaded && loaded->audio_switch) {
-        const AudioSwitch wanted = *std::exchange(loaded->audio_switch, std::nullopt);
-        clearTrackSwitchPicture();
-        if (wanted.index >= 0 && !play(before >= 0 ? before : wanted.index))
-          setLastNotice(QStringLiteral("Could not switch the audio track."));
-        emit activeAudioTrackChanged();
-      }
+    // The native route refused the switched-to track and handed the file
+    // to mpv. Without an index it was an output device's re-open.
+    auto *loaded = std::get_if<MediaLoaded>(&media_phase_);
+    if (loaded && loaded->audio_switch && !next.empty()) {
+      const AudioSwitch wanted = *std::exchange(loaded->audio_switch, std::nullopt);
+      clearTrackSwitchPicture();
+      if (wanted.index >= 0 && active < 0)
+        setLastNotice(QStringLiteral("Could not switch the audio track."));
+      emit activeAudioTrackChanged();
     }
   }
   // The route may have changed: audio delay follows it.

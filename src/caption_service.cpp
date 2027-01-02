@@ -1380,7 +1380,7 @@ void CaptionService::run(
     const auto logged = [&](const char *text) {
       return extraction.output.find(text) != std::string::npos;
     };
-    if (request.audio_stream == CaptionRequest{}.audio_stream && logged("matches no streams")) {
+    if (request.audio_stream.ends_with(CaptionRequest{}.audio_stream) && logged("matches no streams")) {
       fail("This file has no audio track, so there is nothing to caption.");
       return;
     }

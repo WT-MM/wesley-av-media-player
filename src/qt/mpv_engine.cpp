@@ -1707,6 +1707,17 @@ void MpvEngine::continuePendingOpen() {
   host_.requestVideoUpdate();
 }
 
+QByteArray MpvEngine::fileOptions(const RoutedFallbackOpen &routed) {
+  QByteArrayList options;
+  if (routed.initial_position > 0.0)
+    options += "start=" + QByteArray::number(routed.initial_position, 'f', 9);
+  if (routed.audio_handed_over)
+    options += "aid=no";
+  if (routed.program > 0)
+    options += "edition=" + QByteArray::number(routed.program);
+  return options.join(',');
+}
+
 bool MpvEngine::flushPendingOpen(std::uint64_t render_stamp) {
   if (!core || !ready())
     return true;
@@ -1756,17 +1767,7 @@ bool MpvEngine::flushPendingOpen(std::uint64_t render_stamp) {
   // File-local options take effect before the first decoded frame. A late seek
   // after FILE_LOADED would briefly present the beginning of the file.
   const auto &routed = lineage.pending_open->routed;
-  QByteArray options;
-  if (routed && routed->initial_position > 0.0)
-    options = "start=" + QByteArray::number(routed->initial_position, 'f', 9);
-  if (routed && routed->audio_ordinal >= 0) {
-    if (!options.isEmpty()) options += ',';
-    options += "aid=" + QByteArray::number(routed->audio_ordinal + 1);
-  }
-  if (routed && routed->program > 0) {
-    if (!options.isEmpty()) options += ',';
-    options += "edition=" + QByteArray::number(routed->program);
-  }
+  const QByteArray options = routed ? fileOptions(*routed) : QByteArray();
   const int result = options.isEmpty()
       ? sendCommand({"loadfile", utf8, "replace"}, reply_userdata)
       : sendCommand({"loadfile", utf8, "replace", "-1", options}, reply_userdata);
@@ -2119,6 +2120,7 @@ void MpvEngine::handlePlaybackReady(bool file_loaded) {
   if (OpenAttempt *const open = lineage.openAttempt()) {
     if (file_loaded) {
       open->file_loaded = true;
+      host_.selectHandedOverAudio();
       return;
     }
     if (open->progress != OpenProgress::ReplyHeld) {
