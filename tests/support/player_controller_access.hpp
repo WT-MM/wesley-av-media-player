@@ -8,6 +8,7 @@
 // the mpv integration target.
 
 #include "../fakes/mpv_runtime/injected_mpv_runtime.hpp"
+#include "qt/file_inventory.hpp"
 #include "qt/player_controller.hpp"
 #include "qt/player_core_p.hpp"
 
@@ -16,6 +17,8 @@
 #include <QUrl>
 
 #include <mpv/client.h>
+
+#include <QFileInfo>
 
 #include <cstdint>
 #include <memory>
@@ -39,6 +42,12 @@ class PlayerControllerTestAccess final {
   static void listSubtitles(PlayerController &controller, bool native, std::vector<SubtitleSources::Source> tracks) {
     controller.listSubtitleSources(native, false, [&] { controller.subtitles_->setEmbeddedTracks(std::move(tracks)); });
   }
+  // As when the file was opened with this memory and has listed its subtitles.
+  static void restoreSubtitle(PlayerController &controller, const ::wam::FileMemory &memory) {
+    controller.pending_memory_ = PlayerController::PendingMemory{
+        QFileInfo(controller.source_.toLocalFile()).absoluteFilePath().toStdString(), memory, false, true};
+    controller.restoreRememberedSubtitle();
+  }
   static void setSource(PlayerController &controller, const QUrl &source) {
     controller.updateSource(source);
   }
@@ -49,6 +58,8 @@ class PlayerControllerTestAccess final {
 
   static void setActiveAudioTrack(PlayerController &controller, int track,
                                   const QString &language = {}) {
+    // What is in the file itself must not replace these when it has been read.
+    QObject::disconnect(controller.inventory_.get(), &FileInventory::tracksRead, nullptr, nullptr);
     controller.audio_tracks_.assign(static_cast<std::size_t>(track) + 1, {});
     for (std::size_t i = 0; i < controller.audio_tracks_.size(); ++i) {
       controller.audio_tracks_[i].number = i + 2;

@@ -1918,7 +1918,7 @@ void PlayerController::refreshEngineChapters() {
     if (!time || !std::isfinite(*time) || *time < 0.0 || *time > 1.0e9)
       continue;
     media::chapters::Chapter chapter;
-    chapter.startNanoseconds = std::llround(*time * 1.0e9);
+    chapter.startNanoseconds = static_cast<std::int64_t>(*time * 1.0e9);
     chapter.title = media::chapters::sanitizeTitle(
         mpv_.stringProperty((prefix + "title").constData())
             .value_or(QString())
@@ -2803,8 +2803,6 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   ::wam::CaptionRequest request;
   request.input = *input;
   request.output_srt = *output;
-  // By position, as mpv and the native readers list them. A track those
-  // readers skip (one disabled in its file) would shift the later ones.
   request.audio_stream = audio_stream;
   request.duration = duration;
   request.tools = ::wam::findCaptionTools(nullptr);

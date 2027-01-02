@@ -42,9 +42,10 @@ void ChapterList::rebuild() {
   std::vector<media::chapters::Chapter> next =
       !file_defers_ && !file_.empty() ? file_ : engine_;
   media::chapters::finalizeChapters(&next, duration_ns_);
+  // mpv says in floating point what the file says in whole ticks.
   const auto same = [](const media::chapters::Chapter &a,
                        const media::chapters::Chapter &b) {
-    return a.startNanoseconds == b.startNanoseconds && a.title == b.title;
+    return std::abs(a.startNanoseconds - b.startNanoseconds) <= 1000 && a.title == b.title;
   };
   if (std::equal(next.begin(), next.end(), effective_.begin(), effective_.end(),
                  same))

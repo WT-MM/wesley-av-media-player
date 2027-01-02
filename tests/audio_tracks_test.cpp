@@ -1,6 +1,8 @@
 // The Audio menu's labels (src/qt/audio_tracks.hpp): codec names from every
 // reader's text, language names from ISO 639 codes, and hostile titles.
 #include "qt/audio_tracks.hpp"
+#include "qt/chapter_list.hpp"
+#include "qt/file_inventory.hpp"
 
 #include <QCoreApplication>
 #include <QSemaphore>
@@ -24,11 +26,11 @@ std::vector<wam::qt::AudioTrackInfo> slowProbe(const std::filesystem::path &, wa
   return {};
 }
 
-void boundedProbes() {
-  wam::qt::AudioTrackList tracks;
+void boundedReads() {
+  wam::qt::FileInventory inventory;
   int started = 0;
   for (int i = 0; i < 12; ++i) {
-    tracks.reset("file.mkv", slowProbe);
+    inventory.read("file.mp4", slowProbe);
     if (entered.tryAcquire(1, 150))
       ++started;
   }
@@ -36,8 +38,37 @@ void boundedProbes() {
   releaseProbe.release(12);
   REQUIRE(waitUntil([&] {
     QCoreApplication::processEvents();
-    return tracks.ready();
+    return inventory.tracks() != nullptr;
   }, std::chrono::seconds(5)));
+}
+
+// The menu shows no chapters until one of the two lists is there, and does not
+// change again for a second one that says the same.
+void chaptersComeOnce() {
+  using wam::media::chapters::Chapter;
+  const std::vector<Chapter> file{{0, "One"}, {1'001'000'000, "Two"}, {61'666'666'666, "Three"}};
+  std::vector<Chapter> mpv = file;
+  for (Chapter &chapter : mpv)
+    chapter.startNanoseconds = static_cast<std::int64_t>(double(chapter.startNanoseconds) / 1e9 * 1e9 - 0.6);
+  mpv.front().startNanoseconds = 0;
+  for (const bool mpvFirst : {true, false}) {
+    wam::qt::ChapterList list;
+    int changes = 0;
+    QObject::connect(&list, &wam::qt::ChapterList::changed, [&] { ++changes; });
+    list.reset();
+    EXPECT(changes == 0 && list.count() == 0);
+    wam::media::chapters::ChapterLoad load;
+    load.chapters = file;
+    load.ok = true;
+    if (mpvFirst) list.setEngineChapters(mpv);
+    else list.setFileChapters(load);
+    EXPECT(changes == 1 && list.count() == 3);
+    if (mpvFirst) list.setFileChapters(load);
+    else list.setEngineChapters(mpv);
+    EXPECT(changes == 1 && list.title(2) == QStringLiteral("Three"));
+    list.reset();
+    EXPECT(changes == 2 && list.count() == 0);
+  }
 }
 
 void codecs() {
@@ -94,7 +125,8 @@ void hostile() {
 
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
-  boundedProbes();
+  boundedReads();
+  chaptersComeOnce();
   codecs();
   const QStringList ui{QStringLiteral("de-DE"), QStringLiteral("fr-CA")};
   EXPECT(wam::qt::trackLanguageRank(QStringLiteral("fre"), ui) == 1);

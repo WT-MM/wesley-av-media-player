@@ -96,6 +96,9 @@ public:
   static NativeEngine::OutputDevice sessionOutput(const PlayerController &player) {
     return player.native_ ? player.native_->sessionOutput() : NativeEngine::OutputDevice{};
   }
+  static QString audioStream(const PlayerController &player, int track) {
+    return QString::fromStdString(player.audio_tracks_.at(std::size_t(track)).stream);
+  }
   // Nothing is still landing: no open, track switch, seek or subtitle list, and
   // the engine has shown a frame for where the player says it is.
   static bool settled(const PlayerController &player) {
@@ -385,10 +388,12 @@ void reportWindows(const WindowManager &windows) {
     // number in the file and whether a native switch is in flight.
     QStringList audioLabels;
     QJsonArray audioIds;
+    QStringList audioStreams;
     const QVariantList audio = player->audioTracks();
     for (int track = 0; track < int(audio.size()); ++track) {
       audioLabels.append(audio.at(track).toMap().value(QStringLiteral("label")).toString());
       audioIds.append(qint64(player->audioTrackNumber(track)));
+      audioStreams.append(PlayerControllerTestAccess::audioStream(*player, track));
     }
     Report(QLatin1StringView("AUDIO"))
         .add("idx", index)
@@ -400,6 +405,8 @@ void reportWindows(const WindowManager &windows) {
         .add("delay", player->audioDelay(), 3)
         .add("delayok", player->audioDelayAvailable())
         .add("mpvdelay", PlayerControllerTestAccess::mpvDouble(*player, "audio-delay"), 3)
+        .add("streams", QLatin1Char('[') + audioStreams.join(QLatin1Char('|')) + QLatin1Char(']'),
+             QJsonArray::fromStringList(audioStreams))
         .add("ids", QString::fromUtf8(QJsonDocument(audioIds).toJson(QJsonDocument::Compact)), audioIds)
         .add("labels", QLatin1Char('[') + audioLabels.join(QLatin1Char('|')) + QLatin1Char(']'),
              QJsonArray::fromStringList(audioLabels));

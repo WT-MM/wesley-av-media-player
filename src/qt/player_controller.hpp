@@ -388,7 +388,7 @@ public:
   [[nodiscard]] QString captionLanguage() const;
   void setCaptionLanguage(const QString &code);
   [[nodiscard]] QString detectedCaptionLanguage() const {
-    return detected_caption_language_.first == active_audio_track_ ? detected_caption_language_.second
+    return detected_caption_language_.first == audioTrackNumber(active_audio_track_) ? detected_caption_language_.second
                                                                    : QString();
   }
   [[nodiscard]] static QVariantList captionLanguages();

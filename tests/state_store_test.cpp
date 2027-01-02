@@ -698,11 +698,16 @@ int main() {
     store.state().remember_volume = true;
     store.state().remember_rotation = true;
     store.rememberFile("/m/movie.mkv", memory);
+    wam::FileMemory own;
+    own.subtitle = wam::FileMemory::Subtitle::Embedded;
+    own.subtitle_index = 1;
+    own.subtitle_number = 18446744073709551615U;
+    store.rememberFile("/m/own.mkv", own);
     wam::FileMemory off;
     off.subtitle = wam::FileMemory::Subtitle::Off;
     store.rememberFile("/m/other.mp4", off);
     store.rememberFile("https://example.com/a.mp4", memory);
-    expect(store.state().file_memories.size() == 2, "network sources are not remembered");
+    expect(store.state().file_memories.size() == 3, "network sources are not remembered");
     expect(store.save(), "memories save");
     wam::StateStore loaded(path);
     expect(loaded.load(), "memories load");
@@ -713,6 +718,16 @@ int main() {
                back->volume == 70 && back->speed == 1.25 && back->loop_start == 3.25 &&
                back->loop_end == 9.5 && back->rotation == 270 && !back->flip_horizontal && back->flip_vertical,
            "a memory round-trips every field");
+    const wam::FileMemory* numbered = loaded.memoryFor("/m/own.mkv");
+    expect(numbered && numbered->subtitle_index == 1 && numbered->subtitle_number == own.subtitle_number,
+           "a subtitle track keeps its number");
+    {
+      std::ifstream saved(path);
+      const std::string text{std::istreambuf_iterator<char>(saved), {}};
+      expect(text.find("memory \"/m/own.mkv\" -1 0 2 1 0 -1 0 \"\"\nsubtitle \"/m/own.mkv\" 18446744073709551615\n") !=
+                 std::string::npos,
+             "in a record of its own, which an older WAM passes over");
+    }
     expect(loaded.memoryFor("/m/other.mp4") &&
                loaded.memoryFor("/m/other.mp4")->subtitle == wam::FileMemory::Subtitle::Off,
            "an Off subtitle choice round-trips");
@@ -798,6 +813,7 @@ int main() {
       std::ofstream clamp(path, std::ios::trunc);
       clamp << "memory \"/m/c.mkv\" 9223372036854775807 7 2 2147483647 -99 9000 99 \"\"\n"
             << "memory \"/m/d.mkv\" -5 3 3 0 0 -7 0 \"../escape.srt\"\n"
+            << "subtitle \"/m/c.mkv\" x\nsubtitle \"/m/d.mkv\" 4\nsubtitle \"/m/unknown.mkv\" 4\n"
             << "loop \"/m/c.mkv\" 9 3\nloop \"/m/d.mkv\" -1 3\nloop \"/m/unknown.mkv\" 1 3\n";
     }
     wam::StateStore clamps(path);
@@ -805,11 +821,13 @@ int main() {
     const wam::FileMemory* c = clamps.memoryFor("/m/c.mkv");
     expect(c && c->audio_track == wam::kMaximumRememberedTrack &&
                c->subtitle == wam::FileMemory::Subtitle::Embedded &&
+               c->subtitle_number == 0 &&
                c->subtitle_index == wam::kMaximumRememberedTrack && c->subtitle_delay == -60.0 &&
                c->volume == wam::kMaximumVolumePercent && c->speed == 4.0 && c->loop_end == -1.0,
            "memory fields are clamped on load");
     const wam::FileMemory* d = clamps.memoryFor("/m/d.mkv");
     expect(d && d->audio_track == -1 && d->audio_number == 0 &&
+               d->subtitle_number == 0 &&
                d->subtitle == wam::FileMemory::Subtitle::Unset && d->subtitle_file.empty() &&
                d->volume == -1 && d->speed == 0.0 && d->loop_start == -1.0 && d->loop_end == -1.0,
            "a subtitle path that leaves the folder is dropped, unset stays unset");

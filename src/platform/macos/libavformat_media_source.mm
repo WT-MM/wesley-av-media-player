@@ -668,7 +668,8 @@ struct LibavformatMediaSource::Impl final
   void resetSourceFacts() noexcept { reader.reset(); }
   const MediaTrackDescriptor* packetTrack(unsigned stream) const {
     const auto& context = assetContext;
-    for(const auto& track:context->descriptor()->tracks)if(track.id==reader->cursor.trackNumber(stream))return &track;
+    for(const auto& track:context->descriptor()->tracks)
+      if(stream==(track.audio ? *context->audioStream : context->selectedStream))return &track;
     return nullptr;
   }
   bool normalize(LibavformatCursor::Packet& packet,std::string& error) {

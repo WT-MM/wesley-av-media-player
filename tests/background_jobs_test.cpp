@@ -204,7 +204,7 @@ void mediaChangeBeforeSaving() {
   scene.finishCaptions();
   expect(readFile(scene.release.string() + ".language") == "es", "captions are in that file's language");
   expect(readFile(scene.release.string() + ".input") == scene.first.string() &&
-             readFile(scene.release.string() + ".map") == "0:a:2",
+             readFile(scene.release.string() + ".map") == "0:3",
          "captions are made of the file and track the dialog asked about");
   expect(scene.controller.subtitleTracks().isEmpty() &&
              scene.controller.lastNotice().contains("first.mov"),
@@ -226,7 +226,7 @@ void audioTrack() {
   Access::setActiveAudioTrack(scene.controller, 2);
   scene.startCaptions(scene.root / "first.srt");
   scene.finishCaptions();
-  expect(readFile(scene.release.string() + ".map") == "0:a:2",
+  expect(readFile(scene.release.string() + ".map") == "0:3",
          "captions are made from the audio track that is playing");
 }
 
@@ -487,6 +487,47 @@ void translatedAcrossRoutes() {
   expect(controller.fileMemory().subtitle == Kind::Off, "those somebody did are");
 }
 
+// mpv lists tracks that WAM's readers leave out, so a place in one list is
+// another track in the other. The number finds the chosen one again, when mpv
+// takes over and when the file is opened the next time. An older WAM only wrote
+// the place.
+void rememberedByNumber() {
+  using Kind = wam::FileMemory::Subtitle;
+  const auto track = [](std::uint64_t number, const char *language) {
+    wam::qt::SubtitleSources::Source source;
+    source.number = number;
+    source.label = source.language = QString::fromLatin1(language);
+    return source;
+  };
+  Scene scene;
+  auto &controller = scene.controller;
+  const auto shown = [&] {
+    const auto *source = Access::subtitles(controller).find(controller.activeSubtitleTrack());
+    return source ? source->number : 0;
+  };
+  Access::listSubtitles(controller, true, {track(5, "eng"), track(9, "spa")});
+  controller.selectSubtitleTrack(2);
+  const auto memory = controller.fileMemory();
+  expect(memory.subtitle == Kind::Embedded && memory.subtitle_number == 9 && memory.subtitle_index == 1,
+         "the number is remembered, and the place for an older WAM");
+  auto listed = std::vector{track(3, "jpn"), track(5, "eng"), track(9, "spa")};
+  for (int i = 0; i < 3; ++i) listed[i].mpvSid = i + 1;
+  Access::listSubtitles(controller, false, listed);
+  expect(shown() == 9, "mpv goes on with the same subtitles: " + std::to_string(shown()));
+  const auto restores = [&](wam::FileMemory wanted) {
+    controller.selectSubtitleTrack(wam::qt::SubtitleSources::kOffId);
+    Access::restoreSubtitle(controller, wanted);
+    return shown();
+  };
+  expect(restores(memory) == 9, "the next time too: " + std::to_string(shown()));
+  auto older = memory;
+  older.subtitle_number = 0;
+  expect(restores(older) == 5, "without a number the place counts");
+  auto gone = memory;
+  gone.subtitle_number = 77;
+  expect(restores(gone) == 5, "and with one that the file does not have");
+}
+
 // A film's own track shows its first captions before the rest is read. Asked
 // for then, a translation is still of the whole track.
 void translatedWhileReading() {
@@ -614,6 +655,7 @@ int main(int argc, char **argv) {
   spokenLanguage();
   translatedCaptions();
   translatedSubtitles();
+  rememberedByNumber();
   translatedAcrossRoutes();
   translatedWhileReading();
   destinationTakenMeanwhile();
