@@ -80,7 +80,7 @@ void PlayQueueController::publish() {
   const bool loop = ::wam::atEnd(settings_.atEnd()) == ::wam::AtEnd::Loop &&
                     !(explicit_ && queue_.size() > 1);
   queue_.setRepeat(chosen_repeat_.value_or(loop ? ::wam::RepeatMode::One : ::wam::RepeatMode::Off));
-  player_.setRepeatsFile(queue_.repeat() == ::wam::RepeatMode::One);
+  player_.setRepeatsFile(queue_.current() >= 0 && queue_.endOfEntryIndex() == queue_.current());
   ++revision_;
   emit changed();
 }

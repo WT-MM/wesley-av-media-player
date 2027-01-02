@@ -2095,7 +2095,9 @@ int PlayerController::previousChapter() {
 // Paused, mpv reads a new track's line by itself but may not report it: ask.
 // It can also miss it for good (1 in 5 with a single subtitle track), when it
 // judges the track by its old read-ahead. Only then is it selected again, as
-// that restarts a read. Between two lines there is none: stop after 7 seconds.
+// that restarts a read. A busy Mac makes a miss look like a read, so one that
+// has no line after 3.1 seconds is selected again too. Between two lines there
+// is none: stop after 7 seconds.
 void PlayerController::awaitPausedSubtitle(quint64 selection, bool reading, int look) {
   QTimer::singleShot(100, this, [this, selection, reading, look]() mutable {
     if (selection != subtitle_selection_revision_ || !paused_ || loading() || nativeRouteActive() ||
@@ -2107,7 +2109,7 @@ void PlayerController::awaitPausedSubtitle(quint64 selection, bool reading, int 
     applyObservedSubtitleText(mpv_.stringProperty("sub-text").value_or(QString()));
     if (!mpv_subtitle_text_.isEmpty() || look == 70)
       return;
-    if (!reading && (look & (look + 1)) == 0) { // after 0.1, 0.3, 0.7, 1.5, 3.1 and 6.3 s
+    if (look == 31 || (!reading && (look & (look + 1)) == 0)) { // after 0.1, 0.3, 0.7, 1.5, 3.1 and 6.3 s
       mpv_.selectSubtitleTrack(0);
       reading = mpv_.selectSubtitleTrack(source->mpvSid);
     }
