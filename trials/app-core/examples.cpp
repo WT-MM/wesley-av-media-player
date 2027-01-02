@@ -28,7 +28,7 @@ Prefs plain() { return {AtEnd::Stop, true, 2, false, false, false, false, "", fa
 // scene goes on with an empty one.
 template <class E> struct Found {
   const E* found;
-  explicit operator bool() const { return found != nullptr; }
+  operator bool() const { return found != nullptr; }  // NOLINT: as a pointer
   const E& operator*() const { static const E none{}; return found ? *found : none; }
   const E* operator->() const { return &**this; }
 };
