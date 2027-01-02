@@ -261,13 +261,15 @@ class Reference {
   }
 
   // A NAL unit behind its first byte, without the bytes that were put in so that
-  // it has no start code.
+  // it has no start code, up to where it is none that an encoder can write.
   [[nodiscard]] static std::vector<unsigned> unescaped(std::span<const std::byte> nal) {
     std::vector<unsigned> bytes;
     unsigned zeros = 0;
-    for (const std::byte one : nal.subspan(1)) {
-      const auto value = std::to_integer<unsigned>(one);
+    for (std::size_t i = 1; i < nal.size(); ++i) {
+      const auto value = std::to_integer<unsigned>(nal[i]);
+      if (zeros >= 2 && value < 3) break;
       if (zeros >= 2 && value == 3) {
+        if (i + 1 == nal.size() || std::to_integer<unsigned>(nal[i + 1]) > 3) break;
         zeros = 0;
         continue;
       }

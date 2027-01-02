@@ -102,6 +102,9 @@ struct DecodeWorker::Impl {
   bool skip(int error) noexcept {
     if (error != AVERROR_INVALIDDATA || !configuration.skipsInvalid) return false;
     invalid.fetch_add(1, std::memory_order_release);
+    // TrueHD would go on from what the broken packet left, which is noise, up to
+    // the next packet that it can start at. Sound holds no frames back.
+    if (context->codec_type == AVMEDIA_TYPE_AUDIO) api().avcodec_flush_buffers(context);
     return true;
   }
   void fail(const char* reason) noexcept {
@@ -190,6 +193,12 @@ struct DecodeWorker::Impl {
         ownerWake();
       }
       const int received = wam::media::avcodec::api().avcodec_receive_frame(context, frame);
+      // A picture that the decoder patched up is as good as refused: what it made
+      // up would be seen up to the next key frame.
+      if (received == 0 && frame->decode_error_flags != 0 && skip(AVERROR_INVALIDDATA)) {
+        api().av_frame_unref(frame);
+        continue;
+      }
       if (received == 0) {
 #if defined(WAM_AVCODEC_ALLOCATION_PROBE)
         allocationProbeFrame();

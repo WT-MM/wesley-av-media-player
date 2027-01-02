@@ -36,9 +36,10 @@ make('h264-broadcast.ts', *SOURCE, *X264, f'{GOP}:bframes=3:ref=4:open-gop=1:rep
 make('h264-no-idr.ts', '-i', str(root / 'h264-no-idr.mp4'), '-c', 'copy',
      '-bsf:v', 'h264_mp4toannexb,dump_extra=freq=keyframe')
 
-# Decoders other than VideoToolbox's.
+# Decoders other than VideoToolbox's; the last one for FFmpeg's.
 make('vp8.webm', *SOURCE, '-c:v', 'libvpx', '-g', '30', '-b:v', '2M', '-deadline', 'realtime')
 make('mpeg4.avi', *SOURCE, '-c:v', 'mpeg4', '-g', '30', '-bf', '0', '-b:v', '2M', '-vtag', 'XVID')
+make('mpeg4-asp.mp4', *SOURCE, '-c:v', 'mpeg4', '-profile:v', '15', '-g', '30', '-bf', '2', '-b:v', '2M')
 
 # No encoder writes BLA pictures. They are what a splice makes of CRA pictures,
 # with the same slice header, so only the unit type changes. Without B pictures

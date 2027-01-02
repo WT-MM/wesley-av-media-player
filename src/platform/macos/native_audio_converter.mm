@@ -437,7 +437,7 @@ struct NativeAudioConverter::Impl {
     feed_frame = 0;
     silence_frames = 0;
     silence_due = false;
-    edge_frames = 0;
+    fade_out_frames = fade_in_frames = 0;
     was_silent = false;
     statistics.decodedPcmFrames = 0;
     statistics.discardedTrimFrames = 0;
@@ -665,22 +665,27 @@ struct NativeAudioConverter::Impl {
   }
 
   // What was heard last fades out into a silence, and what follows it fades in:
-  // a click at each end would be worse than the silence. `pcm` is stereo here.
+  // a click at each end would be worse than the silence. A packet of TrueHD is
+  // shorter than a fade, and then both go on at once. `pcm` is stereo here.
   void softenEdges(std::size_t frames, bool silent) noexcept {
     constexpr std::size_t kChannels = media::NativePcmRing::kChannels;
-    if (std::exchange(was_silent, silent) != silent) edge_frames = kEdgeFrames;
-    for (std::size_t frame = 0; frame < frames && edge_frames != 0;
-         ++frame, --edge_frames) {
-      const float down = static_cast<float>(edge_frames) / kEdgeFrames;
+    if (std::exchange(was_silent, silent) != silent) {
+      (silent ? fade_out_frames : fade_in_frames) = kEdgeFrames;
+      if (silent) held_frame = last_frame;
+    }
+    for (std::size_t frame = 0;
+         frame < frames && fade_out_frames + fade_in_frames != 0; ++frame) {
+      const float out = static_cast<float>(fade_out_frames) / kEdgeFrames;
+      const float in = 1.0f - static_cast<float>(fade_in_frames) / kEdgeFrames;
       for (std::size_t c = 0; c < kChannels; ++c) {
         float &value = pcm[frame * kChannels + c];
-        value = silent ? last_frame[c] * down : value * (1.0f - down);
+        value = value * in + held_frame[c] * out;
       }
+      fade_out_frames -= fade_out_frames != 0;
+      fade_in_frames -= fade_in_frames != 0;
     }
-    if (!silent) {
-      std::copy_n(pcm.data() + (frames - 1) * kChannels, kChannels,
-                  last_frame.data());
-    }
+    std::copy_n(pcm.data() + (frames - 1) * kChannels, kChannels,
+                last_frame.data());
   }
 
   // Everything a backend return value must satisfy before any part of it is
@@ -1355,8 +1360,10 @@ struct NativeAudioConverter::Impl {
   // Where the packet begins that is fed next, on the decoder's frame grid.
   std::int64_t feed_frame{0};
   std::uint64_t silence_frames{0};
-  std::uint32_t edge_frames{0};
+  std::uint32_t fade_out_frames{0};
+  std::uint32_t fade_in_frames{0};
   std::array<float, media::NativePcmRing::kChannels> last_frame{};
+  std::array<float, media::NativePcmRing::kChannels> held_frame{};
   bool was_silent{false};
   bool silence_due{false};
   // The decoder has given something of this track. Until then a refusal says

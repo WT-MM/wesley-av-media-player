@@ -847,7 +847,10 @@ if(APPLE)
       "${seek_pixels}/h264-open.mkv" "${seek_pixels}/h264-open.ts" "${seek_pixels}/h264-open.flv"
       "${seek_pixels}/h264-no-idr.ts" "${seek_pixels}/h264-broadcast.ts"
       "${seek_pixels}/hevc-cra.mkv" "${seek_pixels}/hevc-cra.ts")
-    add_test(NAME macos_damaged_pixels COMMAND wam_seek_pixels_test --damaged
+    if(WAM_ENABLE_AVCODEC_STAGE)
+      set(damaged_by_ffmpeg "${seek_pixels}/mpeg4-asp.mp4")
+    endif()
+    add_test(NAME macos_damaged_pixels COMMAND wam_seek_pixels_test --damaged ${damaged_by_ffmpeg}
       "${seek_pixels}/h264-closed.mp4" "${seek_pixels}/h264-open.mp4"
       "${seek_pixels}/h264-open.ts" "${seek_pixels}/hevc-cra.mp4"
       "${seek_pixels}/hevc-idr10.mp4" "${seek_pixels}/h264-open.mkv"
