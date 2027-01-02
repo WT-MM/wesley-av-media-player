@@ -79,7 +79,8 @@ negative or huge; an event whose number makes no sense changes nothing.
   unknown). An engine with `repeats` starts a file again by itself while `repeat`
   is set, and then does not report the end.
 - E12 A track has one number, the same on both engines and in `Tracks`, and never 0: the
-  container's, or if it gives none to one that plays, the places from 1 for all. The
+  container's own, or places from 1 for all if it gives a sound or a moving picture 0 or
+  none (cover art and closed captions do not count for that). The
   lists differ: mpv sends its own with `Listed` and knows tracks that WAM's readers leave
   out. The native engine sends no list; `Tracks` is what it can know.
 
