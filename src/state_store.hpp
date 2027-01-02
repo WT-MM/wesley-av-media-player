@@ -63,7 +63,7 @@ struct ResumePosition {
 
 // What WAM remembers about one file besides its resume position: the audio
 // and subtitle choice, the subtitle delay and (behind their preferences) the
-// volume and speed. Every field has an "unset" value, so a record only says
+// volume, speed and the viewer's turn of the picture. Every field has an "unset" value, so a record only says
 // what was actually chosen. `used` is LRU order, as ResumePosition's.
 struct FileMemory {
   enum class Subtitle : int {
@@ -93,6 +93,11 @@ struct FileMemory {
   // `memory` record with more fields than it knows.
   double loop_start = -1.0;
   double loop_end = -1.0;
+  // View > Rotate / Flip: 0, 90, 180 or 270 clockwise, and the mirrors. Also
+  // a record of its own (`rotation`), only for a turned picture.
+  int rotation = 0;
+  bool flip_horizontal = false;
+  bool flip_vertical = false;
   std::uint64_t used = 0;
 
   bool operator==(const FileMemory&) const = default;
@@ -146,11 +151,13 @@ struct PersistentState {
   // At the end of a file opened on its own. Whatever it is, the folder is
   // listed for Next File / Previous File.
   AtEnd at_end = AtEnd::Stop;
-  // Per-file memory (FileMemory) also restores the volume and the speed
-  // when these are on. Both default off: a quiet file should not make the
-  // next one quiet, and a lecture at 1.5x is not how a film should open.
+  // Per-file memory (FileMemory) also restores the volume, the speed and the
+  // rotation when these are on. All default off: a quiet file should not make
+  // the next one quiet, a lecture at 1.5x is not how a film should open, and
+  // a file opens the way it says it is up.
   bool remember_volume = false;
   bool remember_speed = false;
+  bool remember_rotation = false;
   // The audio output device chosen for the whole app: CoreAudio's UID and
   // the name it had (for the menu while it is not connected). Empty: System
   // Default. Each at most kMaxDeviceTextBytes.

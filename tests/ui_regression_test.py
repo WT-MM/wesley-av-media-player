@@ -2001,6 +2001,60 @@ elif case == 'rotate':
               f'{route}: the next file starts unturned: {t[5]}')
         grabs = of(reports, 'test_videograb')
         print(route, 'videograb saved', grabs and grabs[0]['saved'], flush=True)
+elif case == 'rotationmemory':
+    # A file opens upright, opened again in the same window too. With the
+    # preference on it opens as it was left, and everything that works from the
+    # picture finds it turned as if it had been turned by hand: the layer or
+    # mpv, the window, a screenshot, the crop and what an export would do.
+    turns = lambda reports: of(reports, 'test_videotransform')
+    def orientation(row):
+        return row['rotation'], row['fliph'], row['flipv'], row['size'], row['layerturn'], row['mpv'].get('rotate'), row['mpv'].get('vf')
+    def picture(path):
+        return subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(path), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                              check=True, capture_output=True, timeout=60).stdout
+    look = 'gototime:0:5@1,await:0:settled@300,videotransform:0@300,report@1,action:0:saveScreenshot@1,quickedit:0@900,'
+    for route, source in (('native', media), ('mpv', fallback)):
+        home = root / f'rotation-home-{route}'
+        shutil.rmtree(home, ignore_errors=True)
+        state = home / 'Library/Application Support/WAM/state.tsv'
+        state.parent.mkdir(parents=True)
+        clip = root / ('turnme' + source.suffix)
+        shutil.copyfile(source, clip)
+        opened = f'load:0:{clip}@1,await:0:settled@1,videotransform:0@300,'
+        def go(name, script, preference=None):
+            if preference is not None:
+                lines = [l for l in state.read_text().splitlines() if 'remember_rotation' not in l] if state.exists() else []
+                state.write_text('\n'.join([l for l in lines if l != 'end-state' and l != 'wam-state 1'] + [f'remember_rotation {preference}', '']))
+            shots = root / f'rotation-{route}-{name}-shots'
+            shutil.rmtree(shots, ignore_errors=True)
+            shots.mkdir()
+            _, reports, _ = run(f'{case}-{route}-{name}', clip, 'await:0:settled@1,pause:0@200,' + script + 'quit@1', ms=120000, home=home,
+                                WAM_TEST_SCREENSHOT_DIR=shots)
+            check(all(t['native'] == (route == 'native') for t in turns(reports)), f'{route}: plays there')
+            return reports, sorted(shots.glob('*.png'))
+        # Preference off: opened again it is upright.
+        again = turns(go('again', 'action:0:rotateRight@1,action:0:flipHorizontal@1,' + opened, 0)[0])[0]
+        check((again['rotation'], again['fliph'], again['size']) == (0, 0, '320x180'), f'{route}: opened again it is upright: {again}')
+        by_hand, shot = go('by-hand', 'videotransform:0@1,action:0:rotateRight@1,action:0:flipHorizontal@1,' + look)
+        fresh, turned = turns(by_hand)
+        check(fresh['rotation'] == 0 and fresh['fliph'] == 0, f'{route}: and so it is in a new launch: {fresh}')
+        check(turned['rotation'] == 90 and turned['fliph'] == 1 and turned['size'] == '180x320', f'{route}: turned by hand: {turned}')
+        filed = [l for l in state.read_text().splitlines() if l.startswith('rotation ')]
+        check(filed == [f'rotation "{clip}" 90 1 0'], f'{route}: how it was turned is filed all the same: {filed}')
+        # Preference on: a new launch finds it turned.
+        back, shot_back = go('back', look + opened + 'action:0:resetTransform@1,' + opened, 1)
+        restored, same_window, upright = turns(back)
+        check(orientation(restored) == orientation(turned) == orientation(same_window),
+              f'{route}: comes back as it was turned: {orientation(turned)} {orientation(restored)} {orientation(same_window)}')
+        check(windows(back)[0]['vnat'] == windows(by_hand)[0]['vnat'] == '180x320', f'{route}: the window takes its shape')
+        edits = [{k: v for k, v in of(r, 'test_quickedit')[0].items() if k != 'pos'} for r in (by_hand, back)]
+        check(edits[0] == edits[1], f'{route}: crop and export work from the same picture: {edits}')
+        ours, theirs = picture(shot_back[0]), picture(shot[0])
+        check(len(ours) == len(theirs) and sum(abs(x - y) for x, y in zip(ours[::97], theirs[::97])) / len(ours[::97]) < 12,
+              f'{route}: a screenshot shows the same picture')
+        check(upright['rotation'] == 0 and upright['fliph'] == 0, f'{route}: turned back upright is kept too: {upright}')
+        last, _ = go('upright', 'videotransform:0@300,')
+        check(turns(last)[0]['rotation'] == 0 and turns(last)[0]['fliph'] == 0, f'{route}: also in the next launch')
 elif case == 'quickedit':
     # Opening Adjust Crop and leaving it, by Done, Escape or closing the sheet,
     # is not a crop; a rectangle that was moved stays.

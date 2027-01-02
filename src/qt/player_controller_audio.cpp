@@ -358,6 +358,14 @@ void PlayerController::restoreRememberedLoop() {
   }
 }
 
+void PlayerController::restoreRememberedTransform() {
+  if (!settings_ || !settings_->rememberRotation() || !pending_memory_ ||
+      source_.isEmpty() || pending_memory_->key != memoryKey(source_))
+    return resetVideoTransform();
+  const ::wam::FileMemory &memory = pending_memory_->memory;
+  setVideoTransform(memory.rotation, memory.flip_horizontal, memory.flip_vertical);
+}
+
 std::filesystem::path PlayerController::rememberedSubtitleFile() const {
   if (!pending_memory_ || !pending_memory_->subtitle ||
       pending_memory_->memory.subtitle != ::wam::FileMemory::Subtitle::File ||
@@ -455,6 +463,9 @@ void PlayerController::restoreRememberedSubtitle() {
   }
   memory.volume = static_cast<int>(std::lround(volume_ * 100.0));
   memory.speed = rate_;
+  memory.rotation = video_rotation_;
+  memory.flip_horizontal = video_flip_h_;
+  memory.flip_vertical = video_flip_v_;
   return ::wam::StateStore::clamped(memory);
 }
 

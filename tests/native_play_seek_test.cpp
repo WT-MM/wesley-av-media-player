@@ -583,6 +583,32 @@ int checkPlayAfterTheLastPicture() {
   return 0;
 }
 
+// WAM opens a file again by itself for another audio track or device, and for
+// the compatibility route: the picture stays as the viewer turned it. An open
+// by the viewer starts upright.
+int checkTurnAcrossReopens() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  wam::qt::PlayerController controller;
+  Access::install(controller, std::make_unique<wam::qt::RecordingNativeEngine>());
+  const QUrl file = QUrl::fromLocalFile(QStringLiteral("/turned.mp4"));
+  Access::load(controller, file, {320, 180});
+  Access::observe(controller, false, 2.0, 20.0);
+  controller.rotateVideo(1);
+  controller.flipVideo(true);
+  Access::reopen(controller);
+  Access::routeOpen(controller, file);
+  if (controller.videoRotation() != 90 || !controller.videoFlipHorizontal()) {
+    std::cerr << "FAIL: a re-open of WAM's own turned the picture back\n";
+    return 1;
+  }
+  controller.open(file);
+  if (controller.videoRotation() != 0 || controller.videoFlipHorizontal()) {
+    std::cerr << "FAIL: the viewer's own open did not start upright\n";
+    return 1;
+  }
+  return 0;
+}
+
 int main(int argc, char **argv) {
   int result;
   std::cerr << "step: construct QCoreApplication\n";
@@ -590,6 +616,7 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     result = checkRunState();
     if (result == 0) result = checkPlayAfterTheLastPicture();
+    if (result == 0) result = checkTurnAcrossReopens();
     if (result == 0) result = checkToggle();
     if (result == 0) result = checkOpenDuringSwitch();
     if (result == 0) result = checkOutputDevice();
