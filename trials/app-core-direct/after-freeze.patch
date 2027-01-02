@@ -41,7 +41,16 @@
    std::vector<AudioTrack> audio_tracks;
    std::vector<TextTrack> text_tracks;
    std::vector<double> chapters;
-@@ -147,8 +158,9 @@
+@@ -100,6 +111,8 @@
+   std::string to;
+   std::optional<TrackKey> from;
+   std::array<bool, 2> asked{};
++  bool listed{true};        // until another entry begins: then it is not for the video on screen
++  std::vector<Added> made;  // also while its file is away
+   std::set<std::uint64_t> shown;
+ };
+ 
+@@ -147,8 +160,9 @@
    [[nodiscard]] double duration() const { return file_->facts.duration; }
    [[nodiscard]] double inside(double to) const;
    [[nodiscard]] double here() const;
@@ -52,7 +61,7 @@
  
    [[nodiscard]] std::vector<TextTrack> texts() const;
    [[nodiscard]] bool listed(const TrackKey& key) const;
-@@ -169,6 +181,8 @@
+@@ -169,15 +183,21 @@
    void moveTo(double to);
    void play();
    void goOn();
@@ -61,7 +70,10 @@
    void move(int index);
    void syncQueue();
    void byHand() { by_hand_ = true; restored_ = false; }
-@@ -178,6 +192,9 @@
+   void append(const std::vector<std::string>& names);
+   void adoptLoop(Loop loop);
+   void chooseText(TextWish wish);
++  void listMade(const Added& made);
    void addText(const std::string& path, bool exact);
    void tookAudio(std::optional<std::uint64_t> before, std::optional<std::uint64_t> asked);
    void tracksCame();
@@ -115,26 +127,24 @@
  }
  
  std::vector<TextTrack> Core::texts() const {
-@@ -161,10 +164,18 @@
+@@ -161,8 +164,16 @@
      case Origin::Made: break;
    }
    for (const Added& each : file_->added)
 -    if (each.track.key == key) return !each.path.empty() ? TextMemory(textmemory::Beside{each.path}) : each.from ? textMemory(*each.from) : TextMemory(textmemory::Unset{});
 +    if (each.track.key == key) return !each.path.empty() ? TextMemory(textmemory::Beside{each.path}) : textMemory(each.from ? TextWish(*each.from) : file_->lasting);
    return textmemory::Unset{};
- }
- 
++}
++
 +// Captions without a file, and what was translated from them: gone next time.
 +bool Core::fleeting(const TextWish& wish) const {
 +  const auto* key = std::get_if<TrackKey>(&wish);
 +  if (!key || key->origin != Origin::Made) return false;
 +  for (const Added& each : file_->added) if (each.track.key == *key) return each.path.empty() && (!each.from || fleeting(*each.from));
 +  return true;
-+}
-+
+ }
+ 
  std::uint32_t Core::audioPlace() const {
-   const auto& tracks = file_->audio_tracks;
-   const auto at = std::find_if(tracks.begin(), tracks.end(), [&](const AudioTrack& each) { return each.id == file_->facts.audio; });
 @@ -312,10 +323,8 @@
    File next;
    next.source = e.source;
@@ -148,7 +158,15 @@
      next.added = std::move(file_->added);
    }
    if (again && job_ && job_->kind == JobKind::Translation) {
-@@ -365,8 +374,9 @@
+@@ -345,6 +354,7 @@
+     if (prefs_.remember_rate && memory.rate) rate_ = std::clamp(*memory.rate, 0.25, 4.0);
+   }
+   file_ = std::move(next);
++  if (job_ && job_->source.name == e.source.name && job_->listed) for (const Added& each : job_->made) listMade(each);
+   // The queue: an answer moves in it, anything else may replace it.
+   const int index = answers || !restored_ ? queue_.indexOf(e.source.name) : -1;
+   if (index >= 0) {
+@@ -365,8 +375,9 @@
    if (answers)
      if (const auto with = queue_text_.find(e.source.name); with != queue_text_.end()) for (const auto& path : with->second) addText(path, false), chooseText(TrackKey{Origin::Beside, 0, path});
    for (const auto& path : e.text) addText(path, false), chooseText(TrackKey{Origin::Beside, 0, path});
@@ -159,7 +177,7 @@
    file_->saved = memory();
    if (!again && e.source.local) {
      say(effect::ReadTracks{e.source.name});
-@@ -397,6 +407,7 @@
+@@ -397,6 +408,7 @@
      if (!(file.facts.duration > 0) || !std::isfinite(file.facts.duration)) file.facts.duration = 0;
      if (!file.facts.delays_audio) file.audio_delay = 0;
      if (!file.facts.deinterlaces) file.picture.deinterlace = false;
@@ -167,7 +185,7 @@
      if (file_->drag) file_->drag->target = inside(file_->drag->target);
    };
    if (Live* now = current(e.session)) {
-@@ -404,6 +415,7 @@
+@@ -404,6 +416,7 @@
      now->drawing = 0;
      now->position = std::max(e.at, 0.0);
      now->left = 0;
@@ -175,7 +193,7 @@
      if (e.entry == file.entry) {  // the other engine took it over
        if (file_->drag) file_->drag->drawn = -1;
        if (now->waiting) moveTo(now->waiting->target);
-@@ -416,10 +428,9 @@
+@@ -416,10 +429,12 @@
      file.loop = {};
      file.loop_untold = false;
      file.edit = {};
@@ -183,13 +201,16 @@
 -    file.audio_tracks.clear();
 -    file.text_tracks.clear();
 -    file.chapters.clear();
++    if (job_ && job_->kind == JobKind::Translation) say(effect::CancelJob{job_->id});
++    if (job_ && job_->source.name == file.source.name) job_->listed = false;  // it was for the other video
++    file.added.clear();
 +    file.read.reset();
 +    file.listed.reset();
 +    showLists();
      file.captions = false;
      file.audio = Automatic{};
      file.better_audio.reset();
-@@ -435,7 +446,7 @@
+@@ -435,7 +450,7 @@
    take();
    file.opened = true;
    file.entry = e.entry;
@@ -198,7 +219,7 @@
    if (was.at != was.asked) {
      moveTo(was.at);
    } else if (first && file.resumed > 0) {
-@@ -472,7 +483,7 @@
+@@ -472,7 +487,7 @@
  void Core::play() {
    const bool rested = !file_->wants;
    file_->wants = true;
@@ -207,7 +228,7 @@
    if (file_->ended) return seek(start);
    const Live* now = live();
    if (!now || now->waiting || file_->drag) return;
-@@ -510,7 +521,8 @@
+@@ -510,7 +525,8 @@
  void Core::on(const event::DragEnd& e) {
    if (!file_ || !file_->drag || (e.to && !std::isfinite(*e.to))) return;
    file_->drag.reset();
@@ -217,7 +238,7 @@
  }
  
  void Core::on(const event::GoChapter& e) {
-@@ -536,6 +548,7 @@
+@@ -536,6 +552,7 @@
    Live* now = current(e.session);
    if (!now || !std::isfinite(e.seconds)) return;
    const double was = std::exchange(now->position, std::max(e.seconds, 0.0));
@@ -225,7 +246,7 @@
    now->left = std::isfinite(e.left) ? e.left : 0;
    if (now->waiting || file_->drag) return;
    if (const auto* loop = both(file_->loop); loop && file_->wants && !loopsAtEnd() && was >= loop->a && was < loop->b && now->position >= loop->b &&
-@@ -547,12 +560,15 @@
+@@ -547,12 +564,15 @@
    Live* now = current(e.session);
    if (!now) return;
    if (std::isfinite(e.seconds)) now->position = std::max(e.seconds, 0.0);  // an older one tells that too
@@ -242,7 +263,7 @@
  }
  void Core::on(const event::PreviewDone& e) {
    if (Live* now = current(e.session); now && now->drawing == e.seek) now->drawing = 0;
-@@ -560,12 +576,28 @@
+@@ -560,12 +580,28 @@
  
  void Core::on(const event::Ended& e) {
    Live* now = current(e.session);
@@ -273,7 +294,7 @@
    syncQueue();
    if (queue_.endOfEntryIndex() == queue_.current() && queue_.current() >= 0) return again(0);
    goOn();
-@@ -681,20 +713,33 @@
+@@ -681,20 +717,33 @@
  void Core::tookAudio(std::optional<std::uint64_t> before, std::optional<std::uint64_t> asked) {
    File& file = *file_;
    const auto plays = file.facts.audio;
@@ -316,7 +337,7 @@
  // A list came, or another track plays: places become ids, and rule 40.
  void Core::tracksCame() {
    File& file = *file_;
-@@ -706,6 +751,7 @@
+@@ -706,6 +755,7 @@
      if (place->place < file.text_tracks.size()) file.text = file.text_tracks[place->place].key;
      else file.text = Automatic{};
    }
@@ -324,7 +345,7 @@
    const auto playing = std::find_if(file.audio_tracks.begin(), file.audio_tracks.end(), [&](const AudioTrack& each) { return each.id == file.facts.audio; });
    if (!live() || file.better_tried || playing == file.audio_tracks.end() || !std::holds_alternative<Automatic>(file.audio)) return;
    file.better_tried = true;
-@@ -717,17 +763,14 @@
+@@ -717,17 +767,14 @@
  
  void Core::on(const event::Tracks& e) {
    if (!file_ || file_->source.name != e.source || !file_->source.local || !e.known || file_->entry > 1) return;
@@ -347,7 +368,20 @@
    tracksCame();
  }
  void Core::on(const event::AudioIs& e) {
-@@ -883,13 +926,13 @@
+@@ -801,7 +848,11 @@
+ }
+ void Core::append(const std::vector<std::string>& names) {
+   bool added = false;
+-  for (const std::string& name : names) if (queue_.indexOf(name) < 0) added |= queue_.append(name);
++  for (const std::string& name : names) {
++    if (queue_.indexOf(name) >= 0) continue;
++    queue_text_.erase(name);  // from when it was in the queue before
++    added |= queue_.append(name);
++  }
+   if (added) byHand();
+ }
+ void Core::on(const event::Next&) { syncQueue(); move(queue_.nextIndex()); }
+@@ -883,13 +934,13 @@
    if (job_) return refuse(why::Busy{});
    if (auto why = obstacle()) return refuse(std::move(*why));
    const Edit& edit = file_->edit;
@@ -363,7 +397,7 @@
    say(effect::AskWhere{true});
  }
  void Core::on(const event::AskedNowhere&) { asking_ = {}; }
-@@ -936,10 +979,7 @@
+@@ -936,30 +987,30 @@
    job_->translated = number();
    job_->to = e.to;
    job_->from = from;
@@ -375,3 +409,44 @@
  }
  void Core::on(const event::CaptionLanguage& e) { if (file_) file_->caption_language.emplace(file_->facts.audio.value_or(0), e.code); }
  void Core::on(const event::CancelJob&) { if (job_) say(effect::CancelJob{job_->id}); }
+ 
+ void Core::on(const event::MadeTrack& e) {
+-  if (!job_ || job_->id != e.job || e.track == 0 || (e.track != job_->track && e.track != job_->translated) || !file_ || file_->source.name != job_->source.name) return;
+-  const TrackKey key{Origin::Made, e.track, ""};
+-  auto at = std::find_if(file_->added.begin(), file_->added.end(), [&](const Added& each) { return each.track.key == key; });
++  if (!job_ || job_->id != e.job || e.track == 0 || (e.track != job_->track && e.track != job_->translated)) return;
+   const bool translation = e.track == job_->translated;
+-  if (at == file_->added.end()) at = file_->added.insert(at, Added{{key, false, false, false, false, kNotRead, ""}, false, job_->id, translation ? job_->from : std::nullopt, "", false});
+-  at->track.language = e.language;
+-  at->path = e.path;
+-  at->complete = e.complete;
++  const Added made{{{Origin::Made, e.track, ""}, false, false, false, false, kNotRead, e.language}, false, job_->id, translation ? job_->from : std::nullopt, e.path, e.complete};
++  const auto at = std::find_if(job_->made.begin(), job_->made.end(), [&](const Added& each) { return each.track.key == made.track.key; });
++  if (at == job_->made.end()) job_->made.push_back(made); else *at = made;
++  if (!file_ || file_->source.name != job_->source.name || !job_->listed) return;
++  listMade(made);
+   if (job_->shown.insert(e.track).second && !file_->touched_text && (!translation || text())) {
+-    chooseText(key);
++    chooseText(made.track.key);
+     file_->touched_text = false;
+   }
+ }
++void Core::listMade(const Added& made) {
++  for (Added& each : file_->added) if (each.track.key == made.track.key) return void(each = made);
++  file_->added.push_back(made);
++}
+ void Core::on(const event::JobHeard& e) {
+-  if (job_ && job_->id == e.job && file_ && file_->source.name == job_->source.name) file_->heard.emplace(file_->facts.audio.value_or(0), e.language);
++  if (job_ && job_->id == e.job && job_->listed && file_ && file_->source.name == job_->source.name) file_->heard.emplace(file_->facts.audio.value_or(0), e.language);
+ }
+ void Core::on(const event::JobAsks& e) {
+   if (job_ && job_->id == e.job && !std::exchange(job_->asked[static_cast<std::size_t>(e.question)], true)) say(effect::Ask{e.job, e.question});
+@@ -967,7 +1018,7 @@
+ void Core::on(const event::JobEnded& e) {
+   if (!job_ || job_->id != e.job) return;
+   const Running done = *std::exchange(job_, std::nullopt);
+-  const bool here = file_ && file_->source.name == done.source.name;
++  const bool here = file_ && file_->source.name == done.source.name && done.listed;
+   if (here && !std::holds_alternative<jobend::Done>(e.end.value)) {
+     std::erase_if(file_->added, [&](const Added& each) { return each.job == done.id && !each.complete; });
+     if (const auto* shown = std::get_if<TrackKey>(&file_->text); shown && shown->origin == Origin::Made && !listed(*shown)) {

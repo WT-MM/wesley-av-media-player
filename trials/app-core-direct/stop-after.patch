@@ -1,0 +1,54 @@
+--- a/core.hpp
++++ b/core.hpp
+@@ -73,6 +73,7 @@
+ struct File {
+   Source source;
+   bool wants{true}, ended{false};
++  bool stop_after{false};
+   bool goes_on{false};  // ended, and only the folder's list was missing (rule 46)
+   AudioWish audio;
+   TextWish text, text_before;  // before the last file was added
+@@ -141,7 +142,7 @@
+   APP_CORE_ON(EditTo) APP_CORE_ON(EditCrop) APP_CORE_ON(EditSpeed) APP_CORE_ON(EditPitch) APP_CORE_ON(EditFormat)
+   APP_CORE_ON(Next) APP_CORE_ON(Previous) APP_CORE_ON(Jump) APP_CORE_ON(QueueOpen) APP_CORE_ON(QueueAdd)
+   APP_CORE_ON(QueueFolder) APP_CORE_ON(QueueMove) APP_CORE_ON(QueueRemove) APP_CORE_ON(QueueClear) APP_CORE_ON(QueueShuffle)
+-  APP_CORE_ON(QueueRepeat) APP_CORE_ON(QueueRestore) APP_CORE_ON(AskExport) APP_CORE_ON(ExportTo) APP_CORE_ON(AskCaptions)
++  APP_CORE_ON(QueueRepeat) APP_CORE_ON(QueueRestore) APP_CORE_ON(StopAfter) APP_CORE_ON(AskExport) APP_CORE_ON(ExportTo) APP_CORE_ON(AskCaptions)
+   APP_CORE_ON(CaptionsTo) APP_CORE_ON(AskedNowhere) APP_CORE_ON(Translate) APP_CORE_ON(CaptionLanguage) APP_CORE_ON(CancelJob)
+   APP_CORE_ON(Prefs) APP_CORE_ON(AtEndChosen) APP_CORE_ON(Device) APP_CORE_ON(Tracks) APP_CORE_ON(Beside) APP_CORE_ON(Folder)
+   APP_CORE_ON(TextUnreadable) APP_CORE_ON(MadeTrack) APP_CORE_ON(JobHeard) APP_CORE_ON(JobAsks) APP_CORE_ON(JobEnded)
+--- a/core.cpp
++++ b/core.cpp
+@@ -145,7 +145,7 @@
+   const File& file = *file_;
+   const bool repeats = queue_.repeat() == wam::RepeatMode::One || (queue_.repeat() == wam::RepeatMode::All && queue_.size() == 1);
+   return {!file_->wants || file_->drag, volume_, muted_, rate_, prefs_.keep_pitch, audio(), device_, text(), file.text_delay, file.audio_delay, file.picture,
+-          repeats && !both(file.loop)};
++          repeats && !both(file.loop) && !file.stop_after};
+ }
+ 
+ TextMemory Core::textMemory(const TextWish& wish) const {
+@@ -259,6 +259,7 @@
+   shown.entry = file.entry;
+   shown.playing = file_->wants;
+   shown.ended = file.ended;
++  shown.stop_after = file.stop_after;
+   shown.position = here();
+   shown.duration = duration();
+   shown.width = file.picture.turns % 2 == 0 ? file.facts.width : file.facts.height;
+@@ -602,6 +603,7 @@
+   if (!wanted) return;
+   const auto again = [&](double start) { file_->wants = true, seek(start); };
+   if (loopTakesBack(*live()->ended_from)) return again(both(file_->loop)->a);
++  if (std::exchange(file_->stop_after, false)) return;
+   syncQueue();
+   if (queue_.endOfEntryIndex() == queue_.current() && queue_.current() >= 0) return again(0);
+   goOn();
+@@ -921,6 +923,7 @@
+   byHand();
+ }
+ void Core::on(const event::QueueRepeat& e) { repeat_ = e.mode; }
++void Core::on(const event::StopAfter& e) { if (file_) file_->stop_after = e.on; }
+ void Core::on(const event::QueueRestore& e) {
+   if (e.names.empty() || !queue_.empty()) return;
+   queue_.replace(e.names, static_cast<int>(std::min<std::uint32_t>(e.current, INT32_MAX)));
