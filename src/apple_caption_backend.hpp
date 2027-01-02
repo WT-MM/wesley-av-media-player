@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 
 namespace wam {
 // One WAMCaption operation at a time. Each begins a new generation; events
@@ -23,15 +24,18 @@ public:
       release(session_, state_);
       return;
     }
-    const auto generation = begin({});
-    wam_caption_finish_v1(session_, generation);
+    ++left_behind_;
     std::thread([session = session_, state = state_] {
       std::unique_lock lock(state->mutex);
       state->changed.wait(lock, [&] { return state->operation->result.has_value(); });
       lock.unlock();
       release(session, state);
+      --left_behind_;
     }).detach();
   }
+  // Sessions still waited for. What one of them gives back when it lets go, the
+  // reservation of its language, a new one may be using: none is begun before.
+  static int leftBehind() noexcept { return left_behind_; }
   CaptionCapabilities capabilities(const std::string& locale) override {
     const auto generation = begin({});
     wam_caption_query_v1(session_, generation, locale.c_str());
@@ -62,13 +66,14 @@ public:
   }
   void cancel() noexcept override { wam_caption_cancel_v1(session_); }
   void giveUp() override { stuck_ = true; begin({}); }
+  // Asked once in a session's life: with its answer the session is released,
+  // and a second answer would find nothing left to tell.
   void finish() override {
-    if (stuck_) return;
-    const auto generation = begin({});
-    wam_caption_finish_v1(session_, generation);
+    if (!std::exchange(asked_to_finish_, true))
+      wam_caption_finish_v1(session_, begin({}));
     Patience patience(kCancelPatience);
     std::unique_lock lock(state_->mutex);
-    while (!state_->operation->result && !stuck_) {
+    while (!stuck_ && !state_->operation->result) {
       state_->changed.wait_for(lock, std::chrono::milliseconds(20));
       stuck_ = patience.over() && !state_->operation->result;
     }
@@ -150,5 +155,7 @@ private:
   State* const state_ = new State;
   wam_caption_session_v1 session_;
   std::atomic<bool> stuck_{false};
+  bool asked_to_finish_ = false;
+  static inline std::atomic<int> left_behind_{0};
 };
 }

@@ -1311,7 +1311,8 @@ void CaptionService::run(
     bool useApple = false;
     const auto prepareApple = [&] {
       // Somebody fetched the better model to have it used.
-      if (!request.options.prefer_apple || !request.tools.better_model.empty()) return;
+      if (!request.options.prefer_apple || !request.tools.better_model.empty() ||
+          AppleCaptionBackend::leftBehind() > 0) return;
       if (!apple_) apple_ = std::make_unique<AppleCaptionBackend>();
       auto query = std::async(std::launch::async,[&] {
         return apple_->capabilities(language == "en" ? "en-US" : language);

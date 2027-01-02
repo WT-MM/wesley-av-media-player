@@ -26,8 +26,10 @@ std::string asked_for;  // The language of the last query.
 // it is queried, 2 as it is prepared, 3 before the first line, 4 halfway, 5 when
 // it has said all.
 std::atomic<int> stuck{0}, blocked{0}, sessions{0};
+// One that takes until it thaws to finish, should it be asked again or not.
+std::atomic<bool> slow_to_finish{false};
 std::atomic<bool> thaw{false};
-struct Session { wam_caption_callback_v1 cb; void* ctx; std::thread worker; std::atomic<bool> cancelled{false}; };
+struct Session { wam_caption_callback_v1 cb; void* ctx; std::thread worker; std::atomic<bool> cancelled{false}; std::atomic<int> asked_to_finish{0}; };
 void emit(Session* s,uint64_t g,int kind,const char* text="",int flags=0) { s->cb(s->ctx,g,kind,0,1,0.5,flags,text); }
 void join(Session* s) { if(s->worker.joinable()) s->worker.join(); }
 void block() { ++blocked; while(!thaw) std::this_thread::sleep_for(2ms); --blocked; }
@@ -73,7 +75,8 @@ void wam_caption_start_v1(void* p,uint64_t g,const char*) {
 void wam_caption_cancel_v1(void* p) {static_cast<Session*>(p)->cancelled=true;}
 void wam_caption_finish_v1(void* p,uint64_t g) {
  auto s=static_cast<Session*>(p);s->cancelled=true;
- if(blocked) std::thread([=]{join(s);emit(s,g,WAM_CAPTION_FINISHED);}).detach();
+ if(slow_to_finish && s->asked_to_finish++==0) std::thread([=]{block();join(s);emit(s,g,WAM_CAPTION_FINISHED);}).detach();
+ else if(blocked) std::thread([=]{join(s);emit(s,g,WAM_CAPTION_FINISHED);}).detach();
  else {join(s);emit(s,g,WAM_CAPTION_FINISHED);}
 }
 void wam_caption_release_v1(void* p) {auto s=static_cast<Session*>(p);join(s);delete s;--sessions;}
@@ -207,10 +210,10 @@ int main(int argc,char**argv) {
    const auto ended=service.status();
    expect(ended.succeeded() && ended.engine==wam::CaptionEngine::Whisper && saved().find("Whisper")!=std::string::npos,what+" costs the captions: "+ended.error);
    expect(told==(where>2),what+" says what goes on");
-   // Another job runs while the old call is still stuck, and its late answer
-   // changes nothing.
+   // Another job runs while the old call is still stuck, with Whisper as long as
+   // that is so, and its late answer changes nothing.
    stuck=0;
-   expect(run(service,0).engine==wam::CaptionEngine::Apple && service.succeeded(),what+" keeps the next job from starting");
+   expect(run(service,0).engine==wam::CaptionEngine::Whisper && service.succeeded(),what+" keeps the next job from starting");
    const auto next=service.status();
    thaw=true;
    expect(soon([&]{return blocked==0;}),what+" never thawed");
@@ -218,6 +221,8 @@ int main(int argc,char**argv) {
    const auto after=service.status();
    expect(after.stage==next.stage && after.message==next.message && after.segments.size()==next.segments.size() && saved().find("late")==std::string::npos,
           what+" answers late, and is heard");
+   expect(soon([&]{return sessions==0;}),what+" is not let go when it thaws");
+   expect(run(service,0).engine==wam::CaptionEngine::Apple && service.succeeded(),what+" ends Apple Speech for good");
  }
  {
    // Without a Whisper to take over, the job says so and keeps what was there.
@@ -314,6 +319,24 @@ int main(int argc,char**argv) {
    expect(service.start(subtitles) && soon([&]{return silent->waiting==1;}),"the next job does not start");
    silent->answers=100;later(wam::kCaptionPatience+1s);
    expect(soon([&]{return service.finished();}) && service.succeeded() && complete && shown==30,"a second answer is not taken");
+ }
+ request.options.prefer_apple=true;
+ for(const bool thaws:{true,false}) {
+   // All is well but the end of the session: it takes longer than anybody waits.
+   // Closing leaves it behind; it is released after its one answer, or never.
+   slow_to_finish=true;thaw=false;
+   auto service=std::make_unique<wam::CaptionService>();
+   expect(run(*service,0).engine==wam::CaptionEngine::Apple && service->succeeded(),"a slow end is no matter for the captions");
+   std::thread time([&]{soon([&]{return blocked==1;});later(wam::kCancelPatience+1s);});
+   service.reset();
+   time.join();
+   expect(blocked==1 && sessions==1,"the session was not left behind");
+   slow_to_finish=false;
+   {wam::CaptionService service;expect(run(service,0).engine==wam::CaptionEngine::Whisper && service.succeeded(),"the next window has no captions");}
+   if(!thaws) break;  // It stays like this until the process ends.
+   thaw=true;
+   expect(soon([&]{return blocked==0 && sessions==0;}),"it is not released when it answers at last");
+   {wam::CaptionService service;expect(run(service,0).engine==wam::CaptionEngine::Apple && service.succeeded(),"and Apple Speech is back");}
  }
  wam::detail::captionWatchdogClockSkewMs=0;
  fs::remove_all(root);std::cout<<"caption consent, fallback, generation and cancellation checks passed\n";return failures==0?0:1;
