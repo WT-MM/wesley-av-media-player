@@ -9,6 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "messages.hpp"
@@ -23,5 +24,16 @@ template <class T> [[nodiscard]] std::optional<T> unpack(std::span<const std::ui
 // Open{source:{name:"a",local:true,folder:true},memory:-,resume:0,text:[]}
 template <class T> [[nodiscard]] std::string text(const T& value);
 template <class T> [[nodiscard]] std::optional<T> parse(std::string_view line);
+
+// Calls visit(name, field) for the fields of a record.
+template <class T, class F> void eachField(T& record, F&& visit) {
+  std::remove_const_t<T>::each([&](auto&&... parts) {
+    const auto pairs = [&]<class Name, class Member, class... Rest>(auto& self, Name name, Member member, Rest... rest) -> void {
+      visit(name, record.*member);
+      if constexpr (sizeof...(Rest) != 0) self(self, rest...);
+    };
+    if constexpr (sizeof...(parts) != 0) pairs(pairs, parts...);
+  });
+}
 
 }  // namespace app_core

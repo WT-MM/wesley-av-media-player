@@ -66,6 +66,7 @@ std::optional<Event> World::answer(std::uint64_t pick) {
   auto& lane = *due[pick % due.size()];
   Event event = std::move(lane.front());
   lane.pop_front();
+  if (const auto* failed = std::get_if<event::Failed>(&event.value); failed && now && now->number == failed->session) retire();
   return event;
 }
 
@@ -114,6 +115,7 @@ void World::begin(std::uint32_t entry, double at) {
   facts.height = 1080;
   facts.stored_width = facts.engine == Engine::Native ? 1440 : 0;
   facts.stored_height = facts.engine == Engine::Native ? 1080 : 0;
+  facts.audio_asked = now->settings.audio;
   facts.audio = playable(now->settings.audio);
   say(kEngine, event::Opened{now->number, entry, now->position, facts});
   if (facts.engine == Engine::Mpv) {
@@ -134,7 +136,8 @@ void World::take(const Effects& effects) {
         now->number = each.session;
         now->source = each.source;
         now->settings = each.settings;
-        const bool native = film(each.source.name).native && !chance(10);
+        now->device = each.settings.device;
+        const bool native = native_only || (film(each.source.name).native && !chance(10));
         now->facts.engine = native ? Engine::Native : Engine::Mpv;
         now->facts.live = now->facts.delays_audio = now->facts.deinterlaces = now->facts.repeats = !native;
         if (chance(6)) return say(kEngine, event::Failed{each.session, "cannot open"});
@@ -146,9 +149,10 @@ void World::take(const Effects& effects) {
         if constexpr (std::is_same_v<E, effect::Apply>) {
           const auto wanted = now->settings.audio;
           now->settings = each.settings;
+          if (now->facts.live) now->device = each.settings.device;
           if (now->facts.live && wanted != each.settings.audio) {
             now->facts.audio = playable(each.settings.audio);
-            say(kEngine, event::AudioIs{now->number, now->facts.audio});
+            say(kEngine, event::AudioIs{now->number, each.settings.audio, now->facts.audio});
           }
         }
         if constexpr (std::is_same_v<E, effect::Seek>) {
@@ -164,7 +168,14 @@ void World::take(const Effects& effects) {
           now->ended = false;
           say(kEngine, event::SeekDone{each.session, each.seek, now->position});
         }
-        if constexpr (std::is_same_v<E, effect::Preview>) say(kEngine, event::PreviewDone{each.session, each.seek});
+        if constexpr (std::is_same_v<E, effect::Preview>) {
+          if (now->facts.live) {  // mpv draws by going there
+            now->position = now->facts.duration > 0 ? std::min(each.to, now->facts.duration) : each.to;
+            now->ended = false;
+            say(kEngine, event::At{each.session, now->position, 0});
+          }
+          say(kEngine, event::PreviewDone{each.session, each.seek});
+        }
       }
       if constexpr (std::is_same_v<E, effect::SaveMemory>) memories[each.source] = each.memory;
       if constexpr (std::is_same_v<E, effect::SavePosition>) {
@@ -226,15 +237,16 @@ void World::play(double seconds) {
   if (over) now->position = duration;
   say(kEngine, event::At{now->number, now->position, over ? 0 : 0.04});
   if (!over) return;
-  if (now->entry < film(now->source.name).entries) return begin(now->entry + 1, 0);
+  if (!native_only && now->entry < film(now->source.name).entries) return begin(now->entry + 1, 0);
   if (now->facts.repeats && now->settings.repeat) { now->position = 0; return say(kEngine, event::At{now->number, 0, 0.04}); }
   now->ended = true;
   say(kEngine, event::Ended{now->number});
 }
 
 void World::takeOver() {
-  if (!now || !now->up || now->facts.engine == Engine::Mpv) return;
+  if (!now || !now->up || now->facts.engine == Engine::Mpv || native_only) return;
   now->facts.engine = Engine::Mpv;
+  now->device = now->settings.device;
   now->facts.live = now->facts.delays_audio = now->facts.deinterlaces = now->facts.repeats = true;
   // What was asked and not answered is forgotten (E8).
   std::erase_if(lanes_[kEngine], [](const Event& event) {

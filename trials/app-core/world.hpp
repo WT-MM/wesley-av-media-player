@@ -51,6 +51,7 @@ class World {
     std::uint64_t number{0};
     Source source;
     Settings settings;
+    Device device;  // that it plays on
     Facts facts;
     double position{0};
     std::uint32_t entry{1};
@@ -60,6 +61,7 @@ class World {
   std::map<std::string, Memory> memories;
   std::map<std::string, double> positions;
   bool kind{false};  // nothing fails, refuses or stays silent
+  bool native_only{false};
 
  private:
   enum Lane { kEngine, kStale, kDisk, kJobs, kLanes };

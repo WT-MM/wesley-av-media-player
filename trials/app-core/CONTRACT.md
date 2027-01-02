@@ -7,8 +7,9 @@ file, knows no clock, and talks to no engine; others do that and report back.
 
 `trials/RULES.md` says how an arm is written. Its rule 3 (no allocation) does not
 hold here; rules 1 and 2 (one owner, no sharing) do. `schema.py` lists every
-message with its fields, `app_core.h` is the interface. Where this text and the
-harness disagree, report it; do not guess.
+message with its fields, `app_core.h` is the interface, `examples.cpp` has a scene
+or more for every rule, under its number. Where this text and the harness disagree,
+report it; do not guess.
 
 **Outside**, so not asked for: finding the subtitle line for a time, drawing
 subtitle pictures, screenshots, Media Info, the sentences shown to people (the
@@ -51,16 +52,19 @@ negative or huge; an event whose number makes no sense changes nothing.
   `Failed`, or in the worst case never.
 - E3 `Seek` and `Step` are answered by one `SeekDone` or `SeekFailed` with their
   number, unless a newer one takes their place; then the old answer may be missing
-  or still come. `Step` starts from where the last seek lands.
+  or still come. Each says where the engine is now. An engine that cannot go exactly
+  there goes as near as it can. `Step` starts from where the last seek lands.
 - E4 `At` says where playback is, and for how long the picture on screen goes on
   (`left`, 0 unknown). Until a seek is answered it may still be the old place.
-- E5 `Preview` is answered by one `PreviewDone`, drawn or not.
+- E5 `Preview` is answered by one `PreviewDone`, drawn or not. An engine that has to
+  go there to draw says so with `At`.
 - E6 `Ended` comes once each time playback runs to the end. The last picture
   stays, and only a seek gets anything moving again.
 - E7 `Apply` carries all settings; the engine works out what changed and ignores
   what it cannot do. An engine with `live` in its facts takes a new audio track or
-  device that way, and says with `AudioIs` which track plays afterwards. The other
-  kind takes them only from an `OpenSession`.
+  device that way, and says with `AudioIs` which track plays afterwards, and which
+  wish (`asked`, as in the settings) that answers. In the facts `audio_asked` says the
+  same for `audio`. The other kind takes them only from an `OpenSession`.
 - E8 The other engine may take a file over in the middle: a second `Opened` with
   the same session and the same `entry`. It has the last settings. A seek, step or
   preview that was not answered is forgotten.
@@ -102,13 +106,13 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
    place. A, then B, then A again during an opening with A opens nothing. [57774360
    c64a1da1 2026f102]
 7. A re-opening keeps everything of the file: position, size, duration, loop,
-   tracks, edit, whether it wants to play. [2026f102 5dd124b3]
+   tracks, edit, whether it wants to play, whether it has ended. [2026f102 5dd124b3]
 8. `Failed` empties the window and tells `OpenFailed`. The queue keeps its place.
    [B039, ui_failed, ui_queue]
 9. A takeover (E8) keeps everything of the file but its facts. A seek that was
    waiting is sent again. [f293bde2 65c35047 013f8569 1ab2abc0]
-10. A new entry of a playlist (E9) replaces the facts and starts where it says. Loop
-    and edit go, tracks are forgotten until `Listed`, subtitles that were chosen off
+10. A new entry of a playlist (E9) replaces the facts and starts where it says. A drag
+    ends, a waiting seek is forgotten, loop and edit go, tracks are forgotten until `Listed`, subtitles that were chosen off
     stay off, any other choice of a track becomes automatic. [ui_playlisttitle]
 11. `Close` stops the session and empties the window. Queue, levels and a job that
     does not need the file stay. Without a file it does nothing.
@@ -122,27 +126,31 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 15. Play at the end starts over: from the loop's start if the loop would take
     playback back from here (rule 31), else from 0. "At the end" is: ended, or
     within max(0.05 s, `left`) of it. If the file does not want to play and `last` is
-    known and at most 0.25 s before the end, `last` counts as the end here. Not while
-    a seek is waiting. [B086, fix/jan-end, native_play_seek_test]
+    known and at most 0.25 s before the end, `last` counts as the end here. Before
+    `Opened`, and while a seek is waiting or a drag is on, only "ended" counts. [B086,
+    fix/jan-end, native_play_seek_test]
 16. Without a file, a command about one does nothing.
 
 **Seeking**
 
 17. A target is brought into [0, end]. The newest seek or step wins; only its own
-    answer counts. [B020 B328 B330]
+    answer ends the wait. [B020 B328 B330]
 18. `Skip` counts from here, so two quick ones add up. [ui_skip]
-19. If the newest seek fails, here is again what the engine last said.
+19. If the newest seek fails, here is again what the engine last said, be it in the
+    answer to an older one.
 20. Here is: the drag's target, else the waiting seek's, else, while opening, where
     it will start, else what the engine last said. A waiting step does not move it.
 21. `Step` while playing only pauses. Otherwise it is sent, also at the end, and takes
     the place of a waiting seek. While opening it only pauses. [B034]
-22. The first `Drag` begins a drag. One `Preview` is out at a time; when it is answered
+22. The first `Drag` begins a drag. One `Preview` is out at a time, also from one drag
+    to the next; when it is answered
     and the drag has moved on since, the newest target goes out. [B252,
     bug_properties_controller]
 23. `DragEnd` with a place seeks there; without one, here is where the engine is.
     Without a drag it does nothing: the file may have changed under it. [B046]
 24. Any seek, skip, step or chapter ends a drag.
-25. During an opening a drag moves the start; previews wait for `Opened`.
+25. During an opening a drag shows where it is, and moves the start only when it is let
+    go. If the file opens before that, the drag goes on and asks for its picture.
 26. `NextChapter` is the first that starts more than 0.05 s after here.
     `PreviousChapter` is the one here if here is more than 2 s after its start, else
     the one before it, at least the first. Each, and `GoChapter`, seeks to its start
@@ -154,8 +162,8 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 27. `Ended` counts unless a seek is waiting or a drag is on. If the file wants to
     play, the first of these that fits happens, in the same answer: the loop takes it
     back (31); the queue repeats this entry, `Seek` to 0; the queue goes on (44) and has
-    a next entry, `OpenEntry`; else it stops: ended, and not wanting to play. [B261
-    B327 ui_abloop ui_repeat ui_queue]
+    a next entry, `OpenEntry`; else nothing. In the last two cases the file has ended,
+    and does not want to play. [B261 B327 ui_abloop ui_repeat ui_queue]
 28. A loop has only a start, or both ends at least 0.1 s apart. `LoopKey` here: with no
     loop it sets the start; with a start, the end (swapped if it is before); with both,
     none is left. Too close: nothing changes, `TooShort`.
@@ -220,8 +228,10 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
     c. If the engine plays another track than the chosen one it was opened with or given,
        `AudioRefused` is told and what plays becomes the choice. If it plays it, and
        something else did before, `AudioNow`. An automatic wish that is refused is
-       dropped in silence. Neither is tried again. [05350771 ui_trackmatrix]
-    d. Of two choices the later wins, also while the first is on its way.
+       dropped in silence. Neither is tried again. Only an answer to what was asked last
+       (E7) can be a refusal; an older one just tells what plays. [05350771 ui_trackmatrix]
+    d. Of two choices the later wins, also while the first is on its way. Choosing a track
+       that is not listed changes nothing.
     e. `TextDelay` into [-60, 60], to the millisecond. `AudioDelay` into [-10, 10], to the
        millisecond, and always 0 on an engine without `delays_audio`.
     f. `text` in the settings is the track that is shown.
@@ -263,7 +273,8 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 **Memory and position**
 
 53. Only for local files. A person's change of audio, subtitles, delays, loop, volume, mute
-    excepted, rate, rotation or flip sends `SaveMemory` with all of it in the same answer. What
+    excepted, rate, rotation or flip sends `SaveMemory` with all of it in the same answer, if
+    it changed any of it. What
     is automatic is not stored as a choice, and putting remembered things back saves nothing.
     [81869677 cb0c5934 ui_filememory]
 54. Volume, rate and rotation are always in the record. `Open` puts each back only if its
@@ -332,6 +343,17 @@ Decided by the owner on 2027-01-01. The harness judges today's code with these n
 | TrackIds | tracks are known by their place | rule 55 |
 | Playlists | the end of each entry is the end of the file | E9 |
 | StaysMuted | lowering the maximum volume unmutes | rule 35 |
+| Small | see below | the rules |
+
+Small ones, which nobody had to decide. Today: a file that is opened again at its end
+is no longer "ended"; `ToggleText` without a file says that the file has no subtitles; a
+remembered loop is told at the first position after 0, not with `Opened`; closed captions
+are listed after files that came before them; a change of `captions_for_deaf` counts from
+the next file on; deinterlacing can be set on an engine that cannot (its menu item is off); Repeat All
+over one file is not handed to the engine, so mpv leaves a gap.
+
+Judged this way today's controllers fail one scene, and that is a bug of theirs: Play,
+pressed while a file that had ended is being opened again (rule 15).
 
 ## Inputs
 
@@ -341,6 +363,8 @@ never answer. Events in any order; answers nobody asked for, for files long gone
 
 ## Budgets
 
-In release, measured by `cost`: an `At` that changes nothing, with 40 tracks and a queue of 5,000, at
-most 200 ns and no allocation. Any other event without a list at most 5 us. Memory follows the lists;
-nothing grows with time or with the number of events.
+In release, measured by `cost` through the seam: an `At` that changes nothing, with 40
+tracks and a queue of 5,000, at most 200 ns more than an event that does nothing, and no
+allocation more. Any other event without a list at most 5 us. Memory follows the lists;
+nothing grows with time or with the number of events. Speed is not what this is for:
+today's controllers take about 1.4 us for an `At`, 60 times a second at most.

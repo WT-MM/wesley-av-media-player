@@ -40,6 +40,7 @@ Arm::Arm(const std::string& path) : library_(path) {
   find(send, "app_core_send");
   find(show, "app_core_show");
   find(free, "app_core_free");
+  calls = reinterpret_cast<decltype(calls)>(library_.symbol("app_core_calls"));
 }
 
 Core::Core(const Arm& arm, bool watched) : arm_(arm), watched_(watched), core_(arm.make()), buffer_(1 << 21) {
@@ -67,7 +68,7 @@ const Effects& Core::send(const Event& event) {
   auto view = length > 0 ? unpack<View>(std::span(buffer_).first(static_cast<std::size_t>(length - 1))) : std::nullopt;
   if (view) view_ = std::move(*view);
   else fail("show returned " + std::to_string(length));
-  note(event);
+  note(event, before);
   if (watched_ && broken.empty()) judge(event, told_before);
   if (watched_ && broken.empty()) fail(wrongStep(event, before, view_, said_, told_before, dragging_before));
   if (!broken.empty() && broken.find('\n') == std::string::npos && !broken.ends_with(';')) {
@@ -77,11 +78,12 @@ const Effects& Core::send(const Event& event) {
 }
 
 // What the world knows from listening: sessions, answers that are due, drags.
-void Core::note(const Event& event) {
+void Core::note(const Event& event, const View& before) {
   const auto ours = [&](std::uint64_t session) { return told_ && told_->session == session; };
   std::visit([&]<class E>(const E& each) {
     if constexpr (std::is_same_v<E, event::Opened>) {
-      if (!ours(each.session) || (told_->opened && each.entry < told_->entry)) return;
+      if (!ours(each.session)) return;
+      if (told_->entry < each.entry && told_->entry != 0) dragging_ = false;
       told_->opened = true;
       told_->facts = each.facts;
       told_->entry = each.entry;
@@ -103,14 +105,26 @@ void Core::note(const Event& event) {
     } else if constexpr (std::is_same_v<E, event::Skip>) {
       if (std::isfinite(each.by)) dragging_ = false;
     }
+    // A session that has not opened is not told of a seek, and only the place shows it.
+    if constexpr (std::is_same_v<E, event::Jump>) {
+      if (before.file && each.index == before.current && each.index < before.queue.size()) dragging_ = false;
+    } else if constexpr (std::is_same_v<E, event::Previous>) {
+      if (before.file && before.file->position > 3) dragging_ = false;
+    }
   }, event.value);
+  for (const Effect& effect : said_)
+    if (const auto* tell = std::get_if<effect::Tell>(&effect.value)) {
+      const auto* loop = std::get_if<message::Loop>(&tell->message.value);
+      if (std::holds_alternative<message::Chapter>(tell->message.value)) dragging_ = false;
+      if (loop && loop->change == LoopChange::Set && before.file && view_.file && before.file->position != view_.file->position) dragging_ = false;
+    }
   for (const Effect& effect : said_) {
     std::visit([&]<class E>(const E& each) {
       if constexpr (std::is_same_v<E, effect::StopSession>) told_.reset();
       if constexpr (std::is_same_v<E, effect::OpenSession>)
         told_ = Told{each.session, each.source, each.at, each.settings, each.settings, false, {}, 0, 0, 0};
       if constexpr (std::is_same_v<E, effect::Seek> || std::is_same_v<E, effect::Step>) {
-        dragging_ = false;
+        if (!std::holds_alternative<event::Opened>(event.value)) dragging_ = false;
         if (told_) told_->seek = each.seek;
       }
       if constexpr (std::is_same_v<E, effect::Preview>) if (told_) told_->preview = each.seek;
@@ -166,6 +180,25 @@ void Core::judge(const Event& event, const std::optional<Told>& before) {
   if (!view_.file) return;
   const Shown& file = *view_.file;
   const Settings& now = told_->settings;
+  std::optional<std::uint32_t> chapter;
+  for (std::size_t i = 0; i != file.chapters.size(); ++i) if (file.chapters[i] <= file.position + 0.05) chapter = static_cast<std::uint32_t>(i);
+  if (file.chapter != chapter) return fail("26: another chapter is here");
+  const bool upright = file.picture.turns == 0 && !file.picture.flip_h && !file.picture.flip_v;
+  const bool copies = view_.format == Format::MkvCopy && file.edit_speed == 1 && file.crop == Crop{0, 0, 1, 1} && upright;
+  if (file.copies != copies) return fail("59: copies");
+  std::optional<Why> obstacle;
+  if (told_->opened && (view_.format == Format::Mp4H264 || (view_.format == Format::MkvCopy && !copies))) {
+    const Facts& facts = told_->facts;
+    double sides[] = {static_cast<double>(facts.stored_width), static_cast<double>(facts.stored_height)};
+    std::uint32_t turns = facts.turns + file.picture.turns;
+    if (facts.stored_width == 0 || facts.stored_height == 0) sides[0] = facts.width, sides[1] = facts.height, turns = file.picture.turns;
+    const auto even = [](double side) { return static_cast<std::uint32_t>(side / 2) * 2; };
+    const std::uint32_t width = even(sides[turns % 2] * file.crop.width), height = even(sides[1 - turns % 2] * file.crop.height);
+    if (width > 4096 || height > 4096) obstacle = why::TooLarge{width, height, 4096};
+  }
+  const double out = file.edit_to.value_or(file.duration);
+  if ((file.duration > 0 || file.edit_to) && out - file.edit_from <= 0.001) obstacle = why::EmptySelection{};
+  if (told_->opened && file.obstacle != obstacle) return fail("59: what stands in the way of an export");
   if ((file.phase == Phase::Ready) != told_->opened) return fail("words: the phase is not that of the session");
   if (!std::isfinite(file.position) || file.position < 0 || (file.duration > 0 && file.position > file.duration + 1e-6))
     return fail("17, 20: the position is outside the file");

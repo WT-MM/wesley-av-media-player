@@ -116,7 +116,7 @@ struct Step {
 
   void played(bool play, const char* rule) {
     may = kPlay;
-    if (effect<effect::Seek>()) may |= kPosition;
+    if (effect<effect::Seek>() || (!ready() && was()->ended)) may |= kPosition;
     need(is() && is()->playing == play, rule);
   }
   void on(const event::Play&) { if (file()) { played(true, "12: Play does not show at once"); replay(); } }
@@ -124,7 +124,7 @@ struct Step {
   void on(const event::Toggle&) { if (file()) { played(!was()->playing, "12: Toggle does not turn round what is shown"); if (!was()->playing) replay(); } }
   // Rule 15, as far as the view tells. `left` and `last` are for the examples.
   void replay() {
-    if (was()->ended) need(effect<effect::Seek>(), "15: Play after the end does not start over");
+    if (was()->ended) need(ready() ? effect<effect::Seek>() != nullptr : was()->position == 0 || is()->position < was()->position, "15: Play after the end does not start over");
     else if (was()->duration > 0 && was()->position < was()->duration - 5) need(!effect<effect::Seek>(), "15: Play in the middle seeks");
   }
 
@@ -260,12 +260,13 @@ struct Step {
     const auto* both = std::get_if<loop::Between>(&is()->loop.value);
     if (both) need(both->a >= 0 && both->b - both->a >= 0.1 - 1e-9, "28: a loop shorter than 0.1 s");
     const bool fresh = is()->loop != was()->loop;
-    if (both && fresh) {
+    const auto* said_so = effect<effect::Tell>();
+    const auto* change = said_so ? std::get_if<message::Loop>(&said_so->message.value) : nullptr;
+    if (both && change && change->change == LoopChange::Set) {
       if (was()->position < both->a || was()->position >= both->b) { may |= kPosition; need(near(is()->position, both->a), "30: the new loop does not play"); }
       else need(near(is()->position, was()->position), "30: a loop around here moves here");
     }
-    const auto* tell = effect<effect::Tell>();
-    need(!fresh || tell, "30: does not say what it did");
+    need(!fresh || change, "30: does not say what it did");
   }
   void on(const event::LoopKey&) {
     if (!file()) return;
@@ -340,6 +341,7 @@ struct Step {
   }
   void on(const event::Device& e) {
     may = kPhase;
+    if (ready()) need((effect<effect::OpenSession>() != nullptr) == (!told->facts.live && e.device != told->settings.device), "6: opened again for a device without need, or not at all");
     if (effect<effect::OpenSession>()) { kept(); need(effect<effect::OpenSession>()->settings.device == e.device, "6: opened again on another device"); }
   }
 
@@ -374,7 +376,6 @@ struct Step {
   }
   void on(const event::Opened& e) {
     if (!current(e.session)) return;
-    if (told->opened && e.entry < told->entry) return;
     may = kFacts | kPhase | kPosition | kPicture | kAudio | kLanguage | kDelays | kText;
     need(is()->duration == std::max(0.0, e.facts.duration) || !std::isfinite(e.facts.duration), "7: the duration is not the one reported");
     need(is()->playing == was()->playing || (told->opened && e.entry > told->entry), "13: opening changes what is shown as playing");
@@ -382,7 +383,11 @@ struct Step {
       may |= kLoop | kEdit | kChapters | kPlay;
       need(std::holds_alternative<loop::None>(is()->loop.value) && is()->edit_from == 0 && !is()->edit_to, "10: a new entry keeps the loop or the edit");
     }
-    if (effect<effect::OpenSession>()) may |= kPhase;
+    if (!told->opened) {
+      const double length = is()->duration, asked = was()->position;
+      const bool over = was()->phase == Phase::Opening && asked >= 5 && asked == told->at && length > 0 && asked > length - 5;
+      need(near(is()->position, over && !dragging ? 0 : length > 0 ? std::min(asked, length) : asked), "4, 5: a seek while opening is lost, or a place at the end is kept");
+    }
   }
   void on(const event::Listed& e) { if (current(e.session)) may = kAudio | kText | kChapters | kPhase | kLanguage; }
   void on(const event::AudioIs& e) { if (current(e.session) && told->opened) { may = kAudio | kLanguage; need(is()->audio == e.id, "43c: shows another audio track than plays"); } }
@@ -392,6 +397,12 @@ struct Step {
     may = kPosition;
     if (told->seek != 0 || dragging) return need(near(is()->position, was()->position) && said.empty(), "17, 20: a report moves here during a seek or drag");
     const auto* back = effect<effect::Seek>();
+    if (const auto* loop = std::get_if<loop::Between>(&was()->loop.value)) {
+      const double step = e.seconds - was()->position;
+      const bool round = was()->playing && was()->position >= loop->a && was()->position < loop->b && e.seconds >= loop->b && step <= std::max(1.0, before.rate) &&
+                         !(was()->duration > 0 && loop->b >= was()->duration - 0.05);
+      need((back != nullptr) == round, "31: playback leaves a loop, or is taken back into one");
+    }
     if (!back) return need(near(is()->position, inside(e.seconds)), "20: here is not what the engine says");
     const auto* both = std::get_if<loop::Between>(&was()->loop.value);
     need(both && near(back->to, both->a) && was()->position < both->b && e.seconds >= both->b && was()->playing, "31: a report seeks without a loop that ends");
@@ -399,9 +410,9 @@ struct Step {
   }
   void on(const event::SeekDone& e) {
     if (!current(e.session)) return;
-    if (told->seek != e.seek || e.seek == 0) return need(said.empty(), "17: the answer to an older seek counts");
+    if (told->seek != 0 && told->seek != e.seek) return need(said.empty(), "17: the answer to an older seek counts");
     may = kPosition;
-    if (std::isfinite(e.seconds) && !dragging) need(near(is()->position, inside(e.seconds)), "20: here is not where the seek landed");
+    if (std::isfinite(e.seconds) && !dragging && told->opened) need(near(is()->position, inside(e.seconds)), "20: here is not where the seek landed");
   }
   void on(const event::SeekFailed& e) { if (current(e.session) && told->seek == e.seek && e.seek != 0) may = kPosition; else need(said.empty(), "17: the answer to an older seek counts"); }
   void on(const event::PreviewDone& e) {
@@ -413,7 +424,11 @@ struct Step {
     if (told->seek != 0 || dragging) return need(said.empty(), "27: an end during a seek or drag counts");
     may = kPlay | kPosition | kQueue;
     if (!was()->playing) return need(!is()->playing && !effect<effect::Seek>() && !effect<effect::OpenEntry>(), "27: a paused file goes on at the end");
-    need(!is()->playing || effect<effect::Seek>() || effect<effect::OpenEntry>(), "27: still playing after the end");
+    need(!is()->playing || effect<effect::Seek>(), "27: still playing after the end");
+    if (const auto* loop = std::get_if<loop::Between>(&was()->loop.value); loop && was()->position >= loop->a &&
+                                                                            (was()->position < loop->b || (was()->duration > 0 && loop->b >= was()->duration - 0.05)))
+      need(effect<effect::Seek>() && near(effect<effect::Seek>()->to, loop->a), "27, 31: the end does not go back to the loop");
+    else if (after.repeat == Repeat::One) need(effect<effect::Seek>() && effect<effect::Seek>()->to == 0, "27: the file does not repeat");
     need(is()->playing || is()->ended, "27: stopped but not ended");
   }
   void on(const event::Failed& e) {

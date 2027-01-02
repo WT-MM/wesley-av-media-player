@@ -20,16 +20,6 @@ template <class T> struct MaybeOf<std::optional<T>> : std::true_type {};
 template <class T> concept Choice = requires { typename T::Value; T::kNames; };
 template <class T> concept Record = requires { T::each([](auto&&...) {}); };
 
-template <class T, class F> void eachField(T& record, F&& visit) {
-  std::remove_const_t<T>::each([&](auto&&... parts) {
-    const auto pairs = [&]<class Name, class Member, class... Rest>(auto& self, Name name, Member member, Rest... rest) -> void {
-      visit(name, record.*member);
-      if constexpr (sizeof...(Rest) != 0) self(self, rest...);
-    };
-    if constexpr (sizeof...(parts) != 0) pairs(pairs, parts...);
-  });
-}
-
 template <class T, class F> void choose(T& choice, std::size_t index, F&& visit) {
   [&]<std::size_t... I>(std::index_sequence<I...>) {
     ((I == index ? visit(choice.value.template emplace<I>()) : void()), ...);
@@ -269,6 +259,7 @@ template std::string text(const Effects&);
 template std::string text(const View&);
 template std::string text(const Settings&);
 template std::optional<Event> parse(std::string_view);
+template std::optional<Effect> parse(std::string_view);
 template std::optional<View> parse(std::string_view);
 
 }  // namespace app_core
