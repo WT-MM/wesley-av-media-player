@@ -16,10 +16,10 @@ A fact lives in the struct that dies when the fact does. To drop or replace the 
 
 | Struct | Dies with | Holds |
 |---|---|---|
-| `Window` | the window | numbers, levels, device, format, prefs, `Queue`, the panel's `Asked`, `Session` |
-| `File` (linear) | `Open`, `Close`, `Failed`, all through `leave`; a new entry of a playlist keeps five named fields, all else is fresh | source, delays, picture, facts, `Motion`, loop, `Edit`, `Choices`, `Kept` |
+| `Window` | the window | numbers, levels, device, format, prefs, `Queue`, the panel's `Asked`, whether the engine still has a session |
+| `File` (linear) | `Open`, `Close`, `Failed`, all through `leave`; a new entry of a playlist keeps five named fields, all else is fresh | source, `Session`, delays, picture, facts, `Motion`, loop, `Edit`, `Choices`, `Kept` |
 | `Kept` | the name: the same file opened again gets it | what was read, added and made, languages heard |
-| `Session` | the next `OpenSession`, `Close`, `Failed` | its number, where it was told to start, the settings it was told, `Live` |
+| `Session` | its file, or the next `OpenSession` | its number, where it was told to start, the settings it was told, `Live` |
 | `Live` | another engine taking over (E8) | which move and drag it was given, the preview it owes, the audio wish it answered |
 | `Job` (linear) | `JobEnded` | number, source, tracks it promised, tracks of a file that was left, questions asked |
 
@@ -72,6 +72,9 @@ enum  Asked   { Export { order }, Captions { order } }  the order is made when i
    into a key and back; it is a key now. The fresh start of an entry named what goes; now it names what stays.
 4. **Recordings of the app**: an end may come while a seek waits, and count when that fails. Like the refusal it left the
    report's handler: `Stand` is what the engine did, and `count_end` asks after every event whether it counts now.
+
+5. **The other C++ version** showed that after an `Open` the old session was taken for the new file's. The session stood in
+   `Window` and held the number of its file; nobody had to look at it. It lives in the file now: a new file has none.
 
 Twice the same lesson: what depends on two reports does not belong to either. It belongs to `conclude`.
 

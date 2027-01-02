@@ -76,7 +76,7 @@ class WindowCore {
   [[nodiscard]] std::optional<Record> record() const;
   void conclude(const std::optional<Record>& before, News& news);
   [[nodiscard]] Settings wanted(const File& file) const;
-  [[nodiscard]] bool cannot(const File& file, const Settings& wanted) const;
+
   void settle(std::vector<Effect>& out);
 
   [[nodiscard]] std::optional<TrackKey> shown(const File& file) const { return file.tracks.shown(prefs_.captions_for_deaf); }
@@ -90,8 +90,8 @@ class WindowCore {
   Prefs prefs_{AtEnd::Stop, true, 2, false, false, false, false, "", false};
   Queue queue_;
   std::variant<std::monostate, ExportOrder, CaptionOrder> asked_;  // what the panel is open for
-  std::optional<Session> session_;  // there is one whenever there is a file, but for the length of an event
   Held<File> file_;
+  bool engine_has_one_{false};  // a session that nobody has stopped
   Held<Job> job_;
 };
 

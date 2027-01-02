@@ -3,8 +3,6 @@ namespace core
 
 pub struct Session {
     number: u64
-    /// Of the file it was opened for.
-    file: u64
     /// Where its `OpenSession` said to start.
     start: Place
     told: Settings
@@ -23,27 +21,26 @@ fn File.wanted(f: File, w: Window) -> Settings {
     }
 }
 
-/// Whether what is wanted takes another session: for another file, or because
-/// this engine takes a track or a device only when it opens.
+/// Whether what is wanted takes another session: this engine takes a track or a device only when it opens.
 fn Session.cannot(s: Session, f: File, wanted: Settings) -> bool {
-    if s.file != f.number { return true }
-    let .Some(facts) = f.facts else { return false }
-    if s.live.is_none() || facts.live { return false }
+    if s.live.is_none() || f.known().live { return false }
     wanted.device != s.told.device || wanted.audio.is_some() && wanted.audio != s.told.audio && wanted.audio != f.tracks.plays
 }
 
 /// Brings the engine to what is wished. Nothing else talks to it, and every event ends
 /// here, so what changed is sent, whatever changed it, once and in this order.
 pub fn settle(mut w: Window, mut file: Option<File>, mut out: Vec<Effect>) {
-    let session = w.session.take()
     match move file {
         .None => {
             file = .None
-            if session.is_some() { out.push(.StopSession) }
+            if w.engine_has_one { out.push(.StopSession) }
+            w.engine_has_one = false
         }
         .Some(f) => {
             let wanted = f.wanted(w)
-            w.session = .Some(serve(move session, mut f, move wanted, mut w.ids, mut out))
+            let session = f.session.take()
+            f.session = .Some(serve(move session, mut f, move wanted, mut w.ids, mut out))
+            w.engine_has_one = true
             if f.text(w.prefs) is .Some(shown) { f.tracks.last_shown = .Some(move shown) }
             file = .Some(f)
         }
@@ -73,5 +70,5 @@ fn open(mut f: File, move wanted: Settings, mut ids: Numbers, mut out: Vec<Effec
     let start = f.motion.rest()
     f.motion.go = .Some(Go { to: start, step: .None, wish: ids.next() })
     out.push(.OpenSession { session: number, source: f.source.clone(), at: start, settings: wanted.clone() })
-    Session { number, file: f.number, start, told: wanted, live: .None }
+    Session { number, start, told: wanted, live: .None }
 }

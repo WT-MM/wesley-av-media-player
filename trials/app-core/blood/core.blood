@@ -11,7 +11,8 @@ pub struct Window {
     prefs: Prefs
     queue: Queue
     asked: Option<Asked>
-    session: Option<Session>
+    /// A session that nobody has stopped.
+    engine_has_one: bool
 }
 
 /// Linear, for a file and a job do not just vanish.
@@ -25,7 +26,7 @@ pub fn Core.new() -> Core {
     Core {
         w: Window {
             ids: Numbers { last: 0 }, volume: 1.0, muted: false, rate: 1.0, device: Device { id: 0, pinned: false, name: "auto" }, format: .Mp4H264,
-            prefs, queue: Queue.new(), asked: .None, session: .None,
+            prefs, queue: Queue.new(), asked: .None, engine_has_one: false,
         },
         file: .None, job: .None,
     }
@@ -54,8 +55,8 @@ fn Event.job(e: Event) -> Option<u64> {
     }
 }
 /// A session or a job that is over has no more to say (rules 2 and 67).
-fn Event.is_late(e: Event, w: Window, job: Option<Job>) -> bool {
-    if e.session() is .Some(n) { return !(w.session is .Some(s) && s.number == n) }
+fn Event.is_late(e: Event, file: Option<File>, job: Option<Job>) -> bool {
+    if e.session() is .Some(n) { return !(file is .Some(f) && f.session is .Some(s) && s.number == n) }
     if e.job() is .Some(n) { return !(job is .Some(j) && j.number == n) }
     false
 }
@@ -64,7 +65,7 @@ fn Event.is_late(e: Event, w: Window, job: Option<Job>) -> bool {
 /// saved if it changed, and the engine is told the difference.
 pub fn Core.update(move c: Core, move e: Event, mut out: Vec<Effect>) -> Core {
     let Core { w, file, job } = move c
-    if e.is_late(w, job) { return Core { w, file, job } }
+    if e.is_late(file, job) { return Core { w, file, job } }
     let news = core.news.News.new()
     if e is .At { .. } {
         // The one that comes all the time changes no wish, unless a loop turns.
@@ -100,8 +101,10 @@ fn conclude(mut w: Window, mut file: Option<File>, before: Option<Record>, mut n
         .None => { file = .None }
         .Some(f) => {
             f.count_end(mut w.queue, w.prefs.at_end, mut w.ids, mut news)
-            // After `Open` the session is still the one of the file before.
-            if w.session is .Some(s) && s.file == f.number && s.live is .Some(live) { f.weigh_audio(live.audio, mut news) }
+            if f.session is .Some(s) && s.live is .Some(live) {
+                let answered = live.audio
+                f.weigh_audio(answered, mut news)
+            }
             let now = f.record(w)
             if before is .Some(old) && old.begun == now.begun && old.memory != now.memory && f.source.local { news.save_memory(f.source.name, now.memory.clone()) }
             file = .Some(f)
@@ -111,18 +114,19 @@ fn conclude(mut w: Window, mut file: Option<File>, before: Option<Record>, mut n
 
 /// What the engine says. Answers whether it may have changed a wish.
 fn report(mut w: Window, mut file: Option<File>, mut job: Option<Job>, move e: Event, mut news: core.news.News) -> bool {
-    let .Some(s) = w.session.take() else { return false }
     let changed = false
     match move file {
         .None => { file = .None }
         .Some(f) => {
-            let begun = f.begun
-            changed = f.hears(mut s, move e, mut w, mut news)
-            if f.begun != begun { let_go(mut job, f.source.name, mut f.kept, true, mut news) }
+            if f.session.take() is .Some(s) {
+                let begun = f.begun
+                changed = f.hears(mut s, move e, mut w, mut news)
+                if f.begun != begun { let_go(mut job, f.source.name, mut f.kept, true, mut news) }
+                f.session = .Some(move s)
+            }
             file = .Some(f)
         }
     }
-    w.session = .Some(s)
     changed
 }
 fn File.hears(mut f: File, mut s: Session, move e: Event, mut w: Window, mut news: core.news.News) -> bool {
@@ -173,7 +177,7 @@ fn on(mut w: Window, mut file: Option<File>, mut job: Option<Job>, move e: Event
                 news.tell(.OpenFailed { source, reason })
             }
             file = .None
-            w.session = .None
+            w.engine_has_one = false
         }
         .ExportTo(path) => export_to(mut w.asked, mut job, move path, mut w.ids, mut news)?
         .CaptionsTo(path) => captions_to(mut w.asked, mut job, move path, mut w.ids, mut news)?
@@ -248,7 +252,7 @@ fn File.choose_text(mut f: File, move key: Option<TrackKey>, mut job: Option<Job
 
 /// Events about the file that is there.
 fn File.on(mut f: File, mut w: Window, mut job: Option<Job>, move e: Event, mut news: core.news.News) fails { Why } {
-    let ready = if w.session is .Some(s) { s.live.is_some() } else { false }
+
     match move e {
         .Checkpoint => f.save_position(mut news)
         .Play => f.play(mut w.ids)
@@ -256,7 +260,7 @@ fn File.on(mut f: File, mut w: Window, mut job: Option<Job>, move e: Event, mut 
         .Toggle => { if f.motion.play is .On { f.motion.pause() } else { f.play(mut w.ids) } }
         .Seek(to) => { if place(to) is .Some(p) { f.seek(p, mut w.ids) } }
         .Skip(by) => { if place(f.here() + by) is .Some(p) { f.seek(p, mut w.ids) } }
-        .Step(direction) => f.step(direction, ready, mut w.ids)
+        .Step(direction) => f.step(direction, mut w.ids)
         .Drag(to) => { if place(to) is .Some(p) { f.motion.drag_to(p.within(f.end()), mut w.ids) } }
         .DragEnd(to) => f.drag_end(to, mut w.ids)
         .GoChapter(index) => f.go_chapter(.Some(index.to_u64()), mut w.ids, mut news)

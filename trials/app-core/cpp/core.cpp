@@ -25,7 +25,7 @@ void refuse(News& news, const Why& why) { news.tell(message::Refused{why}); }
 
 // A session or a job that is over has no more to say (rules 2 and 67).
 template <class E> bool WindowCore::isLate(const E& e) const {
-  if constexpr (requires { e.session; }) return !session_ || session_->number != e.session;
+  if constexpr (requires { e.session; }) return !file_ || !file_->session || file_->session->number != e.session;
   else if constexpr (requires { e.job; }) return !job_ || job_->number != e.job;
   else return false;
 }
@@ -54,7 +54,7 @@ auto WindowCore::commands(File& file, News& news) {
       [&](const event::Toggle&) { if (file.motion.isOn()) file.motion.pause(); else file.play(numbers_); },
       [&](const event::Seek& e) { if (const auto to = Place::from(e.to)) file.seek(*to, numbers_); },
       [&](const event::Skip& e) { if (const auto to = Place::from(file.here() + e.by)) file.seek(*to, numbers_); },
-      [&](const event::Step& e) { file.step(e.direction, session_->live.has_value(), numbers_); },
+      [&](const event::Step& e) { file.step(e.direction, numbers_); },
       [&](const event::Drag& e) { if (const auto to = Place::from(e.to)) file.motion.dragTo(to->within(file.end()), numbers_); },
       [&](const event::DragEnd& e) { file.dragEnd(e.to, numbers_); },
       [&](const event::GoChapter& e) { file.goChapter(e.index, numbers_, news); },
@@ -119,12 +119,12 @@ auto WindowCore::others(News& news) {
       [&](const event::Failed& e) {
         const std::string source = file_->source.name;
         static_cast<void>(leave(true, news));
-        session_.reset();
+        engine_has_one_ = false;
         news.tell(message::OpenFailed{source, e.reason});
       },
       [&](const event::Opened& e) {
         const std::uint64_t begun = file_->begun;
-        file_->opened(*session_, e, rate_, numbers_, news);
+        file_->opened(e, rate_, numbers_, news);
         if (file_->begun != begun) letGo(*file_, true, news);
       },
       [](const event::At&) {},  // see `update`
@@ -200,13 +200,13 @@ std::vector<Effect> WindowCore::update(const Event& event) {
   if (std::visit([&](const auto& e) { return isLate(e); }, event.value)) return out;
   if (const auto* at = std::get_if<event::At>(&event.value)) {
     // The one that comes all the time changes no wish, unless a loop turns.
-    if (session_->live && file_->goesOn(at->seconds, at->left, rate_, numbers_, news)) settle(out);
+    if (file_->isReady() && file_->goesOn(at->seconds, at->left, rate_, numbers_, news)) settle(out);
   } else {
     const auto before = record();
     std::visit([&]<class E>(const E& e) {
-      if constexpr (std::is_invocable_v<decltype(reports(*file_, *session_->live, news)), const E&>) {
+      if constexpr (std::is_invocable_v<decltype(reports(*file_, *file_->live(), news)), const E&>) {
         // Nothing else counts before it has opened.
-        if (session_->live) reports(*file_, *session_->live, news)(e);
+        if (Live* const live = file_->live()) reports(*file_, *live, news)(e);
       } else if constexpr (std::is_invocable_v<decltype(commands(*file_, news)), const E&>) {
         if (file_) commands(*file_, news)(e);
       } else {
@@ -378,8 +378,7 @@ std::optional<WindowCore::Record> WindowCore::record() const {
 void WindowCore::conclude(const std::optional<Record>& before, News& news) {
   if (!file_) return;
   file_->countEnd(queue_, prefs_.at_end, numbers_, news);
-  // After `Open` the session is still the one of the file before.
-  if (session_ && session_->file == file_->number && session_->live) file_->tracks.weighAudio(session_->live->audio, news);
+  if (const Live* const live = file_->live()) file_->tracks.weighAudio(live->audio, news);
   const auto now = record();
   if (before && now && before->begun == now->begun && before->memory != now->memory) news.say(effect::SaveMemory{file_->source.name, now->memory});
 }
@@ -393,41 +392,34 @@ Settings WindowCore::wanted(const File& file) const {
           file.text_delay, file.shownAudioDelay(), file.shownPicture(), queue_.repeatsEntry(prefs_.at_end) && !loops};
 }
 
-// Whether what is wanted takes another session: for another file, or because this engine
-// takes a track or a device only when it opens.
-bool WindowCore::cannot(const File& file, const Settings& wanted) const {
-  if (session_->file != file.number) return true;
-  if (!session_->live || file.known().live) return false;
-  const bool other_track = wanted.audio && wanted.audio != session_->told.audio && wanted.audio != file.tracks.plays;
-  return wanted.device != session_->told.device || other_track;
-}
 
 // Brings the engine to what is wished. Nothing else talks to it, and every event ends here,
 // so what changed is sent, whatever changed it, once and in this order.
 void WindowCore::settle(std::vector<Effect>& out) {
   if (!file_) {
-    if (session_) out.emplace_back(effect::StopSession{});
-    session_.reset();
+    if (std::exchange(engine_has_one_, false)) out.emplace_back(effect::StopSession{});
     return;
   }
   File& file = *file_;
   Settings wanted = this->wanted(file);
   file.tracks.noteShown(wanted.text);
-  if (!session_ || cannot(file, wanted)) {
-    session_ = Session{numbers_.next(), file.number, file.motion.start(numbers_), wanted};
-    out.emplace_back(effect::OpenSession{session_->number, file.source, session_->start, std::move(wanted)});
+  if (file.needsSession(wanted)) {
+    file.session = Session{numbers_.next(), file.motion.start(numbers_), wanted};
+    engine_has_one_ = true;
+    out.emplace_back(effect::OpenSession{file.session->number, file.source, file.session->start, std::move(wanted)});
     return;
   }
   // One that is opening hears nothing until it has opened.
-  if (!session_->live) return;
-  Live& live = *session_->live;
-  if (auto go = file.motion.moveDue(live, session_->number, numbers_)) out.push_back(std::move(*go));
-  if (wanted != session_->told) {
-    if (wanted.audio != session_->told.audio) live.audio.reset();
-    session_->told = wanted;
-    out.emplace_back(effect::Apply{session_->number, std::move(wanted)});
+  Live* const live = file.live();
+  if (live == nullptr) return;
+  Session& session = *file.session;
+  if (auto go = file.motion.moveDue(*live, session.number, numbers_)) out.push_back(std::move(*go));
+  if (wanted != session.told) {
+    if (wanted.audio != session.told.audio) live->audio.reset();
+    session.told = wanted;
+    out.emplace_back(effect::Apply{session.number, std::move(wanted)});
   }
-  if (auto preview = file.motion.previewDue(live, session_->number, numbers_)) out.push_back(std::move(*preview));
+  if (auto preview = file.motion.previewDue(*live, session.number, numbers_)) out.push_back(std::move(*preview));
 }
 
 // --- What is shown
@@ -446,7 +438,7 @@ Shown WindowCore::view(const File& file) const {
   const auto heard = tracks.kept.heard.find(tracks.plays.value_or(0));
   Shown shown;
   shown.source = file.source;
-  shown.phase = session_ && session_->live ? Phase::Ready : file.facts ? Phase::Reopening : Phase::Opening;
+  shown.phase = file.isReady() ? Phase::Ready : file.facts ? Phase::Reopening : Phase::Opening;
   shown.engine = file.facts ? std::optional(known.engine) : std::nullopt;
   shown.entry = file.entry;
   shown.playing = file.motion.isOn();

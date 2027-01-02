@@ -11,10 +11,11 @@ const NOTHING: Facts = Facts {
 
 /// Linear: it can only be given to `leave`, which sees to what a file leaves behind.
 pub linear struct File {
-    number: u64
-    /// The number of its entry; another than `number`, for an entry needs no new session.
+    /// The number of this file, or of the entry of a playlist that it has come to.
     begun: u64
     source: Source
+    /// The engine that has it. A new file has none, and `settle` sees to one.
+    session: Option<Session>
     text_delay: f64
     /// As wished. An engine that cannot do it shows none.
     audio_delay: f64
@@ -30,9 +31,8 @@ pub linear struct File {
 }
 
 fn File.fresh(move source: Source, at: Place, mut ids: Numbers) -> File {
-    let number = ids.next()
     File {
-        number, begun: number, source, text_delay: 0.0, audio_delay: 0.0, picture: Picture { turns: 0, flip_h: false, flip_v: false, deinterlace: false },
+        begun: ids.next(), source, session: .None, text_delay: 0.0, audio_delay: 0.0, picture: Picture { turns: 0, flip_h: false, flip_v: false, deinterlace: false },
         facts: .None, entry: 0, motion: Motion.new(at), looping: .None, edit: Edit.new(), tracks: Choices.new(), kept: Kept.new(),
     }
 }
@@ -62,6 +62,7 @@ pub fn File.leave(move f: File, for_good: bool, mut job: Option<Job>, mut news: 
     kept
 }
 
+pub fn File.is_ready(f: File) -> bool { f.session is .Some(s) && s.live.is_some() }
 /// What is known of the file: before it opens, nothing.
 pub fn File.known(f: File) -> Facts { match f.facts { .Some(facts) => facts.clone(), .None => NOTHING } }
 pub fn File.end(f: File) -> Place { place(f.known().duration) ?? START }
@@ -93,9 +94,9 @@ pub fn File.play(mut f: File, mut ids: Numbers) {
     f.motion.play = .On
 }
 
-pub fn File.step(mut f: File, direction: i32, ready: bool, mut ids: Numbers) {
+pub fn File.step(mut f: File, direction: i32, mut ids: Numbers) {
     if direction == 0 { return }
-    if f.motion.play is .On { f.motion.play = .Off } else if ready { f.motion.step(if direction > 0 { 1 } else { -1 }, mut ids) }
+    if f.motion.play is .On { f.motion.play = .Off } else if f.is_ready() { f.motion.step(if direction > 0 { 1 } else { -1 }, mut ids) }
 }
 
 /// The end of a drag. Without one the file may have changed under it.
@@ -230,8 +231,8 @@ pub fn File.opened(mut f: File, mut s: Session, entry: u32, at: f64, move facts:
 /// What a new entry of a playlist takes over is named here. All else is fresh.
 fn File.start_entry(mut f: File, at: Place, mut ids: Numbers) {
     let fresh = File.fresh(f.source.clone(), at, mut ids)
-    let File { number, text_delay, audio_delay, picture, motion, tracks, .. } = std.mem.replace(mut f, move fresh)
-    f.number = number
+    let File { text_delay, audio_delay, picture, motion, tracks, .. } = std.mem.replace(mut f, move fresh)
+
     f.text_delay = text_delay
     f.audio_delay = audio_delay
     f.picture = move picture

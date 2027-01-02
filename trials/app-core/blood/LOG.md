@@ -61,7 +61,8 @@ had seen them: two cores of one design make the same mistake, and their agreemen
 
 - *The same file opened again loses its audio track.* `ChooseAudio{3}`, the engine plays 3, `Open` of the same file with a record
   that says 3: refused at once. Between an `Open` and `settle` the session is still the one of the file before, and `weigh_audio`
-  took its answer for one about the new file. My own comment said "a session belongs to a file"; no type did.
+  took its answer for one about the new file. The session even held the number of its file; nothing made anybody look at it.
+  First a condition more, then a better shape in both versions: the session lives in the file, and a new file has none.
 - *5, 1, 5 before the first answer comes.* An answer to an older wish was not written down, so the one before it stood as the
   last, and the track chosen last was refused.
 

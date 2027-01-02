@@ -22,11 +22,10 @@ namespace app_core {
   return inside ? std::optional(std::round(*inside * 1000) / 1000 + 0.0) : std::nullopt;
 }
 
-// The engine, as far as it has been told.
+// The engine that has the file, as far as it has been told.
 struct Session {
   std::uint64_t number;
-  std::uint64_t file;   // the one it was opened for
-  Place start;          // where its OpenSession said
+  Place start;  // where its OpenSession said
   Settings told;
   std::optional<Live> live{};  // none until it has opened
 };
@@ -51,9 +50,9 @@ struct Edit {
 };
 
 struct File {
-  std::uint64_t number;
-  std::uint64_t begun;  // the number of its entry; another than `number`, for an entry needs no new session
+  std::uint64_t begun;  // the number of this file, or of the entry of a playlist that it has come to
   Source source;
+  std::optional<Session> session{};  // a new file has none, and `settle` sees to one
   double text_delay{0};
   double audio_delay{0};  // as wished; an engine that cannot do it shows none
   Picture picture{};
@@ -64,7 +63,11 @@ struct File {
   Edit edit{};
   Tracks tracks{};
 
-  File(Source opened, Place at, Numbers& numbers) : number(numbers.next()), begun(number), source(std::move(opened)), motion(at) {}
+  File(Source opened, Place at, Numbers& numbers) : begun(numbers.next()), source(std::move(opened)), motion(at) {}
+
+  // None until an engine has it.
+  [[nodiscard]] Live* live() { return session && session->live ? &*session->live : nullptr; }
+  [[nodiscard]] bool isReady() const { return session && session->live; }
 
   void remember(const Memory& memory, bool rotation) {
     tracks.remember(memory);
@@ -92,9 +95,9 @@ struct File {
     if (isAtEnd()) seek(takenBack(here()).value_or(Place()), numbers);
     motion.play = Motion::Play::On;
   }
-  void step(std::int32_t direction, bool ready, Numbers& numbers) {
+  void step(std::int32_t direction, Numbers& numbers) {
     if (direction == 0) return;
-    if (motion.isOn()) motion.pause(); else if (ready) motion.step(direction > 0 ? 1 : -1, numbers);
+    if (motion.isOn()) motion.pause(); else if (isReady()) motion.step(direction > 0 ? 1 : -1, numbers);
   }
   // Without a drag the file may have changed under the finger.
   void dragEnd(const std::optional<double>& to, Numbers& numbers) {
@@ -181,10 +184,10 @@ struct File {
     if (queue.goesOn(at_end)) queue.goTo(queue.next(at_end), news);
   }
   // An engine has the file: the session's first, one that takes over (rule 9), or the next entry (rule 10).
-  void opened(Session& session, const event::Opened& e, double rate, Numbers& numbers, News& news) {
-    const bool first = !session.live, was_open = facts.has_value(), next = !first && e.entry > entry;
-    const auto asked = first ? session.told.audio : e.facts.audio_asked;
-    session.live = Live{.audio = asked};
+  void opened(const event::Opened& e, double rate, Numbers& numbers, News& news) {
+    const bool first = !isReady(), was_open = facts.has_value(), next = !first && e.entry > entry;
+    const auto asked = first ? session->told.audio : e.facts.audio_asked;
+    session->live = Live{.audio = asked};
     if (next) startEntry(Place::from(e.at).value_or(Place()), numbers);
     entry = e.entry;
     facts = e.facts;
@@ -197,7 +200,7 @@ struct File {
       return;
     }
     // A file opens elsewhere than at the start only where it was left last time.
-    const Place start = session.start.within(end());
+    const Place start = session->start.within(end());
     if (first && motion.started(start) && !was_open && start >= 5) {
       if (end() > 0 && start > end() - 5) {
         seek(Place(), numbers);
@@ -205,6 +208,15 @@ struct File {
       } else news.tell(message::Resumed{start});
     }
     hear(e.at, 0, news);
+  }
+
+  // Whether what is wanted takes another session: there is none, or this engine takes a track
+  // or a device only when it opens.
+  [[nodiscard]] bool needsSession(const Settings& wanted) const {
+    if (!session) return true;
+    if (!session->live || known().live) return false;
+    const bool other_track = wanted.audio && wanted.audio != session->told.audio && wanted.audio != tracks.plays;
+    return wanted.device != session->told.device || other_track;
   }
 
   // --- Picture and export
@@ -250,7 +262,7 @@ struct File {
   // What a new entry of a playlist takes over is named here. All else is fresh.
   void startEntry(Place at, Numbers& numbers) {
     File fresh(source, at, numbers);
-    fresh.number = number;
+    fresh.session = std::move(session);
     fresh.text_delay = text_delay;
     fresh.audio_delay = audio_delay;
     fresh.picture = picture;
