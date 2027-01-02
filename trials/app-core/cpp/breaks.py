@@ -62,7 +62,7 @@ BREAKS = [
     ('24 a seek leaves the drag on', 'motion.hpp', '    drag_.reset();\n    if (isOver()) play', '    if (isOver()) play'),
     ('26 a chapter too far back', 'file.hpp', 'chapters[*at] <= 2 ?', 'chapters[*at] <= 3 ?'),
     ('26 a chapter is not told', 'file.hpp', 'news.tell(message::Chapter{static_cast<std::uint32_t>(at)});', ''),
-    ('20 an end is where the last picture was', 'file.hpp', 'if (end() > 0) motion.heard = end();', ''),
+    ('20 an end is where the last picture was', 'file.hpp', 'motion.heard = Place::from(at).value_or(motion.heard).within(end());', ''),
     ('27 an end while a seek waits', 'file.hpp', '|| !motion.isSteady() || motion.isOver()) return;', '|| motion.isOver()) return;'),
     ('27 an end that came under a finger is forgotten', 'file.hpp', 'if (motion.stand == Motion::Stand::No) {', 'if (motion.isSteady()) {'),
     ('27 an end that counted goes back again', 'file.hpp', 'if (again || !motion.isOn())', 'if (!motion.isOn())'),

@@ -41,7 +41,8 @@ auto WindowCore::reports(File& file, Live& live, News& news) {
       [&](const event::SeekDone& e) { file.motion.answered(live, e.seek); file.hear(e.seconds, 0, news); },
       [&](const event::SeekFailed& e) { file.motion.answered(live, e.seek); },
       [&](const event::PreviewDone& e) { if (live.preview == e.seek) live.preview.reset(); },
-      [&](const event::Ended&) { file.ended(); },
+      [&](const event::Ended& e) { file.ended(e.at); },
+      [&](const event::Length& e) { file.lengthIs(e.duration, numbers_); },
   };
 }
 

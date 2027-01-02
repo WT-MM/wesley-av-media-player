@@ -107,10 +107,12 @@ class Motion {
   }
   // Another engine was given nothing, and a step would begin in another place.
   void takenOver() { if (go_) go_->step = 0; }
-  // The end of the file is known, or another one than before.
-  void cut(Place end) {
+  // The end of the file is known, or another one than before: nothing is beyond it. A finger
+  // that was has moved, and wants its picture.
+  void cut(Place end, Numbers& numbers) {
+    heard = heard.within(end);
     if (go_) go_->to = go_->to.within(end);
-    if (drag_) drag_->to = drag_->to.within(end);
+    if (drag_) dragTo(drag_->to.within(end), numbers);
   }
 
   // The move that this engine has not been given.

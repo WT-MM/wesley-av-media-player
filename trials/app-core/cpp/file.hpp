@@ -86,7 +86,7 @@ struct File {
   // Rule 56.
   void savePosition(News& news) const {
     if (!source.local || !facts) return;
-    const bool none = here() < 5 || (end() > 0 && here() > end() - 5);
+    const bool none = here() < 5 || (end() > 0 && here() > end() - 5) || motion.isOver();
     news.say(effect::SavePosition{source.name, none ? std::nullopt : std::optional<double>(here())});
   }
 
@@ -165,13 +165,19 @@ struct File {
     if (back) seek(*back, numbers);
     return back.has_value();
   }
-  // Playback ran to the end.
-  void ended() {
+  // The duration turns out to be another one (E13).
+  void lengthIs(double duration, Numbers& numbers) {
+    if (!std::isfinite(duration)) return;
+    facts->duration = duration;
+    motion.cut(end(), numbers);
+  }
+  // Playback ran to the end, which is there, whatever the duration claimed.
+  void ended(double at) {
     if (motion.stand == Motion::Stand::No) {
       motion.stand = Motion::Stand::Due;
       motion.last = motion.heard;
     }
-    if (end() > 0) motion.heard = end();
+    motion.heard = Place::from(at).value_or(motion.heard).within(end());
   }
   // Rule 27, looked at after every event: an end counts as soon as nothing else is on, and once.
   void countEnd(Queue& queue, AtEnd at_end, Numbers& numbers, News& news) {
@@ -194,7 +200,7 @@ struct File {
     entry = e.entry;
     facts = e.facts;
     if (e.facts.engine == Engine::Native) tracks.listed.reset();
-    motion.cut(end());
+    motion.cut(end(), numbers);
     tracks.hearAudio(asked, e.facts.audio, news);
     if (!first && !next) {
       motion.takenOver();
