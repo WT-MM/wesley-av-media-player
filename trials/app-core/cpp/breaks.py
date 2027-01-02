@@ -134,6 +134,10 @@ BREAKS = [
     ('66 a language for every track', 'core.cpp', 'file.tracks.spoken[file.tracks.plays.value_or(0)] = e.code;', 'file.tracks.spoken[1] = e.code;'),
     ('67 a question twice', 'core.cpp', 'asked.push_back(e.question);', ''),
     ('67 another job ends this one', 'core.cpp', 'return !job_ || job_->number != e.job;', 'return !job_;'),
+    ('68 it stays on after it has stopped a file', 'file.hpp', 'if (std::exchange(stop_after, false))', 'if (stop_after)'),
+    ('68 it waits for a list after all', 'file.hpp', 'if (std::exchange(stop_after, false)) { motion.play = Motion::Play::Over; return; }', 'if (std::exchange(stop_after, false)) { motion.play = queue.waits(at_end) ? Motion::Play::OverForList : Motion::Play::Over; return; }'),
+    ('68a a new entry ends it', 'file.hpp', '    fresh.stop_after = stop_after;\n', ''),
+    ('68b the engine repeats by itself', 'core.cpp', '&& !loops && !file.stop_after}', '&& !loops}'),
     ('order: paused after the preview', 'core.cpp', 'if (auto go = file.motion.moveDue(*live, session.number, numbers_)) out.push_back(std::move(*go));', 'if (auto p = file.motion.previewDue(*live, session.number, numbers_)) out.push_back(std::move(*p));\n  if (auto go = file.motion.moveDue(*live, session.number, numbers_)) out.push_back(std::move(*go));'),
     ('order: Apply with nothing new', 'core.cpp', 'if (wanted != session.told) {', 'if (true) {'),
 ]
