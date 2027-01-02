@@ -200,7 +200,10 @@ class Tracks {
       if (!each.forced && !each.default_ && !helps) continue;
       const std::uint64_t kind = each.forced ? 0 : each.default_ ? 1 : 2;
       const std::uint64_t score = (kind << 33) + (std::uint64_t{each.rank} << 1) + (kind == 2 && !each.for_deaf ? 1 : 0);
-      if (score < lowest) lowest = score, best = &each;
+      if (score < lowest) {
+        lowest = score;
+        best = &each;
+      }
     }
     return best != nullptr ? std::optional(best->key) : std::nullopt;
   }
@@ -212,7 +215,9 @@ class Tracks {
     auto best = own;
     for (auto each = all.begin(); each != all.end(); ++each)
       if (each->default_ == own->default_ && each->rank < best->rank) best = each;
-    if (best != own) automatic_audio_ = best->id, tried_audio_ = true;
+    if (best == own) return;
+    automatic_audio_ = best->id;
+    tried_audio_ = true;
   }
 
   // Made ones are stored as their file, or else as what they were made from.

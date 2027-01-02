@@ -145,7 +145,10 @@ struct File {
 
   // The place it says. If nothing is on the way, a remembered loop may now be told (rule 33).
   void hear(double seconds, double left, News& news) {
-    if (const auto place = Place::from(seconds)) motion.heard = place->within(end()), motion.stand = Motion::Stand::No;
+    if (const auto place = Place::from(seconds)) {
+      motion.heard = place->within(end());
+      motion.stand = Motion::Stand::No;
+    }
     motion.left = Place::from(left).value_or(Place());
     if (looping && motion.isSteady() && looping->isNews(motion.heard)) news.tell(message::Loop{LoopChange::Kept});
   }
@@ -160,7 +163,10 @@ struct File {
   }
   // Playback ran to the end.
   void ended() {
-    if (motion.stand == Motion::Stand::No) motion.stand = Motion::Stand::Due, motion.last = motion.heard;
+    if (motion.stand == Motion::Stand::No) {
+      motion.stand = Motion::Stand::Due;
+      motion.last = motion.heard;
+    }
     if (end() > 0) motion.heard = end();
   }
   // Rule 27, looked at after every event: an end counts as soon as nothing else is on, and once.
@@ -222,10 +228,11 @@ struct File {
     if (format != Format::Mp4H264 && (format != Format::MkvCopy || copies(format))) return std::nullopt;
     auto [width, height] = size();
     if (const Facts stored = known(); stored.stored_width != 0 && stored.stored_height != 0) {
-      width = stored.stored_width, height = stored.stored_height;
+      width = stored.stored_width;
+      height = stored.stored_height;
       if ((stored.turns % 2 + picture.turns) % 2 == 1) std::swap(width, height);
     }
-    const auto even = [](double side) { return static_cast<std::uint32_t>((std::min)(side / 2, 1e9)) * 2; };
+    const auto even = [](double side) { return static_cast<std::uint32_t>(std::min(side / 2, 1e9)) * 2; };
     const std::uint32_t w = even(width * edit.crop.width), h = even(height * edit.crop.height);
     return w > 4096 || h > 4096 ? std::optional<Why>(why::TooLarge{w, h, 4096}) : std::nullopt;
   }
@@ -238,7 +245,7 @@ struct File {
     if (!motion.isSteady() || end() == 0) return false;
     const double last = known().last;
     const double stop = !motion.isOn() && last > 0 && last >= end() - 0.25 && last < end() ? last : end();
-    return motion.heard >= stop - (std::max)(0.05, motion.left);
+    return motion.heard >= stop - std::max(0.05, motion.left);
   }
   // What a new entry of a playlist takes over is named here. All else is fresh.
   void startEntry(Place at, Numbers& numbers) {

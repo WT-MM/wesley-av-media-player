@@ -9,6 +9,7 @@ namespace app_core {
 namespace {
 
 template <class... Rows> struct Table : Rows... { using Rows::operator()...; };
+template <class... Rows> Table(Rows...) -> Table<Rows...>;
 
 // To the nearest 1/64.
 std::optional<double> toRate(double x) {
@@ -124,7 +125,7 @@ auto WindowCore::others(News& news) {
       [&](const event::Opened& e) { file_->opened(*session_, e, rate_, numbers_, news); },
       [](const event::At&) {},  // see `update`
 
-      [&](const event::Volume& e) { if (const auto to = within(e.to, 0, prefs_.maximum_volume)) volume_ = *to, muted_ = false; },
+      [&](const event::Volume& e) { if (const auto to = within(e.to, 0, prefs_.maximum_volume)) { volume_ = *to; muted_ = false; } },
       [&](const event::Mute& e) { muted_ = e.on; },
       [&](const event::Rate& e) { rate_ = toRate(e.to).value_or(rate_); },
       [&](const event::EditFormat& e) { format_ = e.format; },
@@ -134,7 +135,10 @@ auto WindowCore::others(News& news) {
         if (!most) return;
         prefs_ = e.prefs;
         prefs_.maximum_volume = *most;
-        if (volume_ > *most) volume_ = *most, news.tell(message::VolumeLowered{});
+        if (volume_ > *most) {
+          volume_ = *most;
+          news.tell(message::VolumeLowered{});
+        }
       },
       [&](const event::AtEndChosen& e) { prefs_.at_end = e.at_end; queue_.mode.reset(); },
 

@@ -54,7 +54,7 @@ enum  Asked   { Export { order }, Captions { order } }  the order is made when i
   cannot be written over another. Within the package the compiler does not stop a function that takes a `File` apart
   without `leave`; it stops one that drops or overwrites it. Not linear: a move that waits. It may be answered, overtaken or
   die with its session; its law is "the newest", and a comparison of numbers says that.
-- **Errors as values**: seven functions `fails { Why }`; one place turns a `Why` into `Refused`, and the view shows the same
+- **Errors as values**: 13 functions `fails { Why }`; one place turns a `Why` into `Refused`, and the view shows the same
   function's answer as the obstacle. The order of refusals is the order of lines.
 - **A sealed `News`** can save, tell and ask and has no word for the engine. Only `settle` gets the list of effects.
 - **Model checking** (blood/model): the real core and a toy engine, every order of 13 acts. LOG.md says what it is worth.
@@ -72,7 +72,7 @@ enum  Asked   { Export { order }, Captions { order } }  the order is made when i
 
 ## What a reader has to hold in mind
 
-1,352 lines without comments, seam and schema; 27 types, 175 functions, most of them one line. Largest: `File.on`, 88
+1,352 lines without comments, seam and schema; 27 types, 175 functions, most of them one line. Largest: `File.on`, 89
 lines, a table with one row for each of 37 commands about a file. Then `Window.on` (20 rows), `hears` (9 reports), `on`
 (9: what fills or empties the window, and jobs). A row that needs a third line of thought has a function beside its type.
 

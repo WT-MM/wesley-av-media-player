@@ -1,6 +1,6 @@
 # What Blood said, and what it did not
 
-Kept while writing. "Shape" means that the design changed because of it; "slip" that a line did.
+Kept while writing. "Shape": the design changed because of it. "Slip": a line did.
 
 ## Refused or warned, and what came of it
 
@@ -10,49 +10,82 @@ Kept while writing. "Shape" means that the design changed because of it; "slip" 
 | 2 | `w.file = .Some(f)` "would discard its unconsumed linear value", also after `take` | `update` takes the core by value, takes it apart, and gives it back | shape |
 | 3 | `w.file`: "an element cannot be disassembled" if `w` is linear too | File and job stand beside the window's other state, not in it. It reads better: what may vanish is seen at the top | shape |
 | 4 | a linear value must be consumed on every path | `Core.end` had to say what happens to a file and a job when a window goes | shape, small |
-| 5 | `f64` is no `Place`, "construct with Place(x), which traps, or Place.check(x), which answers an Option" | every time from outside goes through `place()`. No NaN test was forgotten in 14 handlers, and the walks' NaN events never found one | shape |
+| 5 | `f64` is no `Place`, "construct with Place(x), which traps, or Place.check(x), which answers an Option" | every time from outside goes through `place()`, every other number through `within()`. 19 events carry numbers; no NaN ever got in | shape |
 | 6 | an `if` or a nested literal has no type for `.Some`/`.None`/`.Off` (6 times) | a type written on the `let` | slip |
 | 7 | cannot move out of a read parameter (4), use after move (2): enums of the schema do not derive `Copy` | `.clone()` or `move` | slip |
 | 8 | `[Promise]` is an array of one, not a list (1) | a type on the `let` | slip |
 | 9 | `.Some(.Export(order))` matched with `match move`: "borrowed view escapes" | two steps instead of one pattern. The message names the symptom; the rule is in traps.md | slip, puzzling |
-| 10 | "`w` is left moved-out at exit 1", at the last arm of a match of 60 | the cause was `format: w.format` 50 lines above. Found by taking arms out one by one: ten minutes, the longest stop of all | slip, misleading |
-| 11 | lint: dropped failures in `Queue.shift` and `remove` (`insert`, `remove` can fail) | nothing: the index is checked a line before. Blood has no way to say so but a trap | none |
+| 10 | "`w` is left moved-out at exit 1", at the last arm of a match of 60 | the cause was `format: w.format` 50 lines above. Found by taking arms out one by one, the longest stop of all | slip, misleading |
+| 11 | lint: dropped failures in `Queue.shift` and `remove` (`insert`, `remove` can fail) | the error's name instead of `_`. The index is checked a line before; Blood has no way to say so but a trap | slip |
 | 12 | lint: `Motion` is a large `Copy` type; `Numbers` could be `Copy` | nothing. `Numbers` must not be `Copy`, or a number could come twice | none |
-| 13 | lint: six `_ =>` in `catch` | the error's name instead | slip |
-| 14 | no impl of `Show` for a foreign type, no values in release asserts | the model's test builds its own message | slip |
+| 13 | no impl of `Show` for a foreign type, no values in release asserts | the model's test builds its own message | slip |
+| 14 | an `impl` method cannot declare `needs`, nor provide a foreign service | the model of `pkg/verify` cannot be pointed at a C library. It was written again in C++ | limit |
 
-Nothing was refused for an effect or an unhandled error: `fails { Why }` was right the first time in all seven places.
+Nothing was refused for an effect or an unhandled error: `fails { Why }` was right the first time in all 13 places.
 
-## Found by the model (`pkg/verify`, blood/model), and by nothing else
+## Found by the model check, and by nothing else
 
-- **A re-opening under a finger lost the place beneath it.** Seek to 6, put a finger on 0, change the device, call the
-  drag off: the file stayed at 0. No scene, no walk of 29 million events and no rule of the judge saw it. The shape
-  changed: a session starts where the finger is, and the move to the place beneath stays a wish of its own.
-- It did so only after it was sharpened. The first version proved 4 of 8 deliberate breaks wrong, because it asked the
-  core about itself. Now the toy world keeps its own finger, aim and device, and 13 of 14 are caught; the last one
-  (open at another place) only costs a seek more since the change above.
-- It held through the third revision: a rewrite of a third of the files, and the model said "Proved" again after seconds.
-- It is a small world: one file, three places, two unanswered moves, no lists, no queue. 70,036 states, 548,541 steps,
-  all of them seen. With loops it stops at 300,000 states and proves nothing, it only looks.
+**The lost seek.** `Opened`, `Seek{6}`, `Drag{0}`, `Device{another}`, `DragEnd{}`: the file opened again under the finger, at 0,
+and when the finger was called off it stayed there. The seek to 6 was gone.
 
-## What Blood did not notice and the harness did
+*Why the walks missed it.* Not because it is rare: with the corrected rule 129 of 20,000 walks come through it. Nobody
+objected. The contract let a re-opening start "at the same place", which the judge took for the place shown, and after a
+drag that is called off "here is where the engine is", so the judge believed the engine. The toy world keeps an account of
+its own of what the person asked for, and that was still open. Since then the harness keeps one too.
 
-- **Rule 46, by long walks only** (1 of 100,000 of 60 steps, 1 of 8,000 of 600; no scene). I had taken "no list is due"
-  for "the list was taken". Another folder's list came first, the queue was one by hand by then, and it went on by
+*What it took.* The first version of the model caught 4 of 8 deliberate breaks, because it asked the core about itself.
+With its own finger, aim and device it caught 13 of 14, and the lost seek came in five steps. "Proved" alone says little.
+
+*What it costs and covers.* One file, three places, two unanswered moves; no lists, queue or jobs. 39,002 states and 289,471
+steps over the seam, under 30 s. With loops it does not come to an end. In C++ it is cpp/explore.cpp: 250 lines, and it knows a
+core only by its dylib. Given the corrected rule 27 it found that gap too, in six steps, in the C++ that was not changed yet.
+
+## Found by long walks only
+
+- **Rule 46** (1 of 100,000 walks of 60 steps, 1 of 8,000 of 600; no scene; not noticed by Blood). I had taken "no list is
+  due" for "the list was taken". Another folder's list came first, the queue was one by hand by then, and it went on by
   itself. Every type was right; the sentence was wrong.
 
-- **What the harness itself gets wrong**: a file that has ended opens again under a finger, and Play starts it over. That
-  seek ends the drag, but the session is not up, so the judge does not see it and goes on counting a drag (1 of 20,000 walks
-  of 600 steps, seed 3010255). It also wants the place to be 0 by then, which no core can do with a finger on it.
+## What the stricter judges found, in each version as it was
+
+| Judge | Blood | C++ | What it was |
+|---|---|---|---|
+| its own account of the place (6431b08a) | 2 scenes, 129 + 1 of 20,000 walks | the same | rule 7 as corrected; my way round the lost seek still opened under the finger |
+| the same, after that was mended | 1 of 40,000 walks | the same code | a file left at 9.3 s, dragged to 4.3 and skipped by 5 while it opens: a needless seek, and not told that it resumed |
+| recordings of the app (50204d80) | 5 of 7 new scenes, 89 of 8,000 walks | the same | the place at the end (2), ends that count late (3). Rule 55 was right in both: a place is looked up, not stored |
+
+Both versions answered alike each time, so they count once. All three were mended in one place: the start of a session is a
+place and no longer a number, and an end is a fact that `conclude` looks at after every event.
+
+## The price of the step back into C++
+
+- **A reference to a local that was gone.** A function returned a table of lambdas that had caught a local of it by reference.
+  The scenes crashed in the release build only. ASan and UBSan said nothing, also with use-after-return switched on; clang's
+  warnings neither. **Blood would have stopped it** ("a closure that captures can only be called or passed on"). It is the one
+  fault of this trial of which that is true.
+- **Subtitle files that came back.** I reused the app's `PlayQueue`, which holds names, and kept an entry's subtitle files in a
+  map beside it. An entry that was removed and added again got its old ones. In Blood an entry holds its own. Scenes and walks
+  were content; only running in step with Blood showed it (1 of 40,000 walks). The language had no part in it: a second owner had.
+- A class called `Core` in the same namespace as the harness's: the loader merged their `view()`. C++ says nothing.
+
+| What Blood held | What holds it in C++ |
+|---|---|
+| linear `File` and `Job` | `Held<T>`: a dropped `take()` is a warning, putting one over another stops a debug build |
+| `Place`, `within()` | the same, and stronger: the only constructor is private |
+| sealed `News` | the same: `say` does not compile for an effect of the engine |
+| a match covers every event | the same: a table of overloads, and a missing row does not compile |
+| `fails { Why }` | `[[nodiscard]] std::optional<Why>`: a warning instead of an error |
+| no reference outlives its owner | nothing. Returned tables hold references to parameters only; a test in release |
+| integers trap | unsigned, or 64 bits wide where signs matter; doubles are cut before they become integers |
 
 ## What neither noticed
 
-- **The seam's handle was pinned to one thread** (`try_box_new`). `cost` measures on another, every call was refused, and
-  `cost` printed 100 ns for each. Found because a view of 5,000 names cannot take 123 ns.
-- Two changes of the contract (who may refuse a track, whose list counts) were corrections of facts about engines. No
-  language helps there.
+- The seam's handle was pinned to one thread. `cost` measures on another, every call was refused, and `cost` printed 100 ns for
+  each. Found because a view of 5,000 names cannot take 123 ns.
+- Most of what changed was the contract: whose list counts, who may refuse a track, where a file is at its end. Those are facts
+  about engines. No language, and no model of an engine that one makes up, knows them. Recordings of the app did.
 
 ## Passed at once
 
-The first version that compiled passed all 154 scenes and 2,000 walks. The same author had the contract, the judge and
-the scenes in front of them, so this speaks for the contract and the design as much as for the language.
+The first Blood version that compiled passed all 154 scenes and 2,000 walks; the first C++ that ran did 160 and 20,000, in step.
+The same author had the contract, the judge and the scenes in front of them, so this speaks for those as much as for a language.
