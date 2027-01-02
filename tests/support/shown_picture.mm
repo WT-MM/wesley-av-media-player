@@ -3,7 +3,7 @@
 #import <AVFoundation/AVFoundation.h>
 
 std::vector<unsigned char> shownPicture(const std::filesystem::path& file, int width,
-                                        int height) {
+                                        int height, double seconds) {
   @autoreleasepool {
     AVURLAsset* asset = [AVURLAsset assetWithURL:[NSURL fileURLWithPath:@(file.c_str())]];
     AVAssetImageGenerator* generator =
@@ -12,7 +12,7 @@ std::vector<unsigned char> shownPicture(const std::filesystem::path& file, int w
     generator.requestedTimeToleranceBefore = generator.requestedTimeToleranceAfter = kCMTimeZero;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    CGImageRef image = [generator copyCGImageAtTime:CMTimeMake(1, 2) actualTime:nullptr error:nil];
+    CGImageRef image = [generator copyCGImageAtTime:CMTimeMakeWithSeconds(seconds, 600) actualTime:nullptr error:nil];
 #pragma clang diagnostic pop
     if (image == nullptr) return {};
     std::vector<unsigned char> pixels(static_cast<std::size_t>(width) * height * 4);

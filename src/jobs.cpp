@@ -1767,7 +1767,8 @@ int runExport(const detail::CancellationFlag& cancellation,
     // VideoToolbox decodes one picture at a time: on an M3 Max 190 a second at
     // 4K, 360 at 1080p. At speed most of them are dropped, and FFmpeg's decoder
     // on all cores gets through them sooner.
-    if (options.speed > 2.0 && !source.gpu_only) source.gpu = false;
+    // But not with HDR, whose pictures have to be converted before any is dropped.
+    if (options.speed > 2.0 && !source.gpu_only && !source.hdr) source.gpu = false;
     if (source.gpu && source.turned && encodesOnGpu(options)) {
       std::string header;
       runProcessCommand(cancellation, storedTurnProcess(ffmpeg, options), &header);

@@ -1424,6 +1424,41 @@ void highDynamicRange() {
            "a copy of " + transfer + " keeps it");
   }
 
+  // All at once: a part of a phone's video at speed, turned, mirrored and cropped.
+  // At this speed an ordinary picture is decoded in memory, but not this one.
+  EditOptions phone;
+  phone.input = directory / "phone.mp4";
+  require(run(ffmpeg, {"-v", "error", "-nostdin", "-y", "-display_rotation", "90", "-i",
+                       (directory / "arib-std-b67.mp4").string(), "-c", "copy", phone.input.string()}),
+          "could not turn the clip");
+  phone.in_seconds = 0.1;
+  phone.out_seconds = 0.9;
+  phone.speed = 2.5;
+  phone.rotation = 180;
+  phone.flip_horizontal = true;
+  phone.crop = {0.1, 0.2, 0.6, 0.5};
+  for (const bool keep : {true, false}) {
+    phone.format = ExportFormat::Mp4Hevc;
+    phone.keep_hdr = keep;
+    std::string facts[2];
+    fs::path files[2];
+    for (const bool gpu : {true, false}) {
+      phone.output = files[gpu] = directory / (gpu ? "phone-gpu.mp4" : "phone-memory.mp4");
+      fs::remove(calls);
+      const Result result = finish(tool(gpu ? "never) ;;" : "*-hwaccel*) exit 1 ;;"), phone);
+      expect(result.succeeded && contents(calls).find("-hwaccel") != std::string::npos,
+             "HDR from a phone exports with every edit: " + result.message);
+      facts[gpu] = probe(phone.output, "stream=width,height,pix_fmt,color_transfer,nb_frames", "v:0") +
+                   probe(phone.output, "packet=pts_time", "v:0");
+    }
+    expect(facts[true] == facts[false] && facts[true].starts_with(keep ? "216\n320\nyuv420p10le\narib-std-b67\n"
+                                                                        : "216\n320\nyuv420p\nbt709\n"),
+           "the same on both routes: " + facts[true] + facts[false]);
+    const double off = difference(shownPicture(files[true], kWidth, kHeight, 0.1),
+                                  shownPicture(files[false], kWidth, kHeight, 0.1));
+    expect(off < 2.0, "and the same picture: " + std::to_string(off));
+  }
+
   // Dolby Vision profile 5, as FFmpeg describes it. Not exported, but copied.
   const fs::path dolby = tool(
       "*framecrc*) echo \"Input #0, mov, from 'a':\"; echo '  Stream #0:0[0x1](und): Video: hevc (Main 10) "
