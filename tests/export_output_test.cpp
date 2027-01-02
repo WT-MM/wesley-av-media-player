@@ -974,6 +974,44 @@ void coverArt() {
 }
 
 // 12. Surround layouts, the first of them every AC-3 film's.
+// A recording of three channels, the last one silent: an export has the picture
+// and the sound of the one that plays, and a copy has no other channel's tracks.
+void programs() {
+  const auto picture = [](const char* size) {
+    return std::vector<std::string>{"-f", "lavfi", "-i", std::string("testsrc2=r=25:d=6:s=") + size};
+  };
+  std::vector<std::string> arguments;
+  for (const char* size : {"160x90", "320x180", "480x270"})
+    for (const auto& argument : picture(size)) arguments.push_back(argument);
+  arguments.insert(arguments.end(), {"-f", "lavfi", "-i", "sine=440:r=48000:d=6", "-map", "0", "-map", "3",
+      "-map", "1", "-map", "3", "-map", "3", "-map", "2", "-c:v", "mpeg2video", "-g", "25", "-c:a:0", "mp2",
+      "-c:a:1", "aac", "-c:a:2", "ac3", "-program", "st=0:st=1", "-program", "st=2:st=3:st=4", "-program", "st=5"});
+  const fs::path input = make("channels.ts", arguments);
+  const auto check = [&](int program, const std::string& sound, ExportFormat format, double in, const std::string& expected) {
+    EditOptions options;
+    options.input = input;
+    options.program = program;
+    options.audio_stream = sound;
+    options.format = format;
+    options.in_seconds = in;
+    options.out_seconds = 4.0;
+    options.output = directory / (std::string("channel") + wam::exportFormatExtension(format));
+    const std::string what = "channel " + std::to_string(program) + " as " + options.output.filename().string();
+    const auto result = exportClip(options);
+    expect(result.succeeded, what + ": " + result.message);
+    if (!result.succeeded) return;
+    const std::string found = probe(options.output, "stream=codec_name,width");
+    expect(found == expected, what + " has " + found);
+  };
+  for (const double in : {0.0, 1.5}) {
+    check(2, "i:259", ExportFormat::Mp4H264, in, "h264\n320\naac\n");
+    check(2, "i:259", ExportFormat::MkvCopy, in, "mpeg2video\n320\naac\nac3\n");
+    check(2, "i:259", ExportFormat::Gif, in, "gif\n320\n");
+    check(3, "p:3:a:0", ExportFormat::Mp4H264, in, "h264\n480\n");
+    check(3, "p:3:a:0", ExportFormat::MkvCopy, in, "mpeg2video\n480\n");
+  }
+}
+
 void surround() {
   for (const auto& [layout, kept] : {std::pair{"5.1(side)", "6\n"}, std::pair{"5.1", "6\n"},
                                      std::pair{"7.1", "8\n"}, std::pair{"quad", "6\n"},
@@ -1157,6 +1195,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"oversized", oversized},
     {"cover_art", coverArt},
     {"surround", surround},
+    {"programs", programs},
     {"stalled", stalled},
     {"file_type", fileType},
     {"failures", failureReasons},

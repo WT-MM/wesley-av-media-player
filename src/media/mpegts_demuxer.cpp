@@ -1132,9 +1132,8 @@ scanPrograms(ReadWindow& window, const MpegTsFraming& framing,
         ++out.pmtCount;
       }
       const ProgramGrade grade = gradeProgram(table);
-      // Strictly greater, so PAT order breaks every tie: an equally-graded
-      // program later in the PAT never displaces one already chosen.
-      if (grade > bestGrade) {
+      // PAT order breaks every tie, whichever program's PMT arrives first.
+      if (grade > bestGrade || (grade == bestGrade && i < bestIndex)) {
         out.pmt = table;
         out.hasPmt = true;
         bestGrade = grade;
@@ -2009,6 +2008,7 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
     // --- descriptor --------------------------------------------------------
     auto descriptor = std::make_shared<MediaSourceDescriptor>();
     descriptor->duration = duration;
+    descriptor->program = state->programNumber;
     descriptor->inventory = inventory;
 
     if (state->video.codec == MediaCodec::Mpeg2Video) {
