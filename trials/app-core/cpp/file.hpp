@@ -200,6 +200,7 @@ struct File {
     entry = e.entry;
     facts = e.facts;
     if (e.facts.engine == Engine::Native) tracks.listed.reset();
+    const bool started = first && motion.started(session->start);  // before the end cuts both
     motion.cut(end(), numbers);
     tracks.hearAudio(asked, e.facts.audio, news);
     if (!first && !next) {
@@ -208,10 +209,10 @@ struct File {
       return;
     }
     // A file opens elsewhere than at the start only where it was left last time.
-    const Place start = session->start.within(end());
-    if (first && motion.started(start) && !was_open && start >= 5) {
+    const Place start = session->start;
+    if (started && !was_open && start >= 5) {
       if (end() > 0 && start > end() - 5) {
-        seek(Place(), numbers);
+        motion.startOver(numbers);
         if (source.local) news.say(effect::SavePosition{source.name, std::nullopt});
       } else news.tell(message::Resumed{start});
     }

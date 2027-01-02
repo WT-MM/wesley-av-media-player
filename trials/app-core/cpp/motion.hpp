@@ -101,6 +101,8 @@ class Motion {
     go_.reset();
     return true;
   }
+  // Back to the start by itself, whatever a finger does meanwhile.
+  void startOver(Numbers& numbers) { go_ = Go{Place(), 0, numbers.next()}; }
   // The answer to a seek or step. Only the newest ends the wait.
   void answered(const Live& by, std::uint64_t seek) {
     if (go_ && go_->wish == by.go && seek == by.seek) go_.reset();

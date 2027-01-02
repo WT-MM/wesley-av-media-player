@@ -138,6 +138,12 @@ BREAKS = [
     ('68 it waits for a list after all', 'file.hpp', 'if (std::exchange(stop_after, false)) { motion.play = Motion::Play::Over; return; }', 'if (std::exchange(stop_after, false)) { motion.play = queue.waits(at_end) ? Motion::Play::OverForList : Motion::Play::Over; return; }'),
     ('68a a new entry ends it', 'file.hpp', '    fresh.stop_after = stop_after;\n', ''),
     ('68b the engine repeats by itself', 'core.cpp', '&& !loops && !file.stop_after}', '&& !loops}'),
+    ('E13 a new length is not taken', 'file.hpp', 'facts->duration = duration;', ''),
+    ('E13 here stays beyond a shorter end', 'motion.hpp', 'heard = heard.within(end);', ''),
+    ('E13 a finger beyond a shorter end gets no picture', 'motion.hpp', 'if (drag_) dragTo(drag_->to.within(end), numbers);', 'if (drag_) drag_->to = drag_->to.within(end);'),
+    ('56 a film that has ended is remembered', 'file.hpp', ' || motion.isOver();', ';'),
+    ('25 starting over takes the finger off', 'file.hpp', 'motion.startOver(numbers);', 'seek(Place(), numbers);'),
+    ('5 a place beyond the end is taken for the remembered one', 'file.hpp', 'motion.started(session->start);  // before', 'motion.started((motion.cut(end(), numbers), session->start.within(end())));  // before'),
     ('order: paused after the preview', 'core.cpp', 'if (auto go = file.motion.moveDue(*live, session.number, numbers_)) out.push_back(std::move(*go));', 'if (auto p = file.motion.previewDue(*live, session.number, numbers_)) out.push_back(std::move(*p));\n  if (auto go = file.motion.moveDue(*live, session.number, numbers_)) out.push_back(std::move(*go));'),
     ('order: Apply with nothing new', 'core.cpp', 'if (wanted != session.told) {', 'if (true) {'),
 ]
