@@ -63,6 +63,9 @@ struct EditOptions {
   bool prefer_hardware_encoder = true;
   ExportFormat format = ExportFormat::Mp4H264;
   CropRect crop{};
+  // Whether an HDR source stays HDR, in 10 bits. HEVC alone can hold it: every
+  // other re-encode of one becomes SDR. A copy keeps what there is.
+  bool keep_hdr = true;
   // Which of the source's audio streams a re-encode uses, by FFmpeg's name for
   // it behind "0:" (AudioTrackInfo::stream). A stream copy keeps them all.
   std::string audio_stream = "a:0";
@@ -218,6 +221,14 @@ SourceLook lookAtSource(const CancellationFlag& cancellation,
 std::string atempoFilter(double speed);
 std::string varispeedFilter(double speed);
 
+// Where the right of a picture (right_x, right_y) and its bottom point to on
+// screen: one of eight ways, which is every turn by right angles and mirroring.
+struct PictureTurn {
+  int right_x = 1, right_y = 0;
+  int down_x = 0, down_y = 1;
+  friend bool operator==(const PictureTurn&, const PictureTurn&) = default;
+};
+
 // What an export has to know about its source before the command is built.
 struct ExportSource {
   // How long before In the picture showing at In first appeared, in source
@@ -227,6 +238,34 @@ struct ExportSource {
   double copy_lead = 0.0;
   // An MP4 or MOV, whose index is trusted for where every packet lies.
   bool indexed = false;
+  // A picture VideoToolbox can hand from the decoder through the edits to the
+  // encoder and that comes out as it does from FFmpeg's own decoder and
+  // filters: 4:2:0, limited range, not interlaced, and 8 bits or HDR.
+  bool gpu = false;
+  // PQ or HLG brightness, and whether the picture has more than 8 bits.
+  bool hdr = false;
+  // Its colours as FFmpeg lists them, "bt2020nc/bt2020/smpte2084", and whether a
+  // decoded picture says otherwise, as when only the container names them.
+  std::string colours;
+  bool colours_lost = false;
+  bool deep = false;
+  // Dolby Vision without an ordinary picture underneath (profile 5). Shown as
+  // one, its colours are wrong.
+  bool dolby_only = false;
+  // No other decoder in this FFmpeg: the release has none for AV1.
+  bool gpu_only = false;
+  // Whether the file says to turn or mirror the picture, as phones do, and how.
+  // FFmpeg does that in memory but not on the GPU.
+  bool turned = false;
+  PictureTurn turn;
+  // The filter that takes a crop stored in the file there, ending in ','.
+  std::string stored_crop;
+  // The shape of its pixels, 64 and 45, or 0 when the source states none.
+  int pixel_width = 0;
+  int pixel_height = 0;
+  // The chapters of the part that is exported, in FFmpeg's metadata format;
+  // empty when it has none. Unset when nobody looked.
+  std::optional<std::string> chapters;
   struct Track {
     int index = 0;  // FFmpeg's stream index
     std::string codec;
@@ -236,6 +275,9 @@ struct ExportSource {
 };
 // Reads the text of the command inspectExportProcess builds.
 ExportSource parseExportSource(const std::string& printed, int program = 0);
+// The turn in `header`, the start of an MP4 with the track. Empty for one that
+// is not by right angles.
+std::optional<PictureTurn> parseStoredTurn(const std::string& header);
 ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
                                     const EditOptions& options);
 

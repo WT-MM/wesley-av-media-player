@@ -871,6 +871,27 @@ constexpr Verb kVerbs[] = {
        if (PlayerWindow *window = c.window())
          window->controller()->exportSelectionTo(QUrl::fromLocalFile(c.tail(2)));
      }},
+    // exportas:<i>:<format>:<keep HDR 0|1>: choose both in the open sheet,
+    // scroll to them, and report what it offers and says.
+    {QLatin1StringView("exportas"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       PlayerController *player = window->controller();
+       player->setExportFormat(static_cast<int>(c.number(2)));
+       player->setExportKeepHdr(c.number(3) != 0.0);
+       const auto find = [&](const char *name) {
+         return window->qmlRoot()->findChild<QQuickItem *>(QString::fromLatin1(name));
+       };
+       QQuickItem *note = find("exportSdrNote"), *choice = find("exportHdrChoice"), *scroll = find("quickEditScroll");
+       if (note == nullptr || choice == nullptr || scroll == nullptr) return;
+       auto *content = scroll->property("contentItem").value<QQuickItem *>();
+       const double most = scroll->property("contentHeight").toDouble() - scroll->height();
+       scroll->setProperty("contentY", std::clamp(note->mapToItem(content, QPointF()).y() - scroll->height() * 0.6, 0.0, std::max(0.0, most)));
+       Report(QLatin1StringView("EXPORTAS"))
+           .add("format", player->exportFormat()).add("keep", player->exportKeepHdr())
+           .add("choice", choice->isVisible())
+           .add("note", note->isVisible() ? note->property("text").toString() : QString());
+     }},
     // jobdialog:<i>:<stop|keep|Key>: click a button of the "stop the running
     // job?" dialog, or send the window that key (e.g. Return).
     {QLatin1StringView("jobdialog"), [](const VerbContext &c) {

@@ -8,6 +8,7 @@
 #include "support/expect.hpp"
 #include "support/player_controller_access.hpp"
 #include "support/process_wait.hpp"
+#include "support/shown_picture.hpp"
 
 #include "jobs.hpp"
 
@@ -27,6 +28,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -1012,6 +1014,24 @@ void programs() {
   }
 }
 
+// A name that no stream has is an error, not a film without sound.
+void wrongTrack() {
+  EditOptions options;
+  options.input = make("sound.mp4", {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=1", "-f", "lavfi", "-i", "sine=440:d=1",
+      "-c:v", "mpeg4", "-c:a", "aac"});
+  options.out_seconds = 1.0;
+  options.output = directory / "out.mp4";
+  for (const char* stream : {"i:77", "a:5"}) {
+    options.audio_stream = stream;
+    const auto result = exportClip(options);
+    expect(!result.succeeded && result.message.find("matches no streams") != std::string::npos,
+           std::string("an export without the sound asked for fails: ") + stream + ": " + result.message);
+  }
+  options.audio_stream = "a:0";
+  options.input = make("silent.mp4", {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=1", "-c:v", "mpeg4"});
+  expect(exportClip(options).succeeded, "a film that has none exports all the same");
+}
+
 void surround() {
   for (const auto& [layout, kept] : {std::pair{"5.1(side)", "6\n"}, std::pair{"5.1", "6\n"},
                                      std::pair{"7.1", "8\n"}, std::pair{"quad", "6\n"},
@@ -1180,7 +1200,401 @@ void gifShape() {
   }
 }
 
+// Pictures that stay on the GPU come out as they do from FFmpeg's own decoder
+// and filters, and when the GPU lets an export down, that is what makes it.
+// `phone`: only the ways a phone can store a picture.
+void onGpu(bool phone) {
+  const fs::path calls = directory / "calls";
+  // FFmpeg, except that `trouble` may come between on the GPU.
+  const auto tool = [&](const std::string& trouble) {
+    const fs::path path = directory / "tool";
+    std::ofstream(path) << "#!/bin/sh\ncase \"$*\" in *-progress*) echo \"$*\" >> '" << calls.string()
+                        << "' ;; esac\nfor last; do :; done\ncase \"$*\" in *-hwaccel*)\n" << trouble
+                        << "\n;; esac\nexec '" << ffmpeg.string() << "' \"$@\"\n";
+    fs::permissions(path, fs::perms::owner_all);
+    return path;
+  };
+  const auto finish = [&](const fs::path& program, const EditOptions& options) {
+    fs::remove(calls);
+    wam::BackgroundJob job;
+    require(job.startExport("export", program, options), "export did not start");
+    job.wait();
+    return Result{job.succeeded(), job.message()};
+  };
+  // "gpu", "memory", or both in that order, for the exports FFmpeg was asked for.
+  const auto routes = [&] {
+    std::string found;
+    std::ifstream lines(calls);
+    for (std::string line; std::getline(lines, line);)
+      found += line.find("-hwaccel") != std::string::npos ? "gpu " : "memory ";
+    return found;
+  };
+  const auto facts = [](const fs::path& file) {
+    return probe(file, "stream=width,height,sample_aspect_ratio,color_range,color_space,nb_frames", "v:0") +
+           probe(file, "packet=pts_time", "v:0");
+  };
+  EditOptions options;
+  options.input = make("wide.mp4", {"-f", "lavfi", "-i", "testsrc2=s=720x576:r=25:d=3,setsar=64/45",
+      "-f", "lavfi", "-i", "sine=f=440:r=48000:d=3", "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "6M",
+      "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_range", "tv", "-c:a", "aac"});
+  const fs::path by_gpu = directory / "gpu.mp4", in_memory = directory / "memory.mp4";
+  const auto sameBothWays = [&](const std::string& what) {
+    options.output = by_gpu;
+    expect(finish(tool(""), options).succeeded && routes() == "gpu ", "on the GPU:" + what + ": " + routes());
+    options.output = in_memory;
+    expect(finish(tool("echo '[h264 @ 0x1] [error] no' >&2; exit 1"), options).succeeded &&
+               routes() == "gpu memory ",
+           "a GPU that refuses is done without:" + what + ": " + routes());
+    expect(facts(by_gpu) == facts(in_memory), "the same size, shape, tags and times:" + what + "\n" +
+           facts(by_gpu) + "---\n" + facts(in_memory));
+    const fs::path score = directory / "score.txt";
+    require(run(ffmpeg, {"-v", "error", "-nostdin", "-y", "-i", by_gpu.string(), "-i", in_memory.string(),
+                         "-lavfi", "[0:v][1:v]psnr=stats_file=" + score.string(), "-an", "-f", "null", "-"}),
+            "could not compare the pictures");
+    double worst = 100.0;
+    std::ifstream lines(score);
+    for (std::string line; std::getline(lines, line);)
+      if (const auto at = line.find("psnr_y:"); at != std::string::npos)
+        worst = std::min(worst, std::strtod(line.c_str() + at + 7, nullptr));
+    expect(worst > 34.0, "the same pictures:" + what + ": " + std::to_string(worst));
+  };
+  const auto edit = [&](int rotation) {
+    options.in_seconds = rotation ? 0.5 : 0.0;
+    options.out_seconds = 2.5;
+    options.speed = rotation ? 1.25 : 1.0;
+    options.rotation = rotation;
+    options.flip_horizontal = rotation == 90;
+    options.flip_vertical = rotation == 270;
+    options.crop = rotation ? wam::CropRect{0.1, 0.2, 0.5, 0.6} : wam::CropRect{};
+  };
+  for (const int rotation : {0, 90, 180, 270}) {
+    if (phone) break;
+    edit(rotation);
+    sameBothWays(" turned " + std::to_string(rotation));
+  }
+  for (const char* turn : {"0", "90", "180", "270"}) {
+    if (!phone) break;
+    for (const bool mirrored : {false, true}) {
+      const fs::path wide = directory / "wide.mp4";
+      options.input = directory / "phone.mp4";
+      std::vector<std::string> arguments = {"-v", "error", "-nostdin", "-y", "-display_rotation", turn};
+      if (mirrored) arguments.push_back("-display_hflip");
+      arguments.insert(arguments.end(), {"-i", wide.string(), "-c", "copy", options.input.string()});
+      require(run(ffmpeg, arguments), "could not turn the clip");
+      for (const int rotation : {0, 270}) {
+        edit(rotation);
+        options.out_seconds = options.in_seconds + 0.6;
+        sameBothWays(std::string(" stored at ") + turn + (mirrored ? " mirrored" : "") +
+                     ", turned " + std::to_string(rotation));
+        expect(probe(by_gpu, "stream_side_data=rotation", "v:0").empty(), "and not turned twice");
+      }
+    }
+  }
+  if (phone) return;
+
+  options = {};
+  options.input = directory / "wide.mp4";
+  options.output = directory / "out.mp4";
+  options.out_seconds = 3.0;
+  const std::string half = "'" + ffmpeg.string() + "' -v error -y -f lavfi -i testsrc2=d=1.5 \"$last\"; ";
+  for (const auto& [trouble, what] : {
+           std::pair{half + "exit 0", "a shorter file without a word"},
+           std::pair{half + "echo '[h264 @ 0x1] [error] hardware accelerator failed to decode picture' >&2; "
+                            "sleep 60; exit 0", "a picture that could not be decoded"},
+           std::pair{half + "echo '[h264 @ 0x1] [warning] vt decoder cb: output image buffer is null: -12909' "
+                            ">&2; exit 0", "a picture that went missing"},
+           std::pair{half + "kill -9 $$", "a crash"}}) {
+    const auto started = std::chrono::steady_clock::now();
+    const Result result = finish(tool(trouble), options);
+    expect(result.succeeded && result.message.empty() && routes() == "gpu memory " &&
+               near(duration(options.output), 3.0, 0.1) &&
+               std::chrono::steady_clock::now() - started < std::chrono::seconds(40),
+           std::string("made again in memory after ") + what + ": " + routes() + result.message);
+  }
+
+  // FFmpeg could hang when its video encoder reached Out before the source had
+  // been decoded to the end: nearly every time on the GPU, now and then off it.
+  options.in_seconds = 0.21;
+  options.out_seconds = 2.5;
+  options.stall_limit = std::chrono::seconds(10);
+  // Above twice the speed FFmpeg's own decoder is the faster one.
+  for (const auto& [speed, route] : {std::pair{1.5, "gpu "}, std::pair{2.0, "gpu "}, std::pair{4.0, "memory "}})
+    for (int i = 0; i < 4; ++i) {
+      options.speed = speed;
+      const Result result = finish(tool(""), options);
+      expect(result.succeeded && routes() == route && near(duration(options.output), 2.29 / speed, 0.05),
+             "a short part at speed ends: " + std::to_string(speed) + " " + routes() + result.message);
+    }
+  options.input = make("old.mpg", {"-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=3", "-f", "lavfi", "-i",
+      "sine=f=440:r=48000:d=3", "-c:v", "mpeg2video", "-q:v", "4", "-c:a", "mp2"});
+  options.in_seconds = 0.0;
+  options.out_seconds = 3.0;
+  options.speed = 8.0;
+  for (int i = 0; i < 4; ++i) {
+    const Result result = finish(tool(""), options);
+    expect(result.succeeded && routes() == "memory ", "and off it: " + routes() + result.message);
+  }
+  options = {};
+  options.output = directory / "out.mp4";
+  options.out_seconds = 3.0;
+
+  // A keyframe a second, whatever the rate, so that a copy of the export starts
+  // near In; in a slide show every twelve pictures, which is as close as it was.
+  for (const auto& [rate, apart] : {std::pair{"60", 1.0}, std::pair{"25", 1.0}, std::pair{"4", 3.0}}) {
+    options.input = make("rate.mp4", {"-f", "lavfi", "-i", std::string("testsrc2=s=320x180:d=7:r=") + rate,
+        "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-pix_fmt", "yuv420p"});
+    options.out_seconds = 7.0;
+    for (const auto format : {ExportFormat::Mp4H264, ExportFormat::Mp4Hevc}) {
+      options.format = format;
+      require(finish(ffmpeg, options).succeeded, "the clip exports");
+      std::istringstream lines(probe(options.output, "packet=pts_time,flags", "v:0"));
+      std::vector<double> keys;
+      for (std::string time, flags; std::getline(lines, time) && std::getline(lines, flags);)
+        if (flags.starts_with("K")) keys.push_back(std::stod(time));
+      std::sort(keys.begin(), keys.end());
+      double longest = 0.0;
+      for (std::size_t i = 1; i < keys.size(); ++i) longest = std::max(longest, keys[i] - keys[i - 1]);
+      expect(near(longest, apart, 0.06), std::string("keyframes at ") + rate + " a second: " +
+             std::to_string(longest) + " s apart at most");
+    }
+  }
+  options.format = ExportFormat::Mp4H264;
+  options.out_seconds = 3.0;
+
+  // A source cut short is judged by what FFmpeg's own decoder says of it.
+  options.input = directory / "cut.mp4";
+  require(run(ffmpeg, {"-v", "error", "-nostdin", "-y", "-i", (directory / "wide.mp4").string(), "-c", "copy",
+                       "-movflags", "+faststart", options.input.string()}), "could not move the index");
+  fs::resize_file(options.input, fs::file_size(options.input) / 2);
+  const Result cut = finish(tool(""), options);
+  expect(!cut.succeeded && cut.message.find("could not be read past") != std::string::npos &&
+             routes() == "gpu memory ",
+         "a source cut short is refused as ever: " + routes() + cut.message);
+}
+
+// An HDR source, in every preset and with both choices, decoded on the GPU and
+// in memory. Judged by the file's tags and by how macOS shows it and the source.
+void highDynamicRange() {
+  constexpr int kWidth = 320, kHeight = 180;
+  const auto difference = [](const std::vector<unsigned char>& a, const std::vector<unsigned char>& b) {
+    if (a.empty() || a.size() != b.size()) return 255.0;
+    double sum = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i) sum += std::abs(a[i] - b[i]);
+    return sum / static_cast<double>(a.size());
+  };
+  const fs::path calls = directory / "calls";
+  const auto tool = [&](const std::string& trouble) {
+    const fs::path path = directory / "tool";
+    std::ofstream(path) << "#!/bin/sh\ncase \"$*\" in *-progress*) echo \"$*\" >> '" << calls.string()
+                        << "' ;; esac\ncase \"$*\" in\n" << trouble << "\nesac\nexec '" << ffmpeg.string()
+                        << "' \"$@\"\n";
+    fs::permissions(path, fs::perms::owner_all);
+    return path;
+  };
+  const auto finish = [&](const fs::path& program, const EditOptions& options) {
+    wam::BackgroundJob job;
+    require(job.startExport("export", program, options), "export did not start");
+    job.wait();
+    return Result{job.succeeded(), job.message()};
+  };
+  for (const std::string transfer : {"smpte2084", "arib-std-b67"}) {
+    EditOptions options;
+    // Colours above, and a ramp below that 8 bits cannot hold.
+    options.input = make(transfer + ".mp4", {"-f", "lavfi", "-i",
+        "testsrc2=s=640x360:r=24:d=1,format=yuv420p10le,geq=lum='if(lt(Y,260),64+(lum(X,Y)-64)*0.6,64+560*X/W)'"
+        ":cb='if(lt(Y,260),512+(cb(X,Y)-512)*0.5,512)':cr='if(lt(Y,260),512+(cr(X,Y)-512)*0.5,512)',"
+        "setparams=range=tv:color_primaries=bt2020:colorspace=bt2020nc:color_trc=" + transfer,
+        "-c:v", "libx265", "-crf", "8", "-tag:v", "hvc1", "-x265-params",
+        "log-level=none:hdr10=1:max-cll=1000,400:master-display=G(13250,34500)B(7500,3000)R(34000,16000)"
+        "WP(15635,16450)L(10000000,1)"});
+    options.out_seconds = 1.0;
+    const auto source = shownPicture(options.input, kWidth, kHeight);
+    require(!source.empty(), "macOS reads the HDR clip");
+    // The same film with the whole range of values, and with its colours named
+    // only by the MP4 and no longer by the picture's own data.
+    const fs::path clip = options.input;
+    const fs::path full = make(transfer + "-full.mp4", {"-i", clip.string(), "-vf", "scale=out_range=pc,format=yuv420p10le",
+        "-c:v", "libx265", "-crf", "8", "-tag:v", "hvc1", "-x265-params",
+        "log-level=none:hdr10=1:max-cll=1000,400:master-display=G(13250,34500)B(7500,3000)R(34000,16000)"
+        "WP(15635,16450)L(10000000,1)"});
+    const fs::path outside = make(transfer + "-outside.mp4", {"-i", clip.string(), "-c", "copy", "-bsf:v",
+        "hevc_metadata=colour_primaries=2:transfer_characteristics=2:matrix_coefficients=2"});
+    struct Preset { ExportFormat format; bool keep; const char* name; };
+    for (const Preset preset : {Preset{ExportFormat::Mp4Hevc, true, "HEVC, kept"}, {ExportFormat::Mp4Hevc, false, "HEVC"},
+                                {ExportFormat::Mp4H264, true, "H.264"}, {ExportFormat::MkvCopy, true, "MKV"},
+                                {ExportFormat::WebmVp9, true, "WebM"}, {ExportFormat::Gif, true, "GIF"}}) {
+      for (const auto& [input, gpu, kind] : {std::tuple{clip, true, ""}, std::tuple{clip, false, ", decoded in memory"},
+                                             std::tuple{full, false, ", full range"},
+                                             std::tuple{outside, false, ", named by the MP4"}}) {
+        options.input = input;
+        const std::string what = transfer + " as " + preset.name + kind;
+        const bool kept = preset.keep && preset.format == ExportFormat::Mp4Hevc;
+        const bool gif = preset.format == ExportFormat::Gif;
+        options.format = preset.format;
+        options.keep_hdr = preset.keep;
+        options.flip_horizontal = preset.format == ExportFormat::MkvCopy;  // or it would be copied
+        options.output = directory / (std::string("out") + wam::exportFormatExtension(preset.format));
+        fs::remove(calls);
+        const Result result = finish(tool(gpu ? "never) ;;" : "*-hwaccel*) exit 1 ;;"), options);
+        expect(result.succeeded, what + " exports: " + result.message);
+        const std::string log = contents(calls);
+        const bool on_gpu = log.find("-hwaccel") != std::string::npos;
+        expect(on_gpu == (preset.format != ExportFormat::WebmVp9 && !gif && input == clip) &&
+                   std::count(log.begin(), log.end(), '\n') == (on_gpu && !gpu ? 2 : 1),
+               what + " takes the route it should: " + log);
+        if (!gif) {
+          const std::string tags = probe(options.output, "stream=pix_fmt,color_space,color_transfer,color_primaries", "v:0");
+          expect(tags == (kept ? "yuv420p10le\nbt2020nc\n" + transfer + "\nbt2020\n"
+                               : std::string("yuv420p\nbt709\nbt709\nbt709\n")), what + " is tagged: " + tags);
+          const std::string data = probe(options.output, "stream_side_data=side_data_type", "v:0") +
+                                   probe(options.output, "frame_side_data=side_data_type", "v:0");
+          expect((data.find("Mastering display metadata") != std::string::npos) == kept &&
+                     (data.find("Content light level metadata") != std::string::npos) == kept,
+                 what + (kept ? " keeps its HDR data: " : " has none left: ") + data);
+        }
+        // macOS reads neither WebM nor this MKV, so they are put into an MP4.
+        fs::path seen = options.output;
+        if (preset.format == ExportFormat::MkvCopy)
+          seen = make("seen.mp4", {"-i", options.output.string(), "-vf", "hflip", "-c:v", "h264_videotoolbox",
+                                   "-allow_sw", "1", "-q:v", "90"});
+        else if (preset.format == ExportFormat::WebmVp9)
+          seen = make("seen.mp4", {"-i", options.output.string(), "-c:v", "h264_videotoolbox", "-allow_sw", "1",
+                                   "-q:v", "90"});
+        std::vector<unsigned char> shown;
+        if (gif) {
+          const std::string raw = contents(make("seen.raw", {"-ss", "0.5", "-i", options.output.string(), "-frames:v", "1",
+              "-vf", "scale=320:180:flags=area,format=rgb24", "-f", "rawvideo"}));
+          shown.assign(raw.begin(), raw.end());
+        } else {
+          shown = shownPicture(seen, kWidth, kHeight);
+        }
+        // Of 255 levels. Handing over BT.709 in the camera's curve is 10 off,
+        // and showing PQ as if it were BT.709 is 40.
+        const double off = difference(source, shown);
+        std::cout << what << ": " << off << " levels from the source on average\n";
+        expect(off < (gif ? 9.0 : 4.0), what + " looks as the source does: " + std::to_string(off));
+        if (kept) {
+          const std::string raw = contents(make("ramp.raw", {"-i", options.output.string(), "-frames:v", "1", "-vf",
+              "format=gray10le,crop=iw:1:0:320", "-f", "rawvideo"}));
+          std::set<std::pair<char, char>> levels;
+          for (std::size_t i = 0; i + 1 < raw.size(); i += 2) levels.insert({raw[i], raw[i + 1]});
+          expect(levels.size() > 250, what + " has more levels than 8 bits: " + std::to_string(levels.size()));
+        }
+      }
+    }
+    options.input = clip;
+    // A copy is a copy.
+    options.format = ExportFormat::MkvCopy;
+    options.flip_horizontal = false;
+    options.output = directory / "copy.mkv";
+    expect(finish(ffmpeg, options).succeeded &&
+               probe(options.output, "stream=pix_fmt,color_transfer", "v:0") == "yuv420p10le\n" + transfer + "\n" &&
+               probe(options.output, "frame_side_data=side_data_type", "v:0").find("Mastering") != std::string::npos,
+           "a copy of " + transfer + " keeps it");
+  }
+
+  // All at once: a part of a phone's video at speed, turned, mirrored and cropped.
+  // At this speed an ordinary picture is decoded in memory, but not this one.
+  EditOptions phone;
+  phone.input = directory / "phone.mp4";
+  require(run(ffmpeg, {"-v", "error", "-nostdin", "-y", "-display_rotation", "90", "-i",
+                       (directory / "arib-std-b67.mp4").string(), "-f", "lavfi", "-i", "sine=440:d=1", "-f", "lavfi",
+                       "-i", "sine=880:d=1", "-map", "0:v", "-map", "1", "-map", "2", "-c:v", "copy", "-c:a", "aac",
+                       phone.input.string()}),
+          "could not turn the clip");
+  phone.audio_stream = "a:1";
+  phone.in_seconds = 0.1;
+  phone.out_seconds = 0.9;
+  phone.speed = 2.5;
+  phone.rotation = 180;
+  phone.flip_horizontal = true;
+  phone.crop = {0.1, 0.2, 0.6, 0.5};
+  for (const bool keep : {true, false}) {
+    phone.format = ExportFormat::Mp4Hevc;
+    phone.keep_hdr = keep;
+    std::string facts[2];
+    fs::path files[2];
+    for (const bool gpu : {true, false}) {
+      phone.output = files[gpu] = directory / (gpu ? "phone-gpu.mp4" : "phone-memory.mp4");
+      fs::remove(calls);
+      const Result result = finish(tool(gpu ? "never) ;;" : "*-hwaccel*) exit 1 ;;"), phone);
+      expect(result.succeeded && contents(calls).find("-hwaccel") != std::string::npos,
+             "HDR from a phone exports with every edit: " + result.message);
+      // The second track, by how often it crosses zero.
+      const std::string sound = contents(make("sound.raw", {"-i", phone.output.string(), "-vn", "-ac", "1", "-ar",
+          "8000", "-af", "atrim=0.05:0.25", "-f", "s16le"}));
+      int crossings = 0;
+      for (std::size_t i = 3; i < sound.size(); i += 2) crossings += (sound[i] ^ sound[i - 2]) < 0;
+      expect(near(crossings / 0.2 / 2.0, 880.0, 60.0), "with the sound asked for: " + std::to_string(crossings));
+      facts[gpu] = probe(phone.output, "stream=width,height,pix_fmt,color_transfer,nb_frames", "v:0") +
+                   probe(phone.output, "packet=pts_time", "v:0");
+    }
+    expect(facts[true] == facts[false] && facts[true].starts_with(keep ? "216\n320\nyuv420p10le\narib-std-b67\n"
+                                                                        : "216\n320\nyuv420p\nbt709\n"),
+           "the same on both routes: " + facts[true] + facts[false]);
+    const double off = difference(shownPicture(files[true], kWidth, kHeight, 0.1),
+                                  shownPicture(files[false], kWidth, kHeight, 0.1));
+    expect(off < 2.0, "and the same picture: " + std::to_string(off));
+  }
+
+  // A recording of two channels, the first ordinary and the second in HDR: each
+  // is exported by what it is, not by what the other one is.
+  const fs::path channels = make("channels.ts", {"-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=1", "-i",
+      (directory / "smpte2084.mp4").string(), "-f", "lavfi", "-i", "sine=440:d=1", "-f", "lavfi", "-i", "sine=880:d=1",
+      "-map", "0:v", "-map", "2", "-map", "1:v", "-map", "3", "-c:v:0", "h264_videotoolbox", "-allow_sw:v:0", "1",
+      "-pix_fmt:v:0", "yuv420p", "-c:v:1", "copy", "-c:a", "aac", "-program", "st=0:st=1", "-program", "st=2:st=3"});
+  const auto seen = shownPicture(directory / "smpte2084.mp4", kWidth, kHeight);
+  EditOptions channel;
+  channel.input = channels;
+  channel.out_seconds = 1.0;
+  channel.output = directory / "channel.mp4";
+  for (const auto& [program, format, expected] : {
+           std::tuple{1, ExportFormat::Mp4H264, "320\nyuv420p\nunknown\n"},
+           std::tuple{1, ExportFormat::Mp4Hevc, "320\nyuv420p\nunknown\n"},
+           std::tuple{2, ExportFormat::Mp4H264, "640\nyuv420p\nbt709\n"},
+           std::tuple{2, ExportFormat::Mp4Hevc, "640\nyuv420p10le\nsmpte2084\n"}}) {
+    channel.program = program;
+    channel.audio_stream = "p:" + std::to_string(program) + ":a:0";
+    channel.format = format;
+    const std::string what = "channel " + std::to_string(program) + " as " + (format == ExportFormat::Mp4Hevc ? "HEVC" : "H.264");
+    const Result result = finish(tool("never) ;;"), channel);
+    const std::string found = result.succeeded ? probe(channel.output, "stream=width,pix_fmt,color_transfer", "v:0") : "";
+    expect(found == expected, what + ": " + found + result.message);
+    if (program == 2) {
+      // The pattern moves, and a recording's clock is a picture off. Left as it
+      // was, or converted twice, it would be 40.
+      const double off = difference(seen, shownPicture(channel.output, kWidth, kHeight));
+      expect(off < 12.0, what + " looks as it does on its own: " + std::to_string(off));
+    }
+  }
+
+  // Dolby Vision profile 5, as FFmpeg describes it. Not exported, but copied.
+  const fs::path dolby = tool(
+      "*framecrc*) echo \"Input #0, mov, from 'a':\"; echo '  Stream #0:0[0x1](und): Video: hevc (Main 10) "
+      "(dvh1 / 0x31687664), yuv420p10le(pc), 640x360, 24 fps (default)'; echo '    Side data:'; echo '      DOVI "
+      "configuration record: version: 1.0, profile: 5, level: 6, rpu flag: 1, el flag: 0, bl flag: 1, compatibility "
+      "id: 0, compression: 0'; exit 0 ;;");
+  EditOptions options;
+  options.input = directory / "smpte2084.mp4";
+  options.out_seconds = 1.0;
+  for (const auto format : {ExportFormat::Mp4H264, ExportFormat::Mp4Hevc, ExportFormat::Gif}) {
+    options.format = format;
+    options.output = directory / (std::string("dolby") + wam::exportFormatExtension(format));
+    fs::remove(calls);
+    const Result refused = finish(dolby, options);
+    expect(!refused.succeeded && refused.message.find("Dolby Vision") != std::string::npos && !fs::exists(calls),
+           "wrong colours are refused, not exported: " + refused.message);
+  }
+  options.format = ExportFormat::MkvCopy;
+  options.output = directory / "dolby.mkv";
+  expect(finish(dolby, options).succeeded, "and the film can still be copied");
+}
+
 const std::map<std::string, std::function<void()>> kCases = {
+    {"hdr", highDynamicRange},
+    {"wrong_track", wrongTrack},
+    {"on_gpu", [] { onGpu(false); }},
+    {"phone", [] { onGpu(true); }},
     {"cut_short", cutShort},
     {"copy_cut_short", copyCutShort},
     {"ends_early", endsEarly},
