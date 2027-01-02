@@ -2273,8 +2273,9 @@ elif case == 'stagekeys':
                         # Go to Time open: Escape closes it wherever the focus is.
                         'action:0:goToTime@300,layout:0@100,' + click + 'press:0:Escape@1,press:0:Escape@300,layout:0@300,'
                         'press:0:M@1,await:0:muted=true@1,quit@1', ms=240000, WAM_TEST_GEOMETRY='900x506+2400+1000')
-    focus = [f['objectName'] for f in of(reports, 'test_focus')]
-    check(focus == ['timeline', 'videoStage', 'timeline', 'videoStage', 'timeline'], f'focus goes back to the picture: {focus}')
+    focus = of(reports, 'test_focus')
+    check([f['objectName'] for f in focus] == ['timeline', 'videoStage', 'timeline', 'videoStage', 'timeline'],
+          f'focus goes back to the picture: {[{k: f[k] for k in ("objectName", "type", "chrome", "transportOpacity")} for f in focus]}')
     sheet = [r['visible'] for r in layout(reports, 'goToTimeSheet')]
     check(sheet == [1, 0], f'Escape closes Go to Time: {sheet}')
 elif case == 'pinch':
