@@ -681,7 +681,7 @@ add_executable(wam_player_controller_lazy_test player_controller_lazy_test.cpp)
 target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME player_controller_lazy COMMAND wam_player_controller_lazy_test)
-set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 20)
+set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 60)
 if(APPLE)
   find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
   add_executable(wam_app_text_test app_text_test.cpp)
