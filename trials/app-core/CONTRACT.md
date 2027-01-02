@@ -64,7 +64,8 @@ negative or huge; an event whose number makes no sense changes nothing.
   what it cannot do. An engine with `live` in its facts takes a new audio track or
   device that way, and says with `AudioIs` which track plays afterwards, and which
   wish (`asked`, as in the settings) that answers. In the facts `audio_asked` says the
-  same for `audio`. The other kind takes them only from an `OpenSession`.
+  same for `audio`. The other kind takes them only from an `OpenSession`. An id that the
+  file does not have is refused like one that the engine cannot play: it plays another.
 - E8 The other engine may take a file over in the middle: a second `Opened` with
   the same session and the same `entry`. It has the last settings. A seek, step or
   preview that was not answered is forgotten.
@@ -110,7 +111,8 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 8. `Failed` empties the window and tells `OpenFailed`. The queue keeps its place.
    [B039, ui_failed, ui_queue]
 9. A takeover (E8) keeps everything of the file but its facts. A seek that was
-   waiting is sent again. Its `Opened` says where the engine is, as `At` does. [f293bde2 65c35047 013f8569 1ab2abc0]
+   waiting is sent again; a step that was waiting becomes a seek to where it began. Its
+   `Opened` says where the engine is, as `At` does. [f293bde2 65c35047 013f8569 1ab2abc0]
 10. A new entry of a playlist (E9) replaces the facts and starts where it says. A drag
     ends, a waiting seek is forgotten, loop and edit go, tracks are forgotten until `Listed`, subtitles that were chosen off
     stay off, any other choice of a track becomes automatic. [ui_playlisttitle]
@@ -196,7 +198,7 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 
 36. When a local file is opened that was not open just before, `ReadTracks` and
     `ReadBeside` go out; `also` is the remembered subtitle file, or empty. The same file
-    opened again keeps what was read and made for it, and asks for nothing.
+    opened again keeps what was read, added and made for it, and asks for nothing.
 37. `Tracks` with `known` is the file's list for good. Before it, and without it,
     `Listed` is. An answer for a file that is not open any more is dropped. [B281
     65c35047 dd42f61b]
@@ -214,15 +216,16 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
     the same `default` has a lower rank, the one with the lowest is asked for, once per
     file.
 41. A chosen track that is not listed is waited for; meanwhile the automatic one shows.
-    If it never comes that stays, and the choice stays remembered. [ec5be7c0 f2dac196
-    ui_late_cc_memory]
+    If it never comes that stays, and the choice stays remembered. An audio track with an
+    id is asked for at once, list or no list: waiting would open a film twice on an engine
+    that is not `live`. [ec5be7c0 f2dac196 ui_late_cc_memory]
 42. `ToggleText` turns shown subtitles off, and brings back the last that this file
     showed, else the automatic one, else the first listed. With none it tells `NoText`.
     [ui_subtitles]
 43. More about tracks:
     a. `AddText` lists the file and chooses it. `Open` does that with its `text`, the last
-       one chosen. They belong to that open only. [af0f115b ui_same_source_subdrop
-       ui_subdropmulti]
+       one chosen. They belong to that file: another one does not get them. [af0f115b
+       ui_same_source_subdrop ui_subdropmulti]
     b. `TextUnreadable` is told. A file beside is taken off the list, and if it was
        shown, the choice before it comes back. Any other track stays. [a09e0e59]
     c. If the engine plays another track than the chosen one it was opened with or given,
@@ -234,7 +237,8 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
        that is not listed changes nothing.
     e. `TextDelay` into [-60, 60], to the millisecond. `AudioDelay` into [-10, 10], to the
        millisecond, and always 0 on an engine without `delays_audio`.
-    f. `text` in the settings is the track that is shown.
+    f. `text` in the settings is the track that is shown. `audio_wanted` is `audio` in the
+       settings: the track that is asked for, if any.
 
 **Queue**
 
@@ -260,7 +264,9 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 50. `QueueOpen` with two or more entries replaces the queue and asks for its first; with
     fewer it does nothing. `QueueAdd` and `QueueFolder` append what is not there yet, 5,000
     in all. Folders are listed one after the other, at most 8 at a time, the next asked for
-    when the last has answered; a new queue and `QueueClear` drop the rest. [54d76eb5
+    when the last has answered; a new queue and `QueueClear` drop the rest. With fewer than two
+    entries `QueueClear` does nothing at all. `listing`: any folder's list is due, also that
+    of rule 45. [54d76eb5
     fa52cf58]
 51. `QueueRemove` of the current entry asks for the one that takes its place; the last
     entry stays. `QueueClear` keeps the current one. Move and shuffle keep the current one
@@ -272,10 +278,11 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 
 **Memory and position**
 
-53. Only for local files. A person's change of audio, subtitles, delays, loop, volume, mute
-    excepted, rate, rotation or flip sends `SaveMemory` with all of it in the same answer, if
-    it changed any of it. What
-    is automatic is not stored as a choice, and putting remembered things back saves nothing.
+53. Only for local files. Whatever changes the record of the open file (audio, subtitles,
+    subtitle delay, loop, volume, rate, rotation, flips) sends `SaveMemory` with all of it in
+    the same answer: a person, a refusal, captions that get their file or fail, a file that
+    cannot be read. Opening and a new entry save nothing, and an id or a place that a list
+    only fills in need not. What is automatic is not stored as a choice.
     [81869677 cb0c5934 ui_filememory]
 54. Volume, rate and rotation are always in the record. `Open` puts each back only if its
     setting is on; if not, volume and rate stay as they are and the picture is upright. Volume put
@@ -284,7 +291,7 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 55. A track is stored with its id and its place among the file's own of that kind. Id 0 was
     written by an older WAM: then the place counts, once the list is there. A made track that
     was saved to a file is stored as that file. One that was not is stored as what it was made
-    from. [369debd0]
+    from; captions, which are made from nothing, as the choice before them. [369debd0]
 56. `SavePosition` goes out for a local file that had opened: at `Checkpoint`, and before it is
     left by `Open`, `Close` or `Failed`. None if here is less than 5 s after the start, or before
     the end if that is known. [B381 ui_resume ui_replace_resume]
@@ -306,8 +313,8 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 
 **Jobs**
 
-60. One at a time, whatever it is: a second one is `Refused` with `Busy`. Without a file,
-    `NoFile`. An export with an obstacle is refused with it.
+60. One at a time, whatever it is. Refused, in this order: `NoFile`, `Busy`, and for an
+    export its obstacle.
 61. What is exported or captioned is what was there at `AskExport` or `AskCaptions`, however long
     the panel stays open; an open end is the duration. `AskedNowhere` forgets it. Asking twice asks
     with the newer. `ExportTo` and `CaptionsTo` without having asked do nothing. [3ab85856]
@@ -315,13 +322,13 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
     set. `MadeTrack` lists or updates it, if its file is open. The first time, the captions are
     shown, and a translation if subtitles are on, unless the person chose something since the job
     began. Showing them is a choice from then on. [1ab2abc0 caption_flow_test]
-63. `Translate` makes a track from the shown one. Refused, in this order: `NoTranslator`, `NoText`,
+63. `Translate` makes a track from the shown one. Refused, in this order: `NoFile`, `NoTranslator`, `NoText`,
     `Bitmap`, `LiveCaptions` (origin Captions), `Busy`, `SameLanguage`. If this file has a track made
     from that one into that language, it is chosen instead.
 64. `JobEnded` that is not Done takes away the job's tracks that are not complete. If one was shown,
     a translation goes back to what it was made from, captions to off. It is told, with `here` if
     its file is open.
-65. `Open` of another file and `Close` end a translation (`CancelJob`), and no other job. Captions
+65. `Open` of another file, `Close` and `Failed` end a translation (`CancelJob`), and no other job. Captions
     of a file that was left go on, and are listed again if it comes back. [33c60f34 780200ef]
 66. `caption_language` is what was chosen for the track that plays, else that track's language.
     `heard_language` is what `JobHeard` said about it, if anything.
@@ -349,7 +356,8 @@ its rotation is to be remembered, and lowering the maximum volume leaves it mute
 Small ones, which nobody had to decide. Today: a file that is opened again at its end
 is no longer "ended"; `ToggleText` without a file says that the file has no subtitles; a
 remembered loop is told at the first position after 0, not with `Opened`; closed captions
-are listed after files that came before them; a change of `captions_for_deaf` counts from
+are listed after files that came before them; captions without a file yet wipe the earlier
+choice from the record; a change of `captions_for_deaf` counts from
 the next file on; deinterlacing can be set on an engine that cannot (its menu item is off); Repeat All
 over one file is not handed to the engine, so mpv leaves a gap.
 

@@ -196,6 +196,7 @@ class Today {
     file.height = player_.videoDisplaySize().height();
     const int active = player_.activeAudioTrack();
     if (active >= 0) file.audio = player_.audioTrackNativeId(active);
+    file.audio_wanted = engine_->audio;
     for (const auto& each : player_.audio_list_->tracks()) file.audio_tracks.push_back({each.nativeId, each.defaultFlag, 1000, each.language});
     file.text = shownText();
     for (const auto& each : player_.subtitles_->sources()) file.text_tracks.push_back({key(each), each.defaultFlag, each.forcedFlag, false, false, 1000, each.language.toStdString()});
