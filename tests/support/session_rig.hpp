@@ -91,6 +91,7 @@ struct GraphState {
   std::atomic<std::uint64_t> muteCalls{0};
   std::atomic<std::uint64_t> audioStopCalls{0};
   std::atomic<std::uint64_t> audioStopsKeepingDevice{0};
+  media::MediaTime lastPictureEnd{};  // set before Prepare
   std::atomic<bool> audioPhysicallyStarted{false};
   std::atomic<media::MediaGeneration> audioStartedGeneration{0};
   std::atomic<std::uint64_t> videoFlushes{0};
@@ -381,7 +382,7 @@ class FakeSource final : public media::MediaSource {
     if (index == 0) {
       return media::MediaEndOfStream{generation, 1};
     }
-    if (index == 1) {
+    if (index == 1 && state_->descriptor->selectedAudio) {
       return media::MediaEndOfStream{generation, 2};
     }
     return media::MediaSourceExhausted{generation};
@@ -939,6 +940,9 @@ class FakeVideoPort final : public SessionVideoPort {
   }
   std::uint64_t nextDueHostTicks() noexcept override {
     return nextVideoDueHostTicks(state_);
+  }
+  media::MediaTime lastPictureEnd() noexcept override {
+    return state_->lastPictureEnd;
   }
   std::optional<NativeTrackedVideoEvent> takeOutputEvent() noexcept override {
     return ::takeOutputEvent(state_);

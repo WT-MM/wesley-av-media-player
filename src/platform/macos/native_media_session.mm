@@ -19,6 +19,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1157,7 +1158,9 @@ struct NativeMediaSession::Impl final {
     std::uint64_t due = deviceStopsAt;
     if (transportLive() && !commitInFlight() && !previewHoldsMain() &&
         !previewRequestPending() && videoPort != nullptr) {
-      due = videoPort->nextDueHostTicks();
+      const double left = lastPictureSecondsLeft();
+      due = left > 0.0 ? hostTicksNow() + hostTicksFor(left / acceptedRate)
+                       : videoPort->nextDueHostTicks();
     }
     dependencies.wake->publishVideoDueHostTicks(due);
   }
@@ -1549,8 +1552,11 @@ struct NativeMediaSession::Impl final {
     // report EOS drained; Ended follows only after audio Stop Done. The main
     // video lane therefore owns no decoder/scheduler/output credit here and
     // must not be asked to enter its pre-EOS quiesce contract again.
+    // A silent file that is paused on its last picture is as drained, and has
+    // not ended.
     const bool previewFromPublishedEnd = endPhase == EndPhase::Ended;
-    if (previewFromPublishedEnd && previewLane == PreviewLane::Quiescing) {
+    if ((previewFromPublishedEnd || endPhase == EndPhase::Exhausted) &&
+        previewLane == PreviewLane::Quiescing) {
       previewLane = PreviewLane::Constructing;
     }
     if (previewLane == PreviewLane::Quiescing) {
@@ -2891,6 +2897,9 @@ if (result != NativeAudioSessionProgress::Done) {
   // stamp remains mutex-owned so a late SetRunState accepted while audio Stop
   // is quiescing can atomically replace it without racing the worker.
   [[nodiscard]] bool latchEnding() noexcept {
+    if (endPhase == EndPhase::Exhausted && lastPictureSecondsLeft() > 0.0) {
+      return false;
+    }
     std::lock_guard lock(mutex);
     if (endPhase != EndPhase::Exhausted || liveFailed ||
         publishedStop.has_value() || publicCommit != PublicCommit::Idle ||
@@ -2947,6 +2956,12 @@ if (result != NativeAudioSessionProgress::Done) {
       static_cast<void>(publishFailure(protocol::FailureReason::Clock, "ended/clock"));
       return;
     }
+    // The worker wakes a little after the last picture of a silent file ends.
+    if (silentTimebase != nullptr) {
+      clock.mediaSeconds = std::min(
+          clock.mediaSeconds, media::mediaTimeSeconds(videoPort->lastPictureEnd())
+                                  .value_or(clock.mediaSeconds));
+    }
     if (publishEnded(clock.mediaSeconds) && authority->suspendsForPause()) {
       deviceStopsAt = hostTicksNow() + silentTicksAfter(clock.mediaSeconds);
       publishVideoDueHint();
@@ -2955,6 +2970,21 @@ if (result != NativeAudioSessionProgress::Done) {
 
   [[nodiscard]] std::uint64_t hostTicksNow() const noexcept {
     return dependencies.hostClock.readTicks(dependencies.hostClock.context);
+  }
+  [[nodiscard]] std::uint64_t hostTicksFor(double seconds) const noexcept {
+    return static_cast<std::uint64_t>(
+        std::ceil(seconds * static_cast<double>(dependencies.hostClock.ticksPerSecond)));
+  }
+
+  // Sound has ended when the last of it was heard. Without sound, a file ends
+  // when its last picture has been on screen for as long as it lasts, and no
+  // picture that follows says so. This is how much of it is left.
+  [[nodiscard]] double lastPictureSecondsLeft() const noexcept {
+    if (endPhase != EndPhase::Exhausted || silentTimebase == nullptr) {
+      return 0.0;
+    }
+    const auto end = media::mediaTimeSeconds(videoPort->lastPictureEnd());
+    return end ? *end - silentTimebase->visibleClock().mediaSeconds : 0.0;
   }
 
   // How long the device goes on in silence after an end at `position`. Stopping
@@ -2966,9 +2996,7 @@ if (result != NativeAudioSessionProgress::Done) {
     const auto* sound = selectedTrack(*descriptorSnapshot, descriptorSnapshot->selectedAudio);
     const double soundEnd =
         sound ? media::mediaTimeSeconds(sound->duration).value_or(position) : position;
-    const double left = kSeconds - std::max(0.0, position - soundEnd) / acceptedRate;
-    return static_cast<std::uint64_t>(
-        std::max(0.0, left) * static_cast<double>(dependencies.hostClock.ticksPerSecond));
+    return hostTicksFor(std::max(0.0, kSeconds - std::max(0.0, position - soundEnd) / acceptedRate));
   }
 
   void progressDeviceStop() noexcept {
