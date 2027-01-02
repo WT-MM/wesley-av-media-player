@@ -1156,6 +1156,29 @@ constexpr Verb kVerbs[] = {
            .add("size", QStringLiteral("%1x%2").arg(image.width()).arg(image.height()))
            .add("saved", !image.isNull() && image.save(path)).add("path", path);
      }},
+    // fonts: test_fonts, every text of every window and its popups, open or not:
+    // how many, and those that ask for the system font without a weight of their
+    // own (qml/AppText.qml). An AppText sees to itself once it shows, and HTML
+    // names its weights.
+    {QLatin1StringView("fonts"), [](const VerbContext &) {
+       QStringList plain;
+       int texts = 0;
+       for (QWindow *window : QGuiApplication::topLevelWindows())
+         for (const QQuickItem *item : window->findChildren<QQuickItem *>()) {
+           const QString text = item->property("text").toString();
+           // Without a parent it is a part of Qt's style that WAM replaced.
+           if (text.isEmpty() || item->parentItem() == nullptr ||
+               !(item->inherits("QQuickText") || item->inherits("QQuickTextInput") || item->inherits("QQuickTextEdit")))
+             continue;
+           ++texts;
+           const QFont font = item->property("font").value<QFont>();
+           if (!item->property("thickening").isValid() && !text.contains(QLatin1StringView("font-weight:")) &&
+               font.family().startsWith(QLatin1StringView(".AppleSystemUIFont")) && !font.isVariableAxisSet(QFont::Tag("wght")))
+             plain.append(window->title() + QLatin1StringView(": ") + text.left(60));
+         }
+       Report(QLatin1StringView("FONTS")).add("texts", texts)
+           .add("plain", plain.join(QLatin1Char('|')), QJsonArray::fromStringList(plain));
+     }},
     // audiodevices:<uid>=<name>[;<uid>=<name>...]: the fake output device
     // list (test launches never list or bind real devices), as if devices
     // had arrived or left; empty for none.

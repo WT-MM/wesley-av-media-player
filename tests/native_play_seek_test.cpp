@@ -85,7 +85,9 @@ public:
   int opens = 0;
 
   std::optional<bool> reopenPaused;
-  bool open(const QUrl &, double, bool paused, std::optional<std::uint64_t>) override {
+  double openedAt = -1.0;
+  bool open(const QUrl &, double at, bool paused, std::optional<std::uint64_t>) override {
+    openedAt = at;
     reopenPaused = paused;
     ++opens;
     return true;
@@ -583,6 +585,38 @@ int checkPlayAfterTheLastPicture() {
   return 0;
 }
 
+// A file that had ended is being opened again for another track or device.
+// The session on its way starts at the end: Play must start the file over.
+int checkPlayDuringReopen() {
+  using Access = wam::qt::PlayerControllerTestAccess;
+  const QUrl movie = QUrl::fromLocalFile(QStringLiteral("/movie.mp4"));
+  for (const bool ended : {true, false}) {
+    for (const bool routed : {true, false}) {
+      wam::qt::PlayerController controller;
+      auto engine = std::make_unique<wam::qt::RecordingNativeEngine>();
+      const auto *recording = engine.get();
+      Access::install(controller, std::move(engine));
+      Access::load(controller, movie, {64, 36});
+      Access::observe(controller, true, 5.0, 20.0);
+      if (ended) Access::end(controller);
+      Access::reopen(controller);
+      CHECK(recording->openedAt >= (ended ? 19.9 : 5.0) && recording->reopenPaused == true);
+      if (routed) Access::routeOpen(controller, movie);
+      controller.togglePlayPause();
+      CHECK(recording->opens == (ended ? 2 : 1) && recording->commits == 0);
+      CHECK(recording->openedAt == (ended ? 0.0 : 5.0) && controller.position() == recording->openedAt);
+      CHECK(recording->reopenPaused == !ended);
+      // Held and let go before it lands: that start stands.
+      Access::routeOpen(controller, movie);
+      controller.togglePlayPause();
+      CHECK(recording->lastRunStatePaused == true);
+      controller.togglePlayPause();
+      CHECK(recording->lastRunStatePaused == false && recording->opens == (ended ? 2 : 1));
+    }
+  }
+  return 0;
+}
+
 // WAM opens a file again by itself for another audio track or device, and for
 // the compatibility route: the picture stays as the viewer turned it. An open
 // by the viewer starts upright.
@@ -616,6 +650,7 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     result = checkRunState();
     if (result == 0) result = checkPlayAfterTheLastPicture();
+    if (result == 0) result = checkPlayDuringReopen();
     if (result == 0) result = checkTurnAcrossReopens();
     if (result == 0) result = checkToggle();
     if (result == 0) result = checkOpenDuringSwitch();
