@@ -2002,7 +2002,7 @@ NativeAudioSessionProgress NativeAudioSession::setMuted(bool muted) noexcept {
   return NativeAudioSessionProgress::Done;
 }
 
-NativeAudioSessionProgress NativeAudioSession::stop() noexcept {
+NativeAudioSessionProgress NativeAudioSession::stop(bool keepDevice) noexcept {
   if (control_ == nullptr) {
     return NativeAudioSessionProgress::Invalid;
   }
@@ -2041,7 +2041,8 @@ NativeAudioSessionProgress NativeAudioSession::stop() noexcept {
   control.renderCore.setPaused(true);
   control.state = NativeAudioSessionState::Stopping;
   const NativeAudioSessionProgress result = mapOutputProgress(
-      control, control.output->stop(), NativeAudioSessionFailure::Output);
+      control, keepDevice ? control.output->quiesceForSeek() : control.output->stop(),
+      NativeAudioSessionFailure::Output);
   if (result == NativeAudioSessionProgress::Done) {
     if (!settleStopped(control, control.generation)) {
       return NativeAudioSessionProgress::Failed;

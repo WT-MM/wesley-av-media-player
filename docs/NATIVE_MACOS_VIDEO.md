@@ -32,7 +32,8 @@ and is unavailable elsewhere.
   process-wide surface budget every decoded frame is charged against.
 - `src/platform/macos/native_media_session.mm` and the audio session — the
   audio-authoritative exact-rational clock, seek commit, and the dispatcher
-  that routes samples between lanes.
+  that routes samples between lanes. The audio device runs on in silence
+  through a seek, and for half a second after the last sound of a file.
 - Presentation: `native_layer_video_output.mm`, an
   `AVSampleBufferDisplayLayer` composited by the WindowServer with no
   in-process render pass.

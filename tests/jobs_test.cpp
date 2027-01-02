@@ -530,6 +530,26 @@ int main(int argc, char** argv) {
   }
 
   {
+    // For a moment an exiting child is lost to setpgid (ESRCH) and not yet
+    // there for waitid. On macOS a few of these 300 are met in that moment.
+    int lost = 0;
+    for (int attempt = 0; attempt < 300; ++attempt) {
+      const int code = attempt % 2 == 0 ? 0 : 7;
+      const pid_t child = fork();
+      if (child == 0) _exit(code);
+      for (volatile int spin = 0; spin < attempt * 100; spin = spin + 1) {
+      }
+      const auto outcome = wam::detail::superviseChildGroup(
+          child, wam::detail::CancellationFlag{}, std::chrono::milliseconds(100), {});
+      const auto* exited = std::get_if<wam::detail::ChildExited>(&outcome);
+      const auto* unisolated = std::get_if<wam::detail::ChildUnisolated>(&outcome);
+      const int status = exited ? exited->status : unisolated ? unisolated->status.value_or(-1) : -1;
+      if (status == -1 || wam::detail::normalizedExitCode(status) != code) ++lost;
+    }
+    expect(lost == 0, std::to_string(lost) + " of 300 exiting children lost their exit code");
+  }
+
+  {
     // The process-group leader exits on SIGTERM while its child deliberately
     // ignores TERM. Supervision must keep the leader unreaped until the group
     // SIGKILL so that descendant dies before completion is reported.

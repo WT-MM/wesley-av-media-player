@@ -1154,7 +1154,7 @@ struct NativeMediaSession::Impl final {
   }
 
   void publishVideoDueHint() noexcept {
-    std::uint64_t due = 0;
+    std::uint64_t due = deviceStopsAt;
     if (transportLive() && !commitInFlight() && !previewHoldsMain() &&
         !previewRequestPending() && videoPort != nullptr) {
       due = videoPort->nextDueHostTicks();
@@ -1235,6 +1235,7 @@ struct NativeMediaSession::Impl final {
       if (publishedCommit->reviveFromEnded) {
         endPhase = EndPhase::Live;
         endingStamp = {};
+        deviceStopsAt = 0;  // It plays on, or a pause stops it.
       }
       publishedCommit.reset();
       commitPhase = CommitPhase::PausingSource;
@@ -2306,7 +2307,7 @@ if (result != NativeAudioSessionProgress::Done) {
   // where progressCommitSeek() pauses, seeks, starts and re-pauses the output
   // for every target. So the gate below is a full "nothing else wants the
   // output" proof. A commit or preview in flight would start the output again
-  // within milliseconds, and progressEnded() owns the stop on the ending path.
+  // within milliseconds, and progressEnded() and progressDeviceStop() own the stop after an end.
   // !audioProofPending means the paused clock proof has already been
   // published, so the render callback's own pause boundary already froze the
   // clock. That is what makes the stop exactly clock-neutral:
@@ -2915,7 +2916,7 @@ if (result != NativeAudioSessionProgress::Done) {
       return;
     }
     NativeAudioSessionProgress stopped{};
-    if (!withLiveIssue([&] { stopped = authority->stop(); }, nullptr, true)) {
+    if (!withLiveIssue([&] { stopped = authority->stopKeepingDevice(); }, nullptr, true)) {
       return;
     }
     if (stopPublished()) {
@@ -2946,7 +2947,43 @@ if (result != NativeAudioSessionProgress::Done) {
       static_cast<void>(publishFailure(protocol::FailureReason::Clock, "ended/clock"));
       return;
     }
-    static_cast<void>(publishEnded(clock.mediaSeconds));
+    if (publishEnded(clock.mediaSeconds) && authority->suspendsForPause()) {
+      deviceStopsAt = hostTicksNow() + silentTicksAfter(clock.mediaSeconds);
+      publishVideoDueHint();
+    }
+  }
+
+  [[nodiscard]] std::uint64_t hostTicksNow() const noexcept {
+    return dependencies.hostClock.readTicks(dependencies.hostClock.context);
+  }
+
+  // How long the device goes on in silence after an end at `position`. Stopping
+  // it and starting it again takes 60 ms, which a file that plays over and over
+  // pays at each end. Half a second after the last sound is enough for
+  // whatever plays it again; silence at the end of the file counts.
+  [[nodiscard]] std::uint64_t silentTicksAfter(double position) const noexcept {
+    constexpr double kSeconds = 0.5;
+    const auto* sound = selectedTrack(*descriptorSnapshot, descriptorSnapshot->selectedAudio);
+    const double soundEnd =
+        sound ? media::mediaTimeSeconds(sound->duration).value_or(position) : position;
+    const double left = kSeconds - std::max(0.0, position - soundEnd) / acceptedRate;
+    return static_cast<std::uint64_t>(
+        std::max(0.0, left) * static_cast<double>(dependencies.hostClock.ticksPerSecond));
+  }
+
+  void progressDeviceStop() noexcept {
+    if (deviceStopsAt == 0 || hostTicksNow() < deviceStopsAt) {
+      return;
+    }
+    NativeAudioSessionProgress stopped{};
+    if (!withLiveIssue([&] { stopped = authority->stop(); }, nullptr, true)) {
+      return;
+    }
+    // A callback still in flight wakes the worker when it is out.
+    if (classify(stopped) != ChildStep::Retry) {
+      deviceStopsAt = 0;
+    }
+    dependencies.wake->publishVideoDueHostTicks(0);
   }
 
   // Out-of-band diagnostic publication. Runs only while a host metrics stream
@@ -3104,9 +3141,10 @@ if (result != NativeAudioSessionProgress::Done) {
 #endif
 
   void syncHostPacedDeadlines() noexcept {
-    const bool active = transportLive() &&
-                        (commitInFlight() || previewRequestPending() ||
-                         !appliedPaused);
+    const bool active = deviceStopsAt != 0 ||
+                        (transportLive() &&
+                         (commitInFlight() || previewRequestPending() ||
+                          !appliedPaused));
     dependencies.wake->setHostPacedDeadlines(
         active ? dependencies.hostClock : media::NativeMediaHostClock{},
         silentTimebase != nullptr);
@@ -3274,6 +3312,7 @@ if (result != NativeAudioSessionProgress::Done) {
         progressAudioClockProof();
         captureVideoDrawProof();
         progressEnded();
+        progressDeviceStop();
         progressAudioSuspend();
       }
     }
@@ -3547,6 +3586,9 @@ if (result != NativeAudioSessionProgress::Done) {
   // commit returns any phase to Live.
   enum class EndPhase : std::uint8_t { Live, Exhausted, Ending, Ended };
   EndPhase endPhase{EndPhase::Live};
+  // Host time at which the device that an end left running is stopped; zero
+  // when there is none.
+  std::uint64_t deviceStopsAt{0};
   // Absorbing and orthogonal to both phases above: a live failure may land
   // while ending drains, and Stop still retires a failed generation.
   bool liveFailed{false};

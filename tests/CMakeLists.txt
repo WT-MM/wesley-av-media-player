@@ -839,7 +839,9 @@ if(APPLE)
     add_test(NAME macos_seek_pixels COMMAND wam_seek_pixels_test
       "${seek_pixels}/h264-closed.mp4" "${seek_pixels}/h264-open.mp4"
       "${seek_pixels}/h264-no-idr.mp4" "${seek_pixels}/hevc-cra.mp4"
-      "${seek_pixels}/hevc-bla.mp4" "${seek_pixels}/hevc-idr10.mp4")
+      "${seek_pixels}/hevc-bla.mp4" "${seek_pixels}/hevc-idr10.mp4"
+      "${seek_pixels}/h264-open.mkv" "${seek_pixels}/h264-open.ts" "${seek_pixels}/h264-open.flv"
+      "${seek_pixels}/hevc-cra.mkv" "${seek_pixels}/hevc-cra.ts")
     set_tests_properties(macos_seek_pixels PROPERTIES FIXTURES_REQUIRED seek_pixels TIMEOUT 180)
     # Reordered pictures, a sync sample every second and edited AAC.
     set(seek_fixture "${PROJECT_BINARY_DIR}/seek-reordered.mp4")

@@ -184,6 +184,20 @@ class NativeSourceCore {
     }
   }
 
+  // Of a picture whose decodeOnly verdict for `target` is known. One that ends
+  // before the target is still shown if no later one begins by then.
+  void markNeverShown(media::MediaSample& sample, media::MediaTime target) {
+    const auto before = [](media::MediaTime a, media::MediaTime b) {
+      return media::compareMediaTime(a, b) == media::MediaTimeOrder::Less;
+    };
+    if (!before(target, sample.presentationTime) &&
+        (!coveringStart || before(*coveringStart, sample.presentationTime))) {
+      coveringStart = sample.presentationTime;
+    }
+    sample.neverShown = sample.decodeOnly && coveringStart &&
+                        before(sample.presentationTime, *coveringStart);
+  }
+
   // The accurate-seek decodeOnly and neverShown verdicts and the neutral
   // validation, applied to a sample whose timing fields are final.
   [[nodiscard]] bool sealSample(media::MediaSample& sample, bool video,
@@ -196,15 +210,7 @@ class NativeSourceCore {
         return false;
       }
       sample.decodeOnly = *decodeOnly;
-      const auto before = [](media::MediaTime a, media::MediaTime b) {
-        return media::compareMediaTime(a, b) == media::MediaTimeOrder::Less;
-      };
-      if (!before(*requestedTarget, sample.presentationTime) &&
-          (!coveringStart || before(*coveringStart, sample.presentationTime))) {
-        coveringStart = sample.presentationTime;
-      }
-      sample.neverShown = *decodeOnly && coveringStart &&
-                          before(sample.presentationTime, *coveringStart);
+      markNeverShown(sample, *requestedTarget);
     }
     return media::validateMediaSample(sample, *descriptor, limits, error);
   }

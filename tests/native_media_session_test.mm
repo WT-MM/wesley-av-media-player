@@ -2269,6 +2269,75 @@ void testExhaustionStopsAudioBeforeOneEnded() {
       waitFact<protocol::Stopped>(*session, "Ended fixture Stopped"));
 }
 
+// The device goes on in silence for half a second after the last sound, for a
+// loop or Space. Then it is stopped, unless playback has gone on.
+void testTheDeviceStopsSoonAfterTheEnd() {
+  using Clock = std::chrono::steady_clock;
+  for (const char* then : {"nothing", "short sound", "seek", "close"}) {
+    const bool shortSound = then == std::string_view("short sound");
+    auto state = std::make_shared<GraphState>();
+    auto media = *descriptor();
+    for (auto& track : media.tracks) {
+      if (track.audio && shortSound) track.duration = {9, 1};
+    }
+    state->descriptor = std::make_shared<media::MediaSourceDescriptor>(std::move(media));
+    state->observePauseSuspend = true;
+    std::shared_ptr<NativeMediaSessionWake> wake;
+    auto session = sessionFor(&state, &wake, true, true);
+    expect(prepare(*session, prepareCommand()) == NativeMediaSessionCommandStatus::Accepted,
+           "end fixture Prepare accepted");
+    static_cast<void>(waitFact<protocol::Prepared>(*session, "end fixture Prepared"));
+    expect(session->start({{{1}, {2}}, {7}, true}) == NativeMediaSessionCommandStatus::Accepted,
+           "end fixture Start accepted");
+    static_cast<void>(waitFact<protocol::Started>(*session, "end fixture Started"));
+    state->blockCapacity.store(false, std::memory_order_release);
+    state->clockPosition.store(9.75, std::memory_order_release);
+    wake->video().signal(wake->video().context);
+    expect(session->setRunState({{{1}, {3}}, {7}, false, 1.0}) ==
+               NativeMediaSessionCommandStatus::Accepted,
+           "end fixture plays");
+    static_cast<void>(waitFact<protocol::Ended>(*session, "end fixture Ended"));
+    const auto ended = Clock::now();
+    expect(state->audioStopsKeepingDevice.load() == 1 &&
+               (shortSound || state->audioStopCalls.load() == 1),
+           "an end leaves the device running");
+    if (then == std::string_view("close")) {
+      expect(session->stop({{{1}, {4}}, {8}}) == NativeMediaSessionCommandStatus::Accepted,
+             "a session can be closed during the silence");
+      static_cast<void>(waitFact<protocol::Stopped>(*session, "end fixture Stopped"));
+      continue;
+    }
+    if (then == std::string_view("seek")) {
+      state->blockCapacity.store(true, std::memory_order_release);
+      auto target = session->preflightCommitTarget(secondsTime(2.0));
+      require(target.has_value(), "an ended session can be sought");
+      expect(session->commitSeek({{{1}, {4}}, {7}, {8}, {9}, {2}, 2.0}, *target) ==
+                 NativeMediaSessionCommandStatus::Accepted,
+             "the seek is accepted");
+      publishCommitDraw(*state, 8, 1, 2.0);
+      wake->video().signal(wake->video().context);
+      static_cast<void>(waitFact<protocol::CommitReady>(*session, "the seek arrives"));
+      expect(session->setRunState({{{1}, {5}}, {8}, false, 1.0}) ==
+                 NativeMediaSessionCommandStatus::Accepted,
+             "and plays");
+      std::this_thread::sleep_for(std::chrono::milliseconds(700));
+      wake->video().signal(wake->video().context);
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      expect(state->audioStopCalls.load() == 1 &&
+                 state->audioPhysicallyStarted.load(std::memory_order_acquire),
+             "playback that goes on keeps the device");
+    } else {
+      waitUntil([&] { return state->audioStopCalls.load() == 2; }, "the device is stopped");
+      const auto after = std::chrono::duration<double>(Clock::now() - ended).count();
+      expect(shortSound ? after < 0.3 : after > 0.4,
+             "half a second after the last sound: " + std::to_string(after));
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      expect(state->audioStopCalls.load() == 2 && state->audioStopsKeepingDevice.load() == 1,
+             "and only once");
+    }
+  }
+}
+
 // A commit that lands inside the last frame's presentation interval. Media
 // exhaustion arriving between CommitReady and the Router's promised
 // post-commit SetRunState must not latch Ended inside the handshake: Ended
@@ -2950,6 +3019,7 @@ int main(int argc, char** argv) {
   testMetricsReasonsAreIndependent();
   testGainMuteAndExactProofObservations();
   testExhaustionStopsAudioBeforeOneEnded();
+  testTheDeviceStopsSoonAfterTheEnd();
   testNearEndCommitHoldsEndingUntilItsRunStateLands();
   testStopWinsEndedPreviewPresentationCompletion();
   testUndrainedEndedTakesNewerRunStamp();
