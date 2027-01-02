@@ -79,7 +79,8 @@ class Cpp:
 class Blood:
     def __init__(self, name, folder):
         self.name, self.folder = name, pathlib.Path(folder).resolve()
-        self.copy, self.cache = OUT / name, OUT / f'{name}-cache'
+        # Blood wants its caches outside of a checkout: beside the usual ones.
+        self.copy, self.cache = OUT / name, pathlib.Path(os.environ['XDG_CACHE_HOME']) / f'measure-{name}'
 
     def rows(self):
         caches = {'XDG_CACHE_HOME': str(self.cache), 'BLOOD_OBJ_CACHE': str(self.cache / 'obj')}
@@ -107,10 +108,12 @@ def middle(values, unit=''):
     return f'{statistics.median(values):.2f}{unit} ({min(values):.2f} to {max(values):.2f})'
 
 
-OUT.mkdir(parents=True, exist_ok=True)
+arms = [(Blood if (pathlib.Path(f) / 'package.blood').exists() else Cpp)(n, f) for n, f in CORES]
+for left in OUT, *(arm.cache for arm in arms if isinstance(arm, Blood)):
+    shutil.rmtree(left, ignore_errors=True)
+OUT.mkdir(parents=True)
 memory = OUT / 'memory'
 run(['c++', '-std=c++20', '-O2', f'-I{TRIAL}', f'-I{MESSAGES}', f'-I{REPO}/src', HERE / 'memory.cpp', OUT.parent / 'libjudge.a', OUT.parent / 'libcodec.a', '-o', memory])
-arms = [(Blood if (pathlib.Path(f) / 'package.blood').exists() else Cpp)(n, f) for n, f in CORES]
 times, kept = {}, {}
 for turn in range(RUNS):
     for arm in arms:
@@ -126,8 +129,9 @@ for (name, what), values in times.items():
 for (name, what), values in kept.items():
     print(f'{name:8} {what:46} {middle(values)}')
 for arm in arms:
-    sizes = {line.split()[0].split(',')[-1].rstrip(':'): line for line in run(['size', '-m', arm.library]).splitlines() if 'Section' in line or 'Segment' in line}
-    text = next(int(line.split()[-1] if line.split()[-1].isdigit() else line.split()[2]) for line in run(['size', '-m', arm.library]).splitlines() if 'Section __text' in line)
+    text = next(int(line.split()[2]) for line in run(['size', '-m', arm.library]).splitlines() if 'Section __text' in line)
     stripped = OUT / 'stripped'
     run(['strip', '-x', '-o', stripped, arm.library])
+    if isinstance(arm, Blood):
+        shutil.rmtree(arm.cache, ignore_errors=True)
     print(f'{arm.name:8} code {text / 1024:.0f} KB, stripped library {stripped.stat().st_size / 1024:.0f} KB')
