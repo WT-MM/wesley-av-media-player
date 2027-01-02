@@ -88,13 +88,15 @@ Tape readTape(const std::string& path) {
   return tape;
 }
 
-std::vector<Parting> follow(const Arm& arm, const Tape& tape, std::string* broken) {
+std::vector<Parting> follow(const Arm& arm, const Tape& tape, std::string* broken, Tape* answers) {
   Core core(arm, broken != nullptr);
   Matching matching;
   std::vector<Parting> partings;
   for (std::size_t i = 0; i != tape.size(); ++i) {
     const Beat& beat = tape[i];
-    const Effects& said = core.send(matching.toOurs(beat.event));
+    const Event event = matching.toOurs(beat.event);
+    const Effects& said = core.send(event);
+    if (answers) answers->push_back({event, said});
     if (broken && broken->empty()) *broken = core.broken;
     // The same kind of effect, in order, is taken for the same one.
     std::map<std::size_t, std::size_t> nth;

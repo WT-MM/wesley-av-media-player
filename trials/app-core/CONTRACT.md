@@ -59,7 +59,8 @@ negative or huge; an event whose number makes no sense changes nothing.
 - E5 `Preview` is answered by one `PreviewDone`, drawn or not. An engine that has to
   go there to draw says so with `At`.
 - E6 `Ended` comes once each time playback runs to the end. The last picture
-  stays, and only a seek gets anything moving again.
+  stays, and only a seek gets anything moving again: after it the engine plays on unless
+  its settings say `paused`, whatever it did to itself at the end.
 - E7 `Apply` carries all settings; the engine works out what changed and ignores
   what it cannot do. An engine with `live` in its facts takes a new audio track or
   device that way, and says with `AudioIs` which track plays afterwards, and which
@@ -110,7 +111,8 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
    place. A, then B, then A again during an opening with A opens nothing. [57774360
    c64a1da1 2026f102]
 7. A re-opening keeps everything of the file: position, size, duration, loop,
-   tracks, edit, whether it wants to play, whether it has ended. [2026f102 5dd124b3]
+   tracks, edit, whether it wants to play, whether it has ended. It starts where the file
+   is; while a drag is on, where it would be without the drag, which may be called off. [2026f102 5dd124b3]
 8. `Failed` empties the window and tells `OpenFailed`. The queue keeps its place.
    [B039, ui_failed, ui_queue]
 9. A takeover (E8) keeps everything of the file but its facts. A seek that was

@@ -52,6 +52,7 @@ struct Step {
   const Effects& said;
   const std::optional<Core::Told>& told;  // before
   bool dragging;
+  double place;  // where it ought to be without a drag, before
   std::string wrong{};
   unsigned may{0};
 
@@ -353,7 +354,7 @@ struct Step {
     need(is()->playing == was()->playing, "7: a re-opening changes what is shown as playing");
     const auto* open = effect<effect::OpenSession>();
     need(open->settings.paused == !(was()->playing || (dragging && was()->playing)) || dragging, "7: a re-opening forgets that it plays");
-    need(near(open->at, was()->position), "7: opened again at another place");
+    need(near(open->at, inside(place)), "7: opened again at another place");
   }
 
   void on(const event::Tracks& e) {
@@ -387,6 +388,11 @@ struct Step {
       const double length = is()->duration, asked = was()->position;
       const bool over = was()->phase == Phase::Opening && asked >= 5 && asked == told->at && length > 0 && asked > length - 5;
       need(near(is()->position, over && !dragging ? 0 : length > 0 ? std::min(asked, length) : asked), "4, 5: a seek while opening is lost, or a place at the end is kept");
+      const bool resumed = was()->phase == Phase::Opening && told->at >= 5 && !over && near(inside(place), told->at);
+      bool tells = false;
+      for (const Effect& each : said)
+        if (const auto* tell = std::get_if<effect::Tell>(&each.value)) tells |= std::holds_alternative<message::Resumed>(tell->message.value);
+      if (!dragging && (length == 0 || told->at <= length)) need(tells == resumed, "4: whether it resumed is not told");
     }
   }
   void on(const event::Listed& e) { if (current(e.session)) may = kAudio | kText | kChapters | kPhase | kLanguage; }
@@ -444,8 +450,8 @@ struct Step {
 }  // namespace
 
 std::string wrongStep(const Event& event, const View& before, const View& after, const Effects& said,
-                      const std::optional<Core::Told>& told_before, bool dragging_before) {
-  Step step{before, after, said, told_before, dragging_before};
+                      const std::optional<Core::Told>& told_before, bool dragging_before, double place_before) {
+  Step step{before, after, said, told_before, dragging_before, place_before};
   std::visit([&](const auto& each) { step.on(each); }, event.value);
   if (!step.wrong.empty()) return step.wrong;
   if (const unsigned stray = changed(before, after) & ~step.may) {

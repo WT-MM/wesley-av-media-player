@@ -43,6 +43,7 @@ struct Queue {
   std::map<std::string, bool> with_text;  // entries that brought subtitles
   wam::PlayQueue list;
   bool by_hand{false}, restored{false};
+  bool goes_on{false};  // at an end, and waits for the neighbours' list (rule 46)
   std::optional<Repeat> chosen;
 
   [[nodiscard]] Repeat repeat(AtEnd at_end) const {
@@ -59,6 +60,14 @@ struct Lists {
   std::vector<double> chapters;
 };
 
+// The commands about playing of rule 46.
+template <class E>
+constexpr bool isPlayback = std::is_same_v<E, event::Play> || std::is_same_v<E, event::Pause> || std::is_same_v<E, event::Toggle> || std::is_same_v<E, event::Seek> ||
+                            std::is_same_v<E, event::Skip> || std::is_same_v<E, event::Step> || std::is_same_v<E, event::Drag> || std::is_same_v<E, event::DragEnd> ||
+                            std::is_same_v<E, event::GoChapter> || std::is_same_v<E, event::NextChapter> || std::is_same_v<E, event::PreviousChapter> ||
+                            std::is_same_v<E, event::Next> || std::is_same_v<E, event::Previous> || std::is_same_v<E, event::Jump> || std::is_same_v<E, event::Open> ||
+                            std::is_same_v<E, event::Close>;
+
 struct Run {
   const Arm& arm;
   const Walk& walk;
@@ -70,6 +79,8 @@ struct Run {
   std::uint64_t session{0};  // the current one before the event
   Tape* tape;
   std::string wrong{};
+  std::optional<TrackKey> text_chosen{};  // by hand, in this file
+  std::optional<bool> asked{};  // where to put an export (false) or captions (true)
   std::string awaited{};  // what the last OpenEntry asked for
 
   bool at_rest;  // today's controller, judged at rest only
@@ -105,6 +116,8 @@ struct Run {
       if constexpr (std::is_same_v<E, event::Open>) {
         if (!before.file || before.file->source.name != each.source.name) read.reset();
         listed.reset();
+        text_chosen.reset();
+        queue.goes_on = false;
         person.audio = each.memory && each.memory->audio;
         person.audio_id = person.audio ? std::optional(each.memory->audio->id) : std::nullopt;
         person.text = !each.text.empty() || (each.memory && !std::holds_alternative<textmemory::Unset>(each.memory->text.value));
@@ -179,11 +192,42 @@ struct Run {
       if constexpr (std::is_same_v<E, event::Previous>) if (!(before.file && before.file->position > 3)) jump(queue.list.previousIndex());
       if constexpr (std::is_same_v<E, event::Jump>)
         if (!(before.file && static_cast<int>(each.index) == queue.list.current())) jump(static_cast<int>(std::min<std::uint32_t>(each.index, INT32_MAX)));
-      if constexpr (std::is_same_v<E, event::Ended>)
+      if constexpr (isPlayback<E>) queue.goes_on = false;
+      if constexpr (std::is_same_v<E, event::Ended>) {
+        // Rule 27: nothing took it back to its start, so the queue has its turn.
+        const bool over = before.file && !before.file->ended && before.file->playing && each.session == session && now.file && now.file->ended;
+        const bool goes = over && (queue.by_hand || before.repeat == Repeat::All || person.prefs.at_end == AtEnd::Next);
+        need((core.said<effect::OpenEntry>() != nullptr) == (goes && queue.list.nextIndex() >= 0), "27, 44: the next entry is not asked for, or unasked");
+        if (over) queue.goes_on = goes && queue.list.nextIndex() < 0 && queue.neighbours;
         if (core.said<effect::OpenEntry>()) jump(queue.list.nextIndex());
+      }
+      // A job that is ordered starts or is refused.
+      if constexpr (std::is_same_v<E, event::AskExport> || std::is_same_v<E, event::AskCaptions>) {
+        const auto* ask = core.said<effect::AskWhere>();
+        need(ask ? ask->captions == std::is_same_v<E, event::AskCaptions> : refused(), "60, 61: neither asked where nor refused");
+        if (ask) asked = ask->captions;
+      }
+      if constexpr (std::is_same_v<E, event::AskedNowhere>) asked.reset();
+      if constexpr (std::is_same_v<E, event::ExportTo>)
+        if (asked == false) need(core.said<effect::StartExport>() || refused(), "61: an export neither starts nor is refused"), asked.reset();
+      if constexpr (std::is_same_v<E, event::CaptionsTo>)
+        if (asked == true) need(core.said<effect::StartCaptions>() || refused(), "61: captions neither start nor are refused"), asked.reset();
+      if constexpr (std::is_same_v<E, event::Translate>)
+        need(core.said<effect::StartTranslation>() || refused() || (now.file && now.file->text && now.file->text->origin == Origin::Made), "63: a translation neither starts nor is refused");
     }, event.value);
+    if (now.file && before.file && before.file->source == now.file->source && !std::holds_alternative<event::Open>(event.value)) {
+      const bool lists = std::holds_alternative<event::Tracks>(event.value) || std::holds_alternative<event::Listed>(event.value) || std::holds_alternative<event::Beside>(event.value) ||
+                         std::holds_alternative<event::SawCaptions>(event.value);
+      if (lists && person.text && before.file->text && text_chosen == before.file->text &&
+          std::any_of(now.file->text_tracks.begin(), now.file->text_tracks.end(), [&](const TextTrack& each) { return each.key == *before.file->text; }))
+        need(now.file->text == before.file->text, "41: chosen subtitles are gone with a new list");
+      if (std::holds_alternative<event::ChooseText>(event.value) || std::holds_alternative<event::ToggleText>(event.value) || std::holds_alternative<event::AddText>(event.value)) text_chosen = now.file->text;
+    }
     for (const Effect& each : core.said())
       if (const auto* tell = std::get_if<effect::Tell>(&each.value); tell && std::holds_alternative<message::AudioRefused>(tell->message.value)) person.audio_id = now.file->audio;
+    // A chosen track stays chosen: nobody but the engine can refuse it, and that is told.
+    if (now.file && person.audio && person.audio_id && *person.audio_id != 0 && now.file->entry <= 1)
+      need(now.file->audio_wanted == person.audio_id, "43d: the audio track that was chosen is not asked for any more");
     if (now.file) {
       const Lists& lists = listed ? *listed : read ? *read : Lists{};
       std::vector<TextTrack> own;
@@ -200,6 +244,10 @@ struct Run {
     need(now.listing == (queue.neighbours || !queue.folders.empty()), "45, 50: whether a folder's list is due");
     need(names.empty() || now.folder_queue == !queue.by_hand, "51: whether the queue was put together by hand");
     remembered(event, before);
+  }
+  bool refused() const {
+    const auto* tell = core.said<effect::Tell>();
+    return tell && std::holds_alternative<message::Refused>(tell->message.value);
   }
   void jump(int index) {
     if (!queue.list.jumpTo(index)) return;
@@ -223,7 +271,10 @@ struct Run {
     const auto at = std::find(each.names.begin(), each.names.end(), each.path);
     if (at == each.names.end()) return;
     queue.list.replace(each.names, static_cast<int>(at - each.names.begin()));
-    if (core.said<effect::OpenEntry>()) queue.sync(person.prefs.at_end), jump(queue.list.nextIndex());
+    queue.sync(person.prefs.at_end);
+    const bool goes = std::exchange(queue.goes_on, false) && queue.list.nextIndex() >= 0;
+    need((core.said<effect::OpenEntry>() != nullptr) == goes, "46: the end that came first is forgotten, or it goes on unasked");
+    if (core.said<effect::OpenEntry>()) jump(queue.list.nextIndex());
   }
 
   bool now(const View& before) const { return core.said().empty() && core.view().queue == before.queue; }
