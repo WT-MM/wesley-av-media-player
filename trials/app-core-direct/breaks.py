@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Proves the harness: breaks core.cpp in one place at a time, builds it, and
-expects `check` to notice. breaks.py <build folder> [walks=3000] [only=<text>]
+expects `check` to notice. breaks.py <where run.sh built>  [walks=3000] [only=<text>]
 
 Each break is a mistake somebody could make: a forgotten reset, a comparison
 that is off by one, an answer that is taken for another one's.
@@ -126,8 +126,8 @@ def main():
         for each, source in sources.items():
             (folder / each).write_text(source.replace(old, new) if each == found[0] else source)
         library = folder / 'core.dylib'
-        built = subprocess.run(['nice', '-n', '10', 'clang++', '-std=c++20', '-O1', '-w', '-dynamiclib', f'-I{folder}', f'-I{out}', f'-I{here.parent / "app-core"}', f'-I{repo / "src"}',
-                                str(folder / 'core.cpp'), str(here / 'seam.cpp'), str(out / 'codec.o'), str(out / 'pq.o'), '-o', str(library)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+        built = subprocess.run(['nice', '-n', '10', 'clang++', '-std=c++20', '-O1', '-w', '-dynamiclib', f'-I{folder}', f'-I{out / "messages"}', f'-I{here.parent / "app-core"}', f'-I{repo / "src"}',
+                                str(folder / 'core.cpp'), str(here / 'seam.cpp'), str(repo / 'src/play_queue.cpp'), str(out / 'libcodec.a'), '-o', str(library)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
         if built.returncode != 0:
             return name, 'DOES NOT BUILD: ' + built.stderr[:300], False
         try:
