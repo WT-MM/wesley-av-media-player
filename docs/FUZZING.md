@@ -83,7 +83,7 @@ does not terminate shows up as a libFuzzer timeout.
 | `state_store` | The state file loader (settings, positions, recent files, saved queue, per-file memory), then save and reload, which must keep all of it | launch (hostile only: the file is WAM's own) |
 | `chapters` | `loadMatroskaChapters` (editions, atoms, displays), `loadMp4Chapters` (QuickTime chapter track, Nero `chpl`) by path and in memory, which must agree, and `sanitizeTitle`; lists must be sorted, bounded and valid UTF-8 | open |
 | `sidecar_subtitles` | `SubtitleSources`: the sidecar naming rule, then the file as a selected source (extension, bounded read, parse, cue lookup) | open (a subtitle next to the video attaches by itself), drag-and-drop |
-| `track_inventory` | `probeNativeAudioTracks` for MPEG-TS (PAT/PMT, languages, channel counts) and Matroska, the container sniff and MP4 top-level box walk that pick the backend, the menu labels, `inspectMp4SubtitleTracks`; the first two listed audio tracks are then opened with `preferredAudio` | open; Audio menu |
+| `track_inventory` | `probeNativeAudioTracks` for MPEG-TS (PAT/PMT, languages, channel counts), Matroska's head, the container sniff and MP4 top-level box walk that pick the backend, the menu labels, `inspectMp4SubtitleTracks`; the first two listed audio tracks are then opened with `preferredAudio` | open; Audio menu |
 
 ## Seeds and corpus
 

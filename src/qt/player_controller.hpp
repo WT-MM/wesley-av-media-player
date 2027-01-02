@@ -261,7 +261,7 @@ class PlayerController final : public QObject,
   Q_PROPERTY(double subtitleDelay READ subtitleDelay NOTIFY subtitleDelayChanged)
   // The current media's audio tracks, [{id, label}] in file order (id is the
   // index selectAudioTrack takes), from the engine that plays it: the native
-  // route's file inventory (AudioTrackList) or mpv's track-list. The active
+  // route's file inventory (FileInventory) or mpv's track-list. The active
   // one is what the playing engine reports, -1 when there is none.
   Q_PROPERTY(QVariantList audioTracks READ audioTracks NOTIFY audioTracksChanged)
   Q_PROPERTY(int activeAudioTrack READ activeAudioTrack NOTIFY activeAudioTrackChanged)
