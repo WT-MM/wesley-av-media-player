@@ -73,9 +73,9 @@ void Core::settle() {
       openSession(here());
     } else {
       if (want != now->told) out_.apply = effect::Apply{now->session, now->told = want};
-      if (drag_ && now->drawing == 0 && drag_->drawn != drag_->target) {
+      if (file_->drag && now->drawing == 0 && file_->drag->drawn != file_->drag->target) {
         now->drawing = number();
-        out_.preview = effect::Preview{now->session, now->drawing, drag_->drawn = drag_->target};
+        out_.preview = effect::Preview{now->session, now->drawing, file_->drag->drawn = file_->drag->target};
       }
     }
   }
@@ -87,13 +87,11 @@ void Core::settle() {
 double Core::inside(double to) const { return std::clamp(to, 0.0, duration() > 0 ? duration() : std::max(to, 0.0)); }
 
 double Core::here() const {
-  if (drag_) return drag_->target;
+  if (file_->drag) return file_->drag->target;
   if (const auto* opening = std::get_if<Opening>(&file_->stage)) return inside(opening->at);
   const Live& now = *live();
   return inside(now.waiting ? now.waiting->target : now.position);
 }
-
-bool Core::playing() const { return file_->wants && !file_->ended; }
 
 bool Core::loopsAtEnd() const { return both(file_->loop) && duration() > 0 && both(file_->loop)->b >= duration() - kAtEnd; }
 
@@ -143,7 +141,7 @@ std::optional<std::uint64_t> Core::audio() const {
 Settings Core::settings() const {
   const File& file = *file_;
   const bool repeats = queue_.repeat() == wam::RepeatMode::One || (queue_.repeat() == wam::RepeatMode::All && queue_.size() == 1);
-  return {!playing() || drag_, volume_, muted_, rate_, prefs_.keep_pitch, audio(), device_, text(), file.text_delay, file.audio_delay, file.picture,
+  return {!file_->wants || file_->drag, volume_, muted_, rate_, prefs_.keep_pitch, audio(), device_, text(), file.text_delay, file.audio_delay, file.picture,
           repeats && !both(file.loop)};
 }
 
@@ -248,7 +246,7 @@ View Core::view() const {
   shown.phase = live() ? Phase::Ready : file.opened ? Phase::Reopening : Phase::Opening;
   if (file.opened) shown.engine = file.facts.engine;
   shown.entry = file.entry;
-  shown.playing = playing();
+  shown.playing = file_->wants;
   shown.ended = file.ended;
   shown.position = here();
   shown.duration = duration();
@@ -291,7 +289,7 @@ void Core::openSession(double at) {
   out_.apply.reset();
   out_.preview.reset();
   out_.open = effect::OpenSession{opening.session, file_->source, at, told};
-  if (drag_) drag_->drawn = -1;
+  if (file_->drag) file_->drag->drawn = -1;
   file_->stage = std::move(opening);
 }
 
@@ -307,7 +305,6 @@ void Core::leave() {
   savePosition();
   if (job_ && job_->kind == JobKind::Translation) say(effect::CancelJob{job_->id});
   file_.reset();
-  drag_.reset();
 }
 
 void Core::on(const event::Open& e) {
@@ -326,7 +323,6 @@ void Core::on(const event::Open& e) {
   } else {
     leave();
   }
-  drag_.reset();
   const bool answers = awaited_ == e.source.name;
   awaited_.reset();
   next.resumed = std::isfinite(e.resume) && e.resume >= kMargin ? e.resume : 0;
@@ -401,13 +397,13 @@ void Core::on(const event::Opened& e) {
     if (!(file.facts.duration > 0) || !std::isfinite(file.facts.duration)) file.facts.duration = 0;
     if (!file.facts.delays_audio) file.audio_delay = 0;
     if (!file.facts.deinterlaces) file.picture.deinterlace = false;
+    if (file_->drag) file_->drag->target = inside(file_->drag->target);
   };
   if (Live* now = current(e.session)) {
-    if (e.entry < file.entry) return;
     take();
     now->drawing = 0;
     if (e.entry == file.entry) {  // the other engine took it over
-      if (drag_) drag_->drawn = -1;
+      if (file_->drag) file_->drag->drawn = -1;
       if (now->waiting) moveTo(now->waiting->target);
       return tookAudio(before, e.facts.audio_asked);
     }
@@ -416,7 +412,7 @@ void Core::on(const event::Opened& e) {
     now->left = 0;
     file.ended = false;
     now->waiting.reset();
-    drag_.reset();
+    file_->drag.reset();
     file.loop = {};
     file.loop_untold = false;
     file.edit = {};
@@ -457,7 +453,7 @@ void Core::on(const event::Opened& e) {
 // ---- Playing and seeking ---------------------------------------------------
 
 void Core::seek(double to) {
-  drag_.reset();
+  file_->drag.reset();
   file_->ended = false;
   moveTo(to);
 }
@@ -479,7 +475,7 @@ void Core::play() {
   const double start = loopTakesBack() ? both(file_->loop)->a : 0;
   if (file_->ended) return seek(start);
   const Live* now = live();
-  if (!now || now->waiting || drag_) return;
+  if (!now || now->waiting || file_->drag) return;
   const double last = file_->facts.last;
   const double end = rested && last > 0 && duration() - last <= 0.25 ? last : duration();
   if (duration() > 0 && here() >= end - std::max(kAtEnd, now->left)) seek(start);
@@ -489,17 +485,17 @@ void Core::on(const event::Play&) { if (file_) play(); }
 void Core::on(const event::Pause&) { if (file_) file_->wants = false; }
 void Core::on(const event::Toggle&) {
   if (!file_) return;
-  if (playing()) file_->wants = false; else play();
+  if (file_->wants) file_->wants = false; else play();
 }
 void Core::on(const event::Seek& e) { if (file_ && std::isfinite(e.to)) seek(e.to); }
 void Core::on(const event::Skip& e) { if (file_ && std::isfinite(e.by)) seek(here() + e.by); }
 
 void Core::on(const event::Step& e) {
   if (!file_ || e.direction == 0) return;
-  if (playing() || !live()) return void(file_->wants = false);
+  if (file_->wants || !live()) return void(file_->wants = false);
   Live& now = *live();
   const double from = here();
-  drag_.reset();
+  file_->drag.reset();
   file_->wants = file_->ended = false;
   now.waiting = Waiting{number(), from};
   out_.move = effect::Step{now.session, now.waiting->id, e.direction > 0 ? 1 : -1};
@@ -507,13 +503,13 @@ void Core::on(const event::Step& e) {
 
 void Core::on(const event::Drag& e) {
   if (!file_ || !std::isfinite(e.to)) return;
-  if (!drag_) drag_ = Dragging{};
-  drag_->target = inside(e.to);
+  if (!file_->drag) file_->drag = Dragging{};
+  file_->drag->target = inside(e.to);
   file_->ended = false;
 }
 void Core::on(const event::DragEnd& e) {
-  if (!file_ || !drag_ || (e.to && !std::isfinite(*e.to))) return;
-  drag_.reset();
+  if (!file_ || !file_->drag || (e.to && !std::isfinite(*e.to))) return;
+  file_->drag.reset();
   if (e.to) seek(*e.to);
 }
 
@@ -541,20 +537,18 @@ void Core::on(const event::At& e) {
   if (!now || !std::isfinite(e.seconds)) return;
   const double was = std::exchange(now->position, std::max(e.seconds, 0.0));
   now->left = std::isfinite(e.left) ? e.left : 0;
-  if (now->waiting || drag_) return;
-  if (const auto* loop = both(file_->loop); loop && playing() && !loopsAtEnd() && was >= loop->a && was < loop->b && now->position >= loop->b &&
+  if (now->waiting || file_->drag) return;
+  if (const auto* loop = both(file_->loop); loop && file_->wants && !loopsAtEnd() && was >= loop->a && was < loop->b && now->position >= loop->b &&
                                             now->position - was <= std::max(1.0, rate_))
     return seek(loop->a);
   sayLoopKept();
 }
 void Core::on(const event::SeekDone& e) {
   Live* now = current(e.session);
-  if (!now || !now->waiting) return;
-  if (std::isfinite(e.seconds)) now->position = std::max(e.seconds, 0.0);  // also from an older one
-  if (now->waiting->id != e.seek) return;
-  now->left = 0;
-  now->waiting.reset();
-  sayLoopKept();
+  if (!now) return;
+  if (std::isfinite(e.seconds)) now->position = std::max(e.seconds, 0.0);  // an older one tells that too
+  if (now->waiting && now->waiting->id == e.seek) now->left = 0, now->waiting.reset();
+  if (!now->waiting && !file_->drag) sayLoopKept();
 }
 void Core::on(const event::SeekFailed& e) {
   Live* now = current(e.session);
@@ -566,7 +560,7 @@ void Core::on(const event::PreviewDone& e) {
 
 void Core::on(const event::Ended& e) {
   Live* now = current(e.session);
-  if (!now || now->waiting || drag_) return;
+  if (!now || now->waiting || file_->drag) return;
   const bool wanted = std::exchange(file_->wants, false);
   file_->ended = true;
   if (!wanted) return;

@@ -71,6 +71,7 @@ struct File {
   Loop loop;
   bool loop_untold{false};
   double resumed{0};
+  std::optional<Dragging> drag;
   Picture picture;
   Edit edit;
   std::variant<Opening, Live> stage;
@@ -146,7 +147,6 @@ class Core {
   [[nodiscard]] double duration() const { return file_->facts.duration; }
   [[nodiscard]] double inside(double to) const;
   [[nodiscard]] double here() const;
-  [[nodiscard]] bool playing() const;
   [[nodiscard]] bool loopsAtEnd() const;
   [[nodiscard]] bool loopTakesBack() const;
 
@@ -190,7 +190,6 @@ class Core {
   Device device_{0, false, "auto"};
   Format format_{Format::Mp4H264};
   std::optional<File> file_;
-  std::optional<Dragging> drag_;  // only with a file
 
   wam::PlayQueue queue_;
   std::map<std::string, std::vector<std::string>> queue_text_;
