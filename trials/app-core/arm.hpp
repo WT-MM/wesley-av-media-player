@@ -58,10 +58,12 @@ class Core {
     std::uint32_t entry{0};
     std::uint64_t seek{0};     // waiting for its answer
     std::uint64_t preview{0};  // the same
+    std::optional<double> pictured;  // the last place a preview was asked for, in this drag
   };
   [[nodiscard]] const std::optional<Told>& told() const { return told_; }
   [[nodiscard]] bool dragging() const { return dragging_; }
   [[nodiscard]] std::uint64_t handle() const { return core_; }
+  [[nodiscard]] double place() const { return owed_ ? *owed_ : told_ && !told_->opened ? told_->at : heard_; }
 
   // The first rule that was broken, and by which event. Empty so far.
   std::string broken;
@@ -80,10 +82,15 @@ class Core {
   std::optional<Told> told_;
   std::set<std::uint64_t> sessions_, seeks_, jobs_;
   bool dragging_{false};
+  // Where the file ought to be when no drag is on: where a person, a loop or the
+  // start of the file sent it, until that is done, replaced or refused; else
+  // where the engine says it is.
+  std::optional<double> owed_;
+  double heard_{0};
 };
 
 // Empty if the step from `before` to `after` is right for this event.
 [[nodiscard]] std::string wrongStep(const Event& event, const View& before, const View& after, const Effects& said,
-                                    const std::optional<Core::Told>& told_before, bool dragging_before);
+                                    const std::optional<Core::Told>& told_before, bool dragging_before, double place_before);
 
 }  // namespace app_core

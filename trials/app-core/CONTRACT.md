@@ -111,7 +111,8 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
    place. A, then B, then A again during an opening with A opens nothing. [57774360
    c64a1da1 2026f102]
 7. A re-opening keeps everything of the file: position, size, duration, loop,
-   tracks, edit, whether it wants to play, whether it has ended. [2026f102 5dd124b3]
+   tracks, edit, whether it wants to play, whether it has ended. It starts where the file
+   is; while a drag is on, where it would be without the drag, which may be called off. [2026f102 5dd124b3]
 8. `Failed` empties the window and tells `OpenFailed`. The queue keeps its place.
    [B039, ui_failed, ui_queue]
 9. A takeover (E8) keeps everything of the file but its facts. A seek that was

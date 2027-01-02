@@ -3,7 +3,7 @@
 
   git archive HEAD | tar -x -C <copy>; python3 -I record.py <copy>
 
-Then build the app there and run it with WAM_APP_CORE_TAPE=<folder>. `check`
+Then build the app there and run it with APP_CORE_TAPE=<folder>. `check`
 plays a tape: first on today.dylib with answers=<file>, which fills in what
 today's controllers answer, then on a core.
 """
@@ -180,7 +180,7 @@ def main():
             at = found[0].end()
             text = text[:at] + f'\n  TAPE_IN({who}, {what});\n' + text[at:]
         first = text.index('#include ')
-        path.write_text(text[:first] + '#include "qt/recorder.hpp"\n#include <QScopeGuard>\n' + text[first:])
+        path.write_text(text[:first] + '#include "qt/recorder.hpp"\n#include "qt/chapter_list.hpp"\n#include <QScopeGuard>\n' + text[first:])
     cmake = root / 'cmake/WamApp.cmake'
     text = cmake.read_text()
     assert text.count('set(WAM_APP_SOURCES\n') == 1

@@ -1,7 +1,7 @@
 // Writes what happens to the first window's controllers as a tape for `check`:
 // what people do, what the native engine reports, and the effects that give
 // numbers to sessions, seeks and previews. record.py puts the taps into a copy
-// of the sources; nothing of this is in the app. WAM_APP_CORE_TAPE names a
+// of the sources; nothing of this is in the app. APP_CORE_TAPE names a
 // folder, which gets one tape per launch. When mpv takes a file the tape says
 // so and pauses until the next one.
 #pragma once
@@ -139,7 +139,7 @@ class Tape {
 
  private:
   Tape() {
-    if (const char* folder = std::getenv("WAM_APP_CORE_TAPE"))
+    if (const char* folder = std::getenv("APP_CORE_TAPE"))
       out_.open(std::string(folder) + "/" + std::to_string(QDateTime::currentMSecsSinceEpoch()) + "-" + std::to_string(::getpid()) + ".tape");
   }
   void line(const std::string& each) { if (holding_) later_.push_back(each); else out_ << each << '\n' << std::flush; }

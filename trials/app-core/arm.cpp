@@ -26,6 +26,31 @@ template <class E> std::uint64_t sessionOf(const E& each) {
   else return 0;
 }
 
+// Whether this event sends a file to a place. The step oracle sees to it that it
+// is the right one.
+bool moves(const Event& event, const View& before, const Effects& said) {
+  const auto told = [&]<class M>(const M*) {
+    return std::any_of(said.begin(), said.end(), [](const Effect& each) {
+      const auto* tell = std::get_if<effect::Tell>(&each.value);
+      const auto* message = tell ? std::get_if<M>(&tell->message.value) : nullptr;
+      if constexpr (std::is_same_v<M, message::Loop>) return message && message->change == LoopChange::Set;
+      else return message != nullptr;
+    });
+  };
+  const Shown& file = *before.file;
+  return std::visit([&]<class E>(const E& each) {
+    if constexpr (std::is_same_v<E, event::Seek>) return std::isfinite(each.to);
+    else if constexpr (std::is_same_v<E, event::Skip>) return std::isfinite(each.by);
+    else if constexpr (std::is_same_v<E, event::DragEnd>) return each.to.has_value() && std::isfinite(*each.to);
+    else if constexpr (std::is_same_v<E, event::Jump>) return each.index == before.current && each.index < before.queue.size();
+    else if constexpr (std::is_same_v<E, event::Previous>) return file.position > 3;
+    else if constexpr (std::is_same_v<E, event::Play> || std::is_same_v<E, event::Toggle>) return file.ended;
+    else if constexpr (std::is_same_v<E, event::GoChapter> || std::is_same_v<E, event::NextChapter> || std::is_same_v<E, event::PreviousChapter>) return told(static_cast<message::Chapter*>(nullptr));
+    else if constexpr (std::is_same_v<E, event::LoopKey> || std::is_same_v<E, event::LoopPoint> || std::is_same_v<E, event::LoopRange>) return told(static_cast<message::Loop*>(nullptr));
+    else return false;
+  }, event.value);
+}
+
 }  // namespace
 
 Arm::Arm(const std::string& path) : library_(path) {
@@ -57,6 +82,7 @@ void Core::fail(const std::string& what) { if (broken.empty()) broken = what; }
 const Effects& Core::send(const Event& event) {
   const auto told_before = told_;
   const bool dragging_before = dragging_;
+  const double place_before = place();
   const View before = view_;
   const Bytes message = pack(event);
   auto length = arm_.send(core_, message.data(), message.size(), buffer_.data(), buffer_.size());
@@ -70,9 +96,9 @@ const Effects& Core::send(const Event& event) {
   else fail("show returned " + std::to_string(length));
   note(event, before);
   if (watched_ && broken.empty()) judge(event, told_before);
-  if (watched_ && broken.empty()) fail(wrongStep(event, before, view_, said_, told_before, dragging_before));
+  if (watched_ && broken.empty()) fail(wrongStep(event, before, view_, said_, told_before, dragging_before, place_before));
   if (!broken.empty() && broken.find('\n') == std::string::npos && !broken.ends_with(';')) {
-    broken += "\n    after " + text(event) + "\n    it said " + text(said_) + "\n    and shows " + text(view_) + ";";
+    broken += "\n    after " + text(event) + "\n    it said " + text(said_) + "\n    and shows " + text(view_) + "\n    without a drag it ought to be at " + std::to_string(place()) + ";";
   }
   return said_;
 }
@@ -84,22 +110,37 @@ void Core::note(const Event& event, const View& before) {
     if constexpr (std::is_same_v<E, event::Opened>) {
       if (!ours(each.session)) return;
       if (told_->entry < each.entry && told_->entry != 0) dragging_ = false;
+      if (told_->opened ? told_->entry < each.entry && told_->entry != 0 : owed_ && std::abs(*owed_ - told_->at) < 1e-9) owed_.reset();
+      heard_ = std::isfinite(each.at) ? std::max(each.at, 0.0) : 0;
+      told_->pictured.reset();
       told_->opened = true;
       told_->facts = each.facts;
       told_->entry = each.entry;
       told_->seek = told_->preview = 0;
     } else if constexpr (std::is_same_v<E, event::SeekDone> || std::is_same_v<E, event::SeekFailed>) {
-      if (ours(each.session) && told_->seek == each.seek) told_->seek = 0;
+      if (ours(each.session)) {
+        if constexpr (requires { each.seconds; }) if (std::isfinite(each.seconds)) heard_ = std::max(each.seconds, 0.0);
+        if (each.seek != 0 && told_->seek == each.seek) told_->seek = 0, owed_.reset();
+      }
+    } else if constexpr (std::is_same_v<E, event::At>) {
+      if (ours(each.session) && told_->opened && std::isfinite(each.seconds)) heard_ = std::max(each.seconds, 0.0);
     } else if constexpr (std::is_same_v<E, event::PreviewDone>) {
       if (ours(each.session) && told_->preview == each.seek) told_->preview = 0;
     } else if constexpr (std::is_same_v<E, event::Failed>) {
-      if (ours(each.session)) told_.reset(), dragging_ = false;
+      if (ours(each.session)) told_.reset(), owed_.reset(), dragging_ = false;
     } else if constexpr (std::is_same_v<E, event::Drag>) {
-      if (told_ && std::isfinite(each.to)) dragging_ = true;
+      if (told_ && std::isfinite(each.to)) {
+        if (!dragging_) told_->pictured.reset();
+        dragging_ = true;
+      }
     } else if constexpr (std::is_same_v<E, event::DragEnd>) {
       if (!each.to || std::isfinite(*each.to)) dragging_ = false;
     } else if constexpr (std::is_same_v<E, event::Open> || std::is_same_v<E, event::Close>) {
       dragging_ = false;
+      owed_.reset();
+    } else if constexpr (std::is_same_v<E, event::Play> || std::is_same_v<E, event::Toggle>) {
+      // From the end it starts over, which a session that is not up is not told.
+      if (before.file && before.file->ended && told_ && !told_->opened) dragging_ = false;
     } else if constexpr (std::is_same_v<E, event::Seek>) {
       if (std::isfinite(each.to)) dragging_ = false;
     } else if constexpr (std::is_same_v<E, event::Skip>) {
@@ -118,6 +159,7 @@ void Core::note(const Event& event, const View& before) {
       if (std::holds_alternative<message::Chapter>(tell->message.value)) dragging_ = false;
       if (loop && loop->change == LoopChange::Set && before.file && view_.file && before.file->position != view_.file->position) dragging_ = false;
     }
+  if (told_ && !told_->opened && !dragging_ && before.file && view_.file && moves(event, before, said_)) owed_ = view_.file->position;
   for (const Effect& effect : said_) {
     std::visit([&]<class E>(const E& each) {
       if constexpr (std::is_same_v<E, effect::StopSession>) told_.reset();
@@ -126,8 +168,9 @@ void Core::note(const Event& event, const View& before) {
       if constexpr (std::is_same_v<E, effect::Seek> || std::is_same_v<E, effect::Step>) {
         if (!std::holds_alternative<event::Opened>(event.value)) dragging_ = false;
         if (told_) told_->seek = each.seek;
+        if constexpr (std::is_same_v<E, effect::Seek>) owed_ = each.to; else if (view_.file) owed_ = view_.file->position;
       }
-      if constexpr (std::is_same_v<E, effect::Preview>) if (told_) told_->preview = each.seek;
+      if constexpr (std::is_same_v<E, effect::Preview>) if (told_) told_->preview = each.seek, told_->pictured = each.to;
       if constexpr (std::is_same_v<E, effect::Apply>) if (told_) told_->settings = each.settings;
     }, effect.value);
   }
@@ -203,6 +246,12 @@ void Core::judge(const Event& event, const std::optional<Told>& before) {
   if (!std::isfinite(file.position) || file.position < 0 || (file.duration > 0 && file.position > file.duration + 1e-6))
     return fail("17, 20: the position is outside the file");
   if (file.playing && file.ended) return fail("14: playing and ended");
+  if (!dragging_) {
+    const double ought = std::max(0.0, file.duration > 0 ? std::min(place(), file.duration) : place());
+    if (std::abs(file.position - ought) > 1e-6) return fail("20: a place that was asked for is lost");
+  } else if (told_->opened && told_->preview == 0 && (!told_->pictured || std::abs(*told_->pictured - file.position) > 1e-9)) {
+    return fail("22: the newest picture of a drag is never asked for");
+  }
   if (file.text && std::none_of(file.text_tracks.begin(), file.text_tracks.end(), [&](const TextTrack& each) { return each.key == *file.text; }))
     return fail("41: shows a track that is not listed");
   if (file.source != told_->source) return fail("1: the file shown is not the one opened");
