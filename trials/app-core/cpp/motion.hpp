@@ -60,12 +60,17 @@ class Motion {
   // Over: it ran to the end. OverForList: and only a folder's list that is due kept the
   // queue from going on (rule 46).
   enum class Play : std::uint8_t { On, Off, Over, OverForList };
+  // Whether the engine ran to its end and has not moved since. Due: the end still has to
+  // count, once no move and no finger is on.
+  enum class Stand : std::uint8_t { No, Due, Counted };
 
   explicit Motion(Place at = {}) : heard(at) {}
 
   Play play{Play::On};
   Place heard;     // what the engine said last,
   double left{0};  // and for how long that picture goes on
+  Stand stand{Stand::No};
+  Place last{};    // the last picture before it stood at its end: the sound may be longer
 
   [[nodiscard]] bool isOn() const { return play == Play::On; }
   [[nodiscard]] bool isOver() const { return play == Play::Over || play == Play::OverForList; }

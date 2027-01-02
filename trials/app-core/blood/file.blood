@@ -148,7 +148,10 @@ pub fn File.set_loop(mut f: File, made: Option<Looping>, mut ids: Numbers, mut n
 
 /// The place it says, when nothing is on the way there: a remembered loop may now be told (rule 33).
 fn File.hear(mut f: File, seconds: f64, left: f64, mut news: core.news.News) {
-    if place(seconds) is .Some(p) { f.motion.heard = p.within(f.end()) }
+    if place(seconds) is .Some(p) {
+        f.motion.heard = p.within(f.end())
+        f.motion.stand = .No
+    }
     f.motion.left = place(left) ?? START
     if f.looping is .Between { a, b, untold } && untold && f.motion.is_steady() && f.motion.heard < b {
         f.looping = .Between { a, b, untold: false }
@@ -166,12 +169,23 @@ pub fn File.goes_on(mut f: File, seconds: f64, left: f64, rate: f64, mut ids: Nu
     true
 }
 
-/// Rule 27.
-pub fn File.ended(mut f: File, mut queue: Queue, at_end: AtEnd, mut ids: Numbers, mut news: core.news.News) {
-    if !f.motion.is_steady() || f.motion.play is .Over(_) { return }
+/// Playback ran to the end. Where the sound is longer, the last picture was before that.
+pub fn File.ended(mut f: File) {
+    if f.motion.stand is .No { f.motion.stand = .Due(f.motion.heard) }
+    if f.end() > 0.0 { f.motion.heard = f.end() }
+}
+/// Rule 27, looked at after every event: an end counts as soon as nothing else is on, and once.
+pub fn File.count_end(mut f: File, mut queue: Queue, at_end: AtEnd, mut ids: Numbers, mut news: core.news.News) {
+    if f.motion.stand is .No || !f.motion.is_steady() || f.motion.play is .Over(_) { return }
+    let .Due(last) = f.motion.stand else {
+        // It was sent back, and could not go.
+        f.motion.play = .Over(false)
+        return
+    }
+    f.motion.stand = .Counted
     if f.motion.play is .Off {
         f.motion.play = .Over(false)
-    } else if f.looping.takes_back(f.here(), f.end()) is .Some(a) {
+    } else if f.looping.takes_back(last, f.end()) is .Some(a) {
         f.seek(a, mut ids)
     } else if queue.repeats_entry(at_end) {
         f.seek(START, mut ids)

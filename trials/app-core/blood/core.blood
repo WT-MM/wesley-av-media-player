@@ -76,7 +76,7 @@ pub fn Core.update(move c: Core, move e: Event, mut out: Vec<Effect>) -> Core {
         } else {
             try { on(mut w, mut file, mut job, move e, mut news)? } catch { why => { news.tell(.Refused(why)) } }
         }
-        conclude(w, mut file, before, mut news)
+        conclude(mut w, mut file, before, mut news)
         settle(mut w, mut file, mut out)
     }
     news.into(mut out)
@@ -95,10 +95,11 @@ fn File.record(f: File, w: Window) -> Record {
 }
 
 /// What follows from a change, whatever made it. A record that changed is saved (rule 53).
-fn conclude(w: Window, mut file: Option<File>, before: Option<Record>, mut news: core.news.News) {
+fn conclude(mut w: Window, mut file: Option<File>, before: Option<Record>, mut news: core.news.News) {
     match move file {
         .None => { file = .None }
         .Some(f) => {
+            f.count_end(mut w.queue, w.prefs.at_end, mut w.ids, mut news)
             if w.session is .Some(s) && s.live is .Some(live) { f.weigh_audio(live.audio, mut news) }
             let now = f.record(w)
             if before is .Some(old) && old.begun == now.begun && old.memory != now.memory && f.source.local { news.save_memory(f.source.name, now.memory.clone()) }
@@ -143,7 +144,7 @@ fn File.hears(mut f: File, mut s: Session, move e: Event, mut w: Window, mut new
         }
         .SeekFailed { seek, .. } => f.motion.answered(live, seek)
         .PreviewDone { seek, .. } => { if live.preview == .Some(seek) { live.preview = .None } }
-        .Ended(_) => f.ended(mut w.queue, w.prefs.at_end, mut w.ids, mut news)
+        .Ended(_) => f.ended()
         _ => {}
     }
     s.live = .Some(live)

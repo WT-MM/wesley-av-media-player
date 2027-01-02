@@ -89,7 +89,7 @@ struct File {
   // --- Playing
 
   void play(Numbers& numbers) {
-    if (isAtEnd()) seek(takenBack().value_or(Place()), numbers);
+    if (isAtEnd()) seek(takenBack(here()).value_or(Place()), numbers);
     motion.play = Motion::Play::On;
   }
   void step(std::int32_t direction, bool ready, Numbers& numbers) {
@@ -145,7 +145,7 @@ struct File {
 
   // The place it says. If nothing is on the way, a remembered loop may now be told (rule 33).
   void hear(double seconds, double left, News& news) {
-    if (const auto place = Place::from(seconds)) motion.heard = place->within(end());
+    if (const auto place = Place::from(seconds)) motion.heard = place->within(end()), motion.stand = Motion::Stand::No;
     motion.left = Place::from(left).value_or(Place());
     if (looping && motion.isSteady() && looping->isNews(motion.heard)) news.tell(message::Loop{LoopChange::Kept});
   }
@@ -158,11 +158,18 @@ struct File {
     if (back) seek(*back, numbers);
     return back.has_value();
   }
-  // Rule 27.
-  void ended(Queue& queue, AtEnd at_end, Numbers& numbers, News& news) {
-    if (!motion.isSteady() || motion.isOver()) return;
-    if (!motion.isOn()) { motion.play = Motion::Play::Over; return; }
-    if (const auto back = takenBack()) return seek(*back, numbers);
+  // Playback ran to the end.
+  void ended() {
+    if (motion.stand == Motion::Stand::No) motion.stand = Motion::Stand::Due, motion.last = motion.heard;
+    if (end() > 0) motion.heard = end();
+  }
+  // Rule 27, looked at after every event: an end counts as soon as nothing else is on, and once.
+  void countEnd(Queue& queue, AtEnd at_end, Numbers& numbers, News& news) {
+    if (motion.stand == Motion::Stand::No || !motion.isSteady() || motion.isOver()) return;
+    const bool again = std::exchange(motion.stand, Motion::Stand::Counted) == Motion::Stand::Counted;
+    // If it had counted, it was sent back and could not go.
+    if (again || !motion.isOn()) { motion.play = Motion::Play::Over; return; }
+    if (const auto back = takenBack(motion.last)) return seek(*back, numbers);
     if (queue.repeatsEntry(at_end)) return seek(Place(), numbers);
     motion.play = queue.waits(at_end) ? Motion::Play::OverForList : Motion::Play::Over;
     if (queue.goesOn(at_end)) queue.goTo(queue.next(at_end), news);
@@ -224,7 +231,7 @@ struct File {
   }
 
  private:
-  [[nodiscard]] std::optional<Place> takenBack() const { return looping ? looping->takesBack(here(), end()) : std::nullopt; }
+  [[nodiscard]] std::optional<Place> takenBack(Place from) const { return looping ? looping->takesBack(from, end()) : std::nullopt; }
   // Rule 15.
   [[nodiscard]] bool isAtEnd() const {
     if (motion.isOver()) return true;

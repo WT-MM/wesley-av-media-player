@@ -4,9 +4,10 @@
 breaks.py <build folder of run.sh> [<another core>.dylib] [words of a name]
 EXPLORE=<explore> breaks.py <build folder> [words of a name]
 
-Every break has to be noticed by the scenes or the walks. One that is not is
-tried in step with the other core, if there is one, and listed apart. With
-EXPLORE only that judges, which knows nothing of lists, queues and jobs.
+Every break has to be noticed by the scenes, the walks or the recordings (in
+../tapes and tapes/). One that is not is tried in step with the other core, if
+there is one, and listed apart. With EXPLORE only that judges, which knows
+nothing of lists, queues and jobs.
 """
 import concurrent.futures
 import os
@@ -46,7 +47,7 @@ BREAKS = [
     ('15 Play near the end goes on', 'file.hpp', 'return motion.heard >= stop - (std::max)(0.05, motion.left);', 'return motion.heard >= stop;'),
     ('15 the shorter of sound and picture', 'file.hpp', 'last >= end() - 0.25', 'last >= end() - 0.1'),
     ('15 a long sound counts as the end', 'file.hpp', 'last >= end() - 0.25', 'last >= end() - 25'),
-    ('15 a loop is forgotten at the end', 'file.hpp', 'if (isAtEnd()) seek(takenBack().value_or(Place()), numbers);', 'if (isAtEnd()) seek(Place(), numbers);'),
+    ('15 a loop is forgotten at the end', 'file.hpp', 'if (isAtEnd()) seek(takenBack(here()).value_or(Place()), numbers);', 'if (isAtEnd()) seek(Place(), numbers);'),
     ('17 a target beyond the end', 'file.hpp', 'void seek(Place to, Numbers& numbers) { motion.seek(to.within(end()), numbers); }', 'void seek(Place to, Numbers& numbers) { motion.seek(to, numbers); }'),
     ('17 any answer ends the wait', 'motion.hpp', 'go_->wish == by.go && seek == by.seek', 'go_->wish == by.go'),
     ('18 a skip counts from what was heard', 'core.cpp', 'Place::from(file.here() + e.by)', 'Place::from(file.motion.heard + e.by)'),
@@ -61,8 +62,12 @@ BREAKS = [
     ('24 a seek leaves the drag on', 'motion.hpp', '    drag_.reset();\n    if (isOver()) play', '    if (isOver()) play'),
     ('26 a chapter too far back', 'file.hpp', 'chapters[*at] <= 2 ?', 'chapters[*at] <= 3 ?'),
     ('26 a chapter is not told', 'file.hpp', 'news.tell(message::Chapter{static_cast<std::uint32_t>(at)});', ''),
-    ('27 an end while a seek waits', 'file.hpp', 'if (!motion.isSteady() || motion.isOver()) return;', 'if (motion.isOver()) return;'),
-    ('27 the queue comes before the loop', 'file.hpp', 'if (const auto back = takenBack()) return seek(*back, numbers);\n    if (queue', 'if (const auto back = takenBack(); back && !queue.next(at_end)) return seek(*back, numbers);\n    if (queue'),
+    ('20 an end is where the last picture was', 'file.hpp', 'if (end() > 0) motion.heard = end();', ''),
+    ('27 an end while a seek waits', 'file.hpp', '|| !motion.isSteady() || motion.isOver()) return;', '|| motion.isOver()) return;'),
+    ('27 an end that came under a finger is forgotten', 'file.hpp', 'if (motion.stand == Motion::Stand::No) motion.stand', 'if (motion.isSteady()) motion.stand'),
+    ('27 an end that counted goes back again', 'file.hpp', 'if (again || !motion.isOn())', 'if (!motion.isOn())'),
+    ('27 a seek that left the end behind', 'file.hpp', ', motion.stand = Motion::Stand::No;', ';'),
+    ('27 the queue comes before the loop', 'file.hpp', 'if (const auto back = takenBack(motion.last)) return', 'if (const auto back = takenBack(motion.last); back && !queue.next(at_end)) return'),
     ('28 a short loop', 'looping.hpp', 'b - a < 0.1 - 1e-9', 'b - a < 0.01'),
     ('29 a start keeps an end before it', 'looping.hpp', '*loop->b_ > at ? between(at', '*loop->b_ >= at - 1 ? between(at'),
     ('30 a new loop does not play', 'file.hpp', 'if (made->isWhole() && !made->isAround(here())) seek(made->a(), numbers);', ''),
@@ -157,7 +162,15 @@ def attempt(item):
         said = run('nice', '-n', '10', explore, here / 'core.dylib', timeout=900)
         shutil.rmtree(here)
         return name, 'the explorer' if said.returncode else who, said.stdout.strip()[:120]
-    for walks, other in [('4000', None), ('60000', None)] + ([('4000', OTHER)] if OTHER else []):
+    tapes = [f'tape={tape}' for folder in (HERE / 'tapes', HERE.parent / 'tapes') for tape in sorted(folder.glob('*.tape'))]
+    for walks, other in [('4000', None), (None, None), ('60000', None)] + ([('4000', OTHER)] if OTHER else []):
+        if walks is None:
+            said = run('nice', '-n', '10', OUT / 'check', here / 'core.dylib', *tapes, timeout=900)
+            if said.returncode != 0:
+                shutil.rmtree(here)
+                wrong = [line for line in said.stdout.splitlines() if '.tape: ' in line and not line.endswith(', 0 answers part')]
+                return name, 'recordings', ', '.join(line.split('/')[-1].split(':')[0] for line in wrong)[:100]
+            continue
         said = run('nice', '-n', '10', OUT / 'check', here / 'core.dylib', f'walks={walks}', *([f'like={other}'] if other else []), timeout=900)
         if said.returncode != 0:
             lines = said.stdout.splitlines()
@@ -176,4 +189,4 @@ with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS', '3'))) as 
 for answer in answers:
     print('%-52s %-28s %s' % answer)
 count = lambda what: sum(what in who for _, who, _ in answers)
-print(f"{len(answers)} breaks, {count('scenes')} noticed by the harness, {count('explorer')} by the explorer, {count('step only')} only in step with the other core, {count('nobody')} by nobody, {count('compile')} do not compile, {count('times')} not found")
+print(f"{len(answers)} breaks, {count('scenes')} noticed by scenes and walks, {count('recordings')} by recordings, {count('explorer')} by the explorer, {count('step only')} only in step with the other core, {count('nobody')} by nobody, {count('compile')} do not compile, {count('times')} not found")

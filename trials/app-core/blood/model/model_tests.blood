@@ -100,7 +100,8 @@ priv fn event(a: Act, mut t: Toy) -> Option<Event> {
         }
         .Run if t.up && !t.paused && free && t.at < LENGTH => {
             t.at = (t.at + 6.0).min(LENGTH)
-            if t.at == LENGTH { t.due.push(.Ended(t.session)) }
+            // It says so before it goes where it was sent.
+            if t.at == LENGTH { t.due.insert(0, .Ended(t.session)) catch { NotFound {} => {} } }
             .Some(.At { session: t.session, seconds: t.at, left: 0.0 })
         }
         .Answer if t.due.len() > 0 => {

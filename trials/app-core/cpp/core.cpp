@@ -40,7 +40,7 @@ auto WindowCore::reports(File& file, Live& live, News& news) {
       [&](const event::SeekDone& e) { file.motion.answered(live, e.seek); file.hear(e.seconds, 0, news); },
       [&](const event::SeekFailed& e) { file.motion.answered(live, e.seek); },
       [&](const event::PreviewDone& e) { if (live.preview == e.seek) live.preview.reset(); },
-      [&](const event::Ended&) { file.ended(queue_, prefs_.at_end, numbers_, news); },
+      [&](const event::Ended&) { file.ended(); },
   };
 }
 
@@ -363,6 +363,7 @@ std::optional<WindowCore::Record> WindowCore::record() const {
 // What follows from a change, whatever made it. A record that changed is saved (rule 53).
 void WindowCore::conclude(const std::optional<Record>& before, News& news) {
   if (!file_) return;
+  file_->countEnd(queue_, prefs_.at_end, numbers_, news);
   if (session_ && session_->live) file_->tracks.weighAudio(session_->live->audio, news);
   const auto now = record();
   if (before && now && before->begun == now->begun && before->memory != now->memory) news.say(effect::SaveMemory{file_->source.name, now->memory});

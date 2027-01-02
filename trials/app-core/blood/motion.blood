@@ -32,6 +32,14 @@ pub fn Numbers.next(mut n: Numbers) -> u64 {
     Over { for_list: bool }
 }
 
+/// Whether the engine ran to its end and has not moved since.
+@derive(Copy, Eq) pub enum Stand {
+    No
+    /// The end still has to count, once no move and no finger is on. `last`: its last picture.
+    Due { last: Place }
+    Counted
+}
+
 /// The newest move, until it is answered. `to` is the place shown meanwhile: the
 /// target of a seek, or where a step begins.
 @derive(Copy, Eq) pub struct Go { to: Place, step: Option<i32>, wish: u64 }
@@ -46,9 +54,10 @@ pub fn Numbers.next(mut n: Numbers) -> u64 {
     /// What the engine said last, and for how long that picture goes on.
     heard: Place
     left: f64
+    stand: Stand
 }
 
-pub fn Motion.new(at: Place) -> Motion { Motion { play: .On, go: .None, drag: .None, heard: at, left: 0.0 } }
+pub fn Motion.new(at: Place) -> Motion { Motion { play: .On, go: .None, drag: .None, heard: at, left: 0.0, stand: .No } }
 
 /// Where playback is once no finger is on it.
 pub fn Motion.rest(m: Motion) -> Place { if m.go is .Some(go) { go.to } else { m.heard } }

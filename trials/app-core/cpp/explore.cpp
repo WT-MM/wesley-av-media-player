@@ -58,6 +58,7 @@ struct World {
   double at{0}, started{0};
   std::uint32_t device{0};
   bool live{false}, up{false};
+  bool stood{false};                  // it ran to its end, said so, and has not moved since
   std::deque<Event> due{};
   std::uint64_t newest{0};            // the last move that it was given
   std::optional<double> pictured{};   // the last place it was asked to draw in this drag
@@ -92,7 +93,7 @@ struct World {
       case Run:
         if (!up || told.paused || !free || at >= kLength) return {};
         at = std::min(at + 6, kLength);
-        if (at == kLength) due.push_back(event::Ended{session});
+        if (at == kLength) due.push_front(event::Ended{session});  // before it goes where it was sent
         return event::At{session, at, 0};
       case Answer: {
         if (due.empty()) return {};
@@ -101,9 +102,9 @@ struct World {
           up = true;
           if (aim == opened->at) aim.reset();
         } else if (const auto* done = std::get_if<event::SeekDone>(&event.value)) {
-          at = done->seconds;
+          at = done->seconds, stood = false;
           answers(done->seek);
-        }
+        } else if (std::holds_alternative<event::Ended>(event.value)) stood = true;
         return event;
       }
       case Fail: {
@@ -114,7 +115,7 @@ struct World {
       }
       case TakeOver:
         if (!up || live) return {};
-        live = true, due.clear(), pictured.reset();
+        live = true, stood = false, due.clear(), pictured.reset();
         return event::Opened{session, 1, at, facts()};
       case kActs: break;
     }
@@ -126,7 +127,7 @@ struct World {
       if constexpr (std::is_same_v<E, effect::StopSession>) up = false;
       if constexpr (std::is_same_v<E, effect::OpenSession>) {
         session = e.session, at = started = e.at, told = e.settings, device = e.settings.device.id;
-        live = up = false, newest = 0, pictured.reset(), due.clear();
+        live = up = stood = false, newest = 0, pictured.reset(), due.clear();
         due.push_back(event::Opened{session, 1, at, facts()});
       }
       if constexpr (std::is_same_v<E, effect::Seek>) newest = e.seek, due.push_back(event::SeekDone{session, e.seek, e.to});
@@ -178,6 +179,7 @@ struct World {
     if (file.phase != Phase::Ready) return "opens for ever";
     if (told.paused != (!file.playing || finger)) return "play and engine differ";
     if (device != chosen) return "another device";
+    if (stood && !finger && !file.ended) return "the engine stands at its end, and the file goes on";
     if (!finger && file.position != at) return "here is not where the engine is";
     if (finger && pictured != file.position) return "the newest picture was not asked for";
     return "";
@@ -190,7 +192,7 @@ struct World {
     out.append(settings.begin(), settings.end());
     const auto add = [&](double number) { out.append(reinterpret_cast<const char*>(&number), sizeof number); };
     // Where it was opened matters until it has, and the last picture as long as the finger is there.
-    for (const double each : {at, up ? -1 : started, double(device), double(live), double(up), double(finger), double(chosen), aim.value_or(-1), finger ? pictured.value_or(-1) : -1}) add(each);
+    for (const double each : {at, up ? -1 : started, double(device), double(live), double(up), double(stood), double(finger), double(chosen), aim.value_or(-1), finger ? pictured.value_or(-1) : -1}) add(each);
     for (const Event& each : due) {
       const auto* done = std::get_if<event::SeekDone>(&each.value);
       add(static_cast<double>(each.value.index()));
