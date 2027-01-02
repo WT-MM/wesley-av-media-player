@@ -25,6 +25,12 @@ namespace wam::qt {
 // or the stream index + 1 (libavformat). The same mapping WAMKit lists.
 struct AudioTrackInfo {
   std::uint64_t nativeId = 0;
+  // The same stream for FFmpeg, behind "0:": its index, or "i:" and the number
+  // the file gives it. Never its place in this list: FFmpeg and mpv also count
+  // tracks that the list leaves out.
+  std::string stream;
+  // Which of a transport stream's programs holds it: mpv plays one as well.
+  int program = 0;
   std::string language;
   std::string title;
   // Free text from whichever reader saw it ("A_AAC", "mp4a", "aac", ...);

@@ -457,6 +457,11 @@ bool PlayerController::beginRoutedFallbackOpen(
   } else if (source == source_ && !initial_audio_choice_) {
     routed.audio_ordinal = active_audio_track_;
   }
+  handed_over_audio_.clear();
+  if (const auto at = static_cast<std::size_t>(routed.audio_ordinal); at < audio_tracks_.size()) {
+    handed_over_audio_ = audio_tracks_[at].stream;
+    routed.program = audio_tracks_[at].program;
+  }
   reattachSubtitlesToMpv();
   mpv_.beginRoutedOpen(source, routed);
 
@@ -2273,9 +2278,9 @@ int PlayerController::previousChapter() {
 // judges the track by its old read-ahead. Only then is it selected again, as
 // that restarts a read. A busy Mac makes a miss look like a read, so one that
 // has no line after 3.1 seconds is selected again too. Between two lines there
-// is none: stop after 7 seconds.
-void PlayerController::awaitPausedSubtitle(quint64 selection, bool reading, int look) {
-  QTimer::singleShot(100, this, [this, selection, reading, look]() mutable {
+// is none: stop 7 seconds after the last read began.
+void PlayerController::awaitPausedSubtitle(quint64 selection, bool reading, int look, int last) {
+  QTimer::singleShot(100, this, [this, selection, reading, look, last]() mutable {
     if (selection != subtitle_selection_revision_ || !paused_ || loading() || nativeRouteActive() ||
         !subtitles_)
       return;
@@ -2283,13 +2288,15 @@ void PlayerController::awaitPausedSubtitle(quint64 selection, bool reading, int 
     if (!source || source->mpvSid <= 0)
       return;
     applyObservedSubtitleText(mpv_.stringProperty("sub-text").value_or(QString()));
-    if (!mpv_subtitle_text_.isEmpty() || look == 70)
+    if (!mpv_subtitle_text_.isEmpty() || look == last)
       return;
     if (look == 31 || (!reading && (look & (look + 1)) == 0)) { // after 0.1, 0.3, 0.7, 1.5, 3.1 and 6.3 s
       mpv_.selectSubtitleTrack(0);
       reading = mpv_.selectSubtitleTrack(source->mpvSid);
+      if (reading)
+        last = look + 70;
     }
-    awaitPausedSubtitle(selection, reading, look + 1);
+    awaitPausedSubtitle(selection, reading, look + 1, last);
   });
 }
 
@@ -2587,10 +2594,7 @@ bool PlayerController::refuseUnexportable() {
   edits.flip_vertical = video_flip_v_;
   edits.in_seconds = trim_in_;
   edits.out_seconds = trim_out_;
-  // The list is in file order, like FFmpeg's. In a transport stream with
-  // several programs it holds only the playing one's tracks, so a later
-  // program would need mapping by stream id instead.
-  edits.audio_track = std::max(0, active_audio_track_);
+  edits.audio_stream = activeAudioStream();
   return edits;
 }
 
@@ -2881,7 +2885,7 @@ void PlayerController::generateCaptions() {
 }
 
 PlayerController::CaptionSubject PlayerController::captionSubject() const {
-  return {source_, duration_, std::max(active_audio_track_, 0), captionLanguage(), captionTranslation()};
+  return {source_, duration_, std::max(active_audio_track_, 0), activeAudioStream(), captionLanguage(), captionTranslation()};
 }
 
 QString PlayerController::captionLanguage() const {
@@ -2965,7 +2969,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
     return;
   }
 
-  const auto [media, duration, audio_track, language, translation] = requested.value_or(captionSubject());
+  const auto [media, duration, audio_track, audio_stream, language, translation] = requested.value_or(captionSubject());
   const auto input = localPath(media);
   const auto output = localPath(destination);
   if (!input) {
@@ -2981,9 +2985,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   ::wam::CaptionRequest request;
   request.input = *input;
   request.output_srt = *output;
-  // By position, as mpv and the native readers list them. A track those
-  // readers skip (one disabled in its file) would shift the later ones.
-  request.audio_track = audio_track;
+  request.audio_stream = audio_stream;
   request.duration = duration;
   request.tools = ::wam::findCaptionTools(nullptr);
   request.tools.better_model = CaptionModelDownload::installedModel();

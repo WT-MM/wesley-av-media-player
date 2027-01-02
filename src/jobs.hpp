@@ -63,9 +63,9 @@ struct EditOptions {
   bool prefer_hardware_encoder = true;
   ExportFormat format = ExportFormat::Mp4H264;
   CropRect crop{};
-  // Which of the source's audio tracks a re-encode uses, counted from 0. A
-  // stream copy keeps them all.
-  int audio_track = 0;
+  // Which of the source's audio streams a re-encode uses, by FFmpeg's name for
+  // it behind "0:" (AudioTrackInfo::stream). A stream copy keeps them all.
+  std::string audio_stream = "a:0";
   // How the picture is turned on screen: clockwise by a multiple of 90, then
   // mirrored. The crop rectangle is a part of the picture after both.
   int rotation = 0;

@@ -1763,6 +1763,10 @@ bool MpvEngine::flushPendingOpen(std::uint64_t render_stamp) {
     if (!options.isEmpty()) options += ',';
     options += "aid=" + QByteArray::number(routed->audio_ordinal + 1);
   }
+  if (routed && routed->program > 0) {
+    if (!options.isEmpty()) options += ',';
+    options += "edition=" + QByteArray::number(routed->program);
+  }
   const int result = options.isEmpty()
       ? sendCommand({"loadfile", utf8, "replace"}, reply_userdata)
       : sendCommand({"loadfile", utf8, "replace", "-1", options}, reply_userdata);

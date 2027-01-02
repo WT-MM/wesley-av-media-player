@@ -419,6 +419,8 @@ public:
   // The native id of audio track `index` (AudioTrackInfo::nativeId), 0 when
   // none is known.
   [[nodiscard]] std::uint64_t audioTrackNativeId(int index) const;
+  // The playing audio track for FFmpeg (AudioTrackInfo::stream).
+  [[nodiscard]] std::string activeAudioStream() const;
   // What the per-file memory keeps for the current file right now (the
   // window stores it on fileMemoryChanged).
   [[nodiscard]] ::wam::FileMemory fileMemory() const;
@@ -958,7 +960,7 @@ private:
   void listSubtitleSources(bool native, bool chosen, const std::function<void()> &build);
   void applySubtitleDefaultPolicy();
   void publishSubtitleText(const QString &text);
-  void awaitPausedSubtitle(quint64 selection, bool reading, int look = 1);
+  void awaitPausedSubtitle(quint64 selection, bool reading, int look = 1, int last = 70);
   // Re-evaluates the on-screen line for the current position. Only the native
   // route needs this; on the compatibility route mpv pushes the text instead.
   void updateSubtitleForPosition();
@@ -1090,6 +1092,7 @@ private:
     QUrl source;
     double duration = 0.0;
     int audio_track = 0;
+    std::string audio_stream;
     QString language;
     QString translation;
   };
@@ -1163,12 +1166,17 @@ private:
     QString label;
     std::int64_t mpvAid = 0;
     std::uint64_t nativeId = 0;
+    std::string stream;  // AudioTrackInfo's, as is program
+    int program = 0;
     QString language;  // captionLanguageFromTag
     bool operator==(const AudioTrackEntry &) const = default;
   };
   std::unique_ptr<AudioTrackList> audio_list_;
   std::vector<AudioTrackEntry> audio_tracks_;
   int active_audio_track_ = -1;
+  // The track mpv was told to go on with (AudioTrackInfo::stream), until it has
+  // listed its own, where the same one can have another place.
+  std::string handed_over_audio_;
   // A native audio-track re-open in flight: what was asked for, and where
   // and how the file was playing.
   struct AudioSwitch {

@@ -170,7 +170,7 @@ std::chrono::nanoseconds detail::captionWatchdogNow() { return watchdogNow(); }
 
 std::vector<std::string> captionAudioArguments(const fs::path &input,
                                                const fs::path &wav,
-                                               int audio_track) {
+                                               const std::string &audio_stream) {
   return {"-hide_banner",
           "-loglevel",
           "error",
@@ -179,7 +179,7 @@ std::vector<std::string> captionAudioArguments(const fs::path &input,
           "-i",
           pathArgument(input),
           "-map",
-          "0:a:" + std::to_string(audio_track),
+          "0:" + audio_stream,
           "-vn",
           // A WAV has no timestamps: fill a late start and any gap with
           // silence, or every later caption is early by the missing time.
@@ -1368,7 +1368,7 @@ void CaptionService::run(
     update(CaptionStage::ExtractingAudio, 0.12f,
            "Preparing clean speech audio with FFmpeg…");
     const auto extraction = runProcess(
-        request.tools.ffmpeg, captionAudioArguments(request.input, *wav, request.audio_track),
+        request.tools.ffmpeg, captionAudioArguments(request.input, *wav, request.audio_stream),
         cancellation);
     if (extraction.cancelled) {
       cancelled();
@@ -1380,7 +1380,7 @@ void CaptionService::run(
     const auto logged = [&](const char *text) {
       return extraction.output.find(text) != std::string::npos;
     };
-    if (request.audio_track == 0 && logged("matches no streams")) {
+    if (request.audio_stream == CaptionRequest{}.audio_stream && logged("matches no streams")) {
       fail("This file has no audio track, so there is nothing to caption.");
       return;
     }

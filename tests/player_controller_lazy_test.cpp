@@ -76,6 +76,7 @@ struct SlowSubtitleMpv {
   static inline bool line = true;
   static inline int misses = 0;
   static inline bool busy = false;
+  static inline std::chrono::milliseconds reads{450};
 
   static int setProperty(mpv_handle *handle, const char *name, mpv_format format, void *data) {
     if (std::string_view(name) == "sid") {
@@ -90,7 +91,7 @@ struct SlowSubtitleMpv {
       return mpv_get_property_string(handle, name);
     ++asked;
     const bool read = selections > misses &&
-                      std::chrono::steady_clock::now() - selected >= std::chrono::milliseconds(450);
+                      std::chrono::steady_clock::now() - selected >= reads;
     // Through an unused option of this mpv, so that mpv_free can free it.
     mpv_set_property_string(handle, "term-title", line && read ? "Slow line" : "");
     return mpv_get_property_string(handle, "term-title");
@@ -585,15 +586,18 @@ int main(int argc, char **argv) {
                Mpv::selections == 3,
            "and is then left alone until its line is there");
     // A miss that took as long as a read does looks like one: not for good.
+    // The read that follows has as long as the first would have had.
     Mpv::misses = 1;
     Mpv::busy = true;
+    Mpv::reads = std::chrono::seconds(5);
     select();
     expect(processEventsUntil([&] { return Mpv::selections == 2 && controller.subtitleText().isEmpty(); },
                               std::chrono::seconds(6)),
            "a track that seems to be read but has no line for three seconds is selected again");
-    expect(processEventsUntil([&] { return !controller.subtitleText().isEmpty(); }, std::chrono::seconds(4)) &&
+    expect(processEventsUntil([&] { return !controller.subtitleText().isEmpty(); }, std::chrono::seconds(9)) &&
                Mpv::selections == 2,
-           "once, and its line is shown");
+           "once, and its line is shown, also when that takes 5 seconds");
+    Mpv::reads = std::chrono::milliseconds(450);
     Mpv::busy = false;
     Mpv::misses = 0;
 
@@ -619,7 +623,7 @@ int main(int argc, char **argv) {
     Mpv::asked = 0;
     controller.selectSubtitleTrack(tracks.sources().front().id);
     REQUIRE(processEventsUntil([] { return Mpv::asked > 0; }));
-    expect(processEventsUntil(asksNoMore, std::chrono::seconds(20)) && Mpv::asked < 100,
+    expect(processEventsUntil(asksNoMore, std::chrono::seconds(20)) && Mpv::asked < 150,
            "paused between two lines, mpv is asked no more after some seconds");
   }
 

@@ -685,7 +685,7 @@ add_executable(wam_player_controller_lazy_test player_controller_lazy_test.cpp)
 target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME player_controller_lazy COMMAND wam_player_controller_lazy_test)
-set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 20)
+set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 60)
 if(APPLE)
   find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
   add_executable(wam_app_text_test app_text_test.cpp)
@@ -1663,7 +1663,7 @@ endif()
 # The Audio menu on both routes: track switching (a native re-open with a
 # track preference), per-file memory, audio delay and the output device.
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
-  foreach(ui_case audiotracks trackmatrix filememory audiodelay outputdevice)
+  foreach(ui_case audiotracks righttrack trackmatrix filememory audiodelay outputdevice)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
