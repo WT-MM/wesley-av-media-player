@@ -652,6 +652,13 @@ std::string cropFilter(const CropRect& crop) {
   return filter.str();
 }
 
+namespace {
+// FFmpeg's name for "the source's streams of this kind", which follows it.
+std::string sourceStreams(const EditOptions& o) {
+  return o.program > 0 ? "0:p:" + std::to_string(o.program) + ":" : "0:";
+}
+}  // namespace
+
 ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
                                     const EditOptions& o) {
   // Lists the video packets from the keyframe before In up to In, without
@@ -665,19 +672,21 @@ ProcessCommand inspectExportProcess(const std::filesystem::path& ffmpeg,
   // With nothing to map, FFmpeg would list a song's cover, which has one time.
   command.arguments.insert(command.arguments.end(),
                            {"-t", "0.001", "-i", pathArgument(o.input), "-map",
-                            "0:V:0?", "-map", "0:a:0?", "-c", "copy", "-f",
+                            sourceStreams(o) + "V:0?", "-map",
+                            sourceStreams(o) + "a:0?", "-c", "copy", "-f",
                             "framecrc", "-"});
   return command;
 }
 
-ExportSource parseExportSource(const std::string& printed) {
+ExportSource parseExportSource(const std::string& printed, int program) {
   ExportSource source;
   // "#tb 0: 1/600", then one "stream, dts, pts, duration, size, crc" line per
   // packet. In is time zero.
   long tb_num = 0, tb_den = 0;
   std::optional<long long> first, shown;
   // Before that, "  Stream #0:3[0x4](eng): Subtitle: mov_text (tx3g / ...)"
-  // for each track, up to the description of the output.
+  // for each track, up to the description of the output. In a transport stream
+  // "  Program 2 " comes before those of that program.
   bool input = true;
   std::string video;
   const auto keep = [](std::vector<ExportSource::Track>& tracks, int index,
@@ -691,8 +700,10 @@ ExportSource parseExportSource(const std::string& printed) {
   std::istringstream lines(printed);
   for (std::string line; std::getline(lines, line);) {
     if (line.starts_with("Input #0, mov,")) source.indexed = true;
-    if (line.starts_with("Output #")) input = false;
     int index = 0;
+    if (program > 0 && std::sscanf(line.c_str(), " Program %d", &index) == 1)
+      input = index == program;
+    if (line.starts_with("Output #") || (program > 0 && line.starts_with("  No Program"))) input = false;
     if (input && std::sscanf(line.c_str(), " Stream #0:%d", &index) == 1) {
       if (const auto at = line.find(": Audio: "); at != std::string::npos)
         keep(source.audio, index, line, at + 9);
@@ -705,10 +716,13 @@ ExportSource parseExportSource(const std::string& printed) {
     }
     if (input && line.find(": rotation of ") != std::string::npos)
       source.turned = true;
-    // "profile: 5, level: 6, ..., compatibility id: 0, ..."
-    if (input && line.find("DOVI configuration record: ") != std::string::npos &&
-        line.find("compatibility id: 0") != std::string::npos)
-      source.dolby_only = true;
+    // "DOVI configuration record: version: 1.0, profile: 5, ..., compatibility
+    // id: 0, ...". The number is 0 in old files of other profiles too, which
+    // always have an ordinary picture.
+    if (input && line.find("DOVI configuration record: ") != std::string::npos)
+      source.dolby_only = line.find("profile: 5,") != std::string::npos ||
+                          (line.find("profile: 10,") != std::string::npos &&
+                           line.find("compatibility id: 0") != std::string::npos);
     // FFmpeg marks the crop on a GPU picture, but something has to take it.
     int left = 0, right = 0, top = 0, bottom = 0;
     if (input && std::sscanf(line.c_str(), " Frame Cropping: %d/%d/%d/%d", &left,
@@ -733,7 +747,12 @@ ExportSource parseExportSource(const std::string& printed) {
     return video.find(text) != std::string::npos;
   };
   const std::string codec = video.substr(0, video.find_first_of(" ,"));
-  source.hdr = says("smpte2084") || says("arib-std-b67");
+  for (const char* curve : {"/smpte2084", "/arib-std-b67"})
+    if (const auto at = video.find(curve); at != std::string::npos) {
+      const auto start = video.find_last_of(" (", at) + 1;
+      source.colours = video.substr(start, video.find_first_of(",)", at) - start);
+      source.hdr = true;
+    }
   source.deep = says("p10le") || says("p12le");
   source.gpu = (codec == "h264" || codec == "hevc" || codec == "vp9" ||
                 codec == "av1") &&
@@ -801,10 +820,11 @@ bool convertsToSdr(const EditOptions& o, const ExportSource& source) {
 std::string toSdr(bool on_gpu, bool gif) {
   const std::string to = "scale_vt=color_matrix=bt709:color_primaries=bt709:"
                          "color_transfer=";
-  std::string chain = on_gpu ? "" : "format=p010le,hwupload,";
+  std::string chain =
+      on_gpu ? "" : "scale=out_range=tv,format=p010le,hwupload,";
   chain += to + "iec61966-2-1,";
   if (!gif) chain += to + "bt709,";
-  chain += "setparams=color_primaries=bt709:colorspace=bt709:color_trc=";
+  chain += "setparams=range=tv:color_primaries=bt709:colorspace=bt709:color_trc=";
   chain += gif ? "iec61966-2-1," : "bt709,";
   for (const char* data : {"MASTERING_DISPLAY_METADATA", "CONTENT_LIGHT_LEVEL",
                            "AMBIENT_VIEWING_ENVIRONMENT", "DYNAMIC_HDR_PLUS"})
@@ -997,13 +1017,43 @@ ProcessCommand chaptersProcess(const std::filesystem::path& ffmpeg,
            formatNumber(o.out_seconds - o.in_seconds), "-f", "ffmetadata", "-"}};
 }
 
+// Prints what a decoded picture says of itself. What an MP4 says of it, FFmpeg
+// lists but does not hand on.
+ProcessCommand firstPictureProcess(const std::filesystem::path& ffmpeg,
+                                   const EditOptions& o) {
+  return {ffmpeg,
+          {"-hide_banner", "-nostats", "-nostdin", "-i", pathArgument(o.input),
+           "-map", sourceStreams(o) + "V:0", "-frames:v", "1", "-vf",
+           "showinfo", "-f", "null", "-"}};
+}
+
+// The source's three colours, each behind its name in `names`.
+std::string namedColours(const ExportSource& source,
+                         const std::array<const char*, 3>& names) {
+  std::istringstream values(source.colours);
+  std::string text;
+  for (const char* name : names) {
+    std::string value;
+    std::getline(values, value, '/');
+    text += name + value;
+  }
+  return text;
+}
+
+// Gives a decoded picture back the colours that only the container names.
+std::string restoredColours(const ExportSource& source) {
+  if (!source.colours_lost) return {};
+  return namedColours(source, {"setparams=colorspace=", ":color_primaries=",
+                               ":color_trc="}) + ",";
+}
+
 // Prints the start of an MP4 with the picture's track and nothing in it: FFmpeg's
 // own log names the angle of a turn but not whether the picture is mirrored.
 ProcessCommand storedTurnProcess(const std::filesystem::path& ffmpeg,
                                  const EditOptions& o) {
   return {ffmpeg,
           {"-hide_banner", "-loglevel", "quiet", "-nostdin", "-t", "0.001", "-i",
-           pathArgument(o.input), "-map", "0:V:0", "-c", "copy", "-bsf:v",
+           pathArgument(o.input), "-map", sourceStreams(o) + "V:0", "-c", "copy", "-bsf:v",
            "noise=drop=1", "-movflags", "empty_moov", "-f", "mp4", "pipe:1"}};
 }
 
@@ -1070,7 +1120,8 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     // through it. `-filter_complex` and `-filter:v` are mutually exclusive,
     // which is why this branch builds the whole chain itself.
     std::ostringstream chain;
-    chain << "[0:V:0]" << pictureTiming(window, lead, speed);
+    chain << '[' << sourceStreams(o) << "V:0]" << restoredColours(source)
+          << pictureTiming(window, lead, speed);
     chain << pictureShape(o);
     if (to_sdr) chain << toSdr(false, true) << "hwdownload,format=p010le,";
     chain << pictureRetime(lead, speed) << ','
@@ -1091,7 +1142,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   }
 
   // V is video without cover art, which MP4 refuses as a picture track.
-  args.insert(args.end(), {"-map", "0:V:0?"});
+  args.insert(args.end(), {"-map", sourceStreams(o) + "V:0?"});
 
   // Chapters keep the source's length and spacing unless FFmpeg cuts them at
   // an output -t, and in MP4 they are a track, so a five second clip of a film
@@ -1105,7 +1156,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     const auto map = [&args](int index) {
       args.insert(args.end(), {"-map", "0:" + std::to_string(index)});
     };
-    if (source.audio.empty()) args.insert(args.end(), {"-map", "0:a?"});
+    if (source.audio.empty()) args.insert(args.end(), {"-map", sourceStreams(o) + "a?"});
     for (const auto& track : source.audio)
       if (matroskaHoldsAudio(track.codec)) map(track.index);
     std::vector<std::string> subtitle_codecs;
@@ -1134,7 +1185,10 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     args.push_back(pathArgument(o.output));
     return command;
   }
-  args.insert(args.end(), {"-map", "0:" + o.audio_stream + "?"});
+  // Only the first one there is may be none. Any other name that finds nothing
+  // would leave a film without its sound, and without a word.
+  args.insert(args.end(), {"-map", "0:" + o.audio_stream +
+                                       (o.audio_stream.ends_with("a:0") ? "?" : "")});
 
   args.emplace_back("-filter:v");
   // Crop BEFORE anything that changes geometry. Nothing here scales, but the
@@ -1144,7 +1198,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   if (to_sdr) shape += toSdr(gpu, false);
   if (to_sdr && o.format == ExportFormat::WebmVp9)
     shape += "hwdownload,format=p010le,";
-  args.push_back(pictureTiming(window, lead, speed) + shape +
+  args.push_back(restoredColours(source) + pictureTiming(window, lead, speed) + shape +
                  pictureRetime(lead, speed));
   // With an output -t FFmpeg may never end. Its video encoder stops when a
   // picture is rounded up to that time; if the source has been read by then,
@@ -1758,7 +1812,7 @@ int runExport(const detail::CancellationFlag& cancellation,
     std::string printed;
     runProcessCommand(cancellation, inspectExportProcess(ffmpeg, options),
                       &printed);
-    source = parseExportSource(printed);
+    source = parseExportSource(printed, options.program);
     if (source.dolby_only && !exportUsesStreamCopy(options)) {
       message =
           "This Dolby Vision video (profile 5) has no ordinary picture that "
@@ -1771,6 +1825,16 @@ int runExport(const detail::CancellationFlag& cancellation,
     // on all cores gets through them sooner.
     // But not with HDR, whose pictures have to be converted before any is dropped.
     if (options.speed > 2.0 && !source.gpu_only && !source.hdr) source.gpu = false;
+    if (encodes && source.hdr) {
+      std::string first;
+      runProcessCommand(cancellation, firstPictureProcess(ffmpeg, options), &first);
+      // The GPU gets the picture as it is decoded, so not there.
+      source.colours_lost =
+          first.find(" color_space:") != std::string::npos &&
+          first.find(namedColours(source, {" color_space:", " color_primaries:",
+                                           " color_trc:"})) == std::string::npos;
+      if (source.colours_lost) source.gpu = false;
+    }
     if (source.gpu && source.turned && encodesOnGpu(options)) {
       std::string header;
       runProcessCommand(cancellation, storedTurnProcess(ffmpeg, options), &header);

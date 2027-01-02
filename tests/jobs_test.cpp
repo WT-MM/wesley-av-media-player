@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -164,10 +165,23 @@ int main(int argc, char** argv) {
   expect(hdr.hdr && hdr.deep && hdr.gpu && !hdr.dolby_only, "HDR in 10 bits stays on the GPU");
   const auto old_export = described("hevc (Main), yuv420p(tv, bt2020nc/bt2020/smpte2084, progressive), 9x9");
   expect(old_export.hdr && !old_export.deep && old_export.gpu && !wide.hdr, "so does HDR in 8 bits");
-  expect(described("hevc (Main 10) (dvh1 / 0x1), yuv420p10le(pc), 9x9",
-                   "    Side data:\n      DOVI configuration record: version: 1.0, profile: 5, level: 6, rpu "
-                   "flag: 1, el flag: 0, bl flag: 1, compatibility id: 0, compression: 0\n").dolby_only,
-         "Dolby Vision without an ordinary picture is noticed");
+  // Profile 5, and AV1's profile 10 with the number 0, have only Dolby's own
+  // picture. The others have an ordinary one, whatever an old file says.
+  for (const auto& [profile, number, only] : {std::tuple{5, 0, true}, {10, 0, true}, {10, 1, false}, {10, 4, false},
+                                              {8, 1, false}, {8, 4, false}, {8, 0, false}, {7, 6, false}, {7, 0, false},
+                                              {4, 0, false}, {9, 0, false}})
+    expect(described("hevc (Main 10) (dvh1 / 0x1), yuv420p10le(pc), 9x9",
+                     "    Side data:\n      DOVI configuration record: version: 1.0, profile: " + std::to_string(profile) +
+                         ", level: 6, rpu flag: 1, el flag: 0, bl flag: 1, compatibility id: " + std::to_string(number) +
+                         ", compression: 0\n").dolby_only == only,
+           "Dolby Vision profile " + std::to_string(profile) + "." + std::to_string(number));
+  // The channel that plays, not the file's first.
+  const std::string two = "Input #0, mpegts, from 'a':\n  Program 1 \n  Stream #0:0[0x100]: Video: h264 (High), "
+                          "yuv420p(progressive), 320x180 [SAR 1:1 DAR 16:9]\n  Program 2 \n  Stream #0:2[0x102]: Video: "
+                          "hevc (Main 10), yuv420p10le(tv, bt2020nc/bt2020/smpte2084), 640x360 [SAR 4:3 DAR 16:9]\n";
+  expect(!wam::parseExportSource(two, 1).hdr && wam::parseExportSource(two, 2).hdr &&
+             wam::parseExportSource(two, 2).pixel_width == 4 && wam::parseExportSource(two, 1).pixel_width == 1,
+         "each channel is described by its own picture");
   const auto phone = described("h264 (High), yuv420p(progressive), 9x9", turned);
   expect(phone.gpu && phone.turned && !wide.turned, "a turn the file asks for is noticed");
   expect(described("h264 (High), yuv420p(progressive), 9x9",
@@ -278,8 +292,14 @@ int main(int argc, char** argv) {
            "the default preset's argv is as written here, element for element");
     wam::EditOptions numbered = baseline;
     numbered.audio_stream = "i:4353";
-    expect(contains(wam::buildExportProcess("ffmpeg", numbered), "0:i:4353?"),
-           "a re-encode takes the audio stream it is given, by FFmpeg's name");
+    expect(contains(wam::buildExportProcess("ffmpeg", numbered), "0:i:4353"),
+           "a re-encode takes the audio stream it is given, by FFmpeg's name, or fails");
+    numbered.audio_stream = "p:2:a:0";
+    expect(contains(wam::buildExportProcess("ffmpeg", numbered), "0:p:2:a:0?"),
+           "the first one there is may be none");
+    numbered.program = 2;
+    expect(contains(wam::buildExportProcess("ffmpeg", numbered), "0:p:2:V:0?"),
+           "and the picture of the program that plays");
 
 #ifdef __APPLE__
     // Runnable regression guard: neither macOS preference may request x264.
@@ -457,7 +477,7 @@ int main(int argc, char** argv) {
     source.hdr = source.deep = true;
     for (const bool gpu : {true, false}) {
       source.gpu = gpu;
-      const char* in = gpu ? "," : ",format=p010le,hwupload,";
+      const char* in = gpu ? "," : ",scale=out_range=tv,format=p010le,hwupload,";
       edit.keep_hdr = true;
       const std::string hevc_kept = line(wam::ExportFormat::Mp4Hevc);
       expect(kept(hevc_kept) && has(hevc_kept, gpu ? "-pix_fmt videotoolbox_vld" : "-pix_fmt p010le"),
@@ -466,7 +486,7 @@ int main(int argc, char** argv) {
                                 wam::ExportFormat::Gif}) {
         const bool encoded_in_memory = format == wam::ExportFormat::WebmVp9 || format == wam::ExportFormat::Gif;
         const std::string command = line(format);
-        expect(converted(command, encoded_in_memory ? ",format=p010le,hwupload," : in) &&
+        expect(converted(command, encoded_in_memory ? ",scale=out_range=tv,format=p010le,hwupload," : in) &&
                    has(command, "hwdownload") == encoded_in_memory &&
                    has(command, "-filter_hw_device vt") == (encoded_in_memory || !gpu),
                "everything else becomes SDR: " + command);
@@ -487,6 +507,13 @@ int main(int argc, char** argv) {
     for (const auto& argument : wam::buildExportProcess("ffmpeg", copied, source).arguments) copy_line += argument + " ";
     expect(wam::exportUsesStreamCopy(copied) && !has(copy_line, "scale_vt") && !has(copy_line, "hw_device"),
            "a copy keeps what there is");
+    source.gpu = false;
+    source.colours = "bt2020nc/bt2020/smpte2084";
+    source.colours_lost = true;
+    for (const auto format : {wam::ExportFormat::Mp4Hevc, wam::ExportFormat::Mp4H264, wam::ExportFormat::Gif})
+      expect(has(line(format), "setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084,trim="),
+             "colours that only the container names are given back: " + line(format));
+    source.colours_lost = false;
     source.hdr = source.deep = false;
     source.gpu = true;
     for (const auto format : {wam::ExportFormat::WebmVp9, wam::ExportFormat::Gif})

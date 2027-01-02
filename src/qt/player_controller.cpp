@@ -450,16 +450,18 @@ bool PlayerController::beginRoutedFallbackOpen(
   // ticks. A new open is still Loading and has no position to carry over.
   if (source == source_ && !loading())
     routed.initial_position = position_;
+  int playing = -1;
   const auto *opening = std::get_if<MediaOpening>(&media_phase_);
   if (opening && opening->audio_switch && source == source_) {
     routed.initial_position = opening->audio_switch->position;
-    routed.audio_ordinal = opening->audio_switch->index;
+    playing = opening->audio_switch->index;
   } else if (source == source_ && !initial_audio_choice_) {
-    routed.audio_ordinal = active_audio_track_;
+    playing = active_audio_track_;
   }
-  handed_over_audio_.clear();
-  if (const auto at = static_cast<std::size_t>(routed.audio_ordinal); at < audio_tracks_.size()) {
-    handed_over_audio_ = audio_tracks_[at].stream;
+  handed_over_audio_.reset();
+  if (const auto at = static_cast<std::size_t>(playing); at < audio_tracks_.size()) {
+    handed_over_audio_ = {playing, audio_tracks_[at].stream};
+    routed.audio_handed_over = true;
     routed.program = audio_tracks_[at].program;
   }
   reattachSubtitlesToMpv();
@@ -2583,6 +2585,7 @@ bool PlayerController::refuseUnexportable() {
   edits.in_seconds = trim_in_;
   edits.out_seconds = trim_out_;
   edits.audio_stream = activeAudioStream();
+  edits.program = playingProgram();
   return edits;
 }
 

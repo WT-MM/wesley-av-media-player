@@ -976,6 +976,62 @@ void coverArt() {
 }
 
 // 12. Surround layouts, the first of them every AC-3 film's.
+// A recording of three channels, the last one silent: an export has the picture
+// and the sound of the one that plays, and a copy has no other channel's tracks.
+void programs() {
+  const auto picture = [](const char* size) {
+    return std::vector<std::string>{"-f", "lavfi", "-i", std::string("testsrc2=r=25:d=6:s=") + size};
+  };
+  std::vector<std::string> arguments;
+  for (const char* size : {"160x90", "320x180", "480x270"})
+    for (const auto& argument : picture(size)) arguments.push_back(argument);
+  arguments.insert(arguments.end(), {"-f", "lavfi", "-i", "sine=440:r=48000:d=6", "-map", "0", "-map", "3",
+      "-map", "1", "-map", "3", "-map", "3", "-map", "2", "-c:v", "mpeg2video", "-g", "25", "-c:a:0", "mp2",
+      "-c:a:1", "aac", "-c:a:2", "ac3", "-program", "st=0:st=1", "-program", "st=2:st=3:st=4", "-program", "st=5"});
+  const fs::path input = make("channels.ts", arguments);
+  const auto check = [&](int program, const std::string& sound, ExportFormat format, double in, const std::string& expected) {
+    EditOptions options;
+    options.input = input;
+    options.program = program;
+    options.audio_stream = sound;
+    options.format = format;
+    options.in_seconds = in;
+    options.out_seconds = 4.0;
+    options.output = directory / (std::string("channel") + wam::exportFormatExtension(format));
+    const std::string what = "channel " + std::to_string(program) + " as " + options.output.filename().string();
+    const auto result = exportClip(options);
+    expect(result.succeeded, what + ": " + result.message);
+    if (!result.succeeded) return;
+    const std::string found = probe(options.output, "stream=codec_name,width");
+    expect(found == expected, what + " has " + found);
+  };
+  for (const double in : {0.0, 1.5}) {
+    check(2, "i:259", ExportFormat::Mp4H264, in, "h264\n320\naac\n");
+    check(2, "i:259", ExportFormat::MkvCopy, in, "mpeg2video\n320\naac\nac3\n");
+    check(2, "i:259", ExportFormat::Gif, in, "gif\n320\n");
+    check(3, "p:3:a:0", ExportFormat::Mp4H264, in, "h264\n480\n");
+    check(3, "p:3:a:0", ExportFormat::MkvCopy, in, "mpeg2video\n480\n");
+  }
+}
+
+// A name that no stream has is an error, not a film without sound.
+void wrongTrack() {
+  EditOptions options;
+  options.input = make("sound.mp4", {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=1", "-f", "lavfi", "-i", "sine=440:d=1",
+      "-c:v", "mpeg4", "-c:a", "aac"});
+  options.out_seconds = 1.0;
+  options.output = directory / "out.mp4";
+  for (const char* stream : {"i:77", "a:5"}) {
+    options.audio_stream = stream;
+    const auto result = exportClip(options);
+    expect(!result.succeeded && result.message.find("matches no streams") != std::string::npos,
+           std::string("an export without the sound asked for fails: ") + stream + ": " + result.message);
+  }
+  options.audio_stream = "a:0";
+  options.input = make("silent.mp4", {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=1", "-c:v", "mpeg4"});
+  expect(exportClip(options).succeeded, "a film that has none exports all the same");
+}
+
 void surround() {
   for (const auto& [layout, kept] : {std::pair{"5.1(side)", "6\n"}, std::pair{"5.1", "6\n"},
                                      std::pair{"7.1", "8\n"}, std::pair{"quad", "6\n"},
@@ -1354,12 +1410,24 @@ void highDynamicRange() {
     options.out_seconds = 1.0;
     const auto source = shownPicture(options.input, kWidth, kHeight);
     require(!source.empty(), "macOS reads the HDR clip");
+    // The same film with the whole range of values, and with its colours named
+    // only by the MP4 and no longer by the picture's own data.
+    const fs::path clip = options.input;
+    const fs::path full = make(transfer + "-full.mp4", {"-i", clip.string(), "-vf", "scale=out_range=pc,format=yuv420p10le",
+        "-c:v", "libx265", "-crf", "8", "-tag:v", "hvc1", "-x265-params",
+        "log-level=none:hdr10=1:max-cll=1000,400:master-display=G(13250,34500)B(7500,3000)R(34000,16000)"
+        "WP(15635,16450)L(10000000,1)"});
+    const fs::path outside = make(transfer + "-outside.mp4", {"-i", clip.string(), "-c", "copy", "-bsf:v",
+        "hevc_metadata=colour_primaries=2:transfer_characteristics=2:matrix_coefficients=2"});
     struct Preset { ExportFormat format; bool keep; const char* name; };
     for (const Preset preset : {Preset{ExportFormat::Mp4Hevc, true, "HEVC, kept"}, {ExportFormat::Mp4Hevc, false, "HEVC"},
                                 {ExportFormat::Mp4H264, true, "H.264"}, {ExportFormat::MkvCopy, true, "MKV"},
                                 {ExportFormat::WebmVp9, true, "WebM"}, {ExportFormat::Gif, true, "GIF"}}) {
-      for (const bool gpu : {true, false}) {
-        const std::string what = transfer + " as " + preset.name + (gpu ? "" : ", decoded in memory");
+      for (const auto& [input, gpu, kind] : {std::tuple{clip, true, ""}, std::tuple{clip, false, ", decoded in memory"},
+                                             std::tuple{full, false, ", full range"},
+                                             std::tuple{outside, false, ", named by the MP4"}}) {
+        options.input = input;
+        const std::string what = transfer + " as " + preset.name + kind;
         const bool kept = preset.keep && preset.format == ExportFormat::Mp4Hevc;
         const bool gif = preset.format == ExportFormat::Gif;
         options.format = preset.format;
@@ -1371,7 +1439,7 @@ void highDynamicRange() {
         expect(result.succeeded, what + " exports: " + result.message);
         const std::string log = contents(calls);
         const bool on_gpu = log.find("-hwaccel") != std::string::npos;
-        expect(on_gpu == (preset.format != ExportFormat::WebmVp9 && !gif) &&
+        expect(on_gpu == (preset.format != ExportFormat::WebmVp9 && !gif && input == clip) &&
                    std::count(log.begin(), log.end(), '\n') == (on_gpu && !gpu ? 2 : 1),
                what + " takes the route it should: " + log);
         if (!gif) {
@@ -1414,6 +1482,7 @@ void highDynamicRange() {
         }
       }
     }
+    options.input = clip;
     // A copy is a copy.
     options.format = ExportFormat::MkvCopy;
     options.flip_horizontal = false;
@@ -1468,6 +1537,37 @@ void highDynamicRange() {
     expect(off < 2.0, "and the same picture: " + std::to_string(off));
   }
 
+  // A recording of two channels, the first ordinary and the second in HDR: each
+  // is exported by what it is, not by what the other one is.
+  const fs::path channels = make("channels.ts", {"-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=1", "-i",
+      (directory / "smpte2084.mp4").string(), "-f", "lavfi", "-i", "sine=440:d=1", "-f", "lavfi", "-i", "sine=880:d=1",
+      "-map", "0:v", "-map", "2", "-map", "1:v", "-map", "3", "-c:v:0", "h264_videotoolbox", "-allow_sw:v:0", "1",
+      "-pix_fmt:v:0", "yuv420p", "-c:v:1", "copy", "-c:a", "aac", "-program", "st=0:st=1", "-program", "st=2:st=3"});
+  const auto seen = shownPicture(directory / "smpte2084.mp4", kWidth, kHeight);
+  EditOptions channel;
+  channel.input = channels;
+  channel.out_seconds = 1.0;
+  channel.output = directory / "channel.mp4";
+  for (const auto& [program, format, expected] : {
+           std::tuple{1, ExportFormat::Mp4H264, "320\nyuv420p\nunknown\n"},
+           std::tuple{1, ExportFormat::Mp4Hevc, "320\nyuv420p\nunknown\n"},
+           std::tuple{2, ExportFormat::Mp4H264, "640\nyuv420p\nbt709\n"},
+           std::tuple{2, ExportFormat::Mp4Hevc, "640\nyuv420p10le\nsmpte2084\n"}}) {
+    channel.program = program;
+    channel.audio_stream = "p:" + std::to_string(program) + ":a:0";
+    channel.format = format;
+    const std::string what = "channel " + std::to_string(program) + " as " + (format == ExportFormat::Mp4Hevc ? "HEVC" : "H.264");
+    const Result result = finish(tool("never) ;;"), channel);
+    const std::string found = result.succeeded ? probe(channel.output, "stream=width,pix_fmt,color_transfer", "v:0") : "";
+    expect(found == expected, what + ": " + found + result.message);
+    if (program == 2) {
+      // The pattern moves, and a recording's clock is a picture off. Left as it
+      // was, or converted twice, it would be 40.
+      const double off = difference(seen, shownPicture(channel.output, kWidth, kHeight));
+      expect(off < 12.0, what + " looks as it does on its own: " + std::to_string(off));
+    }
+  }
+
   // Dolby Vision profile 5, as FFmpeg describes it. Not exported, but copied.
   const fs::path dolby = tool(
       "*framecrc*) echo \"Input #0, mov, from 'a':\"; echo '  Stream #0:0[0x1](und): Video: hevc (Main 10) "
@@ -1492,6 +1592,7 @@ void highDynamicRange() {
 
 const std::map<std::string, std::function<void()>> kCases = {
     {"hdr", highDynamicRange},
+    {"wrong_track", wrongTrack},
     {"on_gpu", [] { onGpu(false); }},
     {"phone", [] { onGpu(true); }},
     {"cut_short", cutShort},
@@ -1508,6 +1609,7 @@ const std::map<std::string, std::function<void()>> kCases = {
     {"oversized", oversized},
     {"cover_art", coverArt},
     {"surround", surround},
+    {"programs", programs},
     {"stalled", stalled},
     {"file_type", fileType},
     {"failures", failureReasons},
