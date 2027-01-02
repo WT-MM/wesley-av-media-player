@@ -567,9 +567,12 @@ bool PlayerController::atEndForReplay(double frame_duration) const noexcept {
   // short rest of the sound is not something left to play: ordinary files have
   // up to about 0.1 s of it.
   const double limit = nativeSeekLimit();
-  const double end = paused_ && duration_ - limit <= 0.25 ? limit : duration_;
+  constexpr double kShortRest = 0.25;
+  const double end = paused_ && duration_ - limit <= kShortRest ? limit : duration_;
+  // Nor is the last picture, unless it stays for longer than that: the last of
+  // a slideshow, or the only one under a song.
   return eof_reached_ ||
-         (duration_ > 0.0 && position_ >= end - std::max(0.05, frame_duration));
+         (duration_ > 0.0 && position_ >= end - std::clamp(frame_duration, 0.05, kShortRest));
 }
 
 double PlayerController::replayPosition() const noexcept {

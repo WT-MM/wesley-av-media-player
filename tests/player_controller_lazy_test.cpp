@@ -2891,12 +2891,12 @@ int main(int argc, char **argv) {
     // with a few dozen milliseconds of sound left. Play starts over there; it
     // used to sound the rest and stop.
     using Access = wam::qt::PlayerControllerTestAccess;
-    const auto startsOver = [](double duration, double ceiling, double position, bool paused) {
+    const auto startsOver = [](double duration, double ceiling, double position, bool paused, double pictureLeft = 1.0 / 30) {
       wam::qt::PlayerController controller;
       Access::setDuration(controller, duration);
       Access::setNativeSeekCeiling(controller, ceiling);
       Access::setCachedTransportState(controller, position, paused, false, false);
-      return Access::playStartsOver(controller);
+      return Access::playStartsOver(controller, pictureLeft);
     };
     expect(startsOver(6.057, 6.0, 5.984, true), "a seek to the end is at the end");
     expect(startsOver(6.0, 5.92, 5.906, true), "also where the sound is what ends first");
@@ -2904,6 +2904,14 @@ int main(int argc, char **argv) {
     expect(!startsOver(6.057, 6.0, 5.9, true), "before the last pictures Play goes on");
     expect(!startsOver(6.057, 6.0, 5.984, false), "a Play while the rest is playing does not start over");
     expect(startsOver(6.0, 0.0, 5.96, true) && !startsOver(6.0, 0.0, 5.9, true), "without a limit, as before");
+    // A last picture that stays for long is something left to play.
+    expect(!startsOver(20.0, 0.0, 17.0, true, 3.0), "paused in the last picture of a slideshow Play goes on");
+    expect(startsOver(20.0, 0.0, 19.99, true, 0.01), "and at its end it starts over");
+    expect(!startsOver(180.0, 0.0, 60.0, true, 120.0), "so it does with one picture under a song");
+    expect(!startsOver(10.0, 0.0, 9.5, true, 0.5), "and on the last of two pictures a second");
+    // At 4 to 10 pictures a second the last is as short a rest as at 30.
+    expect(startsOver(10.0, 0.0, 9.75, true, 0.25) && startsOver(10.0, 0.0, 9.9, true, 0.1),
+           "stepped to the last picture of a slow clip, Play starts over");
   }
 
   // Any wakeup posted during initialization is context-bound to the destroyed
