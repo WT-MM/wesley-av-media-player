@@ -47,8 +47,9 @@ void check(const std::string& path, bool byReader = false) {
          name + "a seek reaches to the end of the picture: " + std::to_string(ceiling) + " s");
 
   MediaGeneration generation = 1;
-  // Into the silence, back into the sound, and once more.
-  for (const double target : {soundEnd + 0.01, soundEnd + 0.8, 0.5, pictureEnd - 0.1}) {
+  // Into the silence, back into the sound, to its very end, and once more.
+  for (const double target : {soundEnd + 0.01, soundEnd + 0.8, 0.5, soundEnd - 0.3, soundEnd - 0.1, soundEnd - 0.03,
+                              soundEnd - 0.004, pictureEnd - 0.1}) {
     const bool silent = target >= soundEnd;
     const std::string where = name + "to " + std::to_string(target) + " s: ";
     const MediaTime exact{static_cast<std::int64_t>(target * 4096), 4096};
@@ -81,7 +82,7 @@ void check(const std::string& path, bool byReader = false) {
                    seconds(sample->presentationTime) + seconds(sample->duration) > seconds(exact);
       }
     }
-    expect(silent ? sounds == 0 : sounds > 4, where + std::to_string(sounds) + " sounds");
+    expect(silent ? sounds == 0 : sounds > 0, where + std::to_string(sounds) + " sounds");
     expect(soundOver, where + "its sound ends");
     expect(covered, where + "the picture there comes");
   }
