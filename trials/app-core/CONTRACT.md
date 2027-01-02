@@ -59,7 +59,8 @@ negative or huge; an event whose number makes no sense changes nothing.
 - E5 `Preview` is answered by one `PreviewDone`, drawn or not. An engine that has to
   go there to draw says so with `At`.
 - E6 `Ended` comes once each time playback runs to the end. The last picture
-  stays, and only a seek gets anything moving again.
+  stays, and only a seek gets anything moving again: after it the engine plays on unless
+  its settings say `paused`, whatever it did to itself at the end.
 - E7 `Apply` carries all settings; the engine works out what changed and ignores
   what it cannot do. An engine with `live` in its facts takes a new audio track or
   device that way, and says with `AudioIs` which track plays afterwards, and which

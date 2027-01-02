@@ -1,8 +1,9 @@
 // check <core.dylib> [walks=<number>] [length=60] [seed=1] [today=<names>|all]
-//       [like=<other.dylib>] [tape=<file>]... [keep=<folder>]
+//       [like=<other.dylib>] [tape=<file>]... [answers=<file>] [keep=<folder>]
 // The scenes of examples.cpp, then walks. A walk that fails is made shorter and
 // printed as a tape. `like`: on every walk the other core has to answer the
-// same. `tape`: plays a recording and lists where the answers part. `today`:
+// same. `tape`: plays a recording and lists where the answers part. `answers`:
+// writes one tape anew with what this core answers, and lists nothing. `today`:
 // judge scenes as today's controller is known to differ, and walks only at
 // rest.
 #include <algorithm>
@@ -53,6 +54,12 @@ int main(int count, char** words) {
   const Arm arm(words[1]);
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
 
+  if (!options["answers"].empty() && tapes.size() == 1) {
+    Tape answers;
+    static_cast<void>(follow(arm, readTape(tapes.front()), nullptr, &answers));
+    std::ofstream(options["answers"]) << text(answers);
+    return 0;
+  }
   if (!tapes.empty()) {
     std::size_t parted = 0;
     for (const auto& path : tapes) {
