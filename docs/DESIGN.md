@@ -32,7 +32,7 @@ compete, the earlier one wins.
 ## Success criterion
 
 From the empty player, a user can open or drop media in one action. During
-playback, the content becomes visually primary again after five seconds without
+playback, the content becomes visually primary again after three seconds without
 pointer movement, or immediately when the pointer leaves the player window.
 
 ## Explicit exclusions
@@ -58,7 +58,7 @@ pointer movement, or immediately when the pointer leaves the player window.
   media input, not offering playback; an audiovisual or import mark communicates
   the correct action.
 - **2026-08-11 — Playback chrome disappears immediately when the pointer leaves
-  the window and after five seconds without pointer movement even while the
+  the window and after three seconds without pointer movement even while the
   pointer remains inside.** Pointer location alone is not attention, so idle
   chrome must never keep covering the media.
 - **2026-08-11 — The floating playback palette can be dragged out of the way,
@@ -105,11 +105,11 @@ a full playback-palette Qt Quick Test target, so palette integration changes
 must also include these deterministic manual checks:
 
 1. Move the pointer over the player, leave it still over the video and then over
-   the palette, and confirm the palette begins hiding at five seconds in both
+   the palette, and confirm the palette begins hiding at three seconds in both
    cases while playing and paused.
 2. Move the pointer out of the player and confirm the palette reaches zero
    opacity immediately; move it back and confirm the palette reappears.
-3. Hold and drag the timeline for longer than five seconds. Confirm the palette
+3. Hold and drag the timeline for longer than three seconds. Confirm the palette
    stays visible, its time label and handle track the pointer continuously, and
    native preview follows rapidly at frame cadence without duplicate stationary
    requests, then playback lands at the exact release position. Repeat by
@@ -120,7 +120,7 @@ must also include these deterministic manual checks:
    button and confirm the palette itself does not move.
 5. Drag the palette against every window edge, then shrink and expand the
    window. Confirm all of the palette stays inside the safe viewing area.
-6. Open Quick Edit and leave the pointer still inside the window for five
+6. Open Quick Edit and leave the pointer still inside the window for three
    seconds. Confirm the playback palette still hides while the editor remains
    open, then move the pointer and confirm the palette reappears without moving
    or closing the editor.

@@ -612,6 +612,19 @@ elif case == 'interfacecost':
     last = ledger(reports)[-1]
     print(last, flush=True)
     check(last['peak'] < 200, f'The controls over a playing video cost no GPU memory: {last}')
+    # Qt keeps every letter it has drawn while its font is in use: without the
+    # renewals in Main.qml's subtitle layer these 4,300 cost 150 MB and more.
+    (root / 'letters.srt').write_text('\n'.join(
+        f"{i + 1}\n00:00:{1 + i * .08:06.3f} --> 00:00:{1.07 + i * .08:06.3f}\n".replace('.', ',')
+        + ''.join(chr(0x4E00 + 4 * (36 * i + k)) for k in range(36)) + '\n' for i in range(120)))
+    home = root / 'letters-home'
+    (home / 'Library/Application Support/WAM').mkdir(parents=True, exist_ok=True)
+    (home / 'Library/Application Support/WAM/state.tsv').write_text('subtitle_scale 300\n')
+    _, reports, _ = run(case + '-letters', media, f'controls:0:0@900,ledger@1,subsload:0:{root}/letters.srt@1,ledger@12000',
+                        ms=16000, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
+    first, last = ledger(reports)
+    print(first, last, flush=True)
+    check(last['peak'] - first['footprint'] < 100, f'The letters of 120 Chinese lines are let go again: {first} {last}')
     # The edge that keeps a subtitle readable on a white shot is a point wide,
     # which is two pixels on a Retina display.
     picture = root / case / 'subtitle.png'
@@ -681,11 +694,12 @@ elif case == 'jobclose':
     srt = root / 'jobclose.srt'
     srt.write_text('good old captions')
     _, reports, _ = run(case, source, f'captions:0:{srt}@1500,close:0@1500,report@500,jobdialog:0:Return@50,report@800,'
-                        f'close:0@50,report@500,grab:0:{root}/jobclose.png@1,jobdialog:0:stop@50,report@1200',
+                        f'close:0@50,report@500,grab:0:{root}/jobclose.png@1,fonts@1,jobdialog:0:stop@50,report@1200',
                         ms=9000, WAM_TEST_JOB_PROMPT=1, **tools)
     check(counts(reports) == [1, 1, 1, 0], 'Only Stop closes the window')
     check(dialogs(reports) == [1, 0, 1], 'Closing asks, and Return keeps the job')
     check(job_stopped(pid) and srt.read_text() == 'good old captions', 'Stop ends the job and keeps the old captions')
+    check(not of(reports, 'test_fonts')[0]['plain'], f"The question has the weights of the rest: {of(reports, 'test_fonts')}")
     # Nobody answers a scripted launch: it never asks.
     pid, tools = job_tools('jobclose-scripted')
     _, reports, _ = run('jobclose-scripted', source, f'captions:0:{root}/scripted.srt@1500,close:0@1500,report@1200',
@@ -2419,8 +2433,9 @@ elif case == 'stagekeys':
                         # Go to Time open: Escape closes it wherever the focus is.
                         'action:0:goToTime@300,layout:0@100,' + click + 'press:0:Escape@1,press:0:Escape@300,layout:0@300,'
                         'press:0:M@1,await:0:muted=true@1,quit@1', ms=240000, WAM_TEST_GEOMETRY='900x506+2400+1000')
-    focus = [f['objectName'] for f in of(reports, 'test_focus')]
-    check(focus == ['timeline', 'videoStage', 'timeline', 'videoStage', 'timeline'], f'focus goes back to the picture: {focus}')
+    focus = of(reports, 'test_focus')
+    check([f['objectName'] for f in focus] == ['timeline', 'videoStage', 'timeline', 'videoStage', 'timeline'],
+          f'focus goes back to the picture: {[{k: f[k] for k in ("objectName", "type", "chrome", "transportOpacity")} for f in focus]}')
     sheet = [r['visible'] for r in layout(reports, 'goToTimeSheet')]
     check(sheet == [1, 0], f'Escape closes Go to Time: {sheet}')
 elif case == 'pinch':
