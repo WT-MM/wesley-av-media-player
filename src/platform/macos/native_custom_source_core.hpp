@@ -861,6 +861,9 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
 
   // ---- staging helpers shared by every makeHead ---------------------------
 
+  // The end of the last sound that this generation staged.
+  std::optional<media::MediaTime> soundEnd;
+
   // Set by a makeHead that gives nothing because its track is cut off there,
   // which is an end and no failure.
   bool cutShort{false};
@@ -938,6 +941,16 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
     }
     const media::MediaSample& sample = std::get<media::MediaSample>(head->value);
     head->orderTime = Traits::mergeOrderKey(sample);
+    if (!video) {
+      // After missing sound the next one says how long the silence is, and the
+      // clock waits for it. Behind the pictures of that silence, which wait for
+      // the clock, it would never come. So it comes where the last sound ended.
+      if (soundEnd && media::compareMediaTime(*soundEnd, head->orderTime) ==
+                          media::MediaTimeOrder::Less) {
+        head->orderTime = *soundEnd;
+      }
+      soundEnd = media::addMediaTime(sample.presentationTime, sample.duration);
+    }
     if (admission && video &&
         !Base::admitsFirstVideoSample(sample, error)) {
       return false;
@@ -961,6 +974,7 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
       started.status = media::MediaSourceOpenStatus::Cancelled;
       return started;
     }
+    soundEnd.reset();
 
     // A seek reuses the exact asset admitted by open. Only a cold open pays for
     // container parsing, and only a cold open may produce a new context.

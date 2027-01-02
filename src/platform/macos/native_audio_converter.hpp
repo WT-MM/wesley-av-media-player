@@ -342,6 +342,8 @@ public:
   void close() noexcept;
 
   [[nodiscard]] NativeAudioConverterStats stats() const noexcept;
+  // Whether a silence is left to write, for missing sound or a stated one.
+  [[nodiscard]] bool writesSilence() const noexcept;
 #if defined(WAM_NATIVE_TEST_SEAMS)
   // Serialized owner phase boundary. The converter/ring/output graph must be
   // stopped and the expected generation must still be current. Success seeds

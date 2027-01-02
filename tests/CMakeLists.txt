@@ -888,6 +888,19 @@ if(APPLE)
     endforeach()
     add_test(NAME macos_seek_past_sound COMMAND wam_seek_past_sound_test ${past_sound_files})
     set_tests_properties(macos_seek_past_sound PROPERTIES FIXTURES_REQUIRED seek_past_sound TIMEOUT 60)
+    # And eight seconds whose sound is missing from the third to the fifth.
+    set(sound_gap_files)
+    foreach(kind mp4 mkv ts)
+      list(APPEND sound_gap_files "${past_sound}-gap.${kind}")
+      add_test(NAME sound_gap_${kind} COMMAND "${WAM_TEST_FFMPEG}"
+        -v error -y -f lavfi -i testsrc2=size=320x180:rate=30:duration=8
+        -f lavfi -i sine=frequency=330:sample_rate=48000:duration=8
+        -c:v libx264 -preset veryfast -g 30 -bf 2 -pix_fmt yuv420p
+        -c:a aac -ac 2 -bsf:a "noise=drop=between(pts*tb\\,3\\,5)" "${past_sound}-gap.${kind}")
+      set_tests_properties(sound_gap_${kind} PROPERTIES FIXTURES_SETUP sound_gap)
+    endforeach()
+    add_test(NAME macos_sound_gap COMMAND wam_seek_past_sound_test --gap ${sound_gap_files})
+    set_tests_properties(macos_sound_gap PROPERTIES FIXTURES_REQUIRED sound_gap TIMEOUT 60)
     # Reordered pictures, a sync sample every second and edited AAC.
     set(seek_fixture "${PROJECT_BINARY_DIR}/seek-reordered.mp4")
     add_test(NAME seek_reordered_fixture COMMAND "${WAM_TEST_FFMPEG}"
@@ -1641,7 +1654,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal midfail damaged cutoff pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome interfacecost mpvpace fonts idle playlisttitle chapters gototime abloop loops atend atendlengths pastsound cutfilm subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate panelsubtitles)
+  foreach(ui_case refusal midfail damaged cutoff soundgap pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome interfacecost mpvpace fonts idle playlisttitle chapters gototime abloop loops atend atendlengths pastsound cutfilm subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate panelsubtitles)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"

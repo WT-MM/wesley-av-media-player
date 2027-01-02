@@ -196,6 +196,7 @@ class NativeAudioSession final : public media::NativeAudioConsumer {
   // Names the leaf and gate that refused, e.g. "audio output:
   // DeviceRateMismatch (osStatus -10868)". Empty until a failure is latched.
   [[nodiscard]] const std::string& failureText() const noexcept override;
+  [[nodiscard]] bool writesSilence() const noexcept override;
 
   // start() opens output admission only after at least one exact PCM frame is
   // prebuffered, or after an empty generation has published its terminal. A

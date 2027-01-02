@@ -655,11 +655,13 @@ struct NativeAudioConverter::Impl {
     return miss(end, error);
   }
 
-  // One slab of the silence, as if the decoder had given it.
+  // One slab of the silence, as if the decoder had given it, and as short as one
+  // of sound: behind long ones the next sound waits for room, and the pictures
+  // that come after it wait with it.
   [[nodiscard]] NativeAudioBackendResult silentBlock() noexcept {
     NativeAudioBackendResult block;
     block.producedFrames = static_cast<std::size_t>(std::min<std::uint64_t>(
-        silence_frames, NativeAudioConverter::kFramesPerPump));
+        silence_frames, media::NativePcmRing::kMinimumFramesPerPublishedSlab));
     std::fill_n(pcm.data(), block.producedFrames * audio.channels, 0.0f);
     return block;
   }
@@ -1224,7 +1226,7 @@ struct NativeAudioConverter::Impl {
           silence ? kAacFrames + aac.silenceOffset : aac.decodedOffset;
       const std::int64_t start = edit.start + static_cast<std::int64_t>(offset);
       std::uint64_t n =
-          silence ? std::min<std::uint64_t>(NativeAudioConverter::kFramesPerPump,
+          silence ? std::min<std::uint64_t>(media::NativePcmRing::kMinimumFramesPerPublishedSlab,
                                             edit.duration - offset)
                   : std::min<std::uint64_t>(kAacFrames - aac.decodedOffset,
                                             aac.pendingCount - aac.pendingOffset);
@@ -2071,6 +2073,13 @@ void NativeAudioConverter::close() noexcept {
   state.configured = false;
   state.failed = false;
   state.downmix = {};
+}
+
+bool NativeAudioConverter::writesSilence() const noexcept {
+  const auto &aac = impl_->aac;
+  return impl_->silence_frames != 0 ||
+         (aac.size != 0 && aac.decodedOffset == kAacFrames &&
+          aac.edits[aac.head].duration > kAacFrames);
 }
 
 NativeAudioConverterStats NativeAudioConverter::stats() const noexcept {

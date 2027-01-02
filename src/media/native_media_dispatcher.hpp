@@ -182,6 +182,9 @@ class NativeAudioConsumer {
       const MediaEndOfStream& end, std::string* error) = 0;
   [[nodiscard]] virtual NativeMediaConsumerProgress drain(
       MediaGeneration generation, std::string* error) = 0;
+  // True while it writes a silence that it was told of. Its buffer stays full
+  // for as long as that lasts, and the pictures must go on meanwhile.
+  [[nodiscard]] virtual bool writesSilence() const noexcept { return false; }
 
   [[nodiscard]] virtual NativeMediaConsumerProgress cancel(
       MediaGeneration generation) noexcept = 0;
@@ -638,10 +641,11 @@ class NativeMediaDispatcher final {
   };
 
   [[nodiscard]] NativeMediaDispatcherStep routePending() noexcept;
-  // True only while the session-named seek-settle window is open and the audio
-  // read-ahead lane still has room. The single predicate that decides whether
-  // audio backpressure defers into a lane or keeps capacity-one semantics.
-  [[nodiscard]] bool seekSettleAudioLaneOpen() const noexcept;
+  // True only while the session-named seek-settle window is open, or the audio
+  // consumer writes a silence, and the audio read-ahead lane still has room. The
+  // single predicate that decides whether audio backpressure defers into a lane
+  // or keeps capacity-one semantics.
+  [[nodiscard]] bool audioLaneOpen() const noexcept;
   [[nodiscard]] NativeMediaDispatcherStep deferBlockedLaneEvent(
       bool isVideo, MediaTrackId track) noexcept;
   // Per-lane order for a validated event that arrived while older events of the

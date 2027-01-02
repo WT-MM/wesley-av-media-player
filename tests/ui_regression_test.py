@@ -301,6 +301,40 @@ elif case == 'cutoff':
     check(after['playing'] == 0 and after['pos'] > before['dur'] - 0.2, f"growing: ends where it was opened: {after['pos']:.2f} of {before['dur']:.2f}")
     check(again['dur'] > before['dur'] + 0.5, f"growing: opened again it is longer: {before['dur']:.2f}, {again['dur']:.2f}")
     check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), 'growing: plays on the native route')
+elif case == 'soundgap':
+    # Sound that is missing from 3 to 5 s while the picture goes on. A seek into
+    # that silence stood still for good in a TS, "playing", and no one took over.
+    clips = root / 'soundgap'
+    shutil.rmtree(clips, ignore_errors=True)
+    clips.mkdir()
+    for kind in ('ts', 'mkv', 'mp4'):
+        film = clips / f'gap.{kind}'
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=8',
+                        '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000:duration=8', '-c:v', 'libx264', '-preset', 'ultrafast',
+                        '-g', '30', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-bsf:a', 'noise=drop=between(pts*tb\\,3\\,5)', str(film)],
+                       check=True, timeout=60)
+        # Matroska has no sound to begin with in the silence, so mpv takes such a seek.
+        natively = lambda samples: {s['backend'] for s in samples if s['session_epoch']} == {'native'}
+        rounds = lambda at: sum(b < a - 0.5 for a, b in zip(at, at[1:]))
+        targets = (3.05, 4, 4.9, 2.5)
+        _, reports, samples = run(f'{case}-{kind}-seeks', film, 'await:0:settled@1,' + ''.join(f'gototime:0:{t}@1500,report@1,' for t in targets)
+                                  + 'quit@1', ms=30000)
+        at = [round(r['pos'], 2) for r in windows(reports)]
+        check(all(t + 0.4 < p < t + 2.2 for t, p in zip(targets, at)), f'{kind}: a seek into the silence plays on: {targets} -> {at}')
+        check(kind == 'mkv' or natively(samples), f'{kind}: on the native route')
+        for name, begin, end in (('over', 2.5, 5.5), ('within', 3.4, 4.6)):
+            home = clips / f'home-{kind}-{name}'
+            state = home / 'Library/Application Support/WAM/state.tsv'
+            state.parent.mkdir(parents=True)
+            state.write_text(f'at_end 0\nposition "{film}" {begin}\nmemory "{film}" -1 0 0 0 0 -1 0 ""\nloop "{film}" {begin} {end}\n')
+            _, reports, samples = run(f'{case}-{kind}-{name}', film, 'await:0:settled@1' + ',report@300' * 30 + ',quit@1', ms=25000, home=home)
+            at = [round(r['pos'], 2) for r in windows(reports)]
+            check(rounds(at) >= 2 and all(begin - 0.1 < p < end + 0.2 for p in at), f'{kind}: an A-B loop {name} the silence goes round: {at}')
+            check((kind == 'mkv' and name == 'within') or natively(samples), f'{kind}, loop {name}: on the native route')
+        _, reports, samples = run(f'{case}-{kind}-loop', film, 'atend:2@1,await:0:settled@1,gototime:0:2@1' + ',report@400' * 24 + ',quit@1', ms=25000)
+        at = [round(r['pos'], 2) for r in windows(reports)]
+        check(rounds(at) >= 1 and at[-1] > 0.3 and all(a != b for a, b in zip(at[1:], at[3:])), f'{kind}: Loop goes round, through the silence: {at}')
+        check(natively(samples), f'{kind}, Loop: on the native route')
 elif case == 'pending':
     _, reports, _ = run(case, media, f'report@100,layout:0@1,open:{media}@50,report@1,report@3000', WAM_TEST_OPEN_DELAY_MS='1500')
     rows = windows(reports)

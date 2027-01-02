@@ -42,6 +42,7 @@ struct Sound {
   bool opened{false};
   bool piecewise{false};  // its gaps are in the timeline itself
   std::string error;
+  std::size_t silentBlock{0};  // the longest block of silence
 };
 
 // What becomes of a sample: false leaves it out.
@@ -77,6 +78,7 @@ Sound play(const char* path, const Harm& harm) {
   const auto pump = [&](bool ending) {
     while (true) {
       const auto result = ending ? converter.endOfStream(1, &sound.error) : converter.pump(&sound.error);
+      if (converter.writesSilence()) sound.silentBlock = std::max<std::size_t>(sound.silentBlock, ring.readableFrames(1).frames);
       while (const auto readable = ring.readableFrames(1).frames) {
         const std::size_t frames = std::min<std::size_t>(readable, NativePcmRing::kFramesPerSlab);
         const std::size_t at = sound.pcm.size();
@@ -168,6 +170,7 @@ void check(const char* path) {
     const std::string what = kind;
     if (truth.piecewise && what.starts_with("missing")) continue;
     std::uint64_t damaged = 0;
+    std::size_t silentBlock = 0;
     const bool full = std::getenv("WAM_TEST_FULL") != nullptr;
     for (const double place : full ? std::vector{0.3, 0.5, 0.7} : std::vector{0.5}) {
       const auto hurt = static_cast<std::size_t>(static_cast<double>(truth.starts.size()) * place);
@@ -181,6 +184,7 @@ void check(const char* path) {
       });
       REQUIRE_DETAIL(sound.error.empty(), name + ", " + what + ": " + sound.error);
       damaged += sound.damagedFrames;
+      silentBlock = std::max(silentBlock, sound.silentBlock);
       expect(sound.pcm.size() == truth.pcm.size(), name + ", " + what + ": as long as without damage");
       // A decoder holds back a little of what came before, and needs a few
       // packets until it is right again, Opus for 0.15 s. AC-3 has noise that each decoder makes
@@ -200,6 +204,10 @@ void check(const char* path) {
         expect(largestStep(sound.pcm, from, to) <= clean * 1.5f, name + ", " + what + ": no click");
       }
     }
+    // In blocks as short as those of sound: behind longer ones the next sound,
+    // and the pictures after it, waited for room.
+    expect(what != "missing for a second" || (silentBlock > 0 && silentBlock <= NativePcmRing::kMinimumFramesPerPublishedSlab),
+           name + ": silence in blocks of " + std::to_string(silentBlock) + " frames");
     std::cout << name << ", " << what << ": " << damaged * 1000 / (full ? 3 : 1) / rate << " ms of silence\n";
     expect(!what.starts_with("missing") || damaged != 0, name + ", " + what + ": counted");
   }

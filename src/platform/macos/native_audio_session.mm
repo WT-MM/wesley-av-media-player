@@ -1672,6 +1672,10 @@ media::NativeMediaConsumeResult NativeAudioSession::capacity(
   return mapPumpForConsume(control, control.converter.pump(nullptr), false);
 }
 
+bool NativeAudioSession::writesSilence() const noexcept {
+  return control_ != nullptr && control_->converter.writesSilence();
+}
+
 media::NativeMediaConsumeResult NativeAudioSession::trySample(
     media::NativeMediaSampleDelivery& delivery,
     std::string* error) {

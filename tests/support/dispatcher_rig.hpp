@@ -497,6 +497,7 @@ Result scripted(const std::vector<Result>& values, std::size_t& cursor,
 
 struct FakeConsumerState {
   bool allowOpenReset{false};
+  bool writesSilence{false};
   unsigned openResets{0};
   NativeMediaConsumeResult configureResult{NativeMediaConsumeResult::Accepted};
   NativeMediaConsumeResult capacityResult{NativeMediaConsumeResult::Accepted};
@@ -771,6 +772,9 @@ class FakeAudioConsumer final : public NativeAudioConsumer {
   }
   [[nodiscard]] const std::string& failureText() const noexcept override {
     return state_->latchedFailureText;
+  }
+  [[nodiscard]] bool writesSilence() const noexcept override {
+    return state_->writesSilence;
   }
 
  private:

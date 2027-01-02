@@ -1282,22 +1282,22 @@ NativeMediaDispatcherStats NativeMediaDispatcher::stats() const noexcept {
   return result;
 }
 
-bool NativeMediaDispatcher::seekSettleAudioLaneOpen() const noexcept {
-  return seek_settle_read_ahead_ &&
+bool NativeMediaDispatcher::audioLaneOpen() const noexcept {
+  return (seek_settle_read_ahead_ || audio_->writesSilence()) &&
          laneHasReadAheadRoom(audio_lane_, kAudioReadAheadPayloadBytes);
 }
 
 NativeMediaDispatcherStep NativeMediaDispatcher::deferBlockedLaneEvent(
     bool isVideo, MediaTrackId track) noexcept {
   if (!isVideo) {
-    // Outside the seek-settle window the audio lane keeps capacity-one
-    // semantics on purpose. A backpressured audio consumer means its buffer is
+    // Outside the seek-settle window, and a silence being written, the audio
+    // lane keeps capacity-one semantics on purpose. A backpressured audio consumer means its buffer is
     // full, which is the pipeline being ahead rather than stuck, and it is
     // resolved by the output's own slab-retirement wake within one buffer
     // period. Inside the window that wake cannot arrive until video draws, so
     // the refused event is deferred into the bounded audio read-ahead lane and
     // the merged read keeps feeding the video decoder instead.
-    if (!seekSettleAudioLaneOpen()) {
+    if (!audioLaneOpen()) {
       return makeStep(NativeMediaDispatcherAction::BlockedAudio,
                       NativeMediaDispatcherWait::AudioConsumer, track);
     }
@@ -1826,7 +1826,7 @@ NativeMediaDispatcherStep NativeMediaDispatcher::checkReadCapacity() noexcept {
     // the video decoder of the access units that draw needs. Leave the gate
     // open while the bounded audio lane can still absorb whatever the next
     // read turns out to be; the lane's own room is the bound.
-    if (!seekSettleAudioLaneOpen()) {
+    if (!audioLaneOpen()) {
       return makeStep(NativeMediaDispatcherAction::BlockedAudio,
                       NativeMediaDispatcherWait::AudioConsumer,
                       stats_.selectedAudio);

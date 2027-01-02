@@ -683,7 +683,8 @@ void audioLayoutsAndAudioOnlyDescriptors() {
 // seek-settle window, every video sample ahead of the kLaneReadAheadEvents-th
 // audio sample (the bounded audio lane full) reaches the video consumer, in
 // source order, and only once that lane is full does the dispatcher wait on
-// the audio consumer.
+// the audio consumer. The same while the audio consumer writes a silence: the
+// picture of an MP4 stood still for five of six seconds without sound.
 void seekSettleReadsPastStuckAudio() {
   forAll("W-02 seek settle keeps feeding video past stuck audio", 0xB4801, 600,
          [](Random& random, std::ostream& describe) {
@@ -710,12 +711,14 @@ void seekSettleReadsPastStuckAudio() {
     }
     TestRig rig = makeRig(std::move(events));
     openRig(rig);
+    rig.audio->writesSilence = random.chance(1, 2);
+    describe << (rig.audio->writesSilence ? ", in a silence" : ", after a seek");
     rig.audio->capacityResult = NativeMediaConsumeResult::Backpressure;
     rig.audio->sampleResults.assign(1000,
                                     NativeMediaConsumeResult::Backpressure);
     NativeMediaDispatcherStep last{};
     for (int step = 0; step < 2000; ++step) {
-      last = rig.dispatcher->step(true);
+      last = rig.dispatcher->step(!rig.audio->writesSilence);
       if (last.wait != NativeMediaDispatcherWait::CallAgain) {
         break;
       }
