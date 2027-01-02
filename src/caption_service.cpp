@@ -41,7 +41,12 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
+#endif
+#ifdef __APPLE__
+#include <libproc.h>
+#include <mach/mach_time.h>
 #endif
 
 namespace wam {
@@ -62,25 +67,14 @@ struct ProcessResult {
   std::string last_cue;
 };
 
-// Time this computer has been awake. On a Mac steady_clock also counts sleep,
-// and a transcriber that slept along with it is not stalled.
-std::chrono::nanoseconds watchdogNow() {
-#ifdef __APPLE__
-  std::chrono::nanoseconds now(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-#else
-  std::chrono::nanoseconds now = std::chrono::steady_clock::now().time_since_epoch();
-#endif
-#if defined(WAM_NATIVE_TEST_SEAMS)
-  now += std::chrono::milliseconds(detail::captionWatchdogClockSkewMs.load());
-#endif
-  return now;
-}
-
 struct ProcessMonitor {
-  unsigned timeout_ms = 0;
+  Patience patience{0ms};
   CaptionBackendEvents events;
+  // Whether CPU time is a sign of work too. Whisper on the CPU can be at it for
+  // minutes without a line; on a stuck GPU it may spend the time waiting.
+  bool counts_cpu = false;
+  std::chrono::nanoseconds cpu{};
   double watermark = -1;
-  std::chrono::nanoseconds last = watchdogNow();
   std::string pending;
   std::string last_cue;
   bool overflow = false;
@@ -110,12 +104,13 @@ struct ProcessMonitor {
     auto first = text.find_first_not_of(" \t\r");
     if (first == std::string::npos) return;
     text = text.substr(first, text.find_last_not_of(" \t\r")-first+1);
-    watermark = end; last = watchdogNow();
+    watermark = end; patience.progress();
     if (events.segment) events.segment({start,end,std::move(text),true});
   }
   void finish() { if (!pending.empty() && !overflow) line(); pending.clear(); }
-  bool stalled() const {
-    return timeout_ms && watchdogNow()-last >= std::chrono::milliseconds(timeout_ms);
+  bool stalled(std::chrono::nanoseconds used) {
+    if (counts_cpu && used - cpu >= 1s) { cpu = used; patience.progress(); }
+    return patience.over();
   }
 };
 
@@ -163,10 +158,6 @@ unsigned effectiveThreadCount(const CaptionOptions &options) {
 }
 
 } // namespace
-
-#if defined(WAM_NATIVE_TEST_SEAMS)
-std::chrono::nanoseconds detail::captionWatchdogNow() { return watchdogNow(); }
-#endif
 
 std::vector<std::string> captionAudioArguments(const fs::path &input,
                                                const fs::path &wav,
@@ -342,6 +333,15 @@ void drainWindowsPipe(HANDLE pipe, std::string &output, ProcessMonitor* monitor 
   }
 }
 
+std::chrono::nanoseconds cpuTime(HANDLE process) {
+  FILETIME created, exited, kernel, user;
+  if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) return {};
+  const auto ticks = [](const FILETIME &time) {
+    return static_cast<std::int64_t>(time.dwHighDateTime) << 32 | time.dwLowDateTime;
+  };
+  return std::chrono::nanoseconds((ticks(kernel) + ticks(user)) * 100);
+}
+
 ProcessResult runProcess(const fs::path &executable,
                          const std::vector<std::string> &arguments,
                          const detail::CancellationFlag &cancellation,
@@ -426,7 +426,7 @@ ProcessResult runProcess(const fs::path &executable,
       WaitForSingleObject(process.hProcess, INFINITE);
       break;
     }
-    const bool stalled = monitor.stalled();
+    const bool stalled = monitor.stalled(cpuTime(process.hProcess));
     if ((cancellation.requested() || stalled) && !termination_sent) {
       result.cancelled = cancellation.requested();
       result.timed_out = stalled && !result.cancelled;
@@ -469,6 +469,22 @@ void drainPosixPipe(int pipe, std::string &output, ProcessMonitor* monitor = nul
       continue;
     return;
   }
+}
+
+std::chrono::nanoseconds cpuTime(pid_t pid) {
+#ifdef __APPLE__
+  rusage_info_v0 usage{};
+  mach_timebase_info_data_t tick{};
+  if (proc_pid_rusage(pid, RUSAGE_INFO_V0, reinterpret_cast<rusage_info_t *>(&usage)) != 0 ||
+      mach_timebase_info(&tick) != KERN_SUCCESS)
+    return {};
+  return std::chrono::nanoseconds((usage.ri_user_time + usage.ri_system_time) * tick.numer / tick.denom);
+#else
+  clockid_t clock;
+  timespec used{};
+  if (clock_getcpuclockid(pid, &clock) != 0 || clock_gettime(clock, &used) != 0) return {};
+  return std::chrono::seconds(used.tv_sec) + std::chrono::nanoseconds(used.tv_nsec);
+#endif
 }
 
 ProcessResult runProcess(const fs::path &executable,
@@ -554,7 +570,7 @@ ProcessResult runProcess(const fs::path &executable,
       pid, cancellation, kCaptionGracefulShutdownTimeout, [&] {
         drainPosixPipe(output_pipe[0], result.output, &monitor);
         drainPosixPipe(diagnostic_pipe[0], result.output);
-        return monitor.stalled();
+        return monitor.stalled(cpuTime(pid));
       });
   drainPosixPipe(output_pipe[0], result.output, &monitor);
   drainPosixPipe(diagnostic_pipe[0], result.output);
@@ -623,20 +639,24 @@ bool srtEndsWithCue(const fs::path &srt, const std::string &cue) {
          contents.compare(found, text.size(), text) == 0;
 }
 
+constexpr char kWhisperStuck[] = "Whisper stopped working. Please try again.";
+
 // Whisper Metal can hang on some Macs: a run that makes no progress in time is
-// stopped and made again on the CPU.
+// stopped and made again on the CPU. There it has to use the CPU.
 ProcessResult runWhisper(const fs::path &executable, const CaptionOptions &options,
                          const detail::CancellationFlag &cancellation,
                          const CaptionBackendEvents &events,
                          const std::function<std::vector<std::string>(const CaptionOptions &)> &arguments,
                          const std::function<void()> &again = {}) {
-  auto result = runProcess(executable, arguments(options), cancellation,
-      {options.use_gpu ? std::max(100u, options.gpu_watchdog_ms) : 0, events});
-  if (!result.timed_out || cancellation.requested()) return result;
-  if (again) again();
+  if (options.use_gpu) {
+    auto result = runProcess(executable, arguments(options), cancellation,
+        {std::chrono::milliseconds(std::max(100u, options.gpu_watchdog_ms)), events});
+    if (!result.timed_out || cancellation.requested()) return result;
+    if (again) again();
+  }
   auto cpu = options;
   cpu.use_gpu = false;
-  return runProcess(executable, arguments(cpu), cancellation, {0, events});
+  return runProcess(executable, arguments(cpu), cancellation, {kCaptionPatience, events, true});
 }
 
 class WhisperCaptionBackend final : public CaptionBackend {
@@ -663,7 +683,7 @@ public:
       const bool exited = result.launched && result.exit_code == 0 && !result.cancelled;
       if (exited && !result.last_cue.empty() && !srtEndsWithCue(staging,result.last_cue))
         return CaptionBackendResult{false,kCaptionsCutOff};
-      return CaptionBackendResult{exited,processFailure("whisper.cpp",result)};
+      return CaptionBackendResult{exited,result.timed_out ? kWhisperStuck : processFailure("whisper.cpp",result)};
     });
     auto future = task.get_future();
     worker_ = std::thread(std::move(task));
@@ -834,8 +854,9 @@ bool fileHasVisibleContent(const fs::path &file) {
   return false;
 }
 
-// The language Whisper hears in `wav`, or nothing.
-std::string detectLanguage(const CaptionTools &tools, const CaptionOptions &options,
+// The language Whisper hears in `wav`: empty when it cannot tell, and nothing
+// when it got stuck.
+std::optional<std::string> detectLanguage(const CaptionTools &tools, const CaptionOptions &options,
                            const fs::path &wav, const fs::path &temp_directory,
                            const detail::CancellationFlag &cancellation) {
   const auto reserved = reserveUniqueFile(temp_directory, ".wav", 0600);
@@ -847,7 +868,8 @@ std::string detectLanguage(const CaptionTools &tools, const CaptionOptions &opti
   // whisper_full_with_state: auto-detected language: es (p = 0.979945)
   constexpr std::string_view kSaid = "auto-detected language: ";
   const auto at = result.output.find(kSaid);
-  if (at == std::string::npos) return {};
+  if (result.timed_out) return std::nullopt;
+  if (at == std::string::npos) return "";
   const auto code = result.output.substr(at + kSaid.size());
   return code.substr(0, code.find_first_not_of("abcdefghijklmnopqrstuvwxyz"));
 }
@@ -1048,12 +1070,42 @@ std::string CaptionService::prepareTranslator(const CaptionRequest &request, con
   return never;
 }
 
+namespace {
+// Now and then Apple Translation does not answer, and does when it is asked
+// again. Asked in vain twice, it is given up.
+class PatientTranslator final : public Translator {
+public:
+  explicit PatientTranslator(Translator &translator) : translator_(translator) {}
+  Readiness readiness(const std::string &from, const std::string &to,
+                      const detail::CancellationFlag &cancellation) override {
+    return translator_.readiness(from, to, cancellation);
+  }
+  std::string identify(const std::string &text) override { return translator_.identify(text); }
+  Result translate(const std::vector<std::string> &texts, const std::string &from, const std::string &to,
+                   const detail::CancellationFlag &cancellation) override {
+    for (int attempt = 0; attempt < 2 && !cancellation.requested(); ++attempt) {
+      detail::CancellationFlag stop;
+      auto answer = std::async(std::launch::async, [&] { return translator_.translate(texts, from, to, stop); });
+      const Patience patience(kCaptionPatience);
+      while (answer.wait_for(20ms) == std::future_status::timeout)
+        if (cancellation.requested() || patience.over()) stop.request();
+      if (auto made = answer.get(); !stop.requested()) return made;
+    }
+    return {{}, "Apple Translation stopped answering. Please try again in a moment."};
+  }
+
+private:
+  Translator &translator_;
+};
+} // namespace
+
 std::string CaptionService::translateText(const CaptionRequest &request, const std::string &from,
                                           std::vector<media::subtitles::Cue> &cues,
                                           const detail::CancellationFlag &cancellation) {
   const auto message = "Translating into " + captionLanguageName(request.translate_to) + "…";
   update(CaptionStage::Translating, 0.93f, message);
-  const auto [error, left] = translateCues(cues, from, request.translate_to, *request.translator, cancellation,
+  PatientTranslator translator(*request.translator);
+  const auto [error, left] = translateCues(cues, from, request.translate_to, translator, cancellation,
                                            request.playhead, [&](const std::vector<media::subtitles::Cue> &translated, double done) {
     update(CaptionStage::Translating, 0.93f + 0.06f * static_cast<float>(done),
            message + " (" + std::to_string(static_cast<int>(done * 100)) + "%)");
@@ -1201,8 +1253,14 @@ void CaptionService::run(
       fail(ffmpeg.failure);
       return;
     }
+    // For Apple Speech, which like a download can stop answering. Whisper's own
+    // process is watched where it runs.
+    Patience patience(0ms);
+    float reached = -1;
     CaptionBackendEvents events;
-    events.progress = [this](float p, const std::string& message) {
+    events.progress = [this, &patience, &reached](float p, const std::string& message) {
+      if (std::exchange(reached, p) != p) patience.progress();
+      if (message.empty()) return;
       std::lock_guard lock(status_mutex_);
       if (message == "Apple Speech prepared") ++status_.engine_preparations;
       const bool preparing = status_.stage == CaptionStage::PreparingEngine;
@@ -1211,7 +1269,8 @@ void CaptionService::run(
       if (message.find("Downloading") != std::string::npos)
         status_.message += " (" + std::to_string(int(std::clamp(p,0.0f,1.0f)*100)) + "%)";
     };
-    events.segment = [this, deliver=request.live_segments, &language=request.options.language](CaptionSegment segment) {
+    events.segment = [this, &patience, deliver=request.live_segments, &language=request.options.language](CaptionSegment segment) {
+      patience.progress();
       // Bound a pathological single utterance too; preserve UTF-8 boundaries.
       if (segment.text.size() > 4096) {
         std::size_t end = 4096;
@@ -1233,9 +1292,19 @@ void CaptionService::run(
       }
       if (deliver) deliver(std::move(snapshot), language);
     };
-    auto awaitBackend = [&](auto& future, CaptionBackend& backend) {
-      while (future.wait_for(20ms) == std::future_status::timeout)
-        if (cancellation.requested()) backend.cancel();
+    bool stuck = false;
+    auto awaitBackend = [&](auto& future, CaptionBackend& backend, std::chrono::milliseconds limit) {
+      patience.progress(limit);
+      std::optional<Patience> leaving;
+      while (future.wait_for(20ms) == std::future_status::timeout) {
+        if (!leaving && (cancellation.requested() || patience.over())) {
+          stuck = !cancellation.requested();
+          leaving.emplace(kCancelPatience);
+        }
+        if (!leaving) continue;
+        backend.cancel();
+        if (leaving->over()) backend.giveUp();
+      }
       return future.get();
     };
     std::string language = request.options.language;
@@ -1247,7 +1316,7 @@ void CaptionService::run(
       auto query = std::async(std::launch::async,[&] {
         return apple_->capabilities(language == "en" ? "en-US" : language);
       });
-      auto caps = awaitBackend(query,*apple_);
+      auto caps = awaitBackend(query,*apple_,kCaptionPatience);
       bool consent = false;
       if (caps.available && caps.needs_download && !download_asked_ && !cancellation.requested()) {
         {
@@ -1269,7 +1338,7 @@ void CaptionService::run(
       if (!cancellation.requested() && (selectCaptionEngine(caps) == CaptionEngine::Apple || consent)) {
         update(CaptionStage::PreparingEngine,0.08f,consent ? "Apple Speech: downloading language asset…" : "Preparing Apple Speech on device…");
         auto preparation = apple_->prepare(consent, events);
-        useApple = awaitBackend(preparation,*apple_).succeeded;
+        useApple = awaitBackend(preparation,*apple_,consent ? kDownloadPatience : kCaptionPatience).succeeded;
       }
       if (!useApple) { apple_->finish(); apple_.reset(); }
     };
@@ -1427,9 +1496,11 @@ void CaptionService::run(
 
     if (detects) {
       update(CaptionStage::Validating, 0.3f, "Listening for the spoken language…");
-      language = detectLanguage(request.tools, request.options, *wav, temp_directory,
-                                cancellation);
+      const auto heard = detectLanguage(request.tools, request.options, *wav, temp_directory,
+                                        cancellation);
       if (stopIfRequested()) return;
+      if (!heard) return fail(kWhisperStuck);
+      language = *heard;
       if (language.empty()) {
         fail("The spoken language could not be recognised. Choose it in Quick "
              "Edit and try again.");
@@ -1470,7 +1541,9 @@ void CaptionService::run(
       CaptionBackend& backend = useApple ? *apple_ : static_cast<CaptionBackend&>(whisperBackend);
       if (!useApple) { auto ready = backend.prepare(false, {}); ready.get(); }
       auto operation = backend.start(*wav,*staged_srt,events);
-      auto made = awaitBackend(operation,backend);
+      stuck = false;
+      auto made = awaitBackend(operation,backend,useApple ? kCaptionPatience : 0s);
+      if (stuck && !made.succeeded) made = {false,"Apple Speech stopped answering. Please try again."};
       if (cancellation.requested()) { backend.cancel(); backend.finish(); }
       return made;
     };
@@ -1559,7 +1632,7 @@ void CaptionService::run(
         };
         whisper.prepare(false, {}).get();
         auto run = whisper.start(*wav, *ignored, heard);
-        const auto result = awaitBackend(run, whisper);
+        const auto result = awaitBackend(run, whisper, 0ms);
         untranslated = result.succeeded ? "" : result.error;
         if (result.succeeded && cues.empty()) untranslated = "No speech was understood.";
       }

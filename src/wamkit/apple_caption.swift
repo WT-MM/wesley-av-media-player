@@ -174,12 +174,14 @@ private actor Engine {
         }
         generation = g; base = Double(origin)/16000; duration = Double(file.length)/16000
         // Pull-based sequence: at most one second of PCM in flight at this seam.
-        let input = AsyncThrowingStream<AnalyzerInput,Error>(unfolding: {
+        let input = AsyncThrowingStream<AnalyzerInput,Error>(unfolding: { [session] in
             try Task.checkCancellation()
             guard file.framePosition < file.length else { return nil }
             let position = file.framePosition
             let buffer = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:16000)!
             try file.read(into:buffer)
+            // Nothing is heard in a long silence; this tells that it goes on.
+            session.emit(g,4,"",progress:Double(position)/Double(file.length))
             return AnalyzerInput(buffer:buffer,bufferStartTime:CMTime(value:origin+position,timescale:16000))
         })
         let end = try await a.analyzeSequence(input)

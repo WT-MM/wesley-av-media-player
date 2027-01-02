@@ -602,7 +602,7 @@ void waitForStage(wam::CaptionService &service, wam::CaptionStage stage) {
 void watchdogIgnoresSleep() {
 #ifdef __APPLE__
   const std::chrono::nanoseconds awake(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-  expect(wam::detail::captionWatchdogNow() - awake < 1s,
+  expect(wam::watchdogNow() - awake < 1s,
          "the stall watchdog must not count time asleep");
 #endif
 }

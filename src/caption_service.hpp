@@ -2,6 +2,7 @@
 
 #include "cancellation.hpp"
 #include "caption_backend.hpp"
+#include "caption_patience.hpp"
 #include "keep_awake.hpp"
 #include "translation/translator.hpp"
 #include <atomic>
@@ -267,14 +268,5 @@ private:
   // Worker-only. Let go of while a question waits: that is not work.
   std::optional<KeepAwake> awake_;
 };
-
-#if defined(WAM_NATIVE_TEST_SEAMS)
-namespace detail {
-// Added to the GPU watchdog's clock, so a test can expire the no-progress
-// window after a known event instead of racing a real child's startup.
-inline std::atomic<std::int64_t> captionWatchdogClockSkewMs{0};
-std::chrono::nanoseconds captionWatchdogNow();
-} // namespace detail
-#endif
 
 } // namespace wam

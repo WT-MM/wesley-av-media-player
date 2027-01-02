@@ -17,7 +17,8 @@ enum { WAM_CAPTION_CAPABILITIES = 1, WAM_CAPTION_PREPARED = 2,
        WAM_CAPTION_COMPLETED = 5, WAM_CAPTION_ERROR = 6,
        WAM_CAPTION_CANCELLED = 7, WAM_CAPTION_FINISHED = 8 };
 /* Capabilities flags: available=1, ready=2, needs-download=4. Size unknown.
-   Segment flag 1 means final. Times are relative to the current input file. */
+   Segment flag 1 means final. Times are relative to the current input file.
+   Progress without a text only tells that the work goes on. */
 wam_caption_session_v1 wam_caption_create_v1(wam_caption_callback_v1, void *);
 void wam_caption_query_v1(wam_caption_session_v1, uint64_t, const char *locale);
 void wam_caption_prepare_v1(wam_caption_session_v1, uint64_t, int32_t consent);

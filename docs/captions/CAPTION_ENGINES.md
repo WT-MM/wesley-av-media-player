@@ -119,6 +119,17 @@ a detached reaper waits for that already-signalled child; the caption worker
 continues rather than blocking indefinitely in waitpid. This cannot force an
 uninterruptible kernel operation to release resources immediately.
 
+Nothing else is waited for without end either (`src/caption_patience.hpp`, where
+the limits and what was measured for them stand). Whisper on the CPU is ended
+after two minutes in which it had less than a second of CPU time; its lines
+would not do, as silence or a slow computer can keep it quiet for longer. Apple
+Speech has two minutes without an event, of which reading another second of
+sound is one, and ten while a download stands still; stuck before the first
+sound, it is replaced by Whisper. Apple Translation has two minutes for each
+batch of sentences, twice. A service that does not answer the cancel either is
+left behind after ten seconds more: the session is never released, and its late
+events belong to a generation nobody listens to.
+
 The Apple adapter reads pull-based one-second Int16 PCM chunks; Float32 input is
 not supported by the streaming module even though the file convenience API
 accepts it through conversion. Finalization uses the last sample returned by

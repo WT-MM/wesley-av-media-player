@@ -84,6 +84,8 @@ struct CaptionBackendResult { bool succeeded = false; std::string error; };
 // Query is worker-only (OS inventory may do IPC). Prepare/start return futures;
 // events run off-main, borrowed only for the call. One operation per backend.
 // cancel never waits; finish joins off-main before event owners are destroyed.
+// Progress without a message only says that the backend is at work. giveUp ends
+// a future whose backend does not answer even a cancel.
 class CaptionBackend {
 public:
   virtual ~CaptionBackend() = default;
@@ -94,6 +96,7 @@ public:
       const std::filesystem::path& pcm16kMonoWav,
       const std::filesystem::path& stagingSrt, CaptionBackendEvents events) = 0;
   virtual void cancel() noexcept = 0;
+  virtual void giveUp() {}
   virtual void finish() = 0;
 };
 } // namespace wam

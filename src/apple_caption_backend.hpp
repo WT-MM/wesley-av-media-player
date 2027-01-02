@@ -1,6 +1,8 @@
 #pragma once
 #include "caption_backend.hpp"
+#include "caption_patience.hpp"
 #include "wamkit/include/WAMKit/WAMCaption.h"
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
@@ -11,8 +13,14 @@ namespace wam {
 // its events and result never outlive it.
 class AppleCaptionBackend final : public CaptionBackend {
 public:
-  AppleCaptionBackend() : session_(wam_caption_create_v1(event, this)) {}
-  ~AppleCaptionBackend() override { finish(); wam_caption_release_v1(session_); }
+  AppleCaptionBackend() : session_(wam_caption_create_v1(event, state_)) {}
+  // What a session that never finishes may still call is left to it.
+  ~AppleCaptionBackend() override {
+    finish();
+    if (stuck_) return;
+    wam_caption_release_v1(session_);
+    delete state_;
+  }
   CaptionCapabilities capabilities(const std::string& locale) override {
     const auto generation = begin({});
     wam_caption_query_v1(session_, generation, locale.c_str());
@@ -42,10 +50,17 @@ public:
     });
   }
   void cancel() noexcept override { wam_caption_cancel_v1(session_); }
+  void giveUp() override { stuck_ = true; begin({}); }
   void finish() override {
+    if (stuck_) return;
     const auto generation = begin({});
     wam_caption_finish_v1(session_, generation);
-    await(generation);
+    Patience patience(kCancelPatience);
+    std::unique_lock lock(state_->mutex);
+    while (!state_->operation->result && !stuck_) {
+      state_->changed.wait_for(lock, std::chrono::milliseconds(20));
+      stuck_ = patience.over() && !state_->operation->result;
+    }
   }
 private:
   struct Operation {
@@ -61,33 +76,41 @@ private:
     std::optional<CaptionCapabilities> capabilities;
     std::vector<CaptionSegment> segments;
   };
+  // All that a session's events touch.
+  struct State {
+    std::mutex mutex;
+    std::condition_variable changed;
+    uint64_t generation = 0;
+    std::optional<Operation> operation;
+  };
   uint64_t begin(CaptionBackendEvents events) {
-    std::lock_guard lock(mutex_);
-    operation_ = Operation{++generation_, std::move(events), {}, {}, {}};
-    return generation_;
+    std::lock_guard lock(state_->mutex);
+    state_->operation = Operation{++state_->generation, std::move(events), {}, {}, {}};
+    state_->changed.notify_all();
+    return state_->generation;
   }
   // Ends the operation and hands back what it produced. An operation
   // superseded by a later begin() reports failure.
   Completed await(uint64_t generation) {
-    std::unique_lock lock(mutex_);
-    cv_.wait(lock, [&] {
-      return !operation_ || operation_->generation != generation ||
-             operation_->result;
+    std::unique_lock lock(state_->mutex);
+    auto& operation = state_->operation;
+    state_->changed.wait(lock, [&] {
+      return !operation || operation->generation != generation || operation->result;
     });
-    if (!operation_ || operation_->generation != generation) return {};
-    Completed done{std::move(*operation_->result),
-                   std::move(operation_->capabilities),
-                   std::move(operation_->segments)};
-    operation_.reset();
+    if (!operation || operation->generation != generation) return {};
+    Completed done{std::move(*operation->result),
+                   std::move(operation->capabilities),
+                   std::move(operation->segments)};
+    operation.reset();
     return done;
   }
   static void event(void* context, uint64_t generation, int32_t kind,
       double start, double end, double progress, int32_t flags, const char* text) noexcept {
-    auto& self = *static_cast<AppleCaptionBackend*>(context);
+    auto& state = *static_cast<State*>(context);
     try {
-      std::lock_guard lock(self.mutex_);
-      if (!self.operation_ || generation != self.operation_->generation) return;
-      Operation& operation = *self.operation_;
+      std::lock_guard lock(state.mutex);
+      if (!state.operation || generation != state.operation->generation) return;
+      Operation& operation = *state.operation;
       if (operation.result) return;
       if (kind == WAM_CAPTION_SEGMENT) {
         CaptionSegment segment{start,end,text ? text : "",flags == 1};
@@ -99,20 +122,18 @@ private:
         if (kind == WAM_CAPTION_CAPABILITIES)
           operation.capabilities = CaptionCapabilities{bool(flags&1),bool(flags&2),bool(flags&4),-1,text ? text : ""};
         operation.result = CaptionBackendResult{kind != WAM_CAPTION_ERROR && kind != WAM_CAPTION_CANCELLED, text ? text : ""};
-        self.cv_.notify_all();
+        state.changed.notify_all();
       }
     } catch (...) {
       // No exception may unwind through Swift. Allocation failure is terminal.
-      std::lock_guard lock(self.mutex_);
-      if (self.operation_ && generation == self.operation_->generation)
-        self.operation_->result = CaptionBackendResult{};
-      self.cv_.notify_all();
+      std::lock_guard lock(state.mutex);
+      if (state.operation && generation == state.operation->generation)
+        state.operation->result = CaptionBackendResult{};
+      state.changed.notify_all();
     }
   }
+  State* const state_ = new State;
   wam_caption_session_v1 session_;
-  std::mutex mutex_;
-  std::condition_variable cv_;
-  uint64_t generation_ = 0;
-  std::optional<Operation> operation_;
+  std::atomic<bool> stuck_{false};
 };
 }
