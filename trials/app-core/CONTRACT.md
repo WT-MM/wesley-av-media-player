@@ -359,6 +359,21 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 67. `JobAsks` is passed on as `Ask`, each question once per job. Messages about a job that is not
     the running one are dropped.
 
+**Stop after this file**
+
+68. While `StopAfter` is on, the end of the file stops it, whatever the queue, its repeat
+    mode and `at_end` say. `stop_after` in the view says that it is on.
+    a. It belongs to the file: `Open`, `Close` and `Failed` end it. A re-opening, a takeover
+       and a playlist's next entry keep it. Without a file the event does nothing.
+    b. A loop with both ends still comes first. `repeat` in the settings is false while it
+       is on.
+    c. When it has stopped the file it is off again: Play after that plays to the end and
+       goes on as before.
+    d. It does not wait: a folder's list that comes after such an end does not make the
+       queue go on (rule 46).
+    e. Turned off before the end it leaves everything as if it had never been on. It is
+       not remembered.
+
 ## What may differ from today's controller
 
 Decided by the owner on 2027-01-01. The harness judges today's code with these names.
