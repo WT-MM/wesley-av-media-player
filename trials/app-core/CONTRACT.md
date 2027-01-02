@@ -120,8 +120,10 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
    waiting is sent again; a step that was waiting becomes a seek to where it began. Its
    `Opened` says where the engine is, as `At` does. [f293bde2 65c35047 013f8569 1ab2abc0]
 10. A new entry of a playlist (E9) replaces the facts and starts where it says. A drag
-    ends, a waiting seek is forgotten, loop and edit go, tracks are forgotten until `Listed`, subtitles that were chosen off
-    stay off, any other choice of a track becomes automatic. [ui_playlisttitle]
+    ends, a waiting seek is forgotten, loop and edit go. All tracks go, its own until
+    `Listed`, and files that were added or made for good: they were the other video's.
+    Subtitles that were chosen off stay off, any other choice of a track becomes
+    automatic. [ui_playlisttitle]
 11. `Close` stops the session and empties the window. Queue, levels and a job that
     does not need the file stay. Without a file it does nothing.
 
@@ -340,14 +342,16 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
 62. A caption job makes a track, numbered in `StartCaptions`, and a second one if `translate_to` is
     set. `MadeTrack` lists or updates it, if its file is open. The first time, the captions are
     shown, and a translation if subtitles are on, unless the person chose something since the job
-    began. Showing them is a choice from then on. [1ab2abc0 caption_flow_test]
+    began. Showing them is a choice from then on. They belong to the
+    entry they were ordered for. If another entry begins, the job goes on and saves its
+    file, but nothing of it is listed from then on. [1ab2abc0 caption_flow_test]
 63. `Translate` makes a track from the shown one. Refused, in this order: `NoFile`, `NoTranslator`, `NoText`,
     `Bitmap`, `LiveCaptions` (origin Captions), `Busy`, `SameLanguage`. If this file has a track made
     from that one into that language, it is chosen instead.
 64. `JobEnded` that is not Done takes away the job's tracks that are not complete. If one was shown,
     a translation goes back to what it was made from, captions to off. It is told, with `here` if
     its file is open.
-65. `Open` of another file, `Close` and `Failed` end a translation (`CancelJob`), and no other job. Captions
+65. `Open` of another file, a new entry, `Close` and `Failed` end a translation (`CancelJob`), and no other job. Captions
     of a file that was left go on, and are listed again if it comes back, also those that
     appeared meanwhile. [33c60f34 780200ef]
 66. `caption_language` is what was chosen for the track that plays, else that track's language.

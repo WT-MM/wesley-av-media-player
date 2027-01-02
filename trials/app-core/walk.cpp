@@ -162,7 +162,11 @@ struct Run {
         if (before.file && before.file->phase == Phase::Ready && each.session == session) listed = Lists{each.audio, each.text, each.chapters};
       if constexpr (std::is_same_v<E, event::Opened>)
         if (each.session == session) {
-          if (before.file->entry != 0 && each.entry > before.file->entry) read.reset(), listed.reset();
+          if (before.file->entry != 0 && each.entry > before.file->entry) {
+            read.reset(), listed.reset();
+            if (job && job->source == before.file->source.name) job.reset();  // captions of another video now
+            need(before.job != JobKind::Translation || core.said<effect::CancelJob>(), "65: the translation of another video goes on");
+          }
           if (each.facts.engine == Engine::Native) listed.reset();
         }
       if constexpr (std::is_same_v<E, event::ChooseAudio>) if (now.file && std::any_of(now.file->audio_tracks.begin(), now.file->audio_tracks.end(), [&](const AudioTrack& track) { return track.id == each.id; }))

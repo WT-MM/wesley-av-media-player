@@ -385,6 +385,7 @@ struct Step {
     if (told->opened && e.entry > told->entry) {
       may |= kLoop | kEdit | kChapters | kPlay;
       need(!effect<effect::SaveMemory>(), "53: a new entry saves the record");
+      need(is()->audio_tracks.empty() && is()->text_tracks.empty() && is()->chapters.empty(), "10: tracks of the entry before are left");
       need(std::holds_alternative<loop::None>(is()->loop.value) && is()->edit_from == 0 && !is()->edit_to, "10: a new entry keeps the loop or the edit");
     }
     if (!told->opened) {
