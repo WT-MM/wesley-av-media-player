@@ -28,6 +28,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string_view>
 #include <thread>
@@ -96,6 +97,30 @@ struct SlowSubtitleMpv {
   static std::shared_ptr<const wam::playback::mpv::MpvRuntime> runtime() {
     return wam::playback::mpv::makeInjectedLinkedMpvRuntime(
         &setProperty, &getPropertyString);
+  }
+};
+
+// mpv's track list of a Blu-ray stream: a picture, then DTS and AC-3.
+struct TwoSoundsMpv {
+  static inline std::vector<std::int64_t> chosen;
+  static inline bool listed = false;
+  static int setProperty(mpv_handle *handle, const char *name, mpv_format format, void *data) {
+    if (std::string_view(name) != "aid")
+      return mpv_set_property(handle, name, format, data);
+    chosen.push_back(*static_cast<std::int64_t *>(data));
+    return 0;
+  }
+  static char *getPropertyString(mpv_handle *handle, const char *name) {
+    static const std::map<std::string_view, const char *> list{
+        {"track-list/0/type", "video"}, {"track-list/1/type", "audio"}, {"track-list/2/type", "audio"},
+        {"track-list/1/id", "1"}, {"track-list/1/ff-index", "1"}, {"track-list/1/src-id", "4352"},
+        {"track-list/2/id", "2"}, {"track-list/2/ff-index", "2"}, {"track-list/2/src-id", "4353"}};
+    const auto entry = list.find(name);
+    if (!listed || entry == list.end())
+      return mpv_get_property_string(handle, name);
+    // Through an unused option of this mpv, so that mpv_free can free it.
+    mpv_set_property_string(handle, "term-title", entry->second);
+    return mpv_get_property_string(handle, "term-title");
   }
 };
 
@@ -720,6 +745,28 @@ int main(int argc, char **argv) {
     expect(wam::qt::PlayerControllerTestAccess::initializeEngine(controller) &&
                readFlag(handle, "mute") && nearlyEqual(readDouble(handle, "volume"), 37.0),
            "reusing the fallback core restores the window mute and gain before playback");
+  }
+
+  {
+    using Access = wam::qt::PlayerControllerTestAccess;
+    // mpv takes a file over without sound, and gets the right track once it has
+    // listed them, before its first picture: none of another one is heard.
+    using Mpv = TwoSoundsMpv;
+    wam::qt::PlayerController controller;
+    REQUIRE(Access::provisionRuntime(controller, wam::playback::mpv::makeInjectedLinkedMpvRuntime(
+                                                     &Mpv::setProperty, &Mpv::getPropertyString)) &&
+            Access::initializeEngine(controller));
+    const QUrl movie("wam-test://two-sounds");
+    EXPECT(Access::handOver(controller, movie, {"i:4353"}, 0) == "aid=no");
+    Access::seedOpenAttempt(controller, movie, 900, 901, Access::makeRendererReady(controller));
+    Mpv::chosen.clear();
+    Access::startFile(controller, 902);
+    Access::playbackReady(controller, true);
+    expect(Mpv::chosen.empty(), "with no track listed yet there is none to choose");
+    Mpv::listed = true;
+    Access::playbackReady(controller, true);
+    EXPECT(Mpv::chosen == std::vector<std::int64_t>{2});
+    Mpv::listed = false;
   }
 
   {

@@ -87,6 +87,8 @@ public:
   // Forgets the previous file's timeline (position, duration, size, trims).
   virtual void resetTimeline() = 0;
   virtual void refreshSubtitleSources() = 0;
+  // mpv has listed the tracks of a file it takes over, and plays none yet.
+  virtual void selectHandedOverAudio() = 0;
   // mpv's chapter-list may have changed (a file loaded, or the count moved).
   virtual void refreshEngineChapters() = 0;
   virtual void requestVideoUpdate() = 0;
@@ -246,7 +248,8 @@ public:
     std::uint64_t source_key = 0;
     PlaybackSourceClass source_class{PlaybackSourceClass::Network};
     double initial_position = 0.0;
-    int audio_ordinal = -1;
+    // The host chooses the sound (selectHandedOverAudio): none until then.
+    bool audio_handed_over = false;
     int program = 0;  // of a transport stream with several
   };
 
@@ -640,6 +643,8 @@ public:
   // A pending open is flushed as one loadfile once rendering is ready; its
   // reply, START_FILE/END_FILE and FILE_LOADED/PLAYBACK_RESTART commit it.
   void continuePendingOpen();
+  // loadfile's options for a file taken over.
+  static QByteArray fileOptions(const RoutedFallbackOpen &routed);
   bool flushPendingOpen(std::uint64_t render_stamp);
   // Each takes the command id parseMpvReply extracted for its protocol.
   void observeOpenCommandReply(std::uint64_t attempt_id, int error);

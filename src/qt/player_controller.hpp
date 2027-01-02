@@ -24,6 +24,7 @@
 #include <QUrl>
 #include <QVariantList>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -1176,9 +1177,21 @@ private:
   std::unique_ptr<AudioTrackList> audio_list_;
   std::vector<AudioTrackEntry> audio_tracks_;
   int active_audio_track_ = -1;
-  // The track mpv was told to go on with (AudioTrackInfo::stream), until it has
-  // listed its own, where the same one can have another place.
-  std::string handed_over_audio_;
+  // The track mpv is to go on with: its place in the list before, and
+  // AudioTrackInfo::stream, as in mpv's own list it can have another place.
+  struct HandedOverAudio {
+    int index;
+    std::string stream;
+  };
+  std::optional<HandedOverAudio> handed_over_audio_;
+  struct MpvAudioTrack {
+    std::int64_t row, aid;  // in mpv's track-list, and its number there
+    std::array<std::string, 3> names;  // what FFmpeg calls it: by index, number and place
+  };
+  std::vector<MpvAudioTrack> mpvAudioTracks() const;
+  static int placeOf(const std::string &stream, const std::vector<MpvAudioTrack> &tracks);
+  QString mpvTrackField(std::int64_t row, const char *name) const;
+  void selectHandedOverAudio() override;
   // A native audio-track re-open in flight: what was asked for, and where
   // and how the file was playing.
   struct AudioSwitch {
