@@ -67,7 +67,7 @@ const Effects& Core::send(const Event& event) {
   auto view = length > 0 ? unpack<View>(std::span(buffer_).first(static_cast<std::size_t>(length - 1))) : std::nullopt;
   if (view) view_ = std::move(*view);
   else fail("show returned " + std::to_string(length));
-  note(event);
+  note(event, before);
   if (watched_ && broken.empty()) judge(event, told_before);
   if (watched_ && broken.empty()) fail(wrongStep(event, before, view_, said_, told_before, dragging_before));
   if (!broken.empty() && broken.find('\n') == std::string::npos && !broken.ends_with(';')) {
@@ -77,7 +77,7 @@ const Effects& Core::send(const Event& event) {
 }
 
 // What the world knows from listening: sessions, answers that are due, drags.
-void Core::note(const Event& event) {
+void Core::note(const Event& event, const View& before) {
   const auto ours = [&](std::uint64_t session) { return told_ && told_->session == session; };
   std::visit([&]<class E>(const E& each) {
     if constexpr (std::is_same_v<E, event::Opened>) {
@@ -103,14 +103,26 @@ void Core::note(const Event& event) {
     } else if constexpr (std::is_same_v<E, event::Skip>) {
       if (std::isfinite(each.by)) dragging_ = false;
     }
+    // A session that has not opened is not told of a seek, and only the place shows it.
+    if constexpr (std::is_same_v<E, event::Jump>) {
+      if (before.file && each.index == before.current && each.index < before.queue.size()) dragging_ = false;
+    } else if constexpr (std::is_same_v<E, event::Previous>) {
+      if (before.file && before.file->position > 3) dragging_ = false;
+    }
   }, event.value);
+  for (const Effect& effect : said_)
+    if (const auto* tell = std::get_if<effect::Tell>(&effect.value)) {
+      const auto* loop = std::get_if<message::Loop>(&tell->message.value);
+      if (std::holds_alternative<message::Chapter>(tell->message.value)) dragging_ = false;
+      if (loop && loop->change == LoopChange::Set && before.file && view_.file && before.file->position != view_.file->position) dragging_ = false;
+    }
   for (const Effect& effect : said_) {
     std::visit([&]<class E>(const E& each) {
       if constexpr (std::is_same_v<E, effect::StopSession>) told_.reset();
       if constexpr (std::is_same_v<E, effect::OpenSession>)
         told_ = Told{each.session, each.source, each.at, each.settings, each.settings, false, {}, 0, 0, 0};
       if constexpr (std::is_same_v<E, effect::Seek> || std::is_same_v<E, effect::Step>) {
-        dragging_ = false;
+        if (!std::holds_alternative<event::Opened>(event.value)) dragging_ = false;
         if (told_) told_->seek = each.seek;
       }
       if constexpr (std::is_same_v<E, effect::Preview>) if (told_) told_->preview = each.seek;

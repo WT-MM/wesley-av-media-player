@@ -32,7 +32,7 @@ struct Settings { paused: bool, volume: f64, muted: bool, rate: f64, keep_pitch:
 
 // --- What an engine is
 enum Engine { Native, Mpv }
-struct Facts { engine: Engine, duration: f64, last: f64, width: f64, height: f64, stored_width: u32, stored_height: u32, turns: u32, hdr: bool, audio: Option<u64>, live: bool, delays_audio: bool, deinterlaces: bool, repeats: bool }
+struct Facts { engine: Engine, duration: f64, last: f64, width: f64, height: f64, stored_width: u32, stored_height: u32, turns: u32, hdr: bool, audio: Option<u64>, audio_asked: Option<u64>, live: bool, delays_audio: bool, deinterlaces: bool, repeats: bool }
 
 // --- Export, captions, translation
 enum Format { Mp4H264, Mp4Hevc, WebmVp9, MkvCopy, Gif }
@@ -131,7 +131,7 @@ enum Event {
   // Engine reports
   Opened { session: u64, entry: u32, at: f64, facts: Facts }
   Listed { session: u64, audio: Vec<AudioTrack>, text: Vec<TextTrack>, chapters: Vec<f64> }
-  AudioIs { session: u64, id: Option<u64> }
+  AudioIs { session: u64, asked: Option<u64>, id: Option<u64> }
   SawCaptions { session: u64 }
   At { session: u64, seconds: f64, left: f64 }
   SeekDone { session: u64, seek: u64, seconds: f64 }

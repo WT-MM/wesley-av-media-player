@@ -66,6 +66,7 @@ std::optional<Event> World::answer(std::uint64_t pick) {
   auto& lane = *due[pick % due.size()];
   Event event = std::move(lane.front());
   lane.pop_front();
+  if (const auto* failed = std::get_if<event::Failed>(&event.value); failed && now && now->number == failed->session) retire();
   return event;
 }
 
@@ -114,6 +115,7 @@ void World::begin(std::uint32_t entry, double at) {
   facts.height = 1080;
   facts.stored_width = facts.engine == Engine::Native ? 1440 : 0;
   facts.stored_height = facts.engine == Engine::Native ? 1080 : 0;
+  facts.audio_asked = now->settings.audio;
   facts.audio = playable(now->settings.audio);
   say(kEngine, event::Opened{now->number, entry, now->position, facts});
   if (facts.engine == Engine::Mpv) {
@@ -148,7 +150,7 @@ void World::take(const Effects& effects) {
           now->settings = each.settings;
           if (now->facts.live && wanted != each.settings.audio) {
             now->facts.audio = playable(each.settings.audio);
-            say(kEngine, event::AudioIs{now->number, now->facts.audio});
+            say(kEngine, event::AudioIs{now->number, each.settings.audio, now->facts.audio});
           }
         }
         if constexpr (std::is_same_v<E, effect::Seek>) {
@@ -164,7 +166,14 @@ void World::take(const Effects& effects) {
           now->ended = false;
           say(kEngine, event::SeekDone{each.session, each.seek, now->position});
         }
-        if constexpr (std::is_same_v<E, effect::Preview>) say(kEngine, event::PreviewDone{each.session, each.seek});
+        if constexpr (std::is_same_v<E, effect::Preview>) {
+          if (now->facts.live) {  // mpv draws by going there
+            now->position = now->facts.duration > 0 ? std::min(each.to, now->facts.duration) : each.to;
+            now->ended = false;
+            say(kEngine, event::At{each.session, now->position, 0});
+          }
+          say(kEngine, event::PreviewDone{each.session, each.seek});
+        }
       }
       if constexpr (std::is_same_v<E, effect::SaveMemory>) memories[each.source] = each.memory;
       if constexpr (std::is_same_v<E, effect::SavePosition>) {

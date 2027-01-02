@@ -64,7 +64,7 @@ class Core {
   std::string broken;
 
  private:
-  void note(const Event& event);
+  void note(const Event& event, const View& before);
   void judge(const Event& event, const std::optional<Told>& before);
   void fail(const std::string& what);
 
