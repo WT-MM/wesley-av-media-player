@@ -13,7 +13,18 @@
  struct Opening {
    std::uint64_t session;
    Settings told;
-@@ -66,6 +72,7 @@
+@@ -56,6 +62,10 @@
+   Settings told;
+   double position{0};  // as the engine last said
+   double left{0};
++  // It stands at its end since it said so, and came there from this place. Due:
++  // a seek or a drag was on, so that did not count yet.
++  std::optional<double> ended_from;
++  bool end_due{false};
+   std::optional<Waiting> waiting;
+   std::uint64_t drawing{0};  // a preview that is not answered
+ };
+@@ -66,6 +76,7 @@
    bool goes_on{false};  // ended, and only the folder's list was missing (rule 46)
    AudioWish audio;
    TextWish text, text_before;  // before the last file was added
@@ -21,7 +32,7 @@
    std::optional<TrackKey> last_text;
    double text_delay{0}, audio_delay{0};
    Loop loop;
-@@ -79,7 +86,7 @@
+@@ -79,7 +90,7 @@
    Facts facts;
    std::uint32_t entry{0};
    // Its tracks.
@@ -30,15 +41,27 @@
    std::vector<AudioTrack> audio_tracks;
    std::vector<TextTrack> text_tracks;
    std::vector<double> chapters;
-@@ -147,6 +154,7 @@
+@@ -147,8 +158,9 @@
    [[nodiscard]] double duration() const { return file_->facts.duration; }
    [[nodiscard]] double inside(double to) const;
    [[nodiscard]] double here() const;
 +  [[nodiscard]] double place() const;
    [[nodiscard]] bool loopsAtEnd() const;
-   [[nodiscard]] bool loopTakesBack() const;
+-  [[nodiscard]] bool loopTakesBack() const;
++  [[nodiscard]] bool loopTakesBack(double from) const;
  
-@@ -178,6 +186,9 @@
+   [[nodiscard]] std::vector<TextTrack> texts() const;
+   [[nodiscard]] bool listed(const TrackKey& key) const;
+@@ -169,6 +181,8 @@
+   void moveTo(double to);
+   void play();
+   void goOn();
++  void atTheEnd();
++  void stands();
+   void move(int index);
+   void syncQueue();
+   void byHand() { by_hand_ = true; restored_ = false; }
+@@ -178,6 +192,9 @@
    void addText(const std::string& path, bool exact);
    void tookAudio(std::optional<std::uint64_t> before, std::optional<std::uint64_t> asked);
    void tracksCame();
@@ -80,6 +103,18 @@
    if (const auto* opening = std::get_if<Opening>(&file_->stage)) return inside(opening->at);
    const Live& now = *live();
    return inside(now.waiting ? now.waiting->target : now.position);
+@@ -96,9 +99,9 @@
+ bool Core::loopsAtEnd() const { return both(file_->loop) && duration() > 0 && both(file_->loop)->b >= duration() - kAtEnd; }
+ 
+ // Rule 31: the end of the file takes playback back to the loop's start.
+-bool Core::loopTakesBack() const {
++bool Core::loopTakesBack(double from) const {
+   const auto* loop = both(file_->loop);
+-  return loop && here() >= loop->a && (here() < loop->b || loopsAtEnd());
++  return loop && from >= loop->a && (from < loop->b || loopsAtEnd());
+ }
+ 
+ std::vector<TextTrack> Core::texts() const {
 @@ -161,10 +164,18 @@
      case Origin::Made: break;
    }
@@ -113,10 +148,13 @@
      next.added = std::move(file_->added);
    }
    if (again && job_ && job_->kind == JobKind::Translation) {
-@@ -367,6 +376,7 @@
+@@ -365,8 +374,9 @@
+   if (answers)
+     if (const auto with = queue_text_.find(e.source.name); with != queue_text_.end()) for (const auto& path : with->second) addText(path, false), chooseText(TrackKey{Origin::Beside, 0, path});
    for (const auto& path : e.text) addText(path, false), chooseText(TrackKey{Origin::Beside, 0, path});
-   openSession(file_->resumed);
+-  openSession(file_->resumed);
    tracksCame();
++  openSession(file_->resumed);
 +  file_->lasting = file_->text;
    file_->saved = memory();
    if (!again && e.source.local) {
@@ -129,7 +167,15 @@
      if (file_->drag) file_->drag->target = inside(file_->drag->target);
    };
    if (Live* now = current(e.session)) {
-@@ -416,10 +427,9 @@
+@@ -404,6 +415,7 @@
+     now->drawing = 0;
+     now->position = std::max(e.at, 0.0);
+     now->left = 0;
++    now->ended_from.reset();
+     if (e.entry == file.entry) {  // the other engine took it over
+       if (file_->drag) file_->drag->drawn = -1;
+       if (now->waiting) moveTo(now->waiting->target);
+@@ -416,10 +428,9 @@
      file.loop = {};
      file.loop_untold = false;
      file.edit = {};
@@ -143,7 +189,91 @@
      file.captions = false;
      file.audio = Automatic{};
      file.better_audio.reset();
-@@ -681,20 +691,33 @@
+@@ -435,7 +446,7 @@
+   take();
+   file.opened = true;
+   file.entry = e.entry;
+-  file.stage = Live{was.session, was.told, e.at, 0, std::nullopt, 0};
++  file.stage = Live{was.session, was.told, e.at, 0, std::nullopt, false, std::nullopt, 0};
+   if (was.at != was.asked) {
+     moveTo(was.at);
+   } else if (first && file.resumed > 0) {
+@@ -472,7 +483,7 @@
+ void Core::play() {
+   const bool rested = !file_->wants;
+   file_->wants = true;
+-  const double start = loopTakesBack() ? both(file_->loop)->a : 0;
++  const double start = loopTakesBack(here()) ? both(file_->loop)->a : 0;
+   if (file_->ended) return seek(start);
+   const Live* now = live();
+   if (!now || now->waiting || file_->drag) return;
+@@ -510,7 +521,8 @@
+ void Core::on(const event::DragEnd& e) {
+   if (!file_ || !file_->drag || (e.to && !std::isfinite(*e.to))) return;
+   file_->drag.reset();
+-  if (e.to) seek(*e.to);
++  if (e.to) return seek(*e.to);
++  stands();
+ }
+ 
+ void Core::on(const event::GoChapter& e) {
+@@ -536,6 +548,7 @@
+   Live* now = current(e.session);
+   if (!now || !std::isfinite(e.seconds)) return;
+   const double was = std::exchange(now->position, std::max(e.seconds, 0.0));
++  now->ended_from.reset();
+   now->left = std::isfinite(e.left) ? e.left : 0;
+   if (now->waiting || file_->drag) return;
+   if (const auto* loop = both(file_->loop); loop && file_->wants && !loopsAtEnd() && was >= loop->a && was < loop->b && now->position >= loop->b &&
+@@ -547,12 +560,15 @@
+   Live* now = current(e.session);
+   if (!now) return;
+   if (std::isfinite(e.seconds)) now->position = std::max(e.seconds, 0.0);  // an older one tells that too
++  now->ended_from.reset();
+   if (now->waiting && now->waiting->id == e.seek) now->left = 0, now->waiting.reset();
+   if (!now->waiting && !file_->drag) sayLoopKept();
+ }
+ void Core::on(const event::SeekFailed& e) {
+   Live* now = current(e.session);
+-  if (now && now->waiting && now->waiting->id == e.seek) now->waiting.reset();
++  if (!now || !now->waiting || now->waiting->id != e.seek) return;
++  now->waiting.reset();
++  stands();
+ }
+ void Core::on(const event::PreviewDone& e) {
+   if (Live* now = current(e.session); now && now->drawing == e.seek) now->drawing = 0;
+@@ -560,12 +576,28 @@
+ 
+ void Core::on(const event::Ended& e) {
+   Live* now = current(e.session);
+-  if (!now || now->waiting || file_->drag) return;
++  if (!now) return;
++  now->ended_from = now->position;
++  if (duration() > 0) now->position = duration();
++  now->end_due = true;
++  stands();
++}
++
++// Nothing is on any more, and the engine may stand at its end (rule 27).
++void Core::stands() {
++  Live* now = live();
++  if (!now || !now->ended_from || now->waiting || file_->drag) return;
++  if (std::exchange(now->end_due, false)) return atTheEnd();
++  file_->ended = true;
++  file_->wants = false;
++}
++
++void Core::atTheEnd() {
+   const bool wanted = std::exchange(file_->wants, false);
+   file_->ended = true;
+   if (!wanted) return;
+   const auto again = [&](double start) { file_->wants = true, seek(start); };
+-  if (loopTakesBack()) return again(both(file_->loop)->a);
++  if (loopTakesBack(*live()->ended_from)) return again(both(file_->loop)->a);
+   syncQueue();
+   if (queue_.endOfEntryIndex() == queue_.current() && queue_.current() >= 0) return again(0);
+   goOn();
+@@ -681,20 +713,33 @@
  void Core::tookAudio(std::optional<std::uint64_t> before, std::optional<std::uint64_t> asked) {
    File& file = *file_;
    const auto plays = file.facts.audio;
@@ -157,12 +287,11 @@
 -    } else if (before && before != plays) {
 -      tell(message::AudioNow{*plays});
 -    }
--  }
--  if (file.better_audio && newest && asked == file.better_audio && plays != asked) file.better_audio.reset();
 +  if (asked == live()->told.audio) {
 +    if (chosen && plays == chosen->id && asked == plays && before && before != plays) tell(message::AudioNow{*plays});
 +    if (file.better_audio && asked == file.better_audio && plays != asked) file.better_audio.reset();
-+  }
+   }
+-  if (file.better_audio && newest && asked == file.better_audio && plays != asked) file.better_audio.reset();
    tracksCame();
  }
  
@@ -187,7 +316,7 @@
  // A list came, or another track plays: places become ids, and rule 40.
  void Core::tracksCame() {
    File& file = *file_;
-@@ -706,6 +729,7 @@
+@@ -706,6 +751,7 @@
      if (place->place < file.text_tracks.size()) file.text = file.text_tracks[place->place].key;
      else file.text = Automatic{};
    }
@@ -195,7 +324,7 @@
    const auto playing = std::find_if(file.audio_tracks.begin(), file.audio_tracks.end(), [&](const AudioTrack& each) { return each.id == file.facts.audio; });
    if (!live() || file.better_tried || playing == file.audio_tracks.end() || !std::holds_alternative<Automatic>(file.audio)) return;
    file.better_tried = true;
-@@ -717,17 +741,14 @@
+@@ -717,17 +763,14 @@
  
  void Core::on(const event::Tracks& e) {
    if (!file_ || file_->source.name != e.source || !file_->source.local || !e.known || file_->entry > 1) return;
@@ -218,7 +347,7 @@
    tracksCame();
  }
  void Core::on(const event::AudioIs& e) {
-@@ -883,13 +904,13 @@
+@@ -883,13 +926,13 @@
    if (job_) return refuse(why::Busy{});
    if (auto why = obstacle()) return refuse(std::move(*why));
    const Edit& edit = file_->edit;
@@ -234,7 +363,7 @@
    say(effect::AskWhere{true});
  }
  void Core::on(const event::AskedNowhere&) { asking_ = {}; }
-@@ -936,10 +957,7 @@
+@@ -936,10 +979,7 @@
    job_->translated = number();
    job_->to = e.to;
    job_->from = from;
