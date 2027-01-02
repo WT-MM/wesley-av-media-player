@@ -1,0 +1,146 @@
+// Where playback is, where it is going, and whether it wants to run.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <utility>
+
+#include "messages.hpp"
+
+namespace app_core {
+
+// A time that playback can go to: a number, and not before the start.
+class Place {
+ public:
+  constexpr Place() = default;
+  // The only way in for a time from outside. None if it is no number.
+  [[nodiscard]] static std::optional<Place> from(double seconds) {
+    if (!std::isfinite(seconds)) return std::nullopt;
+    return Place(seconds > 0 ? seconds : 0);
+  }
+  constexpr operator double() const { return seconds_; }  // NOLINT: it is one
+  // Brought into a file that ends there; 0 means that nobody knows the end.
+  [[nodiscard]] Place within(Place end) const { return end > 0 && seconds_ > end ? end : *this; }
+
+ private:
+  constexpr explicit Place(double seconds) : seconds_(seconds) {}
+  double seconds_{0};
+};
+
+// Any other number from outside, brought into its bounds.
+[[nodiscard]] inline std::optional<double> within(double x, double low, double high) {
+  if (!std::isfinite(x)) return std::nullopt;
+  return std::clamp(x, low, high);
+}
+
+// Sessions, seeks, jobs, tracks and wishes are counted together: no number comes twice.
+class Numbers {
+ public:
+  Numbers() = default;
+  Numbers(const Numbers&) = delete;
+  Numbers& operator=(const Numbers&) = delete;
+  [[nodiscard]] std::uint64_t next() { return ++last_; }
+
+ private:
+  std::uint64_t last_{0};
+};
+
+// What an engine was given and has answered. Another one starts with nothing, and gets it all.
+struct Live {
+  std::uint64_t go{0}, seek{0};  // the wish of the last move, and its number on the way to the engine
+  std::uint64_t drag{0};         // the wish of the last drag it was asked to draw
+  std::optional<std::uint64_t> preview{};  // the one it owes
+  std::optional<std::uint64_t> audio{};    // the track it was asked for last, once it has said what plays
+};
+
+class Motion {
+ public:
+  // Over: it ran to the end. OverForList: and only a folder's list that is due kept the
+  // queue from going on (rule 46).
+  enum class Play : std::uint8_t { On, Off, Over, OverForList };
+
+  explicit Motion(Place at = {}) : heard(at) {}
+
+  Play play{Play::On};
+  Place heard;     // what the engine said last,
+  double left{0};  // and for how long that picture goes on
+
+  [[nodiscard]] bool isOn() const { return play == Play::On; }
+  [[nodiscard]] bool isOver() const { return play == Play::Over || play == Play::OverForList; }
+  [[nodiscard]] bool isDragged() const { return drag_.has_value(); }
+  // Nothing is under way: what the engine says is where playback is.
+  [[nodiscard]] bool isSteady() const { return !go_ && !drag_; }
+  [[nodiscard]] Place here() const { return drag_ ? drag_->to : rest(); }
+
+  void seek(Place to, Numbers& numbers) { setOff(to, 0, numbers); }
+  void step(std::int32_t direction, Numbers& numbers) { setOff(rest(), direction, numbers); }
+  void pause() { play = isOver() ? Play::Over : Play::Off; }
+  void dragTo(Place to, Numbers& numbers) {
+    if (drag_ && drag_->to == to) return;
+    drag_ = Drag{to, numbers.next()};
+    if (isOver()) play = Play::Over;
+  }
+  void callOff() { drag_.reset(); }
+
+  // A new session starts here. That is a move like any other, and `Opened` answers it; but not
+  // if a finger holds the file elsewhere, for it may still be called off. Answers its wish.
+  [[nodiscard]] std::uint64_t start(Numbers& numbers) {
+    const std::uint64_t start = numbers.next();
+    go_ = Go{rest(), 0, rest() == here() ? start : numbers.next()};
+    return start;
+  }
+  // The place where it started, if nothing else was wished since.
+  [[nodiscard]] std::optional<Place> started(std::uint64_t start) {
+    if (!go_ || go_->wish != start) return std::nullopt;
+    return std::exchange(go_, std::nullopt)->to;
+  }
+  // The answer to a seek or step. Only the newest ends the wait.
+  void answered(const Live& by, std::uint64_t seek) {
+    if (go_ && go_->wish == by.go && seek == by.seek) go_.reset();
+  }
+  // Another engine was given nothing, and a step would begin in another place.
+  void takenOver() { if (go_) go_->step = 0; }
+  // The end of the file is known, or another one than before.
+  void cut(Place end) {
+    if (go_) go_->to = go_->to.within(end);
+    if (drag_) drag_->to = drag_->to.within(end);
+  }
+
+  // The move that this engine has not been given.
+  [[nodiscard]] std::optional<Effect> moveDue(Live& live, std::uint64_t session, Numbers& numbers) const {
+    if (!go_ || go_->wish == live.go) return std::nullopt;
+    live.go = go_->wish;
+    live.seek = numbers.next();
+    if (go_->step != 0) return effect::Step{session, live.seek, go_->step};
+    return effect::Seek{session, live.seek, go_->to};
+  }
+  // The picture for a drag: one at a time, the newest.
+  [[nodiscard]] std::optional<Effect> previewDue(Live& live, std::uint64_t session, Numbers& numbers) const {
+    if (!drag_ || live.preview || drag_->wish == live.drag) return std::nullopt;
+    live.drag = drag_->wish;
+    live.preview = numbers.next();
+    return effect::Preview{session, *live.preview, drag_->to};
+  }
+
+ private:
+  // The newest move, until it is answered. `to` is the place shown meanwhile: the target of a
+  // seek, or where a step begins. step: 0 for a seek.
+  struct Go { Place to; std::int32_t step; std::uint64_t wish; };
+  // Where the pointer is.
+  struct Drag { Place to; std::uint64_t wish; };
+
+  // Where playback is once no finger is on it.
+  [[nodiscard]] Place rest() const { return go_ ? go_->to : heard; }
+  void setOff(Place to, std::int32_t step, Numbers& numbers) {
+    go_ = Go{to, step, numbers.next()};
+    drag_.reset();
+    if (isOver()) play = Play::Off;
+  }
+
+  std::optional<Go> go_;
+  std::optional<Drag> drag_;
+};
+
+}  // namespace app_core
