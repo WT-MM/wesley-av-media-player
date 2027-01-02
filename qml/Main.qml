@@ -1251,6 +1251,17 @@ ApplicationWindow {
         onLoaded: item.open()
     }
 
+    // The style's own title, but a long file name wraps instead of losing its end.
+    component DialogTitle: Label {
+        font.bold: true
+        // Bold's own axes, or it takes the window font's (see AppText).
+        font.variableAxes: ({ "wght": 700, "wdth": 100 })
+        padding: 12
+        wrapMode: Text.Wrap
+        maximumLineCount: 3
+        elide: Text.ElideRight
+    }
+
     Component {
         id: errorDialogComponent
 
@@ -1318,18 +1329,9 @@ ApplicationWindow {
                 }
             }
 
-            // The style's own header, but a long file name wraps instead of
-            // losing its end.
-            header: Label {
+            header: DialogTitle {
                 text: errorDialog.title
-                font.bold: true
-                // Bold's own axes, or it takes the window font's (see AppText).
-                font.variableAxes: ({ "wght": 700, "wdth": 100 })
-                padding: 12
                 bottomPadding: 0
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
                 color: errorDialog.palette.text
             }
 
@@ -1382,6 +1384,11 @@ ApplicationWindow {
             anchors.centerIn: Overlay.overlay
             closePolicy: Popup.CloseOnEscape
             implicitWidth: 360
+
+            header: DialogTitle {
+                text: jobDialog.title
+                color: jobDialog.palette.text
+            }
 
             contentItem: Label {
                 id: jobMessage

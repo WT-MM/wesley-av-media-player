@@ -579,11 +579,12 @@ elif case == 'jobclose':
     srt = root / 'jobclose.srt'
     srt.write_text('good old captions')
     _, reports, _ = run(case, source, f'captions:0:{srt}@1500,close:0@1500,report@500,jobdialog:0:Return@50,report@800,'
-                        f'close:0@50,report@500,grab:0:{root}/jobclose.png@1,jobdialog:0:stop@50,report@1200',
+                        f'close:0@50,report@500,grab:0:{root}/jobclose.png@1,fonts@1,jobdialog:0:stop@50,report@1200',
                         ms=9000, WAM_TEST_JOB_PROMPT=1, **tools)
     check(counts(reports) == [1, 1, 1, 0], 'Only Stop closes the window')
     check(dialogs(reports) == [1, 0, 1], 'Closing asks, and Return keeps the job')
     check(job_stopped(pid) and srt.read_text() == 'good old captions', 'Stop ends the job and keeps the old captions')
+    check(not of(reports, 'test_fonts')[0]['plain'], f"The question has the weights of the rest: {of(reports, 'test_fonts')}")
     # Nobody answers a scripted launch: it never asks.
     pid, tools = job_tools('jobclose-scripted')
     _, reports, _ = run('jobclose-scripted', source, f'captions:0:{root}/scripted.srt@1500,close:0@1500,report@1200',
