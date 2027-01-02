@@ -24,6 +24,8 @@ add_library(judge STATIC arm.cpp step.cpp world.cpp walk.cpp tape.cpp examples.c
 target_link_libraries(judge PUBLIC codec ${CMAKE_DL_LIBS})
 add_executable(check check.cpp)
 target_link_libraries(check PRIVATE judge)
+add_executable(explore explore.cpp)
+target_link_libraries(explore PRIVATE judge)
 add_executable(cost cost.cpp)
 target_link_libraries(cost PRIVATE judge)
 

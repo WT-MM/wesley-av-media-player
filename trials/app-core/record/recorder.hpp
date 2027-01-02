@@ -1,9 +1,9 @@
 // Writes what happens to the first window's controllers as a tape for `check`:
 // what people do, what the native engine reports, and the effects that give
 // numbers to sessions, seeks and previews. record.py puts the taps into a copy
-// of the sources; nothing of this is in the app. APP_CORE_TAPE names a
-// folder, which gets one tape per launch. When mpv takes a file the tape says
-// so and pauses until the next one.
+// of the sources; nothing of this is in the app. APP_CORE_TAPE names a folder,
+// which gets one tape per launch. mpv speaks another language: what it says is
+// put into the contract's words here, as an adapter would do it.
 #pragma once
 
 #include <QDateTime>
@@ -11,13 +11,16 @@
 #include <QString>
 #include <QUrl>
 
+#include <mpv/client.h>
 #include <unistd.h>
 
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "codec.hpp"
@@ -91,13 +94,77 @@ class Tape {
     if (now != lists_) tell(lists);
     lists_ = now;
   }
-  void mpvHasIt() { if (!paused_) line("# mpv has the file from here"); paused_ = true; }
+
+  // ---- mpv. Every seek carries its number as the tag of its reply. After that
+  // reply the first SEEK, and then the first PLAYBACK_RESTART, are its own or a
+  // newer one's.
+  enum Kind { kSeek, kPreview, kStep };
+  std::uint64_t tagged(Kind kind, double to) {
+    sent_.push_back({kind, kMpv + sent_.size() + 1});
+    const std::uint64_t number = sent_.back().number;
+    if (!paused_ && out_.is_open()) {
+      if (kind == kPreview) line("= " + text(core::Effect(effect::Preview{session, number, to})));
+      else if (kind == kStep) line("= " + text(core::Effect(effect::Step{session, number, to > 0 ? 1 : -1})));
+      else line("= " + text(core::Effect(effect::Seek{session, number, to})));
+    }
+    return number;
+  }
+  void tag(std::uint64_t reply) { if (!sent_.empty()) sent_.back().reply = reply; }  // mpv's engine has one of its own
+  // `id` is mpv's event; `place` asks it where it is.
+  template <class Place> void mpv(int id, std::uint64_t reply, int error, Place place) {
+    if (!out_.is_open()) return;
+    if (id == MPV_EVENT_COMMAND_REPLY || id == MPV_EVENT_SET_PROPERTY_REPLY) {
+      for (std::size_t i = sent_.size(); i != 0; --i) {
+        const Sent& each = sent_[i - 1];
+        if (reply == 0 || (each.number != reply && each.reply != reply)) continue;
+        if (error < 0) { if (i > landed_) tell(event::SeekFailed{session, each.number}), landed_ = i; }
+        else if (each.kind == kStep) step_due_ = i;
+        else replied_ = std::max(replied_, i);
+      }
+    } else if (id == MPV_EVENT_SEEK) {
+      sought_ = replied_;
+    } else if (id == MPV_EVENT_PLAYBACK_RESTART && opened) {
+      if (sought_ > landed_) land(sought_, place()); else tell(event::At{session, place(), 0});
+    }
+  }
+  void mpvAt(double seconds) {
+    if (!opened) return;
+    if (step_due_ > landed_) land(std::exchange(step_due_, 0), seconds); else tell(event::At{session, seconds, 0});
+  }
+  template <class Read> void listed(long long count, Read read, const std::vector<double>& chapters) {
+    core::event::Listed lists{session, {}, {}, chapters};
+    audio_numbers_.clear();
+    text_numbers_.clear();
+    for (long long i = 0; i < count; ++i) {
+      const QString type = read(i, "type");
+      const int mpv_id = read(i, "id").toInt();
+      const auto number = static_cast<std::uint64_t>(std::max(read(i, "src-id").toLongLong(), 0LL));
+      const QString language = read(i, "lang");
+      const bool preset = read(i, "default") == "yes";
+      if (type == "audio") {
+        audio_numbers_[mpv_id] = number != 0 ? number : lists.audio.size() + 1;
+        lists.audio.push_back({audio_numbers_[mpv_id], preset, rank(language), language.toStdString()});
+      } else if (type == "sub" && read(i, "external") != "yes") {
+        text_numbers_[mpv_id] = number != 0 ? number : lists.text.size() + 1;
+        lists.text.push_back({{core::Origin::File, text_numbers_[mpv_id], ""}, preset, read(i, "forced") == "yes", false, false, rank(language), language.toStdString()});
+      }
+    }
+    const std::string now = text(core::Event(lists));
+    if (opened && now != lists_) tell(lists), lists_ = now;
+  }
+  std::uint64_t audioNumber(long long aid) const { const auto at = audio_numbers_.find(static_cast<int>(aid)); return at == audio_numbers_.end() ? 0 : at->second; }
+  std::uint64_t textNumber(long long sid) const { const auto at = text_numbers_.find(static_cast<int>(sid)); return at == text_numbers_.end() ? 0 : at->second; }
+  void mpvAudio(long long aid) {
+    const std::uint64_t number = audioNumber(aid);
+    if (opened && number != 0) tell(event::AudioIs{session, asked, number});
+  }
   void settings(const core::Prefs& prefs) {
     const std::string now = text(core::Event(event::Prefs{prefs}));
     if (now != prefs_) line("> " + now);
     prefs_ = now;
   }
 
+  static constexpr std::uint64_t kMpv = 0x5EE0000000000000ULL;
   static constexpr std::uint64_t kPreviews = 1'000'000;  // seeks and previews count apart in the controller
   std::uint64_t session{0};
   std::optional<std::uint64_t> asked;
@@ -150,6 +217,16 @@ class Tape {
     out_.flush();
   }
 
+  struct Sent { Kind kind; std::uint64_t number, reply{0}; };
+  void land(std::size_t which, double seconds) {
+    const Sent& each = sent_[which - 1];
+    landed_ = which;
+    if (each.kind == kPreview) tell(event::PreviewDone{session, each.number}); else tell(event::SeekDone{session, each.number, seconds});
+  }
+
+  std::vector<Sent> sent_;
+  std::size_t replied_{0}, sought_{0}, landed_{0}, step_due_{0};  // places in sent_, from 1
+  std::map<int, std::uint64_t> audio_numbers_, text_numbers_;
   std::ofstream out_;
   const void* window_{nullptr};
   int depth_{0};
@@ -163,3 +240,5 @@ class Tape {
 // A tap at the start of a function, for the rest of it.
 #define TAPE_IN(window, ...) const ::wam::tape::Tape::Scope tape_scope(window, __VA_ARGS__)
 #define TAPE_MINE(window) if (auto& tape = ::wam::tape::Tape::only(); tape.mine(window))
+#define TAPE_TRACKS(engine) [&](long long index, const char *name) { \
+  return (engine).stringProperty((QByteArrayLiteral("track-list/") + QByteArray::number(index) + '/' + name).constData()).value_or(QString()); }
