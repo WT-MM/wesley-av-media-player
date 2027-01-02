@@ -50,6 +50,8 @@ Film film(const std::string& name) {
   film.known = local && film.entries == 1 && roll(4) != 0;
   film.captions = roll(4) == 0;
   film.silent_picture = roll(4) == 0 ? 7 : 0;
+  const auto claim = roll(6);
+  film.claims = claim == 0 ? film.duration - 3 : claim == 1 ? film.duration + 40 : film.duration;
   if (!film.audio.empty() && roll(3) == 0) film.more_audio.push_back({7, false, rank("de"), "de"});
   if (roll(3) == 0) film.more_text.push_back({{Origin::File, 40, ""}, false, false, false, true, rank("de"), "de"});
   return film;
@@ -99,7 +101,7 @@ void World::retire() {
   lanes_[kEngine].clear();
   if (now->up) {
     say(kStale, event::At{now->number, now->position + 0.777, 0});
-    if (random(3) == 0) say(kStale, event::Ended{now->number});
+    if (random(3) == 0) say(kStale, event::Ended{now->number, now->position});
   }
   if (random(3) == 0) say(kStale, event::Failed{now->number, "late"});
   now.reset();
@@ -114,8 +116,10 @@ void World::begin(std::uint32_t entry, double at) {
   now->ended = false;
   now->position = now->shown = duration > 0 ? std::min(at, duration) : at;
   Facts& facts = now->facts;
-  facts.duration = duration;
-  facts.last = duration > 0 && random(2) == 0 ? duration - 0.1 : 0;
+  // mpv estimates, and may find out while it plays.
+  now->length = duration;
+  facts.duration = duration > 0 && facts.engine == Engine::Mpv && at < duration ? std::max(film.claims, now->position) : duration;
+  facts.last = duration > 0 && facts.duration == duration && random(2) == 0 ? duration - 0.1 : 0;
   facts.width = 1920;
   facts.height = 1080;
   facts.stored_width = facts.engine == Engine::Native ? 1440 : 0;
@@ -165,20 +169,21 @@ void World::take(const Effects& effects) {
         }
         if constexpr (std::is_same_v<E, effect::Seek>) {
           if (chance(8)) return say(kEngine, event::SeekFailed{each.session, each.seek});
-          const double duration = now->facts.duration;
+          const double duration = now->length;
           now->position = now->shown = duration > 0 ? std::min(each.to, duration) : each.to;
           now->ended = false;
           say(kEngine, event::SeekDone{each.session, each.seek, now->position});
         }
         if constexpr (std::is_same_v<E, effect::Step>) {
-          const double duration = now->facts.duration;
+          const double duration = now->length;
           now->position = now->shown = std::clamp(now->position + 0.04 * each.direction, 0.0, duration > 0 ? duration : now->position + 1);
+          if (now->position > now->facts.duration) knows();
           now->ended = false;
           say(kEngine, event::SeekDone{each.session, each.seek, now->position});
         }
         if constexpr (std::is_same_v<E, effect::Preview>) {
           if (now->facts.live) {  // mpv draws by going there
-            now->position = now->shown = now->facts.duration > 0 ? std::min(each.to, now->facts.duration) : each.to;
+            now->position = now->shown = now->length > 0 ? std::min(each.to, now->length) : each.to;
             now->ended = false;
             say(kEngine, event::At{each.session, now->position, 0});
           }
@@ -237,10 +242,16 @@ void World::take(const Effects& effects) {
   }
 }
 
+// How long the film really is.
+void World::knows() {
+  if (now->facts.duration != now->length) say(kEngine, event::Length{now->number, now->facts.duration = now->length});
+}
+
 void World::play(double seconds) {
   if (!now || !now->up || now->ended || now->settings.paused) return;
-  const double duration = now->facts.duration;
+  const double duration = now->length;
   now->position += seconds * now->settings.rate;
+  if (now->facts.duration != duration && (now->position > now->facts.duration || random(8) == 0)) knows();
   const bool over = duration > 0 && now->position >= duration;
   if (over) now->position = duration;
   // Positions come with pictures; after the last one only the end is told.
@@ -252,7 +263,7 @@ void World::play(double seconds) {
   if (now->facts.repeats && now->settings.repeat) { now->position = now->shown = 0; return say(kEngine, event::At{now->number, 0, 0.04}); }
   now->ended = true;
   now->shown = duration;
-  say(kEngine, event::Ended{now->number});
+  say(kEngine, event::Ended{now->number, now->position});
 }
 
 void World::takeOver() {

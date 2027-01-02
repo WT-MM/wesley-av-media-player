@@ -404,6 +404,13 @@ struct Step {
   }
   void on(const event::Listed& e) { if (current(e.session)) may = kAudio | kText | kChapters | kPhase | kLanguage; }
   void on(const event::AudioIs& e) { if (current(e.session) && told->opened) { may = kAudio | kLanguage; need(is()->audio == e.id, "43c: shows another audio track than plays"); } }
+  void on(const event::Length& e) {
+    if (!current(e.session) || !told->opened || !std::isfinite(e.duration)) return;
+    may = kFacts | kEdit | kPosition;
+    need(is()->position == (is()->duration > 0 ? std::min(was()->position, is()->duration) : was()->position), "20: a new duration moves it, or leaves it outside");
+    need(std::all_of(said.begin(), said.end(), [](const Effect& each) { return std::holds_alternative<effect::Preview>(each.value); }), "20: a new duration does something");
+    need(is()->duration == std::max(e.duration, 0.0), "20: the duration is not the one reported");
+  }
   void on(const event::SawCaptions& e) { if (current(e.session)) may = kText; }
   void on(const event::At& e) {
     if (!current(e.session) || !told->opened || !std::isfinite(e.seconds)) return;

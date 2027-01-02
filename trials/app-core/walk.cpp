@@ -466,7 +466,7 @@ void Run::perform(const Act& act) {
       const double none[] = {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), -1e300, 1e300};
       const double odd = none[a % 4];
       const Event strange[] = {event::Seek{odd}, event::Drag{odd}, event::Volume{odd}, event::Rate{odd}, event::At{a % 5, none[a % 2], odd}, event::SeekDone{a % 5, a % 7, world.now ? world.now->position : 3},
-                               event::PreviewDone{a % 5, a % 7}, event::Ended{world.now && world.now->number == a % 5 ? 1000000 + a : a % 5}, event::Tracks{"/gone.mkv", true, {}, {}, {1, 2}}, event::Folder{"/gone", {"/gone/x"}},
+                               event::PreviewDone{a % 5, a % 7}, event::Ended{world.now && world.now->number == a % 5 ? 1000000 + a : a % 5, 3}, event::Tracks{"/gone.mkv", true, {}, {}, {1, 2}}, event::Folder{"/gone", {"/gone/x"}},
                                event::MadeTrack{a % 9, 3, "", "en", true}, event::JobEnded{a % 9, jobend::Cancelled{}}, event::Beside{"/gone.mkv", {{"/gone.srt", true}}},
                                event::LoopRange{odd, 3}, event::TextDelay{odd}, event::EditTo{odd}, event::Skip{odd}, event::LoopPoint{true, odd}};
       const Event& chosen = strange[a / 4 % std::size(strange)];

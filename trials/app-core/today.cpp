@@ -574,6 +574,7 @@ class Today {
   }
   void on(const event::Listed&) {}
   void on(const event::AudioIs&) {}
+  void on(const event::Length& e) { if (current(e.session)) player_.updateDuration(e.duration); }
   void on(const event::SawCaptions& e) { if (current(e.session) && !player_.subtitles_->hasClosedCaptionsSource()) player_.subtitles_->addClosedCaptionsSource(); }
   void on(const event::At& e) {
     if (!current(e.session) || !opened_ || !std::isfinite(e.seconds)) return;

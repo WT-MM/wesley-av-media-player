@@ -26,7 +26,7 @@
 > At{session:1,seconds:3.8,left:0.033333333333333215}
 > At{session:1,seconds:3.933333333333333,left:0.033333333333333215}
 > At{session:1,seconds:3.966666666666667,left:0.033333333333333215}
-> Ended{session:1}
+> Ended{session:1,at:3.966666666666667}
 = Apply{session:1,settings:{paused:true,volume:1,muted:false,rate:1,keep_pitch:true,audio:-,device:{id:0,pinned:false,name:"auto"},text:-,text_delay:0,audio_delay:0,picture:{turns:0,flip_h:false,flip_v:false,deinterlace:false},repeat:false}}
 > Seek{to:1}
 = Seek{session:1,seek:3,to:1}
@@ -77,7 +77,7 @@
 > At{session:5,seconds:3.8666666666666667,left:0.033333333333333215}
 > At{session:5,seconds:3.933333333333333,left:0.033333333333333215}
 > At{session:5,seconds:3.966666666666667,left:0.033333333333333215}
-> Ended{session:5}
+> Ended{session:5,at:3.966666666666667}
 = Apply{session:5,settings:{paused:true,volume:1,muted:false,rate:1,keep_pitch:true,audio:-,device:{id:0,pinned:false,name:"auto"},text:-,text_delay:0,audio_delay:0,picture:{turns:0,flip_h:false,flip_v:false,deinterlace:false},repeat:false}}
 > Seek{to:1}
 = Seek{session:5,seek:7,to:1}
@@ -131,7 +131,7 @@
 > At{session:10,seconds:3.8666666666666667,left:0.033333333333333215}
 > At{session:10,seconds:3.933333333333333,left:0.033333333333333215}
 > At{session:10,seconds:3.966666666666667,left:0.033333333333333215}
-> Ended{session:10}
+> Ended{session:10,at:3.966666666666667}
 = Apply{session:10,settings:{paused:true,volume:1,muted:false,rate:1,keep_pitch:true,audio:-,device:{id:0,pinned:false,name:"auto"},text:-,text_delay:0,audio_delay:0,picture:{turns:0,flip_h:false,flip_v:false,deinterlace:false},repeat:false}}
 > Seek{to:1}
 = Seek{session:10,seek:12,to:1}
@@ -185,7 +185,7 @@
 > At{session:15,seconds:3.8666666666666667,left:0.033333333333333215}
 > At{session:15,seconds:3.933333333333333,left:0.033333333333333215}
 > At{session:15,seconds:3.966666666666667,left:0.033333333333333215}
-> Ended{session:15}
+> Ended{session:15,at:3.966666666666667}
 = Apply{session:15,settings:{paused:true,volume:1,muted:false,rate:1,keep_pitch:true,audio:-,device:{id:0,pinned:false,name:"auto"},text:-,text_delay:0,audio_delay:0,picture:{turns:0,flip_h:false,flip_v:false,deinterlace:false},repeat:false}}
 > Seek{to:1}
 = Seek{session:15,seek:17,to:1}
@@ -239,7 +239,7 @@
 > At{session:20,seconds:3.8666666666666667,left:0.033333333333333215}
 > At{session:20,seconds:3.933333333333333,left:0.033333333333333215}
 > At{session:20,seconds:3.966666666666667,left:0.033333333333333215}
-> Ended{session:20}
+> Ended{session:20,at:3.966666666666667}
 = Apply{session:20,settings:{paused:true,volume:1,muted:false,rate:1,keep_pitch:true,audio:-,device:{id:0,pinned:false,name:"auto"},text:-,text_delay:0,audio_delay:0,picture:{turns:0,flip_h:false,flip_v:false,deinterlace:false},repeat:false}}
 > Seek{to:1}
 = Seek{session:20,seek:22,to:1}
@@ -292,7 +292,7 @@
 > At{session:25,seconds:3.8666666666666667,left:0.033333333333333215}
 > At{session:25,seconds:3.933333333333333,left:0.033333333333333215}
 > At{session:25,seconds:3.966666666666667,left:0.033333333333333215}
-> Ended{session:25}
+> Ended{session:25,at:3.966666666666667}
 = Apply{session:25,settings:{paused:true,volume:1,muted:false,rate:1,keep_pitch:true,audio:-,device:{id:0,pinned:false,name:"auto"},text:-,text_delay:0,audio_delay:0,picture:{turns:0,flip_h:false,flip_v:false,deinterlace:false},repeat:false}}
 > Seek{to:1}
 = Seek{session:25,seek:27,to:1}

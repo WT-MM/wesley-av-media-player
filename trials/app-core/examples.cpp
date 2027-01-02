@@ -93,7 +93,7 @@ struct Scene {
   }
   void at(double seconds, double left = 0) { (*this)(event::At{session(), seconds, left}); }
   void done(double seconds) { (*this)(event::SeekDone{session(), seek(), seconds}); }
-  void ended() { (*this)(event::Ended{session()}); }
+  void ended(double at = 100) { (*this)(event::Ended{session(), at}); }
   // Plays a film of 100 s, at 30 s unless told otherwise.
   void play(double here = 30, bool live = false) {
     open();
@@ -141,7 +141,7 @@ const std::vector<Example>& all() {
       {"1", "the same name again is a new file", [](Scene& s) { s.play(); s(event::Pause{}); s(event::EditFrom{10}); s.open(); s.here(0); s.need(s.plays() && s.file().edit_from == 0, "something of the old file is left"); s.need(s.said<effect::OpenSession>(), "no session"); }},
       {"1", "the same name again: rotation, delay and loop start fresh", [](Scene& s) { s.play(); s(event::Turn{1}); s(event::TextDelay{2}); s(event::LoopRange{10, 20}); s.open(); s.need(s.file().picture.turns == 0 && s.file().text_delay == 0 && std::holds_alternative<loop::None>(s.file().loop.value), "they are left"); }, "FreshFile",
        [](Scene& s) { s.play(); s(event::Turn{1}); s(event::TextDelay{2}); s.open(); s.need(s.file().picture.turns == 0 && s.file().text_delay == 2, "the rotation is left, or the delay is gone"); }},
-      {"2", "reports of an old session are dropped", [](Scene& s) { s.play(); const auto old = s.session(); s.open("/v/other.mkv"); s.opened(50); s(event::At{old, 44, 0}); s.here(0); s(event::Ended{old}); s.need(s.file().playing, "it ends"); s(event::Failed{old, "x"}); s.need(s.core.view().file.has_value(), "it fails"); }},
+      {"2", "reports of an old session are dropped", [](Scene& s) { s.play(); const auto old = s.session(); s.open("/v/other.mkv"); s.opened(50); s(event::At{old, 44, 0}); s.here(0); s(event::Ended{old, 44}); s.need(s.file().playing, "it ends"); s(event::Failed{old, "x"}); s.need(s.core.view().file.has_value(), "it fails"); }},
       {"3", "opens where it was left", [](Scene& s) { s.open(kFilm, {}, 40); s.need(s.said<effect::OpenSession>()->at == 40, "it opens elsewhere"); s.here(40); s.opened(); s.stays(); s.need(s.told<message::Resumed>() && s.told<message::Resumed>()->seconds == 40, "it does not tell"); }, "ResumeOpens",
        [](Scene& s) { s.open(kFilm, {}, 40); s.need(s.said<effect::OpenSession>()->at == 0, "it opens there"); s.opened(); s.at(0.1); s.sought(40); }},
       {"3", "a place in the first 5 s is none", [](Scene& s) { s.open(kFilm, {}, 4.9); s.need(s.said<effect::OpenSession>() && s.said<effect::OpenSession>()->at == 0, "it opens there"); s.opened(); s.need(!s.told<message::Resumed>(), "it tells"); }},
@@ -214,6 +214,9 @@ const std::vector<Example>& all() {
       {"26", "the chapter before", [](Scene& s) { s.play(23); s(event::PreviousChapter{}); s.sought(20); s.done(20); s.at(21.9); s(event::PreviousChapter{}); s.sought(0); s(event::PreviousChapter{}); s.sought(0); }},
 
       // --- The end, and loops
+      {"20", "a duration that was wrong", [](Scene& s) { s.play(30, true); s(event::Length{s.session(), 120}); s.need(s.file().duration == 120, "not taken"); s.here(30); s.quiet(); s(event::Seek{110}); s.sought(110); s.done(110); s(event::Seek{30}); s.done(30); s(event::Drag{100}); s(event::Length{s.session(), 90}); s.here(90); s(event::DragEnd{}); s.here(30); s.need(s.file().playing && !s.file().ended, "a shorter file is not an end"); s(event::Length{s.session() - 1, 50}); s(event::Length{s.session(), std::numeric_limits<double>::quiet_NaN()}); s.need(s.file().duration == 90, "a length of another session, or none"); }, "elsewhere", [](Scene&) {}},
+      {"20", "a file that ends long before its duration", [](Scene& s) { s.play(6, true); s.ended(6.04); s.need(s.file().ended, "it has not ended"); s.here(6.04); s(event::Checkpoint{}); s.need(s.said<effect::SavePosition>() && !s.said<effect::SavePosition>()->seconds, "it is remembered at its end"); s(event::Play{}); s.sought(0); }, "elsewhere", [](Scene&) {}},
+      {"31", "a loop to the end, in a file that ends before its duration", [](Scene& s) { s.play(50, true); s(event::LoopRange{50, 100}); s.at(96); s.ended(96.5); s.sought(50); }, "elsewhere", [](Scene&) {}},
       {"27", "the end", [](Scene& s) { s.play(); s.at(100); s.ended(); s.need(s.file().ended && !s.file().playing && s.settings().paused, "it has not ended"); s.stays(); }},
       {"27", "the picture ends before the sound", [](Scene& s) { s.play(); s.at(88); s.ended(); s.here(100); s.need(s.file().ended, "it has not ended"); }},
       {"56", "a file that has ended is finished, wherever its last picture was", [](Scene& s) { s.play(); s.at(88); s.ended(); s(event::Checkpoint{}); s.need(s.said<effect::SavePosition>() && !s.said<effect::SavePosition>()->seconds, "it is remembered at its last picture"); }},

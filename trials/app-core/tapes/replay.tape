@@ -26,7 +26,7 @@
 > Skip{by:999}
 = Seek{session:1,seek:2,to:2e+01}
 > SeekDone{session:1,seek:2,seconds:19.984375}
-> Ended{session:1}
+> Ended{session:1,at:1.6270666666666667}
 > Play
 = Seek{session:1,seek:3,to:0}
 = Apply{session:1,settings:{paused:false,volume:1,muted:false,rate:1,keep_pitch:true,audio:-,device:{id:0,pinned:false,name:"auto"},text:-,text_delay:0,audio_delay:0,picture:{turns:0,flip_h:false,flip_v:false,deinterlace:false},repeat:false}}

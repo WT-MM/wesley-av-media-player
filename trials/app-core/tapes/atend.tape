@@ -27,7 +27,7 @@
 > At{session:1,seconds:3.7333333333333334,left:0.033333333333333215}
 > At{session:1,seconds:3.933333333333333,left:0.033333333333333215}
 > At{session:1,seconds:3.966666666666667,left:0.033333333333333215}
-> Ended{session:1}
+> Ended{session:1,at:3.966666666666667}
 = Apply{session:1,settings:{paused:true,volume:1,muted:false,rate:1,keep_pitch:true,audio:-,device:{id:0,pinned:false,name:"auto"},text:-,text_delay:0,audio_delay:0,picture:{turns:0,flip_h:false,flip_v:false,deinterlace:false},repeat:false}}
 > Toggle
 = Seek{session:1,seek:2,to:0}
