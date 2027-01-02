@@ -139,3 +139,11 @@ trials/app-core/measure/measure.py <folder> blood=trials/app-core/blood cpp=tria
 #   memory: measure/memory.cpp, 200 cores in step, footprint of the process / 200: memory <core.dylib> cores=200 length=3000 seed=1
 #   size:   size -m <core.dylib>, section __text; strip -x
 ```
+
+## Where it stands: 68818e9e
+
+Both versions: 197 scenes, 16 recordings of the app, every order of events in the small world (39,002 states). In step with
+each other: 1,000,000 walks of 90 steps and 400 of 3,000, 98.8 million events, no rule broken, no difference. C++: 116 breaks
+on purpose, all noticed by scenes and walks; ASan and UBSan quiet on the scenes and the walks they were given. Not compiled
+with GCC or MSYS2: neither is on this Mac; Apple clang 21 and Homebrew's clang 21 with -Weverything have nothing to say but
+about style.

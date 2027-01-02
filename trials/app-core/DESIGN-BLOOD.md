@@ -80,12 +80,19 @@ Twice the same lesson: what depends on two reports does not belong to either. It
 
 ## What a reader has to hold in mind
 
-1,369 lines without comments, seam and schema; 28 types, 176 functions, most of them one line. Largest: `File.on`, 89
-lines, a table with one row for each of 37 commands about a file. Then `Window.on` (20 rows), `hears` (9 reports), `on`
-(9: what fills or empties the window, and jobs). A row that needs a third line of thought has a function beside its type.
+| count_lines.py, without seam and schema | Blood | C++ |
+|---|---|---|
+| lines; tokens | 1,117; 19,558 | 1,435; 17,962, and `PlayQueue`, which the app has (174; 2,118) |
+| types; functions | 28; 179 | 26; 174 |
+| over 40 lines | `File.on` 90, `on` 58, `Window.on` 43 | `others` 81, `commands` 65, `view` 44 |
+
+Blood is counted as written, with lines up to 170 wide, C++ laid out at 80: lines do not compare, tokens do. The large
+functions are tables, a row for an event; a row that needs a third line of thought has a function beside its type.
+
+The same table holds for the C++, but for what LOG.md says under "The price of the step back".
 
 | Held by | Rules |
 |---|---|
 | a type (14) | 1, 7, 8, 9, 10, 12, 14, 16, 17, 33, 56, 60, 61, 65 |
-| one function (45) | 2 `is_late`; 3, 5, 6 `settle`, `open`; 4, 25 `opened`; 13, 32 `wanted`; 15 `is_at_end`; 18, 20 `here`; 21 `step`; 22 `preview_due`; 23 `drag_end`; 24 `set_off`; 26 `go_chapter`; 27 `ended`; 28 to 31 `Looping`, `set_loop`; 34, 35 `Window.on`; 36 `open_file`; 37 `lists`; 38 `text_tracks`; 39 `automatic_text`; 40 `weigh_audio`; 41 `text`, `audio_wish`; 42 `toggled`; 44, 47, 48 `Queue`; 46 `waits`; 49, 52 `Queue.open`; 53 `conclude`; 54 `put_back`; 55 `stored`; 57 `turn`; 58 `edit_*`; 59 `may_export`; 63 `may_translate`; 66 `caption_language`; 67 `is_late` |
+| one function (46) | 2 `is_late`; 3, 5, 6 `settle`, `open`; 4, 25 `opened`; 13, 32 `wanted`; 15 `is_at_end`; 18, 20 `here`; 21 `step`; 22 `preview_due`; 23 `drag_end`; 24 `set_off`; 26 `go_chapter`; 27 `count_end`; 28 to 31 `Looping`, `set_loop`; 34, 35 `Window.on`; 36 `open_file`; 37 `lists`; 38 `text_tracks`; 39 `automatic_text`; 40 `weigh_audio`; 41 `text`, `audio_wish`; 42 `toggled`; 44, 47, 48 `Queue`; 46 `waits`; 49, 52 `Queue.open`; 53 `conclude`; 54 `put_back`; 55 `stored`; 57 `turn`; 58 `edit_*`; 59 `may_export`; 63 `may_translate`; 66 `caption_language`; 67 `is_late`; 68 `count_end` |
 | several functions, so only a test holds them together (8) | 11 a job that goes on; 19 `heard` is written by every report; 43 a to f; 45, 50 folders are dropped in three places; 51 "by hand" is set in six; 62 the offer is made in one place and withdrawn in another; 64 |
