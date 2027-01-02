@@ -243,27 +243,33 @@ elif case == 'cutoff':
     clips = root / 'cutoff'
     shutil.rmtree(clips, ignore_errors=True)
     clips.mkdir()
-    whole = clips / 'whole.ts'
-    subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=8',
-                    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=8', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30',
-                    '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(whole)], check=True, timeout=60)
-    data = whole.read_bytes()
-    packets = [data[i:i + 188] for i in range(0, len(data), 188)]
-    sound = [i for i, p in enumerate(packets) if (p[1] & 31) << 8 | p[2] == 257]
-    starts = [i for i in sound if packets[i][1] & 64]
+    def recording(name, sound):
+        path = clips / name
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=8',
+                        '-f', 'lavfi', '-i', f'anullsrc=r=48000:cl=stereo:d={sound}', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30',
+                        '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(path)], check=True, timeout=60)
+        data = path.read_bytes()
+        packets = [data[i:i + 188] for i in range(0, len(data), 188)]
+        # Where each PES of sound begins.
+        return path, data, [i for i, p in enumerate(packets) if (p[1] & 31) << 8 | p[2] == 257 and p[1] & 64]
+    whole, data, starts = recording('whole.ts', 8)
     # Behind the first packet of a sound PES, in the middle of it, anywhere.
     cuts = {'first': (starts[len(starts) // 2] + 1) * 188, 'middle': (starts[len(starts) * 2 // 3] + 3) * 188 + 77, 'any': len(data) * 7 // 10 + 5}
-    lengths = {}
+    pieces = {name: data[:size] for name, size in cuts.items()}
+    # And of a recording whose sound ends two seconds before its picture: in the
+    # last of the sound, and in the silence after it.
+    _, brief, ends = recording('brief.ts', 6)
+    pieces |= {'last-sound': brief[:(ends[-1] + 1) * 188], 'silence': brief[:len(brief) * 9 // 10 + 5]}
     script = 'atend:0@1,'
-    for name, size in cuts.items():
+    for name, piece in pieces.items():
         (clips / name).mkdir()
-        (clips / name / 'a.ts').write_bytes(data[:size])
+        (clips / name / 'a.ts').write_bytes(piece)
         shutil.copyfile(whole, clips / name / 'b.ts')
-        script += f'load:0:{clips / name / "a.ts"}@1,await:0:settled@1,report@1,gototime:0:3@200,play:0@1,report@4500,'
+        script += f'load:0:{clips / name / "a.ts"}@1,await:0:settled@1,report@1,gototime:0:{6.3 if name == "silence" else 3}@200,play:0@1,report@4500,'
     _, reports, samples = run(f'{case}-stop', whole, 'await:0:settled@1,' + script + 'quit@1', ms=60000)
     rows = windows(reports)
     check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), 'plays on the native route')
-    for (name, _), before, after in zip(cuts.items(), rows[::2], rows[1::2]):
+    for name, before, after in zip(pieces, rows[::2], rows[1::2]):
         check(after['source'] == 'a.ts' and after['playing'] == 0 and after['pos'] > before['dur'] - 0.2,
               f"{name}: stops at its end: {after['pos']:.2f} of {before['dur']:.2f}, playing {after['playing']}")
     first = clips / 'first' / 'a.ts'
