@@ -171,8 +171,8 @@ auto WindowCore::others(News& news) {
         news.say(effect::AskWhere{true});
       },
       [&](const event::AskedNowhere&) { asked_ = {}; },
-      [&](const event::ExportTo& e) { exportTo(e.path, news); },
-      [&](const event::CaptionsTo& e) { captionsTo(e.path, news); },
+      [&](const event::ExportTo& e) { if (const auto order = takeAsked<ExportOrder>(news)) startExport(*order, e.path, news); },
+      [&](const event::CaptionsTo& e) { if (const auto order = takeAsked<CaptionOrder>(news)) startCaptions(*order, e.path, news); },
       [&](const event::Translate& e) { if (file_) translate(*file_, e.to, news); else refuse(news, why::NoFile{}); },
       [&](const event::CancelJob&) { if (job_) news.say(effect::CancelJob{job_->number}); },
       [&](const event::MadeTrack& e) { made(e); },
@@ -272,18 +272,21 @@ void WindowCore::chooseText(File& file, const std::optional<TrackKey>& key) {
 
 // --- Jobs
 
-void WindowCore::exportTo(const std::string& path, News& news) {
-  if (!std::holds_alternative<ExportOrder>(asked_)) return;
-  const ExportOrder order = std::get<ExportOrder>(std::exchange(asked_, {}));
-  if (job_) return refuse(news, why::Busy{});
+// The order that the panel was opened for, once; none if that was for something else.
+template <class Order> std::optional<Order> WindowCore::takeAsked(News& news) {
+  if (!std::holds_alternative<Order>(asked_)) return std::nullopt;
+  Order order = std::get<Order>(std::exchange(asked_, {}));
+  if (!job_) return order;
+  refuse(news, why::Busy{});
+  return std::nullopt;
+}
+
+void WindowCore::startExport(const ExportOrder& order, const std::string& path, News& news) {
   job_.put({numbers_.next(), order.source.name, JobKind::Export, std::nullopt, {}});
   news.say(effect::StartExport{job_->number, order, path});
 }
 
-void WindowCore::captionsTo(const std::string& path, News& news) {
-  if (!std::holds_alternative<CaptionOrder>(asked_)) return;
-  const CaptionOrder order = std::get<CaptionOrder>(std::exchange(asked_, {}));
-  if (job_) return refuse(news, why::Busy{});
+void WindowCore::startCaptions(const CaptionOrder& order, const std::string& path, News& news) {
   const std::uint64_t track = numbers_.next();
   std::optional<std::uint64_t> translated;
   std::vector<Promise> makes{{track}};
@@ -295,8 +298,8 @@ void WindowCore::captionsTo(const std::string& path, News& news) {
   news.say(effect::StartCaptions{job_->number, track, translated, order, path});
 }
 
-// Rule 63, in its order.
-std::optional<Why> WindowCore::translateObstacle(const File& file, const std::string& to) const {
+// The track that is shown, or why it cannot be translated: rule 63, in its order.
+std::variant<Why, TextTrack> WindowCore::translatable(const File& file, const std::string& to) const {
   if (!prefs_.translates) return why::NoTranslator{};
   const auto key = shown(file);
   if (!key) return why::NoText{};
@@ -306,19 +309,18 @@ std::optional<Why> WindowCore::translateObstacle(const File& file, const std::st
   if (key->origin == Origin::Captions) return why::LiveCaptions{};
   if (job_) return why::Busy{};
   if (!to.empty() && track->language == to) return why::SameLanguage{};
-  return std::nullopt;
+  return *track;
 }
 
 void WindowCore::translate(File& file, const std::string& to, News& news) {
-  if (const auto obstacle = translateObstacle(file, to)) return refuse(news, *obstacle);
-  const TrackKey key = *shown(file);
+  const auto answer = translatable(file, to);
+  if (const Why* obstacle = std::get_if<Why>(&answer)) return refuse(news, *obstacle);
+  const TextTrack& track = std::get<TextTrack>(answer);
   for (const Added& each : file.tracks.kept.added)
-    if (each.of == key && each.language == to) return file.tracks.choose(TrackKey(each.key));
-  const auto all = file.tracks.text();
-  const auto track = std::find_if(all.begin(), all.end(), [&](const TextTrack& each) { return each.key == key; });
+    if (each.of == track.key && each.language == to) return file.tracks.choose(TrackKey(each.key));
   const std::uint64_t made = numbers_.next();
-  job_.put({numbers_.next(), file.source.name, JobKind::Translation, std::nullopt, {{made, key}}});
-  news.say(effect::StartTranslation{job_->number, made, {file.source, key, track->language, to}});
+  job_.put({numbers_.next(), file.source.name, JobKind::Translation, std::nullopt, {{made, track.key}}});
+  news.say(effect::StartTranslation{job_->number, made, {file.source, track.key, track.language, to}});
 }
 
 // A track appears or grows.
@@ -461,7 +463,8 @@ Shown WindowCore::view(const File& file) const {
   shown.obstacle = file.exportObstacle(format_);
   shown.caption_language = tracks.captionLanguage();
   if (heard != tracks.kept.heard.end()) shown.heard_language = heard->second;
-  shown.translate_obstacle = translateObstacle(file, prefs_.translate_to);
+  const auto translation = translatable(file, prefs_.translate_to);
+  if (const Why* obstacle = std::get_if<Why>(&translation)) shown.translate_obstacle = *obstacle;
   return shown;
 }
 

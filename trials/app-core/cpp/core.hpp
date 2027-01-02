@@ -61,10 +61,11 @@ class WindowCore {
   void chooseText(File& file, const std::optional<TrackKey>& key);
 
   [[nodiscard]] bool has(const Job& job) const { return file_ && file_->source.name == job.source; }
-  [[nodiscard]] std::optional<Why> translateObstacle(const File& file, const std::string& to) const;
+  template <class Order> [[nodiscard]] std::optional<Order> takeAsked(News& news);
+  void startExport(const ExportOrder& order, const std::string& path, News& news);
+  void startCaptions(const CaptionOrder& order, const std::string& path, News& news);
+  [[nodiscard]] std::variant<Why, TextTrack> translatable(const File& file, const std::string& to) const;
   void translate(File& file, const std::string& to, News& news);
-  void exportTo(const std::string& path, News& news);
-  void captionsTo(const std::string& path, News& news);
   void made(const event::MadeTrack& e);
   void jobEnded(const JobEnd& end, News& news);
 
