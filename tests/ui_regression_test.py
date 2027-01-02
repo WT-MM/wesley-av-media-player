@@ -190,6 +190,8 @@ elif case == 'midfail':
         name = f'{written.suffix[1:]}-grows'
         growing = root / f'growing{written.suffix}'
         growing.write_bytes(written.read_bytes())
+        # The thread must not look at the samples of an earlier run.
+        (root / f'{case}-{name}' / 'samples.jsonl').unlink(missing_ok=True)
         def grow():
             samples = root / f'{case}-{name}' / 'samples.jsonl'
             while not (samples.exists() and any(r.get('media_seconds') and r['media_seconds'] > 3
