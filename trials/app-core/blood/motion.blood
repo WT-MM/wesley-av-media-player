@@ -51,7 +51,7 @@ pub fn Numbers.next(mut n: Numbers) -> u64 {
 pub fn Motion.new(at: Place) -> Motion { Motion { play: .On, go: .None, drag: .None, heard: at, left: 0.0 } }
 
 /// Where playback is once no finger is on it.
-fn Motion.rest(m: Motion) -> Place { if m.go is .Some(go) { go.to } else { m.heard } }
+pub fn Motion.rest(m: Motion) -> Place { if m.go is .Some(go) { go.to } else { m.heard } }
 pub fn Motion.here(m: Motion) -> Place { if m.drag is .Some(drag) { drag.to } else { m.rest() } }
 
 /// Nothing is under way: what the engine says is where playback is.

@@ -3,12 +3,28 @@
 /// that come when they like, fail, or are lost when another engine takes over.
 namespace core
 
-@derive(Copy, Eq) priv enum Act { Toggle, SeekBack, SeekOn, Step, Drag, DragOn, LetGo, CallOff, Loop, Device, Run, Answer, Fail, TakeOver }
+@derive(Copy, Eq, Show) priv enum Act { Toggle, SeekBack, SeekOn, Step, Drag, DragOn, LetGo, CallOff, Loop, Device, Run, Answer, Fail, TakeOver }
 priv const ACTS: [Act; 14] = [.Toggle, .SeekBack, .SeekOn, .Step, .Drag, .DragOn, .LetGo, .CallOff, .Loop, .Device, .Run, .Answer, .Fail, .TakeOver]
 priv const LENGTH: f64 = 12.0
 
-/// An engine that answers late. It is where it was until it answers.
-priv struct Toy { session: u64, at: f64, paused: bool, device: u32, live: bool, up: bool, due: Vec<Event> }
+/// An engine that answers late, and a person. The engine is where it was until it answers.
+priv struct Toy {
+    session: u64
+    at: f64
+    paused: bool
+    device: u32
+    live: bool
+    up: bool
+    due: Vec<Event>
+    /// The last move that it was given.
+    newest: u64
+    /// The person's finger is on the slider; the place asked for last, until that is answered;
+    /// and the device that was chosen.
+    finger: bool
+    aim: Option<f64>
+    chosen: u32
+    wrong: str
+}
 
 priv fn facts(live: bool) -> Facts {
     Facts {
@@ -22,11 +38,16 @@ priv fn Toy.hear(mut t: Toy, e: Effect) {
         .StopSession => { t.up = false }
         .OpenSession { session, at, settings, .. } => {
             // What the old session had to say is dropped by its number; the walks see to that.
-            t = Toy { session, at, paused: settings.paused, device: settings.device.id, live: false, up: false, due: [] }
+            t = Toy { session, at, paused: settings.paused, device: settings.device.id, live: false, up: false, due: [], newest: 0, ..t }
             t.opens()
         }
-        .Seek { session, seek, to } => t.due.push(.SeekDone { session, seek, seconds: to })
+        .Seek { session, seek, to } => {
+            t.newest = seek
+            t.due.push(.SeekDone { session, seek, seconds: to })
+        }
         .Step { session, seek, .. } => {
+            t.newest = seek
+            t.finger = false
             let from = t.at
             for d in t.due { if d is .SeekDone { seconds, .. } { from = seconds } }
             // Forth and back, so that there are few places.
@@ -47,33 +68,59 @@ priv struct Node { way: Vec<Act>, print: Vec<u8>, acts: Vec<Act>, wrong: str }
 impl Eq for Node { fn eq(a: Self, b: Self) -> bool { a.print == b.print } }
 impl Hash for Node { fn hash(n: Self) -> u64 { n.print.hash() } }
 
+/// The answer that the newest move gets, whatever it says, ends the wait for its place.
+priv fn Toy.answers(mut t: Toy, seek: u64) { if seek == t.newest { t.aim = .None } }
+priv fn Toy.wants(mut t: Toy, to: f64) -> f64 {
+    t.finger = false
+    t.aim = .Some(to)
+    to
+}
+
 /// What the world makes of an act. None: it cannot happen now.
 priv fn event(a: Act, mut t: Toy) -> Option<Event> {
     let free = t.due.len() < 2
     match a {
         .Toggle => .Some(.Toggle)
-        .SeekBack if free => .Some(.Seek(0.0))
-        .SeekOn if free => .Some(.Seek(6.0))
+        .SeekBack if free => .Some(.Seek(t.wants(0.0)))
+        .SeekOn if free => .Some(.Seek(t.wants(6.0)))
         .Step if free => .Some(.Step(1))
-        .Drag => .Some(.Drag(0.0))
-        .DragOn => .Some(.Drag(6.0))
-        .LetGo if free => .Some(.DragEnd(.Some(6.0)))
-        .CallOff => .Some(.DragEnd(.None))
+        .Drag | .DragOn => {
+            t.finger = true
+            .Some(.Drag(if a is .Drag { 0.0 } else { 6.0 }))
+        }
+        .LetGo if free && t.finger => .Some(.DragEnd(.Some(t.wants(6.0))))
+        .CallOff if t.finger => {
+            t.finger = false
+            .Some(.DragEnd(.None))
+        }
         .Loop => .Some(.LoopKey)
-        .Device => .Some(.Device(Device { id: 1 - t.device, pinned: true, name: "" }))
+        .Device => {
+            t.chosen = 1 - t.chosen
+            .Some(.Device(Device { id: t.chosen, pinned: true, name: "" }))
+        }
         .Run if t.up && !t.paused && free && t.at < LENGTH => {
             t.at = (t.at + 6.0).min(LENGTH)
+            if t.at == LENGTH { t.due.push(.Ended(t.session)) }
             .Some(.At { session: t.session, seconds: t.at, left: 0.0 })
         }
         .Answer if t.due.len() > 0 => {
             let e = t.due.remove(0) catch { _ => { return .None } }
-            if e is .Opened { .. } { t.up = true }
-            if e is .SeekDone { seconds, .. } { t.at = seconds }
+            if e is .Opened { at, .. } {
+                t.up = true
+                if t.aim == .Some(at) { t.aim = .None }
+            }
+            if e is .SeekDone { seconds, seek, .. } {
+                t.at = seconds
+                t.answers(seek)
+            }
             .Some(e)
         }
         .Fail if t.due.len() > 0 && t.due[0] is .SeekDone { .. } => {
             let e = t.due.remove(0) catch { _ => { return .None } }
-            if e is .SeekDone { session, seek, .. } { .Some(.SeekFailed { session, seek }) } else { .None }
+            if e is .SeekDone { session, seek, .. } {
+                t.answers(seek)
+                .Some(.SeekFailed { session, seek })
+            } else { .None }
         }
         .TakeOver if t.up && !t.live => {
             t.live = true
@@ -86,14 +133,28 @@ priv fn event(a: Act, mut t: Toy) -> Option<Event> {
 
 priv fn tell(move c: Core, move e: Event, mut t: Toy) -> Core {
     let said: Vec<Effect> = []
+    let takes_over = e is .Opened { .. } && t.live
+    // The core may go somewhere by itself: into a loop, or back to the start.
+    let by_itself = e is .LoopKey | .Toggle | .At { .. } | .Ended(_)
+    if by_itself && !t.up {
+        // Then it says so only later, and here it is not known where to.
+        t.aim = .None
+        if e is .Toggle && c.file is .Some(f) && f.motion.play is .Over(_) { t.finger = false }
+    }
+    let guess = e is .LoopKey && !t.up
     let after = c.update(move e, mut said)
-    for each in said { t.hear(each) }
+    if guess && after.file is .Some(f) { t.finger = f.motion.drag.is_some() }
+    for each in said {
+        if by_itself && each is .Seek { to, .. } { let _ = t.wants(to) }
+        t.hear(each)
+        if takes_over && each is .Step { .. } { t.wrong = "a step begins where the other engine is" }
+    }
     after
 }
 
 /// Plays a way from the start.
 priv fn follow(way: Vec<Act>) -> Option<Node> {
-    let t = Toy { session: 0, at: 0.0, paused: true, device: 0, live: false, up: false, due: [] }
+    let t = Toy { session: 0, at: 0.0, paused: true, device: 0, live: false, up: false, due: [], newest: 0, finger: false, aim: .None, chosen: 0, wrong: "" }
     let c = Core.new()
     c = tell(move c, .Open { source: Source { name: "a", local: false, folder: false }, memory: .None, resume: 0.0, text: [] }, mut t)
     let possible = true
@@ -102,7 +163,7 @@ priv fn follow(way: Vec<Act>) -> Option<Node> {
     }
     let node = Node { way: way.clone(), print: print(c, t), acts: [], wrong: wrong(c, t) }
     for a in ACTS {
-        let other = Toy { due: t.due.clone(), ..t }
+        let other = Toy { due: t.due.clone(), wrong: "", ..t }
         if event(a, mut other).is_some() { node.acts.push(a) }
     }
     c.end()
@@ -131,10 +192,14 @@ priv fn print(c: Core, t: Toy) -> Vec<u8> {
     t.live.pack(mut out)
     t.up.pack(mut out)
     t.device.pack(mut out)
+    t.finger.pack(mut out)
+    t.aim.pack(mut out)
+    t.chosen.pack(mut out)
     for e in t.due {
         let (kind, seconds, newest): (u64, f64, bool) = match e {
             .SeekDone { seek, seconds, .. } => (1, seconds, seek == live.seek)
             .PreviewDone { seek, .. } => (2, 0.0, live.preview == .Some(seek))
+            .Ended(_) => (4, 0.0, true)
             _ => (3, 0.0, true)
         }
         kind.pack(mut out)
@@ -147,14 +212,17 @@ priv fn print(c: Core, t: Toy) -> Vec<u8> {
 /// What may never be, and what has to be once everything was answered.
 priv fn wrong(c: Core, t: Toy) -> str {
     let .Some(f) = c.file else { return "no file" }
-    let previews = t.due.filter({ e => e is .PreviewDone { .. } }).len()
-    if previews > 1 { return "two previews are out" }
-    if t.due.len() > 0 { return "" }
     let v = f.view(c.w, c.job)
+    if !t.wrong.is_empty() { return t.wrong.clone() }
+    if t.due.filter({ e => e is .PreviewDone { .. } }).len() > 1 { return "two previews are out" }
+    if f.motion.drag.is_some() != t.finger { return "the finger is elsewhere" }
+    if !t.finger && t.aim is .Some(aim) && v.position != aim { return "here is not the place that was asked for" }
+    if t.up && t.finger && !t.paused { return "it runs under the finger" }
+    if t.due.len() > 0 { return "" }
     if !(v.phase is .Ready) { return "opens for ever" }
-    if t.paused != (!v.playing || f.motion.drag.is_some()) { return "play and engine differ" }
-    if t.device != c.w.device.id { return "another device" }
-    if f.motion.drag.is_none() && v.position != t.at { return "here is not where the engine is" }
+    if t.paused != (!v.playing || t.finger) { return "play and engine differ" }
+    if t.device != t.chosen { return "another device" }
+    if !t.finger && v.position != t.at { return "here is not where the engine is" }
     if f.motion.go.is_some() { return "waits for an answer that never comes" }
     if f.motion.drag is .Some(d) && c.w.session is .Some(s) && s.live is .Some(live) && live.drag != d.wish { return "the newest picture was not asked for" }
     ""
@@ -173,14 +241,25 @@ impl verify.Model<Node, Act> for Playback {
         if !n.wrong.is_empty() { broken.push(verify.FailureId.invariant("playback", .Custom(n.wrong.clone()))) }
     }
 }
-impl verify.Named<Act> for Playback { fn action_name(_m: Self, a: Act) -> str { "${ACTS.find_index({ x => x == a }) ?? 99}" } }
+impl verify.Named<Act> for Playback { fn action_name(_m: Self, a: Act) -> str { "$a" } }
 
 priv fn explore(loops: bool, most: Option<u64>) -> verify.Proof<Act> {
     verify.spec<Playback, Node, Act>(Playback { loops }).try_explore(.{ name: "playback", max_states: most }).verdict
 }
 
+/// The way that leads to what is wrong, if anything is.
+priv fn way(proof: verify.Proof<Act>) -> str {
+    let said = ""
+    if proof is .Violated { witness: .Trace { steps, .. }, .. } {
+        said.push("broken after:")
+        for a in steps { said.push(" $a") }
+    }
+    said
+}
+
 test "whatever the order, the engine ends up where the window says" {
     let proof = explore(false, .None)
+    if proof is .Violated { .. } { std.test.fail_msg(way(proof)) }
     proof.assert_proved()
     // Not proved by standing still.
     assert proof is .Proved { stats: .Graph { states, .. } } && states > 10000
@@ -188,5 +267,6 @@ test "whatever the order, the engine ends up where the window says" {
 
 test "the same with loops, as far as it goes" {
     let proof = explore(true, .Some(300000))
+    if proof is .Violated { .. } { std.test.fail_msg(way(proof)) }
     assert proof is .Proved { .. } | .Bounded { .. }
 }
