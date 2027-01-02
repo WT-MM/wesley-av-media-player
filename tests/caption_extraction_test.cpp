@@ -204,7 +204,7 @@ void chosenAudioTrack(const Fixture &fixture) {
                     "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=4",
                     "-map", "0:a", "-map", "1:a", "-c:a", "aac"}, "tracks.mp4");
   auto request = fixture.request("tracks.mp4", "tracks.srt");
-  request.audio_track = 1;
+  request.audio_stream = "i:2"; // As the file numbers it.
   require(fixture.caption(request).succeeded(), "second audio track");
   expect(soundsAt(fixture, 2), "the chosen audio track is the one captioned");
 }

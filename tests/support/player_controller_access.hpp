@@ -50,6 +50,8 @@ class PlayerControllerTestAccess final {
   static void setActiveAudioTrack(PlayerController &controller, int track,
                                   const QString &language = {}) {
     controller.audio_tracks_.assign(static_cast<std::size_t>(track) + 1, {});
+    for (std::size_t i = 0; i < controller.audio_tracks_.size(); ++i)
+      controller.audio_tracks_[i].stream = "a:" + std::to_string(i);
     controller.audio_tracks_.back().language = language;
     controller.active_audio_track_ = track;
   }

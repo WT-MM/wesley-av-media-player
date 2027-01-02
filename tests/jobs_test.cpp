@@ -205,6 +205,10 @@ int main(int argc, char** argv) {
     expect(wam::buildExportProcess("ffmpeg", baseline).arguments ==
                expected_default,
            "the default preset's argv is as written here, element for element");
+    wam::EditOptions numbered = baseline;
+    numbered.audio_stream = "i:4353";
+    expect(contains(wam::buildExportProcess("ffmpeg", numbered), "0:i:4353?"),
+           "a re-encode takes the audio stream it is given, by FFmpeg's name");
 
 #ifdef __APPLE__
     // Runnable regression guard: neither macOS preference may request x264.
