@@ -3,7 +3,7 @@
 # which needs a clang that ships libFuzzer; tests/fuzz/build.sh configures one.
 
 set(WAM_FUZZ_TARGETS
-  fragmented_mp4 matroska mpegts matroska_subtitles mp4_subtitles ts_packet video_config
+  fragmented_mp4 flv_tags matroska mpegts matroska_subtitles mp4_subtitles ts_packet video_config
   audio_codecs captions text_subtitles pgs vobsub state_store chapters)
 if(APPLE)
   # sidecar_subtitles and track_inventory drive the app's own Qt-side code.

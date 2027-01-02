@@ -84,7 +84,7 @@ AbstractButton {
         }
     }
 
-    contentItem: Text {
+    contentItem: AppText {
         text: control.text
         color: control.textColor
         font.pixelSize: control.fontSize

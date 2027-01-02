@@ -512,10 +512,58 @@ void soundIsFound() {
   EXPECT(ask(Bytes(whole.begin(), whole.end() - 3)) == std::nullopt);
 }
 
+// The run table of an ordinary MP4's track: what is in it, and what is not one.
+void durationsAreRead() {
+  const auto runs = [](std::initializer_list<std::pair<std::uint32_t, std::uint32_t>> list) {
+    Bytes bytes = zeros(4) + number(list.size());
+    for (const auto& [count, duration] : list) bytes = bytes + number(count) + number(duration);
+    return box("stts", bytes);
+  };
+  const auto trak = [](std::uint32_t id, std::uint32_t scale, std::uint32_t samples, const Bytes& table) {
+    return box("trak", box("tkhd", zeros(12) + number(id) + zeros(64)) +
+                           box("mdia", box("mdhd", zeros(12) + number(scale) + zeros(8)) +
+                                           box("minf", box("stbl", table + box("stsz", zeros(8) + number(samples))))));
+  };
+  const auto read = [](const Bytes& bytes, std::uint32_t id, std::vector<std::uint32_t>& out, std::size_t memoryBytes = 64) {
+    Reader reader(bytes);
+    Bytes memory(memoryBytes);
+    fmp4::Window window(reader, memory);
+    fmp4::SampleDurations table;
+    auto status = fmp4::findSampleDurations(window, bytes.size(), id, table);
+    if (status != fmp4::Status::Ok) return status;
+    out = {table.timescale, table.samples};
+    for (std::uint32_t count = 0, duration = 0; (status = table.next(window, count, duration)) == fmp4::Status::Ok;) {
+      out.push_back(count);
+      out.push_back(duration);
+    }
+    return status;
+  };
+  const Bytes start = box("ftyp", text("isom") + zeros(4)) + box("mdat", zeros(3000));
+  const Bytes picture = trak(1, 600, 9, runs({{9, 20}}));
+  const auto movie = [&](const Bytes& more) { return start + box("moov", box("mvhd", zeros(100)) + picture + more); };
+  const Bytes sound = runs({{500'000, 1024}, {1, 1500}, {9, 1024}, {1, 77}});
+  std::vector<std::uint32_t> out;
+  using Words = std::vector<std::uint32_t>;
+  const Words want{48'000, 500'011, 500'000, 1024, 1, 1500, 9, 1024, 1, 77};
+  EXPECT(read(movie(trak(7, 48'000, 500'011, sound)), 7, out) == fmp4::Status::End && out == want);
+  EXPECT(read(movie(trak(7, 48'000, 500'011, sound)), 7, out, 24) == fmp4::Status::End && out == want);
+  EXPECT(read(movie(trak(7, 48'000, 500'011, sound)), 1, out) == fmp4::Status::End && out == (Words{600, 9, 9, 20}));
+  EXPECT(read(movie(trak(7, 48'000, 500'011, sound)), 2, out) == fmp4::Status::UnknownTrack);
+  EXPECT(read(movie(trak(7, 48'000, 9, sound + box("ctts", zeros(8)))), 7, out) == fmp4::Status::DecodeOrder);
+  EXPECT(read(movie(trak(7, 48'000, 0, runs({})) + box("mvex", zeros(8))), 7, out) == fmp4::Status::UnknownBox);
+  EXPECT(read(movie(trak(7, 0, 9, sound)), 7, out) == fmp4::Status::IncompleteTrack);
+  EXPECT(read(movie(trak(7, 48'000, 9, {})), 7, out) == fmp4::Status::IncompleteTrack);
+  EXPECT(read(movie(trak(7, 48'000, 9, sound + sound)), 7, out) == fmp4::Status::BadBox);
+  // More runs than the box has room for.
+  EXPECT(read(movie(trak(7, 48'000, 9, box("stts", zeros(4) + number(3) + zeros(16)))), 7, out) == fmp4::Status::BadBox);
+  EXPECT(read(start, 7, out) == fmp4::Status::IncompleteTrack);
+}
+
 }  // namespace
 
 int main() {
   soundIsFound();
+  durationsAreRead();
   everySampleAndEverySeek();
   costs();
   contiguousBytes();

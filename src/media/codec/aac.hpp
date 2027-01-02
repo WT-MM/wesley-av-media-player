@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -111,7 +112,10 @@ enum class AacSbrDetection : std::uint8_t { Absent, Present, Unavailable };
 using AacSbrDetector = AacSbrDetection (*)(
     std::span<const std::byte> audioSpecificConfig,
     std::span<const std::span<const std::byte>> accessUnits);
-void installAacSbrDetector(AacSbrDetector detector) noexcept;
+// What the detector needs loaded, held by the pointer. Loading it costs far
+// more than the decoding, so a check holds it from first unit to verdict.
+using AacSbrRuntime = std::shared_ptr<void> (*)();
+void installAacSbrDetector(AacSbrDetector detector, AacSbrRuntime runtime = nullptr) noexcept;
 
 // The two-byte AAC-LC AudioSpecificConfig for a core rate and channel count,
 // for routes whose container states only those (empty when neither a
@@ -119,7 +123,7 @@ void installAacSbrDetector(AacSbrDetector detector) noexcept;
 [[nodiscard]] std::optional<std::array<std::byte, 2>>
 aacLcAudioSpecificConfig(std::uint32_t sampleRate, std::uint32_t channels) noexcept;
 
-// Access units each route checks from the start of every generation.
+// Access units each route checks before it may trust a track.
 // Encoders that use SBR carry its payload in every access unit.
 inline constexpr std::size_t kAacSbrScanAccessUnits{4};
 // Implicit SBR doubles a core of at most 24 kHz to at most 48 kHz output;
@@ -142,13 +146,19 @@ public:
   [[nodiscard]] const char* add(std::span<const std::byte> accessUnit);
   // True until the verdict is final; callers skip reading units after that.
   [[nodiscard]] bool pending() const noexcept { return !decided_; }
+  // True once enough units were read and none was refused. That holds for the
+  // whole track, so a seek need not ask again. A check that a seek cut short,
+  // or that refused, has settled nothing.
+  [[nodiscard]] bool ruledOut() const noexcept { return decided_ && !refused_; }
 
 private:
   std::vector<std::byte> config_;
   std::vector<std::byte> units_;
   std::vector<std::size_t> unitEnds_;
+  std::shared_ptr<void> runtime_;
   std::uint32_t coreSampleRate_{0};
   bool decided_{true};
+  bool refused_{false};
 };
 
 [[nodiscard]] constexpr bool aacSbrSignaled(std::span<const std::byte> asc) noexcept {

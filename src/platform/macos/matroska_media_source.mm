@@ -32,8 +32,7 @@ using media::MediaTrackId;
 using media::matroska::MatroskaCompressedSample;
 using media::matroska::MatroskaGenerationPlan;
 
-constexpr std::size_t kMaximumLaceFrames{
-    media::matroska::ParseOptions::kHardMaximumLaceFrames};
+using media::matroska::kMaximumLaceFrames;
 
 // Exact: the lead converted into the presentation timestamp's own timescale,
 // rounded UP so the key never lands short of the reorder window, computed in
@@ -101,7 +100,9 @@ struct MatroskaMediaSource::Impl final
       assignError(error, "matroska sample refers to an unknown track");
       return std::nullopt;
     }
-    // Video timing is always nonnegative. Audio is not: Matroska stores an
+    // Video may lie before media time zero where a film was cut: what is left
+    // there of an open GOP is decoded if a later picture needs it, never shown.
+    // Audio may too: Matroska stores an
     // audio Block's timestamp on the codec grid and states CodecDelay
     // separately, so the leading access units of an Opus or AAC track
     // legitimately present before media time zero -- more than one of them
@@ -112,14 +113,14 @@ struct MatroskaMediaSource::Impl final
     // stateAudioWindow requires the first staged unit to BE it, and ordinal
     // continuity covers the rest.
     const bool negativeStartAllowed =
-        !video && audioDecodeStart.valid() && audioDecodeStart.value < 0;
+        video || (audioDecodeStart.valid() && audioDecodeStart.value < 0);
     if (!raw.presentationTime.valid() ||
         (raw.presentationTime.value < 0 && !negativeStartAllowed) ||
         (raw.duration.valid() && raw.duration.value < 0)) {
-      assignError(error, "matroska sample has no exact nonnegative timing");
+      assignError(error, "matroska sample has no exact timing");
       return std::nullopt;
     }
-    if (raw.presentationTime.value < 0 &&
+    if (!video && raw.presentationTime.value < 0 &&
         media::compareMediaTime(raw.presentationTime, audioDecodeStart) ==
             MediaTimeOrder::Less) {
       assignError(error,

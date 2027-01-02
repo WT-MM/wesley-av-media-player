@@ -373,7 +373,7 @@ Item {
             const said = (function texts(item) {
                 return Array.from(item.children).reduce((all, child) => all.concat(texts(child)), item.text ? [item.text] : []);
             })(prefs.contentItem).find(text => text.startsWith("Each file remembers"));
-            for (const kept of ["audio track", "subtitle choice", "subtitle delay", "loop", "volume", "speed"])
+            for (const kept of ["audio track", "subtitle choice", "subtitle delay", "loop", "volume", "speed", "rotated or flipped"])
                 verify(said.includes(kept), "does not mention its " + kept + ": " + said);
         }
     }

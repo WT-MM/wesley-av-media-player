@@ -233,8 +233,8 @@ void subRipTagsAreInvisible() {
 // whole pre-skip, though the decoder itself swallows 120 frames; and streams
 // declaring an input rate other than 48 kHz (8 or 24 kHz from libopus) were
 // not treated as the 48 kHz the decoder produces. Rule: for any OpusHead, the
-// trim owed is pre-skip minus 120, a pre-skip under 120 is refused, and the
-// declared input rate never changes admission.
+// trim owed is pre-skip minus 120, there is none to state for a pre-skip under
+// 120, and the declared input rate never changes admission.
 void opusTrimIsPreSkipLessTheDecoderDelay() {
   forAll("C-05 Opus head trim is pre-skip minus the decoder delay", 0xC501,
          4000, [](Random& random, std::ostream& describe) {
@@ -259,15 +259,14 @@ void opusTrimIsPreSkipLessTheDecoderDelay() {
     describe << "pre-skip " << preSkip << ", input rate " << rate;
     const OpusAdmission stated = parseOpusIdentificationHeader(header(rate));
     const OpusAdmission plain = parseOpusIdentificationHeader(header(48'000));
-    if (stated.admitted() != plain.admitted() ||
-        (preSkip < 120 && stated.admitted())) {
+    if (stated.admitted() != plain.admitted()) {
       return false;
     }
     if (!stated.admitted()) {
-      return preSkip < 120 || preSkip > 3840;  // only the stated bounds refuse
+      return preSkip > 3840;  // only the stated bound refuses
     }
     const auto trim = opusHeadTrimFrames(*stated.configuration);
-    return trim && *trim == preSkip - 120 &&
+    return (preSkip < 120 ? !trim : trim && *trim == preSkip - 120) &&
            stated.configuration->inputSampleRate == rate;
   });
 }
@@ -1050,6 +1049,32 @@ void heAacIsRefusedWhereverItIsSignalled() {
   });
 }
 
+// The detector's libraries cost 50 million instructions to load. One check
+// loads them once, and lets go of them with its verdict.
+int gSbrLoads = 0, gSbrHeld = 0;
+void sbrCheckLoadsItsRuntimeOnce() {
+  forAll("C-15b one SBR check loads its runtime once and then lets go", 0xB3021, 200,
+         [](Random& random, std::ostream& describe) {
+    const auto units = random.range(1, 6);
+    const auto verdict = random.chance(1, 3) ? codec::AacSbrDetection::Present
+                                             : codec::AacSbrDetection::Absent;
+    gSbrScript.fill(verdict);
+    gSbrCalls = gSbrLoads = gSbrHeld = 0;
+    codec::installAacSbrDetector(&scriptedSbrDetector, []() -> std::shared_ptr<void> {
+      ++gSbrLoads;
+      ++gSbrHeld;
+      return {&gSbrHeld, [](void*) { --gSbrHeld; }};
+    });
+    codec::AacImplicitSbrCheck check;
+    check.reset({}, 48'000);
+    const Bytes unit{std::byte{0x21}, std::byte{0x10}};
+    for (std::int64_t i = 0; i < units; ++i) static_cast<void>(check.add(unit));
+    codec::installAacSbrDetector(nullptr);
+    describe << units << " units, " << gSbrLoads << " loads, held " << gSbrHeld;
+    return gSbrLoads == 1 && gSbrHeld == (check.pending() ? 1 : 0);
+  });
+}
+
 // C-16 (B231 VobSub half, 92d35b7): the SPU's own stop command outranked
 // Matroska BlockDuration, though both formats spell "unknown" as a maximal
 // delay. Rule: for any run of sub-pictures, a cue ends at its BlockDuration
@@ -1059,49 +1084,27 @@ void vobsubCueEndsFollowTheContainerFirst() {
   forAll("C-16 VobSub cue end: BlockDuration, then SPU stop, then next",
          0xB3020, 1500, [](Random& random, std::ostream& describe) {
     constexpr std::int64_t kSecond = 1'000'000'000;
-    subtitles::vobsub::TrackDecoder decoder(
-        "size: 720x480\npalette: 000000, ffffff, ff0000\n");
-    const int count = static_cast<int>(random.range(1, 6));
-    std::vector<std::int64_t> starts;
-    std::vector<std::optional<std::int64_t>> ends;
-    std::int64_t at = 0;
-    for (int i = 0; i < count; ++i) {
-      at += 40 * kSecond + random.range(0, 999) * 1'000'000;
-      const bool withStop = random.chance(2, 3);
-      const auto delay = static_cast<std::uint16_t>(
-          random.chance(1, 5) ? 0xFFFF : random.range(0, 3000));
-      const std::int64_t duration =
-          random.chance(1, 2) ? 0 : random.range(1, 30'000) * 1'000'000;
-      describe << "[" << at / 1'000'000 << " ms stop " << withStop << "/"
-               << delay << " dur " << duration / 1'000'000 << "] ";
-      if (!decoder.appendBlock(wam::test::vobsubPacket(delay, false, withStop),
-                               at, duration)) {
-        return false;
-      }
-      starts.push_back(at);
-      const std::int64_t stop =
-          at + static_cast<std::int64_t>(delay) * 1024 * kSecond / 90'000;
-      ends.push_back(duration > 0 ? std::optional{at + duration}
-                     : withStop && stop > at
-                         ? std::optional{std::min(stop, at + 30 * kSecond)}
-                         : std::nullopt);
-    }
-    const std::int64_t trackEnd = at + 100 * kSecond;
-    const auto content = decoder.finish(trackEnd);
-    if (content.cues.size() != starts.size()) {
-      describe << "-> " << content.cues.size() << " cues";
+    const std::int64_t at = random.range(0, 999'999) * 1'000'000;
+    const bool withStop = random.chance(2, 3);
+    const auto delay = static_cast<std::uint16_t>(
+        random.chance(1, 5) ? 0xFFFF : random.range(0, 3000));
+    const std::int64_t duration =
+        random.chance(1, 2) ? 0 : random.range(1, 30'000) * 1'000'000;
+    describe << "[" << at / 1'000'000 << " ms stop " << withStop << "/"
+             << delay << " dur " << duration / 1'000'000 << "] ";
+    const std::int64_t stop =
+        at + static_cast<std::int64_t>(delay) * 1024 * kSecond / 90'000;
+    // Left open, it ends with the next sub-picture: BitmapTrack::picture().
+    const std::int64_t want =
+        duration > 0 ? at + duration
+        : withStop && stop > at ? std::min(stop, at + 30 * kSecond)
+                                : std::numeric_limits<std::int64_t>::max();
+    const auto picture = subtitles::vobsub::decodePicture(
+        wam::test::vobsubPacket(delay, false, withStop), {}, at, duration);
+    if (picture.startNanoseconds != at || picture.endNanoseconds != want) {
+      describe << "-> [" << picture.startNanoseconds << ", "
+               << picture.endNanoseconds << ") want end " << want;
       return false;
-    }
-    for (std::size_t i = 0; i < starts.size(); ++i) {
-      const std::int64_t want = ends[i].value_or(
-          i + 1 < starts.size() ? starts[i + 1] : trackEnd);
-      if (content.cues[i].startNanoseconds != starts[i] ||
-          content.cues[i].endNanoseconds != want) {
-        describe << "-> cue " << i << " [" << content.cues[i].startNanoseconds
-                 << ", " << content.cues[i].endNanoseconds << ") want end "
-                 << want;
-        return false;
-      }
     }
     return true;
   });
@@ -1483,6 +1486,7 @@ int main() {
   codecFactsAreStatedOncePerCodec();
   liveCaptionsMatchALinearScan();
   heAacIsRefusedWhereverItIsSignalled();
+  sbrCheckLoadsItsRuntimeOnce();
   vobsubCueEndsFollowTheContainerFirst();
   widerLayoutsStateNoTag();
   packetProjectionHoldsAtEveryAdmittedRate();

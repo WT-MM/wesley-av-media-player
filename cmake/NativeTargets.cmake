@@ -47,8 +47,14 @@ if(APPLE OR WAM_BUILD_APP)
     src/media/byte_source.cpp
     src/media/fragmented_mp4.hpp
     src/media/fragmented_mp4.cpp
+    src/media/flv_tags.hpp
+    src/media/flv_tags.cpp
     src/media/matroska_ebml.hpp
     src/media/matroska_ebml.cpp
+    src/media/matroska_walk.hpp
+    src/media/matroska_walk.cpp
+    src/media/matroska_file.hpp
+    src/media/matroska_file.cpp
     src/media/matroska_demuxer.hpp
     src/media/matroska_demuxer.cpp
     src/media/subtitle_text.hpp
@@ -75,6 +81,9 @@ if(APPLE OR WAM_BUILD_APP)
     src/media/live_caption_feed.cpp
     src/media/mpegts_packet.hpp
     src/media/mpegts_packet.cpp
+    src/media/mpegts_units.hpp
+    src/media/mpegts_units.cpp
+    src/media/read_window.hpp
     src/media/mpegts_demuxer.hpp
     src/media/mpegts_demuxer.cpp
     src/media/video_codec_configuration.hpp
@@ -199,6 +208,8 @@ find_library(WAM_QUICKLOOKTHUMBNAILING_FRAMEWORK QuickLookThumbnailing REQUIRED)
       src/platform/macos/native_custom_source_core.hpp
       src/platform/macos/avfoundation_media_support.hpp
       src/platform/macos/avfoundation_media_support.mm
+      src/platform/macos/avfoundation_cursor_reader.hpp
+      src/platform/macos/avfoundation_cursor_reader.mm
       src/platform/macos/avfoundation_asset_context.hpp
       src/platform/macos/avfoundation_asset_context.mm
       src/platform/macos/avfoundation_media_source.hpp

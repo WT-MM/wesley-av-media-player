@@ -97,47 +97,19 @@ struct SubPicture {
                                    std::vector<std::uint8_t>* indices,
                                    std::string* error);
 
-// ---------------------------------------------------------------------------
-// Track decoding.
-// ---------------------------------------------------------------------------
-
-// Turns a track's Blocks into timed cues. Unlike PGS this is stateless between
-// Blocks -- each SPU carries its own start and stop -- but an SPU with no stop
-// command is closed by the following SPU, so the decoder still accumulates.
-class TrackDecoder {
- public:
-  // `codecPrivate` is the Matroska CodecPrivate (the .idx text); it may be
-  // empty, in which case the default palette and a 720x480 canvas are assumed.
-  explicit TrackDecoder(std::string_view codecPrivate);
-
-  // One Matroska Block payload at `timestampNanoseconds`.
-  // `durationNanoseconds` is the container's BlockDuration (or DefaultDuration)
-  // and is 0 when absent. It is TRUSTED AHEAD of the SPU's own stop command,
-  // matching the rule the text-subtitle loader already applies: Matroska's
-  // BlockDuration is the container's statement about when a cue ends, and real
-  // muxes carry it precisely because an SPU's stop delay is often "unknown".
-  // Returns false only when the packet could not be decoded at all.
-  bool appendBlock(std::span<const std::uint8_t> payload,
-                   std::int64_t timestampNanoseconds,
-                   std::int64_t durationNanoseconds = 0);
-
-  // Closes a cue still open at `endNanoseconds` and returns the track.
-  [[nodiscard]] BitmapSubtitleContent finish(std::int64_t endNanoseconds);
-
-  [[nodiscard]] const std::string& error() const noexcept { return error_; }
-  [[nodiscard]] const IdxMetadata& metadata() const noexcept { return metadata_; }
-
- private:
-  void noteError(std::string_view reason);
-
-  IdxMetadata metadata_;
-  BitmapSubtitleContent content_;
-  // Index of a cue whose stop time is not yet known.
-  std::size_t openCue_{static_cast<std::size_t>(-1)};
-  std::size_t indexBytes_{0};
-  std::uint64_t drawnPixels_{0};
-  std::string error_;
-  bool errorSet_{false};
-};
+// What one Matroska Block at `timestampNanoseconds` puts on the screen; no parts
+// when it paints nothing or cannot be decoded. Each SPU carries its own start
+// and stop, so no other Block is needed.
+//
+// `durationNanoseconds` is the container's BlockDuration (or DefaultDuration)
+// and is 0 when absent. It is TRUSTED AHEAD of the SPU's own stop command,
+// matching the rule the text-subtitle loader already applies: Matroska's
+// BlockDuration is the container's statement about when a caption ends, and
+// real muxes carry it precisely because an SPU's stop delay is often "unknown".
+// With neither, the next Block ends it.
+[[nodiscard]] BitmapPicture decodePicture(std::span<const std::uint8_t> packet,
+                                          const IdxMetadata& metadata,
+                                          std::int64_t timestampNanoseconds,
+                                          std::int64_t durationNanoseconds);
 
 }  // namespace wam::media::subtitles::vobsub

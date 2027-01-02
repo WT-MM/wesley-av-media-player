@@ -10,11 +10,17 @@
 #undef main
 
 #include "media/audio_codec_timing.hpp"
+#include "media/matroska_file.hpp"
+#include "media/matroska_subtitles.hpp"
 #include "media/media_iso_color.hpp"
+#include "media/native_media_dispatcher.hpp"
 #include "support/vorbis_builder.hpp"
 #include "support/property.hpp"
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
 
 namespace {
 
@@ -489,7 +495,7 @@ constexpr RefusedAudio kRefusedAudio[] = {
     {"front-wide 7.1 AAC", "selected AAC-LC or Opus track was not admitted",
      false, true},
     {"Opus whose CodecDelay is not its pre-skip",
-     "AudioCodecConfigurationRefused", false, false},
+     "AudioPacketTimelineUnqualified", false, false},
 };
 
 void shapeRefusedAudio(FixtureSpec& spec, std::size_t kind) {
@@ -823,8 +829,8 @@ void dolbyVisionMappingAdmitsOnlyAStandaloneBaseLayer() {
 // M-19 (c20d26d, B137; B138 in part): an AAC track whose first Block is not
 // access unit zero planned its seeks from ordinal 0, which the file does not
 // contain, so the scan for it walked toward the file's end (the 10 s startup
-// stall). Rule: for any first present access unit k and any target, the
-// plan's audio starts at an ordinal >= k, its decode start is no earlier than
+// stall). Ordinals now count from the first present access unit k. Rule: for
+// any k and any target, the plan's decode start is no earlier than
 // unit k and no later than the target (or unit k, for a target before it),
 // and planning issues a bounded number of reads however many Clusters
 // follow.
@@ -887,8 +893,7 @@ void aacSeeksPlanFromTheFirstPresentUnit() {
       const MediaTime ceiling =
           compareMediaTime(target, first) == wam::media::MediaTimeOrder::Less
               ? first : target;
-      if (planned.plan->audioAccessUnitOrdinal < spec.audioFirstOrdinal ||
-          compareMediaTime(start, first) == wam::media::MediaTimeOrder::Less ||
+      if (compareMediaTime(start, first) == wam::media::MediaTimeOrder::Less ||
           compareMediaTime(start, ceiling) == wam::media::MediaTimeOrder::Greater ||
           reads > 400) {
         describe << "; target " << target.value << " ms: ordinal "
@@ -1141,6 +1146,495 @@ std::vector<MatroskaCompressedSample> audioFromOrigin(
   return samples;
 }
 
+// Sound that begins after the picture was refused unless its first Block fell
+// on the grid that begins at zero, and a seek to the first packets of any AAC
+// or Vorbis track stated a window that the dispatcher refuses, which sent the
+// film to mpv. Rule: for any first stamp, CodecDelay and target, packets follow
+// each other from that stamp less the delay, what comes before the stamp is
+// declared silence, and a window is the track's origin exactly if it does not
+// begin after its sound does.
+void soundBeginsWhereItsFirstBlockSays() {
+  forAll("sound begins where its first Block says", 0xB3000, 300,
+         [](Random& random, std::ostream& describe) {
+    const bool opus = random.chance(1, 2);
+    const std::int64_t frames = opus ? 960 : 1024;
+    constexpr std::int64_t kDelays[] = {0, 1024, 2112};
+    // FFmpeg states its encoder's 312 frames, and Chrome none.
+    const std::int64_t delay = opus ? (random.chance(1, 2) ? 312 : 0) : kDelays[random.range(0, 2)];
+    const std::int64_t tick = random.chance(1, 3) ? random.range(0, 3) : random.range(0, 900);
+    const int packets = static_cast<int>(random.range(4, 60));
+    // A muxer's rounding of an Opus track's start is not a late start.
+    const std::int64_t heard = opus && tick <= 2 ? 0 : tick * 48;
+    describe << (opus ? "Opus" : "AAC") << " from tick " << tick << ", delay " << delay << ", "
+             << packets << " packets";
+    FixtureSpec spec;
+    spec.includeSubtitleTrack = false;
+    spec.durationTicks = 3000;
+    if (opus) {
+      spec.audioCodecId = "A_OPUS";
+      spec.audioCodecPrivate = fromOctets(kOpusHeadStereo312);
+      spec.audioCodecPrivate[10] = static_cast<std::byte>(delay & 0xFF);
+      spec.audioCodecPrivate[11] = static_cast<std::byte>(delay >> 8);
+    }
+    if (delay != 0) spec.audioCodecDelayNanoseconds = (delay * 1'000'000'000 + 24'000) / 48'000;
+    for (int k = 0; k < packets; ++k) {
+      spec.audioBlocks.emplace_back(tick + (k * frames + 24) / 48,
+                                    fromOctets(std::array<std::uint8_t, 4>{0xFC, 0xFF, 0xFE, 0x00}));
+    }
+    const PreparedFixture prepared = prepareFixture(spec);
+    if (refused(prepared)) {
+      describe << "; refused: " << prepared.outcome.message;
+      return false;
+    }
+    const std::int64_t first = heard - delay, end = first + packets * frames;
+    // Apple's Opus decoder keeps its first 120 frames to itself.
+    const std::int64_t sounds = std::max(heard, opus ? first + 120 : first);
+    const auto at = [](MediaTime time, std::int64_t frame) {
+      return compareMediaTime(time, MediaTime{frame, 48'000}) == wam::media::MediaTimeOrder::Equal;
+    };
+    const auto samples = audioFromOrigin(prepared);
+    bool follow = samples.size() == static_cast<std::size_t>(packets) &&
+                  at(prepared.asset().descriptor()->tracks.back().duration, end);
+    for (std::size_t k = 0; follow && k < samples.size(); ++k) {
+      follow = at(samples[k].presentationTime, first + static_cast<std::int64_t>(k) * frames);
+    }
+    if (!follow) {
+      describe << "; the packets do not follow";
+      return false;
+    }
+    for (int i = 0; i < 8; ++i) {
+      // Mostly near the start, in milliseconds.
+      const std::int64_t last = (end - 1) / 48;
+      const MediaTime target{random.range(0, random.chance(2, 3) ? std::min<std::int64_t>(last, tick + 120) : last), 1000};
+      const auto planned = prepared.asset().planGeneration(target, MediaSeekMode::Accurate);
+      if (!planned.plan) {
+        describe << "; " << target.value << " ms refused: " << planned.message;
+        return false;
+      }
+      const auto& window = planned.plan->audioWindow;
+      const auto decode = wam::media::exactAudioFrameIndex(window.decodeStart, 48'000);
+      const std::int64_t wanted = std::max(target.value * 48, sounds);
+      const bool primed = decode && wanted - *decode >= wam::media::audioPrimingFrames(
+          opus ? MediaCodec::Opus : MediaCodec::Aac, frames);
+      if (!decode || (*decode - first) % frames != 0 || !at(window.mediaStart, sounds) ||
+          !at(window.presentationStart, wanted) ||
+          window.startsAtStreamOrigin != (*decode <= sounds) ||
+          window.startsAtStreamOrigin != (*decode == first) ||
+          !(primed || window.startsAtStreamOrigin)) {
+        describe << "; " << target.value << " ms: decodes from " << decode.value_or(-1)
+                 << ", heard from " << window.presentationStart.value << '/'
+                 << window.presentationStart.timescale << ", sound from "
+                 << window.mediaStart.value << '/' << window.mediaStart.timescale
+                 << (window.startsAtStreamOrigin ? ", origin" : ", not origin");
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+// A film that is cut without encoding keeps pictures from before its time zero:
+// the first B pictures of an open GOP, or all from a key picture on that a later
+// one needs. It was refused at the first of them. Rule: they are read, at their
+// times; playback from any time up to the next key picture begins with the last
+// key picture before zero, unless one lies at zero.
+void picturesBeforeZeroAreRead() {
+  const auto times = [](const PreparedFixture& prepared, MediaTime target) {
+    std::vector<double> seconds;
+    const auto plan = prepared.asset().planGeneration(target, MediaSeekMode::Accurate);
+    EXPECT(plan.plan && plan.plan->actualDecodeStart.value >= 0);
+    const auto cursor = plan.plan ? prepared.asset().makeVideoCursor(*plan.plan) : nullptr;
+    while (cursor != nullptr && seconds.size() < 4) {
+      const MatroskaCursorReadResult read = cursor->readNext();
+      const MatroskaCompressedSample* sample = sampleOf(read);
+      if (sample == nullptr) break;
+      EXPECT(!seconds.empty() || sample->keyFrame);
+      seconds.push_back(wam::media::mediaTimeSeconds(sample->presentationTime).value_or(99));
+    }
+    return seconds;
+  };
+  const auto begins = [&](const PreparedFixture& prepared, MediaTime target, std::vector<double> want) {
+    const auto got = times(prepared, target);
+    if (got.size() < want.size() || !std::equal(want.begin(), want.end(), got.begin())) {
+      std::cerr << "  got";
+      for (const double time : got) std::cerr << ' ' << time;
+      std::cerr << '\n';
+      return false;
+    }
+    return true;
+  };
+  for (const CueVariant cues : {CueVariant::Canonical, CueVariant::Absent}) {
+    FixtureSpec leading;
+    leading.cues = cues;
+    leading.earlyPictures = {{-67, false}, {-33, false}};
+    const PreparedFixture openGop = prepareFixture(leading);
+    EXPECT(!refused(openGop));
+    if (!refused(openGop)) EXPECT(begins(openGop, {0, 1}, {0.0, -0.067, -0.033}));
+
+    FixtureSpec kept;
+    kept.cues = cues;
+    kept.clusterTimestamps = {400, 900};
+    kept.earlyPictures = {{-1000, true}, {-900, false}, {-300, true}, {-200, false}, {100, false}};
+    const PreparedFixture whole = prepareFixture(kept);
+    EXPECT(!refused(whole));
+    if (refused(whole)) continue;
+    EXPECT(begins(whole, {0, 1}, {-0.3, -0.2, 0.1}));
+    EXPECT(begins(whole, {300, 1000}, {-0.3, -0.2, 0.1}));
+    EXPECT(begins(whole, {400, 1000}, {0.4}));
+  }
+}
+
+// A file whose end is missing, because its recorder crashed, is still at it, or
+// the download stopped, was refused for its last element. Rule: cut anywhere
+// behind its first key picture it opens, gives exactly the samples whose Blocks
+// are whole, lasts until the last of them ends, and any seek in it lands. Zeros
+// behind the cut, as a power cut leaves them, may cost one sample more. What was
+// stated about the whole file, its sizes, its length and its index, is not
+// believed. A whole file is left alone.
+void aCutFileIsTheSameUpToItsLastWholeBlock() {
+  forAll("a cut file is the same file up to its last whole Block", 0xB3200, 400,
+         [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    spec.includeAudioTrack = random.chance(3, 4);
+    spec.includeSubtitleTrack = random.chance(1, 2);
+    spec.subtitleBlocksPerCluster = static_cast<std::size_t>(random.range(0, 2));
+    spec.voidPaddingBytes = random.chance(1, 3) ? static_cast<std::size_t>(random.range(2, 40)) : 0;
+    spec.clusterTimestamps.clear();
+    for (std::int64_t count = random.range(1, 8), at = 0; count > 0; --count, at += 500)
+      spec.clusterTimestamps.push_back(static_cast<std::uint64_t>(at));
+    spec.durationTicks = static_cast<double>(spec.clusterTimestamps.back() + 500);
+    const PreparedFixture whole = prepareFixture(spec);
+    if (refused(whole)) return true;
+    Bytes bytes = whole.fixture.bytes;
+    const bool live = random.chance(1, 2);
+    if (live) {
+      // In place, so that every Block stays where it is in the whole file.
+      const std::size_t at = headerBytes(spec) + 4;
+      const auto width = static_cast<std::size_t>(std::countl_zero(std::to_integer<unsigned>(bytes[at])) - 23);
+      bytes[at] = static_cast<std::byte>(0xFFU >> (width - 1U));
+      std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(at + 1), width - 1, std::byte{0xFF});
+    }
+    const auto size = bytes.size();
+    const auto cut = static_cast<std::size_t>(random.range(
+        static_cast<std::int64_t>(whole.fixture.clusterEncodedOffsets.front()), static_cast<std::int64_t>(size) - 1));
+    bytes.resize(cut);
+    // A file as long as it says it is does not count as cut.
+    const std::int64_t room = live ? 3000 : static_cast<std::int64_t>(size - cut) - 1;
+    const bool zeros = room >= 12 && random.chance(1, 4);
+    if (zeros) bytes.resize(cut + static_cast<std::size_t>(random.range(12, room)));
+    describe << size << " bytes cut at " << cut << (live ? ", no Segment size" : "") << (zeros ? ", then zeros" : "");
+
+    // Both tracks' samples, by where their last byte is.
+    const auto samplesOf = [](const PreparedFixture& prepared, bool audio) {
+      std::vector<MatroskaCompressedSample> samples;
+      const auto plan = prepared.asset().planGeneration(MediaTime{0, 1}, MediaSeekMode::Accurate);
+      if (!plan.plan) return samples;
+      const auto cursor = audio ? prepared.asset().makeAudioCursor(*plan.plan)
+                                : prepared.asset().makeVideoCursor(*plan.plan);
+      while (cursor != nullptr) {
+        const MatroskaCursorReadResult read = cursor->readNext();
+        const MatroskaCompressedSample* sample = sampleOf(read);
+        if (sample == nullptr) break;
+        samples.push_back(*sample);
+      }
+      return samples;
+    };
+    const auto ends = [](const MatroskaCompressedSample& sample) {
+      const ByteRange last = sample.frames[sample.frameCount - 1U].bytes;
+      return last.offset + last.size;
+    };
+    PreparedFixture part;
+    part.reader = std::make_shared<ProbeReader>(bytes);
+    const auto found = wholePart(part.reader, {});
+    if (!found.unfinished) {
+      // Only if nothing of a Cluster is left.
+      describe << "; not taken for cut";
+      return samplesOf(whole, false).empty() || ends(samplesOf(whole, false).front()) > cut;
+    }
+    part.outcome = prepareMatroska(found.reader, kFixturePath, {});
+    std::size_t lost = 0;
+    MediaTime last{0, 1};
+    for (const bool audio : {false, true}) {
+      if (audio && !spec.includeAudioTrack) continue;
+      const auto all = samplesOf(whole, audio);
+      std::size_t want = 0;
+      while (want < all.size() && ends(all[want]) <= cut) ++want;
+      if (refused(part)) {
+        // Without a picture, or a sound where there is a track of it.
+        if (want <= (zeros ? 1U : 0U)) return true;
+        continue;
+      }
+      const auto got = samplesOf(part, audio);
+      // The Block may be whole and the group around it not.
+      if (got.size() > want || got.size() + 1 + (zeros ? 1 : 0) < want) {
+        describe << "; " << got.size() << (audio ? " sounds" : " pictures") << ", want " << want;
+        return false;
+      }
+      lost += want - got.size();
+      for (std::size_t i = 0; i < got.size(); ++i) {
+        if (!(got[i].presentationTime == all[i].presentationTime) ||
+            got[i].frames[0].bytes.offset != all[i].frames[0].bytes.offset ||
+            got[i].frameCount != all[i].frameCount) {
+          describe << "; sample " << i << " differs";
+          return false;
+        }
+        const auto end = got[i].duration.valid()
+            ? wam::media::addMediaTime(got[i].presentationTime, got[i].duration)
+            : std::optional(got[i].presentationTime);
+        if (end && compareMediaTime(*end, last) == wam::media::MediaTimeOrder::Greater) last = *end;
+      }
+    }
+    if (refused(part)) {
+      describe << "; refused: " << part.outcome.message;
+      return false;
+    }
+    if (lost > (zeros ? 2U : 1U)) {
+      describe << "; " << lost << " whole samples lost";
+      return false;
+    }
+    const MediaTime duration = part.asset().descriptor()->duration;
+    if (compareMediaTime(duration, last) != wam::media::MediaTimeOrder::Equal) {
+      describe << "; lasts " << duration.value << '/' << duration.timescale << ", its samples "
+               << last.value << '/' << last.timescale;
+      return false;
+    }
+    // As far as the app goes: not past the end of a sound that is shorter.
+    const MediaTime ceiling = wam::media::presentableSeekCeiling(*part.asset().descriptor());
+    const auto milliseconds = static_cast<std::int64_t>(mediaTimeSeconds(ceiling).value_or(0) * 1000);
+    for (int i = 0; i < 4 && milliseconds > 1; ++i) {
+      const MediaTime target{random.range(0, milliseconds - 1), 1000};
+      if (const auto planned = part.asset().planGeneration(target, MediaSeekMode::Accurate); !planned.plan) {
+        describe << "; a seek to " << target.value << " ms is refused: " << planned.message;
+        return false;
+      }
+    }
+    return true;
+  });
+
+  // Indexes in front name Clusters that are not there any more. Their sizes may
+  // be as wide as they get.
+  for (const std::size_t width : {1U, 4U, 8U}) {
+    const PreparedFixture finished = prepareFixture({});
+    const auto front = static_cast<std::ptrdiff_t>(finished.fixture.clusterEncodedOffsets.front());
+    const auto sized = [&](std::uint64_t id, std::size_t idWidth, const Bytes& payload) {
+      Bytes element;
+      for (std::size_t i = idWidth; i-- > 0;) element.push_back(static_cast<std::byte>(id >> (8 * i)));
+      for (std::size_t i = width; i-- > 0;)
+        element.push_back(static_cast<std::byte>((payload.size() >> (8 * i)) | (i + 1 == width ? 0x80U >> i : 0U)));
+      element.insert(element.end(), payload.begin(), payload.end());
+      return element;
+    };
+    // CuePoint: CueTime 0; CueTrackPositions: CueTrack 1, CueClusterPosition far away.
+    const Bytes cue{std::byte{0xBB}, std::byte{0x8D}, std::byte{0xB3}, std::byte{0x81}, std::byte{0x00},
+                    std::byte{0xB7}, std::byte{0x88}, std::byte{0xF7}, std::byte{0x81}, std::byte{0x01},
+                    std::byte{0xF1}, std::byte{0x83}, std::byte{0x0F}, std::byte{0x42}, std::byte{0x40}};
+    const Bytes index = sized(0x1C53BB6B, 4, cue);
+    Bytes bytes = finished.fixture.bytes;
+    bytes.insert(bytes.begin() + front, index.begin(), index.end());
+    bytes.resize(static_cast<std::size_t>(front) + index.size() +
+                 (finished.fixture.bytes.size() - static_cast<std::size_t>(front)) / 2);
+    const auto part = wholePart(std::make_shared<ProbeReader>(bytes), {});
+    const auto opened = prepareMatroska(part.reader, kFixturePath, {});
+    EXPECT(part.unfinished && opened.status == MediaSourceOpenStatus::Ready);
+    if (opened.status != MediaSourceOpenStatus::Ready) std::cerr << "  size width " << width << ": " << opened.message << '\n';
+  }
+
+  // Who wants the head of a file that is cut, or has no sizes, does not pay for
+  // its Blocks.
+  FixtureSpec many;
+  many.subtitleBlocksPerCluster = 300;
+  many.includeSubtitleTrack = true;
+  Bytes live = withUnknownSegmentSize(prepareFixture(many).fixture.bytes, headerBytes(many));
+  live.resize(live.size() * 2 / 3);
+  const auto headOf = std::make_shared<ProbeReader>(live);
+  const auto headPart = wholePart(headOf, {}, Extent::Head);
+  EXPECT(headPart.unfinished && headOf->reads <= 12);
+  EXPECT(inspectMatroskaSubtitleTracks(*headPart.reader, {}).tracks.size() == 1);
+
+  // Finished files cost three reads and come back as they are.
+  const PreparedFixture whole = prepareFixture({});
+  const auto reader = std::make_shared<ProbeReader>(whole.fixture.bytes);
+  const auto same = wholePart(reader, {});
+  EXPECT(!same.unfinished && same.reader == reader && reader->reads <= 3);
+  const auto noise = std::make_shared<ProbeReader>(Bytes(5000, std::byte{0x42}));
+  EXPECT(wholePart(noise, {}).reader == noise);
+  // A read that fails is not an end.
+  FixtureSpec large;
+  large.largeVideoFrameBytes = 50'000;
+  const Bytes unsized = withUnknownSegmentSize(prepareFixture(large).fixture.bytes, headerBytes(large));
+  const auto failing = std::make_shared<ProbeReader>(unsized);
+  failing->failAtRead = 2;
+  EXPECT(!wholePart(failing, {}).unfinished && failing->reads >= 2);
+  EXPECT(wholePart(std::make_shared<ProbeReader>(unsized), {}).unfinished);
+}
+
+// A recorder adds to the file while it plays. Rule: a file that was unfinished
+// when it was opened plays on, to the end that it had then, however much is
+// added and even if the recorder comes back to write its header; a finished one
+// that changes is refused as before.
+void aGrowingFilePlaysToTheEndItHad() {
+  const PreparedFixture whole = prepareFixture({});
+  const Bytes live = withUnknownSegmentSize(whole.fixture.bytes, headerBytes({}));
+  const auto path = std::filesystem::temp_directory_path() /
+                    ("wam-growing-" + std::to_string(static_cast<unsigned long>(::getpid())) + ".mkv");
+  const auto write = [&](std::span<const std::byte> bytes, std::ios::openmode mode) {
+    std::ofstream(path, std::ios::binary | mode).write(reinterpret_cast<const char*>(bytes.data()),
+                                                       static_cast<std::streamsize>(bytes.size()));
+  };
+  const std::size_t cut = live.size() * 2 / 3;
+  for (const bool unfinished : {true, false}) {
+    const Bytes& bytes = unfinished ? live : whole.fixture.bytes;
+    write(std::span(bytes).first(unfinished ? cut : bytes.size()), std::ios::trunc);
+    const auto opened = prepareMatroskaLocalFile(path, {});
+    EXPECT(opened.status == MediaSourceOpenStatus::Ready);
+    if (!opened.asset) continue;
+    const auto read = [&] {
+      std::pair<std::size_t, bool> result{0, true};
+      const auto plan = opened.asset->planGeneration(MediaTime{0, 1}, MediaSeekMode::Accurate);
+      const auto cursor = plan.plan ? opened.asset->makeVideoCursor(*plan.plan) : nullptr;
+      result.second = cursor != nullptr;
+      while (cursor != nullptr) {
+        const MatroskaCursorReadResult next = cursor->readNext();
+        const MatroskaCompressedSample* sample = sampleOf(next);
+        if (sample == nullptr) break;
+        Bytes frame(sample->aggregateBytes);
+        result.second = result.second && opened.asset->copyRanges(
+            std::span(sample->frames).first(sample->frameCount), frame);
+        ++result.first;
+      }
+      return result;
+    };
+    const auto before = read();
+    EXPECT(before.second && before.first > 0);
+    write(unfinished ? std::span(live).subspan(cut) : std::span(live).first(10), std::ios::app);
+    if (unfinished) write(std::span(live).first(headerBytes({}) + 40), std::ios::in);  // over the old one
+    const auto after = read();
+    EXPECT(after.second == unfinished && (!unfinished || after.first == before.first));
+  }
+  std::filesystem::remove(path);
+}
+
+// A recording that is written as it is made, such as a browser's, states no
+// length and was refused. Rule: whatever its tracks and the spacing of its
+// pictures, it lasts exactly until the last sample that its cursors give ends,
+// and it plays and seeks as the same file with a length does.
+void aFileWithoutALengthLastsUntilItsLastBlock() {
+  forAll("a file without a length lasts until its last Block", 0xB3100, 200,
+         [](Random& random, std::ostream& describe) {
+    FixtureSpec spec;
+    spec.includeSubtitleTrack = random.chance(1, 2);
+    spec.includeAudioTrack = random.chance(3, 4);
+    spec.videoDefaultDuration = random.chance(1, 2);
+    spec.videoVariableFrameRate = !spec.videoDefaultDuration;
+    spec.clusterTimestamps.clear();
+    std::uint64_t at = 0;
+    for (auto count = random.range(1, 12); count > 0; --count) {
+      spec.clusterTimestamps.push_back(at);
+      at += static_cast<std::uint64_t>(random.range(500, 900));
+    }
+    spec.durationTicks = static_cast<double>(at + 5000);
+    const PreparedFixture stated = prepareFixture(spec);
+    spec.includeDuration = false;
+    const PreparedFixture none = prepareFixture(spec);
+    describe << spec.clusterTimestamps.size() << " Clusters, " << (spec.includeAudioTrack ? "with" : "no")
+             << " sound" << (spec.videoDefaultDuration ? "" : ", uneven pictures");
+    if (refused(stated)) return true;  // not for its length
+    if (refused(none)) {
+      describe << "; refused: " << none.outcome.message;
+      return false;
+    }
+    const auto origin = none.asset().planGeneration(MediaTime{0, 1}, MediaSeekMode::Accurate);
+    if (!origin.plan) return false;
+    MediaTime end{0, 1};
+    const auto follow = [&](auto cursor) {
+      while (cursor != nullptr) {
+        const MatroskaCursorReadResult read = cursor->readNext();
+        const MatroskaCompressedSample* sample = sampleOf(read);
+        if (sample == nullptr) return;
+        const auto ends = sample->duration.valid()
+            ? wam::media::addMediaTime(sample->presentationTime, sample->duration)
+            : std::optional(sample->presentationTime);
+        if (ends && compareMediaTime(*ends, end) == wam::media::MediaTimeOrder::Greater) end = *ends;
+      }
+    };
+    follow(none.asset().makeVideoCursor(*origin.plan));
+    if (spec.includeAudioTrack) follow(none.asset().makeAudioCursor(*origin.plan));
+    const MediaTime duration = none.asset().descriptor()->duration;
+    if (compareMediaTime(duration, end) != wam::media::MediaTimeOrder::Equal) {
+      describe << "; lasts " << duration.value << '/' << duration.timescale << ", its samples "
+               << end.value << '/' << end.timescale;
+      return false;
+    }
+    for (int i = 0; i < 6; ++i) {
+      const MediaTime target{random.range(0, 
+          std::min(static_cast<std::int64_t>(mediaTimeSeconds(end).value_or(0) * 1000),
+                   static_cast<std::int64_t>(spec.durationTicks)) - 1), 1000};
+      const auto a = stated.asset().planGeneration(target, MediaSeekMode::Accurate);
+      const auto b = none.asset().planGeneration(target, MediaSeekMode::Accurate);
+      if (a.plan.has_value() != b.plan.has_value() ||
+          (a.plan && !(a.plan->audioWindow == b.plan->audioWindow &&
+                       a.plan->actualDecodeStart == b.plan->actualDecodeStart))) {
+        describe << "; a seek to " << target.value << " ms differs: " << b.message;
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+// After a sound that ends first, silence goes on to the end of the picture. A
+// file with a longer track that does not play ended in silence on a still
+// picture. An end that is stated too early would cut off the last pictures.
+void thePictureAfterAShortSoundEndsWithItsLastOne() {
+  struct Picture { std::int64_t tick; bool key; };
+  // Pictures of 40 ms in a file of 30 seconds, with sound for 21 ms. Each
+  // Cluster begins with its first picture.
+  const auto pictureEnd = [](const std::vector<std::vector<Picture>>& clusters,
+                             std::size_t soundIn = 0) -> std::int64_t {
+    FixtureSpec spec;
+    Bytes info = uintElement(kTimestampScaleId, kTimestampScaleNanoseconds);
+    append(info, doubleElement(kDurationId, 30'000.0));
+    Bytes segment = element(kInfoId, info);
+    append(segment, element(kTracksId, [&] {
+      Bytes tracks = videoTrackEntry(spec);
+      append(tracks, audioTrackEntry(spec));
+      return tracks;
+    }()));
+    std::uint8_t fill = 1;
+    std::int64_t begins = 0;
+    const std::array<std::size_t, 1> size{6};
+    for (const auto& pictures : clusters) {
+      if (!pictures.empty()) begins = pictures.front().tick;
+      Bytes cluster = uintElement(kClusterTimestampId, static_cast<std::uint64_t>(begins));
+      const auto block = [&](std::uint64_t track, std::int64_t tick, bool key) {
+        append(cluster, buildSimpleBlock(track, tick, static_cast<std::int16_t>(tick - begins), key,
+                                         false, false, Lacing::None, size, fill).bytes);
+      };
+      if (&pictures == &clusters[soundIn]) block(spec.audioTrackNumber, begins, true);
+      for (const Picture& picture : pictures) block(spec.videoTrackNumber, picture.tick, picture.key);
+      append(segment, element(kClusterId, cluster));
+    }
+    Bytes file = ebmlHeader();
+    append(file, element(kSegmentId, segment));
+    const PreparedFixture prepared = prepareBytes(std::move(file));
+    if (refused(prepared)) {
+      std::cerr << "  refused: " << prepared.outcome.message << '\n';
+      return -1;
+    }
+    const auto& descriptor = *prepared.asset().descriptor();
+    const MediaTime end = wam::media::findMediaTrack(descriptor, *descriptor.selectedVideo)->duration;
+    return end.value * 1000 / end.timescale;
+  };
+  std::vector<std::vector<Picture>> clusters{{{0, true}, {120, false}}, {{40, false}, {80, false}}};
+  expect(pictureEnd(clusters) == 160, "the last picture shown may be in an earlier Cluster than the last one");
+  clusters.resize(7);
+  expect(pictureEnd(clusters) == 160, "a track that goes on alone does not make the picture longer");
+  expect(pictureEnd({{{0, true}, {40, false}}, {{80, true}, {160, false}, {120, false}}}) == 200,
+         "the picture ends after its last key frame");
+  clusters.resize(200);
+  expect(pictureEnd(clusters, 199) == 30'000, "a picture that ended long ago is not looked for through the whole file");
+}
+
 // M-24 (2c2854c, B017): an AC-3/E-AC-3 track that states no CodecDelay
 // (mkvmerge) was refused because CodecDelay had to equal the decoder's
 // 256-frame delay. Rule: any CodecDelay of d <= 256 frames, or none, is
@@ -1271,7 +1765,8 @@ Bytes twoModeVorbisPrivate(unsigned shortLog, unsigned longLog) {
 // blocksize/2 frames before zero, packet i > 0 lasts (prev + cur) / 4 frames,
 // every packet the cursor emits starts at the running sum of those, and the
 // track lasts exactly the sum; a seek starts at the packet holding the frame
-// the priming span ahead of its target.
+// the priming span ahead of its target, or at packet 0 if that one is the first
+// to be heard: a window that begins where the sound does is the track's origin.
 void variableVorbisPacketsFollowTheOverlapRule() {
   forAll("M-26 variable Vorbis packets follow (prev + cur) / 4", 0xB2600, 200,
          [](Random& random, std::ostream& describe) {
@@ -1356,6 +1851,7 @@ void variableVorbisPacketsFollowTheOverlapRule() {
       for (std::size_t j = 0; j + 1 < starts.size(); ++j) {
         if (starts[j] <= target - priming) want = j;
       }
+      if (starts[want] <= std::max<std::int64_t>(starts[1], 0)) want = 0;
       const auto plan = prepared.asset().planGeneration(
           MediaTime{target, 48'000}, MediaSeekMode::Accurate);
       if (!plan.plan || plan.plan->audioAccessUnitOrdinal != want ||
@@ -1487,6 +1983,12 @@ int main(int argc, char** argv) {
   sdrColourIsAdmitted();
   dolbyVisionMappingAdmitsOnlyAStandaloneBaseLayer();
   aacSeeksPlanFromTheFirstPresentUnit();
+  soundBeginsWhereItsFirstBlockSays();
+  aFileWithoutALengthLastsUntilItsLastBlock();
+  picturesBeforeZeroAreRead();
+  aCutFileIsTheSameUpToItsLastWholeBlock();
+  aGrowingFilePlaysToTheEndItHad();
+  thePictureAfterAShortSoundEndsWithItsLastOne();
   segmentDirectoryMatchesTheWholeDocumentParse();
   openCostDoesNotGrowWithBlocks();
   fixtureSizesRoundTripAtTheirShortestWidth();

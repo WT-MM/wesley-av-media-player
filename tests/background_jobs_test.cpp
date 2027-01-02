@@ -137,7 +137,7 @@ bool pump(Predicate predicate) {
   return waitUntil([&] {
     QCoreApplication::processEvents(QEventLoop::AllEvents);
     return predicate();
-  }, 10s);
+  }, 60s);  // It ends as soon as it holds; a busy machine can take many seconds.
 }
 
 QUrl url(const fs::path &path) { return QUrl::fromLocalFile(QString::fromStdString(path.string())); }

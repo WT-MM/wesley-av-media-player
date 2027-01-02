@@ -366,7 +366,7 @@ class NativePreviewSourceCore final : public NativePreviewSource {
         return NativePreviewFailure{
             expectedEpoch, named(" preview cursor emitted an unselected track")};
       }
-      if (!raw.presentationTime.valid() || raw.presentationTime.value < 0 ||
+      if (!raw.presentationTime.valid() ||
           !raw.duration.valid() || raw.duration.value <= 0 ||
           !Traits::previewSampleBounded(raw, limits_)) {
         retireActive();

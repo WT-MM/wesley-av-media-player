@@ -2,7 +2,7 @@
 // (framing detection, PAT/PMT, program grading, the PES/PTS index scan,
 // codec configuration capture) -> planGeneration at several targets in both
 // seek modes -> video and audio cursors read to the end (bounded) -> every
-// sample's access unit gathered out of the transport packets.
+// sample framed for the decoder.
 #include "fuzz_support.hpp"
 
 #include "media/mpegts_demuxer.hpp"
@@ -17,8 +17,7 @@ using namespace wam::media::mpegts;
 
 constexpr int kMaximumReads = 400;
 
-void drain(const MpegTsPreparedAsset& asset, std::unique_ptr<MpegTsCursor> cursor,
-           std::uint64_t fileSize, std::vector<std::byte>& scratch) {
+void drain(std::unique_ptr<MpegTsCursor> cursor, std::uint64_t fileSize, std::vector<std::byte>& scratch) {
   if (!cursor) return;
   for (int read = 0; read < kMaximumReads; ++read) {
     auto result = cursor->readNext();
@@ -27,10 +26,10 @@ void drain(const MpegTsPreparedAsset& asset, std::unique_ptr<MpegTsCursor> curso
       if (wam::fuzz::verbose()) std::fprintf(stderr, "  cursor: %d samples\n", read);
       return;
     }
-    WAM_FUZZ_CHECK(sample->firstPacketOffset < fileSize);
-    WAM_FUZZ_CHECK(sample->payloadBytes <= MediaSourceLimits::kHardMaximumVideoSampleBytes);
-    scratch.resize(sample->payloadBytes);
-    static_cast<void>(asset.copyAccessUnit(*sample, scratch));
+    WAM_FUZZ_CHECK(!sample->bytes.empty() && sample->bytes.size() <= fileSize);
+    scratch.assign(decoderBytes(sample->bytes, sample->nals), std::byte{0});
+    WAM_FUZZ_CHECK(!scratch.empty());
+    copyForDecoder(sample->bytes, sample->nals, scratch);
   }
 }
 
@@ -67,8 +66,8 @@ void drive(std::span<const std::uint8_t> bytes, bool requireVideo) {
       const auto planned = asset.planGeneration(target, mode);
       if (!planned.plan) continue;
       if (first) {
-        drain(asset, asset.makeVideoCursor(*planned.plan), bytes.size(), scratch);
-        drain(asset, asset.makeAudioCursor(*planned.plan), bytes.size(), scratch);
+        drain(asset.makeVideoCursor(*planned.plan), bytes.size(), scratch);
+        drain(asset.makeAudioCursor(*planned.plan), bytes.size(), scratch);
         first = false;
       } else {
         if (auto video = asset.makeVideoCursor(*planned.plan)) {

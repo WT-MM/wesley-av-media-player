@@ -191,11 +191,12 @@ ChildOutcome superviseChildGroup(pid_t child,
     int observation_error = 0;
     auto observation = observePosixChild(child, &observation_error);
     // ESRCH for our own child means that it is exiting, which waitid does not
-    // show at once. Killing it then would lose a successful end.
-    const auto deadline = std::chrono::steady_clock::now() + kKilledReapBound;
-    while (setup_error == ESRCH && observation == ChildObservation::Running &&
-           std::chrono::steady_clock::now() < deadline) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    // show at once, on a busy Mac not for a while. A kill would not end it any
+    // sooner and would lose its exit code, so only a cancel stops the wait.
+    while (setup_error == ESRCH && observation == ChildObservation::Running) {
+      if (cancellation.requested())
+        return ChildUnisolated{setup_error, reapKilled()};
+      std::this_thread::sleep_for(kSupervisePollInterval);
       observation = observePosixChild(child, &observation_error);
     }
     if (observation == ChildObservation::Exited) {
@@ -488,9 +489,9 @@ int runProcessCommand(const detail::CancellationFlag& cancellation,
     }
     int operator()(const ChildTerminated&) const { return 130; }
     int operator()(const ChildUnisolated& unisolated) const {
-      if (!unisolated.status) return unisolated.error;
-      return cancellation.requested() ? 130
-                                      : normalizedExitCode(*unisolated.status);
+      if (cancellation.requested()) return 130;
+      return unisolated.status ? normalizedExitCode(*unisolated.status)
+                               : unisolated.error;
     }
     int operator()(const ChildLost& lost) const { return lost.error; }
   };
@@ -795,7 +796,8 @@ bool convertsToSdr(const EditOptions& o, const ExportSource& source) {
 // only. First with the curve of a screen: asked for BT.709 at once, it takes the
 // curve of a camera, and everything comes out too bright. A GIF is that already;
 // the second step is for video, whose players expect BT.709. Mastering data that
-// stayed behind would have them show it wrong.
+// stayed behind would have them show it wrong. Brightness an ordinary screen does
+// not have is white, from the same point as macOS shows it on one.
 std::string toSdr(bool on_gpu, bool gif) {
   const std::string to = "scale_vt=color_matrix=bt709:color_primaries=bt709:"
                          "color_transfer=";
@@ -1132,7 +1134,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     args.push_back(pathArgument(o.output));
     return command;
   }
-  args.insert(args.end(), {"-map", "0:a:" + std::to_string(o.audio_track) + "?"});
+  args.insert(args.end(), {"-map", "0:" + o.audio_stream + "?"});
 
   args.emplace_back("-filter:v");
   // Crop BEFORE anything that changes geometry. Nothing here scales, but the

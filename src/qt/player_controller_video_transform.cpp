@@ -39,12 +39,14 @@ void PlayerController::flipVideo(bool horizontal) {
   emit exportStreamCopiesChanged();
 }
 
-void PlayerController::resetVideoTransform() {
-  if (video_rotation_ == 0 && !video_flip_h_ && !video_flip_v_)
+void PlayerController::resetVideoTransform() { setVideoTransform(0, false, false); }
+
+void PlayerController::setVideoTransform(int rotation, bool flip_h, bool flip_v) {
+  if (video_rotation_ == rotation && video_flip_h_ == flip_h && video_flip_v_ == flip_v)
     return;
-  video_rotation_ = 0;
-  video_flip_h_ = false;
-  video_flip_v_ = false;
+  video_rotation_ = rotation;
+  video_flip_h_ = flip_h;
+  video_flip_v_ = flip_v;
   applyMpvVideoTransform();
   publishVideoDisplaySize();
   emit videoTransformChanged();

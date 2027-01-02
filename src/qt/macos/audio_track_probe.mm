@@ -11,6 +11,7 @@
 #include "media/codec/ac3.hpp"
 #include "media/codec/mpeg_audio.hpp"
 #include "media/matroska_ebml.hpp"
+#include "media/matroska_file.hpp"
 #include "media/media_container_probe.hpp"
 #include "media/mpegts_packet.hpp"
 #include "platform/macos/avfoundation_media_support.hpp"
@@ -61,6 +62,7 @@ std::vector<AudioTrackInfo> avfoundationTracks(const std::filesystem::path &path
       info.nativeId = macos::stableTrackId(track, 0);
       if (info.nativeId == 0)
         continue;
+      info.stream = "i:" + std::to_string(info.nativeId);
       if (track.languageCode)
         info.language = track.languageCode.UTF8String;
       for (AVMetadataItem *item in [AVMetadataItem
@@ -82,6 +84,9 @@ std::vector<AudioTrackInfo> avfoundationTracks(const std::filesystem::path &path
       info.defaultFlag = track.enabled;
       result.push_back(std::move(info));
     }
+    // FFmpeg has no number for what a sound file holds.
+    if (result.size() == 1 && asset.tracks.count == 1)
+      result.front().stream = "a:0";
 #pragma clang diagnostic pop
   }
   return result;
@@ -93,6 +98,10 @@ public:
   explicit AudioTrackVisitor(media::SeekableByteReader &reader) : reader_(reader) {}
   media::matroska::VisitorAction
   onTrackEntry(const media::matroska::TrackEntry &entry) noexcept override {
+    // FFmpeg has a stream for video (1), audio (2), subtitles (0x11) and
+    // metadata (0x21), also when they are disabled, and for no other kind.
+    if (entry.type == 1 || entry.type == 2 || entry.type == 0x11 || entry.type == 0x21)
+      ++streams_;
     if (entry.type != 2 || !entry.enabled || entry.number == 0)
       return media::matroska::VisitorAction::Continue;
     if (tracks.size() == kMaximumAudioTracks)
@@ -100,6 +109,7 @@ public:
     try {
       AudioTrackInfo info;
       info.nativeId = entry.number;
+      info.stream = std::to_string(streams_ - 1);
       if (entry.name && entry.name->size > 0 && entry.name->size < 1024) {
         info.title.resize(std::size_t(entry.name->size));
         if (!reader_.readAt(entry.name->offset,
@@ -126,18 +136,17 @@ public:
   std::vector<AudioTrackInfo> tracks;
 
 private:
+  int streams_ = 0;
   media::SeekableByteReader &reader_;
 };
 
 std::vector<AudioTrackInfo> matroskaTracks(const std::filesystem::path &path,
                                            media::CancellationToken token) {
-  const auto reader = media::StableFileReader::open(path);
+  const auto reader = media::matroska::openFile(path, token, media::matroska::Extent::Head).reader;
   if (!reader)
     return {};
   AudioTrackVisitor visitor(*reader);
   media::matroska::ParseOptions options;
-  options.visitClusterBlocks = false;
-  options.scanClusterMetadata = false;
   if (!media::matroska::parseDocument(*reader, visitor, options, token).ok())
     return {};
   return std::move(visitor.tracks);
@@ -211,11 +220,13 @@ std::vector<AudioTrackInfo> transportStreamTracks(const std::filesystem::path &p
     return {};
   // The demuxer's rule: the first program graded Complete, else VideoOnly.
   const ts::ProgramMapTable *chosen = nullptr;
+  int program = 0;
   for (const auto grade : {ts::ProgramGrade::Complete, ts::ProgramGrade::VideoOnly}) {
     for (std::uint8_t i = 0; i < programs->programCount && chosen == nullptr; ++i)
       for (const auto &[pid, table] : parsed)
         if (pid == programs->programs[i].pmtPid && ts::gradeProgram(table) == grade) {
           chosen = &table;
+          program = i;
           break;
         }
     if (chosen != nullptr)
@@ -230,6 +241,8 @@ std::vector<AudioTrackInfo> transportStreamTracks(const std::filesystem::path &p
       continue;
     AudioTrackInfo info;
     info.nativeId = stream.elementaryPid;
+    info.stream = "i:" + std::to_string(info.nativeId);
+    info.program = program;
     info.language = std::string(stream.language.data(),
                                 ::strnlen(stream.language.data(), stream.language.size()));
     info.codec = tsCodecName(stream.codec);
@@ -284,6 +297,7 @@ std::vector<AudioTrackInfo> libavformatTracks(const std::filesystem::path &path,
       continue;
     AudioTrackInfo info;
     info.nativeId = i + 1;
+    info.stream = std::to_string(i);
     info.language = cursor.streamTag(i, "language");
     info.title = cursor.streamTag(i, "title");
     if (const char *codec = cursor.codecName(i))

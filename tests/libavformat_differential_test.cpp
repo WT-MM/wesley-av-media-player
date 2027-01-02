@@ -76,9 +76,9 @@ int main(int argc, char **argv) {
       auto result = tc->readNext();
       auto *raw = std::get_if<mpegts::MpegTsCompressedSample>(&result);
       REQUIRE(raw);
-      size = raw->payloadBytes;
+      size = raw->bytes.size();
       REQUIRE(size <= payload.size());
-      REQUIRE(ts.asset->copyAccessUnit(*raw, std::span(payload).first(size)));
+      std::ranges::copy(raw->bytes, payload.begin());
       pts = raw->presentationTime;
       dts = raw->decodeTime;
       duration = raw->duration;

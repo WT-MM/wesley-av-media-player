@@ -66,9 +66,9 @@ struct EditOptions {
   // Whether an HDR source stays HDR, in 10 bits. HEVC alone can hold it: every
   // other re-encode of one becomes SDR. A copy keeps what there is.
   bool keep_hdr = true;
-  // Which of the source's audio tracks a re-encode uses, counted from 0. A
-  // stream copy keeps them all.
-  int audio_track = 0;
+  // Which of the source's audio streams a re-encode uses, by FFmpeg's name for
+  // it behind "0:" (AudioTrackInfo::stream). A stream copy keeps them all.
+  std::string audio_stream = "a:0";
   // How the picture is turned on screen: clockwise by a multiple of 90, then
   // mirrored. The crop rectangle is a part of the picture after both.
   int rotation = 0;
@@ -169,8 +169,9 @@ struct ChildTerminated {
   std::optional<int> status;
 };
 // No verified process group could be established, so the child was never
-// group-signalled. `status` is present when it had already exited and was
-// reaped; otherwise it was killed and `error` says why isolation failed.
+// group-signalled. `status` is present when it exited by itself and was
+// reaped; otherwise it was killed, or still exiting when a cancel came, and
+// `error` says why isolation failed.
 struct ChildUnisolated {
   int error;
   std::optional<int> status;

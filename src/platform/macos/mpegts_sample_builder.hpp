@@ -120,16 +120,9 @@ inline constexpr std::size_t kMaximumAdtsFrameBytes{8191};
     MpegTsAudioFrameLayout& layout) noexcept;
 
 struct MpegTsSampleBuildInputs {
-  const media::mpegts::MpegTsPreparedAsset* asset{nullptr};
-  media::CancellationToken cancellation{};
   CMFormatDescriptionRef format{nullptr};
   media::MediaCodec codec{media::MediaCodec::Unknown};
   bool video{true};
-  // Gather workspace for H.264/HEVC video. Annex-B to AVCC cannot size its
-  // output before the input is assembled, so the gather lands here first. See
-  // the note in the implementation for the copy the shape costs and why it is
-  // deliberately not optimized away unmeasured.
-  std::vector<std::byte>* workspace{nullptr};
   // Audio only: the access units to frame, already gathered by the source.
   // Not the cursor sample's own payload, because an ADTS access unit may begin
   // in an earlier PES; the source joins them.
@@ -151,7 +144,7 @@ struct MpegTsSampleBuildInputs {
   media::codec::AacImplicitSbrCheck* aacSbrCheck{nullptr};
 };
 
-// Materializes one payload-free cursor sample into a retained CMSampleBuffer.
+// Materializes one cursor sample into a retained CMSampleBuffer.
 //
 // Timing is the load-bearing decision. Container rationals are carried straight
 // into CMTimeMake as {value, timescale}; converting through seconds would

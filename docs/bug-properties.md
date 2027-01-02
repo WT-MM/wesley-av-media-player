@@ -173,16 +173,10 @@ ADTS frame whose header straddles the opening audio PES", "Write
 otherDataLenBits as a LatmGetValue in the LOAS fixture"); TS-06 and P-01
 accept the fixed behaviour, so they still pass. The text is kept as found.
 
-- **A seek to a keyframe that is the file's last access unit starts one
-  keyframe early.** The plan's refine scan (`planGeneration`) completes a unit
-  only when the next one begins, and at end of stream never finishes the open
-  one, so the last unit is never a candidate. The seek is still correct -- the
-  cursor delivers the last unit after a longer preroll -- but costs one extra
-  GOP of decode, and a KeyFrame-mode seek to that target lands a GOP early.
-  TS-06 shows this is the only case: every other keyframe target starts
-  exactly on its keyframe. Not `decodableFromCold` or `probeEndedBeforeSlice`:
-  the unit is simply never emitted by the scan. TS-06 accepts either start, so
-  fixing it will not break the test.
+- **A seek to a keyframe that is the file's last access unit started one
+  keyframe early.** Fixed since: the plan finishes the unit that is open at the
+  end of the file. TS-06 accepts either start; `mpegts_units` and the demuxer
+  test pin the right one.
 - **An opening audio PES that ends inside an ADTS header gives up that one
   frame.** `findAdtsAccessUnitStart` can anchor a unit only once its whole
   seven-byte header is in view; the source then drops the fragment and anchors
@@ -716,9 +710,9 @@ and the diff stat.
 | B268 | 3ac3f1e | Cmd-Q silently did nothing: QQmlEngine::quit had no receiver | src/qt/main.cpp (~lines 418-424) | engine quit/exit signals are connected (queued) to the application | Not expressible (Qt app lifecycle). Example tests today: tests/ui_regression_test.py (not confirmed) |
 | B269 | 5871cab | Cursor never hid with the chrome on the layer route: nothing repaints, so Qt never delivered BlankCursor | src/qt/macos_window_chrome.mm (NSCursor setHiddenUntilMouseMoves) | chrome fade with the pointer over video hides the cursor immediately; movement restores both | Not expressible (AppKit cursor) |
 | B270 | e11e233 | Fullscreen: the chrome fade zeroed alpha on the NSButtons AppKit reparents into the fullscreen titlebar, so hover-reveal showed invisible traffic lights and the idle timer re-zeroed them | src/qt/macos_window_chrome.mm:setTitlebarControlsRevealed | in fullscreen the titlebar buttons are always opaque (alpha 1) | Not expressible (AppKit fullscreen; unit-level alpha assertions only). Example tests today: tests/ui_regression_test.py (tlalpha/nsfs probes) |
-| B271 | a3ac390 | Matroska open parsed to EOF, proving every cue including 3,087 of 3,847 subtitle-track cues (1,137,251 reads, 3.2 s open; 214,982 reads and 442 ms after) | src/media/matroska_demuxer.cpp (prepareMatroska); matroska_ebml.cpp (ParseOptions::visitUnselectedTrackCues) | fast path only when the file is exactly [EBML header at 0][one known-size Segment ending at reader.size()]; any trailing byte still refuses; verdict equals the slow path's | **Property M-20** (teeth shown) |
-| B272 | b912289 | Cluster-metadata walk charged every in-Cluster element against maximumElements, refusing any Matroska over ~1M Blocks for being long | src/media/matroska_ebml.cpp (maximumElements); matroska_demuxer.cpp:harvestClusterTimestamps (~line 2733) | admission does not depend on Block count; element budget counts structural elements only | **Property M-21** (teeth shown) |
-| B273 | b912289 | Open paid two whole-file walks (2,152,353 cluster-walk reads; 19,413 after) | src/media/matroska_demuxer.cpp:harvestClusterTimestamps | open read count is bounded by cue count, not file size | **Property M-21** (teeth shown) |
+| B271 | a3ac390 | Matroska open parsed to EOF, proving every cue including 3,087 of 3,847 subtitle-track cues (1,137,251 reads, 3.2 s open; 214,982 reads and 442 ms after) | src/media/matroska_demuxer.cpp (prepareMatroska); matroska_ebml.cpp (ParseOptions::trackConstraints) | fast path only when the file is exactly [EBML header at 0][one known-size Segment ending at reader.size()]; any trailing byte still refuses; verdict equals the slow path's | **Property M-20** (teeth shown) |
+| B272 | b912289 | Cluster-metadata walk charged every in-Cluster element against maximumElements, refusing any Matroska over ~1M Blocks for being long | src/media/matroska_ebml.cpp (maximumElements); matroska_demuxer.cpp:buildClusterDirectory | admission does not depend on Block count; element budget counts structural elements only | **Property M-21** (teeth shown) |
+| B273 | b912289 | Open paid two whole-file walks (2,152,353 cluster-walk reads; 19,413 after) | src/media/matroska_demuxer.cpp:buildClusterDirectory | open read count is bounded by cue count, not file size | **Property M-21** (teeth shown) |
 | B274 | b912289 | Subtitles menu slot items were checkable with no onTriggered handler: clicking toggled the checkmark and selected nothing, and several could be checked | qml/AppMenuBar.qml:selectSlot (~line 165) | exactly one item is checked after any click, and it matches the active track | Not expressible (QML/NSMenu). Example tests today: tests/ui_regression_test.py (not confirmed) |
 | B275 | b912289 | Same-language subtitle tracks had indistinguishable labels | src/qt/subtitle_sources.cpp (not confirmed) | menu labels are pairwise distinct; suffixes are added only on collision | **Property K-07** (teeth shown) |
 | B276 | 55b2c3d | videoNaturalSize came only from AVURLAsset, so it was (0,0) for every Matroska/WebM/TS file and window-hugs-video was dead | src/media/native_display_geometry.hpp; matroska_demuxer.cpp (Display/Pixel dims, DisplayUnit); mpegts_demuxer.cpp | every admitted video track states a non-zero display size derived from its container or bitstream | **Property M-07**, in part: Matroska only; the MPEG-TS display size is not checked |

@@ -279,9 +279,9 @@ class PlayerController final : public QObject,
   // says what the engine would need).
   Q_PROPERTY(double audioDelay READ audioDelay NOTIFY audioDelayChanged)
   Q_PROPERTY(bool audioDelayAvailable READ audioDelayAvailable NOTIFY audioDelayChanged)
-  // View > Rotate / Flip, per window, reset on every media change: the
-  // viewer's clockwise turn (0/90/180/270, on top of the track's own) and
-  // mirrors. videoDisplaySize already shows a quarter turn transposed, so the
+  // View > Rotate / Flip, per window, set anew by every open
+  // (restoreRememberedTransform): the viewer's clockwise turn (0/90/180/270,
+  // on top of the track's own) and mirrors. videoDisplaySize already shows a quarter turn transposed, so the
   // window's aspect lock and hug follow it. Native route: the display layer's
   // transform (MacWindowChrome::setVideoTransform); compatibility route:
   // mpv's video-rotate and an hflip/vflip vf chain.
@@ -424,6 +424,8 @@ public:
   // The native id of audio track `index` (AudioTrackInfo::nativeId), 0 when
   // none is known.
   [[nodiscard]] std::uint64_t audioTrackNativeId(int index) const;
+  // The playing audio track for FFmpeg (AudioTrackInfo::stream).
+  [[nodiscard]] std::string activeAudioStream() const;
   // What the per-file memory keeps for the current file right now (the
   // window stores it on fileMemoryChanged).
   [[nodiscard]] ::wam::FileMemory fileMemory() const;
@@ -1097,6 +1099,7 @@ private:
     QUrl source;
     double duration = 0.0;
     int audio_track = 0;
+    std::string audio_stream;
     QString language;
     QString translation;
   };
@@ -1170,12 +1173,17 @@ private:
     QString label;
     std::int64_t mpvAid = 0;
     std::uint64_t nativeId = 0;
+    std::string stream;  // AudioTrackInfo's, as is program
+    int program = 0;
     QString language;  // captionLanguageFromTag
     bool operator==(const AudioTrackEntry &) const = default;
   };
   std::unique_ptr<AudioTrackList> audio_list_;
   std::vector<AudioTrackEntry> audio_tracks_;
   int active_audio_track_ = -1;
+  // The track mpv was told to go on with (AudioTrackInfo::stream), until it has
+  // listed its own, where the same one can have another place.
+  std::string handed_over_audio_;
   // A native audio-track re-open in flight: what was asked for, and where
   // and how the file was playing.
   struct AudioSwitch {
@@ -1216,6 +1224,11 @@ private:
   std::optional<std::uint64_t> beginMemoryRestore(const QUrl &source);
   void restoreRememberedDelay();
   void restoreRememberedLoop();
+  // For every open the user makes, of the open file too: the turn and mirrors
+  // remembered for the file (behind their preference), or the picture as the
+  // file says. A re-open of WAM's own does not come here and keeps them.
+  void restoreRememberedTransform();
+  void setVideoTransform(int rotation, bool flip_h, bool flip_v);
   // The subtitle file waiting to be restored to this source, or empty.
   [[nodiscard]] std::filesystem::path rememberedSubtitleFile() const;
   void restoreRememberedSubtitle();

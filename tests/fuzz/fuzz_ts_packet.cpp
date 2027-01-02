@@ -58,12 +58,6 @@ WAM_FUZZ_TARGET(ts_packet) {
     const auto scan = scanAccessUnit(span, codec);
     WAM_FUZZ_CHECK(static_cast<std::size_t>(scan.parameterSetOffset) + scan.parameterSetSize <=
                    span.size());
-    const std::size_t avccSize = annexBToAvccSize(span, codec);
-    std::vector<std::byte> converted(avccSize + 8, std::byte{0xCD});
-    const std::size_t written =
-        annexBToAvcc(span, std::span<std::byte>(converted.data(), avccSize), codec);
-    WAM_FUZZ_CHECK(written == 0 || written == avccSize);
-    WAM_FUZZ_CHECK(converted[avccSize] == std::byte{0xCD});
   }
   static_cast<void>(scanAccessUnit(span, MediaCodec::Mpeg2Video));
   HevcSpsFacts facts;

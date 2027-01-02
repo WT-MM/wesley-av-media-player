@@ -142,12 +142,12 @@ void testAdmissionRejectionReasons() {
   expectRejected(opusHead(1U, 3U), OpusAdmissionError::UnsupportedChannelCount,
                  "three channels is rejected");
 
-  expectRejected(opusHead(1U, 2U, 119U),
-                 OpusAdmissionError::PreSkipBelowDecoderDelay,
-                 "pre-skip one below the decoder delay is rejected");
-  expectRejected(opusHead(1U, 2U, 0U),
-                 OpusAdmissionError::PreSkipBelowDecoderDelay,
-                 "zero pre-skip is rejected");
+  // Chrome's recordings state none.
+  for (const unsigned preSkip : {0U, 119U}) {
+    const auto stated = parseOpusIdentificationHeader(opusHead(1U, 2U, preSkip));
+    expect(stated.admitted() && stated.configuration->preSkipFrames == preSkip,
+           "a pre-skip below the decoder delay is what the header says");
+  }
 
   expectRejected(opusHead(1U, 2U, 3'841U),
                  OpusAdmissionError::PreSkipExceedsMaximum,
@@ -227,12 +227,9 @@ void testHeadTrimArithmetic() {
   const auto boundaryTrim = opusHeadTrimFrames({120U, 2U, 48'000U});
   expect(boundaryTrim == 0U,
          "runtime head trim at the decoder delay boundary is zero");
-  // Constructed directly: admission would already have rejected a pre-skip
-  // this small, so this only proves the helper fails closed on a forged
-  // configuration rather than underflowing to a huge unsigned trim.
-  const OpusConfiguration forged{119U, 2U, 48'000U};
-  expect(!opusHeadTrimFrames(forged).has_value(),
-         "a forged sub-delay pre-skip yields nullopt, never an underflow");
+  const OpusConfiguration small{119U, 2U, 48'000U};
+  expect(!opusHeadTrimFrames(small).has_value(),
+         "a sub-delay pre-skip yields nullopt, never an underflow");
 
   // The trim is monotone and never exceeds the admitted pre-skip window.
   for (std::uint32_t preSkip = kOpusDecoderDelayFrames; preSkip <= 3'840U;

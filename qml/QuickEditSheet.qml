@@ -89,7 +89,7 @@ FocusScope {
         width: parent.width
         spacing: 10
 
-        Text {
+        AppText {
             text: parent.label
             color: sheet.foreground
             font.pixelSize: 15
@@ -159,7 +159,7 @@ FocusScope {
         onWheel: wheel => wheel.accepted = true
     }
 
-    Text {
+    AppText {
         id: title
         anchors.top: parent.top
         anchors.left: parent.left
@@ -237,7 +237,7 @@ FocusScope {
             width: scroller.width - 16
             spacing: 0
 
-            Text {
+            AppText {
                 text: "TRIM & EXPORT"
                 Accessible.role: Accessible.Heading
                 Accessible.name: text
@@ -303,7 +303,7 @@ FocusScope {
                     }
                 }
 
-                Text {
+                AppText {
                     id: sheetElapsed
                     anchors.right: parent.right
                     anchors.rightMargin: 14
@@ -359,14 +359,14 @@ FocusScope {
                 width: parent.width
                 spacing: 10
 
-                Text {
+                AppText {
                     text: "Export speed"
                     color: sheet.foreground
                     font.pixelSize: 15
                     Layout.fillWidth: true
                 }
 
-                Text {
+                AppText {
                     text: sheet.formatSpeed(sheet.player.exportSpeed)
                     color: sheet.foreground
                     font.pixelSize: 14
@@ -448,12 +448,12 @@ FocusScope {
                 Column {
                     Layout.fillWidth: true
                     spacing: 2
-                    Text {
+                    AppText {
                         text: "Preserve pitch"
                         color: sheet.foreground
                         font.pixelSize: 15
                     }
-                    Text {
+                    AppText {
                         text: "Keeps voices natural in the exported file"
                         color: sheet.secondary
                         font.pixelSize: 12
@@ -532,7 +532,7 @@ FocusScope {
             // a chat window -- and each row already implies its own codec
             // pair. Two columns of wide chips rather than the five-across
             // band the speed row uses, because these labels are words.
-            Text {
+            AppText {
                 text: "Format"
                 color: sheet.foreground
                 font.pixelSize: 15
@@ -641,7 +641,7 @@ FocusScope {
                 }
             }
 
-            Text {
+            AppText {
                 objectName: "exportSdrNote"
                 width: parent.width
                 height: visible ? implicitHeight + 8 : 0
@@ -657,7 +657,7 @@ FocusScope {
             // The note for the SELECTED preset only. Showing five notes at
             // once would turn the section into a manual; showing the one that
             // applies turns it into an answer.
-            Text {
+            AppText {
                 width: parent.width
                 text: sheet.formatNote()
                 Accessible.role: Accessible.StaticText
@@ -699,7 +699,7 @@ FocusScope {
                 height: exportFeedback.visible ? 8 : 0
             }
 
-            Text {
+            AppText {
                 id: exportFeedback
                 width: parent.width
                 text: sheet.player.exportStatus
@@ -726,7 +726,7 @@ FocusScope {
                 height: 22
             }
 
-            Text {
+            AppText {
                 text: "CROP"
                 Accessible.role: Accessible.Heading
                 Accessible.name: text
@@ -832,7 +832,7 @@ FocusScope {
                 height: 10
             }
 
-            Text {
+            AppText {
                 width: parent.width
                 // States the one thing about this feature a user could
                 // otherwise get wrong: the picture keeps playing uncropped,
@@ -859,7 +859,7 @@ FocusScope {
                 height: 22
             }
 
-            Text {
+            AppText {
                 text: "CAPTIONS"
                 Accessible.role: Accessible.Heading
                 Accessible.name: text
@@ -874,7 +874,7 @@ FocusScope {
                 height: 13
             }
 
-            Text {
+            AppText {
                 width: parent.width
                 text: sheet.player.captionStatus.length > 0 ? sheet.player.captionStatus : "Create private, on-device subtitles."
                 Accessible.role: Accessible.StaticText
@@ -911,7 +911,7 @@ FocusScope {
                 onChosen: code => appSettings.captionTranslation = code
             }
 
-            Text {
+            AppText {
                 width: parent.width
                 text: sheet.player.captionTranslationNote
                 Accessible.role: Accessible.StaticText

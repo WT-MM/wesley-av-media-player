@@ -12,12 +12,14 @@
 #include "media/codec/opus.hpp"
 #include "media/matroska_flac.hpp"
 #include "media/matroska_vorbis.hpp"
+#include "media/matroska_file.hpp"
 #include "media/media_iso_color.hpp"
 #include "media/media_codec_facts.hpp"
 #include "media/video_codec_configuration.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -50,7 +52,6 @@ using codec::MpegAudioConfiguration;
 using codec::mpegAudioFrameMatches;
 using codec::OpusAdmission;
 using codec::OpusConfiguration;
-using codec::opusHeadTrimFrames;
 using codec::opusPacketFrameCount;
 using codec::parseAacLcAudioSpecificConfig;
 using codec::parseAc3Syncframe;
@@ -108,6 +109,23 @@ signedBlockTick(std::uint64_t clusterTick, std::int16_t relative) noexcept {
     return outcome.error == ParseError::CueLimit
                ? MediaRefusalClass::IndexLimit
                : MediaRefusalClass::SampleLimit;
+  }
+  return MediaRefusalClass::InvalidContainer;
+}
+
+[[nodiscard]] MediaRefusalClass walkError(WalkStatus status) noexcept {
+  switch (status) {
+    case WalkOk:
+    case WalkEnd:
+      return MediaRefusalClass::None;
+    case WalkCancelled:
+      return MediaRefusalClass::Cancelled;
+    case WalkReadFailed:
+      return MediaRefusalClass::Io;
+    case WalkLimit:
+      return MediaRefusalClass::SampleLimit;
+    case WalkInvalid:
+      break;
   }
   return MediaRefusalClass::InvalidContainer;
 }
@@ -273,13 +291,17 @@ struct TrackRuntime {
   //
   // Presentation times live on the PRESENTATION grid, whose origin is
   // -CodecDelay. Ordinal 0 of an Opus track legitimately presents preSkip
-  // frames before media time zero. AAC additionally preserves its first
-  // packet timestamp when the nearest container-grid ordinal is nonzero.
+  // frames before media time zero.
+  //
+  // Both begin audioOrigin later in a track whose first Block does: the codec
+  // grid at exactly that Block's tick.
   std::uint32_t audioSamplesPerAccessUnit{kAacLcSamplesPerAccessUnit};
   MediaTime audioPresentationOrigin{0, 1};
-  std::uint64_t audioFirstOrdinal{0};
+  std::int64_t audioOriginTick{0};
+  // Where the sound that is meant to be heard begins, if that is after zero.
+  std::int64_t audioOriginFrame{0};
   // Presentation frame index of ordinal 0 is -audioGridOffsetFrames. It is the
-  // codec delay, plus any exact AAC origin displacement.
+  // codec delay, less the origin.
   std::int64_t audioGridOffsetFrames{0};
   // Always assigned by makeAudioDescriptor; the literal keeps this struct
   // declarable above kMaximumAacGridTickResidual, which is 1.
@@ -318,33 +340,93 @@ struct AssetState {
   std::optional<TrackRuntime> audio;
   std::vector<MatroskaClusterIndexEntry> clusters;
   std::vector<MatroskaCueIndexEntry> cues;
+  // Set once a cursor has read enough access units to know that SBR does not
+  // ride in them. It holds for the track, so no later cursor asks again.
+  mutable std::atomic<bool> aacSbrRuledOut{false};
 
+  [[nodiscard]] bool sameSize() const noexcept {
+    return reader->size() == readerSize;
+  }
+  // Asks the file system. What was read before a yes is from the file that was
+  // opened, so this belongs after a read; before one it proves nothing more.
   [[nodiscard]] bool unchanged() const noexcept {
-    return reader != nullptr && reader->size() == readerSize &&
-           (localReader == nullptr || localReader->unchanged());
+    return sameSize() && (localReader == nullptr || localReader->unchanged());
   }
 };
 
-// Takes the limits rather than the AssetState because the VP9 keyframe probe
-// below runs during preparation, before the AssetState's Cluster directory
-// exists; every other caller still passes state.limits.
-[[nodiscard]] ParseOptions parserOptions(
-    const MediaSourceLimits& limits,
-    std::span<const TrackConstraint> constraints) noexcept {
-  ParseOptions options;
-  options.maximumReadBytes = ParseOptions::kHardMaximumReadBytes;
-  options.maximumTracks = limits.maximumTracks;
-  options.maximumCodecPrivateBytes = limits.maximumCodecConfigurationBytes;
-  options.maximumBlockBytes = std::max(limits.maximumVideoSampleBytes,
-                                       limits.maximumAudioSampleBytes);
-  options.maximumEncodedBlockBytes = kMaximumMatroskaEncodedBlockBytes;
-  options.maximumTrackTextBytes = limits.maximumTrackTextBytes;
-  options.maximumLaceFrames = std::min(
-      ParseOptions::kHardMaximumLaceFrames,
-      limits.maximumAudioSampleCount);
-  options.trackConstraints = constraints;
-  return options;
+// One Block as a walk reports it, with room for its frames. Made once for a
+// walk and not for each Block: the frames are 4 KiB, and only the first
+// `frameCount` of them mean anything.
+struct CapturedBlock : WalkEvent {
+  std::array<FrameRange, kMaximumLaceFrames> frames{};
+};
+
+[[nodiscard]] WalkLimits walkLimits(const MediaSourceLimits& limits) noexcept {
+  return {.maximumFrameBytes = std::max(limits.maximumVideoSampleBytes,
+                                        limits.maximumAudioSampleBytes),
+          .maximumEncodedBlockBytes = kMaximumMatroskaEncodedBlockBytes,
+          .maximumCodecStateBytes = limits.maximumCodecConfigurationBytes,
+          .maximumLaceFrames = static_cast<std::uint32_t>(
+              std::min(kMaximumLaceFrames, limits.maximumAudioSampleCount))};
 }
+
+// The tracks of the file with one of them selected.
+[[nodiscard]] std::vector<TrackConstraint> selectTrack(
+    std::span<const TrackConstraint> tracks, std::uint64_t number) {
+  std::vector<TrackConstraint> result(tracks.begin(), tracks.end());
+  for (TrackConstraint& track : result) {
+    track.selected = track.number == number;
+  }
+  return result;
+}
+
+// Visits the Blocks of one track, Cluster by Cluster and through one window.
+class TrackWalk {
+ public:
+  TrackWalk(SeekableByteReader& reader, const MediaSourceLimits& limits,
+            std::span<const TrackConstraint> tracks, std::uint64_t number,
+            std::span<const MatroskaClusterIndexEntry> clusters,
+            CancellationToken cancellation)
+      : walk_(reader, walkLimits(limits), selectTrack(tracks, number)),
+        clusters_(clusters), cancellation_(cancellation) {}
+
+  // Calls `visit(cluster, block)` for the Blocks in the Clusters from `first`
+  // and before `last`, until it says false. Ok: it did, or there are no more.
+  // `skip` bytes of the first Cluster are passed over, up to one of its Blocks.
+  template <typename Visit>
+  WalkStatus visit(std::size_t first, std::size_t last, Visit&& visit,
+                   std::uint64_t skip = 0) {
+    last = std::min(last, clusters_.size());
+    for (std::size_t index = first; index < last; ++index) {
+      ByteRange data = clusters_[index].dataRange();
+      if (index == first && skip < data.size) {
+        data.offset += skip;
+        data.size -= skip;
+      }
+      if (const auto stop = walk_.enterCluster(data)) {
+        return stop;
+      }
+      for (;;) {
+        const auto status = walk_.next(block_, block_.frames, cancellation_);
+        if (status == WalkEnd) break;
+        if (status != WalkOk) return status;
+        if (!visit(index, block_)) return WalkOk;
+      }
+    }
+    return WalkOk;
+  }
+  [[nodiscard]] std::size_t clusterCount() const noexcept { return clusters_.size(); }
+  // Bytes of a frame of the Block that is being visited.
+  [[nodiscard]] bool copy(std::uint64_t at, std::span<std::byte> into) noexcept {
+    return walk_.copy(at, into);
+  }
+
+ private:
+  BlockWalk walk_;
+  CapturedBlock block_;
+  std::span<const MatroskaClusterIndexEntry> clusters_;
+  CancellationToken cancellation_;
+};
 
 // A muxer does not have to land AAC Blocks exactly on the access-unit grid.
 // FFmpeg writes each Block's timestamp relative to its Cluster and rounds both
@@ -796,39 +878,6 @@ trackDuration(const Info& info) noexcept {
   return std::nullopt;
 }
 
-// Reused as a workspace across blocks, never constructed per block. The
-// `frames` member is 256 * sizeof(FrameRange) = 4 KiB and a fresh instance
-// zero-fills all of it, so constructing one per parsed block would spend 4 KiB
-// of stores to learn about a Block that carries one frame (video) or four
-// (laced AAC). On the seek path that is not a rounding error: a planGeneration
-// audio scan walks up to kMaximumMatroskaSeekClusters (8,192) Clusters, so a
-// dense file would cost hundreds of megabytes of memset per seek. Only `emitted`
-// needs clearing between parses -- every other field is written by onBlock
-// before it is read, and `frames` is only ever read below `frameCount`.
-struct CapturedBlockVisitor final : Visitor {
-  void reset() noexcept { emitted = false; }
-
-  VisitorAction onBlock(const BlockHeader& value,
-                        std::span<const FrameRange> frameValues,
-                        const BlockGroupFields& groupValues,
-                        std::span<const std::int64_t> referenceValues) noexcept override {
-    header = value;
-    group = groupValues;
-    referenceCount = referenceValues.size();
-    frameCount = static_cast<std::uint16_t>(frameValues.size());
-    std::copy(frameValues.begin(), frameValues.end(), frames.begin());
-    emitted = true;
-    return VisitorAction::Continue;
-  }
-
-  BlockHeader header;
-  BlockGroupFields group;
-  std::array<FrameRange, ParseOptions::kHardMaximumLaceFrames> frames{};
-  std::size_t referenceCount{0};
-  std::uint16_t frameCount{0};
-  bool emitted{false};
-};
-
 // VP9 and VP8 in Matroska/WebM normally carry no CodecPrivate, so their facts
 // have to come from the bitstream. Reads the leading bytes of the first
 // keyframe of `trackNumber` within the first `maximumClusters` Clusters --
@@ -838,55 +887,26 @@ struct CapturedBlockVisitor final : Visitor {
 constexpr std::size_t kVp9KeyframeProbeClusters{4};
 
 [[nodiscard]] bool readFirstVideoKeyframePrefix(
-    SeekableByteReader& reader, std::span<const Cluster> clusters,
-    const ParseOptions& options, std::uint64_t trackNumber,
-    std::span<std::byte> prefix, std::size_t* copied,
-    CancellationToken cancellation) {
-  CapturedBlockVisitor visitor;
-  const std::size_t end =
-      std::min<std::size_t>(clusters.size(), kVp9KeyframeProbeClusters);
-  for (std::size_t index = 0; index < end; ++index) {
-    if (cancellation.cancelled()) {
-      return false;
-    }
-    auto cursor =
-        beginClusterChildCursor(reader, clusters[index].data, options);
-    if (!cursor) {
-      return false;
-    }
-    while (!cursor->done()) {
-      visitor.reset();
-      const ParseOutcome outcome = parseClusterChildAt(
-          reader, *cursor, visitor, options, cancellation);
-      if (!outcome.ok()) {
+    TrackWalk& walk, std::span<std::byte> prefix, std::size_t* copied) {
+  bool found = false;
+  const auto status = walk.visit(
+      0, kVp9KeyframeProbeClusters,
+      [&](std::size_t, const CapturedBlock& block) {
+        if (!block.keyFrame) {
+          return true;
+        }
+        // A laced or multi-frame video Block is rejected by the cursor anyway;
+        // proving facts from one is not something this admission will attempt.
+        if (block.lacing != Lacing::None) {
+          return false;
+        }
+        const ByteRange frame = block.frames[0].bytes;
+        *copied = static_cast<std::size_t>(
+            std::min<std::uint64_t>(frame.size, prefix.size()));
+        found = walk.copy(frame.offset, prefix.first(*copied));
         return false;
-      }
-      if (!visitor.emitted || visitor.header.trackNumber != trackNumber) {
-        continue;
-      }
-      const bool keyFrame = visitor.header.simpleBlock
-                                ? visitor.header.keyFrame
-                                : visitor.referenceCount == 0;
-      if (!keyFrame) {
-        continue;
-      }
-      // A laced or multi-frame video Block is rejected by the cursor anyway;
-      // proving facts from one is not something this admission will attempt.
-      if (visitor.frameCount != 1 ||
-          visitor.header.lacing != Lacing::None) {
-        return false;
-      }
-      const ByteRange frame = visitor.frames[0].bytes;
-      const auto amount = static_cast<std::size_t>(
-          std::min<std::uint64_t>(frame.size, prefix.size()));
-      if (amount == 0 || !reader.readAt(frame.offset, prefix.first(amount))) {
-        return false;
-      }
-      *copied = amount;
-      return true;
-    }
-  }
-  return false;
+      });
+  return status == WalkOk && found;
 }
 
 // Two sources speak the ISO/IEC 23091-2 numbers here -- the SPS/VUI (via
@@ -896,7 +916,7 @@ constexpr std::size_t kVp9KeyframeProbeClusters{4};
 [[nodiscard]] bool makeVideoDescriptor(
     SeekableByteReader& reader, const TrackEntry& entry,
     const MediaSourceLimits& limits, MediaTime duration,
-    std::span<const Cluster> clusters,
+    std::span<const MatroskaClusterIndexEntry> clusters,
     std::span<const TrackConstraint> constraints,
     CancellationToken cancellation, MediaTrackDescriptor* result,
     TrackRuntime* runtime) {
@@ -971,10 +991,9 @@ constexpr std::size_t kVp9KeyframeProbeClusters{4};
     }
     std::array<std::byte, kVp8KeyframeHeaderMaximumBytes> keyframe{};
     std::size_t keyframeBytes = 0;
-    const ParseOptions options = parserOptions(limits, constraints);
-    if (!readFirstVideoKeyframePrefix(reader, clusters, options, entry.number,
-                                      keyframe, &keyframeBytes,
-                                      cancellation) ||
+    TrackWalk walk(reader, limits, constraints, entry.number, clusters,
+                   cancellation);
+    if (!readFirstVideoKeyframePrefix(walk, keyframe, &keyframeBytes) ||
         keyframeBytes != keyframe.size()) {
       return false;
     }
@@ -997,10 +1016,9 @@ constexpr std::size_t kVp9KeyframeProbeClusters{4};
     // PixelWidth/PixelHeight cross-check below must keep working.
     std::array<std::byte, kVp9KeyframeHeaderMaximumBytes> keyframe{};
     std::size_t keyframeBytes = 0;
-    const ParseOptions options = parserOptions(limits, constraints);
-    if (!readFirstVideoKeyframePrefix(reader, clusters, options, entry.number,
-                                      keyframe, &keyframeBytes,
-                                      cancellation)) {
+    TrackWalk walk(reader, limits, constraints, entry.number, clusters,
+                   cancellation);
+    if (!readFirstVideoKeyframePrefix(walk, keyframe, &keyframeBytes)) {
       return false;
     }
     inspection = inspectVp9BitstreamKeyframe(
@@ -1194,210 +1212,203 @@ struct OpusPacketGridProbe {
   bool found{false};
 };
 
-// Visits every Block belonging to one track inside one cluster. Shared by the
-// Opus and Vorbis probes so the tail search below has exactly one
-// implementation.
-template <typename OnBlock>
-[[nodiscard]] bool visitTrackBlocksInCluster(
-    SeekableByteReader& reader, const Cluster& cluster,
-    const ParseOptions& options, std::uint64_t trackNumber,
-    CancellationToken cancellation, std::size_t index, const OnBlock& onBlock) {
-  auto cursor = beginClusterChildCursor(reader, cluster.data, options);
-  if (!cursor) {
-    return false;
-  }
-  CapturedBlockVisitor visitor;
-  while (!cursor->done()) {
-    visitor.reset();
-    const ParseOutcome outcome =
-        parseClusterChildAt(reader, *cursor, visitor, options, cancellation);
-    if (!outcome.ok()) {
-      return false;
-    }
-    if (!visitor.emitted || visitor.header.trackNumber != trackNumber) {
-      continue;
-    }
-    if (!onBlock(index, visitor)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 // Tail: the last audio Block in the file carries the DiscardPadding, so the
 // exact end of the decoded stream is its grid end minus that padding. Codec
 // independent -- both Opus and Vorbis state their end-of-stream overrun this
 // way.
 [[nodiscard]] bool probeAudioTailBlock(
-    SeekableByteReader& reader, std::span<const Cluster> clusters,
-    const ParseOptions& options, std::uint64_t trackNumber,
-    CancellationToken cancellation, OpusPacketGridProbe* probe) {
+    TrackWalk& walk, std::span<const MatroskaClusterIndexEntry> clusters,
+    OpusPacketGridProbe* probe) {
   const std::size_t tailStart =
       clusters.size() > kOpusTailProbeClusters
           ? clusters.size() - kOpusTailProbeClusters
           : 0;
-  for (std::size_t index = tailStart; index < clusters.size(); ++index) {
-    if (cancellation.cancelled()) {
-      return false;
-    }
-    if (!clusters[index].timestamp) {
-      return false;
-    }
-    bool failed = false;
-    if (!visitTrackBlocksInCluster(
-            reader, clusters[index], options, trackNumber, cancellation, index,
-            [&](std::size_t clusterIndex, const CapturedBlockVisitor& block) {
-              const auto tick = signedBlockTick(
-                  *clusters[clusterIndex].timestamp,
-                  block.header.relativeTimestamp);
-              if (!tick || block.frameCount == 0) {
-                failed = true;
-                return false;
-              }
-              if (probe->found) {
-                probe->penultimateBlockOffset = probe->tailBlockOffset;
-                probe->penultimateBlockTick = probe->tailBlockTick;
-                probe->penultimateBlockFrameCount = probe->tailBlockFrameCount;
-                probe->penultimateDiscardPaddingNanoseconds =
-                    probe->tailDiscardPaddingNanoseconds;
-              }
-              probe->tailBlockOffset = block.header.containerEncoded.offset;
-              probe->tailBlockTick = *tick;
-              probe->tailBlockFrameCount = block.frameCount;
-              probe->tailDiscardPaddingNanoseconds =
-                  block.group.discardPaddingNanoseconds.value_or(0);
-              probe->found = true;
-              return true;
-            })) {
-      return false;
-    }
-    if (failed) {
-      return false;
-    }
-  }
-  return probe->found;
-}
-
-[[nodiscard]] bool probeOpusPacketGrid(
-    SeekableByteReader& reader, std::span<const Cluster> clusters,
-    const ParseOptions& options, std::uint64_t trackNumber,
-    CancellationToken cancellation, OpusPacketGridProbe* probe) {
-  if (clusters.empty()) {
-    return false;
-  }
-  const auto visitCluster = [&](std::size_t index,
-                                const auto& onBlock) -> bool {
-    return visitTrackBlocksInCluster(reader, clusters[index], options,
-                                     trackNumber, cancellation, index, onBlock);
-  };
-
-  // Head: the first audio Block's first frame states the packet duration the
-  // whole track must keep. Every later Block is re-checked in the cursor.
-  bool headFound = false;
-  for (std::size_t index = 0; index < clusters.size() && !headFound; ++index) {
-    if (cancellation.cancelled()) {
-      return false;
-    }
-    bool failed = false;
-    if (!visitCluster(index, [&](std::size_t, const CapturedBlockVisitor& block) {
-          if (headFound) {
-            return true;
-          }
-          if (block.frameCount == 0) {
-            failed = true;
-            return false;
-          }
-          std::array<std::byte, 2> toc{};
-          const ByteRange frame = block.frames[0].bytes;
-          const auto amount = static_cast<std::size_t>(
-              std::min<std::uint64_t>(frame.size, toc.size()));
-          if (amount == 0 ||
-              !reader.readAt(frame.offset, std::span<std::byte>(toc).first(amount))) {
-            failed = true;
-            return false;
-          }
-          const auto frames = opusPacketFrameCount(
-              std::span<const std::byte>(toc).first(amount));
-          if (!frames) {
-            failed = true;
-            return false;
-          }
-          probe->samplesPerAccessUnit = *frames;
-          headFound = true;
-          return true;
-        })) {
-      return false;
-    }
-    if (failed) {
-      return false;
-    }
-  }
-  if (!headFound) {
-    return false;
-  }
-
-  return probeAudioTailBlock(reader, clusters, options, trackNumber,
-                             cancellation, probe);
+  bool valid = true;
+  const auto status = walk.visit(
+      tailStart, clusters.size(),
+      [&](std::size_t index, const CapturedBlock& block) {
+        const auto tick = signedBlockTick(clusters[index].timestampTick,
+                                          block.relativeTimestamp);
+        if (!tick) {
+          return valid = false;
+        }
+        if (probe->found) {
+          probe->penultimateBlockOffset = probe->tailBlockOffset;
+          probe->penultimateBlockTick = probe->tailBlockTick;
+          probe->penultimateBlockFrameCount = probe->tailBlockFrameCount;
+          probe->penultimateDiscardPaddingNanoseconds =
+              probe->tailDiscardPaddingNanoseconds;
+        }
+        probe->tailBlockOffset = block.offset;
+        probe->tailBlockTick = *tick;
+        probe->tailBlockFrameCount = block.frameCount;
+        probe->tailDiscardPaddingNanoseconds =
+            block.discardPaddingNanoseconds.value_or(0);
+        probe->found = true;
+        return true;
+      });
+  return status == WalkOk && valid && probe->found;
 }
 
 // Reads the first frame of the first Block belonging to an audio track.
 //
 // AC-3, E-AC-3 and MP3 carry NO CodecPrivate -- every parameter the pipeline
 // needs is restated in each syncframe -- so this is where their admission gets
-// its bytes. It is the exact analogue of the head half of
-// probeOpusPacketGrid, which reads the first packet's TOC for the same reason.
+// its bytes. Opus states its packet duration in the same place.
 [[nodiscard]] bool probeFirstAudioFrame(
-    SeekableByteReader& reader, std::span<const Cluster> clusters,
-    const ParseOptions& options, std::uint64_t trackNumber,
-    std::size_t maximumBytes, CancellationToken cancellation,
-    std::vector<std::byte>* bytes) {
+    TrackWalk& walk, std::size_t maximumBytes, std::vector<std::byte>* bytes) {
   bool found = false;
-  for (std::size_t index = 0; index < clusters.size() && !found; ++index) {
-    if (cancellation.cancelled()) {
-      return false;
-    }
-    bool failed = false;
-    if (!visitTrackBlocksInCluster(
-            reader, clusters[index], options, trackNumber, cancellation, index,
-            [&](std::size_t, const CapturedBlockVisitor& block) {
-              if (found) {
-                return true;
-              }
-              if (block.frameCount == 0) {
-                failed = true;
-                return false;
-              }
-              const ByteRange frame = block.frames[0].bytes;
-              if (frame.size == 0 || frame.size > maximumBytes) {
-                failed = true;
-                return false;
-              }
-              try {
-                bytes->resize(static_cast<std::size_t>(frame.size));
-              } catch (...) {
-                failed = true;
-                return false;
-              }
-              if (!reader.readAt(frame.offset, std::span<std::byte>(*bytes))) {
-                failed = true;
-                return false;
-              }
-              found = true;
-              return true;
-            })) {
-      return false;
-    }
-    if (failed) {
-      return false;
+  const auto status = walk.visit(
+      0, walk.clusterCount(), [&](std::size_t, const CapturedBlock& block) {
+        const ByteRange frame = block.frames[0].bytes;
+        if (frame.size <= maximumBytes) {
+          bytes->resize(static_cast<std::size_t>(frame.size));
+          found = walk.copy(frame.offset, *bytes);
+        }
+        return false;
+      });
+  return status == WalkOk && found;
+}
+
+// Head: the first audio Block's first frame states the packet duration the
+// whole track must keep. Every later Block is re-checked in the cursor.
+[[nodiscard]] bool probeOpusPacketGrid(
+    TrackWalk& walk, std::span<const MatroskaClusterIndexEntry> clusters,
+    OpusPacketGridProbe* probe) {
+  std::optional<std::uint32_t> frames;
+  const auto status = walk.visit(
+      0, clusters.size(), [&](std::size_t, const CapturedBlock& block) {
+        std::array<std::byte, 2> toc{};
+        const ByteRange frame = block.frames[0].bytes;
+        const auto head = std::span(toc).first(static_cast<std::size_t>(
+            std::min<std::uint64_t>(frame.size, toc.size())));
+        if (walk.copy(frame.offset, head)) {
+          frames = opusPacketFrameCount(head);
+        }
+        return false;
+      });
+  if (status != WalkOk || !frames) {
+    return false;
+  }
+  probe->samplesPerAccessUnit = *frames;
+  return probeAudioTailBlock(walk, clusters, probe);
+}
+
+// The tick of a track's first Block, without reading past it.
+[[nodiscard]] std::optional<std::int64_t> firstBlockTick(
+    TrackWalk& walk, std::span<const MatroskaClusterIndexEntry> clusters) {
+  std::optional<std::int64_t> tick;
+  const auto status = walk.visit(
+      0, clusters.size(), [&](std::size_t index, const CapturedBlock& block) {
+        tick = signedBlockTick(clusters[index].timestampTick,
+                               block.relativeTimestamp);
+        return false;
+      });
+  return status == WalkOk ? tick : std::nullopt;
+}
+
+// When the last of a track's Blocks ends, or begins if nothing says how long it
+// lasts: of a picture that is as long as the one before it was, which is also
+// how the cursor ends it.
+struct LastBlock {
+  std::optional<std::int64_t> last, before;
+  std::optional<std::uint64_t> stated;
+
+  void add(std::int64_t tick, const CapturedBlock& block) {
+    if (!last || tick > *last) {
+      before = last;
+      last = tick;
+      stated = block.duration;
+    } else if (!before || tick > *before) {
+      before = tick;
     }
   }
-  return found;
+  [[nodiscard]] std::optional<MediaTime> end(const TrackEntry& entry,
+                                             std::uint64_t timestampScaleNanoseconds) const {
+    if (!last) return std::nullopt;
+    const auto begins = timeFromSignedTick(*last, timestampScaleNanoseconds);
+    const auto lasts =
+        stated ? timeFromSignedTick(static_cast<std::int64_t>(*stated), timestampScaleNanoseconds)
+        : entry.defaultDurationNanoseconds
+            ? timeFromNanosecondsUnsigned(*entry.defaultDurationNanoseconds)
+        : before ? timeFromSignedTick(*last - *before, timestampScaleNanoseconds)
+                 : std::nullopt;
+    return begins && lasts ? addMediaTime(*begins, *lasts) : begins;
+  }
+};
+
+[[nodiscard]] std::optional<MediaTime> lastBlockEnd(
+    TrackWalk& walk, std::span<const MatroskaClusterIndexEntry> clusters,
+    const TrackEntry& entry, std::uint64_t timestampScaleNanoseconds) {
+  for (std::size_t index = clusters.size(); index-- > 0;) {
+    LastBlock found;
+    const auto status = walk.visit(
+        index, index + 1, [&](std::size_t, const CapturedBlock& block) {
+          const auto tick = signedBlockTick(clusters[index].timestampTick,
+                                            block.relativeTimestamp);
+          if (tick) found.add(*tick, block);
+          return true;
+        });
+    if (status != WalkOk) return std::nullopt;
+    if (found.last) return found.end(entry, timestampScaleNanoseconds);
+  }
+  return std::nullopt;
+}
+
+// When the picture ends. `cue` is the last key frame in the index: nothing
+// before it is shown after it. Says nothing if the file goes on for long after
+// it, as one picture to an hour of sound does.
+[[nodiscard]] std::optional<MediaTime> pictureEnd(
+    TrackWalk& walk, std::span<const MatroskaClusterIndexEntry> clusters,
+    MatroskaCueIndexEntry cue, const TrackEntry& entry,
+    std::uint64_t timestampScaleNanoseconds) {
+  constexpr std::size_t kClusters{16};
+  if (clusters.size() - cue.clusterIndex > kClusters) return std::nullopt;
+  LastBlock found;
+  const auto status = walk.visit(
+      cue.clusterIndex, clusters.size(),
+      [&](std::size_t index, const CapturedBlock& block) {
+        const auto tick = signedBlockTick(clusters[index].timestampTick,
+                                          block.relativeTimestamp);
+        if (tick) found.add(*tick, block);
+        return true;
+      },
+      cue.relativeBlockOffset);
+  return status == WalkOk ? found.end(entry, timestampScaleNanoseconds) : std::nullopt;
+}
+
+// Where a sound track begins: the silence before its first Block, which the
+// container states by that Block's timestamp. Ticks are too coarse to name a
+// frame, so it is the nearest, as in ffmpeg.
+struct AudioOrigin {
+  std::int64_t tick{0};
+  std::int64_t frame{0};
+};
+[[nodiscard]] std::optional<AudioOrigin> audioOrigin(
+    TrackWalk& walk, std::span<const MatroskaClusterIndexEntry> clusters,
+    std::uint32_t sampleRate, std::uint64_t timestampScaleNanoseconds,
+    std::int64_t tickTolerance) {
+  const auto tick = firstBlockTick(walk, clusters);
+  if (!tick) {
+    return std::nullopt;
+  }
+  // Within a muxer's rounding of zero it is zero.
+  if (*tick <= tickTolerance) {
+    return AudioOrigin{};
+  }
+  const auto time = timeFromSignedTick(*tick, timestampScaleNanoseconds);
+  const auto frame =
+      time ? nearestAudioFrameIndex(*time, sampleRate) : std::nullopt;
+  if (!frame) {
+    return std::nullopt;
+  }
+  return AudioOrigin{*tick, *frame};
 }
 
 // The exact end of a decoded audio stream, in track-rate frames from media
 // zero, shared by every codec whose duration is derived rather than read:
 //
-//   published = (lastOrdinal + lacedFrames) * S - CodecDelay - tailTrim
+//   published = origin + (lastOrdinal + lacedFrames) * S - CodecDelay - tailTrim
 //
 // which is the Opus identity with the pre-skip generalised to CodecDelay. The
 // tail trim is the LARGER of what the container asks for (DiscardPadding) and
@@ -1409,12 +1420,11 @@ template <typename OnBlock>
 struct ExactAudioDuration {
   MediaTime duration{0, 1};
   std::uint32_t discardFrames{0};
-  std::uint64_t endFrame{0};
 };
 
 [[nodiscard]] bool exactAudioDurationFromTail(
-    const OpusPacketGridProbe& probe, std::uint32_t sampleRate,
-    std::uint32_t samplesPerAccessUnit,
+    const OpusPacketGridProbe& probe, const AudioOrigin& start,
+    std::uint32_t sampleRate, std::uint32_t samplesPerAccessUnit,
     std::uint64_t timestampScaleNanoseconds, std::uint32_t codecDelayFrames,
     std::uint32_t decoderTailShortfallFrames, std::int64_t tickTolerance,
     ExactAudioDuration* out, bool trimMaySpanTwoBlocks = false) noexcept {
@@ -1432,7 +1442,7 @@ struct ExactAudioDuration {
   const bool twoBlocks =
       trimMaySpanTwoBlocks && probe.penultimateDiscardPaddingNanoseconds != 0;
   const auto tailProjection = nearestAudioPacketForMatroskaTick(
-      twoBlocks ? probe.penultimateBlockTick : probe.tailBlockTick,
+      (twoBlocks ? probe.penultimateBlockTick : probe.tailBlockTick) - start.tick,
       MediaTime{0, 1}, sampleRate, timestampScaleNanoseconds,
       samplesPerAccessUnit);
   if (!aacProjectionOnGrid(tailProjection, tickTolerance)) {
@@ -1445,7 +1455,7 @@ struct ExactAudioDuration {
     const auto whole = matroskaFramesFromNanoseconds(
         probe.tailDiscardPaddingNanoseconds, sampleRate, samplesPerAccessUnit);
     const auto follower = nearestAudioPacketForMatroskaTick(
-        probe.tailBlockTick, MediaTime{0, 1}, sampleRate,
+        probe.tailBlockTick - start.tick, MediaTime{0, 1}, sampleRate,
         timestampScaleNanoseconds, samplesPerAccessUnit);
     if (probe.tailBlockFrameCount != 1U || probe.penultimateBlockFrameCount != 1U ||
         whole != samplesPerAccessUnit || !follower ||
@@ -1476,7 +1486,7 @@ struct ExactAudioDuration {
       static_cast<__int128>(tailProjection->accessUnitOrdinal) +
       static_cast<__int128>(endBlockFrames);
   const __int128 endFrame =
-      endOrdinal * static_cast<__int128>(samplesPerAccessUnit) -
+      static_cast<__int128>(start.frame) + endOrdinal * static_cast<__int128>(samplesPerAccessUnit) -
       static_cast<__int128>(codecDelayFrames) -
       static_cast<__int128>(tailTrim);
   if (endFrame <= 0 ||
@@ -1489,18 +1499,19 @@ struct ExactAudioDuration {
   }
   out->duration = *duration;
   out->discardFrames = wholeBlockFrames + *discardFrames;
-  out->endFrame = static_cast<std::uint64_t>(endFrame);
   return true;
 }
 
 // The presentation-grid origin for a track whose access unit 0 presents
-// codecDelayFrames early. Reduced in the frame domain so no nanosecond
-// rounding can ever enter the origin.
-[[nodiscard]] bool exactPresentationOrigin(std::uint32_t codecDelayFrames,
+// codecDelayFrames before its start. Reduced in the frame domain so no
+// nanosecond rounding can ever enter the origin.
+[[nodiscard]] bool exactPresentationOrigin(const AudioOrigin& start,
+                                           std::uint32_t codecDelayFrames,
                                            std::uint32_t sampleRate,
                                            MediaTime* origin) noexcept {
   const auto candidate =
-      mediaTimeFromTicks(-static_cast<__int128_t>(codecDelayFrames), sampleRate);
+      mediaTimeFromTicks(static_cast<__int128_t>(start.frame) - codecDelayFrames,
+                         sampleRate);
   if (!candidate) {
     return false;
   }
@@ -1519,6 +1530,7 @@ struct AudioDescriptorFields {
   std::uint32_t samplesPerAccessUnit{0};
   std::uint32_t codecDelayFrames{0};
   MediaTime duration{0, 1};
+  AudioOrigin start{};
   MediaTime origin{0, 1};
   std::span<const std::byte> magicCookie{};
   bool tailBlockKnown{false};
@@ -1565,7 +1577,9 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   // 26 for MP3, 21 for AAC, 104 for FLAC), so a Block misplaced by whole
   // access units is still rejected.
   runtime->audioTickResidualTolerance = kMaximumOpusGridTickResidual;
-  runtime->audioGridOffsetFrames = fields.codecDelayFrames;
+  runtime->audioOriginTick = fields.start.tick;
+  runtime->audioOriginFrame = fields.start.frame;
+  runtime->audioGridOffsetFrames = fields.codecDelayFrames - fields.start.frame;
   runtime->audioPrimingAccessUnits = kAudioPrimingAccessUnits;
   runtime->audioTailBlockKnown = fields.tailBlockKnown;
   runtime->audioTailBlockOffset = fields.tailBlockOffset;
@@ -1608,7 +1622,7 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
 
 [[nodiscard]] bool makeAc3AudioDescriptor(
     SeekableByteReader& reader, const TrackEntry& entry,
-    const MediaSourceLimits& limits, std::span<const Cluster> clusters,
+    const MediaSourceLimits& limits, std::span<const MatroskaClusterIndexEntry> clusters,
     std::span<const TrackConstraint> constraints,
     std::uint64_t timestampScaleNanoseconds, bool enhanced,
     CancellationToken cancellation, MediaTrackDescriptor* result,
@@ -1620,12 +1634,10 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
       (entry.codecPrivate && entry.codecPrivate->size != 0)) {
     return false;
   }
-  ParseOptions options = parserOptions(limits, constraints);
+  TrackWalk walk(reader, limits, constraints, entry.number, clusters,
+                 cancellation);
   std::vector<std::byte> frame;
-  if (!probeFirstAudioFrame(reader, clusters, options, entry.number,
-                            static_cast<std::size_t>(
-                                limits.maximumAudioSampleBytes),
-                            cancellation, &frame)) {
+  if (!probeFirstAudioFrame(walk, limits.maximumAudioSampleBytes, &frame)) {
     return false;
   }
   const Ac3Admission admission = parseAc3Syncframe(frame, enhanced);
@@ -1643,7 +1655,7 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   // CodecDelay (mkvmerge) presents the raw decode from access unit 0's
   // timestamp, so AudioToolbox's first output lands 256 frames late and those
   // frames -- which no decode can return -- are declared leading silence by
-  // the plan (firstDecodableAudioTime). A
+  // the plan. A
   // CodecDelay above the decoder delay would owe a head trim nothing here has
   // measured, so it falls back. The comparison is made in the frame domain the
   // nanosecond value was rounded from.
@@ -1660,20 +1672,25 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
 
   OpusPacketGridProbe probe;
   probe.samplesPerAccessUnit = configuration.samplesPerAccessUnit;
-  if (!probeAudioTailBlock(reader, clusters, options, entry.number,
-                           cancellation, &probe)) {
+  if (!probeAudioTailBlock(walk, clusters, &probe)) {
+    return false;
+  }
+  const auto start = audioOrigin(walk, clusters, configuration.sampleRate,
+                                 timestampScaleNanoseconds,
+                                 kMaximumOpusGridTickResidual);
+  if (!start) {
     return false;
   }
   ExactAudioDuration exact;
   if (!exactAudioDurationFromTail(
-          probe, configuration.sampleRate, configuration.samplesPerAccessUnit,
+          probe, *start, configuration.sampleRate, configuration.samplesPerAccessUnit,
           timestampScaleNanoseconds, *codecDelayFrames,
           kAc3DecoderTailShortfallFrames, kMaximumOpusGridTickResidual,
           &exact)) {
     return false;
   }
   MediaTime origin;
-  if (!exactPresentationOrigin(*codecDelayFrames, configuration.sampleRate,
+  if (!exactPresentationOrigin(*start, *codecDelayFrames, configuration.sampleRate,
                                &origin)) {
     return false;
   }
@@ -1688,6 +1705,7 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   fields.samplesPerAccessUnit = configuration.samplesPerAccessUnit;
   fields.codecDelayFrames = *codecDelayFrames;
   fields.duration = exact.duration;
+  fields.start = *start;
   fields.origin = origin;
   // AC-3 takes no magic cookie at all -- measured: AudioConverterNew succeeds
   // and decodes with the property never set.
@@ -1702,7 +1720,7 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
 
 [[nodiscard]] bool makeMpegAudioDescriptor(
     SeekableByteReader& reader, const TrackEntry& entry,
-    const MediaSourceLimits& limits, std::span<const Cluster> clusters,
+    const MediaSourceLimits& limits, std::span<const MatroskaClusterIndexEntry> clusters,
     std::span<const TrackConstraint> constraints,
     std::uint64_t timestampScaleNanoseconds, CancellationToken cancellation,
     MediaTrackDescriptor* result, TrackRuntime* runtime) {
@@ -1711,12 +1729,10 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
       (entry.codecPrivate && entry.codecPrivate->size != 0)) {
     return false;
   }
-  ParseOptions options = parserOptions(limits, constraints);
+  TrackWalk walk(reader, limits, constraints, entry.number, clusters,
+                 cancellation);
   std::vector<std::byte> frame;
-  if (!probeFirstAudioFrame(reader, clusters, options, entry.number,
-                            static_cast<std::size_t>(
-                                limits.maximumAudioSampleBytes),
-                            cancellation, &frame)) {
+  if (!probeFirstAudioFrame(walk, limits.maximumAudioSampleBytes, &frame)) {
     return false;
   }
   const MpegAudioAdmission admission = parseMpegAudioFrameHeader(frame);
@@ -1745,19 +1761,24 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
 
   OpusPacketGridProbe probe;
   probe.samplesPerAccessUnit = configuration.samplesPerAccessUnit;
-  if (!probeAudioTailBlock(reader, clusters, options, entry.number,
-                           cancellation, &probe)) {
+  if (!probeAudioTailBlock(walk, clusters, &probe)) {
+    return false;
+  }
+  const auto start = audioOrigin(walk, clusters, configuration.sampleRate,
+                                 timestampScaleNanoseconds,
+                                 kMaximumOpusGridTickResidual);
+  if (!start) {
     return false;
   }
   ExactAudioDuration exact;
-  if (!exactAudioDurationFromTail(probe, configuration.sampleRate,
+  if (!exactAudioDurationFromTail(probe, *start, configuration.sampleRate,
                                   configuration.samplesPerAccessUnit,
                                   timestampScaleNanoseconds, *codecDelayFrames,
                                   0U, kMaximumOpusGridTickResidual, &exact)) {
     return false;
   }
   MediaTime origin;
-  if (!exactPresentationOrigin(*codecDelayFrames, configuration.sampleRate,
+  if (!exactPresentationOrigin(*start, *codecDelayFrames, configuration.sampleRate,
                                &origin)) {
     return false;
   }
@@ -1770,6 +1791,7 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   fields.samplesPerAccessUnit = configuration.samplesPerAccessUnit;
   fields.codecDelayFrames = *codecDelayFrames;
   fields.duration = exact.duration;
+  fields.start = *start;
   fields.origin = origin;
   fields.magicCookie = {};
   fields.tailBlockKnown = true;
@@ -1782,7 +1804,7 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
 
 [[nodiscard]] bool makeFlacAudioDescriptor(
     SeekableByteReader& reader, const TrackEntry& entry,
-    const MediaSourceLimits& limits, std::span<const Cluster> clusters,
+    const MediaSourceLimits& limits, std::span<const MatroskaClusterIndexEntry> clusters,
     std::span<const TrackConstraint> constraints,
     std::uint64_t timestampScaleNanoseconds, CancellationToken cancellation,
     MediaTrackDescriptor* result, TrackRuntime* runtime) {
@@ -1817,11 +1839,11 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   // cross-checked against the container, because two independent statements of
   // the same length that disagree mean one of them is wrong: the last Block
   // must be the access unit that CONTAINS the final sample.
-  ParseOptions options = parserOptions(limits, constraints);
+  TrackWalk walk(reader, limits, constraints, entry.number, clusters,
+                 cancellation);
   OpusPacketGridProbe probe;
   probe.samplesPerAccessUnit = configuration.blockSize;
-  if (!probeAudioTailBlock(reader, clusters, options, entry.number,
-                           cancellation, &probe)) {
+  if (!probeAudioTailBlock(walk, clusters, &probe)) {
     return false;
   }
   // No FLAC mux states DiscardPadding, and honouring one would double-count
@@ -1829,8 +1851,14 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   if (probe.tailDiscardPaddingNanoseconds != 0) {
     return false;
   }
+  const auto start = audioOrigin(walk, clusters, configuration.sampleRate,
+                                 timestampScaleNanoseconds,
+                                 kMaximumOpusGridTickResidual);
+  if (!start) {
+    return false;
+  }
   const auto tailProjection = nearestAudioPacketForMatroskaTick(
-      probe.tailBlockTick, MediaTime{0, 1}, configuration.sampleRate,
+      probe.tailBlockTick - start->tick, MediaTime{0, 1}, configuration.sampleRate,
       timestampScaleNanoseconds, configuration.blockSize);
   if (!aacProjectionOnGrid(tailProjection, kMaximumOpusGridTickResidual)) {
     return false;
@@ -1851,8 +1879,9 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
     return false;
   }
   const auto exactDuration =
-      mediaTimeFromTicks(total, configuration.sampleRate);
-  if (!exactDuration) {
+      mediaTimeFromTicks(start->frame + total, configuration.sampleRate);
+  MediaTime origin;
+  if (!exactDuration || !exactPresentationOrigin(*start, 0, configuration.sampleRate, &origin)) {
     return false;
   }
   const MediaTime duration = *exactDuration;
@@ -1865,7 +1894,8 @@ void fillAudioDescriptor(const TrackEntry& entry, MediaTrackId id,
   fields.samplesPerAccessUnit = configuration.blockSize;
   fields.codecDelayFrames = 0;
   fields.duration = duration;
-  fields.origin = MediaTime{0, 1};
+  fields.start = *start;
+  fields.origin = origin;
   fields.magicCookie = cookie->view();
   // Deliberately false: with no DiscardPadding admitted anywhere, the cursor's
   // blockFeaturesSupported refuses every Block that carries one.
@@ -1929,7 +1959,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
     SeekableByteReader& reader, const TrackEntry& entry,
     const VorbisConfiguration& configuration,
     std::span<const std::byte> header, const MediaSourceLimits& limits,
-    std::span<const Cluster> clusters,
+    std::span<const MatroskaClusterIndexEntry> clusters,
     std::span<const TrackConstraint> constraints,
     std::uint64_t timestampScaleNanoseconds, CancellationToken cancellation,
     MediaTrackDescriptor* result, TrackRuntime* runtime) {
@@ -1966,74 +1996,69 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
     return quantized && tick - *quantized >= -kTolerance &&
            tick - *quantized <= kTolerance;
   };
-  const auto options = parserOptions(limits, constraints);
-  WindowedReader window(reader);
-  for (std::size_t ci = 0; ci < clusters.size(); ++ci) {
-    if (cancellation.cancelled() || !clusters[ci].timestamp) return false;
-    if (!visitTrackBlocksInCluster(
-            window, clusters[ci], options, entry.number, cancellation, ci,
-            [&](std::size_t, const CapturedBlockVisitor& block) {
-              const auto tick = signedBlockTick(*clusters[ci].timestamp,
-                                                block.header.relativeTimestamp);
-              valid = tick && block.frameCount != 0 && !tail &&
-                      starts.size() + block.frameCount <=
-                          kMaximumAudioIndexScanPackets &&
-                      (timeline->blocks.empty() ||
-                       block.header.containerEncoded.offset >
-                           timeline->blocks.back().offset);
-              const std::size_t first = starts.size();
-              if (valid) {
-                timeline->blocks.push_back(
-                    {block.header.containerEncoded.offset, first});
-              }
-              for (std::uint16_t i = 0; valid && i < block.frameCount; ++i) {
-                std::array<std::byte, 1> byte{};
-                const ByteRange range = block.frames[i].bytes;
-                const auto blockSize =
-                    range.size != 0 && window.readAt(range.offset, byte)
-                        ? vorbisPacketBlockSize(configuration, byte[0])
-                        : std::nullopt;
-                if (!blockSize) {
-                  valid = false;
-                  break;
-                }
-                const std::int64_t frames =
-                    previousBlock == 0 ? *blockSize / 2U
-                                       : (previousBlock + *blockSize) / 4U;
-                previousBlock = *blockSize;
-                starts.push_back(first == 0 && i == 0 ? -frames : end);
-                end = starts.back() + frames;
-              }
-              if (!valid) return false;
-              if (first == 0) {
-                const auto time =
-                    timeFromSignedTick(*tick, timestampScaleNanoseconds);
-                const auto frame =
-                    time ? exactAudioFrameIndex(*time, rate) : std::nullopt;
-                if (!frame) return valid = false;
-                firstTickFrame = *frame;
-              }
-              if (block.group.discardPaddingNanoseconds) {
-                padding = *block.group.discardPaddingNanoseconds;
-                tailOffset = block.header.containerEncoded.offset;
-                tail = true;
-                trim = matroskaFramesFromNanoseconds(
-                    padding, rate, kMaximumVorbisPacketFrames);
-                if (!trim) return valid = false;
-              }
-              // A granule position is the last frame kept, after the trim.
-              const std::int64_t packetEnd =
-                  first + 1U < starts.size()
-                      ? starts[first + 1U]
-                      : end - static_cast<std::int64_t>(*trim);
-              startStamped = startStamped &&
-                  fits(*tick, starts[first] + firstTickFrame - starts[0]);
-              endStamped = endStamped && fits(*tick, packetEnd + firstTickFrame);
-              return startStamped || endStamped;
-            }) ||
-        !valid || !(startStamped || endStamped)) {
-      return false;
-    }
+  TrackWalk walk(reader, limits, constraints, entry.number, clusters,
+                 cancellation);
+  const auto status = walk.visit(
+      0, clusters.size(),
+      [&](std::size_t ci, const CapturedBlock& block) {
+        const auto tick = signedBlockTick(clusters[ci].timestampTick,
+                                          block.relativeTimestamp);
+        valid = tick && !tail &&
+                starts.size() + block.frameCount <=
+                    kMaximumAudioIndexScanPackets &&
+                (timeline->blocks.empty() ||
+                 block.offset > timeline->blocks.back().offset);
+        const std::size_t first = starts.size();
+        if (valid) {
+          timeline->blocks.push_back({block.offset, first});
+        }
+        for (std::uint16_t i = 0; valid && i < block.frameCount; ++i) {
+          std::array<std::byte, 1> byte{};
+          const ByteRange range = block.frames[i].bytes;
+          const auto blockSize =
+              range.size != 0 && walk.copy(range.offset, byte)
+                  ? vorbisPacketBlockSize(configuration, byte[0])
+                  : std::nullopt;
+          if (!blockSize) {
+            valid = false;
+            break;
+          }
+          const std::int64_t frames =
+              previousBlock == 0 ? *blockSize / 2U
+                                 : (previousBlock + *blockSize) / 4U;
+          previousBlock = *blockSize;
+          starts.push_back(first == 0 && i == 0 ? -frames : end);
+          end = starts.back() + frames;
+        }
+        if (!valid) return false;
+        if (first == 0) {
+          const auto time =
+              timeFromSignedTick(*tick, timestampScaleNanoseconds);
+          const auto frame =
+              time ? nearestAudioFrameIndex(*time, rate) : std::nullopt;
+          if (!frame) return valid = false;
+          firstTickFrame = *frame;
+        }
+        if (block.discardPaddingNanoseconds) {
+          padding = *block.discardPaddingNanoseconds;
+          tailOffset = block.offset;
+          tail = true;
+          trim = matroskaFramesFromNanoseconds(
+              padding, rate, kMaximumVorbisPacketFrames);
+          if (!trim) return valid = false;
+        }
+        // A granule position is the last frame kept, after the trim.
+        const std::int64_t packetEnd =
+            first + 1U < starts.size()
+                ? starts[first + 1U]
+                : end - static_cast<std::int64_t>(*trim);
+        startStamped = startStamped &&
+            fits(*tick, starts[first] + firstTickFrame - starts[0]);
+        endStamped = endStamped && fits(*tick, packetEnd + firstTickFrame);
+        return startStamped || endStamped;
+      });
+  if (status != WalkOk || !valid) {
+    return false;
   }
   // A granule-stamped mux states no CodecDelay; one that did would be
   // describing a shift this path has not reasoned about.
@@ -2069,7 +2094,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
 
 [[nodiscard]] bool makeVorbisAudioDescriptor(
     SeekableByteReader& reader, const TrackEntry& entry,
-    const MediaSourceLimits& limits, std::span<const Cluster> clusters,
+    const MediaSourceLimits& limits, std::span<const MatroskaClusterIndexEntry> clusters,
     std::span<const TrackConstraint> constraints,
     std::uint64_t timestampScaleNanoseconds, CancellationToken cancellation,
     MediaTrackDescriptor* result, TrackRuntime* runtime) {
@@ -2131,11 +2156,11 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
     return false;
   }
 
-  ParseOptions options = parserOptions(limits, constraints);
+  TrackWalk walk(reader, limits, constraints, entry.number, clusters,
+                 cancellation);
   OpusPacketGridProbe probe;
   probe.samplesPerAccessUnit = samplesPerAccessUnit;
-  if (!probeAudioTailBlock(reader, clusters, options, entry.number,
-                           cancellation, &probe)) {
+  if (!probeAudioTailBlock(walk, clusters, &probe)) {
     return false;
   }
   // Vorbis states no SeekPreRoll. The AAC floor of two access units is already
@@ -2150,8 +2175,11 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   // so ordinal 0 presents samplesPerAccessUnit frames early. This is the exact
   // structural analogue of the Opus pre-skip and it flows through the same
   // fields. Reduced in the frame domain so no rounding enters the origin.
+  const auto start = audioOrigin(walk, clusters, sampleRate,
+                                 timestampScaleNanoseconds,
+                                 kMaximumOpusGridTickResidual);
   MediaTime origin;
-  if (!exactPresentationOrigin(samplesPerAccessUnit, sampleRate, &origin)) {
+  if (!start || !exactPresentationOrigin(*start, samplesPerAccessUnit, sampleRate, &origin)) {
     return false;
   }
 
@@ -2159,7 +2187,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   //   (lastOrdinal + lacedFrames) * samplesPerAccessUnit
   //     - samplesPerAccessUnit - discardPadding
   ExactAudioDuration exact;
-  if (!exactAudioDurationFromTail(probe, sampleRate, samplesPerAccessUnit,
+  if (!exactAudioDurationFromTail(probe, *start, sampleRate, samplesPerAccessUnit,
                                   timestampScaleNanoseconds,
                                   samplesPerAccessUnit, 0U,
                                   kMaximumOpusGridTickResidual, &exact)) {
@@ -2175,7 +2203,9 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   // still an order of magnitude below one access unit (23 ticks at 1024
   // frames / 44.1 kHz).
   runtime->audioTickResidualTolerance = kMaximumOpusGridTickResidual;
-  runtime->audioGridOffsetFrames = samplesPerAccessUnit;
+  runtime->audioOriginTick = start->tick;
+  runtime->audioOriginFrame = start->frame;
+  runtime->audioGridOffsetFrames = samplesPerAccessUnit - start->frame;
   runtime->audioPrimingAccessUnits = priming;
   runtime->audioTailBlockKnown = true;
   runtime->audioTailBlockOffset = probe.tailBlockOffset;
@@ -2186,7 +2216,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
 
 [[nodiscard]] bool makeOpusAudioDescriptor(
     SeekableByteReader& reader, const TrackEntry& entry,
-    const MediaSourceLimits& limits, std::span<const Cluster> clusters,
+    const MediaSourceLimits& limits, std::span<const MatroskaClusterIndexEntry> clusters,
     std::span<const TrackConstraint> constraints,
     std::uint64_t timestampScaleNanoseconds, CancellationToken cancellation,
     MediaTrackDescriptor* result, TrackRuntime* runtime) {
@@ -2231,10 +2261,10 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   if (!codecDelayFrames || *codecDelayFrames != configuration.preSkipFrames) {
     return false;
   }
-  ParseOptions options = parserOptions(limits, constraints);
+  TrackWalk walk(reader, limits, constraints, entry.number, clusters,
+                 cancellation);
   OpusPacketGridProbe probe;
-  if (!probeOpusPacketGrid(reader, clusters, options, entry.number, cancellation,
-                           &probe)) {
+  if (!probeOpusPacketGrid(walk, clusters, &probe)) {
     return false;
   }
   // SeekPreRoll is what the encoder says the decoder needs after a jump.
@@ -2257,8 +2287,11 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   // Presentation-grid origin is -CodecDelay exactly: ordinal 0 presents
   // preSkip frames before media time zero. Reduced in the 48 kHz frame domain
   // so no nanosecond rounding can ever enter the origin.
+  const auto start = audioOrigin(walk, clusters, kOpusOutputSampleRate,
+                                 timestampScaleNanoseconds,
+                                 kMaximumOpusGridTickResidual);
   MediaTime origin;
-  if (!exactPresentationOrigin(configuration.preSkipFrames,
+  if (!start || !exactPresentationOrigin(*start, configuration.preSkipFrames,
                                kOpusOutputSampleRate, &origin)) {
     return false;
   }
@@ -2267,8 +2300,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   //   (lastOrdinal + lacedFrames) * samplesPerAccessUnit
   //     - preSkip - discardPadding
   ExactAudioDuration exact;
-  if (!opusHeadTrimFrames(configuration) ||
-      !exactAudioDurationFromTail(probe, kOpusOutputSampleRate,
+  if (!exactAudioDurationFromTail(probe, *start, kOpusOutputSampleRate,
                                   probe.samplesPerAccessUnit,
                                   timestampScaleNanoseconds,
                                   configuration.preSkipFrames, 0U,
@@ -2305,7 +2337,9 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   runtime->audioSamplesPerAccessUnit = probe.samplesPerAccessUnit;
   runtime->audioPresentationOrigin = origin;
   runtime->audioTickResidualTolerance = kMaximumOpusGridTickResidual;
-  runtime->audioGridOffsetFrames = configuration.preSkipFrames;
+  runtime->audioOriginTick = start->tick;
+  runtime->audioOriginFrame = start->frame;
+  runtime->audioGridOffsetFrames = configuration.preSkipFrames - start->frame;
   runtime->audioPrimingAccessUnits = priming;
   runtime->audioTailBlockKnown = true;
   runtime->audioTailBlockOffset = probe.tailBlockOffset;
@@ -2348,7 +2382,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
 
 [[nodiscard]] bool makeAppleAudioDescriptor(
     SeekableByteReader& reader, const TrackEntry& entry,
-    const MediaSourceLimits& limits, std::span<const Cluster> clusters,
+    const MediaSourceLimits& limits, std::span<const MatroskaClusterIndexEntry> clusters,
     std::span<const TrackConstraint> constraints, std::uint64_t tickScale,
     CancellationToken cancellation, MediaTrackDescriptor* result,
     TrackRuntime* runtime) {
@@ -2363,17 +2397,19 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
       static_cast<std::uint32_t>(rate), static_cast<std::uint32_t>(entry.audio->channels),
       static_cast<std::uint32_t>(entry.audio->bitDepth.value_or(0)));
   if (format.codec == MediaCodec::Unknown) return false;
-  const auto options = parserOptions(limits, constraints);
+  TrackWalk walk(reader, limits, constraints, entry.number, clusters,
+                 cancellation);
   std::uint64_t ordinal = 0, totalFrames = 0;
   bool shortTail = false, valid = true;
   std::uint64_t tailOffset = 0;
   std::int64_t tailPadding = 0;
-  for (std::size_t ci = 0; ci < clusters.size(); ++ci) {
-    if (cancellation.cancelled() || !clusters[ci].timestamp) return false;
-    if (!visitTrackBlocksInCluster(reader, clusters[ci], options, entry.number, cancellation, ci,
-        [&](std::size_t, const CapturedBlockVisitor& block) {
-          const auto tick = signedBlockTick(*clusters[ci].timestamp, block.header.relativeTimestamp);
-          if (!tick || block.frameCount == 0 || shortTail) { valid = false; return false; }
+  const auto start = audioOrigin(walk, clusters, static_cast<std::uint32_t>(rate), tickScale,
+                                 kMaximumOpusGridTickResidual);
+  if (!start) return false;
+  const auto status = walk.visit(0, clusters.size(),
+        [&](std::size_t ci, const CapturedBlock& block) {
+          const auto tick = signedBlockTick(clusters[ci].timestampTick, block.relativeTimestamp);
+          if (!tick || shortTail) { valid = false; return false; }
           for (unsigned i = 0; i < block.frameCount; ++i) {
             const auto bytes = block.frames[i].bytes;
             std::uint32_t count = format.blockFrames;
@@ -2384,12 +2420,12 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
               if (format.blockFrames == 0) format.blockFrames = count;
             } else if (format.codec == MediaCodec::Alac) {
               std::array<std::byte, 7> header{};
-              if (bytes.size < header.size() || !reader.readAt(bytes.offset, header)) { valid = false; return false; }
+              if (bytes.size < header.size() || !walk.copy(bytes.offset, header)) { valid = false; return false; }
               count = alacPacketFrames(header, format.blockFrames);
             } else if (bytes.size != format.format.bytesPerPacket) { valid = false; return false; }
             if (count == 0 || count > format.blockFrames || shortTail) { valid = false; return false; }
             if (i == 0) {
-              const auto projected = nearestAudioPacketForMatroskaTick(*tick, {0,1},
+              const auto projected = nearestAudioPacketForMatroskaTick(*tick - start->tick, {0,1},
                   static_cast<std::uint32_t>(rate), tickScale, format.blockFrames);
               if (!aacProjectionOnGrid(projected, kMaximumOpusGridTickResidual) ||
                   projected->accessUnitOrdinal != ordinal) { valid = false; return false; }
@@ -2399,21 +2435,22 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
             totalFrames += count;
             ++ordinal;
           }
-          if (block.group.discardPaddingNanoseconds) {
-            tailPadding = *block.group.discardPaddingNanoseconds;
+          if (block.discardPaddingNanoseconds) {
+            tailPadding = *block.discardPaddingNanoseconds;
             const auto trim = matroskaFramesFromNanoseconds(tailPadding,
                 static_cast<std::uint32_t>(rate), format.blockFrames - 1U);
             if (!trim || *trim >= totalFrames) { valid = false; return false; }
             totalFrames -= *trim;
-            tailOffset = block.header.containerEncoded.offset;
+            tailOffset = block.offset;
             shortTail = true;
           }
           return true;
-        }) || !valid) return false;
-  }
+        });
+  if (status != WalkOk || !valid) return false;
   if (!totalFrames || totalFrames > INT64_MAX) return false;
-  const auto duration = mediaTimeFromTicks(totalFrames, rate);
-  if (!duration) return false;
+  const auto duration = mediaTimeFromTicks(static_cast<__int128_t>(start->frame) + totalFrames, rate);
+  MediaTime origin;
+  if (!duration || !exactPresentationOrigin(*start, 0, static_cast<std::uint32_t>(rate), &origin)) return false;
   AudioDescriptorFields fields;
   fields.codec = format.codec;
   fields.formatTag = format.format.formatTag;
@@ -2421,6 +2458,8 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   fields.channelCount = static_cast<std::uint8_t>(entry.audio->channels);
   fields.samplesPerAccessUnit = format.blockFrames;
   fields.duration = *duration;
+  fields.start = *start;
+  fields.origin = origin;
   fields.magicCookie = format.cookie;
   fields.tailBlockKnown = tailOffset != 0;
   fields.tailBlockOffset = tailOffset;
@@ -2434,7 +2473,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
 
 [[nodiscard]] bool makeSoftwareAudioDescriptor(
     SeekableByteReader& reader, const TrackEntry& entry, MediaCodec codec,
-    const MediaSourceLimits& limits, std::span<const Cluster> clusters,
+    const MediaSourceLimits& limits, std::span<const MatroskaClusterIndexEntry> clusters,
     std::span<const TrackConstraint> constraints, std::uint64_t tickScale,
     CancellationToken cancellation, MediaTrackDescriptor* result,
     TrackRuntime* runtime) {
@@ -2445,24 +2484,23 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
       entry.audio->samplingFrequency != 48000 || entry.audio->channels == 0 ||
       entry.audio->channels > limits.maximumAudioChannels || !trackId(entry.number)) return false;
   const unsigned frames = codec == MediaCodec::Dts ? 512 : 40;
-  const auto options = parserOptions(limits, constraints);
+  TrackWalk walk(reader, limits, constraints, entry.number, clusters,
+                 cancellation);
   std::uint64_t ordinal{}, tailOffset{};
   std::int64_t padding{};
   std::uint16_t inputOrigin{};
   bool valid = true, tail = false;
-  for (std::size_t ci = 0; ci < clusters.size(); ++ci) {
-    if (cancellation.cancelled() || !clusters[ci].timestamp) return false;
-    if (!visitTrackBlocksInCluster(reader, clusters[ci], options, entry.number, cancellation, ci,
-        [&](std::size_t, const CapturedBlockVisitor& block) {
-          const auto tick = signedBlockTick(*clusters[ci].timestamp, block.header.relativeTimestamp);
-          if (!tick || !block.frameCount || tail || !softwareAudioTickAdmitted(*tick, ordinal, frames, tickScale)) {
+  const auto status = walk.visit(0, clusters.size(),
+        [&](std::size_t ci, const CapturedBlock& block) {
+          const auto tick = signedBlockTick(clusters[ci].timestampTick, block.relativeTimestamp);
+          if (!tick || tail || !softwareAudioTickAdmitted(*tick, ordinal, frames, tickScale)) {
             valid = false; return false;
           }
           for (unsigned i = 0; i < block.frameCount; ++i) {
             const auto range = block.frames[i].bytes;
             std::array<std::byte, 32> header{};
             const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(range.size, header.size()));
-            if (!reader.readAt(range.offset, std::span(header).first(size))) { valid = false; return false; }
+            if (!walk.copy(range.offset, std::span(header).first(size))) { valid = false; return false; }
             const auto facts = inspectSoftwareAudioPacket(codec, std::span(header).first(size), range.size);
             if (!facts || facts->frames != frames || (!ordinal && !facts->majorSync)) { valid = false; return false; }
             if (!ordinal) inputOrigin = facts->inputTiming;
@@ -2472,14 +2510,14 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
             if (ordinal >= std::uint64_t(INT64_MAX) / frames) { valid = false; return false; }
             ++ordinal;
           }
-          if (block.group.discardPaddingNanoseconds) {
-            padding = *block.group.discardPaddingNanoseconds;
-            tailOffset = block.header.containerEncoded.offset;
+          if (block.discardPaddingNanoseconds) {
+            padding = *block.discardPaddingNanoseconds;
+            tailOffset = block.offset;
             tail = true;
           }
           return true;
-        }) || !valid) return false;
-  }
+        });
+  if (status != WalkOk || !valid) return false;
   const auto trim = padding ? matroskaFramesFromNanoseconds(padding, 48000, frames - 1U)
                             : std::optional<std::uint32_t>(0);
   if (!ordinal || !trim || *trim >= ordinal * frames) return false;
@@ -2505,7 +2543,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
 [[nodiscard]] bool makeAudioDescriptor(
     SeekableByteReader& reader, const TrackEntry& entry,
     const MediaSourceLimits& limits, MediaTime duration,
-    std::span<const Cluster> clusters,
+    std::span<const MatroskaClusterIndexEntry> clusters,
     std::span<const TrackConstraint> constraints,
     std::uint64_t timestampScaleNanoseconds,
     CancellationToken cancellation, MediaTrackDescriptor* result,
@@ -2605,15 +2643,22 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
     return false;
   }
 
-  ParseOptions options = parserOptions(limits, constraints);
+  TrackWalk walk(reader, limits, constraints, entry.number, clusters,
+                 cancellation);
   OpusPacketGridProbe probe;
   probe.samplesPerAccessUnit = kAacLcSamplesPerAccessUnit;
-  if (!probeAudioTailBlock(reader, clusters, options, entry.number,
-                           cancellation, &probe)) {
+  if (!probeAudioTailBlock(walk, clusters, &probe)) {
+    return false;
+  }
+  // Its first stamp counts to the tick: FFmpeg rounds an AAC track's to zero.
+  const auto start = audioOrigin(walk, clusters, sampleRate,
+                                 timestampScaleNanoseconds,
+                                 0);
+  if (!start) {
     return false;
   }
   ExactAudioDuration exact;
-  if (!exactAudioDurationFromTail(probe, sampleRate,
+  if (!exactAudioDurationFromTail(probe, *start, sampleRate,
                                   kAacLcSamplesPerAccessUnit,
                                   timestampScaleNanoseconds, *codecDelayFrames,
                                   0U, kMaximumOpusGridTickResidual, &exact,
@@ -2621,7 +2666,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
     return false;
   }
   MediaTime origin;
-  if (!exactPresentationOrigin(*codecDelayFrames, sampleRate, &origin)) {
+  if (!exactPresentationOrigin(*start, *codecDelayFrames, sampleRate, &origin)) {
     return false;
   }
 
@@ -2633,6 +2678,7 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   fields.samplesPerAccessUnit = kAacLcSamplesPerAccessUnit;
   fields.codecDelayFrames = *codecDelayFrames;
   fields.duration = exact.duration;
+  fields.start = *start;
   fields.origin = origin;
   fields.magicCookie = cookie->view();
   fields.tailBlockKnown = true;
@@ -2642,59 +2688,9 @@ void fillVorbisDescriptor(const TrackEntry& entry, MediaTrackId id,
   fields.penultimateDiscardPaddingNanoseconds =
       probe.penultimateDiscardPaddingNanoseconds;
   fillAudioDescriptor(entry, *id, fields, result, runtime);
-  // Retain the first present AU; a positive timestamp is declared leading
-  // silence, not a promise that an earlier ordinal exists in the file.
-  bool found = false;
-  for (std::size_t i = 0; i < clusters.size() && !found; ++i) {
-    bool valid = true;
-    if (!visitTrackBlocksInCluster(reader, clusters[i], options, entry.number,
-        cancellation, i, [&](std::size_t, const CapturedBlockVisitor& block) {
-          if (found) return true;
-          const auto tick = signedBlockTick(*clusters[i].timestamp, block.header.relativeTimestamp);
-          const auto projection = tick ? nearestAudioPacketForMatroskaTick(*tick,
-              {0,1}, sampleRate, timestampScaleNanoseconds, kAacLcSamplesPerAccessUnit)
-              : std::nullopt;
-          valid = aacProjectionOnGrid(projection, runtime->audioTickResidualTolerance);
-          if (valid) {
-            runtime->audioFirstOrdinal = projection->accessUnitOrdinal;
-            const auto time = timeFromSignedTick(*tick,timestampScaleNanoseconds);
-            const auto frame = time ? exactAudioFrameIndex(*time,sampleRate) : std::nullopt;
-            const __int128 grid = __int128(projection->accessUnitOrdinal)*kAacLcSamplesPerAccessUnit;
-            if (!frame || grid > INT64_MAX) valid = false;
-            else {
-              const auto residual = *frame-static_cast<std::int64_t>(grid);
-              const __int128 end = __int128(exact.endFrame)+residual;
-              if (end <= 0 || end > INT64_MAX) valid = false;
-              else if (residual != 0) {
-                result->duration = {static_cast<std::int64_t>(end),static_cast<std::int32_t>(sampleRate)};
-                runtime->audioPresentationOrigin = {residual-static_cast<std::int64_t>(*codecDelayFrames),
-                                                    static_cast<std::int32_t>(sampleRate)};
-                runtime->audioGridOffsetFrames = static_cast<std::int64_t>(*codecDelayFrames)-residual;
-              }
-            }
-          }
-          found = true;
-          return valid;
-        }) || !valid) return false;
-  }
-  return found;
+  return true;
 }
 
-
-[[nodiscard]] std::vector<TrackConstraint>
-cursorConstraints(const AssetState& state, MediaTrackId selected) {
-  std::vector<TrackConstraint> result = state.constraints;
-  for (TrackConstraint& constraint : result) {
-    constraint.selected = constraint.number == selected;
-    if (constraint.selected) {
-      constraint.maximumBlockBytes =
-          (state.video && selected == state.video->id)
-              ? state.limits.maximumVideoSampleBytes
-              : state.limits.maximumAudioSampleBytes;
-    }
-  }
-  return result;
-}
 
 // DiscardPadding is honoured for exactly one Block per file: the last Block of
 // the selected audio track, whose offset and value were both proven at
@@ -2704,20 +2700,20 @@ cursorConstraints(const AssetState& state, MediaTrackId selected) {
 // stated duration was not derived from -- would let decoded audio outrun the
 // timeline the clock counts.
 [[nodiscard]] bool blockFeaturesSupported(
-    const CapturedBlockVisitor& block,
+    const CapturedBlock& block,
     const std::optional<TrackRuntime>& audio) noexcept {
-  if (block.group.codecState || block.group.blockAdditionsPresent) {
+  if (block.codecState || block.blockAdditions) {
     return false;
   }
-  if (!block.group.discardPaddingNanoseconds) {
+  if (!block.discardPaddingNanoseconds) {
     return true;
   }
   if (!audio || !audio->audioTailBlockKnown ||
-      block.header.trackNumber != audio->entry.number) {
+      block.track != audio->entry.number) {
     return false;
   }
-  const std::uint64_t offset = block.header.containerEncoded.offset;
-  const std::int64_t padding = *block.group.discardPaddingNanoseconds;
+  const std::uint64_t offset = block.offset;
+  const std::int64_t padding = *block.discardPaddingNanoseconds;
   return (offset == audio->audioTailBlockOffset &&
           padding == audio->audioTailDiscardPaddingNanoseconds) ||
          (audio->audioPenultimateDiscardPaddingNanoseconds != 0 &&
@@ -2725,124 +2721,58 @@ cursorConstraints(const AssetState& state, MediaTrackId selected) {
           padding == audio->audioPenultimateDiscardPaddingNanoseconds);
 }
 
-// Element id of Cluster>Timestamp (Matroska calls it ClusterTimestamp; older
-// specs called it Timecode). One byte, because the id's VINT marker makes 0xE7
-// its whole encoding.
-constexpr std::uint32_t kClusterTimestampElementId{0xE7};
+// Turns the Clusters of a document into the directory that seeks and cursors
+// use: where each is, and its Timestamp. That is the first child in practice,
+// so a walk of one step for each Cluster reads a few KiB of it and nothing
+// else, however large the file is.
+//
+// File offsets must be ordered, but Cluster timestamp bases need not be:
+// reordered video can start a later Cluster at an earlier presentation time.
+// Video seeks use the independently validated, monotonic Cue index. Audio-only
+// seeks binary-search Cluster times and still require order.
+struct ClusterDirectoryOutcome {
+  MediaRefusalClass error{MediaRefusalClass::None};
+  const char* message{""};
+};
 
-// How far into a Cluster the harvest below will look for that Timestamp before
-// it gives up and asks for the whole-file scanClusterMetadata walk. Matroska
-// requires the Timestamp to be present and muxers write it as the first or
-// second child, so 16 is generous by an order of magnitude while still keeping
-// the pass O(1) per Cluster.
-constexpr std::size_t kMaximumClusterHeadElements{16};
-
-// Fills in each known-size Cluster's Timestamp WITHOUT the whole-file walk.
-//
-// ParseOptions::scanClusterMetadata exists to collect exactly one fact per
-// Cluster -- its Timestamp -- and it pays for that fact by abandoning the
-// parser's O(1) skip-by-declared-size and reading an element header for EVERY
-// SimpleBlock and BlockGroup in EVERY Cluster in the file. Each of those
-// headers is four unbuffered pread(2) calls, because a header is a trust
-// boundary. On a multi-gigabyte file that is millions of reads scattered
-// across the whole file to recover a few thousand integers that sit in the
-// first 100 bytes of their Clusters.
-//
-// So the authoritative pass runs with scanClusterMetadata OFF -- every
-// known-size Cluster skipped in O(1), exactly as the cheap pre-admission probe
-// does -- and this walks the bounded HEAD of each Cluster afterwards to read
-// the one element that was skipped: roughly two orders of magnitude fewer
-// reads, for byte-identical values.
-//
-// It reads through readElementHeader(), the parser's own trust boundary, so no
-// structure is trusted that the parser would not have trusted; the difference
-// is only how many elements are visited. What the full walk additionally does
-// -- charge every in-Cluster child against the element budget and prove its
-// size at OPEN time -- is deliberately given up: those same headers are parsed
-// and proven by the same parser when a cursor actually reads them, and nothing
-// downstream trusts a Block header it has not itself parsed.
-//
-// Returns false if any Cluster's Timestamp is not in its bounded head. The
-// caller then falls back to the full scanClusterMetadata walk, so a file this
-// cannot serve is still prepared rather than refused.
-[[nodiscard]] bool harvestClusterTimestamps(
-    SeekableByteReader& reader, std::vector<Cluster>& clusters,
-    CancellationToken cancellation) noexcept {
-  for (Cluster& cluster : clusters) {
-    // An unknown-size Cluster is walked by the parser whatever this option
-    // says (it has to find the terminator), so it already carries its
-    // Timestamp and must not be re-read.
-    if (cluster.timestamp) {
-      continue;
-    }
-    if (cancellation.cancelled()) {
-      return false;
-    }
-    const std::uint64_t end = cluster.data.offset + cluster.data.size;
-    if (end < cluster.data.offset) {
-      return false;
-    }
-    std::uint64_t position = cluster.data.offset;
-    bool found = false;
-    for (std::size_t step = 0;
-         step < kMaximumClusterHeadElements && position < end; ++step) {
-      const ElementHeaderOutcome child =
-          readElementHeader(reader, position, end, cancellation);
-      if (!child.outcome.ok() || !child.header) {
-        return false;
-      }
-      if (child.header->id == kClusterTimestampElementId) {
-        if (child.header->data.size > 8) {
-          return false;
-        }
-        const auto width = static_cast<std::size_t>(child.header->data.size);
-        std::byte encoded[8]{};
-        if (width != 0 &&
-            !reader.readAt(child.header->data.offset,
-                           std::span<std::byte>(encoded, width))) {
-          return false;
-        }
-        // EBML unsigned integer: big endian, zero width means zero.
-        std::uint64_t value = 0;
-        for (std::size_t index = 0; index < width; ++index) {
-          value = (value << 8) | std::to_integer<std::uint64_t>(encoded[index]);
-        }
-        cluster.timestamp = value;
-        found = true;
-        break;
-      }
-      const std::uint64_t next =
-          child.header->data.offset + child.header->data.size;
-      if (next <= position) {
-        return false;
-      }
-      position = next;
-    }
-    if (!found) {
-      return false;
-    }
+[[nodiscard]] ClusterDirectoryOutcome buildClusterDirectory(
+    SeekableByteReader& reader, std::span<const Cluster> clusters,
+    bool ordered, CancellationToken cancellation,
+    std::vector<MatroskaClusterIndexEntry>* out) {
+  if (clusters.empty() || clusters.size() > kMaximumMatroskaClusters) {
+    return {MediaRefusalClass::IndexLimit,
+            "bounded Cluster directory is required"};
   }
-  return true;
-}
-
-[[nodiscard]] bool clusterRangeValid(
-    const Cluster& cluster, MatroskaClusterIndexEntry* output) noexcept {
-  if (!cluster.timestamp || cluster.encoded.size > kMaximumMatroskaClusterBytes ||
-      cluster.encoded.size > std::numeric_limits<std::uint32_t>::max() ||
-      cluster.data.offset < cluster.encoded.offset ||
-      cluster.data.offset - cluster.encoded.offset >
-          std::numeric_limits<std::uint16_t>::max() ||
-      cluster.data.size > cluster.encoded.size -
-                              (cluster.data.offset - cluster.encoded.offset)) {
-    return false;
+  out->reserve(clusters.size());
+  BlockWalk walk(reader, {}, {});
+  for (const Cluster& cluster : clusters) {
+    WalkEvent event;
+    auto status = walk.enterSegment(cluster.encoded);
+    if (status == WalkOk) {
+      status = walk.next(event, {}, cancellation);
+    }
+    if (status != WalkOk) {
+      return {walkError(status), "Matroska structure was not admitted"};
+    }
+    const std::uint64_t headerBytes =
+        cluster.data.offset - cluster.encoded.offset;
+    if (cluster.encoded.size > kMaximumMatroskaClusterBytes ||
+        headerBytes > std::numeric_limits<std::uint16_t>::max() ||
+        (!out->empty() &&
+         (cluster.encoded.offset <= out->back().encodedOffset ||
+          (ordered && event.timestamp < out->back().timestampTick)))) {
+      return {MediaRefusalClass::InvalidTimeline,
+              "Cluster directory is not finite and monotonic"};
+    }
+    MatroskaClusterIndexEntry entry;
+    entry.encodedOffset = cluster.encoded.offset;
+    entry.timestampTick = event.timestamp;
+    entry.encodedSize = static_cast<std::uint32_t>(cluster.encoded.size);
+    entry.dataOffsetDelta = static_cast<std::uint16_t>(headerBytes);
+    entry.flags = cluster.unknownSize ? 1U : 0U;
+    out->push_back(entry);
   }
-  output->encodedOffset = cluster.encoded.offset;
-  output->timestampTick = *cluster.timestamp;
-  output->encodedSize = static_cast<std::uint32_t>(cluster.encoded.size);
-  output->dataOffsetDelta = static_cast<std::uint16_t>(
-      cluster.data.offset - cluster.encoded.offset);
-  output->flags = cluster.unknownSize ? 1U : 0U;
-  return true;
+  return {};
 }
 
 [[nodiscard]] std::optional<std::uint32_t>
@@ -2861,7 +2791,7 @@ findCluster(const std::vector<MatroskaClusterIndexEntry>& clusters,
 
 struct ScanResult {
   MediaRefusalClass error{MediaRefusalClass::None};
-  std::optional<CapturedBlockVisitor> block;
+  std::optional<CapturedBlock> block;
   std::uint32_t clusterIndex{0};
 };
 
@@ -2871,41 +2801,20 @@ template <typename Predicate>
     std::uint32_t maximumClusters, Predicate&& predicate,
     CancellationToken cancellation, const bool* stop = nullptr) {
   ScanResult result;
-  std::vector<TrackConstraint> constraints = cursorConstraints(state, track);
-  ParseOptions options = parserOptions(state.limits, constraints);
-  CapturedBlockVisitor visitor;
-  const std::size_t end = std::min<std::size_t>(
-      state.clusters.size(), static_cast<std::size_t>(firstCluster) + maximumClusters);
-  for (std::size_t clusterIndex = firstCluster; clusterIndex < end;
-       ++clusterIndex) {
-    if (cancellation.cancelled()) {
-      result.error = MediaRefusalClass::Cancelled;
-      return result;
-    }
-    const ByteRange data = state.clusters[clusterIndex].dataRange();
-    auto cursor = beginClusterChildCursor(*state.reader, data, options);
-    if (!cursor) {
-      result.error = MediaRefusalClass::InvalidContainer;
-      return result;
-    }
-    while (!cursor->done()) {
-      visitor.reset();
-      const ParseOutcome outcome = parseClusterChildAt(
-          *state.reader, *cursor, visitor, options, cancellation);
-      if (!outcome.ok()) {
-        result.error = parseError(outcome);
-        return result;
-      }
-      if (visitor.emitted && predicate(
-                                 static_cast<std::uint32_t>(clusterIndex),
-                                 visitor)) {
-        result.block = visitor;
-        result.clusterIndex = static_cast<std::uint32_t>(clusterIndex);
-        return result;
-      }
-      if (stop && *stop) return result;
-    }
-  }
+  TrackWalk walk(*state.reader, state.limits, state.constraints, track,
+                 state.clusters, cancellation);
+  const auto status = walk.visit(
+      firstCluster, std::size_t{firstCluster} + maximumClusters,
+      [&](std::size_t index, const CapturedBlock& block) {
+        const auto clusterIndex = static_cast<std::uint32_t>(index);
+        if (predicate(clusterIndex, block)) {
+          result.block = block;
+          result.clusterIndex = clusterIndex;
+          return false;
+        }
+        return stop == nullptr || !*stop;
+      });
+  result.error = walkError(status);
   return result;
 }
 
@@ -2931,10 +2840,8 @@ struct ScannedCueIndexOutcome {
 // whether it is a keyframe. Walking those headers rebuilds exactly the index
 // Cues would have carried -- from the bytes rather than from a muxer's promise.
 //
-// This reads ELEMENT HEADERS only. Frame payloads are described by FrameRange
-// offsets the visitor never dereferences, so the pass touches the container's
-// skeleton and not its frame payloads. Blocks of unselected tracks are skipped
-// by offset arithmetic without a read at all.
+// This looks at headers only. Frames are skipped by their stated size, so the
+// pass reads a few KiB around each header and not the frames.
 //
 // Bounded three ways, all derived in matroska_demuxer.hpp: entries are capped
 // at kMaximumMatroskaCues, 1 MiB,
@@ -2951,67 +2858,50 @@ struct ScannedCueIndexOutcome {
   const std::uint64_t spacingTicks = std::max<std::uint64_t>(
       1U, kMatroskaScannedCueSpacingNanoseconds /
               std::max<std::uint64_t>(1U, state.timestampScaleNanoseconds));
-  std::vector<TrackConstraint> constraints = cursorConstraints(state, track);
-  ParseOptions options = parserOptions(state.limits, constraints);
-  CapturedBlockVisitor visitor;
-  bool seeded = false;
-  std::uint64_t lastTick = 0;
-  for (std::size_t clusterIndex = 0; clusterIndex < state.clusters.size();
-       ++clusterIndex) {
-    if (cancellation.cancelled()) {
-      return {MediaSourceOpenStatus::Cancelled, MediaRefusalClass::Cancelled,
-              "the Cluster scan was cancelled"};
-    }
-    const ByteRange data = state.clusters[clusterIndex].dataRange();
-    auto cursor = beginClusterChildCursor(*state.reader, data, options);
-    if (!cursor) {
-      return {MediaSourceOpenStatus::Failed, MediaRefusalClass::InvalidContainer,
-              "a Cluster data range could not be walked"};
-    }
-    while (!cursor->done()) {
-      visitor.reset();
-      const ParseOutcome outcome = parseClusterChildAt(
-          *state.reader, *cursor, visitor, options, cancellation);
-      if (!outcome.ok()) {
-        const MediaRefusalClass error = parseError(outcome);
-        return {error == MediaRefusalClass::Cancelled
-                    ? MediaSourceOpenStatus::Cancelled
-                    : MediaSourceOpenStatus::Failed,
-                error, "a Cluster Block header could not be parsed"};
-      }
-      if (!visitor.emitted || visitor.header.trackNumber != track) {
-        continue;
-      }
-      // The same codec-agnostic random access rule the cursor and the Cue
-      // commit proof already apply, so a scanned entry is admissible exactly
-      // where a Cue-derived one is.
-      if (!(visitor.header.simpleBlock ? visitor.header.keyFrame
-                                       : visitor.referenceCount == 0)) {
-        continue;
-      }
-      const auto tick = signedBlockTick(state.clusters[clusterIndex].timestampTick,
-                                        visitor.header.relativeTimestamp);
-      if (!tick || *tick < 0) {
-        continue;
-      }
-      const auto ticks = static_cast<std::uint64_t>(*tick);
-      if (seeded && ticks < lastTick + spacingTicks) {
-        continue;
-      }
-      const std::uint64_t offset = visitor.header.containerEncoded.offset;
-      if (offset < data.offset ||
-          offset - data.offset > std::numeric_limits<std::uint32_t>::max()) {
-        continue;
-      }
-      if (out->size() >= kMaximumMatroskaCues) {
-        return {MediaSourceOpenStatus::Unsupported, MediaRefusalClass::IndexLimit,
-                "the scanned random access index is over its bounded budget"};
-      }
-      out->push_back({ticks, static_cast<std::uint32_t>(clusterIndex),
-                      static_cast<std::uint32_t>(offset - data.offset)});
-      lastTick = ticks;
-      seeded = true;
-    }
+  TrackWalk walk(*state.reader, state.limits, state.constraints, track,
+                 state.clusters, cancellation);
+  bool overBudget = false;
+  const auto status = walk.visit(
+      0, state.clusters.size(),
+      [&](std::size_t clusterIndex, const CapturedBlock& block) {
+        // The same codec-agnostic random access rule the cursor and the Cue
+        // commit proof already apply, so a scanned entry is admissible exactly
+        // where a Cue-derived one is.
+        if (!block.keyFrame) {
+          return true;
+        }
+        const MatroskaClusterIndexEntry& cluster = state.clusters[clusterIndex];
+        const auto tick =
+            signedBlockTick(cluster.timestampTick, block.relativeTimestamp);
+        if (!tick || *tick < 0) {
+          return true;
+        }
+        const auto ticks = static_cast<std::uint64_t>(*tick);
+        if (!out->empty() && ticks < out->back().timestampTick + spacingTicks) {
+          return true;
+        }
+        if (out->size() >= kMaximumMatroskaCues) {
+          overBudget = true;
+          return false;
+        }
+        // A Cluster is capped well inside 32 bits.
+        out->push_back({ticks, static_cast<std::uint32_t>(clusterIndex),
+                        static_cast<std::uint32_t>(
+                            block.offset - cluster.dataRange().offset)});
+        return true;
+      });
+  if (overBudget) {
+    return {MediaSourceOpenStatus::Unsupported, MediaRefusalClass::IndexLimit,
+            "the scanned random access index is over its bounded budget"};
+  }
+  const MediaRefusalClass error = walkError(status);
+  if (error == MediaRefusalClass::Cancelled) {
+    return {MediaSourceOpenStatus::Cancelled, error,
+            "the Cluster scan was cancelled"};
+  }
+  if (error != MediaRefusalClass::None) {
+    return {MediaSourceOpenStatus::Failed, error,
+            "a Cluster Block header could not be parsed"};
   }
   return {};
 }
@@ -3024,6 +2914,12 @@ struct MatroskaPreparedAsset::Impl {
 };
 
 struct MatroskaCursor::Impl {
+  Impl(std::shared_ptr<const AssetState> asset, MediaTrackId selected)
+      : state(std::move(asset)),
+        track(selected),
+        walk(*state->reader, walkLimits(state->limits),
+             selectTrack(state->constraints, selected)) {}
+
   std::shared_ptr<const AssetState> state;
   MediaTrackId track{0};
   bool video{false};
@@ -3038,9 +2934,9 @@ struct MatroskaCursor::Impl {
   // untouched, and the caller decides whether to read again.
   enum class Phase : std::uint8_t { SeekingStart, Streaming, Ended };
   Phase phase{Phase::SeekingStart};
-  std::vector<TrackConstraint> constraints;
-  ParseOptions options;
-  std::optional<ClusterChildCursor> clusterCursor;
+  // Whether `walk` is in the Cluster at `clusterIndex`, or still has to enter.
+  bool inCluster{false};
+  BlockWalk walk;
   // THE ONE-BLOCK LOOKAHEAD.
   //
   // A video Block carries no duration of its own unless its BlockGroup holds a
@@ -3059,10 +2955,7 @@ struct MatroskaCursor::Impl {
   // The last duration this cursor derived, used for the final frame of a
   // durationless track -- see readNext().
   MediaTime lastVideoDuration{};
-  // One workspace per cursor, so the 4 KiB frame array is zero-filled once per
-  // generation instead of once per sample, while keeping its member
-  // initialiser so no indeterminate values reach a public record.
-  CapturedBlockVisitor visitor;
+  CapturedBlock block;
 };
 
 MatroskaCursor::MatroskaCursor(std::unique_ptr<Impl> impl) noexcept
@@ -3087,56 +2980,55 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
     if (cancellation.cancelled()) {
       return MatroskaCursorCancelled{};
     }
+    // A sample says where bytes are, and is checked when they are copied.
     const AssetState& state = *impl_->state;
-    if (!state.unchanged()) {
+    if (!state.sameSize()) {
       return MatroskaCursorFailure{MediaRefusalClass::FileChanged,
                                    "Matroska file changed"};
     }
 
-    CapturedBlockVisitor& visitor = impl_->visitor;
+    CapturedBlock& block = impl_->block;
     while (impl_->clusterIndex < state.clusters.size()) {
-      if (!impl_->clusterCursor) {
-        auto clusterCursor = beginClusterChildCursor(
-            *state.reader, state.clusters[impl_->clusterIndex].dataRange(),
-            impl_->options);
-        if (!clusterCursor) {
+      if (!impl_->inCluster) {
+        if (impl_->walk.enterCluster(
+                state.clusters[impl_->clusterIndex].dataRange()) != WalkOk) {
           return MatroskaCursorFailure{MediaRefusalClass::InvalidContainer,
                                        "invalid Cluster data range"};
         }
-        impl_->clusterCursor.emplace(std::move(*clusterCursor));
+        impl_->inCluster = true;
       }
-      while (!impl_->clusterCursor->done()) {
-        visitor.reset();
-        const ParseOutcome outcome = parseClusterChildAt(
-            *state.reader, *impl_->clusterCursor, visitor, impl_->options,
-            cancellation);
-        if (!outcome.ok()) {
-          const MediaRefusalClass error = parseError(outcome);
-          if (error == MediaRefusalClass::Cancelled) {
-            return MatroskaCursorCancelled{};
-          }
-          return MatroskaCursorFailure{error, "Cluster child parse failed"};
+      for (;;) {
+        const auto status =
+            impl_->walk.next(block, block.frames, cancellation);
+        if (status == WalkEnd) {
+          break;
         }
-        if (!visitor.emitted) {
-          continue;
+        if (status == WalkCancelled) {
+          return MatroskaCursorCancelled{};
+        }
+        if (status != WalkOk) {
+          return MatroskaCursorFailure{state.unchanged()
+                                           ? walkError(status)
+                                           : MediaRefusalClass::FileChanged,
+                                       "Cluster child parse failed"};
         }
         if (impl_->phase == Impl::Phase::SeekingStart) {
-          if (visitor.header.containerEncoded.offset < impl_->startBlockOffset) {
+          if (block.offset < impl_->startBlockOffset) {
             continue;
           }
-          if (visitor.header.containerEncoded.offset != impl_->startBlockOffset) {
+          if (block.offset != impl_->startBlockOffset) {
             return MatroskaCursorFailure{MediaRefusalClass::InvalidCue,
                                          "generation block was not found"};
           }
           impl_->phase = Impl::Phase::Streaming;
         }
-        if (!blockFeaturesSupported(visitor, state.audio)) {
+        if (!blockFeaturesSupported(block, state.audio)) {
           return MatroskaCursorFailure{MediaRefusalClass::UnsupportedTrack,
                                        "unsupported BlockGroup feature"};
         }
         const auto tick = signedBlockTick(
             state.clusters[impl_->clusterIndex].timestampTick,
-            visitor.header.relativeTimestamp);
+            block.relativeTimestamp);
         if (!tick) {
           return MatroskaCursorFailure{MediaRefusalClass::InvalidTimeline,
                                        "block timestamp overflow"};
@@ -3146,30 +3038,29 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
         sample.track = impl_->track;
         sample.kind = impl_->video ? MediaSampleKind::EncodedVideo
                                    : MediaSampleKind::EncodedAudio;
-        sample.invisible = visitor.header.invisible;
-        sample.discardable = visitor.header.discardable;
+        sample.invisible = block.invisible;
+        sample.discardable = block.discardable;
         if (impl_->video) {
-          if (visitor.frameCount != 1 || visitor.header.lacing != Lacing::None) {
+          if (block.frameCount != 1 || block.lacing != Lacing::None) {
             return MatroskaCursorFailure{MediaRefusalClass::UnsupportedTrack,
                                          "video lacing is not supported"};
           }
-          sample.frames[0] = visitor.frames[0];
+          sample.frames[0] = block.frames[0];
           sample.frameCount = 1;
           sample.aggregateBytes =
-              static_cast<std::size_t>(visitor.frames[0].bytes.size);
+              static_cast<std::size_t>(block.frames[0].bytes.size);
           const auto presentation =
               timeFromSignedTick(*tick, state.timestampScaleNanoseconds);
-          if (!presentation || presentation->value < 0) {
+          // Below zero too: what a cut left of an open GOP. It is not shown.
+          if (!presentation) {
             return MatroskaCursorFailure{MediaRefusalClass::InvalidTimeline,
                                          "invalid video presentation time"};
           }
           sample.presentationTime = *presentation;
-          sample.keyFrame = visitor.header.simpleBlock
-                                ? visitor.header.keyFrame
-                                : visitor.referenceCount == 0;
-          if (visitor.group.duration) {
+          sample.keyFrame = block.keyFrame;
+          if (block.duration) {
             const auto duration = timeFromSignedTick(
-                static_cast<std::int64_t>(*visitor.group.duration),
+                static_cast<std::int64_t>(*block.duration),
                 state.timestampScaleNanoseconds);
             if (!duration) {
               return MatroskaCursorFailure{
@@ -3189,9 +3080,8 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
             sample.duration = *duration;
           }
         } else {
-          if (!state.audio || visitor.referenceCount != 0 ||
-              visitor.frameCount == 0 ||
-              visitor.frameCount > state.limits.maximumAudioSampleCount) {
+          if (!state.audio || block.references != 0 ||
+              block.frameCount > state.limits.maximumAudioSampleCount) {
             return MatroskaCursorFailure{MediaRefusalClass::UnsupportedTrack,
                                          "invalid audio Block"};
           }
@@ -3202,10 +3092,10 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
               state.audio->audioPacketTimeline.get();
           const bool wholeDiscardTail =
               state.audio->audioPenultimateDiscardPaddingNanoseconds != 0 &&
-              visitor.header.containerEncoded.offset ==
+              block.offset ==
                   state.audio->audioTailBlockOffset;
           const auto projection = timeline
-              ? timeline->project(visitor.header.containerEncoded.offset)
+              ? timeline->project(block.offset)
               : wholeDiscardTail
               ? std::optional<AacTickGridProjection>(AacTickGridProjection{impl_->expectedAudioOrdinal})
               : softwareAudio
@@ -3213,7 +3103,7 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
                                    state.timestampScaleNanoseconds)
                   ? std::optional<AacTickGridProjection>(AacTickGridProjection{impl_->expectedAudioOrdinal})
                   : std::nullopt)
-              : nearestAudioPacketForMatroskaTick(*tick, MediaTime{0, 1}, state.audio->audioSampleRate,
+              : nearestAudioPacketForMatroskaTick(*tick - state.audio->audioOriginTick, MediaTime{0, 1}, state.audio->audioSampleRate,
                   state.timestampScaleNanoseconds, samplesPerAccessUnit);
           if (!aacProjectionOnGrid(projection,
                                    state.audio->audioTickResidualTolerance)) {
@@ -3225,13 +3115,13 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
           // ordinal grid the timestamps are rebuilt from, so every emitted
           // packet is re-proved against the duration admission recorded.
           if (state.audio->codec == MediaCodec::Opus) {
-            for (std::uint16_t index = 0; index < visitor.frameCount; ++index) {
+            for (std::uint16_t index = 0; index < block.frameCount; ++index) {
               std::array<std::byte, 2> toc{};
-              const ByteRange frame = visitor.frames[index].bytes;
+              const ByteRange frame = block.frames[index].bytes;
               const auto amount = static_cast<std::size_t>(
                   std::min<std::uint64_t>(frame.size, toc.size()));
               if (amount == 0 ||
-                  !state.reader->readAt(
+                  !impl_->walk.copy(
                       frame.offset, std::span<std::byte>(toc).first(amount))) {
                 return MatroskaCursorFailure{MediaRefusalClass::Io,
                                              "Opus packet TOC is unreadable"};
@@ -3246,8 +3136,9 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
             }
           }
           // A_AAC's CodecPrivate cannot say whether SBR rides implicitly in
-          // the access units; the first ones each cursor emits are scanned.
-          if (state.audio->codec == MediaCodec::Aac) {
+          // the access units; the first ones a cursor emits are scanned.
+          if (state.audio->codec == MediaCodec::Aac &&
+              !state.aacSbrRuledOut.load(std::memory_order_relaxed)) {
             if (!impl_->aacSbrCheckArmed) {
               impl_->aacSbrCheckArmed = true;
               const auto config = codec::aacLcAudioSpecificConfig(
@@ -3259,21 +3150,24 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
             }
             std::vector<std::byte> unit;
             for (std::uint16_t index = 0;
-                 index < visitor.frameCount && impl_->aacSbrCheck.pending();
+                 index < block.frameCount && impl_->aacSbrCheck.pending();
                  ++index) {
-              const ByteRange frame = visitor.frames[index].bytes;
+              const ByteRange frame = block.frames[index].bytes;
               if (frame.size > state.limits.maximumAudioSampleBytes) {
                 return MatroskaCursorFailure{MediaRefusalClass::UnsupportedTrack,
                                              "AAC access unit exceeds native bounds"};
               }
               unit.resize(static_cast<std::size_t>(frame.size));
-              if (!state.reader->readAt(frame.offset, unit)) {
+              if (!impl_->walk.copy(frame.offset, unit)) {
                 return MatroskaCursorFailure{MediaRefusalClass::Io,
                                              "AAC access unit is unreadable"};
               }
               if (const char* refusal = impl_->aacSbrCheck.add(unit)) {
                 return MatroskaCursorFailure{MediaRefusalClass::UnsupportedTrack,
                                              refusal};
+              }
+              if (impl_->aacSbrCheck.ruledOut()) {
+                state.aacSbrRuledOut.store(true, std::memory_order_relaxed);
               }
             }
           }
@@ -3300,13 +3194,13 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
             mpegConfiguration.sampleRate = ac3Configuration.sampleRate;
             mpegConfiguration.channelCount = ac3Configuration.channelCount;
             mpegConfiguration.samplesPerAccessUnit = samplesPerAccessUnit;
-            for (std::uint16_t index = 0; index < visitor.frameCount; ++index) {
+            for (std::uint16_t index = 0; index < block.frameCount; ++index) {
               std::array<std::byte, kAc3MinimumSyncframeBytes> header{};
-              const ByteRange frame = visitor.frames[index].bytes;
+              const ByteRange frame = block.frames[index].bytes;
               const auto amount = static_cast<std::size_t>(
                   std::min<std::uint64_t>(frame.size, header.size()));
               if (amount == 0 ||
-                  !state.reader->readAt(
+                  !impl_->walk.copy(
                       frame.offset,
                       std::span<std::byte>(header).first(amount))) {
                 return MatroskaCursorFailure{MediaRefusalClass::Io,
@@ -3327,11 +3221,11 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
             }
           }
           if (softwareAudio) {
-            for (unsigned index = 0; index < visitor.frameCount; ++index) {
-              const auto range = visitor.frames[index].bytes;
+            for (unsigned index = 0; index < block.frameCount; ++index) {
+              const auto range = block.frames[index].bytes;
               std::array<std::byte, 32> header{};
               const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(range.size, header.size()));
-              if (!state.reader->readAt(range.offset, std::span(header).first(size)))
+              if (!impl_->walk.copy(range.offset, std::span(header).first(size)))
                 return MatroskaCursorFailure{MediaRefusalClass::Io, "SoftwareAudioPacketUnreadable"};
               const auto facts = inspectSoftwareAudioPacket(state.audio->codec, std::span(header).first(size), range.size);
               const auto ordinal = impl_->expectedAudioOrdinal + index;
@@ -3342,25 +3236,25 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
             }
           }
           std::uint16_t firstFrame = 0;
-          if (visitor.header.containerEncoded.offset == impl_->startBlockOffset) {
+          if (block.offset == impl_->startBlockOffset) {
             firstFrame = impl_->startFrameIndex;
           }
-          if (firstFrame >= visitor.frameCount ||
+          if (firstFrame >= block.frameCount ||
               projection->accessUnitOrdinal + firstFrame !=
                   impl_->expectedAudioOrdinal) {
             return MatroskaCursorFailure{MediaRefusalClass::InvalidTimeline,
                                          "audio ordinal discontinuity"};
           }
           std::size_t bytes = 0;
-          for (std::uint16_t index = firstFrame; index < visitor.frameCount;
+          for (std::uint16_t index = firstFrame; index < block.frameCount;
                ++index) {
-            const std::uint64_t frameBytes = visitor.frames[index].bytes.size;
+            const std::uint64_t frameBytes = block.frames[index].bytes.size;
             if (frameBytes > state.limits.maximumAudioSampleBytes ||
                 bytes > state.limits.maximumAudioSampleBytes - frameBytes) {
               return MatroskaCursorFailure{MediaRefusalClass::SampleLimit,
                                            "audio sample exceeds byte cap"};
             }
-            sample.frames[sample.frameCount++] = visitor.frames[index];
+            sample.frames[sample.frameCount++] = block.frames[index];
             bytes += static_cast<std::size_t>(frameBytes);
           }
           sample.aggregateBytes = bytes;
@@ -3416,7 +3310,7 @@ MatroskaCursor::readNextRaw(CancellationToken cancellation) noexcept {
         }
         return sample;
       }
-      impl_->clusterCursor.reset();
+      impl_->inCluster = false;
       ++impl_->clusterIndex;
     }
     impl_->phase = Impl::Phase::Ended;
@@ -3619,14 +3513,12 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
       // frames this generation never decoded.
       const ScanResult videoProof = scanTrack(
           state, state.video->id, cue.clusterIndex, 1,
-          [&plan](std::uint32_t, const CapturedBlockVisitor& block) {
-            return block.header.containerEncoded.offset == plan.videoBlockOffset;
+          [&plan](std::uint32_t, const CapturedBlock& block) {
+            return block.offset == plan.videoBlockOffset;
           },
           cancellation);
       if (videoProof.error != MediaRefusalClass::None || !videoProof.block ||
-          !(videoProof.block->header.simpleBlock
-                ? videoProof.block->header.keyFrame
-                : videoProof.block->referenceCount == 0)) {
+          !videoProof.block->keyFrame) {
         outcome.error = videoProof.error == MediaRefusalClass::None
                             ? MediaRefusalClass::InvalidCue
                             : videoProof.error;
@@ -3692,7 +3584,7 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
           state.audio->audioTickResidualTolerance;
       // Ordinal k spans media frames [k*S - offset, (k+1)*S - offset), so the
       // ordinal containing a media frame is (frame + offset) / S. The offset is
-      // codec delay plus any exact displacement of the first AAC packet.
+      // codec delay less where the track begins.
       const std::uint64_t desiredOrdinal = static_cast<std::uint64_t>(
           std::max<__int128>(0,__int128(*pcmFrame)+state.audio->audioGridOffsetFrames) /
           samplesPerAccessUnit);
@@ -3715,10 +3607,45 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
           ? timeline->ordinalContaining(*pcmFrame - audioPrimingFrames(
                 state.audio->codec, samplesPerAccessUnit))
           : std::optional<std::uint64_t>();
-      const std::uint64_t startOrdinal = softwareAudio ? 0 :
+      std::uint64_t startOrdinal = softwareAudio ? 0 :
           timeline ? primedOrdinal.value_or(0) :
-          std::max(state.audio->audioFirstOrdinal,
-                   desiredOrdinal >= priming ? desiredOrdinal - priming : 0);
+          desiredOrdinal >= priming ? desiredOrdinal - priming : 0;
+      // decodeStart must name the first access unit the audio cursor actually
+      // emits, which is startOrdinal -- not the first AU of the Block that
+      // contains it. Naming the Block's first AU would disagree with the
+      // cursor whenever the seek lands mid-Block.
+      const auto ordinalTime = [&](std::uint64_t ordinal) {
+        return timeline
+            ? mediaTimeFromTicks(timeline->starts[ordinal],
+                                 state.audio->audioSampleRate)
+            : audioPacketGridTime({presentationOrigin, ordinal,
+                                   state.audio->audioSampleRate,
+                                   samplesPerAccessUnit});
+      };
+      // The decoder's first output. What it drops of the first packet is before
+      // zero if the container states it, and is silence if not, as for AC-3 from
+      // mkvmerge and Opus from a browser. With packets of differing length it is
+      // the whole first packet. What a late track decodes before its own start is
+      // the encoder's priming, and silence as the rest of that span.
+      const auto gridStart = ordinalTime(timeline ? 1U : 0U);
+      auto mediaStart = gridStart && !timeline
+          ? addMediaTime(*gridStart,
+                         {static_cast<std::int64_t>(decoderLeadInFrames(
+                              state.audio->codec, samplesPerAccessUnit)),
+                          static_cast<std::int32_t>(state.audio->audioSampleRate)})
+          : gridStart;
+      if (!mediaStart) { outcome.error = MediaRefusalClass::InvalidTimeline; return outcome; }
+      const auto stated = mediaTimeFromTicks(state.audio->audioOriginFrame,
+                                             state.audio->audioSampleRate);
+      if (stated && compareMediaTime(*mediaStart, *stated) == MediaTimeOrder::Less) {
+        mediaStart = *stated;
+      }
+      // A window that begins no later than the sound does is the track's own
+      // beginning, so it begins there.
+      if (const auto early = ordinalTime(startOrdinal);
+          !early || compareMediaTime(*early, *mediaStart) != MediaTimeOrder::Greater) {
+        startOrdinal = 0;
+      }
       // One Cluster of backoff covers the priming access units, which are tens
       // of milliseconds against Clusters that are whole seconds long. An
       // audio-only generation backs off two, because its seed is the Cluster
@@ -3732,18 +3659,18 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
           state, state.audio->id, static_cast<std::uint32_t>(searchStart),
           kMaximumMatroskaSeekClusters,
           [&state, &passedTarget, startOrdinal, samplesPerAccessUnit, tickTolerance, timeline](
-              std::uint32_t clusterIndex, const CapturedBlockVisitor& block) {
+              std::uint32_t clusterIndex, const CapturedBlock& block) {
             const auto tick = signedBlockTick(
                 state.clusters[clusterIndex].timestampTick,
-                block.header.relativeTimestamp);
+                block.relativeTimestamp);
             if (!tick) {
               passedTarget = true;
               return false;
             }
             const auto projection = timeline
-                ? timeline->project(block.header.containerEncoded.offset)
+                ? timeline->project(block.offset)
                 : nearestAudioPacketForMatroskaTick(
-                      *tick, MediaTime{0, 1}, state.audio->audioSampleRate,
+                      *tick - state.audio->audioOriginTick, MediaTime{0, 1}, state.audio->audioSampleRate,
                       state.timestampScaleNanoseconds, samplesPerAccessUnit);
             passedTarget = !aacProjectionOnGrid(projection,tickTolerance) ||
                            projection->accessUnitOrdinal > startOrdinal;
@@ -3762,44 +3689,23 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
       }
       const auto audioTick = signedBlockTick(
           state.clusters[audioBlock.clusterIndex].timestampTick,
-          audioBlock.block->header.relativeTimestamp);
+          audioBlock.block->relativeTimestamp);
       const auto projection = timeline
-          ? timeline->project(audioBlock.block->header.containerEncoded.offset)
+          ? timeline->project(audioBlock.block->offset)
           : nearestAudioPacketForMatroskaTick(
-                *audioTick, MediaTime{0, 1}, state.audio->audioSampleRate,
+                *audioTick - state.audio->audioOriginTick, MediaTime{0, 1}, state.audio->audioSampleRate,
                 state.timestampScaleNanoseconds, samplesPerAccessUnit);
       plan.audioClusterIndex = audioBlock.clusterIndex;
-      plan.audioBlockOffset = audioBlock.block->header.containerEncoded.offset;
+      plan.audioBlockOffset = audioBlock.block->offset;
       plan.audioFrameIndex = static_cast<std::uint16_t>(
           startOrdinal - projection->accessUnitOrdinal);
       plan.audioAccessUnitOrdinal = startOrdinal;
-      // decodeStart must name the first access unit the audio cursor actually
-      // emits, which is startOrdinal -- not the first AU of the Block that
-      // contains it. Naming the Block's first AU would disagree with the
-      // cursor whenever the seek lands mid-Block.
-      const auto ordinalTime = [&](std::uint64_t ordinal) {
-        return timeline
-            ? mediaTimeFromTicks(timeline->starts[ordinal],
-                                 state.audio->audioSampleRate)
-            : audioPacketGridTime({presentationOrigin, ordinal,
-                                   state.audio->audioSampleRate,
-                                   samplesPerAccessUnit});
-      };
       const auto decode = ordinalTime(startOrdinal);
       if (!decode) {
         outcome.error = MediaRefusalClass::InvalidTimeline;
         return outcome;
       }
-      // The first packet decodes to nothing, so with packets of differing
-      // length the first decodable frame is where the second one starts.
-      const auto gridStart = ordinalTime(state.audio->audioFirstOrdinal +
-                                         (timeline ? 1U : 0U));
-      const auto mediaStart = gridStart ? firstDecodableAudioTime(*gridStart,
-          state.audio->codec, samplesPerAccessUnit, state.audio->audioSampleRate)
-          : std::nullopt;
-      if (!mediaStart) { outcome.error = MediaRefusalClass::InvalidTimeline; return outcome; }
-      plan.audioWindow = {*decode, *presentationStart,
-                          startOrdinal == state.audio->audioFirstOrdinal};
+      plan.audioWindow = {*decode, *presentationStart, startOrdinal == 0};
       if (mediaStart->value > 0) {
         plan.audioWindow.mediaStart = *mediaStart;
         if (compareMediaTime(*mediaStart,plan.audioWindow.presentationStart)==MediaTimeOrder::Greater)
@@ -3810,16 +3716,19 @@ MatroskaPlanOutcome MatroskaPreparedAsset::planGeneration(
         // window's, floored at the stream origin. Opus states a negative
         // presentation origin (the pre-skip), and the downstream timeline
         // contract requires 0 <= actualDecodeStart <= target; the audio window
-        // keeps the exact signed value, which is where the pre-skip is
-        // actually honoured.
+        // keeps the exact signed value, which is where the pre-skip, or the
+        // silence before a late start, is actually honoured.
         constexpr MediaTime kOrigin{0, 1};
         const auto againstOrigin = compareMediaTime(*decode, kOrigin);
-        if (!againstOrigin) {
+        const auto againstTarget = compareMediaTime(*decode, target);
+        if (!againstOrigin || !againstTarget) {
           outcome.error = MediaRefusalClass::InvalidTimeline;
           return outcome;
         }
         plan.actualDecodeStart =
-            *againstOrigin == MediaTimeOrder::Less ? kOrigin : *decode;
+            *againstOrigin == MediaTimeOrder::Less      ? kOrigin
+            : *againstTarget == MediaTimeOrder::Greater ? target
+                                                        : *decode;
       }
     }
     outcome.status = MediaSourceOpenStatus::Ready;
@@ -3839,14 +3748,11 @@ std::unique_ptr<MatroskaCursor> MatroskaPreparedAsset::makeVideoCursor(
     return nullptr;
   }
   try {
-    auto cursor = std::make_unique<MatroskaCursor::Impl>();
-    cursor->state = impl_->state;
-    cursor->track = impl_->state->video->id;
+    auto cursor = std::make_unique<MatroskaCursor::Impl>(
+        impl_->state, impl_->state->video->id);
     cursor->video = true;
     cursor->clusterIndex = plan.videoClusterIndex;
     cursor->startBlockOffset = plan.videoBlockOffset;
-    cursor->constraints = cursorConstraints(*impl_->state, cursor->track);
-    cursor->options = parserOptions(impl_->state->limits, cursor->constraints);
     return std::unique_ptr<MatroskaCursor>(
         new MatroskaCursor(std::move(cursor)));
   } catch (...) {
@@ -3860,16 +3766,13 @@ std::unique_ptr<MatroskaCursor> MatroskaPreparedAsset::makeAudioCursor(
     return nullptr;
   }
   try {
-    auto cursor = std::make_unique<MatroskaCursor::Impl>();
-    cursor->state = impl_->state;
-    cursor->track = impl_->state->audio->id;
+    auto cursor = std::make_unique<MatroskaCursor::Impl>(
+        impl_->state, impl_->state->audio->id);
     cursor->video = false;
     cursor->clusterIndex = plan.audioClusterIndex;
     cursor->startBlockOffset = plan.audioBlockOffset;
     cursor->startFrameIndex = plan.audioFrameIndex;
     cursor->expectedAudioOrdinal = plan.audioAccessUnitOrdinal;
-    cursor->constraints = cursorConstraints(*impl_->state, cursor->track);
-    cursor->options = parserOptions(impl_->state->limits, cursor->constraints);
     return std::unique_ptr<MatroskaCursor>(
         new MatroskaCursor(std::move(cursor)));
   } catch (...) {
@@ -3884,7 +3787,7 @@ bool MatroskaPreparedAsset::copyRanges(
     *error = MediaRefusalClass::None;
   }
   const AssetState& state = *impl_->state;
-  if (!state.unchanged()) {
+  if (!state.sameSize()) {
     if (error != nullptr) {
       *error = MediaRefusalClass::FileChanged;
     }
@@ -3925,9 +3828,8 @@ bool MatroskaPreparedAsset::copyRanges(
               sourceOffset,
               destination.subspan(destinationOffset, amount))) {
         if (error != nullptr) {
-          *error = state.reader->size() == state.readerSize
-                       ? MediaRefusalClass::Io
-                       : MediaRefusalClass::FileChanged;
+          *error = state.unchanged() ? MediaRefusalClass::Io
+                                     : MediaRefusalClass::FileChanged;
         }
         return false;
       }
@@ -3936,13 +3838,8 @@ bool MatroskaPreparedAsset::copyRanges(
       remaining -= amount;
     }
   }
-  // File identity brackets the whole copy rather than each 64 KiB chunk. The
-  // destination is only ever reported complete when the retained identity held
-  // from before the first read to after the last one, so a mid-copy
-  // substitution is still caught here before this function returns true.
-  // Checking per chunk would cost extra fstat calls per 64 KiB read and would
-  // only make a doomed copy abandon sooner; it would never make a returned
-  // buffer more trustworthy.
+  // Once, after the last read: the identity is compared with the one at open,
+  // so a file that was replaced or written to at any time since is caught here.
   if (!state.unchanged()) {
     if (error != nullptr) {
       *error = MediaRefusalClass::FileChanged;
@@ -4116,20 +4013,12 @@ inline constexpr AudioHeaderVerdictRow kAudioHeaderVerdicts[] = {
 
 // Cheap pre-admission verdict, asked BEFORE the cluster scan.
 //
-// Preparation's authoritative parse sets ParseOptions::scanClusterMetadata so
-// the parser descends into every Block of every Cluster, purely to collect the
-// Preparation's authoritative parse can need the ClusterTimestamp of every
-// Cluster for the cluster index and the cue index -- both built at the very
-// END of preparation. Every header read at that trust boundary is deliberately
-// unbuffered, so a whole-file walk costs millions of reads scattered across a
-// multi-gigabyte file, over a second warm and far worse cold, with the window
-// sitting dead for that entire time.
-//
-// All of that is wasted when the verdict is "this file cannot play natively"
-// and the facts that produce that verdict are stated in the Tracks header at
-// the HEAD of the file. So preparation runs a cheap pass first, with
-// scanClusterMetadata off, which skips each Cluster in O(1) by its declared
-// size, and asks exactly the header-only questions here.
+// Preparation reads something of every Cluster, for the Cluster directory and
+// for audio tracks whose packets have to be counted. All of that is wasted when
+// the verdict is "this file cannot play natively" and the facts that produce
+// that verdict are stated in the Tracks header at the HEAD of the file. So
+// preparation runs a cheap pass first, which stops at the first Cluster, and
+// asks exactly the header-only questions here.
 //
 // This gate can only ever REFUSE. Anything it does not refuse falls through to
 // the authoritative pass completely unchanged, so a file it cannot judge --
@@ -4200,8 +4089,7 @@ inline constexpr AudioHeaderVerdictRow kAudioHeaderVerdicts[] = {
 
 // ---- The authoritative pass stops before EOF ---------------------------
 //
-// harvestClusterTimestamps lets the admitted path skip every Cluster payload,
-// but parseDocument() still runs to EOF, and on a large file most of its
+// Every Cluster is skipped by its size, but parseDocument() still runs to EOF, and on a large file most of its
 // remaining reads can be the document's own Cues -- often dominated by
 // CueTrackPositions of unselected (e.g. SUBTITLE) tracks. parseDocument()
 // proves every one of them by walking its Cluster's Block chain to a deep
@@ -4217,13 +4105,12 @@ inline constexpr AudioHeaderVerdictRow kAudioHeaderVerdicts[] = {
 //
 //   * the Cluster directory comes from the parser's own Segment child cursor,
 //     which skips every known-size Cluster in O(1) by its declared size;
-//   * each Cluster's Timestamp comes from harvestClusterTimestamps;
 //   * SeekHead, Chapters and Cues are parsed as PROVEN Segment children
 //     through parseSegmentChild(), so each keeps the validation parseDocument
 //     gave it, charged against one cumulative element budget;
 //   * the Cues parse is the only one that changes: it is handed the track
-//     table with visitUnselectedTrackCues = false, so a subtitle cue is read
-//     over, however many captions there are.
+//     table, so a cue of a track that is not selected is read over, however
+//     many captions there are.
 //
 // THE ANTI-POLYGLOT PROOF IS NOT RE-DERIVED -- IT IS GATED ON.
 //
@@ -4269,8 +4156,6 @@ inline constexpr AudioHeaderVerdictRow kAudioHeaderVerdicts[] = {
   // declared; parseDocument does the same at each document boundary.
   options.maximumElementSizeWidth = static_cast<std::uint8_t>(
       std::clamp<std::uint64_t>(probe.header->maximumSizeLength, 1, 8));
-  options.scanClusterMetadata = false;
-  options.visitClusterBlocks = false;
 
   auto cursor = beginSegmentChildCursor(reader, probe.segment->data, options);
   if (!cursor) {
@@ -4321,9 +4206,8 @@ inline constexpr AudioHeaderVerdictRow kAudioHeaderVerdicts[] = {
         if (document->clusters.size() >= kMaximumMatroskaClusters) {
           return false;
         }
-        document->clusters.push_back(Cluster{child.encoded(), child.data(),
-                                             std::nullopt,
-                                             child.unknownSize()});
+        document->clusters.push_back(
+            Cluster{child.encoded(), child.data(), child.unknownSize()});
         break;
     }
   }
@@ -4347,14 +4231,9 @@ inline constexpr AudioHeaderVerdictRow kAudioHeaderVerdicts[] = {
            .ok()) {
     return false;
   }
-  if (!harvestClusterTimestamps(reader, document->clusters, cancellation)) {
-    return false;
-  }
   if (cues) {
     ParseOptions cueOptions = options;
     cueOptions.trackConstraints = constraints;
-    // The whole point of this pass.
-    cueOptions.visitUnselectedTrackCues = false;
     if (!parseSegmentChild(reader, *cursor, *cues, MasterKind::Cues,
                            *document, cueOptions, cancellation)
              .ok()) {
@@ -4411,7 +4290,7 @@ MatroskaPrepareOutcome prepareMatroska(
     // file for PCM/ALAC/ADPCM and the software codecs. The parser reads each
     // header field with its own pread (~7 syscalls per Block, ~25 per
     // CuePoint); serve them from the page they already fault in.
-    WindowedReader metadata(*state->reader, kHeaderWalkPageBytes, true);
+    WindowedReader metadata(*state->reader);
 
     CollectedDocument document(state->limits.maximumTracks,
                                kMaximumMatroskaCues);
@@ -4422,7 +4301,6 @@ MatroskaPrepareOutcome prepareMatroska(
     options.maximumBlockBytes = state->limits.maximumVideoSampleBytes;
     options.maximumEncodedBlockBytes = kMaximumMatroskaEncodedBlockBytes;
     options.maximumTrackTextBytes = state->limits.maximumTrackTextBytes;
-    options.visitClusterBlocks = false;
 
     // Cheap pre-admission pass -- see matroskaHeaderRefusal. Refusing here
     // turns a multi-second dead window on a large unplayable file into a
@@ -4431,7 +4309,6 @@ MatroskaPrepareOutcome prepareMatroska(
     CollectedDocument probe(state->limits.maximumTracks, kMaximumMatroskaCues);
     bool probeUsable = false;
     {
-      options.scanClusterMetadata = false;
       probe.stopAtFirstCluster = true;
       const ParseOutcome probed =
           parseDocument(metadata, probe, options, cancellation);
@@ -4450,21 +4327,10 @@ MatroskaPrepareOutcome prepareMatroska(
     // ---- Authoritative pass: directory-driven, not scan-driven ------------
     //
     // The pre-admission probe above makes a REFUSAL cheap. This makes an
-    // ADMISSION cheap: without it, a file that plays natively would pay a
-    // whole-file cluster-metadata walk (the bulk of all preparation reads on a
-    // large file) before its first frame could be drawn.
-    //
-    // scanClusterMetadata stays OFF, so every known-size Cluster is skipped in
-    // O(1) by its declared size and the Cluster directory -- offsets and sizes
-    // -- is built from the Segment's own child chain. The single fact the scan
-    // existed to collect, each Cluster's Timestamp, is then read directly out
-    // of each Cluster's bounded head. See harvestClusterTimestamps.
-    //
-    // The full scanClusterMetadata walk remains the fallback, and is entered
-    // only when a Cluster does not state its Timestamp within that bounded
-    // head. Nothing downstream can tell the two apart: the values are
-    // identical, so the cluster directory, the cue harvest, planGeneration,
-    // the cursors and the scanned-index rebuild see the same data either way.
+    // ADMISSION cheap: every known-size Cluster is skipped in O(1) by its
+    // declared size and the Cluster list -- offsets and sizes -- is built from
+    // the Segment's own child chain. Their Timestamps are read afterwards, from
+    // the first bytes of each; see buildClusterDirectory.
     // Further, the parse does not run to EOF at all when the document is
     // provably a single Segment that ends there. See
     // prepareFromSegmentDirectory -- including why the anti-polyglot proof is
@@ -4499,21 +4365,7 @@ MatroskaPrepareOutcome prepareMatroska(
         result.error = MediaRefusalClass::Cancelled;
         return result;
       }
-      options.scanClusterMetadata = false;
       parsed = parseDocument(metadata, document, options, cancellation);
-      if (parsed.ok() && !document.allocationFailure &&
-          !harvestClusterTimestamps(metadata, document.clusters,
-                                    cancellation)) {
-        if (cancellation.cancelled()) {
-          result.status = MediaSourceOpenStatus::Cancelled;
-          result.error = MediaRefusalClass::Cancelled;
-          return result;
-        }
-        document.reset();
-        options.scanClusterMetadata = true;
-        parsed = parseDocument(metadata, document, options,
-                               cancellation);
-      }
     }
     if (!parsed.ok() || document.allocationFailure) {
       result.error = parseError(parsed);
@@ -4543,12 +4395,6 @@ MatroskaPrepareOutcome prepareMatroska(
       result.message = "v1 requires one finite unlinked Matroska Segment";
       return result;
     }
-    const auto duration = trackDuration(*document.info);
-    if (!duration || duration->value <= 0) {
-      result.error = MediaRefusalClass::InvalidTimeline;
-      result.message = "finite positive Duration is required";
-      return result;
-    }
     state->timestampScaleNanoseconds =
         document.info->timestampScaleNanoseconds;
     const EbmlDocumentType documentType =
@@ -4564,7 +4410,6 @@ MatroskaPrepareOutcome prepareMatroska(
     }
 
     auto descriptor = std::make_shared<MediaSourceDescriptor>();
-    descriptor->duration = *duration;
     for (const TrackEntry& track : document.tracks) {
       incrementInventory(&descriptor->inventory, inventoryKind(track.type));
       const auto id = trackId(track.number);
@@ -4578,11 +4423,40 @@ MatroskaPrepareOutcome prepareMatroska(
     // Cues parse was driven by -- built by the one helper so they cannot drift.
     state->constraints =
         trackConstraintsFor(document.tracks, video, audio, state->limits);
+    if (const auto directory =
+            buildClusterDirectory(metadata, document.clusters, video == nullptr,
+                                  cancellation, &state->clusters);
+        directory.error != MediaRefusalClass::None) {
+      result.error = directory.error;
+      result.status = directory.error == MediaRefusalClass::Cancelled
+                          ? MediaSourceOpenStatus::Cancelled
+                          : MediaSourceOpenStatus::Failed;
+      result.message = directory.message;
+      return result;
+    }
+    // A recording that was written as it was made, such as a browser's, has no
+    // length: it lasts until its last Block does.
+    auto duration = trackDuration(*document.info);
+    const bool lengthStated = document.info->durationTicks.has_value();
+    if (const TrackEntry* const track = video != nullptr ? video : audio;
+        !lengthStated && track != nullptr) {
+      TrackWalk walk(metadata, state->limits, state->constraints, track->number,
+                     state->clusters, cancellation);
+      duration = lastBlockEnd(walk, state->clusters, *track,
+                              state->timestampScaleNanoseconds);
+    }
+    if (!duration || duration->value <= 0) {
+      result.error = MediaRefusalClass::InvalidTimeline;
+      result.message = lengthStated ? "finite positive Duration is required"
+                                    : "the file states no length, and has no last Block to tell it";
+      return result;
+    }
+    descriptor->duration = *duration;
     if (video != nullptr) {
       MediaTrackDescriptor videoDescriptor;
       TrackRuntime videoRuntime;
       if (!makeVideoDescriptor(metadata, *video, state->limits, *duration,
-                               document.clusters, state->constraints,
+                               state->clusters, state->constraints,
                                cancellation, &videoDescriptor, &videoRuntime)) {
         result.status = MediaSourceOpenStatus::Unsupported;
         // makeVideoDescriptor folds every unadmitted trait into one bool, and
@@ -4641,7 +4515,7 @@ MatroskaPrepareOutcome prepareMatroska(
       }
       std::string candidateRefusals;
       std::string bestRefusal = "AudioCodecConfigurationRefused";
-      bool specificRefusal = false;
+      int bestRank = 0;
       const auto selected = selectAdmittedAudioTrack(
           std::span(candidates).first(document.tracks.size()),
           requested.selection.preferredAudio, [&](std::size_t i) {
@@ -4652,7 +4526,7 @@ MatroskaPrepareOutcome prepareMatroska(
             MediaTrackDescriptor proposed;
             TrackRuntime runtime;
             if (!makeAudioDescriptor(metadata, candidate, state->limits,
-                                     *duration, document.clusters, constraints,
+                                     *duration, state->clusters, constraints,
                                      state->timestampScaleNanoseconds,
                                      cancellation, &proposed, &runtime)) {
               // The authoritative selection already passed, so of the header
@@ -4666,10 +4540,11 @@ MatroskaPrepareOutcome prepareMatroska(
               const std::string reason = header
                   ? std::string(audioHeaderVerdictRow(*header).message)
                   : software ? "SoftwareAudioPacketTimelineUnqualified"
-                             : "AudioCodecConfigurationRefused";
-              const bool named = header && audioHeaderVerdictRow(*header).specific;
-              if (named || (!specificRefusal && header)) bestRefusal = reason;
-              specificRefusal = specificRefusal || named;
+                             : "AudioPacketTimelineUnqualified";
+              // A reason that names its cause, then one from the header.
+              const int rank = !header ? 0 : audioHeaderVerdictRow(*header).specific ? 2 : 1;
+              if (rank >= bestRank) bestRefusal = reason;
+              bestRank = std::max(bestRank, rank);
               if (!candidateRefusals.empty()) candidateRefusals += "; ";
               candidateRefusals += "track " + std::to_string(candidates[i].id) +
                   " (" + std::string(inlineString(candidate.codecId)) + "): " + reason;
@@ -4688,9 +4563,32 @@ MatroskaPrepareOutcome prepareMatroska(
         result.message = bestRefusal + "; candidates: [" + candidateRefusals + "]";
         return result;
       }
+      if (!lengthStated &&
+          (video == nullptr || compareMediaTime(audioDescriptor.duration, descriptor->duration) ==
+                                   MediaTimeOrder::Greater)) {
+        descriptor->duration = audioDescriptor.duration;
+      }
       descriptor->selectedAudio = audioDescriptor.id;
       descriptor->tracks.push_back(std::move(audioDescriptor));
       state->audio = audioRuntime;
+    }
+    const auto begins = [&](const std::optional<TrackRuntime>& track)
+        -> std::optional<MediaTime> {
+      if (!track) return std::nullopt;
+      TrackWalk walk(metadata, state->limits, state->constraints,
+                     track->entry.number, state->clusters, cancellation);
+      const auto tick = firstBlockTick(walk, state->clusters);
+      return tick ? timeFromSignedTick(*tick, state->timestampScaleNanoseconds)
+                  : std::nullopt;
+    };
+    const auto picture = begins(state->video);
+    const auto sound = begins(state->audio);
+    if ((picture || sound) && !startsNearZero(picture, sound)) {
+      result.status = MediaSourceOpenStatus::Unsupported;
+      result.error = MediaRefusalClass::InvalidTimeline;
+      result.message =
+          "MatroskaTimelineStartsLate: neither picture nor sound in the first half second";
+      return result;
     }
     std::string descriptorError;
     if (!validateMediaSourceDescriptor(*descriptor, state->limits,
@@ -4700,33 +4598,6 @@ MatroskaPrepareOutcome prepareMatroska(
       return result;
     }
     state->descriptor = descriptor;
-
-    if (document.clusters.empty() ||
-        document.clusters.size() > kMaximumMatroskaClusters) {
-      result.error = MediaRefusalClass::IndexLimit;
-      result.message = "bounded Cluster directory is required";
-      return result;
-    }
-    // File offsets must be ordered, but Cluster timestamp bases need not be:
-    // reordered video can start a later Cluster at an earlier presentation
-    // time. Video seeks use the independently validated, monotonic Cue index.
-    // Audio-only seeks binary-search Cluster times and still require order.
-    state->clusters.reserve(document.clusters.size());
-    std::uint64_t previousOffset = 0;
-    std::uint64_t previousTimestamp = 0;
-    for (std::size_t index = 0; index < document.clusters.size(); ++index) {
-      MatroskaClusterIndexEntry cluster;
-      if (!clusterRangeValid(document.clusters[index], &cluster) ||
-          (index != 0 && (cluster.encodedOffset <= previousOffset ||
-                         (!state->video && cluster.timestampTick < previousTimestamp)))) {
-        result.error = MediaRefusalClass::InvalidTimeline;
-        result.message = "Cluster directory is not finite and monotonic";
-        return result;
-      }
-      state->clusters.push_back(cluster);
-      previousOffset = cluster.encodedOffset;
-      previousTimestamp = cluster.timestampTick;
-    }
 
     // The Cue index is selected-VIDEO-only: it exists to answer
     // "which encoded byte is the random access point covering this target",
@@ -4764,7 +4635,7 @@ MatroskaPrepareOutcome prepareMatroska(
       }
       if (!cue.absoluteBlockOffset ||
           (cue.blockNumber && *cue.blockNumber != 1) ||
-          cue.codecStatePosition != 0 || cue.absoluteCodecStateOffset ||
+          cue.codecStatePosition != 0 ||
           cue.cueReferencePresent ||
           *cue.relativePosition > std::numeric_limits<std::uint32_t>::max()) {
         degenerate =
@@ -4774,8 +4645,7 @@ MatroskaPrepareOutcome prepareMatroska(
                 : ((cue.blockNumber && *cue.blockNumber != 1)
                        ? "a selected video Cue names a CueBlockNumber other "
                          "than 1"
-                       : (cue.codecStatePosition != 0 ||
-                          cue.absoluteCodecStateOffset)
+                       : cue.codecStatePosition != 0
                              ? "a selected video Cue carries CueCodecState"
                              : "a selected video Cue position is outside the "
                                "indexable range");
@@ -4807,7 +4677,7 @@ MatroskaPrepareOutcome prepareMatroska(
     // the true origin of the video timeline. Requiring literal zero would
     // reject essentially every real remux. planGeneration already clamps any target
     // at or before the first entry to entry zero, so a non-zero first entry
-    // needs no special case, and the strictly-increasing check in the harvest
+    // needs no special case, and the strictly-increasing check in the loop
     // above still holds. The same is true of a scanned index, whose first
     // entry is simply the earliest random access Block the Clusters carry.
 
@@ -4851,6 +4721,41 @@ MatroskaPrepareOutcome prepareMatroska(
         }
 
       }
+      // A key picture before time zero has no Cue, for those have no sign. The
+      // last one is where the film starts from, if none is at zero itself.
+      if (state->cues.front().timestampTick > 0) {
+        TrackWalk walk(metadata, state->limits, state->constraints,
+                       state->video->entry.number, state->clusters, cancellation);
+        std::optional<MatroskaCueIndexEntry> early;
+        static_cast<void>(walk.visit(
+            0, state->clusters.size(), [&](std::size_t index, const CapturedBlock& block) {
+              if (!block.keyFrame) return true;
+              const auto& cluster = state->clusters[index];
+              const auto tick = signedBlockTick(cluster.timestampTick, block.relativeTimestamp);
+              if (!tick || *tick >= 0) return false;
+              early = {0, static_cast<std::uint32_t>(index),
+                       static_cast<std::uint32_t>(block.offset - cluster.dataRange().offset)};
+              return true;
+            }));
+        if (early) state->cues.insert(state->cues.begin(), *early);
+      }
+      // A file is as long as its longest track, which may be one that does not
+      // play. After a sound that ends first, silence goes on to the end of the
+      // picture, so then that has to be known.
+      const auto track = [&](const TrackRuntime& selected) {
+        return std::ranges::find(descriptor->tracks, selected.id, &MediaTrackDescriptor::id);
+      };
+      if (state->audio && compareMediaTime(track(*state->audio)->duration, descriptor->duration) ==
+                              MediaTimeOrder::Less) {
+        TrackWalk walk(metadata, state->limits, state->constraints,
+                       state->video->entry.number, state->clusters, cancellation);
+        const auto end = pictureEnd(walk, state->clusters, state->cues.back(), state->video->entry,
+                                    state->timestampScaleNanoseconds);
+        if (end && end->value > 0 &&
+            compareMediaTime(*end, descriptor->duration) == MediaTimeOrder::Less) {
+          track(*state->video)->duration = *end;
+        }
+      }
     }
 
     auto asset = std::shared_ptr<MatroskaPreparedAsset>(
@@ -4885,16 +4790,16 @@ MatroskaPrepareOutcome prepareMatroskaLocalFile(
     return {MediaSourceOpenStatus::Cancelled, MediaRefusalClass::Cancelled,
             nullptr, {}};
   }
-  std::shared_ptr<StableFileReader> reader = StableFileReader::open(path);
-  if (reader == nullptr) {
+  OpenedFile opened = openFile(path, cancellation);
+  if (opened.file == nullptr) {
     return {MediaSourceOpenStatus::Failed, MediaRefusalClass::Io, nullptr,
             "could not open the local Matroska file"};
   }
   MatroskaPrepareOutcome outcome =
-      prepareMatroska(reader, path, options, cancellation, rejectedAudio);
+      prepareMatroska(std::move(opened.reader), path, options, cancellation, rejectedAudio);
   if (outcome.asset) {
     const_cast<AssetState*>(outcome.asset->impl_->state.get())->localReader =
-        std::move(reader);
+        std::move(opened.file);
   }
   return outcome;
 }

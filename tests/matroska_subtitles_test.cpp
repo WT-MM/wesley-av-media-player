@@ -716,10 +716,11 @@ void testReachedLimitIsReported() {
   const TemporaryFile bitmap(octets(film({.hugeCaptionBytes = 1024U * 1024U + 1U,
                                           .codec = "S_HDMV/PGS",
                                           .caption = pgsPicture()})));
-  const BitmapSubtitleTrackLoad pictures = loadMatroskaBitmapSubtitleTrack(
-      bitmap.path(), 2, subtitles::BitmapCodec::HdmvPgs);
-  expect(pictures.ok && pictures.content.truncated &&
-             pictures.content.cues.size() == 2,
+  SubtitleTrackReader pictures(bitmap.path(), 2, subtitles::TextCodec::Unknown);
+  while (pictures.readMore(std::chrono::hours(1))) {
+  }
+  const BitmapSubtitleTrackLoad load = pictures.bitmaps(subtitles::BitmapCodec::HdmvPgs);
+  expect(load.ok && load.truncated && load.track && load.track->size() == 2,
          "a bitmap track cut at a limit says so");
 }
 
@@ -951,20 +952,52 @@ void testChangedFileIsReported() {
          "a file still being written ends the read and says so");
 }
 
+using Pictures = std::vector<subtitles::BitmapPicture>;
+
+// What is shown from the first Block to the last.
+Pictures picturesOf(BitmapTrack& track) {
+  Pictures shown;
+  for (std::size_t block = 0; block < track.size(); ++block) {
+    const auto picture = track.picture(block);
+    expect(picture.has_value(), "every picture can be read");
+    if (picture && !picture->parts.empty())
+      shown.push_back(*picture);
+  }
+  return shown;
+}
+
+bool isSame(const subtitles::BitmapPicture& a, const subtitles::BitmapPicture& b) {
+  return a.startNanoseconds == b.startNanoseconds && a.endNanoseconds == b.endNanoseconds &&
+         a.canvasWidth == b.canvasWidth &&
+         std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), b.parts.end(),
+                    [](const auto& x, const auto& y) {
+                      return x.x == y.x && x.y == y.y && x.image.width == y.image.width &&
+                             x.image.indices == y.image.indices && x.image.palette == y.image.palette;
+                    });
+}
+
+std::shared_ptr<BitmapTrack> wholeTrack(SubtitleTrackReader& reader, subtitles::BitmapCodec codec) {
+  while (reader.readMore(std::chrono::hours(1))) {
+  }
+  const auto track = reader.bitmaps(codec).track;
+  expect(track != nullptr, "the track is read");
+  return track;
+}
+
 void testBitmapTracks() {
   // A picture at the first second of every Cluster, taken away at the third. A
-  // PGS decoder needs them in the order of the file, whatever order the reader
+  // PGS decoder needs them in the order of the film, whatever order the reader
   // came by them in.
   const auto payload = [](std::size_t caption) {
     return caption % 3 == 1 ? pgsPicture() : pgsClear();
   };
-  const auto isWhole = [](const BitmapSubtitleTrackLoad& load) {
-    if (!load.ok || load.content.cues.size() != kFilmClusters)
+  const auto isWhole = [](const Pictures& pictures) {
+    if (pictures.size() != kFilmClusters)
       return false;
     for (std::size_t i = 0; i < kFilmClusters; ++i) {
       const std::int64_t cluster = static_cast<std::int64_t>(i) * 5 * kSecond;
-      if (load.content.cues[i].startNanoseconds != cluster + kSecond ||
-          load.content.cues[i].endNanoseconds != cluster + 3 * kSecond)
+      if (pictures[i].startNanoseconds != cluster + kSecond ||
+          pictures[i].endNanoseconds != cluster + 3 * kSecond)
         return false;
     }
     return true;
@@ -982,15 +1015,15 @@ void testBitmapTracks() {
     const Bytes film = indexedFilm(shape);
     CountingReader file(octets(film));
     SubtitleTrackReader reader(file, 2, subtitles::TextCodec::Unknown, 41 * kSecond);
-    BitmapSubtitleTrackLoad last;
-    while (reader.readMore({})) {
+    std::shared_ptr<BitmapTrack> last;
+    for (bool more = true; more;) {
+      more = reader.readMore({});
       auto load = reader.bitmaps(subtitles::BitmapCodec::HdmvPgs);
       expect(load.ok, "every step of a bitmap track can be shown");
       if (!load.unchanged)
-        last = std::move(load);
+        last = std::move(load.track);
     }
-    auto load = reader.bitmaps(subtitles::BitmapCodec::HdmvPgs);
-    expect(isWhole(load.unchanged ? last : load), "a PGS track has every picture, each with its end");
+    expect(last && isWhole(picturesOf(*last)), "a PGS track has every picture, each with its end");
   }
 
   IndexedFilm dvd{.codec = "S_VOBSUB", .payload = [](std::size_t) {
@@ -1000,9 +1033,98 @@ void testBitmapTracks() {
                   }};
   const Bytes film = indexedFilm(dvd);
   CountingReader file(octets(film));
-  const auto load = loadMatroskaBitmapSubtitleTrack(file, 2, subtitles::BitmapCodec::VobSub);
-  expect(load.ok && load.content.cues.size() == kFilmCaptions && file.reads.size() < 4 * kFilmCaptions,
-         "the index serves a VobSub track");
+  SubtitleTrackReader reader(file, 2, subtitles::TextCodec::Unknown);
+  const auto track = wholeTrack(reader, subtitles::BitmapCodec::VobSub);
+  expect(file.reads.size() < 4 * kFilmCaptions, "the index serves a VobSub track");
+  const auto pictures = picturesOf(*track);
+  // Two Blocks begin at the first second of every Cluster; both are drawn, and
+  // the first is over as the second begins.
+  expect(pictures.size() == kFilmCaptions && pictures[1].startNanoseconds == kSecond &&
+             pictures[1].endNanoseconds == 5 * kSecond / 2 && pictures[0].endNanoseconds == kSecond,
+         "a DVD picture ends with its BlockDuration, or the next");
+}
+
+void testPicturesAreReadWhenAskedFor() {
+  // A picture of one colour, faded out in two palette updates: an epoch is a
+  // Cluster. Every caption has its own colour, so none can pass for another.
+  const auto fade = [](std::size_t caption) {
+    const auto shade = static_cast<std::byte>(caption / 3 + 20);
+    Bytes set = pgsPicture();
+    if (caption % 3 != 0) {
+      set[10] = std::byte{0};             // of the same epoch
+      set.erase(set.begin() + 32, set.end());  // no object: it was sent before
+    }
+    set[28] = shade;
+    set[31] = static_cast<std::byte>(255 - 100 * (caption % 3));
+    return set;
+  };
+  const Bytes film = indexedFilm({.codec = "S_HDMV/PGS", .payload = fade});
+  CountingReader file(octets(film));
+  SubtitleTrackReader reader(file, 2, subtitles::TextCodec::Unknown);
+  const auto track = wholeTrack(reader, subtitles::BitmapCodec::HdmvPgs);
+  expect(track->size() == kFilmCaptions, "every step of a fade is a Block");
+
+  Pictures forward;
+  for (std::size_t block = 0; block < track->size(); ++block)
+    forward.push_back(track->picture(block).value_or(subtitles::BitmapPicture{}));
+  expect(std::all_of(forward.begin(), forward.end(), [](const auto& picture) { return picture.parts.size() == 1; }),
+         "every step shows the caption");
+  expect(forward[3].parts[0].image.palette != forward[0].parts[0].image.palette &&
+             forward[1].parts[0].image.palette != forward[0].parts[0].image.palette,
+         "in its own colours");
+
+  // Backwards, and from anywhere to anywhere, the same.
+  for (std::size_t i = 0; i < 400; ++i) {
+    const std::size_t block = i < track->size() ? track->size() - 1 - i : i * 7'919 % track->size();
+    const auto picture = track->picture(block);
+    expect(picture && isSame(*picture, forward[block]), "a picture does not depend on what was shown before");
+  }
+  file.reads.clear();
+  (void)track->picture(30);  // begins an epoch
+  expect(file.reads.size() <= 2, "a picture costs its own Block");
+  file.reads.clear();
+  (void)track->picture(31);
+  (void)track->picture(32);
+  expect(file.reads.size() <= 3, "and each step after it only that step");
+  file.reads.clear();
+  (void)track->picture(5);
+  expect(file.reads.size() <= 6, "a seek into a fade reads back to its beginning and no further");
+
+  expect(!track->at(kSecond - 1) && track->at(kSecond) == 1U && track->at(3 * kSecond - 1) == 1U &&
+             track->at(3 * kSecond) == 2U && track->at(1'000 * kSecond) == track->size() - 1,
+         "the Block that is due is the last that has begun");
+  expect(forward.back().endNanoseconds == forward.back().startNanoseconds + 3 * kSecond / 2 + 30 * kSecond,
+         "a last caption that nothing takes away goes by itself");
+
+  // A track cut from the middle of an epoch: its first Block names an object
+  // that never came, and no other picture may pass for it.
+  const Bytes headless = indexedFilm({.codec = "S_HDMV/PGS", .payload = [&](std::size_t caption) {
+                                        return fade(caption == 0 ? 1 : caption);
+                                      }});
+  CountingReader cutFile(octets(headless));
+  SubtitleTrackReader cutReader(cutFile, 2, subtitles::TextCodec::Unknown);
+  const auto cut = wholeTrack(cutReader, subtitles::BitmapCodec::HdmvPgs);
+  for (const std::size_t block : {0, 9, 0})
+    expect(cut->picture(block)->parts.empty() == (block == 0), "a caption without its beginning is not shown");
+
+  // Blocks out of order: a film may have them, and time decides.
+  const Bytes shuffled = indexedFilm({.codec = "S_HDMV/PGS", .captionTimes = {3'000, 2'000, 1'000}, .payload = fade});
+  CountingReader shuffledFile(octets(shuffled));
+  SubtitleTrackReader shuffledReader(shuffledFile, 2, subtitles::TextCodec::Unknown);
+  const auto byTime = wholeTrack(shuffledReader, subtitles::BitmapCodec::HdmvPgs);
+  for (std::size_t block = 1; block < byTime->size(); ++block)
+    expect(byTime->startOf(block - 1) < byTime->startOf(block) && byTime->at(byTime->startOf(block)) == block,
+           "the Blocks of a track are in the order of their times");
+
+  FailingReader lost(film, 1'000);
+  SubtitleTrackReader again(lost, 2, subtitles::TextCodec::Unknown);
+  const auto orphan = wholeTrack(again, subtitles::BitmapCodec::HdmvPgs);
+  expect(orphan->picture(7).has_value(), "the disk is there");
+  lost.reads = 1'000;
+  expect(!orphan->picture(14), "a lost disk is reported");
+  lost.reads = 0;
+  const auto back = orphan->picture(8);
+  expect(back && isSame(*back, forward[8]), "and when it is back, so are the pictures");
 }
 
 void testCompressedTracks() {
@@ -1081,6 +1203,7 @@ int main() {
   testLostDiskEndsTheRead();
   testChangedFileIsReported();
   testBitmapTracks();
+  testPicturesAreReadWhenAskedFor();
   testCompressedTracks();
   testHostileIndexIsBounded();
   if (failures != 0) {

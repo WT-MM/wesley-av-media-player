@@ -1831,6 +1831,10 @@ NativeAudioSessionProgress NativeAudioSession::start() noexcept {
   if (outputFailed(control)) {
     return NativeAudioSessionProgress::Failed;
   }
+  if (control.requestedPaused &&
+      control.outputSuspension == OutputSuspension::Suspended) {
+    return NativeAudioSessionProgress::Done;
+  }
   if (!control.requestedPaused && !canStartOutput(control)) {
     return NativeAudioSessionProgress::WaitingForData;
   }
@@ -1998,7 +2002,7 @@ NativeAudioSessionProgress NativeAudioSession::setMuted(bool muted) noexcept {
   return NativeAudioSessionProgress::Done;
 }
 
-NativeAudioSessionProgress NativeAudioSession::stop() noexcept {
+NativeAudioSessionProgress NativeAudioSession::stop(bool keepDevice) noexcept {
   if (control_ == nullptr) {
     return NativeAudioSessionProgress::Invalid;
   }
@@ -2037,7 +2041,8 @@ NativeAudioSessionProgress NativeAudioSession::stop() noexcept {
   control.renderCore.setPaused(true);
   control.state = NativeAudioSessionState::Stopping;
   const NativeAudioSessionProgress result = mapOutputProgress(
-      control, control.output->stop(), NativeAudioSessionFailure::Output);
+      control, keepDevice ? control.output->quiesceForSeek() : control.output->stop(),
+      NativeAudioSessionFailure::Output);
   if (result == NativeAudioSessionProgress::Done) {
     if (!settleStopped(control, control.generation)) {
       return NativeAudioSessionProgress::Failed;
@@ -2110,10 +2115,12 @@ media::NativeMediaConsumerProgress NativeAudioSession::flush(
     control.firstAudioSampleAccepted = false;
     control.requestedPaused = true;
     control.renderCore.setPaused(true);
-    // The flush owns render admission from here: it quiesces, re-anchors and
-    // re-activates it, so a pause suspend can no longer be the thing that
-    // resumes it.
-    control.outputSuspension = OutputSuspension::None;
+    // The flush owns render admission from here. A device that a pause stopped
+    // stays stopped: the next setPaused(false) starts it, not this seek. The
+    // quiesce below is also the stop proof a suspend in flight still owes.
+    if (control.outputSuspension == OutputSuspension::Stopping) {
+      control.outputSuspension = OutputSuspension::Suspended;
+    }
     control.state = NativeAudioSessionState::Flushing;
   }
 

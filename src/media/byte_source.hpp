@@ -96,6 +96,10 @@ class StableFileReader final : public SeekableByteReader {
   StableFileReader(const StableFileReader&) = delete;
   StableFileReader& operator=(const StableFileReader&) = delete;
 
+  // From now on a file that has only grown is unchanged too: one that somebody
+  // is still writing. What is added stays out of reach.
+  void mayGrow() noexcept { mayGrow_ = true; }
+
   [[nodiscard]] std::uint64_t size() const noexcept override {
     return identity_.size;
   }
@@ -103,6 +107,9 @@ class StableFileReader final : public SeekableByteReader {
                             std::span<std::byte> destination) noexcept override;
   // True while the descriptor keeps the FileIdentity it had at open.
   [[nodiscard]] bool unchanged() const noexcept;
+  // True while all that was in the file at open is still there: unchanged, or
+  // longer. A file that was written to and is as long as before is not.
+  [[nodiscard]] bool intact() const noexcept;
 
  private:
   StableFileReader(int descriptor, FileIdentity identity) noexcept
@@ -110,27 +117,22 @@ class StableFileReader final : public SeekableByteReader {
 
   int descriptor_{-1};
   FileIdentity identity_{};
+  bool mayGrow_{false};
 };
 
 // The arm64 macOS VM page. A smaller page elsewhere only means a header walk
 // reads up to this much around each header instead of one page.
 inline constexpr std::size_t kHeaderWalkPageBytes{16U * 1024U};
 
-// Serves a whole-file walk from one sequential window instead of a pread per
-// Block header and payload byte: the walk visits every Block of every track in
-// file order. Reads larger than the window go straight to the file.
-//
-// `pageAligned` is for walks that read only headers and skip the payloads
-// between them: the window is then the aligned page holding the request, which
-// the kernel faults in whole for a one-byte pread anyway, so the walk touches
-// exactly the pages it touched unbuffered. A request straddling two pages goes
+// Serves small reads from the aligned page that holds them, for a parser that
+// takes a header or a number at a time. The kernel faults that page in whole
+// for a one-byte pread anyway, so a parse touches exactly the pages it would
+// touch without this. Larger reads, and one that straddles two pages, go
 // straight to the file.
 class WindowedReader final : public SeekableByteReader {
  public:
-  explicit WindowedReader(SeekableByteReader& file,
-                          std::size_t windowBytes = 1U << 20U,
-                          bool pageAligned = false)
-      : file_(file), window_(windowBytes), pageAligned_(pageAligned) {}
+  explicit WindowedReader(SeekableByteReader& file)
+      : file_(file), window_(kHeaderWalkPageBytes) {}
   [[nodiscard]] std::uint64_t size() const noexcept override {
     return file_.size();
   }
@@ -145,8 +147,7 @@ class WindowedReader final : public SeekableByteReader {
       if (offset > size || destination.size() > size - offset) {
         return false;
       }
-      const std::uint64_t start =
-          pageAligned_ ? offset - offset % window_.size() : offset;
+      const std::uint64_t start = offset - offset % window_.size();
       if (destination.size() > window_.size() - (offset - start)) {
         return file_.readAt(offset, destination);
       }
@@ -166,7 +167,6 @@ class WindowedReader final : public SeekableByteReader {
  private:
   SeekableByteReader& file_;
   std::vector<std::byte> window_;
-  bool pageAligned_;
   std::uint64_t start_{0};
   std::size_t length_{0};
 };

@@ -246,7 +246,7 @@ struct TsPacketHeader {
 // 16 bytes of scalars plus nine one-byte facts, padded to the 8-byte alignment
 // the 64-bit PCR base demands. At the 188-byte packet size this is 17% of a
 // packet's worth of metadata per packet and is produced on the stack, never
-// stored: the demuxer's index keeps 24-byte entries, not headers.
+// stored.
 static_assert(sizeof(TsPacketHeader) == 32);
 static_assert(alignof(TsPacketHeader) == 8);
 static_assert(std::is_trivially_copyable_v<TsPacketHeader>);
@@ -254,30 +254,6 @@ static_assert(std::is_trivially_copyable_v<TsPacketHeader>);
 [[nodiscard]] TsPacketStatus
 decodeTsPacket(std::span<const std::byte> packet,
                TsPacketHeader& header) noexcept;
-
-// Continuity-counter verdict for one packet of one PID. The counter increments
-// modulo 16 on every packet CARRYING PAYLOAD and repeats on an adaptation-only
-// packet; a duplicate of the previous packet is legal exactly once.
-enum class ContinuityVerdict : std::uint8_t {
-  FirstPacket,
-  Continuous,
-  Duplicate,       // legal single repeat
-  AdaptationOnly,  // no payload, counter must not advance
-  Discontinuous,   // signalled by the adaptation field
-  Gap,             // unsignalled loss: packets were dropped
-};
-
-class ContinuityTracker {
- public:
-  [[nodiscard]] ContinuityVerdict observe(const TsPacketHeader& header) noexcept;
-  constexpr void reset() noexcept { primed_ = false; }
-  [[nodiscard]] constexpr std::uint32_t gaps() const noexcept { return gaps_; }
-
- private:
-  std::uint32_t gaps_{0};
-  std::uint8_t last_{0};
-  bool primed_{false};
-};
 
 // ---------------------------------------------------------------------------
 // Program-specific information (PSI) sections
@@ -530,25 +506,20 @@ struct AccessUnitScan {
   std::uint32_t parameterSetSize{0};
   bool keyFrame{false};
   // Decodable from a cold decoder: MPEG-2 needs a sequence header, H.264 needs
-  // SPS+PPS ahead of the IDR, HEVC needs VPS+SPS+PPS ahead of the IRAP.
+  // SPS+PPS ahead of the IDR or the recovery point, HEVC needs VPS+SPS+PPS ahead
+  // of the IRAP.
   bool decodableFromCold{false};
   bool hasSequenceHeader{false};
   bool hasParameterSets{false};
-  // True when the scanned span actually contained the picture the access unit
-  // codes -- a VCL NAL for H.264/HEVC, a picture_header for MPEG-2.
-  //
-  // This exists to separate ABSENCE OF EVIDENCE from EVIDENCE OF ABSENCE. The
-  // cursor scans only a bounded prefix of each access unit, so a keyFrame of
-  // false can mean either "this picture is not a random access point" or "the
-  // prefix ended before the picture started". Those are opposite facts, and
-  // conflating them turns a long HDR SEI prologue into "this file has no
-  // random access point" -- see kMpegTsAccessUnitProbeBytes.
-  // A caller that sees `!sliceInProbe` must not treat `keyFrame` as a verdict.
-  bool sliceInProbe{false};
 
   friend constexpr bool operator==(const AccessUnitScan&,
                                    const AccessUnitScan&) = default;
 };
+
+// Whether an H.264 SEI NAL says that every picture shown from this one on is
+// whole (recovery_point with a recovery_frame_cnt of 0, D.1.7), as it does at the
+// I picture of an open GOP. A count above 0 is a picture that mends bit by bit.
+[[nodiscard]] bool marksRecoveryPoint(std::span<const std::byte> nal) noexcept;
 
 [[nodiscard]] AccessUnitScan
 scanMpeg2AccessUnit(std::span<const std::byte> unit) noexcept;
@@ -588,39 +559,37 @@ struct AnnexBNal {
   std::uint8_t type{0};         // H.264 nal_unit_type or HEVC nal type
 };
 
+// Where the next 00 00 01 at or after `from` begins, or the size if there is
+// none.
+[[nodiscard]] std::size_t findStartCode(std::span<const std::byte> bytes,
+                                        std::size_t from) noexcept;
+
 // Locates the NAL beginning at or after `from`, skipping empty ones, so a
 // returned NAL always has size > 0. Returns false at end of span.
 [[nodiscard]] bool nextAnnexBNal(std::span<const std::byte> unit,
                                  std::uint32_t from, MediaCodec codec,
                                  AnnexBNal& nal) noexcept;
 
-// --- Annex-B to AVCC ------------------------------------------------------
+// --- For the decoder ---------------------------------------------------------
 //
-// Transport Stream carries H.264 and HEVC as Annex-B: NAL units separated by
-// three- or four-byte start codes. A VideoToolbox session configured from an
-// avcC/hvcC expects the opposite framing: each NAL prefixed by its own
-// big-endian length. The demuxer synthesizes the avcC (see mpegts_demuxer.cpp);
-// these two functions do the per-sample repack, and they are here rather than
-// in the platform layer so they are testable without CoreMedia.
-//
-// The length prefix is four bytes because the synthesized avcC declares
-// lengthSizeMinusOne = 3, which is also the only value the shared codec
-// inspector admits. A four-byte start code therefore converts with NO size
-// change; a three-byte one grows the unit by exactly one byte. `annexBToAvccSize`
-// returns the exact output size so the caller can allocate its CoreMedia block
-// once and convert straight into it.
+// A transport stream separates NAL units by start codes. A VideoToolbox session
+// that was set up from an avcC or hvcC wants each of them behind its length, in
+// the four bytes that the synthesized records state.
 
-// Exact number of bytes annexBToAvcc will write, or 0 when the span holds no
-// complete NAL unit.
-[[nodiscard]] std::size_t annexBToAvccSize(std::span<const std::byte> unit,
-                                           MediaCodec codec) noexcept;
+// A NAL unit without its start code and without the zeros after it.
+struct NalRange {
+  std::uint32_t offset{0};
+  std::uint32_t size{0};
+};
 
-// Writes the length-prefixed form into `destination`, which must be exactly
-// annexBToAvccSize(unit, codec) bytes. Returns the bytes written, or 0 on any
-// refusal; a partial conversion is never reported as success.
-[[nodiscard]] std::size_t annexBToAvcc(std::span<const std::byte> unit,
-                                       std::span<std::byte> destination,
-                                       MediaCodec codec) noexcept;
+// What a decoder is given of a unit: every NAL unit behind its length, or the
+// bytes as they are if there is no list.
+[[nodiscard]] std::size_t decoderBytes(std::span<const std::byte> bytes,
+                                       std::span<const NalRange> nals) noexcept;
+// `into` has room for exactly that many.
+void copyForDecoder(std::span<const std::byte> bytes,
+                    std::span<const NalRange> nals,
+                    std::span<std::byte> into) noexcept;
 
 // --- HEVC parameter-set facts ---------------------------------------------
 //

@@ -39,7 +39,7 @@ if (( $#dicts )); then   # libFuzzer takes one dictionary
   dict=(-dict=$build/logs/$harness.dict)
 fi
 case $harness in
-  matroska|mpegts|quicklook|matroska_subtitles|mp4_subtitles|fragmented_mp4|chapters|track_inventory) max_len=262144 ;;
+  matroska|mpegts|quicklook|matroska_subtitles|mp4_subtitles|fragmented_mp4|flv_tags|chapters|track_inventory) max_len=262144 ;;
   *) max_len=16384 ;;
 esac
 # Harnesses that parse the same container read each other's corpora (inputs

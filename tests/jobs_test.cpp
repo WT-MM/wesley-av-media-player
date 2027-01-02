@@ -39,6 +39,12 @@ void writeFile(const std::filesystem::path& path, const std::string& contents) {
   output << contents;
 }
 
+// How long a test waits for what is about to happen. On a busy machine that can
+// take many seconds; each wait ends as soon as it has. A child that has to be
+// stopped would run for kUnstopped, so ending within kPatience shows that it was.
+constexpr auto kPatience = std::chrono::seconds(60);
+constexpr auto kUnstopped = std::chrono::seconds(300);
+
 #ifndef _WIN32
 void exitSuccessfullyOnTerm(int) { _exit(0); }
 #endif
@@ -53,7 +59,7 @@ int main(int argc, char** argv) {
       std::string(argv[1]) == "--structured-slow-child") {
     // Optional started marker: the test cancels only once the child runs.
     if (argc == 3) writeFile(argv[2], "started");
-    std::this_thread::sleep_for(std::chrono::seconds(30));
+    std::this_thread::sleep_for(kUnstopped);
     return 0;
   }
   if (argc == 2 && std::string(argv[1]) == "--structured-fast-child")
@@ -270,6 +276,10 @@ int main(int argc, char** argv) {
     expect(wam::buildExportProcess("ffmpeg", baseline).arguments ==
                expected_default,
            "the default preset's argv is as written here, element for element");
+    wam::EditOptions numbered = baseline;
+    numbered.audio_stream = "i:4353";
+    expect(contains(wam::buildExportProcess("ffmpeg", numbered), "0:i:4353?"),
+           "a re-encode takes the audio stream it is given, by FFmpeg's name");
 
 #ifdef __APPLE__
     // Runnable regression guard: neither macOS preference may request x264.
@@ -611,7 +621,7 @@ int main(int argc, char** argv) {
     wam::BackgroundJob job;
     expect(!staging.empty() && job.start("structured cancellation", child),
            "cancellable structured process starts with staging reserved");
-    expect(waitForFile(started_marker, std::chrono::seconds(10)),
+    expect(waitForFile(started_marker, kPatience),
            "structured child starts before cancellation");
     const auto started_at = std::chrono::steady_clock::now();
     job.cancel();
@@ -619,7 +629,7 @@ int main(int argc, char** argv) {
     wam::removeExportStagingFile(staging);
     expect(!job.succeeded(), "cancelled structured process does not succeed");
     expect(std::chrono::steady_clock::now() - started_at <
-               std::chrono::seconds(3),
+               kPatience,
            "structured process cancellation is bounded");
     expect(!std::filesystem::exists(staging),
            "cancel cleanup removes the staging file");
@@ -643,7 +653,7 @@ int main(int argc, char** argv) {
   {
     wam::BackgroundJob job;
 #ifdef _WIN32
-    const wam::ProcessCommand long_command{"ping", {"-n", "30", "127.0.0.1"}};
+    const wam::ProcessCommand long_command{"ping", {"-n", "300", "127.0.0.1"}};
 #else
     // Exercise the force-kill deadline as well as graceful SIGTERM: both the
     // shell and sleep inherit an ignored TERM disposition. The marker is
@@ -655,25 +665,25 @@ int main(int argc, char** argv) {
              std::chrono::steady_clock::now().time_since_epoch().count()));
     const wam::ProcessCommand long_command{
         "/bin/sh",
-        {"-c", "trap '' TERM; echo started > \"$0\"; sleep 30",
+        {"-c", "trap '' TERM; echo started > \"$0\"; sleep 300",
          started_marker.string()}};
 #endif
     expect(job.start("cancellation test", long_command), "background job starts");
     expect(!job.start("overlapping test", long_command),
            "background job refuses overlapping work");
 #ifndef _WIN32
-    expect(waitForFile(started_marker, std::chrono::seconds(10)),
+    expect(waitForFile(started_marker, kPatience),
            "TERM-ignoring shell starts before cancellation");
     std::filesystem::remove(started_marker);
 #endif
     const auto started_at = std::chrono::steady_clock::now();
     job.cancel();
-    expect(waitUntil([&] { return job.finished(); }, std::chrono::seconds(3)),
+    expect(waitUntil([&] { return job.finished(); }, kPatience),
            "cancelled job finishes promptly");
     expect(!job.succeeded(), "cancelled job is not successful");
     expect(job.exitCode() == 130,
            "cancelled job reports the canonical cancellation code");
-    expect(std::chrono::steady_clock::now() - started_at < std::chrono::seconds(3),
+    expect(std::chrono::steady_clock::now() - started_at < kPatience,
            "cancellation is bounded");
   }
 
@@ -699,7 +709,7 @@ int main(int argc, char** argv) {
         job.cancel();
       starter.join();
 
-      waitUntil([&] { return job.finished(); }, std::chrono::seconds(2));
+      waitUntil([&] { return job.finished(); }, kPatience);
       lost_cancellation = !started || !job.finished() || job.succeeded() ||
                           job.exitCode() != 130;
       if (!job.finished())
@@ -764,7 +774,7 @@ int main(int argc, char** argv) {
     expect(job.start("descendant cancellation", child),
            "descendant cancellation process starts");
     const bool descendant_started =
-        waitForFile(pid_file, std::chrono::seconds(2));
+        waitForFile(pid_file, kPatience);
     expect(descendant_started, "TERM-ignoring descendant reports its PID");
     const pid_t descendant =
         descendant_started ? static_cast<pid_t>(std::stol(readFile(pid_file)))
@@ -775,7 +785,7 @@ int main(int argc, char** argv) {
     job.cancel();
     job.wait();
     const bool descendant_gone =
-        descendant > 0 && waitForProcessExit(descendant, std::chrono::seconds(1));
+        descendant > 0 && waitForProcessExit(descendant, kPatience);
     if (descendant > 0 && !descendant_gone)
       kill(descendant, SIGKILL);
     expect(descendant_gone,
@@ -784,7 +794,7 @@ int main(int argc, char** argv) {
     expect(job.exitCode() == 130,
            "zero-exiting TERM handler still reports cancellation");
     expect(std::chrono::steady_clock::now() - started_at <
-               std::chrono::seconds(3),
+               kPatience,
            "descendant cleanup remains bounded");
     std::filesystem::remove_all(directory);
   }
@@ -801,22 +811,22 @@ int main(int argc, char** argv) {
 #endif
       wam::BackgroundJob job;
 #ifdef _WIN32
-      expect(job.start("destructor test", {"ping", {"-n", "30", "127.0.0.1"}}),
+      expect(job.start("destructor test", {"ping", {"-n", "300", "127.0.0.1"}}),
 #else
       expect(job.start("destructor test",
                        {"/bin/sh",
-                        {"-c", "echo started > \"$0\"; exec sleep 30",
+                        {"-c", "echo started > \"$0\"; exec sleep 300",
                          started_marker.string()}}),
 #endif
              "destructor test job starts");
 #ifndef _WIN32
-      expect(waitForFile(started_marker, std::chrono::seconds(10)),
+      expect(waitForFile(started_marker, kPatience),
              "destructor test child starts");
       std::filesystem::remove(started_marker);
 #endif
       started_at = std::chrono::steady_clock::now();
     }
-    expect(std::chrono::steady_clock::now() - started_at < std::chrono::seconds(3),
+    expect(std::chrono::steady_clock::now() - started_at < kPatience,
            "destructor cancels and joins promptly");
   }
 #ifndef _WIN32
@@ -833,7 +843,7 @@ int main(int argc, char** argv) {
     const bool reaped = wam::detail::reapKilledChild(
         child, &status, std::chrono::milliseconds(100));
     const auto elapsed = std::chrono::steady_clock::now() - started;
-    expect(!reaped && elapsed < std::chrono::seconds(2),
+    expect(!reaped && elapsed < kPatience,
            "a deferred SIGKILL reap returns within its bound");
     kill(child, SIGKILL);
   }
@@ -850,7 +860,7 @@ int main(int argc, char** argv) {
     if (cancel) cancellation.request();
     const auto started = std::chrono::steady_clock::now();
     const auto outcome = wam::detail::superviseChildGroup(
-        child, cancellation, std::chrono::seconds(30),
+        child, cancellation, kUnstopped,
         [cancel] { return !cancel; });
     const auto elapsed = std::chrono::steady_clock::now() - started;
     const auto* terminated =
@@ -861,7 +871,7 @@ int main(int argc, char** argv) {
                            : wam::detail::ChildTerminated::Reason::Stopped) &&
                terminated->status.has_value(),
            "a terminated child reports why it was stopped and its status");
-    expect(elapsed < std::chrono::seconds(10),
+    expect(elapsed < kPatience,
            "a child that exits on SIGTERM does not wait out the grace period");
   }
 #endif

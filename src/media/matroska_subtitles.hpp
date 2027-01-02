@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,8 +33,8 @@
 //     to "no subtitle tracks", never to a playback failure.
 //
 // Bitmap subtitles (S_HDMV/PGS, S_VOBSUB) are reported as tracks like any
-// other and are read by loadMatroskaBitmapSubtitleTrack below, which runs on this same private
-// descriptor and obeys the same "never disturb playback" rule. A track is
+// other and are read by SubtitleTrackReader and BitmapTrack below, which run on this same private
+// descriptor and obey the same "never disturb playback" rule. A track is
 // either a text track or a bitmap track, never both -- `codec` and
 // `bitmapCodec` are mutually exclusive and exactly one is set.
 namespace wam::media::matroska {
@@ -81,8 +82,8 @@ struct SubtitleTrackLoad {
   bool ok{false};
   bool truncated{false};
   bool cancelled{false};
-  // SubtitleTrackReader only: nothing was added since the last call, and `cues`
-  // is left empty.
+  // SubtitleTrackReader only: nothing was added since the last call, and the
+  // captions are left out.
   bool unchanged{false};
   // Number of Blocks that carried no usable duration and were therefore not
   // shown. Reported rather than hidden: a track that loses cues this way is a
@@ -109,25 +110,41 @@ struct SubtitleTrackLoad {
 // Bitmap subtitle tracks (S_HDMV/PGS, S_VOBSUB).
 // ---------------------------------------------------------------------------
 
+// Where the Blocks of a bitmap track are, and what each puts on the screen. Only
+// the places are kept, some 40 bytes for a caption: a picture is read and
+// decoded when it is asked for.
+class BitmapTrack {
+ public:
+  ~BitmapTrack();
+
+  // Blocks are numbered by time.
+  [[nodiscard]] std::size_t size() const noexcept;
+  // The last Block that begins by this time, if any does.
+  [[nodiscard]] std::optional<std::size_t> at(std::int64_t nanoseconds) const noexcept;
+  [[nodiscard]] std::int64_t startOf(std::size_t block) const noexcept;
+
+  // Reads the file, so not for the thread that draws. Any thread may call it;
+  // calls wait for each other. Asking for one Block after another costs one
+  // decoded picture each; anywhere else, also the steps since its epoch began.
+  // Nothing when the file could not be read.
+  [[nodiscard]] std::optional<subtitles::BitmapPicture> picture(std::size_t block) noexcept;
+
+ private:
+  friend class SubtitleTrackReader;
+  struct State;
+  explicit BitmapTrack(std::unique_ptr<State> state);
+  std::unique_ptr<State> state_;
+};
+
 struct BitmapSubtitleTrackLoad {
-  subtitles::BitmapSubtitleContent content;
+  std::shared_ptr<BitmapTrack> track;
   bool ok{false};
+  bool truncated{false};
   bool cancelled{false};
-  // As in SubtitleTrackLoad; only `content.truncated` is then meaningful.
+  // As in SubtitleTrackLoad.
   bool unchanged{false};
   std::string error;
 };
-
-// Exactly like the text loader, decoding each Block through the PGS or VobSub
-// decoder. VobSub needs the track's CodecPrivate (the .idx palette); the loader
-// hands it to the decoder, so the caller does not have to.
-[[nodiscard]] BitmapSubtitleTrackLoad loadMatroskaBitmapSubtitleTrack(
-    const std::filesystem::path& path, std::uint64_t trackNumber,
-    subtitles::BitmapCodec codec, CancellationToken cancellation = {}) noexcept;
-
-[[nodiscard]] BitmapSubtitleTrackLoad loadMatroskaBitmapSubtitleTrack(
-    SeekableByteReader& reader, std::uint64_t trackNumber,
-    subtitles::BitmapCodec codec, CancellationToken cancellation = {}) noexcept;
 
 // Reads one track in steps, so that its captions can be shown before all of the
 // file has been looked at.

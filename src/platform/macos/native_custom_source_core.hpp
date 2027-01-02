@@ -142,8 +142,14 @@ class NativeSourceCore {
   Lane audioLane;
   std::optional<media::MediaTime> requestedTarget;
   media::MediaSeekMode seekMode{media::MediaSeekMode::Accurate};
+  // The start of the picture visible at requestedTarget, as far as known: the
+  // latest one seen at or before it, or the backend's own answer beforehand.
+  std::optional<media::MediaTime> coveringStart;
   std::variant<Closed, Open, OpenFailed> phase;
   media::MediaGeneration generation{0};
+  // This generation is a seek in a file already open. What its open proved of
+  // the selected tracks' coding (implicit SBR) is not asked again.
+  bool warm{false};
   // An armed operation not yet consumed by open or seek.
   std::optional<media::MediaGeneration> armedGeneration;
   // Audio tracks the session refused during this cold open; cleared by arm().
@@ -178,10 +184,24 @@ class NativeSourceCore {
     }
   }
 
-  // The accurate-seek decodeOnly verdict and the neutral validation, applied to
-  // a sample whose timing fields are final.
+  // Of a picture whose decodeOnly verdict for `target` is known. One that ends
+  // before the target is still shown if no later one begins by then.
+  void markNeverShown(media::MediaSample& sample, media::MediaTime target) {
+    const auto before = [](media::MediaTime a, media::MediaTime b) {
+      return media::compareMediaTime(a, b) == media::MediaTimeOrder::Less;
+    };
+    if (!before(target, sample.presentationTime) &&
+        (!coveringStart || before(*coveringStart, sample.presentationTime))) {
+      coveringStart = sample.presentationTime;
+    }
+    sample.neverShown = sample.decodeOnly && coveringStart &&
+                        before(sample.presentationTime, *coveringStart);
+  }
+
+  // The accurate-seek decodeOnly and neverShown verdicts and the neutral
+  // validation, applied to a sample whose timing fields are final.
   [[nodiscard]] bool sealSample(media::MediaSample& sample, bool video,
-                                std::string* error) const {
+                                std::string* error) {
     if (video && requestedTarget &&
         seekMode == media::MediaSeekMode::Accurate) {
       const auto decodeOnly = accurateVideoDecodeOnly(
@@ -190,6 +210,7 @@ class NativeSourceCore {
         return false;
       }
       sample.decodeOnly = *decodeOnly;
+      markNeverShown(sample, *requestedTarget);
     }
     return media::validateMediaSample(sample, *descriptor, limits, error);
   }
@@ -238,21 +259,17 @@ class NativeSourceCore {
   // positive duration is required because every downstream video consumer
   // compares the sample's exact interval against the timeline.
   //
-  // allowPreroll admits a negative presentation time. On a movie timeline the
-  // random-access point a head-trimmed edit list makes the reader walk back to
-  // legitimately precedes the origin: it decodes the picture AT the origin and
-  // is preroll, marked decodeOnly and retired against the presentation floor.
+  // Its presentation time may be negative. The random-access point that a
+  // head-trimmed edit list, or a film cut without encoding, makes the reader
+  // start from legitimately precedes the origin: it decodes the picture AT the
+  // origin and is preroll, marked decodeOnly and retired against the
+  // presentation floor.
   [[nodiscard]] static bool admitsFirstVideoSample(
-      const media::MediaSample& sample, bool allowPreroll,
-      std::string* error) {
+      const media::MediaSample& sample, std::string* error) {
     if (!sample.keyFrame || !sample.presentationTime.valid() ||
-        (!allowPreroll && sample.presentationTime.value < 0) ||
         !sample.duration.valid() || sample.duration.value <= 0) {
-      assignError(error, allowPreroll
-                             ? "first video sample is not a positive-duration "
-                               "sync access unit"
-                             : "first video sample is not a nonnegative "
-                               "positive-duration sync access unit");
+      assignError(error, "first video sample is not a positive-duration "
+                         "sync access unit");
       return false;
     }
     return true;
@@ -397,6 +414,7 @@ class NativeSourceCore {
     generation = requestedGeneration;
     limits = media::clampMediaSourceLimits(requestedOptions.limits);
     requestedTarget = target;
+    coveringStart.reset();
     seekMode = mode;
 
     // armOperation() already published this exact cancellation slot before an
@@ -465,6 +483,7 @@ class NativeSourceCore {
         target = requestedOptions.initialPosition->target;
         mode = requestedOptions.initialPosition->mode;
       }
+      warm = false;
       GenerationStart started =
           derived().begin(requestedPath, requestedOptions, requestedGeneration,
                           target, mode, nullptr);
@@ -521,6 +540,7 @@ class NativeSourceCore {
       }
       const auto priorDescriptor = descriptor;
       const auto priorContext = assetContext;
+      warm = true;
       GenerationStart started = derived().begin(
           path, options, request.generation,
           std::optional<media::MediaTime>{request.target}, request.mode,
@@ -895,7 +915,7 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
     const media::MediaSample& sample = std::get<media::MediaSample>(head->value);
     head->orderTime = Traits::mergeOrderKey(sample);
     if (admission && video &&
-        !Base::admitsFirstVideoSample(sample, false, error)) {
+        !Base::admitsFirstVideoSample(sample, error)) {
       return false;
     }
     stageHead(video, std::move(*head));

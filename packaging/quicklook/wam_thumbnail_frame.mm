@@ -524,8 +524,8 @@ bool CopyMpegTsKeyframe(const std::filesystem::path& path,
 
   ts::MpegTsCompressedSample keyframe{};
   bool found = false;
-  // A transport stream's index is coarser than Matroska Cues, so allow a few
-  // more access units before giving up -- still a fixed, small bound.
+  // The plan starts at such a unit; a few more are asked only if the file is
+  // damaged right there.
   for (int attempt = 0; attempt < 16 && !deadline.expired(); ++attempt) {
     auto read = cursor->readNext(token);
     if (auto* sample = std::get_if<ts::MpegTsCompressedSample>(&read)) {
@@ -550,14 +550,10 @@ bool CopyMpegTsKeyframe(const std::filesystem::path& path,
     return false;
   }
 
-  std::vector<std::byte> workspace;
   wam::macos::MpegTsSampleBuildInputs inputs{};
-  inputs.asset = &asset;
-  inputs.cancellation = token;
   inputs.format = format;
   inputs.codec = track->codec;
   inputs.video = true;
-  inputs.workspace = &workspace;
 
   wam::macos::ScopedSampleBuffer built;
   const auto build = wam::macos::buildMpegTsCompressedSampleBuffer(

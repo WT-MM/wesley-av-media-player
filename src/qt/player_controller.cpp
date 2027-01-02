@@ -235,7 +235,8 @@ PlayerController::PlayerController(QObject *parent)
                             &PlayerController::subtitleDelayChanged,
                             &PlayerController::abLoopChanged,
                             &PlayerController::volumeChanged,
-                            &PlayerController::rateChanged})
+                            &PlayerController::rateChanged,
+                            &PlayerController::videoTransformChanged})
     connect(this, signal, this, [this] { noteFileMemoryChange(); });
   // Another track may speak another language, and a late list may know which.
   connect(this, &PlayerController::activeAudioTrackChanged, this,
@@ -372,6 +373,7 @@ bool PlayerController::open(const QUrl &source) {
         emit activeAudioTrackChanged();
       }
       updateSource(source);
+      restoreRememberedTransform(); // updateSource passes over the open file.
       updateMediaTitle(source.fileName());
     }
     return accepted;
@@ -385,6 +387,8 @@ bool PlayerController::open(const QUrl &source) {
   // asynchronous loadfile command is queued. Keep the newest intent until a
   // command reply confirms that the same renderer generation is still live.
   static_cast<void>(beginMemoryRestore(source));
+  if (source == source_)
+    restoreRememberedTransform();
   beginMediaTransaction(source);
   reattachSubtitlesToMpv();
   mpv_.finishScrubGesture(true);
@@ -452,6 +456,11 @@ bool PlayerController::beginRoutedFallbackOpen(
     routed.audio_ordinal = opening->audio_switch->index;
   } else if (source == source_ && !initial_audio_choice_) {
     routed.audio_ordinal = active_audio_track_;
+  }
+  handed_over_audio_.clear();
+  if (const auto at = static_cast<std::size_t>(routed.audio_ordinal); at < audio_tracks_.size()) {
+    handed_over_audio_ = audio_tracks_[at].stream;
+    routed.program = audio_tracks_[at].program;
   }
   reattachSubtitlesToMpv();
   mpv_.beginRoutedOpen(source, routed);
@@ -1491,11 +1500,11 @@ void PlayerController::setMaximumVolume(double maximum) {
     return;
   maximum_volume_ = normalized;
   // A window sitting above the new ceiling comes down at once rather than
-  // staying loud until the next time something touches the level. setVolume
+  // staying loud until the next time something touches the level. applyVolume
   // re-clamps against the maximum just installed, so the value it lands on is
-  // exactly the new ceiling.
+  // exactly the new ceiling. Not setVolume, which unmutes.
   if (volume_ > maximum_volume_) {
-    setVolume(maximum_volume_);
+    applyVolume(maximum_volume_);
     emit volumeClamped();
   }
 }
@@ -2573,10 +2582,7 @@ bool PlayerController::refuseUnexportable() {
   edits.flip_vertical = video_flip_v_;
   edits.in_seconds = trim_in_;
   edits.out_seconds = trim_out_;
-  // The list is in file order, like FFmpeg's. In a transport stream with
-  // several programs it holds only the playing one's tracks, so a later
-  // program would need mapping by stream id instead.
-  edits.audio_track = std::max(0, active_audio_track_);
+  edits.audio_stream = activeAudioStream();
   return edits;
 }
 
@@ -2874,7 +2880,7 @@ void PlayerController::generateCaptions() {
 }
 
 PlayerController::CaptionSubject PlayerController::captionSubject() const {
-  return {source_, duration_, std::max(active_audio_track_, 0), captionLanguage(), captionTranslation()};
+  return {source_, duration_, std::max(active_audio_track_, 0), activeAudioStream(), captionLanguage(), captionTranslation()};
 }
 
 QString PlayerController::captionLanguage() const {
@@ -2958,7 +2964,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
     return;
   }
 
-  const auto [media, duration, audio_track, language, translation] = requested.value_or(captionSubject());
+  const auto [media, duration, audio_track, audio_stream, language, translation] = requested.value_or(captionSubject());
   const auto input = localPath(media);
   const auto output = localPath(destination);
   if (!input) {
@@ -2974,9 +2980,7 @@ void PlayerController::generateCaptionsTo(const QUrl &destination) {
   ::wam::CaptionRequest request;
   request.input = *input;
   request.output_srt = *output;
-  // By position, as mpv and the native readers list them. A track those
-  // readers skip (one disabled in its file) would shift the later ones.
-  request.audio_track = audio_track;
+  request.audio_stream = audio_stream;
   request.duration = duration;
   request.tools = ::wam::findCaptionTools(nullptr);
   request.tools.better_model = CaptionModelDownload::installedModel();
@@ -3238,15 +3242,11 @@ void PlayerController::pollBackgroundWork() {
 }
 
 void PlayerController::requestVideoUpdate() {
-  // While this window plays natively its video is an AVSampleBufferDisplayLayer
-  // below Qt's view and the Qt item has nothing to paint, so dirtying the scene
-  // would buy a full render+swap per frame for no pixels (~30 passes a second,
-  // against zero with the chrome hidden). Another window's route says nothing
-  // about this one: it may be painting mpv through the scene.
+  // While this window plays natively mpv has nothing to draw in it.
   if (native_ && native_->nativeOwnsTransport())
     return;
   if (video_item_)
-    video_item_->update();
+    video_item_->requestDraw();
 }
 
 bool PlayerController::needsRenderContext() const {
@@ -3476,7 +3476,7 @@ void PlayerController::updateSource(const QUrl &source) {
   setSubtitleDelay(0.0);
   restoreRememberedDelay();
   setAudioDelay(0.0);
-  resetVideoTransform();
+  restoreRememberedTransform();
   setDeinterlace(false);
   publishRouteState();
   emit sourceChanged();

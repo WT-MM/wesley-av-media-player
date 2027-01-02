@@ -128,13 +128,10 @@ bool thumbnailMpegTs(std::span<const std::uint8_t> bytes) {
   CMVideoFormatDescriptionRef format = wam::macos::createVideoFormatDescription(*track);
   if (wam::fuzz::verbose()) std::fprintf(stderr, "mpegts keyframe, format %p\n", static_cast<const void*>(format));
   if (format == nullptr) return false;
-  std::vector<std::byte> workspace;
   wam::macos::MpegTsSampleBuildInputs inputs{};
-  inputs.asset = &asset;
   inputs.format = format;
   inputs.codec = track->codec;
   inputs.video = true;
-  inputs.workspace = &workspace;
   wam::macos::ScopedSampleBuffer built;
   std::string error;
   const auto status =

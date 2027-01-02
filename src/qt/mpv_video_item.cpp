@@ -4,16 +4,23 @@
 #include "player_controller.hpp"
 #include "player_core_p.hpp"
 
+#include <QQmlEngine>
+#include <QQuickWindow>
+
+#if defined(Q_OS_MACOS)
+#include "macos/mpv_surface.hpp"
+#else
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
-#include <QQmlEngine>
 #include <QQuickOpenGLUtils>
-#include <QQuickWindow>
 #include <QSGRenderNode>
+#endif
 
 #include <mutex>
+#include <utility>
 
 namespace wam::qt {
+#if !defined(Q_OS_MACOS)
 namespace {
 
 class MpvRenderNode final : public QSGRenderNode {
@@ -103,10 +110,13 @@ class MpvRenderNode final : public QSGRenderNode {
 };
 
 }  // namespace
+#endif
 
 MpvVideoItem::MpvVideoItem(QQuickItem* parent)
     : QQuickItem(parent) {
+#if !defined(Q_OS_MACOS)
   setFlag(ItemHasContents, true);
+#endif
 }
 
 MpvVideoItem::~MpvVideoItem() {
@@ -119,8 +129,60 @@ void MpvVideoItem::setController(PlayerController* controller) {
   controller_ = controller;
   if (controller_) controller_->attachVideoItem(this);
   emit controllerChanged();
-  update();
+  requestDraw();
 }
+
+#if defined(Q_OS_MACOS)
+void MpvVideoItem::requestDraw() {
+  if (std::exchange(draw_queued_, true)) return;
+  QMetaObject::invokeMethod(this, &MpvVideoItem::draw, Qt::QueuedConnection);
+}
+
+void MpvVideoItem::draw() {
+  draw_queued_ = false;
+  const std::shared_ptr<PlayerCore> core =
+      controller_ ? controller_->coreForRendering() : nullptr;
+  const bool wanted = core && window() && controller_->needsRenderContext() &&
+                      core->renderContextAllowed();
+  // Dropping the surface frees mpv's render context: an invisible one must not
+  // stay resident, and the native route waits for its release.
+  if (surface_ && (!wanted || surface_->core() != core)) surface_.reset();
+  if (!wanted) return;
+  if (!surface_)
+    surface_ = macos::MpvSurface::create(*window(), core, [this] { draw(); });
+  if (!surface_) {
+    // Without an OpenGL context this fails, and says so to the user.
+    static_cast<void>(core->ensureRenderContext());
+    return;
+  }
+  // mpv publishes the start of playback only once its first picture is taken, so
+  // a file being opened is drawn even where nobody can see it. After that such a
+  // window costs nothing.
+  if (!window()->isExposed() && surface_->showing() && !controller_->loading()) return;
+  surface_->draw();
+}
+
+QImage MpvVideoItem::picture() const {
+  return surface_ ? surface_->picture() : QImage();
+}
+
+void MpvVideoItem::itemChange(ItemChange change, const ItemChangeData& data) {
+  if (change == ItemSceneChange) {
+    surface_.reset();
+    if (data.window) {
+      data.window->installEventFilter(this);
+      requestDraw();
+    }
+  }
+  QQuickItem::itemChange(change, data);
+}
+
+bool MpvVideoItem::eventFilter(QObject* watched, QEvent* event) {
+  if (event->type() == QEvent::Expose && surface_) requestDraw();
+  return QQuickItem::eventFilter(watched, event);
+}
+#else
+void MpvVideoItem::requestDraw() { update(); }
 
 QSGNode* MpvVideoItem::updatePaintNode(QSGNode* old_node,
                                        UpdatePaintNodeData*) {
@@ -132,6 +194,7 @@ QSGNode* MpvVideoItem::updatePaintNode(QSGNode* old_node,
                     controller && controller->needsRenderContext());
   return node;
 }
+#endif
 
 void registerWamQtTypes() {
   static std::once_flag once;

@@ -41,7 +41,6 @@ enum class OpusAdmissionError : std::uint8_t {
   UnexpectedMagic,
   UnsupportedVersion,
   UnsupportedChannelCount,
-  PreSkipBelowDecoderDelay,
   PreSkipExceedsMaximum,
   NonzeroOutputGain,
   UnsupportedChannelMappingFamily,
@@ -74,9 +73,9 @@ struct OpusAdmission {
 parseOpusIdentificationHeader(std::span<const std::byte> bytes) noexcept;
 
 // The exact head trim the pipeline owes after AudioToolbox has already dropped
-// its own kOpusDecoderDelayFrames. Empty when the configuration could not have
-// come from a real encoder (120 frames is the minimum CELT decoder delay, so a
-// smaller pre-skip is rejected at admission rather than guessed at).
+// its own kOpusDecoderDelayFrames. Empty when it has dropped more than it was
+// meant to: a browser's recording states no pre-skip at all, and the first
+// frames of its sound are then missing.
 [[nodiscard]] constexpr std::optional<std::uint32_t>
 opusHeadTrimFrames(const OpusConfiguration &configuration) noexcept {
   if (configuration.preSkipFrames < kOpusDecoderDelayFrames) {

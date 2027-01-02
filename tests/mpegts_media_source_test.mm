@@ -29,6 +29,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -38,6 +39,7 @@
 #include <vector>
 
 #include "support/expect.hpp"
+#include "support/sbr_on_seek.hpp"
 
 namespace {
 
@@ -120,6 +122,7 @@ struct Fixtures {
   std::filesystem::path recutJump;
   // Its first audio PES ends three bytes into an ADTS header.
   std::filesystem::path recutHeader;
+  std::filesystem::path unitPerPes;
 };
 
 // ---------------------------------------------------------------------------
@@ -679,6 +682,36 @@ void testCancellation(const Fixtures& fixtures) {
          "a newer generation opens after a cancellation");
 }
 
+// A recording that is still being written is opened wherever the recorder is at
+// that moment, in the middle of a picture and of a frame of sound. It plays as
+// far as it went, without an error, also if it grows meanwhile.
+void testRecordingPlaysToWhereItWasOpened(const Fixtures& fixtures) {
+  const std::filesystem::path file = fixtures.audioVideo.parent_path() / "recording-working.ts";
+  for (const auto& original : {fixtures.audioVideo, fixtures.recutOriginal, fixtures.recut}) {
+    std::size_t before = 0;
+    for (int part = 20; part <= 40; ++part) {
+      std::filesystem::copy_file(original, file, std::filesystem::copy_options::overwrite_existing);
+      const std::uintmax_t whole = std::filesystem::file_size(original);
+      std::filesystem::resize_file(file, whole * static_cast<std::uintmax_t>(part) / 40);
+      MpegTsMediaSource source;
+      if (openAt(source, file, 1, std::nullopt, videoOptions()).status != MediaSourceOpenStatus::Ready) {
+        expect(false, "an unfinished recording opens");
+        break;
+      }
+      std::ofstream(file, std::ios::binary | std::ios::app) << std::ifstream(original, std::ios::binary).rdbuf();
+      const Drained drained = drain(source, 1);
+      if (!drained.failure.empty() || !drained.exhausted) {
+        std::cerr << "  " << original.filename() << " at " << part << "/40: " << drained.failure << '\n';
+      }
+      expect(drained.failure.empty() && drained.exhausted, "an unfinished recording plays to its end");
+      expect(drained.units.size() >= before, "and as much as there is of it");
+      before = drained.units.size();
+      source.close();
+    }
+  }
+  std::filesystem::remove(file);
+}
+
 }  // namespace
 
 // A mux whose ADTS frames and video access units straddle PES packets, and
@@ -781,11 +814,11 @@ int main(int argc, char** argv) {
   Fixtures fixtures{root / "av.ts", root / "odd.ts", root / "leadin.ts",
                     root / "dts-only.ts", root / "rejected-aac.ts", root / "audio.ts", root / "opus.ts",
                     root / "h264-aac.ts", root / "split.ts", root / "split-jump.ts",
-                    root / "split-header.ts"};
+                    root / "split-header.ts", root / "unit-per-pes.ts"};
   for (const auto& path : {fixtures.audioVideo, fixtures.oddRate, fixtures.leadIn,
                            fixtures.unroutableAudio, fixtures.rejectedAudio, fixtures.audioOnly, fixtures.opus,
                            fixtures.recutOriginal, fixtures.recut, fixtures.recutJump,
-                           fixtures.recutHeader}) {
+                           fixtures.recutHeader, fixtures.unitPerPes}) {
     if (!std::filesystem::is_regular_file(path)) {
       std::cerr << "FAIL: missing required fixture " << path << '\n';
       return 1;
@@ -802,6 +835,8 @@ int main(int argc, char** argv) {
   testAccurateSeekBothDirections(fixtures);
   testCancellation(fixtures);
   testUnitsSplitAcrossPesPlayExactly(fixtures);
+  testRecordingPlaysToWhereItWasOpened(fixtures);
+  testSeekAsksForSbrUntilItIsKnown<MpegTsMediaSource>(fixtures.unitPerPes);
 
   if (failures == 0) {
     std::cout << "mpeg-ts media source contracts passed\n";

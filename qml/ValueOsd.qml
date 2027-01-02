@@ -119,7 +119,7 @@ Item {
         }
     }
 
-    Text {
+    AppText {
         id: label
         text: osd.text
         color: "#ffffff"

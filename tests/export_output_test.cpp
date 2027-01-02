@@ -1429,8 +1429,11 @@ void highDynamicRange() {
   EditOptions phone;
   phone.input = directory / "phone.mp4";
   require(run(ffmpeg, {"-v", "error", "-nostdin", "-y", "-display_rotation", "90", "-i",
-                       (directory / "arib-std-b67.mp4").string(), "-c", "copy", phone.input.string()}),
+                       (directory / "arib-std-b67.mp4").string(), "-f", "lavfi", "-i", "sine=440:d=1", "-f", "lavfi",
+                       "-i", "sine=880:d=1", "-map", "0:v", "-map", "1", "-map", "2", "-c:v", "copy", "-c:a", "aac",
+                       phone.input.string()}),
           "could not turn the clip");
+  phone.audio_stream = "a:1";
   phone.in_seconds = 0.1;
   phone.out_seconds = 0.9;
   phone.speed = 2.5;
@@ -1448,6 +1451,12 @@ void highDynamicRange() {
       const Result result = finish(tool(gpu ? "never) ;;" : "*-hwaccel*) exit 1 ;;"), phone);
       expect(result.succeeded && contents(calls).find("-hwaccel") != std::string::npos,
              "HDR from a phone exports with every edit: " + result.message);
+      // The second track, by how often it crosses zero.
+      const std::string sound = contents(make("sound.raw", {"-i", phone.output.string(), "-vn", "-ac", "1", "-ar",
+          "8000", "-af", "atrim=0.05:0.25", "-f", "s16le"}));
+      int crossings = 0;
+      for (std::size_t i = 3; i < sound.size(); i += 2) crossings += (sound[i] ^ sound[i - 2]) < 0;
+      expect(near(crossings / 0.2 / 2.0, 880.0, 60.0), "with the sound asked for: " + std::to_string(crossings));
       facts[gpu] = probe(phone.output, "stream=width,height,pix_fmt,color_transfer,nb_frames", "v:0") +
                    probe(phone.output, "packet=pts_time", "v:0");
     }

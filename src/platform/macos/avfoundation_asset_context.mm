@@ -45,6 +45,7 @@ struct AVFoundationAssetContext::Impl final {
   std::shared_ptr<void> testingLifetime;
   std::shared_ptr<const media::AacPacketTimeline> aacTimeline;
   std::optional<media::codec::Mp3LameGapless> mp3Gapless;
+  std::shared_ptr<media::StableFileReader> file;
   std::atomic<std::uint64_t> readerCreationAttempts{0};
   std::atomic<std::uint64_t> readersStarted{0};
 };
@@ -121,6 +122,7 @@ adoptPreparedAVFoundationAssetContext(
         asset, videoTrack, audioTrack, metadataLoads, nullptr);
     impl->aacTimeline = std::move(handles.aacTimeline);
     impl->mp3Gapless = handles.mp3Gapless;
+    impl->file = std::move(handles.file);
     return std::shared_ptr<const AVFoundationAssetContext>(
         new AVFoundationAssetContext(std::move(path), options,
                                      std::move(descriptor), std::move(impl)));
@@ -139,7 +141,7 @@ borrowAVFoundationAssetContextNativeHandles(
       (__bridge const void*)context.impl_->asset,
       (__bridge const void*)context.impl_->videoTrack,
       (__bridge const void*)context.impl_->audioTrack, context.impl_->aacTimeline,
-      context.impl_->mp3Gapless};
+      context.impl_->mp3Gapless, context.impl_->file};
 }
 
 void noteAVFoundationAssetContextReaderCreationAttempt(
