@@ -23,17 +23,17 @@ namespace {
 constexpr std::size_t kMaxLineBytes =
     4U * StateStore::kMaxSourceBytes + 160U;
 constexpr std::size_t kMaxRecords =
-    StateStore::kMaxPositions + 2U * StateStore::kMaxFileMemories +
+    StateStore::kMaxPositions + 3U * StateStore::kMaxFileMemories +
     StateStore::kMaxSavedQueue + 32U;
 
-// Two framing lines, up to seventeen settings and the recent-file list
+// Two framing lines, up to twenty settings and the recent-file list
 // must still fit when every variable-length cache is full. A file memory is
-// up to two records.
-static_assert(kMaxRecords >= 19U + StateStore::kMaxRecentFiles + StateStore::kMaxPositions +
-                             2U * StateStore::kMaxFileMemories + StateStore::kMaxSavedQueue);
+// up to three records.
+static_assert(kMaxRecords >= 22U + StateStore::kMaxRecentFiles + StateStore::kMaxPositions +
+                             3U * StateStore::kMaxFileMemories + StateStore::kMaxSavedQueue);
 // Keep the existing full position snapshot writable, even when each source
 // byte needs escaping. save() also checks the actual combined snapshot size.
-static_assert(StateStore::kMaxFileBytes >= (StateStore::kMaxPositions + 19U) *
+static_assert(StateStore::kMaxFileBytes >= (StateStore::kMaxPositions + 22U) *
                                            (2U * StateStore::kMaxSourceBytes + 128U));
 
 bool isLanguageCode(std::string_view code) {
@@ -231,6 +231,24 @@ bool parseLoop(std::string_view line, PersistentState& state) {
   return true;
 }
 
+// The turn of a file whose `memory` record came before it. Anything but a
+// turn WAM makes leaves the picture upright; it costs no other record.
+void parseRotation(std::string_view line, PersistentState& state) {
+  std::string source;
+  int rotation = 0;
+  int horizontal = 0;
+  int vertical = 0;
+  if (!parseQuotedSource(line, source) || !parseNumber(takeToken(line), rotation) ||
+      !parseNumber(takeToken(line), horizontal) || !parseNumber(line, vertical))
+    return;
+  const auto found = state.file_memories.find(source);
+  if (found == state.file_memories.end()) return;
+  found->second.rotation = rotation;
+  found->second.flip_horizontal = horizontal == 1;
+  found->second.flip_vertical = vertical == 1;
+  found->second = StateStore::clamped(std::move(found->second));
+}
+
 bool parseRecord(std::string_view line, PersistentState& state,
                  std::size_t& position_records, std::size_t& memory_records,
                  std::size_t& memory_bytes) {
@@ -299,6 +317,16 @@ bool parseRecord(std::string_view line, PersistentState& state,
   if (key == "memory")
     return parseMemory(line, state, memory_records, memory_bytes);
   if (key == "loop") return parseLoop(line, state);
+  if (key == "rotation") {
+    parseRotation(line, state);
+    return true;
+  }
+  if (key == "remember_rotation") {
+    int value = 0;
+    if (!parseNumber(line, value)) return false;
+    state.remember_rotation = value != 0;
+    return true;
+  }
   if (key == "output_device") {
     std::string uid;
     std::string name;
@@ -575,6 +603,7 @@ bool StateStore::save() const {
     output << "at_end " << static_cast<int>(snapshot.at_end) << '\n';
     output << "remember_volume " << (snapshot.remember_volume ? 1 : 0) << '\n';
     output << "remember_speed " << (snapshot.remember_speed ? 1 : 0) << '\n';
+    output << "remember_rotation " << (snapshot.remember_rotation ? 1 : 0) << '\n';
     if (!snapshot.output_device_uid.empty() &&
         snapshot.output_device_uid.size() <= kMaxDeviceTextBytes &&
         snapshot.output_device_name.size() <= kMaxDeviceTextBytes &&
@@ -605,6 +634,9 @@ bool StateStore::save() const {
       if (m.loop_end > 0.0)
         output << "loop " << std::quoted(entry->first) << ' ' << m.loop_start << ' '
                << m.loop_end << '\n';
+      if (m.rotation != 0 || m.flip_horizontal || m.flip_vertical)
+        output << "rotation " << std::quoted(entry->first) << ' ' << m.rotation << ' '
+               << m.flip_horizontal << ' ' << m.flip_vertical << '\n';
     }
     output << kSnapshotEnd << '\n';
     output.close();
@@ -678,6 +710,7 @@ FileMemory StateStore::clamped(FileMemory m) {
   if (!std::isfinite(m.loop_start) || !std::isfinite(m.loop_end) || m.loop_start < 0.0 ||
       m.loop_end <= m.loop_start)
     m.loop_start = m.loop_end = -1.0;
+  if (m.rotation != 90 && m.rotation != 180 && m.rotation != 270) m.rotation = 0;
   return m;
 }
 

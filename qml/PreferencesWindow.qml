@@ -774,9 +774,30 @@ Window {
                     }
                 }
 
+                CheckBox {
+                    id: rememberRotationCheck
+                    objectName: "rememberRotationCheck"
+                    text: "Remember each file's rotation"
+                    Accessible.name: "Remember each file's rotation"
+                    checked: appSettings.rememberRotation
+                    Accessible.onPressAction: toggle()
+                    Accessible.onToggleAction: toggle()
+                    onCheckedChanged: appSettings.rememberRotation = checked
+
+                    palette.text: prefs.foreground
+                    palette.windowText: prefs.foreground
+
+                    Connections {
+                        target: appSettings
+                        function onRememberRotationChanged() {
+                            rememberRotationCheck.checked = appSettings.rememberRotation;
+                        }
+                    }
+                }
+
                 Text {
                     width: parent.width
-                    text: "Each file remembers its audio track, its subtitle choice, its subtitle delay and its loop, and gets them back when you open it again. It can remember its volume and speed too."
+                    text: "Each file remembers its audio track, its subtitle choice, its subtitle delay and its loop, and gets them back when you open it again. It can remember its volume, its speed and how you rotated or flipped it too."
                     color: prefs.secondary
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap

@@ -693,7 +693,10 @@ int main() {
     memory.speed = 1.25;
     memory.loop_start = 3.25;
     memory.loop_end = 9.5;
+    memory.rotation = 270;
+    memory.flip_vertical = true;
     store.state().remember_volume = true;
+    store.state().remember_rotation = true;
     store.rememberFile("/m/movie.mkv", memory);
     wam::FileMemory off;
     off.subtitle = wam::FileMemory::Subtitle::Off;
@@ -708,7 +711,7 @@ int main() {
                back->subtitle == wam::FileMemory::Subtitle::File &&
                back->subtitle_file == "movie \"fr\".srt" && back->subtitle_delay == -1.5 &&
                back->volume == 70 && back->speed == 1.25 && back->loop_start == 3.25 &&
-               back->loop_end == 9.5,
+               back->loop_end == 9.5 && back->rotation == 270 && !back->flip_horizontal && back->flip_vertical,
            "a memory round-trips every field");
     expect(loaded.memoryFor("/m/other.mp4") &&
                loaded.memoryFor("/m/other.mp4")->subtitle == wam::FileMemory::Subtitle::Off,
@@ -720,10 +723,12 @@ int main() {
       // and every resume position with it. It skips a whole unknown record.
       std::ifstream saved(path);
       const std::string text{std::istreambuf_iterator<char>(saved), {}};
-      expect(text.find("1.25 \"movie \\\"fr\\\".srt\"\nloop \"/m/movie.mkv\" 3.25 9.5\n") != std::string::npos,
-             "the loop is a record of its own after the memory's: " + text);
+      expect(text.find("1.25 \"movie \\\"fr\\\".srt\"\nloop \"/m/movie.mkv\" 3.25 9.5\n"
+                       "rotation \"/m/movie.mkv\" 270 0 1\n") != std::string::npos &&
+                 text.find("rotation \"/m/other.mp4\"") == std::string::npos,
+             "the loop and the turn are records of their own after the memory's: " + text);
     }
-    expect(loaded.state().remember_volume && !loaded.state().remember_speed,
+    expect(loaded.state().remember_volume && !loaded.state().remember_speed && loaded.state().remember_rotation,
            "the remember preferences round-trip");
     expect(!loaded.dirty(), "a loaded memory store is clean");
     loaded.rememberFile("/m/other.mp4", *loaded.memoryFor("/m/other.mp4"));
@@ -808,6 +813,22 @@ int main() {
                d->subtitle == wam::FileMemory::Subtitle::Unset && d->subtitle_file.empty() &&
                d->volume == -1 && d->speed == 0.0 && d->loop_start == -1.0 && d->loop_end == -1.0,
            "a subtitle path that leaves the folder is dropped, unset stays unset");
+
+    // A turn WAM does not make, or cannot read, is none. It costs only itself.
+    for (const char* turn : {"90 1 0", "45 0 0", "-90 0 0", "450 0 0", "x 0 0", "90", "90 0", "90 0 0 1", "90 2 7", ""}) {
+      {
+        std::ofstream turned(path, std::ios::trunc);
+        turned << "volume 61\nposition \"/m/t.mkv\" 30\nmemory \"/m/t.mkv\" 1 2 0 0 0 80 1 \"\"\nrotation \"/m/t.mkv\" "
+               << turn << "\nrotation \"/m/unknown.mkv\" 90 0 0\n";
+      }
+      wam::StateStore turned(path);
+      expect(turned.load() && turned.state().positions.size() == 1, std::string("loads with the turn ") + turn);
+      const wam::FileMemory* t = turned.memoryFor("/m/t.mkv");
+      const bool good = std::string_view(turn) == "90 1 0";
+      expect(t && t->volume == 80 && t->rotation == (good || std::string_view(turn) == "90 2 7" ? 90 : 0) &&
+                 t->flip_horizontal == good && !t->flip_vertical,
+             std::string("the turn ") + turn + " is read as meant or not at all");
+    }
 
     // Corrupt records: the cache data goes, preferences stay.
     const std::string corrupt_cases[] = {

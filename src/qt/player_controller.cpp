@@ -235,7 +235,8 @@ PlayerController::PlayerController(QObject *parent)
                             &PlayerController::subtitleDelayChanged,
                             &PlayerController::abLoopChanged,
                             &PlayerController::volumeChanged,
-                            &PlayerController::rateChanged})
+                            &PlayerController::rateChanged,
+                            &PlayerController::videoTransformChanged})
     connect(this, signal, this, [this] { noteFileMemoryChange(); });
   // Another track may speak another language, and a late list may know which.
   connect(this, &PlayerController::activeAudioTrackChanged, this,
@@ -372,6 +373,7 @@ bool PlayerController::open(const QUrl &source) {
         emit activeAudioTrackChanged();
       }
       updateSource(source);
+      restoreRememberedTransform(); // updateSource passes over the open file.
       updateMediaTitle(source.fileName());
     }
     return accepted;
@@ -385,6 +387,8 @@ bool PlayerController::open(const QUrl &source) {
   // asynchronous loadfile command is queued. Keep the newest intent until a
   // command reply confirms that the same renderer generation is still live.
   static_cast<void>(beginMemoryRestore(source));
+  if (source == source_)
+    restoreRememberedTransform();
   beginMediaTransaction(source);
   reattachSubtitlesToMpv();
   mpv_.finishScrubGesture(true);
@@ -3468,7 +3472,7 @@ void PlayerController::updateSource(const QUrl &source) {
   setSubtitleDelay(0.0);
   restoreRememberedDelay();
   setAudioDelay(0.0);
-  resetVideoTransform();
+  restoreRememberedTransform();
   setDeinterlace(false);
   publishRouteState();
   emit sourceChanged();
