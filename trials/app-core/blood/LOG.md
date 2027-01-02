@@ -53,8 +53,9 @@ core only by its dylib. Given the corrected rule 27 it found that gap too, in si
 | its own account of the place (6431b08a) | 2 scenes, 129 + 1 of 20,000 walks | the same | rule 7 as corrected; my way round the lost seek still opened under the finger |
 | the same, after that was mended | 1 of 40,000 walks | the same code | a file left at 9.3 s, dragged to 4.3 and skipped by 5 while it opens: a needless seek, and not told that it resumed |
 | recordings of the app (50204d80) | 5 of 7 new scenes, 89 of 8,000 walks | the same | the place at the end (2), ends that count late (3). Rule 55 was right in both: a place is looked up, not stored |
+| captions by entry (20f9f19c) | 2 of 2 new scenes | the same | a correction of the contract: a job belongs to the entry it was ordered for |
 
-Both versions answered alike each time, so they count once. All three were mended in one place: the start of a session is a
+Both versions answered alike each time, so they count once. The first three were mended in one place each: the start of a session is a
 place and no longer a number, and an end is a fact that `conclude` looks at after every event.
 
 ## The price of the step back into C++
@@ -89,3 +90,41 @@ place and no longer a number, and an end is a fact that `conclude` looks at afte
 
 The first Blood version that compiled passed all 154 scenes and 2,000 walks; the first C++ that ran did 160 and 20,000, in step.
 The same author had the contract, the judge and the scenes in front of them, so this speaks for those as much as for a language.
+
+## Build time, memory and size
+
+2027-01-01 22:29 to 22:41, one run of seven rounds, both cores in turn, on a busy Mac (load 34 to 166, other agents): the
+medians compare, the spread is the Mac's. Sources of 77726e14, before "stop after this file". At most 4 jobs each.
+
+| Wall clock, seconds: median (least to most) | Blood | C++ |
+|---|---|---|
+| check alone, clean | 0.76 (0.45 to 1.06) | - |
+| check alone, one line changed | 0.05 to 0.10 (0.04 to 0.20) | - |
+| release, clean | 6.51 (3.37 to 9.79) | 5.73 (4.29 to 18.78); with the codec 21.12 (12.39 to 49.66) |
+| release, one line in the main file | 1.04 (0.71 to 3.39) | 6.36 (3.93 to 14.62) |
+| release, one line deep down | 0.77 (0.64 to 1.90), motion.blood | 5.50 (3.89 to 11.33), the largest header |
+| debug, clean | 4.58 (2.84 to 6.08) | 5.84 (3.11 to 9.13); with the codec 10.94 (8.12 to 29.12) |
+| debug, one line in the main file | 0.40 (0.36 to 0.93) | 5.18 (3.07 to 12.52) |
+
+| One core | Blood | C++ |
+|---|---|---|
+| a file that plays, 5 tracks of each kind, after 100 positions | 3.0 KB (2.8 to 3.3) | 2.4 KB (2.2 to 2.6) |
+| most over a walk of 3,000 steps, seeds 1, 2, 3 | 8.1, 6.5, 5.0 KB | 11.4, 9.4, 8.7 KB |
+| machine code; stripped library (Blood's with its runtime) | 295 KB; 361 KB | 359 KB; 421 KB |
+
+- **Blood builds this core faster**: a clean build about equal to C++ without the codec and a third of it with (Blood derives the
+  codec in the same build), and a rebuild five to ten times faster. It compiles by function and keeps the rest; C++ compiles
+  core.cpp again, with its templates. I checked that the library changes with each edit and that an error is reported in 0.05 s.
+- Memory and size do not differ enough for anyone to notice. What one event costs stands in the report, from `cost`.
+- C++ is built as run.sh does: cmake, ninja, Apple clang 21, release `-O3 -DNDEBUG`, debug `-O0 -g`. Blood 0.0.30: `--release`, which
+  is `--opt 3`, and `--dev`. Clean means an empty build folder, and for Blood empty caches too (`XDG_CACHE_HOME`, `BLOOD_OBJ_CACHE`).
+
+```
+. /Users/wesleymaa/Github/wam-blood-trial/env.sh
+BUILD=<folder> trials/app-core/run.sh trials/app-core/cpp                # once, for the harness's libraries and messages
+trials/app-core/measure/measure.py <folder> blood=trials/app-core/blood cpp=trials/app-core/cpp runs=7
+#   builds: blood check; blood build . --release|--dev --emit cdylib --emit-header core.h -o core.dylib   (BLOOD_JOBS=4)
+#           cmake -G Ninja -DCMAKE_BUILD_TYPE=Release|Debug -DCORE=<core>; ninja -j4 core
+#   memory: measure/memory.cpp, 200 cores in step, footprint of the process / 200: memory <core.dylib> cores=200 length=3000 seed=1
+#   size:   size -m <core.dylib>, section __text; strip -x
+```
