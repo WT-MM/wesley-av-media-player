@@ -25,7 +25,7 @@ fn File.view(f: File, w: Window, job: Option<Job>) -> Shown {
     Shown {
         source: f.source.clone(), phase: if f.is_ready() { .Ready } else if f.facts.is_some() { .Reopening } else { .Opening },
         engine: if f.facts.is_some() { .Some(known.engine.clone()) } else { .None }, entry: f.entry,
-        playing: f.motion.play is .On, ended: f.motion.play is .Over(_), position: f.here(), duration: f.end(), width, height,
+        playing: f.motion.play is .On, ended: f.motion.play is .Over(_), stop_after: f.stop_after, position: f.here(), duration: f.end(), width, height,
         hdr: known.hdr,
         audio: f.tracks.plays, audio_wanted: f.audio_wish(), audio_tracks: f.lists().audio.clone(),
         text: f.text(w.prefs), text_tracks: f.text_tracks(), text_delay: f.text_delay,

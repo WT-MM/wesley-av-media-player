@@ -17,7 +17,7 @@ fn File.wanted(f: File, w: Window) -> Settings {
         volume: w.volume, muted: w.muted, rate: w.rate, keep_pitch: w.prefs.keep_pitch,
         audio: f.audio_wish(), device: w.device.clone(),
         text: f.text(w.prefs), text_delay: f.text_delay, audio_delay: f.shown_audio_delay(), picture: f.shown_picture(),
-        repeat: w.queue.repeats_entry(w.prefs.at_end) && f.looping.span().is_none(),
+        repeat: w.queue.repeats_entry(w.prefs.at_end) && f.looping.span().is_none() && !f.stop_after,
     }
 }
 

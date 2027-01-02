@@ -268,6 +268,7 @@ fn File.on(mut f: File, mut w: Window, mut job: Option<Job>, move e: Event, mut 
         .Step(direction) => f.step(direction, mut w.ids)
         .Drag(to) => { if place(to) is .Some(p) { f.motion.drag_to(p.within(f.end()), mut w.ids) } }
         .DragEnd(to) => f.drag_end(to, mut w.ids)
+        .StopAfter(on) => { f.stop_after = on }
         .GoChapter(index) => f.go_chapter(.Some(index.to_u64()), mut w.ids, mut news)
         .NextChapter => f.go_chapter(f.next_chapter(), mut w.ids, mut news)
         .PreviousChapter => f.go_chapter(f.previous_chapter(), mut w.ids, mut news)

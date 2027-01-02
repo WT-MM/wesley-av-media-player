@@ -23,6 +23,8 @@ pub linear struct File {
     /// What the engine said of it; none until it opened.
     facts: Option<Facts>
     entry: u32
+    /// Its end stops it, whatever comes next (rule 68).
+    stop_after: bool
     motion: Motion
     looping: Looping
     edit: Edit
@@ -33,7 +35,7 @@ pub linear struct File {
 fn File.fresh(move source: Source, at: Place, mut ids: Numbers) -> File {
     File {
         begun: ids.next(), source, session: .None, text_delay: 0.0, audio_delay: 0.0, picture: Picture { turns: 0, flip_h: false, flip_v: false, deinterlace: false },
-        facts: .None, entry: 0, motion: Motion.new(at), looping: .None, edit: Edit.new(), tracks: Choices.new(), kept: Kept.new(),
+        facts: .None, entry: 0, stop_after: false, motion: Motion.new(at), looping: .None, edit: Edit.new(), tracks: Choices.new(), kept: Kept.new(),
     }
 }
 pub fn File.new(move source: Source, memory: Option<Memory>, resume: f64, prefs: Prefs, mut ids: Numbers) -> File {
@@ -188,6 +190,8 @@ pub fn File.count_end(mut f: File, mut queue: Queue, at_end: AtEnd, mut ids: Num
         f.motion.play = .Over(false)
     } else if f.looping.takes_back(last, f.end()) is .Some(a) {
         f.seek(a, mut ids)
+    } else if std.mem.replace(mut f.stop_after, false) {
+        f.motion.play = .Over(false)
     } else if queue.repeats_entry(at_end) {
         f.seek(START, mut ids)
     } else {
@@ -231,11 +235,12 @@ pub fn File.opened(mut f: File, mut s: Session, entry: u32, at: f64, move facts:
 /// What a new entry of a playlist takes over is named here. All else is fresh.
 fn File.start_entry(mut f: File, at: Place, mut ids: Numbers) {
     let fresh = File.fresh(f.source.clone(), at, mut ids)
-    let File { text_delay, audio_delay, picture, motion, tracks, .. } = std.mem.replace(mut f, move fresh)
+    let File { text_delay, audio_delay, picture, stop_after, motion, tracks, .. } = std.mem.replace(mut f, move fresh)
 
     f.text_delay = text_delay
     f.audio_delay = audio_delay
     f.picture = move picture
+    f.stop_after = stop_after
     if !(motion.play is .On) { f.motion.play = .Off }
     if tracks.pick() is .Some(pick) && pick.key.is_none() { f.choose(.None) }
 }
