@@ -1100,9 +1100,10 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
   }
   // VideoToolbox decodes one picture at a time. Every further thread would only
   // hold on to another one.
+  if (gpu || source.gpu_only)
+    args.insert(args.end(), {"-threads", "1", "-hwaccel", "videotoolbox"});
   if (gpu)
-    args.insert(args.end(), {"-threads", "1", "-hwaccel", "videotoolbox",
-                             "-hwaccel_output_format", "videotoolbox_vld"});
+    args.insert(args.end(), {"-hwaccel_output_format", "videotoolbox_vld"});
   // The turn is done by the filters below; the export must not ask for it again.
   if (gpu && source.turned) args.insert(args.end(), {"-display_rotation", "0"});
   args.emplace_back("-i");

@@ -514,6 +514,13 @@ int main(int argc, char** argv) {
       expect(has(line(format), "setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084,trim="),
              "colours that only the container names are given back: " + line(format));
     source.colours_lost = false;
+    // AV1 in the release: decoded on the GPU even for a format encoded in
+    // memory, and then copied there.
+    source.gpu_only = true;
+    for (const auto format : {wam::ExportFormat::WebmVp9, wam::ExportFormat::Gif, wam::ExportFormat::Mp4H264})
+      expect(has(line(format), "-threads 1 -hwaccel videotoolbox -i "),
+             "AV1 is decoded where it can be: " + line(format));
+    source.gpu_only = false;
     source.hdr = source.deep = false;
     source.gpu = true;
     for (const auto format : {wam::ExportFormat::WebmVp9, wam::ExportFormat::Gif})
