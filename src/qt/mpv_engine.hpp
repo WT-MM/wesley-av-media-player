@@ -247,6 +247,7 @@ public:
     PlaybackSourceClass source_class{PlaybackSourceClass::Network};
     double initial_position = 0.0;
     int audio_ordinal = -1;
+    int program = 0;  // of a transport stream with several
   };
 
   enum class RenderRecoveryMode {

@@ -948,7 +948,7 @@ ProcessCommand buildExportProcess(const std::filesystem::path& ffmpeg,
     args.push_back(pathArgument(o.output));
     return command;
   }
-  args.insert(args.end(), {"-map", "0:a:" + std::to_string(o.audio_track) + "?"});
+  args.insert(args.end(), {"-map", "0:" + o.audio_stream + "?"});
 
   args.emplace_back("-filter:v");
   // Crop BEFORE anything that changes geometry. Nothing here scales, but the
