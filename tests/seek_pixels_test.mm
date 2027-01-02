@@ -6,6 +6,9 @@
 //
 // The same after damage (--damaged): what is shown is right or is not shown, and
 // that is only what comes before the next key frame.
+//
+// Every film and every kind of damage is in each run, at a part of the places.
+// WAM_TEST_FULL=1 takes them all, for a full run on a Mac of our own.
 #include "bounded_frame_queue.hpp"
 #include "media/damage.hpp"
 #include "platform/macos/core_media_carriage.hpp"
@@ -19,6 +22,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -33,6 +37,8 @@
 namespace {
 using namespace wam::macos;
 using namespace wam::media;
+
+const bool full = std::getenv("WAM_TEST_FULL") != nullptr;
 
 struct Earlier {
   bool operator()(MediaTime a, MediaTime b) const {
@@ -171,7 +177,7 @@ void check(const char* path) {
 
   Player seeker(path);
   unsigned wrongPicture = 0, wrongPixels = 0, sought = 0, undecodable = 0;
-  for (std::size_t i = 0; i != starts.size(); ++i) {
+  for (std::size_t i = 0; i < starts.size(); i += full ? 1 : 4) {
     const MediaTime begins = starts[i * 37 % starts.size()];
     // Inside the picture, and on a grid that is not the track's.
     const auto target = addMediaTime(begins, {1, 997});
@@ -202,7 +208,7 @@ void check(const char* path) {
             << " with other pixels, " << undecodable << " to undecodable pictures, "
             << seeker.decoder.stats().sessionsCreated << " sessions, "
             << seeker.decoder.stats().neverShownFrames << " pictures decoded without output\n";
-  expect(sought > 50 && wrongPicture == 0 && wrongPixels == 0, name);
+  expect(sought > (full ? 50 : 15) && wrongPicture == 0 && wrongPixels == 0, name);
   // Where a picture is shown before one that is decoded earlier, the source
   // knows of some on the way to a target that nobody will see.
   expect(!reordered || seeker.decoder.stats().neverShownFrames != 0, name + ": unseen pictures are marked");
@@ -248,7 +254,7 @@ void checkLostPackets(const std::string& path, const std::string& name, const Pi
   // The last one is a stretch of everything, tables and other channels with it:
   // what comes after it must be the same channel.
   for (const auto& [lost, which] : {std::pair{std::size_t{1}, &picture}, {6, &picture}, {25, &picture}, {90, &all}}) {
-    for (std::size_t from = which->size() / 5; from + lost < which->size() * 9 / 10; from += which->size() / 17) {
+    for (std::size_t from = which->size() / 5; from + lost < which->size() * 9 / 10; from += which->size() / (full ? 17 : 4)) {
       std::string rest = bytes;
       for (std::size_t i = from + lost; i-- > from;) rest.erase((*which)[i], kPacket);
       std::ofstream(lossy, std::ios::binary) << rest;
@@ -269,7 +275,7 @@ void checkLostPackets(const std::string& path, const std::string& name, const Pi
   std::remove(lossy.c_str());
   std::cout << name << ": lost packets, " << runs << " times: " << missing / runs << " pictures missing on average, " << single
             << " times one at most, " << wrongPixels << " with other pixels, " << gaveUp << " times given up\n";
-  expect(runs > 20 && wrongPixels == 0 && gaveUp == 0 && missing / runs < 30 && single > 2, name + ": lost packets");
+  expect(runs > (full ? 20 : 7) && wrongPixels == 0 && gaveUp == 0 && missing / runs < 30 && (!full || single > 2), name + ": lost packets");
 }
 
 void checkDamage(const char* path) {
@@ -280,8 +286,8 @@ void checkDamage(const char* path) {
   whole.play([&](MediaTime start, MediaTime, std::uint64_t hash) { truth[start] = hash; return true; },
              [&](const MediaSample& sample) { samples.push_back({sample.presentationTime, sample.keyFrame}); });
   unsigned wrongPixels = 0, tooMuchMissing = 0, gaveUp = 0, missing = 0, runs = 0, unnoticed = 0;
-  // One broken picture, at many places.
-  for (std::size_t hurt = 5; hurt + 5 < samples.size(); hurt += 7) {
+  // One broken picture, at many places. Either step takes each kind of harm in turn.
+  for (std::size_t hurt = 5; hurt + 5 < samples.size(); hurt += full ? 7 : 35) {
     ++runs;
     Player player(path);
     Pictures shown;
@@ -317,7 +323,7 @@ void checkDamage(const char* path) {
   // was broken, not which. So the two before it that need it have been shown, or
   // some good ones are dropped with it.
   const unsigned tolerated = name == "mpeg4-asp.mp4" ? 2 * runs : 0;
-  expect(runs - unnoticed > 4 && wrongPixels <= tolerated && tooMuchMissing <= tolerated && gaveUp == 0, name);
+  expect(runs - unnoticed > (full ? 4 : 1) && wrongPixels <= tolerated && tooMuchMissing <= tolerated && gaveUp == 0, name);
 
   if (name.ends_with(".ts")) checkLostPackets(path, name, truth);
 

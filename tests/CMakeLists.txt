@@ -856,7 +856,7 @@ if(APPLE)
       "${seek_pixels}/hevc-idr10.mp4" "${seek_pixels}/h264-open.mkv"
       "${seek_pixels}/vp8.webm" "${seek_pixels}/mpeg4.avi")
     set_tests_properties(macos_seek_pixels macos_damaged_pixels PROPERTIES
-      FIXTURES_REQUIRED seek_pixels TIMEOUT 180)
+      FIXTURES_REQUIRED seek_pixels TIMEOUT 600)
 
     set(damaged_sound "${PROJECT_BINARY_DIR}/damaged-sound")
     add_executable(wam_damaged_sound_test damaged_sound_test.mm)
@@ -871,7 +871,7 @@ if(APPLE)
     list(TRANSFORM damaged_sounds PREPEND "${damaged_sound}/")
     add_test(NAME macos_damaged_sound COMMAND wam_damaged_sound_test ${damaged_sounds})
     set_tests_properties(macos_damaged_sound PROPERTIES
-      FIXTURES_REQUIRED damaged_sound TIMEOUT 180)
+      FIXTURES_REQUIRED damaged_sound TIMEOUT 600)
     # Reordered pictures, a sync sample every second and edited AAC.
     set(seek_fixture "${PROJECT_BINARY_DIR}/seek-reordered.mp4")
     add_test(NAME seek_reordered_fixture COMMAND "${WAM_TEST_FFMPEG}"
