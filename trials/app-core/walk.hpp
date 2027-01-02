@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "arm.hpp"
+#include "tape.hpp"
 
 namespace app_core {
 
@@ -22,8 +22,8 @@ struct Walk {
 };
 
 [[nodiscard]] Walk walkFor(std::uint64_t seed, std::size_t length);
-// Empty, or the rule that was broken and where. `log` gets every step.
-[[nodiscard]] std::string run(const Arm& arm, const Walk& walk, std::vector<std::string>* log = nullptr);
+// Empty, or the rule that was broken and where. `tape` gets every step.
+[[nodiscard]] std::string run(const Arm& arm, const Walk& walk, Tape* tape = nullptr);
 // A walk that breaks the same rule, and of which nothing can be left out.
 [[nodiscard]] Walk shorter(const Arm& arm, Walk walk);
 

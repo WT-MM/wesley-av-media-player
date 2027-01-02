@@ -29,7 +29,7 @@ struct Dice {
 
 // What a person chose, in plain variables. Nothing here looks at the core.
 struct Person {
-  bool audio{false};              // an audio track was chosen for this file
+  bool audio{false};               // an audio track was chosen for this file
   std::optional<std::uint64_t> audio_id;
   bool text{false};               // subtitles were chosen for this file, or none
   Device device{0, false, "auto"};
@@ -59,12 +59,12 @@ struct Run {
   World world;
   Person person;
   Queue queue;
-  std::vector<std::string>* log;
+  Tape* tape;
   std::string wrong{};
   std::string awaited{};  // what the last OpenEntry asked for
 
-  Run(const Arm& which, const Walk& what, std::vector<std::string>* lines)
-      : arm(which), walk(what), core(which), world(what.seed), log(lines) { world.kind = what.kind; }
+  Run(const Arm& which, const Walk& what, Tape* to)
+      : arm(which), walk(what), core(which), world(what.seed), tape(to) { world.kind = what.kind; }
 
   void need(bool right, const std::string& rule) { if (!right && wrong.empty()) wrong = rule; }
 
@@ -72,12 +72,7 @@ struct Run {
     if (!wrong.empty() || !core.broken.empty()) return;
     const View before = core.view();
     core.send(event);
-    if (log) {
-      log->push_back("> " + text(event));
-      for (const Effect& each : core.said()) log->push_back("    = " + text(each));
-      if (const auto& file = core.view().file)
-        log->push_back("    at " + std::to_string(file->position) + (file->playing ? " playing" : " paused") + (file->ended ? " ended" : ""));
-    }
+    if (tape) tape->push_back({event, core.said()});
     if (!core.broken.empty()) return;
     follow(event, before);
     world.take(core.said());
@@ -122,6 +117,8 @@ struct Run {
           person.audio = true, person.audio_id = each.id;
       if constexpr (std::is_same_v<E, event::ChooseText> || std::is_same_v<E, event::AddText> || std::is_same_v<E, event::ToggleText>)
         if (now.file && !(std::is_same_v<E, event::ToggleText> && !before.file->text && !now.file->text)) person.text = true;
+      if constexpr (std::is_same_v<E, event::MadeTrack>)
+        if (now.file && now.file->text == TrackKey{Origin::Made, each.track, ""} && before.file->text != now.file->text) person.text = true;
       if constexpr (std::is_same_v<E, event::Device>) person.device = each.device;
       if constexpr (std::is_same_v<E, event::Prefs>) {
         person.prefs = each.prefs;
@@ -155,6 +152,8 @@ struct Run {
       if constexpr (std::is_same_v<E, event::Ended>)
         if (core.said<effect::OpenEntry>()) jump(queue.list.nextIndex());
     }, event.value);
+    for (const Effect& each : core.said())
+      if (const auto* tell = std::get_if<effect::Tell>(&each.value); tell && std::holds_alternative<message::AudioRefused>(tell->message.value)) person.audio_id = now.file->audio;
     queue.sync(person.prefs.at_end);
     std::vector<std::string> names(queue.list.entries().begin(), queue.list.entries().end());
     need(now.queue == names, "45 to 52: the queue's entries");
@@ -163,7 +162,7 @@ struct Run {
     need(now.next == (queue.list.nextIndex() >= 0), "48: whether there is a next entry");
     need(now.previous == (queue.list.previousIndex() >= 0 || (now.file && now.file->position > 3)), "48: whether there is a previous entry");
     need(names.empty() || now.folder_queue == !queue.by_hand, "51: whether the queue was put together by hand");
-    remembered(event);
+    remembered(event, before);
   }
   void jump(int index) {
     if (!queue.list.jumpTo(index)) return;
@@ -193,14 +192,21 @@ struct Run {
   bool now(const View& before) const { return core.said().empty() && core.view().queue == before.queue; }
 
   // Rules 53 to 55, for what was saved and what ought to have been.
-  void remembered(const Event& event) {
+  void remembered(const Event& event, const View& before) {
     const auto* save = core.said<effect::SaveMemory>();
     const View& now = core.view();
     if (!save) {
-      const bool owed = now.file && now.file->source.local &&
-                        (std::holds_alternative<event::ChooseText>(event.value) || std::holds_alternative<event::ChooseAudio>(event.value));
-      // A choice that was the choice already need not be saved again.
-      return need(!owed || person.audio || person.text, "53: a choice is not saved");
+      if (!before.file || !now.file || !now.file->source.local || now.file->source != before.file->source) return;
+      // Of one file, and not by what an engine reported about a new entry.
+      if (std::holds_alternative<event::Opened>(event.value) || std::holds_alternative<event::Open>(event.value)) return;
+      const Shown &a = *before.file, &b = *now.file;
+      const auto kept = [](const Loop& loop) { return std::holds_alternative<loop::Between>(loop.value) ? loop : Loop{}; };
+      need(now.volume == before.volume && now.rate == before.rate && a.text_delay == b.text_delay && kept(a.loop) == kept(b.loop) && a.picture.turns == b.picture.turns &&
+               a.picture.flip_h == b.picture.flip_h && a.picture.flip_v == b.picture.flip_v,
+           "53: a change that is remembered is not saved");
+      const auto* chosen = std::get_if<event::ChooseText>(&event.value);
+      if (chosen && a.text != b.text) need((b.text && b.text->origin == Origin::Made) || (a.text && a.text->origin == Origin::Made), "53: a choice of subtitles is not saved");
+      return;
     }
     need(now.file && now.file->source.local && save->source == now.file->source.name, "53: saves the memory of another file, or of an address");
     if (!wrong.empty()) return;
@@ -336,7 +342,7 @@ void Run::perform(const Act& act) {
       // Answers that nobody asked for, and numbers that are none.
       const double none[] = {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), -1e300, 1e300};
       const double odd = none[a % 4];
-      const Event strange[] = {event::Seek{odd}, event::Drag{odd}, event::Volume{odd}, event::Rate{odd}, event::At{a % 5, odd, odd}, event::SeekDone{a % 5, a % 7, 3},
+      const Event strange[] = {event::Seek{odd}, event::Drag{odd}, event::Volume{odd}, event::Rate{odd}, event::At{a % 5, none[a % 2], odd}, event::SeekDone{a % 5, a % 7, world.now ? world.now->position : 3},
                                event::PreviewDone{a % 5, a % 7}, event::Ended{a % 5}, event::Tracks{"/gone.mkv", true, {}, {}, {1, 2}}, event::Folder{"/gone", {"/gone/x"}},
                                event::MadeTrack{a % 9, 3, "", "en", true}, event::JobEnded{a % 9, jobend::Cancelled{}}, event::Beside{"/gone.mkv", {{"/gone.srt", true}}},
                                event::LoopRange{odd, 3}, event::TextDelay{odd}, event::EditTo{odd}, event::Skip{odd}, event::LoopPoint{true, odd}};
@@ -347,8 +353,8 @@ void Run::perform(const Act& act) {
   }
 }
 
-std::string outcome(const Arm& arm, const Walk& walk, std::vector<std::string>* log) {
-  Run run(arm, walk, log);
+std::string outcome(const Arm& arm, const Walk& walk, Tape* tape) {
+  Run run(arm, walk, tape);
   for (const Act& act : walk.acts) {
     run.perform(act);
     if (!run.core.broken.empty()) return run.core.broken;
@@ -371,7 +377,7 @@ Walk walkFor(std::uint64_t seed, std::size_t length) {
   return walk;
 }
 
-std::string run(const Arm& arm, const Walk& walk, std::vector<std::string>* log) { return outcome(arm, walk, log); }
+std::string run(const Arm& arm, const Walk& walk, Tape* tape) { return outcome(arm, walk, tape); }
 
 Walk shorter(const Arm& arm, Walk walk) {
   const std::string wanted = rule(outcome(arm, walk, nullptr));

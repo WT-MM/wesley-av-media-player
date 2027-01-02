@@ -82,6 +82,7 @@ void Core::note(const Event& event, const View& before) {
   std::visit([&]<class E>(const E& each) {
     if constexpr (std::is_same_v<E, event::Opened>) {
       if (!ours(each.session) || (told_->opened && each.entry < told_->entry)) return;
+      if (told_->entry < each.entry && told_->entry != 0) dragging_ = false;
       told_->opened = true;
       told_->facts = each.facts;
       told_->entry = each.entry;
@@ -178,6 +179,25 @@ void Core::judge(const Event& event, const std::optional<Told>& before) {
   if (!view_.file) return;
   const Shown& file = *view_.file;
   const Settings& now = told_->settings;
+  std::optional<std::uint32_t> chapter;
+  for (std::size_t i = 0; i != file.chapters.size(); ++i) if (file.chapters[i] <= file.position + 0.05) chapter = static_cast<std::uint32_t>(i);
+  if (file.chapter != chapter) return fail("26: another chapter is here");
+  const bool upright = file.picture.turns == 0 && !file.picture.flip_h && !file.picture.flip_v;
+  const bool copies = view_.format == Format::MkvCopy && file.edit_speed == 1 && file.crop == Crop{0, 0, 1, 1} && upright;
+  if (file.copies != copies) return fail("59: copies");
+  std::optional<Why> obstacle;
+  if (told_->opened && (view_.format == Format::Mp4H264 || (view_.format == Format::MkvCopy && !copies))) {
+    const Facts& facts = told_->facts;
+    double sides[] = {static_cast<double>(facts.stored_width), static_cast<double>(facts.stored_height)};
+    std::uint32_t turns = facts.turns + file.picture.turns;
+    if (facts.stored_width == 0 || facts.stored_height == 0) sides[0] = facts.width, sides[1] = facts.height, turns = file.picture.turns;
+    const auto even = [](double side) { return static_cast<std::uint32_t>(side / 2) * 2; };
+    const std::uint32_t width = even(sides[turns % 2] * file.crop.width), height = even(sides[1 - turns % 2] * file.crop.height);
+    if (width > 4096 || height > 4096) obstacle = why::TooLarge{width, height, 4096};
+  }
+  const double out = file.edit_to.value_or(file.duration);
+  if ((file.duration > 0 || file.edit_to) && out - file.edit_from <= 0.001) obstacle = why::EmptySelection{};
+  if (told_->opened && file.obstacle != obstacle) return fail("59: what stands in the way of an export");
   if ((file.phase == Phase::Ready) != told_->opened) return fail("words: the phase is not that of the session");
   if (!std::isfinite(file.position) || file.position < 0 || (file.duration > 0 && file.position > file.duration + 1e-6))
     return fail("17, 20: the position is outside the file");

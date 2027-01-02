@@ -116,7 +116,7 @@ struct Step {
 
   void played(bool play, const char* rule) {
     may = kPlay;
-    if (effect<effect::Seek>()) may |= kPosition;
+    if (effect<effect::Seek>() || (!ready() && was()->ended)) may |= kPosition;
     need(is() && is()->playing == play, rule);
   }
   void on(const event::Play&) { if (file()) { played(true, "12: Play does not show at once"); replay(); } }
@@ -124,7 +124,7 @@ struct Step {
   void on(const event::Toggle&) { if (file()) { played(!was()->playing, "12: Toggle does not turn round what is shown"); if (!was()->playing) replay(); } }
   // Rule 15, as far as the view tells. `left` and `last` are for the examples.
   void replay() {
-    if (was()->ended) need(effect<effect::Seek>(), "15: Play after the end does not start over");
+    if (was()->ended) need(ready() ? effect<effect::Seek>() != nullptr : was()->position == 0 || is()->position < was()->position, "15: Play after the end does not start over");
     else if (was()->duration > 0 && was()->position < was()->duration - 5) need(!effect<effect::Seek>(), "15: Play in the middle seeks");
   }
 
@@ -260,12 +260,13 @@ struct Step {
     const auto* both = std::get_if<loop::Between>(&is()->loop.value);
     if (both) need(both->a >= 0 && both->b - both->a >= 0.1 - 1e-9, "28: a loop shorter than 0.1 s");
     const bool fresh = is()->loop != was()->loop;
-    if (both && fresh) {
+    const auto* said_so = effect<effect::Tell>();
+    const auto* change = said_so ? std::get_if<message::Loop>(&said_so->message.value) : nullptr;
+    if (both && change && change->change == LoopChange::Set) {
       if (was()->position < both->a || was()->position >= both->b) { may |= kPosition; need(near(is()->position, both->a), "30: the new loop does not play"); }
       else need(near(is()->position, was()->position), "30: a loop around here moves here");
     }
-    const auto* tell = effect<effect::Tell>();
-    need(!fresh || tell, "30: does not say what it did");
+    need(!fresh || change, "30: does not say what it did");
   }
   void on(const event::LoopKey&) {
     if (!file()) return;
@@ -399,9 +400,9 @@ struct Step {
   }
   void on(const event::SeekDone& e) {
     if (!current(e.session)) return;
-    if (told->seek != e.seek || e.seek == 0) return need(said.empty(), "17: the answer to an older seek counts");
+    if (told->seek != 0 && told->seek != e.seek) return need(said.empty(), "17: the answer to an older seek counts");
     may = kPosition;
-    if (std::isfinite(e.seconds) && !dragging) need(near(is()->position, inside(e.seconds)), "20: here is not where the seek landed");
+    if (std::isfinite(e.seconds) && !dragging && told->opened) need(near(is()->position, inside(e.seconds)), "20: here is not where the seek landed");
   }
   void on(const event::SeekFailed& e) { if (current(e.session) && told->seek == e.seek && e.seek != 0) may = kPosition; else need(said.empty(), "17: the answer to an older seek counts"); }
   void on(const event::PreviewDone& e) {
