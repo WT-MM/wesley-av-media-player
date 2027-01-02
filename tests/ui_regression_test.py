@@ -1595,6 +1595,75 @@ elif case == 'audiotracks':
         shots.mkdir(parents=True, exist_ok=True)
         run('audiotracks-shot-' + theme, clips['mkv'], f'pause:0@2400,controls:0:1@100,menuclick:Track 2@100,'
             f'grab:0:{shots}/switching-{theme}.png@150', ms=5000, home=home, WAM_TEST_GEOMETRY='800x450+2400+1000')
+elif case == 'trackids':
+    # A track is known by its number in the file, whichever engine lists it: mpv's
+    # list can hold more, and containers count in ways of their own. The chosen
+    # track plays on when mpv takes over, comes back the next time on either
+    # engine, and is the one FFmpeg takes for an export. Each has its own tone.
+    import array
+    folder = root / 'trackids'
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    def make(name, order, *args, tones=(440, 880, 1320)):
+        sounds = sum((['-f', 'lavfi', '-i', f'sine=frequency={f}:sample_rate=48000:duration=20'] for f in tones), [])
+        subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=20', *sounds,
+                        *sum((['-map', str(i)] for i in order), []), '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '60',
+                        '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2', *args, str(folder / name)], check=True, timeout=120)
+        return folder / name
+    def tone(clip, stream):
+        raw = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(clip), '-map', f'0:{stream}?', '-ac', '1', '-ar', '8000', '-t', '2',
+                              '-f', 's16le', '-'], check=True, capture_output=True, timeout=60).stdout
+        wave = array.array('h', raw)
+        return round(sum(x < 0 <= y for x, y in zip(wave, wave[1:])) / (len(wave) / 8000) / 440) * 440 if len(wave) > 8000 else 0
+    ids = ['-use_stream_ids_as_track_ids', '1', '-streamid', '0:7', '-streamid', '1:3', '-streamid', '2:5']
+    clips = [  # Its tracks by number, those that the native reader does not list, and who opens it.
+        (make('plain.mkv', (0, 1, 2)), {2: 440, 3: 880}, [], 'native'),
+        (make('sound-first.mkv', (1, 0, 2)), {1: 440, 3: 880}, [], 'native'),
+        (make('odd.mp4', (1, 0, 2), *ids), {7: 440, 5: 880}, [], 'native'),
+        (make('odd-fragmented.mp4', (1, 0, 2), *ids, '-movflags', 'frag_keyframe+empty_moov+default_base_moof'),
+         {7: 440, 5: 880}, [], 'native'),
+        # The native reader knows no SMPTE 302M, and AVFoundation no DTS.
+        (make('unknown-first.ts', (0, 1, 2, 3), '-c:a:0', 's302m', '-strict', '-2', '-f', 'mpegts'),
+         {257: 440, 258: 880, 259: 1320}, [257], 'native'),
+        (make('dts-first.mp4', (0, 1, 2, 3), '-c:a:0', 'dca', '-strict', '-2'), {2: 440, 3: 880, 4: 1320}, [2], 'mpv'),
+        (make('programs.ts', (0, 1, 2, 0, 3), '-program', 'title=One:st=0:st=1:st=2', '-program', 'title=Two:st=3:st=4',
+              '-streamid', '0:256', '-streamid', '1:400', '-streamid', '2:300', '-streamid', '3:512', '-streamid', '4:700'),
+         {400: 440, 300: 880, 700: 1320}, [700], 'native'),
+        (make('sound-first.avi', (1, 0, 2), '-c:v', 'mpeg4', '-c:a', 'mp3'), {1: 440, 3: 880}, [], None),
+        (make('plain.wmv', (0, 1, 2), '-c:v', 'wmv2', '-c:a', 'wmav2'), {2: 440, 3: 880}, [], 'mpv'),
+        (make('plain.mpg', (0, 1, 2), '-c:v', 'mpeg2video', '-c:a', 'mp2'), {448: 440, 449: 880}, [], None)]
+    for clip, tones, left_out, opens in clips:
+        home = root / f'trackids-home-{clip.name}'
+        shutil.rmtree(home, ignore_errors=True)
+        home.mkdir()
+        name, heard = clip.name, set()
+        opened = 'await:0:playing@1,await:0:settled@1,'
+        take = 'nativefail:0@1,await:0:nativeRoute=false@1,await:0:playing@1,await:0:settled@1,'
+        def numbers(what, script):
+            """The track that plays at each report. Every list must name tracks as this file does."""
+            _, reports, _ = run(f'{case}-{name}-{what}', clip, script + 'quit@1', ms=240000, home=home)
+            rows = of(reports, 'test_audio')
+            for row, window in zip(rows, windows(reports)):
+                known = set(tones) - set(left_out if window['native'] else ())
+                check(len(row['ids']) == row['count'] and (set(row['ids']) == known if window['native'] else set(row['ids']) <= known),
+                      f"{name}: the {'native' if window['native'] else 'mpv'} list has the file's own numbers: {row['ids']}")
+                heard.update(zip(row['ids'], row['streams']))
+            return rows, [row['ids'][row['active']] for row in rows], ['native' if w['native'] else 'mpv' for w in windows(reports)]
+        rows, played, routes = numbers('chosen', opened + 'report@300,stagekey:0:A@1,await:0:activeAudioTrack=1@1,await:0:settled@1,report@300,' + take + 'report@500,')
+        check(opens in (None, routes[0]), f'{name}: opens on the {opens} route: {routes}')
+        check(played[0] != played[1] == played[2] and routes[2] == 'mpv', f'{name}: the chosen track plays on in mpv: {played} {routes}')
+        rows, again, _ = numbers('again', opened + 'report@500,' + take + 'report@500,')
+        check(again == [played[1]] * 2, f'{name}: and comes back the next time, on both engines: {again}')
+        # One that only mpv lists is remembered from there, and finds mpv again.
+        for hidden in set(left_out) & set(rows[1]['ids']):
+            to = rows[1]['ids'].index(hidden)
+            presses = (to - rows[1]['active']) % rows[1]['count']
+            _, chosen, _ = numbers('hidden', opened + take + 'stagekey:0:A@1,await:0:settled@300,' * presses + f'await:0:activeAudioTrack={to}@1,report@300,')
+            _, again, _ = numbers('hidden-again', opened + 'report@500,')
+            check(chosen == again == [hidden], f'{name}: track {hidden} comes back: {chosen} {again}')
+        for number, stream in heard:
+            check(tone(clip, stream) == tones[number], f'{name}: FFmpeg takes {stream} for track {number}, {tone(clip, stream)} Hz')
+        print(f'{name}: opens in {routes[0]}, for FFmpeg {sorted(heard)}', flush=True)
 elif case == 'filememory':
     # Per-file memory: a file opened again gets its audio track, subtitle
     # choice and subtitle delay back on both routes (embedded and sidecar

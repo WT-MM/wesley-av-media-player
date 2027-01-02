@@ -1211,7 +1211,7 @@ struct LibavformatMediaSource::Impl final
     }
     if (!pending) {
       auto& cursor = video || assetContext->audioOnly ? reader->cursor : *reader->audioCursor;
-      const unsigned stream = *selected - 1;
+      const unsigned stream = video ? assetContext->selectedStream : *assetContext->audioStream;
       for (unsigned skipped = 0;; ++skipped) {
         if (skipped == 4096) {
           assignError(error, "LibavformatInterleaveLimit");
@@ -1241,7 +1241,7 @@ struct LibavformatMediaSource::Impl final
       }
     }
     if (nextPacketDuration &&
-        !videoDuration.apply(reader->cursor, *selected - 1, assetContext->videoEnd, *pending, message)) {
+        !videoDuration.apply(reader->cursor, assetContext->selectedStream, assetContext->videoEnd, *pending, message)) {
       if (error != nullptr) *error = std::move(message);
       return false;
     }
