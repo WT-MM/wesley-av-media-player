@@ -11,6 +11,7 @@
 #include "media/codec/ac3.hpp"
 #include "media/codec/mpeg_audio.hpp"
 #include "media/matroska_ebml.hpp"
+#include "media/matroska_file.hpp"
 #include "media/media_container_probe.hpp"
 #include "media/mpegts_packet.hpp"
 #include "platform/macos/avfoundation_media_support.hpp"
@@ -131,7 +132,7 @@ private:
 
 std::vector<AudioTrackInfo> matroskaTracks(const std::filesystem::path &path,
                                            media::CancellationToken token) {
-  const auto reader = media::StableFileReader::open(path);
+  const auto reader = media::matroska::openFile(path, token, media::matroska::Extent::Head).reader;
   if (!reader)
     return {};
   AudioTrackVisitor visitor(*reader);

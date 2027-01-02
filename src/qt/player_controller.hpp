@@ -275,9 +275,9 @@ class PlayerController final : public QObject,
   // says what the engine would need).
   Q_PROPERTY(double audioDelay READ audioDelay NOTIFY audioDelayChanged)
   Q_PROPERTY(bool audioDelayAvailable READ audioDelayAvailable NOTIFY audioDelayChanged)
-  // View > Rotate / Flip, per window, reset on every media change: the
-  // viewer's clockwise turn (0/90/180/270, on top of the track's own) and
-  // mirrors. videoDisplaySize already shows a quarter turn transposed, so the
+  // View > Rotate / Flip, per window, set anew by every open
+  // (restoreRememberedTransform): the viewer's clockwise turn (0/90/180/270,
+  // on top of the track's own) and mirrors. videoDisplaySize already shows a quarter turn transposed, so the
   // window's aspect lock and hug follow it. Native route: the display layer's
   // transform (MacWindowChrome::setVideoTransform); compatibility route:
   // mpv's video-rotate and an hflip/vflip vf chain.
@@ -1209,6 +1209,11 @@ private:
   std::optional<std::uint64_t> beginMemoryRestore(const QUrl &source);
   void restoreRememberedDelay();
   void restoreRememberedLoop();
+  // For every open the user makes, of the open file too: the turn and mirrors
+  // remembered for the file (behind their preference), or the picture as the
+  // file says. A re-open of WAM's own does not come here and keeps them.
+  void restoreRememberedTransform();
+  void setVideoTransform(int rotation, bool flip_h, bool flip_v);
   // The subtitle file waiting to be restored to this source, or empty.
   [[nodiscard]] std::filesystem::path rememberedSubtitleFile() const;
   void restoreRememberedSubtitle();

@@ -29,6 +29,9 @@ for name, kinds in {'h264-open': ('mkv', 'ts', 'flv'), 'hevc-cra': ('mkv', 'ts')
     for kind in kinds:
         make(f'{name}.{kind}', '-i', str(root / f'{name}.mp4'), '-c', 'copy')
 
+# As broadcast: parameter sets before every recovery point, so that a transport
+# stream can be started at each, and no IDR picture after the first.
+make('h264-broadcast.ts', *SOURCE, *X264, f'{GOP}:bframes=3:ref=4:open-gop=1:repeat-headers=1')
 # No IDR picture at all, in a stream that has no table of key frames either.
 make('h264-no-idr.ts', '-i', str(root / 'h264-no-idr.mp4'), '-c', 'copy',
      '-bsf:v', 'h264_mp4toannexb,dump_extra=freq=keyframe')

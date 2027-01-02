@@ -92,6 +92,12 @@ set(WAM_APP_SOURCES
   src/qt/audio_output.hpp
   src/qt/player_controller_video_transform.cpp
 )
+if(APPLE)
+  # mpv's own surface beneath Qt's view.
+  list(APPEND WAM_APP_SOURCES
+    src/qt/macos/mpv_surface.hpp
+    src/qt/macos/mpv_surface.mm)
+endif()
 
 qt_add_executable(wam MACOSX_BUNDLE WIN32 src/qt/main.cpp ${WAM_APP_SOURCES})
 target_link_libraries(wam PRIVATE wam_app_core)
@@ -101,6 +107,7 @@ qt_add_qml_module(wam
   VERSION 1.0
   QML_FILES
     qml/Main.qml
+    qml/AppText.qml
     qml/FloatingControls.qml
     qml/NoticeToast.qml
     qml/ValueOsd.qml
@@ -231,6 +238,13 @@ else()
 endif()
 
 if(APPLE)
+  # A build with the test seams is a different application to macOS: preferences
+  # are kept by identifier, whatever HOME is, so one that shared the real
+  # identifier would read and write the user's own.
+  set(WAM_BUNDLE_IDENTIFIER "com.wesleymaa.wam")
+  if(WAM_NATIVE_BENCHMARK_TELEMETRY)
+    string(APPEND WAM_BUNDLE_IDENTIFIER ".test")
+  endif()
   set(WAM_MACOS_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/WAM.icns")
   set_source_files_properties("${WAM_MACOS_ICON}" PROPERTIES
     MACOSX_PACKAGE_LOCATION "Resources")
@@ -238,7 +252,7 @@ if(APPLE)
   set_target_properties(wam PROPERTIES
     OUTPUT_NAME "WAM"
     MACOSX_BUNDLE_BUNDLE_NAME "Wesley's Audiovisual Media Player"
-    MACOSX_BUNDLE_GUI_IDENTIFIER "com.wesleymaa.wam"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "${WAM_BUNDLE_IDENTIFIER}"
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
     MACOSX_BUNDLE_ICON_FILE "WAM.icns"
@@ -261,11 +275,17 @@ if(APPLE)
   target_sources(wam PRIVATE
     src/qt/macos_window_chrome.hpp
     src/qt/macos_window_chrome.mm
-    src/qt/macos_video_service_cleanup.mm)
+    src/qt/macos_video_service_cleanup.mm
+    src/qt/macos/frame_pacer.hpp
+    src/qt/macos/frame_pacer.mm)
   # ARC only for the window-chrome helper: the playback .mm sources are
   # ARC-agnostic by design and pay per-frame retain/release costs under ARC.
   set_source_files_properties(src/qt/macos_window_chrome.mm PROPERTIES
     COMPILE_OPTIONS "-fobjc-arc")
+  set_source_files_properties(src/qt/macos/mpv_surface.mm src/qt/macos/frame_pacer.mm PROPERTIES
+    COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(wam PRIVATE "${WAM_OPENGL_FRAMEWORK}" "${WAM_IOSURFACE_FRAMEWORK}"
+    "-framework CoreVideo")
   # Now Playing and media keys (src/qt/now_playing.hpp).
   find_library(WAM_MEDIAPLAYER_FRAMEWORK MediaPlayer REQUIRED)
   target_sources(wam PRIVATE src/qt/macos/now_playing_center.mm)
@@ -380,7 +400,7 @@ if(APPLE)
 
   if(WAM_BUILD_QUICKLOOK_APPEX)
     set(WAM_QUICKLOOK_BUNDLE_IDENTIFIER
-      "com.wesleymaa.wam.quicklook.thumbnail")
+      "${WAM_BUNDLE_IDENTIFIER}.quicklook.thumbnail")
     set(WAM_QUICKLOOK_INFO_PLIST
       "${CMAKE_CURRENT_BINARY_DIR}/WAMThumbnail-Info.plist")
     configure_file(packaging/quicklook/Info.plist

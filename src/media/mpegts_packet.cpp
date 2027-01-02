@@ -671,6 +671,28 @@ bool nextAnnexBNal(std::span<const std::byte> unit, std::uint32_t from,
   return true;
 }
 
+bool marksRecoveryPoint(std::span<const std::byte> nal) noexcept {
+  RbspBitReader bits(std::span<const std::uint8_t>(
+      reinterpret_cast<const std::uint8_t*>(nal.data()), nal.size()));
+  const auto number = [&bits] {
+    std::size_t value = 0;
+    std::uint32_t part = 0;
+    do value += part = bits.readBits(8); while (part == 0xFF);
+    return value;
+  };
+  bits.skipBits(8);  // the NAL header
+  while (bits.ok()) {
+    const std::size_t type = number();
+    const std::size_t size = number();
+    if (type == 6) {
+      const bool now = bits.readUnsignedExpGolomb() == 0;
+      return size > 0 && now && bits.ok();
+    }
+    bits.skipBits(size * 8);
+  }
+  return false;
+}
+
 AccessUnitScan scanAnnexBAccessUnit(std::span<const std::byte> unit,
                                     MediaCodec codec) noexcept {
   AccessUnitScan scan{};
@@ -707,6 +729,8 @@ AccessUnitScan scanAnnexBAccessUnit(std::span<const std::byte> unit,
     } else {
       if (nal.type == 5) {
         sawIrap = true;  // IDR
+      } else if (nal.type == 6) {
+        sawIrap = sawIrap || marksRecoveryPoint(unit.subspan(nal.offset, nal.size));
       } else if (nal.type == 7) {
         sawSequenceParameterSet = true;
       } else if (nal.type == 8) {
@@ -741,28 +765,6 @@ AccessUnitScan scanAnnexBAccessUnit(std::span<const std::byte> unit,
         static_cast<std::uint32_t>(parameterSetEnd - parameterSetStart);
   }
   return scan;
-}
-
-bool isRecoveryPoint(std::span<const std::byte> sei) noexcept {
-  constexpr std::uint32_t kRecoveryPoint{6};
-  if (sei.empty()) return false;
-  RbspBitReader bits(std::span(reinterpret_cast<const std::uint8_t*>(sei.data()), sei.size()).subspan(1));
-  const auto number = [&bits] {  // a type or a size: 255 and more are added up
-    std::uint32_t sum = 0;
-    std::uint32_t byte = 0;
-    do {
-      byte = bits.readBits(8);
-      sum += byte;
-    } while (byte == 0xFF);
-    return sum;
-  };
-  while (bits.ok()) {
-    const std::uint32_t type = number();
-    const std::uint32_t size = number();
-    if (type == kRecoveryPoint) return bits.readUnsignedExpGolomb() == 0 && bits.ok();
-    bits.skipBits(std::size_t{size} * 8);
-  }
-  return false;
 }
 
 PictureRole pictureRole(std::span<const std::byte> bytes, std::span<const NalRange> nals,

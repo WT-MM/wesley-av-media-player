@@ -91,7 +91,7 @@ Apple silicon only. To build from source, see
 | Load subtitles | Drop a .srt/.vtt/.ass/.ssa on the video; same-named files next to the video load automatically; dropped with several videos, each attaches to the video it is named for |
 | Subtitle size / height | = / − (bigger / smaller), ⇧↑ / ⇧↓ (raise / lower); also in Settings |
 | Queue panel | Q (View > Queue): ↑/↓ select, Return plays, ⌥↑/⌥↓ or ⌘↑/⌘↓ move, Delete removes, drag to reorder |
-| Rotate / flip | ⌘L / ⌘R (rotate left / right), ⇧⌘H / ⇧⌘V (flip horizontal / vertical) |
+| Rotate / flip | ⌘L / ⌘R (rotate left / right), ⇧⌘H / ⇧⌘V (flip horizontal / vertical). Every open starts upright, unless Preferences > Per-file memory > "Remember each file's rotation" is on |
 | Pinch on the trackpad | Out: full screen; in: leave full screen, or Actual Size when windowed |
 
 ## Embedding (WAMKit)

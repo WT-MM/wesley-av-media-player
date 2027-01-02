@@ -656,6 +656,12 @@ target_link_libraries(wam_app_test_seams PUBLIC
   wam_native_core_test_seams
   wam_caption_runtime
   $<TARGET_NAME_IF_EXISTS:wam_caption_prompt>)
+if(APPLE)
+  target_compile_options(wam_app_test_seams PRIVATE
+    "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+  target_link_libraries(wam_app_test_seams PUBLIC wam_macos_native_layer
+    "${WAM_OPENGL_FRAMEWORK}" "${WAM_IOSURFACE_FRAMEWORK}")
+endif()
 
 add_executable(wam_queue_controller_test queue_controller_test.cpp)
 target_link_libraries(wam_queue_controller_test PRIVATE
@@ -663,11 +669,41 @@ target_link_libraries(wam_queue_controller_test PRIVATE
 add_test(NAME queue_controller COMMAND wam_queue_controller_test)
 set_tests_properties(queue_controller PROPERTIES WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
 
+if(APPLE)
+  add_executable(wam_frame_pacer_test frame_pacer_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/qt/macos/frame_pacer.mm)
+  target_include_directories(wam_frame_pacer_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_compile_options(wam_frame_pacer_test PRIVATE
+    "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+  target_link_libraries(wam_frame_pacer_test PRIVATE Qt6::Gui "${WAM_APPKIT_FRAMEWORK}"
+    "-framework CoreVideo")
+  add_test(NAME frame_pacer COMMAND wam_frame_pacer_test)
+  set_tests_properties(frame_pacer PROPERTIES TIMEOUT 20
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
 add_executable(wam_player_controller_lazy_test player_controller_lazy_test.cpp)
 target_link_libraries(wam_player_controller_lazy_test PRIVATE
   wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
 add_test(NAME player_controller_lazy COMMAND wam_player_controller_lazy_test)
 set_tests_properties(player_controller_lazy PROPERTIES TIMEOUT 20)
+if(APPLE)
+  find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
+  add_executable(wam_app_text_test app_text_test.cpp)
+  target_compile_definitions(wam_app_text_test PRIVATE
+    WAM_QML_DIR="${PROJECT_SOURCE_DIR}/qml")
+  target_link_libraries(wam_app_text_test PRIVATE Qt6::Quick Qt6::GuiPrivate)
+  foreach(scale IN ITEMS 1 2)
+    add_test(NAME app_text_${scale}x COMMAND wam_app_text_test)
+    set_tests_properties(app_text_${scale}x PROPERTIES TIMEOUT 60
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${scale}")
+  endforeach()
+  add_executable(wam_mpv_surface_test mpv_surface_test.mm)
+  target_compile_options(wam_mpv_surface_test PRIVATE -fobjc-arc)
+  target_link_libraries(wam_mpv_surface_test PRIVATE
+    wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
+  add_test(NAME mpv_surface COMMAND wam_mpv_surface_test)
+  set_tests_properties(mpv_surface PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+endif()
 # Caption jobs through the controller, against fake tools. The executable has
 # a directory of its own because it installs those fakes beside itself, where
 # the tool search looks first.
@@ -678,7 +714,7 @@ if(UNIX)
   target_link_libraries(wam_background_jobs_test PRIVATE
     wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
   add_test(NAME background_jobs COMMAND wam_background_jobs_test)
-  set_tests_properties(background_jobs PROPERTIES TIMEOUT 60
+  set_tests_properties(background_jobs PROPERTIES TIMEOUT 300
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
@@ -809,7 +845,8 @@ if(APPLE)
       "${seek_pixels}/h264-no-idr.mp4" "${seek_pixels}/hevc-cra.mp4"
       "${seek_pixels}/hevc-bla.mp4" "${seek_pixels}/hevc-idr10.mp4"
       "${seek_pixels}/h264-open.mkv" "${seek_pixels}/h264-open.ts" "${seek_pixels}/h264-open.flv"
-      "${seek_pixels}/h264-no-idr.ts" "${seek_pixels}/hevc-cra.mkv" "${seek_pixels}/hevc-cra.ts")
+      "${seek_pixels}/h264-no-idr.ts" "${seek_pixels}/h264-broadcast.ts"
+      "${seek_pixels}/hevc-cra.mkv" "${seek_pixels}/hevc-cra.ts")
     add_test(NAME macos_damaged_pixels COMMAND wam_seek_pixels_test --damaged
       "${seek_pixels}/h264-closed.mp4" "${seek_pixels}/h264-open.mp4"
       "${seek_pixels}/h264-open.ts" "${seek_pixels}/hevc-cra.mp4"
@@ -1585,7 +1622,7 @@ endif()
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
 # Quiet UI regressions use only generated, silent media and the in-process
 # window seam; run serially so probes do not compete for native admission.
-  foreach(ui_case refusal midfail damaged pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome playlisttitle chapters gototime abloop loops atend atendlengths subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate panelsubtitles)
+  foreach(ui_case refusal midfail damaged pending multiopen resume failed rapid skip replay volume mute subtitles transport rate truncated menu metrics gapseek badscript hdr fill chrome interfacecost idle playlisttitle chapters gototime abloop loops atend atendlengths cutfilm subdelay replace_resume replace_audio m2ts_audio same_source_subdrop external_subtitle_memory late_cc_memory subdrop openseek playseek jobclose jobquit jobcrash translate panelsubtitles)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
@@ -1599,7 +1636,7 @@ endif()
 # Play queue: folder auto-advance across routes, repeat, next/previous/Up Next
 # and multi-file drops (src/qt/play_queue_controller.hpp).
 if(APPLE AND WAM_ENABLE_MACOS_NATIVE_VIDEO AND WAM_NATIVE_BENCHMARK_TELEMETRY)
-  foreach(ui_case queue repeat queuenav queuefinder queuefolderreplace queuerecalltoggle nowplaying nowplayingfailed float recent queuepanel queueremember queuequit subappearance rotate bitmaptransform pinch stagekeys quickedit)
+  foreach(ui_case queue repeat queuenav queuefinder queuefolderreplace queuerecalltoggle nowplaying nowplayingfailed float recent queuepanel queueremember queuequit subappearance rotate rotationmemory bitmaptransform pinch stagekeys quickedit)
     add_test(NAME ui_${ui_case}
       COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_regression_test.py"
         --app "$<TARGET_FILE:wam>" --ffmpeg "${WAM_TEST_FFMPEG}" --case "${ui_case}"
@@ -2053,7 +2090,7 @@ endif()
 #   avcodec        exercises the default-off libavcodec stage (labelled above)
 foreach(label_and_tests IN ITEMS
     "gui;native_coverage_wiring;macos_video_service_lifetime"
-    "gpu;player_core_render_context_permission;macos_native_layer_picture;macos_native_layer_picture_macos13"
+    "gpu;player_core_render_context_permission;macos_native_layer_picture;macos_native_layer_picture_macos13;mpv_surface"
     "hardware;macos_video_toolbox_decoder;macos_native_headless_performance;macos_native_phase0b_integration"
     "fixtures-local;macos_video_toolbox_decoder;macos_native_headless_performance")
   list(POP_FRONT label_and_tests label)

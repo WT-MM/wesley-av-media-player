@@ -379,7 +379,7 @@ Item {
         radius: 3
         color: "#b3000000"
 
-        Text {
+        AppText {
             id: sizeLabel
             anchors.centerIn: parent
             text: sizeChip.outWidth + " × " + sizeChip.outHeight

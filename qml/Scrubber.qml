@@ -342,7 +342,7 @@ Slider {
         border.color: "#40ffffff"
         Accessible.ignored: true
 
-        Text {
+        AppText {
             id: hoverText
             anchors.centerIn: parent
             width: parent.width - 12

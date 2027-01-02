@@ -291,7 +291,7 @@ class Reference {
       const unsigned type = number();
       if (at >= bytes.size()) return false;
       const unsigned size = number();
-      if (type == 6) return at < bytes.size() && bytes[at] >= 128;
+      if (type == 6) return size > 0 && at < bytes.size() && bytes[at] >= 128;
       at += size;
     }
     return false;

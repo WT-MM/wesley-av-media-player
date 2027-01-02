@@ -382,7 +382,7 @@ bool UnitReader::recovers() const noexcept {
   constexpr unsigned kSei{6};
   return codec_ == MediaCodec::H264 && std::ranges::any_of(nals_, [this](const NalRange& nal) {
            return (std::to_integer<unsigned>(buffer_[nal.offset]) & 0x1FU) == kSei &&
-                  isRecoveryPoint(held().subspan(nal.offset, nal.size));
+                  marksRecoveryPoint(held().subspan(nal.offset, nal.size));
          });
 }
 

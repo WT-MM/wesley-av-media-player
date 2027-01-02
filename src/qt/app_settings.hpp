@@ -52,11 +52,14 @@ class AppSettings final : public QObject {
   Q_PROPERTY(int atEnd READ atEnd WRITE setAtEnd NOTIFY atEndChosen)
   // File > Open Recent: absolute local paths, newest first.
   Q_PROPERTY(QStringList recentFiles READ recentFiles NOTIFY recentFilesChanged)
-  // Per-file memory restores volume / speed too (FileMemory; default off).
+  // Per-file memory restores volume / speed / rotation too (FileMemory;
+  // default off).
   Q_PROPERTY(bool rememberVolume READ rememberVolume WRITE setRememberVolume NOTIFY
                  rememberVolumeChanged)
   Q_PROPERTY(bool rememberSpeed READ rememberSpeed WRITE setRememberSpeed NOTIFY
                  rememberSpeedChanged)
+  Q_PROPERTY(bool rememberRotation READ rememberRotation WRITE setRememberRotation
+                 NOTIFY rememberRotationChanged)
   // Text subtitle size (percent of the default, clamped to
   // [kMinimumSubtitleScalePercent, kMaximumSubtitleScalePercent]) and raise
   // (percent of the window height, [0, kMaximumSubtitleRaisePercent]).
@@ -140,8 +143,10 @@ public:
   // so it never blasts at a boost chosen in another window or session.
   [[nodiscard]] bool rememberVolume() const;
   [[nodiscard]] bool rememberSpeed() const;
+  [[nodiscard]] bool rememberRotation() const;
   void setRememberVolume(bool enabled);
   void setRememberSpeed(bool enabled);
+  void setRememberRotation(bool enabled);
   // A local file's per-file memory, keyed like its resume position (the
   // absolute path). Empty for anything that is not a local file.
   [[nodiscard]] std::optional<::wam::FileMemory> fileMemory(const QUrl &source) const;
@@ -166,6 +171,7 @@ signals:
   void recentFilesChanged();
   void rememberVolumeChanged();
   void rememberSpeedChanged();
+  void rememberRotationChanged();
   void rememberQueueChanged();
   void subtitleAppearanceChanged();
   void captionTranslationChanged();
