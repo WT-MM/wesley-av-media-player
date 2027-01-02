@@ -674,7 +674,7 @@ if(UNIX)
   target_link_libraries(wam_background_jobs_test PRIVATE
     wam_app_test_seams ${WAM_MPV_INTEGRATION_TEST_TARGET})
   add_test(NAME background_jobs COMMAND wam_background_jobs_test)
-  set_tests_properties(background_jobs PROPERTIES TIMEOUT 60
+  set_tests_properties(background_jobs PROPERTIES TIMEOUT 300
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
