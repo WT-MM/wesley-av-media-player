@@ -3511,7 +3511,7 @@ struct AVFoundationMediaSource::Impl final
                              "sync access unit");
           return false;
         }
-        if (!admitsFirstVideoSample(*sample, true, error)) {
+        if (!admitsFirstVideoSample(*sample, error)) {
           return false;
         }
       }

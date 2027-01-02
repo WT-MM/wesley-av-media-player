@@ -506,7 +506,8 @@ struct AccessUnitScan {
   std::uint32_t parameterSetSize{0};
   bool keyFrame{false};
   // Decodable from a cold decoder: MPEG-2 needs a sequence header, H.264 needs
-  // SPS+PPS ahead of the IDR, HEVC needs VPS+SPS+PPS ahead of the IRAP.
+  // SPS+PPS ahead of the IDR or the recovery point, HEVC needs VPS+SPS+PPS ahead
+  // of the IRAP.
   bool decodableFromCold{false};
   bool hasSequenceHeader{false};
   bool hasParameterSets{false};
@@ -514,6 +515,11 @@ struct AccessUnitScan {
   friend constexpr bool operator==(const AccessUnitScan&,
                                    const AccessUnitScan&) = default;
 };
+
+// Whether an H.264 SEI NAL says that every picture shown from this one on is
+// whole (recovery_point with a recovery_frame_cnt of 0, D.1.7), as it does at the
+// I picture of an open GOP. A count above 0 is a picture that mends bit by bit.
+[[nodiscard]] bool marksRecoveryPoint(std::span<const std::byte> nal) noexcept;
 
 [[nodiscard]] AccessUnitScan
 scanMpeg2AccessUnit(std::span<const std::byte> unit) noexcept;
