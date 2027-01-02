@@ -138,7 +138,8 @@ enum Event {
   SeekDone { session: u64, seek: u64, seconds: f64 }
   SeekFailed { session: u64, seek: u64 }
   PreviewDone { session: u64, seek: u64 }
-  Ended { session: u64 }
+  Ended { session: u64, at: f64 }
+  Length { session: u64, duration: f64 }
   Failed { session: u64, reason: str }
 }
 

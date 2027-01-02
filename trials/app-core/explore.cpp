@@ -93,7 +93,7 @@ struct World {
       case Run:
         if (!up || told.paused || !free || at >= kLength) return {};
         at = std::min(at + 6, kLength);
-        if (at == kLength) due.push_front(event::Ended{session});  // before it goes where it was sent
+        if (at == kLength) due.push_front(event::Ended{session, kLength});  // before it goes where it was sent
         return event::At{session, at, 0};
       case Answer: {
         if (due.empty()) return {};

@@ -136,7 +136,13 @@ void Core::note(const Event& event, const View& before) {
       if (ours(each.session) && told_->opened) {
         told_->at_end = true;
         told_->end_due = told_->seek != 0 || dragging_;
-        if (told_->facts.duration > 0 && std::isfinite(told_->facts.duration)) heard_ = told_->facts.duration;
+        if (std::isfinite(each.at)) heard_ = std::max(each.at, 0.0);
+      }
+    } else if constexpr (std::is_same_v<E, event::Length>) {
+      if (ours(each.session) && told_->opened && std::isfinite(each.duration)) {
+        told_->facts.duration = std::max(each.duration, 0.0);
+        // A picture from beyond the new end was that of the end.
+        if (told_->pictured && each.duration > 0) told_->pictured = std::min(*told_->pictured, each.duration);
       }
     } else if constexpr (std::is_same_v<E, event::PreviewDone>) {
       if (ours(each.session) && told_->preview == each.seek) told_->preview = 0;

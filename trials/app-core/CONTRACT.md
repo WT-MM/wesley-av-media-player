@@ -59,7 +59,8 @@ negative or huge; an event whose number makes no sense changes nothing.
   sound is longer than the picture it stops with the last picture, before `Ended`.
 - E5 `Preview` is answered by one `PreviewDone`, drawn or not. An engine that has to
   go there to draw says so with `At`.
-- E6 `Ended` comes once each time playback runs to the end. The last picture
+- E6 `Ended` comes once each time playback runs to the end, when the sound is over too,
+  and says where that was, whatever the duration claimed. The last picture
   stays, and only a seek gets anything moving again: after it the engine plays on unless
   its settings say `paused`, whatever it did to itself at the end.
 - E7 `Apply` carries all settings; the engine works out what changed and ignores
@@ -83,6 +84,9 @@ negative or huge; an event whose number makes no sense changes nothing.
   none (cover art and closed captions do not count for that). The
   lists differ: mpv sends its own with `Listed` and knows tracks that WAM's readers leave
   out. The native engine sends no list; `Tracks` is what it can know.
+- E13 The duration may turn out to be another one while a file plays: an estimate that
+  gets better, a recording that grows. `Length` says so, and before a place or an end
+  beyond the old one. It is never less than where the engine is.
 
 ## Effects, and their order
 
@@ -152,7 +156,8 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
     answer to an older one.
 20. Here is: the drag's target, else the waiting seek's, else, while opening, where
     it will start, else what the engine last said. A waiting step does not move it. Once it
-    has ended it is at its end, if that is known, whatever the last `At` was.
+    has ended it is where `Ended` says, whatever the last `At` was. `Length` changes the
+    end and nothing else, except that here is never beyond it.
 21. `Step` while playing only pauses. Otherwise it is sent, also at the end, and takes
     the place of a waiting seek. While opening it only pauses. [B034]
 22. The first `Drag` begins a drag. One `Preview` is out at a time, also from one drag
@@ -316,7 +321,7 @@ In brackets: the bugs (`docs/bug-properties.md`, commits) and tests behind a rul
     stored as the last choice that was neither. [369debd0]
 56. `SavePosition` goes out for a local file that had opened: at `Checkpoint`, and before it is
     left by `Open`, `Close` or `Failed`. None if here is less than 5 s after the start, or before
-    the end if that is known. [B381 ui_resume ui_replace_resume]
+    the end if that is known, or if it has ended. [B381 ui_resume ui_replace_resume]
 
 **Picture and Quick Edit**
 

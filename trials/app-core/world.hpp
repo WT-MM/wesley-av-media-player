@@ -30,6 +30,7 @@ struct Film {
   bool native{true};
   bool known{true};  // WAM's own readers know the container
   bool captions{false};
+  double claims{0};          // the duration that mpv says at first
   double silent_picture{0};  // the sound goes on for this long after the last picture
 };
 [[nodiscard]] Film film(const std::string& name);
@@ -57,6 +58,7 @@ class World {
     Settings settings;
     Device device;  // that it plays on
     Facts facts;
+    double length{0};  // really, whatever the facts claim
     double position{0};
     double shown{0};  // as it was last said
     std::uint32_t entry{1};
@@ -75,6 +77,7 @@ class World {
   void say(Lane lane, Event event) { lanes_[lane].push_back(std::move(event)); }
   void retire();
   void begin(std::uint32_t entry, double at);
+  void knows();
   [[nodiscard]] std::optional<std::uint64_t> playable(std::optional<std::uint64_t> wanted);
 
   std::uint64_t state_;
