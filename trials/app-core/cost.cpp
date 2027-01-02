@@ -72,12 +72,18 @@ struct Window {
 
 // The library alone: packed once, sent often. Nanoseconds and allocations per call.
 struct Price { double nanoseconds, allocations; };
+// A core that refuses a call is quick, and that is no price.
+void served(std::int64_t length, const char* call) {
+  if (length > 0) return;
+  std::fprintf(stderr, "%s returned %lld: the core did not do it, so nothing is measured\n", call, static_cast<long long>(length));
+  std::exit(1);
+}
 Price price(const Arm& arm, std::uint64_t core, const std::function<Event(int)>& event) {
   constexpr int kTimes = 2000;
   std::vector<Bytes> messages;
   for (int i = 0; i != kTimes; ++i) messages.push_back(pack(event(i)));
   std::vector<std::uint8_t> into(1 << 20);
-  const auto cost = trial::measure(5, [&] { for (const Bytes& each : messages) static_cast<void>(arm.send(core, each.data(), each.size(), into.data(), into.size())); });
+  const auto cost = trial::measureHere(5, [&] { for (const Bytes& each : messages) served(arm.send(core, each.data(), each.size(), into.data(), into.size()), "app_core_send"); });
   return {static_cast<double>(cost.nanoseconds) / kTimes, static_cast<double>(cost.allocations) / kTimes};
 }
 
@@ -124,7 +130,7 @@ int main(int count, char** words) {
     for (const auto& [name, arm] : arms) {
       Window window(*arm);
       std::vector<std::uint8_t> into(1 << 21);
-      const auto cost = trial::measure(5, [&] { for (int i = 0; i != 20; ++i) static_cast<void>(arm->show(window.core.handle(), into.data(), into.size())); });
+      const auto cost = trial::measureHere(5, [&] { for (int i = 0; i != 20; ++i) served(arm->show(window.core.handle(), into.data(), into.size()), "app_core_show"); });
       row.push_back(number(static_cast<double>(cost.nanoseconds) / 20) + ", " + number(static_cast<double>(cost.allocations) / 20));
     }
     rows.push_back(row);
@@ -156,6 +162,7 @@ int main(int count, char** words) {
       std::uint32_t before = 0, same_before = 0;
       if (arm->calls) arm->calls(window.core.handle(), &before, &same_before);
       for (const Event& each : events) window.core.send(each), sent += window.answer();
+      if (!window.core.broken.empty()) return std::fprintf(stderr, "%s, %s: %s\n", name.c_str(), what.c_str(), window.core.broken.c_str()), 1;
       std::uint32_t after = 0, same_after = 0;
       if (arm->calls) arm->calls(window.core.handle(), &after, &same_after);
       row.push_back(arm->calls ? std::to_string(after - before) + ", " + std::to_string(same_after - same_before) + " for nothing" : std::to_string(sent));

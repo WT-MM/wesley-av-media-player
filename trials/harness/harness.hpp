@@ -130,6 +130,8 @@ struct Cost {
   std::uint64_t stackPeak{0};
 };
 [[nodiscard]] Cost measure(int repeats, const std::function<void()>& body);
+// The same on the thread that calls, for what belongs to one; without the stack.
+[[nodiscard]] Cost measureHere(int repeats, const std::function<void()>& body);
 
 // Columns are as wide as their widest cell; the first is left-aligned.
 void printTable(const std::vector<std::vector<std::string>>& rows);

@@ -8,7 +8,7 @@ set -euo pipefail
 here=${0:A:h}; repo=${here:h:h}; out=${BUILD:-${repo}-build/trial}; core=${1:?a core}; shift
 (( $(df -g $repo | awk 'NR==2 {print $4}') >= 5 )) || { print -u2 "under 5 GB free: not building"; exit 1 }
 mkdir -p $out
-timeout 120 cmake -S $here -B $out -G Ninja -DCMAKE_BUILD_TYPE=Release $([[ -f $core/core.cpp ]] && print -- -DCORE=${core:A}) </dev/null >$out/build.log 2>&1 &&
+timeout 120 cmake -S $here -B $out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCORE=$([[ -f $core/core.cpp ]] && print -- ${core:A}) </dev/null >$out/build.log 2>&1 &&
   timeout 1800 nice -n 10 ninja -C $out -j3 </dev/null >>$out/build.log 2>&1 || { tail -40 $out/build.log; exit 1 }
 if [[ -f $core/package.blood ]]; then
   mkdir -p $out/blood && /bin/cp -f ${core:A}/*.blood $out/messages/messages.blood $out/blood/
