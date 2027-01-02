@@ -2256,6 +2256,9 @@ ApplicationWindow {
                 }
                 readonly property bool drawsOwnEdge: GraphicsInfo.api === GraphicsInfo.Software
                 readonly property list<point> edgeOffsets: {
+                    // They would show through letters the user wants translucent.
+                    if (color.a < 1)
+                        return [];
                     switch (edge) {
                     case Text.Normal: return [];
                     case Text.Raised: return [Qt.point(0, 1)];
