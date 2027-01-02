@@ -59,7 +59,7 @@ using media::matroska::kMaximumLaceFrames;
 // ---- Traits ---------------------------------------------------------------
 
 std::optional<MediaTime> MatroskaSourceTraits::videoOrigin(
-    const PreparedAsset& asset) noexcept {
+    const PreparedAsset& asset, const Plan&) noexcept {
   const auto cues = asset.cues();
   if (cues.empty()) {
     return std::nullopt;

@@ -845,7 +845,7 @@ if(APPLE)
       "${seek_pixels}/h264-no-idr.mp4" "${seek_pixels}/hevc-cra.mp4"
       "${seek_pixels}/hevc-bla.mp4" "${seek_pixels}/hevc-idr10.mp4"
       "${seek_pixels}/h264-open.mkv" "${seek_pixels}/h264-open.ts" "${seek_pixels}/h264-open.flv"
-      "${seek_pixels}/h264-no-idr.ts" "${seek_pixels}/h264-broadcast.ts"
+      "${seek_pixels}/h264-no-idr.ts" "${seek_pixels}/h264-broadcast.ts" "${seek_pixels}/h264-late-key.ts"
       "${seek_pixels}/hevc-cra.mkv" "${seek_pixels}/hevc-cra.ts")
     if(WAM_ENABLE_AVCODEC_STAGE)
       set(damaged_by_ffmpeg "${seek_pixels}/mpeg4-asp.mp4")

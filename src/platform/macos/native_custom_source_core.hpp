@@ -745,8 +745,8 @@ class NativeSourceCore {
 //   prepare(path, options, token)  (unless Derived supplies prepareAsset with
 //                          the same shape)
 //   adoptContext(path, options, asset)
-//   videoOrigin(asset)     the first video access unit's time, or empty when
-//                          the container states none
+//   videoOrigin(asset, plan)  the time of the first picture that can be shown,
+//                          or empty when the plan does not start there
 //   mergeOrderKey(sample)  THE A/V MERGE KEY (see readNext)
 // and Derived supplies:
 //   makeHead(raw, video, error)      one cursor sample -> one staged sample
@@ -1037,7 +1037,7 @@ class NativeCustomSourceCore : public NativeSourceCore<Derived, Traits> {
 
     const std::optional<media::MediaTime> windowStart =
         timelineWindowDecodeStart(plan.actualDecodeStart, requestedTarget,
-                                  Traits::videoOrigin(*asset));
+                                  Traits::videoOrigin(*asset, plan));
     if (!windowStart) {
       started.status = media::MediaSourceOpenStatus::Unsupported;
       started.error =

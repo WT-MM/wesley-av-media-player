@@ -36,6 +36,11 @@ make('h264-broadcast.ts', *SOURCE, *X264, f'{GOP}:bframes=3:ref=4:open-gop=1:rep
 make('h264-no-idr.ts', '-i', str(root / 'h264-no-idr.mp4'), '-c', 'copy',
      '-bsf:v', 'h264_mp4toannexb,dump_extra=freq=keyframe')
 
+# A recorder begins between two key pictures, and keeps the pictures that need the
+# one it missed.
+broadcast = (root / 'h264-broadcast.ts').read_bytes()
+(root / 'h264-late-key.ts').write_bytes(broadcast[len(broadcast) // 188 // 12 * 188:])
+
 # Two channels in one recording. The second one has other pictures, and more of them
 # to lose.
 make('two-channels.ts', *SOURCE, '-f', 'lavfi', '-i', 'mandelbrot=size=320x180:rate=30,format=yuv420p', '-t', '4', '-map', '0', '-map', '1',

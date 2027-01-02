@@ -179,7 +179,6 @@ struct AssetState {
   // wrong by an unknown amount.
   std::uint32_t videoFrameDurationTicks{0};
   // Extended 90 kHz tick of the first video access unit, before rebasing.
-  std::int64_t videoOriginTick{0};
   // And of the first audio PES.
   std::int64_t audioOriginTick{0};
   // The StreamMuxConfig proved at preparation for an AAC-LATM audio stream.
@@ -524,13 +523,6 @@ MpegTsPreparedAsset::latmStreamMuxConfig() const noexcept {
 }
 std::int64_t MpegTsPreparedAsset::originTick() const noexcept {
   return impl_->state->originTick;
-}
-
-MediaTime MpegTsPreparedAsset::videoOriginTime() const noexcept {
-  const AssetState& state = *impl_->state;
-  const std::optional<MediaTime> time =
-      rebasedTime(state.videoOriginTick, state.originTick);
-  return time.value_or(MediaTime{});
 }
 
 MediaTime MpegTsPreparedAsset::audioOriginTime() const noexcept {
@@ -969,7 +961,13 @@ MpegTsPreparedAsset::planGeneration(MediaTime target, MediaSeekMode mode,
     // The PES the unit begins in, which carries its time, and where inside.
     plan.videoPacketOffset = chosen->pesOffset;
     plan.videoUnitSkipBytes = chosen->pesSkip;
-    plan.audioPacketOffset = chosen->pesOffset;
+    // A recording that was begun or cut between two key pictures has sound before
+    // its first one, and pictures that nobody can decode. The sound is given from
+    // the start of the file then; the picture comes later.
+    plan.firstPicture = !search->before;
+    plan.audioPacketOffset = plan.firstPicture && mode == MediaSeekMode::Accurate
+                                 ? state.framing.firstSyncOffset
+                                 : chosen->pesOffset;
     const std::optional<MediaTime> decodeStart =
         rebasedTime(chosen->tick, state.originTick);
     if (!decodeStart) {
@@ -1930,7 +1928,6 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
     }
 
     // --- timeline ----------------------------------------------------------
-    state->videoOriginTick = facts.firstVideoPts;
     state->audioOriginTick = facts.firstAudioPts;
     const auto originFrom = [&](std::int64_t video, std::int64_t audio) {
       return facts.hasAudioPts ? std::min(video, audio) : video;
@@ -1958,10 +1955,9 @@ MpegTsPrepareOutcome prepareMpegTs(std::shared_ptr<SeekableByteReader> reader,
         return liftNearAnchor(
             static_cast<std::uint64_t>(tick % kTimestampModulus), first);
       };
-      state->videoOriginTick = lift(facts.firstVideoPts);
       state->audioOriginTick = lift(facts.firstAudioPts);
       state->originTick =
-          originFrom(state->videoOriginTick, state->audioOriginTick);
+          originFrom(lift(facts.firstVideoPts), state->audioOriginTick);
       std::int64_t endTick = last;
       // The last PCR is a floor on the end of the media, never the end itself.
       // Prefer the highest presentation timestamp either selected stream

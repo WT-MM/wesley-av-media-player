@@ -292,6 +292,77 @@ elif case == 'cutoff':
     check(after['playing'] == 0 and after['pos'] > before['dur'] - 0.2, f"growing: ends where it was opened: {after['pos']:.2f} of {before['dur']:.2f}")
     check(again['dur'] > before['dur'] + 0.5, f"growing: opened again it is longer: {before['dur']:.2f}, {again['dur']:.2f}")
     check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), 'growing: plays on the native route')
+elif case == 'latekey':
+    # A recorder begins between two key pictures: for a while there is sound and
+    # no picture that can be decoded. Such a file plays natively from its first
+    # key picture, and everything that goes back to its start goes there.
+    # Not in the list of CMakeLists.txt yet: the player does not do this so far.
+    clips = root / 'latekey'
+    shutil.rmtree(clips, ignore_errors=True)
+    clips.mkdir()
+    channel = lambda colour, pitch: ['-f', 'lavfi', '-i', f'color={colour}:size=320x180:rate=30:duration=9',
+                                     '-f', 'lavfi', '-i', f'sine={pitch}:r=48000:d=9']
+    encode = ['-c:v', 'libx264', '-preset', 'ultrafast', '-g', '90', '-sc_threshold', '0', '-pix_fmt', 'yuv420p', '-c:a', 'aac']
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', *channel('green', 440), *encode, str(clips / 'whole-one.ts')], check=True, timeout=60)
+    subprocess.run([a.ffmpeg, '-v', 'error', '-y', *channel('green', 440), *channel('red', 880), *(o for i in range(4) for o in ('-map', str(i))),
+                    *encode, '-program', 'program_num=1:st=0:st=1', '-program', 'program_num=2:st=2:st=3', str(clips / 'whole-two.ts')],
+                   check=True, timeout=60)
+    pid = lambda p: (p[1] & 31) << 8 | p[2]
+    def stamp(p):
+        pes = p[4 + (p[4] + 1 if p[3] & 32 else 0):]
+        return ((pes[9] >> 1 & 7) << 30 | pes[10] << 22 | pes[11] >> 1 << 15 | pes[12] << 7 | pes[13] >> 1) / 90000
+    films = {}
+    for name, whole in (('one', 'whole-one.ts'), ('two', 'whole-two.ts'), ('hurt', 'whole-one.ts'), ('none', 'whole-one.ts')):
+        data = (clips / whole).read_bytes()
+        packets = [data[i:i + 188] for i in range(0, len(data), 188)]
+        keys = [i for i, p in enumerate(packets) if pid(p) == 256 and p[1] & 64 and p[3] & 32 and p[4] and p[5] & 64]
+        begin, key = keys[0] + (keys[1] - keys[0]) // 4, keys[1]
+        cut = [p for i, p in enumerate(packets[begin:], begin) if (name != 'none' or i < key)
+               and not (name == 'hurt' and 0 < i - (begin + key) // 2 < 25)]
+        (clips / name).mkdir()
+        films[name] = clips / name / 'film.ts'
+        films[name].write_bytes(b''.join(cut))
+        first = stamp(packets[key]) - min(stamp(p) for p in packets[begin:key] if p[1] & 64 and pid(p) in (256, 257))
+    check(1 < first < 2.8, f'the first key picture comes at {first:.2f} s')
+    native = lambda samples: {s['backend'] for s in samples if s['session_epoch']} == {'native'}
+    targets = [0, 0.5, round(first - 0.05, 3), round(first + 0.05, 3)]
+    for name in ('one', 'two', 'hurt'):
+        film = films[name]
+        script = ('atend:0@1,await:0:settled@1,' + ''.join(f'gototime:0:{t}@500,report@1,' for t in targets) + 'pause:0@1,'
+                  + ''.join(f'gototime:0:{t}@500,report@1,' for t in targets)
+                  + f'videograb:0:{clips}/{name}.png@1,skip:0:999@600,report@1,play:0@900,report@1,quit@1')
+        _, reports, samples = run(f'{case}-{name}-seeks', film, script, ms=30000)
+        rows = [(round(r['pos'], 2), r['playing']) for r in windows(reports)]
+        check(native(samples), f'{name}: stays on the native route: {rows}')
+        for t, (at, playing) in zip(targets, rows):
+            check(playing and max(t, first) - 0.04 <= at < max(t, first) + 2, f'{name}: a seek to {t} plays on from there or the first picture: {at}')
+        for t, (at, playing) in zip(targets, rows[4:]):
+            check(not playing and abs(at - max(t, first)) < 0.06, f'{name}: paused, a seek to {t} rests there or at the first picture: {at}')
+        check(rows[8][0] > 7 and not rows[8][1] and first - 0.04 <= rows[9][0] < first + 2 and rows[9][1], f'{name}: after the end it plays from the start: {rows[8:]}')
+        shown = subprocess.run([a.ffmpeg, '-v', 'error', '-i', str(clips / f'{name}.png'), '-vf', 'crop=iw/2:ih/4:iw/4:ih/8,scale=1:1', '-f', 'rawvideo',
+                                '-pix_fmt', 'rgb24', '-'], check=True, capture_output=True, timeout=60).stdout
+        check(shown[1] > shown[0] + 50, f'{name}: shows the first channel, which is green: {list(shown)}')
+
+        _, reports, samples = run(f'{case}-{name}-loop', film, 'atend:2@1,await:0:settled@1,gototime:0:7.5@1' + ',report@400' * 12 + ',quit@1', ms=20000)
+        at = [round(r['pos'], 2) for r in windows(reports)]
+        check(native(samples) and any(b < a - 5 for a, b in zip(at, at[1:])) and windows(reports)[-1]['playing'] == 1, f'{name}: Loop goes round: {at}')
+
+        home = clips / f'home-{name}'
+        state = home / 'Library/Application Support/WAM/state.tsv'
+        state.parent.mkdir(parents=True)
+        state.write_text(f'at_end 0\nposition "{film}" 1.5\nmemory "{film}" -1 0 0 0 0 -1 0 ""\nloop "{film}" 1 5\n')
+        _, reports, samples = run(f'{case}-{name}-ab', film, 'await:0:settled@1' + ',report@400' * 22 + ',quit@1', ms=20000, home=home)
+        at = [round(r['pos'], 2) for r in windows(reports)]
+        check(native(samples) and sum(b < a - 1 for a, b in zip(at, at[1:])) >= 2 and all(first - 0.04 <= p < 5.2 for p in at),
+              f'{name}: a loop that starts before the first picture goes round: {at}')
+
+        log, reports, samples = run(f'{case}-{name}-preview', film, 'await:0:settled@1,gototime:0:4@2500,report@1,quit@1', ms=20000,
+                                    WAM_TEST_SEEK_SCRIPT='1@4.2')
+        check(native(samples) and first <= windows(reports)[0]['pos'] < first + 3, f"{name}: a drag to 1 s plays on from the first picture: {windows(reports)[0]['pos']}")
+        check(len(of(reports, 'event', event='preview_frame_drawn')) > 0, f'{name}: a preview before the first picture shows that one')
+    _, reports, samples = run(f'{case}-none', films['none'], 'report@2500,quit@1', ms=20000)
+    check(not any(s['backend'] == 'native' and s['drawn_frames'] for s in samples) and windows(reports)[0]['native'] == 0,
+          'without any key picture mpv plays the file from the start')
 elif case == 'pending':
     _, reports, _ = run(case, media, f'report@100,layout:0@1,open:{media}@50,report@1,report@3000', WAM_TEST_OPEN_DELAY_MS='1500')
     rows = windows(reports)

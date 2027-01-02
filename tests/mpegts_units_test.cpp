@@ -591,6 +591,58 @@ void seeksStartAtRecoveryPoints() {
   }
 }
 
+// A recording that was begun or cut between two key pictures has sound before its
+// first one, and pictures that nobody can decode. Nobody was given that sound, and
+// every seek to there was refused, also the one to 0: the file went to mpv. An
+// exact seek gives the sound from its target now, and the picture comes later.
+Bytes lateKeyRecording(std::uint64_t pictures, std::uint64_t firstKey, bool undecodable) {
+  constexpr std::uint16_t kSound{0x101};
+  ts::Mux mux;
+  mux.tables(kPid, {{0x1B, kPid}, {0x0F, kSound}});
+  Bytes frame = bytesOf({0xFF, 0xF1, 0x4C, 0x80, 0x0C, 0x9F, 0xFC});  // 100 bytes of ADTS
+  frame.resize(100, std::byte{0x55});
+  for (std::uint64_t i = 0; i < pictures; ++i) {
+    const std::uint64_t pts = kFirst + i * kPicture;
+    const bool key = i >= firstKey && (i - firstKey) % 10 == 0;
+    const bool shown = i >= firstKey || undecodable;
+    if (shown) mux.write(kPid, ts::pes(0xE0, pts, std::nullopt, picture(i, key)), pts - 63'000, key);
+    mux.write(kSound, ts::pes(0xC0, pts, std::nullopt, frame), shown ? std::nullopt : std::optional(pts - 63'000));
+  }
+  return mux.take();
+}
+
+void soundBeforeTheFirstPictureIsPlayed() {
+  for (const bool undecodable : {false, true}) {
+    const std::string kind = undecodable ? " (pictures without a start)" : " (no pictures)";
+    const auto opened = prepareMpegTs(std::make_shared<ts::MemoryReader>(lateKeyRecording(60, 25, undecodable)), "units.ts", {});
+    expect(opened.asset != nullptr, ("such a recording opens" + kind).c_str());
+    if (!opened.asset) continue;
+    // Where the plan starts, and the first sound it gives, both in pictures.
+    const auto seek = [&](std::int64_t target, MediaSeekMode mode) {
+      const auto plan = opened.asset->planGeneration({target * static_cast<std::int64_t>(kPicture), kTimestampHz}, mode);
+      const auto cursor = plan.plan ? opened.asset->makeAudioCursor(*plan.plan) : nullptr;
+      const auto pictures = [](MediaTime time) {
+        return mediaTimeToTicks(time, kTimestampHz, 1, TickRounding::Exact).value_or(-1) / static_cast<std::int64_t>(kPicture);
+      };
+      if (!cursor) return std::pair<std::int64_t, std::int64_t>{-1, -1};
+      expect(plan.plan->firstPicture == (target < 25), ("a plan says whether its picture is the first" + kind).c_str());
+      const auto read = cursor->readNext();
+      const auto* sample = std::get_if<MpegTsCompressedSample>(&read);
+      return std::pair{pictures(plan.plan->actualDecodeStart), sample ? pictures(sample->presentationTime) : -1};
+    };
+    using Found = std::pair<std::int64_t, std::int64_t>;
+    expect(seek(0, MediaSeekMode::Accurate) == Found{25, 0}, ("it plays from where the file begins" + kind).c_str());
+    expect(seek(12, MediaSeekMode::Accurate) == Found{25, 0}, ("a seek before the first picture finds its sound" + kind).c_str());
+    expect(seek(24, MediaSeekMode::Accurate) == Found{25, 0}, ("so does one just before it" + kind).c_str());
+    expect(seek(25, MediaSeekMode::Accurate).first == 25, ("one to the first picture starts at it" + kind).c_str());
+    expect(seek(12, MediaSeekMode::KeyFrame).first == 25, ("a seek to a key picture goes to it" + kind).c_str());
+    const auto [start, sound] = seek(40, MediaSeekMode::Accurate);
+    expect(start == 35 && sound >= 35 && sound <= 40, ("any other seek starts the sound with the picture" + kind).c_str());
+  }
+  const auto none = prepareMpegTs(std::make_shared<ts::MemoryReader>(lateKeyRecording(60, 1000, true)), "units.ts", {});
+  expect(!none.asset || !none.asset->planGeneration({0, kTimestampHz}, MediaSeekMode::Accurate).plan, "no key picture at all is refused");
+}
+
 // One lost packet ended the native player. What it costs depends on what it hit:
 // a picture that nothing refers to is left out, and when one that others need is
 // missing altogether, the next one says so, since no decoder of H.264 does.
@@ -714,6 +766,7 @@ int main() {
   oneWrongTimeEndsNoSearch();
   seeksStartAtRecoveryPoints();
   lostPacketsSayWhatTheyCost();
+  soundBeforeTheFirstPictureIsPlayed();
   soundThatIsCutOffIsLeftOut();
   if (failures == 0) std::puts("transport stream units: all good");
   return failures == 0 ? 0 : 1;

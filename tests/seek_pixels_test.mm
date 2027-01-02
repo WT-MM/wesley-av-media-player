@@ -198,6 +198,18 @@ void check(const char* path) {
                 << (shown ? std::to_string(shown->value) + "/" + std::to_string(shown->timescale) : "nothing") << '\n';
     }
   }
+  // Where a recording has no picture yet, the first one comes next.
+  const auto first = truth.begin();
+  for (const MediaTime target : {MediaTime{0, 1}, MediaTime{first->first.value / 2, first->first.timescale},
+                                 MediaTime{first->first.value - 1, first->first.timescale}}) {
+    if (first->first.value <= 0) break;
+    ++sought;
+    seeker.seek(target);
+    std::optional<std::pair<MediaTime, std::uint64_t>> shown;
+    seeker.play([&](MediaTime start, MediaTime, std::uint64_t hash) { shown = {start, hash}; return false; }, [](const MediaSample&) {});
+    wrongPicture += !shown || compareMediaTime(shown->first, first->first) != MediaTimeOrder::Equal;
+    wrongPixels += shown && shown->second != first->second;
+  }
   std::cout << name << ": " << sought << " seeks, " << wrongPicture << " to another picture, " << wrongPixels
             << " with other pixels, " << undecodable << " to undecodable pictures, "
             << seeker.decoder.stats().sessionsCreated << " sessions, "

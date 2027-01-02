@@ -40,10 +40,9 @@ struct MpegTsSourceTraits {
       const media::MediaSourceOpenOptions& options,
       CancellationToken cancellation) noexcept;
   static constexpr auto adoptContext = &MpegTsAssetContext::adopt;
-  // The first video access unit's exact time, or empty when the asset states
-  // none.
+  // Where the plan starts, if that is the first picture that can be shown.
   [[nodiscard]] static std::optional<media::MediaTime> videoOrigin(
-      const PreparedAsset& asset) noexcept;
+      const PreparedAsset& asset, const Plan& plan) noexcept;
   // THE MERGE KEY: `dts.valid() ? dts : pts`, the AVFoundation shape. A PES
   // header states an explicit decode timestamp, so the two lanes are ordered
   // by the times the decoders will actually consume them and there is NO

@@ -60,7 +60,7 @@ struct MatroskaSourceTraits {
   static constexpr auto adoptContext = &MatroskaAssetContext::adopt;
   // The first Cue's exact tick, or empty for a Cue-less asset.
   [[nodiscard]] static std::optional<media::MediaTime> videoOrigin(
-      const PreparedAsset& asset) noexcept;
+      const PreparedAsset& asset, const Plan&) noexcept;
   // Video sorts on a key that leads its presentation time by
   // kVideoMergeLeadNanoseconds (exact, rounded UP in the timestamp's own
   // timescale so the key never lands short of the reorder window); audio

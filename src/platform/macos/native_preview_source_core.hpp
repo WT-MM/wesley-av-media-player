@@ -266,7 +266,7 @@ class NativePreviewSourceCore final : public NativePreviewSource {
       // The same timeline window the main source admits; the preview reports
       // the plan's own start.
       if (!timelineWindowDecodeStart(plan.actualDecodeStart, request.target,
-                                     Traits::videoOrigin(*asset_))) {
+                                     Traits::videoOrigin(*asset_, plan))) {
         outcome.status = NativePreviewStatus::Unsupported;
         outcome.error = named(" preview plan starts after its own target");
         retireActive();

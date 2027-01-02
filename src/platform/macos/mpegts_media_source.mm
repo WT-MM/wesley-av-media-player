@@ -78,12 +78,8 @@ MpegTsSourceTraits::PrepareOutcome MpegTsSourceTraits::prepare(
 }
 
 std::optional<MediaTime> MpegTsSourceTraits::videoOrigin(
-    const PreparedAsset& asset) noexcept {
-  const MediaTime origin = asset.videoOriginTime();
-  if (!origin.valid()) {
-    return std::nullopt;
-  }
-  return origin;
+    const PreparedAsset&, const Plan& plan) noexcept {
+  return plan.firstPicture ? std::optional(plan.actualDecodeStart) : std::nullopt;
 }
 
 MediaTime MpegTsSourceTraits::mergeOrderKey(const MediaSample& sample) noexcept {

@@ -87,6 +87,8 @@ struct MpegTsGenerationPlan {
   // The presentation tick of that unit. Cursors unwrap their time stamps to
   // what is near it.
   std::int64_t landedTick{0};
+  // Nothing that can be shown comes before that unit.
+  bool firstPicture{false};
   MediaSeekMode mode{MediaSeekMode::Accurate};
 };
 
@@ -149,15 +151,7 @@ class MpegTsPreparedAsset final
   // which is what makes a file muxed across the 33-bit wrap present a plain
   // monotone timeline starting at zero.
   [[nodiscard]] std::int64_t originTick() const noexcept;
-  // Exported timestamp of the FIRST video access unit. It is zero only when
-  // video is also the earliest stream in the mux; every real ffmpeg transport
-  // stream emits audio a few milliseconds ahead of video, so a plain open at
-  // zero legitimately finds its first video picture slightly later. A media
-  // source needs this to tell that case apart from a seek that really skipped
-  // content, which is the same distinction Matroska draws against its first
-  // Cue.
-  [[nodiscard]] MediaTime videoOriginTime() const noexcept;
-  // And of the first audio PES: the silence before it, if it is not zero.
+  // The time of the first audio PES: the silence before it, if it is not zero.
   // Invalid without audio.
   [[nodiscard]] MediaTime audioOriginTime() const noexcept;
   // The StreamMuxConfig of the selected audio stream when -- and only when --
