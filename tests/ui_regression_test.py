@@ -529,6 +529,14 @@ elif case == 'interfacecost':
     edges.sort()
     print(f'{len(edges)} edges, median {edges[len(edges) // 2] if edges else 0} px at {scale}x', flush=True)
     check(len(edges) > 200 and edges[len(edges) // 2] >= scale, f'The subtitle has a dark edge a point wide: {edges[:5]}')
+elif case == 'fonts':
+    # Text that asks for the system font as it is comes out heavier than the rest
+    # (qml/AppText.qml). Menus and dialogs count while they are closed.
+    (root / 'broken.mp4').write_text('not a movie')
+    _, reports, _ = run(case, media, f'prefs@1500,action:0:queuePanel@1,edit:0@300,load:0:{root}/broken.mp4@300,fonts@2000', ms=5500)
+    seen = of(reports, 'test_fonts')[-1]
+    print(seen, flush=True)
+    check(seen['texts'] > 100 and not seen['plain'], f'Every text has the lighter weight: {seen}')
 elif case == 'idle':
     # Qt's own display link would wake the process at every refresh.
     ledger = lambda reports: of(reports, 'test_ledger')
