@@ -54,6 +54,16 @@ core only by its dylib. Given the corrected rule 27 it found that gap too, in si
 | the same, after that was mended | 1 of 40,000 walks | the same code | a file left at 9.3 s, dragged to 4.3 and skipped by 5 while it opens: a needless seek, and not told that it resumed |
 | recordings of the app (50204d80) | 5 of 7 new scenes, 89 of 8,000 walks | the same | the place at the end (2), ends that count late (3). Rule 55 was right in both: a place is looked up, not stored |
 | captions by entry (20f9f19c) | 2 of 2 new scenes | the same | a correction of the contract: a job belongs to the entry it was ordered for |
+| the other C++ version, both given the same 20,000 walks (e47cf762) | 2 of 4 new scenes | the same | **two faults of mine**, below |
+
+**The two that only the other version showed.** Neither language, nor the scenes, nor 1,000,000 walks in step, nor the explorer
+had seen them: two cores of one design make the same mistake, and their agreement proves nothing about it.
+
+- *The same file opened again loses its audio track.* `ChooseAudio{3}`, the engine plays 3, `Open` of the same file with a record
+  that says 3: refused at once. Between an `Open` and `settle` the session is still the one of the file before, and `weigh_audio`
+  took its answer for one about the new file. My own comment said "a session belongs to a file"; no type did.
+- *5, 1, 5 before the first answer comes.* An answer to an older wish was not written down, so the one before it stood as the
+  last, and the track chosen last was refused.
 
 Both versions answered alike each time, so they count once. The first three were mended in one place each: the start of a session is a
 place and no longer a number, and an end is a fact that `conclude` looks at after every event.
@@ -74,7 +84,7 @@ place and no longer a number, and an end is a fact that `conclude` looks at afte
 | linear `File` and `Job` | `Held<T>`: a dropped `take()` is a warning, putting one over another stops a debug build |
 | `Place`, `within()` | the same, and stronger: the only constructor is private |
 | sealed `News` | the same: `say` does not compile for an effect of the engine |
-| a match covers every event | the same: a table of overloads, and a missing row does not compile |
+| a match covers every event: **not so here.** Mine ends in `_ => {}`, for commands without a file, and a new event was dropped in silence; only its field in the view was asked for | better: a table of overloads without a last row for the rest. "Stop after this file" did not compile until it had its row |
 | `fails { Why }` | `[[nodiscard]] std::optional<Why>`: a warning instead of an error |
 | no reference outlives its owner | nothing. Returned tables hold references to parameters only; a test in release |
 | integers trap | unsigned, or 64 bits wide where signs matter; doubles are cut before they become integers |

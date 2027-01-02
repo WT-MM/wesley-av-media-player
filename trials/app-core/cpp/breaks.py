@@ -93,6 +93,8 @@ BREAKS = [
     ('43c a refusal is told before the list is there', 'tracks.hpp', 'if (!among(*audio_, lists().audio)) return;', ''),
     ('43c a refusal is not told', 'tracks.hpp', 'news.tell(message::AudioRefused{*wish});', ''),
     ('43c an older answer is a refusal', 'core.cpp', 'if (wanted.audio != session_->told.audio) live.audio.reset();', ''),
+    ('43 the last engine answers for the new file', 'core.cpp', 'session_->file == file_->number && session_->live)', 'session_->live)'),
+    ('43d an answer to an older wish is not written down', 'core.cpp', 'live.audio = e.asked;', 'if (e.asked == session_->told.audio) live.audio = e.asked;'),
     ('43e a delay that is no millisecond', 'file.hpp', 'std::round(*inside * 1000) / 1000 + 0.0', '*inside'),
     ('43e an engine that cannot is told a delay', 'file.hpp', 'return known().delays_audio ? audio_delay : 0;', 'return audio_delay;'),
     ("44 a folder's neighbour plays unasked", 'queue.hpp', 'return isByHand() || at_end == AtEnd::Next ||', 'return true || at_end == AtEnd::Next ||'),

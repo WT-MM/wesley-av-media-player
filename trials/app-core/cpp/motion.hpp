@@ -52,7 +52,7 @@ struct Live {
   std::uint64_t go{0}, seek{0};  // the wish of the last move, and its number on the way to the engine
   std::uint64_t drag{0};         // the wish of the last drag it was asked to draw
   std::optional<std::uint64_t> preview{};  // the one it owes
-  std::optional<std::uint64_t> audio{};    // the track it was asked for last, once it has said what plays
+  std::optional<std::uint64_t> audio{};    // the wish for a track that it answered last, if it was given no other since
 };
 
 class Motion {

@@ -93,7 +93,7 @@ pub fn Motion.drag_to(mut m: Motion, to: Place, mut ids: Numbers) {
     /// The wish of the last drag it was asked to draw, and the preview it owes.
     drag: u64
     preview: Option<u64>
-    /// The audio track it was asked for last, once it has said what plays.
+    /// The wish for an audio track that it answered last, if it was given no other since.
     audio: Option<u64>
 }
 pub fn Live.new(audio: Option<u64>) -> Live { Live { go: 0, seek: 0, drag: 0, preview: .None, audio } }

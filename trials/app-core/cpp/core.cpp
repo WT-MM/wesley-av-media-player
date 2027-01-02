@@ -36,7 +36,7 @@ auto WindowCore::reports(File& file, Live& live, News& news) {
       [&](const event::SawCaptions&) { file.tracks.captions = true; },
       [&](const event::AudioIs& e) {
         file.tracks.hearAudio(e.asked, e.id, news);
-        if (e.asked == session_->told.audio) live.audio = e.asked;
+        live.audio = e.asked;
       },
       [&](const event::SeekDone& e) { file.motion.answered(live, e.seek); file.hear(e.seconds, 0, news); },
       [&](const event::SeekFailed& e) { file.motion.answered(live, e.seek); },
@@ -378,7 +378,8 @@ std::optional<WindowCore::Record> WindowCore::record() const {
 void WindowCore::conclude(const std::optional<Record>& before, News& news) {
   if (!file_) return;
   file_->countEnd(queue_, prefs_.at_end, numbers_, news);
-  if (session_ && session_->live) file_->tracks.weighAudio(session_->live->audio, news);
+  // After `Open` the session is still the one of the file before.
+  if (session_ && session_->file == file_->number && session_->live) file_->tracks.weighAudio(session_->live->audio, news);
   const auto now = record();
   if (before && now && before->begun == now->begun && before->memory != now->memory) news.say(effect::SaveMemory{file_->source.name, now->memory});
 }

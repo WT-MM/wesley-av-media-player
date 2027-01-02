@@ -100,7 +100,8 @@ fn conclude(mut w: Window, mut file: Option<File>, before: Option<Record>, mut n
         .None => { file = .None }
         .Some(f) => {
             f.count_end(mut w.queue, w.prefs.at_end, mut w.ids, mut news)
-            if w.session is .Some(s) && s.live is .Some(live) { f.weigh_audio(live.audio, mut news) }
+            // After `Open` the session is still the one of the file before.
+            if w.session is .Some(s) && s.file == f.number && s.live is .Some(live) { f.weigh_audio(live.audio, mut news) }
             let now = f.record(w)
             if before is .Some(old) && old.begun == now.begun && old.memory != now.memory && f.source.local { news.save_memory(f.source.name, now.memory.clone()) }
             file = .Some(f)
@@ -138,7 +139,7 @@ fn File.hears(mut f: File, mut s: Session, move e: Event, mut w: Window, mut new
         .SawCaptions(_) => { f.tracks.captions = true }
         .AudioIs { asked, id, .. } => {
             f.hear_audio(asked, id, mut news)
-            if asked == s.told.audio { live.audio = asked }
+            live.audio = asked
         }
         .SeekDone { seek, seconds, .. } => {
             f.motion.answered(live, seek)
