@@ -1368,16 +1368,25 @@ void testASeekPastTheSoundAndBack() {
                  NativeMediaConsumeResult::Accepted &&
              session->start() == NativeAudioSessionProgress::Done,
          "a sound shorter than its picture is configured");
-  expect(session->flush(1, 2, within(timeline(2, kTarget, kTarget))) ==
+  // Its end is read behind the last picture, and nobody may wait for it: a
+  // paused film reads no further.
+  expect(session->suspendOutputForPause() == NativeAudioSessionProgress::Done &&
+             session->flush(1, 2, within(timeline(2, kTarget, kTarget))) ==
                  NativeMediaConsumerProgress::Done &&
              session->start() == NativeAudioSessionProgress::Done,
-         "a seek past its end is taken");
-  static_cast<void>(session->endOfStream({2, kTrack}, nullptr));
+         "a paused seek past its end is taken");
   expect(session->setPaused(false) == NativeAudioSessionProgress::Done &&
-             platform->render(256, 10'000, 0.0) == noErr && session->visibleClock().running,
-         "the clock runs there without any sound");
-  expect(platform->render(256, 10'256, 256.0) == noErr &&
-             platform->render(64, 10'512, 512.0) == noErr && session->facts().terminalObserved,
+             platform->render(128, 10'000, 0.0) == noErr && session->visibleClock().running,
+         "Play runs the clock there without any sound");
+  expect(session->setPaused(true) == NativeAudioSessionProgress::Done &&
+             platform->render(64, 10'128, 128.0) == noErr &&
+             session->suspendOutputForPause() == NativeAudioSessionProgress::Done &&
+             session->setPaused(false) == NativeAudioSessionProgress::Done &&
+             platform->render(128, 10'256, 256.0) == noErr && session->visibleClock().running,
+         "and so it does after a pause there");
+  static_cast<void>(session->endOfStream({2, kTrack}, nullptr));
+  expect(platform->render(256, 10'384, 384.0) == noErr &&
+             platform->render(64, 10'640, 640.0) == noErr && session->facts().terminalObserved,
          "to the end of the picture, and there it ends");
 
   backendState->scripts = {};

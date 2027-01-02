@@ -824,11 +824,21 @@ void clearOutputWake(NativeAudioSessionControl& control) noexcept {
 }
 
 // The start-admission rule: a running output that cannot be fed would
-// underrun on its very first callback, so it opens only over prebuffered PCM
-// or a generation whose terminal is already published.
+// underrun on its very first callback, so it opens only over prebuffered PCM,
+// over a generation whose terminal is already published, or in the silence that
+// the source states after its sound. There the terminal is no thing to wait
+// for: it is read behind the last picture, and a paused film reads no further.
 [[nodiscard]] bool canStartOutput(NativeAudioSessionControl& control) noexcept {
-  return control.ring.readableFrames(control.generation).frames != 0 ||
-         control.terminalPublished;
+  if (control.ring.readableFrames(control.generation).frames != 0 ||
+      control.terminalPublished) {
+    return true;
+  }
+  const media::NativeMediaClockSnapshot clock = control.clock.sample();
+  const std::int64_t frame =
+      std::llround(clock.mediaSeconds * control.active.sampleRate);
+  return clock.valid && clock.generation == control.generation &&
+         frame >= control.active.audioEndFrame &&
+         frame < control.active.presentationEndFrame;
 }
 
 // The tail of every output suspension (pause and device recovery alike), once

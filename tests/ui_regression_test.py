@@ -1097,14 +1097,15 @@ elif case == 'pastsound':
         subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=12',
                         '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000:duration=8', '-c:v', 'libx264', '-preset', 'veryfast',
                         '-g', '60', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(film)], check=True, timeout=60)
-        script = ('await:0:settled@1,gototime:0:9@700,report@1,pause:0@300,gototime:0:10@500,report@1,play:0@700,report@1,'
-                  'gototime:0:2@700,report@1,pause:0@300,gototime:0:9@300,key:0:L@300,gototime:0:10@300,action:0:setLoopPoint@300,'
-                  'gototime:0:9.5@300,play:0@1700,report@900,report@1,key:0:L@1,gototime:0:11@2500,report@1,play:0@700,report@1,quit@1')
+        script = ('await:0:settled@1,gototime:0:7.5@300,pause:0@1300,report@1500,play:0@1,report@700,gototime:0:9@1,report@700,pause:0@1,gototime:0:10@300,report@500,play:0@1,report@700,'
+                  'gototime:0:2@1,report@700,pause:0@1,gototime:0:9@300,key:0:L@300,gototime:0:10@300,action:0:setLoopPoint@300,'
+                  'gototime:0:9.5@300,play:0@300,report@1700,report@900,key:0:L@1,gototime:0:11@1,report@2500,play:0@1,report@700,quit@1')
         _, reports, samples = run(f'{case}-{kind}', film, script, ms=30000)
         check(all(s['backend'] == 'native' for s in samples if s['session_epoch']), f'{kind}: plays on the native route')
         rows = [(round(r['pos'], 2), r['playing']) for r in windows(reports)]
         print(kind, rows, flush=True)
-        clicked, paused, played, heard, loop, later, ended, again = rows
+        stopped, resumed, clicked, paused, played, heard, loop, later, ended, again = rows
+        check(8 < stopped[0] < resumed[0] and not stopped[1] and resumed[1], f'{kind}: after a pause in the silent part Play goes on: {stopped} {resumed}')
         check(9 < clicked[0] < 10.5 and clicked[1], f'{kind}: a click in the silent part plays on there: {clicked}')
         check(abs(paused[0] - 10) < 0.05 and not paused[1], f'{kind}: paused, a seek rests there: {paused}')
         check(10.2 < played[0] < 11.5 and played[1], f'{kind}: and Play goes on: {played}')
