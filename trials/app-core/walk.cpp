@@ -154,6 +154,11 @@ struct Run {
         }
         queue.restored = false;
         if (answers && queue.with_text[each.source.name]) person.text = true;
+        if (!before.file || before.file->source.name != each.source.name) {
+          const std::set<std::string> given(each.text.begin(), each.text.end());
+          const auto beside = std::count_if(now.file->text_tracks.begin(), now.file->text_tracks.end(), [](const TextTrack& track) { return track.key.origin == Origin::Beside; });
+          need(static_cast<std::size_t>(beside) == given.size() + (answers && queue.with_text[each.source.name] ? 1U : 0U), "43a, 49: other subtitle files than those that came with it");
+        }
         awaited.clear();
       }
       if constexpr (std::is_same_v<E, event::Tracks>)
@@ -257,6 +262,7 @@ struct Run {
       for (const auto& each : now.file->text_tracks) if (each.key.origin == Origin::File) own.push_back(each);
       need(now.file->audio_tracks == lists.audio && own == lists.text && now.file->chapters == lists.chapters, "37: another list than the engine's, or the readers'");
     }
+    std::erase_if(queue.with_text, [&](const auto& each) { return queue.list.indexOf(each.first) < 0; });
     queue.sync(person.prefs.at_end);
     std::vector<std::string> names(queue.list.entries().begin(), queue.list.entries().end());
     need(now.queue == names, "45 to 52: the queue's entries");
