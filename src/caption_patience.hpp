@@ -3,9 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#ifdef __APPLE__
-#include <time.h>
-#endif
+#include <utility>
 
 namespace wam {
 
@@ -17,8 +15,12 @@ namespace wam {
 inline constexpr std::chrono::milliseconds kCaptionPatience = std::chrono::minutes(2);
 // A download can stand still for longer. Not measured.
 inline constexpr std::chrono::milliseconds kDownloadPatience = std::chrono::minutes(10);
-// After it was told to stop.
-inline constexpr std::chrono::milliseconds kCancelPatience = std::chrono::seconds(10);
+// After it was told to stop, which Apple Speech answered within 20 ms at a load
+// of 350. A window that closes may wait for it.
+inline constexpr std::chrono::milliseconds kCancelPatience = std::chrono::seconds(2);
+// over() is asked many times a second. After a longer gap the computer slept, or
+// WAM itself was paused, as macOS does when memory runs out. That does not count.
+inline constexpr std::chrono::seconds kUnwatched{3};
 
 #if defined(WAM_NATIVE_TEST_SEAMS)
 namespace detail {
@@ -28,35 +30,36 @@ inline std::atomic<std::int64_t> captionWatchdogClockSkewMs{0};
 } // namespace detail
 #endif
 
-// Time this computer has been awake. On a Mac steady_clock also counts sleep,
-// and a transcriber that slept along with it is not stalled.
-inline std::chrono::nanoseconds watchdogNow() {
-#ifdef __APPLE__
-  std::chrono::nanoseconds now(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-#else
-  std::chrono::nanoseconds now = std::chrono::steady_clock::now().time_since_epoch();
-#endif
-#if defined(WAM_NATIVE_TEST_SEAMS)
-  now += std::chrono::milliseconds(detail::captionWatchdogClockSkewMs.load());
-#endif
-  return now;
-}
-
-// Over once nothing has progressed for `limit`; never with a limit of 0.
+// Over once nothing has progressed for `limit`; never with a limit of 0. One
+// thread waits; progress() may come from any.
 class Patience {
 public:
-  Patience(std::chrono::milliseconds limit) : limit_(limit) {}
-  void progress() noexcept { last_ = watchdogNow().count(); }
-  void progress(std::chrono::milliseconds limit) noexcept { limit_ = limit; progress(); }
-  [[nodiscard]] bool over() const noexcept {
-    const auto limit = limit_.load();
-    return limit > std::chrono::milliseconds(0) &&
-           watchdogNow() - std::chrono::nanoseconds(last_) >= limit;
+  using Clock = std::chrono::steady_clock;
+  Patience(std::chrono::milliseconds limit) { begin(limit); }
+  void begin(std::chrono::milliseconds limit) noexcept {
+    limit_ = limit;
+    checked_ = Clock::now();
+    progress();
+  }
+  void progress() noexcept { last_ = now(); }
+  [[nodiscard]] bool over() noexcept {
+    const auto time = Clock::now();
+    if (const auto gap = time - std::exchange(checked_, time); gap > kUnwatched)
+      last_ = last_.load() + gap;
+    return limit_ > std::chrono::milliseconds(0) && now() - last_.load() >= limit_;
   }
 
 private:
-  std::atomic<std::chrono::milliseconds> limit_;
-  std::atomic<std::int64_t> last_{watchdogNow().count()};
+  static Clock::duration now() noexcept {
+    auto time = Clock::now().time_since_epoch();
+#if defined(WAM_NATIVE_TEST_SEAMS)
+    time += std::chrono::milliseconds(detail::captionWatchdogClockSkewMs.load());
+#endif
+    return time;
+  }
+  std::chrono::milliseconds limit_{};
+  Clock::time_point checked_{};
+  std::atomic<Clock::duration> last_{};
 };
 
 } // namespace wam

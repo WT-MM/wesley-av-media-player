@@ -1086,7 +1086,7 @@ public:
     for (int attempt = 0; attempt < 2 && !cancellation.requested(); ++attempt) {
       detail::CancellationFlag stop;
       auto answer = std::async(std::launch::async, [&] { return translator_.translate(texts, from, to, stop); });
-      const Patience patience(kCaptionPatience);
+      Patience patience(kCaptionPatience);
       while (answer.wait_for(20ms) == std::future_status::timeout)
         if (cancellation.requested() || patience.over()) stop.request();
       if (auto made = answer.get(); !stop.requested()) return made;
@@ -1294,7 +1294,7 @@ void CaptionService::run(
     };
     bool stuck = false;
     auto awaitBackend = [&](auto& future, CaptionBackend& backend, std::chrono::milliseconds limit) {
-      patience.progress(limit);
+      patience.begin(limit);
       std::optional<Patience> leaving;
       while (future.wait_for(20ms) == std::future_status::timeout) {
         if (!leaving && (cancellation.requested() || patience.over())) {
@@ -1340,7 +1340,7 @@ void CaptionService::run(
         auto preparation = apple_->prepare(consent, events);
         useApple = awaitBackend(preparation,*apple_,consent ? kDownloadPatience : kCaptionPatience).succeeded;
       }
-      if (!useApple) { apple_->finish(); apple_.reset(); }
+      if (!useApple) apple_.reset();
     };
     // Why Whisper cannot run, or nothing: request.tools then names what runs.
     const auto resolveWhisper = [&]() -> std::string {
@@ -1379,19 +1379,15 @@ void CaptionService::run(
       status_.language_detected = detects;
       return true;
     };
-    const auto requireWhisper = [&] {
+    const auto requireWhisper = [&](const std::string& because = {}) {
       if (useApple) return true;
-      if (const auto error = resolveWhisper(); !error.empty()) {
-        fail(error);
-        return false;
-      }
-      if (!request.tools.better_model.empty()) return true;
-      if (language != "en" && captionModelIsEnglishOnly(request.tools.model)) {
-        fail("The caption model in this copy of WAM knows only English. Reinstall "
-             "WAM for captions in " + captionLanguageName(language) + ".");
-        return false;
-      }
-      return true;
+      auto error = resolveWhisper();
+      if (error.empty() && request.tools.better_model.empty() && language != "en" &&
+          captionModelIsEnglishOnly(request.tools.model))
+        error = "The caption model in this copy of WAM knows only English. Reinstall "
+                "WAM for captions in " + captionLanguageName(language) + ".";
+      if (!error.empty()) fail(because + error);
+      return error.empty();
     };
     // Decided as soon as the language is known: a question about a language
     // pack comes now, not after the captions are made.
@@ -1543,7 +1539,6 @@ void CaptionService::run(
       auto operation = backend.start(*wav,*staged_srt,events);
       stuck = false;
       auto made = awaitBackend(operation,backend,useApple ? kCaptionPatience : 0s);
-      if (stuck && !made.succeeded) made = {false,"Apple Speech stopped answering. Please try again."};
       if (cancellation.requested()) { backend.cancel(); backend.finish(); }
       return made;
     };
@@ -1551,6 +1546,19 @@ void CaptionService::run(
     if (cancellation.requested()) {
       if (useApple) apple_.reset();
       cancelled(); return;
+    }
+    if (useApple && stuck && !transcription.succeeded) {
+      // Whatever it had heard: the rest would be missing.
+      useApple = false;
+      apple_.reset();
+      if (!requireWhisper("Apple Speech stopped answering, and Whisper cannot take over. ")) return;
+      {
+        std::lock_guard lock(status_mutex_);
+        status_.engine = CaptionEngine::Whisper;
+      }
+      std::ofstream(*staged_srt, std::ios::trunc).close();
+      update(CaptionStage::Transcribing, 0.35f, "Apple Speech stopped answering. Whisper starts from the beginning…");
+      transcription = transcribe();
     }
     std::error_code gone;
     if (!transcription.succeeded && !request.tools.better_model.empty() &&
@@ -1567,7 +1575,7 @@ void CaptionService::run(
            "Checking and saving the generated captions…");
     const bool usable_srt = fileHasVisibleContent(*staged_srt);
     if (!transcription.succeeded) {
-      if (useApple) { apple_->finish(); apple_.reset(); }
+      if (useApple) apple_.reset();
       fail(transcription.error);
       return;
     }

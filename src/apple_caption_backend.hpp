@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <optional>
+#include <thread>
 
 namespace wam {
 // One WAMCaption operation at a time. Each begins a new generation; events
@@ -14,12 +15,22 @@ namespace wam {
 class AppleCaptionBackend final : public CaptionBackend {
 public:
   AppleCaptionBackend() : session_(wam_caption_create_v1(event, state_)) {}
-  // What a session that never finishes may still call is left to it.
+  // A session that does not finish in time is waited for by a thread of its
+  // own, for as long as it takes.
   ~AppleCaptionBackend() override {
     finish();
-    if (stuck_) return;
-    wam_caption_release_v1(session_);
-    delete state_;
+    if (!stuck_) {
+      release(session_, state_);
+      return;
+    }
+    const auto generation = begin({});
+    wam_caption_finish_v1(session_, generation);
+    std::thread([session = session_, state = state_] {
+      std::unique_lock lock(state->mutex);
+      state->changed.wait(lock, [&] { return state->operation->result.has_value(); });
+      lock.unlock();
+      release(session, state);
+    }).detach();
   }
   CaptionCapabilities capabilities(const std::string& locale) override {
     const auto generation = begin({});
@@ -83,6 +94,10 @@ private:
     uint64_t generation = 0;
     std::optional<Operation> operation;
   };
+  static void release(wam_caption_session_v1 session, State* state) {
+    wam_caption_release_v1(session);
+    delete state;
+  }
   uint64_t begin(CaptionBackendEvents events) {
     std::lock_guard lock(state_->mutex);
     state_->operation = Operation{++state_->generation, std::move(events), {}, {}, {}};

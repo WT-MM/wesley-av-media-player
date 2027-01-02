@@ -23,8 +23,9 @@ std::atomic<int> capability{3}, installs{0}, mode{0};
 std::atomic<bool> query_fails{false};
 std::string asked_for;  // The language of the last query.
 // A service that stops answering, to a cancel as well, until it thaws: 1 when
-// it is queried, 2 as it is prepared, 3 halfway through the sound.
-std::atomic<int> stuck{0}, blocked{0};
+// it is queried, 2 as it is prepared, 3 before the first line, 4 halfway, 5 when
+// it has said all.
+std::atomic<int> stuck{0}, blocked{0}, sessions{0};
 std::atomic<bool> thaw{false};
 struct Session { wam_caption_callback_v1 cb; void* ctx; std::thread worker; std::atomic<bool> cancelled{false}; };
 void emit(Session* s,uint64_t g,int kind,const char* text="",int flags=0) { s->cb(s->ctx,g,kind,0,1,0.5,flags,text); }
@@ -33,7 +34,7 @@ void block() { ++blocked; while(!thaw) std::this_thread::sleep_for(2ms); --block
 void write(const fs::path& p,const char* s) {std::ofstream(p)<<s;}
 }
 extern "C" {
-void* wam_caption_create_v1(wam_caption_callback_v1 cb,void* c) {return new Session{cb,c};}
+void* wam_caption_create_v1(wam_caption_callback_v1 cb,void* c) {++sessions;return new Session{cb,c};}
 void wam_caption_query_v1(void* p,uint64_t g,const char* language) {
  asked_for=language;
  auto s=static_cast<Session*>(p); join(s); s->cancelled=false;
@@ -56,12 +57,15 @@ void wam_caption_prepare_v1(void* p,uint64_t g,int32_t consent) {
 void wam_caption_start_v1(void* p,uint64_t g,const char*) {
  auto s=static_cast<Session*>(p); join(s);
  s->worker=std::thread([=] {
+   const auto late=[=]{block();emit(s,g,WAM_CAPTION_SEGMENT,"late text",1);emit(s,g,WAM_CAPTION_COMPLETED);};
+   if(stuck==3) return late();
    emit(s,g-1,WAM_CAPTION_SEGMENT,"stale request",1);
    emit(s,g,WAM_CAPTION_SEGMENT,"vola");
    emit(s,g,WAM_CAPTION_SEGMENT,"Final Apple text",1);
-   if(stuck==3) {block();emit(s,g,WAM_CAPTION_SEGMENT,"late text",1);emit(s,g,WAM_CAPTION_COMPLETED);return;}
+   if(stuck==4) return late();
    if(mode==4) for(int i=1;i<=600;++i)
      s->cb(s->ctx,g,WAM_CAPTION_SEGMENT,i,i+1,0,1,"bounded final");
+   if(stuck==5) return late();
    if(mode==3) while(!s->cancelled) std::this_thread::sleep_for(2ms);
    emit(s,g,s->cancelled ? WAM_CAPTION_CANCELLED : WAM_CAPTION_COMPLETED);
  });
@@ -72,7 +76,7 @@ void wam_caption_finish_v1(void* p,uint64_t g) {
  if(blocked) std::thread([=]{join(s);emit(s,g,WAM_CAPTION_FINISHED);}).detach();
  else {join(s);emit(s,g,WAM_CAPTION_FINISHED);}
 }
-void wam_caption_release_v1(void* p) {auto s=static_cast<Session*>(p);join(s);delete s;}
+void wam_caption_release_v1(void* p) {auto s=static_cast<Session*>(p);join(s);delete s;--sessions;}
 }
 int main(int argc,char**argv) {
  if(fs::path(argv[0]).filename()=="fake-ffmpeg") {write(argv[argc-1],"PCM"); return 0;}
@@ -183,9 +187,8 @@ int main(int argc,char**argv) {
  };
  const auto soon=[](auto done) {return waitUntil(done,30s);};
  const auto saved=[&]{std::ifstream in(request.output_srt);return std::string(std::istreambuf_iterator<char>(in),{});};
- for(const int where:{1,2,3}) {
-   // It is given the time a slow one needs, and then given up: the job ends, or
-   // goes on with Whisper when nothing has been heard yet.
+ for(const int where:{1,2,3,4,5}) {
+   // It is given the time a slow one needs, and then Whisper does the job.
    const std::string what="a service stuck at "+std::to_string(where);
    write(request.output_srt,"keep old output");
    stuck=where;blocked=0;thaw=false;
@@ -194,12 +197,16 @@ int main(int argc,char**argv) {
    expect(soon([&]{return blocked==1;}),what+" was not reached");
    later(wam::kCaptionPatience-5s);
    expect(blocked==1 && service.running() && service.status().error.empty(),what+" was given up too soon");
+   bool told=false;
+   std::thread watcher([&]{while(!service.finished()) told|=service.status().message.find("Whisper starts from the beginning")!=std::string::npos;});
    later(6s);later(wam::kCancelPatience);
-   expect(soon([&]{return service.finished();}),what+" holds the job for ever");
+   const bool finished=soon([&]{return service.finished();});
+   expect(finished,what+" holds the job for ever");
+   if(!finished) {thaw=true;service.cancel();}
+   watcher.join();
    const auto ended=service.status();
-   if(where<3) expect(ended.succeeded() && ended.engine==wam::CaptionEngine::Whisper && saved().find("Whisper")!=std::string::npos,what+" costs the captions");
-   else expect(!ended.succeeded() && !ended.cancelled() && ended.error.starts_with("Apple Speech stopped answering") && saved()=="keep old output",
-               what+" ends the job with: "+ended.error);
+   expect(ended.succeeded() && ended.engine==wam::CaptionEngine::Whisper && saved().find("Whisper")!=std::string::npos,what+" costs the captions: "+ended.error);
+   expect(told==(where>2),what+" says what goes on");
    // Another job runs while the old call is still stuck, and its late answer
    // changes nothing.
    stuck=0;
@@ -213,8 +220,22 @@ int main(int argc,char**argv) {
           what+" answers late, and is heard");
  }
  {
+   // Without a Whisper to take over, the job says so and keeps what was there.
+   stuck=4;thaw=false;
+   auto lone=request;lone.tools.model=root/"gone.bin";
+   write(request.output_srt,"keep old output");
+   wam::CaptionService service;
+   expect(service.start(lone) && soon([&]{return blocked==1;}),"the service was not reached");
+   later(wam::kCaptionPatience+1s);later(wam::kCancelPatience);
+   expect(soon([&]{return service.finished();}) && saved()=="keep old output" &&
+          service.status().error=="Apple Speech stopped answering, and Whisper cannot take over. The caption model is missing or damaged. Reinstall WAM to restore it.",
+          "without Whisper it ends with: "+service.status().error);
+   stuck=0;thaw=true;
+   expect(soon([&]{return blocked==0;}),"never thawed");
+ }
+ {
    // Nor does a stuck service hold up a cancel, or the window that closes.
-   stuck=3;thaw=false;
+   stuck=4;thaw=false;
    wam::CaptionService service;
    expect(service.start(request) && soon([&]{return blocked==1;}),"the service was not reached");
    service.cancel();later(wam::kCancelPatience+1s);
@@ -222,6 +243,7 @@ int main(int argc,char**argv) {
    stuck=0;thaw=true;
    expect(soon([&]{return blocked==0;}),"never thawed");
  }
+ expect(soon([&]{return sessions==0;}),"a service that thaws is let go: "+std::to_string(sessions));
  request.options.prefer_apple=false;
  for(const bool gpu:{false,true}) {
    request.options.use_gpu=gpu;request.options.gpu_watchdog_ms=30000;

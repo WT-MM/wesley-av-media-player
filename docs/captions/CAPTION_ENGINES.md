@@ -124,11 +124,13 @@ the limits and what was measured for them stand). Whisper on the CPU is ended
 after two minutes in which it had less than a second of CPU time; its lines
 would not do, as silence or a slow computer can keep it quiet for longer. Apple
 Speech has two minutes without an event, of which reading another second of
-sound is one, and ten while a download stands still; stuck before the first
-sound, it is replaced by Whisper. Apple Translation has two minutes for each
-batch of sentences, twice. A service that does not answer the cancel either is
-left behind after ten seconds more: the session is never released, and its late
-events belong to a generation nobody listens to.
+sound is one, and ten while a download stands still; stuck at any point, it is
+replaced by Whisper, which starts from the beginning. Apple Translation has two
+minutes for each batch of sentences, twice. Time in which the computer slept or
+WAM itself was paused does not count. A service that does not answer the cancel
+either is left behind after two seconds more: a thread of its own waits for it
+and releases the session then, and its late events belong to a generation nobody
+listens to. Not caught: a Whisper on the CPU that hangs in a busy loop.
 
 The Apple adapter reads pull-based one-second Int16 PCM chunks; Float32 input is
 not supported by the streaming module even though the file convenience API
