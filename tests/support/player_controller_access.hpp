@@ -1161,6 +1161,17 @@ class PlayerControllerTestAccess final {
   }
 
   static void noteFormat(PlayerController &controller) { controller.mpv_.noteFormat(); }
+  static bool watchesForEnd(const PlayerController &controller) { return controller.mpv_.end_timer_->isActive(); }
+  // A drag that was let go at `position`.
+  static void finishScrubAt(PlayerController &controller, double position, bool intended_paused) {
+    MpvEngine::ScrubSeek scrub;
+    scrub.request_serial = controller.request_serial_;
+    scrub.playlist_entry_id = controller.mpv_.lineage.committed_open->playlist_entry_id;
+    scrub.intended_paused = intended_paused;
+    controller.mpv_.scrub_seek_ = scrub;
+    controller.updatePosition(position);
+    controller.mpv_.finishScrubGesture(true);
+  }
   static void observePause(PlayerController &controller, bool paused) { controller.mpv_.applyObservedPause(paused); }
   static void observeEof(PlayerController &controller, bool eof) { controller.mpv_.applyObservedEof(eof); }
 

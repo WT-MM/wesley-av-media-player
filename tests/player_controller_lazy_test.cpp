@@ -103,6 +103,17 @@ struct SlowSubtitleMpv {
   }
 };
 
+// An mpv that is at its end and has paused itself, and did not say so.
+struct EndedMpv {
+  static inline bool ended = false;
+  static int getProperty(mpv_handle *handle, const char *name, mpv_format format, void *data) {
+    if (!ended || (std::string_view(name) != "pause" && std::string_view(name) != "eof-reached"))
+      return mpv_get_property(handle, name, format, data);
+    *static_cast<int *>(data) = 1;
+    return 0;
+  }
+};
+
 // mpv's track list of a Blu-ray stream: a picture, then DTS and AC-3.
 struct TwoSoundsMpv {
   static inline std::vector<std::int64_t> chosen;
@@ -485,6 +496,34 @@ int main(int argc, char **argv) {
     });
     near_the_end([](auto &, const auto &ends) {
       expect(processEventsUntil([&] { return ends() == 1; }, std::chrono::seconds(10)), "an mpv that never pauses still ends");
+    });
+    for (const bool paused : {false, true}) {
+      // Dragged there, mpv may say nothing: it is asked, and not for long.
+      wam::qt::PlayerController controller;
+      REQUIRE(Access::provisionRuntime(controller, wam::playback::mpv::makeInjectedLinkedMpvRuntime(
+                                                       &::mpv_set_property, &::mpv_get_property_string, &EndedMpv::getProperty)) &&
+              Access::initializeEngine(controller));
+      processEventsUntil([] { return false; }, std::chrono::milliseconds(300));
+      Access::seedCommittedMedia(controller, QUrl("wam-test://dragged"), 920, Access::makeRendererReady(controller), 921, 1, 1, 0, true);
+      Access::setDuration(controller, 20.0);
+      Access::setCachedTransportState(controller, 3.0, paused, false, false);
+      paused ? controller.pause() : controller.play();
+      int ended = 0;
+      QObject::connect(&controller, &wam::qt::PlayerController::endReached, [&] { ++ended; });
+      Access::finishScrubAt(controller, 8.0, paused);
+      expect(!Access::watchesForEnd(controller), "nothing is watched in the middle of a file");
+      EndedMpv::ended = true;
+      Access::finishScrubAt(controller, 20.0, paused);
+      expect(processEventsUntil([&] { return Access::eof(controller); }, std::chrono::seconds(5)) && controller.paused(),
+             "a drag to the end is noticed");
+      QCoreApplication::processEvents();
+      expect(ended == (paused ? 0 : 1), "and is an end only to a file that played");
+      expect(!Access::watchesForEnd(controller), "then nothing is watched any more");
+      EndedMpv::ended = false;
+    }
+    near_the_end([](auto &controller, const auto &ends) {
+      expect(processEventsUntil([&] { return !Access::watchesForEnd(controller); }, std::chrono::seconds(10)) && ends() == 1,
+             "the watch ends by itself");
     });
     near_the_end([](auto &controller, const auto &ends) {
       Access::observeEof(controller, false);

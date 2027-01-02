@@ -990,6 +990,47 @@ elif case == 'cutfilm':
             seen.append('red green blue'.split()[colour.index(max(colour))])
         check(seen == ['green', 'blue', 'green'], f'{kind}: shows the film from the cut on: {seen}')
         check(windows(reports)[-1]['playing'] == 1 and windows(reports)[-1]['pos'] > 0.5, f'{kind}: plays on from there')
+elif case == 'dragend':
+    # A drag or a click to the end on mpv is the end at once, as it is played to:
+    # mpv begins and ends within a moment there and may say nothing of it. Paused
+    # it is no end: nothing follows, and Play starts over.
+    folder = root / 'dragend'
+    shutil.rmtree(folder, ignore_errors=True)
+    for name, sound, picture in (('sound-longer', 6.5, 6), ('picture-longer', 5.5, 6)):
+        for suffix in ('ts', 'mp4'):
+            clips = folder / f'{name}-{suffix}'
+            clips.mkdir(parents=True)
+            clip, after = clips / f'a.{suffix}', clips / f'b.{suffix}'
+            subprocess.run([a.ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', f'testsrc2=size=320x180:rate=30:duration={picture}', '-f', 'lavfi', '-i',
+                            f'anullsrc=r=48000:cl=stereo:d={sound}', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-pix_fmt', 'yuv420p',
+                            '-c:a', 'aac', str(clip)], check=True, timeout=60)
+            after.write_bytes(clip.read_bytes())
+            begin = 'await:0:playing@1,await:0:settled@1,nativefail:0@1,await:0:nativeRoute=false@1,await:0:playing@1,await:0:settled@1,'
+            ends = [f'{how}:0:99@500,await:0:playing=false@300,report@300,play:0@1,await:0:playing@1,' for how in ('drag', 'gototime') * 3]
+            took = lambda reports, what: [r['ms'] for r in of(reports, 'test_await', condition=what)]
+            def launch(what, state, script):
+                home = clips / f'home-{what}'
+                (home / 'Library/Application Support/WAM').mkdir(parents=True)
+                (home / 'Library/Application Support/WAM/state.tsv').write_text(state)
+                _, reports, samples = run(f'{case}-{clips.name}-{what}', clip, begin + script + 'quit@1', ms=240000, home=home)
+                check(samples[-1]['backend'] == 'mpv' or what == 'next', f'{clips.name}: on mpv')
+                return reports, windows(reports)
+            reports, rows = launch('stop', 'at_end 0\n', ''.join(ends) + 'pause:0@1,await:0:settled@1,drag:0:99@1,await:0:settled@600,report@1500,play:0@1,await:0:playing@1,report@300')
+            waits = took(reports, 'playing=false')
+            print(f'{clips.name}: stops {waits} ms after', flush=True)
+            check(max(waits) < 2000, f'{clips.name}: ends late: {waits}')
+            check(all(r['source'] == clip.name and r['pos'] > 5 for r in rows[:6]), f'{clips.name}: the last picture stays')
+            check(rows[6]['paused'] == 1 and rows[6]['pos'] > 5 and rows[7]['pos'] < 4, f'{clips.name}: paused it waits, and Play starts over: {rows[6:]}')
+            for how in ('drag', 'gototime'):
+                reports, rows = launch(f'next-{how}', 'at_end 1\n', f'{how}:0:99@500,await:0:nativeRoute=true@300,await:0:playing@1,report@1')
+                waits = took(reports, 'nativeRoute=true')
+                print(f'{clips.name}: {how}, the next file {waits} ms after', flush=True)
+                check(rows[-1]['source'] == after.name and max(waits) < 4000, f'{clips.name}: the next file follows: {waits} {rows[-1]}')
+            loop = f'at_end 0\nmemory "{clip}" -1 0 0 0 0 -1 0 ""\nloop "{clip}" 2 {max(sound, picture)}\n'
+            reports, rows = launch('loop', loop, ''.join(f'{how}:0:99@500,await:0:playing@700,report@1,' for how in ('drag', 'gototime') * 2))
+            at = [r['pos'] for r in rows]
+            print(f'{clips.name}: the loop is at {at}', flush=True)
+            check(all(2 <= p < 4.5 for p in at), f'{clips.name}: an A-B loop to the end goes round: {at}')
 elif case == 'atendlengths':
     # Every reader, with sound shorter and longer than the picture. Played to
     # the end a file ends, with its last picture on screen. After a skip to the

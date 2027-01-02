@@ -17,7 +17,8 @@ namespace wam::playback::mpv {
 [[nodiscard]] inline std::shared_ptr<const MpvRuntime>
 makeInjectedLinkedMpvRuntime(
     decltype(&::mpv_set_property) setProperty = &::mpv_set_property,
-    decltype(&::mpv_get_property_string) getPropertyString = &::mpv_get_property_string) {
+    decltype(&::mpv_get_property_string) getPropertyString = &::mpv_get_property_string,
+    decltype(&::mpv_get_property) getProperty = &::mpv_get_property) {
   return MpvRuntimeTestAccess::create(MpvApi{
       &::mpv_abort_async_command,
       &::mpv_client_api_version,
@@ -26,7 +27,7 @@ makeInjectedLinkedMpvRuntime(
       &::mpv_create,
       &::mpv_error_string,
       &::mpv_free,
-      &::mpv_get_property,
+      getProperty,
       getPropertyString,
       &::mpv_initialize,
       &::mpv_observe_property,

@@ -33,8 +33,9 @@ namespace {
 
 constexpr double kScrubConvergenceToleranceSeconds = 0.050;
 constexpr int kScrubSeekTimeoutMs = 750;
-// From `eof-reached` to the last sound it was 0.5 s at most, at any speed.
-constexpr std::chrono::seconds kLongestTail{3};
+// Every 0.1 s for 3 s. From `eof-reached` to the last sound it was 0.5 s at
+// most, at any speed.
+constexpr int kEndLookMs = 100, kEndLooks = 30;
 // MPEG streams have no index: mpv enters one at the time it seeks to and can
 // show it from the next key frame on, 2.8 s late where they are 3 s apart. So
 // it enters that much earlier. Key frames further apart than this still are
@@ -209,11 +210,16 @@ MpvEngine::MpvEngine(PlayerController *owner, MpvEngineHost &host)
     if (key)
       handleScrubTimeout(*key);
   });
+  end_timer_ = new QTimer(owner);
+  end_timer_->setInterval(kEndLookMs);
+  QObject::connect(end_timer_, &QTimer::timeout, owner, [this] { lookForEnd(); });
 }
 
 MpvEngine::~MpvEngine() {
   if (scrub_timeout_timer_)
     scrub_timeout_timer_->stop();
+  if (end_timer_)
+    end_timer_->stop();
 }
 
 bool MpvEngine::ready() const { return core && core->ready(); }
@@ -828,6 +834,8 @@ void MpvEngine::finishScrubGesture(bool restore_transport) {
     return;
   if (setPausedNow(intended_paused))
     host_.updatePause(intended_paused);
+  if (host_.atEndForReplay(1.0))
+    watchForEnd();
 }
 
 void MpvEngine::invalidateScrubGesture() { finishScrubGesture(false); }
@@ -2623,9 +2631,12 @@ void MpvEngine::drainMpvEvents() {
 void MpvEngine::applyObservedPause(bool paused) {
   if (!acceptsPlaybackObservation())
     return;
+  const bool own = paused && !host_.paused();
   host_.updatePause(paused);
   if (paused && decoded_to_end_)
     host_.updateEof(true);
+  else if (own)
+    watchForEnd();
 }
 
 void MpvEngine::applyObservedPosition(double position) {
@@ -2684,18 +2695,35 @@ void MpvEngine::applyObservedIdle(bool idle) {
 // before the last sound is heard. Then it pauses itself (keep-open): that is
 // the end. A person's pause before it ends nothing (PlayerController::pause).
 void MpvEngine::applyObservedEof(bool eof_reached) {
-  // Kept also when it is not let through: mpv says it only once.
-  const std::uint64_t observed = ++eof_observed_;
-  decoded_to_end_ = eof_reached;
+  decoded_to_end_ = eof_reached; // Also when it is not let through: mpv says it only once.
   if (acceptsPlaybackObservation() && (!eof_reached || host_.paused()))
     host_.updateEof(eof_reached);
-  if (!eof_reached)
+  if (eof_reached)
+    watchForEnd();
+}
+
+// Sent to its end, mpv can go on and pause itself again within one look at its
+// events: then it reports neither, and has to be asked.
+void MpvEngine::watchForEnd() {
+  if (host_.eofReached())
     return;
-  // Should mpv never pause itself. What is left is what its output holds.
-  QTimer::singleShot(kLongestTail, owner_, [this, observed] {
-    if (observed == eof_observed_ && acceptsPlaybackObservation())
-      host_.updateEof(true);
-  });
+  end_looks_ = kEndLooks;
+  end_timer_->start();
+}
+
+void MpvEngine::lookForEnd() {
+  const bool last = --end_looks_ <= 0;
+  if (last || host_.eofReached())
+    end_timer_->stop();
+  if (host_.eofReached() || !acceptsPlaybackObservation() ||
+      !(decoded_to_end_ || flagProperty("eof-reached").value_or(false)))
+    return;
+  // Should mpv never pause itself, that is the end as well.
+  if (!last && !flagProperty("pause").value_or(false))
+    return;
+  end_timer_->stop();
+  host_.updatePause(true);
+  host_.updateEof(true);
 }
 
 void MpvEngine::applyObservedVideoTrack(std::int64_t video_track_id) {
@@ -2808,6 +2836,8 @@ void MpvEngine::play() {
   int paused = 0;
   setPropertyAsync("pause", MPV_FORMAT_FLAG, &paused);
   host_.updatePause(false);
+  if (host_.atEndForReplay(1.0))
+    watchForEnd();
 }
 
 void MpvEngine::pause() {
@@ -2827,6 +2857,8 @@ void MpvEngine::seek(double target) {
   double value = target;
   setPropertyAsync("time-pos", MPV_FORMAT_DOUBLE, &value);
   host_.updatePosition(target);
+  if (host_.atEndForReplay(1.0))
+    watchForEnd();
 }
 
 bool MpvEngine::selectSubtitleTrack(std::int64_t sid, bool renderBitmap) {

@@ -799,6 +799,17 @@ constexpr Verb kVerbs[] = {
     // skip:<i>:<seconds>: the keyboard skip path (seekRelative), as opposed
     // to WAM_TEST_SEEK_SCRIPT's scrubber gestures.
     {QLatin1StringView("skip"), [](const VerbContext &c) { if (PlayerWindow *w = c.window()) w->controller()->seekRelative(c.number(2)); }},
+    // drag:<i>:<seconds>: the scrubber held, moved there in two steps, let go.
+    {QLatin1StringView("drag"), [](const VerbContext &c) {
+       PlayerWindow *window = c.window();
+       if (window == nullptr) return;
+       PlayerController *player = window->controller();
+       const double to = std::min(c.number(2), player->duration());
+       player->beginScrub();
+       player->previewSeekTo(std::max(0.0, to - 1.0));
+       QTimer::singleShot(120, player, [player, to] { player->previewSeekTo(to); });
+       QTimer::singleShot(240, player, [player, to] { player->endScrub(to); });
+     }},
     // volume:<i>:<v>: normalized volume (0..maximum).
     {QLatin1StringView("volume"), [](const VerbContext &c) { if (PlayerWindow *w = c.window()) w->controller()->setVolume(c.number(2)); }},
     // grab:<i>:<path>: the window's QML SCENE to a PNG. A screen capture is

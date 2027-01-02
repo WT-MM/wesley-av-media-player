@@ -636,6 +636,8 @@ public:
   void applyObservedVideoFacts();
   void applyObservedIdle(bool idle);
   void applyObservedEof(bool eof_reached);
+  void watchForEnd();
+  void lookForEnd();
   void noteFormat();
   void applyObservedVideoTrack(std::int64_t video_track_id);
   void applyObservedAudioTrack(std::int64_t audio_track_id);
@@ -822,8 +824,9 @@ private:
   // Tokens for queued recovery/startup retries and completions.
   std::uint64_t next_deferred_token_ = 0;
   bool decoded_to_end_ = false;  // mpv's eof-reached, not yet the end
-  std::uint64_t eof_observed_ = 0;
   QTimer *scrub_timeout_timer_ = nullptr;
+  QTimer *end_timer_ = nullptr;
+  int end_looks_ = 0;
   std::optional<ScrubTimeoutKey> scrub_timeout_key_;
   std::shared_ptr<const ::wam::playback::mpv::MpvRuntime> runtime_;
   std::shared_ptr<PlayerCore> replacement_;
